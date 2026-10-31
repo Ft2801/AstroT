@@ -1,0 +1,914 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// Prominent Notice of Modification and Original Copyright
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from TStar
+// (https://github.com/Ft2801/TStar), a Professional Astrophotography
+// Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
+// under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
+// -----------------------------------------------------------------------------
+
+use astrot_stretch::display::DisplayOptions;
+use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+
+use crate::app::{AstroTApp, MAX_VIEW_SIDE, Pending, ViewTex};
+use crate::state::{SubWindow, WindowKind};
+use crate::theme::PALETTE;
+
+/// Minimum MDI subwindow size (TStar `CustomMdiSubWindow` FixedUI::minWindowWidth/Height).
+pub(crate) const MIN_WINDOW_WIDTH: f32 = 250.0;
+pub(crate) const MIN_WINDOW_HEIGHT: f32 = 350.0;
+
+/// Size available to the image inside a window (rect minus border, title bar and left strip).
+pub fn image_area_size(w: &SubWindow) -> Vec2 {
+    let t = PALETTE;
+    let bw = t.sub_border_width + 2.0;
+    Vec2::new((w.rect[2] - 2.0 * bw - t.sub_strip_width).max(1.0), (w.rect[3] - 2.0 * bw - t.title_bar_height).max(1.0))
+}
+
+/// Nearest-neighbour proxy of at most `max_side` pixels on the long side (tool previews).
+pub(crate) fn proxy_image(img: &astrot_core::Image, max_side: usize) -> Option<astrot_core::Image> {
+    let (w, h, c) = (img.width(), img.height(), img.channels());
+    if max_side == 0 {
+        return None;
+    }
+    let step = w.max(h).div_ceil(max_side).max(1);
+    if step == 1 {
+        return Some(img.clone());
+    }
+    let (ow, oh) = (w / step, h / step);
+    if ow == 0 || oh == 0 {
+        return None;
+    }
+    let mut data = Vec::with_capacity(ow * oh * c);
+    for plane in img.planes() {
+        for y in 0..oh {
+            for x in 0..ow {
+                data.push(plane[(y * step) * w + x * step]);
+            }
+        }
+    }
+    img.with_data(ow, oh, c, data).ok()
+}
+
+/// Nearest-neighbour proxy of a pixel mask using exactly the sampling grid of [`proxy_image`].
+pub(crate) fn proxy_mask(mask: &[f32], width: usize, height: usize, max_side: usize) -> Option<Vec<f32>> {
+    let pixels = width.checked_mul(height)?;
+    if max_side == 0 || mask.len() != pixels {
+        return None;
+    }
+    let step = width.max(height).div_ceil(max_side).max(1);
+    if step == 1 {
+        return Some(mask.to_vec());
+    }
+    let (ow, oh) = (width / step, height / step);
+    if ow == 0 || oh == 0 {
+        return None;
+    }
+    let mut proxy = Vec::with_capacity(ow * oh);
+    for y in 0..oh {
+        for x in 0..ow {
+            proxy.push(mask[(y * step) * width + x * step]);
+        }
+    }
+    Some(proxy)
+}
+
+/// Commands whose tool window offers a live preview.
+pub(crate) fn previewable(command: &str) -> bool {
+    matches!(
+        command,
+        "asinh"
+            | "ghs"
+            | "stat_stretch"
+            | "mtf"
+            | "scnr"
+            | "clahe"
+            | "banding_reduction"
+            | "linear_defect"
+            | "spot_heal"
+            | "saturation"
+            | "background_neutralization"
+            | "recombine_luminance"
+            | "astrospike"
+    )
+}
+
+/// Commands that preview directly over the MDI image. CLAHE follows TStar's separate
+/// in-dialog preview canvas instead of temporarily replacing the main view.
+fn mdi_previewable(command: &str) -> bool {
+    // AstroSpike draws the sprite on the displayed frame, as its canvas does in the reference.
+    matches!(command, "asinh" | "ghs" | "stat_stretch" | "mtf" | "scnr" | "astrospike")
+}
+
+impl AstroTApp {
+    pub(crate) fn mdi_windows(&mut self, ui: &mut egui::Ui, mdi: Rect) {
+        // TStar `hideMinimizedViewsToggled`: with the preference on, shaded sub-windows are
+        // hidden from the MDI area until the preference is switched off again.
+        let hide_min = self.settings.hide_minimized_views;
+        let ids: Vec<u64> = self.state.windows.iter().filter(|w| !(hide_min && w.shaded)).map(|w| w.id).collect();
+        for id in ids {
+            self.draw_window(ui, mdi, id);
+        }
+    }
+
+    fn outer_rect(&self, mdi: Rect, w: &SubWindow) -> Rect {
+        let t = PALETTE;
+        if w.maximized {
+            return mdi;
+        }
+        let min = mdi.min + Vec2::new(w.rect[0], w.rect[1]);
+        let h = if w.shaded { t.title_bar_height + 2.0 * (t.sub_border_width + 2.0) } else { w.rect[3] };
+        Rect::from_min_size(min, Vec2::new(w.rect[2], h))
+    }
+
+    fn window_button(&mut self, ui: &mut egui::Ui, rect: Rect, icon: &str, hover: Color32, name: String) -> bool {
+        let resp = ui.interact(rect, egui::Id::unique(&name), Sense::click());
+        self.note_rect(&name, rect);
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, CornerRadius::same(2), hover);
+        }
+        let ir = Rect::from_center_size(rect.center(), Vec2::splat(PALETTE.sub_icon_size));
+        if let Some(tex) = self.icons.as_ref().and_then(|i| i.get(icon)) {
+            ui.painter().image(tex.id(), ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        resp.clicked()
+    }
+
+    fn draw_window(&mut self, ui: &mut egui::Ui, mdi: Rect, id: u64) {
+        let t = PALETTE;
+        let Some(w) = self.state.window(id).cloned() else { return };
+        let outer = self.outer_rect(mdi, &w);
+        let active = self.state.active == Some(id);
+        let wid = egui::Id::unique(("subwin", id));
+        // Claim the whole window first (input does not leak to windows below).
+        let bg = ui.interact(outer, wid, Sense::click_and_drag());
+        if bg.clicked() || bg.drag_started() {
+            self.state.activate(id);
+        }
+        self.note_rect(&format!("window.{id}"), outer);
+        let p = ui.painter_at(mdi);
+        p.rect_filled(outer, CornerRadius::ZERO, t.sub_bg);
+        p.rect_stroke(
+            outer,
+            CornerRadius::ZERO,
+            Stroke::new(t.sub_border_width, if active { t.sub_border_active } else { t.sub_border }),
+            StrokeKind::Inside,
+        );
+        let inner = outer.shrink(t.sub_border_width + 2.0);
+        // Title bar
+        let title = Rect::from_min_size(inner.min, Vec2::new(inner.width(), t.title_bar_height));
+        p.rect_filled(title, CornerRadius::ZERO, if active { t.title_active } else { t.title_inactive });
+        let tr = ui.interact(title, wid.with("title"), Sense::click_and_drag());
+        self.note_rect(&format!("window.{id}.title"), title);
+        if tr.drag_started() || tr.clicked() {
+            self.state.activate(id);
+        }
+        if tr.double_clicked() {
+            if let Some(win) = self.state.window_mut(id) {
+                win.maximized = !win.maximized;
+            }
+        }
+        if tr.dragged() && !w.maximized {
+            let d = tr.drag_delta();
+            // The 8 px resize margin at the very top of the window overlays the first title
+            // pixels: TStar's recursive event filter resizes there instead of moving.
+            if matches!(self.resize_drag, Some((rid, m, _)) if rid == id && m != 0) {
+                self.apply_resize_drag(id, d);
+            } else if let Some(win) = self.state.window_mut(id) {
+                win.rect[0] = (win.rect[0] + d.x).clamp(-win.rect[2] + 60.0, mdi.width() - 60.0);
+                win.rect[1] = (win.rect[1] + d.y).clamp(0.0, mdi.height() - 30.0);
+            }
+        }
+        let bs = t.sub_button_size;
+        // TStar title bar layout: margins (5, 0, 0, 2), widget spacing 4 px.
+        let close_r = Rect::from_min_size(Pos2::new(title.max.x - bs, title.min.y), Vec2::splat(bs));
+        let max_r = close_r.translate(Vec2::new(-bs - 4.0, 0.0));
+        let shade_r = max_r.translate(Vec2::new(-bs - 4.0, 0.0));
+        let zoom_text = match w.kind {
+            WindowKind::Image { .. } => Some(format!("{:.0}%", self.current_zoom(id) * 100.0)),
+            _ => None,
+        };
+        let title_clip = Rect::from_min_max(title.min, Pos2::new(shade_r.min.x - 4.0, title.max.y));
+        let tp = ui.painter_at(title_clip);
+        // TStar title label: Segoe UI 11 px bold (#ddd); the zoom label is 10 px (#aaa).
+        let galley = tp.layout_no_wrap(w.title.clone(), FontId::proportional(11.0), t.title_text);
+        let gw = galley.size().x;
+        tp.galley(Pos2::new(title.min.x + 5.0, title.center().y - galley.size().y / 2.0), galley, t.title_text);
+        if let Some(z) = zoom_text {
+            tp.text(
+                Pos2::new(title.min.x + 5.0 + gw + 4.0, title.center().y),
+                Align2::LEFT_CENTER,
+                z,
+                FontId::proportional(10.0),
+                t.zoom_text,
+            );
+        }
+        if self.window_button(
+            ui,
+            shade_r,
+            if w.shaded { "win_unshade" } else { "win_shade" },
+            t.btn_hover_window,
+            format!("window.{id}.shade"),
+        ) {
+            if let Some(win) = self.state.window_mut(id) {
+                win.shaded = !win.shaded;
+            }
+        }
+        if self.window_button(
+            ui,
+            max_r,
+            if w.maximized { "win_maximize" } else { "win_restore" },
+            t.btn_hover_window,
+            format!("window.{id}.maximize"),
+        ) {
+            if let Some(win) = self.state.window_mut(id) {
+                win.maximized = !win.maximized;
+            }
+        }
+        if self.window_button(ui, close_r, "win_close", t.btn_hover_close, format!("window.{id}.close")) {
+            self.pending.push(Pending::CloseWindow(id));
+        }
+        if w.shaded {
+            return;
+        }
+        let content = Rect::from_min_max(Pos2::new(inner.min.x, title.max.y), inner.max);
+        match w.kind.clone() {
+            WindowKind::Image { doc } => self.image_content(ui, id, doc, content),
+            WindowKind::Tool { .. } => {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
+                    ui.set_clip_rect(content);
+                    self.tool_ui(ui, id);
+                });
+            }
+            WindowKind::Browser { .. } => {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
+                    ui.set_clip_rect(content);
+                    self.browser_ui(ui, id);
+                });
+            }
+            WindowKind::SaveOptions { .. } => {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
+                    ui.set_clip_rect(content);
+                    self.save_options_ui(ui, id);
+                });
+            }
+            WindowKind::Combine { .. } => {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
+                    ui.set_clip_rect(content);
+                    self.combine_ui(ui, id);
+                });
+            }
+            WindowKind::Stacking(_) => {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
+                    ui.set_clip_rect(content);
+                    self.stacking_ui(ui, id);
+                });
+            }
+            WindowKind::PlanetStacking(_) => {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
+                    ui.set_clip_rect(content);
+                    self.planet_ui(ui, id);
+                });
+            }
+            WindowKind::Preprocessing(_) => {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
+                    ui.set_clip_rect(content);
+                    self.preprocessing_ui(ui, id);
+                });
+            }
+            WindowKind::About | WindowKind::Help => {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(10.0)), |ui| {
+                    ui.set_clip_rect(content);
+                    if matches!(w.kind, WindowKind::About) { self.about_ui(ui, id) } else { self.help_ui(ui, id) }
+                });
+            }
+            WindowKind::Welcome => {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(10.0)), |ui| {
+                    ui.set_clip_rect(content);
+                    self.welcome_ui(ui, id);
+                });
+            }
+            WindowKind::Update => {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(10.0)), |ui| {
+                    ui.set_clip_rect(content);
+                    self.update_ui(ui, id);
+                });
+            }
+            WindowKind::Pdf { .. } => {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
+                    ui.set_clip_rect(content);
+                    self.pdf_ui(ui, id);
+                });
+            }
+            WindowKind::Palette { .. } => {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
+                    ui.set_clip_rect(content);
+                    self.palette_ui(ui, id);
+                });
+            }
+            WindowKind::Settings { .. } => {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
+                    ui.set_clip_rect(content);
+                    self.settings_ui(ui, id);
+                });
+            }
+            WindowKind::MaskPreview { source, target } => {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
+                    ui.set_clip_rect(content);
+                    self.mask_preview_ui(ui, id, source, target);
+                });
+            }
+        }
+        // Resize zones (TStar CustomMdiSubWindow::getResizeEdge: an 8 px margin on every
+        // edge + corners, minimum geometry 250x350, resize against the drag-start geometry).
+        if !w.maximized {
+            const MARGIN: f32 = 8.0;
+            let zones: [Rect; 4] = [
+                // top, bottom, left, right
+                Rect::from_min_max(outer.min, Pos2::new(outer.max.x, outer.min.y + MARGIN)),
+                Rect::from_min_max(Pos2::new(outer.min.x, outer.max.y - MARGIN), outer.max),
+                Rect::from_min_max(outer.min, Pos2::new(outer.min.x + MARGIN, outer.max.y)),
+                Rect::from_min_max(Pos2::new(outer.max.x - MARGIN, outer.min.y), outer.max),
+            ];
+            let zone_at = |pos: Pos2| zones.iter().enumerate().fold(0u8, |m, (idx, r)| if r.contains(pos) { m | (1 << idx) } else { m });
+            let mask = match self.resize_drag {
+                Some((rid, m, _)) if rid == id => m,
+                _ => ui.input(|i| i.pointer.hover_pos()).filter(|pos| outer.contains(*pos)).map(zone_at).unwrap_or(0),
+            };
+            let cursor = match mask {
+                1 | 2 => Some(egui::CursorIcon::ResizeVertical),
+                4 | 8 => Some(egui::CursorIcon::ResizeHorizontal),
+                5 | 10 => Some(egui::CursorIcon::ResizeNwSe),
+                6 | 9 => Some(egui::CursorIcon::ResizeNeSw),
+                _ => None,
+            };
+            if let Some(c) = cursor {
+                ui.ctx().set_cursor_icon(c);
+            }
+            if bg.drag_started() {
+                let m = ui.input(|i| i.pointer.interact_pos()).map(zone_at).unwrap_or(0);
+                let start = self.state.window(id).map(|w| w.rect).unwrap_or([0.0; 4]);
+                self.resize_drag = Some((id, m, start));
+            }
+            if bg.dragged() {
+                let d = bg.drag_delta();
+                self.apply_resize_drag(id, d);
+            }
+            if bg.drag_stopped() {
+                self.resize_drag = None;
+            }
+            // Painted size grip in the bottom-right corner (TStar draws it via the style).
+            for k in 0..3 {
+                let o = 3.0 + 3.0 * k as f32;
+                p.line_segment(
+                    [Pos2::new(outer.max.x - o, outer.max.y - 2.0), Pos2::new(outer.max.x - 2.0, outer.max.y - o)],
+                    Stroke::new(1.0, t.sub_border),
+                );
+            }
+        }
+    }
+
+    /// TStar `CustomMdiSubWindow::mouseMoveEvent`: resize the active window against the
+    /// drag-start geometry on the stored edge mask, enforcing the 250x350 minimum from both
+    /// sides (title drags over the top 8 px band also resize, as the recursive filter does).
+    fn apply_resize_drag(&mut self, id: u64, d: Vec2) {
+        let Some((rid, m, start)) = self.resize_drag else { return };
+        if rid != id || m == 0 {
+            return;
+        }
+        let mut r = start;
+        if m & 1 != 0 {
+            r[1] += d.y;
+            r[3] -= d.y;
+        }
+        if m & 2 != 0 {
+            r[3] += d.y;
+        }
+        if m & 4 != 0 {
+            r[0] += d.x;
+            r[2] -= d.x;
+        }
+        if m & 8 != 0 {
+            r[2] += d.x;
+        }
+        if r[2] < crate::mdi::MIN_WINDOW_WIDTH {
+            if m & 4 != 0 {
+                r[0] = start[0] + start[2] - crate::mdi::MIN_WINDOW_WIDTH;
+            }
+            r[2] = crate::mdi::MIN_WINDOW_WIDTH;
+        }
+        if r[3] < crate::mdi::MIN_WINDOW_HEIGHT {
+            if m & 1 != 0 {
+                r[1] = start[1] + start[3] - crate::mdi::MIN_WINDOW_HEIGHT;
+            }
+            r[3] = crate::mdi::MIN_WINDOW_HEIGHT;
+        }
+        if let Some(win) = self.state.window_mut(id) {
+            win.rect = r;
+        }
+    }
+
+    /// Left strip of image windows: NAME / LINK / ADAPT labels and the fit button.
+    fn image_strip(&mut self, ui: &mut egui::Ui, id: u64, strip: Rect) {
+        let t = PALETTE;
+        let p = ui.painter_at(strip);
+        let mut y = strip.min.y + 2.0;
+        for (label, linked) in
+            [("NAME", false), (if self.state.link_views { "LINKED" } else { "LINK" }, self.state.link_views), ("ADAPT", false)]
+        {
+            let galley = p.layout_no_wrap(label.to_string(), FontId::proportional(10.0), t.tab_text);
+            let h = galley.size().x + 10.0;
+            let r = Rect::from_min_size(Pos2::new(strip.min.x, y), Vec2::new(strip.width(), h));
+            p.rect_filled(
+                r.shrink2(Vec2::new(1.0, 1.0)),
+                CornerRadius::same(2),
+                if linked { t.strip_label_linked } else { t.strip_label_bg },
+            );
+            let gs = galley.size();
+            let pos = Pos2::new(r.center().x - gs.y / 2.0, r.center().y + gs.x / 2.0);
+            p.add(egui::epaint::TextShape::new(pos, galley, t.tab_text).with_angle(-std::f32::consts::FRAC_PI_2));
+            if label.starts_with("LINK") && ui.interact(r, egui::Id::unique(("link", id)), Sense::click()).clicked() {
+                self.state.link_views = !self.state.link_views;
+            }
+            y += h + 2.0;
+        }
+        // TStar left strip layout: NAME, LINK, ADAPT, then addStretch, then the fit button
+        // flush with the bottom of the strip (`leftLayout->addStretch(); addWidget(m_fitWindowBtn)`).
+        let fit = Rect::from_min_size(Pos2::new(strip.min.x, strip.max.y - strip.width()), Vec2::splat(strip.width()));
+        let fr = ui.interact(fit, egui::Id::unique(("fitbtn", id)), Sense::click());
+        if fr.hovered() {
+            p.rect_filled(fit, CornerRadius::same(4), t.tab_hover);
+        }
+        if let Some(tex) = self.icons.as_ref().and_then(|i| i.get("resize")) {
+            p.image(tex.id(), fit.shrink(2.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        if fr.on_hover_text("Resize the window so it matches the image at its current zoom level").clicked() {
+            if let Some(win) = self.state.window_mut(id) {
+                win.fit = true;
+                win.pan = [0.0, 0.0];
+            }
+        }
+    }
+
+    /// Preview image for `doc` from an open tool window with Preview checked. The existing
+    /// stretch tools preview over the MDI image; CLAHE uses the separate canvas in its dialog.
+    pub(crate) fn preview_for(&mut self, doc: u64) -> Option<(String, astrot_core::Image)> {
+        let tool = self.state.windows.iter().find_map(|w| match &w.kind {
+            WindowKind::Tool { command, target: Some(t), values, preview: true } if *t == doc && mdi_previewable(command) => {
+                Some((w.id, command.clone(), values.clone()))
+            }
+            _ => None,
+        })?;
+        self.tool_preview_for(tool.0, doc, &tool.1, &tool.2, false).0
+    }
+
+    /// Calculate/cache a tool-window preview. CLAHE processes the full source (like TStar's
+    /// `ClaheDialog::updatePreview`) and waits 200 ms after the last parameter change before
+    /// rerunning; the other tools retain their bounded 1024-pixel proxy preview.
+    pub(crate) fn tool_preview_for(
+        &mut self,
+        tool_id: u64,
+        doc: u64,
+        command: &str,
+        values: &serde_json::Value,
+        debounce: bool,
+    ) -> (Option<(String, astrot_core::Image)>, bool) {
+        use std::hash::{Hash, Hasher};
+
+        let Some(source_doc) = self.session.doc(doc) else { return (None, false) };
+        let (source, revision, document_mask) = (source_doc.image.clone(), source_doc.revision, source_doc.mask.clone());
+        let mask = if matches!(command, "clahe" | "ghs") { document_mask } else { None };
+        let mut mask_hasher = std::collections::hash_map::DefaultHasher::new();
+        if let Some(m) = &mask {
+            m.len().hash(&mut mask_hasher);
+            for v in m {
+                v.to_bits().hash(&mut mask_hasher);
+            }
+        }
+        let key = format!("{command}:{values}:rev={revision}:mask={:016x}", mask_hasher.finish());
+        if let Some((cached_key, image)) = self.preview_cache.get(&tool_id) {
+            if *cached_key == key {
+                return (Some((key, image.clone())), false);
+            }
+        }
+        if command == "clahe" && debounce {
+            let since = match self.preview_debounce.get(&tool_id) {
+                Some((pending_key, since)) if *pending_key == key => *since,
+                _ => {
+                    self.preview_debounce.insert(tool_id, (key.clone(), self.time));
+                    return (self.preview_cache.get(&tool_id).cloned(), true);
+                }
+            };
+            let delay = if self.preview_cache.contains_key(&tool_id) { 0.2 } else { 0.3 };
+            if self.time - since < delay {
+                return (self.preview_cache.get(&tool_id).cloned(), true);
+            }
+            self.preview_debounce.remove(&tool_id);
+        }
+        let (input, mask) = if command == "clahe" {
+            (source, mask)
+        } else {
+            let Some(proxy) = proxy_image(&source, 1024) else { return (None, false) };
+            let proxy_mask = if command == "ghs" {
+                match mask {
+                    Some(mask) => match proxy_mask(&mask, source.width(), source.height(), 1024) {
+                        Some(mask) => Some(mask),
+                        None => return (None, false),
+                    },
+                    None => None,
+                }
+            } else {
+                None
+            };
+            (proxy, proxy_mask)
+        };
+        // The text fields that stand for a list are split into the list the command expects.
+        let spec = self.session.engine.find(command);
+        let base = self.session.engine.dialog_defaults(command);
+        let values = match spec {
+            Some(spec) => crate::dialogs::normalize_lists(spec.params, base.as_ref(), values.clone()),
+            None => values.clone(),
+        };
+        let mut engine = astrot_engine::Engine::new();
+        engine.image = Some(input);
+        engine.mask = mask;
+        if engine.exec_json(command, &values).is_err() {
+            return (None, false);
+        }
+        let Some(out) = engine.image.take() else { return (None, false) };
+        self.preview_cache.insert(tool_id, (key.clone(), out.clone()));
+        (Some((key, out)), false)
+    }
+
+    fn ensure_texture(&mut self, ctx: &egui::Context, id: u64, doc: u64) -> Option<(egui::TextureId, [usize; 2])> {
+        let d = self.session.doc(doc)?;
+        let full = [d.image.width(), d.image.height()];
+        let rev = d.revision;
+        let preview = self.preview_for(doc);
+        let opt = DisplayOptions { max_width: MAX_VIEW_SIDE, max_height: MAX_VIEW_SIDE, ..self.state.display };
+        let key = format!("{doc}:{rev}:{opt:?}:{}", preview.as_ref().map(|p| p.0.as_str()).unwrap_or(""));
+        if let Some(vt) = self.textures.get(&id) {
+            if vt.key == key {
+                return Some((vt.tex.id(), full));
+            }
+        }
+        let d = self.session.doc(doc)?;
+        let lut = d.preview_lut;
+        let src = preview.as_ref().map(|p| &p.1).unwrap_or(&d.image);
+        let mut disp = astrot_stretch::display::render(src, &opt);
+        if disp.width == 0 || disp.height == 0 {
+            return None;
+        }
+        // TStar `setPreviewLUT`: per-window display LUT applied after the stretch.
+        if let Some(l) = &lut {
+            crate::app::apply_preview_lut(&mut disp.rgba, l);
+        }
+        let img = egui::ColorImage::from_rgba_unmultiplied([disp.width, disp.height], &disp.rgba);
+        let tex = ctx.load_texture(format!("view:{id}"), img, egui::TextureOptions::LINEAR);
+        let tid = tex.id();
+        self.textures.insert(id, ViewTex { key, tex, image_size: full });
+        Some((tid, full))
+    }
+
+    fn image_content(&mut self, ui: &mut egui::Ui, id: u64, doc: u64, content: Rect) {
+        let t = PALETTE;
+        let strip = Rect::from_min_size(content.min, Vec2::new(t.sub_strip_width, content.height()));
+        self.image_strip(ui, id, strip);
+        let area = Rect::from_min_max(Pos2::new(strip.max.x + 2.0, content.min.y + 2.0), content.max);
+        let ctx = ui.ctx().clone();
+        let Some((tex, [iw, ih])) = self.ensure_texture(&ctx, id, doc) else { return };
+        let zoom = {
+            let fitz = (area.width() / iw.max(1) as f32).min(area.height() / ih.max(1) as f32);
+            match self.state.window(id) {
+                Some(w) if !w.fit => w.zoom,
+                _ => fitz,
+            }
+        };
+        let pan = self.state.window(id).map(|w| w.pan).unwrap_or([0.0, 0.0]);
+        let size = Vec2::new(iw as f32 * zoom, ih as f32 * zoom);
+        let center = area.center() - Vec2::new(pan[0] * zoom, pan[1] * zoom);
+        let img_rect = Rect::from_center_size(center, size);
+        let p = ui.painter_at(area);
+        p.image(tex, img_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        // TStar magnifier (`display/hide_magnifier`): while the pointer is over the image, a
+        // loupe shows the pixels around it at four times the current zoom.
+        if !self.settings.hide_magnifier
+            && let Some(cursor) = ui.ctx().pointer_hover_pos()
+            && area.contains(cursor)
+            && img_rect.contains(cursor)
+        {
+            const LENS: f32 = 120.0;
+            const MAGNIFICATION: f32 = 4.0;
+            let half_u = (LENS * 0.5) / (img_rect.width() * MAGNIFICATION);
+            let half_v = (LENS * 0.5) / (img_rect.height() * MAGNIFICATION);
+            let u = (cursor.x - img_rect.min.x) / img_rect.width();
+            let v = (cursor.y - img_rect.min.y) / img_rect.height();
+            let uv = Rect::from_min_max(
+                Pos2::new((u - half_u).clamp(0.0, 1.0), (v - half_v).clamp(0.0, 1.0)),
+                Pos2::new((u + half_u).clamp(0.0, 1.0), (v + half_v).clamp(0.0, 1.0)),
+            );
+            let mut lens = Rect::from_min_size(cursor + Vec2::new(18.0, 18.0), Vec2::splat(LENS));
+            if lens.max.x > area.max.x {
+                lens = lens.translate(Vec2::new(area.max.x - lens.max.x, 0.0));
+            }
+            if lens.max.y > area.max.y {
+                lens = lens.translate(Vec2::new(0.0, area.max.y - lens.max.y));
+            }
+            p.image(tex, lens, uv, Color32::WHITE);
+            p.rect_stroke(lens, CornerRadius::ZERO, Stroke::new(1.0, t.sub_border_active), StrokeKind::Inside);
+        }
+        if self.star_overlay_doc == Some(doc) {
+            for star in &self.star_overlays {
+                let mark = crate::snapshot::StarMark {
+                    center: (img_rect.min.x + star.x as f32 * zoom, img_rect.min.y + star.y as f32 * zoom),
+                    radius_x: (star.fwhmx * 2.0) as f32 * zoom,
+                    radius_y: (star.fwhmy * 2.0) as f32 * zoom,
+                    angle_deg: star.angle_deg as f32,
+                    saturated: star.saturated,
+                };
+                let Some(points) = crate::snapshot::star_ellipse_vertices(mark) else { continue };
+                let color = if star.saturated {
+                    Color32::from_rgba_unmultiplied(191, 56, 255, 230)
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 102, 0, 230)
+                };
+                let stroke = Stroke::new(if star.saturated { 3.0 } else { 1.5 }, color);
+                for segment in points.windows(2) {
+                    p.line_segment([Pos2::new(segment[0].0, segment[0].1), Pos2::new(segment[1].0, segment[1].1)], stroke);
+                }
+            }
+        }
+        if self.wcs_grid_visible {
+            if let Some(wcs) = self.session.doc(doc).and_then(|image| astrot_core::wcs::Wcs::from_meta(&image.image.meta)) {
+                if let Some(geometry) = crate::snapshot::wcs_grid_geometry(&wcs, iw, ih, 1) {
+                    crate::snapshot::paint_wcs_grid(&p, img_rect, zoom, &geometry);
+                }
+            }
+        }
+        if self.annotation_doc == Some(doc) {
+            let color = Color32::from_rgba_unmultiplied(128, 255, 77, 230);
+            let stroke = Stroke::new(1.0, color);
+            let wcs = self.session.doc(doc).and_then(|d| astrot_core::wcs::Wcs::from_meta(&d.image.meta));
+            for annotation in &self.session.engine.annotations {
+                let Some((x, y)) = annotation.position else { continue };
+                if !x.is_finite() || !y.is_finite() {
+                    continue;
+                }
+                let center = img_rect.min + Vec2::new(x as f32 * zoom, y as f32 * zoom);
+                let radius = crate::snapshot::annotation_radius_px(annotation, wcs.as_ref()).map(|r| r * zoom).filter(|r| r.is_finite());
+                let mut label = center + Vec2::new(5.0, -5.0);
+                if let Some((x, y)) = annotation.end_position {
+                    if x.is_finite() && y.is_finite() {
+                        let end = img_rect.min + Vec2::new(x as f32 * zoom, y as f32 * zoom);
+                        p.line_segment([center, end], stroke);
+                    }
+                } else if !crate::snapshot::annotation_label_only(annotation, radius) {
+                    if let Some(radius) = radius.filter(|r| *r > 5.0) {
+                        p.circle_stroke(center, radius, stroke);
+                        let direction = Vec2::new(2.0_f32.sqrt() * 0.5, -2.0_f32.sqrt() * 0.5);
+                        let from = center + direction * radius;
+                        label = center + direction * (radius * 1.3);
+                        p.line_segment([from, label], stroke);
+                    } else {
+                        for (a, b) in [
+                            (center + Vec2::new(0.0, -15.0), center + Vec2::new(0.0, -5.0)),
+                            (center + Vec2::new(0.0, 5.0), center + Vec2::new(0.0, 15.0)),
+                            (center + Vec2::new(-15.0, 0.0), center + Vec2::new(-5.0, 0.0)),
+                            (center + Vec2::new(5.0, 0.0), center + Vec2::new(15.0, 0.0)),
+                        ] {
+                            p.line_segment([a, b], stroke);
+                        }
+                    }
+                }
+                if !annotation.name.is_empty() {
+                    p.text(label, Align2::LEFT_BOTTOM, &annotation.name, FontId::proportional(18.0), color);
+                }
+            }
+        }
+        if self.tilt_overlay_doc == Some(doc) {
+            if let Some(tilt) = self.tilt_overlay {
+                let metrics = crate::snapshot::TiltMetrics { quadrants: tilt.quadrants, centre_fwhm: tilt.centre_fwhm };
+                if let Some(geometry) = crate::snapshot::tilt_overlay_geometry(iw, ih, metrics) {
+                    let points = geometry.points.map(|(x, y)| img_rect.min + Vec2::new(x * zoom, y * zoom));
+                    let centre = img_rect.min + Vec2::new(geometry.centre.0 * zoom, geometry.centre.1 * zoom);
+                    let color = Color32::from_rgb(255, 204, 179);
+                    let stroke = Stroke::new(2.0, color);
+                    for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 1), (3, 0), (0, 2)] {
+                        p.line_segment([Pos2::new(points[a].x, points[a].y), Pos2::new(points[b].x, points[b].y)], stroke);
+                    }
+                    let labels = [
+                        (points[0], Align2::CENTER_BOTTOM),
+                        (points[1], Align2::CENTER_BOTTOM),
+                        (points[2], Align2::CENTER_TOP),
+                        (points[3], Align2::CENTER_TOP),
+                    ];
+                    for (value, (point, alignment)) in geometry.labels[..4].iter().zip(labels) {
+                        let offset = if alignment == Align2::CENTER_BOTTOM { Vec2::new(0.0, -20.0) } else { Vec2::new(0.0, 20.0) };
+                        p.text(point + offset, alignment, format!("{value:.2}"), FontId::proportional(20.0), color);
+                    }
+                    p.text(
+                        centre + Vec2::new(0.0, 20.0),
+                        Align2::CENTER_TOP,
+                        format!("{:.2}", geometry.labels[4]),
+                        FontId::proportional(20.0),
+                        color,
+                    );
+                }
+            }
+        }
+        if self.session.engine.disto {
+            if let Some(wcs) = self.session.doc(doc).and_then(|d| astrot_core::wcs::Wcs::from_meta(&d.image.meta)) {
+                let color = Color32::from_rgb(204, 0, 0);
+                let radius = if zoom < 1.0 { 3.0 * zoom } else { 3.0 };
+                let stroke = Stroke::new(3.0, color);
+                if let Some(image) = self.session.doc(doc) {
+                    for (start, end) in crate::snapshot::wcs_distortion_vectors(&wcs, image.image.width(), image.image.height()) {
+                        let a = img_rect.min + Vec2::new(start.0 * zoom, start.1 * zoom);
+                        let b = img_rect.min + Vec2::new(end.0 * zoom, end.1 * zoom);
+                        p.circle_filled(a, radius, color);
+                        p.line_segment([a, b], stroke);
+                    }
+                }
+            }
+        }
+        self.note_rect(&format!("window.{id}.image"), img_rect);
+        let resp = ui.interact(area, egui::Id::unique(("view", id)), Sense::click_and_drag());
+        if resp.clicked() || resp.drag_started() {
+            self.state.activate(id);
+        }
+        if resp.dragged() {
+            let d = resp.drag_delta();
+            if let Some(w) = self.state.window_mut(id) {
+                if w.fit {
+                    w.zoom = zoom;
+                    w.fit = false;
+                }
+                w.pan[0] -= d.x / zoom;
+                w.pan[1] -= d.y / zoom;
+            }
+        }
+        if let Some(pos) = resp.hover_pos() {
+            let scroll: f32 = ui.input(|i| {
+                i.raw.events.iter().filter_map(|e| if let egui::Event::MouseWheel { delta, .. } = e { Some(delta.y) } else { None }).sum()
+            });
+            if scroll != 0.0 {
+                let factor = if scroll > 0.0 { 1.25 } else { 1.0 / 1.25 };
+                let nz = (zoom * factor).clamp(0.01, 64.0);
+                // keep the image point under the cursor fixed
+                let img_pt = (pos - center) / zoom;
+                if let Some(w) = self.state.window_mut(id) {
+                    w.fit = false;
+                    w.zoom = nz;
+                    let new_center = pos - img_pt * nz;
+                    let off = area.center() - new_center;
+                    w.pan = [off.x / nz, off.y / nz];
+                }
+            }
+            let ix = ((pos.x - img_rect.min.x) / zoom).floor();
+            let iy = ((pos.y - img_rect.min.y) / zoom).floor();
+            if ix >= 0.0 && iy >= 0.0 && (ix as usize) < iw && (iy as usize) < ih {
+                let (x, y) = (ix as usize, iy as usize);
+                if let Some(d) = self.session.doc(doc) {
+                    let img = &d.image;
+                    self.state.pixel_info = if img.channels() == 3 {
+                        let v = |c| img.get(x, y, c).unwrap_or(0.0);
+                        format!("x:{x} y:{y}  R:{:.4} G:{:.4} B:{:.4}", v(0), v(1), v(2))
+                    } else {
+                        format!("x:{x} y:{y}  K:{:.4}", img.get(x, y, 0).unwrap_or(0.0))
+                    };
+                }
+            }
+        } else if self.state.active == Some(id) {
+            self.state.pixel_info.clear();
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxy_keeps_aspect_and_bounds() {
+        let img = astrot_core::Image::filled(3000, 1000, 3, 0.5).unwrap();
+        let p = proxy_image(&img, 1024).unwrap();
+        assert!(p.width() <= 1024 && p.height() <= 1024);
+        assert_eq!(p.width(), 1000);
+        assert_eq!(p.channels(), 3);
+    }
+
+    #[test]
+    fn proxy_mask_uses_the_image_proxy_sampling_grid() {
+        let mask: Vec<f32> = (0..32).map(|value| value as f32).collect();
+        assert_eq!(proxy_mask(&mask, 8, 4, 3).unwrap(), [0.0, 3.0]);
+        assert_eq!(proxy_mask(&mask, 8, 4, 8).unwrap(), mask);
+        assert!(proxy_mask(&mask[..31], 8, 4, 3).is_none());
+        assert!(proxy_mask(&mask, 8, 4, 0).is_none());
+    }
+
+    #[test]
+    fn ghs_live_preview_uses_the_target_document_mask() {
+        let mut app = AstroTApp::new().without_splash();
+        let image = astrot_core::Image::from_planar(1, 1, 3, vec![0.25, 0.55, 0.82]).unwrap();
+        let doc = app.session.add_image("ghs_mask_preview.fit", image.clone(), None);
+        app.session.docs.iter_mut().find(|document| document.id == doc).unwrap().mask = Some(vec![0.35]);
+        let image_window = app.show_doc(doc);
+        app.state.activate(image_window);
+        let tool = app.open_tool("ghs").unwrap();
+        let values = match &app.state.window(tool).unwrap().kind {
+            WindowKind::Tool { values, preview, .. } => {
+                assert!(*preview, "the window opens GHS with live preview enabled");
+                values.clone()
+            }
+            _ => unreachable!(),
+        };
+        let (preview, pending) = app.tool_preview_for(tool, doc, "ghs", &values, false);
+        assert!(!pending);
+        let preview = preview.expect("GHS preview should succeed with a same-sized target mask").1;
+
+        let mut expected = astrot_engine::Engine::new();
+        expected.image = Some(image.clone());
+        expected.mask = Some(vec![0.35]);
+        expected.exec_json("ghs", &values).unwrap();
+        assert_eq!(preview.data(), expected.image.as_ref().unwrap().data());
+        assert_eq!(app.session.doc(doc).unwrap().image.data(), image.data(), "preview leaves the source unchanged");
+    }
+
+    #[test]
+    fn mdi_frame_renders_findstar_and_sensor_tilt_layers() {
+        let mut app = AstroTApp::new().without_splash();
+        let mut image = astrot_core::Image::filled(64, 64, 1, 0.1).unwrap();
+        for (key, value) in [
+            ("CRVAL1", 10.0),
+            ("CRVAL2", 20.0),
+            ("CRPIX1", 32.0),
+            ("CRPIX2", 32.0),
+            ("CD1_1", -1.0 / 3600.0),
+            ("CD1_2", 0.0),
+            ("CD2_1", 0.0),
+            ("CD2_2", 1.0 / 3600.0),
+            ("A_2_0", 1e-3),
+            ("B_0_2", 1e-3),
+        ] {
+            image.meta.set(key, astrot_core::CardValue::Real(value), "MDI overlay test");
+        }
+        let doc = app.session.add_image("mdi_overlay_test.fit", image, None);
+        let window = app.show_doc(doc);
+        app.state.activate(window);
+        app.star_overlay_doc = Some(doc);
+        app.star_overlays = vec![
+            crate::app::StarOverlay { x: 28.0, y: 32.0, fwhmx: 2.0, fwhmy: 1.2, angle_deg: 25.0, saturated: false },
+            crate::app::StarOverlay { x: 40.0, y: 32.0, fwhmx: 2.0, fwhmy: 1.2, angle_deg: -25.0, saturated: true },
+        ];
+        app.tilt_overlay_doc = Some(doc);
+        app.tilt_overlay = Some(crate::app::TiltOverlay { quadrants: [1.1, 1.2, 1.3, 1.4], centre_fwhm: 1.25 });
+        app.ui_action(crate::menus::UiAction::ToggleWcsGrid).expect("the View action enables MDI WCS grid and compass");
+        app.exec_console_line("disto").expect("the actual command enables MDI distortion markers");
+
+        let mut host = crate::snapshot::Headless::new(1000.0, 700.0, 1.0);
+        let frame = host.snapshot(&mut app, 3);
+        let orange = frame.data.chunks_exact(4).filter(|pixel| pixel[0] > 180 && pixel[1] < 150 && pixel[2] < 80).count();
+        let violet = frame.data.chunks_exact(4).filter(|pixel| pixel[0] > 100 && pixel[2] > 180 && pixel[1] < 100).count();
+        let peach = frame
+            .data
+            .chunks_exact(4)
+            .filter(|pixel| u16::from(pixel[0]) > u16::from(pixel[1]) + 20 && pixel[1] > pixel[2] && pixel[2] > 80)
+            .count();
+        let red = frame
+            .data
+            .chunks_exact(4)
+            .filter(|pixel| {
+                pixel[0] > 80 && u16::from(pixel[0]) > u16::from(pixel[1]) + 30 && u16::from(pixel[0]) > u16::from(pixel[2]) + 30
+            })
+            .count();
+        let blue = frame
+            .data
+            .chunks_exact(4)
+            .filter(|pixel| {
+                pixel[2] > 80 && u16::from(pixel[2]) > u16::from(pixel[0]) + 30 && u16::from(pixel[2]) > u16::from(pixel[1]) + 30
+            })
+            .count();
+        assert!(orange > 10, "the MDI frame paints the findstar outline: {orange}");
+        assert!(violet > 20, "the MDI frame distinguishes saturated stars: {violet}");
+        assert!(peach > 30, "the MDI frame paints the sensor-tilt diagnostic: {peach}");
+        assert!(red > 100, "the MDI frame paints the WCS distortion layer activated through `disto`: {red}");
+        assert!(blue > 20, "the MDI frame also paints the right-ascension grid: {blue}");
+    }
+}

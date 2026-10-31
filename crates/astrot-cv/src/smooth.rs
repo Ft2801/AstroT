@@ -1,0 +1,697 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// Prominent Notice of Modification and Original Copyright
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from Siril
+// (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
+// Richard, Vincent Hourdin and the Siril contributors (team free-astro),
+// licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
+// in 2026.
+//
+// This file reproduces selected filter behaviour of OpenCV 4.5.3 and 4.11.0 (hosted at
+// https://github.com/opencv/opencv), which is licensed under Apache-2.0: GaussianBlur, medianBlur
+// and the CPU CV_32F bilateralFilter. Original copyright (C) 2000-2021 Intel Corporation,
+// NVIDIA Corporation, Itseez Inc. and contributors.
+// -----------------------------------------------------------------------------
+
+pub fn gaussian_kernel(n: usize, sigma: f64) -> Vec<f32> {
+    kernel_f64(n, sigma).iter().map(|v| *v as f32).collect()
+}
+
+/// The taps in double precision, before they are rounded to the type the filter wants.
+fn kernel_f64(n: usize, sigma: f64) -> Vec<f64> {
+    assert!(n > 0);
+    if sigma <= 0.0 {
+        // `getGaussianKernelBitExact` answers a non-positive sigma with the binomial kernels,
+        // rounded to the exact binary fractions the source lists.
+        let exact: &[f64] = match n {
+            1 => &[1.0],
+            3 => &[0.25, 0.5, 0.25],
+            5 => &[0.0625, 0.25, 0.375, 0.25, 0.0625],
+            7 => &[0.03125, 0.109375, 0.21875, 0.28125, 0.21875, 0.109375, 0.03125],
+            9 => &[
+                4.0 / 256.0,
+                13.0 / 256.0,
+                30.0 / 256.0,
+                51.0 / 256.0,
+                60.0 / 256.0,
+                51.0 / 256.0,
+                30.0 / 256.0,
+                13.0 / 256.0,
+                4.0 / 256.0,
+            ],
+            _ => &[],
+        };
+        if !exact.is_empty() {
+            return exact.to_vec();
+        }
+    }
+    let sigma_x = if sigma > 0.0 { sigma } else { n as f64 * 0.15 + 0.35 };
+    let scale2x = -0.125 / (sigma_x * sigma_x);
+    let half = (n - 1) / 2;
+
+    let mut values = Vec::with_capacity(half + 1);
+    let mut sum = 0.0_f64;
+    let mut x = 1 - n as i64;
+    for _ in 0..half {
+        let t = ((x * x) as f64 * scale2x).exp();
+        values.push(t);
+        sum += t;
+        x += 2;
+    }
+    sum = sum * 2.0 + 1.0;
+
+    let mul = 1.0 / sum;
+    let mut k = vec![0.0_f64; n];
+    for (i, t) in values.iter().enumerate() {
+        let v = t * mul;
+        k[i] = v;
+        k[n - 1 - i] = v;
+    }
+    k[half] = mul;
+    k
+}
+
+/// The taps a 16-bit image is blurred with (`ufixedpoint32`, sixteen fractional bits). OpenCV
+/// rounds them one at a time, carries the rounding error over to the next tap and sets the centre
+/// to whatever is left, so that the taps add up to exactly one (`getGaussianKernelFixedPoint_ED`).
+pub fn gaussian_kernel_fixed(n: usize, sigma: f64) -> Vec<u32> {
+    let k = kernel_f64(n, sigma);
+    let (half, scale) = (n / 2, 65_536.0_f64);
+    let (mut out, mut err, mut sum) = (vec![0_u32; n], 0.0_f64, 0_i64);
+    for i in 0..half {
+        let adj = k[i] * scale + err;
+        let v = adj.round_ties_even() as i64;
+        err = adj - v as f64;
+        out[i] = v as u32;
+        out[n - 1 - i] = v as u32;
+        sum += v;
+    }
+    out[half] = (65_536 - 2 * sum) as u32;
+    out
+}
+
+/// The kernel size OpenCV derives from sigma: `cvRound(sigma * 4 * 2 + 1) | 1` for every depth
+/// but `CV_8U`, which uses 3 instead of 4. `cvRound` rounds halves to even.
+pub fn kernel_size(sigma: f64, eight_bit: bool) -> usize {
+    let span = if eight_bit { 3.0 } else { 4.0 };
+    let n = (sigma * span * 2.0 + 1.0).round_ties_even();
+    (n as i64 | 1).max(1) as usize
+}
+
+/// `borderInterpolate(p, len, BORDER_REFLECT_101)`, OpenCV's default border: the edge pixel is
+/// the mirror, so the sample before it is the second pixel, not the first.
+pub(crate) fn reflect101(p: i64, len: usize) -> usize {
+    let len = len as i64;
+    let mut p = p;
+    if p >= 0 && p < len {
+        return p as usize;
+    }
+    if len == 1 {
+        return 0;
+    }
+    loop {
+        p = if p < 0 { -p } else { 2 * len - 2 - p };
+        if p >= 0 && p < len {
+            return p as usize;
+        }
+    }
+}
+
+/// The same blur with the size of the kernel decided by the caller instead of by sigma. the engine
+/// asks for its difference of Gaussians with an explicit size, `2 * round(3 * sigma) + 1`, which
+/// is narrower than the one OpenCV would derive for a `CV_32F` image.
+pub fn gaussian_blur_32f_ksize(src: &[f32], dst: &mut [f32], width: usize, height: usize, ksize: usize, sigma: f64) {
+    assert_eq!(src.len(), width * height);
+    assert_eq!(dst.len(), width * height);
+    let k = gaussian_kernel(ksize.max(1) | 1, sigma);
+    let mut buf = vec![0.0_f32; src.len()];
+    row_pass(src, &mut buf, width, height, &k, 1, 0);
+    column_pass(&buf, dst, width, height, &k);
+}
+
+/// `cv::medianBlur` over one `CV_32F` plane. The border repeats the nearest edge sample, and a
+/// channel is filtered independently of its neighbours as in OpenCV's CPU implementation.
+pub fn median_blur_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, ksize: usize) {
+    assert_eq!(src.len(), width * height);
+    assert_eq!(dst.len(), width * height);
+    assert!(ksize > 0 && ksize % 2 == 1);
+    if src.is_empty() {
+        return;
+    }
+    if ksize == 1 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let radius = (ksize / 2) as isize;
+    let mut window = Vec::with_capacity(ksize * ksize);
+    for y in 0..height {
+        for x in 0..width {
+            window.clear();
+            for dy in -radius..=radius {
+                let yy = (y as isize + dy).clamp(0, height as isize - 1) as usize;
+                for dx in -radius..=radius {
+                    let xx = (x as isize + dx).clamp(0, width as isize - 1) as usize;
+                    window.push(src[yy * width + xx]);
+                }
+            }
+            window.sort_by(f32::total_cmp);
+            dst[y * width + x] = window[window.len() / 2];
+        }
+    }
+}
+
+/// `cv::bilateralFilter` over one `CV_32F` plane, the edge preserving smoothing the Clarity
+/// stage of the engine stands on: over a disc of the given diameter around every pixel, each sample
+/// is weighted by how far it lies in space and, through a table of exponentials indexed by the
+/// distance of the values, by how close it is to the one being replaced. The centre sample is
+/// left out of the sum and added back with a weight of one, and the border of the image is the
+/// mirror OpenCV makes of it.
+pub fn bilateral_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, d: usize, sigma_color: f64, sigma_space: f64) {
+    assert_eq!(src.len(), width * height);
+    assert_eq!(dst.len(), width * height);
+    let mut min_v = f32::INFINITY;
+    let mut max_v = f32::NEG_INFINITY;
+    for &v in src {
+        min_v = min_v.min(v);
+        max_v = max_v.max(v);
+    }
+    if (f64::from(max_v) - f64::from(min_v)).abs() < f64::from(f32::EPSILON) {
+        dst.copy_from_slice(src);
+        return;
+    }
+    // A sigma of exactly zero makes the filter the identity: the table exponential of the
+    // reference library has reached zero everywhere (cv 4.12 behaves this way; earlier notes
+    // claiming a clamp to one were wrong).
+    if sigma_color == 0.0 || sigma_space == 0.0 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let gauss_color_coeff = (-0.5 / (sigma_color * sigma_color)) as f32;
+    let gauss_space_coeff = -0.5 / (sigma_space * sigma_space);
+    let radius = if d == 0 { (sigma_space * 1.5).round() as i64 } else { (d / 2) as i64 };
+    // The table is indexed by the distance in values scaled to four thousand and ninety six
+    // bins over the whole range of the image, and read with a straight interpolation between
+    // the two bins it falls between.
+    let len = (f64::from(max_v) - f64::from(min_v)) as f32;
+    let bins = 4096usize;
+    let scale_index = bins as f32 / len;
+    let mut exp_lut = vec![0.0_f32; bins + 2];
+    for (i, slot) in exp_lut.iter_mut().enumerate() {
+        let val = i as f32 / scale_index;
+        *slot = (val * val * gauss_color_coeff).exp();
+    }
+    let (mut space_w, mut offs): (Vec<f32>, Vec<(i64, i64)>) = (Vec::new(), Vec::new());
+    for i in -radius..=radius {
+        for j in -radius..=radius {
+            let r = ((i * i + j * j) as f64).sqrt();
+            if r > radius as f64 || (i == 0 && j == 0) {
+                continue;
+            }
+            space_w.push((r * r * gauss_space_coeff).exp() as f32);
+            offs.push((i, j));
+        }
+    }
+    for y in 0..height {
+        for x in 0..width {
+            let centre = src[y * width + x];
+            let (mut sum, mut wsum) = (0.0_f32, 0.0_f32);
+            for (k, &(i, j)) in offs.iter().enumerate() {
+                let yy = reflect101(y as i64 + i, height);
+                let xx = reflect101(x as i64 + j, width);
+                let v = src[yy * width + xx];
+                let alpha = (v - centre).abs() * scale_index;
+                let idx = (alpha as i32).min(bins as i32) as usize;
+                let frac = alpha - idx as f32;
+                let weight = space_w[k] * exp_lut[idx + 1].mul_add(frac, exp_lut[idx] * (1.0 - frac));
+                sum = v.mul_add(weight, sum);
+                wsum += weight;
+            }
+            dst[y * width + x] = (sum + centre) / (wsum + 1.0);
+        }
+    }
+}
+
+/// OpenCV's CPU `CV_32F` bilateral filter for interleaved one- or three-channel data. Three-channel
+/// images use the source's L1 colour distance; the image border is `BORDER_REFLECT_101`.
+#[allow(clippy::too_many_arguments)]
+pub fn bilateral_32f_interleaved(
+    src: &[f32],
+    dst: &mut [f32],
+    width: usize,
+    height: usize,
+    channels: usize,
+    d: usize,
+    sigma_color: f64,
+    sigma_space: f64,
+) {
+    assert!(channels == 1 || channels == 3);
+    assert_eq!(src.len(), width * height * channels);
+    assert_eq!(dst.len(), src.len());
+    if src.is_empty() {
+        return;
+    }
+    let mut min_v = f32::INFINITY;
+    let mut max_v = f32::NEG_INFINITY;
+    for &v in src {
+        min_v = min_v.min(v);
+        max_v = max_v.max(v);
+    }
+    if (f64::from(max_v) - f64::from(min_v)).abs() < f64::from(f32::EPSILON) {
+        dst.copy_from_slice(src);
+        return;
+    }
+
+    // A sigma of exactly zero makes the filter the identity (cv 4.12 measured behaviour:
+    // `cv2.bilateralFilter(x, d, 0, 0)` returns `x`; if either sigma is zero every spatial or
+    // colour weight vanishes). A tolerance of zero of the engine frequency separation reaches it.
+    if sigma_color == 0.0 || sigma_space == 0.0 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let gauss_color_coeff = -0.5 / (sigma_color * sigma_color);
+    let gauss_space_coeff = -0.5 / (sigma_space * sigma_space);
+    let radius = if d == 0 { (sigma_space * 1.5).round_ties_even() as i64 } else { (d / 2) as i64 }.max(1);
+    let bins = 4096 * channels;
+    let len = ((f64::from(max_v) - f64::from(min_v)) as f32) * channels as f32;
+    let scale_index = bins as f32 / len;
+    let mut exp_lut = vec![0.0_f32; bins + 2];
+    for (i, slot) in exp_lut.iter_mut().enumerate() {
+        let val = i as f32 / scale_index;
+        *slot = (f64::from(val) * f64::from(val) * gauss_color_coeff).exp() as f32;
+    }
+
+    let (mut space_w, mut offsets): (Vec<f32>, Vec<(i64, i64)>) = (Vec::new(), Vec::new());
+    for dy in -radius..=radius {
+        for dx in -radius..=radius {
+            let r = ((dy * dy + dx * dx) as f64).sqrt();
+            if r > radius as f64 || (dy == 0 && dx == 0) {
+                continue;
+            }
+            space_w.push((r * r * gauss_space_coeff).exp() as f32);
+            offsets.push((dy, dx));
+        }
+    }
+
+    for y in 0..height {
+        for x in 0..width {
+            let base = (y * width + x) * channels;
+            let mut sum = [0.0_f32; 3];
+            let mut wsum = 0.0_f32;
+            for (k, &(dy, dx)) in offsets.iter().enumerate() {
+                let yy = reflect101(y as i64 + dy, height);
+                let xx = reflect101(x as i64 + dx, width);
+                let neighbour = (yy * width + xx) * channels;
+                let alpha = if channels == 1 {
+                    (src[neighbour] - src[base]).abs() * scale_index
+                } else {
+                    // The upstream worker swaps RGB to BGR before calling OpenCV. Preserve that
+                    // addition order while keeping AstroT's planes in RGB order.
+                    let blue = (src[neighbour + 2] - src[base + 2]).abs();
+                    let green = (src[neighbour + 1] - src[base + 1]).abs();
+                    let red = (src[neighbour] - src[base]).abs();
+                    ((blue + green) + red) * scale_index
+                };
+                let idx = (alpha.floor() as usize).min(bins);
+                let frac = alpha - idx as f32;
+                // `expLUT[idx] + alpha * (expLUT[idx + 1] - expLUT[idx])`, as the invoker
+                // interpolates it.
+                let color_w = exp_lut[idx] + frac * (exp_lut[idx + 1] - exp_lut[idx]);
+                let weight = space_w[k] * color_w;
+                for c in 0..channels {
+                    sum[c] = src[neighbour + c].mul_add(weight, sum[c]);
+                }
+                wsum += weight;
+            }
+            for c in 0..channels {
+                dst[base + c] = (sum[c] + src[base + c]) / (wsum + 1.0);
+            }
+        }
+    }
+}
+
+/// One separable pass over the columns of `buf` and one over the rows of `src`, `CV_32F` in and
+/// `CV_32F` out, exactly as the filter engine of OpenCV chains them.
+pub fn gaussian_blur_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, sigma: f64) {
+    assert_eq!(src.len(), width * height);
+    assert_eq!(dst.len(), width * height);
+    // A single row or a single column drops that dimension out of the blur: OpenCV asks for a
+    // kernel of one tap there, so the two kernels only agree when the image is square.
+    let mut kw = kernel_size(sigma, false);
+    let mut kh = kw;
+    if width == 1 {
+        kw = 1;
+    }
+    if height == 1 {
+        kh = 1;
+    }
+    if kw == 1 && kh == 1 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let kx = gaussian_kernel(kw, sigma);
+    let mut buf = vec![0.0_f32; src.len()];
+    row_pass(src, &mut buf, width, height, &kx, 1, 0);
+    if kh == kw {
+        column_pass(&buf, dst, width, height, &kx);
+    } else {
+        column_pass(&buf, dst, width, height, &gaussian_kernel(kh, sigma));
+    }
+}
+
+/// The row half of [`gaussian_blur_32f`] on its own, for one plane of an interleaved image. The
+/// channel matters: the scalar tail at the end of a row covers the last samples of the row, so a
+/// plane of an RGB image reaches it at a different pixel than a mono one.
+pub fn gaussian_row_pass_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, channels: usize, channel: usize, sigma: f64) {
+    let kw = if width == 1 { 1 } else { kernel_size(sigma, false) };
+    let k = gaussian_kernel(kw, sigma);
+    row_pass(src, dst, width, height, &k, channels, channel);
+}
+
+/// The column half for one plane, used to compare a single separable pass with OpenCV.
+/// The row half for one plane, used to compare a single separable pass with OpenCV.
+pub fn gaussian_row_pass_plane(src: &[f32], dst: &mut [f32], width: usize, channels: usize, channel: usize, sigma: f64) {
+    let kw = if width == 1 { 1 } else { kernel_size(sigma, false) };
+    let k = gaussian_kernel(kw, sigma);
+    row_pass(src, dst, width, 1, &k, channels, channel);
+}
+
+/// [`gaussian_blur_32f`] applied to one plane of an interleaved image. The channel matters: the
+/// scalar tail at the end of a row is a handful of samples of the row, not of the plane, so a
+/// plane of an RGB image belongs to the tail at a different pixel than a mono one.
+pub fn gaussian_blur_plane_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, channels: usize, channel: usize, sigma: f64) {
+    let mut kw = kernel_size(sigma, false);
+    let mut kh = kw;
+    if width == 1 {
+        kw = 1;
+    }
+    if height == 1 {
+        kh = 1;
+    }
+    if kw == 1 && kh == 1 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let kx = gaussian_kernel(kw, sigma);
+    let mut buf = vec![0.0_f32; src.len()];
+    row_pass(src, &mut buf, width, height, &kx, channels, channel);
+    if kh == kw {
+        column_pass(&buf, dst, width, height, &kx);
+    } else {
+        column_pass(&buf, dst, width, height, &gaussian_kernel(kh, sigma));
+    }
+}
+
+/// The column half of [`gaussian_blur_32f`] on its own.
+pub fn gaussian_col_pass_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, sigma: f64) {
+    let kh = if height == 1 { 1 } else { kernel_size(sigma, false) };
+    let k = gaussian_kernel(kh, sigma);
+    column_pass(src, dst, width, height, &k);
+}
+
+/// `GaussianBlur(ksize x ksize, sigma)` on a `CV_16U` plane, caller-chosen kernel size
+/// (`xi` of the OpenCV original). Same fixed-point arithmetic as
+/// [`gaussian_blur_plane_16u`]; needed by the engine MPP, which passes an explicit
+/// `frames_gauss_width`.
+pub fn gaussian_blur_16u_ksize(src: &[u16], dst: &mut [u16], width: usize, height: usize, ksize: usize, sigma: f64) {
+    assert_eq!(src.len(), width * height);
+    assert_eq!(dst.len(), width * height);
+    let kw = (ksize.max(1)) | 1;
+    if kw == 1 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let k = gaussian_kernel_fixed(kw, sigma);
+    let half = kw / 2;
+    let mut buf = vec![0_u32; src.len()];
+    for y in 0..height {
+        let row = &src[y * width..y * width + width];
+        let out = &mut buf[y * width..y * width + width];
+        for i in 0..width {
+            let mut s = 0_u32;
+            for (j, tap) in k.iter().enumerate().take(kw) {
+                let p = row[reflect101(i as i64 + j as i64 - half as i64, width)];
+                s = s.saturating_add(tap.saturating_mul(u32::from(p)));
+            }
+            out[i] = s;
+        }
+    }
+    for y in 0..height {
+        let out = &mut dst[y * width..y * width + width];
+        for i in 0..width {
+            let mut acc = 0_u64;
+            for (j, tap) in k.iter().enumerate().take(kw) {
+                let r = reflect101(y as i64 + j as i64 - half as i64, height);
+                acc = acc.saturating_add(u64::from(*tap) * u64::from(buf[r * width + i]));
+            }
+            let v = acc.saturating_add(1_u64 << 31) >> 32;
+            out[i] = v.min(u64::from(u16::MAX)) as u16;
+        }
+    }
+}
+
+/// `GaussianBlur` on 16-bit samples, the fixed-point path OpenCV takes for `CV_16U`: the taps have
+/// sixteen fractional bits and the row pass accumulates them in an unsigned 32-bit saturating
+/// sum; the column pass then runs in 64 bits, so it is the only place a rounding happens, half
+/// way up (`ufixedpoint64` back to `ushort`).
+pub fn gaussian_blur_plane_16u(src: &[u16], dst: &mut [u16], width: usize, height: usize, channels: usize, channel: usize, sigma: f64) {
+    assert_eq!(src.len(), width * height);
+    assert_eq!(dst.len(), width * height);
+    let mut kw = kernel_size(sigma, false);
+    let mut kh = kw;
+    if width == 1 {
+        kw = 1;
+    }
+    if height == 1 {
+        kh = 1;
+    }
+    if kw == 1 && kh == 1 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let kx = gaussian_kernel_fixed(kw, sigma);
+    let ky = if kh == kw { kx.clone() } else { gaussian_kernel_fixed(kh, sigma) };
+    let (halfx, halfy) = (kw / 2, kh / 2);
+    let _ = (channels, channel);
+
+    let mut buf = vec![0_u32; src.len()];
+
+    for y in 0..height {
+        let row = &src[y * width..y * width + width];
+        let out = &mut buf[y * width..y * width + width];
+        for i in 0..width {
+            let mut s = 0_u32;
+            for (j, tap) in kx.iter().enumerate().take(kw) {
+                let p = row[reflect101(i as i64 + j as i64 - halfx as i64, width)];
+                s = s.saturating_add(tap.saturating_mul(u32::from(p)));
+            }
+            out[i] = s;
+        }
+    }
+    for y in 0..height {
+        let out = &mut dst[y * width..y * width + width];
+        for i in 0..width {
+            let mut acc = 0_u64;
+            for (j, tap) in ky.iter().enumerate().take(kh) {
+                let r = reflect101(y as i64 + j as i64 - halfy as i64, height);
+                acc = acc.saturating_add(u64::from(*tap) * u64::from(buf[r * width + i]));
+            }
+            let v = acc.saturating_add(1_u64 << 31) >> 32;
+            out[i] = v.min(u64::from(u16::MAX)) as u16;
+        }
+    }
+}
+
+/// The whole `cvUnsharpFilter`: blur the plane, then blend it back into the source as
+/// `addWeighted(src, 1 + amount, blur, -amount, 0)`. With `amount == 0` it is a plain blur.
+#[allow(clippy::too_many_arguments)]
+pub fn unsharp_plane_32f(
+    src: &[f32],
+    dst: &mut [f32],
+    width: usize,
+    height: usize,
+    channels: usize,
+    channel: usize,
+    sigma: f64,
+    amount: f64,
+) {
+    gaussian_blur_plane_32f(src, dst, width, height, channels, channel, sigma);
+    if amount == 0.0 {
+        return;
+    }
+    // `addWeighted(src, 1 + amount, blur, -amount, 0)` on `CV_32F`: the scaled planes are
+    // summed in double precision and the result is rounded to single once, not fused.
+    let (alpha, beta) = (1.0_f64 + amount, -amount);
+    let blurred = dst.to_vec();
+    for ((d, s), b) in dst.iter_mut().zip(src).zip(&blurred) {
+        *d = (f64::from(*s) * alpha + f64::from(*b) * beta) as f32;
+    }
+}
+
+/// The same filter for sixteen-bit samples. The blend is done in single precision, rounded half to
+/// even and saturated, which is what `addWeighted` does with a `CV_16U` matrix.
+#[allow(clippy::too_many_arguments)]
+pub fn unsharp_plane_16u(
+    src: &[u16],
+    dst: &mut [u16],
+    width: usize,
+    height: usize,
+    channels: usize,
+    channel: usize,
+    sigma: f64,
+    amount: f64,
+) {
+    gaussian_blur_plane_16u(src, dst, width, height, channels, channel, sigma);
+    if amount == 0.0 {
+        return;
+    }
+    let (alpha, beta) = ((1.0_f64 + amount) as f32, (-amount) as f32);
+    let blurred = dst.to_vec();
+    for ((d, s), b) in dst.iter_mut().zip(src).zip(&blurred) {
+        let v = f32::mul_add(f32::from(*s), alpha, beta * f32::from(*b));
+        *d = (v.round_ties_even() as i64).clamp(0, i64::from(u16::MAX)) as u16;
+    }
+}
+
+/// OpenCV walks a row in up to four shapes of loop: a vector body of eight or sixteen lanes, an
+/// unrolled block of two or four, and a scalar tail, in that order.
+fn row_pass(src: &[f32], buf: &mut [f32], width: usize, height: usize, k: &[f32], channels: usize, channel: usize) {
+    let (kw, half) = (k.len(), k.len() / 2);
+    if kw == 1 {
+        buf.copy_from_slice(src);
+        return;
+    }
+    let samples = width * channels;
+    let (lanes, block) = if kw <= 5 { (16, 2) } else { (8, 4) };
+    let v = samples - samples % lanes;
+    let unrolled = v + (samples - v) / block * block;
+    // Only the vector body and the unrolled block fuse the multiply into the add: the tail is a
+    // scalar loop, and GCC leaves `s += k * x` unfused in it.
+    for y in 0..height {
+        let row = &src[y * width..y * width + width];
+        let out = &mut buf[y * width..y * width + width];
+        for i in 0..width {
+            let fused = i * channels + channel < unrolled;
+            let centre = row[reflect101(i as i64, width)];
+            out[i] = if kw == 5 {
+                let inner = row[reflect101(i as i64 + 1, width)] + row[reflect101(i as i64 - 1, width)];
+                let outer = row[reflect101(i as i64 + 2, width)] + row[reflect101(i as i64 - 2, width)];
+                if fused {
+                    // `SymmRowSmallVec_32f`: the inner pair, the centre fused on it, the outer pair.
+                    f32::mul_add(k[4], outer, f32::mul_add(k[2], centre, inner * k[3]))
+                } else {
+                    centre * k[2] + inner * k[3] + outer * k[4]
+                }
+            } else if kw == 3 {
+                let inner = row[reflect101(i as i64 + 1, width)] + row[reflect101(i as i64 - 1, width)];
+                if fused { f32::mul_add(k[1], centre, inner * k[2]) } else { centre * k[1] + inner * k[2] }
+            } else {
+                let mut s = k[0] * row[reflect101(i as i64 - half as i64, width)];
+                for (j, kj) in k.iter().enumerate().skip(1) {
+                    let x = row[reflect101(i as i64 + j as i64 - half as i64, width)];
+                    s = if fused { f32::mul_add(*kj, x, s) } else { s + *kj * x };
+                }
+                s
+            };
+        }
+    }
+}
+
+/// Columns: the centre first, then the symmetric pairs outwards (`SymmColumnVec_32f`). Unlike the
+/// row filter, every shape of loop this one falls back to is fused too, so the whole column is
+/// computed the same way whatever the width.
+fn column_pass(buf: &[f32], dst: &mut [f32], width: usize, height: usize, k: &[f32]) {
+    let (kh, half) = (k.len(), k.len() / 2);
+    if kh == 1 {
+        dst.copy_from_slice(buf);
+        return;
+    }
+    for y in 0..height {
+        let out = &mut dst[y * width..y * width + width];
+        for i in 0..width {
+            let centre = buf[reflect101(y as i64, height) * width + i];
+            let mut s = k[half] * centre;
+            for j in 1..=half {
+                let up = buf[reflect101(y as i64 + j as i64, height) * width + i];
+                let down = buf[reflect101(y as i64 - j as i64, height) * width + i];
+                s = f32::mul_add(k[half + j], up + down, s);
+            }
+            out[i] = s;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{bilateral_32f_interleaved, gaussian_kernel, kernel_size, median_blur_32f, reflect101};
+
+    #[test]
+    fn the_kernel_is_symmetric_and_normalised() {
+        for (n, sigma) in [(5usize, 0.5f64), (9, 1.0), (13, 1.5), (25, 3.0), (7, 0.7)] {
+            assert_eq!(kernel_size(sigma, false), n, "size for sigma {sigma}");
+            let k = gaussian_kernel(n, sigma);
+            for i in 0..n / 2 {
+                assert_eq!(k[i], k[n - 1 - i], "kernel {n} {sigma} is symmetric");
+            }
+            assert!(k.iter().all(|v| v.is_finite() && *v > 0.0));
+            let sum: f64 = k.iter().map(|v| f64::from(*v)).sum();
+            assert!((sum - 1.0).abs() < 1e-6, "sum {sum} for {n} {sigma}");
+        }
+    }
+
+    #[test]
+    fn reflect101_mirrors_on_the_border_pixel() {
+        // len = 4, period 2 * (len - 1) = 6: 0 1 2 3 2 1 0 1 2 3 2 1 ...
+        let got: Vec<usize> = (-6..8).map(|p| reflect101(p, 4)).collect();
+        assert_eq!(got, vec![0, 1, 2, 3, 2, 1, 0, 1, 2, 3, 2, 1, 0, 1]);
+        assert_eq!(reflect101(-7, 1), 0);
+    }
+
+    #[test]
+    fn median_blur_matches_opencv_with_replicated_edges() {
+        let src = [1.0_f32, 9.0, 2.0, 5.0, 8.0, 6.0, 7.0, 4.0, 3.0];
+        let mut dst = [0.0_f32; 9];
+        median_blur_32f(&src, &mut dst, 3, 3, 3);
+        assert_eq!(dst, [5.0, 5.0, 6.0, 5.0, 5.0, 4.0, 7.0, 5.0, 4.0]);
+
+        let mut identity = [0.0_f32; 9];
+        median_blur_32f(&src, &mut identity, 3, 3, 1);
+        assert_eq!(identity, src);
+    }
+
+    #[test]
+    fn bilateral_interleaved_preserves_a_flat_rgb_surface_with_zero_sigma() {
+        let mut src = Vec::new();
+        for _ in 0..12 {
+            src.extend([0.25_f32, 0.5, 0.75]);
+        }
+        let mut dst = vec![0.0_f32; src.len()];
+        bilateral_32f_interleaved(&src, &mut dst, 4, 3, 3, 5, 0.0, 0.0);
+        assert!(dst.iter().zip(&src).all(|(a, b)| (a - b).abs() < 1e-6));
+    }
+
+    #[test]
+    fn a_constant_image_blurs_to_itself() {
+        let src = vec![0.25_f32; 8 * 5];
+        let mut dst = vec![0.0_f32; 8 * 5];
+        super::gaussian_blur_32f(&src, &mut dst, 8, 5, 1.5);
+        for (i, v) in dst.iter().enumerate() {
+            assert!((v - 0.25).abs() < 2e-7, "pixel {i} is {v}");
+        }
+    }
+}

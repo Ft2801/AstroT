@@ -1,0 +1,700 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// Prominent Notice of Modification and Original Copyright
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from Siril
+// (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
+// Richard, Vincent Hourdin and the Siril contributors (team free-astro),
+// licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
+// in 2026.
+// -----------------------------------------------------------------------------
+
+use std::cmp::Ordering;
+use std::path::{Path, PathBuf};
+
+use astrot_core::{Error, Image, Result, SampleFormat};
+
+use crate::seqfile::Sequence;
+
+/// Options shared by `link` and `convert`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConvertOptions {
+    /// Output sequence root name (the engine's first argument).
+    pub dest_root: String,
+    /// First index (`-start=`), default 1.
+    pub start: i32,
+    /// Output directory (`-out=`), relative to the working directory.
+    pub out_dir: Option<String>,
+    /// `link -date`: sort by DATE-OBS instead of file name.
+    pub sort_by_date: bool,
+    /// `convertraw`: only the RAW files of the working directory are taken.
+    pub raw_only: bool,
+}
+
+impl Default for ConvertOptions {
+    fn default() -> Self {
+        Self { dest_root: String::new(), start: 1, out_dir: None, sort_by_date: false, raw_only: false }
+    }
+}
+
+/// Result of a conversion.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConvertReport {
+    pub seq: Sequence,
+    pub converted: usize,
+    pub messages: Vec<String>,
+}
+
+/// Natural ordering close to GLib's `g_utf8_collate_key_for_filename`: runs of digits compare
+/// by numeric value, other characters by code point.
+pub fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < ab.len() && j < bb.len() {
+        if ab[i].is_ascii_digit() && bb[j].is_ascii_digit() {
+            let si = i;
+            while i < ab.len() && ab[i].is_ascii_digit() {
+                i += 1;
+            }
+            let sj = j;
+            while j < bb.len() && bb[j].is_ascii_digit() {
+                j += 1;
+            }
+            let na = a[si..i].trim_start_matches('0');
+            let nb = b[sj..j].trim_start_matches('0');
+            let ord = na.len().cmp(&nb.len()).then_with(|| na.cmp(nb)).then_with(|| (i - si).cmp(&(j - sj)));
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        } else {
+            let ord = ab[i].cmp(&bb[j]);
+            if ord != Ordering::Equal {
+                return ord;
+            }
+            i += 1;
+            j += 1;
+        }
+    }
+    (ab.len() - i).cmp(&(bb.len() - j))
+}
+
+fn ext_lower(name: &str) -> Option<String> {
+    let lower = name.to_ascii_lowercase();
+    for fz in ["fit.fz", "fits.fz", "fts.fz"] {
+        if lower.ends_with(&format!(".{fz}")) {
+            return Some(fz.to_string());
+        }
+    }
+    Path::new(&lower).extension().and_then(|e| e.to_str()).map(str::to_string)
+}
+
+fn is_fits_ext(e: &str) -> bool {
+    matches!(e, "fit" | "fits" | "fts" | "fit.fz" | "fits.fz" | "fts.fz")
+}
+
+/// Image types `convert` can read today.
+fn is_convertible_ext(e: &str) -> bool {
+    (is_fits_ext(e) && !e.ends_with(".fz")) || matches!(e, "xisf" | "tif" | "tiff" | "png") || astrot_io::raw::is_raw_ext(e)
+}
+
+/// The files of the working directory the conversion takes, and the message it gives when there
+/// is none: `convertraw` names the RAW files only.
+fn inputs(cwd: &Path, opts: &ConvertOptions) -> Result<Vec<PathBuf>> {
+    let files = if opts.raw_only { list_inputs(cwd, astrot_io::raw::is_raw_ext)? } else { list_inputs(cwd, is_convertible_ext)? };
+    if files.is_empty() {
+        return Err(Error::param(
+            "convert",
+            if opts.raw_only { "No RAW files were found for conversion" } else { "no file to convert in the working directory" },
+        ));
+    }
+    Ok(files)
+}
+
+/// the engine `remove_ext_from_filename` + `create_sequence_filename` naming rules.
+fn naming(dest_root: &str) -> (String, bool) {
+    let p = Path::new(dest_root);
+    let noext = match (p.file_stem(), p.extension()) {
+        (Some(stem), Some(_)) => p.with_file_name(stem).to_string_lossy().into_owned(),
+        _ => dest_root.to_string(),
+    };
+    let last = noext.chars().last().unwrap_or('_');
+    let append_underscore = last != '_' && last != '-' && !last.is_ascii_digit();
+    (noext, append_underscore)
+}
+
+fn list_inputs(cwd: &Path, accept: fn(&str) -> bool) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    let rd = std::fs::read_dir(cwd).map_err(|e| Error::io(cwd, e))?;
+    for ent in rd.flatten() {
+        let name = ent.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Some(ext) = ext_lower(&name) else { continue };
+        if accept(&ext) && ent.path().is_file() {
+            out.push(ent.path());
+        }
+    }
+    out.sort_by(|a, b| {
+        natural_cmp(&a.file_name().unwrap_or_default().to_string_lossy(), &b.file_name().unwrap_or_default().to_string_lossy())
+    });
+    Ok(out)
+}
+
+fn date_obs(p: &Path) -> Option<String> {
+    let r = astrot_fits::FitsImageReader::open(p).ok()?;
+    r.value("DATE-OBS").and_then(|v| v.as_str()).map(|s| s.trim().to_string())
+}
+
+struct Plan {
+    out_dir: PathBuf,
+    root_rel: String,
+    seq_name: String,
+    noext_abs: String,
+}
+
+fn plan(cwd: &Path, opts: &ConvertOptions) -> Result<Plan> {
+    if opts.dest_root.is_empty() || opts.dest_root.starts_with('-') {
+        return Err(Error::param("sequence name", "first argument is the converted sequence name and shall not start with a -"));
+    }
+    if opts.dest_root.contains(['/', '\\']) {
+        return Err(Error::param("sequence name", format!("specified output name {} contains forbidden characters", opts.dest_root)));
+    }
+    let root_rel = match &opts.out_dir {
+        Some(d) => format!("{}/{}", d.trim_end_matches('/'), opts.dest_root),
+        None => opts.dest_root.clone(),
+    };
+    let out_dir = match &opts.out_dir {
+        Some(d) => cwd.join(d),
+        None => cwd.to_path_buf(),
+    };
+    std::fs::create_dir_all(&out_dir).map_err(|e| Error::io(&out_dir, e))?;
+    let (noext_rel, underscore) = naming(&root_rel);
+    let base = Path::new(&noext_rel).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let seq_name = if underscore { format!("{base}_") } else { base };
+    Ok(Plan { out_dir, root_rel: noext_rel.clone(), seq_name, noext_abs: cwd.join(&noext_rel).to_string_lossy().into_owned() })
+}
+
+fn out_name(plan: &Plan, index: i32) -> (String, PathBuf) {
+    let (noext, underscore) = naming(&plan.root_rel);
+    let rel = format!("{}{}{:05}.fit", noext, if underscore { "_" } else { "" }, index);
+    let name = Path::new(&rel).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    (rel, plan.out_dir.join(name))
+}
+
+fn write_report(plan: &Plan, lines: &[String]) -> Result<()> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let p = if plan.noext_abs.ends_with('_') {
+        format!("{}conversion.txt", plan.noext_abs)
+    } else {
+        format!("{}_conversion.txt", plan.noext_abs)
+    };
+    std::fs::write(&p, lines.concat()).map_err(|e| Error::io(&p, e))
+}
+
+/// Staging guard against destination names colliding with inputs (`link a`, `convert a`:
+/// the engine links or rewrites each frame under a number-carrying output name; when the output
+/// names overlap the input set, creating the destination of frame k clobbers the input file
+/// of frame k+1 and every later frame then resolves to the first one). When a collision is
+/// detected, the inputs are first renamed to hidden temporary paths, returned here; the
+/// caller then creates each destination from its staged path and, for real moves, finds the
+/// input bytes unchanged.
+fn stage_colliding_inputs(files: &[PathBuf], dests: &[PathBuf]) -> Result<Option<Vec<PathBuf>>> {
+    use std::collections::HashSet;
+    let canonical_srcs: HashSet<PathBuf> = files.iter().map(|f| std::fs::canonicalize(f).unwrap_or_else(|_| f.clone())).collect();
+    let collision = dests.iter().any(|d| {
+        let parent = d.parent().map(Path::new).unwrap_or_else(|| Path::new("."));
+        let base = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        canonical_srcs.contains(&base.join(d.file_name().unwrap_or_default()))
+            && !matches!(std::fs::canonicalize(d), Ok(c) if !canonical_srcs.contains(&c))
+    });
+    if !collision {
+        return Ok(None);
+    }
+    let out_dir = dests.first().and_then(|d| d.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
+    let mut staged = Vec::with_capacity(files.len());
+    for (k, src) in files.iter().enumerate() {
+        let tmp = out_dir.join(format!(".astrot_convert_stage_{}_{k:05}", std::process::id()));
+        std::fs::rename(src, &tmp).map_err(|e| Error::io(&tmp, e))?;
+        staged.push(tmp);
+    }
+    Ok(Some(staged))
+}
+
+/// Creates `dest` from `src`: renamed straight in place when the input was staged (same
+/// directory), otherwise the usual link-or-copy of [`link_file`]. A destination equal to its
+/// (canonical) source keeps the file as is.
+fn place_frame(src: &Path, dest: &Path, staged: bool) -> Result<PathBuf> {
+    let src_abs = std::fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+    if staged {
+        if std::fs::canonicalize(dest).ok().as_deref() != Some(src_abs.as_path()) {
+            if dest.exists() || dest.symlink_metadata().is_ok() {
+                std::fs::remove_file(dest).map_err(|e| Error::io(dest, e))?;
+            }
+            std::fs::rename(&src_abs, dest).map_err(|e| Error::io(dest, e))?;
+        }
+        Ok(src_abs)
+    } else {
+        link_file(src, dest)
+    }
+}
+
+/// the engine writes the `.seq` file at the end of a conversion only when the output root is not
+/// a path (`end_convert`); with `-out=` the file is created later, when the sequence is
+/// first loaded ([`crate::load_sequence`]).
+fn finish(plan: &Plan, start: i32, count: usize, first: &Path, write_seq: bool) -> Result<Sequence> {
+    let mut seq = Sequence::new_regular(plan.out_dir.clone(), plan.seq_name.clone(), start, count as i32, 5);
+    let r = astrot_fits::FitsImageReader::open(first)?;
+    // the engine writes `L -1` here: the layer count is learnt when the sequence is first opened.
+    seq.nb_layers = -1;
+    seq.rx = r.width();
+    seq.ry = r.height();
+    seq.bitpix = crate::frames::plan_bitpix(r.sample_format());
+    if write_seq {
+        seq.write()?;
+    }
+    Ok(seq)
+}
+
+/// the engine `link`: symbolic links (copies when links are impossible) to every FITS file of `cwd`.
+pub fn link(cwd: &Path, opts: &ConvertOptions) -> Result<ConvertReport> {
+    let mut files = list_inputs(cwd, is_fits_ext)?;
+    if files.is_empty() {
+        return Err(Error::param("link", "no FITS files were found for link"));
+    }
+    let mut messages = Vec::new();
+    if opts.sort_by_date {
+        messages.push("Sorting FITS files using DATE-OBS".to_string());
+        let dated: Option<Vec<(String, PathBuf)>> = files.iter().map(|f| date_obs(f).map(|d| (d, f.clone()))).collect();
+        match dated {
+            Some(mut d) => {
+                d.sort_by(|a, b| a.0.cmp(&b.0));
+                files = d.into_iter().map(|(_, f)| f).collect();
+            }
+            None => messages.push("Sorting by date could not be done, a file doesn't have DATE-OBS, not sorting".to_string()),
+        }
+    }
+    messages.push(format!("Link: processing {} FITS file{}...", files.len(), if files.len() == 1 { "" } else { "s" }));
+    let plan = plan(cwd, opts)?;
+    let mut report = Vec::new();
+    let mut first_out = None;
+    let dests: Vec<(String, PathBuf)> = files.iter().enumerate().map(|(k, _)| out_name(&plan, opts.start + k as i32)).collect();
+    let staged = stage_colliding_inputs(&files, &dests.iter().map(|(_, d)| d.clone()).collect::<Vec<_>>())?;
+    for (k, src) in files.iter().enumerate() {
+        let (rel, dest) = dests[k].clone();
+        let from = staged.as_ref().map(|s| s[k].clone()).unwrap_or_else(|| src.clone());
+        let src_abs_place = place_frame(&from, &dest, staged.is_some())?;
+        let src_abs = std::fs::canonicalize(src).unwrap_or_else(|_| src_abs_place.clone());
+        report.push(format!("'{}' -> '{}'\n", src_abs.display(), rel));
+        if first_out.is_none() {
+            first_out = Some(dest.clone());
+        }
+    }
+    if let Some(staged) = staged {
+        for tmp in staged {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+    write_report(&plan, &report)?;
+    let first = first_out.ok_or_else(|| Error::param("link", "nothing linked"))?;
+    let seq = finish(&plan, opts.start, files.len(), &first, opts.out_dir.is_none())?;
+    messages.push(succeeded(files.len()));
+    Ok(ConvertReport { seq, converted: files.len(), messages })
+}
+
+/// the engine's final conversion message (`end_convert`, regular FITS sequence output).
+fn succeeded(n: usize) -> String {
+    format!("Conversion succeeded, {n} file(s) created for {n} input file(s) ({n} image(s) converted, 0 failed)")
+}
+
+/// Symbolic link (copy when links are impossible) from `dest` to `src`; returns the absolute
+/// source path.
+fn link_file(src: &Path, dest: &Path) -> Result<PathBuf> {
+    let src_abs = std::fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
+    // `convert basename` on a working directory whose frames already carry the output name:
+    // the destination path IS the input file (the engine links the file list to its output names).
+    // Removing it before linking produced a self-referencing symlink: skip the link instead,
+    // the frame already holds the wanted data.
+    if std::fs::canonicalize(dest).ok().as_deref() == Some(src_abs.as_path()) {
+        return Ok(src_abs);
+    }
+    if dest.exists() || dest.symlink_metadata().is_ok() {
+        std::fs::remove_file(dest).map_err(|e| Error::io(dest, e))?;
+    }
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&src_abs, dest).is_ok();
+    #[cfg(not(unix))]
+    let linked = false;
+    if !linked {
+        std::fs::copy(&src_abs, dest).map_err(|e| Error::io(dest, e))?;
+    }
+    Ok(src_abs)
+}
+
+/// Per-image transformation of `convert` (the engine `-debayer`): the loaded image in, the image to
+/// write out; it may append log lines or fail the conversion.
+pub type ConvertHook<'a> = dyn FnMut(Image, &mut Vec<String>) -> Result<Image> + 'a;
+
+/// the engine `convert` (FITS, XISF, TIFF and PNG inputs): FITS files are linked (the engine's
+/// `allow_link`), other images are rewritten as FITS files keeping their sample format and
+/// header.
+pub fn convert(cwd: &Path, opts: &ConvertOptions) -> Result<ConvertReport> {
+    convert_with(cwd, opts, None)
+}
+
+/// [`convert`] with a per-image [`ConvertHook`]; with a hook every image (FITS included) is read,
+/// transformed and written, as the engine does with `-debayer`.
+pub fn convert_with(cwd: &Path, opts: &ConvertOptions, hook: Option<&mut ConvertHook>) -> Result<ConvertReport> {
+    convert_with_raw(cwd, opts, astrot_io::raw::RawOptions::default(), hook)
+}
+
+/// [`convert_with`] with explicit RAW decoder options (`convertraw -black=`): the frames the
+/// decoder reads carry the camera black level, or its offsets when it is turned off.
+pub fn convert_with_raw(
+    cwd: &Path,
+    opts: &ConvertOptions,
+    raw: astrot_io::raw::RawOptions,
+    hook: Option<&mut ConvertHook>,
+) -> Result<ConvertReport> {
+    let files = inputs(cwd, opts)?;
+    run_raw(cwd, opts, &files, None, raw, hook)
+}
+
+fn fitseq_plan(cwd: &Path, opts: &ConvertOptions) -> Result<Plan> {
+    if opts.dest_root.is_empty() || opts.dest_root.starts_with('-') {
+        return Err(Error::param("sequence name", "first argument is the converted sequence name and shall not start with a -"));
+    }
+    if opts.dest_root.contains(['/', '\\']) {
+        return Err(Error::param("sequence name", format!("specified output name {} contains forbidden characters", opts.dest_root)));
+    }
+    let root_rel = match &opts.out_dir {
+        Some(d) => format!("{}/{}", d.trim_end_matches('/'), opts.dest_root),
+        None => opts.dest_root.clone(),
+    };
+    let out_dir = match &opts.out_dir {
+        Some(d) => cwd.join(d),
+        None => cwd.to_path_buf(),
+    };
+    std::fs::create_dir_all(&out_dir).map_err(|e| Error::io(&out_dir, e))?;
+    let p = Path::new(&root_rel);
+    let noext_rel = match (p.file_stem(), p.extension()) {
+        (Some(stem), Some(ext)) if matches!(ext.to_str(), Some("seq" | "fit" | "fits" | "fts" | "ser")) => {
+            p.with_file_name(stem).to_string_lossy().into_owned()
+        }
+        _ => root_rel.clone(),
+    };
+    let seq_name = Path::new(&noext_rel).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(Plan { out_dir, root_rel: noext_rel.clone(), seq_name, noext_abs: cwd.join(&noext_rel).to_string_lossy().into_owned() })
+}
+
+fn convert_sample_format(img: &Image) -> SampleFormat {
+    let source = img.meta.source_format.unwrap_or(SampleFormat::F32);
+    match source {
+        SampleFormat::U8 | SampleFormat::U16 | SampleFormat::F32 => source,
+        SampleFormat::I16 => SampleFormat::U16,
+        _ => SampleFormat::F32,
+    }
+}
+
+fn load_convert_image(
+    src: &Path,
+    raw: astrot_io::raw::RawOptions,
+    hook: &mut Option<&mut ConvertHook>,
+    messages: &mut Vec<String>,
+) -> Result<Image> {
+    let mut img = astrot_io::load_plan_with(src, raw)?;
+    if let Some(h) = hook.as_deref_mut() {
+        img = h(img, messages)?;
+    }
+    Ok(img)
+}
+
+/// the engine `convert -fitseq`: one multi-HDU FITS file plus its `T F` sequence metadata.
+/// Frames are streamed into the writer; geometry and output sample format must be consistent.
+pub fn convert_fitseq_with(
+    cwd: &Path,
+    opts: &ConvertOptions,
+    output_ext: &str,
+    mut hook: Option<&mut ConvertHook>,
+    compression: Option<&astrot_fits::CompressPlan>,
+) -> Result<ConvertReport> {
+    let mut files = inputs(cwd, opts)?;
+    let plan = fitseq_plan(cwd, opts)?;
+    let extension = if output_ext.starts_with('.') { output_ext.to_string() } else { format!(".{output_ext}") };
+    let output_path = PathBuf::from(format!("{}{extension}", plan.noext_abs));
+    if let Ok(output_abs) = std::fs::canonicalize(&output_path) {
+        files.retain(|p| std::fs::canonicalize(p).map(|src| src != output_abs).unwrap_or(true));
+    }
+    if files.is_empty() {
+        return Err(Error::param("convert", "no file to convert in the working directory"));
+    }
+
+    let mut messages = vec![format!("Convert: processing {} file{}...", files.len(), if files.len() == 1 { "" } else { "s" })];
+    let raw = astrot_io::raw::RawOptions::default();
+    let first = load_convert_image(&files[0], raw, &mut hook, &mut messages)?;
+    let format = convert_sample_format(&first);
+    let mut writer = match compression {
+        Some(plan) => astrot_fits::FitsSequenceWriter::create_compressed(&output_path, &first, format, plan)?,
+        None => astrot_fits::FitsSequenceWriter::create(&output_path, &first, format)?,
+    };
+    let report_dest = output_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let first_src = std::fs::canonicalize(&files[0]).unwrap_or_else(|_| files[0].clone());
+    let mut report = vec![format!("'{}' -> '{report_dest}' image 0\n", first_src.display())];
+    for (index, src) in files.iter().enumerate().skip(1) {
+        let img = load_convert_image(src, raw, &mut hook, &mut messages)?;
+        if convert_sample_format(&img) != format {
+            return Err(Error::param("convert -fitseq", "all frames must use the same sample format"));
+        }
+        match compression {
+            Some(plan) => writer.append_compressed(&img, plan)?,
+            None => writer.append(&img)?,
+        }
+        let src_abs = std::fs::canonicalize(src).unwrap_or_else(|_| src.clone());
+        report.push(format!("'{}' -> '{report_dest}' image {index}\n", src_abs.display()));
+    }
+    writer.finish()?;
+    write_report(&plan, &report)?;
+
+    let mut seq = Sequence::new_regular(plan.out_dir.clone(), plan.seq_name.clone(), 0, files.len() as i32, 0);
+    seq.seq_type = crate::SeqType::FitSeq;
+    seq.nb_layers = -1;
+    seq.rx = first.width();
+    seq.ry = first.height();
+    seq.bitpix = crate::frames::plan_bitpix(format);
+    if opts.out_dir.is_none() {
+        seq.write()?;
+    }
+    messages.push(format!(
+        "Conversion succeeded, 1 file(s) created for {} input file(s) ({} image(s) converted, 0 failed)",
+        files.len(),
+        files.len()
+    ));
+    Ok(ConvertReport { seq, converted: files.len(), messages })
+}
+
+/// the engine `convert -ser`: one SER v2/v3 file plus, for two frames or more, its `T S` sequence
+/// metadata and the `<root>_conversion.txt` report (`src/core/command.c` `process_convert`,
+/// `src/io/conversion.c`, `src/io/ser.c`).
+///
+/// 32-bit input images are skipped, as the engine skips them for a SER destination ("Converting 32
+/// bits images ... to 16 bits is not supported, ignoring file."): a SER holds 8 or 16-bit
+/// samples only. Any other failure (a frame whose geometry, colour id or depth differs) discards
+/// the file, exactly like the reference, which aborts a SER conversion as soon as one image is
+/// rejected.
+pub fn convert_ser_with(cwd: &Path, opts: &ConvertOptions, mut hook: Option<&mut ConvertHook>) -> Result<ConvertReport> {
+    let mut files = inputs(cwd, opts)?;
+    let plan = fitseq_plan(cwd, opts)?;
+    let output_path = PathBuf::from(format!("{}.ser", plan.noext_abs));
+    if opts.out_dir.is_none() && output_path.exists() {
+        return Err(Error::param(
+            "convert",
+            format!(
+                "Destination sequence {} already exists in the current folder, cannot proceed.",
+                output_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            ),
+        ));
+    }
+    if let Ok(output_abs) = std::fs::canonicalize(&output_path) {
+        files.retain(|p| std::fs::canonicalize(p).map(|src| src != output_abs).unwrap_or(true));
+    }
+    if files.is_empty() {
+        return Err(Error::param("convert", "no file to convert in the working directory"));
+    }
+    let report_dest = output_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut messages = vec![format!("Convert: processing {} file{}...", files.len(), if files.len() == 1 { "" } else { "s" })];
+    messages.push(format!("Created SER file {report_dest}"));
+    let mut writer = astrot_io::ser::SerWriter::create(&output_path)?;
+    let mut report: Vec<String> = Vec::new();
+    let mut failed = 0usize;
+    let mut aborted = false;
+    for (index, src) in files.iter().enumerate() {
+        let mut img = astrot_io::load_plan(src)?;
+        if let Some(h) = hook.as_deref_mut() {
+            img = h(img, &mut messages)?;
+        }
+        let depth = match img.meta.source_format {
+            Some(SampleFormat::U8) => astrot_io::ser::SerDepth::U8,
+            Some(SampleFormat::U16 | SampleFormat::I16) => astrot_io::ser::SerDepth::U16,
+            _ => {
+                let src_abs = std::fs::canonicalize(src).unwrap_or_else(|_| src.clone());
+                messages
+                    .push(format!("Converting 32 bits images (from {}) to 16 bits is not supported, ignoring file.", src_abs.display()));
+                failed += 1;
+                continue;
+            }
+        };
+        if let Err(e) = writer.append(&img, depth, &mut messages) {
+            let text = e.to_string();
+            let text = text.split_once(": ").map(|(_, m)| m.to_string()).unwrap_or(text);
+            messages.push(text);
+            aborted = true;
+            break;
+        }
+        let src_abs = std::fs::canonicalize(src).unwrap_or_else(|_| src.clone());
+        report.push(format!("'{}' -> '{report_dest}' image {index}\n", src_abs.display()));
+    }
+    let frames = writer.frame_count();
+    // the engine's writer reports the frame count when the input list is exhausted; a rejected image
+    // aborts the conversion before that point and the line is not printed.
+    if !aborted {
+        messages.push(format!("Saved {frames} image{} in the sequence", if frames == 1 { "" } else { "s" }));
+    }
+    if aborted || failed > 0 {
+        drop(writer);
+        let _ = std::fs::remove_file(&output_path);
+        messages.push(format!("Removing failed SER file: {report_dest}"));
+        messages.push(format!("Conversion aborted, 0 file(s) created for {} input file(s)", files.len()));
+        let mut seq = Sequence::new_regular(plan.out_dir.clone(), plan.seq_name.clone(), 0, frames as i32, 0);
+        seq.seq_type = crate::SeqType::Ser;
+        return Ok(ConvertReport { seq, converted: 0, messages });
+    }
+    let has_timestamps = writer.has_timestamps();
+    writer.finish(&mut messages)?;
+    write_report(&plan, &report)?;
+    let mut seq = Sequence::new_regular(plan.out_dir.clone(), plan.seq_name.clone(), 0, frames as i32, 0);
+    seq.seq_type = crate::SeqType::Ser;
+    seq.nb_layers = -1;
+    if let Some(first) = files.first() {
+        if let Ok(probe) = astrot_io::load_plan(first) {
+            seq.rx = probe.width();
+            seq.ry = probe.height();
+        }
+    }
+    messages.push(format!(
+        "Conversion succeeded, 1 file(s) created for {} input file(s) ({} image(s) converted, 0 failed)",
+        files.len(),
+        frames
+    ));
+    // the engine reports the successful conversion, then opens the sequence it wrote: the warning and
+    // the sequence file come from that second step.
+    if opts.out_dir.is_none() {
+        if frames >= 2 {
+            if !has_timestamps {
+                messages.push("Warning: no timestamps stored in the SER sequence.".to_string());
+            }
+            seq.write()?;
+        } else {
+            messages.push(
+                "Cannot load SER sequence. Need at least 2 frames to be usable in Pipeline. Please convert the SER file into FITS file."
+                    .to_string(),
+            );
+        }
+    }
+    Ok(ConvertReport { seq, converted: frames as usize, messages })
+}
+
+/// the engine `merge` of regular sequences (`process_merge`): the frames of the input sequences, in
+/// the order they are given, converted as `convert` converts FITS files.
+///
+/// `names` are the source paths as the engine writes them in the conversion report: the directory
+/// of the sequence as it was given, then the file name; without them the absolute path of the
+/// source is written, as `convert` does.
+pub fn convert_files(cwd: &Path, opts: &ConvertOptions, files: &[PathBuf], names: Option<&[String]>) -> Result<ConvertReport> {
+    run(cwd, opts, files, names, None)
+}
+
+fn run(
+    cwd: &Path,
+    opts: &ConvertOptions,
+    files: &[PathBuf],
+    names: Option<&[String]>,
+    hook: Option<&mut ConvertHook>,
+) -> Result<ConvertReport> {
+    run_raw(cwd, opts, files, names, astrot_io::raw::RawOptions::default(), hook)
+}
+
+fn run_raw(
+    cwd: &Path,
+    opts: &ConvertOptions,
+    files: &[PathBuf],
+    names: Option<&[String]>,
+    raw: astrot_io::raw::RawOptions,
+    mut hook: Option<&mut ConvertHook>,
+) -> Result<ConvertReport> {
+    let plan = plan(cwd, opts)?;
+    let mut report = Vec::new();
+    let mut first_out = None;
+    let mut messages = vec![format!("Convert: processing {} file{}...", files.len(), if files.len() == 1 { "" } else { "s" })];
+    let dests: Vec<(String, PathBuf)> = files.iter().enumerate().map(|(k, _)| out_name(&plan, opts.start + k as i32)).collect();
+    let staged = stage_colliding_inputs(files, &dests.iter().map(|(_, d)| d.clone()).collect::<Vec<_>>())?;
+    for (k, src) in files.iter().enumerate() {
+        let (rel, dest) = dests[k].clone();
+        let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let is_fits = ext_lower(&name).is_some_and(|e| is_fits_ext(&e) && !e.ends_with(".fz"));
+        let from = staged.as_ref().map(|s| s[k].clone()).unwrap_or_else(|| src.clone());
+        let src_abs = if hook.is_none() && is_fits {
+            place_frame(&from, &dest, staged.is_some())?
+        } else {
+            let mut img = astrot_io::load_plan_with(src, raw)?;
+            if let Some(h) = hook.as_mut() {
+                img = h(img, &mut messages)?;
+            }
+            let fmt = img.meta.source_format.unwrap_or(SampleFormat::F32);
+            let fmt = match fmt {
+                SampleFormat::U8 | SampleFormat::U16 | SampleFormat::F32 => fmt,
+                SampleFormat::I16 => SampleFormat::U16,
+                _ => SampleFormat::F32,
+            };
+            astrot_fits::write_image(&dest, &img, fmt)?;
+            std::fs::canonicalize(src).unwrap_or_else(|_| src.clone())
+        };
+        let shown = names.map(|n| n[k].clone()).unwrap_or_else(|| {
+            // The report entry of a conversion shows the named input file (the engine: the name it
+            // was opened with), not the staged temporary path used to protect collisions.
+            std::fs::canonicalize(src).unwrap_or_else(|_| src_abs.clone()).display().to_string()
+        });
+        report.push(format!("'{shown}' -> '{rel}'\n"));
+        if first_out.is_none() {
+            first_out = Some(dest);
+        }
+    }
+    if let Some(staged) = staged {
+        for tmp in staged {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+    write_report(&plan, &report)?;
+    let first = first_out.ok_or_else(|| Error::param("convert", "nothing converted"))?;
+    let seq = finish(&plan, opts.start, files.len(), &first, opts.out_dir.is_none())?;
+    messages.push(succeeded(files.len()));
+    Ok(ConvertReport { seq, converted: files.len(), messages })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn natural_order() {
+        let mut v = vec!["l10.fit", "l2.fit", "l1.fit", "l02.fit"];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, vec!["l1.fit", "l2.fit", "l02.fit", "l10.fit"]);
+    }
+
+    #[test]
+    fn naming_rules_follow_plan() {
+        assert_eq!(naming("light"), ("light".into(), true));
+        assert_eq!(naming("light_"), ("light_".into(), false));
+        assert_eq!(naming("light2"), ("light2".into(), false));
+        // `Path::with_file_name` rebuilds the name with the separator of the host.
+        let out_light = Path::new("out").join("light").to_string_lossy().into_owned();
+        assert_eq!(naming("out/light.fit"), (out_light, true));
+    }
+}

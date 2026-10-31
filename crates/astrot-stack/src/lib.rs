@@ -1,0 +1,1638 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// Prominent Notice of Modification and Original Copyright
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from Siril
+// (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
+// Richard, Vincent Hourdin and the Siril contributors (team free-astro),
+// licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
+// in 2026.
+// -----------------------------------------------------------------------------
+
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+// Index loops mirror the engine's C loops one to one (port fidelity is checked by the reference implementations).
+#![allow(clippy::needless_range_loop)]
+
+pub mod dates;
+pub mod feather;
+pub mod norm;
+pub mod rejection;
+
+use astrot_core::{CardValue, Error, Image, Result, SampleFormat};
+use astrot_seq::{Frame, Lane, RegParam, Sequence};
+use astrot_stats::robust::{self, double_ushort_to_float_range, round_to_int, round_to_word, set_float_in_interval};
+use rayon::prelude::*;
+
+use norm::{Coeffs, compute_normalization, compute_normalization_overlaps, compute_weights};
+use rejection::{RejectionParams, Scratch, mean_and_reject_f32, mean_and_reject_u16};
+
+/// Pixel combination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Sum,
+    Mean,
+    Median,
+    Max,
+    Min,
+}
+
+/// Rejection algorithm of the mean stacking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rejection {
+    None,
+    Percentile,
+    Sigma,
+    Mad,
+    SigMedian,
+    Winsorized,
+    LinearFit,
+    Gesdt,
+}
+
+/// Input normalisation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Normalization {
+    None,
+    Additive,
+    Multiplicative,
+    AdditiveScaling,
+    MultiplicativeScaling,
+}
+
+/// Image weighting of the mean stacking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Weighting {
+    None,
+    NbStars,
+    Wfwhm,
+    Noise,
+    NbStack,
+    /// TStar `WeightingType::Quality` (`src/stacking/Weighting.cpp`): weight by the
+    /// composite quality score of the frame. Ported under GPL-3.0 for the TSS `stack
+    /// --weighting=quality` form and TStar StackingForm Weighting combo.
+    Quality,
+    /// TStar `WeightingType::Roundness`: weight by the star roundness of the frame.
+    Roundness,
+}
+
+/// Rejection maps (`-rejmap`, `-rejmaps`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejMaps {
+    None,
+    Merged,
+    LowHigh,
+}
+
+/// Image selection (`-filter-*`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Filter {
+    All,
+    Included,
+    /// Frames accepted by registration-data filters (`astrot_seq::filter`), computed by the
+    /// caller, with the `describe_filter_for_history` text.
+    Indices {
+        indices: Vec<usize>,
+        history: String,
+    },
+}
+
+/// Everything the `stack` command line can express.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StackConfig {
+    pub method: Method,
+    pub rejection: Rejection,
+    pub sig: [f32; 2],
+    pub norm: Normalization,
+    pub force_no_norm: bool,
+    pub lite_norm: bool,
+    pub output_norm: bool,
+    pub equalize_rgb: bool,
+    pub weighting: Weighting,
+    pub force32b: bool,
+    pub rejmaps: RejMaps,
+    pub filter: Filter,
+    pub maximize: bool,
+    pub upscale: bool,
+    pub feather: u32,
+    pub overlap_norm: bool,
+    /// the engine preference `force_16bit` (16-bit outputs); false by default as in the engine.
+    pub force_16bit_pref: bool,
+    /// Worker threads (`setcpu`); `None` uses every core.
+    pub threads: Option<usize>,
+}
+
+impl Default for StackConfig {
+    fn default() -> Self {
+        Self {
+            method: Method::Sum,
+            rejection: Rejection::None,
+            sig: [0.0, 0.0],
+            norm: Normalization::None,
+            force_no_norm: false,
+            lite_norm: false,
+            output_norm: false,
+            equalize_rgb: false,
+            weighting: Weighting::None,
+            force32b: false,
+            rejmaps: RejMaps::None,
+            filter: Filter::All,
+            maximize: false,
+            upscale: false,
+            feather: 0,
+            overlap_norm: false,
+            force_16bit_pref: false,
+            threads: None,
+        }
+    }
+}
+
+/// Stacking result.
+#[derive(Debug, Clone)]
+pub struct StackOutput {
+    /// Result image; 16-bit results hold `ADU / 65535` and `format == U16`.
+    pub image: Image,
+    /// Sample format the engine saves the result with.
+    pub format: SampleFormat,
+    /// Rejection maps as `(file suffix, image)`.
+    pub rejmaps: Vec<(String, Image)>,
+    /// the engine-style log lines.
+    pub log: Vec<String>,
+    pub nb_stacked: usize,
+    /// The `.seq` file was updated (new statistics) and has been written.
+    pub seq_saved: bool,
+}
+
+const ROW_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+
+struct Plan {
+    indices: Vec<usize>,
+    ref_image: usize,
+    rejection: Rejection,
+    normalize: Normalization,
+    weighting: Weighting,
+    use32: bool,
+    reglayer: Option<usize>,
+    /// Per stacked frame: (shiftx, shifty) as the engine computes them (`translation_from_H`, y up),
+    /// multiplied by `scale` when the sequence is integrated on the `-upscale` grid:
+    /// output row y, column x read the (virtual) frame at row y - shifty, column x - shiftx.
+    shifts: Vec<(i32, i32)>,
+    /// Output size: the sequence size times `scale`, or the maximized framing (`-maximize`).
+    canvas: (usize, usize),
+    /// Per stacked frame: its own native size (differs from the canvas with `-maximize`); the
+    /// upscaled grid hides the factor in [`Plan::scale`].
+    sizes: Vec<(usize, usize)>,
+    /// `-upscale` zoom: the engine rewrites the sequence double-sized with nearest-neighbor
+    /// (`stacking/upscaling.c`), then stacks it with doubled shifts.
+    scale: usize,
+    /// sum.c:411-419 / median_and_mean.c:187-197 `offset[]` for the WCS reframe: maximize ->
+    /// (xmin, -ymax) for sum/min/max or (xmin, -ymin) for mean/median; otherwise the integer
+    /// part of the reference translation; `None` without registration data.
+    wcs_offset: Option<(f64, f64)>,
+    /// A-priori canvas height of the un-framed (no `-maximize`) result, for `cvApplyFlips`.
+    orig_ry: usize,
+    lane: Lane,
+    layers: usize,
+}
+
+fn history_line(cfg: &StackConfig, p: &Plan, seq: &Sequence) -> String {
+    let name = match cfg.method {
+        Method::Sum => "sum",
+        Method::Mean => "mean",
+        Method::Median => "median",
+        Method::Min => "minimum",
+        Method::Max => "maximum",
+    };
+    let mut s = format!("{name} stacking");
+    if cfg.method != Method::Mean {
+        s.push_str(" without rejection");
+    } else {
+        s.push_str(match p.rejection {
+            Rejection::None => " without rejection",
+            Rejection::Percentile => " with percentile clipping rejection",
+            Rejection::Sigma => " with sigma clipping rejection",
+            Rejection::Mad => " with MAD clipping rejection",
+            Rejection::SigMedian => " with median sigma clipping rejection",
+            Rejection::Winsorized => " with winsorized sigma clipping rejection",
+            Rejection::LinearFit => " with linear fit clipping rejection",
+            Rejection::Gesdt => " with GESDT rejection",
+        });
+        if p.rejection == Rejection::Gesdt {
+            s.push_str(&format!(" (outliers={:.3} significance={:.3})", cfg.sig[0], cfg.sig[1]));
+        } else if p.rejection != Rejection::None {
+            s.push_str(&format!(" (low={:.3} high={:.3})", cfg.sig[0], cfg.sig[1]));
+        }
+    }
+    if !matches!(cfg.method, Method::Mean | Method::Median) {
+        s.push_str(", unnormalized input");
+    } else {
+        s.push_str(match p.normalize {
+            Normalization::None => ", unnormalized input",
+            Normalization::Additive => ", additive normalized input",
+            Normalization::Multiplicative => ", multiplicative normalized input",
+            Normalization::AdditiveScaling => ", additive+scaling normalized input",
+            Normalization::MultiplicativeScaling => ", multiplicative+scaling normalized input",
+        });
+        if p.normalize != Normalization::None && cfg.lite_norm {
+            s.push_str(" (fast)");
+        }
+    }
+    s.push_str(if cfg.output_norm { ", normalized output" } else { ", unnormalized output" });
+    s.push_str(match p.weighting {
+        Weighting::Noise => ", image weighting from noise",
+        Weighting::NbStack => ", image weighting from image count",
+        Weighting::Wfwhm => ", image weighting from weighted FWHM",
+        Weighting::NbStars => ", image weighting from star count",
+        Weighting::Quality => ", image weighting from quality score",
+        Weighting::Roundness => ", image weighting from star roundness",
+        Weighting::None => ", no image weighting",
+    });
+    if seq.nb_layers > 1 {
+        s.push_str(if cfg.equalize_rgb { ", equalized RGB" } else { ", unequalized RGB" });
+    }
+    match &cfg.filter {
+        Filter::All => s.push_str(", filter all"),
+        Filter::Included => s.push_str(", filter selected"),
+        Filter::Indices { history, .. } => {
+            s.push_str(", ");
+            s.push_str(history);
+        }
+    }
+    s
+}
+
+fn summary(cfg: &StackConfig, p: &Plan, seq: &Sequence) -> Vec<String> {
+    let mut l = vec![format!("Integration of {} images on {} of the sequence:", p.indices.len(), seq.number)];
+    l.push(
+        match cfg.method {
+            Method::Mean => "Pixel combination ......... average",
+            Method::Sum => "Pixel combination ......... normalized sum",
+            Method::Median => "Pixel combination ......... median",
+            Method::Min => "Pixel combination ......... minimum",
+            Method::Max => "Pixel combination ......... maximum",
+        }
+        .to_string(),
+    );
+    let norm = if !matches!(cfg.method, Method::Mean | Method::Median) {
+        "none".to_string()
+    } else {
+        let base = match p.normalize {
+            Normalization::None => "none",
+            Normalization::Additive => "additive",
+            Normalization::Multiplicative => "multiplicative",
+            Normalization::AdditiveScaling => "additive + scaling",
+            Normalization::MultiplicativeScaling => "multiplicative + scaling",
+        };
+        let lite = if cfg.lite_norm { " (fast)" } else { "" };
+        let ov = if cfg.overlap_norm && cfg.maximize { " (overlaps)" } else { "" };
+        format!(
+            "{base}{}{}",
+            if p.normalize != Normalization::None { lite } else { "" },
+            if p.normalize != Normalization::None { ov } else { "" }
+        )
+    };
+    l.push(format!("Input normalization ....... {norm}"));
+    l.push(format!("Output normalization ...... {}", if cfg.output_norm { "enabled" } else { "disabled" }));
+    if cfg.method != Method::Mean {
+        l.push("Pixel rejection ........... none".into());
+    } else {
+        let r = match p.rejection {
+            Rejection::None => "none",
+            Rejection::Percentile => "percentile clipping",
+            Rejection::Sigma => "sigma clipping",
+            Rejection::Mad => "MAD clipping",
+            Rejection::SigMedian => "median sigma clipping",
+            Rejection::Winsorized => "winsorized sigma clipping",
+            Rejection::LinearFit => "linear fit clipping",
+            Rejection::Gesdt => "GESDT clipping",
+        };
+        l.push(format!("Pixel rejection ........... {r}"));
+        if p.rejection != Rejection::None {
+            if p.rejection == Rejection::Gesdt {
+                l.push(format!("Rejection parameters ...... outliers={:.3} significance={:.3}", cfg.sig[0], cfg.sig[1]));
+            } else {
+                l.push(format!("Rejection parameters ...... low={:.3} high={:.3}", cfg.sig[0], cfg.sig[1]));
+            }
+            l.push(
+                match cfg.rejmaps {
+                    RejMaps::None => "Creating rejection maps ... no",
+                    RejMaps::Merged => "Creating rejection maps ... yes (merged)",
+                    RejMaps::LowHigh => "Creating rejection maps ... yes",
+                }
+                .into(),
+            );
+        }
+    }
+    l.push(
+        match p.weighting {
+            Weighting::Noise => "Image weighting ........... from noise",
+            Weighting::NbStack => "Image weighting ........... from image count",
+            Weighting::Wfwhm => "Image weighting ........... from weighted FWHM",
+            Weighting::NbStars => "Image weighting ........... from star count",
+            Weighting::Quality => "Image weighting ........... from quality score",
+            Weighting::Roundness => "Image weighting ........... from star roundness",
+            Weighting::None => "Image weighting ........... disabled",
+        }
+        .into(),
+    );
+    if seq.nb_layers > 1 {
+        l.push(format!("RGB equalization .......... {}", if cfg.equalize_rgb { "enabled" } else { "disabled" }));
+    }
+    l
+}
+
+/// Header facts read from every stacked frame (`get_date_data_from_fitsfile`).
+#[derive(Debug, Clone, Default)]
+struct FrameInfo {
+    exposure: f64,
+    livetime: f64,
+    stackcnt: u32,
+    date: Option<String>,
+}
+
+fn frame_info(f: &Frame) -> FrameInfo {
+    let Some(r) = f.fits_reader() else {
+        // SER frames carry no FITS header: no exposure/date cards (the engine's generic fits
+        // exposed the SER timestamps elsewhere).
+        return FrameInfo { exposure: 0.0, livetime: 0.0, stackcnt: 1, date: None };
+    };
+    let num = |k: &str| r.value(k).and_then(CardValue::as_f64);
+    let exposure = num("EXPTIME").or_else(|| num("EXPOSURE")).unwrap_or(0.0);
+    let livetime = num("LIVETIME").unwrap_or(exposure);
+    let stackcnt = num("STACKCNT").or_else(|| num("NCOMBINE")).map(|v| v.max(0.0) as u32).unwrap_or(1);
+    let date = r.value("DATE-OBS").and_then(CardValue::as_str).map(|s| s.trim().to_string());
+    FrameInfo { exposure, livetime, stackcnt, date }
+}
+
+/// Run the engine's `stack` on `seq` (which is updated and saved when statistics were computed).
+pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
+    seq.check_basic_data()?;
+    let mut log = vec![format!("Stacking sequence {}", seq.name)];
+    let mut ref_image = seq.find_refimage();
+    let rejection = if cfg.method == Method::Mean && (cfg.sig[0] != 0.0 || cfg.sig[1] != 0.0) {
+        cfg.rejection
+    } else {
+        log.push("Not using rejection for stacking".into());
+        Rejection::None
+    };
+    let normalize = if !cfg.force_no_norm && matches!(cfg.method, Method::Median | Method::Mean) { cfg.norm } else { Normalization::None };
+    let mut weighting = if cfg.method == Method::Mean { cfg.weighting } else { Weighting::None };
+    let reglayer = seq.registration_layer();
+    if let Some(l) = reglayer {
+        if let Some(Some(regs)) = seq.regparam.get(l) {
+            if regs.iter().zip(&seq.imgparam).any(|(r, p)| p.incl && !r.is_shift_only()) {
+                return Err(Error::param(
+                    "registration",
+                    format!(
+                        "Stacking has detected registration data on layer {l} with more than simple shifts. You should apply existing registration before stacking"
+                    ),
+                ));
+            }
+        }
+    }
+    // Reframing and upscale (`process_stackone`).
+    let can_reframe = reglayer.is_some();
+    let can_upscale = can_reframe && !seq.is_variable && !seq.is_drizzle;
+    let must_reframe = can_reframe && seq.is_variable;
+    let mut maximize = cfg.maximize;
+    let mut upscale = cfg.upscale;
+    if maximize && !can_reframe {
+        log.push("No registration data in the sequence. Maximize framing will be ignored".into());
+        maximize = false;
+    }
+    if !maximize && must_reframe {
+        log.push("The sequence has different image sizes and registration data. Forcing to maximize framing".into());
+        maximize = true;
+    }
+    if !can_reframe && seq.is_variable {
+        return Err(Error::param("stack", "The sequence has different image sizes but no registration data, cannot stack. Aborting"));
+    }
+    if upscale && !can_upscale {
+        log.push(
+            "No registration data in the sequence or images with different sizes or drizzled. Upscale at stacking will be ignored".into(),
+        );
+        upscale = false;
+    }
+    if (upscale || maximize) && cfg.method == Method::Median {
+        log.push("Cannot upscale or maximize framing with median stacking. Disabling".into());
+        maximize = false;
+        upscale = false;
+    }
+    let mut overlap_norm = cfg.overlap_norm;
+    if !maximize && overlap_norm {
+        log.push("Cannot compute overlap statistics if -maximize is not enabled. Disabling".into());
+        overlap_norm = false;
+    }
+    let scale = if upscale { 2 } else { 1 };
+    if cfg.feather > 0 {
+        log.push(format!("Compute feathering masks ({} px)", cfg.feather));
+    }
+    if normalize == Normalization::None && weighting == Weighting::Noise {
+        log.push("Weighting by noise is allowed only if normalization has been activated, ignoring weights.".into());
+        weighting = Weighting::None;
+    }
+    let indices: Vec<usize> = match &cfg.filter {
+        Filter::All => (0..seq.imgparam.len()).collect(),
+        Filter::Included => (0..seq.imgparam.len()).filter(|&i| seq.imgparam[i].incl).collect(),
+        Filter::Indices { indices, .. } => indices.iter().copied().filter(|&i| i < seq.imgparam.len()).collect(),
+    };
+    if !indices.is_empty() && !indices.contains(&ref_image) {
+        // stack_fill_list_of_unfiltered_images
+        log.push(
+            "The reference image is not in the selected set of images. To avoid issues, please change it or change the filtering parameters."
+                .into(),
+        );
+        ref_image = indices[0];
+        log.push(format!("Using image {} as temporary reference image", ref_image + 1));
+    }
+    if indices.len() < 2 {
+        return Err(Error::param("filter", "Provided filtering options do not allow at least two images to be processed."));
+    }
+    let lane = seq.lane();
+    if cfg.force_16bit_pref && seq.bitpix == -32 {
+        return Err(Error::param("bit depth", "Input sequence is in 32-bit format but preferences are set to 16-bit output format."));
+    }
+    let use32 = cfg.force32b
+        || (!cfg.force_16bit_pref
+            && match cfg.method {
+                Method::Sum => seq.bitpix != 8 || indices.len() > 256,
+                Method::Mean | Method::Median => true,
+                Method::Min | Method::Max => lane == Lane::F32,
+            });
+    if cfg.method == Method::Mean && rejection == Rejection::Gesdt && indices.len() < 3 {
+        return Err(Error::param(
+            "rejection",
+            "The Generalized Extreme Studentized Deviate Test needs at least three frames for stacking.",
+        ));
+    }
+    let size_of = |i: usize| -> (usize, usize) {
+        if seq.is_variable {
+            seq.imgparam.get(i).map_or((seq.rx, seq.ry), |p| (p.rx.max(0) as usize, p.ry.max(0) as usize))
+        } else {
+            (seq.rx, seq.ry)
+        }
+    };
+    let sizes: Vec<(usize, usize)> = indices.iter().map(|&i| size_of(i)).collect();
+    let reg = reglayer.and_then(|l| seq.regparam.get(l).cloned().flatten());
+    // `translation_from_H`: dx = h02, dy = -h12.
+    let tr = |r: &[RegParam], i: usize| -> (f64, f64) {
+        let (h02, h12) = r.get(i).map_or((0.0, 0.0), RegParam::translation);
+        (h02, -h12)
+    };
+    let mut wcs_off: (f64, f64) = (0.0, 0.0);
+    let (shifts, canvas): (Vec<(i32, i32)>, (usize, usize)) = match &reg {
+        Some(r) if maximize => {
+            // `compute_max_framing` / `stack_open_all_files`: the frames sizes and the shifts
+            // multiply by the `-upscale` factor (the engine rewrites the sequence first).
+            let sc = scale as f64;
+            let (mut xmin, mut xmax, mut ymin, mut ymax) = (f64::MAX, -f64::MAX, f64::MAX, -f64::MAX);
+            // canvas extremes hoisted for the WCS reframe offsets
+            for (k, &i) in indices.iter().enumerate() {
+                let (h02, h12) = r.get(i).map_or((0.0, 0.0), RegParam::translation);
+                let (rx, ry) = (sizes[k].0 as f64 * sc, sizes[k].1 as f64 * sc);
+                if xmin > h02 * sc {
+                    xmin = h02 * sc;
+                }
+                if ymin > h12 * sc {
+                    ymin = h12 * sc;
+                }
+                if xmax < h02 * sc + rx {
+                    xmax = h02 * sc + rx;
+                }
+                if ymax < h12 * sc + ry {
+                    ymax = h12 * sc + ry;
+                }
+            }
+            let canvas = ((xmax as i32 - xmin as i32 + 1).max(1) as usize, (ymax as i32 - ymin as i32 + 1).max(1) as usize);
+            wcs_off = match cfg.method {
+                Method::Mean | Method::Median => ((xmin as i32) as f64, -(ymin as i32) as f64),
+                _ => ((xmin as i32) as f64, -(ymax as i32) as f64),
+            };
+            let shifts = indices
+                .iter()
+                .enumerate()
+                .map(|(k, &i)| {
+                    let (dx, dy) = tr(r, i);
+                    match cfg.method {
+                        // median_and_mean.c: offset = (xmin, -ymin), shift = (d - offset) * scale,
+                        // applied to areas counted from the top of the frame (the partial FITS
+                        // reads flip them): in memory rows the frame is read at
+                        // y - (shifty + canvas_h - frame_h).
+                        Method::Mean | Method::Median => {
+                            let ch = (ymax as i32 - ymin as i32 + 1).max(1);
+                            (
+                                round_to_int(dx * sc - f64::from(xmin as i32)),
+                                round_to_int(dy * sc + f64::from(ymin as i32)) + ch - sizes[k].1 as i32 * sc as i32,
+                            )
+                        }
+                        // sum.c, stackminmax.c: offset = (xmin, -ymax) and dy -= ry.
+                        _ => (
+                            round_to_int(dx * sc - f64::from(xmin as i32)),
+                            round_to_int(dy * sc + f64::from(ymax as i32) - sizes[k].1 as f64 * sc),
+                        ),
+                    }
+                })
+                .collect();
+
+            (shifts, canvas)
+        }
+        Some(r) => {
+            // No maximized framing: the canvas is the upscaled sequence size and the shifts
+            // are the scaled translations against the reference frame (`translation_from_H`).
+            let sc = scale as f64;
+            let (rdx, rdy) = tr(r, ref_image);
+            wcs_off = (rdx.trunc(), rdy.trunc());
+            let (ox, oy) = (rdx as i32, rdy as i32);
+            let shifts = indices
+                .iter()
+                .map(|&i| {
+                    let (dx, dy) = tr(r, i);
+                    (round_to_int((dx - f64::from(ox)) * sc), round_to_int((dy - f64::from(oy)) * sc))
+                })
+                .collect();
+            (shifts, (seq.rx * scale, seq.ry * scale))
+        }
+        None => (vec![(0, 0); indices.len()], (seq.rx * scale, seq.ry * scale)),
+    };
+    // `if (update_wcs && has_wcs(...))`: only meaningful with registration data.
+    // sum.c:411-419: maximized framing carries (xmin, -ymax) with the same sign convention
+    // as the shifts (median_and_mean.c:187-188 uses (xmin, -ymin)); without -maximize the
+    // offset is the truncated reference translation.
+    let wcs_offset: Option<(f64, f64)> = reg.as_ref().map(|_| wcs_off);
+    let ref_pos = plan_ref_position(&indices, ref_image);
+    let plan = Plan {
+        indices,
+        ref_image,
+        rejection,
+        normalize,
+        weighting,
+        use32,
+        reglayer,
+        shifts,
+        canvas,
+        // sum.c:434: `orig_ry = (is_variable) ? imgparam[reference].ry : seq->ry`
+        orig_ry: if seq.is_variable { sizes[ref_pos].1 * scale } else { seq.ry * scale },
+        sizes,
+        scale,
+        lane,
+        layers: seq.nb_layers.max(1) as usize,
+        wcs_offset,
+    };
+    if use32 {
+        log.push("Stacking result will be stored as a 32-bit image".into());
+    }
+
+    let (coeffs, stats_updated) = if overlap_norm && plan.normalize != Normalization::None {
+        compute_normalization_overlaps(seq, &plan.indices, plan.ref_image, plan.normalize, cfg.lite_norm, plan.reglayer)?
+    } else {
+        compute_normalization(seq, &plan.indices, plan.ref_image, plan.normalize, cfg.lite_norm, cfg.equalize_rgb, plan.reglayer)?
+    };
+    if overlap_norm && plan.normalize != Normalization::None {
+        log.push("Computing normalization on overlaps...".into());
+    }
+    // the engine `stack_mean_or_median` / `stack_summing_generic` (is_drizzle): the float32
+    // weight images saved by `seqapplyreg -drizzle` in ./drizztmp must all be present,
+    // otherwise the stack refuses to run.
+    if seq.is_drizzle {
+        let mut missing = false;
+        for &i in &plan.indices {
+            let wp = drizzle_weight_path(seq, i);
+            if !wp.is_file() {
+                let name = wp.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                log.push(format!("Drizzle file {name} not found in ./drizztmp folder, aborting"));
+                missing = true;
+            }
+        }
+        if missing {
+            return Err(Error::param("stack", "Drizzle stacking cannot be performed because drizzle weights are missing."));
+        }
+        log.push("Drizzle stacking will be used.".into());
+    }
+    let mut seq_saved = false;
+    if stats_updated {
+        seq.write()?;
+        seq_saved = true;
+    }
+
+    let run = |seq: &Sequence| match cfg.method {
+        Method::Mean | Method::Median => stack_mean_median(seq, cfg, &plan, &coeffs),
+        Method::Sum => stack_sum(seq, &plan),
+        Method::Min | Method::Max => stack_minmax(seq, &plan, cfg.method == Method::Max),
+    };
+    let (mut image, format, rejmaps, mut more) = match cfg.threads {
+        Some(n) => rayon::ThreadPoolBuilder::new()
+            .num_threads(n.max(1))
+            .build()
+            .map_err(|e| Error::Internal { op: "stack".into(), message: format!("thread pool: {e}") })?
+            .install(|| run(seq))?,
+        None => run(seq)?,
+    };
+    log.append(&mut more);
+    log.extend(summary(cfg, &plan, seq));
+    // sum.c:424-437 / median_and_mean.c:199-213: reframe the copied reference WCS by the
+    // canvas placement of the reference (`update_wcs`; max/min share the sum.c path through
+    // the stackminmax.c 1.5 rewrite into generic args). `has_wcs` == CRPIX cards present.
+    if let (Some(off), Some(r)) = (plan.wcs_offset, reg.as_deref()) {
+        reframe_result_crpix(&mut image.meta, r, plan.ref_image, off, plan.orig_ry, canvas.1);
+    }
+    image.meta.history.push(history_line(cfg, &plan, seq));
+    let rejmaps = rejmaps
+        .into_iter()
+        .map(|(suffix, mut m, low)| {
+            let what = match (cfg.rejmaps, low) {
+                (RejMaps::Merged, _) => "merged low+high rejection map for a ",
+                (_, true) => "low rejection map for a ",
+                (_, false) => "high rejection map for a ",
+            };
+            m.meta.history.push(format!("{what}{}", history_line(cfg, &plan, seq)));
+            (suffix, m)
+        })
+        .collect();
+    Ok(StackOutput { image, format, rejmaps, log, nb_stacked: plan.indices.len(), seq_saved })
+}
+
+/// Position of the reference frame inside the filtered stacking list.
+fn plan_ref_position(indices: &[usize], ref_image: usize) -> usize {
+    indices.iter().position(|&i| i == ref_image).unwrap_or(0)
+}
+
+type MethodResult = (Image, SampleFormat, Vec<(String, Image, bool)>, Vec<String>);
+/// Per output row: rejection counts per pixel (low, high) and row totals.
+type RowRejections = (Vec<[u16; 2]>, [u64; 2]);
+
+/// sum.c:429-437 `reframe_wcs(result->keywords.wcslib, &Hs)` + `update_wcsdata_from_wcs` (and
+/// median_and_mean.c:199-213 with offset = (xmin, -ymin)): when the stacked canvas differs
+/// from the raw reference frame (`-maximize`, `-upscale`, or a moved reference), the WCS
+/// copied from the reference is reframed by the translation Hs (reframe H, see
+/// [`reframe_h`]). AstroT images have no `upside_down` flag (frame data is stored bottom-up
+/// like in the engine memory): `cvApplyFlips` leaves Hs unchanged and this reduces to
+/// CRPIX1 -= h02, CRPIX2 -= h12 (the engine reframe wcs with a flipless translation, and the
+/// AstroT writer keeps the same flipped-double axis sum.c `h12 = offset[1] - dy` yields).
+fn reframe_result_crpix(
+    meta: &mut astrot_core::Metadata,
+    r: &[RegParam],
+    ref_image: usize,
+    offset: (f64, f64),
+    orig_ry: usize,
+    result_ry: usize,
+) {
+    let Some(hs) = reframe_h(r, ref_image, offset, orig_ry, result_ry) else { return };
+    let cr1 = meta.get_f64("CRPIX1");
+    let cr2 = meta.get_f64("CRPIX2");
+    if let (Some(c1), Some(c2)) = (cr1, cr2) {
+        meta.set("CRPIX1", CardValue::Real(c1 - hs.h02), "Axis1 reference pixel");
+        meta.set("CRPIX2", CardValue::Real(c2 - hs.h12), "Axis2 reference pixel");
+    }
+}
+
+/// 3x3 homography restricted to what the stacking WCS reframe needs (sum.c:423 `Homography Hs`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Homog {
+    h02: f64,
+    h12: f64,
+}
+
+/// sum.c:424-435: Hs before flips = (translation_from_H(ref) - offset[]) = (dx - offset[0],
+/// offset[1] - dy); with `dy = -h12` (registration.c:296). `cvApplyFlips(&Hs, orig_ry,
+/// result_ry)` = F2^-1 * Hs * F1 (opencv.cpp), which for a translation changes
+/// h12 -> h12 + (orig_ry - result_ry). Then `reframe_wcs` moves the reference image POINT:
+/// refpointout = Hs * (crpix - 0.5) (+0.5) == crpix translated by (h02, h12).
+fn reframe_h(regs: &[RegParam], ref_image: usize, offset: (f64, f64), orig_ry: usize, result_ry: usize) -> Option<Homog> {
+    let rp = regs.get(ref_image)?;
+    let (h02, h12) = rp.translation();
+    let (dx, dy) = (h02, -h12); // translation_from_H
+    Some(Homog { h02: dx - offset.0, h12: (offset.1 - dy) + (orig_ry as f64 - result_ry as f64) })
+}
+
+fn result_metadata(img: &mut Image, ref_frame: &Frame, infos: &[FrameInfo], stackcnt: u32, livetime: f64) {
+    let mut meta = match ref_frame.fits_reader() {
+        Some(r) => r.metadata(),
+        None => astrot_core::Metadata { source_format: Some(ref_frame.format()), ..Default::default() },
+    };
+    meta.cards.retain(|c| !matches!(c.key.as_str(), "STACKCNT" | "LIVETIME" | "EXPSTART" | "EXPEND" | "HISTORY" | "DATAMAX" | "DATAMIN"));
+    // the engine rewrites DATE-OBS from its parsed date when saving.
+    if let Some(d) = meta.get_str("DATE-OBS").and_then(dates::parse_fits_date) {
+        let comment = meta.card("DATE-OBS").map(|c| c.comment.clone()).unwrap_or_default();
+        meta.set("DATE-OBS", CardValue::Str(dates::to_fits_date(&d)), &comment);
+    }
+    meta.set("STACKCNT", CardValue::Int(i64::from(stackcnt)), "Stack frames");
+    meta.set("LIVETIME", CardValue::Real(livetime), "[s] Exposure time after deadtime correction");
+    let dated: Vec<(f64, f64, &str)> = infos
+        .iter()
+        .filter_map(|f| f.date.as_deref().and_then(|d| dates::parse_fits_date(d).map(|dt| (dates::julian(&dt), f.exposure, d))))
+        .collect();
+    if !dated.is_empty() {
+        let mut sorted: Vec<&(f64, f64, &str)> = dated.iter().collect();
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if let (Some(first), Some(last)) = (sorted.first(), sorted.last()) {
+            meta.set("EXPSTART", CardValue::Real(first.0), "[JD] Exposure start time (standard Julian date)");
+            if let Some(end) = dates::parse_fits_date(last.2).map(|d| dates::add_seconds(&d, last.1)) {
+                meta.set("EXPEND", CardValue::Real(dates::julian(&end)), "[JD] Exposure end time (standard Julian date)");
+            }
+        }
+    }
+    meta.source_format = img.meta.source_format;
+    img.meta = meta;
+}
+
+/// the engine `get_sequence_cache_filename(seq, i, "drizztmp", "fit")`: `seqapplyreg -drizzle`
+/// stores a float32 weight image per frame in the `drizztmp` folder of the sequence
+/// directory, named like the registered image (`{seqname}{filenum:0fixed$}.fit`,
+/// `.fit.fz` for compressed sequences). The name carries no prefix because the stack
+/// always operates on the registered sequence, whose name already includes it.
+pub fn drizzle_weight_path(seq: &Sequence, i: usize) -> std::path::PathBuf {
+    let base = std::path::Path::new(&seq.name).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let filenum = seq.imgparam[i].filenum;
+    let root = if seq.fixed <= 1 { format!("{base}{filenum}") } else { format!("{base}{filenum:0w$}", w = seq.fixed as usize) };
+    let ext = if seq.fz { ".fit.fz" } else { ".fit" };
+    seq.dir.join("drizztmp").join(format!("{root}{ext}"))
+}
+
+fn open_frames(seq: &Sequence, p: &Plan) -> Result<Vec<Frame>> {
+    let mut frames = Vec::with_capacity(p.indices.len());
+    for (k, &i) in p.indices.iter().enumerate() {
+        let f = Frame::open_sequence(seq, i)?;
+        if f.width() != p.sizes[k].0 || f.height() != p.sizes[k].1 {
+            return Err(Error::param(
+                "sequence",
+                format!(
+                    "Rejection stack error: sequence has wrong image size ({}x{} for sequence, {}x{} for image {})",
+                    seq.rx,
+                    seq.ry,
+                    f.width(),
+                    f.height(),
+                    i + 1
+                ),
+            ));
+        }
+        if f.channels() != p.layers {
+            return Err(Error::param("sequence", "It looks like your sequence contains a mix of monochrome and RGB images"));
+        }
+        if f.lane() != p.lane {
+            return Err(Error::param("sequence", "the sequence mixes 16-bit and 32-bit images"));
+        }
+        frames.push(f);
+    }
+    Ok(frames)
+}
+
+/// Rows `y0..y0+h` of `channel` on the `-upscale` grid of the frame: nearest-neighbour
+/// duplication (`cvResizeGaussian` with `OPENCV_NEAREST`, `stacking/upscaling.c`): virtual row
+/// `v` reads source row `v / scale`, virtual column `x` reads source column `x / scale`.
+fn read_rows_upscaled_f32(fr: &mut Frame, c: usize, y0: usize, h: usize, scale: usize) -> Result<Vec<f32>> {
+    if scale <= 1 {
+        return fr.read_rows_f32(c, y0, h);
+    }
+    let w = fr.width();
+    let mut out = Vec::with_capacity(h * w * scale);
+    for j in 0..h {
+        let row = fr.read_rows_f32(c, (y0 + j) / scale, 1)?;
+        for &v in &row {
+            for _ in 0..scale {
+                out.push(v);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// [`read_rows_upscaled_f32`] in the `WORD` lane.
+fn read_rows_upscaled_u16(fr: &mut Frame, c: usize, y0: usize, h: usize, scale: usize) -> Result<Vec<u16>> {
+    if scale <= 1 {
+        return fr.read_rows_u16(c, y0, h);
+    }
+    let w = fr.width();
+    let mut out = Vec::with_capacity(h * w * scale);
+    for j in 0..h {
+        let row = fr.read_rows_u16(c, (y0 + j) / scale, 1)?;
+        for &v in &row {
+            for _ in 0..scale {
+                out.push(v);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Rows `y0..y0+h` of the output (canvas width `w`) from a frame of size `w_img` x `h_img`
+/// shifted by `sy` (output row y reads frame row y - sy), zero outside the frame; each frame row
+/// is padded with zeros to the canvas width (`rearrange_block_data`).
+#[allow(clippy::too_many_arguments)]
+fn read_shifted<T: Copy + Default>(
+    h_img: usize,
+    w_img: usize,
+    w: usize,
+    y0: usize,
+    h: usize,
+    sy: i32,
+    mut read: impl FnMut(usize, usize) -> Result<Vec<T>>,
+) -> Result<Vec<T>> {
+    let mut out = vec![T::default(); h * w];
+    let src0 = y0 as i64 - i64::from(sy);
+    let lo = src0.max(0);
+    let hi = (src0 + h as i64).min(h_img as i64);
+    if hi > lo {
+        let rows = read(lo as usize, (hi - lo) as usize)?;
+        let dst = ((lo - src0) as usize) * w;
+        if w_img == w {
+            out[dst..dst + rows.len()].copy_from_slice(&rows);
+        } else {
+            for (r, src) in rows.chunks_exact(w_img.max(1)).enumerate() {
+                let o = dst + r * w;
+                let n = w_img.min(w);
+                out[o..o + n].copy_from_slice(&src[..n]);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeffs) -> Result<MethodResult> {
+    let is_mean = cfg.method == Method::Mean;
+    let mut frames = open_frames(seq, p)?;
+    let n = frames.len();
+    let ((w, h), layers) = (p.canvas, p.layers);
+    let infos: Vec<FrameInfo> = frames.iter().map(frame_info).collect();
+    let stackcnt_sum: u32 = infos.iter().map(|i| i.stackcnt).sum();
+    let livetime: f64 = infos.iter().map(|i| i.livetime).sum();
+    let stackcnt_w: Vec<f64> = infos.iter().map(|i| f64::from(i.stackcnt)).collect();
+    let weights = if is_mean { compute_weights(seq, &p.indices, p.weighting, coeffs, p.reglayer, &stackcnt_w)? } else { None };
+    let params = RejectionParams::new(if is_mean { p.rejection } else { Rejection::None }, cfg.sig, n);
+    let elem = if p.lane == Lane::F32 { 4 } else { 2 };
+    let block_h = (ROW_BUDGET_BYTES / (n * w * elem).max(1)).clamp(1, h.max(1));
+    let want_maps = is_mean && p.rejection != Rejection::None && cfg.rejmaps != RejMaps::None;
+    let mut out = vec![0.0f32; w * h * layers];
+    let mut map_low = if want_maps { vec![0u16; w * h * layers] } else { Vec::new() };
+    let mut map_high = if want_maps && cfg.rejmaps == RejMaps::LowHigh { vec![0u16; w * h * layers] } else { Vec::new() };
+    let mut irej = vec![[0u64; 2]; layers];
+    let use32 = p.use32;
+    let output_norm = cfg.output_norm;
+    let byte_input = seq.bitpix == 8;
+
+    // `seqapplyreg -drizzle` weight images (`mean_and_reject.*`: the float32 hit counts are
+    // read per frame with the same row cropping as the data; is_drizzle checked in `stack()`).
+    let mut wframes: Option<Vec<Frame>> = if seq.is_drizzle {
+        let mut v = Vec::with_capacity(n);
+        for &i in &p.indices {
+            v.push(Frame::open(&drizzle_weight_path(seq, i))?);
+        }
+        Some(v)
+    } else {
+        None
+    };
+
+    // `-feather=` (the engine `compute_masks` before `stack_mean_or_median`): one ramped distance
+    // mask per frame from its reference layer, green for RGB sequences (`compute_mask_image_hook`).
+    let masks: Option<Vec<Vec<f32>>> = if is_mean && cfg.feather > 0 {
+        let mut out = Vec::with_capacity(n);
+        let layer = if layers == 3 { 1 } else { 0 };
+        for (f, fr) in frames.iter_mut().enumerate() {
+            let (fw, fh) = p.sizes[f];
+            let plane = fr.read_rows_f32(layer, 0, fh)?;
+            let bin: Vec<bool> = plane.iter().map(|&v| v != 0.0).collect();
+            out.push(feather::frame_mask(&bin, fw, fh, cfg.feather, p.scale));
+        }
+        Some(out)
+    } else {
+        None
+    };
+
+    for c in 0..layers {
+        let mut y0 = 0usize;
+        while y0 < h {
+            let bh = block_h.min(h - y0);
+            let (rows_out, rej_rows): (Vec<Vec<f32>>, Vec<RowRejections>) = match p.lane {
+                Lane::F32 => {
+                    let mut pix: Vec<Vec<f32>> = Vec::with_capacity(n);
+                    for (f, fr) in frames.iter_mut().enumerate() {
+                        let (fw, fh) = p.sizes[f];
+                        pix.push(read_shifted(fh * p.scale, fw * p.scale, w, y0, bh, p.shifts[f].1, |a, b| {
+                            read_rows_upscaled_f32(fr, c, a, b, p.scale)
+                        })?);
+                    }
+                    let wpix: Option<Vec<Vec<f32>>> = match wframes.as_mut() {
+                        Some(wfs) => {
+                            let mut v = Vec::with_capacity(n);
+                            for (f, wf) in wfs.iter_mut().enumerate() {
+                                let (fw, fh) = p.sizes[f];
+                                // Drizzle sequences are never upscaled at stacking (`can_upscale`).
+                                v.push(read_shifted(fh * p.scale, fw * p.scale, w, y0, bh, p.shifts[f].1, |a, b| {
+                                    wf.read_rows_f32(c, a, b)
+                                })?);
+                            }
+                            Some(v)
+                        }
+                        None => None,
+                    };
+                    (0..bh)
+                        .into_par_iter()
+                        .map_init(
+                            || Scratch::<f32>::new(n),
+                            |sc, r| {
+                                let mut row = vec![0.0f32; w];
+                                let mut rr = vec![[0u16; 2]; if want_maps { w } else { 0 }];
+                                let mut tot = [0u64; 2];
+                                let mut mw: Vec<f64> = if masks.is_some() { vec![0.0; n] } else { Vec::new() };
+                                let mut dz: Vec<f32> = if wpix.is_some() { vec![0.0; n] } else { Vec::new() };
+                                for x in 0..w {
+                                    for f in 0..n {
+                                        let sx = p.shifts[f].0;
+                                        let ix = x as i64 - i64::from(sx);
+                                        if sx != 0 && (ix < 0 || ix >= w as i64) {
+                                            sc.stack[f] = 0.0;
+                                            continue;
+                                        }
+                                        if let Some(ms) = masks.as_ref() {
+                                            let (vfw, vfh) = (p.sizes[f].0 * p.scale, p.sizes[f].1 * p.scale);
+                                            let ixv = x as i64 - i64::from(sx);
+                                            let iyv = (y0 + r) as i64 - i64::from(p.shifts[f].1);
+                                            mw[f] = if iyv >= 0 && iyv < vfh as i64 && ixv >= 0 && ixv < vfw as i64 {
+                                                f64::from(ms[f][(iyv as usize / p.scale) * p.sizes[f].0 + ixv as usize / p.scale])
+                                            } else {
+                                                0.0
+                                            };
+                                        }
+                                        if let Some(wpx) = wpix.as_ref() {
+                                            dz[f] = wpx[f][r * w + ix as usize];
+                                        }
+                                        let fp = pix[f][r * w + ix as usize];
+                                        sc.stack[f] = match p.normalize {
+                                            Normalization::None => fp,
+                                            Normalization::Additive | Normalization::AdditiveScaling => {
+                                                if fp != 0.0 {
+                                                    let tmp = f64::from(fp) * coeffs.scale[c][f];
+                                                    (tmp - coeffs.offset[c][f]) as f32
+                                                } else {
+                                                    0.0
+                                                }
+                                            }
+                                            Normalization::Multiplicative | Normalization::MultiplicativeScaling => {
+                                                let tmp = f64::from(fp) * coeffs.scale[c][f];
+                                                (tmp * coeffs.mul[c][f]) as f32
+                                            }
+                                        };
+                                    }
+                                    let result = if is_mean {
+                                        let mut rej = [0i32; 2];
+                                        let wl = weights.as_ref().map(|w| w[c].as_slice());
+                                        let dzl = if dz.is_empty() { None } else { Some(dz.as_slice()) };
+                                        let m = mean_and_reject_f32(&params, sc, wl, masks.as_ref().map(|_| mw.as_slice()), dzl, &mut rej);
+                                        tot[0] += rej[0] as u64;
+                                        tot[1] += rej[1] as u64;
+                                        if want_maps {
+                                            rr[x] = if cfg.rejmaps == RejMaps::Merged {
+                                                [robust::truncate_to_word(i64::from(rej[0] + rej[1])), 0]
+                                            } else {
+                                                [robust::truncate_to_word(i64::from(rej[0])), robust::truncate_to_word(i64::from(rej[1]))]
+                                            };
+                                        }
+                                        m
+                                    } else {
+                                        robust::quickmedian_f32(&mut sc.stack[..n])
+                                    };
+                                    row[x] = if use32 {
+                                        if output_norm { result as f32 } else { set_float_in_interval(result as f32, 0.0, 1.0) }
+                                    } else {
+                                        f32::from(round_to_word(result)) / 65535.0
+                                    };
+                                }
+                                (row, (rr, tot))
+                            },
+                        )
+                        .unzip()
+                }
+                Lane::U16 => {
+                    let mut pix: Vec<Vec<u16>> = Vec::with_capacity(n);
+                    for (f, fr) in frames.iter_mut().enumerate() {
+                        let (fw, fh) = p.sizes[f];
+                        pix.push(read_shifted(fh * p.scale, fw * p.scale, w, y0, bh, p.shifts[f].1, |a, b| {
+                            read_rows_upscaled_u16(fr, c, a, b, p.scale)
+                        })?);
+                    }
+                    let wpix: Option<Vec<Vec<f32>>> = match wframes.as_mut() {
+                        Some(wfs) => {
+                            let mut v = Vec::with_capacity(n);
+                            for (f, wf) in wfs.iter_mut().enumerate() {
+                                let (fw, fh) = p.sizes[f];
+                                v.push(read_shifted(fh * p.scale, fw * p.scale, w, y0, bh, p.shifts[f].1, |a, b| {
+                                    wf.read_rows_f32(c, a, b)
+                                })?);
+                            }
+                            Some(v)
+                        }
+                        None => None,
+                    };
+                    (0..bh)
+                        .into_par_iter()
+                        .map_init(
+                            || Scratch::<u16>::new(n),
+                            |sc, r| {
+                                let mut row = vec![0.0f32; w];
+                                let mut rr = vec![[0u16; 2]; if want_maps { w } else { 0 }];
+                                let mut tot = [0u64; 2];
+                                let mut mw: Vec<f64> = if masks.is_some() { vec![0.0; n] } else { Vec::new() };
+                                let mut dz: Vec<f32> = if wpix.is_some() { vec![0.0; n] } else { Vec::new() };
+                                for x in 0..w {
+                                    for f in 0..n {
+                                        let sx = p.shifts[f].0;
+                                        let ix = x as i64 - i64::from(sx);
+                                        if sx != 0 && (ix < 0 || ix >= w as i64) {
+                                            sc.stack[f] = 0;
+                                            continue;
+                                        }
+                                        if let Some(ms) = masks.as_ref() {
+                                            let (vfw, vfh) = (p.sizes[f].0 * p.scale, p.sizes[f].1 * p.scale);
+                                            let ixv = x as i64 - i64::from(sx);
+                                            let iyv = (y0 + r) as i64 - i64::from(p.shifts[f].1);
+                                            mw[f] = if iyv >= 0 && iyv < vfh as i64 && ixv >= 0 && ixv < vfw as i64 {
+                                                f64::from(ms[f][(iyv as usize / p.scale) * p.sizes[f].0 + ixv as usize / p.scale])
+                                            } else {
+                                                0.0
+                                            };
+                                        }
+                                        if let Some(wpx) = wpix.as_ref() {
+                                            dz[f] = wpx[f][r * w + ix as usize];
+                                        }
+                                        let px = pix[f][r * w + ix as usize];
+                                        sc.stack[f] = match p.normalize {
+                                            Normalization::None => px,
+                                            Normalization::Additive | Normalization::AdditiveScaling => {
+                                                if px > 0 {
+                                                    let tmp = f64::from(px) * coeffs.scale[c][f];
+                                                    round_to_word(tmp - coeffs.offset[c][f])
+                                                } else {
+                                                    0
+                                                }
+                                            }
+                                            Normalization::Multiplicative | Normalization::MultiplicativeScaling => {
+                                                let tmp = f64::from(px) * coeffs.scale[c][f];
+                                                round_to_word(tmp * coeffs.mul[c][f])
+                                            }
+                                        };
+                                    }
+                                    let result = if is_mean {
+                                        let mut rej = [0i32; 2];
+                                        let wl = weights.as_ref().map(|w| w[c].as_slice());
+                                        let dzl = if dz.is_empty() { None } else { Some(dz.as_slice()) };
+                                        let m = mean_and_reject_u16(&params, sc, wl, masks.as_ref().map(|_| mw.as_slice()), dzl, &mut rej);
+                                        tot[0] += rej[0] as u64;
+                                        tot[1] += rej[1] as u64;
+                                        if want_maps {
+                                            rr[x] = if cfg.rejmaps == RejMaps::Merged {
+                                                [robust::truncate_to_word(i64::from(rej[0] + rej[1])), 0]
+                                            } else {
+                                                [robust::truncate_to_word(i64::from(rej[0])), robust::truncate_to_word(i64::from(rej[1]))]
+                                            };
+                                        }
+                                        m
+                                    } else {
+                                        robust::quickmedian_u16(&mut sc.stack[..n])
+                                    };
+                                    row[x] = if use32 {
+                                        let v = double_ushort_to_float_range(result);
+                                        if output_norm { v } else { set_float_in_interval(v, 0.0, 1.0) }
+                                    } else {
+                                        let r = if output_norm && byte_input { result * (65535.0 / 255.0) } else { result };
+                                        f32::from(round_to_word(r)) / 65535.0
+                                    };
+                                }
+                                (row, (rr, tot))
+                            },
+                        )
+                        .unzip()
+                }
+            };
+            for (r, row) in rows_out.into_iter().enumerate() {
+                let base = (c * h + y0 + r) * w;
+                out[base..base + w].copy_from_slice(&row);
+            }
+            for (r, (rr, tot)) in rej_rows.into_iter().enumerate() {
+                irej[c][0] += tot[0];
+                irej[c][1] += tot[1];
+                if want_maps {
+                    let base = (c * h + y0 + r) * w;
+                    for (x, v) in rr.into_iter().enumerate() {
+                        map_low[base + x] = v[0];
+                        if cfg.rejmaps == RejMaps::LowHigh {
+                            map_high[base + x] = v[1];
+                        }
+                    }
+                }
+            }
+            y0 += bh;
+        }
+    }
+    let mut log = Vec::new();
+    if is_mean {
+        let nb_tot = w as f64 * h as f64 * n as f64;
+        for (c, r) in irej.iter().enumerate() {
+            log.push(format!(
+                "Pixel rejection in channel #{c}: {:.3}% - {:.3}%",
+                r[0] as f64 / nb_tot * 100.0,
+                r[1] as f64 / nb_tot * 100.0
+            ));
+        }
+    }
+    if use32 && output_norm {
+        norm_to_0_1_range(&mut out);
+    }
+    log.push(format!("{} stacking complete. {} images have been stacked.", if is_mean { "Rejection" } else { "Median" }, n));
+    let mut img = Image::from_planar(w, h, layers, out)?;
+    let format = if use32 { SampleFormat::F32 } else { SampleFormat::U16 };
+    img.meta.source_format = Some(format);
+    let ref_pos = p.indices.iter().position(|&i| i == p.ref_image).unwrap_or(0);
+    let stackcnt = if stackcnt_sum == 0 { n as u32 } else { stackcnt_sum };
+    result_metadata(&mut img, &frames[ref_pos], &infos, stackcnt, livetime);
+    let mut maps = Vec::new();
+    if want_maps {
+        let inv = 1.0f32 / n as f32;
+        let to_img = |m: &[u16]| Image::from_planar(w, h, layers, m.iter().map(|&v| f32::from(v) * inv).collect());
+        if cfg.rejmaps == RejMaps::Merged {
+            maps.push(("_low+high_rejmap".to_string(), to_img(&map_low)?, true));
+        } else {
+            maps.push(("_low_rejmap".to_string(), to_img(&map_low)?, true));
+            maps.push(("_high_rejmap".to_string(), to_img(&map_high)?, false));
+        }
+        for m in &mut maps {
+            m.1.meta.source_format = Some(SampleFormat::F32);
+        }
+    }
+    Ok((img, format, maps, log))
+}
+
+/// `norm_to_0_1_range`: min/max over non-zero samples starting at index 1 (as in C).
+fn norm_to_0_1_range(data: &mut [f32]) {
+    let (mut mini, mut maxi) = (f32::MAX, -f32::MAX);
+    for &v in data.iter().skip(1) {
+        if v == 0.0 {
+            continue;
+        }
+        if v < mini {
+            mini = v;
+        }
+        if v > maxi {
+            maxi = v;
+        }
+    }
+    for v in data.iter_mut() {
+        *v = if *v == 0.0 { 0.0 } else { (*v - mini) / (maxi - mini) };
+    }
+}
+
+fn read_frame_f32(f: &mut Frame, layers: usize) -> Result<Vec<f32>> {
+    let h = f.height();
+    let mut v = Vec::new();
+    for c in 0..layers {
+        v.extend(f.read_rows_f32(c, 0, h)?);
+    }
+    Ok(v)
+}
+
+fn read_frame_u16(f: &mut Frame, layers: usize) -> Result<Vec<u16>> {
+    let h = f.height();
+    let mut v = Vec::new();
+    for c in 0..layers {
+        v.extend(f.read_rows_u16(c, 0, h)?);
+    }
+    Ok(v)
+}
+
+fn stack_sum(seq: &Sequence, p: &Plan) -> Result<MethodResult> {
+    let drizzle = seq.is_drizzle;
+    let mut frames = open_frames(seq, p)?;
+    let ((w, h), layers) = (p.canvas, p.layers);
+    let nbdata = w * h;
+    let infos: Vec<FrameInfo> = frames.iter().map(frame_info).collect();
+    let mut fsum = vec![0.0f64; nbdata * layers];
+    // the engine `sum.c`: drizzle (like 32-bit input) always accumulates in double;
+    // the weights sum in `fweight` replaces the usual max normalisation.
+    let mut fweight = if drizzle { vec![0.0f64; nbdata * layers] } else { Vec::new() };
+    let mut isum = vec![0u64; nbdata * layers];
+    for (f, fr) in frames.iter_mut().enumerate() {
+        let (sx, sy) = p.shifts[f];
+        let (fw, fh) = p.sizes[f];
+        let fnb = fw * fh;
+        let fdata = if p.lane == Lane::F32 { Some(read_frame_f32(fr, layers)?) } else { None };
+        let udata = if p.lane == Lane::U16 { Some(read_frame_u16(fr, layers)?) } else { None };
+        let wdata = if drizzle {
+            let mut wf = Frame::open(&drizzle_weight_path(seq, p.indices[f]))?;
+            let mut v = vec![0.0f32; fnb * layers];
+            for l in 0..layers {
+                let rows = wf.read_rows_f32(l, 0, fh)?;
+                v[l * fnb..(l + 1) * fnb].copy_from_slice(&rows);
+            }
+            Some(v)
+        } else {
+            None
+        };
+        let mut pixel = 0usize;
+        let (vfw, vfh) = (fw * p.scale, fh * p.scale);
+        for y in 0..h as i64 {
+            let ny = y - i64::from(sy);
+            for x in 0..w as i64 {
+                let nx = x - i64::from(sx);
+                if nx >= 0 && nx < vfw as i64 && ny >= 0 && ny < vfh as i64 {
+                    // `-upscale` grid: the tmp sequence holds nearest-duplicated frames
+                    // (`stacking/upscaling.c`), so canvas coordinates map to source / scale.
+                    let ii = (ny as usize / p.scale) * fw + (nx as usize / p.scale);
+                    if ii < nbdata {
+                        for l in 0..layers {
+                            if let Some(wd) = &wdata {
+                                let wgt = f64::from(wd[l * fnb + ii]);
+                                if let Some(d) = &fdata {
+                                    fsum[l * nbdata + pixel] += f64::from(d[l * fnb + ii]) * wgt;
+                                } else if let Some(d) = &udata {
+                                    fsum[l * nbdata + pixel] += f64::from(d[l * fnb + ii]) * wgt;
+                                }
+                                fweight[l * nbdata + pixel] += wgt;
+                            } else if let Some(d) = &fdata {
+                                fsum[l * nbdata + pixel] += f64::from(d[l * fnb + ii]);
+                            } else if let Some(d) = &udata {
+                                isum[l * nbdata + pixel] += u64::from(d[l * fnb + ii]);
+                            }
+                        }
+                    }
+                }
+                pixel += 1;
+            }
+        }
+    }
+    let (data, format) = if seq.is_drizzle {
+        // divide by the drizzle weights instead of normalising by the max (sum.c).
+        let out32 = p.use32 || p.lane == Lane::F32;
+        let data: Vec<f32> = (0..nbdata * layers)
+            .map(|px| {
+                let ws = fweight[px];
+                if ws > 0.0 {
+                    let m = fsum[px] / ws;
+                    if out32 {
+                        if p.lane == Lane::F32 { m as f32 } else { (m * (1.0 / 65535.0)) as f32 }
+                    } else {
+                        f32::from(round_to_word(m)) / 65535.0
+                    }
+                } else {
+                    0.0 // avoid division by zero (sum.c `*fromw > 0.0` guard)
+                }
+            })
+            .collect();
+        (data, if out32 { SampleFormat::F32 } else { SampleFormat::U16 })
+    } else if p.lane == Lane::F32 {
+        let fmax = fsum.iter().fold(0.0f64, |m, &v| if v > m { v } else { m });
+        if fmax == 0.0 {
+            return Err(Error::param("sum", "sum stacking produced an empty image"));
+        }
+        let ratio = 1.0 / fmax;
+        (fsum.iter().map(|&v| (v * ratio) as f32).collect::<Vec<f32>>(), SampleFormat::F32)
+    } else {
+        let max = isum.iter().copied().max().unwrap_or(0);
+        if max == 0 {
+            return Err(Error::param("sum", "sum stacking produced an empty image"));
+        }
+        if p.use32 {
+            let ratio = 1.0 / max as f64;
+            (isum.iter().map(|&v| (v as f64 * ratio) as f32).collect(), SampleFormat::F32)
+        } else {
+            let ratio = if max > 65535 { 65535.0 / max as f64 } else { 1.0 };
+            (
+                isum.iter()
+                    .map(|&v| f32::from(if ratio == 1.0 { round_to_word(v as f64) } else { round_to_word(v as f64 * ratio) }) / 65535.0)
+                    .collect(),
+                SampleFormat::U16,
+            )
+        }
+    };
+    let mut img = Image::from_planar(w, h, layers, data)?;
+    img.meta.source_format = Some(format);
+    let livetime: f64 = infos.iter().map(|i| i.exposure).sum();
+    let ref_pos = p.indices.iter().position(|&i| i == p.ref_image).unwrap_or(0);
+    result_metadata(&mut img, &frames[ref_pos], &infos, frames.len() as u32, livetime);
+    Ok((img, format, Vec::new(), vec!["Sum stacking complete.".into()]))
+}
+
+fn stack_minmax(seq: &Sequence, p: &Plan, ismax: bool) -> Result<MethodResult> {
+    let mut frames = open_frames(seq, p)?;
+    let ((w, h), layers) = (p.canvas, p.layers);
+    let nbdata = w * h;
+    let infos: Vec<FrameInfo> = frames.iter().map(frame_info).collect();
+    let is_float = p.lane == Lane::F32;
+    let mut ff = vec![if ismax { 0.0f32 } else { 1.0 }; nbdata * layers];
+    let mut fw = vec![if ismax { 0u16 } else { 65535 }; nbdata * layers];
+    for (f, fr) in frames.iter_mut().enumerate() {
+        let (sx, sy) = p.shifts[f];
+        let (iw, ih) = p.sizes[f];
+        let fnb = iw * ih;
+        let fdata = if is_float { Some(read_frame_f32(fr, layers)?) } else { None };
+        let udata = if is_float { None } else { Some(read_frame_u16(fr, layers)?) };
+        let mut i = 0usize;
+        let (viw, vih) = (iw * p.scale, ih * p.scale);
+        for y in 0..h as i64 {
+            let ny = y - i64::from(sy);
+            for x in 0..w as i64 {
+                let nx = x - i64::from(sx);
+                if nx >= 0 && nx < viw as i64 && ny >= 0 && ny < vih as i64 {
+                    // `-upscale` grid: nearest-duplicated source pixels (`stacking/upscaling.c`).
+                    let ii = (ny as usize / p.scale) * iw + (nx as usize / p.scale);
+                    for l in 0..layers {
+                        if let Some(d) = &fdata {
+                            let cur = d[l * fnb + ii];
+                            let dst = &mut ff[l * nbdata + i];
+                            if (ismax && cur > *dst) || (!ismax && cur < *dst) {
+                                *dst = cur;
+                            }
+                        } else if let Some(d) = &udata {
+                            let cur = d[l * fnb + ii];
+                            let dst = &mut fw[l * nbdata + i];
+                            if (ismax && cur > *dst) || (!ismax && cur < *dst) {
+                                *dst = cur;
+                            }
+                        }
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+    let (data, format) = if is_float {
+        (ff, SampleFormat::F32)
+    } else {
+        let fmt = if seq.bitpix == 8 { SampleFormat::U8 } else { SampleFormat::U16 };
+        let scale = if seq.bitpix == 8 { 1.0 / 255.0 } else { 1.0 / 65535.0 };
+        (fw.iter().map(|&v| f32::from(v) * scale as f32).collect(), fmt)
+    };
+    let mut img = Image::from_planar(w, h, layers, data)?;
+    img.meta.source_format = Some(format);
+    let livetime: f64 = infos.iter().map(|i| i.exposure).sum();
+    let ref_pos = p.indices.iter().position(|&i| i == p.ref_image).unwrap_or(0);
+    result_metadata(&mut img, &frames[ref_pos], &infos, frames.len() as u32, livetime);
+    Ok((img, format, Vec::new(), vec!["Stacking complete.".into()]))
+}
+
+/// the engine's default result name: `<seqname>[_]stacked`.
+pub fn default_output_name(seq: &Sequence) -> String {
+    let suffix = if seq.name.ends_with('_') || seq.name.ends_with('-') { "" } else { "_" };
+    format!("{}{}stacked", seq.name, suffix)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use astrot_seq::RegParam;
+
+    fn u16_frame(dir: &std::path::Path, name: &str, w: usize, h: usize, fill: impl Fn(usize, usize) -> u16) {
+        let data: Vec<f32> = (0..h * w).map(|i| fill(i % w, i / w) as f32 / 65535.0).collect();
+        let mut img = Image::from_planar(w, h, 1, data).expect("the frame allocates");
+        img.meta.source_format = Some(SampleFormat::U16);
+        astrot_fits::write_image(dir.join(name), &img, SampleFormat::U16).expect("the frame is written");
+    }
+
+    fn translated(dx: f64, dy: f64) -> RegParam {
+        let mut r = RegParam::default();
+        r.h[2] = dx;
+        r.h[5] = dy;
+        r
+    }
+
+    /// `-upscale`: the engine rewrites the sequence double-sized (`stacking/upscaling.c`,
+    /// `OPENCV_NEAREST`) and stacks it with doubled shifts; the result is the same grid we
+    /// synthesise on the fly.
+    #[test]
+    fn upscale_stacks_on_the_doubled_nearest_grid() {
+        let dir = std::env::temp_dir().join(format!("astrot_stack_upscale_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        // Frame 1: a bright 4x4 square at (2..6, 2..6); frame 2: the same shifted by (1, 0).
+        u16_frame(&dir, "s_00001.fit", 12, 12, |x, y| if (2..6).contains(&x) && (2..6).contains(&y) { 40000 } else { 1000 });
+        u16_frame(&dir, "s_00002.fit", 12, 12, |x, y| if (3..7).contains(&x) && (2..6).contains(&y) { 40000 } else { 1000 });
+        let mut seq = Sequence::new_regular(dir.clone(), "s_", 1, 2, 5);
+        seq.seq_type = astrot_seq::SeqType::Regular;
+        seq.regparam = vec![Some(vec![translated(0.0, 0.0), translated(1.0, 0.0)])];
+        let cfg = StackConfig { method: Method::Mean, upscale: true, ..Default::default() };
+        let out = stack(&mut seq, &cfg).expect("the upscaled stack runs");
+        let img = out.image;
+        assert_eq!((img.width(), img.height()), (24, 24), "the canvas is doubled");
+        let v = |x: usize, y: usize| img.data()[y * 24 + x];
+        // Canvas reference: frame1 square covers virtual x in 4..11, y in 4..11; frame2 adds
+        // x in 8..15 (native 3..6 doubled) after the doubled shift of +2.
+        let px = |x: usize, y: usize| v(x, y) * 65535.0;
+        assert!((px(2, 2) - 1000.0).abs() < 200.0, "outside background {}", px(2, 2));
+        // Frame1 square: virtual x 4..11, y 4..11; frame2 (native 3..6 doubled) shifted +2: 8..15.
+        assert!((px(5, 6) - 20500.0).abs() < 300.0, "frame1 half {}?? mean(40000,1000)", px(5, 6));
+        assert!((px(10, 6) - 40000.0).abs() < 200.0, "overlap cell {}", px(10, 6));
+        assert!((px(13, 6) - 20500.0).abs() < 300.0, "frame2 half {}", px(13, 6));
+        assert!((px(17, 6) - 1000.0).abs() < 200.0, "past the squares {}", px(17, 6));
+        assert!((px(10, 3) - 1000.0).abs() < 200.0, "above the squares {}", px(10, 3));
+        assert!((px(10, 12) - 1000.0).abs() < 200.0, "below the squares {}", px(10, 12));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `-maximize -upscale` together: the framing doubles along with the doubled shifts.
+    #[test]
+    fn upscale_with_maximize_places_frames_on_the_doubled_framing() {
+        let dir = std::env::temp_dir().join(format!("astrot_stack_upmax_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        u16_frame(&dir, "s_00001.fit", 12, 12, |x, y| if (2..6).contains(&x) && (2..6).contains(&y) { 40000 } else { 1000 });
+        u16_frame(&dir, "s_00002.fit", 12, 12, |x, y| if (3..7).contains(&x) && (2..6).contains(&y) { 40000 } else { 1000 });
+        let mut seq = Sequence::new_regular(dir.clone(), "s_", 1, 2, 5);
+        seq.regparam = vec![Some(vec![translated(0.0, 0.0), translated(1.25, 0.0)])];
+        let cfg = StackConfig { method: Method::Mean, upscale: true, maximize: true, ..Default::default() };
+        let out = stack(&mut seq, &cfg).expect("the maximized upscale stack runs");
+        let img = out.image;
+        // C: xmin=0 (int), xmax=(int)(26.5)=26, W=27; ymin=0, ymax=24, H=25 (extent +1).
+        assert!(img.width() == 27 && img.height() == 25, "doubled framing {}x{}", img.width(), img.height());
+        // the engine's doubled shift for the 1.25-px registration is round(1.25*2) = 2: frame2's
+        // square lands 2 virtual pixels right of frame1's, exactly as on the 2x tmp sequence.
+        let (w, h) = (img.width(), img.height());
+        let px = |x: usize, y: usize| img.data()[y * w + x] * 65535.0;
+        assert!((px(10, 6) - 40000.0).abs() < 200.0, "double-covered center {}", px(10, 6));
+        assert!((px(13, 6) - 20500.0).abs() < 300.0, "frame2 half {}", px(13, 6));
+        assert!((px(5, 6) - 20500.0).abs() < 300.0, "frame1 half {}", px(5, 6));
+        let _ = h;
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// WCS reframe helper for the tests: a constant frame with a full TAN WCS.
+    fn wcs_frame(dir: &std::path::Path, name: &str, w: usize, h: usize, value: u16) {
+        let data: Vec<f32> = vec![value as f32 / 65535.0; w * h];
+        let mut img = Image::from_planar(w, h, 1, data).expect("the frame allocates");
+        img.meta.source_format = Some(SampleFormat::U16);
+        img.meta.set("CRPIX1", CardValue::Real(48.0), "Axis1 reference pixel");
+        img.meta.set("CRPIX2", CardValue::Real(48.0), "Axis2 reference pixel");
+        img.meta.set("CD1_1", CardValue::Real(-3.0e-4), "");
+        img.meta.set("CD2_2", CardValue::Real(3.0e-4), "");
+        img.meta.set("CTYPE1", CardValue::Str("RA---TAN".into()), "");
+        img.meta.set("CTYPE2", CardValue::Str("DEC--TAN".into()), "");
+        astrot_fits::write_image(dir.join(name), &img, SampleFormat::U16).expect("the frame is written");
+    }
+
+    /// sum.c:429-437 (identical in median_and_mean.c:199-213 with its own offsets): the
+    /// stacked canvas of a `-maximize` sum gets its reference WCS reframed by
+    /// h02 = dx_ref - xmin, h12 = -ymax - dy_ref (no upscale, flipless memory layout).
+    #[test]
+    fn sum_maximize_reframes_the_reference_wcs() {
+        let dir = std::env::temp_dir().join(format!("astrot_stack_wcsmax_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        wcs_frame(&dir, "s_00001.fit", 96, 96, 1000);
+        u16_frame(&dir, "s_00002.fit", 96, 96, |_, _| 1000);
+        u16_frame(&dir, "s_00003.fit", 96, 96, |_, _| 1000);
+        let mut seq = Sequence::new_regular(dir.clone(), "s_", 1, 3, 5);
+        // reference (img 1) at the origin; frames 2 and 3 moved by (+3,+1) and (-1,+2)
+        seq.regparam = vec![Some(vec![translated(0.0, 0.0), translated(3.0, 1.0), translated(-1.0, 2.0)])];
+        let cfg = StackConfig { method: Method::Sum, maximize: true, ..Default::default() };
+        let out = stack(&mut seq, &cfg).expect("the maximized sum stack runs");
+        assert!(out.image.width() == 101 && out.image.height() == 99, "framing {}x{}", out.image.width(), out.image.height());
+        let (c1, c2) = (out.image.meta.get_f64("CRPIX1").unwrap(), out.image.meta.get_f64("CRPIX2").unwrap());
+        // sum.c:424-437 translated literally (see reframe_h): c2 = 48 - ((-98) + (96-99)) = 149
+        // (a CRPIX outside the canvas is legal FITS).
+        assert!(c1 == 47.0 && c2 == 149.0, "CRPIX ({c1}, {c2})");
+        assert!(out.image.meta.get_f64("CD1_1").unwrap() == -3.0e-4);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Without `-maximize`: sum.c:411-419 takes offset = (int dx, int dy) of the reference,
+    /// so Hs keeps only the fractional part of the reference translation (1.5-era default in
+    /// median_and_mean.c too) and the canvas is the sequence's.
+    #[test]
+    fn sum_no_maximize_reframes_by_the_fractional_reference_shift() {
+        let dir = std::env::temp_dir().join(format!("astrot_stack_wcsnomax_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        wcs_frame(&dir, "s_00001.fit", 96, 96, 1000);
+        u16_frame(&dir, "s_00002.fit", 96, 96, |_, _| 1000);
+        u16_frame(&dir, "s_00003.fit", 96, 96, |_, _| 1000);
+        let mut seq = Sequence::new_regular(dir.clone(), "s_", 1, 3, 5);
+        seq.regparam = vec![Some(vec![translated(2.4, -1.6), translated(1.0, 1.0), translated(0.0, 0.0)])];
+        let cfg = StackConfig { method: Method::Sum, ..Default::default() };
+        let out = stack(&mut seq, &cfg).expect("the sum stack runs");
+        let (c1, c2) = (out.image.meta.get_f64("CRPIX1").unwrap(), out.image.meta.get_f64("CRPIX2").unwrap());
+        // sum.c:411-418 offsets (int dx, int dy) = (2, 1): Hs = (0.4, -0.6), flip term 0:
+        // c1 = 48 - 0.4, c2 = 48 + 0.6.
+        assert!((c1 - 47.6).abs() < 1e-12 && (c2 - 48.6).abs() < 1e-12, "CRPIX ({c1}, {c2})");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `-feather=`: the border pixel of a frame whose leading columns are invalid gets a
+    /// ramped weight, the far interior a weight of one (`stacking/blending.c`).
+    #[test]
+    fn feather_blends_frames_by_their_distance_to_the_edges() {
+        let dir = std::env::temp_dir().join(format!("astrot_stack_feather_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        u16_frame(&dir, "s_00001.fit", 16, 16, |_x, _y| 40000);
+        u16_frame(&dir, "s_00002.fit", 16, 16, |x, _y| if x >= 3 { 50000 } else { 0 });
+        let mut seq = Sequence::new_regular(dir.clone(), "s_", 1, 2, 5);
+        // Sanity: the mask itself ramps from the zero edge (native x = 3 touches zero at x = 2).
+        let bin: Vec<bool> = (0..16 * 16).map(|i| i % 16 >= 3).collect();
+        let msk = feather::frame_mask(&bin, 16, 16, 4, 1);
+        assert!(
+            msk[12 * 16 + 2] == 0.0 && msk[12 * 16 + 3] < 0.5 && msk[12 * 16 + 3] > 0.0,
+            "mask edge ramp {:?}, {:?}",
+            msk[12 * 16 + 2],
+            msk[12 * 16 + 3]
+        );
+        let cfg = StackConfig { method: Method::Mean, feather: 4, ..Default::default() };
+        let out = stack(&mut seq, &cfg).expect("the feathered stack runs");
+        let img = out.image;
+        let v = |x: usize, y: usize| img.data()[y * 16 + x] * 65535.0;
+        // Interior far from borders and the mask edge: plain mean of the two constants.
+        assert!((v(12, 12) - 45000.0).abs() < 300.0, "interior {}", v(12, 12));
+        // Frame 2 has no value on the left columns: the stack keeps frame1's level there.
+        assert!((v(0, 12) - 40000.0).abs() < 300.0, "masked-out border {}", v(0, 12));
+        // On the frame2 mask edge (native x = 3..6) the weight ramps up: the value climbs
+        // monotonically from frame1's level toward the mean.
+        let border: Vec<f32> = (3..7).map(|x| v(x, 12)).collect();
+        for w in border.windows(2) {
+            assert!(w[1] >= w[0] - 1.0, "ramp must not descend: {border:?}");
+        }
+        assert!(border[0] > 40500.0 && border[0] < 45000.0, "partial feather at the edge: {border:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn f32_frame(dir: &std::path::Path, name: &str, w: usize, h: usize, fill: impl Fn(usize, usize) -> f32) {
+        let data: Vec<f32> = (0..h * w).map(|i| fill(i % w, i / w)).collect();
+        let mut img = Image::from_planar(w, h, 1, data).expect("the frame allocates");
+        img.meta.source_format = Some(SampleFormat::F32);
+        astrot_fits::write_image(dir.join(name), &img, SampleFormat::F32).expect("the frame is written");
+    }
+
+    /// `stack` on `is_drizzle`: `mean_and_reject` keeps only pixels whose data and drizzle
+    /// weight are both nonzero, and the mean is weighted by the weights (median_and_mean.c).
+    #[test]
+    fn drizzle_mean_excludes_and_weights_by_the_weight_maps() {
+        let dir = std::env::temp_dir().join(format!("astrot_stack_driz_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("drizztmp")).expect("scratch");
+        // r_ frames written by applyreg: constant 0.5 / 1.0 of a 6x6 area.
+        f32_frame(&dir, "r_s_00001.fit", 6, 6, |_, _| 0.5);
+        f32_frame(&dir, "r_s_00002.fit", 6, 6, |_, _| 1.0);
+        // Weight 1: all ones. Weight 2: 2.0 everywhere but 0.0 at (1,1).
+        f32_frame(&dir.join("drizztmp"), "r_s_00001.fit", 6, 6, |_, _| 1.0);
+        f32_frame(&dir.join("drizztmp"), "r_s_00002.fit", 6, 6, |x, y| if x == 1 && y == 1 { 0.0 } else { 2.0 });
+        let mut seq = Sequence::new_regular(dir.clone(), "r_s_", 1, 2, 5);
+        seq.is_drizzle = true;
+        let mut cfg = StackConfig { method: Method::Mean, ..Default::default() };
+        cfg.threads = Some(1);
+        let out = stack(&mut seq, &cfg).expect("drizzle mean stack runs");
+        assert!(out.log.iter().any(|l| l == "Drizzle stacking will be used."), "blue message, got {:?}", out.log);
+        let img = out.image;
+        let px = |x: usize, y: usize| img.data()[y * 6 + x];
+        // (1,1): frame 2 has weight 0 -> only frame 1 counts -> 0.5.
+        assert!((px(1, 1) - 0.5).abs() < 1e-6, "excluded-zero-weight pixel {}", px(1, 1));
+        // anywhere else: (0.5*1 + 1.0*2) / (1+2) = 0.83333.
+        let expect = (0.5f32 * 1.0 + 2.0) / 3.0;
+        assert!((px(2, 2) - expect).abs() < 1e-6, "weighted mean {} vs {}", px(2, 2), expect);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Missing ./drizztmp weights refuse the stack with the engine's error sentence.
+    #[test]
+    fn drizzle_without_weight_files_aborts() {
+        let dir = std::env::temp_dir().join(format!("astrot_stack_drizmiss_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        f32_frame(&dir, "r_s_00001.fit", 4, 4, |_, _| 0.5);
+        f32_frame(&dir, "r_s_00002.fit", 4, 4, |_, _| 1.0);
+        let mut seq = Sequence::new_regular(dir.clone(), "r_s_", 1, 2, 5);
+        seq.is_drizzle = true;
+        let err = stack(&mut seq, &StackConfig { method: Method::Mean, ..Default::default() }).expect_err("missing weights abort");
+        let msg = format!("{err:?}");
+        assert!(msg.contains("Drizzle stacking cannot be performed because drizzle weights are missing."), "{msg}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Sum stacking on drizzle (`sum.c`): value*weight accumulation, then /total weights.
+    #[test]
+    fn drizzle_sum_divides_by_the_weights() {
+        let dir = std::env::temp_dir().join(format!("astrot_stack_drizsum_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("drizztmp")).expect("scratch");
+        f32_frame(&dir, "r_s_00001.fit", 5, 5, |_, _| 0.4);
+        f32_frame(&dir, "r_s_00002.fit", 5, 5, |_, _| 0.8);
+        f32_frame(&dir.join("drizztmp"), "r_s_00001.fit", 5, 5, |_, _| 1.0);
+        f32_frame(&dir.join("drizztmp"), "r_s_00002.fit", 5, 5, |_, _| 3.0);
+        let mut seq = Sequence::new_regular(dir.clone(), "r_s_", 1, 2, 5);
+        seq.is_drizzle = true;
+        let out = stack(&mut seq, &StackConfig { method: Method::Sum, ..Default::default() }).expect("drizzle sum stack runs");
+        let v = out.image.data()[0];
+        assert!((v - (0.4 + 0.8 * 3.0) / 4.0).abs() < 1e-6, "sum/weights: {v}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

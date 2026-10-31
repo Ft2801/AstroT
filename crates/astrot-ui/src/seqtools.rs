@@ -1,0 +1,2021 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// Prominent Notice of Modification and Original Copyright
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from Siril
+// (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
+// Richard, Vincent Hourdin and the Siril contributors (team free-astro),
+// licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
+// in 2026.
+//
+// This file is derived from or incorporates code from TStar
+// (https://github.com/Ft2801/TStar), a Professional Astrophotography
+// Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
+// under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
+// -----------------------------------------------------------------------------
+
+use egui::{Color32, Layout, RichText};
+use serde::{Deserialize, Serialize};
+
+use crate::app::{AstroTApp, Pending};
+use crate::session::LogLevel;
+use crate::state::WindowKind;
+use crate::theme::PALETTE;
+
+/// Visible work folder created inside the source folder for the linked sequence. `link` only
+/// lists the files of the current folder, so the links never feed back into a later run.
+pub const STACK_WORKDIR: &str = "astrot_process";
+const STACK_SEQ: &str = "astrot_stack";
+
+/// Prefix `register -drizzle` gives to the registered frames, which is also the sequence the
+/// drizzle weights are named after (`drizztmp/<prefix><name><n>.fit`).
+pub const REGISTER_PREFIX: &str = "r_";
+
+/// Working folder and sequence name of the Planet window (lucky imaging of the discs).
+pub const PLANET_WORKDIR: &str = "astrot_planet";
+const PLANET_SEQ: &str = "astrot_planet";
+
+/// Quote a whole word for a console line (the engine only honours a quote at the start of a
+/// word, so options are quoted as `"-out=/a b/c.fit"`, never as `-out="..."`).
+fn q(word: &str) -> String {
+    format!("\"{word}\"")
+}
+
+/// Resolve `p` against `base` when it is relative (masters, outputs and work folders typed in
+/// the forms are relative to the lights folder, not to the work folder the script `cd`s into).
+fn abs_from(base: &str, p: &str) -> String {
+    let path = std::path::Path::new(p);
+    if p.is_empty() || path.is_absolute() { p.to_string() } else { std::path::Path::new(base).join(path).display().to_string() }
+}
+
+/// Remove the links and the cached `.seq` of a previous run from `dir`: stale links with
+/// higher indices, or a `.seq` holding statistics of other frames, would leak into the next
+/// stack. Other files (calibrated outputs, user files) are left alone.
+pub fn clear_previous_links(dir: &std::path::Path) {
+    clear_links_of(dir, STACK_SEQ);
+}
+
+/// Same sweep for any sequence name: the Planet window keeps its own links.
+pub fn clear_links_of(dir: &std::path::Path, seq: &str) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with(&format!("{seq}_")) || name.ends_with(&format!("{seq}_.seq")) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+/// TStar Debayer "Pattern" combo: the engine `sensor_pattern` order (`set debayer.pattern=`).
+pub const DEBAYER_PATTERNS: [&str; 8] = ["RGGB", "BGGR", "GBRG", "GRBG", "X-Trans 1", "X-Trans 2", "X-Trans 3", "X-Trans 4"];
+
+/// TStar Debayer "Algorithm" combo (PreprocessingDialog): Bilinear and VNG exist in the engine's
+/// `interpolation_method` enum (0 and 1); Super Pixel has no `calibrate -debayer` equivalent.
+pub const DEBAYER_ALGOS: [&str; 3] = ["Bilinear", "VNG", "Super Pixel"];
+
+/// Debayering methods of the multipoint engine (`mpp -demosaic` values the command accepts,
+/// the enumeration of the reference planetary stacking stage).
+pub const PLANET_DEBAYER: [&str; 10] = ["none", "bilinear", "vng", "ahd", "amaze", "dcb", "hphd", "igv", "lmmse", "rcd"];
+
+/// Drizzle kernels of the registration stage (`register -kernel=`, the reference enumeration
+/// in the same order as the command's `DrizzleKernel`).
+pub const DRIZZLE_KERNELS: [&str; 6] = ["square", "point", "turbo", "gaussian", "lanczos2", "lanczos3"];
+
+/// Analysis-tab metric combo entries (TStar `StackingDialog`'s plot combo, same order).
+pub const STACK_METRICS: &[&str] = &["FWHM", "Roundness", "Background", "Star Count", "Quality Score"];
+
+/// `(frame #, metric)` series of the Analysis tab (TStar `StackingDialog::updatePlot`): one point
+/// per image of the linked sequence, frame numbers 1-based on x, values of the registration layer
+/// on y (0.0 for an image with no data on that layer, TStar's zero-initialised fallthrough).
+/// `None` when the sequence has no registration data at all (TStar's "No quality data available").
+pub fn plot_series(folder: &str, metric: usize) -> Option<Vec<(f64, f64)>> {
+    let path = std::path::Path::new(folder).join(STACK_WORKDIR).join(format!("{STACK_SEQ}_.seq"));
+    let text = std::fs::read_to_string(path).ok()?;
+    let seq = astrot_seq::seqfile::Sequence::parse(&text, std::path::PathBuf::from(folder)).ok()?;
+    if seq.regparam.is_empty() {
+        return None;
+    }
+    let layer = seq.registration_layer().unwrap_or(0);
+    // `regparam` is indexed by layer first: one vector of per-image data per layer.
+    let regs = seq.regparam.get(layer)?.as_ref()?;
+    let series = regs
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let y = match metric.min(STACK_METRICS.len() - 1) {
+                1 => r.roundness as f64,
+                2 => r.background_lvl as f64,
+                3 => r.number_of_stars as f64,
+                4 => r.quality,
+                _ => r.fwhm as f64,
+            };
+            (i as f64 + 1.0, y)
+        })
+        .collect();
+    Some(series)
+}
+
+const METHODS: &[&str] = &["Mean", "Median", "Sum", "Maximum", "Minimum"];
+const REJECTIONS: &[&str] =
+    &["None", "Percentile", "Sigma Clipping", "MAD Clipping", "Sigma-Median", "Winsorized Sigma", "Linear Fit", "Generalized ESD"];
+const NORMS: &[&str] = &["None", "Additive", "Multiplicative", "Additive + Scaling", "Multiplicative + Scaling"];
+const WEIGHTS: &[&str] = &["None", "Star Count", "FWHM", "Noise", "Roundness", "Quality", "Stack Count"];
+const FILTERS: &[&str] =
+    &["All Images", "Selected", "Best FWHM", "Best Weighted FWHM", "Best Roundness", "Best Background", "Best Star Count", "Best Quality"];
+
+/// One position of the comet in one frame of the sequence (1-based frame number, pixel centre).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CometPick {
+    pub frame: usize,
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Default for CometPick {
+    fn default() -> Self {
+        Self { frame: 1, x: 0.0, y: 0.0 }
+    }
+}
+
+/// Cached Analysis plot: the metric, the run counter and the series it was loaded with.
+pub type PlotCache = (usize, u64, Option<Vec<(f64, f64)>>);
+
+/// State of the Image Stacking window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StackingForm {
+    pub folder: String,
+    /// FITS files of the folder in `link` order, with their selection flag.
+    pub files: Vec<(String, bool)>,
+    pub reference: Option<usize>,
+    pub tab: usize,
+    pub filter: usize,
+    pub method: usize,
+    pub rejection: usize,
+    pub sig_low: f64,
+    pub sig_high: f64,
+    pub norm: usize,
+    pub weighting: usize,
+    pub force32: bool,
+    pub output_norm: bool,
+    pub equalize_rgb: bool,
+    pub rejmaps: bool,
+    pub fastnorm: bool,
+    /// `stack -overlap_norm` (mean stacking with overlap renormalisation).
+    #[serde(default)]
+    pub overlap_norm: bool,
+    /// `stack -maximize`: canvas placement that keeps every registered frame
+    /// (drizzle framing; `apply_registration` supports it, REG-001 installed).
+    #[serde(default)]
+    pub maximize: bool,
+    /// `register -drizzle -scale=2`: the registration keeps the drizzle weight maps the stack
+    /// integrates (the reference window's "Enable Drizzle 2x").
+    #[serde(default)]
+    pub drizzle: bool,
+    /// Fraction of the input pixel that is drizzled (`register -pixfrac=`).
+    #[serde(default)]
+    pub drizzle_pixfrac: f64,
+    /// Drizzle kernel, index of [`DRIZZLE_KERNELS`] (`register -kernel=`).
+    #[serde(default)]
+    pub drizzle_kernel: usize,
+    /// `stack -upscale`: plain 2x upscaling of the integrated frame, without a drizzle kernel.
+    #[serde(default)]
+    pub upscale: bool,
+    /// `stack -feather=` blending: enabled row checkbox (mean stacking only,
+    /// engine rule) with its pixel width in `feather`.
+    #[serde(default)]
+    pub feather_enabled: bool,
+    #[serde(default)]
+    pub feather: u32,
+    pub output: String,
+    /// Quality filters of the registration data: frames outside the bounds never reach the
+    /// stack. A bound set to zero is off.
+    #[serde(default)]
+    pub q_enabled: bool,
+    #[serde(default)]
+    pub q_fwhm: f64,
+    #[serde(default)]
+    pub q_round: f64,
+    #[serde(default)]
+    pub q_bkg: f64,
+    #[serde(default)]
+    pub q_nbstars: i32,
+    /// Preprocessing of the linked sequence, run with `calibrate` before the stack.
+    #[serde(default)]
+    pub debayer: bool,
+    #[serde(default)]
+    pub fix_banding: bool,
+    #[serde(default)]
+    pub fix_bad_lines: bool,
+    /// Comet tab: the object at two picked frames gives the velocity the registration uses.
+    #[serde(default)]
+    pub comet_enabled: bool,
+    #[serde(default)]
+    pub comet_a: CometPick,
+    #[serde(default)]
+    pub comet_b: CometPick,
+    pub log: Vec<String>,
+    pub done: bool,
+    /// Analysis tab: selected metric, combo order of [`STACK_METRICS`].
+    #[serde(default)]
+    pub plot_metric: usize,
+    /// Cached Analysis plot as `(metric, run counter, series)`; reloading is due whenever the
+    /// first two differ from the form's current values (metric switched, or Start ran again).
+    #[serde(skip)]
+    pub plot: Option<PlotCache>,
+    /// Images-table row selection mirrored into the Analysis plot (TStar's bidirectional
+    /// plot-to-table selection: clicking a point selects the row).
+    #[serde(skip)]
+    pub table_sel: Option<usize>,
+    /// Run counter incremented by every Start, so the stale Analysis plot is reloaded.
+    #[serde(skip)]
+    pub run_counter: u64,
+}
+
+impl StackingForm {
+    pub fn new(folder: String) -> Self {
+        let mut f = Self {
+            output: std::path::Path::new(&folder).join("stacked.fit").display().to_string(),
+            folder,
+            files: Vec::new(),
+            reference: None,
+            tab: 0,
+            filter: 0,
+            method: 0,
+            rejection: 5,
+            sig_low: 3.0,
+            sig_high: 3.0,
+            norm: 3,
+            weighting: 0,
+            force32: true,
+            output_norm: false,
+            equalize_rgb: false,
+            rejmaps: false,
+            fastnorm: false,
+            overlap_norm: false,
+            maximize: false,
+            drizzle: false,
+            drizzle_pixfrac: 0.8,
+            drizzle_kernel: 0,
+            upscale: false,
+            feather_enabled: false,
+            feather: 16,
+            q_enabled: false,
+            q_fwhm: 0.0,
+            q_round: 0.0,
+            q_bkg: 0.0,
+            q_nbstars: 0,
+            debayer: false,
+            fix_banding: false,
+            fix_bad_lines: false,
+            comet_enabled: false,
+            comet_a: CometPick::default(),
+            comet_b: CometPick { frame: 2, ..CometPick::default() },
+            log: Vec::new(),
+            done: false,
+            plot_metric: 0,
+            plot: None,
+            table_sel: None,
+            run_counter: 0,
+        };
+        f.scan();
+        f
+    }
+
+    /// List the folder's FITS files the way `link` will order them.
+    pub fn scan(&mut self) {
+        let mut names: Vec<String> = std::fs::read_dir(&self.folder)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().is_file())
+                    .filter_map(|e| e.file_name().to_str().map(str::to_string))
+                    .filter(|n| {
+                        let l = n.to_ascii_lowercase();
+                        !n.starts_with('.') && (l.ends_with(".fit") || l.ends_with(".fits") || l.ends_with(".fts"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort_by(|a, b| astrot_seq::convert::natural_cmp(a, b));
+        self.files = names.into_iter().map(|n| (n, true)).collect();
+        self.reference = None;
+    }
+
+    /// the engine method words for the current parameters.
+    pub fn stack_words(&self) -> String {
+        let mut w = match self.method {
+            1 => "med".to_string(),
+            2 => "sum".to_string(),
+            3 => "max".to_string(),
+            4 => "min".to_string(),
+            _ => {
+                let r = ["n", "p", "s", "a", "m", "w", "l", "g"][self.rejection.min(7)];
+                if r == "n" { "rej n".to_string() } else { format!("rej {r} {} {}", self.sig_low, self.sig_high) }
+            }
+        };
+        if self.method <= 1 {
+            let n = ["", "add", "mul", "addscale", "mulscale"][self.norm.min(4)];
+            if n.is_empty() {
+                w.push_str(" -nonorm");
+            } else {
+                w.push_str(&format!(" -norm={n}"));
+                if self.fastnorm {
+                    w.push_str(" -fastnorm");
+                }
+                if self.equalize_rgb {
+                    w.push_str(" -rgb_equal");
+                }
+            }
+            if self.output_norm {
+                w.push_str(" -output_norm");
+            }
+        }
+        if self.method == 0 {
+            match self.weighting {
+                1 => w.push_str(" -weight=nbstars"),
+                2 => w.push_str(" -weight=wfwhm"),
+                3 => w.push_str(" -weight=noise"),
+                4 => w.push_str(" -weight=roundness"),
+                5 => w.push_str(" -weight=quality"),
+                6 => w.push_str(" -weight=nbstack"),
+                _ => {}
+            }
+            if self.rejmaps && self.rejection != 0 {
+                w.push_str(" -rejmaps");
+            }
+            if self.overlap_norm {
+                w.push_str(" -overlap_norm");
+            }
+            if self.feather_enabled && self.feather > 0 {
+                w.push_str(&format!(" -feather={}", self.feather));
+            }
+        }
+        if self.maximize {
+            w.push_str(" -maximize");
+        }
+        if self.upscale {
+            w.push_str(" -upscale");
+        }
+        if self.filter == 1 {
+            w.push_str(" -filter-incl");
+        }
+        // The bounds of the quality group, as the registration-data filters of the command.
+        if self.q_enabled {
+            if self.q_fwhm > 0.0 {
+                w.push_str(&format!(" -filter-fwhm={}", self.q_fwhm));
+            }
+            if self.q_round > 0.0 {
+                w.push_str(&format!(" -filter-round={}", self.q_round));
+            }
+            if self.q_bkg > 0.0 {
+                w.push_str(&format!(" -filter-bkg={}", self.q_bkg));
+            }
+            if self.q_nbstars > 0 {
+                w.push_str(&format!(" -filter-nbstars={}", self.q_nbstars));
+            }
+        }
+        if self.force32 {
+            w.push_str(" -32b");
+        }
+        w
+    }
+
+    /// Every console line Start runs, in order.
+    pub fn script(&self) -> Vec<String> {
+        let mut lines =
+            vec![format!("cd {}", q(&self.folder)), format!("link {STACK_SEQ} -out={STACK_WORKDIR}"), format!("cd {STACK_WORKDIR}")];
+        for (i, (_, sel)) in self.files.iter().enumerate() {
+            if !sel {
+                lines.push(format!("unselect {STACK_SEQ}_ {} {}", i + 1, i + 1));
+            }
+        }
+        if let Some(r) = self.reference {
+            lines.push(format!("setref {STACK_SEQ}_ {}", r + 1));
+        }
+        // Preprocessing of the linked sequence: one calibrate line carries the three switches.
+        let mut prep = Vec::new();
+        if self.debayer {
+            prep.push("-debayer".to_string());
+        }
+        if self.fix_banding {
+            prep.push("-fixbanding".to_string());
+        }
+        if self.fix_bad_lines {
+            prep.push("-bad_lines".to_string());
+        }
+        if !prep.is_empty() {
+            lines.push(format!("calibrate {STACK_SEQ}_ {}", prep.join(" ")));
+        }
+        // Drizzle: the weights the stack integrates are written by the registration stage, so
+        // the window registers the sequence itself when the box is on (`-scale=2` is the 2x
+        // output of the reference window; no `-upscale` is emitted for it).
+        if self.drizzle {
+            let mut words = vec!["-drizzle".to_string(), "-scale=2".to_string()];
+            if self.drizzle_pixfrac > 0.0 {
+                words.push(format!("-pixfrac={}", self.drizzle_pixfrac));
+            }
+            words.push(format!("-kernel={}", DRIZZLE_KERNELS[self.drizzle_kernel.min(DRIZZLE_KERNELS.len() - 1)]));
+            lines.push(format!("register {STACK_SEQ}_ {}", words.join(" ")));
+        }
+        // The comet: two picked positions give the velocity of the object, which the star
+        // registration of the stack compensates.
+        if self.comet_enabled && self.comet_a.frame != self.comet_b.frame {
+            lines.push(format!(
+                "register_comet {STACK_SEQ}_ -at={},{},{} -at={},{},{}",
+                self.comet_a.frame, self.comet_a.x, self.comet_a.y, self.comet_b.frame, self.comet_b.x, self.comet_b.y
+            ));
+        }
+        // The drizzle weights are named after the registered sequence, so that is the one the
+        // stack integrates when the box is on.
+        let stack_seq = if self.drizzle { format!("{REGISTER_PREFIX}{STACK_SEQ}_") } else { format!("{STACK_SEQ}_") };
+        lines.push(format!("stack {stack_seq} {} {}", self.stack_words(), q(&format!("-out={}", self.output_path()))));
+        lines.push(format!("cd {}", q(&self.folder)));
+        lines
+    }
+
+    /// Output file, relative names being taken from the source folder.
+    pub fn output_path(&self) -> String {
+        abs_from(&self.folder, &self.output)
+    }
+}
+
+/// Alignment modes of the multipoint engine (`planetarystacker -align=`).
+pub const PLANET_ALIGN: [&str; 2] = ["planet", "surface"];
+/// Stacking engines of the multipoint stage (`planetarystacker -engine=`).
+pub const PLANET_ENGINES: [&str; 2] = ["warp", "patch"];
+
+/// State of the Planet Stacking window (menu Stacking). It writes the `planetarystacker` line of
+/// the multipoint engine: alignment points, per-point searches, lucky-frame percentage, the
+/// rotation of the disc and the output. Every control is one documented option of the command,
+/// so the window cannot express anything the engine does not run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanetForm {
+    pub folder: String,
+    /// FITS, SER and AVI files of the folder in `link` order, with their selection flag.
+    pub files: Vec<(String, bool)>,
+    pub reference: Option<usize>,
+    /// Index of [`PLANET_ALIGN`].
+    pub align: usize,
+    /// Index of [`PLANET_ENGINES`].
+    pub engine: usize,
+    /// Index of [`PLANET_DEBAYER`].
+    pub debayer: usize,
+    /// Percentage of the frames the engine keeps for the stack (`-keep=`).
+    pub keep: i32,
+    /// Frames kept by the stack itself (`-stack-frames=`, negative: every kept frame).
+    pub stack_frames: i32,
+    /// Spacing of the alignment point grid in pixels (`-ap-step=`, 0: engine default).
+    pub ap_step: i32,
+    pub half_box: i32,
+    pub search_width: i32,
+    pub search_global: i32,
+    pub min_structure: f64,
+    pub min_brightness: i32,
+    pub min_contrast: i32,
+    pub shift_smooth: f64,
+    pub skip_failed_aps: bool,
+    pub no_normalize: bool,
+    pub force32: bool,
+    /// Derotation of the disc: needs a step, or a period with its interval.
+    pub derot: bool,
+    pub derot_cx: f64,
+    pub derot_cy: f64,
+    pub derot_r: f64,
+    pub derot_step: f64,
+    pub derot_period: f64,
+    pub derot_interval: f64,
+    pub output: String,
+    pub log: Vec<String>,
+    pub done: bool,
+}
+
+impl PlanetForm {
+    pub fn new(folder: String) -> Self {
+        let mut f = Self {
+            output: std::path::Path::new(&folder).join("planet_stack.fit").display().to_string(),
+            folder,
+            files: Vec::new(),
+            reference: None,
+            align: 0,
+            engine: 0,
+            debayer: 0,
+            keep: 50,
+            stack_frames: -1,
+            ap_step: 0,
+            half_box: 24,
+            search_width: 14,
+            search_global: 34,
+            min_structure: 0.04,
+            min_brightness: 10,
+            min_contrast: 0,
+            shift_smooth: 2.5,
+            skip_failed_aps: false,
+            no_normalize: false,
+            force32: true,
+            derot: false,
+            derot_cx: 0.0,
+            derot_cy: 0.0,
+            derot_r: 0.0,
+            derot_step: 0.0,
+            derot_period: 0.0,
+            derot_interval: 0.0,
+            log: Vec::new(),
+            done: false,
+        };
+        f.scan();
+        f
+    }
+
+    /// Folder receiving the links of the sequence.
+    pub fn work_dir(&self) -> String {
+        abs_from(&self.folder, PLANET_WORKDIR)
+    }
+
+    /// Files the window lists: the frames `link` accepts (FITS) and the captures `import` reads.
+    pub fn scan(&mut self) {
+        let mut names: Vec<String> = std::fs::read_dir(&self.folder)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().is_file())
+                    .filter_map(|e| e.file_name().to_str().map(str::to_string))
+                    .filter(|n| {
+                        let l = n.to_ascii_lowercase();
+                        !n.starts_with('.')
+                            && (l.ends_with(".fit")
+                                || l.ends_with(".fits")
+                                || l.ends_with(".fts")
+                                || l.ends_with(".ser")
+                                || l.ends_with(".avi"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort_by(|a, b| astrot_seq::convert::natural_cmp(a, b));
+        self.files = names.into_iter().map(|n| (n, true)).collect();
+        self.reference = None;
+    }
+
+    /// 1-based index of the row in the frames `link` numbers (captures are not linked).
+    pub fn fits_rank(&self, row: usize) -> Option<usize> {
+        if row >= self.files.len() || is_capture(&self.files[row].0) {
+            return None;
+        }
+        Some(self.files[..row].iter().filter(|(n, _)| !is_capture(n)).count() + 1)
+    }
+
+    /// The capture of the folder, when the window has to import one (single SER or AVI).
+    pub fn capture(&self) -> Option<&str> {
+        let caps: Vec<&str> = self.files.iter().filter(|(n, _)| is_capture(n)).map(|(n, _)| n.as_str()).collect();
+        (caps.len() == 1).then(|| caps[0])
+    }
+
+    /// Options of the `planetarystacker` line, one per control of the window.
+    pub fn command_words(&self) -> String {
+        let mut w: Vec<String> = vec![
+            format!("-align={}", PLANET_ALIGN[self.align.min(PLANET_ALIGN.len() - 1)]),
+            format!("-engine={}", PLANET_ENGINES[self.engine.min(PLANET_ENGINES.len() - 1)]),
+            format!("-debayer={}", PLANET_DEBAYER[self.debayer.min(PLANET_DEBAYER.len() - 1)]),
+            format!("-keep={}", self.keep),
+            format!("-half-box={}", self.half_box),
+            format!("-search-width={}", self.search_width),
+            format!("-search-global={}", self.search_global),
+            format!("-min-structure={}", self.min_structure),
+            format!("-min-brightness={}", self.min_brightness),
+            format!("-shift-smooth={}", self.shift_smooth),
+        ];
+        if self.ap_step > 0 {
+            w.push(format!("-ap-step={}", self.ap_step));
+        }
+        if self.stack_frames > 0 {
+            w.push(format!("-stack-frames={}", self.stack_frames));
+        }
+        if self.min_contrast > 0 {
+            w.push(format!("-min-contrast={}", self.min_contrast));
+        }
+        if self.skip_failed_aps {
+            w.push("-skip-failed-aps".into());
+        }
+        if self.no_normalize {
+            w.push("-no-normalize".into());
+        }
+        if self.force32 {
+            w.push("-32b".into());
+        }
+        if self.derot {
+            w.push("-derot".into());
+            if self.derot_cx > 0.0 {
+                w.push(format!("-derot-cx={}", self.derot_cx));
+            }
+            if self.derot_cy > 0.0 {
+                w.push(format!("-derot-cy={}", self.derot_cy));
+            }
+            if self.derot_r > 0.0 {
+                w.push(format!("-derot-r={}", self.derot_r));
+            }
+            if self.derot_step != 0.0 {
+                w.push(format!("-derot-step={}", self.derot_step));
+            }
+            if self.derot_period > 0.0 {
+                w.push(format!("-derot-period={}", self.derot_period));
+            }
+            if self.derot_interval > 0.0 {
+                w.push(format!("-derot-interval={}", self.derot_interval));
+            }
+        }
+        w.join(" ")
+    }
+
+    /// Option combinations the engine refuses, reported before any line runs.
+    pub fn script_error(&self) -> Option<String> {
+        if !(1..=100).contains(&self.keep) {
+            return Some("-keep must run from 1 to 100".into());
+        }
+        if self.derot && self.derot_step == 0.0 && !(self.derot_period > 0.0 && self.derot_interval > 0.0) {
+            return Some(
+                "Derotation needs the rotation of the disc: set a step in degrees per frame, or a period together with its interval".into(),
+            );
+        }
+        if self.half_box <= 0 || self.search_width <= 0 || self.search_global <= 0 {
+            return Some("The box and search sizes must be positive".into());
+        }
+        None
+    }
+
+    /// Every console line Start runs, in order.
+    pub fn script(&self) -> Vec<String> {
+        let mut lines = vec![format!("cd {}", q(&self.folder))];
+        // A capture of the folder (SER or AVI) is opened as a sequence first: the multipoint
+        // engine reads the frames of a sequence, so the capture is imported into one. Otherwise
+        // the FITS files are linked in a work folder, as the stacking window does.
+        // `import` names the sequence after the container it writes (`astrot_planet.ser`), while
+        // `link` appends the usual trailing underscore to the name it is given.
+        let seq = match self.capture() {
+            Some(file) => {
+                lines.push(format!("import {PLANET_SEQ} {}", q(&format!("-from={file}"))));
+                PLANET_SEQ.to_string()
+            }
+            None => {
+                lines.push(format!("link {PLANET_SEQ} -out={PLANET_WORKDIR}"));
+                lines.push(format!("cd {}", q(&self.work_dir())));
+                // `link` numbers the FITS files only, so the row indices of the list (which also
+                // shows captures) are mapped onto the ranks of the linked frames.
+                for (i, (_name, sel)) in self.files.iter().enumerate() {
+                    if !sel && let Some(rank) = self.fits_rank(i) {
+                        lines.push(format!("unselect {PLANET_SEQ}_ {rank} {rank}"));
+                    }
+                }
+                if let Some(rank) = self.reference.and_then(|r| self.fits_rank(r)) {
+                    lines.push(format!("setref {PLANET_SEQ}_ {rank}"));
+                }
+                format!("{PLANET_SEQ}_")
+            }
+        };
+        lines.push(format!("planetarystacker {seq} {} {}", self.command_words(), q(&format!("-out={}", self.output_path()))));
+        lines.push(format!("cd {}", q(&self.folder)));
+        lines
+    }
+
+    /// Output file, relative names being taken from the source folder.
+    pub fn output_path(&self) -> String {
+        abs_from(&self.folder, &self.output)
+    }
+}
+
+/// A capture container the window can open as a sequence.
+fn is_capture(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    l.ends_with(".ser") || l.ends_with(".avi")
+}
+
+/// State of the Image Calibration window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PrepForm {
+    pub bias: String,
+    pub dark: String,
+    pub flat: String,
+    pub use_bias: bool,
+    pub use_dark: bool,
+    pub use_flat: bool,
+    pub dark_optim: bool,
+    pub bias_value: i64,
+    /// TStar "Fix banding" check box: `calibrate -fixbanding` (sensor fixes, GPL TStar).
+    #[serde(default)]
+    pub fix_banding: bool,
+    /// TStar "Fix bad lines" check box: `calibrate -bad_lines` (sensor fixes, GPL TStar).
+    #[serde(default)]
+    pub bad_lines: bool,
+    /// TStar "Fix X-Trans" check box: `calibrate -fix_xtrans` (the engine, fixed AF pixels).
+    #[serde(default)]
+    pub fix_xtrans: bool,
+    /// TStar "Dark for Flat" (optional master): the flat is calibrated with it first, with a
+    /// the engine `calibrate_single -dark=` pre-step writing `df_<name>.fit` in the work folder.
+    #[serde(default)]
+    pub darkflat: String,
+    /// TStar "Pedestal" (ADU added with the dark subtraction): the engine's documented negative-bias
+    /// pedestal (`-bias="=-p"`, the "not excluding all neg values here to allow defining a
+    /// pedestal" branch of `process_calibrate`) keeps the addition before the flat division,
+    /// where TStar applies it. Mutually exclusive with a real bias master or level.
+    #[serde(default)]
+    pub pedestal: f64,
+    /// TStar Debayer "Pattern" combo: index in [`DEBAYER_PATTERNS`], applied with
+    /// `set debayer.pattern=` before `calibrate -debayer`.
+    #[serde(default)]
+    pub bayer_pattern: usize,
+    /// TStar Debayer "Algorithm" combo: index in [`DEBAYER_ALGOS`]. Super Pixel is refused: the engine
+    /// has no super-pixel interpolation in `calibrate -debayer`.
+    #[serde(default)]
+    pub debayer_algo: usize,
+    pub prefix: String,
+    pub cfa_equalize: bool,
+    /// "Debayer:" check box: `calibrate -debayer` (the engine's demosaicing after calibration).
+    pub debayer: bool,
+    pub cosmetic: bool,
+    pub hot_sigma: f64,
+    pub cold_sigma: f64,
+    pub lights_folder: String,
+    /// Output directory; empty means the `astrot_process` work folder of the lights folder.
+    #[serde(default)]
+    pub output_dir: String,
+    pub log: Vec<String>,
+}
+
+impl PrepForm {
+    pub fn new(folder: String) -> Self {
+        Self {
+            bias: String::new(),
+            dark: String::new(),
+            flat: String::new(),
+            use_bias: true,
+            use_dark: true,
+            use_flat: true,
+            dark_optim: false,
+            bias_value: 0,
+            fix_banding: false,
+            bad_lines: false,
+            fix_xtrans: false,
+            darkflat: String::new(),
+            pedestal: 0.0,
+            bayer_pattern: 0,
+            debayer_algo: 0,
+            prefix: "pp_".into(),
+            cfa_equalize: false,
+            debayer: false,
+            cosmetic: true,
+            hot_sigma: 3.0,
+            cold_sigma: 0.0,
+            lights_folder: folder,
+            output_dir: String::new(),
+            log: Vec::new(),
+        }
+    }
+
+    /// Folder receiving the links and the calibrated frames.
+    pub fn work_dir(&self) -> String {
+        if self.output_dir.trim().is_empty() {
+            abs_from(&self.lights_folder, STACK_WORKDIR)
+        } else {
+            abs_from(&self.lights_folder, self.output_dir.trim())
+        }
+    }
+
+    /// TStar option combinations the engine cannot express, refused before any line runs.
+    pub fn script_error(&self) -> Option<String> {
+        if self.debayer && self.debayer_algo == 2 {
+            return Some(
+                "Debayer algorithm Super Pixel has no Pipeline calibrate -debayer equivalent (its 2x2 binning halves the image); choose Bilinear or VNG".into(),
+            );
+        }
+        if self.pedestal != 0.0 && self.use_bias && (self.bias_value != 0 || !self.bias.is_empty()) {
+            return Some(
+                "Pedestal is mapped to Pipeline's negative-bias pedestal, so it cannot be combined with a bias master or level; clear one of the two".into(),
+            );
+        }
+        None
+    }
+
+    /// the engine `calibrate_single` output name of the flat pre-step (`<prefix><stem>.fit`).
+    pub fn darkflat_flat_name(&self) -> String {
+        let stem = std::path::Path::new(self.flat.trim()).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        format!("df_{stem}.fit")
+    }
+
+    pub fn script(&self) -> Vec<String> {
+        let base = &self.lights_folder;
+        let work = self.work_dir();
+        let mut pre = Vec::new();
+        // TStar "Dark for Flat": flat -= darkflat before the light calibration. the engine's
+        // `calibrate_single` performs exactly that subtraction and writes the master flat in
+        // the working folder, where the following `calibrate` picks it up as `-flat=`.
+        let flat_arg = if !self.darkflat.trim().is_empty() && !self.flat.trim().is_empty() {
+            pre.push(format!(
+                "calibrate_single {} {} -prefix=df_",
+                q(&abs_from(base, &self.flat)),
+                q(&format!("-dark={}", abs_from(base, &self.darkflat)))
+            ));
+            self.darkflat_flat_name()
+        } else {
+            abs_from(base, &self.flat)
+        };
+        // TStar Debayer group: the engine reads the same pattern/interpolation preferences of
+        // `calibrate -debayer` through `set` (`debayer.pattern` 0..7, `debayer.interpolation`
+        // 0/1 in the engine's enum; TStar's Bilinear and VNG are exactly those two values).
+        if self.debayer {
+            pre.push(format!("set debayer.pattern={}", self.bayer_pattern.min(DEBAYER_PATTERNS.len() - 1)));
+            pre.push(format!("set debayer.interpolation={}", self.debayer_algo.min(1)));
+        }
+        let mut cal = format!("calibrate {STACK_SEQ}_");
+        if self.use_bias {
+            if self.bias_value != 0 {
+                cal.push_str(&format!(" \"-bias=={}\"", self.bias_value));
+            } else if !self.bias.is_empty() {
+                cal.push_str(&format!(" {}", q(&format!("-bias={}", abs_from(base, &self.bias)))));
+            } else if self.pedestal != 0.0 {
+                // the engine's pedestal: subtracting a negative bias level adds it, before the flat
+                // division, exactly where TStar adds its pedestal.
+                cal.push_str(&format!(" \"-bias==-{}\"", self.pedestal));
+            }
+        }
+        if self.use_dark && !self.dark.is_empty() {
+            cal.push_str(&format!(" {}", q(&format!("-dark={}", abs_from(base, &self.dark)))));
+            if self.cosmetic {
+                cal.push_str(&format!(" -cc=dark {} {}", self.cold_sigma, self.hot_sigma));
+            }
+            if self.dark_optim {
+                cal.push_str(" -opt");
+            }
+        }
+        if self.use_flat && !self.flat.is_empty() {
+            cal.push_str(&format!(" {}", q(&format!("-flat={flat_arg}"))));
+            if self.cfa_equalize {
+                cal.push_str(" -cfa -equalize_cfa");
+            }
+        }
+        if self.debayer {
+            cal.push_str(" -debayer");
+        }
+        if self.fix_banding {
+            cal.push_str(" -fixbanding");
+        }
+        if self.bad_lines {
+            cal.push_str(" -bad_lines");
+        }
+        if self.fix_xtrans {
+            cal.push_str(" -fix_xtrans");
+        }
+        cal.push_str(&format!(" -prefix={}", self.prefix));
+        let mut lines =
+            vec![format!("cd {}", q(base)), format!("link {STACK_SEQ} {}", q(&format!("-out={work}"))), format!("cd {}", q(&work))];
+        lines.extend(pre);
+        lines.push(cal);
+        lines.push(format!("cd {}", q(base)));
+        lines
+    }
+}
+
+/// `FormatDto` of the y axis labels of the Analysis plot (two decimals like TStar's 2-decimal
+/// percentage labels elsewhere; the plot itself draws raw values).
+fn axis_label(v: f64) -> String {
+    format!("{v:.2}")
+}
+
+/// TStar `SimplePlotWidget` port for the Analysis tab: dark plot area with (60,60,60) grid lines,
+/// a (0,120,215) polyline, white radius-2 dots, red radius-4 dots on selected images. Clicking a
+/// dot (nearest within 100 px, TStar's pick radius) mirrors `pointSelected` into the images-table
+/// row selection.
+fn draw_series_plot(ui: &mut egui::Ui, series: &[(f64, f64)], selected: &[bool], table_sel: &mut Option<usize>) {
+    let bg = Color32::from_rgb(30, 30, 30);
+    let gridc = Color32::from_rgb(60, 60, 60);
+    let linec = Color32::from_rgb(0, 120, 215);
+    let pointc = Color32::WHITE;
+    let selc = Color32::from_rgb(255, 0, 0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 240.0), egui::Sense::click());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, Color32::from_rgb(40, 40, 40));
+    let (left, bottom, top, right) = (48.0, 26.0, 18.0, 8.0);
+    let plot =
+        egui::Rect::from_min_max(egui::pos2(rect.min.x + left, rect.min.y + top), egui::pos2(rect.max.x - right, rect.max.y - bottom));
+    painter.rect_filled(plot, 0.0, bg);
+    let n = series.len().max(1) as f64;
+    let (mut ymin, mut ymax) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &(_, y) in series {
+        ymin = ymin.min(y);
+        ymax = ymax.max(y);
+    }
+    if !ymin.is_finite() {
+        (ymin, ymax) = (0.0, 1.0);
+    }
+    if (ymax - ymin).abs() < 1e-12 {
+        ymin -= 0.5;
+        ymax += 0.5;
+    }
+    let to_screen = |x: f64, y: f64| {
+        egui::pos2(
+            plot.min.x + ((x - 1.0) / (n - 1.0).max(1.0)) as f32 * plot.width(),
+            plot.max.y - ((y - ymin) / (ymax - ymin)) as f32 * plot.height(),
+        )
+    };
+    for g in 0..=4 {
+        let y = plot.min.y + plot.height() * g as f32 / 4.0;
+        painter.line_segment([egui::pos2(plot.min.x, y), egui::pos2(plot.max.x, y)], egui::Stroke::new(1.0, gridc));
+        let val = ymax - (ymax - ymin) * g as f64 / 4.0;
+        painter.text(
+            egui::pos2(plot.min.x - 4.0, y),
+            egui::Align2::RIGHT_CENTER,
+            axis_label(val),
+            egui::FontId::monospace(10.0),
+            Color32::from_rgb(200, 200, 200),
+        );
+    }
+    for g in 1..4 {
+        let x = plot.min.x + plot.width() * g as f32 / 4.0;
+        painter.line_segment([egui::pos2(x, plot.min.y), egui::pos2(x, plot.max.y)], egui::Stroke::new(1.0, gridc));
+    }
+    painter.text(
+        egui::pos2(rect.center().x, rect.min.y + 2.0),
+        egui::Align2::CENTER_TOP,
+        "Quality plot",
+        egui::FontId::proportional(11.0),
+        Color32::from_rgb(200, 200, 200),
+    );
+    painter.text(
+        egui::pos2(rect.center().x, rect.max.y - 2.0),
+        egui::Align2::CENTER_BOTTOM,
+        "Frame #",
+        egui::FontId::proportional(11.0),
+        Color32::from_rgb(200, 200, 200),
+    );
+    let pts: Vec<egui::Pos2> = series.iter().map(|&(x, y)| to_screen(x, y)).collect();
+    if pts.len() > 1 {
+        painter.add(egui::Shape::line(pts.clone(), egui::Stroke::new(2.0, linec)));
+    }
+    let mut nearest: Option<(usize, f32)> = None;
+    if let Some(hover) = response.hover_pos() {
+        for (i, p) in pts.iter().enumerate() {
+            let d = hover.distance(*p);
+            if d <= 100.0 && nearest.map(|(_, bd)| d < bd).unwrap_or(true) {
+                nearest = Some((i, d));
+            }
+        }
+    }
+    for (i, p) in pts.iter().enumerate() {
+        let sel = selected.get(i).copied().unwrap_or(false);
+        let hover = nearest.map(|(h, _)| h == i).unwrap_or(false);
+        let (c, r) = if sel {
+            (selc, 4.0)
+        } else if hover {
+            (pointc, 4.0)
+        } else {
+            (pointc, 2.0)
+        };
+        painter.circle_filled(*p, r, c);
+    }
+    if response.clicked() {
+        if let Some((i, _)) = nearest {
+            *table_sel = Some(i);
+        }
+    }
+}
+
+/// Analysis tab of the Stacking window (TStar `StackingDialog::setupPlotTab` + `updatePlot`):
+/// metric combo above, the quality plot below, or the "No quality data available" text when the
+/// sequence has no registration data yet.
+/// Comet page of the Stacking window: the two positions of the object that give its velocity.
+/// The registration compensates the motion on the star alignment, and the resulting shifts go
+/// into the same `stack` line as every other setting.
+fn comet_tab(ui: &mut egui::Ui, f: &mut StackingForm) {
+    group(ui, "Comet Alignment", |ui| {
+        ui.checkbox(&mut f.comet_enabled, "Align on the comet");
+        ui.add_enabled_ui(f.comet_enabled, |ui| {
+            ui.label("Pick the comet in two frames of the sequence: the velocity of the object is");
+            ui.label("the difference of the two positions over the difference of the two frames.");
+            for (label, pick) in [("First pick", &mut f.comet_a), ("Second pick", &mut f.comet_b)] {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{label}: frame"));
+                    ui.add(egui::DragValue::new(&mut pick.frame).range(1..=9999).speed(1.0).fixed_decimals(0));
+                    ui.label("x");
+                    ui.add(egui::DragValue::new(&mut pick.x).range(0.0..=100000.0).speed(1.0).fixed_decimals(1));
+                    ui.label("y");
+                    ui.add(egui::DragValue::new(&mut pick.y).range(0.0..=100000.0).speed(1.0).fixed_decimals(1));
+                });
+            }
+            if f.comet_a.frame != f.comet_b.frame {
+                let df = (f.comet_b.frame as f64) - (f.comet_a.frame as f64);
+                ui.label(format!(
+                    "velocity: dx {:.3} px/frame, dy {:.3} px/frame",
+                    (f.comet_b.x - f.comet_a.x) / df,
+                    (f.comet_b.y - f.comet_a.y) / df
+                ));
+            }
+        });
+    });
+}
+
+fn analysis_tab(ui: &mut egui::Ui, f: &mut StackingForm, id: u64) {
+    if !matches!(&f.plot, Some((m, c, _)) if *m == f.plot_metric && *c == f.run_counter) {
+        let series = plot_series(&f.folder, f.plot_metric);
+        f.plot = Some((f.plot_metric, f.run_counter, series));
+    }
+    group(ui, "Analysis", |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Metric:");
+            egui::ComboBox::from_id_salt(("stack_metric", id)).selected_text(STACK_METRICS[f.plot_metric]).width(160.0).show_ui(ui, |ui| {
+                for (i, name) in STACK_METRICS.iter().enumerate() {
+                    ui.selectable_value(&mut f.plot_metric, i, *name);
+                }
+            });
+        });
+        match &f.plot {
+            Some((_, _, Some(series))) if !series.is_empty() => {
+                let metric = STACK_METRICS[f.plot_metric];
+                ui.label(format!("{metric} vs Frame"));
+                let selected: Vec<bool> = f.files.iter().map(|x| x.1).collect();
+                draw_series_plot(ui, series, &selected, &mut f.table_sel);
+            }
+            _ => {
+                ui.label("No quality data available");
+            }
+        }
+    });
+}
+
+fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let t = PALETTE;
+    egui::Frame::NONE.stroke(egui::Stroke::new(1.0, t.sub_border)).corner_radius(3.0).inner_margin(egui::Margin::symmetric(8, 6)).show(
+        ui,
+        |ui| {
+            ui.label(RichText::new(title).strong().color(t.text));
+            ui.add_space(2.0);
+            add(ui);
+        },
+    );
+}
+
+fn combo(ui: &mut egui::Ui, id: (&str, u64), label: &str, items: &[&str], sel: &mut usize, enabled_upto: usize) {
+    ui.horizontal(|ui| {
+        ui.label(format!("{label}:"));
+        egui::ComboBox::from_id_salt(id).selected_text(items.get(*sel).copied().unwrap_or("")).width(180.0).show_ui(ui, |ui| {
+            for (i, it) in items.iter().enumerate() {
+                ui.add_enabled_ui(i < enabled_upto, |ui| {
+                    ui.selectable_value(sel, i, *it);
+                });
+            }
+        });
+    });
+}
+
+fn run_lines(app: &mut AstroTApp, lines: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for l in lines {
+        app.session.log(LogLevel::Action, format!("> {l}"));
+        match app.session.exec_line(None, l) {
+            Ok((_, o)) => {
+                for m in o.messages {
+                    app.session.log(LogLevel::Info, m.clone());
+                    out.push(m);
+                }
+            }
+            Err(e) => {
+                let msg = format!("error: {e}");
+                app.session.log(LogLevel::Error, msg.clone());
+                out.push(msg);
+                break;
+            }
+        }
+    }
+    out
+}
+
+impl AstroTApp {
+    pub(crate) fn stacking_ui(&mut self, ui: &mut egui::Ui, id: u64) {
+        let t = PALETTE;
+        let Some(WindowKind::Stacking(mut f)) = self.state.window(id).map(|w| w.kind.clone()) else { return };
+        let mut start = false;
+        let mut open_result = false;
+        ui.columns(2, |cols| {
+            let ui = &mut cols[0];
+            ui.horizontal(|ui| {
+                for (i, name) in ["Images", "Analysis", "Comet"].iter().enumerate() {
+                    if ui.selectable_label(f.tab == i, *name).clicked() {
+                        f.tab = i;
+                    }
+                }
+            });
+            if f.tab == 1 {
+                analysis_tab(ui, &mut f, id);
+            }
+            if f.tab == 2 {
+                comet_tab(ui, &mut f);
+            }
+            if f.tab == 0 {
+                group(ui, "Image Sequence", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Folder:");
+                        ui.add(egui::TextEdit::singleline(&mut f.folder).desired_width(ui.available_width() - 110.0));
+                        if ui.button("Load Folder...").clicked() {
+                            f.scan();
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Select All").clicked() {
+                            f.files.iter_mut().for_each(|x| x.1 = true);
+                        }
+                        if ui.button("Deselect All").clicked() {
+                            f.files.iter_mut().for_each(|x| x.1 = false);
+                        }
+                    });
+                    egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt(("stack_files", id)).max_height(260.0).auto_shrink([false, false]).show(
+                            ui,
+                            |ui| {
+                                let mut set_ref = None;
+                                for (i, (name, sel)) in f.files.iter_mut().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        ui.checkbox(sel, "");
+                                        let is_ref = f.reference == Some(i);
+                                        let mut label = if is_ref { format!("{name}  (reference)") } else { name.clone() };
+                                        if f.table_sel == Some(i) {
+                                            label = format!("» {label}");
+                                        }
+                                        if ui
+                                            .selectable_label(is_ref, RichText::new(label).color(t.console_text))
+                                            .on_hover_text("click to set the reference image")
+                                            .clicked()
+                                        {
+                                            set_ref = Some(i);
+                                        }
+                                    });
+                                }
+                                if let Some(i) = set_ref {
+                                    f.reference = Some(i);
+                                }
+                            },
+                        );
+                    });
+                    combo(ui, ("stack_filter", id), "Filter", FILTERS, &mut f.filter, 2);
+                    let n_sel = f.files.iter().filter(|x| x.1).count();
+                    ui.label(if f.files.is_empty() {
+                        "No sequence loaded".to_string()
+                    } else {
+                        format!("{} images, {} selected", f.files.len(), n_sel)
+                    });
+                });
+            }
+            let ui = &mut cols[1];
+            if f.tab == 0 {
+                group(ui, "Stacking Parameters", |ui| {
+                    combo(ui, ("stack_method", id), "Method", METHODS, &mut f.method, METHODS.len());
+                    ui.add_enabled_ui(f.method == 0, |ui| {
+                        combo(ui, ("stack_rej", id), "Rejection", REJECTIONS, &mut f.rejection, REJECTIONS.len());
+                        ui.horizontal(|ui| {
+                            ui.label("Sigma Low:");
+                            ui.add(egui::DragValue::new(&mut f.sig_low).range(0.0..=10.0).speed(0.1).fixed_decimals(2));
+                            ui.label("Sigma High:");
+                            ui.add(egui::DragValue::new(&mut f.sig_high).range(0.0..=10.0).speed(0.1).fixed_decimals(2));
+                        });
+                    });
+                    ui.add_enabled_ui(f.method <= 1, |ui| combo(ui, ("stack_norm", id), "Normalization", NORMS, &mut f.norm, NORMS.len()));
+                    ui.add_enabled_ui(f.method == 0, |ui| {
+                        combo(ui, ("stack_weight", id), "Weighting", WEIGHTS, &mut f.weighting, WEIGHTS.len())
+                    });
+                    ui.checkbox(&mut f.force32, "32-bit output");
+                    ui.checkbox(&mut f.output_norm, "Normalize output to [0,1]");
+                    ui.checkbox(&mut f.equalize_rgb, "Equalize RGB channels");
+                    ui.checkbox(&mut f.maximize, "Maximize framing");
+                    ui.checkbox(&mut f.rejmaps, "Create rejection maps");
+                    ui.checkbox(&mut f.fastnorm, "Fast normalization");
+                    ui.add_enabled_ui(f.method == 0, |ui| {
+                        ui.checkbox(&mut f.overlap_norm, "Normalize on overlaps");
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut f.feather_enabled, "Feather blending:");
+                            ui.add_enabled(
+                                f.feather_enabled,
+                                egui::DragValue::new(&mut f.feather).range(1..=2000).speed(1.0).fixed_decimals(0),
+                            );
+                        });
+                    });
+                    ui.checkbox(&mut f.drizzle, "Enable Drizzle 2x").on_hover_text(
+                        "registers the sequence with -drizzle -scale=2 and integrates the weight maps; the stack itself is not upscaled",
+                    );
+                    ui.add_enabled_ui(f.drizzle, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Pixfrac:");
+                            ui.add(egui::DragValue::new(&mut f.drizzle_pixfrac).range(0.0..=1.0).speed(0.05).fixed_decimals(2))
+                                .on_hover_text("fraction of the input pixel that reaches the output grid (register -pixfrac=)");
+                            egui::ComboBox::from_id_salt(("stack_drizzle_kernel", id))
+                                .selected_text(DRIZZLE_KERNELS[f.drizzle_kernel.min(DRIZZLE_KERNELS.len() - 1)])
+                                .width(100.0)
+                                .show_ui(ui, |ui| {
+                                    for (i, name) in DRIZZLE_KERNELS.iter().enumerate() {
+                                        ui.selectable_value(&mut f.drizzle_kernel, i, *name);
+                                    }
+                                });
+                        });
+                    });
+                    ui.checkbox(&mut f.upscale, "Upscale 2x at stacking")
+                        .on_hover_text("stack -upscale: doubles the integrated frame without a drizzle kernel");
+                    ui.checkbox(&mut f.debayer, "Debayer (CFA Images)");
+                    ui.checkbox(&mut f.fix_banding, "Fix banding");
+                    ui.checkbox(&mut f.fix_bad_lines, "Fix bad lines");
+                });
+                group(ui, "Quality Filters", |ui| {
+                    ui.checkbox(&mut f.q_enabled, "Drop frames outside the bounds");
+                    ui.add_enabled_ui(f.q_enabled, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("FWHM max:");
+                            ui.add(egui::DragValue::new(&mut f.q_fwhm).range(0.0..=50.0).speed(0.05).fixed_decimals(2))
+                                .on_hover_text("0 leaves the bound off");
+                            ui.label("Roundness min:");
+                            ui.add(egui::DragValue::new(&mut f.q_round).range(0.0..=1.0).speed(0.01).fixed_decimals(2));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Background max:");
+                            ui.add(egui::DragValue::new(&mut f.q_bkg).range(0.0..=1.0).speed(0.005).fixed_decimals(3));
+                            ui.label("Stars min:");
+                            ui.add(egui::DragValue::new(&mut f.q_nbstars).range(0..=5000).speed(1.0).fixed_decimals(0));
+                        });
+                    });
+                });
+                group(ui, "Output", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Save to:");
+                        ui.add(egui::TextEdit::singleline(&mut f.output).desired_width(f32::INFINITY));
+                    });
+                });
+            }
+        });
+        group(ui, "Progress", |ui| {
+            egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(("stack_log", id))
+                    .max_height(110.0)
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for l in &f.log {
+                            ui.label(RichText::new(l).monospace().size(11.0).color(if l.starts_with("error") {
+                                t.log_error
+                            } else {
+                                t.console_text
+                            }));
+                        }
+                    });
+            });
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                let r = ui.add(
+                    egui::Button::new(RichText::new("Start Stacking").color(Color32::WHITE))
+                        .fill(t.highlight)
+                        .min_size(egui::vec2(120.0, 0.0)),
+                );
+                self.note_rect(&format!("window.{id}.start"), r.rect);
+                if r.clicked() {
+                    start = true;
+                }
+                if f.done && ui.button("Open Result").clicked() {
+                    open_result = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    self.pending.push(Pending::CloseWindow(id));
+                }
+            });
+        });
+        if start {
+            clear_previous_links(&std::path::Path::new(&f.folder).join(STACK_WORKDIR));
+            f.run_counter += 1;
+            f.plot = None;
+            let lines = f.script();
+            f.log = lines.iter().map(|l| format!("> {l}")).collect();
+            let out = run_lines(self, &lines);
+            f.done = !out.iter().any(|l| l.starts_with("error"));
+            f.log.extend(out);
+            if f.done {
+                open_result = true;
+            }
+        }
+        if open_result {
+            let path = f.output_path();
+            self.pending.push(Pending::OpenPath(path));
+        }
+        if let Some(w) = self.state.window_mut(id) {
+            w.kind = WindowKind::Stacking(f);
+        }
+    }
+
+    pub(crate) fn preprocessing_ui(&mut self, ui: &mut egui::Ui, id: u64) {
+        let t = PALETTE;
+        let Some(WindowKind::Preprocessing(mut f)) = self.state.window(id).map(|w| w.kind.clone()) else { return };
+        let mut start = false;
+        group(ui, "Master Calibration Frames", |ui| {
+            for (label, value) in [("Master Bias:", &mut f.bias), ("Master Dark:", &mut f.dark), ("Master Flat:", &mut f.flat)] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    ui.add(
+                        egui::TextEdit::singleline(value)
+                            .desired_width(ui.available_width())
+                            .hint_text("file name (built with Stacking, e.g. rej 3 3 -nonorm)"),
+                    );
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.label("Dark for Flat:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut f.darkflat)
+                        .desired_width(ui.available_width())
+                        .hint_text("(Optional)"),
+                )
+                .on_hover_text(
+                    "master dark matched to the flat: the flat is calibrated with it first (Pipeline calibrate_single -dark=, output df_<flat>.fit)",
+                );
+            });
+        });
+        group(ui, "Calibration Options", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut f.use_bias, "Use Bias calibration");
+                ui.checkbox(&mut f.use_dark, "Use Dark calibration");
+                ui.checkbox(&mut f.use_flat, "Use Flat calibration");
+                ui.checkbox(&mut f.dark_optim, "Optimize dark scaling");
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut f.fix_banding, "Fix banding")
+                    .on_hover_text("repairs the horizontal CMOS readout banding before/after dark subtraction (calibrate -fixbanding)");
+                ui.checkbox(&mut f.bad_lines, "Fix bad lines")
+                    .on_hover_text("interpolates defective rows and columns from the good neighbours (calibrate -bad_lines)");
+                ui.checkbox(&mut f.fix_xtrans, "Fix X-Trans")
+                    .on_hover_text("corrects the auto-focus pixels of the Fuji X-Trans masters (calibrate -fix_xtrans)");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Bias value:");
+                ui.add(egui::DragValue::new(&mut f.bias_value).range(0..=65535))
+                    .on_hover_text("synthetic offset in ADU (0: use the master bias)");
+                ui.label("Pedestal:");
+                ui.add(egui::DragValue::new(&mut f.pedestal).range(0.0..=10000.0).speed(1.0))
+                    .on_hover_text("ADU added after the dark subtraction (Pipeline pedestal through a negative bias level)");
+                ui.label("Prefix:");
+                ui.add(egui::TextEdit::singleline(&mut f.prefix).desired_width(60.0));
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut f.debayer, "Debayer:")
+                    .on_hover_text("demosaic the calibrated frames with the debayer preferences (Pipeline calibrate -debayer)");
+                ui.add_enabled_ui(f.debayer, |ui| {
+                    egui::ComboBox::from_id_salt(("prep_pattern", id))
+                        .selected_text(DEBAYER_PATTERNS[f.bayer_pattern.min(7)])
+                        .width(100.0)
+                        .show_ui(ui, |ui| {
+                            for (i, name) in DEBAYER_PATTERNS.iter().enumerate() {
+                                ui.selectable_value(&mut f.bayer_pattern, i, *name);
+                            }
+                        });
+                    egui::ComboBox::from_id_salt(("prep_algo", id))
+                        .selected_text(DEBAYER_ALGOS[f.debayer_algo.min(2)])
+                        .width(110.0)
+                        .show_ui(ui, |ui| {
+                            for (i, name) in DEBAYER_ALGOS.iter().enumerate() {
+                                ui.selectable_value(&mut f.debayer_algo, i, *name);
+                            }
+                        });
+                });
+                ui.checkbox(&mut f.cfa_equalize, "Equalize CFA");
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut f.cosmetic, "Cosmetic correction:");
+                ui.label("From Master Dark");
+                ui.label("Hot sigma:");
+                ui.add(egui::DragValue::new(&mut f.hot_sigma).range(0.0..=10.0).speed(0.1));
+                ui.label("Cold sigma:");
+                ui.add(egui::DragValue::new(&mut f.cold_sigma).range(0.0..=10.0).speed(0.1))
+                    .on_hover_text("0 disables cold pixel detection");
+            });
+        });
+        group(ui, "Light Frames to Calibrate", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Folder:");
+                ui.add(egui::TextEdit::singleline(&mut f.lights_folder).desired_width(f32::INFINITY));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Output directory:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut f.output_dir)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(format!("(Same as input)/{STACK_WORKDIR}")),
+                );
+            });
+        });
+        group(ui, "Progress", |ui| {
+            egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(("prep_log", id))
+                    .max_height(120.0)
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for l in &f.log {
+                            ui.label(RichText::new(l).monospace().size(11.0).color(if l.starts_with("error") {
+                                t.log_error
+                            } else {
+                                t.console_text
+                            }));
+                        }
+                    });
+            });
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                let r = ui.add(
+                    egui::Button::new(RichText::new("Start Calibration").color(Color32::WHITE))
+                        .fill(t.highlight)
+                        .min_size(egui::vec2(120.0, 0.0)),
+                );
+                self.note_rect(&format!("window.{id}.start"), r.rect);
+                if r.clicked() {
+                    start = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    self.pending.push(Pending::CloseWindow(id));
+                }
+            });
+        });
+        if start {
+            match f.script_error() {
+                Some(err) => {
+                    f.log = vec![format!("error: {err}")];
+                    self.session.log(LogLevel::Error, err);
+                }
+                None => {
+                    clear_previous_links(std::path::Path::new(&f.work_dir()));
+                    let lines = f.script();
+                    f.log = lines.iter().map(|l| format!("> {l}")).collect();
+                    let out = run_lines(self, &lines);
+                    f.log.extend(out);
+                }
+            }
+        }
+        if let Some(w) = self.state.window_mut(id) {
+            w.kind = WindowKind::Preprocessing(f);
+        }
+    }
+}
+
+impl AstroTApp {
+    /// The Planet Stacking window: the frames of the sequence on the left, the alignment points
+    /// and the rotation of the disc on the right, then the console of the run.
+    pub(crate) fn planet_ui(&mut self, ui: &mut egui::Ui, id: u64) {
+        let t = PALETTE;
+        let Some(WindowKind::PlanetStacking(mut f)) = self.state.window(id).map(|w| w.kind.clone()) else { return };
+        let mut start = false;
+        let mut open_result = false;
+        ui.columns(2, |cols| {
+            let ui = &mut cols[0];
+            group(ui, "Image Sequence", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Folder:");
+                    ui.add(egui::TextEdit::singleline(&mut f.folder).desired_width(ui.available_width() - 110.0));
+                    if ui.button("Load Folder...").clicked() {
+                        f.scan();
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Select All").clicked() {
+                        f.files.iter_mut().for_each(|x| x.1 = true);
+                    }
+                    if ui.button("Deselect All").clicked() {
+                        f.files.iter_mut().for_each(|x| x.1 = false);
+                    }
+                    if let Some(c) = f.capture().map(str::to_string) {
+                        ui.label(RichText::new(format!("capture: {c}")).color(t.console_text).size(11.0))
+                            .on_hover_text("the file is imported as a sequence before the stack");
+                    }
+                });
+                egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt(("planet_files", id)).max_height(230.0).auto_shrink([false, false]).show(
+                        ui,
+                        |ui| {
+                            let mut set_ref = None;
+                            for (i, (name, sel)) in f.files.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(sel, "");
+                                    let is_ref = f.reference == Some(i);
+                                    let label = if is_ref { format!("{name}  (reference)") } else { name.clone() };
+                                    if ui
+                                        .selectable_label(is_ref, RichText::new(label).color(t.console_text))
+                                        .on_hover_text("click to set the reference image")
+                                        .clicked()
+                                    {
+                                        set_ref = Some(i);
+                                    }
+                                });
+                            }
+                            if let Some(i) = set_ref {
+                                f.reference = Some(i);
+                            }
+                        },
+                    );
+                });
+            });
+            group(ui, "Alignment Points", |ui| {
+                combo(ui, ("planet_align", id), "Alignment", &PLANET_ALIGN, &mut f.align, PLANET_ALIGN.len());
+                combo(ui, ("planet_engine", id), "Engine", &PLANET_ENGINES, &mut f.engine, PLANET_ENGINES.len());
+                ui.horizontal(|ui| {
+                    ui.label("Debayer:");
+                    egui::ComboBox::from_id_salt(("planet_debayer", id))
+                        .selected_text(PLANET_DEBAYER[f.debayer.min(PLANET_DEBAYER.len() - 1)])
+                        .width(110.0)
+                        .show_ui(ui, |ui| {
+                            for (i, name) in PLANET_DEBAYER.iter().enumerate() {
+                                ui.selectable_value(&mut f.debayer, i, *name);
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Keep:");
+                    ui.add(egui::DragValue::new(&mut f.keep).range(1..=100).speed(1.0).fixed_decimals(0))
+                        .on_hover_text("percentage of the frames the engine keeps for the stack");
+                    ui.label("%  AP step:");
+                    ui.add(egui::DragValue::new(&mut f.ap_step).range(0..=512).speed(1.0).fixed_decimals(0))
+                        .on_hover_text("spacing of the alignment point grid in pixels (0: engine default)");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Half box:");
+                    ui.add(egui::DragValue::new(&mut f.half_box).range(1..=256).speed(1.0).fixed_decimals(0));
+                    ui.label("Search:");
+                    ui.add(egui::DragValue::new(&mut f.search_width).range(1..=128).speed(1.0).fixed_decimals(0))
+                        .on_hover_text("search half-width of every alignment point in pixels");
+                    ui.label("global:");
+                    ui.add(egui::DragValue::new(&mut f.search_global).range(1..=256).speed(1.0).fixed_decimals(0))
+                        .on_hover_text("search width of the global pass that seeds the points");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Min structure:");
+                    ui.add(egui::DragValue::new(&mut f.min_structure).range(0.0..=1.0).speed(0.005).fixed_decimals(3));
+                    ui.label("Min brightness:");
+                    ui.add(egui::DragValue::new(&mut f.min_brightness).range(0..=65535).speed(1.0).fixed_decimals(0));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Min contrast:");
+                    ui.add(egui::DragValue::new(&mut f.min_contrast).range(0..=65535).speed(1.0).fixed_decimals(0));
+                    ui.label("Shift smooth:");
+                    ui.add(egui::DragValue::new(&mut f.shift_smooth).range(0.0..=64.0).speed(0.1).fixed_decimals(1))
+                        .on_hover_text("smoothing of the shift field over the alignment points, in ap steps");
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut f.skip_failed_aps, "Skip failed APs")
+                        .on_hover_text("alignment points whose search fails are dropped instead of shrinking the stack");
+                    ui.checkbox(&mut f.no_normalize, "No normalization");
+                    ui.checkbox(&mut f.force32, "32-bit output");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Stack frames:");
+                    ui.add(egui::DragValue::new(&mut f.stack_frames).range(-1..=100000).speed(1.0).fixed_decimals(0))
+                        .on_hover_text("frames the stack itself integrates (-1: every frame the engine keeps)");
+                });
+            });
+            let ui = &mut cols[1];
+            group(ui, "Rotation of the Disc", |ui| {
+                ui.checkbox(&mut f.derot, "Derotate the disc")
+                    .on_hover_text("turns every frame back by the rotation of the planet before stacking");
+                ui.add_enabled_ui(f.derot, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Centre:");
+                        ui.add(egui::DragValue::new(&mut f.derot_cx).range(0.0..=100000.0).speed(1.0).fixed_decimals(1))
+                            .on_hover_text("x of the centre (0: middle of the frame)");
+                        ui.add(egui::DragValue::new(&mut f.derot_cy).range(0.0..=100000.0).speed(1.0).fixed_decimals(1))
+                            .on_hover_text("y of the centre (0: middle of the frame)");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Radius:");
+                        ui.add(egui::DragValue::new(&mut f.derot_r).range(0.0..=100000.0).speed(1.0).fixed_decimals(1))
+                            .on_hover_text("radius of the disc (0: 45% of the shorter side)");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Step:");
+                        ui.add(egui::DragValue::new(&mut f.derot_step).range(-90.0..=90.0).speed(0.01).fixed_decimals(3))
+                            .on_hover_text("degrees per frame");
+                        ui.label("or period:");
+                        ui.add(egui::DragValue::new(&mut f.derot_period).range(0.0..=100.0).speed(0.01).fixed_decimals(3))
+                            .on_hover_text("rotation period in hours, with the interval below");
+                        ui.label("every");
+                        ui.add(egui::DragValue::new(&mut f.derot_interval).range(0.0..=3600.0).speed(0.1).fixed_decimals(2));
+                        ui.label("s");
+                    });
+                });
+            });
+            group(ui, "Output", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("File:");
+                    ui.add(egui::TextEdit::singleline(&mut f.output).desired_width(ui.available_width()));
+                });
+                if let Some(err) = f.script_error() {
+                    ui.label(RichText::new(err).color(t.log_error).size(11.0));
+                }
+            });
+            group(ui, "Progress", |ui| {
+                egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("planet_log", id))
+                        .max_height(180.0)
+                        .auto_shrink([false, false])
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            for l in &f.log {
+                                ui.label(RichText::new(l).monospace().size(11.0).color(if l.starts_with("error") {
+                                    t.log_error
+                                } else {
+                                    t.console_text
+                                }));
+                            }
+                        });
+                });
+            });
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                let r = ui.add(
+                    egui::Button::new(RichText::new("Start Stacking").color(Color32::WHITE))
+                        .fill(t.highlight)
+                        .min_size(egui::vec2(120.0, 0.0)),
+                );
+                self.note_rect(&format!("window.{id}.start"), r.rect);
+                if r.clicked() {
+                    start = true;
+                }
+                if f.done && ui.button("Open Result").clicked() {
+                    open_result = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    self.pending.push(Pending::CloseWindow(id));
+                }
+            });
+        });
+        if start {
+            match f.script_error() {
+                Some(err) => {
+                    f.log = vec![format!("error: {err}")];
+                    self.session.log(LogLevel::Error, err);
+                }
+                None => {
+                    clear_links_of(std::path::Path::new(&f.folder), PLANET_SEQ);
+                    let lines = f.script();
+                    f.log = lines.iter().map(|l| format!("> {l}")).collect();
+                    let out = run_lines(self, &lines);
+                    f.done = !out.iter().any(|l| l.starts_with("error"));
+                    f.log.extend(out);
+                    if f.done {
+                        open_result = true;
+                    }
+                }
+            }
+        }
+        if open_result {
+            let path = f.output_path();
+            self.pending.push(Pending::OpenPath(path));
+        }
+        if let Some(w) = self.state.window_mut(id) {
+            w.kind = WindowKind::PlanetStacking(f);
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// `base` joined with `name` the way the forms join them: `Path::join` writes the separator of
+    /// the host, `/` on Unix and `\` on Windows (the word parser keeps a backslash as it is).
+    fn j(base: &str, name: &str) -> String {
+        std::path::Path::new(base).join(name).display().to_string()
+    }
+
+    #[test]
+    fn stacking_form_writes_plan_lines() {
+        let mut f = StackingForm::new("/nonexistent".into());
+        f.files = vec![("a.fit".into(), true), ("b.fit".into(), false), ("c.fit".into(), true)];
+        f.reference = Some(2);
+        let s = f.script();
+        assert_eq!(s[0], "cd \"/nonexistent\"");
+        assert_eq!(s[1], "link astrot_stack -out=astrot_process");
+        assert!(s.contains(&"unselect astrot_stack_ 2 2".to_string()));
+        assert!(s.contains(&"setref astrot_stack_ 3".to_string()));
+        assert_eq!(
+            s[s.len() - 2],
+            format!("stack astrot_stack_ rej w 3 3 -norm=addscale -32b \"-out={}\"", j("/nonexistent", "stacked.fit"))
+        );
+        assert_eq!(s[s.len() - 1], "cd \"/nonexistent\"");
+        f.output = "out/r.fit".into();
+        assert_eq!(f.output_path(), j("/nonexistent", "out/r.fit"));
+        f.method = 1;
+        f.norm = 0;
+        assert_eq!(f.stack_words(), "med -nonorm -32b");
+
+        // The full engine surface of the dialog (TStar StackingDialog options page).
+        let mut f = StackingForm::new("/data".into());
+        f.method = 0;
+        f.maximize = true;
+        f.upscale = true;
+        f.overlap_norm = true;
+        f.feather_enabled = true;
+        f.feather = 64;
+        f.rejmaps = true;
+        assert_eq!(f.stack_words(), "rej w 3 3 -norm=addscale -rejmaps -overlap_norm -feather=64 -maximize -upscale -32b");
+    }
+
+    #[test]
+    fn the_drizzle_box_registers_with_the_drizzle_kernel() {
+        // The box writes a registration stage with the drizzle weights, not a bare upscale:
+        // `register -drizzle -scale=2 -pixfrac= -kernel=` and a stack that integrates them.
+        let mut f = StackingForm::new("/data".into());
+        f.drizzle = true;
+        f.drizzle_pixfrac = 0.7;
+        f.drizzle_kernel = 3;
+        let s = f.script();
+        assert!(s.contains(&"register astrot_stack_ -drizzle -scale=2 -pixfrac=0.7 -kernel=gaussian".to_string()), "{s:?}");
+        let stack = s.iter().find(|l| l.starts_with("stack ")).expect("the stack line");
+        assert!(stack.starts_with("stack r_astrot_stack_ "), "the stack integrates the registered sequence: {stack}");
+        assert!(!stack.contains("-upscale"), "the drizzle box does not upscale the stack: {stack}");
+        assert_eq!(f.stack_words(), "rej w 3 3 -norm=addscale -32b", "the stack line of a drizzled sequence carries no upscale");
+        // The separate upscale box keeps the plain 2x output of `stack`.
+        let mut f = StackingForm::new("/data".into());
+        f.upscale = true;
+        assert!(f.stack_words().contains("-upscale"));
+        let plain = f.script();
+        assert!(!plain.iter().any(|l| l.starts_with("register ")), "no drizzle, no registration stage");
+        assert!(plain.iter().any(|l| l.starts_with("stack astrot_stack_ ")), "the stack keeps the linked sequence: {plain:?}");
+    }
+
+    #[test]
+    fn planet_form_writes_the_multipoint_engine_line() {
+        let mut f = PlanetForm::new("/nonexistent".into());
+        f.files = vec![("a.fit".into(), true), ("b.fit".into(), false)];
+        f.reference = Some(1);
+        let s = f.script();
+        assert_eq!(s[0], "cd \"/nonexistent\"");
+        assert_eq!(s[1], "link astrot_planet -out=astrot_planet");
+        assert_eq!(s[2], format!("cd \"{}\"", j("/nonexistent", "astrot_planet")));
+        assert!(s.contains(&"unselect astrot_planet_ 2 2".to_string()));
+        assert!(s.contains(&"setref astrot_planet_ 2".to_string()));
+        let line = s.iter().find(|l| l.starts_with("planetarystacker ")).expect("the engine line");
+        assert_eq!(
+            *line,
+            format!(
+                "planetarystacker astrot_planet_ -align=planet -engine=warp -debayer=none -keep=50 -half-box=24 \
+                 -search-width=14 -search-global=34 -min-structure=0.04 -min-brightness=10 -shift-smooth=2.5 -32b \
+                 \"-out={}\"",
+                j("/nonexistent", "planet_stack.fit")
+            )
+        );
+        assert_eq!(s[s.len() - 1], "cd \"/nonexistent\"");
+        assert_eq!(f.output_path(), j("/nonexistent", "planet_stack.fit"));
+
+        // The rotation of the disc is expressed by a step, or by a period with its interval.
+        f.derot = true;
+        assert!(f.script_error().is_some(), "a derotation without a rotation is refused");
+        f.derot_step = 0.25;
+        f.derot_r = 120.0;
+        let line = f.script().into_iter().find(|l| l.starts_with("planetarystacker ")).expect("the engine line");
+        assert!(line.contains("-derot -derot-r=120 -derot-step=0.25"), "{line}");
+        f.derot_step = 0.0;
+        f.derot_period = 9.9;
+        f.derot_interval = 60.0;
+        assert!(f.script_error().is_none(), "a period with its interval is enough");
+        assert!(f.command_words().contains("-derot-period=9.9 -derot-interval=60"), "{}", f.command_words());
+
+        // Every other control is one option of the command.
+        let mut f = PlanetForm::new("/data".into());
+        f.align = 1;
+        f.engine = 1;
+        f.debayer = 8;
+        f.keep = 20;
+        f.ap_step = 32;
+        f.stack_frames = 500;
+        f.min_contrast = 4;
+        f.skip_failed_aps = true;
+        f.no_normalize = true;
+        f.force32 = false;
+        let words = f.command_words();
+        for opt in [
+            "-align=surface",
+            "-engine=patch",
+            "-debayer=lmmse",
+            "-keep=20",
+            "-ap-step=32",
+            "-stack-frames=500",
+            "-min-contrast=4",
+            "-skip-failed-aps",
+            "-no-normalize",
+        ] {
+            assert!(words.contains(opt), "`{opt}` is written: {words}");
+        }
+        assert!(!words.contains("-32b"), "the bit depth follows the box: {words}");
+    }
+
+    #[test]
+    fn planet_form_imports_a_capture_instead_of_linking() {
+        // A SER or AVI of the folder is opened as a sequence: the multipoint engine reads the
+        // frames of a sequence, so the window imports the capture first.
+        let mut f = PlanetForm::new("/data".into());
+        f.files = vec![("capture.ser".into(), true)];
+        assert_eq!(f.capture(), Some("capture.ser"));
+        let s = f.script();
+        assert_eq!(s[1], "import astrot_planet \"-from=capture.ser\"");
+        let line = s.iter().find(|l| l.starts_with("planetarystacker ")).expect("the engine line");
+        assert!(line.starts_with("planetarystacker astrot_planet -"), "the imported sequence is named after its container: {line}");
+        assert!(!s.iter().any(|l| l.starts_with("link ")), "the capture replaces the links: {s:?}");
+        f.files.push(("b.avi".into(), true));
+        assert_eq!(f.capture(), None, "two captures are ambiguous and go through the links");
+        assert!(f.script().iter().any(|l| l.starts_with("link ")));
+    }
+
+    #[test]
+    fn the_quality_filters_the_preprocessing_and_the_comet_reach_the_script() {
+        let mut f = StackingForm::new("/data".into());
+        f.files = vec![("a.fit".into(), true), ("b.fit".into(), true)];
+        f.q_enabled = true;
+        f.q_fwhm = 3.5;
+        f.q_round = 0.8;
+        f.q_nbstars = 40;
+        f.debayer = true;
+        f.fix_banding = true;
+        f.fix_bad_lines = true;
+        f.comet_enabled = true;
+        f.comet_a = CometPick { frame: 1, x: 100.0, y: 200.0 };
+        f.comet_b = CometPick { frame: 11, x: 105.0, y: 190.0 };
+        let s = f.script();
+        let stack = s.iter().find(|l| l.starts_with("stack ")).expect("the stack line");
+        assert!(stack.contains("-filter-fwhm=3.5"), "{stack}");
+        assert!(stack.contains("-filter-round=0.8"), "{stack}");
+        assert!(stack.contains("-filter-nbstars=40"), "{stack}");
+        assert!(!stack.contains("-filter-bkg"), "a zero bound is off: {stack}");
+        assert_eq!(
+            s.iter().find(|l| l.starts_with("calibrate ")).map(String::as_str),
+            Some("calibrate astrot_stack_ -debayer -fixbanding -bad_lines")
+        );
+        assert_eq!(
+            s.iter().find(|l| l.starts_with("register_comet ")).map(String::as_str),
+            Some("register_comet astrot_stack_ -at=1,100,200 -at=11,105,190")
+        );
+        // The order of the lines: the sequence, its preprocessing, the comet, the stack.
+        let pos = |needle: &str| s.iter().position(|l| l.starts_with(needle)).expect(needle);
+        assert!(pos("calibrate ") < pos("register_comet ") && pos("register_comet ") < pos("stack "));
+        // Without the preprocessing switches the calibrate line is not written at all.
+        f.debayer = false;
+        f.fix_banding = false;
+        f.fix_bad_lines = false;
+        assert!(f.script().iter().all(|l| !l.starts_with("calibrate ")));
+    }
+
+    #[test]
+    fn prep_form_writes_calibrate() {
+        let mut p = PrepForm::new("/x".into());
+        p.dark = "../masters/dark".into();
+        p.flat = "../masters/flat".into();
+        let s = p.script();
+        assert_eq!(s[1], format!("link astrot_stack \"-out={}\"", j("/x", "astrot_process")));
+        assert_eq!(
+            s[3],
+            format!(
+                "calibrate astrot_stack_ \"-dark={}\" -cc=dark 0 3 \"-flat={}\" -prefix=pp_",
+                j("/x", "../masters/dark"),
+                j("/x", "../masters/flat")
+            )
+        );
+        assert_eq!(s[4], "cd \"/x\"");
+        p.output_dir = "/data/cal".into();
+        p.bias_value = 1000;
+        p.dark = "/abs/dark.fit".into();
+        let s = p.script();
+        assert_eq!(s[1], "link astrot_stack \"-out=/data/cal\"");
+        assert_eq!(s[2], "cd \"/data/cal\"");
+        assert!(s[3].starts_with("calibrate astrot_stack_ \"-bias==1000\" \"-dark=/abs/dark.fit\""));
+        // Every generated line tokenises without literal quotes left in a word.
+        for l in &s {
+            assert!(astrot_engine::words::split(l).unwrap().iter().all(|w| !w.contains('"')), "{l}");
+        }
+    }
+
+    #[test]
+    fn clear_previous_links_keeps_other_files() {
+        let d = std::env::temp_dir().join(format!("astrot_clear_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for n in ["astrot_stack_00001.fit", "astrot_stack_.seq", "pp_astrot_stack_.seq", "pp_astrot_stack_00001.fit", "mine.fit"] {
+            std::fs::write(d.join(n), b"x").unwrap();
+        }
+        clear_previous_links(&d);
+        let mut left: Vec<String> =
+            std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, vec!["mine.fit".to_string(), "pp_astrot_stack_00001.fit".to_string()]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn prep_form_dark_flat_pedestal_and_debayer_options() {
+        // TStar "Dark for Flat": a real the engine `calibrate_single` pre-step calibrates the master
+        // flat, and `calibrate` then divides by its `df_` output in the working folder.
+        let mut p = PrepForm::new("/x".into());
+        p.flat = "master_flat".into();
+        p.darkflat = "master_flat_dark".into();
+        let s = p.script();
+        assert_eq!(s[3], format!("calibrate_single \"{}\" \"-dark={}\" -prefix=df_", j("/x", "master_flat"), j("/x", "master_flat_dark")));
+        assert!(s[4].contains("\"-flat=df_master_flat.fit\""), "{}", s[4]);
+        assert_eq!(p.darkflat_flat_name(), "df_master_flat.fit");
+
+        // TStar "Pedestal": the engine's negative bias level, before the flat division.
+        let mut p = PrepForm::new("/x".into());
+        p.pedestal = 500.0;
+        assert_eq!(p.script()[3], "calibrate astrot_stack_ \"-bias==-500\" -prefix=pp_");
+        assert_eq!(p.script_error(), None);
+        // ...but the single `-bias=` of the engine cannot carry both a real bias and the pedestal.
+        p.bias = "master_bias".into();
+        assert!(p.script_error().unwrap().contains("cannot be combined with a bias master"));
+        p.bias.clear();
+        p.bias_value = 256;
+        assert!(p.script_error().is_some());
+
+        // TStar Debayer group: the engine preferences of `calibrate -debayer`, set before it runs.
+        let mut p = PrepForm::new("/x".into());
+        p.debayer = true;
+        p.bayer_pattern = 1; // BGGR
+        p.debayer_algo = 1; // VNG
+        let s = p.script();
+        assert_eq!(s[3], "set debayer.pattern=1");
+        assert_eq!(s[4], "set debayer.interpolation=1");
+        assert!(s[5].ends_with(" -debayer -prefix=pp_"), "{}", s[5]);
+        // Super Pixel has no `calibrate -debayer` equivalent and is refused before running.
+        p.debayer_algo = 2;
+        assert!(p.script_error().unwrap().contains("Super Pixel"));
+    }
+
+    #[test]
+    fn the_sensor_fixes_of_the_preprocessing_form_reach_calibrate() {
+        // TStar's preprocessing group carries the three sensor fixes of `calibrate`: the banding
+        // of the CMOS readout, the defective rows and columns, and the auto-focus pixels of a
+        // Fuji X-Trans sensor. Each check box writes its own option, in this order, before the
+        // output prefix.
+        let mut p = PrepForm::new("/x".into());
+        p.fix_banding = true;
+        let cal = p.script().into_iter().find(|l| l.starts_with("calibrate astrot_stack_")).expect("the calibration line");
+        assert!(cal.ends_with(" -fixbanding -prefix=pp_"), "{cal}");
+        assert!(!cal.contains("-bad_lines") && !cal.contains("-fix_xtrans"), "{cal}");
+
+        p.bad_lines = true;
+        p.fix_xtrans = true;
+        let cal = p.script().into_iter().find(|l| l.starts_with("calibrate astrot_stack_")).expect("the calibration line");
+        assert!(cal.contains(" -fixbanding -bad_lines -fix_xtrans"), "the three flags keep the reference order: {cal}");
+
+        // They live beside the flat division and the debayer group of the same form.
+        let mut p = PrepForm::new("/x".into());
+        p.flat = "master_flat".into();
+        p.debayer = true;
+        p.bad_lines = true;
+        let lines = p.script();
+        let cal = lines.iter().find(|l| l.starts_with("calibrate astrot_stack_")).expect("the calibration line");
+        assert!(cal.contains(&format!("-flat={}", j("/x", "master_flat"))) && cal.contains(" -debayer -bad_lines"), "{cal}");
+        assert_eq!(p.script_error(), None, "no combination of the three is refused");
+    }
+
+    #[test]
+    fn plot_series_reads_the_registration_data_of_the_linked_sequence() {
+        // Build the `.seq` the way `register` writes it: R lines with the five metrics the
+        // Analysis tab plots. `plot_series` must return one 1-based point per image in the
+        // combo order of `STACK_METRICS` (FWHM, Roundness, Background, Star Count, Quality).
+        let d = std::env::temp_dir().join(format!("astrot_plot_{}", std::process::id()));
+        std::fs::create_dir_all(d.join(STACK_WORKDIR)).unwrap();
+        let seq_text = concat!(
+            "S astrot_stack_ 1 3 3 0 1 4\nL 1\nI 1 1 0 0\nI 2 1 0 0\nI 3 0 0 0\n",
+            "R0 2.50 2.60 0.910 12.5 1024.0 40 H 1 0 0 0 1 0 0 0 1\n",
+            "R0 3.00 3.10 0.880 9.5 1100.0 30 H 1 0 0 0 1 0 0 0 1\n",
+            "R0 3.50 3.60 0.850 7.0 1200.0 20 H 1 0 0 0 1 0 0 0 1\n",
+        );
+        std::fs::write(d.join(STACK_WORKDIR).join("astrot_stack_.seq"), seq_text).unwrap();
+        let folder = d.display().to_string();
+        let fwhm = plot_series(&folder, 0).expect("sequence with registration data");
+        assert_eq!(fwhm.len(), 3);
+        assert_eq!(fwhm[0], (1.0, 2.5));
+        assert_eq!(fwhm[1], (2.0, 3.0));
+        assert_eq!(fwhm[2], (3.0, 3.5));
+        let round = plot_series(&folder, 1).unwrap();
+        // Roundness is stored as f32 in the `R` line: compare with the f32 precision.
+        assert!((round[0].1 - 0.91).abs() < 1e-6, "{}", round[0].1);
+        let bg = plot_series(&folder, 2).unwrap();
+        assert_eq!(bg[2].1, 1200.0);
+        let stars = plot_series(&folder, 3).unwrap();
+        assert_eq!(stars[1].1, 30.0);
+        let quality = plot_series(&folder, 4).unwrap();
+        assert_eq!(quality[0].1, 12.5);
+        // A sequence without R lines has no quality data: TStar shows "No quality data available".
+        std::fs::write(d.join(STACK_WORKDIR).join("astrot_stack_.seq"), "S astrot_stack_ 1 3 3 0 1 4\nI 1 1 0 0\n").unwrap();
+        assert_eq!(plot_series(&folder, 0), None);
+        // A missing `.seq` is equally "no data" (the window is usable before the first run).
+        assert_eq!(plot_series("/nonexistent_folder", 0), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}

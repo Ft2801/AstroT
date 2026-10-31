@@ -1,0 +1,104 @@
+@echo off
+rem -----------------------------------------------------------------------------
+rem This file is part of AstroT, a Professional Astrophotography Processing Suite.
+rem Copyright (C) 2026 Fabio Tempera (Ft2801)
+rem
+rem AstroT is free software: you can redistribute it and/or modify it under the
+rem terms of the GNU General Public License as published by the Free Software
+rem Foundation, either version 3 of the License, or (at your option) any later
+rem version.
+rem
+rem AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+rem WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+rem A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+rem
+rem You should have received a copy of the GNU General Public License along with
+rem AstroT.  If not, see <https://www.gnu.org/licenses/>.
+rem
+rem -----------------------------------------------------------------------------
+rem Prominent Notice of Modification and Original Copyright
+rem -----------------------------------------------------------------------------
+rem This file is an original work of AstroT: no code of another suite is
+rem incorporated in it.
+rem -----------------------------------------------------------------------------
+
+rem Builds the Windows installer of AstroT with Inno Setup 6.
+rem
+rem     packaging\windows\build_installer.bat [version] [target-triple]
+rem
+rem The binaries come from target\<triple>\release, or from target\release without a triple.
+rem The installer lands in dist\ as AstroT_Setup_<version>.exe.
+rem
+setlocal enabledelayedexpansion
+
+set "ROOT=%~dp0..\.."
+pushd "%ROOT%" || exit /b 1
+
+set "VERSION=%~1"
+if "%VERSION%"=="" set "VERSION=1.0.0"
+set "TRIPLE=%~2"
+set "RELEASE=target\%TRIPLE%\release"
+if "%TRIPLE%"=="" set "RELEASE=target\release"
+echo Building the AstroT %VERSION% installer from %RELEASE%
+
+if not exist "%RELEASE%\astrot.exe" (
+    echo error: %RELEASE%\astrot.exe is missing, run cargo build --release -p astrot-app first
+    popd & exit /b 1
+)
+
+rem The icon and the wizard pictures, rendered from the master logo like on macOS and Linux.
+python packaging\scripts\make_assets.py || (
+    echo error: python packaging\scripts\make_assets.py failed
+    popd & exit /b 1
+)
+
+rem The plain text copies the licence page and the changelog page of the setup read.
+python packaging\scripts\make_text_assets.py || (
+    echo error: python packaging\scripts\make_text_assets.py failed
+    popd & exit /b 1
+)
+
+set "STAGE=packaging\stage\windows"
+if exist "%STAGE%" rmdir /s /q "%STAGE%"
+mkdir "%STAGE%\bin" 2>nul
+mkdir "%STAGE%\share\astrot" 2>nul
+
+copy /y "%RELEASE%\astrot.exe" "%STAGE%\bin\" >nul || exit /b 1
+copy /y "%RELEASE%\astrot-cli.exe" "%STAGE%\bin\" >nul || exit /b 1
+if exist "data" xcopy /e /i /q /y "data" "%STAGE%\share\astrot\data" >nul
+rem The AI bridges and the Python runtime they run in (packaging\python\setup_python.py).
+if not exist "deps\python\python.exe" (
+    echo error: deps\python is missing, run python packaging\python\setup_python.py first
+    popd & exit /b 1
+)
+mkdir "%STAGE%\scripts" 2>nul
+for %%S in (cosmic_bridge graxpert_bridge rar_worker starnet_converter) do (
+    copy /y "scripts\%%S.py" "%STAGE%\scripts\" >nul || exit /b 1
+)
+xcopy /e /i /q /y "deps\python" "%STAGE%\python" >nul || exit /b 1
+for %%D in (README.md CHANGELOG.md BUILDING.md) do (
+    if exist "%%D" copy /y "%%D" "%STAGE%\" >nul
+)
+for %%D in (LICENSE NOTICE ATTRIBUTION.md LICENSE-THIRD-PARTY.md) do (
+    if exist "%%D" copy /y "%%D" "%STAGE%\" >nul
+)
+
+set "ISCC=ISCC.exe"
+if not exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" goto found
+set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
+:found
+if not exist "%ProgramFiles%\Inno Setup 6\ISCC.exe" goto run
+if "%ISCC%"=="ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
+:run
+
+if not exist "dist" mkdir "dist"
+"%ISCC%" /DAppVersion=%VERSION% /Qp packaging\windows\astrot.iss || (
+    echo error: Inno Setup failed, install it from https://jrsoftware.org/isdl.php
+    popd & exit /b 1
+)
+
+echo.
+echo dist\AstroT_Setup_%VERSION%.exe
+popd
+endlocal
+exit /b 0

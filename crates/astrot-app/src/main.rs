@@ -1,0 +1,313 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// Prominent Notice of Modification and Original Copyright
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from Siril
+// (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
+// Richard, Vincent Hourdin and the Siril contributors (team free-astro),
+// licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
+// in 2026.
+//
+// This file is derived from or incorporates code from TStar
+// (https://github.com/Ft2801/TStar), a Professional Astrophotography
+// Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
+// under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
+//
+// This file is derived from or incorporates code from Seti Astro Suite
+// Pro (https://github.com/setiastro/setiastrosuitepro), Copyright (C)
+// 2024-2026 Franklin Marek (Seti Astro), licensed under GPL-3.0.  Modified
+// by Fabio Tempera (Ft2801) in 2026.
+// -----------------------------------------------------------------------------
+
+// The release build of Windows is a window application: no console opens behind it. The debug
+// build keeps the console, where the log and the control token are printed.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::panic::AssertUnwindSafe;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use astrot_ui::control::token_eq;
+use astrot_ui::{AstroTApp, Dispatch, HostRequest, Request, Response};
+use eframe::egui;
+use serde_json::{Value, json};
+
+struct Job {
+    req: Request,
+    reply: mpsc::Sender<Response>,
+}
+
+struct AstroTWindow {
+    app: AstroTApp,
+    jobs: Option<mpsc::Receiver<Job>>,
+    queued: Vec<egui::Event>,
+    waiting_frames: Vec<(u32, Value, mpsc::Sender<Response>)>,
+    /// `MainWindow::closeEvent` fade-out bookkeeping: when the user requests close we start a
+    /// 250 ms `InQuad` fade and send `ViewportCommand::Close` only after it finishes, matching
+    /// `MainWindow::startFadeOut` (250 ms, `QEasingCurve::InQuad`, then `std::exit(0)`).
+    closing_since: Option<f64>,
+}
+
+/// 256 bits from the generator of the operating system (`getrandom` on Linux, `BCryptGenRandom`
+/// on Windows, `getentropy` on macOS); `None` when the system has none to give, and the control
+/// channel then stays closed.
+fn random_token() -> Option<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).ok()?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn write_token_file(port: u16, token: &str) -> Option<std::path::PathBuf> {
+    let path = match std::env::var("ASTROT_CONTROL_TOKEN_FILE") {
+        Ok(p) => std::path::PathBuf::from(p),
+        Err(_) => astrot_core::dirs::cache_home()?.join("astrot").join(format!("control-{port}.token")),
+    };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).ok()?;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&path).ok()?;
+    f.write_all(token.as_bytes()).ok()?;
+    Some(path)
+}
+
+fn handle_connection(stream: TcpStream, token: &str, tx: &mpsc::Sender<Job>, ctx: &egui::Context) {
+    let Ok(read_half) = stream.try_clone() else { return };
+    let mut writer = stream;
+    let reader = BufReader::new(read_half.take(64 * 1024 * 1024));
+    for line in reader.lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let resp = match serde_json::from_str::<Request>(&line) {
+            Err(e) => Response::err(Value::Null, format!("bad request: {e}")),
+            Ok(req) if !token_eq(&req.token, token) => Response::err(req.id, "invalid token"),
+            Ok(req) => {
+                let id = req.id.clone();
+                let (rtx, rrx) = mpsc::channel();
+                if tx.send(Job { req, reply: rtx }).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+                rrx.recv_timeout(Duration::from_secs(300)).unwrap_or_else(|_| Response::err(id, "timeout waiting for the UI thread"))
+            }
+        };
+        let text = serde_json::to_string(&resp).unwrap_or_else(|_| "{\"ok\":false,\"error\":\"serialization\"}".into());
+        if writeln!(writer, "{text}").is_err() {
+            break;
+        }
+    }
+}
+
+fn start_control(port: u16, ctx: egui::Context) -> Option<mpsc::Receiver<Job>> {
+    let listener = match TcpListener::bind(("127.0.0.1", port)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("control: cannot bind 127.0.0.1:{port}: {e}");
+            return None;
+        }
+    };
+    let Some(token) = random_token() else {
+        eprintln!("control: the system has no random generator, the control channel stays closed");
+        return None;
+    };
+    println!("ASTROT_CONTROL port={port} token={token}");
+    if let Some(p) = write_token_file(port, &token) {
+        println!("ASTROT_CONTROL token file: {}", p.display());
+    }
+    let (tx, rx) = mpsc::channel::<Job>();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (tx, token, ctx) = (tx.clone(), token.clone(), ctx.clone());
+            std::thread::spawn(move || handle_connection(stream, &token, &tx, &ctx));
+        }
+    });
+    Some(rx)
+}
+
+fn png_bytes(img: &egui::ColorImage) -> Result<Vec<u8>, String> {
+    let [w, h] = img.size;
+    let data: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+    astrot_ui::Rgba { width: w, height: h, data }.to_png()
+}
+
+impl AstroTWindow {
+    fn process_jobs(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.jobs else { return };
+        let jobs: Vec<Job> = rx.try_iter().collect();
+        for job in jobs {
+            let id = job.req.id.clone();
+            let result = std::panic::catch_unwind(AssertUnwindSafe(|| self.app.control(&job.req.method, &job.req.params)));
+            let reply = match result {
+                Err(_) => Some(Response::err(id, "internal error: panic caught while dispatching")),
+                Ok(Err(e)) => Some(Response::err(id, e)),
+                Ok(Ok(Dispatch::Done(v))) => Some(Response::ok(id, v)),
+                Ok(Ok(Dispatch::Host(HostRequest::Events(ev)))) => {
+                    self.queued.extend(ev);
+                    self.waiting_frames.push((2, id, job.reply.clone()));
+                    None
+                }
+                Ok(Ok(Dispatch::Host(HostRequest::Frames(n)))) => {
+                    self.waiting_frames.push((n.max(1), id, job.reply.clone()));
+                    None
+                }
+                Ok(Ok(Dispatch::Host(HostRequest::Screenshot { path }))) => {
+                    let reply = job.reply.clone();
+                    let cb = egui::ScreenshotCallback::new(move |img| {
+                        let r = match png_bytes(&img) {
+                            Err(e) => Response::err(id, e),
+                            Ok(bytes) => match &path {
+                                Some(p) => match std::fs::write(p, &bytes) {
+                                    Ok(()) => Response::ok(id, json!({ "path": p, "width": img.size[0], "height": img.size[1] })),
+                                    Err(e) => Response::err(id, format!("{p}: {e}")),
+                                },
+                                None => {
+                                    use base64::Engine as _;
+                                    Response::ok(
+                                        id,
+                                        json!({ "png_base64": base64::engine::general_purpose::STANDARD.encode(&bytes), "width": img.size[0], "height": img.size[1] }),
+                                    )
+                                }
+                            },
+                        };
+                        let _ = reply.send(r);
+                    });
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(cb));
+                    None
+                }
+            };
+            if let Some(r) = reply {
+                let _ = job.reply.send(r);
+            }
+        }
+    }
+
+    fn tick_waits(&mut self, ctx: &egui::Context) {
+        if self.waiting_frames.is_empty() {
+            return;
+        }
+        let mut keep = Vec::new();
+        for (n, id, reply) in self.waiting_frames.drain(..) {
+            if n <= 1 {
+                let _ = reply.send(Response::ok(id, json!({ "frames": "done" })));
+            } else {
+                keep.push((n - 1, id, reply));
+            }
+        }
+        self.waiting_frames = keep;
+        ctx.request_repaint();
+    }
+}
+
+impl eframe::App for AstroTWindow {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        // --- MainWindow::closeEvent fade-out (250 ms InQuad, eframe port) ---
+        // TStar `MainWindow::closeEvent` prompts "Are you sure?", saves the workspace,
+        // stops threads, closes MDI windows, then calls `startFadeOut` (250 ms InQuad,
+        // then `std::exit(0)`). In eframe we intercept the close request via
+        // `viewport().close_requested()` and `CancelClose`, drive the same 250 ms
+        // InQuad fade, then send `Close`.
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        if close_requested && self.closing_since.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.closing_since = Some(self.app.time);
+            self.app.session.log(astrot_ui::session::LogLevel::Info, "Exiting AstroT...");
+        }
+        if let Some(start) = self.closing_since {
+            let elapsed = (self.app.time - start) as f32;
+            let t = (elapsed / 0.25).clamp(0.0, 1.0);
+            let alpha = t * t; // InQuad
+            if t >= 1.0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                let viewport = ctx.viewport_rect();
+                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("closing_fade")));
+                painter.rect_filled(
+                    viewport,
+                    egui::CornerRadius::ZERO,
+                    egui::Color32::from_rgba_premultiplied(0, 0, 0, (alpha * 255.0) as u8),
+                );
+                ctx.request_repaint();
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            }
+        }
+        self.process_jobs(&ctx);
+        if std::panic::catch_unwind(AssertUnwindSafe(|| self.app.ui(ui))).is_err() {
+            self.app.session.log(astrot_ui::session::LogLevel::Error, "internal error: the interface recovered from a panic");
+        }
+        self.tick_waits(&ctx);
+    }
+
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        raw_input.events.append(&mut self.queued);
+    }
+}
+
+fn main() -> eframe::Result {
+    // Last-resort guard (ArtCraft method): report escaped panics clearly; dispatch and file
+    // import/export are additionally wrapped in catch_unwind, so user data is kept.
+    std::panic::set_hook(Box::new(|info| eprintln!("astrot: internal error, please report: {info}")));
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut port: Option<u16> = None;
+    let mut files = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--control" => port = it.next().and_then(|p| p.parse().ok()),
+            "--version" | "-V" => {
+                println!("astrot {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            other => files.push(other.to_string()),
+        }
+    }
+    let mut viewport =
+        egui::ViewportBuilder::default().with_title(format!("AstroT v{}", env!("CARGO_PKG_VERSION"))).with_inner_size([1280.0, 800.0]);
+    if let Some((w, h, rgba)) = astrot_ui::assets::decode_png_rgba(astrot_ui::assets::LOGO_PNG) {
+        viewport = viewport.with_icon(egui::IconData { rgba, width: w as u32, height: h as u32 });
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    eframe::run_native(
+        "AstroT",
+        options,
+        Box::new(move |cc| {
+            astrot_ui::assets::install_fonts(&cc.egui_ctx);
+            let mut app = AstroTApp::new();
+            for f in &files {
+                if let Err(e) = app.open_path(f) {
+                    app.session.log(astrot_ui::session::LogLevel::Error, format!("{f}: {e}"));
+                }
+            }
+            let jobs = port.and_then(|p| start_control(p, cc.egui_ctx.clone()));
+            Ok(Box::new(AstroTWindow { app, jobs, queued: Vec::new(), waiting_frames: Vec::new(), closing_since: None }))
+        }),
+    )
+}

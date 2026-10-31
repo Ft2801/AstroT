@@ -1,0 +1,1660 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// Prominent Notice of Modification and Original Copyright
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from Siril
+// (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
+// Richard, Vincent Hourdin and the Siril contributors (team free-astro),
+// licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
+// in 2026.
+// -----------------------------------------------------------------------------
+
+use astrot_cv::ocv::mean_std_dev;
+
+use super::ap::MppAps;
+use super::config::MppConfig;
+use super::rank::{RankLaplacian, blur_mono_for_align, rank_blurred_laplacian};
+use super::shift::{FrameOffset, MppShifts};
+
+/// `stack_selection_weight(rank, stack_size, taper)`.
+pub fn stack_selection_weight(rank: i32, stack_size: i32, taper: i32) -> f32 {
+    if rank < 0 {
+        return 0.0;
+    }
+    if taper <= 0 {
+        return if rank < stack_size { 1.0 } else { 0.0 };
+    }
+    let plateau = stack_size - taper;
+    if rank < plateau {
+        return 1.0;
+    }
+    if rank >= stack_size + taper {
+        return 0.0;
+    }
+    let t = (rank as f64 + 0.5 - plateau as f64) / (2.0 * taper as f64);
+    (0.5 * (1.0 + (std::f64::consts::PI * t).cos())) as f32
+}
+
+/// `stack_compute_selection_taper`.
+pub fn stack_compute_selection_taper(qualities: &[Vec<f64>], aps: &MppAps, num_frames: usize, stack_size: i32, cfg: &MppConfig) -> i32 {
+    if cfg.alignment_points_frame_number > 0 {
+        return 0;
+    }
+    let n = stack_size;
+    let room = num_frames as i32 - n;
+    let hard_cap = (n / 2).min(n - 1).min(room);
+    if hard_cap <= 0 || aps.records.len() < 2 {
+        return 0;
+    }
+    let step = cfg.step_size();
+    let thr = (step * 3) / 2;
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (a, ra) in aps.records.iter().enumerate() {
+        for (b, rb) in aps.records.iter().enumerate().skip(a + 1) {
+            if (ra.y - rb.y).abs() <= thr && (ra.x - rb.x).abs() <= thr {
+                pairs.push((a, b));
+            }
+        }
+    }
+    const MAX_PAIRS: usize = 200;
+    let stride = if pairs.len() > MAX_PAIRS { pairs.len() / MAX_PAIRS + 1 } else { 1 };
+
+    let nf = num_frames;
+    let mut rank_of: Vec<Option<Vec<i32>>> = (0..aps.records.len()).map(|_| None).collect();
+    let ranks = |a: usize, rank_of: &mut Vec<Option<Vec<i32>>>| -> Vec<i32> {
+        match &rank_of[a] {
+            Some(r) => r.clone(),
+            None => {
+                let q = &qualities[a];
+                let mut order: Vec<usize> = (0..nf).collect();
+                order.sort_by(|&x, &y| q[y].partial_cmp(&q[x]).unwrap_or(std::cmp::Ordering::Equal).then(x.cmp(&y)));
+                let mut ro = vec![0i32; nf];
+                for (r, &o) in order.iter().enumerate() {
+                    ro[o] = r as i32;
+                }
+                rank_of[a] = Some(ro.clone());
+                ro
+            }
+        }
+    };
+
+    let k = 3.max(n / 10);
+    let mut jitter: Vec<i32> = Vec::new();
+    let mut pi = 0usize;
+    while pi < pairs.len() {
+        let (a, b) = pairs[pi];
+        let rka = ranks(a, &mut rank_of);
+        let rkb = ranks(b, &mut rank_of);
+        for f in 0..nf {
+            let r = rka[f];
+            if r < n - k || r >= n + k {
+                continue;
+            }
+            jitter.push((rkb[f] - r).abs());
+        }
+        pi += stride;
+    }
+
+    let t = if jitter.is_empty() {
+        2.max(n / 10)
+    } else {
+        let half = jitter.len() / 2;
+        jitter.select_nth_unstable(half);
+        let median = jitter[half];
+        (2 * median).max(2.max(n / 10))
+    };
+    t.min(hard_cap)
+}
+
+/// `stack_one_dim_weight`: separable Hann-based window for one axis.
+pub fn stack_one_dim_weight(patch_low: i32, patch_high: i32, box_center: i32, extend_low: bool, extend_high: bool) -> Vec<f32> {
+    let patch_size = patch_high - patch_low;
+    let center_offset = box_center - patch_low;
+    let mut w = vec![0.0f32; patch_size.max(0) as usize];
+    let hann = |t: f64| {
+        let s = (std::f64::consts::FRAC_PI_2 * t).sin();
+        (s * s) as f32
+    };
+    if extend_low {
+        for v in w.iter_mut().take(center_offset.max(0) as usize) {
+            *v = 1.0;
+        }
+    } else {
+        let denom = center_offset as f64 + 1.0;
+        for i in 0..center_offset.max(0) {
+            w[i as usize] = hann((i as f64 + 1.0) / denom);
+        }
+    }
+    let high_len = patch_size - center_offset;
+    if extend_high {
+        for i in 0..high_len.max(0) {
+            w[(center_offset + i) as usize] = 1.0;
+        }
+    } else {
+        let denom = high_len.max(1) as f64;
+        for i in 0..high_len.max(0) {
+            w[(center_offset + i) as usize] = hann((high_len - i) as f64 / denom);
+        }
+    }
+    w
+}
+
+/// `RemapBorder`: cumulative maximum clipped extent per border.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RemapBorder {
+    pub y_low: i32,
+    pub y_high: i32,
+    pub x_low: i32,
+    pub x_high: i32,
+}
+
+/// `stack_remap_rigid`: integer-shift accumulation into the AP buffer.
+#[allow(clippy::too_many_arguments)]
+pub fn stack_remap_rigid(
+    frame: &[f32],
+    frame_w: usize,
+    frame_h: usize,
+    num_layers: usize,
+    buffer: &mut [f32],
+    buf_park: usize, // width of destination buffer
+    shift_y: i32,
+    shift_x: i32,
+    y_low: i32,
+    y_high: i32,
+    x_low: i32,
+    x_high: i32,
+    border: &mut RemapBorder,
+    weight: f32,
+) {
+    let mut y_low_src = y_low + shift_y;
+    let mut y_high_src = y_high + shift_y;
+    let mut y_low_dst = 0;
+    if y_low_src < 0 {
+        y_low_dst = -y_low_src;
+        y_low_src = 0;
+        border.y_low = border.y_low.max(y_low_dst);
+    }
+    if y_high_src > frame_h as i32 {
+        border.y_high = border.y_high.max(y_high_src - frame_h as i32);
+        y_high_src = frame_h as i32;
+    }
+    let y_high_dst = y_low_dst + (y_high_src - y_low_src);
+
+    let mut x_low_src = x_low + shift_x;
+    let mut x_high_src = x_high + shift_x;
+    let mut x_low_dst = 0;
+    if x_low_src < 0 {
+        x_low_dst = -x_low_src;
+        x_low_src = 0;
+        border.x_low = border.x_low.max(x_low_dst);
+    }
+    if x_high_src > frame_w as i32 {
+        border.x_high = border.x_high.max(x_high_src - frame_w as i32);
+        x_high_src = frame_w as i32;
+    }
+    let x_high_dst = x_low_dst + (x_high_src - x_low_src);
+    if y_high_dst <= y_low_dst || x_high_dst <= x_low_dst {
+        return;
+    }
+    for y in y_low_dst..y_high_dst {
+        let sy = (y_low_src + (y - y_low_dst)) as usize;
+        for x in x_low_dst..x_high_dst {
+            let sx = (x_low_src + (x - x_low_dst)) as usize;
+            for c in 0..num_layers {
+                let s = frame[(sy * frame_w + sx) * num_layers + c];
+                let d = (y as usize * buf_park + x as usize) * num_layers + c;
+                buffer[d] += weight * s;
+            }
+        }
+    }
+}
+
+/// `stack_remap_subpixel`: Lanczos4 fractional-shift accumulation.
+/// `warp_lanczos4_subpixel_patch` is the cv::warpAffine(INTER_LANCZOS4 |
+/// WARP_INVERSE_MAP, BORDER_REPLICATE) equivalent for a pure translation.
+#[allow(clippy::too_many_arguments)]
+pub fn stack_remap_subpixel(
+    frame: &[f32],
+    frame_w: usize,
+    frame_h: usize,
+    num_layers: usize,
+    buffer: &mut [f32],
+    buf_park: usize,
+    shift_y: f64,
+    shift_x: f64,
+    y_low: i32,
+    y_high: i32,
+    x_low: i32,
+    x_high: i32,
+    border: &mut RemapBorder,
+    weight: f32,
+) {
+    const EPS: f64 = 1e-3;
+    let fy = shift_y - shift_y.floor();
+    let fx = shift_x - shift_x.floor();
+    if (fy < EPS || fy > 1.0 - EPS) && (fx < EPS || fx > 1.0 - EPS) {
+        stack_remap_rigid(
+            frame,
+            frame_w,
+            frame_h,
+            num_layers,
+            buffer,
+            buf_park,
+            shift_y.round() as i32,
+            shift_x.round() as i32,
+            y_low,
+            y_high,
+            x_low,
+            x_high,
+            border,
+            weight,
+        );
+        return;
+    }
+    let patch_h = y_high - y_low;
+    let patch_w = x_high - x_low;
+    let mut y_low_dst = 0;
+    let y_first = y_low as f64 + shift_y;
+    if y_first < 0.0 {
+        y_low_dst = (-y_first).ceil() as i32;
+        border.y_low = border.y_low.max(y_low_dst);
+    }
+    let mut y_high_dst = patch_h;
+    let y_last = y_first + (patch_h - 1) as f64;
+    if y_last > (frame_h - 1) as f64 {
+        let clip = (y_last - (frame_h - 1) as f64).ceil() as i32;
+        y_high_dst = patch_h - clip;
+        border.y_high = border.y_high.max(clip);
+    }
+    let mut x_low_dst = 0;
+    let x_first = x_low as f64 + shift_x;
+    if x_first < 0.0 {
+        x_low_dst = (-x_first).ceil() as i32;
+        border.x_low = border.x_low.max(x_low_dst);
+    }
+    let mut x_high_dst = patch_w;
+    let x_last = x_first + (patch_w - 1) as f64;
+    if x_last > (frame_w - 1) as f64 {
+        let clip = (x_last - (frame_w - 1) as f64).ceil() as i32;
+        x_high_dst = patch_w - clip;
+        border.x_high = border.x_high.max(clip);
+    }
+    if y_high_dst <= y_low_dst || x_high_dst <= x_low_dst {
+        return;
+    }
+    let (ph, pw) = ((y_high_dst - y_low_dst) as usize, (x_high_dst - x_low_dst) as usize);
+    // Inverse-map translation: dst(x', y') samples frame at
+    // (y' + y_low + y_low_dst + shift_y, x' + x_low + x_low_dst + shift_x),
+    // matching warpAffine(..., INTER_LANCZOS4 | WARP_INVERSE_MAP,
+    // BORDER_REPLICATE). Build the CV_32F map and let warp::remap sample it.
+    let sy0 = y_low as f64 + y_low_dst as f64 + shift_y;
+    let sx0 = x_low as f64 + x_low_dst as f64 + shift_x;
+    let mut map_y = vec![0f32; ph * pw];
+    let mut map_x = vec![0f32; ph * pw];
+    for y in 0..ph {
+        for x in 0..pw {
+            map_y[y * pw + x] = (sy0 + y as f64) as f32;
+            map_x[y * pw + x] = (sx0 + x as f64) as f32;
+        }
+    }
+    let mut patch = vec![0f32; ph * pw * num_layers];
+    astrot_cv::warp::remap(
+        frame,
+        frame_w,
+        frame_h,
+        num_layers,
+        &mut patch,
+        pw,
+        ph,
+        &map_x,
+        &map_y,
+        astrot_cv::warp::Interpolation::Lanczos4,
+        astrot_cv::warp::Border::Replicate,
+    );
+    for y in 0..ph {
+        for x in 0..pw {
+            for c in 0..num_layers {
+                let v = patch[(y * pw + x) * num_layers + c];
+                let d = ((y_low_dst + y as i32) as usize * buf_park + (x_low_dst + x as i32) as usize) * num_layers + c;
+                buffer[d] += weight * v;
+            }
+        }
+    }
+}
+
+/// `APQualities`: per-AP per-frame ranking outputs.
+#[derive(Debug, Clone, Default)]
+pub struct ApQualities {
+    pub qualities: Vec<Vec<f64>>,
+    pub stack_size: usize,
+    pub taper: i32,
+    pub best_frame_indices: Vec<Vec<usize>>,
+    pub used_alignment_points: Vec<Vec<ApUse>>,
+}
+
+/// One (frame-weight) usage entry of an AP.
+#[derive(Debug, Clone, Copy)]
+pub struct ApUse {
+    pub ap: usize,
+    pub weight: f32,
+}
+
+/// `ap_compute_frame_qualities_streamed`.
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::needless_range_loop)] // the loop walks a numeric kernel by index
+pub fn ap_compute_frame_qualities_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
+    provider: &P,
+    n: usize,
+    frame_w: usize,
+    frame_h: usize,
+    frame_brightness: &[f64],
+    aps: &MppAps,
+    offsets: &[FrameOffset],
+    cfg: &MppConfig,
+    included: &[u8],
+) -> ApQualities {
+    let mut out = ApQualities::default();
+    let m = aps.records.len();
+    let stride = cfg.align_frames_sampling_stride.max(1);
+    let normalise = cfg.frames_normalization;
+    if n == 0 || m == 0 || frame_brightness.len() != n || offsets.len() != n {
+        return out;
+    }
+    let have_mask = included.len() == n;
+    let is_included = |i: usize| !have_mask || included[i] != 0;
+    let n_included = (0..n).filter(|&i| is_included(i)).count();
+    if n_included == 0 {
+        return out;
+    }
+
+    out.stack_size = if cfg.alignment_points_frame_number > 0 {
+        cfg.alignment_points_frame_number as usize
+    } else {
+        ((n as f64 * cfg.alignment_points_frame_percent as f64 / 100.0).ceil() as usize).max(1)
+    }
+    .min(n_included);
+    out.qualities = vec![vec![0.0; n]; m];
+
+    // Parallel over frames (provider must be reentrant; it is Fn+Sync here).
+    let laplan = |frame: &[u16]| -> (RankLaplacian, usize, usize) { rank_blurred_laplacian(frame, frame_w, frame_h, cfg) };
+    let results: Vec<Option<Vec<f64>>> = (0..n)
+        .map(|f| {
+            if !is_included(f) {
+                return Some(vec![-1.0; m]);
+            }
+            let frame = provider(f)?;
+            let (lap, lap_w, lap_h) = laplan(&frame);
+            let dy = offsets[f].dy.round() as i32;
+            let dx = offsets[f].dx.round() as i32;
+            let mut col = vec![0.0f64; m];
+            for (a, ap) in aps.records.iter().enumerate() {
+                let yl_raw = ap.patch_y_low.min(ap.box_y_low) + dy;
+                let yh_raw = ap.patch_y_high.max(ap.box_y_high) + dy;
+                let xl_raw = ap.patch_x_low.min(ap.box_x_low) + dx;
+                let xh_raw = ap.patch_x_high.max(ap.box_x_high) + dx;
+                let yl = yl_raw.max(0) / stride;
+                let yh = (yh_raw.min(frame_h as i32)) / stride;
+                let xl = xl_raw.max(0) / stride;
+                let xh = (xh_raw.min(frame_w as i32)) / stride;
+                let mut sigma = 0.0;
+                if yh > yl && xh > xl && (yh as usize) <= lap_h && (xh as usize) <= lap_w {
+                    let (yy, xx) = (yl as usize, xl as usize);
+                    let (hh, ww) = ((yh - yl) as usize, (xh - xl) as usize);
+                    sigma = match &lap {
+                        RankLaplacian::F32(lap) => {
+                            let mut region = vec![0f32; hh * ww];
+                            for y in 0..hh {
+                                region[y * ww..y * ww + ww].copy_from_slice(&lap[(yy + y) * lap_w + xx..(yy + y) * lap_w + xx + ww]);
+                            }
+                            mean_std_dev(&region).1
+                        }
+                        RankLaplacian::U8(lap) => {
+                            let mut region = vec![0u8; hh * ww];
+                            for y in 0..hh {
+                                region[y * ww..y * ww + ww].copy_from_slice(&lap[(yy + y) * lap_w + xx..(yy + y) * lap_w + xx + ww]);
+                            }
+                            mean_std_dev(&region).1
+                        }
+                    };
+                }
+                col[a] = if normalise { sigma / frame_brightness[f] } else { sigma };
+            }
+            Some(col)
+        })
+        .collect();
+    for (f, col) in results.iter().enumerate() {
+        if let Some(col) = col {
+            for (a, &v) in col.iter().enumerate() {
+                out.qualities[a][f] = v;
+            }
+        }
+    }
+
+    // Selection harmonisation on weak-structure APs.
+    let mut rank_q: Vec<Vec<f64>> = out.qualities.clone();
+    {
+        let sv: Vec<f64> = aps.records.iter().map(|r| r.structure).collect();
+        let mut tmp = sv.clone();
+        let m_idx = tmp.len() / 2;
+        tmp.select_nth_unstable_by(m_idx, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let med = tmp[m_idx];
+        let thr = (cfg.step_size() * 5) / 2;
+        let mut any = false;
+        if med > 0.0 {
+            for a in 0..m {
+                let ra = aps.records[a];
+                let mut cons = vec![0.0f64; n];
+                let mut wsum = 0.0;
+                for (b, rb) in aps.records.iter().enumerate() {
+                    if b == a {
+                        continue;
+                    }
+                    if (ra.y - rb.y).abs() > thr || (ra.x - rb.x).abs() > thr {
+                        continue;
+                    }
+                    let w = sv[b] + 1e-6;
+                    for f in 0..n {
+                        cons[f] += w * out.qualities[b][f];
+                    }
+                    wsum += w;
+                }
+                if wsum <= 0.0 {
+                    continue;
+                }
+                for c in cons.iter_mut() {
+                    *c /= wsum;
+                }
+                let (mut sx, mut sy, mut sxx, mut syy, mut sxy, mut cnt) = (0.0, 0.0, 0.0, 0.0, 0.0, 0usize);
+                for f in 0..n {
+                    if !is_included(f) {
+                        continue;
+                    }
+                    let x = out.qualities[a][f];
+                    let y = cons[f];
+                    sx += x;
+                    sy += y;
+                    sxx += x * x;
+                    syy += y * y;
+                    sxy += x * y;
+                    cnt += 1;
+                }
+                if cnt < 8 {
+                    continue;
+                }
+                let cntf = cnt as f64;
+                let vx = sxx - sx * sx / cntf;
+                let vy = syy - sy * sy / cntf;
+                let cov = sxy - sx * sy / cntf;
+                let r = if vx > 0.0 && vy > 0.0 { cov / (vx * vy).sqrt() } else { 1.0 };
+                let alpha_corr = ((0.9 - r) / 0.5).clamp(0.0, 1.0);
+                let alpha_struct = (1.0 - 2.0 * sv[a] / med).clamp(0.0, 1.0);
+                let alpha = alpha_corr.max(alpha_struct);
+                if alpha <= 0.0 {
+                    continue;
+                }
+                for f in 0..n {
+                    rank_q[a][f] = (1.0 - alpha) * out.qualities[a][f] + alpha * cons[f];
+                }
+                any = true;
+            }
+        }
+        if !any {
+            rank_q = out.qualities.clone();
+        }
+    }
+
+    out.taper = stack_compute_selection_taper(&rank_q, aps, n, out.stack_size as i32, cfg);
+    let selected = n_included.min(out.stack_size + out.taper as usize);
+    out.best_frame_indices = vec![Vec::new(); m];
+    out.used_alignment_points = vec![Vec::new(); n];
+    for a in 0..m {
+        // std::partial_sort equivalent: only the first `selected` entries matter.
+        let mut indices: Vec<usize> = (0..n).collect();
+        let q = &rank_q[a];
+        indices.sort_by(|&x, &y| q[y].partial_cmp(&q[x]).unwrap_or(std::cmp::Ordering::Equal).then(x.cmp(&y)));
+        out.best_frame_indices[a] = indices[..selected.min(n)].to_vec();
+        for (i, &idx) in out.best_frame_indices[a].iter().enumerate() {
+            let w = stack_selection_weight(i as i32, out.stack_size as i32, out.taper);
+            if w > 0.0 {
+                out.used_alignment_points[idx].push(ApUse { ap: a, weight: w });
+            }
+        }
+    }
+    out
+}
+
+/// `StackState`: geometry + accumulation buffers.
+#[derive(Debug, Clone, Default)]
+pub struct StackState {
+    pub dim_y: usize,
+    pub dim_x: usize,
+    pub dim_y_scaled: usize,
+    pub dim_x_scaled: usize,
+    pub stack_size: usize,
+    pub num_layers: usize,
+    pub patch_scaled: Vec<[i32; 4]>,
+    pub patch_extension: Vec<[i32; 4]>,
+    pub ap_scaled: Vec<(i32, i32)>,
+    pub weights_yx: Vec<Vec<f32>>,
+    pub weights_w: Vec<usize>,
+    pub stacking_buffers: Vec<Vec<f32>>,
+    pub ap_frame_counts: Vec<f32>,
+    pub sum_single_frame_weights: Vec<f32>,
+    pub number_stacking_holes: usize,
+    pub background_patches: Vec<[i32; 4]>,
+    pub averaged_background: Vec<f32>,
+}
+
+/// `stack_prepare_for_blending`.
+#[allow(clippy::too_many_arguments)]
+pub fn stack_prepare_for_blending(
+    aps: &MppAps,
+    intersection: [i32; 4],
+    stack_size: i32,
+    output_scale: f64,
+    num_layers: usize,
+    cfg: &MppConfig,
+    ap_effective_counts: Option<&[f32]>,
+) -> StackState {
+    let mut s = StackState {
+        stack_size: stack_size.max(0) as usize,
+        num_layers,
+        dim_y: (intersection[1] - intersection[0]).max(0) as usize,
+        dim_x: (intersection[3] - intersection[2]).max(0) as usize,
+        ..StackState::default()
+    };
+    let scl = |v: i32| (v as f64 * output_scale).round() as i32;
+    s.dim_y_scaled = scl(s.dim_y as i32).max(0) as usize;
+    s.dim_x_scaled = scl(s.dim_x as i32).max(0) as usize;
+    let m = aps.records.len();
+    let stack_size_f = stack_size as f32;
+    let mut sum_weights = vec![1e-30f32; s.dim_y_scaled * s.dim_x_scaled];
+
+    // Boundary patch extension step.
+    let ext_step = cfg.step_size();
+    let mut patch = vec![[0i32; 4]; m];
+    let mut ext = vec![[0i32; 4]; m];
+    for (a, ap) in aps.records.iter().enumerate() {
+        patch[a] = [ap.patch_y_low, ap.patch_y_high, ap.patch_x_low, ap.patch_x_high];
+        ext[a] = patch[a];
+    }
+    let covered = |a: usize, lo: i32, hi: i32, edge: i32, horiz_strip: bool| -> bool {
+        let mut iv: Vec<(i32, i32)> = Vec::new();
+        for (b, &p) in patch.iter().enumerate() {
+            if b == a {
+                continue;
+            }
+            let (b_lo, b_hi, b_plo, b_phi) = if horiz_strip { (p[2], p[3], p[0], p[1]) } else { (p[0], p[1], p[2], p[3]) };
+            if b_plo > edge || b_phi < edge + 1 {
+                continue;
+            }
+            let s0 = lo.max(b_lo);
+            let s1 = hi.min(b_hi);
+            if s1 > s0 {
+                iv.push((s0, s1));
+            }
+        }
+        iv.sort();
+        let mut len = 0i64;
+        let mut cur = lo;
+        for &(v0, v1) in &iv {
+            if v1 <= cur {
+                continue;
+            }
+            len += (v1 - v0.max(cur)) as i64;
+            cur = cur.max(v1);
+        }
+        len as f64 >= 0.98 * (hi - lo) as f64
+    };
+    for a in 0..m {
+        let p = patch[a];
+        if p[0] > 0 && !covered(a, p[2], p[3], p[0] - 1, true) {
+            ext[a][0] = 0.max(p[0] - ext_step);
+        }
+        if p[1] < s.dim_y as i32 && !covered(a, p[2], p[3], p[1], true) {
+            ext[a][1] = (s.dim_y as i32).min(p[1] + ext_step);
+        }
+        if p[2] > 0 && !covered(a, p[0], p[1], p[2] - 1, false) {
+            ext[a][2] = 0.max(p[2] - ext_step);
+        }
+        if p[3] < s.dim_x as i32 && !covered(a, p[0], p[1], p[3], false) {
+            ext[a][3] = (s.dim_x as i32).min(p[3] + ext_step);
+        }
+    }
+
+    for (a, ap) in aps.records.iter().enumerate() {
+        let py_lo = scl(ext[a][0]);
+        let py_hi = scl(ext[a][1]);
+        let px_lo = scl(ext[a][2]);
+        let px_hi = scl(ext[a][3]);
+        let yc = scl(ap.y);
+        let xc = scl(ap.x);
+        s.patch_scaled.push([py_lo, py_hi, px_lo, px_hi]);
+        s.patch_extension.push([scl(patch[a][0]) - py_lo, py_hi - scl(patch[a][1]), scl(patch[a][2]) - px_lo, px_hi - scl(patch[a][3])]);
+        s.ap_scaled.push((yc, xc));
+        let extend_y_low = scl(patch[a][0]) == 0;
+        let extend_y_high = scl(patch[a][1]) == s.dim_y_scaled as i32;
+        let extend_x_low = scl(patch[a][2]) == 0;
+        let extend_x_high = scl(patch[a][3]) == s.dim_x_scaled as i32;
+        let wy = stack_one_dim_weight(py_lo, py_hi, yc, extend_y_low, extend_y_high);
+        let wx = stack_one_dim_weight(px_lo, px_hi, xc, extend_x_low, extend_x_high);
+        let (hh, ww) = (wy.len(), wx.len());
+        let mut wyx = vec![0f32; hh * ww];
+        for y in 0..hh {
+            for x in 0..ww {
+                wyx[y * ww + x] = wy[y] * wx[x];
+            }
+        }
+        s.weights_yx.push(wyx);
+        s.weights_w.push(ww);
+        s.stacking_buffers.push(vec![0.0f32; hh * ww * num_layers]);
+        let ap_count_f = ap_effective_counts.map_or(stack_size_f, |c| c[a]);
+        s.ap_frame_counts.push(ap_count_f);
+        for y in 0..hh {
+            for x in 0..ww {
+                let gy = py_lo as usize + y;
+                let gx = px_lo as usize + x;
+                if gy < s.dim_y_scaled && gx < s.dim_x_scaled {
+                    sum_weights[gy * s.dim_x_scaled + gx] += ap_count_f * s.weights_yx[a][y * ww + x];
+                }
+            }
+        }
+    }
+    s.number_stacking_holes = sum_weights.iter().filter(|&&w| w < 1e-10).count();
+    if s.number_stacking_holes == 0 {
+        s.sum_single_frame_weights = sum_weights;
+        return s;
+    }
+    s.averaged_background = vec![0.0f32; s.dim_y * s.dim_x * num_layers];
+    let blend_t = cfg.stack_frames_background_blend_threshold as f32;
+    let needed: Vec<bool> = sum_weights.iter().map(|&w| w < blend_t * stack_size_f.abs()).collect();
+    let points_where_used = needed.iter().filter(|&&b| b).count();
+    let total_scaled = (s.dim_y_scaled * s.dim_x_scaled) as f64;
+    if points_where_used as f64 / total_scaled < cfg.stack_frames_background_fraction {
+        let patch_size = cfg.stack_frames_background_patch_size;
+        let mut py = 0;
+        while py < s.dim_y as i32 {
+            let py_hi = (py + patch_size).min(s.dim_y as i32 - 1);
+            if py == py_hi {
+                break;
+            }
+            let mut px = 0;
+            while px < s.dim_x as i32 {
+                let px_hi = (px + patch_size).min(s.dim_x as i32 - 1);
+                if px == px_hi {
+                    break;
+                }
+                let mut any = false;
+                for y in scl(py)..scl(py_hi).max(scl(py) + 1) {
+                    for x in scl(px)..scl(px_hi).max(scl(px) + 1) {
+                        if y >= 0
+                            && x >= 0
+                            && (y as usize) < s.dim_y_scaled
+                            && (x as usize) < s.dim_x_scaled
+                            && needed[y as usize * s.dim_x_scaled + x as usize]
+                        {
+                            any = true;
+                        }
+                    }
+                }
+                if any {
+                    s.background_patches.push([py, py_hi, px, px_hi]);
+                }
+                px = px_hi;
+            }
+            py = py_hi;
+        }
+    }
+    s.sum_single_frame_weights = sum_weights;
+    s
+}
+
+/// `StackLoopOutput`.
+#[derive(Debug, Clone, Default)]
+pub struct StackLoopOutput {
+    pub state: StackState,
+    pub border: RemapBorder,
+    pub shift_failure_counter: i32,
+    pub oom: bool,
+    pub cancelled: bool,
+}
+
+/// `stack_compute_shifts_streamed`.
+#[allow(clippy::too_many_arguments)]
+pub fn stack_compute_shifts_streamed<P: Fn(usize) -> Option<Vec<u16>>>(
+    provider: &P,
+    n: usize,
+    frame_w: usize,
+    frame_h: usize,
+    mean_frame_f32: &[f32],
+    mean_w: usize,
+    aps: &MppAps,
+    apq: &ApQualities,
+    offsets: &[FrameOffset],
+    cfg: &MppConfig,
+    included: Option<&[u8]>,
+) -> Option<MppShifts> {
+    let m = aps.records.len();
+    if n == 0 || m == 0 {
+        return None;
+    }
+    let mut out = MppShifts::new(n, m);
+    let sw2 = 4;
+    let sw1 = (cfg.alignment_points_search_width - sw2) / 2;
+    let pen = cfg.alignment_points_penalty_factor;
+    let wm = super::align::stack_build_first_phase_weight_matrix(cfg.alignment_points_search_width, pen).map(|(m2, _)| m2);
+    let mut cfg_retry = cfg.clone();
+    cfg_retry.alignment_points_search_width += 8;
+    let wm_retry = super::align::stack_build_first_phase_weight_matrix(cfg_retry.alignment_points_search_width, pen).map(|(m2, _)| m2);
+    let _ = (sw1,);
+
+    let mut out_failure_counter = 0i32;
+    let mut retried = 0i32;
+    let mut recovered = 0i32;
+
+    let mut blurred_cache: Vec<Option<Vec<u16>>> = vec![None; n];
+    for f in 0..n {
+        if let Some(inc) = included {
+            if f < inc.len() && inc[f] == 0 {
+                continue;
+            }
+        }
+        let used = &apq.used_alignment_points[f];
+        if used.is_empty() {
+            continue;
+        }
+        if blurred_cache[f].is_none() {
+            // The caller passes raw u16 frames; blur on first use per the
+            // streamed contract (Stage B works on blurred mono planes).
+            let raw = provider(f)?;
+            blurred_cache[f] = Some(blur_mono_for_align(&raw, frame_w, frame_h, cfg));
+        }
+        let frame = blurred_cache[f].as_ref()?;
+        let dy_full = offsets[f].dy;
+        let dx_full = offsets[f].dx;
+        let dy = dy_full.round() as i32;
+        let dx = dx_full.round() as i32;
+        let sub_y = dy_full - f64::from(dy);
+        let sub_x = dx_full - f64::from(dx);
+        for u in used {
+            let a = u.ap;
+            let ap = aps.records[a];
+            let rb = &shift_fix_ref_boxes_impl(mean_frame_f32, mean_w, &ap);
+            let mut r = super::align::multilevel_correlation(
+                &rb.second_phase,
+                rb.sp_w,
+                rb.sp_h,
+                &rb.first_phase,
+                rb.fp_w,
+                rb.fp_h,
+                frame,
+                frame_w,
+                frame_h,
+                ap.box_y_low + dy,
+                ap.box_y_high + dy,
+                ap.box_x_low + dx,
+                ap.box_x_high + dx,
+                cfg.frames_gauss_width,
+                cfg.alignment_points_search_width,
+                true,
+                wm.as_deref(),
+                cfg.alignment_points_zero_mean,
+            );
+            if !r.success {
+                retried += 1;
+                let r2 = super::align::multilevel_correlation(
+                    &rb.second_phase,
+                    rb.sp_w,
+                    rb.sp_h,
+                    &rb.first_phase,
+                    rb.fp_w,
+                    rb.fp_h,
+                    frame,
+                    frame_w,
+                    frame_h,
+                    ap.box_y_low + dy,
+                    ap.box_y_high + dy,
+                    ap.box_x_low + dx,
+                    ap.box_x_high + dx,
+                    cfg.frames_gauss_width,
+                    cfg_retry.alignment_points_search_width,
+                    true,
+                    wm_retry.as_deref(),
+                    cfg.alignment_points_zero_mean,
+                );
+                let r2_useless = !r2.success && r2.dy == 0.0 && r2.dx == 0.0 && (r.dy != 0.0 || r.dx != 0.0);
+                if !r2_useless {
+                    r = r2;
+                }
+                if r.success {
+                    recovered += 1;
+                }
+            }
+            let off = (f * m + a) * 2;
+            out.shifts[off] = r.dy + sub_y;
+            out.shifts[off + 1] = r.dx + sub_x;
+            out.success[f * m + a] = u8::from(r.success);
+            if !r.success {
+                out_failure_counter += 1;
+            }
+        }
+    }
+    out.failure_counter = out_failure_counter;
+    if retried > 0 {
+        eprintln!(
+            "mpp: {} failed local searches retried at width {}, {} recovered",
+            retried, cfg_retry.alignment_points_search_width, recovered
+        );
+    }
+    Some(out)
+}
+
+/// Lazy per-AP ref-box builder used by the streamed shift pass: slices the
+/// blurred mean frame on demand to avoid building ApRefBoxes for all APs.
+fn shift_fix_ref_boxes_impl(mean_frame_f32: &[f32], width: usize, ap: &super::ap::ApRecord) -> super::shift::ApRefBoxes {
+    let (y_lo, y_hi) = (ap.box_y_low as usize, ap.box_y_high as usize);
+    let (x_lo, x_hi) = (ap.box_x_low as usize, ap.box_x_high as usize);
+    let (w, h) = (x_hi - x_lo, y_hi - y_lo);
+    let mut second = vec![0f32; w * h];
+    for y in 0..h {
+        let off = (y_lo + y) * width + x_lo;
+        second[y * w..y * w + w].copy_from_slice(&mean_frame_f32[off..off + w]);
+    }
+    let nw = w.div_ceil(2);
+    let nh = h.div_ceil(2);
+    let mut first = vec![0f32; nw * nh];
+    for y in 0..nh {
+        for x in 0..nw {
+            first[y * nw + x] = second[(y * 2) * w + x * 2];
+        }
+    }
+    super::shift::ApRefBoxes { second_phase: second, sp_w: w, sp_h: h, first_phase: first, fp_w: nw, fp_h: nh }
+}
+
+/// `stack_apply_shifts_streamed` - the Stage C accumulation loop. `provider`
+/// returns raw u16 planes (one per channel for RGB, interleaved); `num_layers`
+/// selects the channel count.
+#[allow(clippy::too_many_arguments)]
+pub fn stack_apply_shifts_streamed<P: Fn(usize) -> Option<Vec<u16>>>(
+    provider: &P,
+    n: usize,
+    frame_w: usize,
+    frame_h: usize,
+    num_layers: usize,
+    aps: &MppAps,
+    apq: &ApQualities,
+    shifts: Option<&MppShifts>,
+    offsets: &[FrameOffset],
+    frame_brightness: &[f64],
+    quality_sorted_idx: &[usize],
+    intersection: [i32; 4],
+    cfg: &MppConfig,
+    included: Option<&[u8]>,
+) -> StackLoopOutput {
+    let mut out = StackLoopOutput::default();
+    let s_scale = cfg.output_scale.max(1.0);
+    let m = aps.records.len();
+
+    let skip_failed = cfg.stack_skip_failed_aps && shifts.is_some();
+    let mut ap_skip_enabled = vec![false; m];
+    let mut ap_eff_counts = vec![0.0f32; m];
+    for f in 0..n {
+        if let Some(inc) = included {
+            if f < inc.len() && inc[f] == 0 {
+                continue;
+            }
+        }
+        for u in &apq.used_alignment_points[f] {
+            ap_eff_counts[u.ap] += u.weight;
+        }
+    }
+    if let Some(sh) = shifts.filter(|_| skip_failed) {
+        let mut failed_w = vec![0.0f32; m];
+        let mut failed_n = vec![0usize; m];
+        for f in 0..n {
+            if let Some(inc) = included {
+                if f < inc.len() && inc[f] == 0 {
+                    continue;
+                }
+            }
+            for u in &apq.used_alignment_points[f] {
+                if sh.num_frames > f && sh.success[f * m + u.ap] == 0 {
+                    failed_w[u.ap] += u.weight;
+                    failed_n[u.ap] += 1;
+                }
+            }
+        }
+        for a in 0..m {
+            if failed_n[a] == 0 {
+                continue;
+            }
+            if failed_w[a] >= ap_eff_counts[a] - 1e-6 {
+                continue;
+            }
+            ap_skip_enabled[a] = true;
+            ap_eff_counts[a] -= failed_w[a];
+        }
+    }
+
+    // Neighbour-interpolated fallback lists.
+    let mut ap_nbrs: Vec<Vec<usize>> = Vec::new();
+    if let Some(sh) = shifts {
+        if sh.failure_counter > 0 {
+            let thr = (cfg.step_size() * 3) / 2;
+            ap_nbrs = vec![Vec::new(); m];
+            for a in 0..m {
+                let ra = aps.records[a];
+                for b in a + 1..m {
+                    let rb = aps.records[b];
+                    if (ra.y - rb.y).abs() <= thr && (ra.x - rb.x).abs() <= thr {
+                        ap_nbrs[a].push(b);
+                        ap_nbrs[b].push(a);
+                    }
+                }
+            }
+        }
+    }
+    let interpolated_shift = |f: usize, a: usize, sy: &mut f64, sx: &mut f64| {
+        let Some(sh) = shifts else {
+            return;
+        };
+        if ap_nbrs.is_empty() {
+            return;
+        }
+        let mut ys = Vec::new();
+        let mut xs = Vec::new();
+        for &b in &ap_nbrs[a] {
+            if f * m + b >= sh.success.len() || sh.success[f * m + b] == 0 {
+                continue;
+            }
+            let o = (f * m + b) * 2;
+            ys.push(sh.shifts[o]);
+            xs.push(sh.shifts[o + 1]);
+        }
+        if ys.is_empty() {
+            return;
+        }
+        let med = |v: &mut Vec<f64>| {
+            let h = v.len() / 2;
+            v.select_nth_unstable_by(h, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            v[h]
+        };
+        *sy = med(&mut ys);
+        *sx = med(&mut xs);
+    };
+
+    out.state = stack_prepare_for_blending(aps, intersection, apq.stack_size as i32, s_scale, num_layers, cfg, Some(&ap_eff_counts));
+    out.shift_failure_counter = shifts.map_or(0, |s| s.failure_counter);
+
+    let median_brightness = if cfg.frames_normalization {
+        let mut sorted_b = frame_brightness.to_vec();
+        sorted_b.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let nn = sorted_b.len();
+        if nn == 0 {
+            0.0
+        } else if nn % 2 == 1 {
+            sorted_b[nn / 2]
+        } else {
+            0.5 * (sorted_b[nn / 2 - 1] + sorted_b[nn / 2])
+        }
+    } else {
+        0.0
+    };
+
+    let top_for_bg: std::collections::HashSet<usize> = quality_sorted_idx.iter().take(apq.stack_size).copied().collect();
+    let work: Vec<usize> = (0..n).filter(|&f| included.is_none_or(|inc| f >= inc.len() || inc[f] != 0)).collect();
+    let holes = out.state.number_stacking_holes > 0;
+
+    for &f in &work {
+        let Some(frame_raw) = provider(f) else { continue };
+        // u16 → f32 with optional brightness equalisation.
+        let frame_f32: Vec<f32> = if cfg.frames_normalization && f < frame_brightness.len() {
+            let sc = (median_brightness / (frame_brightness[f] + 1e-7)) as f32;
+            frame_raw.iter().map(|&v| f32::from(v) * sc).collect()
+        } else {
+            frame_raw.iter().map(|&v| f32::from(v)).collect()
+        };
+        let (fw_s, fh_s) = if s_scale != 1.0 {
+            ((frame_w as f64 * s_scale).round() as usize, (frame_h as f64 * s_scale).round() as usize)
+        } else {
+            (frame_w, frame_h)
+        };
+        let frame_scaled: Vec<f32> = if s_scale != 1.0 {
+            astrot_cv::ocv::resize_linear_channels_f32(&frame_f32, frame_w, frame_h, num_layers, fw_s, fh_s)
+        } else {
+            frame_f32.clone()
+        };
+        let dy = offsets[f].dy.round() as i32;
+        let dx = offsets[f].dx.round() as i32;
+
+        for u in &apq.used_alignment_points[f] {
+            let a = u.ap;
+            if skip_failed && ap_skip_enabled[a] {
+                if let Some(sh) = shifts {
+                    if sh.success[f * m + a] == 0 {
+                        continue;
+                    }
+                }
+            }
+            let soff = (f * m + a) * 2;
+            let (mut shift_y, mut shift_x) = match shifts {
+                Some(s) => (s.shifts[soff], s.shifts[soff + 1]),
+                None => (0.0, 0.0),
+            };
+            if let Some(sh) = shifts {
+                if sh.success[f * m + a] == 0 && shift_y == offsets[f].dy - f64::from(dy) && shift_x == offsets[f].dx - f64::from(dx) {
+                    interpolated_shift(f, a, &mut shift_y, &mut shift_x);
+                }
+            }
+            let p = out.state.patch_scaled[a];
+            let (bw, bh) = ((p[3] - p[2]).max(0) as usize, (p[1] - p[0]).max(0) as usize);
+            let _ = bh;
+            let buf = &mut out.state.stacking_buffers[a];
+            let mut pb = RemapBorder::default();
+            stack_remap_subpixel(
+                &frame_scaled,
+                fw_s,
+                fh_s,
+                num_layers,
+                buf,
+                bw,
+                (offsets[f].dy - shift_y) * s_scale,
+                (offsets[f].dx - shift_x) * s_scale,
+                p[0],
+                p[1],
+                p[2],
+                p[3],
+                &mut pb,
+                u.weight,
+            );
+            let e = out.state.patch_extension[a];
+            out.border.y_low = out.border.y_low.max(pb.y_low - e[0]);
+            out.border.y_high = out.border.y_high.max(pb.y_high - e[1]);
+            out.border.x_low = out.border.x_low.max(pb.x_low - e[2]);
+            out.border.x_high = out.border.x_high.max(pb.x_high - e[3]);
+        }
+
+        if holes && top_for_bg.contains(&f) {
+            let bg = &mut out.state.averaged_background;
+            if !out.state.background_patches.is_empty() {
+                for bp in &out.state.background_patches {
+                    blit_add(
+                        &frame_f32,
+                        frame_w,
+                        frame_h,
+                        num_layers,
+                        bg,
+                        out.state.dim_x,
+                        (bp[1] - bp[0]).max(0) as usize,
+                        (bp[3] - bp[2]).max(0) as usize,
+                        bp[0] + dy,
+                        bp[1] + dx,
+                    );
+                }
+            } else {
+                blit_add(&frame_f32, frame_w, frame_h, num_layers, bg, out.state.dim_x, out.state.dim_y, out.state.dim_x, dy, dx);
+            }
+        }
+    }
+
+    if holes {
+        if s_scale != 1.0 {
+            out.state.averaged_background = astrot_cv::ocv::resize_cubic_channels_f32(
+                &out.state.averaged_background,
+                out.state.dim_x,
+                out.state.dim_y,
+                num_layers,
+                out.state.dim_x_scaled,
+                out.state.dim_y_scaled,
+            );
+        }
+        let sc = 1.0f32 / apq.stack_size.max(1) as f32;
+        for v in &mut out.state.averaged_background {
+            *v *= sc;
+        }
+    }
+    out
+}
+
+/// dst += src shifted by (dy, dx) - `clamped_blit`.
+#[allow(clippy::too_many_arguments)]
+fn blit_add(
+    src: &[f32],
+    src_w: usize,
+    src_h: usize,
+    num_layers: usize,
+    dst: &mut [f32],
+    dst_w: usize,
+    len_h: usize,
+    len_w: usize,
+    off_y: i32,
+    off_x: i32,
+) {
+    let src_y_lo = 0.max(-off_y) as usize;
+    let src_y_hi = src_h.min((len_h as i64 - i64::from(off_y)).max(0) as usize);
+    let src_x_lo = 0.max(-off_x) as usize;
+    let src_x_hi = src_w.min((len_w as i64 - i64::from(off_x)).max(0) as usize);
+    debug_assert!(src_y_lo <= src_y_hi && src_x_lo <= src_x_hi);
+    for sy in src_y_lo..src_y_hi {
+        let dyi = (sy as i32 + off_y) as usize;
+        for sx in src_x_lo..src_x_hi {
+            let dxi = (sx as i32 + off_x) as usize;
+            for c in 0..num_layers {
+                let v = src[(sy * src_w + sx) * num_layers + c];
+                dst[(dyi * dst_w + dxi) * num_layers + c] += v;
+            }
+        }
+    }
+}
+
+/// DC equalisation helpers.
+pub fn dc_signal_floor(cfg: &MppConfig) -> f64 {
+    f64::from(cfg.alignment_points_brightness_threshold) * cfg.threshold_scale()
+}
+
+pub fn dc_gray_planes(buf: &[f32], w: usize, h: usize, c: usize) -> Vec<f32> {
+    let mut g = vec![0f32; w * h];
+    if c == 1 {
+        g.copy_from_slice(buf);
+        return g;
+    }
+    for i in 0..w * h {
+        let mut s = 0.0f32;
+        for ch in 0..c {
+            s += buf[i * c + ch];
+        }
+        g[i] = s / c as f32;
+    }
+    g
+}
+
+pub fn dc_signal_ramp_f32(gray: &[f32], lo: f64) -> Vec<f32> {
+    gray.iter().map(|&v| ((f64::from(v) - lo) / lo).clamp(0.0, 1.0) as f32).collect()
+}
+
+fn dc_band_masks(gray: &[f32], lo: f64) -> (Vec<f32>, Vec<f32>) {
+    let hi: Vec<f32> = gray.iter().map(|&v| ((f64::from(v) / (3.0 * lo)) - 1.0).clamp(0.0, 1.0) as f32).collect();
+    let rise: Vec<f32> = gray.iter().map(|&v| ((f64::from(v) * 2.0 / lo) - 2.0).clamp(0.0, 1.0) as f32).collect();
+    let midv: Vec<f32> = rise.iter().zip(hi.iter()).map(|(&r, &h)| r * (1.0 - h)).collect();
+    (midv, hi)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DcEdge {
+    b: usize,
+    n: f64,
+    d: [f64; 3],
+}
+
+#[allow(clippy::needless_range_loop)] // the loop walks a numeric kernel by index
+fn dc_solve_graph(nbrs: &mut [Vec<DcEdge>], m: usize, c: usize) -> Vec<[f64; 3]> {
+    let mut delta = vec![[0.0f64; 3]; m];
+    let gauss_seidel = |nbrs: &[Vec<DcEdge>], delta: &mut [[f64; 3]]| {
+        for _ in 0..32 {
+            for a in 0..m {
+                if nbrs[a].is_empty() {
+                    continue;
+                }
+                let mut acc = [0.0f64; 3];
+                let mut nsum = 0.0f64;
+                for e in &nbrs[a] {
+                    for ch in 0..c {
+                        acc[ch] += (delta[e.b][ch] - e.d[ch]) * e.n;
+                    }
+                    nsum += e.n;
+                }
+                if nsum > 0.0 {
+                    for ch in 0..c {
+                        delta[a][ch] = acc[ch] / nsum;
+                    }
+                }
+            }
+        }
+    };
+    gauss_seidel(nbrs, &mut delta);
+
+    let mut flagged = vec![false; m];
+    let enough = true;
+    let mut _round = 0;
+    while enough && _round < 2 {
+        _round += 1;
+        let mut med = [0.0f64; 3];
+        let mut mad = [0.0f64; 3];
+        let mut vals: Vec<f64> = Vec::new();
+        let mut local_enough = true;
+        for ch in 0..c {
+            vals.clear();
+            for a in 0..m {
+                if !nbrs[a].is_empty() {
+                    vals.push(delta[a][ch]);
+                }
+            }
+            if vals.len() < 4 {
+                local_enough = false;
+                break;
+            }
+            let midpoint = |v: &mut Vec<f64>| {
+                let h = v.len() / 2;
+                v.select_nth_unstable_by(h, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                v[h]
+            };
+            let mut vcopy = vals.clone();
+            med[ch] = midpoint(&mut vcopy);
+            for v in vals.iter_mut() {
+                *v = (*v - med[ch]).abs();
+            }
+            mad[ch] = midpoint(&mut vals);
+        }
+        if !local_enough {
+            break;
+        }
+        let mut newly = 0;
+        for a in 0..m {
+            if flagged[a] || nbrs[a].is_empty() {
+                continue;
+            }
+            for ch in 0..c {
+                if mad[ch] > 1e-9 && (delta[a][ch] - med[ch]).abs() > 6.0 * mad[ch] {
+                    flagged[a] = true;
+                    newly += 1;
+                    break;
+                }
+            }
+        }
+        if newly == 0 {
+            break;
+        }
+        for a in 0..m {
+            for e in nbrs[a].iter_mut() {
+                if flagged[a] || flagged[e.b] {
+                    e.d = [0.0; 3];
+                }
+            }
+        }
+        gauss_seidel(nbrs, &mut delta);
+    }
+
+    let mut mean = [0.0f64; 3];
+    let mut connected = 0usize;
+    for a in 0..m {
+        if nbrs[a].is_empty() {
+            continue;
+        }
+        for ch in 0..c {
+            mean[ch] += delta[a][ch];
+        }
+        connected += 1;
+    }
+    if connected > 0 {
+        for ch in 0..c {
+            mean[ch] /= connected as f64;
+        }
+        for a in 0..m {
+            if nbrs[a].is_empty() {
+                continue;
+            }
+            for ch in 0..c {
+                delta[a][ch] -= mean[ch];
+            }
+        }
+    }
+    delta
+}
+
+/// `stack_solve_ap_dc_offsets`.
+#[derive(Debug)]
+pub struct ApDcOffsets {
+    pub hi: Vec<[f64; 3]>,
+    pub mid: Vec<[f64; 3]>,
+}
+
+pub fn stack_solve_ap_dc_offsets(state: &StackState, cfg: &MppConfig) -> ApDcOffsets {
+    let m = state.stacking_buffers.len();
+    let mut out = ApDcOffsets { hi: vec![[0.0; 3]; m], mid: vec![[0.0; 3]; m] };
+    if m < 2 || state.ap_frame_counts.len() != m {
+        return out;
+    }
+    let lo = dc_signal_floor(cfg);
+    let c_ch = state.num_layers;
+    let mut nbrs_hi: Vec<Vec<DcEdge>> = vec![Vec::new(); m];
+    let mut nbrs_mid: Vec<Vec<DcEdge>> = vec![Vec::new(); m];
+    for a in 0..m {
+        let pa = state.patch_scaled[a];
+        let ca = f64::from(state.ap_frame_counts[a]);
+        if ca <= 0.0 {
+            continue;
+        }
+        for b in a + 1..m {
+            let cb = f64::from(state.ap_frame_counts[b]);
+            if cb <= 0.0 {
+                continue;
+            }
+            let pb = state.patch_scaled[b];
+            let y0 = pa[0].max(pb[0]);
+            let y1 = pa[1].min(pb[1]);
+            let x0 = pa[2].max(pb[2]);
+            let x1 = pa[3].min(pb[3]);
+            if y1 <= y0 || x1 <= x0 {
+                continue;
+            }
+            let (hh, ww) = ((y1 - y0) as usize, (x1 - x0) as usize);
+            let wa = state.weights_w[a];
+            let wb = state.weights_w[b];
+            let iy0a = (y0 - pa[0]) as usize;
+            let ix0a = (x0 - pa[2]) as usize;
+            let iy0b = (y0 - pb[0]) as usize;
+            let ix0b = (x0 - pb[2]) as usize;
+            if lo <= 0.0 {
+                let n = (hh * ww) as f64;
+                let mut sum_a = [0.0f64; 3];
+                let mut sum_b = [0.0f64; 3];
+                for y in 0..hh {
+                    for x in 0..ww {
+                        for ch in 0..c_ch {
+                            sum_a[ch] += f64::from(state.stacking_buffers[a][((iy0a + y) * wa + ix0a + x) * c_ch + ch]);
+                            sum_b[ch] += f64::from(state.stacking_buffers[b][((iy0b + y) * wb + ix0b + x) * c_ch + ch]);
+                        }
+                    }
+                }
+                let mut d = [0.0f64; 3];
+                for ch in 0..c_ch {
+                    d[ch] = sum_a[ch] / (ca * n) - sum_b[ch] / (cb * n);
+                }
+                nbrs_hi[a].push(DcEdge { b, n, d });
+                let dneg = [-d[0], -d[1], -d[2]];
+                nbrs_hi[b].push(DcEdge { b: a, n, d: dneg });
+                continue;
+            }
+            // Band-weighted measurement with gradient regression.
+            let va: Vec<f32> = {
+                let mut v = vec![0f32; hh * ww * c_ch];
+                for y in 0..hh {
+                    for x in 0..ww {
+                        for ch in 0..c_ch {
+                            v[(y * ww + x) * c_ch + ch] = state.stacking_buffers[a][((iy0a + y) * wa + ix0a + x) * c_ch + ch] / ca as f32;
+                        }
+                    }
+                }
+                v
+            };
+            let vb: Vec<f32> = {
+                let mut v = vec![0f32; hh * ww * c_ch];
+                for y in 0..hh {
+                    for x in 0..ww {
+                        for ch in 0..c_ch {
+                            v[(y * ww + x) * c_ch + ch] = state.stacking_buffers[b][((iy0b + y) * wb + ix0b + x) * c_ch + ch] / cb as f32;
+                        }
+                    }
+                }
+                v
+            };
+            let ga = dc_gray_planes(&va, ww, hh, c_ch);
+            let gb = dc_gray_planes(&vb, ww, hh, c_ch);
+            let vm: Vec<f32> = ga.iter().zip(gb.iter()).map(|(&p, &q)| 0.5 * (p + q)).collect();
+            let (s_mid, s_hi) = dc_band_masks(&vm, lo);
+            // Sobel 3x3 /8 on vm.
+            let (gx, gy) = astrot_cv::ocv::sobel_3x3_xy_32f(&vm, ww, hh);
+            let tau = 0.5 * cfg.threshold_scale();
+            let tau2 = tau * tau;
+            let flat: Vec<f32> = gx
+                .iter()
+                .zip(gy.iter())
+                .map(|(&px, &py)| (tau2 / (f64::from(px) * f64::from(px) + f64::from(py) * f64::from(py) + tau2)) as f32)
+                .collect();
+            let band_edge = |mask: &[f32], nbrs: &mut [Vec<DcEdge>]| {
+                let s: Vec<f64> = mask.iter().zip(flat.iter()).map(|(&mm, &ff)| f64::from(mm) * f64::from(ff)).collect();
+                let n: f64 = s.iter().sum();
+                if n < 1.0 {
+                    return;
+                }
+                let sgx: Vec<f64> = s.iter().zip(gx.iter()).map(|(&si, &g)| si * f64::from(g)).collect();
+                let sgy: Vec<f64> = s.iter().zip(gy.iter()).map(|(&si, &g)| si * f64::from(g)).collect();
+                let a00 = n;
+                let a01: f64 = sgx.iter().sum();
+                let a02: f64 = sgy.iter().sum();
+                let a11: f64 = sgx.iter().zip(gx.iter()).map(|(&s_, &g)| s_ * f64::from(g)).sum();
+                let a12: f64 = sgx.iter().zip(gy.iter()).map(|(&s_, &g)| s_ * f64::from(g)).sum();
+                let a22: f64 = sgy.iter().zip(gy.iter()).map(|(&s_, &g)| s_ * f64::from(g)).sum();
+                let mut d = [0.0f64; 3];
+                for ch in 0..c_ch {
+                    let rhs0: f64 = s.iter().enumerate().map(|(i, &si)| si * f64::from(va[i * c_ch + ch] - vb[i * c_ch + ch])).sum();
+                    let rhs1: f64 = sgx.iter().enumerate().map(|(i, &si)| si * f64::from(va[i * c_ch + ch] - vb[i * c_ch + ch])).sum();
+                    let rhs2: f64 = sgy.iter().enumerate().map(|(i, &si)| si * f64::from(va[i * c_ch + ch] - vb[i * c_ch + ch])).sum();
+                    // Solve normal equations via SVD-free path: the engine uses
+                    // cv::solve(DECOMP_SVD). For a symmetric 3x3 the SVD
+                    // solution is the least-squares solution; pseudo-inverse
+                    // via normal equations on an already normal system is
+                    // just solving A·sol = rhs directly.
+                    let sol = solve3_svd(&[a00, a01, a02, a01, a11, a12, a02, a12, a22], &[rhs0, rhs1, rhs2]);
+                    d[ch] = sol[0];
+                }
+                nbrs[a].push(DcEdge { b, n, d });
+                let dneg = [-d[0], -d[1], -d[2]];
+                nbrs[b].push(DcEdge { b: a, n, d: dneg });
+            };
+            band_edge(&s_hi, &mut nbrs_hi);
+            band_edge(&s_mid, &mut nbrs_mid);
+        }
+    }
+    out.hi = dc_solve_graph(&mut nbrs_hi, m, c_ch);
+    out.mid = dc_solve_graph(&mut nbrs_mid, m, c_ch);
+    out
+}
+
+/// Jacobi-free 3x3 solve (SVD equivalent for well-conditioned symmetric
+/// matrices: cv::solve DECOMP_SVD on a square system equals the exact solve).
+#[allow(clippy::needless_range_loop)] // the loop walks a numeric kernel by index
+fn solve3_svd(a: &[f64; 9], rhs: &[f64; 3]) -> [f64; 3] {
+    // Gaussian elimination with partial pivoting; on singular systems the
+    // residual stays, matching DECOMP_SVD's minimum-norm least-squares only
+    // approximately - the systems here are diagonally dominant by design.
+    let mut m = [[a[0], a[1], a[2], rhs[0]], [a[3], a[4], a[5], rhs[1]], [a[6], a[7], a[8], rhs[2]]];
+    for col in 0..3 {
+        let mut piv = col;
+        for r in col + 1..3 {
+            if m[r][col].abs() > m[piv][col].abs() {
+                piv = r;
+            }
+        }
+        if m[piv][col].abs() < 1e-12 {
+            return [0.0; 3];
+        }
+        if piv != col {
+            m.swap(piv, col);
+        }
+        for r in col + 1..3 {
+            let t = m[r][col] / m[col][col];
+            for k in col..4 {
+                m[r][k] -= t * m[col][k];
+            }
+        }
+    }
+    let mut p = [0.0f64; 3];
+    for r in (0..3).rev() {
+        let mut s = m[r][3];
+        for k in r + 1..3 {
+            s -= m[r][k] * p[k];
+        }
+        p[r] = if m[r][r].abs() > 1e-12 { s / m[r][r] } else { 0.0 };
+    }
+    p
+}
+
+/// `stack_merge_alignment_point_buffers`: produce the final u16 image.
+#[allow(clippy::needless_range_loop)] // the loop walks a numeric kernel by index
+pub fn stack_merge_alignment_point_buffers(
+    state: &StackState,
+    border: &RemapBorder,
+    aps: &MppAps,
+    cfg: &MppConfig,
+) -> (Vec<u16>, usize, usize, usize) {
+    let c_ch = state.num_layers;
+    let sw_dim = (state.dim_y_scaled, state.dim_x_scaled);
+    let mut buf = vec![0f32; sw_dim.0 * sw_dim.1 * c_ch];
+    let dc = stack_solve_ap_dc_offsets(state, cfg);
+    let mut max_hi = 0.0f64;
+    let mut max_mid = 0.0f64;
+    for a in 0..dc.hi.len() {
+        for ch in 0..c_ch {
+            max_hi = max_hi.max(dc.hi[a][ch].abs());
+            max_mid = max_mid.max(dc.mid[a][ch].abs());
+        }
+    }
+
+    let mut corr_hi = if max_hi > 0.0 { vec![0f32; sw_dim.0 * sw_dim.1 * c_ch] } else { Vec::new() };
+    let mut corr_mid = if max_mid > 0.0 { vec![0f32; sw_dim.0 * sw_dim.1 * c_ch] } else { Vec::new() };
+
+    for a in 0..aps.records.len() {
+        let p = state.patch_scaled[a];
+        let (hh, ww) = ((p[1] - p[0]).max(0) as usize, (p[3] - p[2]).max(0) as usize);
+        let apw = state.weights_w[a];
+        for y in 0..hh {
+            for x in 0..ww {
+                let gy = (p[0] as usize) + y;
+                let gx = (p[2] as usize) + x;
+                if gy >= state.dim_y_scaled || gx >= state.dim_x_scaled {
+                    continue;
+                }
+                let wy = state.weights_yx[a][y * apw + x];
+                for ch in 0..c_ch {
+                    let v = state.stacking_buffers[a][(y * apw + x) * c_ch + ch] * wy;
+                    buf[(gy * state.dim_x_scaled + gx) * c_ch + ch] += v;
+                }
+            }
+        }
+        if a >= state.ap_frame_counts.len() {
+            continue;
+        }
+        let cnt = f64::from(state.ap_frame_counts[a]);
+        for (corr, delta) in [(&mut corr_hi, dc.hi[a]), (&mut corr_mid, dc.mid[a])] {
+            if corr.is_empty() {
+                continue;
+            }
+            let term = [delta[0] * cnt, delta[1] * cnt, delta[2] * cnt];
+            if term[0].abs() + term[1].abs() + term[2].abs() <= 0.0 {
+                continue;
+            }
+            for y in 0..hh {
+                for x in 0..ww {
+                    let gy = (p[0] as usize) + y;
+                    let gx = (p[2] as usize) + x;
+                    if gy >= state.dim_y_scaled || gx >= state.dim_x_scaled {
+                        continue;
+                    }
+                    let wy = state.weights_yx[a][y * apw + x];
+                    for ch in 0..c_ch {
+                        corr[(gy * state.dim_x_scaled + gx) * c_ch + ch] += term[ch] as f32 * wy;
+                    }
+                }
+            }
+        }
+    }
+
+    // buf /= sum_single_frame_weights (broadcast channels).
+    for i in 0..sw_dim.0 * sw_dim.1 {
+        let w = state.sum_single_frame_weights[i];
+        for ch in 0..c_ch {
+            buf[i * c_ch + ch] /= w;
+        }
+    }
+
+    if !corr_hi.is_empty() || !corr_mid.is_empty() {
+        let lo = dc_signal_floor(cfg);
+        let (s_mid, s_hi) = if lo > 0.0 {
+            let g = dc_gray_planes(&buf, state.dim_x_scaled, state.dim_y_scaled, c_ch);
+            dc_band_masks(&g, lo)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        for (corr, mask) in [(&mut corr_hi, &s_hi), (&mut corr_mid, &s_mid)] {
+            if corr.is_empty() {
+                continue;
+            }
+            for i in 0..sw_dim.0 * sw_dim.1 {
+                let w = state.sum_single_frame_weights[i];
+                for ch in 0..c_ch {
+                    corr[i * c_ch + ch] /= w;
+                }
+            }
+            if !mask.is_empty() {
+                for i in 0..mask.len() {
+                    let m = mask[i];
+                    for ch in 0..c_ch {
+                        corr[i * c_ch + ch] *= m;
+                    }
+                }
+            }
+            for i in 0..corr.len() {
+                buf[i] += corr[i];
+            }
+        }
+    }
+
+    // Background blend with the smoothstep-then-brightness-aware boost.
+    if state.number_stacking_holes > 0 {
+        let denom = (cfg.stack_frames_background_blend_threshold * state.stack_size as f64) as f32;
+        let mut fg: Vec<f32> = state.sum_single_frame_weights.iter().map(|&w| (w / denom).clamp(0.0, 1.0)).collect();
+        let lo = dc_signal_floor(cfg);
+        if lo > 0.0 {
+            let cov: Vec<f32> = state.sum_single_frame_weights.iter().map(|&w| (w * 10.0 / denom).clamp(0.0, 1.0)).collect();
+            let g = dc_gray_planes(&buf, state.dim_x_scaled, state.dim_y_scaled, c_ch);
+            let s = dc_signal_ramp_f32(&g, lo);
+            for i in 0..fg.len() {
+                let sv = s[i].min(cov[i]);
+                if sv > fg[i] {
+                    fg[i] = sv;
+                }
+            }
+        }
+        for i in 0..sw_dim.0 * sw_dim.1 {
+            for ch in 0..c_ch {
+                let idx = i * c_ch + ch;
+                let diff = buf[idx];
+                let bg = state.averaged_background[idx];
+                buf[idx] = bg + (diff - bg) * fg[i];
+            }
+        }
+    }
+
+    // Border trim.
+    let trim_y_lo = border.y_low.max(0) as usize;
+    let trim_y_hi = sw_dim.0.saturating_sub(border.y_high.max(0) as usize);
+    let trim_x_lo = border.x_low.max(0) as usize;
+    let trim_x_hi = sw_dim.1.saturating_sub(border.x_high.max(0) as usize);
+    let (ow, oh) = (trim_x_hi.saturating_sub(trim_x_lo), trim_y_hi.saturating_sub(trim_y_lo));
+    let mut trimmed = vec![0f32; oh * ow * c_ch];
+    for y in 0..oh {
+        let sy = trim_y_lo + y;
+        for x in 0..ow {
+            let sx = trim_x_lo + x;
+            for ch in 0..c_ch {
+                trimmed[(y * ow + x) * c_ch + ch] = buf[(sy * state.dim_x_scaled + sx) * c_ch + ch];
+            }
+        }
+    }
+
+    // Normalise to [0,1] then to u16 - skimage img_as_uint (floor(x·65535 + 0.5)).
+    let in_max = if cfg.bitdepth == 8 { 255.0 } else { 65535.0 };
+    let mut out = vec![0u16; oh * ow * c_ch];
+    for (o, &v) in out.iter_mut().zip(trimmed.iter()) {
+        let nv = (f64::from(v) / in_max).clamp(0.0, 1.0);
+        let val = (nv * 65535.0 + 0.5).floor();
+        *o = val.clamp(0.0, 65535.0) as u16;
+    }
+    (out, ow, oh, c_ch)
+}

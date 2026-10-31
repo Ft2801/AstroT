@@ -1,0 +1,4109 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// Prominent Notice of Modification and Original Copyright
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from Siril
+// (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
+// Richard, Vincent Hourdin and the Siril contributors (team free-astro),
+// licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
+// in 2026.
+//
+// This file is derived from or incorporates code from TStar
+// (https://github.com/Ft2801/TStar), a Professional Astrophotography
+// Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
+// under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
+// -----------------------------------------------------------------------------
+
+use std::collections::{BTreeMap, HashMap};
+
+use astrot_stretch::display::{ChannelView, DisplayMode, DisplayOptions};
+use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
+use serde_json::Value;
+
+use crate::assets::Icons;
+use crate::menus::{self, Action, MenuItem, UiAction};
+use crate::session::{LogLevel, Session};
+use crate::splash::Splash;
+use crate::state::{BrowserMode, LeftTab, RightTab, UiState, WindowKind};
+use crate::theme::PALETTE;
+use crate::widgets;
+
+/// Work queued while drawing and executed after the frame's widgets (no borrow conflicts, and a
+/// single place where interface events turn into commands).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pending {
+    Ui(UiAction),
+    Menu(&'static MenuItem),
+    OpenTool(String),
+    Run(String),
+    ApplyTool(u64),
+    ResetTool(u64),
+    CloseWindow(u64),
+    ExecLine(String),
+    OpenPath(String),
+    /// Save the document at the path; the optional sample format comes from the
+    /// TStar Save Options dialog (`None` = engine default from the settings).
+    SavePath(u64, String, Option<astrot_core::SampleFormat>, bool),
+    SetHome(String),
+    RunScriptFile(String),
+    CombineRun(u64),
+    /// TStar MaskGenerationDialog: its "Generate Preview" builds the mask at the small
+    /// canvas resolution and shows the LivePreview window for it.
+    GenMaskPreview(u64),
+    /// TStar createMaskAction: after the mask dialog accepts, the "Save Mask" input asks for a
+    /// name; a non-empty name joins the registry (MaskManager::addMask), then the window closes.
+    SaveMaskName {
+        window: u64,
+        doc: u64,
+        name: String,
+    },
+    /// Restore the image of `doc` to the state `steps` undo operations earlier (TStar History
+    /// panel: clicking an entry returns the image to that point of its pipeline).
+    JumpHistory {
+        doc: u64,
+        steps: usize,
+    },
+    /// Restore the image of `doc` to the state `steps` redo operations later (TStar History
+    /// panel: clicking a redoable entry below the current state).
+    RedoHistory {
+        doc: u64,
+        steps: usize,
+    },
+    /// The file row of a tool window asks for a file on disk: open the browser in pick mode.
+    PickToolFile {
+        window: u64,
+        key: String,
+    },
+    /// The browser of a pick row returned a file: write it into the row and close the browser.
+    ToolFilePicked {
+        browser: u64,
+        window: u64,
+        key: String,
+        path: String,
+    },
+    /// Remove every line of the console log (TStar console "Clear" in the command console).
+    ClearConsole,
+    /// The Settings window OK: apply the edited draft to the app, the engine and the settings
+    /// file, then close the window.
+    ApplySettings {
+        id: u64,
+        draft: Box<crate::settings::AppSettings>,
+    },
+}
+
+/// Cached display texture of one image window.
+pub(crate) struct ViewTex {
+    pub key: String,
+    pub tex: egui::TextureHandle,
+    /// Source image size (full resolution).
+    pub image_size: [usize; 2],
+}
+
+/// Star measurements returned by `findstar`, used by the image-window and Snapshot overlays.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StarOverlay {
+    pub x: f64,
+    pub y: f64,
+    pub fwhmx: f64,
+    pub fwhmy: f64,
+    pub angle_deg: f64,
+    pub saturated: bool,
+}
+
+/// Four corner FWHM values returned by `tilt`, plus the centre measurement.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TiltOverlay {
+    pub quadrants: [f32; 4],
+    pub centre_fwhm: f32,
+}
+
+/// TStar: session (documents + engine) and interface state.
+pub struct AstroTApp {
+    pub session: Session,
+    pub state: UiState,
+    pub(crate) icons: Option<Icons>,
+    /// The vector logo of the empty workspace, rendered for one size in physical pixels.
+    pub(crate) logo_ui: Option<(u32, egui::TextureHandle)>,
+    pub(crate) textures: HashMap<u64, ViewTex>,
+    pub(crate) pending: Vec<Pending>,
+    /// Seconds since start (from egui input time).
+    pub time: f64,
+    /// Last seen `session.log_bump`; a new log line with the "Auto-open console on log"
+    /// preference on opens the console temporarily (TStar `SidebarWidget` auto-open).
+    log_seen_bump: u64,
+    pub mask_canvases: crate::maskcanvas::MaskCanvases,
+    /// Sample canvases of the background extraction windows, one per window.
+    pub sample_canvases: crate::bgcanvas::SampleCanvases,
+    pub spike_canvases: crate::spikecanvas::SpikeCanvases,
+    /// Point canvases of the repair windows (spot heal, clone stamp, linear defect).
+    pub defect_canvases: crate::defectcanvas::DefectCanvases,
+    /// Mosaics of the Image Peeker windows.
+    pub peeker_panels: crate::peekerpanel::PeekerPanels,
+    /// Darkness mask previews of the dark enhancement windows.
+    pub dark_masks: crate::darkmask::DarkMaskPreviews,
+    /// Rendered pages of the document windows: window id, page and zoom rendered, texture.
+    pub(crate) pdf_textures: HashMap<u64, (usize, (usize, u32), TextureHandle)>,
+    /// Pages of the document last opened, shown by every document window.
+    pub(crate) pdf_count: usize,
+    /// One histogram panel per open GHS window (TStar `HistogramWidget` cache).
+    pub ghs_panels: HashMap<u64, crate::ghsdialog::PanelCache>,
+    /// The curve panel of the engine's multi-function stretch dialog.
+    /// One plot per open PCC distribution window, read from the file the command writes.
+    pub dist_plots: HashMap<u64, crate::distplot::PlotCache>,
+    pub frame: u64,
+    /// Rectangles of named widgets in the last frame (for agents: `ui.inspect`).
+    pub widget_rects: BTreeMap<String, [f32; 4]>,
+    /// Cache of TStar stats panel per document id (`m_statsCache` upstream).
+    pub(crate) stats_cache: Option<(u64, Box<astrot_engine::PanelStats>, astrot_engine::PanelStatus)>,
+    /// Set by the "Calculate Statistics" button; the panel computes next frame.
+    pub(crate) pending_stats_calc: Option<()>,
+    pub(crate) preview_cache: HashMap<u64, (String, astrot_core::Image)>,
+    /// Pending debounced full-resolution preview key and the time it was first seen.
+    pub(crate) preview_debounce: HashMap<u64, (String, f64)>,
+    /// The TStar splash screen (`TStar src/widgets/SplashScreen` + `src/main.cpp` staged progress).
+    /// Shown on startup, fades in (800 ms OutQuad), cycles through the staged messages, fades
+    /// out (800 ms) and then fades the main window in (250 ms). While active it covers the
+    /// viewport and consumes input.
+    pub splash: Option<Splash>,
+    /// Whether the splash should be shown at startup (disabled for headless tests and snapshots).
+    pub splash_enabled: bool,
+    /// What the suite knows about updates at this instant (the state of the update window).
+    pub update_state: crate::updates_ui::UpdateState,
+    /// The worker that reads the release feed or downloads a package, while it runs.
+    pub(crate) update_rx: Option<std::sync::mpsc::Receiver<crate::updates_ui::UpdateMsg>>,
+    /// Whether the welcome window has been shown in this run (it is shown once).
+    pub(crate) welcome_shown: bool,
+    /// Whether the startup update check has been started in this run.
+    pub(crate) update_started: bool,
+    /// Whether the two startup windows of the reference (welcome, update check) may open: off in
+    /// headless renderers, snapshots and tests, where nothing may open a window or a socket.
+    pub startup_dialogs_enabled: bool,
+    /// The section each Help & Tutorial window is showing; empty means the whole manual.
+    pub(crate) help_sections: HashMap<u64, String>,
+    /// Image awaiting delivery through egui's platform clipboard output at the end of this frame.
+    pub(crate) pending_clipboard_image: Option<egui::ColorImage>,
+    /// Image document whose `show` command produced the current annotation list.
+    pub(crate) annotation_doc: Option<u64>,
+    /// Whether the WCS coordinate grid and north/east compass are visible in MDI and Snapshot.
+    pub(crate) wcs_grid_visible: bool,
+    /// Image document whose `findstar` command produced the current star overlay.
+    pub(crate) star_overlay_doc: Option<u64>,
+    pub(crate) star_overlays: Vec<StarOverlay>,
+    /// Image document whose `tilt` command produced the current sensor-tilt overlay.
+    pub(crate) tilt_overlay_doc: Option<u64>,
+    pub(crate) tilt_overlay: Option<TiltOverlay>,
+    /// Currently selected entry of the Script Browser (an absolute script path).
+    pub(crate) script_sel: Option<String>,
+    /// Script files of the Script Browser cache: `(absolute display path, runnable)`.
+    pub(crate) script_files: Vec<(String, bool)>,
+    /// Filter of the FITS Header panel (TStar HeaderViewerDialog "Filter keys...").
+    pub(crate) header_filter: String,
+    /// The directory whose scan fills `script_files` (`None` until the first refresh).
+    pub(crate) script_cache_dir: Option<String>,
+    /// Script console runtime: TStar JavaScript script console
+    /// (`ScriptConsoleWidget` port, running scripts on a worker thread).
+    pub(crate) js_rt: crate::jsconsole::ScriptRuntime,
+    /// Open scripted `Dialog` (TStar JSDialog): egui-rendered while a JS run waits.
+    pub(crate) js_dialog: Option<crate::jsconsole::JsDialogState>,
+    /// Cached `.js` file list of the scripts directory (`dir`, `names`).
+    pub(crate) js_scripts_dir_cache: Option<(std::path::PathBuf, Vec<String>)>,
+    /// Mirror of `js_rt.state` used to emit the finish banner exactly once.
+    js_last_state: crate::jsconsole::ScriptState,
+    /// Transient status-bar text (e.g. "Loaded: name.js"); cleared by Clear.
+    js_status_notice: Option<String>,
+    /// Status-bar resource monitor (port of TStar `ResourceMonitorWidget`, 500 ms tick).
+    pub(crate) resmon: crate::resmon::ResourceMonitor,
+    /// Combo selections pending reset (TStar resets the combo after firing).
+    js_scripts_pick: Option<String>,
+    js_template_pick: Option<usize>,
+    /// Persisted application settings (the data shown and edited by the Settings window).
+    pub settings: crate::settings::AppSettings,
+    /// When false the Settings OK applies the draft for the session only (tests and demos do
+    /// not write the user configuration file).
+    pub(crate) settings_persist: bool,
+    /// Active edge-resize session of an MDI subwindow: window id, edge mask
+    /// (1 = top, 2 = bottom, 4 = left, 8 = right of TStar `getResizeEdge`) and the geometry
+    /// at drag start (MDI coordinates). TStar `CustomMdiSubWindow::mouseMoveEvent` resizes
+    /// against the start geometry.
+    pub(crate) resize_drag: Option<(u64, u8, [f32; 4])>,
+}
+
+impl std::fmt::Debug for AstroTApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AstroTApp").field("docs", &self.session.docs.len()).field("windows", &self.state.windows.len()).finish()
+    }
+}
+
+impl Default for AstroTApp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Max texture side used for image display (TStar downsamples by an integer step too).
+pub const MAX_VIEW_SIDE: usize = 4096;
+
+impl AstroTApp {
+    pub fn new() -> Self {
+        let mut session = Session::new();
+        session.log(LogLevel::Info, format!("AstroT {} ready.", env!("CARGO_PKG_VERSION")));
+        let mut me = Self {
+            session,
+            state: UiState::default(),
+            icons: None,
+            logo_ui: None,
+            textures: HashMap::new(),
+            pending: Vec::new(),
+            time: 0.0,
+            log_seen_bump: 0,
+            mask_canvases: crate::maskcanvas::MaskCanvases::default(),
+            sample_canvases: crate::bgcanvas::SampleCanvases::default(),
+            spike_canvases: crate::spikecanvas::SpikeCanvases::default(),
+            defect_canvases: crate::defectcanvas::DefectCanvases::default(),
+            peeker_panels: crate::peekerpanel::PeekerPanels::default(),
+            dark_masks: crate::darkmask::DarkMaskPreviews::default(),
+            ghs_panels: HashMap::new(),
+            dist_plots: HashMap::new(),
+            pdf_textures: HashMap::new(),
+            pdf_count: 0,
+            frame: 0,
+            widget_rects: BTreeMap::new(),
+            stats_cache: None,
+            pending_stats_calc: None,
+            preview_cache: HashMap::new(),
+            preview_debounce: HashMap::new(),
+            splash: None,
+            splash_enabled: true,
+            update_state: crate::updates_ui::UpdateState::default(),
+            update_rx: None,
+            welcome_shown: false,
+            update_started: false,
+            startup_dialogs_enabled: true,
+            help_sections: HashMap::new(),
+            pending_clipboard_image: None,
+            annotation_doc: None,
+            wcs_grid_visible: false,
+            star_overlay_doc: None,
+            star_overlays: Vec::new(),
+            tilt_overlay_doc: None,
+            tilt_overlay: None,
+            script_sel: None,
+            script_files: Vec::new(),
+            header_filter: String::new(),
+            resize_drag: None,
+            script_cache_dir: None,
+            js_rt: crate::jsconsole::ScriptRuntime::new(),
+            js_dialog: None,
+            js_scripts_dir_cache: None,
+            js_last_state: crate::jsconsole::ScriptState::Ready,
+            js_status_notice: None,
+            resmon: crate::resmon::ResourceMonitor::default(),
+            js_scripts_pick: None,
+            js_template_pick: None,
+            settings: crate::settings::AppSettings::load(),
+            settings_persist: true,
+        };
+        // Startup log lines predate the UI: they must not fire the console auto-open,
+        // which hooks only lines logged after TStar is up (TStar timer starts
+        // once the MainWindow exists).
+        me.log_seen_bump = me.session.log_bump;
+        me.settings.apply_to_engine(&mut me.session.engine);
+        // TStar `general/show_welcome`: the startup splash honours the persisted toggle.
+        me.splash_enabled = me.settings.show_welcome;
+        me
+    }
+
+    /// Create the app without the startup splash (used by headless renderers and tests).
+    pub fn without_splash(mut self) -> Self {
+        self.splash_enabled = false;
+        self.splash = None;
+        self.startup_dialogs_enabled = false;
+        self
+    }
+
+    pub(crate) fn note_rect(&mut self, name: &str, r: Rect) {
+        self.widget_rects.insert(name.to_string(), [r.min.x, r.min.y, r.width(), r.height()]);
+    }
+
+    /// UI label translation (Qt `tr()`): the language is the Settings choice; missing labels
+    /// fall back to their English source, like Qt does for untranslated strings.
+    /// The Bit Depth entries of TStar Save Options dialog for the given
+    /// extension (MainWindow.cpp:2325-2340). `xisf` appends the owner-requested
+    /// 16-bit float entry after the four TStar choices.
+    pub fn save_depth_options(ext: &str) -> Vec<(&'static str, astrot_core::SampleFormat)> {
+        use astrot_core::SampleFormat as S;
+        match ext {
+            "png" => vec![("16-bit Integer", S::U16), ("8-bit Integer", S::U8)],
+            "jpg" | "jpeg" => vec![("8-bit Integer", S::U8)],
+            "xisf" => vec![
+                ("32-bit Float", S::F32),
+                ("32-bit Integer", S::U32),
+                ("16-bit Integer", S::U16),
+                ("8-bit Integer", S::U8),
+                ("16-bit Float", S::F16),
+            ],
+            "tif" | "tiff" | "fit" | "fits" | "fts" => {
+                vec![("32-bit Float", S::F32), ("32-bit Integer", S::U32), ("16-bit Integer", S::U16), ("8-bit Integer", S::U8)]
+            }
+            _ => vec![("32-bit Float", S::F32)],
+        }
+    }
+
+    pub(crate) fn tr<'a>(&self, origin: &'a str) -> &'a str {
+        crate::l10n::tr(self.settings.language, origin)
+    }
+
+    /// Open an image file in a new image window.
+    pub fn open_path(&mut self, path: &str) -> Result<u64, String> {
+        let doc = self.session.open(std::path::Path::new(path)).map_err(|e| e.to_string())?;
+        Ok(self.show_doc(doc))
+    }
+
+    /// Create the image window of a document.
+    pub fn show_doc(&mut self, doc: u64) -> u64 {
+        let (title, w, h) = match self.session.doc(doc) {
+            Some(d) => (d.title.clone(), d.image.width() as f32, d.image.height() as f32),
+            None => ("?".into(), 400.0, 300.0),
+        };
+        let area = self.state.mdi_size;
+        // TStar MainWindow::addImageWindow: keep the image aspect ratio, cap the window at
+        // 75% of the MDI viewport (max covers at least 400x300) and never shrink the frame
+        // below the 300x200 safety size enforced again in add_window.
+        let max_w = (area[0] * 0.75).max(400.0);
+        let max_h = (area[1] * 0.75).max(300.0);
+        let scale = (max_w / w).min(max_h / h).min(1.0);
+        let size = [
+            (w * scale + crate::theme::PALETTE.sub_strip_width + 8.0).max(300.0),
+            (h * scale + crate::theme::PALETTE.title_bar_height + 8.0).max(200.0),
+        ];
+        // TStar `display/default_stretch`: images open with the stretch mode chosen in Settings,
+        // until the user picks a display mode by hand (which then wins over the default).
+        if !self.state.display_mode_touched {
+            self.state.display.mode = self.settings.default_stretch;
+        }
+        self.state.add_window(title, WindowKind::Image { doc }, size)
+    }
+
+    /// Draw one frame of the whole interface.
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if self.icons.is_none() {
+            crate::theme::apply(&ctx);
+            self.icons = Some(Icons::load(&ctx));
+        }
+        self.time = ctx.input(|i| i.time);
+        self.frame += 1;
+        self.widget_rects.clear();
+
+        // --- splash lifecycle (TStar/src/main.cpp + SplashScreen::startFadeIn/Out, MainWindow::startFadeIn) ---
+        if self.splash_enabled && self.splash.is_none() && self.frame == 1 {
+            self.splash = Some(Splash::new(self.time));
+        }
+        let mut splash_done = false;
+        if let Some(splash) = &mut self.splash {
+            splash.update(self.time);
+            if splash.active() {
+                ctx.request_repaint();
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            } else if splash.is_done() {
+                splash_done = true;
+            }
+        }
+        if splash_done {
+            self.splash = None;
+        }
+        let splash_visible = self.splash.as_ref().map(|s| s.splash_opacity() > 0.01).unwrap_or(false);
+
+        self.shortcuts(&ctx);
+        self.startup_dialogs(&ctx);
+        self.pump_updates();
+        self.js_runtime_pump(&ctx);
+        // Scripted JSDialog (TStar JSUI): modal egui window serviced by the JS worker.
+        if let Some(dlg) = self.js_dialog.as_mut() {
+            crate::jsconsole::draw_js_dialog(&ctx, dlg);
+        }
+        // TStar SidebarWidget "Auto-open console on log": any new log line opens the console
+        // panel for two seconds unless the preference is off or a panel is already pinned.
+        let bump = self.session.log_bump;
+        if bump != self.log_seen_bump {
+            self.log_seen_bump = bump;
+            if self.settings.console_auto_open && self.state.left_tab.is_none() {
+                self.state.console_until = self.time + 2.0;
+            }
+        }
+        // The chrome is drawn at full opacity underneath the splash; the splash's dim rect and
+        // card provide the perceptual fade (egui has no native window opacity; this matches
+        // TStar's SplashScreen 800 ms OutQuad + MainWindow 250 ms OutQuad within the toolkit).
+        self.toolbar(ui);
+        self.status_bar(ui);
+        self.left_strip(ui);
+        self.right_strip(ui);
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(PALETTE.mdi_bg)).show(ui, |ui| {
+            let mdi = ui.max_rect();
+            self.state.mdi_size = [mdi.width(), mdi.height()];
+            self.note_rect("mdi", mdi);
+            self.mdi_background(ui, mdi);
+            self.mdi_windows(ui, mdi);
+            self.left_panel_overlay(ui, mdi);
+            self.right_panel_overlay(ui, mdi);
+        });
+        // Splash overlay centred on the entire window (foreground, frameless, stays on top,
+        // like Qt::SplashScreen | FramelessWindowHint | WindowStaysOnTopHint). Painted after
+        // all panels so it covers toolbars and status bar as well.
+        if splash_visible {
+            let viewport = ctx.viewport_rect();
+            egui::Area::new(egui::Id::unique("splash_overlay"))
+                .order(egui::Order::Foreground)
+                .interactable(true)
+                .fixed_pos(Pos2::ZERO)
+                .show(&ctx, |ui| {
+                    ui.set_clip_rect(viewport);
+                    let _r = ui.allocate_rect(viewport, egui::Sense::click_and_drag());
+                    if let Some(splash) = &mut self.splash {
+                        splash.paint(ui);
+                    }
+                });
+        }
+        self.run_pending();
+        if let Some(image) = self.pending_clipboard_image.take() {
+            ctx.copy_image(image);
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, KeyboardShortcut, Modifiers};
+        let fire = |m: Modifiers, k: Key, a: UiAction, pending: &mut Vec<Pending>| {
+            if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k))) {
+                pending.push(Pending::Ui(a));
+            }
+        };
+        let p = &mut self.pending;
+        fire(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z, UiAction::Redo, p);
+        fire(Modifiers::COMMAND, Key::Z, UiAction::Undo, p);
+        fire(Modifiers::COMMAND, Key::O, UiAction::OpenFile, p);
+        fire(Modifiers::COMMAND, Key::S, UiAction::SaveFile, p);
+        fire(Modifiers::COMMAND, Key::Num0, UiAction::FitToScreen, p);
+        fire(Modifiers::COMMAND, Key::Plus, UiAction::ZoomIn, p);
+        fire(Modifiers::COMMAND, Key::Equals, UiAction::ZoomIn, p);
+        fire(Modifiers::COMMAND, Key::Minus, UiAction::ZoomOut, p);
+        // TStar MainWindow.cpp:1375-1379: hidden QAction `Ctrl+M` launches the minigame.
+        fire(Modifiers::COMMAND, Key::M, UiAction::Minigame, p);
+    }
+
+    // ------------------------------------------------------------------ toolbar
+
+    fn icon_button(&mut self, ui: &mut egui::Ui, icon: &str, tip: &str, enabled: bool, checked: bool) -> bool {
+        let t = PALETTE;
+        let size = Vec2::splat(28.0);
+        let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+        self.note_rect(&format!("toolbar.{icon}"), rect);
+        let p = ui.painter();
+        if checked {
+            p.rect_filled(rect, CornerRadius::same(3), t.tab_checked);
+        } else if resp.hovered() && enabled {
+            p.rect_filled(rect, CornerRadius::same(3), t.menu_btn_hover);
+        }
+        let tint = if enabled { Color32::WHITE } else { Color32::from_gray(90) };
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(22.0));
+        match self.icons.as_ref().and_then(|i| i.get(icon)) {
+            Some(tex) => {
+                p.image(tex.id(), icon_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
+            }
+            None => widgets::fallback_icon(p, icon, icon_rect, tint),
+        }
+        let tip_translated = self.tr(tip).to_string();
+        let resp = resp.on_hover_ui(|ui: &mut egui::Ui| {
+            ui.label(tip_translated.clone());
+        });
+        enabled && resp.clicked()
+    }
+
+    fn text_menu_button(&mut self, ui: &mut egui::Ui, label: &str) {
+        let t = PALETTE;
+        let style = ui.style_mut();
+        style.visuals.widgets.inactive.weak_bg_fill = t.menu_btn_bg;
+        style.visuals.widgets.inactive.bg_fill = t.menu_btn_bg;
+        style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, t.tool_btn_border);
+        style.visuals.widgets.hovered.weak_bg_fill = t.menu_btn_hover;
+        style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, t.tool_btn_hover_border);
+        style.spacing.button_padding = Vec2::new(12.0, 3.0);
+        let shown = self.tr(label);
+        let r = ui.menu_button(shown, |ui| {
+            ui.set_min_width(220.0);
+            self.menu_contents(ui, label);
+        });
+        self.note_rect(&format!("menu.{label}"), r.response.rect);
+    }
+
+    fn menu_contents(&mut self, ui: &mut egui::Ui, prefix: &str) {
+        for (label, is_sub, item) in menus::children(prefix) {
+            let path = format!("{prefix}/{label}");
+            if is_sub {
+                let shown = self.tr(label);
+                ui.menu_button(shown, |ui| {
+                    ui.set_min_width(260.0);
+                    self.menu_contents(ui, &path);
+                });
+            } else if let Some(item) = item {
+                if item.separator_before {
+                    ui.separator();
+                }
+                let enabled = item.action != Action::Missing;
+                let resp = ui.add_enabled(enabled, egui::Button::new(self.tr(label)).frame(false));
+                let resp = if enabled { resp } else { resp.on_disabled_hover_text("This control needs an open image") };
+                if resp.clicked() {
+                    self.pending.push(Pending::Menu(item));
+                    ui.close();
+                }
+            }
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let t = PALETTE;
+        egui::Panel::top("astrot_toolbar")
+            .exact_size(t.toolbar_height)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(t.toolbar_bg).inner_margin(egui::Margin::symmetric(6, 3)))
+            .show(ui, |ui| {
+                let r = ui.max_rect();
+                ui.painter().line_segment(
+                    [Pos2::new(r.min.x - 6.0, r.max.y + 3.0), Pos2::new(r.max.x + 6.0, r.max.y + 3.0)],
+                    Stroke::new(1.0, t.toolbar_border),
+                );
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    let has_doc = self.state.active_doc().is_some();
+                    let tb: Vec<(&str, &str, Action)> = menus::TOOLBAR.to_vec();
+                    for (i, (icon, tip, action)) in tb.iter().enumerate() {
+                        // TStar groups: home/open/save | project | undo redo | zoom | geometry
+                        if *icon == "undo" {
+                            self.text_menu_button(ui, "Project");
+                            ui.add_space(2.0);
+                        }
+                        if matches!(*icon, "zoom_in" | "rotate_left") {
+                            ui.add_space(2.0);
+                        }
+                        let needs_doc = !matches!(action, Action::Ui(UiAction::SetHome | UiAction::OpenFile));
+                        if self.icon_button(ui, icon, tip, !needs_doc || has_doc, false) {
+                            self.pending.push(match action {
+                                Action::Ui(a) => Pending::Ui(*a),
+                                Action::Run(c) => Pending::Run((*c).to_string()),
+                                Action::Tool(c) => Pending::OpenTool((*c).to_string()),
+                                Action::Missing => continue,
+                            });
+                        }
+                        let _ = i;
+                    }
+                    ui.add_space(2.0);
+                    self.channel_view_button(ui);
+                    ui.add_space(4.0);
+                    self.median_button(ui);
+                    ui.add_space(3.0);
+                    self.display_combo(ui);
+                    ui.add_space(5.0);
+                    let linked = self.state.display.linked;
+                    if self.icon_button(ui, if linked { "linked" } else { "unlinked" }, "Link channels for Auto Stretch", true, false) {
+                        self.state.display.linked = !linked;
+                    }
+                    if self.icon_button(ui, "burn", "Burn display stretch into the image", has_doc, false) {
+                        self.pending.push(Pending::Ui(UiAction::BurnDisplay));
+                    }
+                    let inv = self.state.display.inverted;
+                    if self.icon_button(ui, "invert", "Invert display", true, inv) {
+                        self.state.display.inverted = !inv;
+                    }
+                    ui.add_space(5.0);
+                    let fc = self.state.display.false_color;
+                    if self.icon_button(ui, "false_color", "False color", true, fc) {
+                        self.state.display.false_color = !fc;
+                    }
+                    ui.add_space(5.0);
+                    for label in ["Process", "Stacking", "Mask", "View"] {
+                        self.text_menu_button(ui, label);
+                        ui.add(egui::Separator::default().vertical().spacing(6.0));
+                    }
+                    let settings_label = self.tr("Settings");
+                    let settings =
+                        ui.add(egui::Button::new(settings_label).fill(t.menu_btn_bg).stroke(Stroke::new(1.0, t.tool_btn_border)));
+                    if settings.clicked() {
+                        self.pending.push(Pending::Ui(UiAction::Settings));
+                    }
+                });
+            });
+    }
+
+    fn channel_view_button(&mut self, ui: &mut egui::Ui) {
+        let label = match self.state.display.channel_view {
+            ChannelView::Rgb => "RGB",
+            ChannelView::R => "R",
+            ChannelView::G => "G",
+            ChannelView::B => "B",
+        };
+        ui.scope(|ui| {
+            ui.spacing_mut().button_padding = Vec2::new(4.0, 3.0);
+            let r = ui.menu_button(label, |ui| {
+                for (v, l) in [(ChannelView::Rgb, "RGB"), (ChannelView::R, "R"), (ChannelView::G, "G"), (ChannelView::B, "B")] {
+                    if ui.selectable_label(self.state.display.channel_view == v, l).clicked() {
+                        self.state.display.channel_view = v;
+                        ui.close();
+                    }
+                }
+            });
+            let resp = r.response.on_hover_text("Channel View");
+            self.note_rect("toolbar.channel_view", resp.rect);
+        });
+    }
+
+    fn median_button(&mut self, ui: &mut egui::Ui) {
+        // TStar target-median combo (MainWindow.cpp:895): 0.10/0.15/0.20/0.25/0.30/0.35,
+        // caption and items rendered as "0.25" (QString::number(v,'f',2)); picking one sets
+        // the median AND re-applies the display stretch (`viewer->setAutoStretchMedian(v)`).
+        let label = format!("{:.2}", self.state.display.target_median);
+        ui.scope(|ui| {
+            ui.spacing_mut().button_padding = Vec2::new(4.0, 3.0);
+            let r = ui.menu_button(label, |ui| {
+                for v in [0.10f32, 0.15, 0.20, 0.25, 0.30, 0.35] {
+                    if ui.selectable_label((self.state.display.target_median - v).abs() < 1e-7, format!("{v:.2}")).clicked() {
+                        self.state.display.target_median = v;
+                        self.state.display.mode = astrot_stretch::display::DisplayMode::AutoStretch;
+                        self.state.display_mode_touched = true;
+                        self.session.log(LogLevel::Info, format!("Auto Stretch with median {v:.2}"));
+                        ui.close();
+                    }
+                }
+            });
+            let resp = r.response.on_hover_text("Target Median for Auto Stretch");
+            self.note_rect("toolbar.median", resp.rect);
+        });
+    }
+
+    fn display_combo(&mut self, ui: &mut egui::Ui) {
+        let current = self.state.display.mode;
+        let r = egui::ComboBox::from_id_salt("display_mode").width(120.0).selected_text(current.label()).show_ui(ui, |ui| {
+            for (m, l) in DisplayMode::ALL {
+                if ui.selectable_label(current == m, l).clicked() {
+                    if self.state.display.mode != m {
+                        self.session.log(LogLevel::Info, format!("Display Mode changed to: {l}"));
+                    }
+                    self.state.display.mode = m;
+                    self.state.display_mode_touched = true;
+                }
+            }
+        });
+        self.note_rect("toolbar.display_mode", r.response.rect);
+    }
+
+    // ------------------------------------------------------------------ status bar
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let t = PALETTE;
+        egui::Panel::bottom("astrot_status")
+            .exact_size(t.status_height)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(t.status_bg).inner_margin(egui::Margin::symmetric(10, 2)))
+            .show(ui, |ui| {
+                let r = ui.max_rect();
+                ui.painter().line_segment(
+                    [Pos2::new(r.min.x - 10.0, r.min.y - 2.0), Pos2::new(r.max.x + 10.0, r.min.y - 2.0)],
+                    Stroke::new(1.0, t.status_border),
+                );
+                ui.horizontal_centered(|ui| {
+                    // TStar: pixel readout on the left (`m_pixelInfoLabel`, Consolas), the
+                    // ResourceMonitorWidget on the right (color #999, 11 px monospace, 500 ms).
+                    let info = if self.state.pixel_info.is_empty() { self.state.status.clone() } else { self.state.pixel_info.clone() };
+                    ui.label(egui::RichText::new(info).font(FontId::monospace(12.0)).color(t.pixel_info_text));
+                    // The update notice of the right of the status bar: the version of a release
+                    // that is waiting, or the package that is ready to install.
+                    if let Some(banner) = crate::updates_ui::update_banner(&self.update_state) {
+                        ui.separator();
+                        if ui
+                            .add(
+                                egui::Label::new(egui::RichText::new(banner).font(egui::FontId::monospace(12.0)).color(t.about_link))
+                                    .sense(Sense::click()),
+                            )
+                            .on_hover_text(self.tr("Check for updates"))
+                            .clicked()
+                        {
+                            self.pending.push(Pending::Ui(crate::menus::UiAction::CheckForUpdates));
+                        }
+                    }
+                    // Keep the 500 ms upstream tick alive between frames.
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                    let stats = {
+                        let now = self.time;
+                        self.resmon.sample(now).to_string()
+                    };
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(stats).font(egui::FontId::monospace(11.0)).color(egui::Color32::from_rgb(0x99, 0x99, 0x99)),
+                        );
+                    });
+                });
+            });
+    }
+
+    // ------------------------------------------------------------------ sidebars
+
+    /// TStar `VerticalButton`: the left sidebar rotates its text by -90 degrees (reads bottom to
+    /// top), the right sidebar by +90 degrees (reads top to bottom).
+    fn vertical_tab(&mut self, ui: &mut egui::Ui, label: &str, size: Vec2, checked: bool, clockwise: bool) -> bool {
+        let t = PALETTE;
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        self.note_rect(&format!("tab.{label}"), rect);
+        let p = ui.painter();
+        if checked {
+            p.rect_filled(rect, CornerRadius::ZERO, t.tab_checked);
+        } else if resp.hovered() {
+            p.rect_filled(rect, CornerRadius::ZERO, t.tab_hover);
+        }
+        let color = if checked { Color32::WHITE } else { t.tab_text };
+        widgets::vertical_text(p, rect, label, FontId::proportional(13.0), color, clockwise);
+        resp.on_hover_text(label).clicked()
+    }
+
+    fn left_strip(&mut self, ui: &mut egui::Ui) {
+        let t = PALETTE;
+        egui::Panel::left("astrot_left_strip")
+            .exact_size(t.left_strip_width)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(t.strip_bg).inner_margin(egui::Margin::symmetric(2, 5)))
+            .show(ui, |ui| {
+                let r = ui.max_rect();
+                ui.painter().line_segment(
+                    [Pos2::new(r.max.x + 1.5, r.min.y - 5.0), Pos2::new(r.max.x + 1.5, r.max.y + 5.0)],
+                    Stroke::new(1.0, t.strip_border),
+                );
+                ui.vertical_centered(|ui| {
+                    // TStar SidebarWidget: margins (2, 5, 2, 5), spacing 5, tabs then a stretch
+                    // then the bottom actions.
+                    ui.spacing_mut().item_spacing.y = 5.0;
+                    let console_temp = self.time < self.state.console_until;
+                    for (tab, label) in [(LeftTab::Console, "Console"), (LeftTab::Header, "Header"), (LeftTab::History, "History")] {
+                        let checked =
+                            self.state.left_tab == Some(tab) || (console_temp && tab == LeftTab::Console && self.state.left_tab.is_none());
+                        let shown = self.tr(label);
+                        if self.vertical_tab(ui, shown, Vec2::new(32.0, 120.0), checked, false) {
+                            self.state.left_tab = if self.state.left_tab == Some(tab) { None } else { Some(tab) };
+                            self.state.console_until = 0.0;
+                        }
+                    }
+                    let bottom_h = 4.0 * 32.0 + 3.0 * 5.0;
+                    let gap = (ui.available_height() - bottom_h - 5.0).max(0.0);
+                    ui.add_space(gap);
+                    self.sidebar_bottom_actions(ui);
+                });
+            });
+    }
+
+    fn right_strip(&mut self, ui: &mut egui::Ui) {
+        let t = PALETTE;
+        egui::Panel::right("astrot_right_strip")
+            .exact_size(t.right_strip_width)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(t.strip_bg).inner_margin(egui::Margin::symmetric(1, 6)))
+            .show(ui, |ui| {
+                let r = ui.max_rect();
+                ui.painter().line_segment(
+                    [Pos2::new(r.min.x - 1.5, r.min.y - 6.0), Pos2::new(r.min.x - 1.5, r.max.y + 6.0)],
+                    Stroke::new(1.0, t.strip_border),
+                );
+                ui.vertical_centered(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    for (tab, label) in [
+                        (RightTab::Previews, "Previews"),
+                        (RightTab::Search, "Search"),
+                        (RightTab::Stats, "Stats"),
+                        (RightTab::Script, "Script"),
+                    ] {
+                        let shown = self.tr(label);
+                        if self.vertical_tab(ui, shown, Vec2::new(30.0, 100.0), self.state.right_tab == Some(tab), true) {
+                            self.state.right_tab = if self.state.right_tab == Some(tab) { None } else { Some(tab) };
+                        }
+                    }
+                });
+            });
+    }
+
+    fn panel_frame(&mut self, ui: &mut egui::Ui, rect: Rect, title: &str, add: impl FnOnce(&mut Self, &mut egui::Ui)) {
+        let t = PALETTE;
+        // Swallow pointer input over the panel so windows underneath do not react.
+        ui.interact(rect, egui::Id::unique(("panel", title)), Sense::click_and_drag());
+        // TStar SidebarWidget content: "background-color: rgba(0, 0, 0, 128)" over the MDI area.
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, t.panel_bg);
+        let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 26.0));
+        ui.painter().rect_filled(header, CornerRadius::ZERO, t.panel_header_bg);
+        ui.painter().line_segment([header.left_bottom(), header.right_bottom()], Stroke::new(1.0, t.strip_border));
+        ui.painter().text(
+            header.left_center() + Vec2::new(8.0, 0.0),
+            Align2::LEFT_CENTER,
+            title,
+            FontId::proportional(12.0),
+            t.panel_header_text,
+        );
+        let body = Rect::from_min_max(Pos2::new(rect.min.x + 6.0, header.max.y + 4.0), Pos2::new(rect.max.x - 6.0, rect.max.y - 4.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            ui.set_clip_rect(body);
+            add(self, ui);
+        });
+    }
+
+    fn left_panel_overlay(&mut self, ui: &mut egui::Ui, mdi: Rect) {
+        let console_temp = self.time < self.state.console_until && self.state.left_tab.is_none();
+        let tab = if console_temp { Some(LeftTab::Console) } else { self.state.left_tab };
+        let Some(tab) = tab else { return };
+        if console_temp {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        let w = self.state.left_width.clamp(100.0, 800.0).min(mdi.width() - 40.0);
+        let rect = Rect::from_min_size(mdi.min, Vec2::new(w, mdi.height()));
+        self.note_rect("panel.left", rect);
+        let title = match tab {
+            LeftTab::Console => self.tr("Console"),
+            LeftTab::Header => self.tr("FITS Header"),
+            LeftTab::History => self.tr("History"),
+        };
+        self.panel_frame(ui, rect, title, |app, ui| match tab {
+            LeftTab::Console => app.console_panel(ui),
+            LeftTab::Header => app.header_panel(ui),
+            LeftTab::History => app.history_panel(ui),
+        });
+    }
+
+    fn right_panel_overlay(&mut self, ui: &mut egui::Ui, mdi: Rect) {
+        let Some(tab) = self.state.right_tab else { return };
+        let w = self.state.right_width.clamp(160.0, 600.0).min(mdi.width() - 40.0);
+        let rect = Rect::from_min_size(Pos2::new(mdi.max.x - w, mdi.min.y), Vec2::new(w, mdi.height()));
+        self.note_rect("panel.right", rect);
+        let title = match tab {
+            RightTab::Previews => self.tr("Collapsed Views"),
+            RightTab::Search => self.tr("Search Functions"),
+            RightTab::Stats => self.tr("Image Statistics"),
+            RightTab::Script => self.tr("Command Console"),
+        };
+        self.panel_frame(ui, rect, title, |app, ui| match tab {
+            RightTab::Previews => app.previews_panel(ui),
+            RightTab::Search => app.search_panel(ui),
+            RightTab::Stats => app.stats_panel(ui),
+            RightTab::Script => app.script_panel(ui),
+        });
+    }
+
+    fn console_panel(&mut self, ui: &mut egui::Ui) {
+        let t = PALETTE;
+        // TStar SidebarWidget top bar of the Console panel: the "Auto-open console on log"
+        // checkbox (persisted in QSettings `Console/autoOpen`, default on).
+        let mut auto_open = self.settings.console_auto_open;
+        if ui.checkbox(&mut auto_open, self.tr("Auto-open console on log")).changed() {
+            self.settings.console_auto_open = auto_open;
+            self.settings_persist = true;
+        }
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .id_salt("console.lines")
+            .stick_to_bottom(true)
+            .auto_shrink([false, false])
+            .max_height(ui.available_height() - 50.0)
+            .show(ui, |ui| {
+                for line in &self.session.log {
+                    let c = match line.level {
+                        LogLevel::Info => t.console_text,
+                        LogLevel::Success => t.log_success,
+                        LogLevel::Warning => t.log_warning,
+                        LogLevel::Error => t.log_error,
+                        LogLevel::Action => t.log_action,
+                    };
+                    ui.label(egui::RichText::new(&line.text).font(FontId::monospace(12.0)).color(c));
+                }
+            });
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(self.tr("Clear")).clicked() {
+                    self.pending.push(Pending::ClearConsole);
+                }
+                // Save the whole console text to a file.
+                if ui.button(self.tr("Save Log...")).clicked() {
+                    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    let text: String = self.session.log.iter().map(|l| format!("[{:?}] {}\n", l.level, l.text)).collect();
+                    let path = self.session.engine.cwd.join(format!("AstrotLog-{stamp}.txt"));
+                    match std::fs::write(&path, text) {
+                        Ok(()) => self.session.log(LogLevel::Success, format!("Log saved to {}", path.display())),
+                        Err(e) => self.session.log(LogLevel::Error, format!("Could not save the log: {e}")),
+                    }
+                }
+            });
+        });
+    }
+
+    fn header_panel(&mut self, ui: &mut egui::Ui) {
+        let t = PALETTE;
+        // TStar HeaderViewerDialog: the search box narrows the table to the cards whose key
+        // contains the text. The text is taken out of the state for the duration of the widget so
+        // that the document can be borrowed for the table below.
+        let mut filter = std::mem::take(&mut self.header_filter);
+        ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Filter keys...").desired_width(f32::INFINITY));
+        self.header_filter = filter;
+        ui.separator();
+        let needle = self.header_filter.trim().to_lowercase();
+        let Some(doc) = self.state.active_doc().and_then(|d| self.session.doc(d)) else {
+            ui.label(egui::RichText::new("No image selected.").color(t.status_text));
+            return;
+        };
+        let img = &doc.image;
+        ui.label(
+            egui::RichText::new(format!("{}  {} x {} x {}", doc.title, img.width(), img.height(), img.channels())).color(t.title_text),
+        );
+        let mut shown = 0usize;
+        egui::ScrollArea::vertical().id_salt("header.body").auto_shrink([false, false]).show(ui, |ui| {
+            egui::Grid::new("fits_cards").num_columns(2).striped(true).spacing(Vec2::new(10.0, 2.0)).show(ui, |ui| {
+                for card in &img.meta.cards {
+                    if !needle.is_empty() && !card.key.to_lowercase().contains(&needle) {
+                        continue;
+                    }
+                    shown += 1;
+                    ui.label(egui::RichText::new(&card.key).font(FontId::monospace(11.0)).color(t.log_action));
+                    let v = match &card.value {
+                        astrot_core::CardValue::None => String::new(),
+                        astrot_core::CardValue::Logical(b) => {
+                            if *b {
+                                "T".into()
+                            } else {
+                                "F".into()
+                            }
+                        }
+                        astrot_core::CardValue::Int(i) => i.to_string(),
+                        astrot_core::CardValue::Real(r) => format!("{r}"),
+                        astrot_core::CardValue::Str(s) => format!("'{s}'"),
+                    };
+                    let text = if card.comment.is_empty() { v } else { format!("{v}  / {}", card.comment) };
+                    ui.label(egui::RichText::new(text).font(FontId::monospace(11.0)).color(t.console_text));
+                    ui.end_row();
+                }
+            });
+        });
+        if shown == 0 {
+            let msg = if needle.is_empty() {
+                "The frame carries no header card.".to_string()
+            } else {
+                format!("No header card contains `{needle}`.")
+            };
+            ui.label(egui::RichText::new(msg).color(t.status_text));
+        }
+    }
+
+    /// TStar `HistoryPanel` (left sidebar): a plain list with alternating row colors; the
+    /// first entry is "[Initial State]", followed by the applied operations (current state in
+    /// bold and selected) and the redoable entries in reverse order below it. Clicking a row
+    /// jumps the image to that history state (undo towards the top, redo towards the bottom).
+    fn history_panel(&mut self, ui: &mut egui::Ui) {
+        let t = PALETTE;
+        let Some(id) = self.state.active_doc() else {
+            ui.label(egui::RichText::new("No image selected.").color(t.status_text));
+            return;
+        };
+        let Some(doc) = self.session.doc(id) else { return };
+        // Row index of the current state: 0 = initial state, 1..=undo = applied operations.
+        let current = doc.undo.len();
+        let applied: Vec<String> = doc.history.clone();
+        let redoable: Vec<String> = doc.redo.iter().rev().map(|s| s.label.clone()).collect();
+        egui::ScrollArea::vertical().id_salt("history.list").auto_shrink([false, false]).show(ui, |ui| {
+            let mut draw_row = |ui: &mut egui::Ui, index: usize, text: &str| {
+                // QListWidget `setAlternatingRowColors(true)`.
+                if index % 2 == 1 {
+                    let r = ui.available_rect_before_wrap();
+                    let stripe = Rect::from_min_size(r.min, Vec2::new(r.width(), 17.0));
+                    ui.painter().rect_filled(stripe, CornerRadius::ZERO, t.alt_row);
+                }
+                let is_current = index == current;
+                let label = egui::RichText::new(text).font(FontId::proportional(10.0)).color(t.console_text);
+                let label = if is_current { label.strong() } else { label };
+                let resp = ui.selectable_label(is_current, label);
+                if resp.clicked() {
+                    if index < current {
+                        self.pending.push(Pending::JumpHistory { doc: id, steps: current - index });
+                    } else if index > current {
+                        self.pending.push(Pending::RedoHistory { doc: id, steps: index - current });
+                    }
+                }
+            };
+            draw_row(ui, 0, "[Initial State]");
+            for (i, h) in applied.iter().enumerate() {
+                draw_row(ui, i + 1, h);
+            }
+            for (j, h) in redoable.iter().enumerate() {
+                draw_row(ui, current + 1 + j, h);
+            }
+        });
+    }
+
+    fn previews_panel(&mut self, ui: &mut egui::Ui) {
+        let t = PALETTE;
+        // TStar RightSidebarWidget Previews top bar: the "Hide minimized views" checkbox
+        // (persisted in QSettings `RightSidebar/hideMinimizedViews`); when checked the shaded
+        // sub-windows are hidden from the MDI area (MainWindow.cpp `hideMinimizedViewsToggled`)
+        // and from this list.
+        let mut hide_min = self.settings.hide_minimized_views;
+        if ui.checkbox(&mut hide_min, self.tr("Hide minimized views")).changed() {
+            self.settings.hide_minimized_views = hide_min;
+            self.settings_persist = true;
+        }
+        ui.separator();
+        let wins: Vec<(u64, String, bool)> = self
+            .state
+            .windows
+            .iter()
+            .filter(|w| matches!(w.kind, WindowKind::Image { .. }) && !(hide_min && w.shaded))
+            .map(|w| (w.id, w.title.clone(), w.shaded))
+            .collect();
+        if wins.is_empty() {
+            ui.label(egui::RichText::new("No open views.").color(t.status_text));
+            return;
+        }
+        egui::ScrollArea::vertical().id_salt("previews.list").auto_shrink([false, false]).show(ui, |ui| {
+            for (id, title, _shaded) in wins {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 118.0), Sense::click());
+                ui.painter().rect_filled(rect, CornerRadius::same(3), t.tool_btn_bg);
+                let thumb = Rect::from_min_max(rect.min + Vec2::new(4.0, 4.0), Pos2::new(rect.max.x - 4.0, rect.max.y - 22.0));
+                if let Some(vt) = self.textures.get(&id) {
+                    let [iw, ih] = vt.image_size;
+                    let s = (thumb.width() / iw as f32).min(thumb.height() / ih as f32);
+                    let r = Rect::from_center_size(thumb.center(), Vec2::new(iw as f32 * s, ih as f32 * s));
+                    ui.painter().image(vt.tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+                ui.painter().text(
+                    Pos2::new(rect.center().x, rect.max.y - 11.0),
+                    Align2::CENTER_CENTER,
+                    &title,
+                    FontId::proportional(10.0),
+                    t.tab_text,
+                );
+                if resp.clicked() {
+                    self.state.activate(id);
+                    if let Some(w) = self.state.window_mut(id) {
+                        w.shaded = false;
+                    }
+                }
+            }
+        });
+    }
+
+    fn search_panel(&mut self, ui: &mut egui::Ui) {
+        let t = PALETTE;
+        let r = ui.add(egui::TextEdit::singleline(&mut self.state.search).hint_text("Search functions...").desired_width(f32::INFINITY));
+        self.note_rect("search.input", r.rect);
+        let q = self.state.search.to_ascii_lowercase();
+        egui::ScrollArea::vertical().id_salt("search.results").auto_shrink([false, false]).show(ui, |ui| {
+            for item in menus::MENU {
+                let label = item.path.rsplit('/').next().unwrap_or(item.path);
+                if !q.is_empty() && !label.to_ascii_lowercase().contains(&q) {
+                    continue;
+                }
+                let enabled = item.action != Action::Missing;
+                let text = egui::RichText::new(label).size(11.0).color(if enabled { t.tab_text } else { Color32::from_gray(100) });
+                let resp = ui.add_enabled(enabled, egui::Button::new(text).frame(false));
+                if resp.on_hover_text(item.path).clicked() {
+                    self.pending.push(Pending::Menu(item));
+                }
+            }
+        });
+    }
+
+    /// Qt `QString::number(v, 'e', prec)`: mantissa with `prec` decimals and a
+    /// signed exponent of at least two digits (Rust prints `e3`, Qt `e+03`).
+    fn qt_scientific(v: f64, prec: usize) -> String {
+        let s = format!("{v:.prec$e}");
+        let Some(pos) = s.find('e') else { return s };
+        let (mant, exp) = (&s[..pos], &s[pos + 1..]);
+        let (sign, digits) = if let Some(d) = exp.strip_prefix('-') { ("-", d) } else { ("+", exp) };
+        let digits = if digits.len() == 1 { format!("0{digits}") } else { digits.to_string() };
+        format!("{mant}e{sign}{digits}")
+    }
+
+    /// TStar `ImageStatsWidget` as the Stats tab of the right sidebar: the same
+    /// status row, the same four sections with the same 24 labels and number
+    /// formats, and the bottom-pinned "Calculate Statistics" button. The values
+    /// come from `astrot_engine::`panel_stats`` (a port of the upstream
+    /// pipeline) and are cached per document like the upstream
+    /// `m_statsCache[subWindow]`.
+    fn stats_panel(&mut self, ui: &mut egui::Ui) {
+        let t = PALETTE;
+        let active = self.state.active_doc();
+
+        // Click on the button of the previous frame is handled here so the
+        // freshly computed values render in this same frame.
+        if self.pending_stats_calc.take().is_some() {
+            if let Some(id) = active {
+                if let Some(doc) = self.session.doc(id) {
+                    let (stats, status) = astrot_engine::tstar_panel_stats(&self.session.engine, &doc.image);
+                    self.stats_cache = Some((id, Box::new(stats), status));
+                }
+            }
+        }
+
+        let cached: Option<&(u64, Box<astrot_engine::PanelStats>, astrot_engine::PanelStatus)> =
+            active.and_then(|id| self.stats_cache.as_ref().filter(|c| c.0 == id));
+        let status: &'static str = if cached.is_some() { "Status: Cached" } else { "Status: Ready" };
+        ui.label(egui::RichText::new(status).color(t.status_text).size(11.0));
+        ui.add_space(4.0);
+
+        let body = ui.available_rect_before_wrap();
+        let btn_h = 30.0;
+        egui::ScrollArea::vertical()
+            .id_salt("stats_scroll")
+            .max_height((body.height() - btn_h).max(40.0))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let section = |ui: &mut egui::Ui, title: &str| {
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(title).strong().size(11.0).color(Color32::WHITE));
+                };
+                let row = |ui: &mut egui::Ui, text: String| {
+                    ui.add_space(1.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new(text).size(11.0).color(t.status_text));
+                    });
+                };
+                let s = cached.map(|c| &*c.1);
+                let num = |f: fn(&astrot_engine::PanelStats) -> f64, prec: usize| {
+                    s.map(|x| format!("{:.*}", prec, f(x))).unwrap_or_else(|| "N/A".to_string())
+                };
+                let int = |f: fn(&astrot_engine::PanelStats) -> usize| s.map(|x| f(x).to_string()).unwrap_or_else(|| "N/A".to_string());
+
+                section(ui, "Global Statistics");
+
+                row(ui, format!("Median: {}", num(|x| x.global_median, 4)));
+                row(ui, format!("Mean: {}", num(|x| x.global_mean, 4)));
+                row(ui, format!("Min: {}", num(|x| x.global_min, 4)));
+                row(ui, format!("Max: {}", num(|x| x.global_max, 4)));
+                row(ui, format!("StdDev: {}", num(|x| x.global_stddev, 4)));
+                row(ui, format!("MAD: {}", num(|x| x.global_mad, 4)));
+                row(ui, format!("AvgDev: {}", num(|x| x.global_avgdev, 4)));
+                row(
+                    ui,
+                    format!("Noise Estimate: {}", s.map(|x| Self::qt_scientific(x.global_noise, 3)).unwrap_or_else(|| "N/A".to_string())),
+                );
+
+                section(ui, "Stellar Profile");
+                row(ui, format!("Stars: {}", int(|x| x.stars_count)));
+                row(ui, format!("Median FWHM: {} px", num(|x| x.median_fwhm, 2)));
+                row(ui, format!("Mean FWHM: {} px", num(|x| x.mean_fwhm, 2)));
+                row(ui, format!("Min FWHM: {} px", num(|x| x.min_fwhm, 2)));
+                row(ui, format!("Max FWHM: {} px", num(|x| x.max_fwhm, 2)));
+                row(ui, format!("StdDev FWHM: {} px", num(|x| x.stddev_fwhm, 2)));
+                row(ui, format!("Best Fit Profile: {}", s.map(|x| x.best_profile.as_str()).unwrap_or("N/A")));
+                row(ui, format!("Best FWHM: {} px", num(|x| x.best_fwhm, 2)));
+
+                section(ui, "Stellar Shape");
+                row(ui, format!("Mean Roundness: {}", num(|x| x.mean_roundness, 2)));
+                row(ui, format!("Min Roundness: {}", num(|x| x.min_roundness, 2)));
+                row(ui, format!("Max Roundness: {}", num(|x| x.max_roundness, 2)));
+                row(ui, format!("StdDev Roundness: {}", num(|x| x.stddev_roundness, 2)));
+
+                section(ui, "Photometry & Background");
+                row(ui, format!("Mean Background: {}", num(|x| x.mean_background, 4)));
+                row(ui, format!("Mean Flux: {}", num(|x| x.mean_flux, 2)));
+                row(ui, format!("Max Peak: {}", num(|x| x.max_peak, 4)));
+                row(ui, format!("Saturated Stars: {}", int(|x| x.saturated_count)));
+                row(ui, format!("Mean RMSE: {}", num(|x| x.mean_rmse, 4)));
+                row(ui, format!("Best Flux: {}", s.map(|x| Self::qt_scientific(x.best_flux, 2)).unwrap_or_else(|| "N/A".to_string())));
+            });
+
+        // Pinned at the bottom like `m_calculateBtn` after `mainLayout->addStretch()`.
+        ui.add_space(4.0);
+        let enabled = active.is_some();
+        let btn = egui::Button::new(egui::RichText::new("Calculate Statistics").size(11.0))
+            .fill(if enabled { Color32::from_rgb(0x33, 0x33, 0x33) } else { Color32::from_rgb(0x1a, 0x1a, 0x1a) })
+            .stroke(Stroke::new(1.0, if enabled { Color32::from_rgb(0x55, 0x55, 0x55) } else { Color32::from_rgb(0x33, 0x33, 0x33) }))
+            .corner_radius(2.0)
+            .min_size(Vec2::new(body.width() - 16.0, 22.0));
+        if ui.add_enabled(enabled, btn).clicked() && active.is_some() {
+            self.pending_stats_calc = Some(());
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// The right-sidebar Script panel: port of TStar's `ScriptConsoleWidget`
+    /// (`src/widgets/ScriptConsoleWidget.cpp`, GPL-3.0). The whole panel is a
+    /// South-tab QTabWidget with two pages - Console and API Reference - plus the
+    /// the engine/TStar SSF command line and Script Browser that AstroT keeps on the
+    /// same dock (Script Browser stays here, next to the console).
+    fn script_panel(&mut self, ui: &mut egui::Ui) {
+        use crate::state::ScriptPanelTab;
+        let tab = self.state.script_panel_tab;
+        let tabbar_h = 20.0;
+        let avail = ui.available_size();
+        let content = egui::vec2(avail.x, (avail.y - tabbar_h - 2.0).max(10.0));
+        ui.allocate_ui_with_layout(content, egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_min_width(content.x);
+            match tab {
+                ScriptPanelTab::Console => self.js_console_tab(ui),
+                ScriptPanelTab::ApiReference => self.js_api_reference_tab(ui),
+            }
+        });
+        // Bottom tab bar (QTabWidget South, #2d2d2d tabs on #1e1e1e pane).
+        egui::Frame::new().fill(egui::Color32::from_rgb(0x1e, 0x1e, 0x1e)).inner_margin(egui::Margin::ZERO).show(ui, |ui| {
+            ui.push_id("js.tabbar", |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for (tb, label) in
+                        [(ScriptPanelTab::Console, self.tr("Console")), (ScriptPanelTab::ApiReference, self.tr("API Reference"))]
+                    {
+                        let selected = self.state.script_panel_tab == tb;
+                        let text = egui::RichText::new(label).size(10.0).color(if selected {
+                            egui::Color32::from_gray(0xdd)
+                        } else {
+                            egui::Color32::from_gray(0x88)
+                        });
+                        let r = egui::Frame::new()
+                            .fill(if selected {
+                                egui::Color32::from_rgb(0x1e, 0x1e, 0x1e)
+                            } else {
+                                egui::Color32::from_rgb(0x2d, 0x2d, 0x2d)
+                            })
+                            .inner_margin(egui::Margin::symmetric(10, 3))
+                            .show(ui, |ui| ui.label(text))
+                            .response;
+                        if r.clicked() {
+                            self.state.script_panel_tab = tb;
+                        }
+                        self.note_rect(&format!("js.tab.{label}"), r.rect);
+                    }
+                });
+            });
+        });
+    }
+
+    /// Console page: toolbar (Scripts combo + refresh + Templates combo, Open,
+    /// Save, Clear, Stop, Run), the code editor with JS syntax highlighting,
+    /// the output log, and the status bar.  The SSF command line and the
+    /// Script Browser list live under the console, on the same page.
+    fn js_console_tab(&mut self, ui: &mut egui::Ui) {
+        let t = PALETTE;
+        self.js_toolbar(ui);
+        // Splitter editor (top) / output log (bottom): the C++ splitter sizes
+        // {200, 100} become ~2:1 of the available height (minus SSF section).
+        let total = ui.available_height();
+        let editor_h = (total * 0.38).max(70.0);
+        self.js_editor_view(ui, editor_h);
+        self.js_output_view(ui);
+        self.js_status_bar(ui, &t);
+        ui.separator();
+        ui.label(egui::RichText::new(self.tr("Command line (SSF/TSS syntax), runs on the active image:")).size(10.0).color(t.status_text));
+        let r =
+            ui.add(egui::TextEdit::singleline(&mut self.state.script_input).hint_text("e.g. asinh -human 20").desired_width(f32::INFINITY));
+        self.note_rect("script.input", r.rect);
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.horizontal(|ui| {
+            if (ui.button(self.tr("Run")).clicked() || enter) && !self.state.script_input.trim().is_empty() {
+                let line = std::mem::take(&mut self.state.script_input);
+                self.pending.push(Pending::ExecLine(line));
+            }
+            if ui.button(self.tr("Run Script...")).clicked() {
+                self.pending.push(Pending::Ui(UiAction::RunScript));
+            }
+        });
+        self.script_browser(ui, &t);
+    }
+
+    /// Toolbar of the console: exact `ScriptConsoleWidget::setupToolbar` layout -
+    /// Scripts combo (teal) + refresh + Templates combo, Open, Save, |, Clear,
+    /// Stop (armed only while running, red) and Run (green, bold).
+    fn js_toolbar(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::new()
+            .fill(egui::Color32::from_rgb(0x25, 0x25, 0x25))
+            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(0x33, 0x33, 0x33)))
+            .inner_margin(egui::Margin::symmetric(4, 2))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    // Scripts combo: .js files from the scripts dir.
+                    let scripts = self.js_script_files();
+                    let mut picked: Option<String> = None;
+                    egui::ComboBox::from_id_salt("js.scripts")
+                        .selected_text(
+                            egui::RichText::new(self.tr("Scripts...")).size(10.0).color(egui::Color32::from_rgb(0x4e, 0xc9, 0xb0)),
+                        )
+                        .width(96.0)
+                        .show_ui(ui, |ui| {
+                            for f in &scripts {
+                                if ui
+                                    .selectable_label(false, egui::RichText::new(f).size(10.0).color(egui::Color32::from_gray(0xcc)))
+                                    .clicked()
+                                {
+                                    picked = Some(f.clone());
+                                }
+                            }
+                        });
+                    if let Some(name) = picked {
+                        self.js_scripts_pick = None;
+                        self.js_load_named_script(&name);
+                    }
+                    // Refresh button (TStar has the refresh.svg icon here).
+                    let rr = egui::Button::new(egui::RichText::new("R").size(10.0)).min_size(egui::vec2(20.0, 20.0));
+                    let rr = ui.add(rr).on_hover_text(self.tr("Refresh Scripts List"));
+                    self.note_rect("js.refresh", rr.rect);
+                    if rr.clicked() {
+                        self.js_scripts_dir_cache = None;
+                    }
+                    // Templates combo.
+                    let mut template_pick: Option<usize> = None;
+                    egui::ComboBox::from_id_salt("js.templates")
+                        .selected_text(egui::RichText::new(self.tr("Templates...")).size(10.0).color(egui::Color32::from_gray(0xcc)))
+                        .width(120.0)
+                        .show_ui(ui, |ui| {
+                            for (i, (name, _)) in crate::jsconsole_data::TEMPLATES.iter().enumerate() {
+                                if ui
+                                    .selectable_label(false, egui::RichText::new(*name).size(10.0).color(egui::Color32::from_gray(0xcc)))
+                                    .clicked()
+                                {
+                                    template_pick = Some(i);
+                                }
+                            }
+                        });
+                    if let Some(i) = template_pick {
+                        // TStar fills the editor with the template and resets the combo.
+                        self.state.js_editor = crate::jsconsole_data::TEMPLATES[i].1.to_string();
+                        self.js_template_pick = None;
+                    }
+                    ui.add_space(6.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Run button (green, bold; disabled while running).
+                        let running = self.js_rt.is_running();
+                        let run_bg =
+                            if running { egui::Color32::from_rgb(0x33, 0x33, 0x33) } else { egui::Color32::from_rgb(0x0e, 0x64, 0x29) };
+                        let rb = egui::Button::new(egui::RichText::new(self.tr("Run")).size(10.0).strong().color(if running {
+                            egui::Color32::from_rgb(0x66, 0x66, 0x66)
+                        } else {
+                            egui::Color32::WHITE
+                        }))
+                        .fill(run_bg)
+                        .min_size(egui::vec2(34.0, 20.0));
+                        let rb = ui.add_enabled(!running, rb).on_hover_text(self.tr("Execute Script (Ctrl+Enter)"));
+                        self.note_rect("js.run", rb.rect);
+                        if rb.clicked() {
+                            self.js_run();
+                        }
+                        // Stop button (enabled only while running; red text).
+                        let sb = egui::Button::new(egui::RichText::new(self.tr("Stop")).size(10.0).color(if running {
+                            egui::Color32::from_rgb(0xff, 0x66, 0x66)
+                        } else {
+                            egui::Color32::from_rgb(0x88, 0x88, 0x88)
+                        }))
+                        .min_size(egui::vec2(34.0, 20.0));
+                        let sb = ui.add_enabled(running, sb).on_hover_text(self.tr("Stop Script"));
+                        self.note_rect("js.stop", sb.rect);
+                        if sb.clicked() {
+                            self.js_rt.stop();
+                            self.js_push(crate::jsconsole::LineKind::Warn, "Cancellation requested.".to_string());
+                        }
+                        // Clear output
+                        if ui.button(egui::RichText::new(self.tr("Clear")).size(10.0)).on_hover_text(self.tr("Clear Output")).clicked() {
+                            self.js_rt.clear_output();
+                            self.js_status_notice = None;
+                        }
+                        // 1px separator like the C++ QFrame
+                        let (sep_rect, _) = ui.allocate_exact_size(egui::vec2(1.0, 18.0), egui::Sense::hover());
+                        ui.painter().rect_filled(sep_rect, 0.0, egui::Color32::from_rgb(0x55, 0x55, 0x55));
+                        // Save / Open
+                        if ui.button(egui::RichText::new(self.tr("Save")).size(10.0)).on_hover_text(self.tr("Save Script File")).clicked() {
+                            self.js_open_save_browser(true);
+                        }
+                        if ui.button(egui::RichText::new(self.tr("Open")).size(10.0)).on_hover_text(self.tr("Load Script File")).clicked() {
+                            self.js_open_save_browser(false);
+                        }
+                    });
+                });
+            });
+    }
+
+    /// The code editor: monospace on #1e1e1e with the JS syntax highlighter
+    /// colors of `JSSyntaxHighlighter` (keywords purple, TStar globals teal...).
+    fn js_editor_view(&mut self, ui: &mut egui::Ui, height: f32) {
+        let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap_width: f32| {
+            let job = crate::jsconsole::js_highlight_job(text.as_str(), ui.text_style_height(&egui::TextStyle::Monospace));
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
+        let frame = egui::Frame::new().fill(egui::Color32::from_rgb(0x1e, 0x1e, 0x1e)).inner_margin(egui::Margin::symmetric(2, 2));
+        frame.show(ui, |ui| {
+            let r = ui.add(
+                egui::TextEdit::multiline(&mut self.state.js_editor)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(f32::INFINITY)
+                    .min_size(egui::vec2(ui.available_width(), height))
+                    .layouter(&mut layouter)
+                    .hint_text("// Write your AstroT script here...\n// Select a template from the dropdown to get started.\n\nvar view = App.activeWindow();\nConsole.log(\"Hello from AstroT!\");"),
+            );
+            self.note_rect("js.editor", r.rect);
+            // Ctrl+Enter = Run (TStar tooltip "Execute Script (Ctrl+Enter)").
+            if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command) {
+                self.js_run();
+            }
+        });
+    }
+
+    /// Output log pane (#1a1a1a): the welcome message until the first output
+    /// line arrives, else the runtime's rows (console levels + status).
+    fn js_output_view(&mut self, ui: &mut egui::Ui) {
+        let h = (ui.available_height() * 0.30).clamp(48.0, 140.0);
+        let frame = egui::Frame::new().fill(egui::Color32::from_rgb(0x1a, 0x1a, 0x1a)).inner_margin(egui::Margin::symmetric(4, 2));
+        let lines: Vec<(crate::jsconsole::LineKind, String)> = self.js_rt.output.lock().map(|o| o.clone()).unwrap_or_default();
+        frame.show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("js.output").stick_to_bottom(true).auto_shrink([false, false]).max_height(h).show(
+                ui,
+                |ui| {
+                    if lines.is_empty() {
+                        ui.label(
+                            egui::RichText::new(self.tr("AstroT JavaScript Console"))
+                                .size(10.0)
+                                .color(egui::Color32::from_rgb(0x56, 0x9c, 0xd6)),
+                        );
+                        ui.label(
+                            egui::RichText::new(self.tr("Type or paste a script above, then click Run."))
+                                .size(10.0)
+                                .color(egui::Color32::from_gray(0x66)),
+                        );
+                        ui.label(
+                            egui::RichText::new(self.tr("See the API Reference tab for available commands."))
+                                .size(10.0)
+                                .color(egui::Color32::from_gray(0x66)),
+                        );
+                    }
+                    for (kind, text) in &lines {
+                        let color = match kind {
+                            crate::jsconsole::LineKind::Std => egui::Color32::from_gray(0xcc),
+                            crate::jsconsole::LineKind::Warn => egui::Color32::from_rgb(0xff, 0xaa, 0x00),
+                            crate::jsconsole::LineKind::Err => egui::Color32::from_rgb(0xff, 0x66, 0x66),
+                            crate::jsconsole::LineKind::Info => egui::Color32::from_gray(0xcc),
+                            crate::jsconsole::LineKind::Status => egui::Color32::from_rgb(0x56, 0x9c, 0xd6),
+                        };
+                        ui.label(egui::RichText::new(text).font(egui::FontId::monospace(10.0)).color(color));
+                    }
+                },
+            );
+        });
+    }
+
+    /// Status bar row (#252525, top border): Ready / file name / Running... /
+    /// Completed / Failed - same strings the C++ widget sets.
+    fn js_status_bar(&mut self, ui: &mut egui::Ui, t: &crate::theme::Tokens) {
+        let _ = t;
+        let (text, color) = if self.js_rt.is_running() {
+            (self.tr("Running...").to_string(), egui::Color32::from_rgb(0x4e, 0xc9, 0xb0))
+        } else {
+            match self.js_rt.state {
+                crate::jsconsole::ScriptState::Ready | crate::jsconsole::ScriptState::Running => (
+                    self.js_status_notice
+                        .clone()
+                        .or_else(|| self.state.js_status_file.clone())
+                        .unwrap_or_else(|| self.tr("Ready").to_string()),
+                    egui::Color32::from_gray(0x88),
+                ),
+                crate::jsconsole::ScriptState::Completed => (self.tr("Completed").to_string(), egui::Color32::from_rgb(0x4e, 0xc9, 0xb0)),
+                crate::jsconsole::ScriptState::Failed => (self.tr("Failed").to_string(), egui::Color32::from_rgb(0xff, 0x66, 0x66)),
+                crate::jsconsole::ScriptState::Cancelled => (self.tr("Stopped").to_string(), egui::Color32::from_rgb(0xff, 0xaa, 0x00)),
+            }
+        };
+        egui::Frame::new().fill(egui::Color32::from_rgb(0x25, 0x25, 0x25)).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| {
+            let r = ui.label(egui::RichText::new(text).size(10.0).color(color));
+            self.note_rect("js.status", r.rect);
+        });
+    }
+
+    /// API Reference page: header + expandable tree of `API_ENTRIES` in the same
+    /// order the C++ widget lists them; double-clicking an example appends it
+    /// to the editor.
+    fn js_api_reference_tab(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::new().fill(egui::Color32::from_rgb(0x25, 0x25, 0x25)).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(self.tr("AstroT Scripting API Reference"))
+                    .size(11.0)
+                    .strong()
+                    .color(egui::Color32::from_rgb(0x56, 0x9c, 0xd6)),
+            );
+        });
+        let mut inserted: Option<String> = None;
+        egui::ScrollArea::vertical().id_salt("js.api.tree").auto_shrink([false, false]).show(ui, |ui| {
+            for entry in crate::jsconsole_data::API_ENTRIES {
+                let tag = match entry.ty {
+                    "process" => "[Process] ",
+                    "class" => "[Class] ",
+                    _ => "[Global] ",
+                };
+                egui::CollapsingHeader::new(
+                    egui::RichText::new(format!("{}{}", tag, entry.name))
+                        .size(11.0)
+                        .strong()
+                        .color(egui::Color32::from_rgb(0x4e, 0xc9, 0xb0)),
+                )
+                .id_salt(format!("js.api.{}", entry.name))
+                .show(ui, |ui| {
+                    if !entry.desc.is_empty() {
+                        ui.label(egui::RichText::new(entry.desc).size(10.0).italics().color(egui::Color32::from_gray(0x88)));
+                    }
+                    if !entry.props.is_empty() {
+                        ui.label(
+                            egui::RichText::new(self.tr("Properties")).size(10.0).strong().color(egui::Color32::from_rgb(0xce, 0x91, 0x78)),
+                        );
+                        for (name, desc) in entry.props {
+                            let line = if desc.is_empty() { (*name).to_string() } else { format!("{}  \u{2014}  {}", name, desc) };
+                            ui.label(egui::RichText::new(line).size(10.0).color(egui::Color32::from_rgb(0x9c, 0xdc, 0xfe)));
+                        }
+                    }
+                    if !entry.methods.is_empty() {
+                        ui.label(
+                            egui::RichText::new(self.tr("Methods")).size(10.0).strong().color(egui::Color32::from_rgb(0xce, 0x91, 0x78)),
+                        );
+                        for (name, desc) in entry.methods {
+                            let line = if desc.is_empty() { (*name).to_string() } else { format!("{}  \u{2014}  {}", name, desc) };
+                            ui.label(egui::RichText::new(line).size(10.0).color(egui::Color32::from_rgb(0xdc, 0xdc, 0xaa)));
+                        }
+                    }
+                    if !entry.example.is_empty() {
+                        let ex = ui.label(
+                            egui::RichText::new(self.tr("Example (double-click to insert)"))
+                                .size(10.0)
+                                .italics()
+                                .color(egui::Color32::from_rgb(0x6a, 0x99, 0x55)),
+                        );
+                        if ex.double_clicked() {
+                            inserted = Some(entry.example.to_string());
+                        }
+                        let preview = entry.example.replace('\n', "  \u{21B5}  ");
+                        ui.label(egui::RichText::new(preview).size(9.0).color(egui::Color32::from_gray(0x80)));
+                    }
+                });
+            }
+        });
+        if let Some(code) = inserted {
+            self.state.js_editor.push_str(&code);
+            if !self.state.js_editor.ends_with('\n') {
+                self.state.js_editor.push('\n');
+            }
+            self.state.script_panel_tab = crate::state::ScriptPanelTab::Console;
+        }
+        egui::Frame::new().fill(egui::Color32::from_rgb(0x25, 0x25, 0x25)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(self.tr("Double-click an example to insert it into the editor."))
+                    .size(9.0)
+                    .color(egui::Color32::from_gray(0x88)),
+            );
+        });
+    }
+
+    /// Kick the current editor content on the runtime worker, mirroring
+    /// `ScriptConsoleWidget::onRunScript` (output cleared, timestamped status).
+    fn js_run(&mut self) {
+        let script = self.state.js_editor.trim().to_string();
+        if script.is_empty() {
+            self.js_push(crate::jsconsole::LineKind::Warn, "No script to run.".to_string());
+            return;
+        }
+        self.js_rt.clear_output();
+        self.js_push(crate::jsconsole::LineKind::Status, format!("Running script... [{}]", crate::jsconsole::hms_now()));
+        self.js_rt.start(script);
+    }
+
+    pub(crate) fn js_push(&mut self, kind: crate::jsconsole::LineKind, text: String) {
+        if let Ok(mut o) = self.js_rt.output.lock() {
+            o.push((kind, text));
+        }
+    }
+
+    /// `.js` files visible in the scripts directory (the Scripts combo of the
+    /// console). The scan is cached until the refresh button clears it.
+    fn js_script_files(&mut self) -> Vec<String> {
+        if self.js_scripts_dir_cache.is_none() {
+            let dir = choose_script_dir(self.session.engine.cwd.as_path(), self.settings.scripts_dir.as_str());
+            let mut names: Vec<String> = std::fs::read_dir(&dir)
+                .map(|rd| {
+                    rd.filter_map(|e| e.ok())
+                        .map(|e| e.path())
+                        .filter(|p| p.extension().map(|x| x == "js").unwrap_or(false))
+                        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            names.sort();
+            self.js_scripts_dir_cache = Some((dir, names));
+        }
+        self.js_scripts_dir_cache.as_ref().map(|(_, v)| v.clone()).unwrap_or_default()
+    }
+
+    /// Scripts combo handler (`onScriptSelected`): load one .js file from the
+    /// scripts directory into the editor and show its name in the status bar.
+    fn js_load_named_script(&mut self, name: &str) {
+        let dir = self.js_scripts_dir_cache.as_ref().map(|(d, _)| d.clone());
+        if let Some(dir) = dir {
+            let path = dir.join(name);
+            match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    self.state.js_editor = text;
+                    self.state.js_status_file = Some(name.to_string());
+                    self.js_push(crate::jsconsole::LineKind::Status, format!("Loaded script: {}", path.display()));
+                }
+                Err(e) => {
+                    self.js_push(crate::jsconsole::LineKind::Err, format!("Failed to open script: {}\n{}", path.display(), e));
+                }
+            }
+        }
+    }
+
+    /// Open/Save of the console toolbar: reuses the in-app file browser with the
+    /// JavaScript filter (`BrowserMode::JsEdit`/`JsSave`).
+    fn js_open_save_browser(&mut self, save: bool) {
+        let mode = if save { crate::state::BrowserMode::JsSave } else { crate::state::BrowserMode::JsEdit };
+        let dir = self
+            .js_scripts_dir_cache
+            .as_ref()
+            .map(|(d, _)| d.display().to_string())
+            .unwrap_or_else(|| self.session.engine.cwd.display().to_string());
+        let name = if save { self.state.js_status_file.clone().unwrap_or_else(|| "script.js".to_string()) } else { String::new() };
+        self.state.add_window(
+            if save { "Save JavaScript" } else { "Load JavaScript" },
+            WindowKind::Browser { mode, dir, name },
+            [520.0, 460.0],
+        );
+    }
+
+    /// TStar Script Browser: lists the script files of the Scripts directory, previews the
+    /// selected one and runs the runnable (SSF/TSS text) scripts on the active image. TStar
+    /// JavaScript (.js) files are listed in gray because TStar JavaScript engine is not part
+    /// of this application: only text scripts run from here.
+    fn script_browser(&mut self, ui: &mut egui::Ui, t: &crate::theme::Tokens) {
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(self.tr("Script Browser")).strong());
+        let dir = choose_script_dir(self.session.engine.cwd.as_path(), self.settings.scripts_dir.as_str());
+        let dir_key = dir.display().to_string();
+        if self.script_cache_dir.as_deref() != Some(dir_key.as_str()) {
+            self.script_files = scan_script_dir(&dir);
+            self.script_cache_dir = Some(dir_key);
+            self.script_sel = None;
+        }
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(self.tr("Scripts Directory:")).color(t.status_text));
+            let dl = ui
+                .label(egui::RichText::new(dir.display().to_string()).color(t.console_text).font(FontId::monospace(11.0)))
+                .on_hover_text("Scanned in order: the Settings extra scripts directory, then [cwd]/scripts, [cwd]/AstroT, [cwd]/JS-Scripts; otherwise the working directory itself.");
+            self.note_rect("script.dir", dl.rect);
+            let rr = ui.button(self.tr("Refresh")).on_hover_text("Scan the scripts directory again.");
+            self.note_rect("script.refresh", rr.rect);
+            if rr.clicked() {
+                self.script_cache_dir = None;
+            }
+        });
+        let files = self.script_files.clone();
+        let mut picked: Option<String> = None;
+        let scroll = egui::ScrollArea::vertical().id_salt("script.files").max_height(100.0).auto_shrink([false, false]).show(ui, |ui| {
+            if files.is_empty() {
+                ui.label(egui::RichText::new("(no .ssf/.tss/.js scripts found)").color(t.status_text).italics());
+            }
+            for (path, runnable) in &files {
+                let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.clone());
+                let selected = self.script_sel.as_deref() == Some(path.as_str());
+                let rich = if *runnable {
+                    egui::RichText::new(name).font(FontId::monospace(11.0)).color(t.console_text)
+                } else {
+                    egui::RichText::new(name).font(FontId::monospace(11.0)).color(t.status_text)
+                };
+                let resp = ui.selectable_label(selected, rich);
+                let resp = if *runnable {
+                    resp.on_hover_text(path)
+                } else {
+                    resp.on_hover_text(
+                        "JavaScript files run in the Console: open the file there, or keep the script as .ssf / .tss to run it from here.",
+                    )
+                };
+                if resp.clicked() {
+                    picked = Some(path.clone());
+                }
+            }
+        });
+        self.note_rect("script.list", scroll.inner_rect);
+        if let Some(p) = picked {
+            self.script_sel = Some(p);
+        }
+        // Preview of the selected script (first lines, like TStar preview pane).
+        let mut run_now = false;
+        if let Some(sel) = self.script_sel.clone() {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(self.tr("Preview:")).strong().size(11.0).color(t.status_text));
+            let preview = std::fs::read_to_string(&sel)
+                .map(|text| text.lines().take(14).collect::<Vec<_>>().join("\n"))
+                .unwrap_or_else(|_| "(unreadable file)".to_string());
+            let pv = egui::ScrollArea::vertical().id_salt("script.preview").max_height(140.0).auto_shrink([false, false]).show(ui, |ui| {
+                ui.label(egui::RichText::new(preview).font(FontId::monospace(10.5)).color(t.console_text));
+            });
+            self.note_rect("script.preview", pv.inner_rect);
+            let runnable = self.script_files.iter().any(|(p, r)| p == &sel && *r);
+            let btn = egui::Button::new(self.tr("Run Selected"));
+            let resp = ui.add_enabled(runnable, btn).on_disabled_hover_text(
+                "JavaScript files run in the Console: open the file there, or keep the script as .ssf / .tss to run it from here.",
+            );
+            self.note_rect("script.run_selected", resp.rect);
+            if resp.clicked() {
+                run_now = true;
+            }
+            if self.state.active_doc().is_none() {
+                ui.label(
+                    egui::RichText::new("No active image: the script still runs, but image commands will fail.")
+                        .color(t.log_warning)
+                        .small(),
+                );
+            }
+        } else {
+            ui.label(egui::RichText::new(self.tr("Select a script to preview it.")).color(t.status_text).italics());
+        }
+        if run_now {
+            if let Some(sel) = self.script_sel.clone() {
+                self.pending.push(Pending::RunScriptFile(sel));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ MDI background
+
+    /// The vector logo rendered for a square of `side` points on this display. The drawing is
+    /// rendered again only when the physical size changes by a step of 16 pixels, so a window that
+    /// is being resized does not render it on every frame; within a step the texture is scaled by
+    /// less than 3 %, which the linear filter keeps sharp.
+    fn logo_ui_texture(&mut self, ctx: &egui::Context, side: f32) -> Option<egui::TextureHandle> {
+        let physical = (side * ctx.pixels_per_point()).round().max(1.0) as u32;
+        let step = physical.div_ceil(16) * 16;
+        if let Some((cached, tex)) = &self.logo_ui
+            && *cached == step
+        {
+            return Some(tex.clone());
+        }
+        let image = crate::assets::render_logo_ui(step)?;
+        let tex = ctx.load_texture("logo_ui", image, egui::TextureOptions::LINEAR);
+        self.logo_ui = Some((step, tex.clone()));
+        Some(tex)
+    }
+
+    fn mdi_background(&mut self, ui: &mut egui::Ui, r: Rect) {
+        let t = PALETTE;
+        let p = ui.painter_at(r);
+        p.rect_filled(r, CornerRadius::ZERO, t.mdi_bg);
+        // At most 400 points: a mark in the middle of the workspace, not a wallpaper.
+        let side = 400.0f32.min(r.width()).min(r.height());
+        if side >= 1.0
+            && let Some(tex) = self.logo_ui_texture(ui.ctx(), side)
+        {
+            // The texture is rendered for the physical size of the square, so it maps one pixel to
+            // one pixel; it is drawn with the proportions of its view box.
+            let [w, h] = tex.size();
+            let scale = side / w.max(h) as f32;
+            let rect = Rect::from_center_size(r.center(), Vec2::new(w as f32 * scale, h as f32 * scale));
+            p.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        p.text(Pos2::new(r.max.x - 30.0, r.max.y - 20.0), Align2::RIGHT_BOTTOM, "AstroT", FontId::proportional(48.0), t.mdi_logo_text);
+        let mut y = r.min.y + 35.0 - 14.0;
+        p.text(Pos2::new(r.min.x + 25.0, y), Align2::LEFT_TOP, "Shortcuts", FontId::proportional(15.0), t.mdi_hint_text);
+        y += 20.0;
+        for line in [
+            "Ctrl+O: open image",
+            "Ctrl+S: save image",
+            "Shift + draw a selection: create a new view",
+            "Ctrl+Z / Ctrl+Shift+Z: undo / redo",
+            "Ctrl+0: fit to screen",
+            "Ctrl+M: minigame",
+        ] {
+            p.text(Pos2::new(r.min.x + 25.0, y), Align2::LEFT_TOP, line, FontId::proportional(12.0), t.mdi_hint_text);
+            y += 18.0;
+        }
+    }
+
+    // ------------------------------------------------------------------ actions
+
+    pub(crate) fn open_tool(&mut self, command: &str) -> Result<u64, String> {
+        let spec = self.session.engine.find(command).ok_or_else(|| format!("unknown command {command}"))?;
+        let canon = spec.name.to_string();
+        let needs = spec.needs_image;
+        let spec_params = spec.params;
+        // The requested spelling decides the settings the window opens on; the canonical name is
+        // the one the window runs.
+        let values = self.session.engine.dialog_defaults(command).ok_or_else(|| format!("{canon} has no tool dialog"))?;
+        let values = crate::dialogs::overlay_defaults(spec_params, values);
+        let target = self.state.active_doc();
+        if needs && target.is_none() {
+            self.session.log(LogLevel::Warning, "Please select an image first.");
+            return Err("No Image: please select an image first".into());
+        }
+        // A command without options has nothing to ask: its menu entry is an action, and the
+        // reference runs it at once instead of opening a window with an empty form.
+        if spec_params.is_empty() {
+            let Some(doc) = target else {
+                // A command that needs no image and asks nothing: it runs on the session.
+                let out = self.session.engine.exec_json(&canon, &values).map_err(|e| e.to_string())?;
+                for m in out.messages {
+                    self.session.log(LogLevel::Info, m);
+                }
+                return Ok(0);
+            };
+            self.run_on_doc(doc, &canon, &values)?;
+            return Ok(doc);
+        }
+        if let Some(existing) =
+            self.state.windows.iter().find(|w| matches!(&w.kind, WindowKind::Tool { command, .. } if *command == canon)).map(|w| w.id)
+        {
+            self.state.activate(existing);
+            return Ok(existing);
+        }
+        let title = crate::dialogs::tool_title(&canon);
+        self.session.log(LogLevel::Action, format!("Opening {title} Tool..."));
+        let size = crate::dialogs::tool_size(&canon, spec_params.len());
+        // TStar's GHS and CLAHE dialogs open with live preview enabled.
+        let preview = matches!(canon.as_str(), "ghs" | "clahe");
+        Ok(self.state.add_window(title, WindowKind::Tool { command: canon, target, values, preview }, size))
+    }
+
+    /// Apply a menu entry (also used by `ui.menu.invoke`).
+    pub fn invoke_menu(&mut self, item: &MenuItem) -> Result<(), String> {
+        match item.action {
+            Action::Tool(c) => self.open_tool(c).map(|_| ()),
+            Action::Run(c) => self.run_on_active(c, &Value::Object(Default::default())),
+            Action::Ui(a) => self.ui_action(a),
+            Action::Missing => Err(format!("{} is not yet ported", item.path)),
+        }
+    }
+
+    pub(crate) fn run_on_active(&mut self, command: &str, params: &Value) -> Result<(), String> {
+        let Some(doc) = self.state.active_doc() else {
+            self.session.log(LogLevel::Warning, "Please select an image first.");
+            return Err("No Image".into());
+        };
+        self.run_on_doc(doc, command, params)
+    }
+
+    /// Run a command on an explicit document and apply its structured output to the visible UI.
+    pub(crate) fn run_on_doc(&mut self, doc: u64, command: &str, params: &Value) -> Result<(), String> {
+        match self.session.apply(doc, command, params) {
+            Ok(out) => {
+                let clear = params.get("clear").and_then(Value::as_bool).unwrap_or(false);
+                self.update_display_overlays(doc, command, clear, out.data.as_ref());
+                for m in out.messages {
+                    self.session.log(LogLevel::Info, m);
+                }
+                if command.eq_ignore_ascii_case("show") {
+                    self.annotation_doc = Some(doc);
+                }
+                self.after_geometry_change(doc);
+                Ok(())
+            }
+            Err(e) => {
+                self.session.log(LogLevel::Error, format!("{command}: {e}"));
+                Err(e.to_string())
+            }
+        }
+    }
+
+    /// Apply structured command results to the overlays shown by MDI and Snapshot.
+    fn update_display_overlays(&mut self, doc: u64, command: &str, clear: bool, data: Option<&Value>) {
+        if command.eq_ignore_ascii_case("findstar") {
+            self.star_overlay_doc = Some(doc);
+            self.star_overlays = data
+                .and_then(|value| value.get("list"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|star| {
+                    let number = |key: &str| star.get(key).and_then(Value::as_f64).filter(|v| v.is_finite());
+                    Some(StarOverlay {
+                        x: number("x")?,
+                        y: number("y")?,
+                        fwhmx: number("fwhmx")?,
+                        fwhmy: number("fwhmy")?,
+                        angle_deg: number("angle")?,
+                        saturated: star.get("has_saturated").and_then(Value::as_bool).unwrap_or(false),
+                    })
+                })
+                .collect();
+        } else if command.eq_ignore_ascii_case("clearstar") {
+            if self.star_overlay_doc == Some(doc) {
+                self.star_overlays.clear();
+            }
+        } else if command.eq_ignore_ascii_case("tilt") {
+            if clear {
+                if self.tilt_overlay_doc == Some(doc) {
+                    self.tilt_overlay = None;
+                }
+            } else {
+                self.tilt_overlay_doc = Some(doc);
+                self.tilt_overlay = data.and_then(|value| {
+                    let values = value.get("quadrants")?.as_array()?;
+                    if values.len() != 4 {
+                        return None;
+                    }
+                    let quadrants: [f32; 4] = std::array::from_fn(|index| values[index].as_f64().unwrap_or(f64::NAN) as f32);
+                    let centre_fwhm = value.get("centre_fwhm")?.as_f64()? as f32;
+                    (quadrants.iter().all(|v| v.is_finite() && *v > 0.0) && centre_fwhm.is_finite() && centre_fwhm > 0.0)
+                        .then_some(TiltOverlay { quadrants, centre_fwhm })
+                });
+            }
+        }
+    }
+
+    /// Keep the window title and fit mode consistent after a command changed the image size.
+    pub(crate) fn after_geometry_change(&mut self, doc: u64) {
+        if let Some(w) = self.state.image_window_of(doc).and_then(|id| self.state.window_mut(id)) {
+            w.fit = true;
+        }
+    }
+
+    pub fn ui_action(&mut self, a: UiAction) -> Result<(), String> {
+        let doc = self.state.active_doc();
+        let need_doc = || doc.ok_or_else(|| "No Image: please select an image first".to_string());
+        match a {
+            UiAction::OpenFile | UiAction::SaveFile | UiAction::SetHome | UiAction::RunScript => {
+                let mode = match a {
+                    UiAction::OpenFile => BrowserMode::Open,
+                    UiAction::SaveFile => BrowserMode::Save,
+                    UiAction::SetHome => BrowserMode::Home,
+                    _ => BrowserMode::Script,
+                };
+                if mode == BrowserMode::Save {
+                    need_doc()?;
+                }
+                let name = match (mode, doc.and_then(|d| self.session.doc(d))) {
+                    (BrowserMode::Save, Some(d)) => d.title.clone(),
+                    _ => String::new(),
+                };
+                let title = match mode {
+                    BrowserMode::Open => "Open Image",
+                    BrowserMode::Save => "Save Image As",
+                    BrowserMode::Home => "Select Home Directory",
+                    BrowserMode::Script => "Run Script",
+                    // JsEdit/JsSave browsers are created by the script console itself.
+                    BrowserMode::JsEdit => "Load JavaScript",
+                    BrowserMode::JsSave => "Save JavaScript",
+                    BrowserMode::Pick => "Select File",
+                };
+                let dir = self.session.engine.cwd.display().to_string();
+                self.state.add_window(title, WindowKind::Browser { mode, dir, name }, [520.0, 460.0]);
+                Ok(())
+            }
+            UiAction::Undo => {
+                let d = need_doc()?;
+                let label = self.session.undo(d).map_err(|e| e.to_string())?;
+                self.session.log(LogLevel::Info, format!("Undo: {label}"));
+                self.after_geometry_change(d);
+                Ok(())
+            }
+            UiAction::Redo => {
+                let d = need_doc()?;
+                let label = self.session.redo(d).map_err(|e| e.to_string())?;
+                self.session.log(LogLevel::Info, format!("Redo: {label}"));
+                self.after_geometry_change(d);
+                Ok(())
+            }
+            UiAction::ZoomIn | UiAction::ZoomOut | UiAction::FitToScreen | UiAction::Zoom100 => {
+                let d = need_doc()?;
+                let id = self.state.image_window_of(d).ok_or("no image window")?;
+                let current = self.current_zoom(id);
+                if let Some(w) = self.state.window_mut(id) {
+                    match a {
+                        UiAction::ZoomIn => {
+                            w.zoom = (current * 1.25).min(64.0);
+                            w.fit = false;
+                        }
+                        UiAction::ZoomOut => {
+                            w.zoom = (current / 1.25).max(0.01);
+                            w.fit = false;
+                        }
+                        UiAction::FitToScreen => {
+                            w.fit = true;
+                            w.pan = [0.0, 0.0];
+                        }
+                        _ => {
+                            w.zoom = 1.0;
+                            w.fit = false;
+                        }
+                    }
+                }
+                Ok(())
+            }
+            UiAction::ExtractChannels => {
+                let d = need_doc()?;
+                let (title, img) = self.session.doc(d).map(|x| (x.title.clone(), x.image.clone())).ok_or("no document")?;
+                let stem = title.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or(title);
+                // One document per channel, whatever their number: a mono frame gives back its
+                // single layer, a frame with four or more gives one document each.
+                const SUFFIXES: [&str; 8] = ["R", "G", "B", "C", "M", "Y", "K", "L"];
+                for c in 0..img.channels() {
+                    let plane = astrot_ops::extract_channel(&img, c).map_err(|e| e.to_string())?;
+                    let suffix = SUFFIXES[c % SUFFIXES.len()];
+                    let id = self.session.add_image(format!("{stem}_{suffix}"), plane, None);
+                    self.show_doc(id);
+                }
+                self.session.log(LogLevel::Success, "Channels extracted.");
+                Ok(())
+            }
+            UiAction::CombineChannels => {
+                let monos: Vec<u64> = self.session.docs.iter().filter(|d| d.image.channels() == 1).map(|d| d.id).collect();
+                let pick = |i: usize| monos.get(i).copied();
+                self.state.add_window("Combine Channels", WindowKind::Combine { r: pick(0), g: pick(1), b: pick(2) }, [380.0, 220.0]);
+                Ok(())
+            }
+            UiAction::ShowHeader => {
+                // TStar's FITS Header Editor: the cards of the image and the Set/Delete row.
+                self.state.left_tab = Some(LeftTab::Header);
+                if self.state.active_doc().is_some() {
+                    let _ = self.open_tool("header_edit");
+                }
+                Ok(())
+            }
+            UiAction::ToggleWcsGrid => {
+                let doc = need_doc()?;
+                let has_wcs = self.session.doc(doc).and_then(|image| astrot_core::wcs::Wcs::from_meta(&image.image.meta)).is_some();
+                if !has_wcs {
+                    return Err("A plate-solved image is required to show the WCS grid".into());
+                }
+                self.wcs_grid_visible = !self.wcs_grid_visible;
+                self.session
+                    .log(LogLevel::Info, if self.wcs_grid_visible { "WCS grid and compass shown" } else { "WCS grid and compass hidden" });
+                Ok(())
+            }
+            UiAction::Snapshot => self.save_display_snapshot(need_doc()?),
+            UiAction::ClipboardSnapshot => self.copy_display_snapshot(need_doc()?),
+            UiAction::TileGrid | UiAction::TileVertical | UiAction::TileHorizontal => {
+                self.tile(a);
+                Ok(())
+            }
+            UiAction::BurnDisplay => {
+                // the engine bakes the stretch the view is showing and then turns the view stretch
+                // off, so this uses the target and the linked flag of the toolbar and leaves the
+                // image linear again (the default 24-bit table and sigma 3 of the reference).
+                need_doc()?;
+                let target = self.state.display.target_median;
+                let linked = self.state.display.linked;
+                let mut line = format!("bake_display_stretch -target={target}");
+                if linked {
+                    line.push_str(" -linked");
+                }
+                self.exec_console_line(&line)?;
+                self.state.display.mode = DisplayMode::Linear;
+                self.session.log(LogLevel::Info, "Display stretch baked into the image, view set to linear".to_string());
+                Ok(())
+            }
+            UiAction::Settings => {
+                self.open_settings_window();
+                Ok(())
+            }
+            UiAction::Stacking => {
+                let dir = self.session.engine.cwd.display().to_string();
+                self.state.add_window(
+                    "Image Stacking",
+                    WindowKind::Stacking(Box::new(crate::seqtools::StackingForm::new(dir))),
+                    [1000.0, 700.0],
+                );
+                Ok(())
+            }
+            UiAction::PlanetStacking => {
+                let dir = self.session.engine.cwd.display().to_string();
+                self.state.add_window(
+                    "Planet Stacking",
+                    WindowKind::PlanetStacking(Box::new(crate::seqtools::PlanetForm::new(dir))),
+                    [980.0, 660.0],
+                );
+                Ok(())
+            }
+            UiAction::Preprocessing => {
+                let dir = self.session.engine.cwd.display().to_string();
+                self.state.add_window(
+                    "Image Calibration",
+                    WindowKind::Preprocessing(Box::new(crate::seqtools::PrepForm::new(dir))),
+                    [800.0, 700.0],
+                );
+                Ok(())
+            }
+            UiAction::About => {
+                self.state.add_window("About AstroT", WindowKind::About, [450.0, 290.0]);
+                Ok(())
+            }
+            UiAction::Help => {
+                self.state.add_window("Help & Tutorial", WindowKind::Help, [800.0, 600.0]);
+                Ok(())
+            }
+            UiAction::PdfViewer => {
+                self.state.add_window("PDF Viewer", WindowKind::Pdf { path: String::new(), page: 0, scale: 1.0 }, [900.0, 700.0]);
+                Ok(())
+            }
+            UiAction::AllCommands => {
+                self.state.add_window("All Commands", WindowKind::Palette { filter: String::new() }, [620.0, 640.0]);
+                Ok(())
+            }
+            UiAction::Minigame => {
+                // TStar `MainWindow::openMinigame` (Ctrl+M easter egg): locate
+                // `minigame/index.html` next to TStar and open it with
+                // `QDesktopServices::openUrl`. AstroT bundles the three verbatim from TStar
+                // files (`assets/minigame/`) inside the binary, materialises them
+                // into the per-user data directory (so relative asset paths keep working
+                // exactly like TStar's on-disk copy) and opens the page in the system
+                // default browser.
+                let base = astrot_core::dirs::data_home()
+                    .ok_or_else(|| "Minigame: the data folder of the user is unknown (no home directory)".to_string())?
+                    .join("AstroT")
+                    .join("minigame");
+                materialize_minigame(&base)?;
+                let html = base.join("index.html");
+                // System browser, like QDesktopServices::openUrl: xdg-open (Linux),
+                // open (macOS), `cmd /c start` (Windows).
+                #[cfg(target_os = "windows")]
+                let spawned = std::process::Command::new("cmd").args(["/c", "start", "", &html.display().to_string()]).spawn();
+                #[cfg(target_os = "macos")]
+                let spawned = std::process::Command::new("open").arg(&html).spawn();
+                #[cfg(all(unix, not(target_os = "macos")))]
+                let spawned = std::process::Command::new("xdg-open").arg(&html).spawn();
+                match spawned {
+                    Ok(_) => {
+                        self.session.log(LogLevel::Success, format!("Minigame launched: {}", html.display()));
+                        Ok(())
+                    }
+                    Err(e) => Err(format!("Minigame: could not open the system browser: {e}")),
+                }
+            }
+            UiAction::CheckForUpdates => {
+                self.start_update_check(true);
+                if !self.state.windows.iter().any(|w| matches!(w.kind, WindowKind::Update)) {
+                    self.state.add_window("Update Available", WindowKind::Update, [520.0, 430.0]);
+                }
+                Ok(())
+            }
+            // The legacy entry of the reference (`UiAction::Welcome`) and the new one open the
+            // same window: one welcome screen, not two.
+            UiAction::WelcomeScreen | UiAction::Welcome => {
+                self.state.add_window("Welcome to AstroT", WindowKind::Welcome, [700.0, 520.0]);
+                Ok(())
+            }
+            // --- TStar dialogs wired as UiActions, each one opening its own tool ---
+            UiAction::Curves
+            | UiAction::CBE
+            | UiAction::Pcc
+            | UiAction::Spcc
+            | UiAction::PccDistribution
+            | UiAction::Deconvolution
+            | UiAction::Annotation
+            | UiAction::CorrectionBrush
+            | UiAction::WCSMosaic
+            | UiAction::RawEditor
+            | UiAction::AstroSpike
+            | UiAction::ColorProfile
+            | UiAction::BlinkComparator => {
+                // Each UiAction is a menu-level alias of one command: it opens the same tool
+                // window the menu entry of that command opens.
+                let tool = match a {
+                    UiAction::Curves => "curves",
+                    UiAction::Pcc => "pcc",
+                    UiAction::Spcc => "spcc",
+                    UiAction::Deconvolution => "rl",
+                    UiAction::Annotation => "annotate",
+                    UiAction::BlinkComparator => "blink_comparator",
+                    UiAction::CorrectionBrush => "correction_brush",
+                    UiAction::RawEditor => "raw_editor",
+                    UiAction::AstroSpike => "astrospike",
+                    UiAction::CBE => "cbe",
+                    UiAction::PccDistribution => "pcc_distribution",
+                    UiAction::WCSMosaic => "wcs_mosaic_builder",
+                    UiAction::ColorProfile => "icctool",
+                    _ => return Err(format!("{a:?} has no tool of its own")),
+                };
+                if self.session.engine.find(tool).is_none() {
+                    return Err(format!("{a:?}: the command `{tool}` is not registered"));
+                }
+                self.open_tool(tool).map(|_| ())
+            }
+            UiAction::StackingNew => {
+                // TStar "New Project..." opens NewProjectDialog (folder scaffold + .`project`.json).
+                self.open_tool("newproject").map(|_| ())
+            }
+            UiAction::StackingOpen => {
+                // TStar "Open Project..." loads the project and then opens the Stacking dialog
+                // (the dialog opens on Apply, see apply_tool).
+                self.open_tool("open_project").map(|_| ())
+            }
+            UiAction::ConvertRaw => {
+                // `convertraw` decodes the RAW frames of the folder, debayers them and writes an
+                // output container when asked for one (RAW-001).
+                self.open_tool("convertraw").map(|_| ())
+            }
+            UiAction::Registration => self.open_tool("register").map(|_| ()),
+        }
+    }
+
+    /// Crop and resample the display buffer to the visible image portion of the active MDI view,
+    /// then composite the catalogue, star, tilt and WCS layers that are visible in the MDI image.
+    fn crop_display_view(&self, doc: u64, rendered: crate::snapshot::Rgba) -> Result<crate::snapshot::Rgba, String> {
+        let window_id = self.state.image_window_of(doc).ok_or_else(|| "The active image has no visible window".to_string())?;
+        let window = self.state.window(window_id).ok_or_else(|| "The active image window is closed".to_string())?;
+        let image = self.session.doc(doc).ok_or_else(|| "The active image is closed".to_string())?;
+        let (full_w, full_h) = (image.image.width() as f32, image.image.height() as f32);
+        let (area_w, area_h) = if window.maximized {
+            let border = PALETTE.sub_border_width + 2.0;
+            (
+                (self.state.mdi_size[0] - 2.0 * border - PALETTE.sub_strip_width - 2.0).max(1.0),
+                (self.state.mdi_size[1] - 2.0 * border - PALETTE.title_bar_height - 2.0).max(1.0),
+            )
+        } else {
+            let area = crate::mdi::image_area_size(window);
+            ((area.x - 2.0).max(1.0), (area.y - 2.0).max(1.0))
+        };
+        let zoom = if window.fit { (area_w / full_w).min(area_h / full_h) } else { window.zoom };
+        if !zoom.is_finite() || zoom <= 0.0 {
+            return Err("The image view has an invalid zoom".into());
+        }
+        let left = (area_w - full_w * zoom) / 2.0 - window.pan[0] * zoom;
+        let top = (area_h - full_h * zoom) / 2.0 - window.pan[1] * zoom;
+        let (x0, x1) = ((-left / zoom).clamp(0.0, full_w), ((area_w - left) / zoom).clamp(0.0, full_w));
+        let (y0, y1) = ((-top / zoom).clamp(0.0, full_h), ((area_h - top) / zoom).clamp(0.0, full_h));
+        if x1 <= x0 || y1 <= y0 {
+            return Err("The image is outside the visible window".into());
+        }
+        let out_w = (((x1 - x0) * zoom).round().max(1.0).min(area_w.ceil()).min(MAX_VIEW_SIDE as f32)) as usize;
+        let out_h = (((y1 - y0) * zoom).round().max(1.0).min(area_h.ceil()).min(MAX_VIEW_SIDE as f32)) as usize;
+        let len = out_w.checked_mul(out_h).and_then(|n| n.checked_mul(4)).ok_or_else(|| "Snapshot dimensions overflow".to_string())?;
+        let mut data = vec![0_u8; len];
+        for y in 0..out_h {
+            let image_y = y0 + (y as f32 + 0.5) * (y1 - y0) / out_h as f32;
+            for x in 0..out_w {
+                let image_x = x0 + (x as f32 + 0.5) * (x1 - x0) / out_w as f32;
+                let pixel = sample_display_pixel(&rendered, image_x / full_w, image_y / full_h);
+                let i = (y * out_w + x) * 4;
+                data[i..i + 4].copy_from_slice(&pixel);
+            }
+        }
+        let mut snapshot = crate::snapshot::Rgba { width: out_w, height: out_h, data };
+        let scale_x = out_w as f32 / (x1 - x0);
+        let scale_y = out_h as f32 / (y1 - y0);
+        if self.star_overlay_doc == Some(doc) {
+            let marks: Vec<crate::snapshot::StarMark> = self
+                .star_overlays
+                .iter()
+                .map(|star| crate::snapshot::StarMark {
+                    center: ((star.x as f32 - x0) * scale_x, (star.y as f32 - y0) * scale_y),
+                    radius_x: (star.fwhmx * 2.0) as f32 * scale_x,
+                    radius_y: (star.fwhmy * 2.0) as f32 * scale_y,
+                    angle_deg: star.angle_deg as f32,
+                    saturated: star.saturated,
+                })
+                .collect();
+            crate::snapshot::draw_star_marks(&mut snapshot, &marks);
+        }
+        if self.wcs_grid_visible {
+            if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&image.image.meta) {
+                crate::snapshot::draw_wcs_grid_overlay(&mut snapshot, &wcs, image.image.width(), image.image.height(), (x0, y0, x1, y1), 1);
+            }
+        }
+        if self.annotation_doc == Some(doc) {
+            let scale = (scale_x + scale_y) * 0.5;
+            let wcs = astrot_core::wcs::Wcs::from_meta(&image.image.meta);
+            let marks: Vec<crate::snapshot::AnnotationMark> = self
+                .session
+                .engine
+                .annotations
+                .iter()
+                .filter_map(|annotation| {
+                    let (x, y) = annotation.position?;
+                    let px = (x as f32 - x0) * scale_x;
+                    let py = (y as f32 - y0) * scale_y;
+                    let radius = crate::snapshot::annotation_radius_px(annotation, wcs.as_ref()).map(|r| r * scale);
+                    let end = annotation.end_position.map(|(x, y)| ((x as f32 - x0) * scale_x, (y as f32 - y0) * scale_y));
+                    Some(crate::snapshot::AnnotationMark {
+                        x: px,
+                        y: py,
+                        label: annotation.name.clone(),
+                        radius,
+                        end,
+                        label_only: crate::snapshot::annotation_label_only(annotation, radius),
+                    })
+                })
+                .collect();
+            crate::snapshot::draw_annotation_marks(&mut snapshot, &marks);
+        }
+        if self.tilt_overlay_doc == Some(doc) {
+            if let Some(tilt) = self.tilt_overlay {
+                crate::snapshot::draw_tilt_overlay(
+                    &mut snapshot,
+                    image.image.width(),
+                    image.image.height(),
+                    (x0, y0, x1, y1),
+                    crate::snapshot::TiltMetrics { quadrants: tilt.quadrants, centre_fwhm: tilt.centre_fwhm },
+                );
+            }
+        }
+        if self.session.engine.disto {
+            if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&image.image.meta) {
+                crate::snapshot::draw_wcs_distortion_overlay(
+                    &mut snapshot,
+                    &wcs,
+                    image.image.width(),
+                    image.image.height(),
+                    (x0, y0, x1, y1),
+                );
+            }
+        }
+        Ok(snapshot)
+    }
+
+    fn render_display_snapshot(&mut self, doc: u64) -> Result<crate::snapshot::Rgba, String> {
+        let preview = self.preview_for(doc).map(|(_, image)| image);
+        let source = preview
+            .as_ref()
+            .or_else(|| self.session.doc(doc).map(|d| &d.image))
+            .ok_or_else(|| "No Image: please select an image first".to_string())?;
+        let options = DisplayOptions { max_width: MAX_VIEW_SIDE, max_height: MAX_VIEW_SIDE, ..self.state.display };
+        let mut rendered = astrot_stretch::display::render(source, &options);
+        if rendered.width == 0 || rendered.height == 0 {
+            return Err("The displayed image is empty".into());
+        }
+        if let Some(lut) = self.session.doc(doc).and_then(|d| d.preview_lut) {
+            apply_preview_lut(&mut rendered.rgba, &lut);
+        }
+        let displayed = crate::snapshot::Rgba { width: rendered.width, height: rendered.height, data: rendered.rgba };
+        self.crop_display_view(doc, displayed)
+    }
+
+    fn save_display_snapshot(&mut self, doc: u64) -> Result<(), String> {
+        let snapshot = self.render_display_snapshot(doc)?;
+        let png = snapshot.to_png()?;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos();
+        let path = self.session.engine.cwd.join(format!("AstroT-Snapshot-{stamp}.png"));
+        std::fs::write(&path, png).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.session.log(LogLevel::Success, format!("Display snapshot saved to {}", path.display()));
+        Ok(())
+    }
+
+    fn copy_display_snapshot(&mut self, doc: u64) -> Result<(), String> {
+        let snapshot = self.render_display_snapshot(doc)?;
+        self.pending_clipboard_image = Some(egui::ColorImage::from_rgba_unmultiplied([snapshot.width, snapshot.height], &snapshot.data));
+        self.session.log(LogLevel::Info, "Display snapshot copy request queued for the clipboard backend.");
+        Ok(())
+    }
+
+    fn tile(&mut self, a: UiAction) {
+        let ids = self.state.image_windows();
+        let n = ids.len();
+        if n == 0 {
+            return;
+        }
+        let [aw, ah] = self.state.mdi_size;
+        let (cols, rows) = match a {
+            UiAction::TileVertical => (n, 1),
+            UiAction::TileHorizontal => (1, n),
+            _ => {
+                let c = (n as f32).sqrt().ceil() as usize;
+                (c, n.div_ceil(c))
+            }
+        };
+        let (cw, ch) = (aw / cols as f32, ah / rows as f32);
+        for (i, id) in ids.into_iter().enumerate() {
+            if let Some(w) = self.state.window_mut(id) {
+                let (cx, cy) = ((i % cols) as f32, (i / cols) as f32);
+                w.rect = [cx * cw, cy * ch, cw, ch];
+                w.fit = true;
+                w.maximized = false;
+                w.shaded = false;
+            }
+        }
+    }
+
+    fn run_pending(&mut self) {
+        let pending = std::mem::take(&mut self.pending);
+        for p in pending {
+            let r = self.run_one(p);
+            if let Err(e) = r {
+                self.state.status = e;
+            }
+        }
+    }
+
+    pub(crate) fn run_one(&mut self, p: Pending) -> Result<(), String> {
+        match p {
+            Pending::Ui(a) => self.ui_action(a),
+            Pending::Menu(item) => self.invoke_menu(item),
+            Pending::OpenTool(c) => self.open_tool(&c).map(|_| ()),
+            Pending::Run(c) => self.run_on_active(&c, &Value::Object(Default::default())),
+            Pending::ApplyTool(id) => self.apply_tool(id),
+            Pending::ResetTool(id) => {
+                self.reset_tool(id);
+                Ok(())
+            }
+            Pending::CloseWindow(id) => {
+                self.close_window(id);
+                Ok(())
+            }
+            Pending::ExecLine(line) => self.exec_console_line(&line),
+            Pending::OpenPath(path) => self.open_path(&path).map(|_| ()),
+            Pending::SavePath(doc, path, sample, burn) => {
+                self.session.save_with_options(doc, std::path::Path::new(&path), sample, burn).map_err(|e| e.to_string())
+            }
+            Pending::SetHome(dir) => {
+                let r = self.session.engine.exec_line(&format!("cd \"{dir}\"")).map(|_| ()).map_err(|e| e.to_string());
+                if r.is_ok() {
+                    self.session.log(LogLevel::Success, format!("Home Directory changed to: {dir}"));
+                }
+                r
+            }
+            Pending::RunScriptFile(path) => self.run_script_file(&path),
+            Pending::CombineRun(id) => self.combine_run(id),
+            Pending::GenMaskPreview(id) => self.gen_mask_preview(id),
+            Pending::SaveMaskName { window, doc, name } => {
+                if !name.is_empty()
+                    && let Some(d) = self.session.doc(doc)
+                    && let Some(mask) = d.mask.clone()
+                {
+                    let (w, h) = (d.image.width(), d.image.height());
+                    self.session.engine.masks.insert(name.clone(), (mask, w, h));
+                    self.session.log(LogLevel::Info, format!("Mask saved as '{name}'."));
+                }
+                self.close_window(window);
+                Ok(())
+            }
+            Pending::JumpHistory { doc, steps } => {
+                for _ in 0..steps {
+                    match self.session.undo(doc) {
+                        Ok(_) => {}
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
+                self.after_geometry_change(doc);
+                Ok(())
+            }
+            Pending::RedoHistory { doc, steps } => {
+                for _ in 0..steps {
+                    match self.session.redo(doc) {
+                        Ok(_) => {}
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
+                self.after_geometry_change(doc);
+                Ok(())
+            }
+            Pending::PickToolFile { window, key } => {
+                // Start the browser where the row already points, otherwise in the session folder.
+                let current = self
+                    .state
+                    .window(window)
+                    .and_then(|w| match &w.kind {
+                        WindowKind::Tool { values, .. } => values.get(&key).and_then(Value::as_str).map(str::to_string),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let start = std::path::Path::new(&current);
+                let dir = if current.is_empty() {
+                    self.session.engine.cwd.display().to_string()
+                } else if start.is_dir() {
+                    start.display().to_string()
+                } else {
+                    start.parent().map(|p| p.display().to_string()).unwrap_or_else(|| self.session.engine.cwd.display().to_string())
+                };
+                let name = start.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                self.state.pick_target = Some((window, key));
+                self.state.add_window("Select File", WindowKind::Browser { mode: BrowserMode::Pick, dir, name }, [520.0, 420.0]);
+                Ok(())
+            }
+            Pending::ToolFilePicked { browser, window, key, path } => {
+                if let Some(w) = self.state.window_mut(window)
+                    && let WindowKind::Tool { values, .. } = &mut w.kind
+                {
+                    // A row of the composition layers addresses its file as `layers.<index>.file`.
+                    if let Some(rest) = key.strip_prefix("layers.") {
+                        let mut it = rest.splitn(2, '.');
+                        let index: usize = it.next().and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
+                        let field = it.next().unwrap_or("file").to_string();
+                        if let Some(o) = values
+                            .get_mut("layers")
+                            .and_then(Value::as_array_mut)
+                            .and_then(|a| a.get_mut(index))
+                            .and_then(Value::as_object_mut)
+                        {
+                            o.insert(field, Value::String(path));
+                        }
+                    } else if let Some(map) = values.as_object_mut() {
+                        map.insert(key, Value::String(path));
+                    }
+                }
+                self.close_window(browser);
+                Ok(())
+            }
+            Pending::ClearConsole => {
+                self.session.log.clear();
+                self.session.log(LogLevel::Action, "Console log cleared by the user.");
+                Ok(())
+            }
+            Pending::ApplySettings { id, draft } => {
+                self.apply_settings(id, *draft);
+                Ok(())
+            }
+        }
+    }
+
+    pub fn close_window(&mut self, id: u64) {
+        // A Live Mask Preview is a child of its Create Mask window: it dies with it.
+        let orphan_previews: Vec<u64> = self
+            .state
+            .windows
+            .iter()
+            .filter_map(|w| match w.kind {
+                crate::state::WindowKind::MaskPreview { source, .. } if source == id => Some(w.id),
+                _ => None,
+            })
+            .collect();
+        for pid in orphan_previews {
+            self.mask_canvases.drop_window(pid);
+            self.state.close_window(pid);
+            self.textures.remove(&pid);
+        }
+        self.mask_canvases.drop_window(id);
+        self.sample_canvases.drop_window(id);
+        self.spike_canvases.drop_window(id);
+        self.defect_canvases.drop_window(id);
+        self.peeker_panels.drop_window(id);
+        self.drop_dark_mask(id);
+        let doc = self.state.window(id).and_then(|w| if let WindowKind::Image { doc } = w.kind { Some(doc) } else { None });
+        self.state.close_window(id);
+        self.textures.remove(&id);
+        self.preview_cache.remove(&id);
+        self.preview_debounce.remove(&id);
+        if let Some(doc) = doc {
+            if self.state.image_window_of(doc).is_none() {
+                self.session.close(doc);
+            }
+        }
+    }
+
+    /// Per-frame pump for the script console (`JSRuntime`/`ScriptConsoleWidget` port):
+    /// publish the open views to the JS worker and answer its host calls.  TStar answers
+    /// these in the GUI thread through queued signal/slot delivery; the egui equivalent
+    /// is a drain of the inbox every frame, with every request answered inline.
+    fn js_runtime_pump(&mut self, ctx: &egui::Context) {
+        // Keep repainting while a scripted dialog is open.
+        if self.js_dialog.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        self.js_rt.poll_done();
+        {
+            let views: Vec<crate::jsconsole::JsViewInfo> = self
+                .session
+                .docs
+                .iter()
+                .map(|d| crate::jsconsole::JsViewInfo {
+                    id: d.id as i64,
+                    title: d.title.clone(),
+                    width: d.image.width() as u32,
+                    height: d.image.height() as u32,
+                    channels: d.image.channels() as u32,
+                    file_path: d.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+                    object_name: d.image.meta.get_str("OBJECT").unwrap_or_default().to_string(),
+                })
+                .collect();
+            let active = self.state.active_doc().unwrap_or(0) as i64;
+            self.js_rt.ui.publish_views(views, active);
+        }
+        let mut pending_calls = Vec::new();
+        while let Ok(req) = self.js_rt.ui.rx.try_recv() {
+            pending_calls.push(req);
+        }
+        for (call, reply) in pending_calls {
+            self.js_host_call(call, reply);
+        }
+        // Finish banner, exactly once per run (`onScriptFinished`): keep the status
+        // lines in the output log even when the panel is hidden.
+        if self.js_last_state == crate::jsconsole::ScriptState::Running && !self.js_rt.is_running() {
+            let (kind, msg) = match self.js_rt.state {
+                crate::jsconsole::ScriptState::Completed => {
+                    (Some(crate::jsconsole::LineKind::Info), format!("Script finished successfully. [{}]", crate::jsconsole::hms_now()))
+                }
+                crate::jsconsole::ScriptState::Cancelled => {
+                    (Some(crate::jsconsole::LineKind::Warn), format!("Script stopped. [{}]", crate::jsconsole::hms_now()))
+                }
+                crate::jsconsole::ScriptState::Failed => (None, String::new()), // error text already logged
+                _ => (None, String::new()),
+            };
+            if let Some(kind) = kind {
+                self.js_push(kind, msg);
+            }
+        }
+        self.js_last_state = self.js_rt.state;
+        if self.js_rt.is_running() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
+    }
+
+    /// Answer one script-console host request (`HostCall` -> `HostReply`), using the same
+    /// session primitives the SSF console uses so `executeOn(view.image)` lands on the
+    /// same engine path as a hand-typed command.
+    fn js_host_call(&mut self, call: crate::jsconsole::HostCall, reply: std::sync::mpsc::Sender<crate::jsconsole::HostReply>) {
+        use crate::jsconsole::{HostCall as C, HostReply as R};
+        let respond = |r: R| {
+            let _ = reply.send(r);
+        };
+        match call {
+            C::Open { path } => match self.session.open(std::path::Path::new(&path)) {
+                Ok(id) => {
+                    self.show_doc(id);
+                    respond(R::ViewId(id as i64));
+                }
+                Err(e) => respond(R::Error(e.to_string())),
+            },
+            C::Refresh { id } => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                if let Some(did) = did {
+                    if self.session.doc(did).is_some() {
+                        self.textures.remove(&did);
+                        self.state.active = Some(did);
+                    }
+                }
+                respond(R::Unit);
+            }
+            C::Log { ty, msg } => {
+                let level = match ty {
+                    1 => LogLevel::Success,
+                    2 => LogLevel::Warning,
+                    3 => LogLevel::Error,
+                    _ => LogLevel::Info,
+                };
+                self.session.log(level, msg);
+                respond(R::Unit);
+            }
+            C::Sleep { ms } => {
+                std::thread::sleep(std::time::Duration::from_millis(ms.min(60000)));
+                respond(R::Unit);
+            }
+            C::Exec { id, cmd } => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                match self.session.exec_line(did, &cmd) {
+                    Ok((_out_doc, out)) => {
+                        for m in &out.messages {
+                            self.session.log(LogLevel::Info, m.clone());
+                        }
+                        if let Some(od) = _out_doc {
+                            self.update_display_overlays(od, cmd.split_whitespace().next().unwrap_or(""), false, out.data.as_ref());
+                            self.show_doc(od);
+                        }
+                        respond(R::Text(out.messages.join(
+                            "
+",
+                        )));
+                    }
+                    Err(e) => respond(R::Error(e.to_string())),
+                }
+            }
+            // ---- Application facade and image invokables (session round-trips) ----
+            C::Undo { id } | C::Redo { id } => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                let result = match (did, &call) {
+                    (Some(d), C::Undo { .. }) => self.session.undo(d),
+                    (Some(d), C::Redo { .. }) => self.session.redo(d),
+                    _ => Err(astrot_core::Error::NoImage),
+                };
+                match result {
+                    Ok(label) => {
+                        if let Some(d) = did {
+                            // Undo/redo changes pixels: drop cached textures immediately,
+                            // as if a process had run.
+                            self.textures.remove(&d);
+                        }
+                        respond(R::Text(label));
+                    }
+                    Err(e) => respond(R::Error(e.to_string())),
+                }
+            }
+            C::PixelGet { id, x, y, c } => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                let v = did.and_then(|d| self.session.doc(d)).and_then(|d| d.image.get(x as usize, y as usize, c as usize));
+                match v {
+                    Some(p) => respond(R::Number(f64::from(p))),
+                    None => respond(R::Error("no image or pixel out of range".into())),
+                }
+            }
+            C::PixelSet { id, x, y, c, v } => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                match did {
+                    Some(d) => match self.session.set_pixel(d, x as usize, y as usize, c as usize, v as f32) {
+                        Ok(true) => respond(R::Unit),
+                        Ok(false) => respond(R::Error("pixel out of range".into())),
+                        Err(e) => respond(R::Error(e.to_string())),
+                    },
+                    None => respond(R::Error("no image".into())),
+                }
+            }
+            C::Stats { id } => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                match did.and_then(|d| self.session.doc(d)) {
+                    Some(d) => respond(R::Json(crate::jsconsole::image_stats_json(&d.image))),
+                    None => respond(R::Error("no image".into())),
+                }
+            }
+            C::Histogram { id, bins } => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                match did.and_then(|d| self.session.doc(d)) {
+                    Some(d) => respond(R::Json(crate::jsconsole::image_histogram_json(&d.image, bins as usize))),
+                    None => respond(R::Error("no image".into())),
+                }
+            }
+            C::HeaderValue { id, key } => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                match did.and_then(|d| self.session.doc(d)) {
+                    Some(d) => {
+                        let text = d
+                            .image
+                            .meta
+                            .card(&key)
+                            .map(|c| {
+                                let v = &c.value;
+                                if let Some(x) = v.as_f64() {
+                                    if x.fract() == 0.0 { format!("{x:.0}") } else { format!("{x}") }
+                                } else if let Some(x) = v.as_i64() {
+                                    x.to_string()
+                                } else {
+                                    v.as_str().unwrap_or("").to_string()
+                                }
+                            })
+                            .unwrap_or_default();
+                        respond(R::Text(text));
+                    }
+                    None => respond(R::Error("no image".into())),
+                }
+            }
+            C::Pixels { id } => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                match did.and_then(|d| self.session.doc(d)) {
+                    Some(d) => {
+                        let meta = serde_json::json!({
+                            "filePath": d.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+                            "objectName": d.image.meta.get_str("OBJECT").unwrap_or_default(),
+                            "channels": d.image.channels(),
+                        })
+                        .to_string();
+                        respond(R::Pixels(
+                            d.image.width() as u32,
+                            d.image.height() as u32,
+                            d.image.channels() as u32,
+                            d.image.data().to_vec(),
+                            meta,
+                        ));
+                    }
+                    None => respond(R::Error("no image".into())),
+                }
+            }
+            C::Meta { id } => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                match did.and_then(|d| self.session.doc(d)) {
+                    Some(d) => {
+                        let meta = serde_json::json!({
+                            "width": d.image.width(),
+                            "height": d.image.height(),
+                            "channels": d.image.channels(),
+                            "isValid": true,
+                            "filePath": d.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+                            "objectName": d.image.meta.get_str("OBJECT").unwrap_or_default(),
+                        })
+                        .to_string();
+                        respond(R::Json(meta));
+                    }
+                    None => respond(R::Json(
+                        "{\"width\":0,\"height\":0,\"channels\":0,\"isValid\":false,\"filePath\":\"\",\"objectName\":\"\"}".into(),
+                    )),
+                }
+            }
+            C::SetBuffer { id, w, h, c, data } => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                match did {
+                    Some(d) => respond(match self.session.set_buffer(d, w as usize, h as usize, c as usize, data) {
+                        Ok(()) => {
+                            self.textures.remove(&d);
+                            R::Unit
+                        }
+                        Err(e) => R::Error(e.to_string()),
+                    }),
+                    None => respond(R::Error("no image".into())),
+                }
+            }
+            C::Save { id, path } => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                match did {
+                    Some(d) => respond(match self.session.save(d, std::path::Path::new(&path)) {
+                        Ok(()) => R::Unit,
+                        Err(e) => R::Error(e.to_string()),
+                    }),
+                    None => respond(R::Error("no image".into())),
+                }
+            }
+            C::Load { id, path } => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                match did {
+                    Some(d) => respond(match self.session.load_into(d, std::path::Path::new(&path)) {
+                        Ok(()) => {
+                            self.textures.remove(&d);
+                            R::Unit
+                        }
+                        Err(e) => R::Error(e.to_string()),
+                    }),
+                    None => respond(R::Error("no image".into())),
+                }
+            }
+            C::PushUndo { id, label } => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                match did {
+                    Some(d) => respond(match self.session.push_undo(d, &label) {
+                        Ok(()) => R::Unit,
+                        Err(e) => R::Error(e.to_string()),
+                    }),
+                    None => respond(R::Error("no image".into())),
+                }
+            }
+            C::SetPreviewLut { id, luts } => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                match did {
+                    Some(d) => respond(match self.session.set_preview_lut(d, Some(luts)) {
+                        Ok(()) => {
+                            self.textures.remove(&d);
+                            R::Unit
+                        }
+                        Err(e) => R::Error(e.to_string()),
+                    }),
+                    None => respond(R::Error("no image".into())),
+                }
+            }
+            C::ClearPreviewLut { id } => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                match did {
+                    Some(d) => respond(match self.session.set_preview_lut(d, None) {
+                        Ok(()) => {
+                            self.textures.remove(&d);
+                            R::Unit
+                        }
+                        Err(e) => R::Error(e.to_string()),
+                    }),
+                    None => respond(R::Error("no image".into())),
+                }
+            }
+            // ---- Scripted dialogs (TStar JSDialog) ----
+            C::DialogRun { json } => {
+                self.js_dialog = Some(crate::jsconsole::JsDialogState::from_run(&json));
+                respond(R::Unit);
+            }
+            C::DialogPoll {} => match self.js_dialog.as_mut() {
+                Some(d) => {
+                    let out = d.poll_json();
+                    if d.closed.is_some() {
+                        self.js_dialog = None;
+                    }
+                    respond(R::Json(out));
+                }
+                None => respond(R::Json("{\"events\":[],\"closed\":0}".into())),
+            },
+            C::DialogClose { result } => {
+                if let Some(d) = self.js_dialog.as_mut() {
+                    if d.closed.is_none() {
+                        d.closed = Some(result);
+                    }
+                }
+                respond(R::Unit);
+            }
+        }
+    }
+}
+
+/// TStar `ImageViewer::setPreviewLUT`: map displayed RGB through the per-window
+/// 256-entry LUT (after the display stretch, before texture upload).
+pub(crate) fn apply_preview_lut(rgba: &mut [u8], lut: &[[u8; 256]; 3]) {
+    for px in rgba.chunks_exact_mut(4) {
+        px[0] = lut[0][px[0] as usize];
+        px[1] = lut[1][px[1] as usize];
+        px[2] = lut[2][px[2] as usize];
+    }
+}
+
+impl AstroTApp {
+    /// Run a console/script line on the active document.
+    pub fn exec_console_line(&mut self, line: &str) -> Result<(), String> {
+        self.session.log(LogLevel::Action, format!("> {line}"));
+        let active = self.state.active_doc();
+        let mut words = line.split_whitespace();
+        let command = words.next().unwrap_or("");
+        let is_show = command.eq_ignore_ascii_case("show");
+        let is_tilt_clear =
+            command.eq_ignore_ascii_case("tilt") && words.next().is_some_and(|argument| argument.eq_ignore_ascii_case("clear"));
+        match self.session.exec_line(active, line) {
+            Ok((doc, out)) => {
+                if is_show {
+                    self.annotation_doc = doc;
+                }
+                if let Some(doc) = doc {
+                    self.update_display_overlays(doc, command, is_tilt_clear, out.data.as_ref());
+                }
+                for m in out.messages {
+                    self.session.log(LogLevel::Info, m);
+                }
+                if let Some(d) = doc {
+                    if self.state.image_window_of(d).is_none() {
+                        self.show_doc(d);
+                    } else {
+                        self.after_geometry_change(d);
+                    }
+                }
+                Ok(())
+            }
+            Err(e) => {
+                self.session.log(LogLevel::Error, e.to_string());
+                Err(e.to_string())
+            }
+        }
+    }
+
+    fn run_script_file(&mut self, path: &str) -> Result<(), String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        self.session.log(LogLevel::Action, format!("Running script: {path}"));
+        let lines = astrot_engine::parse_script(&text).map_err(|e| e.to_string())?;
+        for l in lines {
+            let line = l.words.iter().map(|w| if w.contains(' ') { format!("\"{w}\"") } else { w.clone() }).collect::<Vec<_>>().join(" ");
+            if let Err(e) = self.exec_console_line(&line) {
+                self.session.log(LogLevel::Error, format!("Script stopped at line {}: {e}", l.number));
+                return Err(e);
+            }
+        }
+        self.session.log(LogLevel::Success, "Script finished.");
+        Ok(())
+    }
+
+    fn combine_run(&mut self, id: u64) -> Result<(), String> {
+        let Some(WindowKind::Combine { r: Some(r), g: Some(g), b: Some(b) }) = self.state.window(id).map(|w| w.kind.clone()) else {
+            return Err("select the three channels".into());
+        };
+        let get = |d: u64| self.session.doc(d).map(|x| x.image.clone()).ok_or_else(|| format!("document {d} is closed"));
+        let (ri, gi, bi) = (get(r)?, get(g)?, get(b)?);
+        let rgb = astrot_ops::merge_channels(&[&ri, &gi, &bi]).map_err(|e| e.to_string())?;
+        let doc = self.session.add_image("RGB_combined", rgb, None);
+        self.show_doc(doc);
+        self.session.log(LogLevel::Success, "Channels combined.");
+        self.close_window(id);
+        Ok(())
+    }
+
+    /// Effective zoom of an image window (fit zoom when in fit mode).
+    pub(crate) fn current_zoom(&self, id: u64) -> f32 {
+        let Some(w) = self.state.window(id) else { return 1.0 };
+        if !w.fit {
+            return w.zoom;
+        }
+        let WindowKind::Image { doc } = w.kind else { return w.zoom };
+        let Some(d) = self.session.doc(doc) else { return w.zoom };
+        let area = crate::mdi::image_area_size(w);
+        (area.x / d.image.width().max(1) as f32).min(area.y / d.image.height().max(1) as f32)
+    }
+}
+
+fn sample_display_pixel(image: &crate::snapshot::Rgba, u: f32, v: f32) -> [u8; 4] {
+    if image.width == 0 || image.height == 0 {
+        return [0, 0, 0, 255];
+    }
+    let fx = (u * image.width as f32 - 0.5).clamp(0.0, image.width as f32 - 1.0);
+    let fy = (v * image.height as f32 - 0.5).clamp(0.0, image.height as f32 - 1.0);
+    let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
+    let (x1, y1) = ((x0 + 1).min(image.width - 1), (y0 + 1).min(image.height - 1));
+    let (ax, ay) = (fx - x0 as f32, fy - y0 as f32);
+    let p00 = image.pixel(x0, y0).unwrap_or([0, 0, 0, 255]);
+    let p10 = image.pixel(x1, y0).unwrap_or([0, 0, 0, 255]);
+    let p01 = image.pixel(x0, y1).unwrap_or([0, 0, 0, 255]);
+    let p11 = image.pixel(x1, y1).unwrap_or([0, 0, 0, 255]);
+    let mut out = [0_u8; 4];
+    for c in 0..4 {
+        let top = f32::from(p00[c]) + (f32::from(p10[c]) - f32::from(p00[c])) * ax;
+        let bottom = f32::from(p01[c]) + (f32::from(p11[c]) - f32::from(p01[c])) * ax;
+        out[c] = (top + (bottom - top) * ay).round().clamp(0.0, 255.0) as u8;
+    }
+    out
+}
+
+/// Directory scanned by the Script Browser. The user-configured extra scripts directory (the
+/// Settings "Extra scripts directory", the engine user script folders) wins; then TStar script
+/// folder list: `[cwd]/scripts`, `[cwd]/TStar`, `[cwd]/JS-Scripts`, else the working directory.
+fn choose_script_dir(cwd: &std::path::Path, extra: &str) -> std::path::PathBuf {
+    let custom = std::path::PathBuf::from(extra);
+    if !extra.trim().is_empty() && custom.is_dir() {
+        return custom;
+    }
+    for name in ["scripts", "AstroT", "JS-Scripts"] {
+        let cand = cwd.join(name);
+        if cand.is_dir() {
+            return cand;
+        }
+    }
+    cwd.to_path_buf()
+}
+
+/// List the script files of a directory as `(display path, runnable)`: `.ssf` and `.tss` text
+/// scripts run in the console; `.js` TStar JavaScript files are listed but not runnable.
+fn scan_script_dir(dir: &std::path::Path) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            match ext.as_str() {
+                "ssf" | "tss" => out.push((path.display().to_string(), true)),
+                "js" => out.push((path.display().to_string(), false)),
+                _ => {}
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The three verbatim TStar minigame files bundled inside the binary
+/// (`assets/minigame/`, copied from TStar `src/minigame/`).
+pub(crate) const MINIGAME_FILES: [(&str, &[u8]); 3] = [
+    ("index.html", include_bytes!("../../../assets/minigame/index.html")),
+    ("game.js", include_bytes!("../../../assets/minigame/game.js")),
+    ("style.css", include_bytes!("../../../assets/minigame/style.css")),
+];
+
+/// Writes the bundled minigame files into `base`, refreshing only the ones whose content
+/// changed, like TStar's on-disk `minigame/` directory next to the executable.
+pub(crate) fn materialize_minigame(base: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(base).map_err(|e| format!("Minigame: cannot create {}: {e}", base.display()))?;
+    for (name, bytes) in MINIGAME_FILES {
+        let path = base.join(name);
+        if std::fs::read(&path).ok().as_deref() != Some(bytes) {
+            std::fs::write(&path, bytes).map_err(|e| format!("Minigame: cannot write {}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::unreachable)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minigame_files_are_bundled_and_materialized() {
+        // The three TStar minigame sources are embedded verbatim (Ctrl+M easter egg).
+        let html = MINIGAME_FILES.iter().find(|(n, _)| *n == "index.html").unwrap().1;
+        let js = MINIGAME_FILES.iter().find(|(n, _)| *n == "game.js").unwrap().1;
+        let css = MINIGAME_FILES.iter().find(|(n, _)| *n == "style.css").unwrap().1;
+        assert!(std::str::from_utf8(html).unwrap().contains("<canvas") || std::str::from_utf8(html).unwrap().contains("game.js"));
+        assert!(!js.is_empty() && !css.is_empty());
+        let dir = std::env::temp_dir().join(format!("astrot-minigame-test-{}", std::process::id()));
+        materialize_minigame(&dir).unwrap();
+        for (name, bytes) in MINIGAME_FILES {
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), bytes, "{name} is materialized verbatim");
+        }
+        // Idempotent: a second run rewrites nothing and still succeeds.
+        materialize_minigame(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn debayer_menu_opens_the_tstar_edge_aware_dialog_by_default() {
+        let mut app = AstroTApp::new().without_splash();
+        let image = astrot_core::Image::from_planar(8, 6, 1, vec![0.25; 48]).unwrap();
+        let doc = app.session.add_image("debayer_menu_test.fit", image, None);
+        app.show_doc(doc);
+        let item = menus::find("Process/Channel Operations/Debayer").expect("Debayer is in the menu");
+        app.invoke_menu(item).expect("the menu opens the Debayer tool");
+        let values = app
+            .state
+            .windows
+            .iter()
+            .find_map(|window| match &window.kind {
+                WindowKind::Tool { command, target: Some(target), values, .. } if command == "debayer" && *target == doc => Some(values),
+                _ => None,
+            })
+            .expect("the tool is attached to the active image");
+        assert_eq!(values["pattern"], "auto");
+        assert_eq!(values["method"], "edge", "the first interpolation method is Edge-aware");
+    }
+
+    /// A menu entry whose command takes no options is an action: it runs on the active image and
+    /// opens no window with an empty form. The ten parameterless tools of the menus are all like
+    /// that, and the reference runs them at once.
+    #[test]
+    fn a_tool_without_parameters_runs_instead_of_opening_an_empty_form() {
+        let mut app = AstroTApp::new().without_splash();
+        let image = astrot_core::Image::from_planar(4, 3, 1, vec![0.1; 12]).unwrap();
+        let doc = app.session.add_image("rotation_tool_test.fit", image, None);
+        app.show_doc(doc);
+        let before = app.state.windows.len();
+        let opened = app.open_tool("imageinfo").expect("the parameterless tool runs");
+        assert_eq!(opened, doc);
+        assert_eq!(app.state.windows.len(), before, "no empty tool window is opened");
+        let d = app.session.doc(doc).expect("the document");
+        assert_eq!((d.image.width(), d.image.height()), (4, 3), "the frame is untouched");
+        // The same entry from the menu, which goes through the same call.
+        let item = menus::find("Process/Utilities/Image Information").expect("the menu entry");
+        app.invoke_menu(item).expect("the menu entry runs too");
+        assert_eq!(app.state.windows.len(), before);
+    }
+
+    #[test]
+    fn debayer_menu_applies_the_selected_tstar_bilinear_kernel() {
+        let (w, h) = (8usize, 6usize);
+        let raw: Vec<f32> = (0..w * h).map(|i| ((i * 17 % 101) as f32) / 100.0).collect();
+        let image = astrot_core::Image::from_planar(w, h, 1, raw.clone()).unwrap();
+        let mut app = AstroTApp::new().without_splash();
+        let doc = app.session.add_image("debayer_bilinear_test.fit", image, None);
+        app.show_doc(doc);
+        let item = menus::find("Process/Channel Operations/Debayer").expect("Debayer is in the menu");
+        app.invoke_menu(item).expect("the menu opens the Debayer tool");
+        let tool_id = app
+            .state
+            .windows
+            .iter()
+            .find_map(|window| match &window.kind {
+                WindowKind::Tool { command, target: Some(target), .. } if command == "debayer" && *target == doc => Some(window.id),
+                _ => None,
+            })
+            .expect("the tool is attached to the active image");
+        if let WindowKind::Tool { values, .. } = &mut app.state.window_mut(tool_id).unwrap().kind {
+            values["method"] = serde_json::json!("bilinear");
+            values["pattern"] = serde_json::json!("GRBG");
+        }
+        app.apply_tool(tool_id).expect("Apply runs the selected Bilinear method");
+        let output = &app.session.doc(doc).unwrap().image;
+        let mut expected_engine = astrot_engine::Engine::new();
+        expected_engine.image = Some(astrot_core::Image::from_planar(w, h, 1, raw).unwrap());
+        expected_engine.exec_json("debayer", &serde_json::json!({"sequence": null, "pattern": "GRBG", "method": "bilinear"})).unwrap();
+        let expected = expected_engine.image.unwrap();
+        assert_eq!(output.data(), expected.data());
+        assert!(output.meta.plan_float, "the output remains float-backed");
+        assert_eq!(app.session.doc(doc).unwrap().undo.len(), 1);
+        assert!(app.state.window(tool_id).is_none(), "successful Apply closes the dialog");
+    }
+
+    #[test]
+    fn tstar_debayer_integer_input_stays_float_through_default_save() {
+        use astrot_core::{CardValue, SampleFormat};
+
+        let dir = std::env::temp_dir().join(format!("astrot_debayer_float_save_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (w, h) = (8usize, 6usize);
+        let scale = 1.0f32 / 65_535.0f32;
+        let raw: Vec<f32> = (0..w * h).map(|i| ((i * 7919 % 65_536) as f32) * scale).collect();
+        let mut source = astrot_core::Image::from_planar(w, h, 1, raw).unwrap();
+        source.meta.source_format = Some(SampleFormat::U16);
+        source.meta.set("BAYERPAT", CardValue::Str("GRBG".into()), "");
+        astrot_io::save(dir.join("in.fit"), &source, &astrot_io::SaveOptions { sample: SampleFormat::U16, ..Default::default() }).unwrap();
+
+        let mut app = AstroTApp::new().without_splash();
+        app.session.engine.cwd = dir.clone();
+        let doc = app.session.open(std::path::Path::new("in.fit")).unwrap();
+        app.show_doc(doc);
+        let item = menus::find("Process/Channel Operations/Debayer").expect("Debayer is in the menu");
+        app.invoke_menu(item).expect("the menu opens the Debayer tool");
+        let tool_id = app
+            .state
+            .windows
+            .iter()
+            .find_map(|window| match &window.kind {
+                WindowKind::Tool { command, target: Some(target), .. } if command == "debayer" && *target == doc => Some(window.id),
+                _ => None,
+            })
+            .expect("the tool is attached to the opened U16 image");
+        if let WindowKind::Tool { values, .. } = &mut app.state.window_mut(tool_id).unwrap().kind {
+            values["pattern"] = serde_json::json!("GRBG");
+            values["method"] = serde_json::json!("edge");
+        }
+        app.apply_tool(tool_id).expect("Apply runs Edge-aware on normalized input");
+        let result = app.session.doc(doc).unwrap().image.clone();
+        assert_eq!(result.meta.source_format, Some(SampleFormat::U16));
+        assert!(result.meta.plan_float, "the in-memory demosaic result stays float-backed");
+        app.session.save(doc, std::path::Path::new("out.fit")).unwrap();
+        let saved = astrot_io::load(dir.join("out.fit")).unwrap();
+        assert_eq!(saved.meta.source_format, Some(SampleFormat::F32), "the default save preserves the float output");
+        assert_eq!(saved.data(), result.data(), "the default save round-trips every unquantized output sample");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ghs_apply_keeps_the_dialog_open_and_resets_only_iterative_intensity_controls() {
+        let mut app = AstroTApp::new().without_splash();
+        let image = astrot_core::Image::from_planar(2, 1, 3, vec![0.25, 0.35, 0.45, 0.55, 0.65, 0.75]).unwrap();
+        let doc = app.session.add_image("ghs_iterative_apply.fit", image, None);
+        let image_window = app.show_doc(doc);
+        app.state.activate(image_window);
+        let tool_id = app.open_tool("ghs").unwrap();
+        if let WindowKind::Tool { values, preview, .. } = &mut app.state.window_mut(tool_id).unwrap().kind {
+            assert!(*preview, "the window opens GHS with Preview checked");
+            values["d"] = serde_json::json!(3.0);
+            values["b"] = serde_json::json!(2.0);
+            values["sp"] = serde_json::json!(0.25);
+            values["lp"] = serde_json::json!(0.02);
+            values["hp"] = serde_json::json!(0.98);
+            values["bp"] = serde_json::json!(0.1);
+            values["colour"] = serde_json::json!("Saturation");
+            values["channel_red"] = serde_json::json!(false);
+        }
+
+        let revision_before = app.session.doc(doc).unwrap().revision;
+        app.apply_tool(tool_id).expect("GHS Apply commits the transform");
+        let window = app.state.window(tool_id).expect("the GHS dialog stays open");
+        match &window.kind {
+            WindowKind::Tool { command, target, values, preview } => {
+                assert_eq!(command, "ghs");
+                assert_eq!(*target, Some(doc));
+                assert!(*preview);
+                assert_eq!(values["d"], 0.0);
+                assert_eq!(values["b"], 0.0);
+                assert_eq!(values["bp"], 0.0);
+                assert_eq!(values["sp"], 0.25);
+                assert_eq!(values["lp"], 0.02);
+                assert_eq!(values["hp"], 0.98);
+                assert_eq!(values["colour"], "Saturation");
+                assert_eq!(values["channel_red"], false);
+            }
+            _ => unreachable!(),
+        }
+        let document = app.session.doc(doc).unwrap();
+        assert_eq!(document.revision, revision_before + 1);
+        assert_eq!(document.undo.len(), 1, "the committed GHS operation is undoable");
+    }
+
+    #[test]
+    fn the_ghs_dialog_draws_the_histogram_curve_and_clipping_numbers() {
+        let (w, h) = (48usize, 32usize);
+        // A frame of three levels, so the clipping numbers are known before the test starts.
+        let data: Vec<f32> = (0..w * h)
+            .map(|i| match (i * 7) % 3 {
+                0 => 0.0,
+                1 => 0.5,
+                _ => 1.0,
+            })
+            .collect();
+        let source = astrot_core::Image::from_planar(w, h, 1, data).unwrap();
+        let mut app = AstroTApp::new().without_splash();
+        let doc = app.session.add_image("ghs_histogram.fit", source, None);
+        app.show_doc(doc);
+        let item = menus::find("Process/Stretch Tools/GHS (Generalized Hyperbolic)").expect("the GHS action is reachable from the menu");
+        app.invoke_menu(item).expect("the menu opens the GHS tool");
+        let tool_id = app
+            .state
+            .windows
+            .iter()
+            .find_map(|win| match &win.kind {
+                WindowKind::Tool { command, target: Some(target), .. } if command == "ghs" && *target == doc => Some(win.id),
+                _ => None,
+            })
+            .expect("the GHS window is attached to the active image");
+        let mut host = crate::snapshot::Headless::new(1200.0, 900.0, 1.0);
+        for _ in 0..8 {
+            host.frame(&mut app);
+        }
+        for name in ["histlog", "histgrid", "histcurve", "histstats"] {
+            assert!(app.widget_rects.contains_key(&format!("window.{tool_id}.{name}")), "{name} is drawn");
+        }
+        let panel = app.ghs_panels.get(&tool_id).expect("the panel is cached for the window");
+        assert_eq!(panel.data().per_channel.len(), 1, "a mono frame feeds one channel");
+        assert_eq!(panel.data().per_channel[0].len(), crate::ghsdialog::BINS);
+        assert_eq!(panel.data().curve.len(), crate::ghsdialog::BINS);
+        assert!(!panel.data().ghost.is_empty(), "the ghost is captured when the dialog opens");
+        let counts = panel.data().per_channel[0].clone();
+        assert_eq!(counts[0] + counts[crate::ghsdialog::BINS - 1] + counts[crate::ghsdialog::BINS / 2], (w * h) as u32);
+        assert_eq!(panel.data().below[0] + panel.data().above[0], 0, "the reset LP and HP clip nothing");
+
+        // A new stretch factor redraws the curve without measuring the frame again.
+        let curve_before = panel.data().curve.clone();
+        if let WindowKind::Tool { values, .. } = &mut app.state.window_mut(tool_id).unwrap().kind {
+            values["d"] = serde_json::json!(2.0);
+        }
+        host.frame(&mut app);
+        let curve_after = app.ghs_panels.get(&tool_id).unwrap().data().curve.clone();
+        assert_ne!(curve_before, curve_after, "the curve follows the stretch factor");
+
+        // Applying the stretch keeps the dialog open and turns the old histogram into the ghost.
+        let ghost_before = app.ghs_panels.get(&tool_id).unwrap().data().ghost.clone();
+        app.apply_tool(tool_id).expect("the stretch applies");
+        for _ in 0..4 {
+            host.frame(&mut app);
+        }
+        let panel = app.ghs_panels.get(&tool_id).expect("the window is still open");
+        assert_eq!(panel.data().ghost, ghost_before, "the ghost stays the frame the dialog opened on");
+        assert_ne!(panel.data().per_channel, ghost_before, "the live histogram is the stretched frame");
+        assert!(app.widget_rects.contains_key(&format!("window.{tool_id}.apply")), "the dialog is still there");
+    }
+
+    #[test]
+    fn the_pcc_distribution_dialog_draws_the_two_panels_of_the_file() {
+        let dir = std::env::temp_dir().join(format!("astrot_pcc_dialog_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the scratch directory");
+        std::fs::write(
+            dir.join("pcc.csv"),
+            "panel,cat,img,slope,intercept\nRG,0.5,0.62,1.20,0.02\nRG,1.0,1.18,1.20,0.02\nBG,0.4,0.45,1.10,0.01\nBG,0.9,0.97,1.10,0.01\n",
+        )
+        .expect("the distribution file");
+        let mut app = AstroTApp::new().without_splash();
+        app.session.engine.cwd = dir.clone();
+        let doc = app.session.add_image("pcc.fit", astrot_core::Image::new(16, 16, 1).unwrap(), None);
+        app.show_doc(doc);
+        let item = menus::find("Process/Color Management/PCC Distribution").expect("the dialog is in the menu");
+        app.invoke_menu(item).expect("the menu opens the window");
+        let tool_id = app
+            .state
+            .windows
+            .iter()
+            .find_map(|win| match &win.kind {
+                WindowKind::Tool { command, .. } if command == "pcc_distribution" => Some(win.id),
+                _ => None,
+            })
+            .expect("the distribution window is open");
+        if let WindowKind::Tool { values, .. } = &mut app.state.window_mut(tool_id).unwrap().kind {
+            values["dist"] = serde_json::json!("pcc.csv");
+        }
+        let mut host = crate::snapshot::Headless::new(1200.0, 900.0, 1.0);
+        for _ in 0..8 {
+            host.frame(&mut app);
+        }
+        assert!(app.widget_rects.contains_key(&format!("window.{tool_id}.distsummary")), "the statistics line is drawn");
+        let distribution = app.dist_plots.get(&tool_id).and_then(|c| c.shown()).expect("the plot is read from the file");
+        assert_eq!(distribution.rg.points.len(), 2);
+        assert_eq!(distribution.bg.points.len(), 2);
+        assert!((distribution.rg.slope - 1.20).abs() < 1e-9);
+        // The window follows the file: rewriting it updates the two panels without reopening.
+        std::fs::write(dir.join("pcc.csv"), "panel,cat,img,slope,intercept\nRG,0.5,0.6,1.0,0.0\nBG,0.5,0.6,1.0,0.0\n")
+            .expect("the file again");
+        host.frame(&mut app);
+        let distribution = app.dist_plots.get(&tool_id).and_then(|c| c.shown()).expect("the plot again");
+        assert_eq!(distribution.rg.points.len(), 1, "the new file has a single R/G point");
+        std::fs::remove_dir_all(dir).expect("the scratch directory is removed");
+    }
+
+    #[test]
+    fn clahe_menu_uses_a_debounced_dialog_preview_then_applies_the_same_result() {
+        let (w, h) = (64usize, 48usize);
+        let data: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32, (i / w) as f32);
+                ((x * 17.0 + y * 31.0 + (x * y) % 11.0) % 255.0) / 255.0
+            })
+            .collect();
+        let source = astrot_core::Image::from_planar(w, h, 1, data).unwrap();
+        let mut app = AstroTApp::new().without_splash();
+        let doc = app.session.add_image("clahe_menu_test.fit", source.clone(), None);
+        let mask: Vec<f32> = (0..w * h).map(|i| if i % w < w / 2 { 0.0 } else { 1.0 }).collect();
+        app.session.docs.iter_mut().find(|d| d.id == doc).unwrap().mask = Some(mask);
+        // A stale mask from another view must not override the target document's own mask.
+        app.session.engine.mask = Some(vec![0.0; w * h]);
+        app.show_doc(doc);
+        let item = menus::find("Process/Utilities/CLAHE").expect("the CLAHE action is reachable from the menu");
+        app.invoke_menu(item).expect("the menu opens the CLAHE tool");
+        let tool_id = app
+            .state
+            .windows
+            .iter()
+            .find_map(|win| match &win.kind {
+                WindowKind::Tool { command, target: Some(target), values, preview } if command == "clahe" && *target == doc => {
+                    assert!(*preview, "the CLAHE dialog opens with Preview checked");
+                    assert_eq!(values["clip"], 2.0);
+                    assert_eq!(values["size"], 8);
+                    assert_eq!(values["opacity"], 100.0);
+                    Some(win.id)
+                }
+                _ => None,
+            })
+            .expect("the tool window is attached to the active image");
+        if let WindowKind::Tool { values, preview, .. } = &mut app.state.window_mut(tool_id).unwrap().kind {
+            values["clip"] = serde_json::json!(20.0);
+            values["size"] = serde_json::json!(4);
+            values["opacity"] = serde_json::json!(25.0);
+            *preview = false;
+        }
+        app.reset_tool(tool_id);
+        let reset = match &app.state.window(tool_id).unwrap().kind {
+            WindowKind::Tool { values, preview, .. } => {
+                assert!(*preview, "Reset re-enables Preview as the dialog does");
+                values.clone()
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(reset["clip"], 2.0);
+        assert_eq!(reset["size"], 8);
+        assert_eq!(reset["opacity"], 100.0);
+
+        let mut host = crate::snapshot::Headless::new(1200.0, 900.0, 1.0);
+        for _ in 0..12 {
+            host.frame(&mut app);
+        }
+        assert!(
+            app.textures.get(&tool_id).is_some_and(|tex| tex.key.starts_with("clahe-dialog:")),
+            "the separate CLAHE preview canvas received a rendered texture"
+        );
+        assert!(app.widget_rects.contains_key(&format!("window.{tool_id}.preview")));
+        assert!(app.widget_rects.contains_key(&format!("window.{tool_id}.apply")));
+        assert!(app.preview_for(doc).is_none(), "CLAHE preview stays in its dialog instead of replacing the MDI image");
+        if let WindowKind::Tool { preview, .. } = &mut app.state.window_mut(tool_id).unwrap().kind {
+            *preview = false;
+        }
+        host.frame(&mut app);
+        assert!(
+            app.textures.get(&tool_id).is_some_and(|tex| tex.key.contains(":source:")),
+            "unchecked Preview shows the original in the dialog canvas"
+        );
+        if let WindowKind::Tool { preview, .. } = &mut app.state.window_mut(tool_id).unwrap().kind {
+            *preview = true;
+        }
+        host.frame(&mut app);
+
+        let values = match &app.state.window(tool_id).unwrap().kind {
+            WindowKind::Tool { values, .. } => values.clone(),
+            _ => unreachable!(),
+        };
+        let (preview, pending) = app.tool_preview_for(tool_id, doc, "clahe", &values, true);
+        assert!(!pending, "the settled dialog preview is cached");
+        let preview = preview.expect("the full-resolution preview").1;
+        assert_ne!(preview.data(), source.data(), "the preview shows the processed image");
+        let mut expected = astrot_engine::Engine::new();
+        expected.image = Some(source.clone());
+        expected.mask = app.session.doc(doc).unwrap().mask.clone();
+        expected.exec_json("clahe", &values).unwrap();
+        assert_eq!(
+            preview.data(),
+            expected.image.as_ref().unwrap().data(),
+            "the preview uses the target document's mask, not the stale engine mask"
+        );
+        assert_eq!(app.session.doc(doc).unwrap().image.data(), source.data(), "previewing does not mutate the source image");
+        app.apply_tool(tool_id).expect("Apply commits the CLAHE result");
+        assert!(app.state.window(tool_id).is_none(), "successful Apply closes the dialog");
+        assert_eq!(app.session.doc(doc).unwrap().image.data(), preview.data(), "Apply commits exactly the previewed parameters");
+        assert_eq!(app.session.doc(doc).unwrap().undo.len(), 1, "the operation is undoable");
+    }
+
+    #[test]
+    fn snapshot_action_saves_the_active_display_as_png() {
+        let dir = std::env::temp_dir().join(format!("astrot_display_snapshot_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = AstroTApp::new().without_splash();
+        app.session.engine.cwd = dir.clone();
+        let mut image = astrot_core::Image::new(8, 4, 1).unwrap();
+        for y in 0..4 {
+            for x in 0..8 {
+                assert!(image.set(x, y, 0, (y * 8 + x) as f32 / 32.0));
+            }
+        }
+        let expected = astrot_stretch::display::render(
+            &image,
+            &DisplayOptions { max_width: MAX_VIEW_SIDE, max_height: MAX_VIEW_SIDE, ..app.state.display },
+        );
+        let doc = app.session.add_image("snapshot_test.fit", image, None);
+        let window = app.show_doc(doc);
+        app.state.activate(window);
+        let view = app.state.window_mut(window).unwrap();
+        view.fit = false;
+        view.zoom = 1.0;
+        view.pan = [0.0, 0.0];
+
+        let item = menus::find("View/Save Display Snapshot (PNG)").expect("the snapshot action is reachable in View");
+        app.invoke_menu(item).expect("the active display is exported");
+        let path = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| path.extension().and_then(|e| e.to_str()) == Some("png"))
+            .expect("the PNG is created in the working directory");
+        let decoder = png::Decoder::new(std::fs::File::open(&path).unwrap());
+        let mut reader = decoder.read_info().unwrap();
+        assert_eq!((reader.info().width, reader.info().height), (8, 4));
+        let mut pixels = vec![0; reader.output_buffer_size()];
+        let frame = reader.next_frame(&mut pixels).unwrap();
+        pixels.truncate(frame.buffer_size());
+        assert_eq!(pixels, expected.rgba);
+
+        let view = app.state.window_mut(window).unwrap();
+        view.fit = false;
+        view.zoom = 100.0;
+        view.pan = [0.0, 0.0];
+        app.ui_action(UiAction::Snapshot).expect("the zoomed display is exported");
+        let zoomed_path = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|candidate| candidate != &path && candidate.extension().and_then(|e| e.to_str()) == Some("png"))
+            .expect("a second PNG is created for the zoomed view");
+        let zoomed_decoder = png::Decoder::new(std::fs::File::open(&zoomed_path).unwrap());
+        let mut zoomed_reader = zoomed_decoder.read_info().unwrap();
+        let area = crate::mdi::image_area_size(app.state.window(window).unwrap());
+        let expected_size = ((area.x - 2.0).ceil() as u32, (area.y - 2.0).ceil() as u32);
+        assert_eq!((zoomed_reader.info().width, zoomed_reader.info().height), expected_size);
+        let mut zoomed_pixels = vec![0; zoomed_reader.output_buffer_size()];
+        let zoomed_frame = zoomed_reader.next_frame(&mut zoomed_pixels).unwrap();
+        zoomed_pixels.truncate(zoomed_frame.buffer_size());
+
+        app.state.window_mut(window).unwrap().pan = [1.0, 0.0];
+        app.ui_action(UiAction::Snapshot).expect("the panned display is exported");
+        let panned_path = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|candidate| {
+                candidate != &path && candidate != &zoomed_path && candidate.extension().and_then(|e| e.to_str()) == Some("png")
+            })
+            .expect("a third PNG is created for the panned view");
+        let panned_decoder = png::Decoder::new(std::fs::File::open(panned_path).unwrap());
+        let mut panned_reader = panned_decoder.read_info().unwrap();
+        assert_eq!((panned_reader.info().width, panned_reader.info().height), expected_size);
+        let mut panned_pixels = vec![0; panned_reader.output_buffer_size()];
+        let panned_frame = panned_reader.next_frame(&mut panned_pixels).unwrap();
+        panned_pixels.truncate(panned_frame.buffer_size());
+        assert_ne!(panned_pixels, zoomed_pixels, "pan moves the captured viewport across the image");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn show_annotations_are_bound_to_the_document_and_exported() {
+        let mut image = astrot_core::Image::filled(200, 200, 1, 0.1).unwrap();
+        for (key, value) in [
+            ("CRVAL1", 10.0),
+            ("CRVAL2", 20.0),
+            ("CRPIX1", 100.0),
+            ("CRPIX2", 100.0),
+            ("CD1_1", -1.0 / 3600.0),
+            ("CD1_2", 0.0),
+            ("CD2_1", 0.0),
+            ("CD2_2", 1.0 / 3600.0),
+        ] {
+            image.meta.set(key, astrot_core::CardValue::Real(value), "test WCS");
+        }
+        let mut app = AstroTApp::new().without_splash();
+        let doc = app.session.add_image("annotations_test.fit", image, None);
+        let window = app.show_doc(doc);
+        app.state.activate(window);
+        app.exec_console_line("show M31 10.0 20.0").expect("the WCS annotation is shown");
+        assert_eq!(app.annotation_doc, Some(doc));
+        assert_eq!(app.session.engine.annotations.len(), 1);
+        let snapshot = app.render_display_snapshot(doc).expect("the annotated snapshot renders");
+        let green = snapshot
+            .data
+            .chunks_exact(4)
+            .filter(|pixel| i16::from(pixel[1]) > i16::from(pixel[0]) + 20 && i16::from(pixel[1]) > i16::from(pixel[2]) + 20)
+            .count();
+        assert!(green > 0, "the saved view contains the annotation crosshair and label");
+
+        let other = app.session.add_image("other_annotations_test.fit", astrot_core::Image::filled(200, 200, 1, 0.1).unwrap(), None);
+        app.show_doc(other);
+        let other_snapshot = app.render_display_snapshot(other).expect("the second view renders");
+        let other_green = other_snapshot
+            .data
+            .chunks_exact(4)
+            .filter(|pixel| i16::from(pixel[1]) > i16::from(pixel[0]) + 20 && i16::from(pixel[1]) > i16::from(pixel[2]) + 20)
+            .count();
+        assert_eq!(other_green, 0, "annotations from one open image do not leak onto another");
+    }
+
+    #[test]
+    fn wcs_grid_menu_action_toggles_the_same_layer_in_snapshot() {
+        let mut image = astrot_core::Image::filled(64, 64, 1, 0.1).unwrap();
+        for (key, value) in [
+            ("CRVAL1", 10.0),
+            ("CRVAL2", 20.0),
+            ("CRPIX1", 32.0),
+            ("CRPIX2", 32.0),
+            ("CD1_1", -1.0 / 3600.0),
+            ("CD1_2", 0.0),
+            ("CD2_1", 0.0),
+            ("CD2_2", 1.0 / 3600.0),
+        ] {
+            image.meta.set(key, astrot_core::CardValue::Real(value), "WCS grid UI test");
+        }
+        let mut app = AstroTApp::new().without_splash();
+        let doc = app.session.add_image("wcs_grid_overlay_test.fit", image, None);
+        let window = app.show_doc(doc);
+        app.state.activate(window);
+        let baseline = app.render_display_snapshot(doc).expect("the unannotated image");
+        let action = menus::find("View/Toggle WCS Grid & Compass").expect("the grid action is accessible in the View menu");
+        app.invoke_menu(action).expect("a plate-solved image enables the grid");
+        assert!(app.wcs_grid_visible);
+        let visible = app.render_display_snapshot(doc).expect("the grid and compass are captured");
+        assert_ne!(baseline.data, visible.data);
+        let red_or_blue = visible
+            .data
+            .chunks_exact(4)
+            .filter(|pixel| (pixel[0] > pixel[1] && pixel[0] > pixel[2]) || (pixel[2] > pixel[0] && pixel[2] > pixel[1]))
+            .count();
+        assert!(red_or_blue > 20, "the raster contains the WCS coordinate grid: {red_or_blue}");
+        app.invoke_menu(action).expect("the same action hides the grid");
+        assert!(!app.wcs_grid_visible);
+        let hidden = app.render_display_snapshot(doc).expect("the grid is removed from the captured image");
+        assert_eq!(baseline.data, hidden.data);
+
+        let no_wcs = app.session.add_image("no_wcs.fit", astrot_core::Image::filled(32, 32, 1, 0.1).unwrap(), None);
+        app.show_doc(no_wcs);
+        assert!(app.invoke_menu(action).is_err(), "the menu does not create a fabricated sky grid");
+    }
+
+    #[test]
+    fn findstar_outcome_is_routed_to_snapshot_and_clearstar_removes_the_overlay() {
+        let mut image = astrot_core::Image::new(64, 64, 1).unwrap();
+        for y in 0..64 {
+            for x in 0..64 {
+                let (dx, dy) = (x as f64 + 0.5 - 32.0, y as f64 + 0.5 - 32.0);
+                let value = 0.05 + 0.5 * (-(dx * dx + dy * dy) / (2.0 * 1.6 * 1.6)).exp() as f32;
+                assert!(image.set(x, y, 0, value));
+            }
+        }
+        let mut app = AstroTApp::new().without_splash();
+        app.session.engine.selection = Some(astrot_engine::Selection { x: 0, y: 0, w: 64, h: 64 });
+        let doc = app.session.add_image("findstar_overlay_test.fit", image, None);
+        let window = app.show_doc(doc);
+        app.state.activate(window);
+        app.control("engine.execute", &serde_json::json!({"doc": doc, "command": "findstar", "params": {}}))
+            .expect("the explicit-document control path runs findstar and routes its Outcome.data");
+        assert_eq!(app.star_overlay_doc, Some(doc));
+        assert!(!app.star_overlays.is_empty(), "the command Outcome.data reached the UI state");
+        let with_stars = app.render_display_snapshot(doc).expect("the star overlay is snapshotted");
+        let violet = with_stars.data.chunks_exact(4).filter(|pixel| pixel[0] > 100 && pixel[2] > 180 && pixel[1] < 100).count();
+        assert!(violet > 20, "the saved image contains the saturated fitted PSF outline: {violet}; measurements={:?}", app.star_overlays);
+
+        app.control("engine.execute", &serde_json::json!({"doc": doc, "command": "clearstar", "params": {}}))
+            .expect("the explicit-document control path routes clearstar to the image overlay");
+        assert!(app.star_overlays.is_empty());
+        let without_stars = app.render_display_snapshot(doc).expect("the cleared image is snapshotted");
+        assert!(
+            !without_stars.data.chunks_exact(4).any(|pixel| pixel[0] > 100 && pixel[2] > 180 && pixel[1] < 100),
+            "clearstar removes the saturated-star layer from the saved image"
+        );
+    }
+
+    #[test]
+    fn tilt_command_outcome_is_routed_to_snapshot_and_tilt_clear_removes_it() {
+        let mut image = astrot_core::Image::new(200, 200, 1).unwrap();
+        let stars = [(100.0, 100.0), (10.0, 10.0), (190.0, 10.0), (10.0, 190.0), (190.0, 190.0)];
+        for y in 0..200 {
+            for x in 0..200 {
+                let mut value = 0.05_f32;
+                for (star_x, star_y) in stars {
+                    let (dx, dy) = (x as f64 + 0.5 - star_x, y as f64 + 0.5 - star_y);
+                    value += 0.5 * (-(dx * dx + dy * dy) / (2.0 * 1.6 * 1.6)).exp() as f32;
+                }
+                assert!(image.set(x, y, 0, value));
+            }
+        }
+        let mut app = AstroTApp::new().without_splash();
+        let doc = app.session.add_image("tilt_overlay_test.fit", image, None);
+        let window = app.show_doc(doc);
+        app.state.activate(window);
+        app.run_on_active("tilt", &serde_json::json!({})).expect("the synthetic sensor tilt is measured");
+        assert_eq!(app.tilt_overlay_doc, Some(doc));
+        let metrics = app.tilt_overlay.expect("the command outcome's tilt values are kept");
+        assert!(metrics.quadrants.iter().all(|value| *value > 0.0));
+        let before = app.render_display_snapshot(doc).expect("the tilt overlay is snapshotted");
+        let peach_count = |data: &[u8]| {
+            data.chunks_exact(4)
+                .filter(|pixel| u16::from(pixel[0]) > u16::from(pixel[1]) + 20 && pixel[1] > pixel[2] && pixel[2] > 80)
+                .count()
+        };
+        let before_peach = peach_count(&before.data);
+        assert!(before_peach > 100, "the snapshot includes the tilt polygon and labels: {before_peach}");
+        app.exec_console_line("tilt clear").expect("the tilt overlay is cleared through the real command path");
+        assert!(app.tilt_overlay.is_none(), "`tilt clear` clears the displayed diagnostics");
+        let after = app.render_display_snapshot(doc).expect("the cleared view is snapshotted");
+        let after_peach = peach_count(&after.data);
+        assert_eq!(after_peach, 0, "the cleared snapshot no longer contains the peach tilt layer");
+    }
+
+    #[test]
+    fn saved_snapshot_includes_plan_wcs_distortion_when_enabled() {
+        let mut image = astrot_core::Image::filled(96, 72, 1, 0.1).unwrap();
+        for (key, value) in [
+            ("CRVAL1", 10.0),
+            ("CRVAL2", 20.0),
+            ("CRPIX1", 48.0),
+            ("CRPIX2", 36.0),
+            ("CD1_1", -1.0 / 3600.0),
+            ("CD1_2", 0.0),
+            ("CD2_1", 0.0),
+            ("CD2_2", 1.0 / 3600.0),
+            ("A_2_0", 1e-3),
+            ("B_0_2", 1e-3),
+        ] {
+            image.meta.set(key, astrot_core::CardValue::Real(value), "snapshot WCS distortion");
+        }
+        let mut app = AstroTApp::new().without_splash();
+        let doc = app.session.add_image("disto_snapshot_test.fit", image, None);
+        let window = app.show_doc(doc);
+        app.state.activate(window);
+        let before = app.render_display_snapshot(doc).expect("the image snapshot renders without the overlay");
+        app.exec_console_line("disto").expect("the real command enables the diagnostic overlay");
+        assert!(app.session.engine.disto);
+        let after = app.render_display_snapshot(doc).expect("the image snapshot renders with the overlay");
+        assert_ne!(before.data, after.data, "the `disto` layer is composited into the saved image");
+        let red = after.data.chunks_exact(4).filter(|pixel| pixel[0] > 80 && pixel[0] > pixel[1] + 30 && pixel[0] > pixel[2] + 30).count();
+        assert!(red > 100, "the saved raster contains the Pipeline red distortion vectors");
+        app.exec_console_line("disto clear").expect("the real command clears the diagnostic overlay");
+        assert!(!app.session.engine.disto);
+        let cleared = app.render_display_snapshot(doc).expect("the cleared image snapshot renders");
+        assert_eq!(before.data, cleared.data, "the command clears only the WCS diagnostic overlay");
+    }
+
+    #[test]
+    fn clipboard_snapshot_menu_emits_the_active_display_image() {
+        let mut app = AstroTApp::new().without_splash();
+        let mut image = astrot_core::Image::new(96, 64, 1).unwrap();
+        for y in 0..64 {
+            for x in 0..96 {
+                assert!(image.set(x, y, 0, (y * 96 + x) as f32 / 6144.0));
+            }
+        }
+        let base = astrot_stretch::display::render(
+            &image,
+            &DisplayOptions { max_width: MAX_VIEW_SIDE, max_height: MAX_VIEW_SIDE, ..app.state.display },
+        );
+        let doc = app.session.add_image("clipboard_snapshot_test.fit", image, None);
+        let window = app.show_doc(doc);
+        app.state.activate(window);
+        let view = app.state.window_mut(window).unwrap();
+        view.fit = false;
+        view.zoom = 1.0;
+        view.pan = [0.0, 0.0];
+        app.annotation_doc = Some(doc);
+        app.session.engine.annotations.push(astrot_engine::Annotation {
+            name: "M31".into(),
+            ra: 0.0,
+            dec: 0.0,
+            mag: None,
+            kind: None,
+            diameter_arcmin: None,
+            world_end: None,
+            end_position: None,
+            position: Some((48.0, 32.0)),
+        });
+        let expected = app.render_display_snapshot(doc).expect("the displayed image and annotations are rendered");
+        assert_ne!(expected.data, base.rgba, "the display snapshot includes the shown annotation");
+        let item = menus::find("View/Copy Display Snapshot to Clipboard").expect("clipboard snapshot is reachable in View");
+        app.pending.push(Pending::Menu(item));
+
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))), ..Default::default() },
+            |ui| app.ui(ui),
+        );
+        let copied = output
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                egui::OutputCommand::CopyImage(image) => Some(image.clone()),
+                _ => None,
+            })
+            .expect("egui receives the system clipboard image command");
+        output.textures_delta.clear();
+        assert_eq!(copied.size, [96, 64]);
+        let pixels: Vec<u8> = copied.pixels.iter().flat_map(|pixel| pixel.to_array()).collect();
+        assert_eq!(pixels, expected.data);
+        let marker = copied.pixels[18 * 96 + 48].to_array();
+        assert!(marker[1] > 100 && marker[1] > marker[0], "the copied snapshot contains the annotation marker");
+        assert!(app.session.log.iter().any(|line| line.text.contains("copy request queued for the clipboard backend")));
+        assert!(
+            !app.session.log.iter().any(|line| line.text.contains("copied to the system clipboard")),
+            "the UI does not claim a backend acknowledgement it cannot observe"
+        );
+    }
+
+    #[test]
+    fn history_jump_restores_the_selected_state_like_tstar() {
+        let mut app = AstroTApp::new().without_splash();
+        let image = astrot_core::Image::from_planar(8, 8, 1, vec![0.2; 64]).unwrap();
+        let doc = app.session.add_image("history_jump.fit", image, None);
+        app.show_doc(doc);
+        app.exec_console_line("asinh 20").expect("first command applies to the image");
+        app.exec_console_line("asinh 40").expect("second command applies to the image");
+        let after_two = app.session.doc(doc).expect("doc").image.data()[0];
+        let undo_len = app.session.doc(doc).expect("doc").undo.len();
+        assert_eq!(undo_len, 2, "two undoable commands are in history");
+        app.run_one(Pending::JumpHistory { doc, steps: 2 }).expect("the History jump works");
+        let back = app.session.doc(doc).expect("doc").image.data()[0];
+        assert!((back - 0.2).abs() < 1e-6 && (after_two - back).abs() > 1e-9, "jumping to [0. Original] restores the untouched pixels");
+        app.run_one(Pending::JumpHistory { doc, steps: 0 }).expect("a zero-step jump is a no-op");
+    }
+
+    #[test]
+    fn console_clear_empties_the_log_and_reports_the_action() {
+        let mut app = AstroTApp::new().without_splash();
+        let before = app.session.log.len();
+        app.session.log(LogLevel::Info, "a first line");
+        app.session.log(LogLevel::Error, "a second line");
+        assert_eq!(app.session.log.len(), before + 2);
+        app.run_one(Pending::ClearConsole).expect("the console clears");
+        assert_eq!(app.session.log.len(), 1, "only the action notice remains after clearing");
+        assert!(app.session.log[0].text.contains("cleared"), "the action is logged honestly");
+    }
+
+    #[test]
+    fn settings_window_applies_language_and_engine_options_immediately() {
+        let mut app = AstroTApp::new().without_splash();
+        app.settings_persist = false;
+        let id = app.open_settings_window();
+        let draft = match app.state.window(id).map(|w| &w.kind) {
+            Some(WindowKind::Settings { draft }) => (**draft).clone(),
+            other => panic!("expected the Settings window draft, got {other:?}"),
+        };
+        let mut edited = draft;
+        edited.language = crate::l10n::Lang::It;
+        edited.threads = 2;
+        edited.fits_ext = "fts".into();
+        edited.default_stretch = astrot_stretch::display::DisplayMode::AutoStretch;
+        app.run_one(Pending::ApplySettings { id, draft: Box::new(edited) }).expect("the Settings OK applies the draft");
+        assert_eq!(app.settings.language, crate::l10n::Lang::It);
+        assert_eq!(app.session.engine.threads, Some(2), "the engine honours the setcpu preference");
+        assert_eq!(app.session.engine.fits_ext, "fts");
+        assert_eq!(app.tr("Settings"), "Impostazioni", "chrome labels translate immediately");
+        assert_eq!(app.tr("Console"), "Console");
+        assert!(app.state.window(id).is_none(), "OK closes the Settings window");
+        assert!(app.session.log.iter().any(|l| l.text.contains("session only")), "the non-persisting mode is logged honestly");
+        // Stale ids do not crash: closing twice and applying again is an honest no-op path.
+        let id2 = app.open_settings_window();
+        assert_ne!(id2, 0);
+        assert!(matches!(app.state.window(id2).map(|w| &w.kind), Some(WindowKind::Settings { .. })));
+    }
+
+    #[test]
+    fn script_scan_marks_javascript_as_listed_but_not_runnable() {
+        let dir = std::env::temp_dir().join(format!("astrot_script_scan_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("b_second.ssf"), "mtf 0.5 0.5 0.5\n").unwrap();
+        std::fs::write(dir.join("a_first.tss"), "asinh 20\n").unwrap();
+        std::fs::write(dir.join("z_engine.js"), "console.log('astrot');\n").unwrap();
+        std::fs::write(dir.join("readme.txt"), "not a script\n").unwrap();
+        let files = scan_script_dir(&dir);
+        assert_eq!(
+            files.iter().map(|(p, r)| (std::path::Path::new(p).file_name().unwrap().to_string_lossy().to_string(), *r)).collect::<Vec<_>>(),
+            vec![("a_first.tss".to_string(), true), ("b_second.ssf".to_string(), true), ("z_engine.js".to_string(), false),],
+            "sorted, .ssf/.tss runnable, .js listed but disabled, other files ignored"
+        );
+        assert_eq!(choose_script_dir(&dir, ""), dir, "a plain directory falls back to itself");
+        let user_dir = std::env::temp_dir().join(format!("astrot_script_user_{}", std::process::id()));
+        std::fs::create_dir_all(&user_dir).unwrap();
+        assert_eq!(choose_script_dir(&dir, user_dir.to_str().unwrap_or_default()), user_dir, "the settings extra scripts directory wins");
+        std::fs::remove_dir_all(&user_dir).ok();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn apply_mask_dialog_lists_saved_and_view_masks_and_attaches_the_picked_one() {
+        let mut app = AstroTApp::new().without_splash();
+        let doc_a = app.session.add_image("first.fit", astrot_core::Image::filled(4, 4, 1, 0.5).unwrap(), None);
+        let _doc_b = app.session.add_image("second.fit", astrot_core::Image::filled(2, 2, 3, 0.8).unwrap(), None);
+        app.show_doc(doc_a);
+        // The registry holds the mask created on the active image (the "Save Mask" flow).
+        app.session.engine.masks.insert("stars".to_string(), (vec![1.0; 16], 4, 4));
+        let rows = app.apply_mask_entries(Some(doc_a));
+        let (saved_display, _, _) = rows.iter().find(|(_, k, v)| k == "stars" && !*v).expect("[Saved] row of the registry mask").clone();
+        assert!(saved_display.starts_with("[Saved]"), "{saved_display}");
+        let (view_display, _, _) = rows.iter().find(|(_, k, v)| k == "second.fit" && *v).expect("[View] row of the other image").clone();
+        assert!(view_display.starts_with("[View]"), "{view_display}");
+
+        // [Saved]: applying attaches the registry mask through the mask_select command.
+        let item = menus::find("Mask/Apply Mask...").expect("Apply Mask is in the AstroT menu");
+        app.invoke_menu(item).expect("the menu opens the Apply Mask dialog");
+        let tool_id = app
+            .state
+            .windows
+            .iter()
+            .find_map(|window| match &window.kind {
+                WindowKind::Tool { command, target: Some(target), .. } if command == "apply_mask" && *target == doc_a => Some(window.id),
+                _ => None,
+            })
+            .expect("the dialog is attached to the active image");
+        if let WindowKind::Tool { values, .. } = &mut app.state.window_mut(tool_id).unwrap().kind {
+            values["sel"] = serde_json::json!(saved_display);
+        }
+        app.apply_tool(tool_id).expect("the saved mask attaches");
+        let d = app.session.doc(doc_a).unwrap();
+        assert_eq!(d.mask.as_ref().expect("a mask is attached").len(), 16);
+        assert!(d.undo.iter().any(|s| s.label == "mask_select"), "the attachment is undoable");
+        assert!(!app.state.windows.iter().any(|w| w.id == tool_id), "OK closes the dialog");
+
+        // [View]: the 2x2 colour view becomes a BT.709 luminance mask resized to 4x4.
+        app.invoke_menu(item).expect("the dialog opens again");
+        let tool_id = app
+            .state
+            .windows
+            .iter()
+            .find_map(|window| match &window.kind {
+                WindowKind::Tool { command, .. } if command == "apply_mask" => Some(window.id),
+                _ => None,
+            })
+            .expect("the dialog reopened");
+        if let WindowKind::Tool { values, .. } = &mut app.state.window_mut(tool_id).unwrap().kind {
+            values["sel"] = serde_json::json!(view_display);
+        }
+        app.apply_tool(tool_id).expect("the view mask attaches");
+        let d = app.session.doc(doc_a).unwrap();
+        let mask = d.mask.as_ref().unwrap();
+        assert_eq!(mask.len(), 16);
+        assert!(mask.iter().all(|v| (*v - 0.8).abs() < 0.02), "flat 0.8 planes -> 0.8 luminance");
+        assert!(
+            app.session.log.iter().any(|l| l.text.contains("Applied mask resized to match image.")),
+            "the resize note of applyMaskAction is logged"
+        );
+        assert!(app.session.log.iter().any(|l| l.text.contains("Mask Applied: second.fit")), "the Mask Applied line names the picked view");
+    }
+
+    #[test]
+    fn save_mask_name_pending_stores_the_document_mask_in_the_registry() {
+        let mut app = AstroTApp::new().without_splash();
+        let doc = app.session.add_image("m.fit", astrot_core::Image::filled(4, 4, 1, 0.5).unwrap(), None);
+        app.session.attach_mask(doc, vec![0.5; 16], "create_mask").expect("attach works");
+        app.pending.push(Pending::SaveMaskName { window: u64::MAX, doc, name: "neb".to_string() });
+        app.run_pending();
+        let (data, w, h) = app.session.engine.masks.get("neb").expect("the mask joined the registry");
+        assert_eq!((*w, *h), (4, 4));
+        assert!(data.iter().all(|v| (*v - 0.5).abs() < 1e-6));
+        assert!(app.session.log.iter().any(|l| l.text.contains("Mask saved as 'neb'")));
+        // An empty name (the reference's empty QInputDialog answer) stores nothing.
+        app.pending.push(Pending::SaveMaskName { window: u64::MAX, doc, name: String::new() });
+        app.run_pending();
+        assert_eq!(app.session.engine.masks.len(), 1, "empty names are skipped");
+    }
+
+    #[test]
+    fn create_mask_apply_keeps_the_window_open_for_the_save_prompt() {
+        let mut app = AstroTApp::new().without_splash();
+        let doc = app.session.add_image("m.fit", astrot_core::Image::filled(8, 8, 1, 0.5).unwrap(), None);
+        app.show_doc(doc);
+        let item = menus::find("Mask/Create Mask...").expect("Create Mask is in the AstroT menu");
+        app.invoke_menu(item).expect("the menu opens the Create Mask dialog");
+        let tool_id = app
+            .state
+            .windows
+            .iter()
+            .find_map(|window| match &window.kind {
+                WindowKind::Tool { command, .. } if command == "create_mask" => Some(window.id),
+                _ => None,
+            })
+            .expect("the dialog opened");
+        app.apply_tool(tool_id).expect("Apply creates the mask");
+        let still_open = app.state.window(tool_id).expect("the window waits for the save prompt");
+        let WindowKind::Tool { values, .. } = &still_open.kind else { panic!("still a tool window") };
+        assert_eq!(values.get("_save_prompt").and_then(serde_json::Value::as_bool), Some(true));
+        eprintln!("VALUES: {values}");
+    }
+
+    /// The RGB composition window composes the three files of its rows and opens the result as
+    /// its own view.
+    #[test]
+    fn the_rgb_composition_window_opens_the_composed_frame() {
+        let dir = std::env::temp_dir().join(format!("astrot_ui_rgbcomp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut files = Vec::new();
+        for (i, v) in [0.1f32, 0.2, 0.3].into_iter().enumerate() {
+            let mut img = astrot_core::Image::new(6, 5, 1).expect("a mono frame");
+            for s in img.data_mut() {
+                *s = v;
+            }
+            let path = dir.join(format!("c{i}.fit"));
+            astrot_io::save(&path, &img, &astrot_io::SaveOptions::default()).expect("the frame");
+            files.push(path.display().to_string());
+        }
+        let out = dir.join("composed.fit");
+        let mut app = AstroTApp::new().without_splash();
+        let id = app.open_tool("rgbcomp").expect("the composition window");
+        if let Some(w) = app.state.window_mut(id)
+            && let WindowKind::Tool { values, .. } = &mut w.kind
+            && let Some(map) = values.as_object_mut()
+        {
+            map.insert("red".into(), Value::String(files[0].clone()));
+            map.insert("green".into(), Value::String(files[1].clone()));
+            map.insert("blue".into(), Value::String(files[2].clone()));
+            map.insert("out".into(), Value::String(out.display().to_string()));
+        }
+        app.apply_tool(id).expect("the composition runs");
+        assert!(out.is_file(), "the composed frame is written");
+        let opened = app.session.docs.iter().any(|d| d.title.contains("composed"));
+        assert!(opened, "the composed frame opens as its own view");
+        assert!(!app.state.windows.iter().any(|w| w.id == id), "the window closes once it composed");
+    }
+
+    /// The dark enhancement window draws the mask the run would apply, and the mask of a file
+    /// replaces it.
+    #[test]
+    fn the_dark_enhancement_window_shows_the_mask_it_would_apply() {
+        let mut app = AstroTApp::new().without_splash();
+        let mut img = astrot_core::Image::filled(48, 32, 3, 0.5).expect("the frame");
+        for y in 12..20 {
+            for x in 18..30 {
+                for c in 0..3 {
+                    img.set(x, y, c, 0.05);
+                }
+            }
+        }
+        let doc = app.session.add_image("dark.fit", img, None);
+        app.show_doc(doc);
+        let values = serde_json::json!({ "scales": 6, "boost": 5.0, "mask_gamma": 1.0, "iterations": 2, "mask": "" });
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))), ..Default::default() },
+            |ui| app.dark_mask_ui(ui, 7, Some(doc), &values),
+        );
+        output.textures_delta.clear();
+        let entry = app.dark_masks.inner.get(&7).expect("the preview is built");
+        assert!(entry.tex.is_some(), "the darkness mask is drawn: {:?}", entry.error);
+        assert!(entry.error.is_none(), "no mask of a file, no note");
+
+        // A mask of the wrong size is reported instead of drawn.
+        let dir = std::env::temp_dir().join(format!("astrot_darkmask_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("mask.fit");
+        let mask = astrot_core::Image::filled(8, 8, 1, 1.0).expect("the mask");
+        astrot_io::save(&path, &mask, &astrot_io::SaveOptions::default()).expect("the mask file");
+        let values = serde_json::json!({ "scales": 6, "boost": 5.0, "mask_gamma": 1.0, "iterations": 2,
+            "mask": path.display().to_string() });
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))), ..Default::default() },
+            |ui| app.dark_mask_ui(ui, 8, Some(doc), &values),
+        );
+        output.textures_delta.clear();
+        let entry = app.dark_masks.inner.get(&8).expect("the entry");
+        assert!(entry.tex.is_none());
+        assert!(entry.error.as_deref().unwrap_or_default().contains("but the frame is 48x32"), "{:?}", entry.error);
+    }
+
+    /// A file row takes the path chosen in the pick browser, including a row of the composition
+    /// layers.
+    #[test]
+    fn a_picked_file_lands_in_the_row_that_asked_for_it() {
+        let mut app = AstroTApp::new().without_splash();
+        let id = app.open_tool("rgbcomp").expect("the composition window");
+        if let Some(w) = app.state.window_mut(id)
+            && let WindowKind::Tool { values, .. } = &mut w.kind
+        {
+            values["layers"] = serde_json::json!([{ "file": "", "weight": 1.0, "dx": 0, "dy": 0 }]);
+        }
+        app.pending.push(Pending::ToolFilePicked { browser: 999, window: id, key: "red".into(), path: "/a/r.fit".into() });
+        app.pending.push(Pending::ToolFilePicked { browser: 999, window: id, key: "layers.0.file".into(), path: "/a/l.fit".into() });
+        app.run_pending();
+        let Some(WindowKind::Tool { values, .. }) = app.state.window(id).map(|w| w.kind.clone()) else { panic!("still a tool window") };
+        assert_eq!(values.get("red").and_then(Value::as_str), Some("/a/r.fit"));
+        assert_eq!(values["layers"][0]["file"].as_str(), Some("/a/l.fit"));
+    }
+}

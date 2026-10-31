@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# -----------------------------------------------------------------------------
+# This file is part of AstroT, a Professional Astrophotography Processing Suite.
+# Copyright (C) 2026 Fabio Tempera (Ft2801)
+#
+# AstroT is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version.
+#
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
+# -----------------------------------------------------------------------------
+# Prominent Notice of Modification and Original Copyright
+# -----------------------------------------------------------------------------
+# This file is an original work of AstroT: no code of another suite is
+# incorporated in it.
+# -----------------------------------------------------------------------------
+
+# Assemble an AstroT release package for one target, as produced by the release workflow.
+#   dev/scripts/package_release.sh <version-tag> <rust-target-triple>
+# Expects the release binaries already built (target/<triple>/release or target/release when the
+# host triple matches) and writes dist/AstroT-<version>-<triple>.tar.gz with the layout
+# documented in BUILDING.md.
+
+set -euo pipefail
+VERSION="${1:?usage: package_release.sh <version> <target-triple>}"
+TARGET="${2:?usage: package_release.sh <version> <target-triple>}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+NAME="AstroT-${VERSION}-${TARGET}"
+BIN_DIR="${ROOT}/target/${TARGET}/release"
+
+if [ ! -x "${BIN_DIR}/astrot" ]; then
+    BIN_DIR="${ROOT}/target/release"
+fi
+for bin in astrot astrot-cli; do
+    if [ ! -x "${BIN_DIR}/${bin}" ]; then
+        echo "error: ${BIN_DIR}/${bin} is missing; build the release binaries first" >&2
+        exit 1
+    fi
+done
+
+WORK="${ROOT}/dist/.work-${NAME}"
+rm -rf "${WORK}"
+mkdir -p "${WORK}/${NAME}/bin" "${WORK}/${NAME}/share/astrot"
+cp "${BIN_DIR}/astrot" "${BIN_DIR}/astrot-cli" "${WORK}/${NAME}/bin/"
+if [ -d "${ROOT}/data" ]; then
+    cp -R "${ROOT}/data" "${WORK}/${NAME}/share/astrot/data"
+fi
+# The AI bridges and the Python runtime they run in (packaging/python/setup_python.py).
+mkdir -p "${WORK}/${NAME}/share/astrot/scripts"
+cp "${ROOT}"/scripts/{cosmic_bridge,graxpert_bridge,rar_worker,starnet_converter}.py "${WORK}/${NAME}/share/astrot/scripts/"
+if [ ! -d "${ROOT}/deps/python" ]; then
+    echo "error: ${ROOT}/deps/python is missing; run packaging/python/setup_python.py first" >&2
+    exit 1
+fi
+cp -R "${ROOT}/deps/python" "${WORK}/${NAME}/share/astrot/python"
+for doc in README.md CHANGELOG.md LICENSE NOTICE ATTRIBUTION.md LICENSE-THIRD-PARTY.md data.lock; do
+    if [ -f "${ROOT}/${doc}" ]; then
+        cp "${ROOT}/${doc}" "${WORK}/${NAME}/"
+    fi
+done
+
+mkdir -p "${ROOT}/dist"
+rm -f "${ROOT}/dist/${NAME}.tar.gz"
+tar -C "${WORK}" -czf "${ROOT}/dist/${NAME}.tar.gz" "${NAME}"
+rm -rf "${WORK}"
+echo "wrote dist/${NAME}.tar.gz"

@@ -1,0 +1,45 @@
+# -----------------------------------------------------------------------------
+# This file is part of AstroT, a Professional Astrophotography Processing Suite.
+# Copyright (C) 2026 Fabio Tempera (Ft2801)
+#
+# AstroT is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version.
+#
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
+# -----------------------------------------------------------------------------
+# Prominent Notice of Modification and Original Copyright
+# -----------------------------------------------------------------------------
+# This file is derived from or incorporates code from TStar
+# (https://github.com/Ft2801/TStar), a Professional Astrophotography
+# Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
+# under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
+# -----------------------------------------------------------------------------
+#
+# The packages of the Python runtime AstroT ships for its AI bridges (scripts/): the same set
+# TStar installed in its bundled interpreter (setup_python_dist.ps1), pinned to the versions
+# that publish binary wheels for CPython 3.13 on the four targets of the release.
+#
+#   cosmic_bridge.py      numpy, tifffile, onnxruntime
+#   rar_worker.py         numpy, tifffile, astropy, onnxruntime
+#   graxpert_bridge.py    numpy, tifffile, astropy
+#   starnet_converter.py  numpy, tifffile
+#
+# imagecodecs lets tifffile read the compressed TIFF files the external tools may write.
+# Windows takes the DirectML build of ONNX Runtime, which runs the networks on any AMD, Intel or
+# NVIDIA GPU; macOS on Intel stops at ONNX Runtime 1.23, the last release with x86_64 wheels.
+
+numpy==2.5.4
+tifffile==2026.10.15
+imagecodecs==2026.10.10
+astropy==8.0.2
+onnxruntime-directml==1.24.4 ; sys_platform == "win32"
+onnxruntime==1.31.1 ; sys_platform == "linux" or (sys_platform == "darwin" and platform_machine == "arm64")
+onnxruntime==1.23.2 ; sys_platform == "darwin" and platform_machine == "x86_64"

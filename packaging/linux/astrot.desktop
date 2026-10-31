@@ -1,0 +1,23 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=AstroT
+GenericName=Astrophotography Processing
+GenericName[it]=Elaborazione astrofotografica
+GenericName[es]=Procesado astrofotografico
+GenericName[fr]=Traitement astrophotographique
+GenericName[de]=Astrofotografische Verarbeitung
+Comment=Professional Astrophotography Processing Suite
+Comment[it]=Suite professionale di elaborazione astrofotografica
+Comment[es]=Suite profesional de procesado astrofotografico
+Comment[fr]=Suite professionnelle de traitement astrophotographique
+Comment[de]=Professionelle Suite zur Astrofotografie-Bearbeitung
+Exec=astrot %F
+TryExec=astrot
+Icon=astrot
+Terminal=false
+Categories=Graphics;Photography;Science;Astronomy;
+MimeType=image/fits;image/x-xisf;application/x-astrot-project;
+StartupWMClass=astrot
+StartupNotify=true
+Keywords=astronomy;astrophotography;fits;xisf;stacking;AstroT;

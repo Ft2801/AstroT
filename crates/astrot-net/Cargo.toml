@@ -1,0 +1,42 @@
+# -----------------------------------------------------------------------------
+# This file is part of AstroT, a Professional Astrophotography Processing Suite.
+# Copyright (C) 2026 Fabio Tempera (Ft2801)
+#
+# AstroT is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version.
+#
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
+# -----------------------------------------------------------------------------
+# Prominent Notice of Modification and Original Copyright
+# -----------------------------------------------------------------------------
+# This file is an original work of AstroT: no code of another suite is
+# incorporated in it. The model bundles it knows about come from the
+# third-party projects named in the manifest, each under its own license.
+# -----------------------------------------------------------------------------
+
+# incorporated in it. The model bundles it knows about come from the
+
+[package]
+name = "astrot-net"
+description = "Online catalogue queries (SIMBAD, VizieR, Gaia TAP), the network half of the catalogue tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+astrot-core.workspace = true
+ureq.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

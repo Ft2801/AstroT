@@ -1,0 +1,23 @@
+target/
+.cache/
+
+# Pinned third-party data, fetched by `cargo xtask data` and verified by `data.lock`: their bytes
+# are the ones the upstream projects publish, so reformatting them would break the checksums.
+data/
+crates/*/tests/data/*.json
+
+# Lock files of the package managers: written by their tools, not by hand.
+Cargo.lock
+package-lock.json
+
+# The licences are official documents and are kept byte for byte.
+LICENSE
+LICENSE-THIRD-PARTY.md
+NOTICE
+assets/fonts/OFL.txt
+
+# Model files of the AI tools are never part of the repository.
+*.onnx
+
+# The Python runtime of the AI bridges (packaging/python/setup_python.py).
+deps/

@@ -1,0 +1,28 @@
+target/
+*.astrot-tmp
+/reference suites/out/
+/reference suites/corpus/
+plan/
+log/
+scratch/
+__pycache__/
+# release packaging output
+/dist/
+*.tar.gz
+.DS_Store
+
+# Trees the installer scripts stage and generate: the installers carry them, the repository does
+# not. The images themselves (`packaging/assets/`) are versioned, because the wizard of Windows and
+# the disk image of macOS are part of the source of a release.
+/packaging/stage/
+/packaging/generated/
+
+# Model bundles of the AI tools and the archives the installers fetch: they live in the store of
+# the suite (`models`, see docs/models.md), never in the repository.
+*.onnx
+*.part
+/models/
+/Models/
+
+# The Python runtime of the AI bridges and its download cache (packaging/python/setup_python.py).
+/deps/

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Entry point of the AppImage: it points the data lookup of the binary at the catalogue folder
+# of the image and starts the application with the arguments of the desktop entry.
+HERE="$(dirname "$(readlink -f "$0")")"
+
+if [ -z "${ASTROT_DATA_DIR:-}" ] && [ -d "${HERE}/usr/share/astrot/data" ]; then
+    export ASTROT_DATA_DIR="${HERE}/usr/share/astrot/data"
+fi
+
+export APPDIR="${HERE}"
+exec "${HERE}/usr/bin/astrot" "$@"

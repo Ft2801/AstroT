@@ -1,0 +1,522 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// Prominent Notice of Modification and Original Copyright
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from TStar
+// (https://github.com/Ft2801/TStar), a Professional Astrophotography
+// Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
+// under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
+// -----------------------------------------------------------------------------
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::Value;
+
+/// The repository the suite is published from.
+pub const REPOSITORY: &str = "https://github.com/Ft2801/AstroT";
+/// The asset the release publishes with the digest of every package.
+pub const CHECKSUMS_ASSET: &str = "SHA256SUMS.txt";
+
+/// The URL of the latest release document of the project.
+pub fn latest_release_url() -> String {
+    format!("{REPOSITORY}/releases/latest")
+}
+
+/// The API document that describes the latest release.
+pub fn latest_release_api() -> String {
+    "https://api.github.com/repos/Ft2801/AstroT/releases/latest".to_string()
+}
+
+/// The page a user opens when the automatic installer is not the right way to update.
+pub fn releases_page() -> String {
+    format!("{REPOSITORY}/releases")
+}
+
+/// One file attached to a release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asset {
+    /// Name of the file, as the release publishes it.
+    pub name: String,
+    /// Size in bytes.
+    pub size: u64,
+    /// Direct download URL.
+    pub url: String,
+}
+
+/// A release of the project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    /// The tag, for example `v1.0.0`.
+    pub tag: String,
+    /// The version without the leading `v`.
+    pub version: String,
+    /// The title of the release.
+    pub name: String,
+    /// The notes, as Markdown.
+    pub notes: String,
+    /// The page of the release in a browser.
+    pub page: String,
+    /// The files attached to it.
+    pub assets: Vec<Asset>,
+}
+
+impl Release {
+    /// The asset with this exact name.
+    pub fn asset(&self, name: &str) -> Option<&Asset> {
+        self.assets.iter().find(|a| a.name == name)
+    }
+
+    /// The checksum file of the release, when it publishes one.
+    pub fn checksums(&self) -> Option<&Asset> {
+        self.asset(CHECKSUMS_ASSET)
+    }
+}
+
+/// Parses the `releases/latest` document (or one element of `releases`).
+///
+/// A document that is not a release (the error object GitHub answers for a repository without
+/// releases) is refused with the message GitHub gave, so the window can show it.
+pub fn parse_release(json: &str) -> Result<Release, String> {
+    let value: Value = serde_json::from_str(json).map_err(|err| format!("the release document is not JSON: {err}"))?;
+    if let Some(message) = value.get("message").and_then(Value::as_str) {
+        return Err(format!("the release feed answered: {message}"));
+    }
+    let tag = value
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty())
+        .ok_or_else(|| "the release document has no tag name".to_string())?
+        .trim()
+        .to_string();
+    let version = normalize_version(&tag);
+    let name = value.get("name").and_then(Value::as_str).unwrap_or(&tag).to_string();
+    let notes = value.get("body").and_then(Value::as_str).unwrap_or("").to_string();
+    let page =
+        value.get("html_url").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("{REPOSITORY}/releases/tag/{tag}"));
+    let mut assets = Vec::new();
+    if let Some(list) = value.get("assets").and_then(Value::as_array) {
+        for asset in list {
+            let Some(name) = asset.get("name").and_then(Value::as_str) else { continue };
+            let Some(url) = asset.get("browser_download_url").and_then(Value::as_str) else { continue };
+            assets.push(Asset {
+                name: name.to_string(),
+                size: asset.get("size").and_then(Value::as_u64).unwrap_or(0),
+                url: url.to_string(),
+            });
+        }
+    }
+    Ok(Release { tag, version, name, notes, page, assets })
+}
+
+/// `v1.2.3` and `1.2.3` and `1.2.3-beta.1` all describe the same ordering rule; this keeps the
+/// number part and the pre-release suffix, dropping the prefix.
+pub fn normalize_version(text: &str) -> String {
+    let trimmed = text.trim();
+    let trimmed = trimmed.strip_prefix('v').or_else(|| trimmed.strip_prefix('V')).unwrap_or(trimmed);
+    trimmed.split('+').next().unwrap_or(trimmed).to_string()
+}
+
+/// The numeric and pre-release parts of a version.
+fn parts(version: &str) -> (Vec<u64>, Option<String>) {
+    let version = normalize_version(version);
+    let (number, pre) = match version.split_once('-') {
+        Some((number, pre)) => (number, Some(pre.to_string())),
+        None => (version.as_str(), None),
+    };
+    let numbers = number.split('.').map(|p| p.trim().parse::<u64>().unwrap_or(0)).collect();
+    (numbers, pre)
+}
+
+/// True when `candidate` is a later release than `current`.
+///
+/// A release candidate sorts before its final release (`1.0.0-rc1 < 1.0.0`), the way semantic
+/// versioning defines it; two versions with the same number are ordered by that rule and never
+/// considered newer when the running build is the final one.
+pub fn is_newer(current: &str, candidate: &str) -> bool {
+    let (a, pre_a) = parts(current);
+    let (b, pre_b) = parts(candidate);
+    for i in 0..a.len().max(b.len()) {
+        let left = a.get(i).copied().unwrap_or(0);
+        let right = b.get(i).copied().unwrap_or(0);
+        if left != right {
+            return right > left;
+        }
+    }
+    match (pre_a, pre_b) {
+        (None, None) => false,
+        (None, Some(_)) => false,
+        (Some(_), None) => true,
+        (Some(x), Some(y)) => compare_prerelease(&x, &y) == std::cmp::Ordering::Less,
+    }
+}
+
+/// The order semantic versioning gives two pre-release labels: identifier by identifier (split
+/// on `.`), numbers by value and before words, words by their ASCII text, a label that runs out
+/// first sorts first. The run of digits at the end of a word is compared by value as well, so
+/// `rc9 < rc10` and `beta2 < beta11` hold for the labels this project tags.
+fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut left = a.split('.');
+    let mut right = b.split('.');
+    loop {
+        let (x, y) = match (left.next(), right.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) => (x, y),
+        };
+        let order = match (x.parse::<u64>(), y.parse::<u64>()) {
+            (Ok(m), Ok(n)) => m.cmp(&n),
+            (Ok(_), Err(_)) => Ordering::Less,
+            (Err(_), Ok(_)) => Ordering::Greater,
+            (Err(_), Err(_)) => compare_word(x, y),
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+}
+
+/// `rc10` against `rc9`: the letters, then the trailing number by value.
+fn compare_word(x: &str, y: &str) -> std::cmp::Ordering {
+    fn split(s: &str) -> (&str, Option<u64>) {
+        let digits = s.len() - s.bytes().rev().take_while(u8::is_ascii_digit).count();
+        (&s[..digits], s[digits..].parse::<u64>().ok())
+    }
+    let ((xs, xn), (ys, yn)) = (split(x), split(y));
+    xs.cmp(ys).then(xn.cmp(&yn)).then_with(|| x.cmp(y))
+}
+
+/// The suffix the packages of this platform carry, most specific first.
+fn platform_suffixes() -> Vec<String> {
+    suffixes_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// The name fragments of the package of one system, in order of preference.
+///
+/// The installers of `packaging/` come first: the wizard of Windows, the disk image of macOS, the
+/// AppImage and the Debian package of Linux. A release that carries only the portable archive still
+/// works, because the name of the archive is at the end of each list. The function takes the system
+/// and the architecture as arguments so the choice is testable for all three platforms from any
+/// one of them.
+pub fn suffixes_for(os: &str, arch: &str) -> Vec<String> {
+    let arch = if arch == "aarch64" || arch == "arm64" { "aarch64" } else { "x86_64" };
+    if os == "windows" {
+        // The wizard, then the portable archive of the Windows triple; a bare `.zip` is not
+        // enough, since it may be the archive of another system.
+        vec!["AstroT_Setup_".into(), ".exe".into(), "-pc-windows-msvc.zip".into()]
+    } else if os == "macos" {
+        // The disk image is universal, so one file serves both architectures; the triple and the
+        // architecture name follow for the releases that publish one archive per architecture.
+        let arch_name = if arch == "aarch64" { "Apple-Silicon" } else { "Intel" };
+        vec![".dmg".into(), format!("{arch}-apple-darwin"), arch_name.into()]
+    } else {
+        // Linux names the architecture in every package: `x86_64.AppImage`, `_amd64.deb` and
+        // the triple of the archive, so an ARM machine never receives an x86_64 build.
+        let deb = if arch == "aarch64" { "_arm64.deb" } else { "_amd64.deb" };
+        vec![format!("{arch}.AppImage"), deb.into(), format!("{arch}-unknown-linux-gnu.tar.gz")]
+    }
+}
+
+/// The package of this platform in a release, when the release has one.
+///
+/// The checksum file is never a package, and a package of another architecture is never picked:
+/// an Intel build on Apple Silicon would run under emulation at best.
+pub fn platform_asset(release: &Release) -> Option<&Asset> {
+    let suffixes = platform_suffixes();
+    for suffix in &suffixes {
+        if let Some(asset) =
+            release.assets.iter().find(|a| a.name != CHECKSUMS_ASSET && a.name.to_ascii_lowercase().contains(&suffix.to_ascii_lowercase()))
+        {
+            return Some(asset);
+        }
+    }
+    None
+}
+
+/// The digest of `file` in the text of a `SHA256SUMS.txt` (`<hex>  <name>` per line).
+pub fn expected_sha256(sums: &str, file: &str) -> Option<String> {
+    let wanted = file.trim();
+    for line in sums.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split_whitespace();
+        let digest = fields.next()?;
+        let name = fields.next().unwrap_or("").trim_start_matches('*');
+        if name.rsplit('/').next().unwrap_or(name) == wanted && digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(digest.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+/// Where a downloaded package is kept: `$ASTROT_UPDATE_DIR`, else `<cache>/astrot/updates`
+/// (`$XDG_CACHE_HOME` or `~/.cache` on Unix, `%LOCALAPPDATA%` on Windows), else the temporary
+/// directory of the system.
+pub fn download_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("ASTROT_UPDATE_DIR") {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    astrot_core::dirs::cache_home().unwrap_or_else(std::env::temp_dir).join("astrot").join("updates")
+}
+
+/// The name a package is saved under: the published name must be a plain file name, since it
+/// comes from the network and is joined to a local directory.
+pub fn package_file_name(name: &str) -> Result<&str, String> {
+    let plain = !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', ':'])
+        && !name.chars().any(char::is_control);
+    if plain { Ok(name) } else { Err(format!("the release names its package {name:?}, which is not a plain file name")) }
+}
+
+/// A package on disk whose digest matched the published one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedPackage {
+    /// Where the package was written.
+    pub path: PathBuf,
+    /// Its size in bytes.
+    pub bytes: u64,
+    /// Its SHA-256, the value of `SHA256SUMS.txt`.
+    pub sha256: String,
+}
+
+/// Downloads `asset` into `dir` and accepts it only when its SHA-256 is the one the release
+/// publishes in `SHA256SUMS.txt`.
+///
+/// The digest is read first, so a release without a checksum for the package is refused before a
+/// byte of the package is fetched; a package that does not match is deleted and never handed to an
+/// installer. `progress` receives the bytes written and the announced size.
+pub fn download_verified(
+    release: &Release,
+    asset: &Asset,
+    dir: &Path,
+    timeout: Duration,
+    max_bytes: u64,
+    progress: impl FnMut(u64, Option<u64>),
+) -> Result<VerifiedPackage, String> {
+    let name = package_file_name(&asset.name)?;
+    let sums = release.checksums().ok_or_else(|| {
+        format!("the release publishes no {CHECKSUMS_ASSET}, so {name} cannot be verified; download it from {}", release.page)
+    })?;
+    let text = crate::fetch(&sums.url, Duration::from_secs(30)).map_err(|err| format!("{CHECKSUMS_ASSET} could not be read: {err}"))?;
+    let expected = expected_sha256(&text, name).ok_or_else(|| format!("{CHECKSUMS_ASSET} lists no digest for {name}"))?;
+    std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    let path = dir.join(name);
+    let bytes = crate::download_to_file(&asset.url, &path, timeout, max_bytes, progress)?;
+    match check_package(&path, &expected) {
+        Ok(sha256) => Ok(VerifiedPackage { path, bytes, sha256 }),
+        Err(err) => {
+            let _ = std::fs::remove_file(&path);
+            Err(err)
+        }
+    }
+}
+
+/// The digest of the file on disk against the published one.
+fn check_package(path: &Path, expected: &str) -> Result<String, String> {
+    let got = crate::hash::sha256_file(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    if got.eq_ignore_ascii_case(expected) {
+        Ok(got)
+    } else {
+        Err(format!("the package does not match the published checksum ({got} instead of {expected}); it was deleted"))
+    }
+}
+
+/// How the release compares with the running build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// The running build is the latest release.
+    UpToDate,
+    /// A later release exists.
+    Available(Release),
+}
+
+/// Decides what a release means for the running version.
+pub fn verdict(current: &str, release: Release) -> Verdict {
+    if is_newer(current, &release.version) { Verdict::Available(release) } else { Verdict::UpToDate }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    const DOC: &str = r###"{
+      "tag_name": "v1.2.0",
+      "name": "AstroT 1.2.0",
+      "body": "## Added\n- the update window",
+      "html_url": "https://github.com/Ft2801/AstroT/releases/tag/v1.2.0",
+      "assets": [
+        {"name": "AstroT-v1.2.0-x86_64-unknown-linux-gnu.tar.gz", "size": 42, "browser_download_url": "https://example.invalid/linux.tar.gz"},
+        {"name": "AstroT-v1.2.0-aarch64-apple-darwin.tar.gz", "size": 43, "browser_download_url": "https://example.invalid/mac-arm.tar.gz"},
+        {"name": "AstroT-v1.2.0-x86_64-apple-darwin.tar.gz", "size": 44, "browser_download_url": "https://example.invalid/mac-intel.tar.gz"},
+        {"name": "AstroT-v1.2.0-x86_64-pc-windows-msvc.zip", "size": 45, "browser_download_url": "https://example.invalid/win.zip"},
+        {"name": "SHA256SUMS.txt", "size": 300, "browser_download_url": "https://example.invalid/SHA256SUMS.txt"}
+      ]
+    }"###;
+
+    #[test]
+    fn the_release_document_is_read_whole() {
+        let release = parse_release(DOC).expect("a release");
+        assert_eq!(release.tag, "v1.2.0");
+        assert_eq!(release.version, "1.2.0");
+        assert_eq!(release.assets.len(), 5);
+        assert!(release.notes.contains("update window"));
+        assert_eq!(release.checksums().map(|a| a.name.as_str()), Some("SHA256SUMS.txt"));
+    }
+
+    #[test]
+    fn the_error_document_of_an_empty_feed_is_reported() {
+        let err = parse_release(r#"{"message": "Not Found"}"#).expect_err("no release");
+        assert!(err.contains("Not Found"), "{err}");
+        assert!(parse_release("not json").is_err());
+    }
+
+    #[test]
+    fn version_ordering_follows_semver() {
+        assert!(is_newer("1.0.0", "1.0.1"));
+        assert!(is_newer("1.0.0", "1.1.0"));
+        assert!(is_newer("1.9.9", "2.0.0"));
+        assert!(!is_newer("1.0.0", "1.0.0"));
+        assert!(!is_newer("1.2.0", "1.1.9"));
+        assert!(is_newer("v1.0.0", "v1.0.1"), "the tag prefix is not part of the number");
+        assert!(is_newer("1.0.0-rc1", "1.0.0"), "a final release is later than its candidate");
+        assert!(!is_newer("1.0.0", "1.0.0-rc1"));
+        assert!(is_newer("1.0.0-rc1", "1.0.0-rc2"));
+        assert!(is_newer("1.0", "1.0.1"), "a missing component counts as zero");
+    }
+
+    #[test]
+    fn pre_release_labels_follow_the_semver_precedence() {
+        // The number of a candidate is compared by value, not as text.
+        assert!(is_newer("1.0.0-rc9", "1.0.0-rc10"));
+        assert!(!is_newer("1.0.0-rc10", "1.0.0-rc9"));
+        assert!(is_newer("1.0.0-rc.2", "1.0.0-rc.10"));
+        // The example list of the specification, each one before the next.
+        let chain = ["alpha", "alpha.1", "alpha.beta", "beta", "beta.2", "beta.11", "rc.1"];
+        for pair in chain.windows(2) {
+            assert!(is_newer(&format!("1.0.0-{}", pair[0]), &format!("1.0.0-{}", pair[1])), "{} < {}", pair[0], pair[1]);
+            assert!(!is_newer(&format!("1.0.0-{}", pair[1]), &format!("1.0.0-{}", pair[0])), "{} > {}", pair[1], pair[0]);
+        }
+        assert!(!is_newer("1.0.0-beta", "1.0.0-beta"));
+    }
+
+    #[test]
+    fn every_system_gets_the_package_of_its_own_architecture() {
+        let linux_arm = suffixes_for("linux", "aarch64");
+        assert!(linux_arm.iter().all(|s| !s.contains("x86_64") && !s.contains("amd64")), "{linux_arm:?}");
+        assert!(linux_arm.iter().any(|s| s == "aarch64.AppImage"));
+        let linux_x86 = suffixes_for("linux", "x86_64");
+        assert!(linux_x86.iter().all(|s| !s.contains("aarch64") && !s.contains("arm64")), "{linux_x86:?}");
+        let windows = suffixes_for("windows", "x86_64");
+        assert!(!windows.iter().any(|s| s == ".zip"), "a bare .zip may be the archive of another system: {windows:?}");
+    }
+
+    #[test]
+    fn a_package_name_from_the_network_is_a_plain_file_name() {
+        assert_eq!(package_file_name("AstroT_Setup_1.2.0.exe"), Ok("AstroT_Setup_1.2.0.exe"));
+        for bad in ["", ".", "..", "../evil.exe", "dir/x.exe", "dir\\x.exe", "C:x.exe", "a\nb"] {
+            assert!(package_file_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_release_without_checksums_is_refused_before_the_download() {
+        let mut release = parse_release(DOC).expect("a release");
+        release.assets.retain(|a| a.name != CHECKSUMS_ASSET);
+        let asset = release.assets[0].clone();
+        let dir = std::env::temp_dir().join(format!("astrot_update_nosums_{}", std::process::id()));
+        let err = download_verified(&release, &asset, &dir, Duration::from_secs(1), 1024, |_, _| {}).expect_err("refused");
+        assert!(err.contains("cannot be verified"), "{err}");
+        assert!(!dir.join(&asset.name).exists(), "nothing was written");
+    }
+
+    #[test]
+    fn a_package_is_accepted_only_with_its_own_digest() {
+        let dir = std::env::temp_dir().join(format!("astrot_update_check_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the scratch directory");
+        let path = dir.join("pkg.bin");
+        std::fs::write(&path, b"AstroT").expect("the package");
+        let digest = crate::hash::sha256_hex(b"AstroT");
+        assert_eq!(check_package(&path, &digest.to_ascii_uppercase()).as_deref(), Ok(digest.as_str()));
+        let err = check_package(&path, &"0".repeat(64)).expect_err("a different digest");
+        assert!(err.contains("does not match"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_download_directory_is_a_folder_of_the_suite() {
+        let dir = download_dir();
+        assert!(dir.ends_with(Path::new("astrot").join("updates")) || std::env::var_os("ASTROT_UPDATE_DIR").is_some(), "{}", dir.display());
+    }
+
+    #[test]
+    fn the_package_of_this_platform_is_chosen_and_never_another_architecture() {
+        let release = parse_release(DOC).expect("a release");
+        let asset = platform_asset(&release).expect("one package of this platform");
+        assert_ne!(asset.name, CHECKSUMS_ASSET);
+        if cfg!(target_os = "linux") {
+            assert!(asset.name.contains("linux"), "{}", asset.name);
+        } else if cfg!(target_os = "macos") {
+            assert!(asset.name.contains(if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" }), "{}", asset.name);
+            assert!(asset.name.contains("apple-darwin"), "{}", asset.name);
+        } else if cfg!(target_os = "windows") {
+            assert!(asset.name.contains("windows"), "{}", asset.name);
+        }
+        assert!(asset.size > 0);
+    }
+
+    #[test]
+    fn the_checksum_file_is_read_by_name() {
+        let sums = "\
+# a comment
+3f79bb7b435b05321651daefd374cdc681dc06faa65e374e9d28d8f2d4d6b0f4  AstroT-v1.2.0-x86_64-unknown-linux-gnu.tar.gz
+0b5b6f6f1ecb1b2a1a4fbd4bd4e5b1e9a7ef0f7d4e9d1a37d0e6b4f8d4f0a1b2 *AstroT-v1.2.0-x86_64-pc-windows-msvc.zip
+";
+        assert_eq!(
+            expected_sha256(sums, "AstroT-v1.2.0-x86_64-unknown-linux-gnu.tar.gz").as_deref(),
+            Some("3f79bb7b435b05321651daefd374cdc681dc06faa65e374e9d28d8f2d4d6b0f4")
+        );
+        assert!(expected_sha256(sums, "AstroT-v1.2.0-x86_64-pc-windows-msvc.zip").is_some());
+        assert!(expected_sha256(sums, "not-there.tar.gz").is_none());
+        assert!(expected_sha256("garbage", "x").is_none());
+    }
+
+    #[test]
+    fn the_verdict_compares_the_running_build_with_the_release() {
+        let release = parse_release(DOC).expect("a release");
+        assert!(matches!(verdict("1.0.0", release.clone()), Verdict::Available(_)));
+        assert_eq!(verdict("1.2.0", release.clone()), Verdict::UpToDate);
+        assert_eq!(verdict("1.3.0", release), Verdict::UpToDate);
+    }
+
+    #[test]
+    fn the_urls_point_at_the_project() {
+        assert_eq!(latest_release_url(), "https://github.com/Ft2801/AstroT/releases/latest");
+        assert!(latest_release_api().ends_with("/repos/Ft2801/AstroT/releases/latest"));
+        assert!(releases_page().ends_with("/releases"));
+    }
+}

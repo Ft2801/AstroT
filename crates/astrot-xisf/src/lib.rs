@@ -1,0 +1,623 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// Prominent Notice of Modification and Original Copyright
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from TStar
+// (https://github.com/Ft2801/TStar), a Professional Astrophotography
+// Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
+// under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
+// -----------------------------------------------------------------------------
+
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+use std::io::{Read, Write};
+use std::path::Path;
+
+use astrot_core::{Card, CardValue, Error, Image, MAX_CHANNELS, MAX_DIMENSION, Metadata, Result, SampleFormat};
+use base64::Engine as _;
+use quick_xml::events::{BytesStart, Event};
+
+const SIGNATURE: &[u8; 8] = b"XISF0100";
+const FMT: &str = "XISF";
+
+/// Compression codec for writing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Codec {
+    #[default]
+    None,
+    Zlib,
+    Lz4,
+}
+
+/// Writer options.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WriteOptions {
+    pub codec: Codec,
+    /// Byte-shuffle before compressing (improves ratio on float data).
+    pub shuffle: bool,
+}
+
+#[derive(Debug, Default, Clone)]
+struct BlockRef {
+    location: String,
+    compression: Option<String>,
+    embedded: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct ImageHeader {
+    width: usize,
+    height: usize,
+    channels: usize,
+    sample_format: String,
+    planar: bool,
+    color_space: String,
+    block: BlockRef,
+    cards: Vec<Card>,
+    properties: Vec<(String, String, String)>,
+    icc: Option<BlockRef>,
+}
+
+fn attr(e: &BytesStart<'_>, name: &str) -> Option<String> {
+    e.attributes().flatten().find(|a| a.key.as_ref() == name.as_bytes()).and_then(|a| a.unescape_value().ok()).map(|v| v.into_owned())
+}
+
+fn parse_fits_value(v: &str) -> CardValue {
+    let t = v.trim();
+    if let Some(inner) = t.strip_prefix('\'') {
+        let inner = inner.strip_suffix('\'').unwrap_or(inner);
+        return CardValue::Str(inner.replace("''", "'").trim_end().to_string());
+    }
+    match t {
+        "" => CardValue::None,
+        "T" => CardValue::Logical(true),
+        "F" => CardValue::Logical(false),
+        _ => {
+            if let Ok(i) = t.parse::<i64>() {
+                CardValue::Int(i)
+            } else if let Ok(f) = t.replace(['D', 'd'], "E").parse::<f64>() {
+                CardValue::Real(f)
+            } else {
+                CardValue::Str(t.to_string())
+            }
+        }
+    }
+}
+
+fn format_fits_value(v: &CardValue) -> String {
+    match v {
+        CardValue::None => String::new(),
+        CardValue::Logical(b) => if *b { "T" } else { "F" }.to_string(),
+        CardValue::Int(i) => i.to_string(),
+        CardValue::Real(f) => {
+            let mut s = format!("{f}");
+            if !s.contains('.') && !s.contains('e') && f.is_finite() {
+                s.push('.');
+            }
+            s.replace('e', "E")
+        }
+        CardValue::Str(s) => format!("'{}'", s.replace('\'', "''")),
+    }
+}
+
+fn parse_header(xml: &str, index: usize) -> Result<ImageHeader> {
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut current: Option<ImageHeader> = None;
+    let mut seen = 0usize;
+    let mut in_data = false;
+    let mut in_property: Option<(String, String)> = None;
+    let mut embedded_text = String::new();
+    loop {
+        let ev = reader.read_event().map_err(|e| Error::format(FMT, format!("XML: {e}")))?;
+        match ev {
+            Event::Start(ref e) | Event::Empty(ref e) => {
+                let is_empty = matches!(ev, Event::Empty(_));
+                let name = e.local_name();
+                match name.as_ref() {
+                    b"Image" if current.is_none() => {
+                        if seen == index {
+                            let geometry = attr(e, "geometry").ok_or_else(|| Error::format(FMT, "Image without geometry"))?;
+                            let dims: Vec<usize> = geometry.split(':').map(|p| p.trim().parse().unwrap_or(0)).collect();
+                            let (w, h, c) = match dims.as_slice() {
+                                [w, h] => (*w, *h, 1),
+                                [w, h, c] => (*w, *h, *c),
+                                _ => return Err(Error::format(FMT, format!("unsupported geometry {geometry}"))),
+                            };
+                            if w == 0 || h == 0 || c == 0 || w > MAX_DIMENSION || h > MAX_DIMENSION || c > MAX_CHANNELS {
+                                return Err(Error::format(FMT, format!("invalid geometry {geometry}")));
+                            }
+                            current = Some(ImageHeader {
+                                width: w,
+                                height: h,
+                                channels: c,
+                                sample_format: attr(e, "sampleFormat").unwrap_or_default(),
+                                planar: attr(e, "pixelStorage").map(|s| s != "Normal").unwrap_or(true),
+                                color_space: attr(e, "colorSpace").unwrap_or_else(|| "Gray".into()),
+                                block: BlockRef {
+                                    location: attr(e, "location").unwrap_or_default(),
+                                    compression: attr(e, "compression"),
+                                    embedded: None,
+                                },
+                                ..Default::default()
+                            });
+                            if is_empty {
+                                break;
+                            }
+                        }
+                        seen += 1;
+                    }
+                    b"FITSKeyword" => {
+                        if let Some(img) = current.as_mut() {
+                            let key = attr(e, "name").unwrap_or_default().to_ascii_uppercase();
+                            let value = attr(e, "value").unwrap_or_default();
+                            let comment = attr(e, "comment").unwrap_or_default();
+                            let value = if key == "COMMENT" || key == "HISTORY" { CardValue::None } else { parse_fits_value(&value) };
+                            let comment = if matches!(value, CardValue::None) && comment.is_empty() {
+                                attr(e, "value").unwrap_or_default()
+                            } else {
+                                comment
+                            };
+                            img.cards.push(Card { key, value, comment });
+                        }
+                    }
+                    b"Property" => {
+                        if let Some(img) = current.as_mut() {
+                            let id = attr(e, "id").unwrap_or_default();
+                            let ty = attr(e, "type").unwrap_or_default();
+                            match attr(e, "value") {
+                                Some(v) => img.properties.push((id, ty, v)),
+                                None if attr(e, "location").is_some() => img.properties.push((id, ty, "<data block>".into())),
+                                None if !is_empty => in_property = Some((id, ty)),
+                                None => img.properties.push((id, ty, String::new())),
+                            }
+                        }
+                    }
+                    b"ICCProfile" => {
+                        if let Some(img) = current.as_mut() {
+                            img.icc = Some(BlockRef {
+                                location: attr(e, "location").unwrap_or_default(),
+                                compression: attr(e, "compression"),
+                                embedded: None,
+                            });
+                        }
+                    }
+                    b"Data" if current.is_some() && !is_empty => {
+                        in_data = true;
+                        embedded_text.clear();
+                    }
+                    _ => {}
+                }
+            }
+            Event::Text(t) => {
+                let s = t.unescape().map_err(|e| Error::format(FMT, format!("XML text: {e}")))?;
+                if in_data {
+                    embedded_text.push_str(&s);
+                } else if let (Some((id, ty)), Some(img)) = (in_property.take(), current.as_mut()) {
+                    img.properties.push((id, ty, s.trim().to_string()));
+                }
+            }
+            Event::End(ref e) => match e.local_name().as_ref() {
+                b"Data" => {
+                    in_data = false;
+                    if let Some(img) = current.as_mut() {
+                        if img.block.location.starts_with("embedded") && img.block.embedded.is_none() {
+                            img.block.embedded = Some(std::mem::take(&mut embedded_text));
+                        }
+                    }
+                }
+                b"Property" => {
+                    if let (Some((id, ty)), Some(img)) = (in_property.take(), current.as_mut()) {
+                        img.properties.push((id, ty, String::new()));
+                    }
+                }
+                b"Image" if current.is_some() => break,
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    current.ok_or_else(|| Error::format(FMT, format!("no <Image> with index {index}")))
+}
+
+fn unshuffle(data: &[u8], item: usize) -> Vec<u8> {
+    if item <= 1 || data.len() < item {
+        return data.to_vec();
+    }
+    let n = data.len() / item;
+    let mut out = vec![0u8; data.len()];
+    for j in 0..item {
+        for i in 0..n {
+            out[i * item + j] = data[j * n + i];
+        }
+    }
+    let tail = n * item;
+    out[tail..].copy_from_slice(&data[tail..]);
+    out
+}
+
+fn shuffle(data: &[u8], item: usize) -> Vec<u8> {
+    if item <= 1 || data.len() < item {
+        return data.to_vec();
+    }
+    let n = data.len() / item;
+    let mut out = vec![0u8; data.len()];
+    for j in 0..item {
+        for i in 0..n {
+            out[j * n + i] = data[i * item + j];
+        }
+    }
+    let tail = n * item;
+    out[tail..].copy_from_slice(&data[tail..]);
+    out
+}
+
+fn decompress(raw: &[u8], spec: &str, max_out: usize) -> Result<Vec<u8>> {
+    let parts: Vec<&str> = spec.split(':').collect();
+    let codec = parts.first().copied().unwrap_or("");
+    let usize_of = |s: Option<&&str>| s.and_then(|v| v.trim().parse::<usize>().ok());
+    let size = usize_of(parts.get(1)).ok_or_else(|| Error::format(FMT, format!("bad compression attribute {spec}")))?;
+    if size > max_out {
+        return Err(Error::format(FMT, "declared uncompressed size exceeds the image size"));
+    }
+    let (base, shuffled) = match codec.strip_suffix("+sh") {
+        Some(b) => (b, true),
+        None => (codec, false),
+    };
+    let mut out = match base {
+        "zlib" => {
+            let mut v = Vec::with_capacity(size);
+            flate2::read::ZlibDecoder::new(raw)
+                .take(size as u64)
+                .read_to_end(&mut v)
+                .map_err(|e| Error::format(FMT, format!("zlib: {e}")))?;
+            v
+        }
+        "lz4" | "lz4hc" => lz4_flex::block::decompress(raw, size).map_err(|e| Error::format(FMT, format!("lz4: {e}")))?,
+        "zstd" => {
+            let mut dec = ruzstd::decoding::StreamingDecoder::new(raw).map_err(|e| Error::format(FMT, format!("zstd: {e}")))?;
+            let mut v = Vec::with_capacity(size);
+            (&mut dec).take(size as u64).read_to_end(&mut v).map_err(|e| Error::format(FMT, format!("zstd: {e}")))?;
+            v
+        }
+        other => return Err(Error::unsupported("read XISF", format!("compression codec `{other}`"))),
+    };
+    if out.len() != size {
+        return Err(Error::format(FMT, format!("decompressed {} bytes, expected {size}", out.len())));
+    }
+    if shuffled {
+        let item = usize_of(parts.get(2)).unwrap_or(1);
+        out = unshuffle(&out, item);
+    }
+    Ok(out)
+}
+
+fn load_block(file: &[u8], block: &BlockRef, max_out: usize) -> Result<Vec<u8>> {
+    let parts: Vec<&str> = block.location.split(':').collect();
+    let raw: Vec<u8> = match parts.first().copied() {
+        Some("attachment") => {
+            let pos: usize = parts.get(1).and_then(|v| v.parse().ok()).ok_or_else(|| Error::format(FMT, "bad attachment position"))?;
+            let len: usize = parts.get(2).and_then(|v| v.parse().ok()).ok_or_else(|| Error::format(FMT, "bad attachment size"))?;
+            let end = pos.checked_add(len).ok_or_else(|| Error::format(FMT, "attachment overflow"))?;
+            file.get(pos..end).ok_or_else(|| Error::format(FMT, "attachment beyond end of file"))?.to_vec()
+        }
+        Some("inline") => {
+            let enc = parts.get(1).copied().unwrap_or("base64");
+            let text = parts.get(2..).map(|p| p.join(":")).unwrap_or_default();
+            decode_text(enc, &text)?
+        }
+        Some("embedded") => decode_text("base64", block.embedded.as_deref().unwrap_or(""))?,
+        _ => return Err(Error::unsupported("read XISF", format!("data location `{}`", block.location))),
+    };
+    match &block.compression {
+        Some(spec) => decompress(&raw, spec, max_out),
+        None => Ok(raw),
+    }
+}
+
+fn decode_text(enc: &str, text: &str) -> Result<Vec<u8>> {
+    let clean: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    match enc {
+        "base64" => base64::engine::general_purpose::STANDARD.decode(clean).map_err(|e| Error::format(FMT, format!("base64: {e}"))),
+        "hex" => (0..clean.len() / 2)
+            .map(|i| u8::from_str_radix(clean.get(2 * i..2 * i + 2).unwrap_or("zz"), 16).map_err(|_| Error::format(FMT, "bad hex data")))
+            .collect(),
+        other => Err(Error::unsupported("read XISF", format!("inline encoding `{other}`"))),
+    }
+}
+
+/// Read the `index`-th image of an XISF file held in memory.
+pub fn read_image_bytes(file: &[u8], index: usize) -> Result<Image> {
+    if file.len() < 16 || &file[..8] != SIGNATURE {
+        return Err(Error::format(FMT, "missing XISF0100 signature"));
+    }
+    let hlen = u32::from_le_bytes([file[8], file[9], file[10], file[11]]) as usize;
+    let xml_bytes = file.get(16..16 + hlen).ok_or_else(|| Error::format(FMT, "truncated XML header"))?;
+    let xml = std::str::from_utf8(xml_bytes).map_err(|_| Error::format(FMT, "XML header is not UTF-8"))?;
+    let hdr = parse_header(xml.trim_end_matches('\0'), index)?;
+    let (fmt, bps) = match hdr.sample_format.as_str() {
+        "UInt8" => (SampleFormat::U8, 1),
+        "UInt16" => (SampleFormat::U16, 2),
+        "UInt32" => (SampleFormat::U32, 4),
+        "Float16" | "Half" => (SampleFormat::F16, 2),
+        "Float32" | "Float" => (SampleFormat::F32, 4),
+        "Float64" | "Double" => (SampleFormat::F64, 8),
+        other => return Err(Error::unsupported("read XISF", format!("sample format `{other}`"))),
+    };
+    let n = hdr.width * hdr.height * hdr.channels;
+    let bytes = load_block(file, &hdr.block, n * bps)?;
+    if bytes.len() < n * bps {
+        return Err(Error::format(FMT, format!("data block too small: {} < {}", bytes.len(), n * bps)));
+    }
+    let mut samples: Vec<f32> = match fmt {
+        SampleFormat::U8 => bytes[..n].iter().map(|&b| f32::from(b) / 255.0).collect(),
+        SampleFormat::U16 => bytes.chunks_exact(2).take(n).map(|c| f32::from(u16::from_le_bytes([c[0], c[1]])) / 65535.0).collect(),
+        SampleFormat::U32 => bytes
+            .chunks_exact(4)
+            .take(n)
+            .map(|c| (f64::from(u32::from_le_bytes([c[0], c[1], c[2], c[3]])) / 4_294_967_295.0) as f32)
+            .collect(),
+        // Float16 values keep their stored numeric value, like Float32/64 (no range scaling).
+        SampleFormat::F16 => {
+            bytes.chunks_exact(2).take(n).map(|c| astrot_core::half::f16_bits_to_f32(u16::from_le_bytes([c[0], c[1]]))).collect()
+        }
+        SampleFormat::F64 => {
+            bytes.chunks_exact(8).take(n).map(|c| f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as f32).collect()
+        }
+        _ => bytes.chunks_exact(4).take(n).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
+    };
+    if !hdr.planar && hdr.channels > 1 {
+        samples = Image::from_interleaved(hdr.width, hdr.height, hdr.channels, &samples)?.into_data();
+    }
+    let mut img = Image::from_planar(hdr.width, hdr.height, hdr.channels, samples)?;
+    let mut meta = Metadata { cards: hdr.cards, xisf_properties: hdr.properties, source_format: Some(fmt), ..Default::default() };
+    if let Some(icc) = &hdr.icc {
+        meta.icc_profile = load_block(file, icc, 64 << 20).ok();
+    }
+    meta.xisf_properties.push(("AstroT:ColorSpace".into(), "String".into(), hdr.color_space));
+    img.meta = meta;
+    Ok(img)
+}
+
+/// Read an XISF file (first image).
+pub fn read_image(path: impl AsRef<Path>) -> Result<Image> {
+    let path = path.as_ref();
+    let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
+    read_image_bytes(&bytes, 0)
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            '\'' => o.push_str("&apos;"),
+            c if c.is_control() => {}
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+/// Serialise an image as a monolithic XISF unit.
+pub fn write_image_bytes(img: &Image, format: SampleFormat, opts: WriteOptions) -> Result<Vec<u8>> {
+    let (sf_name, item) = match format {
+        SampleFormat::U8 => ("UInt8", 1),
+        SampleFormat::U16 => ("UInt16", 2),
+        SampleFormat::U32 => ("UInt32", 4),
+        SampleFormat::F16 => ("Float16", 2),
+        SampleFormat::F32 => ("Float32", 4),
+        SampleFormat::F64 => ("Float64", 8),
+        SampleFormat::I16 | SampleFormat::I32 => {
+            return Err(Error::unsupported("write XISF", "signed integer samples are not part of XISF 1.0"));
+        }
+    };
+    let q = |v: f32, m: f64| if v.is_nan() { 0.0 } else { (f64::from(v) * m).round().clamp(0.0, m) };
+    let mut raw: Vec<u8> = Vec::with_capacity(img.data().len() * item);
+    for &v in img.data() {
+        match format {
+            SampleFormat::U8 => raw.push(q(v, 255.0) as u8),
+            SampleFormat::U16 => raw.extend_from_slice(&(q(v, 65535.0) as u16).to_le_bytes()),
+            SampleFormat::U32 => raw.extend_from_slice(&(q(v, 4_294_967_295.0) as u32).to_le_bytes()),
+            SampleFormat::F16 => raw.extend_from_slice(&astrot_core::half::f32_to_f16_bits(v).to_le_bytes()),
+            SampleFormat::F64 => raw.extend_from_slice(&f64::from(v).to_le_bytes()),
+            _ => raw.extend_from_slice(&v.to_le_bytes()),
+        }
+    }
+    let uncompressed = raw.len();
+    let mut compression = String::new();
+    if opts.codec != Codec::None {
+        let src = if opts.shuffle { shuffle(&raw, item) } else { raw.clone() };
+        let (name, packed) = match opts.codec {
+            Codec::Zlib => {
+                let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
+                enc.write_all(&src).map_err(Error::IoBare)?;
+                ("zlib", enc.finish().map_err(Error::IoBare)?)
+            }
+            Codec::Lz4 => ("lz4", lz4_flex::block::compress(&src)),
+            Codec::None => ("", src),
+        };
+        compression = if opts.shuffle {
+            format!(" compression=\"{name}+sh:{uncompressed}:{item}\"")
+        } else {
+            format!(" compression=\"{name}:{uncompressed}\"")
+        };
+        raw = packed;
+    }
+    let color = if img.channels() == 3 { "RGB" } else { "Gray" };
+    let mut body = String::new();
+    for c in &img.meta.cards {
+        let (value, comment) = match c.value {
+            CardValue::None => (String::new(), c.comment.clone()),
+            ref v => (format_fits_value(v), c.comment.clone()),
+        };
+        body.push_str(&format!(
+            "<FITSKeyword name=\"{}\" value=\"{}\" comment=\"{}\"/>\n",
+            xml_escape(&c.key),
+            xml_escape(&value),
+            xml_escape(&comment)
+        ));
+    }
+    for h in &img.meta.history {
+        body.push_str(&format!("<FITSKeyword name=\"HISTORY\" value=\"\" comment=\"{}\"/>\n", xml_escape(h)));
+    }
+    for (id, ty, v) in img.meta.xisf_properties.iter().filter(|(id, _, v)| !id.starts_with("AstroT:") && v != "<data block>") {
+        body.push_str(&format!("<Property id=\"{}\" type=\"{}\" value=\"{}\"/>\n", xml_escape(id), xml_escape(ty), xml_escape(v)));
+    }
+    let render = |pos: usize| -> String {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xisf version=\"1.0\" xmlns=\"http://www.pixinsight.com/xisf\" \
+             xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" \
+             xsi:schemaLocation=\"http://www.pixinsight.com/xisf http://pixinsight.com/xisf/xisf-1.0.xsd\">\n\
+             <Image geometry=\"{}:{}:{}\" sampleFormat=\"{sf_name}\" bounds=\"0:1\" colorSpace=\"{color}\" \
+             pixelStorage=\"Planar\" location=\"attachment:{pos}:{}\"{compression}>\n{body}</Image>\n\
+             <Metadata>\n<Property id=\"XISF:CreatorApplication\" type=\"String\" value=\"AstroT {}\"/>\n</Metadata>\n</xisf>",
+            img.width(),
+            img.height(),
+            img.channels(),
+            raw.len(),
+            env!("CARGO_PKG_VERSION")
+        )
+    };
+    let align = |v: usize| v.div_ceil(4096) * 4096;
+    let mut pos = align(16 + render(0).len() + 32);
+    let mut xml = render(pos);
+    while 16 + xml.len() > pos {
+        pos = align(16 + xml.len() + 32);
+        xml = render(pos);
+    }
+    let mut out = Vec::with_capacity(pos + raw.len());
+    out.extend_from_slice(SIGNATURE);
+    out.extend_from_slice(&(xml.len() as u32).to_le_bytes());
+    out.extend_from_slice(&[0u8; 4]);
+    out.extend_from_slice(xml.as_bytes());
+    out.resize(pos, 0);
+    out.extend_from_slice(&raw);
+    Ok(out)
+}
+
+/// Write an XISF file atomically.
+pub fn write_image(path: impl AsRef<Path>, img: &Image, format: SampleFormat, opts: WriteOptions) -> Result<()> {
+    let path = path.as_ref();
+    let bytes = write_image_bytes(img, format, opts)?;
+    let tmp = path.with_extension("astrot-tmp");
+    std::fs::write(&tmp, &bytes).map_err(|e| Error::io(&tmp, e))?;
+    std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn sample(c: usize) -> Image {
+        let (w, h) = (13, 7);
+        let n = w * h * c;
+        let mut img = Image::from_planar(w, h, c, (0..n).map(|i| ((i * 37) % 101) as f32 / 100.0).collect()).unwrap();
+        img.meta.set("EXPTIME", CardValue::Real(300.0), "Exposure <s> & more");
+        img.meta.set("BAYERPAT", CardValue::Str("RGGB".into()), "");
+        img.meta.xisf_properties.push(("Instrument:Camera:Name".into(), "String".into(), "ZWO \"ASI\"".into()));
+        img
+    }
+
+    #[test]
+    fn roundtrip_formats_and_codecs() {
+        for c in [1usize, 3] {
+            let img = sample(c);
+            for fmt in [SampleFormat::F32, SampleFormat::U16, SampleFormat::U8, SampleFormat::F64, SampleFormat::U32, SampleFormat::F16] {
+                for codec in [Codec::None, Codec::Zlib, Codec::Lz4] {
+                    for sh in [false, true] {
+                        let bytes = write_image_bytes(&img, fmt, WriteOptions { codec, shuffle: sh }).unwrap();
+                        let back = read_image_bytes(&bytes, 0).unwrap();
+                        assert_eq!((back.width(), back.height(), back.channels()), (13, 7, c));
+                        let tol = match fmt {
+                            SampleFormat::U8 => 0.5 / 255.0 + 1e-6,
+                            SampleFormat::U16 => 0.5 / 65535.0 + 1e-6,
+                            SampleFormat::U32 => 1e-6,
+                            // Samples here stay in [0, 1.01]: half ulp is <= 2^-10 there.
+                            SampleFormat::F16 => 0.5 * 2f32.powi(-10) + 1e-7,
+                            _ => 0.0,
+                        };
+                        let err = img.data().iter().zip(back.data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                        assert!(err <= tol, "{fmt:?} {codec:?} sh={sh} err={err}");
+                        assert_eq!(back.meta.exposure(), Some(300.0));
+                        assert_eq!(back.meta.bayer_pattern(), Some("RGGB"));
+                        assert!(back.meta.xisf_properties.iter().any(|(id, _, v)| id == "Instrument:Camera:Name" && v == "ZWO \"ASI\""));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn float16_pixinsight_file_reads_exactly() {
+        // PixInsight-style Float16 header, inline base64 block.
+        // Samples: 1.0 (0x3c00), 0.5 (0x3800), min subnormal (0x0001), max finite (0x7bff),
+        // encoded little endian as `ADwAOAEA/3s=` in base64.
+        let xml = "<?xml version=\"1.0\"?><xisf version=\"1.0\"><Image geometry=\"2:2:1\" sampleFormat=\"Float16\" \
+                   pixelStorage=\"Normal\" colorSpace=\"Gray\" location=\"inline:base64:ADwAOAEA/3s=\"/></xisf>";
+        let mut file = Vec::from(&SIGNATURE[..]);
+        file.extend_from_slice(&(xml.len() as u32).to_le_bytes());
+        file.extend_from_slice(&[0; 4]);
+        file.extend_from_slice(xml.as_bytes());
+        let img = read_image_bytes(&file, 0).unwrap();
+        assert_eq!(img.meta.source_format, Some(SampleFormat::F16));
+        assert_eq!(img.plane(0).unwrap(), &[1.0, 0.5, 5.960_464_5e-8, 65504.0]);
+    }
+
+    #[test]
+    fn shuffle_roundtrip() {
+        let d: Vec<u8> = (0..23u8).collect();
+        assert_eq!(unshuffle(&shuffle(&d, 4), 4), d);
+    }
+
+    #[test]
+    fn interleaved_storage_and_inline_blocks() {
+        let xml = "<?xml version=\"1.0\"?><xisf version=\"1.0\"><Image geometry=\"2:1:3\" sampleFormat=\"UInt8\" \
+                   pixelStorage=\"Normal\" colorSpace=\"RGB\" location=\"inline:base64:AAECAwQF\"/></xisf>";
+        let mut file = Vec::from(&SIGNATURE[..]);
+        file.extend_from_slice(&(xml.len() as u32).to_le_bytes());
+        file.extend_from_slice(&[0; 4]);
+        file.extend_from_slice(xml.as_bytes());
+        let img = read_image_bytes(&file, 0).unwrap();
+        // interleaved bytes 0..6 = R0 G0 B0 R1 G1 B1
+        assert_eq!(img.plane(0).unwrap(), &[0.0, 3.0 / 255.0]);
+        assert_eq!(img.plane(2).unwrap(), &[2.0 / 255.0, 5.0 / 255.0]);
+    }
+
+    #[test]
+    fn hostile_headers_are_errors() {
+        assert!(read_image_bytes(b"XISF0100", 0).is_err());
+        let xml = "<xisf><Image geometry=\"100000000:100000000:3\" sampleFormat=\"Float32\" location=\"attachment:0:12\"/></xisf>";
+        let mut file = Vec::from(&SIGNATURE[..]);
+        file.extend_from_slice(&(xml.len() as u32).to_le_bytes());
+        file.extend_from_slice(&[0; 4]);
+        file.extend_from_slice(xml.as_bytes());
+        assert!(read_image_bytes(&file, 0).is_err());
+        let xml2 = "<xisf><Image geometry=\"2:2:1\" sampleFormat=\"Float32\" location=\"attachment:999999:16\"/></xisf>";
+        let mut f2 = Vec::from(&SIGNATURE[..]);
+        f2.extend_from_slice(&(xml2.len() as u32).to_le_bytes());
+        f2.extend_from_slice(&[0; 4]);
+        f2.extend_from_slice(xml2.as_bytes());
+        assert!(read_image_bytes(&f2, 0).is_err());
+    }
+}

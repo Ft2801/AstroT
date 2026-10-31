@@ -1,0 +1,136 @@
+# -----------------------------------------------------------------------------
+# This file is part of AstroT, a Professional Astrophotography Processing Suite.
+# Copyright (C) 2026 Fabio Tempera (Ft2801)
+#
+# AstroT is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version.
+#
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
+# -----------------------------------------------------------------------------
+# Prominent Notice of Modification and Original Copyright
+# -----------------------------------------------------------------------------
+# This file is an original work of AstroT: no code of another suite is
+# incorporated in it.
+# -----------------------------------------------------------------------------
+
+[workspace]
+resolver = "3"
+members = [
+    "crates/astrot-core",
+    "crates/astrot-stats",
+    "crates/astrot-fits",
+    "crates/astrot-xisf",
+    "crates/astrot-io",
+    "crates/astrot-stretch",
+    "crates/astrot-ops",
+    "crates/astrot-net",
+    "crates/astrot-seq",
+    "crates/astrot-stack",
+    "crates/astrot-register",
+    "crates/astrot-calib",
+    "crates/astrot-filters",
+    "crates/astrot-color",
+    "crates/astrot-expr",
+    "crates/astrot-cv",
+    "crates/astrot-gsl",
+    "crates/astrot-background",
+    "crates/astrot-demosaic",
+    "crates/astrot-engine",
+    "crates/astrot-ui",
+    "crates/astrot-cli",
+    "crates/astrot-app",
+    "xtask",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+authors = ["Fabio Tempera (Ft2801)", "AstroT contributors"]
+repository = "https://github.com/Ft2801/AstroT"
+description = "AstroT: a professional astrophotography processing suite in Rust, from calibration to scripting"
+
+[workspace.dependencies]
+# glibc 2.36 compatible float maths (the libm bundled with the pinned Pipeline AppImage).
+libm = "0.2.16"
+astrot-core = { path = "crates/astrot-core" }
+astrot-stats = { path = "crates/astrot-stats" }
+astrot-fits = { path = "crates/astrot-fits" }
+astrot-xisf = { path = "crates/astrot-xisf" }
+astrot-io = { path = "crates/astrot-io" }
+astrot-stretch = { path = "crates/astrot-stretch" }
+astrot-ops = { path = "crates/astrot-ops" }
+astrot-net = { path = "crates/astrot-net" }
+astrot-seq = { path = "crates/astrot-seq" }
+astrot-stack = { path = "crates/astrot-stack" }
+astrot-register = { path = "crates/astrot-register" }
+astrot-calib = { path = "crates/astrot-calib" }
+astrot-filters = { path = "crates/astrot-filters" }
+astrot-color = { path = "crates/astrot-color" }
+astrot-expr = { path = "crates/astrot-expr" }
+astrot-cv = { path = "crates/astrot-cv" }
+astrot-gsl = { path = "crates/astrot-gsl" }
+astrot-background = { path = "crates/astrot-background" }
+astrot-demosaic = { path = "crates/astrot-demosaic" }
+astrot-engine = { path = "crates/astrot-engine" }
+astrot-ui = { path = "crates/astrot-ui" }
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rayon = "1.10"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-decode", "safe-encode"] }
+quick-xml = "0.37"
+base64 = "0.22"
+regex = "1"
+safe_arch = "0.9"
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+boa_engine = "0.22"
+sysinfo = { version = "0.36", default-features = false, features = ["system"] }
+getrandom = "0.2"
+winresource = "0.1"
+resvg = { version = "0.49", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+# "Never crash" policy: library code must surface errors, not abort the app.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unreachable = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "warn"
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+
+# Image kernels are unusably slow without optimisation, so the development and test builds
+# optimise the workspace a little and the dependencies more; the parallelism of the build is
+# Cargo's default (every logical core of the machine).
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.test]
+opt-level = 1
+
+# The distributed binaries: whole-program optimisation in a single code generation unit.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+debug = false

@@ -1,0 +1,357 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// Prominent Notice of Modification and Original Copyright
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from TStar
+// (https://github.com/Ft2801/TStar), a Professional Astrophotography
+// Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
+// under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
+// -----------------------------------------------------------------------------
+
+fn median_box(data: &[f32], w: usize, h: usize, cx: i32, cy: i32, size: i32) -> f32 {
+    let half = size / 2;
+    let mut vals = Vec::with_capacity((size * size) as usize);
+    for y in cy - half..=cy + half {
+        for x in cx - half..=cx + half {
+            if x >= 0 && (x as usize) < w && y >= 0 && (y as usize) < h {
+                let v = data[(y as usize) * w + x as usize];
+                if !v.is_nan() {
+                    vals.push(v);
+                }
+            }
+        }
+    }
+    if vals.is_empty() {
+        return 0.0;
+    }
+    vals.sort_by(|a, b| a.total_cmp(b));
+    vals[vals.len() / 2]
+}
+
+/// Twenty steps of steepest descent over the eight neighbours two pixels away, towards the
+/// dimmest box around the starting point: TStar `AbeMath::findDimmest`.
+const DIMS: [(i32, i32); 8] = [(-2, -2), (0, -2), (2, -2), (-2, 0), (2, 0), (-2, 2), (0, 2), (2, 2)];
+
+/// The descent stays inside `bounds` so that every sample keeps the cell it was generated in: a
+/// sample that walked away would leave its cell uncovered, and a background that is only sampled
+/// in one corner of the frame cannot follow a gradient.
+fn find_dimmest_in(data: &[f32], w: usize, h: usize, cx: i32, cy: i32, patch: i32, bounds: (i32, i32, i32, i32)) -> (f32, f32) {
+    let (min_x, min_y, max_x, max_y) = bounds;
+    let (mut cur_x, mut cur_y) = (cx.clamp(min_x, max_x), cy.clamp(min_y, max_y));
+    let mut cur_val = median_box(data, w, h, cur_x, cur_y, patch);
+    for _ in 0..20 {
+        let (mut best_x, mut best_y, mut best_val, mut found) = (cur_x, cur_y, cur_val, false);
+        for (dx, dy) in DIMS {
+            let (nx, ny) = (cur_x + dx, cur_y + dy);
+            let inside = nx >= min_x && nx <= max_x && ny >= min_y && ny <= max_y;
+            if inside && nx >= 0 && (nx as usize) < w && ny >= 0 && (ny as usize) < h {
+                let v = median_box(data, w, h, nx, ny, patch);
+                if v < best_val {
+                    best_val = v;
+                    best_x = nx;
+                    best_y = ny;
+                    found = true;
+                }
+            }
+        }
+        if !found {
+            break;
+        }
+        (cur_x, cur_y, cur_val) = (best_x, best_y, best_val);
+    }
+    (cur_x as f32, cur_y as f32)
+}
+
+/// One sample per cell of a `sqrt(samples)` x `sqrt(samples)` grid, walked to the dimmest patch
+/// of its cell: TStar `AbeMath::generateSamples`. The exclusion mask is empty here.
+fn generate_samples(data: &[f32], w: usize, h: usize, samples: i32, patch: i32, degree: i32) -> Vec<(f32, f32)> {
+    let mut grid = (samples.max(1) as f64).sqrt() as i32;
+    if grid < 1 {
+        return Vec::new();
+    }
+    // A g x g tensor grid only determines a total-degree d surface while g > d: below that the
+    // monomials are dependent on the sample positions and the least-squares system is singular.
+    if grid <= degree {
+        grid = degree + 1;
+    }
+    let (step_x, step_y) = (w as f32 / grid as f32, h as f32 / grid as f32);
+    let mut points = Vec::with_capacity((grid * grid) as usize);
+    for gy in 0..grid {
+        for gx in 0..grid {
+            let (cx, cy) = ((step_x * (gx as f32 + 0.5)) as i32, (step_y * (gy as f32 + 0.5)) as i32);
+            let cell = (
+                (step_x * gx as f32) as i32,
+                (step_y * gy as f32) as i32,
+                ((step_x * (gx + 1) as f32) as i32 - 1).clamp(0, w as i32 - 1),
+                ((step_y * (gy + 1) as f32) as i32 - 1).clamp(0, h as i32 - 1),
+            );
+            points.push(find_dimmest_in(data, w, h, cx, cy, patch, cell));
+        }
+    }
+    points
+}
+
+/// The monomials `x^i y^j` for `i + j <= degree`: TStar `AbeMath::getPolyTermValues`. The
+/// exponent is an integer, so `pow` takes the arguments in double precision and the product is
+/// rounded once, back to float.
+fn poly_terms(x: f32, y: f32, degree: i32) -> Vec<f32> {
+    let mut terms = Vec::with_capacity(((degree + 1) * (degree + 2) / 2) as usize);
+    for i in 0..=degree {
+        for j in 0..=degree - i {
+            terms.push((f64::from(x).powf(f64::from(i)) * f64::from(y).powf(f64::from(j))) as f32);
+        }
+    }
+    terms
+}
+
+/// Gaussian elimination with partial pivoting over the augmented matrix: TStar
+/// `AbeMath::solveLinear`. `A` is destroyed and `x` receives the solution.
+fn solve_linear(n: usize, a: &mut [f64], x: &mut Vec<f64>, b: &[f64]) -> bool {
+    let mut m = vec![vec![0.0_f64; n + 1]; n];
+    for i in 0..n {
+        for j in 0..n {
+            m[i][j] = a[i * n + j];
+        }
+        m[i][n] = b[i];
+    }
+    for i in 0..n {
+        let mut pivot = i;
+        for j in i + 1..n {
+            if m[j][i].abs() > m[pivot][i].abs() {
+                pivot = j;
+            }
+        }
+        m.swap(i, pivot);
+        if m[i][i].abs() < 1e-9 {
+            return false;
+        }
+        // The pivot row is read while the rows below it change, so it is taken aside first.
+        let pivot_row = m[i].clone();
+        for row in m.iter_mut().skip(i + 1) {
+            let factor = row[i] / pivot_row[i];
+            for (k, cell) in row.iter_mut().enumerate().skip(i) {
+                *cell -= factor * pivot_row[k];
+            }
+        }
+    }
+    x.clear();
+    x.resize(n, 0.0);
+    for i in (0..n).rev() {
+        let mut sum = 0.0_f64;
+        for j in i + 1..n {
+            sum += m[i][j] * x[j];
+        }
+        x[i] = (m[i][n] - sum) / m[i][i];
+    }
+    true
+}
+
+/// The coefficients of the surface fitted by least squares over the samples: TStar
+/// `AbeMath::fitPolynomial`. The coordinates are normalised over the whole grid, the same frame
+/// `eval_polynomial` reads them in, and a singular system reports `None` so that the caller can
+/// fit a lower degree instead of collapsing the background to a constant.
+fn fit_polynomial(samples: &[(f32, f32, f32)], degree: i32, dw: usize, dh: usize) -> Option<Vec<f32>> {
+    let terms = ((degree + 1) * (degree + 2) / 2) as usize;
+    let n = samples.len();
+    if n < terms {
+        return None;
+    }
+    // The coordinates are normalised over the whole grid, which is the same mapping
+    // `eval_polynomial` is later called with: normalising by the extent of the samples alone
+    // would fit the model in one frame of reference and evaluate it in another.
+    let range_x = if dw > 1 { (dw - 1) as f32 } else { 1.0 };
+    let range_y = if dh > 1 { (dh - 1) as f32 } else { 1.0 };
+
+    let (mut ata, mut atb) = (vec![0.0_f64; terms * terms], vec![0.0_f64; terms]);
+    for s in samples {
+        let (nx, ny) = (s.0 / range_x, s.1 / range_y);
+        let vars = poly_terms(nx, ny, degree);
+        for i in 0..terms {
+            for j in 0..terms {
+                ata[i * terms + j] += f64::from(vars[i]) * f64::from(vars[j]);
+            }
+            atb[i] += f64::from(vars[i]) * f64::from(s.2);
+        }
+    }
+    let mut coeffs = Vec::new();
+    if !solve_linear(terms, &mut ata, &mut coeffs, &atb) {
+        return None;
+    }
+    Some(coeffs.iter().map(|v| *v as f32).collect())
+}
+
+/// TStar `AbeMath::evalPolynomial`: the sum of the terms, in single precision.
+fn eval_polynomial(x: f32, y: f32, coeffs: &[f32], degree: i32) -> f32 {
+    if coeffs.is_empty() {
+        return 0.0;
+    }
+    let vars = poly_terms(x, y, degree);
+    let mut sum = 0.0_f32;
+    for (v, k) in vars.iter().zip(coeffs) {
+        sum += *v * *k;
+    }
+    sum
+}
+
+/// Automatic Background Extraction on interleaved data. `false` when the sample grid is empty
+/// and the image is left alone, exactly as TStar process does.
+///
+/// The image is boxed down by `down`, the sample points are chosen on the grey of the small
+/// image once for every channel, and each channel is fitted and subtracted on its own, the
+/// result being raised to the floor of the dimmest channel (`normalize`) or to its own floor.
+#[allow(clippy::too_many_arguments)]
+pub fn abe(
+    data: &mut [f32],
+    w: usize,
+    h: usize,
+    channels: usize,
+    degree: i32,
+    samples: i32,
+    down: i32,
+    patch: i32,
+    normalize: bool,
+) -> bool {
+    let ds = down.max(1);
+    let (dw, dh) = ((w / ds as usize).max(1), (h / ds as usize).max(1));
+    let mut small = vec![0.0_f32; dw * dh * channels];
+    for y in 0..dh {
+        for x in 0..dw {
+            let (mut sum, mut count) = ([0.0_f32; 3], [0_i64; 3]);
+            for sy in (y * ds as usize)..h.min((y + 1) * ds as usize) {
+                for sx in (x * ds as usize)..w.min((x + 1) * ds as usize) {
+                    for c in 0..channels {
+                        let v = data[(sy * w + sx) * channels + c];
+                        if v.is_finite() {
+                            sum[c] += v;
+                            count[c] += 1;
+                        }
+                    }
+                }
+            }
+            for c in 0..channels {
+                small[(y * dw + x) * channels + c] = if count[c] > 0 { sum[c] / count[c] as f32 } else { 0.0 };
+            }
+        }
+    }
+    let mut grey = vec![0.0_f32; dw * dh];
+    for i in 0..dw * dh {
+        let mut s = 0.0_f32;
+        for c in 0..channels {
+            s += small[i * channels + c];
+        }
+        grey[i] = s / channels as f32;
+    }
+    let points = generate_samples(&grey, dw, dh, samples, patch, degree);
+    if points.is_empty() {
+        return false;
+    }
+    let mut total_bg = vec![0.0_f32; w * h * channels];
+    let mut bg_mins = vec![f32::MAX; channels];
+    for c in 0..channels {
+        let ch: Vec<f32> = (0..dw * dh).map(|i| small[i * channels + c]).collect();
+        let samples_z: Vec<(f32, f32, f32)> =
+            points.iter().map(|p| (p.0, p.1, median_box(&ch, dw, dh, p.0 as i32, p.1 as i32, patch))).collect();
+        // A singular system is degraded one degree at a time rather than replaced by a constant:
+        // a constant background subtracts to nothing and would silently leave the gradient in.
+        let coeffs = (1..=degree.max(0)).rev().find_map(|d| fit_polynomial(&samples_z, d, dw, dh)).unwrap_or_default();
+        let mut small_bg = vec![0.0_f32; dw * dh];
+        if degree > 0 {
+            for (i, v) in small_bg.iter_mut().enumerate() {
+                let (x, y) = ((i % dw) as f32 / (dw - 1) as f32, (i / dw) as f32 / (dh - 1) as f32);
+                *v = eval_polynomial(x, y, &coeffs, degree);
+            }
+        }
+        let mut ch_min = f32::MAX;
+        for y in 0..h {
+            let sy = y as f32 / ds as f32;
+            let y0 = sy as usize;
+            let y1 = (y0 + 1).min(dh - 1);
+            let fy = sy - y0 as f32;
+            for x in 0..w {
+                let sx = x as f32 / ds as f32;
+                let x0 = sx as usize;
+                let x1 = (x0 + 1).min(dw - 1);
+                let fx = sx - x0 as f32;
+                let t = small_bg[y0 * dw + x0] * (1.0 - fx) + small_bg[y0 * dw + x1] * fx;
+                let b = small_bg[y1 * dw + x0] * (1.0 - fx) + small_bg[y1 * dw + x1] * fx;
+                let val = t * (1.0 - fy) + b * fy;
+                total_bg[(y * w + x) * channels + c] = val;
+                if val < ch_min {
+                    ch_min = val;
+                }
+            }
+        }
+        bg_mins[c] = ch_min;
+    }
+    let target_floor = bg_mins.iter().copied().fold(f32::MAX, f32::min);
+    for (i, v) in data.iter_mut().enumerate() {
+        let c = i % channels;
+        let shift = if normalize { target_floor } else { bg_mins[c] };
+        *v = (*v - total_bg[i] + shift).clamp(0.0, 1.0);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flat field is its own model: the surface takes it all and the floor of the result,
+    /// which the shift restores, is the level it had.
+    #[test]
+    fn a_flat_background_keeps_its_level() {
+        let (w, h) = (32_usize, 32_usize);
+        let mut data = vec![0.3_f32; w * h];
+        assert!(abe(&mut data, w, h, 1, 2, 9, 2, 5, true));
+        for v in &data {
+            assert!((v - 0.3).abs() < 1e-6, "v = {v}");
+        }
+    }
+
+    /// A graded frame is taken away to within the borders: the samples keep the cell they were
+    /// generated in, the surface is fitted in the frame of the evaluation, and the degree the
+    /// samples support is the one that runs, so the model follows the gradient instead of
+    /// collapsing to a constant.
+    #[test]
+    fn a_gradient_is_removed() {
+        for (degree, samples, down) in [(4, 20, 2), (1, 20, 2), (2, 20, 1)] {
+            let (w, h) = (64usize, 64usize);
+            let mut data: Vec<f32> = (0..w * h).map(|i| 0.2 + 0.3 * (i % w) as f32 / w as f32 + 0.2 * (i / w) as f32 / h as f32).collect();
+            let before = data.clone();
+            assert!(abe(&mut data, w, h, 1, degree, samples, down, 5, true), "degree {degree}");
+            let std = |v: &[f32]| {
+                let m = v.iter().sum::<f32>() / v.len() as f32;
+                (v.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / v.len() as f32).sqrt()
+            };
+            let (s0, s1) = (std(&before), std(&data));
+            assert!(s1 < s0 * 0.1, "degree {degree}: the gradient is still there, {s0:.4} -> {s1:.4}");
+        }
+    }
+
+    /// The samples walk away from the bright pixel, so the model stays the background and the
+    /// star keeps the whole of its height over it.
+    #[test]
+    fn a_star_survives_on_a_flat_background() {
+        let (w, h) = (32_usize, 32_usize);
+        let mut data = vec![0.3_f32; w * h];
+        data[16 * w + 16] = 0.9;
+        assert!(abe(&mut data, w, h, 1, 1, 9, 2, 5, true));
+        assert!(data[16 * w + 16] > 0.5, "the star is at {}", data[16 * w + 16]);
+        assert!((data[0] - 0.3).abs() < 1e-6, "the background is at {}", data[0]);
+    }
+}

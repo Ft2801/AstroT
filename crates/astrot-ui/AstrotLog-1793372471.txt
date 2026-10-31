@@ -1,0 +1,10 @@
+[Action] Console log cleared by the user.
+[Action] > rotate 90 -nocrop
+[Info] Rotation (Lanczos4 interpolation, angle=90): 48x64
+[Info] negate: subtractive
+[Action] Opening binning Tool...
+[Info] Undo: rotate
+[Action] > "unterminated
+[Error] unknown command `unterminated`
+[Action] > rotate 90 -nocrop
+[Info] Rotation (Lanczos4 interpolation, angle=90): 48x64

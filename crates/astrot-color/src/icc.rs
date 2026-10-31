@@ -1,0 +1,292 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// Prominent Notice of Modification and Original Copyright
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from Siril
+// (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
+// Richard, Vincent Hourdin and the Siril contributors (team free-astro),
+// licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
+// in 2026.
+// -----------------------------------------------------------------------------
+
+use lcms2::{CIExyY, CIExyYTRIPLE, Flags, PixelFormat, ToneCurve, Transform};
+
+/// The profile type of Little CMS, re-exported so the commands do not depend on the crate.
+pub use lcms2::{Intent, Profile};
+
+/// The white point of D65, shared by every profile the engine builds.
+fn d65() -> CIExyY {
+    CIExyY { x: 0.3127, y: 0.3290, Y: 1.0 }
+}
+
+/// The primaries of sRGB.
+fn srgb_primaries() -> CIExyYTRIPLE {
+    CIExyYTRIPLE {
+        Red: CIExyY { x: 0.64, y: 0.33, Y: 1.0 },
+        Green: CIExyY { x: 0.30, y: 0.60, Y: 1.0 },
+        Blue: CIExyY { x: 0.15, y: 0.06, Y: 1.0 },
+    }
+}
+
+/// The primaries of Rec.2020.
+fn rec2020_primaries() -> CIExyYTRIPLE {
+    CIExyYTRIPLE {
+        Red: CIExyY { x: 0.708, y: 0.292, Y: 1.0 },
+        Green: CIExyY { x: 0.170, y: 0.797, Y: 1.0 },
+        Blue: CIExyY { x: 0.131, y: 0.046, Y: 1.0 },
+    }
+}
+
+/// The sRGB tone response curve, the piecewise one of IEC 61966-2.1, as a profile TRC (device
+/// to linear light).
+fn srgb_curve() -> ToneCurve {
+    ToneCurve::new_parametric(4, &[2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045]).unwrap_or_else(|_| ToneCurve::new(2.2))
+}
+
+/// The Rec.709 tone response curve, the piecewise one of ITU-R BT.709, which the Rec.2020
+/// profile of the reference carries.
+fn rec709_curve() -> ToneCurve {
+    ToneCurve::new_parametric(4, &[1.0 / 0.45, 1.0 / 1.099, 0.099 / 1.099, 1.0 / 4.5, 0.081]).unwrap_or_else(|_| ToneCurve::new(1.0 / 0.45))
+}
+
+/// The profile a name stands for, with the prefixes of the reference and its order.
+pub fn builtin(name: &str) -> Option<Profile> {
+    let lower = name.to_ascii_lowercase();
+    let has = |prefix: &str| lower.starts_with(prefix);
+    let linear = |primaries: CIExyYTRIPLE| -> Option<Profile> {
+        let curve = ToneCurve::new(1.0);
+        Profile::new_rgb(&d65(), &primaries, &[&curve, &curve, &curve]).ok()
+    };
+    if has("srgblinear") {
+        linear(srgb_primaries())
+    } else if has("srgb") {
+        Some(Profile::new_srgb())
+    } else if has("rec2020linear") {
+        linear(rec2020_primaries())
+    } else if has("rec2020") {
+        // Rec.2020 with the Rec.709 tone curve, as `rec2020_trc()` of the reference.
+        let curve = rec709_curve();
+        Profile::new_rgb(&d65(), &rec2020_primaries(), &[&curve, &curve, &curve]).ok()
+    } else if has("working") || has("linear") {
+        // The working space of AstroT is linear sRGB.
+        linear(srgb_primaries())
+    } else {
+        None
+    }
+}
+
+/// The grey profiles of the reference: `graysrgb`, `grayrec2020` and `graylinear`.
+pub fn builtin_gray(name: &str) -> Option<Profile> {
+    let lower = name.to_ascii_lowercase();
+    let curve = if lower.starts_with("graylinear") {
+        ToneCurve::new(1.0)
+    } else if lower.starts_with("grayrec2020") {
+        rec709_curve()
+    } else if lower.starts_with("graysrgb") {
+        srgb_curve()
+    } else {
+        return None;
+    };
+    Profile::new_gray(&d65(), &curve).ok()
+}
+
+/// Convert pixels between two profiles, in place: three planes for a colour image, one for a
+/// monochrome one. Values outside [0, 1] are clipped, as the reference clips them when it
+/// stores the result.
+pub fn convert(data: &mut [f32], channels: usize, source: &Profile, target: &Profile, rendering: Intent) -> Result<(), String> {
+    if channels == 3 {
+        return convert_rgb(data, source, target, rendering);
+    }
+    if channels == 1 {
+        let transform: Transform<f32, f32> = Transform::new(source, PixelFormat::GRAY_FLT, target, PixelFormat::GRAY_FLT, rendering)
+            .map_err(|e| format!("the colour transform could not be created: {e}"))?;
+        let mut values: Vec<f32> = data.to_vec();
+        transform.transform_in_place(&mut values);
+        for (dst, v) in data.iter_mut().zip(values.iter()) {
+            *dst = v.clamp(0.0, 1.0);
+        }
+        return Ok(());
+    }
+    Err(format!("a {channels} channel image cannot be converted"))
+}
+
+/// Open a profile from the bytes of an ICC file.
+pub fn from_bytes(bytes: &[u8]) -> Option<Profile> {
+    Profile::new_icc(bytes).ok()
+}
+
+/// The bytes of a profile, ready to be stored in an image header.
+pub fn to_bytes(profile: &Profile) -> Option<Vec<u8>> {
+    profile.icc().ok()
+}
+
+/// The intent of a name, the perceptual one when the line names none.
+pub fn intent_or_default(name: Option<&str>) -> Intent {
+    name.and_then(intent).unwrap_or(Intent::Perceptual)
+}
+
+/// The rendering intents of the command line.
+pub fn intent(name: &str) -> Option<Intent> {
+    match name.to_ascii_lowercase().as_str() {
+        "perceptual" => Some(Intent::Perceptual),
+        "relative" => Some(Intent::RelativeColorimetric),
+        "saturation" => Some(Intent::Saturation),
+        "absolute" => Some(Intent::AbsoluteColorimetric),
+        _ => None,
+    }
+}
+
+/// Convert planar RGB pixels from one profile to another, in place. Values outside [0, 1] are
+/// clipped, as the reference clips them when it stores the result.
+pub fn convert_rgb(data: &mut [f32], source: &Profile, target: &Profile, rendering: Intent) -> Result<(), String> {
+    let transform: Transform<[f32; 3], [f32; 3]> = Transform::new(source, PixelFormat::RGB_FLT, target, PixelFormat::RGB_FLT, rendering)
+        .map_err(|e| format!("the colour transform could not be created: {e}"))?;
+    // The planar planes of the image go through the transform one pixel at a time: the pixels
+    // are gathered in triples first, converted, and put back.
+    let pixels = data.len() / 3;
+    let mut triples: Vec<[f32; 3]> = (0..pixels).map(|i| [data[i], data[pixels + i], data[2 * pixels + i]]).collect();
+    transform.transform_in_place(&mut triples);
+    for (i, t) in triples.iter().enumerate() {
+        data[i] = t[0].clamp(0.0, 1.0);
+        data[pixels + i] = t[1].clamp(0.0, 1.0);
+        data[2 * pixels + i] = t[2].clamp(0.0, 1.0);
+    }
+    Ok(())
+}
+
+/// Render the pixels as the proof profile would print them and bring them back into the source
+/// space: the frame then shows on screen what the print will look like. `bpc` asks Little CMS for
+/// the black point compensation of the reference dialog, `intent` and `proof_intent` are the two
+/// rendering intents of a proofing transform (source and proof).
+pub fn proof(
+    data: &mut [f32],
+    channels: usize,
+    source: &Profile,
+    proof: &Profile,
+    intent: Intent,
+    proof_intent: Intent,
+    bpc: bool,
+) -> Result<(), String> {
+    let flags = if bpc { Flags::SOFT_PROOFING | Flags::BLACKPOINT_COMPENSATION } else { Flags::SOFT_PROOFING };
+    if channels == 3 {
+        let transform: Transform<[f32; 3], [f32; 3]> =
+            Transform::new_proofing(source, PixelFormat::RGB_FLT, source, PixelFormat::RGB_FLT, proof, intent, proof_intent, flags)
+                .map_err(|e| format!("the proofing transform could not be created: {e}"))?;
+        let pixels = data.len() / 3;
+        let mut triples: Vec<[f32; 3]> = (0..pixels).map(|i| [data[i], data[pixels + i], data[2 * pixels + i]]).collect();
+        transform.transform_in_place(&mut triples);
+        for (i, t) in triples.iter().enumerate() {
+            data[i] = t[0].clamp(0.0, 1.0);
+            data[pixels + i] = t[1].clamp(0.0, 1.0);
+            data[2 * pixels + i] = t[2].clamp(0.0, 1.0);
+        }
+        return Ok(());
+    }
+    if channels == 1 {
+        let transform: Transform<f32, f32> =
+            Transform::new_proofing(source, PixelFormat::GRAY_FLT, source, PixelFormat::GRAY_FLT, proof, intent, proof_intent, flags)
+                .map_err(|e| format!("the proofing transform could not be created: {e}"))?;
+        let mut values: Vec<f32> = data.to_vec();
+        transform.transform_in_place(&mut values);
+        for (dst, v) in data.iter_mut().zip(values.iter()) {
+            *dst = v.clamp(0.0, 1.0);
+        }
+        return Ok(());
+    }
+    Err(format!("a {channels} channel image cannot be proofed"))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_built_in_names_follow_the_prefixes_of_the_reference() {
+        assert!(builtin("srgblinear").is_some());
+        assert!(builtin("srgb").is_some());
+        assert!(builtin("SRGB").is_some());
+        assert!(builtin("rec2020linear").is_some());
+        assert!(builtin("rec2020").is_some());
+        assert!(builtin("working").is_some());
+        assert!(builtin("linear").is_some());
+        // The first matching prefix wins, as `g_ascii_strncasecmp` does in the reference.
+        assert!(builtin("srgblinear_extra").is_some());
+        assert!(builtin("adobe").is_none());
+        assert!(builtin("").is_none());
+    }
+
+    #[test]
+    fn a_linear_profile_is_gamma_one() {
+        let srgb = builtin("srgb").expect("sRGB");
+        let linear = builtin("srgblinear").expect("linear sRGB");
+        let mut data = [0.5f32; 3];
+        convert_rgb(&mut data, &srgb, &linear, Intent::RelativeColorimetric).expect("the transform");
+        // 0.5 in sRGB is 0.2140 in linear light.
+        assert!((data[0] - 0.2140).abs() < 5e-4, "{data:?}");
+        // And back again.
+        convert_rgb(&mut data, &linear, &srgb, Intent::RelativeColorimetric).expect("the inverse");
+        assert!((data[0] - 0.5).abs() < 1e-3, "{data:?}");
+    }
+
+    #[test]
+    fn a_conversion_to_the_same_profile_changes_nothing() {
+        let srgb = builtin("srgb").expect("sRGB");
+        let srgb2 = builtin("srgb").expect("sRGB again");
+        let mut data = [0.1f32, 0.9, 0.4];
+        let before = data;
+        convert_rgb(&mut data, &srgb, &srgb2, Intent::Perceptual).expect("the identity");
+        for (a, b) in before.iter().zip(data.iter()) {
+            assert!((a - b).abs() < 1e-6, "{before:?} {data:?}");
+        }
+    }
+
+    #[test]
+    fn the_bytes_of_a_profile_come_back_as_a_profile() {
+        let srgb = builtin("srgb").expect("sRGB");
+        let bytes = to_bytes(&srgb).expect("the profile bytes");
+        assert!(bytes.len() > 100);
+        assert_eq!(&bytes[36..40], b"acsp");
+        assert!(from_bytes(&bytes).is_some());
+        assert!(from_bytes(b"nothing").is_none());
+    }
+
+    #[test]
+    fn the_grey_profiles_are_gamma_one_and_the_srgb_curve() {
+        assert!(builtin_gray("graylinear").is_some());
+        assert!(builtin_gray("graysrgb").is_some());
+        assert!(builtin_gray("grayrec2020").is_some());
+        assert!(builtin_gray("gray").is_none());
+        // A monochrome image converts through the grey transform.
+        let lin = builtin_gray("graylinear").expect("linear grey");
+        let srgb = builtin_gray("graysrgb").expect("grey sRGB");
+        let mut data = [0.5f32];
+        convert(&mut data, 1, &srgb, &lin, Intent::RelativeColorimetric).expect("the transform");
+        assert!(data[0] < 0.5 && data[0] > 0.0, "{data:?}");
+        assert!(convert(&mut data, 2, &srgb, &lin, Intent::Perceptual).is_err());
+    }
+
+    #[test]
+    fn the_four_intents_are_read() {
+        assert_eq!(intent("perceptual"), Some(Intent::Perceptual));
+        assert_eq!(intent("relative"), Some(Intent::RelativeColorimetric));
+        assert_eq!(intent("saturation"), Some(Intent::Saturation));
+        assert_eq!(intent("absolute"), Some(Intent::AbsoluteColorimetric));
+        assert_eq!(intent("sideways"), None);
+    }
+}

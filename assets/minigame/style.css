@@ -1,0 +1,681 @@
+/*
+-----------------------------------------------------------------------------
+This file is part of AstroT, a Professional Astrophotography Processing Suite.
+Copyright (C) 2026 Fabio Tempera (Ft2801)
+
+AstroT is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+AstroT.  If not, see <https://www.gnu.org/licenses/>.
+
+-----------------------------------------------------------------------------
+Prominent Notice of Modification and Original Copyright
+-----------------------------------------------------------------------------
+This file is an original work of AstroT: no code of another suite is
+incorporated in it.
+-----------------------------------------------------------------------------
+*/
+
+/* ─── RESET ─────────────────────────────────────────────────── */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+:root {
+  --cyan: #00f5ff;
+  --magenta: #ff00cc;
+  --yellow: #ffe600;
+  --green: #00ff88;
+  --orange: #ff6600;
+  --red: #ff2244;
+  --dark: #03050e;
+  --panel: rgba(3, 8, 24, 0.94);
+  --border: rgba(0, 245, 255, 0.2);
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--dark);
+  font-family: "Courier New", Courier, monospace;
+  color: #fff;
+  user-select: none;
+}
+
+/* ─── CANVAS ────────────────────────────────────────────────── */
+#game-canvas {
+  display: block;
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* ─── OVERLAY ───────────────────────────────────────────────── */
+#ui-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.screen {
+  position: absolute;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 16px;
+  pointer-events: none;
+}
+.screen.active {
+  display: flex;
+  pointer-events: all;
+}
+
+/* ─── COLOR UTILS ───────────────────────────────────────────── */
+.col-cyan {
+  color: var(--cyan);
+  text-shadow: 0 0 8px var(--cyan);
+}
+.col-magenta {
+  color: var(--magenta);
+  text-shadow: 0 0 8px var(--magenta);
+}
+.col-yellow {
+  color: var(--yellow);
+  text-shadow: 0 0 8px var(--yellow);
+}
+.col-green {
+  color: var(--green);
+  text-shadow: 0 0 8px var(--green);
+}
+.col-orange {
+  color: var(--orange);
+  text-shadow: 0 0 8px var(--orange);
+}
+
+/* ─── BUTTONS ───────────────────────────────────────────────── */
+.btn-primary,
+.btn-secondary {
+  border: none;
+  outline: none;
+  cursor: pointer;
+  font-family: inherit;
+  letter-spacing: 4px;
+  font-size: clamp(11px, 1.3vw, 14px);
+  padding: 13px 42px;
+  transition: all 0.16s ease;
+  clip-path: polygon(10px 0%, 100% 0%, calc(100% - 10px) 100%, 0% 100%);
+}
+.btn-primary {
+  background: var(--cyan);
+  color: #03050e;
+  font-weight: 700;
+  box-shadow: 0 0 18px #00f5ff88;
+}
+.btn-primary:hover {
+  background: #fff;
+  box-shadow:
+    0 0 32px #fff,
+    0 0 60px var(--cyan);
+  transform: scale(1.04);
+}
+.btn-secondary {
+  background: transparent;
+  color: var(--cyan);
+  border: 1px solid var(--cyan);
+}
+.btn-secondary:hover {
+  background: #00f5ff18;
+  box-shadow: 0 0 14px #00f5ff44;
+  transform: scale(1.03);
+}
+
+/* ─── MAIN MENU ─────────────────────────────────────────────── */
+.logo-wrap {
+  text-align: center;
+  margin-bottom: 8px;
+}
+.logo-sub {
+  font-size: clamp(9px, 1.2vw, 12px);
+  letter-spacing: 6px;
+  color: var(--cyan);
+  text-shadow: 0 0 10px var(--cyan);
+  margin-bottom: 8px;
+}
+.logo-main {
+  font-size: clamp(48px, 10vw, 100px);
+  font-weight: 900;
+  letter-spacing: 14px;
+  color: #fff;
+  text-shadow:
+    0 0 20px var(--cyan),
+    0 0 60px var(--cyan),
+    0 0 120px #00f5ff66;
+  line-height: 1;
+}
+.logo-version {
+  font-size: clamp(8px, 1vw, 11px);
+  letter-spacing: 8px;
+  color: var(--magenta);
+  text-shadow: 0 0 8px var(--magenta);
+  margin-top: 6px;
+}
+.menu-best {
+  font-size: 12px;
+  letter-spacing: 4px;
+  color: var(--yellow);
+  text-shadow: 0 0 8px var(--yellow);
+}
+.menu-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+}
+.menu-footer {
+  font-size: 9px;
+  letter-spacing: 3px;
+  color: #ffffff33;
+  margin-top: 4px;
+}
+
+/* ─── HOW TO PLAY ───────────────────────────────────────────── */
+.how-title {
+  font-size: clamp(20px, 3.5vw, 34px);
+  letter-spacing: 8px;
+  color: var(--cyan);
+  text-shadow: 0 0 14px var(--cyan);
+}
+.how-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 28px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  padding: 20px 32px;
+  max-width: 560px;
+  width: 92%;
+}
+.how-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.how-key {
+  font-size: 11px;
+  letter-spacing: 2px;
+  color: var(--yellow);
+  text-shadow: 0 0 6px var(--yellow);
+}
+.how-desc {
+  font-size: 10px;
+  color: #bbb;
+  letter-spacing: 1px;
+}
+.how-section {
+  font-size: 10px;
+  letter-spacing: 5px;
+  color: var(--magenta);
+  text-shadow: 0 0 8px var(--magenta);
+}
+.how-text {
+  font-size: 10px;
+  color: #999;
+  letter-spacing: 1px;
+  max-width: 560px;
+  text-align: center;
+  line-height: 1.9;
+  padding: 0 16px;
+}
+
+/* ─── UPGRADE SHOP ──────────────────────────────────────────── */
+#screen-shop {
+  background: rgba(3, 5, 14, 0.97);
+  justify-content: flex-start;
+  padding: 28px 0 20px;
+  overflow-y: auto;
+  gap: 0;
+}
+.shop-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 92%;
+  max-width: 900px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 20px;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.shop-title {
+  font-size: clamp(18px, 3vw, 28px);
+  letter-spacing: 8px;
+  color: var(--cyan);
+  text-shadow: 0 0 14px var(--cyan);
+}
+.shop-credits {
+  font-size: clamp(13px, 2vw, 18px);
+  letter-spacing: 3px;
+}
+.shop-wave-info {
+  font-size: 11px;
+  letter-spacing: 4px;
+  color: var(--magenta);
+  text-shadow: 0 0 8px var(--magenta);
+}
+.shop-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 14px;
+  width: 92%;
+  max-width: 900px;
+  margin-bottom: 20px;
+}
+.shop-card {
+  background: rgba(0, 245, 255, 0.04);
+  border: 1px solid var(--border);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: all 0.16s ease;
+  cursor: pointer;
+  position: relative;
+  overflow: hidden;
+}
+.shop-card:hover:not(.disabled) {
+  border-color: var(--cyan);
+  background: rgba(0, 245, 255, 0.09);
+  box-shadow: 0 0 18px #00f5ff22;
+  transform: translateY(-2px);
+}
+.shop-card.disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+.shop-card.maxed {
+  border-color: var(--yellow);
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+.shop-card-name {
+  font-size: 11px;
+  letter-spacing: 3px;
+  color: var(--cyan);
+  text-shadow: 0 0 6px var(--cyan);
+}
+.shop-card-desc {
+  font-size: 9px;
+  color: #888;
+  letter-spacing: 1px;
+  line-height: 1.6;
+}
+.shop-card-cost {
+  font-size: 12px;
+  letter-spacing: 2px;
+  color: var(--yellow);
+  text-shadow: 0 0 6px var(--yellow);
+}
+.shop-card-level {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  font-size: 9px;
+  letter-spacing: 2px;
+  color: var(--magenta);
+}
+.shop-level-dots {
+  display: flex;
+  gap: 4px;
+  margin-top: 2px;
+}
+.shop-dot {
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--cyan);
+  border-radius: 50%;
+}
+.shop-dot.filled {
+  background: var(--cyan);
+  box-shadow: 0 0 4px var(--cyan);
+}
+.shop-footer {
+  width: 92%;
+  max-width: 900px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.shop-objectives {
+  font-size: 10px;
+  color: #777;
+  letter-spacing: 2px;
+  line-height: 2;
+}
+.shop-objectives .obj-done {
+  color: var(--green);
+  text-shadow: 0 0 6px var(--green);
+}
+
+/* ─── PAUSE ─────────────────────────────────────────────────── */
+.pause-title {
+  font-size: clamp(36px, 7vw, 72px);
+  letter-spacing: 12px;
+  color: #fff;
+  text-shadow:
+    0 0 20px var(--cyan),
+    0 0 50px var(--cyan);
+}
+
+/* ─── HUD ───────────────────────────────────────────────────── */
+#screen-hud {
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 14px 22px;
+  pointer-events: none;
+  gap: 0;
+}
+#screen-hud.active {
+  pointer-events: none;
+}
+
+.hud-top {
+  display: flex;
+  gap: 28px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.hud-block {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 80px;
+}
+.hud-label {
+  font-size: 8px;
+  letter-spacing: 3px;
+  color: #ffffff44;
+}
+.hud-value {
+  font-size: clamp(16px, 2.5vw, 24px);
+  letter-spacing: 3px;
+  color: var(--cyan);
+  text-shadow: 0 0 8px var(--cyan);
+}
+
+.hud-bottom {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+.hud-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 180px;
+}
+.hud-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.hud-bar-label {
+  font-size: 8px;
+  letter-spacing: 2px;
+  color: #ffffff55;
+  width: 44px;
+}
+.hud-bar-wrap {
+  flex: 1;
+  height: 6px;
+  background: #ffffff0d;
+  border: 1px solid #ffffff18;
+}
+.hud-bar {
+  height: 100%;
+  transition:
+    width 0.25s ease,
+    background 0.25s ease;
+}
+.bar-shield {
+  background: linear-gradient(90deg, var(--cyan), #00ff88);
+  box-shadow: 0 0 6px var(--cyan);
+}
+.bar-hull {
+  background: linear-gradient(90deg, var(--orange), var(--red));
+  box-shadow: 0 0 6px var(--orange);
+}
+.bar-special {
+  background: linear-gradient(90deg, var(--magenta), #aa00ff);
+  box-shadow: 0 0 6px var(--magenta);
+}
+
+.hud-weapons {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.hud-weapon-slots {
+  display: flex;
+  gap: 8px;
+}
+.weapon-slot {
+  padding: 5px 10px;
+  border: 1px solid #ffffff22;
+  font-size: 9px;
+  letter-spacing: 2px;
+  color: #ffffff44;
+  transition: all 0.15s;
+}
+.weapon-slot.active {
+  border-color: var(--cyan);
+  color: var(--cyan);
+  text-shadow: 0 0 6px var(--cyan);
+  background: #00f5ff11;
+}
+
+.hud-abilities {
+  display: flex;
+  gap: 16px;
+}
+.ability-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ability-name {
+  font-size: 11px;
+  letter-spacing: 2px;
+  color: var(--magenta);
+  text-shadow: 0 0 6px var(--magenta);
+}
+
+/* ─── WAVE ANNOUNCE ─────────────────────────────────────────── */
+.wave-sector {
+  font-size: clamp(10px, 1.5vw, 13px);
+  letter-spacing: 8px;
+  color: var(--cyan);
+  text-shadow: 0 0 12px var(--cyan);
+}
+.wave-announce {
+  font-size: clamp(40px, 8vw, 80px);
+  letter-spacing: 14px;
+  color: #fff;
+  text-shadow:
+    0 0 20px var(--magenta),
+    0 0 60px var(--magenta);
+  animation: popIn 0.45s cubic-bezier(0.18, 1.4, 0.6, 1);
+}
+.wave-sub {
+  font-size: clamp(10px, 1.5vw, 13px);
+  letter-spacing: 7px;
+  color: var(--magenta);
+  text-shadow: 0 0 8px var(--magenta);
+}
+.wave-objective {
+  font-size: 10px;
+  letter-spacing: 3px;
+  color: var(--yellow);
+  text-shadow: 0 0 6px var(--yellow);
+  margin-top: 4px;
+}
+@keyframes popIn {
+  from {
+    opacity: 0;
+    transform: scale(1.5);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* ─── BOSS WARNING ──────────────────────────────────────────── */
+.boss-warn {
+  font-size: clamp(12px, 2vw, 16px);
+  letter-spacing: 12px;
+  color: var(--red);
+  text-shadow: 0 0 14px var(--red);
+  animation: blink 0.5s infinite;
+}
+.boss-title {
+  font-size: clamp(28px, 6vw, 60px);
+  letter-spacing: 8px;
+  color: #fff;
+  text-shadow:
+    0 0 20px var(--red),
+    0 0 60px var(--red);
+}
+.boss-sub {
+  font-size: 12px;
+  letter-spacing: 4px;
+  color: var(--orange);
+  text-shadow: 0 0 8px var(--orange);
+}
+@keyframes blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.2;
+  }
+}
+
+/* ─── GAME OVER / WIN ───────────────────────────────────────── */
+.go-title {
+  font-size: clamp(28px, 6vw, 60px);
+  letter-spacing: 10px;
+  color: var(--red);
+  text-shadow:
+    0 0 20px var(--red),
+    0 0 60px var(--red);
+}
+.win-title {
+  font-size: clamp(28px, 6vw, 60px);
+  letter-spacing: 10px;
+  color: var(--cyan);
+  text-shadow:
+    0 0 20px var(--cyan),
+    0 0 60px var(--cyan);
+}
+.win-sub {
+  font-size: 11px;
+  letter-spacing: 5px;
+  color: var(--green);
+  text-shadow: 0 0 8px var(--green);
+}
+.go-score-label {
+  font-size: 9px;
+  letter-spacing: 5px;
+  color: #ffffff44;
+}
+.go-score {
+  font-size: clamp(44px, 9vw, 86px);
+  letter-spacing: 6px;
+  color: #fff;
+  text-shadow: 0 0 20px #ffffff88;
+}
+.go-best {
+  font-size: 11px;
+  letter-spacing: 5px;
+  color: var(--yellow);
+  text-shadow: 0 0 8px var(--yellow);
+  min-height: 18px;
+}
+.go-stats {
+  font-size: 10px;
+  color: #666;
+  letter-spacing: 2px;
+  text-align: center;
+  line-height: 2.2;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  padding: 14px 28px;
+}
+.go-buttons {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+/* ─── FLOATING TEXTS ────────────────────────────────────────── */
+#float-texts {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 30;
+}
+.float-text {
+  position: absolute;
+  font-family: "Courier New", monospace;
+  font-size: 13px;
+  letter-spacing: 2px;
+  pointer-events: none;
+  white-space: nowrap;
+  animation: floatUp 1.1s ease forwards;
+}
+@keyframes floatUp {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-60px) scale(0.8);
+  }
+}
+
+/* ─── SCROLLBAR ──────────────────────────────────────────────── */
+::-webkit-scrollbar {
+  width: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #00f5ff33;
+}

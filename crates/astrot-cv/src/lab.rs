@@ -1,0 +1,355 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// Prominent Notice of Modification and Original Copyright
+// -----------------------------------------------------------------------------
+// This file reproduces the behaviour of OpenCV 4.5.3 (hosted at
+// https://github.com/opencv/opencv), which is licensed under Apache-2.0.
+// Original copyright (C) 2000-2021 Intel Corporation, NVIDIA Corporation,
+// Itseez Inc. and contributors.
+//
+// This file is derived from or incorporates code from Siril
+// (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
+// Richard, Vincent Hourdin and the Siril contributors (team free-astro),
+// licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
+// in 2026.
+// -----------------------------------------------------------------------------
+
+use std::sync::OnceLock;
+
+const LAB_LUT_DIM: usize = 33;
+const LAB_BASE: i32 = 1 << 14;
+const TRILINEAR_BASE: i32 = 1 << 4;
+const GAMMA_TAB_SIZE: usize = 1024;
+
+/// sRGB to XYZ, D65: the `softdouble::fromRaw` bit patterns of the source, so that the
+/// constants are exactly the ones OpenCV computes with.
+const SRGB2XYZ_D65: [u64; 9] = [
+    0x3fda65a14488c60d,
+    0x3fd6e297396d0918,
+    0x3fc71819d2391d58,
+    0x3fcb38cda6e75ff6,
+    0x3fe6e297396d0918,
+    0x3fb279aae6c8f755,
+    0x3f93cc4ac6cdaf4b,
+    0x3fbe836eb4e98138,
+    0x3fee68427418d691,
+];
+
+/// XYZ to sRGB, D65.
+const XYZ2SRGB_D65: [u64; 9] = [
+    0x4009ec804102ff8f,
+    0xbff8982a9930be0e,
+    0xbfdfe7ff583a53b9,
+    0xbfef042528ae74f3,
+    0x3ffe040f23897204,
+    0x3fa546d3f9e7b80b,
+    0x3fac7de5082cf52c,
+    0xbfca1e14bdfd2631,
+    0x3ff0eabef06b3786,
+];
+
+/// The D65 white point OpenCV uses for Lab.
+const D65: [u64; 3] = [0x3fee6a22b3892ee8, 0x3ff0000000000000, 0x3ff16b8950763a19];
+
+/// One of the constant tables, as the double precision value of its bit pattern.
+fn raw(bits: u64) -> f64 {
+    f64::from_bits(bits)
+}
+
+/// `softfloat` thresholds: `216/24389` is `(6/29)^3`, `841/108` is `(29/3)^3/(29*4)`.
+const LTHRESH: f32 = 216.0 / 24389.0;
+const LSCALE: f32 = 841.0 / 108.0;
+const LBIAS: f32 = 16.0 / 116.0;
+const F9033: f32 = 29.0 * 29.0 * 29.0 / 27.0;
+
+/// `applyGamma` of the source: the sRGB transfer function, in double precision.
+fn apply_gamma(x: f32) -> f32 {
+    let xd = f64::from(x);
+    let v = if xd <= 809.0 / 20000.0 { xd / (323.0 / 25.0) } else { ((xd + 11.0 / 200.0) / (1.0 + 11.0 / 200.0)).powf(12.0 / 5.0) };
+    v as f32
+}
+
+/// `applyInvGamma` of the source.
+fn apply_inv_gamma(x: f32) -> f32 {
+    let xd = f64::from(x);
+    let v = if xd <= 7827.0 / 2500000.0 { xd * (323.0 / 25.0) } else { xd.powf(5.0 / 12.0) * (1.0 + 11.0 / 200.0) - 11.0 / 200.0 };
+    v as f32
+}
+
+/// `f32_cbrt` of `modules/core/src/softfloat.cpp`: a quartic rational polynomial in double
+/// precision over `[1/8, 1)`, then the mantissa is truncated to 23 bits, not rounded.
+fn cbrt_f32(x: f32) -> f32 {
+    if x.is_nan() {
+        return f32::NAN;
+    }
+    if x.is_infinite() {
+        return x;
+    }
+    let bits = x.to_bits();
+    let exp = ((bits >> 23) & 0xff) as i32 - 127;
+    let frac = (bits & 0x7f_ffff) as u64;
+    let mut shx = exp % 3;
+    if shx >= 0 {
+        shx -= 3;
+    }
+    let ex = (exp - shx) / 3 - 1;
+    let fr = f64::from_bits(((shx + 1023) as u64) << 52 | (frac << 29));
+    const A: [u64; 5] = [0x4046a09e6653ba70, 0x406808f46c6116e0, 0x405dca97439cae14, 0x402add70d2827500, 0x3fc4f15f83f55d2d];
+    const B: [u64; 5] = [0x402d9e20660edb21, 0x4062ff15c0285815, 0x406510d06a8112ce, 0x4040fecbc9e2c375, 0x3ff0000000000000];
+    let num = (((raw(A[0]) * fr + raw(A[1])) * fr + raw(A[2])) * fr + raw(A[3])) * fr + raw(A[4]);
+    let den = (((raw(B[0]) * fr + raw(B[1])) * fr + raw(B[2])) * fr + raw(B[3])) * fr + raw(B[4]);
+    let r = (num / den).to_bits();
+    if bits & 0x7fff_ffff == 0 {
+        return if bits >> 31 == 1 { -0.0 } else { 0.0 };
+    }
+    let mant = ((r & 0x000f_ffff_ffff_ffff) >> 29) as u32;
+    f32::from_bits((bits & 0x8000_0000) | (((ex + 127) as u32) << 23) | mant)
+}
+
+/// `cvRound`: round half to even, then saturate to `int16`.
+fn round_i16(v: f32) -> i16 {
+    let r = v.round_ties_even();
+    if r <= -32768.0 {
+        -32768
+    } else if r >= 32767.0 {
+        32767
+    } else {
+        r as i16
+    }
+}
+
+/// `splineBuild`: the cubic spline of `f` over `n + 1` samples, four coefficients per interval.
+fn spline_build(f: &[f32]) -> Vec<f32> {
+    let n = f.len() - 1;
+    let mut tab = vec![0.0f32; n * 4];
+    let mut l = vec![0.0f32; n];
+    let mut mu = vec![0.0f32; n];
+    for i in 1..n {
+        let t = (f[i + 1] - f[i] * 2.0 + f[i - 1]) * 3.0;
+        let li = 1.0 / (4.0 - l[i - 1]);
+        l[i] = li;
+        mu[i] = (t - mu[i - 1]) * li;
+    }
+    let mut cn = 0.0f32;
+    for j in 0..n {
+        let i = n - j - 1;
+        let c = mu[i] - l[i] * cn;
+        let b = f[i + 1] - f[i] - (cn + c * 2.0) / 3.0;
+        let d = (cn - c) / 3.0;
+        tab[i * 4] = f[i];
+        tab[i * 4 + 1] = b;
+        tab[i * 4 + 2] = c;
+        tab[i * 4 + 3] = d;
+        cn = c;
+    }
+    tab
+}
+
+/// `splineInterpolate`: the value of the spline at `x`, clamped to `[0, n]`.
+fn spline_interpolate(x: f32, tab: &[f32], n: usize) -> f32 {
+    let ix = (x as i32).clamp(0, n as i32 - 1) as usize;
+    let x = x - ix as f32;
+    let t = &tab[ix * 4..ix * 4 + 4];
+    ((t[3] * x + t[2]) * x + t[1]) * x + t[0]
+}
+
+/// The tables OpenCV builds once: the RGB to Lab nodes and the inverse gamma spline.
+struct Tabs {
+    /// `LAB_LUT_DIM^3` nodes of `(L, a, b)` scaled by `LAB_BASE`.
+    nodes: Vec<i16>,
+    /// The eight weights of a trilinear interpolation, for every fractional corner.
+    weights: Vec<i16>,
+    /// The spline of the inverse sRGB transfer function.
+    inv_gamma: Vec<f32>,
+    /// `XYZ2sRGB_D65` scaled by the white point and swapped to BGR output order.
+    lab_coeffs: [f32; 9],
+}
+
+fn build_tabs() -> Tabs {
+    // `scaledCoeffs`: sRGB2XYZ rows divided by the white point, in BGR input order.
+    let scale_white = [1.0 / raw(D65[0]), 1.0, 1.0 / raw(D65[2])];
+    let mut s = [0.0f32; 9];
+    for i in 0..3 {
+        s[i * 3] = (raw(SRGB2XYZ_D65[i * 3 + 2]) * scale_white[i]) as f32;
+        s[i * 3 + 1] = (raw(SRGB2XYZ_D65[i * 3 + 1]) * scale_white[i]) as f32;
+        s[i * 3 + 2] = (raw(SRGB2XYZ_D65[i * 3]) * scale_white[i]) as f32;
+    }
+    // The gamma only depends on the node index, so the 33 values are computed once.
+    let gamma: Vec<f32> = (0..LAB_LUT_DIM).map(|i| apply_gamma(i as f32 / (LAB_LUT_DIM - 1) as f32)).collect();
+    let mut nodes = vec![0i16; LAB_LUT_DIM * LAB_LUT_DIM * LAB_LUT_DIM * 3];
+    for p in 0..LAB_LUT_DIM {
+        for q in 0..LAB_LUT_DIM {
+            for r in 0..LAB_LUT_DIM {
+                let (rg, gg, bg) = (gamma[p], gamma[q], gamma[r]);
+                let x = rg * s[0] + gg * s[1] + bg * s[2];
+                let y = rg * s[3] + gg * s[4] + bg * s[5];
+                let z = rg * s[6] + gg * s[7] + bg * s[8];
+                let fx = if x > LTHRESH { cbrt_f32(x) } else { x.mul_add(LSCALE, LBIAS) };
+                let fy = if y > LTHRESH { cbrt_f32(y) } else { y.mul_add(LSCALE, LBIAS) };
+                let fz = if z > LTHRESH { cbrt_f32(z) } else { z.mul_add(LSCALE, LBIAS) };
+                let l = if y > LTHRESH { 116.0 * fy - 16.0 } else { F9033 * y };
+                let a = 500.0 * (fx - fy);
+                let b = 200.0 * (fy - fz);
+                let idx = (p + q * LAB_LUT_DIM + r * LAB_LUT_DIM * LAB_LUT_DIM) * 3;
+                nodes[idx] = round_i16(LAB_BASE as f32 * l / 100.0);
+                nodes[idx + 1] = round_i16(LAB_BASE as f32 * (a + 128.0) / 256.0);
+                nodes[idx + 2] = round_i16(LAB_BASE as f32 * (b + 128.0) / 256.0);
+            }
+        }
+    }
+    let mut weights = vec![0i16; TRILINEAR_BASE as usize * TRILINEAR_BASE as usize * TRILINEAR_BASE as usize * 8];
+    for p in 0..TRILINEAR_BASE {
+        for q in 0..TRILINEAR_BASE {
+            for r in 0..TRILINEAR_BASE {
+                let (pp, qq, rr) = (TRILINEAR_BASE - p, TRILINEAR_BASE - q, TRILINEAR_BASE - r);
+                let w = &mut weights[((r * TRILINEAR_BASE + q) * TRILINEAR_BASE + p) as usize * 8..][..8];
+                w[0] = (pp * qq * rr) as i16;
+                w[1] = (pp * qq * r) as i16;
+                w[2] = (pp * q * rr) as i16;
+                w[3] = (pp * q * r) as i16;
+                w[4] = (p * qq * rr) as i16;
+                w[5] = (p * qq * r) as i16;
+                w[6] = (p * q * rr) as i16;
+                w[7] = (p * q * r) as i16;
+            }
+        }
+    }
+    let ig: Vec<f32> = (0..=GAMMA_TAB_SIZE).map(|i| apply_inv_gamma(i as f32 / GAMMA_TAB_SIZE as f32)).collect();
+    let inv_gamma = spline_build(&ig);
+    // `Lab2RGBfloat`: XYZ2sRGB rows times the white point, columns swapped to BGR output order.
+    let mut lab_coeffs = [0.0f32; 9];
+    for i in 0..3 {
+        lab_coeffs[i + 2 * 3] = (raw(XYZ2SRGB_D65[i]) * raw(D65[i])) as f32;
+        lab_coeffs[i + 3] = (raw(XYZ2SRGB_D65[i + 3]) * raw(D65[i])) as f32;
+        lab_coeffs[i] = (raw(XYZ2SRGB_D65[i + 6]) * raw(D65[i])) as f32;
+    }
+    Tabs { nodes, weights, inv_gamma, lab_coeffs }
+}
+
+fn tabs() -> &'static Tabs {
+    static TABS: OnceLock<Tabs> = OnceLock::new();
+    TABS.get_or_init(build_tabs)
+}
+
+/// `trilinearInterpolate`: the eight corners of the cube `cx, cy, cz` falls into, weighted by
+/// the fractional part, all in integers with a single rounding shift at the end.
+fn trilinear(cx: i32, cy: i32, cz: i32) -> (i16, i16, i16) {
+    let t = tabs();
+    let dim = LAB_LUT_DIM as i32;
+    let (tx, ty, tz) = (cx >> 9, cy >> 9, cz >> 9);
+    let (fx, fy, fz) = ((cx >> 5) & 15, (cy >> 5) & 15, (cz >> 5) & 15);
+    let w = &t.weights[(((fz * TRILINEAR_BASE + fy) * TRILINEAR_BASE + fx) * 8) as usize..][..8];
+    let (mut a, mut b, mut c) = (0i32, 0i32, 0i32);
+    for (i, wi) in w.iter().enumerate() {
+        let (p_, q_, r_) = ((i >> 2) as i32, ((i >> 1) & 1) as i32, (i & 1) as i32);
+        let idx = (((tx + p_).min(dim - 1) + (ty + q_).min(dim - 1) * dim + (tz + r_).min(dim - 1) * dim * dim) * 3) as usize;
+        a += i32::from(t.nodes[idx]) * i32::from(*wi);
+        b += i32::from(t.nodes[idx + 1]) * i32::from(*wi);
+        c += i32::from(t.nodes[idx + 2]) * i32::from(*wi);
+    }
+    let descale = |v: i32| ((v + (1 << 11)) >> 12) as i16;
+    (descale(a), descale(b), descale(c))
+}
+
+/// `RGB2Lab_f` over `n` interleaved BGR triples: the trilinear table and the scale back to
+/// Lab's own ranges (lightness 0 to 100, the two colour axes -128 to 127).
+pub fn bgr_to_lab_32f(src: &[f32], dst: &mut [f32], n: usize) {
+    assert!(src.len() >= n * 3 && dst.len() >= n * 3);
+    for i in 0..n {
+        let (b, g, r) = (src[i * 3], src[i * 3 + 1], src[i * 3 + 2]);
+        let cb = (b.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
+        let cg = (g.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
+        let cr = (r.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
+        let (l, a, bb) = trilinear(cb, cg, cr);
+        dst[i * 3] = f32::from(l) * (100.0 / LAB_BASE as f32);
+        dst[i * 3 + 1] = f32::from(a).mul_add(256.0 / LAB_BASE as f32, -128.0);
+        dst[i * 3 + 2] = f32::from(bb).mul_add(256.0 / LAB_BASE as f32, -128.0);
+    }
+}
+
+/// `Lab2RGBfloat` over `n` interleaved triples: the inverse transfer function comes from the
+/// spline, the matrix is `XYZ2sRGB_D65` scaled by the white point.
+///
+/// The vector body and the tail do not compute the same thing: the packed loop works with
+/// reciprocals where the scalar tail divides. The operations are not fused either way (the
+/// reference build has no FMA instruction, so `v_fma` is a multiply and an add), and on
+/// saturated colours the three matrix terms nearly cancel, which is why the two paths can
+/// differ by a good part of an ulp of the linear value. The vector body covers the whole
+/// eights, the tail the last samples.
+pub fn lab_to_bgr_32f(src: &[f32], dst: &mut [f32], n: usize) {
+    assert!(src.len() >= n * 3 && dst.len() >= n * 3);
+    let t = tabs();
+    let c = &t.lab_coeffs;
+    let (c0, c1, c2) = (c[0], c[1], c[2]);
+    let (c3, c4, c5) = (c[3], c[4], c[5]);
+    let (c6, c7, c8) = (c[6], c[7], c[8]);
+    let inv9033 = 1.0f32 / 903.3;
+    let inv116 = 1.0f32 / 116.0;
+    let v16_116 = 16.0f32 / 116.0;
+    let inv7787 = 1.0f32 / 7.787;
+    let inv500 = 1.0f32 / 500.0;
+    let ninv200 = -1.0f32 / 200.0;
+    let gscale = GAMMA_TAB_SIZE as f32;
+    let bulk = n - n % 8;
+    for i in 0..bulk {
+        let (li, ai, bi) = (src[i * 3], src[i * 3 + 1], src[i * 3 + 2]);
+        let (y, fy) = if li <= 8.0 {
+            let y = li * inv9033;
+            (y, 7.787 * y + v16_116)
+        } else {
+            let fy = (li + 16.0) * inv116;
+            (fy * fy * fy, fy)
+        };
+        let mut fxz = [ai * inv500 + fy, bi * ninv200 + fy];
+        for v in fxz.iter_mut() {
+            *v = if *v <= 6.0 / 29.0 { (*v - v16_116) * inv7787 } else { *v * *v * *v };
+        }
+        let (x, z) = (fxz[0], fxz[1]);
+        let ro = c0 * x + (c1 * y + c2 * z);
+        let go = c3 * x + (c4 * y + c5 * z);
+        let bo = c6 * x + (c7 * y + c8 * z);
+        for (j, v) in [ro, go, bo].iter().enumerate() {
+            dst[i * 3 + j] = spline_interpolate(v.clamp(0.0, 1.0) * gscale, &t.inv_gamma, GAMMA_TAB_SIZE);
+        }
+    }
+    for i in bulk..n {
+        let (li, ai, bi) = (src[i * 3], src[i * 3 + 1], src[i * 3 + 2]);
+        let (y, fy) = if li <= 8.0 {
+            let y = li / 903.3;
+            (y, 7.787 * y + 16.0 / 116.0)
+        } else {
+            let fy = (li + 16.0) / 116.0;
+            (fy * fy * fy, fy)
+        };
+        let mut fxz = [ai / 500.0 + fy, fy - bi / 200.0];
+        for v in fxz.iter_mut() {
+            if *v <= 6.0 / 29.0 {
+                *v = (*v - 16.0 / 116.0) / 7.787;
+            } else {
+                *v = *v * *v * *v;
+            }
+        }
+        let (x, z) = (fxz[0], fxz[1]);
+        let ro = c0 * x + c1 * y + c2 * z;
+        let go = c3 * x + c4 * y + c5 * z;
+        let bo = c6 * x + c7 * y + c8 * z;
+        dst[i * 3] = spline_interpolate(ro.clamp(0.0, 1.0) * gscale, &t.inv_gamma, GAMMA_TAB_SIZE);
+        dst[i * 3 + 1] = spline_interpolate(go.clamp(0.0, 1.0) * gscale, &t.inv_gamma, GAMMA_TAB_SIZE);
+        dst[i * 3 + 2] = spline_interpolate(bo.clamp(0.0, 1.0) * gscale, &t.inv_gamma, GAMMA_TAB_SIZE);
+    }
+}

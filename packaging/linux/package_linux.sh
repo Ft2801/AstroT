@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# -----------------------------------------------------------------------------
+# This file is part of AstroT, a Professional Astrophotography Processing Suite.
+# Copyright (C) 2026 Fabio Tempera (Ft2801)
+#
+# AstroT is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version.
+#
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
+# -----------------------------------------------------------------------------
+# Prominent Notice of Modification and Original Copyright
+# -----------------------------------------------------------------------------
+# This file is an original work of AstroT: no code of another suite is
+# incorporated in it.
+# -----------------------------------------------------------------------------
+
+# Builds the Linux packages of AstroT: the portable AppImage and the Debian package.
+#
+#   packaging/linux/package_linux.sh [version] [arch] [target-triple]
+#   packaging/linux/package_linux.sh 1.0.0 x86_64 x86_64-unknown-linux-gnu
+#
+# The AppImage needs appimagetool, the Debian package needs dpkg-deb; each one is skipped with a
+# warning when its tool is missing, and the script stops only when both are missing.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+
+VERSION="${1:-1.0.0}"
+ARCH="${2:-$(uname -m)}"
+TRIPLE="${3:-}"
+case "$ARCH" in
+    x86_64 | amd64) ARCH="x86_64"; DEB_ARCH="amd64" ;;
+    aarch64 | arm64) ARCH="aarch64"; DEB_ARCH="arm64" ;;
+    *) echo "error: unsupported architecture ${ARCH}" >&2; exit 1 ;;
+esac
+
+APP_NAME="AstroT"
+APP_ID="io.github.ft2801.astrot"
+APPDIR="packaging/stage/linux/${APP_NAME}.AppDir"
+PREFIX="usr"
+
+echo "Building the ${APP_NAME} ${VERSION} packages for ${ARCH}"
+
+python3 packaging/scripts/make_text_assets.py
+python3 packaging/scripts/make_assets.py
+
+RELEASE="target/release"
+if [ -n "$TRIPLE" ] && [ -x "target/${TRIPLE}/release/astrot" ]; then
+    RELEASE="target/${TRIPLE}/release"
+fi
+[ -x "${RELEASE}/astrot" ] || { echo "error: ${RELEASE}/astrot is missing, run cargo build --release first" >&2; exit 1; }
+
+# --- the AppDir shared by both packages ---------------------------------------
+rm -rf "packaging/stage/linux"
+mkdir -p "${APPDIR}/${PREFIX}/bin" "${APPDIR}/${PREFIX}/share/astrot" "${APPDIR}/${PREFIX}/share/doc/astrot"
+cp "${RELEASE}/astrot" "${RELEASE}/astrot-cli" "${APPDIR}/${PREFIX}/bin/"
+# The AI bridges and the Python runtime they run in (packaging/python/setup_python.py).
+mkdir -p "${APPDIR}/${PREFIX}/share/astrot/scripts"
+cp scripts/{cosmic_bridge,graxpert_bridge,rar_worker,starnet_converter}.py "${APPDIR}/${PREFIX}/share/astrot/scripts/"
+if [ ! -x deps/python/bin/python3 ]; then
+    echo "error: deps/python is missing; run packaging/python/setup_python.py first" >&2
+    exit 1
+fi
+cp -R deps/python "${APPDIR}/${PREFIX}/share/astrot/python"
+if [ -d data ]; then
+    cp -R data "${APPDIR}/${PREFIX}/share/astrot/data"
+fi
+for doc in README.md CHANGELOG.md BUILDING.md LICENSE NOTICE ATTRIBUTION.md LICENSE-THIRD-PARTY.md; do
+    [ -f "$doc" ] && cp "$doc" "${APPDIR}/${PREFIX}/share/doc/astrot/"
+done
+
+for size in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "packaging/assets/astrot-${size}.png" "${APPDIR}/${PREFIX}/share/icons/hicolor/${size}x${size}/apps/astrot.png"
+done
+install -Dm644 packaging/linux/astrot.desktop "${APPDIR}/${PREFIX}/share/applications/astrot.desktop"
+install -Dm644 packaging/assets/astrot-512.png "${APPDIR}/${APP_NAME}.png"
+install -Dm755 packaging/linux/AppRun "${APPDIR}/AppRun"
+cp packaging/linux/astrot.desktop "${APPDIR}/${APP_ID}.desktop"
+ln -sf "${PREFIX}/bin/astrot" "${APPDIR}/astrot"
+
+mkdir -p dist
+
+made_any=0
+if command -v appimagetool >/dev/null 2>&1; then
+    echo "Building the AppImage with appimagetool"
+    APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$ARCH" appimagetool --no-appstream \
+        "${APPDIR}" "dist/${APP_NAME}-${VERSION}-${ARCH}.AppImage"
+    chmod +x "dist/${APP_NAME}-${VERSION}-${ARCH}.AppImage"
+    made_any=1
+else
+    echo "warning: appimagetool is missing, the AppImage is not built"
+fi
+
+if command -v dpkg-deb >/dev/null 2>&1; then
+    echo "Building the Debian package with dpkg-deb"
+    DEB_ROOT="packaging/stage/linux/deb"
+    mkdir -p "${DEB_ROOT}/DEBIAN"
+    cp -R "${APPDIR}/${PREFIX}" "${DEB_ROOT}/"
+    INSTALLED_KB="$(du -sk --exclude=DEBIAN "${DEB_ROOT}" | cut -f1)"
+    cat > "${DEB_ROOT}/DEBIAN/control" <<CONTROL
+Package: astrot
+Version: ${VERSION}
+Section: graphics
+Priority: optional
+Architecture: ${DEB_ARCH}
+Installed-Size: ${INSTALLED_KB}
+Depends: libc6 (>= 2.35), libgcc-s1, libxkbcommon0, libwayland-client0
+Maintainer: Fabio Tempera (Ft2801) <ft2801@users.noreply.github.com>
+Homepage: https://github.com/Ft2801/AstroT
+Description: professional astrophotography processing suite
+ AstroT calibrates, registers, stacks and processes astronomical images: FITS, XISF, TIFF, SER and
+ camera RAW, deep-sky and planetary stacking, colour calibration, stretching, star removal and the
+ scripting console. The application installs its own desktop entry and icons.
+CONTROL
+    cat > "${DEB_ROOT}/DEBIAN/postinst" <<'POSTINST'
+#!/bin/sh
+set -e
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+exit 0
+POSTINST
+    chmod 755 "${DEB_ROOT}/DEBIAN/postinst"
+    printf '#!/bin/sh\nset -e\nexit 0\n' > "${DEB_ROOT}/DEBIAN/postrm"
+    chmod 755 "${DEB_ROOT}/DEBIAN/postrm"
+    dpkg-deb --root-owner-group --build "${DEB_ROOT}" "dist/astrot_${VERSION}_${DEB_ARCH}.deb"
+    made_any=1
+else
+    echo "warning: dpkg-deb is missing, the Debian package is not built"
+fi
+
+if [ "$made_any" -eq 0 ]; then
+    echo "error: neither appimagetool nor dpkg-deb is available" >&2
+    exit 1
+fi
+
+cd dist
+sha256sum AstroT-*.AppImage astrot_*.deb > "linux-${ARCH}.SHA256SUMS.txt" 2>/dev/null || true
+cat "linux-${ARCH}.SHA256SUMS.txt"

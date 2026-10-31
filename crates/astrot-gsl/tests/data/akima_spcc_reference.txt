@@ -1,0 +1,17 @@
+# Akima spline reference values for the spectrophotometric curve samples.
+# Harness: the GSL 2.7.1 gsl_interp_akima implementation, built once and run over the
+# samples below (the same harness the delivery pipeline used, not kept in the repository).
+# Knots (9 points): x = 336 400 442 500 560 620 700 820 1020
+#                   y = 0 0.21 0.72 1 0.9 0.4 0.12 0.02 0
+# Every value is printed with 17 significant digits, the round trip of a f64.
+knots_x 336 400 442 500 560 620 700 820 1020
+knots_y 0 0.21 0.72 1 0.9 0.4 0.12 0.02 0
+eval 336 0
+eval 380 0.079447699430592225
+eval 420 0.45192688859233554
+eval 520 1.01117813193328
+eval 640 0.30578165098374677
+eval 900 0.00040470588235294591
+eval 1020 0
+integ 400 700 187.98314441925771
+integ 336 1020 199.07260679846527

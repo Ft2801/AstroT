@@ -1,0 +1,91 @@
+# Model bundles
+
+The AI functions of the suite (background removal, denoise, deconvolution, star removal,
+sharpening, aberration removal) run networks that belong to other projects. AstroT does not
+redistribute them: it fetches them from the projects that publish them, checks them against a
+manifest and keeps them outside the repository, in a store the user owns.
+
+This page documents the store, the manifest, the commands and the licences.
+
+## The store
+
+| Platform      | Default location                                                    |
+| ------------- | ------------------------------------------------------------------- |
+| All           | `$ASTROT_MODELS_DIR`, when the variable is set                      |
+| Linux / macOS | `$XDG_DATA_HOME/AstroT/models`, else `~/.local/share/AstroT/models` |
+| Windows       | `%LOCALAPPDATA%/AstroT/models`                                      |
+
+The layout is one directory per bundle:
+
+```text
+<store>/graxpert/graxpert-denoise-3.0.2.onnx
+<store>/graxpert/graxpert-denoise-3.0.2.onnx.part      a download that is not finished
+<store>/rar/model_v2_5_0.onnx
+<store>/cosmic-clarity/SASPro_Models_AI4.zip
+```
+
+The `.part` file of an interrupted download is resumed from the byte it reached, not restarted. A
+server that ignores the range request is detected (it answers `200` instead of `206`) and the file
+is taken again from zero, so a mirror cannot corrupt a model by ignoring the header.
+
+## The manifest
+
+`crates/astrot-net/src/models.rs` holds the manifest. Every file names its URL, the size, the
+SHA-256 and, when one exists, a mirror. A model is moved from `.part` to its final name only after
+both match; a file that does not match is deleted.
+
+Each entry pins the size and the digest of the asset as its publisher ships it. To pin a release:
+
+```bash
+# 1. Record the size and the digest of the new asset.
+curl -fL -o /tmp/model.onnx <url>
+stat -c %s /tmp/model.onnx
+sha256sum /tmp/model.onnx
+
+# 2. Update the entry in crates/astrot-net/src/models.rs.
+
+# 3. Check the store against the manifest.
+cargo run -p astrot-cli -- models verify rar
+```
+
+A bundle whose manifest entry has no checksum reports itself as unpinned and is not downloaded:
+the store refuses to install bytes it cannot check.
+
+## The command
+
+```text
+models                          the bundles, their size, their licence and their state
+models list                     the same, explicitly
+models get graxpert             download and verify a bundle, resuming what is on disk
+models verify rar               re-check the bytes of an installed bundle
+models remove cosmic-clarity    delete a bundle and its unfinished downloads
+models dir                      the directory the store is rooted at
+```
+
+`models get` is idempotent: an installed and verified bundle is not downloaded again. The command
+is also what the two installer commands of the workspace use, so there is exactly one way a model
+arrives on disk:
+
+- `download_rar` stores the verified aberration model and points `core.rar_model` at it;
+- `download_models` fetches the Cosmic Clarity archive through the store, checks it and extracts
+  it into the models directory the cosmic tools read (`core.cosmic_models_dir`, else the default).
+
+## The bundles
+
+| Bundle           | Files                                                                                    | Size    | Producer                                    |
+| ---------------- | ---------------------------------------------------------------------------------------- | ------- | ------------------------------------------- |
+| `graxpert`       | background 1.0.1, denoise 3.0.2, deconvolution object 1.0.1, deconvolution stellar 1.0.0 | 1.16 GB | GraXpert (Frank Sackenheim, Steffen Hirtle) |
+| `rar`            | aberration remover 2.5.0                                                                 | 24.7 MB | Riccardo Alberghi                           |
+| `cosmic-clarity` | sharpening, denoise, star removal and super-resolution (AI4)                             | 1.81 GB | Seti Astro (Franklin Marek)                 |
+
+## Licences
+
+The networks are **not** part of AstroT and are **not** covered by its GPL-3.0-or-later licence.
+Each bundle belongs to the project that publishes it, under the terms that project states; the
+manifest records the licence of every bundle and `models list` prints it. GraXpert and the
+aberration models are published under their own terms, which the user accepts by downloading them;
+Cosmic Clarity is part of Seti Astro Suite Pro, GPL-3.0.
+
+AstroT never downloads a model without being asked, never uploads anything, and works without any
+model installed: the AI commands report that the bundle is missing and name the `models get` call
+that installs it.

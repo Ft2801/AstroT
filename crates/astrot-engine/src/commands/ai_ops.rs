@@ -1,0 +1,1248 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// Prominent Notice of Modification and Original Copyright
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from TStar
+// (https://github.com/Ft2801/TStar), a Professional Astrophotography
+// Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
+// under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
+// -----------------------------------------------------------------------------
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use astrot_core::cfmt::fmt_g;
+use astrot_core::{Error, Image, Result};
+use astrot_ops::ai_tools::{self, MtfParams};
+use serde_json::{Value, json};
+
+use super::settings::pref_value;
+use crate::registry::{CommandSpec, Origin};
+use crate::{Engine, Outcome, words};
+
+/// One minute in milliseconds, the unit of the timeouts of the runners.
+const MINUTE: u64 = 60_000;
+
+// ----------------------------------------------------------------- shared helpers
+
+/// A preference, or the environment variable that overrides it, or nothing.
+fn tool_path(e: &Engine, pref: &str, env_var: &str) -> Option<String> {
+    let from_pref = pref_value(e, pref).filter(|s| !s.trim().is_empty());
+    match from_pref {
+        Some(v) => Some(v),
+        None => std::env::var(env_var).ok().filter(|s| !s.trim().is_empty()),
+    }
+}
+
+/// The interpreter of the path when none is configured: `python` on Windows, where the
+/// installers of python.org do not create a `python3`, and `python3` elsewhere.
+pub(super) const DEFAULT_PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+
+/// Where the packages of each system put the interpreter `packaging/python/setup_python.py`
+/// builds, relative to the directory of the executable, and where a development checkout keeps
+/// it (`deps/python`, two levels above `target/<profile>`, three above the test binaries).
+const BUNDLED_PYTHON: &[&str] = if cfg!(windows) {
+    &["../python/python.exe", "python/python.exe", "../../deps/python/python.exe", "../../../deps/python/python.exe"]
+} else if cfg!(target_os = "macos") {
+    // The universal bundle carries one runtime per architecture; each slice of the binary
+    // takes its own.
+    if cfg!(target_arch = "aarch64") {
+        &["../Resources/python-aarch64/bin/python3", "../share/astrot/python/bin/python3", "../../deps/python/bin/python3", "../../../deps/python/bin/python3"]
+    } else {
+        &["../Resources/python-x86_64/bin/python3", "../share/astrot/python/bin/python3", "../../deps/python/bin/python3", "../../../deps/python/bin/python3"]
+    }
+} else {
+    &["../share/astrot/python/bin/python3", "../lib/astrot/python/bin/python3", "../../deps/python/bin/python3", "../../../deps/python/bin/python3"]
+};
+
+/// The interpreter AstroT ships with the AI packages, when this installation has one.
+fn bundled_python() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    BUNDLED_PYTHON.iter().map(|rel| dir.join(rel)).find(|p| p.is_file())
+}
+
+/// The interpreter that runs the bridge scripts and `pyscript`: `core.python_exe`,
+/// `ASTROT_PYTHON`, the interpreter shipped with AstroT (the one with numpy, tifffile, astropy
+/// and ONNX Runtime, like TStar's `deps/python`), else the [`DEFAULT_PYTHON`] of the path. A
+/// configured interpreter that is missing is an error and not a fall back, as in TStar.
+pub(super) fn python_exe(e: &Engine) -> Result<String> {
+    match tool_path(e, "core.python_exe", "ASTROT_PYTHON") {
+        Some(p) if Path::new(&p).exists() => Ok(p),
+        Some(p) => Err(Error::param("python", format!("The configured Python interpreter was not found.\nExpected path: {p}"))),
+        None => Ok(bundled_python().map_or_else(|| DEFAULT_PYTHON.to_string(), |p| p.to_string_lossy().into_owned())),
+    }
+}
+
+/// Where a bridge script of `scripts/` is looked for: `ASTROT_SCRIPTS_DIR`, the installation
+/// directory and the working directory, the three places TStar searches too.
+fn bridge_script(name: &str) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(d) = std::env::var("ASTROT_SCRIPTS_DIR") {
+        candidates.push(PathBuf::from(d));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            // Next to the binary, then the layout of each package: `{app}\scripts` of the
+            // Windows installer (the binary is in `{app}\bin`), `Contents/Resources/scripts` of
+            // the macOS bundle, `share/astrot/scripts` of the Linux packages and of the portable
+            // archive, and the `scripts` of a development checkout above `target/<profile>`.
+            candidates.push(dir.join("scripts"));
+            candidates.push(dir.join("../scripts"));
+            candidates.push(dir.join("../Resources/scripts"));
+            candidates.push(dir.join("../share/astrot/scripts"));
+            candidates.push(dir.join("../../scripts"));
+            candidates.push(dir.join("../../../scripts"));
+        }
+    }
+    candidates.push(PathBuf::from("scripts"));
+    candidates.into_iter().find(|d| d.join(name).is_file()).map(|d| d.join(name))
+}
+
+/// A private directory for the files exchanged with a tool, removed by [`TempDir::drop`].
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Result<Self> {
+        let mut path = std::env::temp_dir().join(format!("astrot-{tag}-{}-{}", std::process::id(), now_millis()));
+        if !path.exists() {
+            std::fs::create_dir_all(&path).map_err(|e| Error::io(&path, e))?;
+        }
+        path = path.canonicalize().unwrap_or(path);
+        Ok(Self(path))
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn now_millis() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
+}
+
+/// Start `program` and wait for it, killing it when it runs longer than `timeout_ms`.
+///
+/// The standard output and the standard error are merged into one file, as the runners of TStar
+/// do with `QProcess::MergedChannels`; the lines are returned so that the caller can put them
+/// in the log. A poll every 100 ms is what the runners do while they look for a cancellation.
+fn run_tool(program: &str, args: &[String], timeout_ms: u64, label: &str) -> Result<Vec<String>> {
+    let log_dir = TempDir::new("log")?;
+    let log = log_dir.path().join("output.log");
+    let file = std::fs::File::create(&log).map_err(|e| Error::io(&log, e))?;
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .env("PYTHONUNBUFFERED", "1")
+        .stdout(Stdio::from(file.try_clone().map_err(|e| Error::io(&log, e))?))
+        .stderr(Stdio::from(file));
+    let mut child = cmd.spawn().map_err(|e| Error::param(label, format!("could not start '{program}': {e}")))?;
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => {
+                if Instant::now() > deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Error::param(label, format!("{label} process timed out after {} minutes.", timeout_ms / MINUTE)));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(Error::io(Path::new(program), e)),
+        }
+    };
+    let lines = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if !status.success() {
+        let tail: String = lines.iter().rev().take(20).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+        return Err(Error::param(label, format!("{label} failed (exit code {}).\n\nLog:\n{}", status.code().unwrap_or(-1), tail)));
+    }
+    Ok(lines)
+}
+
+/// The last 1000 characters of the log, like the runners put in their error messages.
+#[allow(dead_code)]
+fn log_tail(lines: &[String]) -> String {
+    let all = lines.join("\n");
+    let start = all.len().saturating_sub(1000);
+    all[start..].to_string()
+}
+
+// ----------------------------------------------------------------- starnet
+
+/// TStar `JSStarNetProcess`: star removal with StarNet++. `-nostretch` sends the data as it is
+/// instead of applying the auto-stretch on linear input, `-mask` and `-upsample` are the two
+/// reserved parameters of TStar dialog, and `-cpu` disables GPU inference.
+/// The one star-removal tool. `-method=net` runs the external StarNet++ binary, `-method=inpaint`
+/// the in-process feathered inpainting, and `-method=sequence` the same removal over a whole
+/// sequence: the three spellings it replaces keep their own kernels untouched.
+fn parse_starnet_unified(args: &[String]) -> Result<Value> {
+    let mut method = "net";
+    let mut rest: Vec<String> = Vec::new();
+    for a in args {
+        if let Some(v) = a.strip_prefix("-method=") {
+            method = match v.to_ascii_lowercase().as_str() {
+                "net" | "starnet" | "external" => "net",
+                "inpaint" | "local" | "remove" => "inpaint",
+                "sequence" | "seq" => "sequence",
+                other => {
+                    return Err(Error::param("method", format!("unknown method {other} (net, inpaint, sequence)")));
+                }
+            };
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    if method == "net" && rest.first().is_some_and(|a| !a.starts_with('-')) {
+        // A leading bare word is the name of a sequence: the sequence spelling of the tool.
+        let sub = super::seqwrap::parse_seqstarnet(&rest)?;
+        return Ok(flatten(json!({ "method": "sequence" }), sub));
+    }
+    let sub = match method {
+        "inpaint" => super::gui_tools::parse_removestars(&rest)?,
+        "sequence" => super::seqwrap::parse_seqstarnet(&rest)?,
+        _ => parse_starnet(&rest)?,
+    };
+    Ok(flatten(json!({ "method": method }), sub))
+}
+
+fn exec_starnet_unified(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    match p.get("method").and_then(Value::as_str).unwrap_or("net") {
+        "inpaint" => super::gui_tools::exec_removestars(e, p),
+        "sequence" => super::seqwrap::exec_seqstarnet(e, p),
+        _ => exec_starnet(e, p),
+    }
+}
+
+/// The fields of `sub` laid beside the keys of `head`.
+fn flatten(head: Value, sub: Value) -> Value {
+    let mut out = head;
+    if let (Some(map), Some(inner)) = (out.as_object_mut(), sub.as_object()) {
+        for (k, v) in inner {
+            map.insert(k.clone(), v.clone());
+        }
+    }
+    out
+}
+
+fn parse_starnet(args: &[String]) -> Result<Value> {
+    let linear = !words::flag(args, "nostretch");
+    let mask = words::flag(args, "mask");
+    let gpu = !words::flag(args, "cpu");
+    let stride = opt_int(args, "stride", 256)?;
+    let upsample = opt_num(args, "upsample", 1.0)?;
+    if !words::positionals(args).is_empty() {
+        return Err(words::usage_err("starnet [-nostretch] [-stride=256] [-upsample=1] [-mask] [-cpu]"));
+    }
+    Ok(json!({ "linear": linear, "mask": mask, "gpu": gpu, "stride": stride, "upsample": upsample }))
+}
+
+fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let linear = get_b(p, "linear", true);
+    let stride = get_i(p, "stride", 256);
+    let exe = tool_path(e, "core.starnet_exe", "ASTROT_STARNET_EXE")
+        .filter(|x| Path::new(x).exists())
+        .ok_or_else(|| Error::param("starnet", "StarNet executable not configured. Please set it in Settings."))?;
+
+    let img = e.image()?;
+    let (ow, oh, oc) = (img.width(), img.height(), img.channels());
+    if oc != 1 && oc != 3 {
+        return Err(Error::param("starnet", "Unsupported channel count for StarNet++."));
+    }
+    let interleaved = img.to_interleaved();
+    let mut messages: Vec<String> = Vec::new();
+
+    // Pad to a multiple of 32 pixels, at least 512 x 512, replicating the border.
+    let (pad_w, pad_h) = ai_tools::starnet_pad(ow, oh);
+    let did_pad = pad_w != ow || pad_h != oh;
+    let mut working = if did_pad {
+        messages.push(format!("Padding image to {pad_w}x{pad_h} for StarNet stability..."));
+        ai_tools::pad_replicate(&interleaved, ow, oh, oc, pad_w, pad_h)
+    } else {
+        interleaved.clone()
+    };
+
+    // The auto-stretch of linear data, with its peak brought below 1 first.
+    let (mtf, global_scale) = if linear {
+        let dmax = working.iter().fold(0.0f32, |a, v| a.max(*v));
+        let scale = if dmax > 1.0 {
+            messages.push(format!("Image peak {} > 1.0. Scaling down to preserve highlights...", fmt_g(dmax as f64)));
+            for v in working.iter_mut() {
+                *v /= dmax;
+            }
+            dmax
+        } else {
+            1.0
+        };
+        messages.push("Linear data detected. Calculating auto-stretch parameters...".into());
+        let mtf = ai_tools::compute_mtf_params(&working, oc);
+        ai_tools::apply_mtf(&mut working, oc, &mtf);
+        (mtf, scale)
+    } else {
+        (MtfParams::default(), 1.0)
+    };
+
+    let dir = TempDir::new("starnet")?;
+    let input_file = dir.path().join("starnet_input.tif");
+    let output_file = dir.path().join("starnet_output.tif");
+
+    // StarNet++ only reads three-channel TIFF files.
+    let export = if oc == 1 { ai_tools::mono_to_rgb(&working) } else { working };
+    let export_words: Vec<u16> = export.iter().map(|v| ai_tools::word16(*v)).collect();
+    messages.push("Saving temporary input TIFF (16-bit)...".into());
+    astrot_io::write_tiff_words(&input_file, pad_w, pad_h, 3, &export_words)?;
+
+    messages.push("Running StarNet++...".into());
+    let args = ai_tools::starnet_args(&input_file.to_string_lossy(), &output_file.to_string_lossy(), stride);
+    let log = run_tool(&exe, &args, 10 * MINUTE, "StarNet")?;
+    messages.extend(log);
+    if !output_file.is_file() {
+        return Err(Error::param("starnet", "StarNet did not produce an output file."));
+    }
+
+    // The TIFF StarNet++ wrote is turned into raw float32 by the converter script.
+    let converter = bridge_script("starnet_converter.py").ok_or_else(|| Error::param("starnet", "Converter script not found."))?;
+    let raw_output = dir.path().join("starnet_output.raw");
+    messages.push("Converting StarNet output via Python bridge...".into());
+    let python = python_exe(e)?;
+    let conv_args = vec![
+        converter.to_string_lossy().into_owned(),
+        output_file.to_string_lossy().into_owned(),
+        raw_output.to_string_lossy().into_owned(),
+    ];
+    let log = run_tool(&python, &conv_args, 2 * MINUTE, "Output conversion")?;
+    messages.extend(log);
+
+    let bytes = std::fs::read(&raw_output).map_err(|e| Error::io(&raw_output, e))?;
+    let expected_rgb = pad_w * pad_h * 3 * 4;
+    let expected_mono = pad_w * pad_h * 4;
+    let c = if bytes.len() == expected_rgb {
+        3
+    } else if bytes.len() == expected_mono {
+        1
+    } else {
+        return Err(Error::param(
+            "starnet",
+            format!("Output size mismatch. Expected {expected_rgb} or {expected_mono} bytes, got {}.", bytes.len()),
+        ));
+    };
+    let mut out: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    messages.push(format!("Output peak value: {}", fmt_g(out.iter().fold(-1e9f32, |a, v| a.max(*v)) as f64)));
+    ai_tools::normalize_from_16bit(&mut out);
+    let mut out_c = c;
+    if oc == 1 && c == 3 {
+        messages.push("Reverting to mono channel...".into());
+        out = ai_tools::rgb_to_mono(&out);
+        out_c = 1;
+    }
+
+    // Undo what was done before the call: the stretch, the scale and the padding.
+    if linear {
+        messages.push("Inverting auto-stretch...".into());
+        ai_tools::invert_mtf(&mut out, out_c, &mtf);
+        if global_scale > 1.0 {
+            messages.push(format!("Restoring global scale factor ({})...", fmt_g(global_scale as f64)));
+            for v in out.iter_mut() {
+                *v *= global_scale;
+            }
+        }
+    }
+    if did_pad {
+        messages.push("Cropping padding to original dimensions...".into());
+        out = ai_tools::crop(&out, pad_w, ow, oh, out_c);
+    }
+
+    let out = Image::from_interleaved(ow, oh, out_c, &out)?;
+    let img = e.image_mut()?;
+    img.replace_data(ow, oh, out_c, out.into_data())?;
+    Ok(Outcome { messages, data: Some(json!({ "channels": out_c, "stride": stride })) })
+}
+
+// ----------------------------------------------------------------- graxpert
+
+/// TStar `JSGraXpertProcess`: background extraction (the default) or denoising by GraXpert.
+fn parse_graxpert(args: &[String]) -> Result<Value> {
+    let denoise = words::flag(args, "denoise");
+    let gpu = !words::flag(args, "cpu");
+    let smoothing = opt_num(args, "smoothing", 1.0)?;
+    let strength = opt_num(args, "strength", 0.5)?;
+    let ai_version = words::opt(args, "ai_version").unwrap_or("Latest (auto)").to_string();
+    if !words::positionals(args).is_empty() {
+        return Err(words::usage_err("graxpert [-denoise] [-smoothing=1] [-strength=0.5] [-ai_version=...] [-cpu]"));
+    }
+    Ok(json!({ "denoise": denoise, "smoothing": smoothing, "strength": strength, "ai_version": ai_version, "gpu": gpu }))
+}
+
+fn exec_graxpert(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let denoise = get_b(p, "denoise", false);
+    let smoothing = get_f(p, "smoothing", 1.0) as f64;
+    let strength = get_f(p, "strength", 0.5) as f64;
+    let ai_version = p.get("ai_version").and_then(Value::as_str).unwrap_or("Latest (auto)").to_string();
+    let gpu = get_b(p, "gpu", true);
+    let exe =
+        tool_path(e, "core.graxpert_path", "ASTROT_GRAXPERT_EXE").ok_or_else(|| Error::param("graxpert", "GraXpert path not set."))?;
+
+    let img = e.image()?;
+    let (w, h, c) = (img.width(), img.height(), img.channels());
+    let interleaved = img.to_interleaved();
+    let mut messages: Vec<String> = Vec::new();
+
+    let python = python_exe(e)?;
+    let bridge = bridge_script("graxpert_bridge.py")
+        .ok_or_else(|| Error::param("graxpert", "Bridge script not found at: scripts/graxpert_bridge.py"))?;
+    let dir = TempDir::new("graxpert")?;
+
+    // The pixels are handed to the bridge as raw float32, which turns them into a TIFF.
+    let raw_input = dir.path().join("input.raw");
+    write_f32(&raw_input, &interleaved)?;
+    let input_file = dir.path().join("input.tiff");
+    let save_args = vec![
+        bridge.to_string_lossy().into_owned(),
+        "save".to_string(),
+        input_file.to_string_lossy().into_owned(),
+        w.to_string(),
+        h.to_string(),
+        c.to_string(),
+        raw_input.to_string_lossy().into_owned(),
+    ];
+    let log = run_tool(&python, &save_args, MINUTE, "Bridge")?;
+    messages.extend(log);
+
+    messages.push("Running GraXpert...".into());
+    let args = ai_tools::graxpert_args(&input_file.to_string_lossy(), denoise, smoothing, strength, &ai_version, gpu);
+    let log = run_tool(&exe, &args, 10 * MINUTE, "GraXpert")?;
+    messages.extend(log);
+
+    // GraXpert names its result after the file it was given: <basename>_GraXpert.<ext>.
+    let mut output_file = ai_tools::graxpert_output(&input_file.to_string_lossy());
+    if !Path::new(&output_file).is_file() {
+        let stem =
+            format!("{}_GraXpert.", Path::new(&input_file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+        let found = std::fs::read_dir(dir.path())
+            .map_err(|e| Error::io(dir.path(), e))?
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&stem)));
+        match found {
+            Some(f) => output_file = f.to_string_lossy().into_owned(),
+            None => return Err(Error::param("graxpert", "GraXpert output file not found.")),
+        }
+    }
+
+    let raw_result = dir.path().join("result.raw");
+    let load_args = vec![bridge.to_string_lossy().into_owned(), "load".to_string(), output_file, raw_result.to_string_lossy().into_owned()];
+    let log = run_tool(&python, &load_args, MINUTE, "Bridge")?;
+    messages.extend(log.clone());
+    let (ow, oh, oc) = parse_result_marker(&log)?;
+    let out = read_f32(&raw_result)?;
+    if out.len() != ow * oh * oc {
+        return Err(Error::param(
+            "graxpert",
+            format!("Bridge returned {0} samples, expected {1} for {2}x{3}x{4}.", out.len(), ow * oh * oc, ow, oh, oc),
+        ));
+    }
+    let out = Image::from_interleaved(ow, oh, oc, &out)?;
+    let img = e.image_mut()?;
+    img.replace_data(ow, oh, oc, out.into_data())?;
+    messages.push(format!("GraXpert: {ow}x{oh} {oc}ch"));
+    Ok(Outcome { messages, data: Some(json!({ "width": ow, "height": oh, "channels": oc })) })
+}
+
+/// The `RESULT: <w> <h> <c>` line the bridge prints after loading a result.
+fn parse_result_marker(log: &[String]) -> Result<(usize, usize, usize)> {
+    let line = log.iter().rev().find(|l| l.trim_start().starts_with("RESULT:")).map(|l| l.trim());
+    let Some(line) = line else {
+        return Err(Error::param("graxpert", format!("Bridge failed to provide result marker: {}", log.join("\n"))));
+    };
+    let parts: Vec<&str> = line[7..].split_whitespace().collect();
+    if parts.len() < 3 {
+        return Err(Error::param("graxpert", format!("Bridge failed to parse dimensions: {line}")));
+    }
+    let parse = |s: &str| s.parse::<usize>().map_err(|_| Error::param("graxpert", format!("Bridge returned invalid dimensions: {line}")));
+    let (w, h, c) = (parse(parts[0])?, parse(parts[1])?, parse(parts[2])?);
+    if w == 0 || h == 0 {
+        return Err(Error::param("graxpert", format!("Bridge returned invalid dimensions: {line}")));
+    }
+    Ok((w, h, c))
+}
+
+// ----------------------------------------------------------------- rar
+
+/// TStar `JSRARProcess` with `RARRunner::run`: the Residual Aberration Removal, an ONNX model
+/// run by the python worker of the tool on tiles of the image.
+fn parse_rar(args: &[String]) -> Result<Value> {
+    let model = words::opt(args, "model").unwrap_or_default().to_string();
+    let patch = opt_int(args, "patch", 512)?;
+    let overlap = opt_int(args, "overlap", 64)?;
+    let provider = words::opt(args, "provider").unwrap_or("CPU").to_string();
+    if !words::positionals(args).is_empty() {
+        return Err(words::usage_err("rar [-model=file.onnx] [-patch=512] [-overlap=64] [-provider=CPU|CUDA|DirectML]"));
+    }
+    Ok(json!({ "model": model, "patch": patch, "overlap": overlap, "provider": provider }))
+}
+
+fn exec_rar(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let model = p
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| tool_path(e, "core.rar_model", "ASTROT_RAR_MODEL"))
+        .ok_or_else(|| Error::param("rar", "Model file not found: (no model configured)."))?;
+    if !Path::new(&model).exists() {
+        return Err(Error::param("rar", format!("Model file not found: {model}")));
+    }
+    let worker = tool_path(e, "core.rar_worker", "ASTROT_RAR_WORKER")
+        .or_else(|| bridge_script("rar_worker.py").map(|s| s.to_string_lossy().into_owned()))
+        .filter(|w| Path::new(w).is_file())
+        .ok_or_else(|| Error::param("rar", "Worker script (rar_worker.py) not found."))?;
+    let patch = get_i(p, "patch", 512);
+    let overlap = get_i(p, "overlap", 64);
+    let provider = p.get("provider").and_then(Value::as_str).unwrap_or("CPU").to_string();
+
+    let img = e.image()?;
+    let (w, h, c) = (img.width(), img.height(), img.channels());
+    let interleaved = img.to_interleaved();
+    let mut messages: Vec<String> = Vec::new();
+
+    let dir = TempDir::new("rar")?;
+    // The worker reads a float32 TIFF and answers with raw float32: no quantisation either way.
+    let input_file = dir.path().join("rar_input.tif");
+    let output_file = dir.path().join("rar_output.raw");
+    let stage = Image::from_interleaved(w, h, c, &interleaved)?;
+    let opts = astrot_io::SaveOptions {
+        format: Some(astrot_io::FileFormat::Tiff),
+        sample: astrot_core::SampleFormat::F32,
+        ..astrot_io::SaveOptions::default()
+    };
+    messages.push("Saving temporary input file...".into());
+    astrot_io::save(&input_file, &stage, &opts)?;
+
+    let python = python_exe(e)?;
+    messages.push("Starting Aberration Removal AI worker...".into());
+    let a = ai_tools::rar_args(&worker, &input_file.to_string_lossy(), &output_file.to_string_lossy(), &model, patch, overlap, &provider);
+    let log = run_tool(&python, &a, 20 * MINUTE, "AI worker")?;
+    messages.extend(log);
+    if !output_file.is_file() {
+        return Err(Error::param("rar", "Worker did not produce an output file."));
+    }
+
+    let bytes = std::fs::read(&output_file).map_err(|e| Error::io(&output_file, e))?;
+    let expected = w * h * c * 4;
+    if bytes.len() != expected {
+        return Err(Error::param("rar", format!("Result size mismatch. Expected {expected} bytes, got {}.", bytes.len())));
+    }
+    let out: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    messages.push(format!("Loaded RAW result: {} bytes.", bytes.len()));
+    let out = Image::from_interleaved(w, h, c, &out)?;
+    let img = e.image_mut()?;
+    img.replace_data(w, h, c, out.into_data())?;
+    Ok(Outcome { messages, data: Some(json!({ "patch": patch, "overlap": overlap, "provider": provider })) })
+}
+
+// ----------------------------------------------------------------- cosmic_clarity
+
+/// TStar `JSCosmicClarityProcess`: sharpening, denoising, both, or super-resolution with the
+/// Cosmic Clarity models, driven through the ONNX bridge of the tool.
+fn parse_cosmic_clarity(args: &[String]) -> Result<Value> {
+    let mode = match words::opt(args, "mode").unwrap_or("sharpen").to_ascii_lowercase().as_str() {
+        "sharpen" => 0,
+        "denoise" => 1,
+        "both" => 2,
+        "superres" | "super-resolution" | "superresx" => 3,
+        other => {
+            return Err(Error::param("mode", format!("{other} is not sharpen, denoise, both or superres, aborting.")));
+        }
+    };
+    let sharpen_mode = words::opt(args, "sharpenmode").unwrap_or("Both").to_string();
+    let denoise_mode = words::opt(args, "denoisemode").unwrap_or("full").to_string();
+    let scale = words::opt(args, "scale").unwrap_or("2x").to_string();
+    let gpu = !words::flag(args, "cpu");
+    let auto_psf = !words::flag(args, "noautopsf");
+    let separate_sharpen = words::flag(args, "separate_sharpen");
+    let separate_denoise = words::flag(args, "separate_denoise");
+    if !words::positionals(args).is_empty() {
+        return Err(words::usage_err(
+            "cosmic_clarity [-mode=sharpen|denoise|both|superres] [-sharpenmode=Both] [-psf=3] [-stellar=0.5] [-nonstellar=0.5] [-luma=0.5] [-color=0.5] [-denoisemode=full|luminance] [-scale=2x|3x|4x] [-cpu]",
+        ));
+    }
+    Ok(json!({
+        "mode": mode,
+        "sharpenmode": sharpen_mode,
+        "stellar": opt_num(args, "stellar", 0.5)?,
+        "nonstellar": opt_num(args, "nonstellar", 0.5)?,
+        "psf": opt_num(args, "psf", 3.0)?,
+        "autopsf": auto_psf,
+        "separate_sharpen": separate_sharpen,
+        "denoisemode": denoise_mode,
+        "luma": opt_num(args, "luma", 0.5)?,
+        "color": opt_num(args, "color", 0.5)?,
+        "separate_denoise": separate_denoise,
+        "scale": scale,
+        "gpu": gpu,
+    }))
+}
+
+/// TStar `CosmicClarityWorker::process`: the parameters file the bridge is given, with the keys
+/// of TStar in the order `QJsonDocument` writes them.
+fn cosmic_params_json(p: &Value, w: usize, h: usize, c: usize, models_dir: &str) -> String {
+    let mode = get_i(p, "mode", 0);
+    let mode = ["sharpen", "denoise", "both", "superres"][mode.clamp(0, 3) as usize];
+    let scale = ai_tools::cosmic_scale(p.get("scale").and_then(Value::as_str).unwrap_or("2x"));
+    let b = |k: &str, d: bool| get_b(p, k, d);
+    let f = |k: &str, d: f64| get_f(p, k, d) as f64;
+    let q = |s: &str| format!("\"{s}\"");
+    format!(
+        "{{\
+\"auto_psf\": {},\
+\"channels\": {},\
+\"denoise_color\": {},\
+\"denoise_luma\": {},\
+\"denoise_mode\": {},\
+\"height\": {},\
+\"mode\": {},\
+\"models_dir\": {},\
+\"nonstellar_amount\": {},\
+\"nonstellar_psf\": {},\
+\"scale\": {},\
+\"separate_channels_denoise\": {},\
+\"separate_channels_sharpen\": {},\
+\"sharpen_mode\": {},\
+\"stellar_amount\": {},\
+\"use_gpu\": {},\
+\"width\": {}\
+}}",
+        b("autopsf", true),
+        c,
+        f("color", 0.5),
+        f("luma", 0.5),
+        q(p.get("denoisemode").and_then(Value::as_str).unwrap_or("full")),
+        h,
+        q(mode),
+        q(models_dir),
+        f("nonstellar", 0.5),
+        f("psf", 3.0),
+        scale,
+        b("separate_denoise", false),
+        b("separate_sharpen", false),
+        q(p.get("sharpenmode").and_then(Value::as_str).unwrap_or("Both")),
+        f("stellar", 0.5),
+        b("gpu", true),
+        w
+    )
+}
+
+fn exec_cosmic_clarity(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let models_dir = super::downloads::cosmic_models_dir(e);
+    if !models_dir.is_dir() {
+        return Err(Error::param("cosmic_clarity", "Cosmic Clarity models not found. Please download them in Settings."));
+    }
+    let models_dir = models_dir.to_string_lossy().into_owned();
+    let bridge = tool_path(e, "core.cosmic_bridge", "ASTROT_COSMIC_BRIDGE")
+        .or_else(|| bridge_script("cosmic_bridge.py").map(|p| p.to_string_lossy().into_owned()))
+        .filter(|b| Path::new(b).is_file())
+        .ok_or_else(|| Error::param("cosmic_clarity", "Bridge script (cosmic_bridge.py) not found."))?;
+
+    let img = e.image()?;
+    let (w, h, c) = (img.width(), img.height(), img.channels());
+    let interleaved = img.to_interleaved();
+    let mut messages: Vec<String> = Vec::new();
+
+    let python = python_exe(e)?;
+    // Cosmic Clarity works inside its own models directory, which TStar creates and purges.
+    let dir = PathBuf::from(&models_dir).join("temp_io");
+    if !dir.is_dir() {
+        std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
+    }
+    for entry in std::fs::read_dir(&dir).map_err(|e| Error::io(&dir, e))?.flatten() {
+        if entry.path().is_file() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+
+    let params_file = dir.join("params.json");
+    std::fs::write(&params_file, cosmic_params_json(p, w, h, c, &models_dir)).map_err(|e| Error::io(&params_file, e))?;
+    let raw_in = dir.join("input.raw");
+    write_f32(&raw_in, &interleaved)?;
+    let raw_out = dir.join("output.raw");
+    let _ = std::fs::remove_file(&raw_out);
+
+    messages.push("Launching Cosmic Clarity (ONNX)...".into());
+    let args = vec![
+        bridge,
+        "process".to_string(),
+        params_file.to_string_lossy().into_owned(),
+        raw_in.to_string_lossy().into_owned(),
+        raw_out.to_string_lossy().into_owned(),
+    ];
+    let log = run_tool(&python, &args, 20 * MINUTE, "Cosmic Clarity")?;
+    messages.extend(log);
+    if !raw_out.is_file() {
+        return Err(Error::param("cosmic_clarity", "Result file not found."));
+    }
+
+    let (out_w, out_h) = if get_i(p, "mode", 0) == 3 {
+        let s = ai_tools::cosmic_scale(p.get("scale").and_then(Value::as_str).unwrap_or("2x")) as usize;
+        (w * s, h * s)
+    } else {
+        (w, h)
+    };
+    let out = read_f32(&raw_out)?;
+    let expected = out_w * out_h * c;
+    if out.len() != expected {
+        return Err(Error::param("cosmic_clarity", format!("Size mismatch: expected {expected} got {}", out.len())));
+    }
+    let out = Image::from_interleaved(out_w, out_h, c, &out)?;
+    let img = e.image_mut()?;
+    img.replace_data(out_w, out_h, c, out.into_data())?;
+    for f in [&params_file, &raw_in, &raw_out] {
+        let _ = std::fs::remove_file(f);
+    }
+    messages.push(format!("Done: {out_w}x{out_h} {c}ch"));
+    Ok(Outcome { messages, data: Some(json!({ "width": out_w, "height": out_h, "channels": c })) })
+}
+
+// ----------------------------------------------------------------- small helpers
+
+fn write_f32(path: &Path, data: &[f32]) -> Result<()> {
+    let mut bytes = Vec::with_capacity(data.len() * 4);
+    for v in data {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    std::fs::write(path, bytes).map_err(|e| Error::io(path, e))
+}
+
+fn read_f32(path: &Path) -> Result<Vec<f32>> {
+    let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
+    if bytes.len() % 4 != 0 {
+        return Err(Error::format("raw", format!("{} is not a float32 file", path.display())));
+    }
+    Ok(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+}
+
+fn opt_num(args: &[String], key: &str, default: f64) -> Result<f64> {
+    match words::opt(args, key) {
+        Some(v) => words::num(v, key),
+        None => Ok(default),
+    }
+}
+
+fn opt_int(args: &[String], key: &str, default: i64) -> Result<i64> {
+    match words::opt(args, key) {
+        Some(v) => words::int(v, key),
+        None => Ok(default),
+    }
+}
+
+fn get_f(p: &Value, key: &str, default: f64) -> f32 {
+    p.get(key).and_then(Value::as_f64).unwrap_or(default) as f32
+}
+
+fn get_i(p: &Value, key: &str, default: i64) -> i64 {
+    p.get(key).and_then(Value::as_i64).unwrap_or(default)
+}
+
+/// A parameter read back as a double, which is what the arguments of an external solver are.
+fn get_d(p: &Value, key: &str, default: f64) -> f64 {
+    p.get(key).and_then(Value::as_f64).unwrap_or(default)
+}
+
+fn get_b(p: &Value, key: &str, default: bool) -> bool {
+    p.get(key).and_then(Value::as_bool).unwrap_or(default)
+}
+
+// ----------------------------------------------------------------- registry
+
+// ---- plate solving ---------------------------------------------------------
+// Ported from TStar: src/astrometry/AstapSolver.cpp builds the ASTAP command line and reads the
+// two sidecars the solver writes, src/scripting/JSProcesses.cpp (JSPlateSolvingProcess::executeOn)
+// copies the solution into the metadata of the image and syncs it with the header.
+
+/// The radius, in degrees, of the blind solve: the whole sky.
+const BLIND_RADIUS_DEG: f64 = 180.0;
+
+/// The timeout of one ASTAP attempt. TStar gives the solver two minutes per attempt.
+const ASTAP_TIMEOUT: u64 = 2 * MINUTE;
+
+/// The luminance that is handed to the solver. TStar averages the first three channels, clamps the
+/// result to the visible range and stretches it over the full range of the temporary 16 bit TIFF,
+/// so that a faint plate is not solved on its pedestal alone.
+fn astap_luminance(img: &astrot_core::Image) -> (usize, usize, Vec<f32>) {
+    let (w, h, c) = (img.width(), img.height(), img.channels());
+    let planes: Vec<&[f32]> = img.planes().collect();
+    let samples = c.min(3);
+    let n = w * h;
+    let mut mono = vec![0f32; n];
+    for i in 0..n {
+        let mut v = 0f32;
+        for plane in planes.iter().take(samples) {
+            v += plane[i];
+        }
+        v /= samples as f32;
+        mono[i] = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+    }
+    let mut min_v = f32::INFINITY;
+    let mut max_v = f32::NEG_INFINITY;
+    for v in &mono {
+        min_v = min_v.min(*v);
+        max_v = max_v.max(*v);
+    }
+    let range = max_v - min_v;
+    if range > 1e-6 {
+        for v in &mut mono {
+            *v = (*v - min_v) / range;
+        }
+    }
+    (w, h, mono)
+}
+
+/// The number at the beginning of `text`: an optional sign, digits, an optional fraction and an
+/// optional exponent, which is what the expression TStar uses to read a header accepts.
+fn leading_number(text: &str) -> Option<f64> {
+    let t = text.trim_start();
+    let bytes = t.as_bytes();
+    let mut end = 0usize;
+    if matches!(bytes.first(), Some(b'+') | Some(b'-')) {
+        end = 1;
+    }
+    let digits = end;
+    while end < bytes.len() && bytes[end].is_ascii_digit() {
+        end += 1;
+    }
+    if end < bytes.len() && bytes[end] == b'.' {
+        end += 1;
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+    }
+    if end < bytes.len() && (bytes[end] == b'e' || bytes[end] == b'E') {
+        let mut e = end + 1;
+        if e < bytes.len() && (bytes[e] == b'+' || bytes[e] == b'-') {
+            e += 1;
+        }
+        if e < bytes.len() && bytes[e].is_ascii_digit() {
+            e += 1;
+            while e < bytes.len() && bytes[e].is_ascii_digit() {
+                e += 1;
+            }
+            end = e;
+        }
+    }
+    // The expression requires at least one digit after the optional sign.
+    if end <= digits || t[..end].chars().all(|c| !c.is_ascii_digit()) {
+        return None;
+    }
+    t[..end].parse::<f64>().ok()
+}
+
+/// One keyword of a FITS style header, `KEY     =              value / comment`. TStar takes the
+/// first number that follows the equals sign and reads a keyword that is not there as zero.
+fn fits_keyword_value(content: &str, key: &str) -> f64 {
+    let mut search = 0usize;
+    while let Some(at) = content[search..].find(key) {
+        let start = search + at + key.len();
+        let rest = content[start..].trim_start();
+        if let Some(after) = rest.strip_prefix('=') {
+            if let Some(v) = leading_number(after.trim_start()) {
+                return v;
+            }
+        }
+        search = start + 1;
+        if search >= content.len() {
+            break;
+        }
+    }
+    0.0
+}
+
+/// The solution ASTAP wrote, in the top down raw memory coordinates TStar keeps, which is why the
+/// second axis is reflected and the two derivatives along Y change sign.
+struct PlateSolution {
+    crval1: f64,
+    crval2: f64,
+    crpix1: f64,
+    crpix2: f64,
+    cd1_1: f64,
+    cd1_2: f64,
+    cd2_1: f64,
+    cd2_2: f64,
+}
+
+/// One sidecar of the solver. ASTAP solved a TIFF with the bottom up FITS convention, so the
+/// reference pixel of the second axis is mirrored and the two derivatives along Y are negated,
+/// exactly as `AstapSolver::parseAstapIni` and `parseAstapWCS` do it.
+fn parse_astap_sidecar(path: &Path, height: usize, plain_wcs: bool) -> Option<PlateSolution> {
+    let content = std::fs::read_to_string(path).ok()?;
+    if !plain_wcs && content.contains("PLTSOLVD=F") {
+        return None;
+    }
+    let sol = PlateSolution {
+        crval1: fits_keyword_value(&content, "CRVAL1"),
+        crval2: fits_keyword_value(&content, "CRVAL2"),
+        crpix1: fits_keyword_value(&content, "CRPIX1"),
+        crpix2: height as f64 - fits_keyword_value(&content, "CRPIX2") + 1.0,
+        cd1_1: fits_keyword_value(&content, "CD1_1"),
+        cd1_2: -fits_keyword_value(&content, "CD1_2"),
+        cd2_1: fits_keyword_value(&content, "CD2_1"),
+        cd2_2: -fits_keyword_value(&content, "CD2_2"),
+    };
+    // A zero first element means the matrix was never filled in, which is how both parsers tell a
+    // solution from a header that carries no astrometry.
+    if sol.cd1_1 == 0.0 { None } else { Some(sol) }
+}
+
+fn parse_platesolve(args: &[String]) -> Result<Value> {
+    let ra = opt_num(args, "ra", 0.0)?;
+    let dec = opt_num(args, "dec", 0.0)?;
+    let radius = opt_num(args, "radius", 4.0)?;
+    let pixel_scale = opt_num(args, "pixelscale", 0.0)?;
+    let fov = opt_num(args, "fov", 0.0)?;
+    if !words::positionals(args).is_empty() {
+        return Err(words::usage_err("platesolve [-ra=<deg>] [-dec=<deg>] [-radius=<deg>] [-pixelscale=<arcsec/px>] [-fov=<deg>]"));
+    }
+    Ok(json!({ "ra": ra, "dec": dec, "radius": radius, "pixelscale": pixel_scale, "fov": fov }))
+}
+
+fn exec_platesolve(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let exe = tool_path(e, "core.astap_exe", "ASTROT_ASTAP_EXE")
+        .ok_or_else(|| Error::param("platesolve", "ASTAP executable not configured. Please set it in Settings."))?;
+
+    let ra = get_d(p, "ra", 0.0);
+    let dec = get_d(p, "dec", 0.0);
+    let radius = get_d(p, "radius", 4.0);
+    let pixel_scale = get_d(p, "pixelscale", 0.0);
+    let fov_given = get_d(p, "fov", 0.0);
+
+    let (w, h, mono) = {
+        let img = e.image()?;
+        astap_luminance(img)
+    };
+    if w == 0 || h == 0 {
+        return Err(Error::param("platesolve", "There is no image to solve."));
+    }
+
+    let mut messages: Vec<String> =
+        vec![format!("Starting ASTAP solver. Center: {}, {} Radius: {} deg", fmt_g(ra), fmt_g(dec), fmt_g(radius))];
+
+    // The scale of the field, from the shorter side and the pixel scale. TStar narrows very wide
+    // fields a little, because the solver is more stable with a smaller search window.
+    let mut fov = if pixel_scale > 0.0 { w.min(h) as f64 * pixel_scale / 3600.0 } else { 0.0 };
+    if fov_given > 0.0 {
+        fov = fov_given;
+    } else if fov > 12.0 {
+        let reduced = fov * 0.92;
+        messages.push(format!(
+            "Large field detected: reducing the search window from {} to {} deg for stability",
+            fmt_g(fov),
+            fmt_g(reduced)
+        ));
+        fov = reduced;
+    }
+    if fov > 0.0 {
+        messages.push(format!("Calculated field of view (height): {} deg ({}x{} px, {} arcsec/px)", fmt_g(fov), w, h, fmt_g(pixel_scale)));
+    }
+
+    // The image the solver is given: a 16 bit TIFF of the stretched luminance, in a private
+    // directory, next to the two sidecars ASTAP writes its solution into.
+    let dir = TempDir::new("astap")?;
+    let tiff = dir.path().join("astap_solve.tif");
+    let ini = dir.path().join("astap_solve.ini");
+    let wcs = dir.path().join("astap_solve.wcs");
+    let mono_img = astrot_core::Image::from_planar(w, h, 1, mono)?;
+    let save_opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::U16, ..Default::default() };
+    astrot_io::save(&tiff, &mono_img, &save_opts)
+        .map_err(|err| Error::param("platesolve", format!("Failed to save the temporary image: {err}")))?;
+
+    let mut common: Vec<String> = vec![
+        "-f".to_string(),
+        tiff.to_string_lossy().into_owned(),
+        "-progress".to_string(),
+        "-z".to_string(),
+        "0".to_string(),
+        "-s".to_string(),
+        "500".to_string(),
+    ];
+    match tool_path(e, "core.astap_db", "ASTROT_ASTAP_DB") {
+        Some(db) => {
+            messages.push(format!("ASTAP star database: {db}"));
+            common.push("-d".to_string());
+            common.push(db);
+        }
+        None => messages.push("Note: ASTAP database not configured, the solver will use its own search paths.".to_string()),
+    }
+    let extra: Vec<String> = pref_value(e, "paths.astap_extra").unwrap_or_default().split_whitespace().map(str::to_string).collect();
+
+    // The attempts, in the order TStar tries them: the hinted solve with the scale of the field,
+    // the same without it, and finally the blind solve over the whole sky.
+    let hinted = ra != 0.0 || dec != 0.0;
+    let hint: Vec<String> = if hinted {
+        vec![
+            "-ra".to_string(),
+            format!("{:.6}", ra / 15.0),
+            "-spd".to_string(),
+            format!("{:.6}", dec + 90.0),
+            "-r".to_string(),
+            format!("{:.2}", radius),
+        ]
+    } else {
+        Vec::new()
+    };
+    let blind: Vec<String> = vec!["-r".to_string(), format!("{:.1}", BLIND_RADIUS_DEG)];
+    let scale: Vec<String> = if fov > 0.0 { vec!["-fov".to_string(), format!("{fov:.4}")] } else { Vec::new() };
+    let mut attempts: Vec<(String, Vec<String>)> = Vec::new();
+    if hinted {
+        attempts.push(("hinted solve (with scale)".to_string(), [hint.clone(), scale.clone(), extra.clone()].concat()));
+        if !scale.is_empty() {
+            attempts.push(("hinted solve (no scale)".to_string(), [hint, extra.clone()].concat()));
+        }
+        attempts.push(("blind solve".to_string(), [blind, extra.clone()].concat()));
+    } else {
+        attempts.push(("blind solve (with scale)".to_string(), [blind.clone(), scale.clone(), extra.clone()].concat()));
+        if !scale.is_empty() {
+            attempts.push(("blind solve".to_string(), [blind, extra.clone()].concat()));
+        }
+    }
+
+    let mut solution: Option<PlateSolution> = None;
+    for (label, args) in attempts {
+        messages.push(format!("ASTAP attempt: {label}"));
+        let _ = std::fs::remove_file(&ini);
+        let _ = std::fs::remove_file(&wcs);
+        let mut argv = common.clone();
+        argv.extend(args);
+        match run_tool(&exe, &argv, ASTAP_TIMEOUT, "ASTAP") {
+            Ok(log) => messages.extend(log),
+            Err(err) => {
+                messages.push(err.to_string());
+                continue;
+            }
+        }
+        if let Some(sol) = parse_astap_sidecar(&ini, h, false) {
+            solution = Some(sol);
+            break;
+        }
+        if let Some(sol) = parse_astap_sidecar(&wcs, h, true) {
+            solution = Some(sol);
+            break;
+        }
+    }
+
+    let Some(sol) = solution else {
+        return Err(Error::param("platesolve", "ASTAP failed to solve the image."));
+    };
+
+    messages.push(format!(
+        "Plate solved: RA {} deg, Dec {} deg, reference pixel {}, {}",
+        fmt_g(sol.crval1),
+        fmt_g(sol.crval2),
+        fmt_g(sol.crpix1),
+        fmt_g(sol.crpix2)
+    ));
+
+    // The solution goes into the metadata and the header, the way JSPlateSolvingProcess does it.
+    {
+        let img = e.image_mut()?;
+        img.meta.set("RA", astrot_core::CardValue::Real(sol.crval1), "Right ascension of the centre (deg)");
+        img.meta.set("DEC", astrot_core::CardValue::Real(sol.crval2), "Declination of the centre (deg)");
+        img.meta.set("CRVAL1", astrot_core::CardValue::Real(sol.crval1), "Right ascension of the reference pixel");
+        img.meta.set("CRVAL2", astrot_core::CardValue::Real(sol.crval2), "Declination of the reference pixel");
+        img.meta.set("CRPIX1", astrot_core::CardValue::Real(sol.crpix1), "Reference pixel axis 1");
+        img.meta.set("CRPIX2", astrot_core::CardValue::Real(sol.crpix2), "Reference pixel axis 2");
+        img.meta.set("CD1_1", astrot_core::CardValue::Real(sol.cd1_1), "PC matrix 1_1");
+        img.meta.set("CD1_2", astrot_core::CardValue::Real(sol.cd1_2), "PC matrix 1_2");
+        img.meta.set("CD2_1", astrot_core::CardValue::Real(sol.cd2_1), "PC matrix 2_1");
+        img.meta.set("CD2_2", astrot_core::CardValue::Real(sol.cd2_2), "PC matrix 2_2");
+        img.meta.push_history(format!(
+            "Plate solve: RA {} deg, Dec {} deg, CRPIX {} {}, CD {} {} {} {}",
+            fmt_g(sol.crval1),
+            fmt_g(sol.crval2),
+            fmt_g(sol.crpix1),
+            fmt_g(sol.crpix2),
+            fmt_g(sol.cd1_1),
+            fmt_g(sol.cd1_2),
+            fmt_g(sol.cd2_1),
+            fmt_g(sol.cd2_2)
+        ));
+    }
+
+    Ok(Outcome {
+        messages,
+        data: Some(json!({
+            "ra": sol.crval1,
+            "dec": sol.crval2,
+            "crpix1": sol.crpix1,
+            "crpix2": sol.crpix2,
+            "cd1_1": sol.cd1_1,
+            "cd1_2": sol.cd1_2,
+            "cd2_1": sol.cd2_1,
+            "cd2_2": sol.cd2_2,
+        })),
+    })
+}
+
+pub(super) fn specs() -> Vec<CommandSpec> {
+    use Origin::*;
+    let s = |name, usage, summary, needs_image, parse, exec| CommandSpec {
+        name,
+        aliases: &[],
+        usage,
+        summary,
+        origins: &[Application, Engine],
+        needs_image,
+        records_history: true,
+        parse,
+        exec,
+        params: &[],
+    };
+    vec![
+        s(
+            "platesolve",
+            "platesolve [-ra=<deg>] [-dec=<deg>] [-radius=<deg>] [-pixelscale=<arcsec/px>] [-fov=<deg>]",
+            "Solves the field with ASTAP and writes the solution into the header",
+            true,
+            parse_platesolve,
+            exec_platesolve,
+        ),
+        CommandSpec {
+            aliases: &["removestars", "seqstarnet", "starremoval", "star_removal"],
+            needs_image: false,
+            ..s(
+                "starnet",
+                "starnet [-method=net|inpaint|sequence] [-nostretch] [-stride=256] [-upsample=1] [-mask] [-cpu] | starnet seqname",
+                "Star removal: the external StarNet++ engine, the in-process inpainting, or a whole sequence",
+                true,
+                parse_starnet_unified,
+                exec_starnet_unified,
+            )
+        },
+        s(
+            "graxpert",
+            "graxpert [-denoise] [-smoothing=1] [-strength=0.5] [-ai_version=...] [-cpu]",
+            "AstroT GraXpert: background extraction or denoising by the external GraXpert tool",
+            true,
+            parse_graxpert,
+            exec_graxpert,
+        ),
+        s(
+            "rar",
+            "rar [-model=file.onnx] [-patch=512] [-overlap=64] [-provider=CPU|CUDA|DirectML]",
+            "AstroT Residual Aberration Removal: the aberration taken away by an ONNX model run by the worker of the tool",
+            true,
+            parse_rar,
+            exec_rar,
+        ),
+        s(
+            "cosmic_clarity",
+            "cosmic_clarity [-mode=sharpen|denoise|both|superres] [-sharpenmode=Both] [-psf=3] [-stellar=0.5] [-nonstellar=0.5] [-luma=0.5] [-color=0.5] [-denoisemode=full|luminance] [-scale=2x|3x|4x] [-cpu]",
+            "AstroT Cosmic Clarity: sharpening, denoising or super-resolution by the Cosmic Clarity models",
+            true,
+            parse_cosmic_clarity,
+            exec_cosmic_clarity,
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("astrot_aiops_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        dir
+    }
+
+    #[test]
+    fn cosmic_clarity_reports_a_missing_models_directory_without_faking_output() {
+        let mut e = crate::Engine::new();
+        e.image = Some(astrot_core::Image::from_planar(8, 8, 1, vec![0.5; 64]).expect("frame"));
+        e.prefs.insert("core.cosmic_models_dir".into(), "/definitely/not/a/models/dir".into());
+        let err = e.exec_line("cosmic_clarity -mode=sharpen").expect_err("no models, no run");
+        let text = err.to_string();
+        assert!(text.contains("Cosmic Clarity models not found"), "{text}");
+        // The image is untouched: no synthetic smoothing has been substituted for the AI model.
+        let data = e.image().expect("image").data();
+        assert!(data.iter().all(|&v| (v - 0.5).abs() < 1e-6), "the frame is left alone");
+    }
+
+    #[test]
+    fn cosmic_clarity_needs_a_bridge_script_and_validates_the_mode() {
+        let dir = scratch("cosmic");
+        let mut e = crate::Engine::new();
+        e.image = Some(astrot_core::Image::from_planar(8, 8, 1, vec![0.5; 64]).expect("frame"));
+        e.prefs.insert("core.cosmic_models_dir".into(), dir.to_string_lossy().into_owned());
+        e.prefs.insert("core.cosmic_bridge".into(), "/definitely/not/cosmic_bridge.py".into());
+        let err = e.exec_line("cosmic_clarity").expect_err("no bridge, no run");
+        assert!(err.to_string().contains("Bridge script"), "{}", err);
+        assert!(e.exec_line("cosmic_clarity -mode=smooth").is_err(), "a made-up mode is refused");
+        assert!(e.exec_line("cosmic_clarity -scale=7x").is_err(), "a made-up scale is refused");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cosmic_params_json_carries_the_dialog_fields() {
+        let p = parse_cosmic_clarity(&[
+            "-mode=superres".into(),
+            "-scale=4x".into(),
+            "-stellar=0.8".into(),
+            "-nonstellar=0.3".into(),
+            "-luma=0.7".into(),
+            "-color=0.2".into(),
+            "-cpu".into(),
+        ])
+        .expect("the parse");
+        let json_text = cosmic_params_json(&p, 100, 50, 3, "/models");
+        assert!(json_text.contains("\"mode\": \"superres\""), "{json_text}");
+        assert!(json_text.contains("\"scale\": 4"), "{json_text}");
+        // The dialog factors are f32 under the hood: compare against their f32 expansion.
+        let f32_of = |v: f64| ((v as f32) as f64).to_string();
+        assert!(json_text.contains(&format!("\"stellar_amount\": {}", f32_of(0.8))), "{json_text}");
+        assert!(json_text.contains(&format!("\"nonstellar_amount\": {}", f32_of(0.3))), "{json_text}");
+        assert!(json_text.contains(&format!("\"denoise_luma\": {}", f32_of(0.7))), "{json_text}");
+        assert!(json_text.contains(&format!("\"denoise_color\": {}", f32_of(0.2))), "{json_text}");
+        assert!(json_text.contains("\"use_gpu\": false"), "{json_text}");
+        assert!(json_text.contains("\"models_dir\": \"/models\""), "{json_text}");
+        assert!(json_text.contains("\"width\": 100"), "{json_text}");
+        assert!(json_text.contains("\"height\": 50"), "{json_text}");
+        assert!(json_text.contains("\"channels\": 3"), "{json_text}");
+    }
+
+    #[test]
+    fn the_bridge_script_is_shipped_next_to_the_other_bridges() {
+        // starnet_converter.py and graxpert_bridge.py are found through `scripts/`; the Cosmic
+        // Clarity bridge must answer the same lookup.
+        let repo_bridge = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/cosmic_bridge.py");
+        let found =
+            if repo_bridge.is_file() { repo_bridge } else { bridge_script("cosmic_bridge.py").expect("the bridge script resolves") };
+        let text = std::fs::read_to_string(&found).expect("readable");
+        assert!(text.contains("onnxruntime"), "the bridge really runs the models");
+        assert!(text.contains("process <params.json>"), "the bridge speaks the engine protocol");
+    }
+}
