@@ -367,8 +367,13 @@ impl AstroTApp {
                 self.resize_drag = Some((id, m, start));
             }
             if bg.dragged() {
-                let d = bg.drag_delta();
-                self.apply_resize_drag(id, d);
+                // The geometry is recomputed from the drag-start rectangle, so the offset is the
+                // whole movement since the press, not the movement of the last frame.
+                let total = ui.input(|i| match (i.pointer.interact_pos(), i.pointer.press_origin()) {
+                    (Some(pos), Some(origin)) => pos - origin,
+                    _ => Vec2::ZERO,
+                });
+                self.apply_resize_drag(id, total);
             }
             if bg.drag_stopped() {
                 self.resize_drag = None;

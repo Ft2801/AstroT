@@ -301,6 +301,8 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             astrot_ui::assets::install_fonts(&cc.egui_ctx);
             let mut app = AstroTApp::new();
+            // The window of the desktop shows the file dialogs of the system, as TStar does.
+            app.native_dialogs = true;
             for f in &files {
                 if let Err(e) = app.open_path(f) {
                     app.session.log(astrot_ui::session::LogLevel::Error, format!("{f}: {e}"));

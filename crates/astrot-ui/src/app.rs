@@ -137,6 +137,11 @@ pub struct AstroTApp {
     pub session: Session,
     pub state: UiState,
     pub(crate) icons: Option<Icons>,
+    /// The file dialogs of the system (the application window) instead of the in-app browser
+    /// (the headless renderer and the tests, which have no desktop to show a dialog on).
+    pub native_dialogs: bool,
+    /// Images read in the background and shown one at a time (TStar's image load queue).
+    pub loader: crate::loader::Loader,
     /// The vector logo of the empty workspace, rendered for one size in physical pixels.
     pub(crate) logo_ui: Option<(u32, egui::TextureHandle)>,
     pub(crate) textures: HashMap<u64, ViewTex>,
@@ -266,6 +271,8 @@ impl AstroTApp {
             session,
             state: UiState::default(),
             icons: None,
+            native_dialogs: false,
+            loader: crate::loader::Loader::default(),
             logo_ui: None,
             textures: HashMap::new(),
             pending: Vec::new(),
@@ -374,6 +381,28 @@ impl AstroTApp {
         Ok(self.show_doc(doc))
     }
 
+    /// Shows the next image the background loader has read, at the pace of TStar's display
+    /// timer, and logs the progress of the batch ("Loading image i/n...").
+    fn pump_loader(&mut self, ctx: &egui::Context) {
+        if let Some((loaded, i, n)) = self.loader.next(self.time) {
+            if n > 1 {
+                self.session.log(LogLevel::Info, format!("Loading image {i}/{n}..."));
+            }
+            match loaded.result {
+                Ok(image) => {
+                    let title = crate::session::title_of(&loaded.path);
+                    let doc = self.session.add_image(title, image, Some(loaded.path.clone()));
+                    self.session.log(LogLevel::Success, format!("Opened {}", loaded.path.display()));
+                    self.show_doc(doc);
+                }
+                Err(e) => self.session.log(LogLevel::Error, format!("{}: {e}", loaded.path.display())),
+            }
+        }
+        if self.loader.busy() {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(crate::loader::DISPLAY_INTERVAL));
+        }
+    }
+
     /// Create the image window of a document.
     pub fn show_doc(&mut self, doc: u64) -> u64 {
         let (title, w, h) = match self.session.doc(doc) {
@@ -408,6 +437,15 @@ impl AstroTApp {
         }
         self.time = ctx.input(|i| i.time);
         self.frame += 1;
+        // TStar `MainWindow::dropEvent`: the image files dropped on the window open in the
+        // background, the other files are ignored (`dragEnterEvent` refuses them).
+        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
+            i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| crate::loader::accepts(p)).collect()
+        });
+        if !dropped.is_empty() {
+            self.loader.start(dropped);
+        }
+        self.pump_loader(&ctx);
         self.widget_rects.clear();
 
         // --- splash lifecycle (TStar/src/main.cpp + SplashScreen::startFadeIn/Out, MainWindow::startFadeIn) ---
@@ -1679,11 +1717,30 @@ impl AstroTApp {
             .map(|(d, _)| d.display().to_string())
             .unwrap_or_else(|| self.session.engine.cwd.display().to_string());
         let name = if save { self.state.js_status_file.clone().unwrap_or_else(|| "script.js".to_string()) } else { String::new() };
-        self.state.add_window(
-            if save { "Save JavaScript" } else { "Load JavaScript" },
-            WindowKind::Browser { mode, dir, name },
-            [520.0, 460.0],
-        );
+        self.browse(mode, if save { "Save JavaScript" } else { "Load JavaScript" }, dir, name);
+    }
+
+    /// Opens the file dialog of `mode`. The application shows the dialog of the system, like
+    /// TStar's `QFileDialog` (Windows, macOS, the GNOME or KDE portal); the headless host and the
+    /// tests use the in-app browser, which the control channel can drive.
+    pub(crate) fn browse(&mut self, mode: crate::state::BrowserMode, title: &str, dir: String, name: String) {
+        if !self.native_dialogs {
+            self.state.add_window(title, WindowKind::Browser { mode, dir, name }, [520.0, 460.0]);
+            return;
+        }
+        let chosen = crate::filedlg::run(mode, title, &dir, &name);
+        if chosen.is_empty() && mode == crate::state::BrowserMode::Pick {
+            self.state.pick_target = None;
+        }
+        if mode == crate::state::BrowserMode::Open {
+            // TStar `MainWindow::openFile`: the selection is read in parallel in the background.
+            let paths = chosen.iter().map(|p| self.session.engine.resolve(p)).collect();
+            self.loader.start(paths);
+            return;
+        }
+        for path in chosen {
+            self.browse_chosen(mode, path, None);
+        }
     }
 
     /// TStar Script Browser: lists the script files of the Scripts directory, previews the
@@ -1990,7 +2047,7 @@ impl AstroTApp {
                     _ => String::new(),
                 };
                 let title = match mode {
-                    BrowserMode::Open => "Open Image",
+                    BrowserMode::Open => "Open Image(s)",
                     BrowserMode::Save => "Save Image As",
                     BrowserMode::Home => "Select Home Directory",
                     BrowserMode::Script => "Run Script",
@@ -2000,7 +2057,7 @@ impl AstroTApp {
                     BrowserMode::Pick => "Select File",
                 };
                 let dir = self.session.engine.cwd.display().to_string();
-                self.state.add_window(title, WindowKind::Browser { mode, dir, name }, [520.0, 460.0]);
+                self.browse(mode, title, dir, name);
                 Ok(())
             }
             UiAction::Undo => {
@@ -2519,7 +2576,7 @@ impl AstroTApp {
                 };
                 let name = start.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 self.state.pick_target = Some((window, key));
-                self.state.add_window("Select File", WindowKind::Browser { mode: BrowserMode::Pick, dir, name }, [520.0, 420.0]);
+                self.browse(BrowserMode::Pick, "Select File", dir, name);
                 Ok(())
             }
             Pending::ToolFilePicked { browser, window, key, path } => {

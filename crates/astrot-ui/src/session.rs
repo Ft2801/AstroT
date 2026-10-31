@@ -101,7 +101,7 @@ impl Default for Session {
     }
 }
 
-fn title_of(path: &Path) -> String {
+pub(crate) fn title_of(path: &Path) -> String {
     path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| path.display().to_string())
 }
 

@@ -1646,13 +1646,75 @@ impl AstroTApp {
         }
     }
 
+    /// What the chosen path of a file dialog does in each mode (the native dialog of the system or
+    /// the in-app browser `browser`).
+    pub(crate) fn browse_chosen(&mut self, mode: BrowserMode, path: String, browser: Option<u64>) {
+        match mode {
+            BrowserMode::Open => self.pending.push(Pending::OpenPath(path)),
+            BrowserMode::Save => {
+                if let Some(doc) = self.state.active_doc().or_else(|| self.session.docs.last().map(|d| d.id)) {
+                    let ext =
+                        std::path::Path::new(&path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+                    // Extensions TStar's Save As dialog offers (MainWindow.cpp:2300).
+                    let can_save = ["fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg"].contains(&ext.as_str());
+                    if can_save {
+                        // TStar Save Options dialog.
+                        self.state.add_window(
+                            "Save Options",
+                            WindowKind::SaveOptions { doc, path: path.clone(), ext, depth_idx: 0, burn: false },
+                            [300.0, 150.0],
+                        );
+                    } else {
+                        self.pending.push(Pending::SavePath(doc, path, None, false));
+                    }
+                }
+            }
+            BrowserMode::Home => self.pending.push(Pending::SetHome(path)),
+            BrowserMode::Pick => {
+                // The row that asked for the file: read once, then forgotten.
+                if let Some((window, key)) = self.state.pick_target.take() {
+                    self.pending.push(Pending::ToolFilePicked { browser: browser.unwrap_or(0), window, key, path });
+                } else if let Some(id) = browser {
+                    self.pending.push(Pending::CloseWindow(id));
+                }
+            }
+            BrowserMode::Script => self.pending.push(Pending::RunScriptFile(path)),
+            BrowserMode::JsEdit => {
+                let pb = std::path::PathBuf::from(&path);
+                match std::fs::read_to_string(&pb) {
+                    Ok(text) => {
+                        self.state.js_editor = text;
+                        if let Some(name) = pb.file_name() {
+                            self.state.js_status_file = Some(name.to_string_lossy().into_owned());
+                        }
+                        self.js_push(crate::jsconsole::LineKind::Status, format!("Loaded script: {}", pb.display()));
+                    }
+                    Err(e) => self.js_push(crate::jsconsole::LineKind::Err, format!("Failed to open script: {}\n{}", pb.display(), e)),
+                }
+            }
+            BrowserMode::JsSave => {
+                let mut p2 = std::path::PathBuf::from(&path);
+                if p2.extension().is_none() {
+                    p2.set_extension("js");
+                }
+                match std::fs::write(&p2, self.state.js_editor.as_bytes()) {
+                    Ok(()) => {
+                        if let Some(name) = p2.file_name() {
+                            self.state.js_status_file = Some(name.to_string_lossy().into_owned());
+                        }
+                        self.js_push(crate::jsconsole::LineKind::Status, format!("Saved script: {}", p2.display()));
+                    }
+                    Err(e) => self.js_push(crate::jsconsole::LineKind::Err, format!("Failed to save script: {}\n{}", p2.display(), e)),
+                }
+            }
+        }
+    }
+
     pub(crate) fn browser_ui(&mut self, ui: &mut egui::Ui, id: u64) {
         let t = PALETTE;
         let Some(WindowKind::Browser { mode, mut dir, mut name }) = self.state.window(id).map(|w| w.kind.clone()) else { return };
         let mut choose: Option<String> = None;
         let mut navigate: Option<String> = None;
-        // The row that asked for the file: the pick browser opens with it already known.
-        let picked_target = self.state.pick_target.clone();
         ui.horizontal(|ui| {
             ui.label("Folder:");
             ui.add(egui::TextEdit::singleline(&mut dir).desired_width(ui.available_width() - 44.0));
@@ -1738,65 +1800,7 @@ impl AstroTApp {
             dir = n;
         }
         if let Some(path) = choose {
-            match mode {
-                BrowserMode::Open => self.pending.push(Pending::OpenPath(path)),
-                BrowserMode::Save => {
-                    if let Some(doc) = self.state.active_doc().or_else(|| self.session.docs.last().map(|d| d.id)) {
-                        let ext =
-                            std::path::Path::new(&path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-                        // Extensions TStar's Save As dialog offers (MainWindow.cpp:2300).
-                        let can_save = ["fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg"].contains(&ext.as_str());
-                        if can_save {
-                            // TStar Save Options dialog.
-                            self.state.add_window(
-                                "Save Options",
-                                WindowKind::SaveOptions { doc, path: path.clone(), ext, depth_idx: 0, burn: false },
-                                [300.0, 150.0],
-                            );
-                        } else {
-                            self.pending.push(Pending::SavePath(doc, path, None, false));
-                        }
-                    }
-                }
-                BrowserMode::Home => self.pending.push(Pending::SetHome(path)),
-                BrowserMode::Pick => {
-                    self.state.pick_target = None;
-                    if let Some((window, key)) = picked_target {
-                        self.pending.push(Pending::ToolFilePicked { browser: id, window, key, path });
-                    } else {
-                        self.pending.push(Pending::CloseWindow(id));
-                    }
-                }
-                BrowserMode::Script => self.pending.push(Pending::RunScriptFile(path)),
-                BrowserMode::JsEdit => {
-                    let pb = std::path::PathBuf::from(&path);
-                    match std::fs::read_to_string(&pb) {
-                        Ok(text) => {
-                            self.state.js_editor = text;
-                            if let Some(name) = pb.file_name() {
-                                self.state.js_status_file = Some(name.to_string_lossy().into_owned());
-                            }
-                            self.js_push(crate::jsconsole::LineKind::Status, format!("Loaded script: {}", pb.display()));
-                        }
-                        Err(e) => self.js_push(crate::jsconsole::LineKind::Err, format!("Failed to open script: {}\n{}", pb.display(), e)),
-                    }
-                }
-                BrowserMode::JsSave => {
-                    let mut p2 = std::path::PathBuf::from(&path);
-                    if p2.extension().is_none() {
-                        p2.set_extension("js");
-                    }
-                    match std::fs::write(&p2, self.state.js_editor.as_bytes()) {
-                        Ok(()) => {
-                            if let Some(name) = p2.file_name() {
-                                self.state.js_status_file = Some(name.to_string_lossy().into_owned());
-                            }
-                            self.js_push(crate::jsconsole::LineKind::Status, format!("Saved script: {}", p2.display()));
-                        }
-                        Err(e) => self.js_push(crate::jsconsole::LineKind::Err, format!("Failed to save script: {}\n{}", p2.display(), e)),
-                    }
-                }
-            }
+            self.browse_chosen(mode, path, Some(id));
             self.pending.push(Pending::CloseWindow(id));
         }
         if let Some(w) = self.state.window_mut(id) {
