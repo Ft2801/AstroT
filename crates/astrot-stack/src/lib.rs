@@ -27,7 +27,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
-// Index loops mirror the engine's C loops one to one (port fidelity is checked by the reference implementations).
+// Index loops mirror the engine's C loops one to one (port fidelity is checked against the outputs of the reference).
 #![allow(clippy::needless_range_loop)]
 
 pub mod dates;

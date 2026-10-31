@@ -78,6 +78,19 @@ arrives on disk:
 | `rar`            | aberration remover 2.5.0                                                                 | 24.7 MB | Riccardo Alberghi                           |
 | `cosmic-clarity` | sharpening, denoise, star removal and super-resolution (AI4)                             | 1.81 GB | Seti Astro (Franklin Marek)                 |
 
+## Who runs the networks
+
+The networks are run by the Python bridges of `scripts/`, in the interpreter every package of AstroT
+carries (`packaging/python/setup_python.py`, see BUILDING.md): `cosmic_bridge.py` for Cosmic
+Clarity, `rar_worker.py` for the aberration remover, `graxpert_bridge.py` for the files GraXpert
+reads and writes, `starnet_converter.py` for StarNet. ONNX Runtime picks the GPU when the platform
+offers one (DirectML on Windows, CUDA where it is installed) and falls back to the CPU.
+
+The Cosmic Clarity archive is unpacked into `<store>/cosmic-clarity/models` unless
+`core.cosmic_models_dir` names another directory; `download_models` writes there and
+`cosmic_clarity` reads there, and the installer empties only that directory before it writes the
+new models.
+
 ## Licences
 
 The networks are **not** part of AstroT and are **not** covered by its GPL-3.0-or-later licence.

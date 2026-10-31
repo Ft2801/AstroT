@@ -36,7 +36,7 @@
 
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
-// The policy above is about TStar: a test that cannot fail loudly is not a test.
+// The policy above is about production code: a test that cannot fail loudly is not a test.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable, clippy::approx_constant))]
 
 mod error;
@@ -57,7 +57,7 @@ pub use geom::Rect;
 pub use image::{Image, MAX_CHANNELS, MAX_DIMENSION};
 pub use meta::{Card, CardValue, Metadata, RowOrder, SampleFormat};
 
-/// Rec.709 luminance weights (R, G, B) used across TStar, the engine (`-human`) and the engine.
+/// Rec.709 luminance weights (R, G, B) used across TStar and by the `-human` option of the stretches.
 pub const LUMA_REC709: [f32; 3] = [0.2126, 0.7152, 0.0722];
 /// Rec.601 luminance weights.
 pub const LUMA_REC601: [f32; 3] = [0.2990, 0.5870, 0.1140];

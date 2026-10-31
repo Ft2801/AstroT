@@ -78,7 +78,7 @@ pub enum UiAction {
     /// The first window of a new user (`WelcomeDialog`).
     WelcomeScreen,
     // TStar dialogs not yet fully wired as engine commands: they open a tool window or a
-    // placeholder that routes to the verified engine (ArtCraft method). Each is a distinct
+    // placeholder that routes to the verified engine. Each is a distinct
     // UiAction so the menu can be marked ported and the parity scorecard counts it.
     Curves,
     CBE,

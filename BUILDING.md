@@ -11,6 +11,7 @@ systems are assembled.
 - [Linux (x86_64)](#linux-x86_64)
 - [Verifying the build](#verifying-the-build)
 - [Installers](#installers)
+  - [The Python runtime of the AI tools](#the-python-runtime-of-the-ai-tools)
 - [Troubleshooting](#troubleshooting)
 
 ## Prerequisites
@@ -76,7 +77,7 @@ offscreen work (snapshots are rasterised by AstroT's own software renderer).
 ## Verifying the build
 
 ```bash
-cargo xtask ci                     # fmt, style, layers, assets, clippy, full test suite, ratchet
+cargo xtask ci                     # fmt, style, layers, assets, headers, translations, clippy, tests, build
 ./target/release/astrot-cli --version
 ./target/release/astrot-cli commands | head
 ```
@@ -112,6 +113,7 @@ To reproduce a package locally:
 
 ```bash
 cargo build --release -p astrot-app -p astrot-cli
+python3 packaging/python/setup_python.py      # the Python runtime of the AI bridges, in deps/python
 dev/scripts/package_release.sh "$(git describe --tags --always)" "$(rustc -vV | awk '/host/{print $2}')"
 
 # the installers, one script per system
@@ -125,12 +127,39 @@ The icons and the pictures of the installers are not hand-drawn assets: `packagi
 `assets/logo-svg/Logo.png`, so a change of the logo reaches the wizard of Windows, the disk image of macOS and the icons of Linux in one
 run.
 
+### The Python runtime of the AI tools
+
+GraXpert, StarNet, the aberration remover and Cosmic Clarity run through the Python bridges of
+`scripts/`, which need numpy, tifffile, astropy and ONNX Runtime. Every package of AstroT carries
+its own interpreter with them, so a user installs nothing:
+
+```bash
+python packaging/python/setup_python.py           # build deps/python for this system
+python packaging/python/setup_python.py --check   # import every module of the bridges
+```
+
+The script downloads CPython 3.13.17 (the embeddable package of python.org on Windows, the
+relocatable build of python-build-standalone on macOS and Linux), checks it against the pinned
+SHA-256, and installs `packaging/python/requirements.txt` as binary wheels: ONNX Runtime DirectML
+on Windows (any AMD, Intel or NVIDIA GPU), ONNX Runtime on Linux and macOS. 3.13 is the newest
+CPython that has ONNX Runtime wheels on all four targets (macOS on Intel stops at 3.13).
+
+The installers copy `deps/python` and the four bridges next to the application: `{app}\python`
+and `{app}\scripts` on Windows, `Contents/Resources/python-<arch>` (one per architecture of the
+universal bundle) and `Contents/Resources/scripts` on macOS, `share/astrot/python` and
+`share/astrot/scripts` on Linux and in the portable archives. AstroT runs the interpreter it finds
+there unless `core.python_exe` or `ASTROT_PYTHON` names another one; a development build uses
+`deps/python` of the checkout.
+
 ## Troubleshooting
 
 - **`linker cc not found`** - install the C toolchain (`build-essential` on Linux, Xcode CLT on macOS); several crates vendor small C
   libraries.
 - **Window fails to open on Linux** - install the Mesa OpenGL drivers and, on Wayland sessions, the `wayland` client libraries;
   `LIBGL_ALWAYS_SOFTWARE=1 astrot` is a valid software fallback.
-- **Out of memory while compiling** - Cargo builds on every logical core and the release profile optimises the whole program at once
-  (fat LTO, one code generation unit); on a machine with little RAM, lower the parallelism of that one build with `CARGO_BUILD_JOBS=2`.
+- **Distribution builds** - the release workflow optimises the whole program at once with `CARGO_PROFILE_RELEASE_LTO=fat` and
+  `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`; set the same two variables to reproduce a distributed binary locally. Without them a release
+  build compiles in parallel and links in seconds.
+- **Out of memory while compiling** - Cargo builds on every logical core; on a machine with little RAM, lower the parallelism with
+  `CARGO_BUILD_JOBS=2`.
 - **Signing or Gatekeeper on macOS** - the packages are unsigned by default; on first launch, right-click the app and choose **Open**.

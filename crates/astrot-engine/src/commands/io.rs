@@ -110,7 +110,7 @@ pub(super) fn expand_home(name: &str) -> String {
     }
 }
 
-/// Full the engine `set_right_extension`, with `compressed` = `com.pref.comp.fits_enabled`.
+/// The engine `set_right_extension` in full, with `compressed` = `com.pref.comp.fits_enabled`.
 pub fn plan_fits_name_compressible(name: &str, ext: &str, compressed: bool) -> String {
     const FIT_EXT: [&str; 3] = [".fit", ".fits", ".fts"];
     let has_fz = name.ends_with(".fz");

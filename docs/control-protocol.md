@@ -2,8 +2,10 @@
 
 The application listens on `127.0.0.1:PORT` when started with `astrot --control PORT`. It prints
 `ASTROT_CONTROL port=PORT token=...` and writes the token to `$ASTROT_CONTROL_TOKEN_FILE` (default
-`~/.cache/astrot/control-PORT.token`, mode 0600). The token is 256 bits from `/dev/urandom` and is
-compared in constant time. The same requests drive the headless renderer
+`<cache>/astrot/control-PORT.token`: `~/.cache` or `$XDG_CACHE_HOME` on Unix, mode 0600, and
+`%LOCALAPPDATA%` on Windows). The token is 256 bits from the random generator of the operating
+system and is compared in constant time. The release build of Windows has no console, so the token
+file is where a client reads it there. The same requests drive the headless renderer
 (`astrot-cli snapshot --script tour.jsonl`), where `token` may be omitted.
 
 One JSON object per line in each direction:

@@ -129,8 +129,8 @@ opt-level = 2
 [profile.test]
 opt-level = 1
 
-# The distributed binaries: whole-program optimisation in a single code generation unit.
+# Local release builds compile in parallel and link quickly. The distributed binaries add
+# whole-program optimisation in one code generation unit, which the release workflow turns on
+# with CARGO_PROFILE_RELEASE_LTO=fat and CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1.
 [profile.release]
-lto = "fat"
-codegen-units = 1
 debug = false

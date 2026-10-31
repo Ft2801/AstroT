@@ -169,7 +169,11 @@ mod tests {
     fn windows_without_home_uses_the_profile_and_the_system_folders() {
         let e = env(
             true,
-            &[("USERPROFILE", "C:\\Users\\ann"), ("APPDATA", "C:\\Users\\ann\\AppData\\Roaming"), ("LOCALAPPDATA", "C:\\Users\\ann\\AppData\\Local")],
+            &[
+                ("USERPROFILE", "C:\\Users\\ann"),
+                ("APPDATA", "C:\\Users\\ann\\AppData\\Roaming"),
+                ("LOCALAPPDATA", "C:\\Users\\ann\\AppData\\Local"),
+            ],
         );
         assert_eq!(e.home(), Some(PathBuf::from("C:\\Users\\ann")));
         assert_eq!(e.config_home(), Some(PathBuf::from("C:\\Users\\ann\\AppData\\Roaming")));

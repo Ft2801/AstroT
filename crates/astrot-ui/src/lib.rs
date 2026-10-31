@@ -21,14 +21,11 @@
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
 // under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
-//
-// This file follows the ArtCraft method as recorded by Fabio Tempera (Ft2801),
-// Copyright (C) 2026, licensed under GPL-3.0.
 // -----------------------------------------------------------------------------
 
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
-// The policy above is about TStar: a test that cannot fail loudly is not a test,
+// The policy above is about production code: a test that cannot fail loudly is not a test,
 // so the unit tests of this crate may unwrap, expect, panic and mark unreachable arms.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable, clippy::approx_constant))]
 

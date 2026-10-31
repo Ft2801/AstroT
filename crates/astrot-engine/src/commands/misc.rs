@@ -1245,7 +1245,7 @@ fn available_memory_mb() -> Option<u64> {
     astrot_core::host::available_memory_bytes().map(|bytes| bytes / (1024 * 1024))
 }
 
-/// the engine `set_online_status`: the messages name TStar, as the engine's name it.
+/// The engine `set_online_status`: the state every network command checks before it connects.
 fn exec_online(e: &mut Engine, _: &Value) -> Result<Outcome> {
     e.online = true;
     Ok(Outcome::msg("AstroT is in online mode."))

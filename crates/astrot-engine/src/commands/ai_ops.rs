@@ -63,12 +63,27 @@ const BUNDLED_PYTHON: &[&str] = if cfg!(windows) {
     // The universal bundle carries one runtime per architecture; each slice of the binary
     // takes its own.
     if cfg!(target_arch = "aarch64") {
-        &["../Resources/python-aarch64/bin/python3", "../share/astrot/python/bin/python3", "../../deps/python/bin/python3", "../../../deps/python/bin/python3"]
+        &[
+            "../Resources/python-aarch64/bin/python3",
+            "../share/astrot/python/bin/python3",
+            "../../deps/python/bin/python3",
+            "../../../deps/python/bin/python3",
+        ]
     } else {
-        &["../Resources/python-x86_64/bin/python3", "../share/astrot/python/bin/python3", "../../deps/python/bin/python3", "../../../deps/python/bin/python3"]
+        &[
+            "../Resources/python-x86_64/bin/python3",
+            "../share/astrot/python/bin/python3",
+            "../../deps/python/bin/python3",
+            "../../../deps/python/bin/python3",
+        ]
     }
 } else {
-    &["../share/astrot/python/bin/python3", "../lib/astrot/python/bin/python3", "../../deps/python/bin/python3", "../../../deps/python/bin/python3"]
+    &[
+        "../share/astrot/python/bin/python3",
+        "../lib/astrot/python/bin/python3",
+        "../../deps/python/bin/python3",
+        "../../../deps/python/bin/python3",
+    ]
 };
 
 /// The interpreter AstroT ships with the AI packages, when this installation has one.

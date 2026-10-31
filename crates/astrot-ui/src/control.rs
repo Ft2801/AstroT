@@ -379,7 +379,7 @@ impl AstroTApp {
             .collect::<Vec<_>>())
     }
 
-    /// Everything an agent needs to see the interface without pixels.
+    /// Everything a control client needs to see the interface without pixels.
     pub fn inspect(&self) -> Value {
         json!({
             "state": self.state,

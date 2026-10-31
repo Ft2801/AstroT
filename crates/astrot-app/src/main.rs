@@ -272,7 +272,7 @@ impl eframe::App for AstroTWindow {
 }
 
 fn main() -> eframe::Result {
-    // Last-resort guard (ArtCraft method): report escaped panics clearly; dispatch and file
+    // Last-resort guard: report escaped panics clearly; dispatch and file
     // import/export are additionally wrapped in catch_unwind, so user data is kept.
     std::panic::set_hook(Box::new(|info| eprintln!("astrot: internal error, please report: {info}")));
     let args: Vec<String> = std::env::args().skip(1).collect();

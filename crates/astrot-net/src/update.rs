@@ -284,11 +284,7 @@ pub fn download_dir() -> PathBuf {
 /// The name a package is saved under: the published name must be a plain file name, since it
 /// comes from the network and is joined to a local directory.
 pub fn package_file_name(name: &str) -> Result<&str, String> {
-    let plain = !name.is_empty()
-        && name != "."
-        && name != ".."
-        && !name.contains(['/', '\\', ':'])
-        && !name.chars().any(char::is_control);
+    let plain = !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':']) && !name.chars().any(char::is_control);
     if plain { Ok(name) } else { Err(format!("the release names its package {name:?}, which is not a plain file name")) }
 }
 

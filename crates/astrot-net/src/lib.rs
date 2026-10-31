@@ -357,7 +357,10 @@ pub fn download_to_file(
     if std::env::var_os("ASTROT_NO_NETWORK").is_some() {
         return Err("network disabled (ASTROT_NO_NETWORK is set)".to_string());
     }
-    let agent = ureq::AgentBuilder::new().timeout(timeout).user_agent(concat!("AstroT/", env!("CARGO_PKG_VERSION"), " (package downloader)")).build();
+    let agent = ureq::AgentBuilder::new()
+        .timeout(timeout)
+        .user_agent(concat!("AstroT/", env!("CARGO_PKG_VERSION"), " (package downloader)"))
+        .build();
     let response = agent.get(url).call().map_err(|err| match err {
         ureq::Error::Status(code, _) => format!("the server answered HTTP {code}"),
         ureq::Error::Transport(t) => format!("the request failed: {t}"),
@@ -387,7 +390,10 @@ pub fn download_to_file(
 /// Fetch a URL. The timeout is a connect and read timeout; the user agent names AstroT and the
 /// catalogue interfaces it speaks, as the reference identifies itself.
 pub fn fetch(url: &str, timeout: Duration) -> Result<String, String> {
-    let agent = ureq::AgentBuilder::new().timeout(timeout).user_agent(concat!("AstroT/", env!("CARGO_PKG_VERSION"), " (catalogue TAP client)")).build();
+    let agent = ureq::AgentBuilder::new()
+        .timeout(timeout)
+        .user_agent(concat!("AstroT/", env!("CARGO_PKG_VERSION"), " (catalogue TAP client)"))
+        .build();
     let response = agent.get(url).call().map_err(|err| match err {
         ureq::Error::Status(code, _) => format!("the server answered HTTP {code}"),
         ureq::Error::Transport(t) => format!("the request failed: {t}"),

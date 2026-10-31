@@ -31,19 +31,22 @@ here is enforced or documented elsewhere in the repository.
 Before submitting, run and pass:
 
 ```bash
-cargo xtask ci        # fmt, style, layers, assets, clippy, tests, build
+cargo xtask ci        # fmt, style, layers, assets, headers, translations, clippy, tests, build
 cargo xtask pretty    # prettier --check (needs `npm install -g prettier@3`)
 ```
 
 `cargo xtask ci` runs, in order: `cargo fmt` check, the text style gate, the crate layering check,
-the attribution check (`xtask assets`), `clippy` with `-D warnings`, the full test suite, and the
-build of the binaries.
+the attribution check (`xtask assets`), the licence block of every source file (`xtask headers`),
+the translations of every interface string (`dev/scripts/check_l10n.py`), `clippy` with
+`-D warnings`, the full test suite, and the build of the binaries. The Python steps use
+`$ASTROT_PY`, else `python` on Windows and `python3` elsewhere.
 
 `cargo xtask pretty` fails when a Markdown, YAML, HTML, CSS or JavaScript file is not formatted;
 `prettier --write` fixes it.
 
 CI runs exactly these commands (the `lint` job runs the two above and `clippy`, the `gate` job runs
-`cargo xtask ci`, the `build` job compiles the four release targets); a red local gate is a red CI.
+`cargo xtask ci` on Linux, Windows and macOS, the `build` job compiles the four release targets); a
+red local gate is a red CI.
 
 ## Copyright headers
 

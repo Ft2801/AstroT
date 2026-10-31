@@ -2157,7 +2157,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut e = build_sip_sequence(&dir, 96, 96, true);
-        // the distortion reference file: a header-only FITS (.wcs) written with the reference implementations metadata
+        // the distortion reference file: a header-only FITS (.wcs) written with the metadata of the reference
         astrot_fits::write_wcs_metadata(dir.join("sky.wcs"), &sip_meta(96, 96, true), 96, 96).unwrap();
         let out = exec_register(
             &mut e,

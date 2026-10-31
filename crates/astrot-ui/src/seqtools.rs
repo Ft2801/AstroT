@@ -1918,7 +1918,7 @@ mod tests {
 
     #[test]
     fn prep_form_dark_flat_pedestal_and_debayer_options() {
-        // TStar "Dark for Flat": a real the engine `calibrate_single` pre-step calibrates the master
+        // TStar "Dark for Flat": a real `calibrate_single` pre-step calibrates the master
         // flat, and `calibrate` then divides by its `df_` output in the working folder.
         let mut p = PrepForm::new("/x".into());
         p.flat = "master_flat".into();

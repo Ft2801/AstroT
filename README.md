@@ -105,8 +105,10 @@ Three dialects, one engine:
 
 The neural networks are not part of the installer: `Settings → Models` and the `models` command
 download a bundle when the user asks for it, verify its size and its SHA-256 against the pinned
-manifest, and install it in the model store of the platform. AstroT works without any model: an AI
-command reports the missing bundle and names the call that installs it.
+manifest, and install it in the model store of the platform. The networks run in the Python
+runtime every package carries (numpy, tifffile, astropy and ONNX Runtime, on the GPU where there is
+one), so nothing else has to be installed. AstroT works without any model: an AI command reports
+the missing bundle and names the call that installs it.
 
 ## Updates
 
@@ -150,7 +152,7 @@ Per-platform instructions, the installers and the release pipeline are in
 ## Testing
 
 ```bash
-cargo xtask ci          # formatting, style, layers, assets, clippy, tests, binaries
+cargo xtask ci          # formatting, style, layers, assets, headers, translations, clippy, tests, binaries
 cargo test --workspace  # the test suites
 ```
 

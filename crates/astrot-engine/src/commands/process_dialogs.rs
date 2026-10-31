@@ -2200,7 +2200,7 @@ fn exec_apply_mask(e: &mut Engine, p: &Value) -> Result<Outcome> {
 
 // ---- TStar workspace projects ------------------------------------------------------------
 //
-// TStar `MainWindow` (Workspace Project section): a project is a `.the reference implementationproj` JSON manifest
+// TStar `MainWindow` (Workspace Project section): a project is a JSON manifest (`.tstarproj` in TStar, `.astrotproj` here)
 // that points at a directory of snapshots of the buffers open in the workspace, next to the
 // view state (title, source file, display mode, geometry) of each of them. AstroT keeps one
 // image in the engine, so a project holds one view; the manifest is TStar's, snapshot files
@@ -2249,7 +2249,7 @@ fn clear_project(e: &mut Engine) {
     }
 }
 
-/// The project file of `name`; TStar's `.the reference implementationproj` suffix is added when it is missing.
+/// The project file of `name`; the `.astrotproj` suffix (TStar's `.tstarproj`) is added when it is missing.
 fn project_file_of(e: &Engine, name: &str) -> PathBuf {
     let p = e.resolve(name);
     if p.extension().and_then(|s| s.to_str()) == Some("astrotproj") {

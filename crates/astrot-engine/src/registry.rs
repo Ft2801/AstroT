@@ -122,7 +122,7 @@ pub struct Param {
 }
 
 impl CommandSpec {
-    /// Parameter documentation string in the ArtCraft form agents read through
+    /// Parameter documentation string in the compact form scripts and the control channel read through
     /// `engine.commands`, e.g. `{"beta":f=1,"human_luminance":b=false,"clip_mode":"Clip|Rescale"="Clip"}`.
     /// Commands without a dialog schema document their words in `usage`.
     pub fn params_doc(&self) -> String {

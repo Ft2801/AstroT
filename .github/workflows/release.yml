@@ -33,6 +33,10 @@ on:
         default: v1.0.0
 env:
   CARGO_TERM_COLOR: always
+  # The distributed binaries: whole-program optimisation in one code generation unit (local
+  # release builds keep the parallel defaults of Cargo.toml).
+  CARGO_PROFILE_RELEASE_LTO: fat
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
 jobs:
   build:
     name: Build ${{ matrix.target }}

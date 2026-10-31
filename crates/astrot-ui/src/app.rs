@@ -166,7 +166,7 @@ pub struct AstroTApp {
     /// One plot per open PCC distribution window, read from the file the command writes.
     pub dist_plots: HashMap<u64, crate::distplot::PlotCache>,
     pub frame: u64,
-    /// Rectangles of named widgets in the last frame (for agents: `ui.inspect`).
+    /// Rectangles of named widgets in the last frame (for the control channel: `ui.inspect`).
     pub widget_rects: BTreeMap<String, [f32; 4]>,
     /// Cache of TStar stats panel per document id (`m_statsCache` upstream).
     pub(crate) stats_cache: Option<(u64, Box<astrot_engine::PanelStats>, astrot_engine::PanelStatus)>,

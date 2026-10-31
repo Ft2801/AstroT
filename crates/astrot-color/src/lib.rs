@@ -32,7 +32,7 @@
 // Upstream literals are kept verbatim (they round to the same binary32 values as in TStar).
 #![allow(clippy::excessive_precision)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
-// The policy above is about TStar: a test that cannot fail loudly is not a test,
+// The policy above is about production code: a test that cannot fail loudly is not a test,
 // so the unit tests of this crate may unwrap, expect, panic and mark unreachable arms.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable, clippy::approx_constant))]
 

@@ -164,9 +164,9 @@ impl AppSettings {
     /// Directory of the settings file: `$ASTROT_CONFIG`, else `~/.config/astrot` on Unix (the path
     /// of Qt's QSettings) and `%APPDATA%\astrot` on Windows.
     fn config_dir() -> PathBuf {
-        std::env::var("ASTROT_CONFIG").map(PathBuf::from).unwrap_or_else(|_| {
-            astrot_core::dirs::config_home().unwrap_or_else(|| PathBuf::from(".config")).join("astrot")
-        })
+        std::env::var("ASTROT_CONFIG")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| astrot_core::dirs::config_home().unwrap_or_else(|| PathBuf::from(".config")).join("astrot"))
     }
 
     /// Path of the JSON settings file.
