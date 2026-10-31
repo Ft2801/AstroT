@@ -119,6 +119,12 @@ const METHODS: &[&str] = &[
 #[test]
 fn hostile_control_requests_and_input_never_panic() {
     let mut app = AstroTApp::new();
+    // The menus and the control channel write files (logs, display snapshots, exports) into the
+    // working directory of the session: a scratch folder, so no run leaves files in the sources.
+    let scratch = std::env::temp_dir().join(format!("astrot_panic_hunt_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    app.session.engine.cwd = scratch.clone();
     let mut host = Headless::new(900.0, 640.0, 1.0);
     synthetic(&mut app, 3);
     synthetic(&mut app, 1);
@@ -149,11 +155,18 @@ fn hostile_control_requests_and_input_never_panic() {
     host.frame(&mut app);
     let img = host.render();
     assert_eq!((img.width, img.height), (900, 640));
+    let _ = std::fs::remove_dir_all(&scratch);
 }
 
 #[test]
 fn tour_applies_tstar_tools_through_menus() {
     let mut app = AstroTApp::new();
+    // The menus and the control channel write files (logs, display snapshots, exports) into the
+    // working directory of the session: a scratch folder, so no run leaves files in the sources.
+    let scratch = std::env::temp_dir().join(format!("astrot_tour_menus_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    app.session.engine.cwd = scratch.clone();
     let mut host = Headless::new(1100.0, 720.0, 1.0);
     let doc = synthetic(&mut app, 3);
     host.frame(&mut app);

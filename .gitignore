@@ -26,3 +26,7 @@ __pycache__/
 
 # The Python runtime of the AI bridges and its download cache (packaging/python/setup_python.py).
 /deps/
+
+# Display snapshots and console logs the application saves in its working directory.
+AstroT-Snapshot-*.png
+AstrotLog-*.txt

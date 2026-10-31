@@ -93,6 +93,12 @@ fn exercise_tool(app: &mut AstroTApp, host: &mut Headless, menus_path: &str, com
 #[test]
 fn every_menu_entry_runs_and_representative_tools_apply() {
     let mut app = AstroTApp::new().without_splash();
+    // The menus and the control channel write files (logs, display snapshots, exports) into the
+    // working directory of the session: a scratch folder, so no run leaves files in the sources.
+    let scratch = std::env::temp_dir().join(format!("astrot_every_menu_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    app.session.engine.cwd = scratch.clone();
     let mut host = Headless::new(1280.0, 800.0, 1.0);
     synthetic_rgb(&mut app);
     synthetic_mono(&mut app);

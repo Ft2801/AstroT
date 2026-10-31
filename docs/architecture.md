@@ -40,8 +40,9 @@ rasteriser of the tessellated meshes, used by `astrot-cli snapshot` and the test
 ## Data
 
 `data.lock` pins every runtime catalogue and the spectral database with its source and its
-SHA-256; `cargo xtask data` fetches them and verifies the digest. The catalogues themselves are not
-committed: a checkout without them works, and `xtask data` is the only step that needs the network.
+SHA-256. The catalogues are in `data/`, so a checkout and every package work offline; `cargo xtask
+data` fetches the same revisions again and verifies the digest, and it is the only step that needs
+the network.
 
 ## Distribution (the `packaging/` directory)
 

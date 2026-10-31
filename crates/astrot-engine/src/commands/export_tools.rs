@@ -588,6 +588,11 @@ mod tests {
     #[test]
     fn a_table_is_created_filled_and_saved() {
         let mut e = Engine::new();
+        // The table is written into the working directory: a scratch folder, not the sources.
+        let dir = std::env::temp_dir().join(format!("astrot_table_save_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        e.cwd = dir.clone();
         e.exec_line("table new stars name,ra,dec").unwrap();
         e.exec_line("table add stars M31,10.68,41.27").unwrap();
         e.exec_line("table add stars M33,23.46,30.66").unwrap();
@@ -603,6 +608,7 @@ mod tests {
         assert_eq!(data["tables"][0]["rows"], 2);
         e.exec_line("table delete stars 0").unwrap();
         assert_eq!(e.tables[0].rows.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

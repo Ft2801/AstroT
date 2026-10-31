@@ -644,7 +644,7 @@ def _is_triplicated_mono(rgb_image: np.ndarray, eps: float = 1e-7) -> bool:
 
 def _every(*_, **__) -> bool:
     """
-    Unconditional progress gate — always returns True so that every tile
+    Unconditional progress gate - always returns True so that every tile
     triggers a progress log line.
 
     The unused arguments preserve call-site compatibility with signatures
@@ -731,7 +731,7 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
     print(f"[Bridge] Stretch metric={metric_val:.6f}  needed={stretch_needed}", flush=True)
 
     # Guard against raw linear 16-bit data that somehow passed the stretch
-    # threshold check — models require inputs normalised to [0, 1].
+    # threshold check - models require inputs normalised to [0, 1].
     img_max = float(np.max(img))
     if not stretch_needed and img_max > 2.0:
         print(
@@ -946,7 +946,7 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
         detected_mono = was_mono if mode == "denoise" else _is_triplicated_mono(result)
 
         if detected_mono:
-            print("[Bridge] Denoise: detected mono input — forcing luminance-only mode.", flush=True)
+            print("[Bridge] Denoise: detected mono input - forcing luminance-only mode.", flush=True)
             dn_mode = "luminance"
 
         # Resolve model paths with lite-model fallbacks.
@@ -985,7 +985,7 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
             y_denoised = y_in
             cb_out, cr_out = cb_in, cr_in  # Default: preserve original chrominance.
 
-            # Step 1 — Luminance denoising.
+            # Step 1 - Luminance denoising.
             if os.path.exists(model_path_mono):
                 print(f"[Bridge] Denoise (luma)  strength={dn_strength:.2f}", flush=True)
                 sess  = ort.InferenceSession(model_path_mono, sess_options=sess_opts, providers=providers)
@@ -1001,9 +1001,9 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
                 y_denoised = stitch_chunks(out_chunks, y_in.shape)
                 del sess
             else:
-                print("[Bridge] WARNING: Denoise mono model not found — skipping luma denoising.", flush=True)
+                print("[Bridge] WARNING: Denoise mono model not found - skipping luma denoising.", flush=True)
 
-            # Step 2 — Chrominance denoising (full mode only).
+            # Step 2 - Chrominance denoising (full mode only).
             # Only the chrominance planes are taken from the colour model output;
             # the denoised luminance from step 1 is kept to avoid colour shifts.
             if dn_mode == "full":
@@ -1035,7 +1035,7 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
                     cr_out = blend(cr_in, cr_den, dn_color)
                 else:
                     print(
-                        "[Bridge] WARNING: Denoise colour model not found — keeping original chrominance.",
+                        "[Bridge] WARNING: Denoise colour model not found - keeping original chrominance.",
                         flush=True,
                     )
 
@@ -1159,7 +1159,7 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
     expected_shape = (h, w, c) if c > 1 else (h, w, 1)
     if final.shape != expected_shape:
         print(
-            f"[Bridge] ERROR: Output shape mismatch — "
+            f"[Bridge] ERROR: Output shape mismatch - "
             f"expected {expected_shape}, got {final.shape}. "
             f"This will cause memory corruption in the AstroT host.",
             flush=True,
@@ -1202,7 +1202,7 @@ def save(tiff_out_path: str, w: int, h: int, c: int, raw_in_path: str) -> None:
 
         if data.size != expected_size:
             print(
-                f"Error: Raw file size mismatch — "
+                f"Error: Raw file size mismatch - "
                 f"expected {expected_size} floats, got {data.size}.",
                 flush=True,
             )
