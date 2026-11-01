@@ -1164,3 +1164,75 @@ fn align_channels_registers_the_checked_views_onto_the_reference() {
     }
     assert!(diff(&app) < before * 0.25, "the moved view lands on the reference");
 }
+
+#[test]
+fn image_registration_aligns_the_frames_of_the_folder_and_fills_the_table() {
+    let dir = std::env::temp_dir().join(format!("astrot_reg_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (w, h) = (160usize, 160usize);
+    for (n, (dx, dy)) in [(0.0f32, 0.0f32), (3.0, -2.0), (-4.0, 3.0)].into_iter().enumerate() {
+        let mut d: Vec<f32> = (0..w * h).map(|i| 0.02 + ((i * 2654435761usize) % 1000) as f32 * 0.00002).collect();
+        for k in 0..40usize {
+            let (sx, sy) = (12.0 + ((k * 37) % 136) as f32 + dx, 12.0 + ((k * 61) % 136) as f32 + dy);
+            let amp = 0.4 + ((k * 13) % 7) as f32 * 0.08;
+            for y in 0..h {
+                for x in 0..w {
+                    let r2 = (x as f32 - sx).powi(2) + (y as f32 - sy).powi(2);
+                    d[y * w + x] += amp * (-r2 / (2.0 * 1.8 * 1.8)).exp();
+                }
+            }
+        }
+        let img = astrot_core::Image::from_planar(w, h, 1, d).unwrap();
+        astrot_io::save(dir.join(format!("l_{n:02}.fit")), &img, &astrot_io::SaveOptions::default()).unwrap();
+    }
+    let mut app = AstroTApp::new();
+    app.settings.console_auto_open = false;
+    app.session.engine.cwd = dir.clone();
+    let mut host = Headless::new(1600.0, 1100.0, 1.0);
+    host.frame(&mut app);
+    app.invoke_menu(astrot_ui::menus::find("Stacking/Registration (Star Alignment)...").unwrap()).unwrap();
+    let tool = app.state.windows.last().unwrap().id;
+    assert_eq!(app.state.window(tool).unwrap().title, "Image Registration");
+    if let Some(astrot_ui::state::WindowKind::Registration(f)) = app.state.window_mut(tool).map(|w| &mut w.kind) {
+        f.scan();
+        f.allow_rotation = false;
+        assert_eq!(f.files.len(), 3);
+    }
+    for _ in 0..3 {
+        host.frame(&mut app);
+    }
+    let start = center(rect_of(&app, &format!("window.{tool}.start")));
+    click(&mut host, &mut app, start);
+    for _ in 0..3 {
+        host.frame(&mut app);
+    }
+    let Some(astrot_ui::state::WindowKind::Registration(f)) = app.state.window(tool).map(|w| w.kind.clone()) else { panic!() };
+    assert!(f.results.iter().filter(|r| r.is_some()).count() >= 2, "{:?} {:?}", f.results, f.log);
+}
+
+#[test]
+fn script_runner_runs_the_text_with_its_variables() {
+    let mut app = AstroTApp::new();
+    app.settings.console_auto_open = false;
+    let mut host = Headless::new(1600.0, 1100.0, 1.0);
+    host.frame(&mut app);
+    app.invoke_menu(astrot_ui::menus::find("Stacking/Run Script...").unwrap()).unwrap();
+    let tool = app.state.windows.last().unwrap().id;
+    assert_eq!(app.state.window(tool).unwrap().title, "Script Runner");
+    if let Some(astrot_ui::state::WindowKind::ScriptRunner(f)) = app.state.window_mut(tool).map(|w| &mut w.kind) {
+        f.text = "cd ${WHERE}".into();
+        f.vars.push(("WHERE".into(), std::env::temp_dir().display().to_string()));
+    }
+    for _ in 0..3 {
+        host.frame(&mut app);
+    }
+    let run = center(rect_of(&app, &format!("window.{tool}.run")));
+    click(&mut host, &mut app, run);
+    for _ in 0..3 {
+        host.frame(&mut app);
+    }
+    let Some(astrot_ui::state::WindowKind::ScriptRunner(f)) = app.state.window(tool).map(|w| w.kind.clone()) else { panic!() };
+    assert!(f.log.iter().any(|(k, l)| k == "ok" && l.contains("finished")), "{:?}", f.log);
+    assert_eq!(app.session.engine.cwd, std::env::temp_dir());
+}

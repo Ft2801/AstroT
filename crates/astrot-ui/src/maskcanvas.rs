@@ -435,7 +435,16 @@ impl crate::app::AstroTApp {
 
         // Canvas area: the reference fixes the height to 400 px and expands horizontally.
         let avail_w = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, CANVAS_HEIGHT), egui::Sense::click_and_drag());
+        // The canvas keeps its 400 points while the window has the room for the rows under it,
+        // and gives the difference back on a smaller workspace.
+        let kind = values.get("mask_type").and_then(serde_json::Value::as_str).unwrap_or("binary");
+        let under = match kind {
+            "range" => 300.0,
+            "binary" | "lightness" | "chrominance" | "star" => 160.0,
+            _ => 205.0,
+        };
+        let height = (ui.available_height() - under).clamp(120.0, CANVAS_HEIGHT);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, height), egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::BLACK);
 

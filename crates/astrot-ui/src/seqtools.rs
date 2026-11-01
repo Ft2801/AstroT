@@ -889,6 +889,121 @@ impl PrepForm {
 
 /// `FormatDto` of the y axis labels of the Analysis plot (two decimals like TStar's 2-decimal
 /// percentage labels elsewhere; the plot itself draws raw values).
+/// TStar `RegistrationDialog` ("Image Registration", 900 x 700): the sequence of the folder, the
+/// reference and the settings of the star alignment. The run is the `register` of the engine on
+/// the linked sequence; the table reads back what it measured.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RegisterForm {
+    pub folder: String,
+    pub files: Vec<String>,
+    pub reference: Option<usize>,
+    pub selected_row: Option<usize>,
+    pub sigma: f64,
+    pub min_stars: i64,
+    pub max_stars: i64,
+    pub tolerance: f64,
+    pub allow_rotation: bool,
+    pub high_precision: bool,
+    pub output_dir: String,
+    pub log: Vec<String>,
+    pub summary: String,
+    /// Per file after a run: `(shift x, shift y, stars)`; `None` for a frame that did not register.
+    #[serde(default)]
+    pub results: Vec<Option<(f64, f64, i32)>>,
+    #[serde(default)]
+    pub progress: f32,
+}
+
+impl RegisterForm {
+    pub fn new(folder: String) -> Self {
+        Self {
+            folder,
+            files: Vec::new(),
+            reference: None,
+            selected_row: None,
+            sigma: 4.0,
+            min_stars: 20,
+            max_stars: 500,
+            tolerance: 0.002,
+            allow_rotation: true,
+            high_precision: true,
+            output_dir: String::new(),
+            log: Vec::new(),
+            summary: String::new(),
+            results: Vec::new(),
+            progress: 0.0,
+        }
+    }
+
+    pub fn work_dir(&self) -> String {
+        if self.output_dir.trim().is_empty() { STACK_WORKDIR.to_string() } else { self.output_dir.trim().to_string() }
+    }
+
+    /// `RegistrationDialog::onLoadSequence`: the FITS files of the folder in natural order.
+    pub fn scan(&mut self) {
+        let mut names: Vec<String> = std::fs::read_dir(&self.folder)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().is_file())
+                    .filter_map(|e| e.file_name().to_str().map(str::to_string))
+                    .filter(|n| {
+                        let l = n.to_ascii_lowercase();
+                        !n.starts_with('.') && (l.ends_with(".fit") || l.ends_with(".fits") || l.ends_with(".fts"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort_by(|a, b| astrot_seq::convert::natural_cmp(a, b));
+        self.files = names;
+        self.reference = None;
+        self.selected_row = None;
+        self.results.clear();
+    }
+
+    /// `onAutoFindReference`: the frame with the most stars of the last run, the first one before.
+    pub fn auto_reference(&mut self) {
+        let best = self.results.iter().enumerate().filter_map(|(i, r)| r.map(|r| (i, r.2))).max_by_key(|(_, stars)| *stars).map(|(i, _)| i);
+        self.reference = best.or(if self.files.is_empty() { None } else { Some(0) });
+    }
+
+    pub fn script(&self) -> Vec<String> {
+        let wd = self.work_dir();
+        let mut lines =
+            vec![format!("cd {}", q(&self.folder)), format!("link {STACK_SEQ} {}", q(&format!("-out={wd}"))), format!("cd {}", q(&wd))];
+        if let Some(r) = self.reference {
+            lines.push(format!("setref {STACK_SEQ}_ {}", r + 1));
+        }
+        // The detection threshold of the dialog counts sigmas of the background; the star finder
+        // of the engine multiplies its own by five.
+        lines.push(format!("setfindstar -sigma={}", self.sigma / 5.0));
+        let transf = if self.allow_rotation { "similarity" } else { "shift" };
+        lines.push(format!(
+            "register {STACK_SEQ}_ -transf={transf} -minpairs={} -maxstars={} -interp={}",
+            self.min_stars.clamp(4, 500),
+            self.max_stars.clamp(100, 2000),
+            if self.high_precision { "lanczos4" } else { "linear" }
+        ));
+        lines.push(format!("cd {}", q(&self.folder)));
+        lines
+    }
+
+    /// The table after a run: the translation and the star count of every frame.
+    pub fn read_results(&mut self) {
+        self.results = vec![None; self.files.len()];
+        let path = std::path::Path::new(&self.folder).join(self.work_dir()).join(format!("{STACK_SEQ}_.seq"));
+        let Ok(text) = std::fs::read_to_string(path) else { return };
+        let Ok(seq) = astrot_seq::seqfile::Sequence::parse(&text, std::path::PathBuf::from(&self.folder)) else { return };
+        let layer = seq.registration_layer().unwrap_or(0);
+        let Some(Some(regs)) = seq.regparam.get(layer) else { return };
+        for (i, r) in regs.iter().enumerate().take(self.files.len()) {
+            let (dx, dy) = r.translation();
+            if r.number_of_stars > 0 {
+                self.results[i] = Some((dx, dy, r.number_of_stars));
+            }
+        }
+    }
+}
+
 fn axis_label(v: f64) -> String {
     format!("{v:.2}")
 }
@@ -1686,6 +1801,157 @@ impl AstroTApp {
         }
         if let Some(w) = self.state.window_mut(id) {
             w.kind = WindowKind::PlanetStacking(f);
+        }
+    }
+}
+
+impl AstroTApp {
+    /// TStar `RegistrationDialog`: "Image Sequence" with Load Images..., the reference and the
+    /// table (Filename, Status, Shift X, Shift Y, Stars); "Registration Parameters"; "Progress"
+    /// with the bar, the log, the summary and Cancel with Start Registration.
+    pub(crate) fn registration_ui(&mut self, ui: &mut egui::Ui, id: u64) {
+        let t = PALETTE;
+        let Some(WindowKind::Registration(mut f)) = self.state.window(id).map(|w| w.kind.clone()) else { return };
+        let mut start = false;
+        let mut load = false;
+        let mut set_ref = false;
+        let mut auto_ref = false;
+        let table_h = (ui.available_height() - 360.0).max(80.0);
+        group(ui, "Image Sequence", |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Load Images...").clicked() {
+                    load = true;
+                }
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Auto").clicked() {
+                        auto_ref = true;
+                    }
+                    if ui.button("Set Reference").clicked() {
+                        set_ref = true;
+                    }
+                    let text = match f.reference.and_then(|r| f.files.get(r).map(|n| (r, n))) {
+                        Some((r, n)) => format!("Reference: {n} ({})", r + 1),
+                        None => "Reference: Not set".to_string(),
+                    };
+                    ui.label(text);
+                });
+            });
+            egui::Frame::NONE.fill(t.base).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt(("reg_table", id)).max_height(table_h).auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Grid::new(("reg_grid", id)).striped(true).num_columns(5).min_col_width(60.0).show(ui, |ui| {
+                        for h in ["Filename", "Status", "Shift X", "Shift Y", "Stars"] {
+                            ui.label(RichText::new(h).strong().color(t.text));
+                        }
+                        ui.end_row();
+                        for (i, name) in f.files.clone().iter().enumerate() {
+                            let label = if f.reference == Some(i) { format!("{name} [REF]") } else { name.clone() };
+                            if ui.selectable_label(f.selected_row == Some(i), label).clicked() {
+                                f.selected_row = Some(i);
+                            }
+                            match f.results.get(i).copied().flatten() {
+                                Some((dx, dy, n)) => {
+                                    ui.label("OK");
+                                    ui.label(format!("{dx:.1}"));
+                                    ui.label(format!("{dy:.1}"));
+                                    ui.label(n.to_string());
+                                }
+                                None => {
+                                    for _ in 0..4 {
+                                        ui.label("-");
+                                    }
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+            });
+        });
+        group(ui, "Registration Parameters", |ui| {
+            egui::Grid::new(("reg_params", id)).num_columns(4).show(ui, |ui| {
+                ui.label("Detection Sigma:");
+                ui.add(egui::DragValue::new(&mut f.sigma).range(1.0..=10.0).speed(0.1).fixed_decimals(1));
+                ui.label("Min Stars:");
+                ui.add(egui::DragValue::new(&mut f.min_stars).range(5..=100));
+                ui.end_row();
+                ui.label("Max Stars:");
+                ui.add(egui::DragValue::new(&mut f.max_stars).range(50..=2000));
+                ui.label("Match Tolerance:");
+                ui.add(egui::DragValue::new(&mut f.tolerance).range(0.0001..=0.01).speed(0.0001).fixed_decimals(4));
+                ui.end_row();
+                ui.checkbox(&mut f.allow_rotation, "Allow Rotation");
+                ui.label("");
+                ui.checkbox(&mut f.high_precision, "High Precision (subpixel)");
+                ui.end_row();
+                ui.label("Output Directory:");
+                ui.add(egui::TextEdit::singleline(&mut f.output_dir).desired_width(260.0).hint_text("Leave empty for source folder"));
+                ui.label("");
+                if ui.button("...").clicked() {
+                    self.pending.push(Pending::PickToolFile { window: id, key: "reg_output_dir".into() });
+                }
+                ui.end_row();
+            });
+        });
+        let log_h = (ui.available_height() - 110.0).clamp(40.0, 100.0);
+        group(ui, "Progress", |ui| {
+            ui.add(egui::ProgressBar::new(f.progress).show_percentage());
+            egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(("reg_log", id))
+                    .max_height(log_h)
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for l in &f.log {
+                            ui.label(RichText::new(l).monospace().size(11.0).color(if l.starts_with("error") {
+                                t.log_error
+                            } else {
+                                t.console_text
+                            }));
+                        }
+                    });
+            });
+            ui.label(&f.summary);
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                let r = ui.add_enabled(
+                    !f.files.is_empty(),
+                    egui::Button::new(RichText::new("Start Registration").color(Color32::WHITE))
+                        .fill(t.highlight)
+                        .min_size(egui::vec2(130.0, 0.0)),
+                );
+                self.note_rect(&format!("window.{id}.start"), r.rect);
+                if r.clicked() {
+                    start = true;
+                }
+                ui.add_enabled(false, egui::Button::new("Cancel"));
+            });
+        });
+        if load {
+            f.scan();
+            f.log.clear();
+            f.summary = format!("{} images loaded", f.files.len());
+            f.progress = 0.0;
+        }
+        if set_ref {
+            f.reference = f.selected_row;
+        }
+        if auto_ref {
+            f.auto_reference();
+        }
+        if start {
+            clear_previous_links(std::path::Path::new(&f.folder).join(f.work_dir()).as_path());
+            let lines = f.script();
+            f.log = lines.iter().map(|l| format!("> {l}")).collect();
+            let out = run_lines(self, &lines);
+            let failed = out.iter().any(|l| l.starts_with("error"));
+            f.log.extend(out);
+            f.read_results();
+            let done = f.results.iter().filter(|r| r.is_some()).count();
+            f.progress = 1.0;
+            f.summary = if failed { "Registration failed.".to_string() } else { format!("Registered {done} of {} images.", f.files.len()) };
+        }
+        if let Some(w) = self.state.window_mut(id) {
+            w.kind = WindowKind::Registration(f);
         }
     }
 }

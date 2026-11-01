@@ -612,12 +612,29 @@ impl Session {
 
     /// Save with an optional sample format picked in TStar Save Options dialog.
     pub fn save_with_options(&mut self, doc: u64, path: &Path, sample: Option<astrot_core::SampleFormat>, burn: bool) -> Result<()> {
+        self.save_with_items(doc, path, sample, burn, &[])
+    }
+
+    /// [`Self::save_with_options`] with the shapes the user drew, which are burnt with the
+    /// annotations of the session.
+    pub fn save_with_items(
+        &mut self,
+        doc: u64,
+        path: &Path,
+        sample: Option<astrot_core::SampleFormat>,
+        burn: bool,
+        drawn: &[astrot_ops::annot::Item],
+    ) -> Result<()> {
         let image = self.doc(doc).map(|d| d.image.clone()).ok_or(Error::NoImage)?;
         // The annotations are burnt at the resolution of the frame that is written, from their
         // sky positions: the file shows what the annotator showed, whatever the view was.
         let image = if burn {
             let opts = astrot_engine::BurnAnnotations::default();
-            astrot_engine::burn_annotations(&image, &self.engine.annotations, &opts)?
+            let mut burnt = astrot_engine::burn_annotations(&image, &self.engine.annotations, &opts)?;
+            if !drawn.is_empty() {
+                astrot_ops::annot::render(&mut burnt, drawn)?;
+            }
+            burnt
         } else {
             image
         };

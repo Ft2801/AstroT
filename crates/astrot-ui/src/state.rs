@@ -135,6 +135,10 @@ pub enum WindowKind {
     Stacking(Box<crate::seqtools::StackingForm>),
     /// TStar `PreprocessingDialog` ("Image Calibration").
     Preprocessing(Box<crate::seqtools::PrepForm>),
+    /// TStar `RegistrationDialog` ("Image Registration").
+    Registration(Box<crate::seqtools::RegisterForm>),
+    /// TStar `ScriptDialog` ("Script Runner").
+    ScriptRunner(Box<crate::scriptrunner::ScriptRunnerForm>),
     /// Planet stacking window: the multipoint engine of the discs (`planetarystacker`).
     PlanetStacking(Box<crate::seqtools::PlanetForm>),
     /// TStar `AboutDialog`.
@@ -201,6 +205,8 @@ pub struct UiState {
     pub script_panel_tab: ScriptPanelTab,
     /// Content of the script console editor.
     pub js_editor: String,
+    /// The Script Runner window that asked for a file to save its text to.
+    pub script_runner_save: Option<u64>,
     /// Last loaded/saved script file: its file name shows in the status bar (TStar
     /// `m_statusLabel->setText(QFileInfo(path).fileName())` on Open/Save).
     pub js_status_file: Option<String>,
@@ -235,6 +241,7 @@ impl Default for UiState {
             script_input: String::new(),
             script_panel_tab: ScriptPanelTab::Console,
             js_editor: String::new(),
+            script_runner_save: None,
             js_status_file: None,
             pixel_info: String::new(),
             status: String::new(),

@@ -424,6 +424,8 @@ impl AstroTApp {
                         WindowKind::Stacking(_) => self.stacking_ui(ui, id),
                         WindowKind::PlanetStacking(_) => self.planet_ui(ui, id),
                         WindowKind::Preprocessing(_) => self.preprocessing_ui(ui, id),
+                        WindowKind::Registration(_) => self.registration_ui(ui, id),
+                        WindowKind::ScriptRunner(_) => self.script_runner_ui(ui, id),
                         WindowKind::About => self.about_ui(ui, id),
                         WindowKind::Help => self.help_ui(ui, id),
                         WindowKind::Welcome => self.welcome_ui(ui, id),

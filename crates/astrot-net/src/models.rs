@@ -184,7 +184,7 @@ pub const BUNDLES: &[Bundle] = &[
         id: "cosmic-clarity",
         title: "Cosmic Clarity sharpening, denoise and star removal",
         provider: Provider::CosmicClarity,
-        license: "GPL-3.0 (Seti Astro Suite Pro)",
+        license: "GPL-3.0",
         homepage: "https://github.com/setiastro/setiastrosuitepro",
         downloads: &[Download {
             file: "SASPro_Models_AI4.zip",

@@ -836,6 +836,7 @@ fn scnr(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
 fn magenta(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     f.label_slider_spin(ui, "Amount (Mod B):", "amount");
     f.label_slider_spin(ui, "Luma Threshold:", "threshold");
+    f.check(ui, "Restrict to Stars (Star Mask)", "starmask");
 }
 
 /// TStar `BinningDialog` (200x80): "Binning Factor:" combo.
@@ -2245,9 +2246,7 @@ fn spcc_left(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             qt::check(ui, &mut false, "Run chromatic gradient extraction after calibration");
         })
         .response
-        .on_disabled_hover_text(
-            "Options of the SASPro calibration: the Siril calibration of AstroT measures the stars and the background itself",
-        );
+        .on_disabled_hover_text("These options are not used: the calibration of AstroT measures the stars and the background itself");
     });
 }
 
@@ -2515,12 +2514,13 @@ fn platesolve(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     qt::row(ui, |ui| {
         qt::label(ui, "Solver Engine:");
         let w = ui.available_width() - 8.0;
-        // The engine solves with ASTAP; the native solver of TStar is listed, not selectable.
-        egui::ComboBox::from_id_salt(("tstar.plate.engine", id)).width(w).selected_text("ASTAP").show_ui(ui, |ui| {
-            let _ = ui.selectable_label(true, "ASTAP");
-            ui.add_enabled(false, egui::Button::selectable(false, "Internal Native Solver"))
-                .on_disabled_hover_text("AstroT solves with ASTAP; the native solver is not in the engine");
-        });
+        // ASTAP solves with its own database; the native solver matches the stars with Gaia.
+        f.mark("solver");
+        let options = [("astap".to_string(), "ASTAP".to_string()), ("native".to_string(), "Native Solver".to_string())];
+        let mut current = f.values.get("solver").and_then(Value::as_str).unwrap_or("astap").to_string();
+        if qt::combo(ui, ("tstar.plate.engine", id), &mut current, &options, w) {
+            f.set("solver", json!(current));
+        }
     });
     qt::row(ui, |ui| {
         qt::label(ui, "Search Radius (deg):");

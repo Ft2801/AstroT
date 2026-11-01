@@ -90,6 +90,41 @@ pub(crate) struct AnnotLayer {
     pub(crate) redo: Vec<AnnotShape>,
 }
 
+/// The shapes the user drew as items to burn: a circle (centre and rim), a rectangle as four
+/// lines, an arrow and a text, anchored by their fraction of the frame from the top.
+pub(crate) fn annot_items(layer: &AnnotLayer, w: usize, h: usize) -> Vec<astrot_ops::annot::Item> {
+    use astrot_ops::annot::{Anchor, Item, Shape};
+    let (wf, hf) = (w.max(1) as f64, h.max(1) as f64);
+    let short = wf.min(hf);
+    let at = |p: [f32; 2]| Anchor::relative(f64::from(p[0]) / wf, f64::from(p[1]) / hf);
+    let mut items = Vec::new();
+    for s in &layer.shapes {
+        let color = [s.color[0], s.color[1], s.color[2], 255];
+        let mut push = |anchor: Anchor, shape: Shape, size: f64| {
+            let mut item = Item::new(anchor, shape).with_color(color);
+            item.size = size;
+            items.push(item);
+        };
+        match s.kind {
+            1 => {
+                let r = f64::from((s.b[0] - s.a[0]).hypot(s.b[1] - s.a[1])) / short;
+                push(at(s.a), Shape::Circle { radius_arcsec: None, radius_fraction: r }, 0.02);
+            }
+            2 => {
+                let (x0, x1) = (s.a[0].min(s.b[0]), s.a[0].max(s.b[0]));
+                let (y0, y1) = (s.a[1].min(s.b[1]), s.a[1].max(s.b[1]));
+                for (from, to) in [([x0, y0], [x1, y0]), ([x1, y0], [x1, y1]), ([x1, y1], [x0, y1]), ([x0, y1], [x0, y0])] {
+                    push(at(from), Shape::Line(at(to)), 0.02);
+                }
+            }
+            3 => push(at(s.a), Shape::Arrow(at(s.b)), 0.02),
+            4 if !s.text.is_empty() => push(at(s.a), Shape::Text(s.text.clone()), 16.0 / short),
+            _ => {}
+        }
+    }
+    items
+}
+
 /// The "Text Label" prompt of the Text tool.
 #[derive(Clone, Debug)]
 pub(crate) struct TextPrompt {
@@ -2566,7 +2601,11 @@ impl AstroTApp {
         let doc = self.state.active_doc();
         let need_doc = || doc.ok_or_else(|| "No Image: please select an image first".to_string());
         match a {
-            UiAction::OpenFile | UiAction::SaveFile | UiAction::SetHome | UiAction::RunScript => {
+            UiAction::RunScript => {
+                self.open_script_runner();
+                Ok(())
+            }
+            UiAction::OpenFile | UiAction::SaveFile | UiAction::SetHome => {
                 let mode = match a {
                     UiAction::OpenFile => BrowserMode::Open,
                     UiAction::SaveFile => BrowserMode::Save,
@@ -2852,7 +2891,15 @@ impl AstroTApp {
                 // TStar `ConversionDialog`: a list of files written one by one.
                 self.open_tool("convert_raw_fits").map(|_| ())
             }
-            UiAction::Registration => self.open_tool("register").map(|_| ()),
+            UiAction::Registration => {
+                let dir = self.session.engine.cwd.display().to_string();
+                self.state.add_window(
+                    "Image Registration",
+                    WindowKind::Registration(Box::new(crate::seqtools::RegisterForm::new(dir))),
+                    [906.0, 736.0],
+                );
+                Ok(())
+            }
         }
     }
 
@@ -3087,7 +3134,12 @@ impl AstroTApp {
             Pending::ExecLine(line) => self.exec_console_line(&line),
             Pending::OpenPath(path) => self.open_path(&path).map(|_| ()),
             Pending::SavePath(doc, path, sample, burn) => {
-                self.session.save_with_options(doc, std::path::Path::new(&path), sample, burn).map_err(|e| e.to_string())
+                // The shapes of the Annotation Tool go into the file with the catalogue labels.
+                let drawn = match (burn, self.annot.get(&doc), self.session.doc(doc)) {
+                    (true, Some(layer), Some(d)) => annot_items(layer, d.image.width(), d.image.height()),
+                    _ => Vec::new(),
+                };
+                self.session.save_with_items(doc, std::path::Path::new(&path), sample, burn, &drawn).map_err(|e| e.to_string())
             }
             Pending::SetHome(dir) => {
                 let r = self.session.engine.exec_line(&format!("cd \"{dir}\"")).map(|_| ()).map_err(|e| e.to_string());
@@ -3163,6 +3215,48 @@ impl AstroTApp {
                 Ok(())
             }
             Pending::ToolFilePicked { browser, window, key, path } => {
+                if let Some(field) = key.strip_prefix("settings_") {
+                    let field = field.trim_end_matches("_dir");
+                    if let Some(w) = self.state.window_mut(window)
+                        && let WindowKind::Settings { draft } = &mut w.kind
+                    {
+                        match field {
+                            "graxpert_path" => draft.graxpert_path = path,
+                            "starnet_path" => draft.starnet_path = path,
+                            "astap_database" => draft.astap_database = path,
+                            "project_root" => draft.project_root = path,
+                            "model_dir" => draft.model_dir = path,
+                            "rcastro_exe" => draft.rcastro_exe = path,
+                            _ => {}
+                        }
+                    }
+                    self.close_window(browser);
+                    return Ok(());
+                }
+                if key == "script_runner_load" {
+                    match std::fs::read_to_string(&path) {
+                        Ok(text) => {
+                            if let Some(w) = self.state.window_mut(window)
+                                && let WindowKind::ScriptRunner(f) = &mut w.kind
+                            {
+                                f.text = text;
+                                f.file = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned());
+                            }
+                        }
+                        Err(e) => self.session.log(LogLevel::Error, format!("Cannot open script file: {path}: {e}")),
+                    }
+                    self.close_window(browser);
+                    return Ok(());
+                }
+                if key == "reg_output_dir" {
+                    if let Some(w) = self.state.window_mut(window)
+                        && let WindowKind::Registration(f) = &mut w.kind
+                    {
+                        f.output_dir = path;
+                    }
+                    self.close_window(browser);
+                    return Ok(());
+                }
                 if let Some(w) = self.state.window_mut(window)
                     && let WindowKind::Tool { values, .. } = &mut w.kind
                 {
@@ -4817,6 +4911,31 @@ mod tests {
         let Some(WindowKind::Tool { values, .. }) = app.state.window(id).map(|w| w.kind.clone()) else { panic!("still a tool window") };
         assert_eq!(values.get("red").and_then(Value::as_str), Some("/a/r.fit"));
         assert_eq!(values["layers"][0]["file"].as_str(), Some("/a/l.fit"));
+    }
+
+    #[test]
+    fn the_shapes_of_the_annotation_tool_are_burnt_into_the_saved_file() {
+        let mut app = AstroTApp::new();
+        let img = astrot_core::Image::from_planar(100, 80, 3, vec![0.1; 100 * 80 * 3]).unwrap();
+        let doc = app.session.add_image("shapes.fit", img, None);
+        app.annot.entry(doc).or_default().shapes.push(AnnotShape {
+            kind: 2,
+            a: [20.0, 20.0],
+            b: [80.0, 60.0],
+            color: [255, 0, 0],
+            text: String::new(),
+        });
+        let dir = std::env::temp_dir().join(format!("astrot_burn_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let burnt = dir.join("burnt.fit");
+        let plain = dir.join("plain.fit");
+        app.pending.push(Pending::SavePath(doc, burnt.display().to_string(), None, true));
+        app.pending.push(Pending::SavePath(doc, plain.display().to_string(), None, false));
+        app.run_pending();
+        let (a, b) = (astrot_io::load(&burnt).unwrap(), astrot_io::load(&plain).unwrap());
+        let diff: f32 = a.plane(0).unwrap().iter().zip(b.plane(0).unwrap()).map(|(x, y)| (x - y).abs()).sum();
+        assert!(diff > 5.0, "the rectangle is drawn: {diff}");
+        assert_eq!(b.plane(0).unwrap()[10 * 100 + 10], 0.1);
     }
 
     #[test]

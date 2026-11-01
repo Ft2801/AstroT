@@ -2850,7 +2850,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "abe",
             aliases: &[],
             usage: "abe [-degree=0..6] [-samples=n] [-down=n] [-patch=n] [-rbf[=0|1]] [-smooth=x] [-normalize=0|1] [-showbg] [-exclude=x,y,...;...]",
-            summary: "TStar Automatic Background Extraction: polynomial and radial model through the dimmest patches, outside the exclusion areas",
+            summary: "AstroT Automatic Background Extraction: polynomial and radial model through the dimmest patches, outside the exclusion areas",
             origins: &[Application],
             needs_image: true,
             records_history: true,

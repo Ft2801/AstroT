@@ -83,6 +83,7 @@ mod misc;
 mod models;
 mod mpp;
 mod narrowband;
+mod native_solve;
 mod orbits;
 mod palette;
 pub(crate) mod panelstats;

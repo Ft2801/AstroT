@@ -8,6 +8,8 @@ The version follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### The application
 
+- File > Save with Burn Annotations also burns the circles, rectangles, arrows and texts drawn with the
+  Annotation Tool.
 - A desktop workspace for Windows, macOS and Linux: toolbar, menus, MDI sub-windows, the left
   sidebar with Console, Header and History, the right sidebar with Previews, Search, Stats and the
   Script page of the JavaScript console,
@@ -43,7 +45,7 @@ The version follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Bayer and X-Trans demosaicing, including the edge-aware and markesteijn variants and the pass
   count of the Bayer and X-Trans grids.
 - A command palette over the whole registry, a tutorial in nine sections, a welcome screen and the
-  credits window with the link of every project the suite is built on.
+  About window with the author, the three links, the year and the build time.
 - The logo of the empty workspace is drawn from its vector source at the size it takes on the
   screen, sharp at every scale of the display.
 - The resource monitor reports the load of the processor and the memory on Windows, macOS and
@@ -54,6 +56,15 @@ The version follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Calibration, registration and stacking
 
+- Image Registration lists the frames of a folder with their status, shifts and star counts, takes
+  the reference by hand or from the star counts, and runs the star alignment with the detection
+  sigma, the star limits, rotation and the sub-pixel option of the window.
+- New Stacking Project creates the folder structure of a project (biases, darks, flats, lights,
+  process, output) from a location and a name; Convert RAW Files to FITS writes a list of files
+  as FITS, XISF or TIFF of 16 or 32 bits, with debayering of the colour cameras, and the same
+  conversion is the command `convert_raw_fits`.
+- Script Runner holds the script, its variables, the load and save of `.tss` files and the output
+  of the run.
 - Master bias or synthetic offset, master dark with optional optimisation, master flat and the
   cosmetic correction.
 - Star detection, the affine transform, quality weighting and frame selection.
@@ -68,6 +79,15 @@ The version follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Colour, tone and structure
 
+- Magenta Correction can be restricted to the stars with the star mask of the dialog.
+- Star Recomposition stretches the star layer with the colour method (independent, human or even
+  weighted luminance, saturation) and the blending (clip, rescale, RGB blend, global rescale) of
+  the dialog.
+- Align Channels registers other views on a reference view with the rotation, scale and detection
+  threshold of the dialog (the command `align_views`).
+- Continuum Subtraction runs the whole pipeline on the starry and starless pairs (the command
+  `continuum_pipeline`), and Star Analysis measures the stars with flux, half flux radius,
+  eccentricity and axes above a sigma threshold (the commands `star_stats` and `extract_stars`).
 - SPCC with the bundled spectral database, PCC against a catalogue, manual background
   neutralisation.
 - Histogram transformation, GHS, arc-sinh, auto stretch, curves on R/G/B and L*, saturation,
@@ -101,6 +121,8 @@ The version follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Catalogues and network
 
+- Plate Solving offers a native solver beside ASTAP: the stars of the frame are matched with the Gaia
+  stars of the field around the centre and the scale given, and the solution is written in the header.
 - SIMBAD, VizieR, Gaia DR3 and the HiPS sky surveys, with an on-disk cache of the tiles.
 - `cargo xtask data` fetches the pinned catalogues and the spectral database listed in `data.lock`
   and verifies their SHA-256.

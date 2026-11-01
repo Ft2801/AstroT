@@ -1934,6 +1934,12 @@ pub(crate) const TABLES: &[ParamTable] = &[
                 "Centre of the field to look for; 0 with a right ascension of 0 is a blind solve",
             ),
             f("radius", "Search Radius (deg):", 0.1, 180.0, 4.0, 0.5, 2, "Radius ASTAP looks around the given centre"),
+            Param {
+                key: "solver",
+                label: "Solver Engine:",
+                kind: ParamKind::Choice { options: &[("astap", "ASTAP"), ("native", "Native Solver")], default: "astap" },
+                tooltip: "ASTAP solves with its own star database; the native solver matches the stars with Gaia (needs the centre and the scale, and the network)",
+            },
             f(
                 "pixelscale",
                 "Pixel Scale (arcsec/px):",
@@ -2588,6 +2594,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
         params: &[
             f("amount", "Amount (Mod B):", 0.0, 1.0, 0.5, 0.05, 2, ""),
             f("threshold", "Luma Threshold:", 0.0, 1.0, 0.1, 0.01, 2, ""),
+            b("starmask", "Restrict to Stars (Star Mask)", false, "Only the stars are corrected; the luma threshold is not used"),
         ],
     },
     // TStar SaturationDialog: amount and BG factor sliders /100

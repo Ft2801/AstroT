@@ -1309,12 +1309,16 @@ impl AstroTApp {
     /// Range Selection and Color Mask groups shown only for their type, and the Preview
     /// Visualization group (stretch + size). Values bind to the window tool state.
     fn mask_dialog_controls_ui(&mut self, ui: &mut egui::Ui, id: u64, values: &mut Value) -> bool {
-        let t = PALETTE;
+        use crate::qt;
         let g = |v: &Value, k: &str, d: f64| v.get(k).and_then(Value::as_f64).unwrap_or(d);
         let b = |v: &Value, k: &str, d: bool| v.get(k).and_then(Value::as_bool).unwrap_or(d);
+        let set = |v: &mut Value, k: &str, x: Value| {
+            if let Some(m) = v.as_object_mut() {
+                m.insert(k.into(), x);
+            }
+        };
         let mut changed = false;
-
-        // Mask Type combo (the 14 entries of m_typeCombo, in the reference order).
+        // The 13 entries of the Mask Type combo, in their order.
         const TYPES: [(&str, &str); 13] = [
             ("Binary", "binary"),
             ("Range Selection", "range"),
@@ -1331,179 +1335,163 @@ impl AstroTApp {
             ("Color: Magenta", "magenta"),
         ];
         let cur_type = values.get("mask_type").and_then(Value::as_str).unwrap_or("binary").to_string();
-        let cur_label = TYPES.iter().find(|(_, id)| *id == cur_type).map(|(l, _)| *l).unwrap_or("Binary");
-        ui.horizontal(|ui| {
-            ui.label(self.tr("Mask Type:"));
-            egui::ComboBox::from_id_salt(format!("window.{id}.mask_type")).selected_text(self.tr(cur_label)).show_ui(ui, |ui| {
-                for (label, tid) in TYPES {
-                    if ui.selectable_label(cur_type == tid, self.tr(label)).clicked() {
-                        if let Some(m) = values.as_object_mut() {
-                            m.insert("mask_type".into(), Value::String(tid.into()));
-                        }
-                        changed = true;
-                    }
-                }
-            });
-        });
-        ui.add_space(2.0);
-
-        // Edge Blur slider (0..300 px, like m_blurSlider).
-        ui.horizontal(|ui| {
-            ui.label(self.tr("Edge Blur (px):"));
-            let mut blur = g(values, "blur", 0.0);
-            if ui.add(egui::Slider::new(&mut blur, 0.0..=300.0).integer().trailing_fill(true)).changed() {
-                if let Some(m) = values.as_object_mut() {
-                    m.insert("blur".into(), Value::from(blur));
-                }
+        // "Mask Type:" with its combo, then "Edge Blur (px):" with the slider from 0 to 300 and
+        // its value, all on one row.
+        qt::row(ui, |ui| {
+            qt::label(ui, "Mask Type:");
+            let options: Vec<(String, String)> = TYPES.iter().map(|(l, t)| ((*t).to_string(), self.tr(l).to_string())).collect();
+            let mut current = cur_type.clone();
+            if qt::combo(ui, ("mask.type", id), &mut current, &options, 150.0) {
+                set(values, "mask_type", Value::String(current));
                 changed = true;
             }
+            ui.add_space(12.0);
+            qt::label(ui, "Edge Blur (px):");
+            let mut blur = g(values, "blur", 0.0).round();
+            qt::right(ui, |ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(34.0, qt::ROW_H), egui::Sense::hover());
+                ui.painter().text(
+                    r.right_center(),
+                    egui::Align2::RIGHT_CENTER,
+                    format!("{}", blur as i64),
+                    egui::FontId::proportional(13.0),
+                    egui::Color32::WHITE,
+                );
+                if qt::slider(ui, &mut blur, 0.0, 300.0).changed() {
+                    set(values, "blur", Value::from(blur.round()));
+                    changed = true;
+                }
+            });
         });
-        ui.add_space(4.0);
-
-        // Range Selection group (visible only with type = range).
+        // Range Selection (shown with the Range Selection type): the three limits as sliders
+        // from 0 to 100 shown as hundredths, the internal blur from 0 to 200, and the four
+        // check boxes in the last column.
         if cur_type == "range" {
-            egui::Frame::new()
-                .stroke(egui::Stroke::new(1.0, t.status_text))
-                .corner_radius(egui::CornerRadius::same(4))
-                .inner_margin(egui::Margin::same(8))
-                .show(ui, |ui| {
-                    ui.label(RichText::new(self.tr("Range Selection")).strong().color(t.title_text));
-                    let mut link = b(values, "link", false);
-                    let mut lo_sl = (g(values, "lo", 0.0) * 100.0).round().clamp(0.0, 100.0);
-                    let mut up_sl = (g(values, "hi", 1.0) * 100.0).round().clamp(0.0, 100.0);
-                    let mut fz_sl = (g(values, "fuzz", 0.0) * 100.0).round().clamp(0.0, 100.0);
-                    let mut smooth = g(values, "smooth", 3.0).round().clamp(0.0, 200.0);
-                    let mut screen = b(values, "screen", false);
-                    let mut use_light = b(values, "uselight", true);
-                    let mut invrange = b(values, "invrange", false);
-                    let mut rebuild = false;
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{}:", self.tr("Lower Limit")));
-                        if ui.add(egui::Slider::new(&mut lo_sl, 0.0..=100.0).trailing_fill(true).show_value(false)).changed() {
-                            rebuild = true;
-                        }
-                        ui.label(format!("{:.2}", lo_sl / 100.0));
-                        if ui.checkbox(&mut link, self.tr("Link Limits")).changed() {
-                            rebuild = true;
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{}:", self.tr("Upper Limit")));
-                        if ui.add(egui::Slider::new(&mut up_sl, 0.0..=100.0).trailing_fill(true).show_value(false)).changed() {
-                            rebuild = true;
-                        }
-                        ui.label(format!("{:.2}", up_sl / 100.0));
-                        if ui.checkbox(&mut screen, self.tr("Screening")).changed() {
-                            rebuild = true;
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{}:", self.tr("Fuzziness")));
-                        if ui.add(egui::Slider::new(&mut fz_sl, 0.0..=100.0).trailing_fill(true).show_value(false)).changed() {
-                            rebuild = true;
-                        }
-                        ui.label(format!("{:.2}", fz_sl / 100.0));
-                        if ui.checkbox(&mut use_light, self.tr("Use Lightness")).changed() {
-                            rebuild = true;
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{}:", self.tr("Internal Blur:")));
-                        if ui.add(egui::Slider::new(&mut smooth, 0.0..=200.0).trailing_fill(true).show_value(false)).changed() {
-                            rebuild = true;
-                        }
-                        ui.label(format!("{} px", smooth as i64));
-                        if ui.checkbox(&mut invrange, self.tr("Invert Range")).changed() {
-                            rebuild = true;
-                        }
-                    });
-                    if link {
-                        up_sl = lo_sl;
-                    }
-                    if rebuild {
-                        if let Some(m) = values.as_object_mut() {
-                            m.insert("lo".into(), Value::from(lo_sl / 100.0));
-                            m.insert("hi".into(), Value::from(up_sl / 100.0));
-                            m.insert("fuzz".into(), Value::from(fz_sl / 100.0));
-                            m.insert("smooth".into(), Value::from(smooth));
-                            m.insert("screen".into(), Value::from(screen));
-                            m.insert("uselight".into(), Value::from(use_light));
-                            m.insert("invrange".into(), Value::from(invrange));
-                            m.insert("link".into(), Value::from(link));
-                        }
-                        changed = true;
-                    }
-                });
-            ui.add_space(4.0);
-        }
-
-        // Color Mask group (visible only for the eight Color: * types).
-        if cur_type.starts_with("Color: ")
-            || ["red", "orange", "yellow", "green", "cyan", "blue", "violet", "magenta"].contains(&cur_type.as_str())
-        {
-            egui::Frame::new()
-                .stroke(egui::Stroke::new(1.0, t.status_text))
-                .corner_radius(egui::CornerRadius::same(4))
-                .inner_margin(egui::Margin::same(8))
-                .show(ui, |ui| {
-                    ui.label(RichText::new(self.tr("Color Mask")).strong().color(t.title_text));
-                    ui.horizontal(|ui| {
-                        ui.label(self.tr("Fuzziness (deg):"));
-                        let mut fuzz = g(values, "colorfuzz", 0.0).round().clamp(0.0, 60.0);
-                        if ui.add(egui::Slider::new(&mut fuzz, 0.0..=60.0).trailing_fill(true).show_value(false)).changed() {
-                            if let Some(m) = values.as_object_mut() {
-                                m.insert("colorfuzz".into(), Value::from(fuzz));
-                            }
-                            changed = true;
-                        }
-                        ui.label(format!("{} deg", fuzz as i64));
-                    });
-                });
-            ui.add_space(4.0);
-        }
-
-        // Preview Visualization group (stretch + size).
-        egui::Frame::new()
-            .stroke(egui::Stroke::new(1.0, t.status_text))
-            .corner_radius(egui::CornerRadius::same(4))
-            .inner_margin(egui::Margin::same(8))
-            .show(ui, |ui| {
-                ui.label(RichText::new(self.tr("Preview Visualization")).strong().color(t.title_text));
-                ui.horizontal(|ui| {
-                    ui.label(self.tr("Stretch:"));
-                    const STRETCHES: [&str; 6] = ["Linear", "Auto Stretch", "Histogram", "ArcSinh", "Sqrt", "Log"];
-                    let mut sidx = values.get("stretch").and_then(Value::as_u64).unwrap_or(0) as usize;
-                    egui::ComboBox::from_id_salt(format!("window.{id}.mask_stretch"))
-                        .selected_text(self.tr(STRETCHES[sidx.min(5)]))
-                        .show_ui(ui, |ui| {
-                            for (i, label) in STRETCHES.iter().enumerate() {
-                                if ui.selectable_label(sidx == i, self.tr(label)).clicked() {
-                                    sidx = i;
-                                    if let Some(m) = values.as_object_mut() {
-                                        m.insert("stretch".into(), Value::from(i as u64));
+            qt::group(ui, self.tr("Range Selection"), |ui| {
+                let mut link = b(values, "link", false);
+                let mut lo = (g(values, "lo", 0.0) * 100.0).round().clamp(0.0, 100.0);
+                let mut up = (g(values, "hi", 1.0) * 100.0).round().clamp(0.0, 100.0);
+                let mut fz = (g(values, "fuzz", 0.0) * 100.0).round().clamp(0.0, 100.0);
+                let mut smooth = g(values, "smooth", 3.0).round().clamp(0.0, 200.0);
+                let mut screen = b(values, "screen", false);
+                let mut use_light = b(values, "uselight", true);
+                let mut invrange = b(values, "invrange", false);
+                let mut rebuild = false;
+                let names = ["Lower Limit:", "Upper Limit:", "Fuzziness:", "Internal Blur:"];
+                let lw = crate::tstar_dialogs::Form::form_width(ui, &names);
+                for (i, name) in names.iter().enumerate() {
+                    qt::row(ui, |ui| {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(lw, qt::ROW_H), egui::Sense::hover());
+                        ui.painter().text(
+                            r.left_center(),
+                            egui::Align2::LEFT_CENTER,
+                            self.tr(name),
+                            egui::FontId::proportional(13.0),
+                            egui::Color32::WHITE,
+                        );
+                        qt::right(ui, |ui| {
+                            let (flag, label): (&mut bool, &str) = match i {
+                                0 => (&mut link, "Link Limits"),
+                                1 => (&mut screen, "Screening"),
+                                2 => (&mut use_light, "Use Lightness"),
+                                _ => (&mut invrange, "Invert Range"),
+                            };
+                            let (cw, shown) = match i {
+                                0 => (112.0, format!("{:.2}", lo / 100.0)),
+                                1 => (112.0, format!("{:.2}", up / 100.0)),
+                                2 => (110.0, format!("{:.2}", fz / 100.0)),
+                                _ => (112.0, format!("{} px", smooth as i64)),
+                            };
+                            let (rc, _) = ui.allocate_exact_size(egui::vec2(cw, qt::ROW_H), egui::Sense::hover());
+                            ui.scope_builder(
+                                egui::UiBuilder::new().max_rect(rc).layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                |ui| {
+                                    if qt::check(ui, flag, self.tr(label)).changed() {
+                                        rebuild = true;
                                     }
-                                    changed = true;
-                                }
+                                },
+                            );
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(44.0, qt::ROW_H), egui::Sense::hover());
+                            ui.painter().text(
+                                r.left_center(),
+                                egui::Align2::LEFT_CENTER,
+                                shown,
+                                egui::FontId::proportional(13.0),
+                                egui::Color32::WHITE,
+                            );
+                            let (value, max) = match i {
+                                0 => (&mut lo, 100.0),
+                                1 => (&mut up, 100.0),
+                                2 => (&mut fz, 100.0),
+                                _ => (&mut smooth, 200.0),
+                            };
+                            if qt::slider(ui, value, 0.0, max).changed() {
+                                rebuild = true;
                             }
                         });
-                    ui.separator();
-                    ui.label(self.tr("Size:"));
-                    const SIZES: [&str; 2] = ["512px", "1024px"];
-                    let mut zidx = values.get("psz").and_then(Value::as_u64).unwrap_or(1) as usize;
-                    egui::ComboBox::from_id_salt(format!("window.{id}.mask_sz")).selected_text(SIZES[zidx.min(1)]).show_ui(ui, |ui| {
-                        for (i, label) in SIZES.iter().enumerate() {
-                            if ui.selectable_label(zidx == i, *label).clicked() {
-                                zidx = i;
-                                if let Some(m) = values.as_object_mut() {
-                                    m.insert("psz".into(), Value::from(i as u64));
-                                }
-                                changed = true;
-                            }
+                    });
+                }
+                if link {
+                    up = lo;
+                }
+                if rebuild {
+                    set(values, "lo", Value::from(lo / 100.0));
+                    set(values, "hi", Value::from(up / 100.0));
+                    set(values, "fuzz", Value::from(fz / 100.0));
+                    set(values, "smooth", Value::from(smooth));
+                    set(values, "screen", Value::from(screen));
+                    set(values, "uselight", Value::from(use_light));
+                    set(values, "invrange", Value::from(invrange));
+                    set(values, "link", Value::from(link));
+                    changed = true;
+                }
+            });
+        }
+        // Color Mask (the eight colour types): the fuzziness in degrees from 0 to 60.
+        if ["red", "orange", "yellow", "green", "cyan", "blue", "violet", "magenta"].contains(&cur_type.as_str()) {
+            qt::group(ui, self.tr("Color Mask"), |ui| {
+                qt::row(ui, |ui| {
+                    qt::label(ui, "Fuzziness (deg):");
+                    let mut fuzz = g(values, "colorfuzz", 0.0).round().clamp(0.0, 60.0);
+                    qt::right(ui, |ui| {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(52.0, qt::ROW_H), egui::Sense::hover());
+                        ui.painter().text(
+                            r.left_center(),
+                            egui::Align2::LEFT_CENTER,
+                            format!("{} deg", fuzz as i64),
+                            egui::FontId::proportional(13.0),
+                            egui::Color32::WHITE,
+                        );
+                        if qt::slider(ui, &mut fuzz, 0.0, 60.0).changed() {
+                            set(values, "colorfuzz", Value::from(fuzz));
+                            changed = true;
                         }
                     });
                 });
             });
-        ui.add_space(4.0);
+        }
+        // Preview Visualization: the stretch of the preview and its size.
+        qt::group(ui, self.tr("Preview Visualization"), |ui| {
+            qt::row(ui, |ui| {
+                qt::label(ui, "Stretch:");
+                const STRETCHES: [&str; 6] = ["Linear", "Auto Stretch", "Histogram", "ArcSinh", "Sqrt", "Log"];
+                let options: Vec<(String, String)> =
+                    STRETCHES.iter().enumerate().map(|(i, l)| (i.to_string(), self.tr(l).to_string())).collect();
+                let mut cur = values.get("stretch").and_then(Value::as_u64).unwrap_or(0).min(5).to_string();
+                if qt::combo(ui, ("mask.stretch", id), &mut cur, &options, 150.0) {
+                    set(values, "stretch", Value::from(cur.parse::<u64>().unwrap_or(0)));
+                    changed = true;
+                }
+                ui.add_space(12.0);
+                qt::label(ui, "Size:");
+                let sizes = [("0".to_string(), "512px".to_string()), ("1".to_string(), "1024px".to_string())];
+                let mut cur = values.get("psz").and_then(Value::as_u64).unwrap_or(1).min(1).to_string();
+                if qt::combo(ui, ("mask.size", id), &mut cur, &sizes, 100.0) {
+                    set(values, "psz", Value::from(cur.parse::<u64>().unwrap_or(1)));
+                    changed = true;
+                }
+            });
+        });
         changed
     }
 
@@ -3526,6 +3514,27 @@ impl AstroTApp {
                     Err(e) => self.js_push(crate::jsconsole::LineKind::Err, format!("Failed to open script: {}\n{}", pb.display(), e)),
                 }
             }
+            BrowserMode::JsSave if self.state.script_runner_save.is_some() => {
+                let window = self.state.script_runner_save.take().unwrap_or_default();
+                let mut p2 = std::path::PathBuf::from(&path);
+                if p2.extension().is_none() {
+                    p2.set_extension("tss");
+                }
+                let text = match self.state.window(window).map(|w| &w.kind) {
+                    Some(WindowKind::ScriptRunner(f)) => f.text.clone(),
+                    _ => String::new(),
+                };
+                match std::fs::write(&p2, text.as_bytes()) {
+                    Ok(()) => {
+                        if let Some(w) = self.state.window_mut(window)
+                            && let WindowKind::ScriptRunner(f) = &mut w.kind
+                        {
+                            f.file = p2.file_name().map(|n| n.to_string_lossy().into_owned());
+                        }
+                    }
+                    Err(e) => self.session.log(LogLevel::Error, format!("Failed to save script: {}: {e}", p2.display())),
+                }
+            }
             BrowserMode::JsSave => {
                 let mut p2 = std::path::PathBuf::from(&path);
                 if p2.extension().is_none() {
@@ -3717,7 +3726,7 @@ impl AstroTApp {
             ui.columns(2, |cols| {
                 // -------------------------------------------------------- left column
                 let ui = &mut cols[0];
-                ui.label(RichText::new(self.tr("General")).strong().color(t.title_text));
+                crate::qt::group(ui, self.tr("General"), |ui| {
                 egui::Grid::new(("settings.general", id)).num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
                     ui.label(self.tr("Language:"));
                     let lang_items: Vec<(&str, &str)> = crate::l10n::Lang::ALL.iter().map(|(tag, _)| (*tag, *tag)).collect();
@@ -3746,8 +3755,9 @@ impl AstroTApp {
                     });
                     ui.end_row();
                 });
+                });
                 ui.add_space(4.0);
-                ui.label(RichText::new(self.tr("Display")).strong().color(t.title_text));
+                crate::qt::group(ui, self.tr("Display"), |ui| {
                 egui::Grid::new(("settings.display", id)).num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
                     ui.label(self.tr("Default Display Stretch:"));
                     let mode_label = match d.default_stretch {
@@ -3772,8 +3782,9 @@ impl AstroTApp {
                     let _ = mag;
                     ui.end_row();
                 });
+                });
                 ui.add_space(4.0);
-                ui.label(RichText::new(self.tr("Paths and Integrations")).strong().color(t.title_text));
+                crate::qt::group(ui, self.tr("Paths and Integrations"), |ui| {
                 egui::Grid::new(("settings.paths", id)).num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
                     for (label, field, want_dir) in [
                         (self.tr("GraXpert Executable:").to_string(), "graxpert_path", false),
@@ -3794,6 +3805,10 @@ impl AstroTApp {
                             ui.add_sized([170.0, 18.0], egui::TextEdit::singleline(value));
                             ui.label(path_mark(value, want_dir))
                                 .on_hover_text("Type a full path, or paste it: green means the path exists on disk.");
+                            if ui.button("Browse...").clicked() {
+                                let key = format!("settings_{field}{}", if want_dir { "_dir" } else { "" });
+                                self.pending.push(Pending::PickToolFile { window: id, key });
+                            }
                         });
                         ui.end_row();
                     }
@@ -3801,26 +3816,10 @@ impl AstroTApp {
                     ui.add_sized([190.0, 18.0], egui::TextEdit::singleline(&mut d.astap_extra_args));
                     ui.end_row();
                 });
+                });
 
-                // -------------------------------------------------------- right column
-                let ui = &mut cols[1];
-                ui.label(RichText::new(self.tr("Updates")).strong().color(t.title_text));
-                ui.checkbox(&mut d.check_updates, self.tr("Check for updates on startup"));
-                ui.checkbox(&mut d.show_welcome, self.tr("Show welcome screen"));
-                // The reference only checks at start-up; the button opens the update window on
-                // demand, which is the same command the console runs (`check_updates`).
-                ui.horizontal(|ui| {
-                    if ui.button(self.tr("Check for updates now")).clicked() {
-                        check_now = true;
-                    }
-                });
                 ui.add_space(4.0);
-                ui.label(RichText::new(self.tr("Cosmic Clarity Models")).strong().color(t.title_text));
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(self.tr("Model directory (Cosmic Clarity/RCastro):")).small().color(t.status_text));
-                    ui.add_sized([140.0, 18.0], egui::TextEdit::singleline(&mut d.model_dir));
-                    ui.label(path_mark(&d.model_dir, true));
-                });
+                crate::qt::group(ui, self.tr("Cosmic Clarity Models"), |ui| {
                 // TStar SettingsDialog `m_lblModelsStatus`: the sentinel of the AI4 archive
                 // tells whether the models are installed in the effective directory.
                 {
@@ -3845,9 +3844,24 @@ impl AstroTApp {
                 if ui.button(self.tr("Download Latest Cosmic Clarity Models")).clicked() {
                     self.pending.push(Pending::ExecLine("download_models".into()));
                 }
+                });
+
+                // -------------------------------------------------------- right column
+                let ui = &mut cols[1];
+                crate::qt::group(ui, self.tr("Updates"), |ui| {
+                ui.checkbox(&mut d.check_updates, self.tr("Check for updates on startup"));
+                ui.checkbox(&mut d.show_welcome, self.tr("Show welcome screen"));
+                // The reference only checks at start-up; the button opens the update window on
+                // demand, which is the same command the console runs (`check_updates`).
+                ui.horizontal(|ui| {
+                    if ui.button(self.tr("Check for updates now")).clicked() {
+                        check_now = true;
+                    }
+                });
+                });
                 ui.add_space(4.0);
                 // TStar SettingsDialog: ASTAP Star Database group with its own downloader.
-                ui.label(RichText::new(self.tr("ASTAP Star Database")).strong().color(t.title_text));
+                crate::qt::group(ui, self.tr("ASTAP Star Database"), |ui| {
                 {
                     let installed = !d.astap_database.trim().is_empty() && std::path::Path::new(d.astap_database.trim()).is_dir();
                     let status_text = if installed { "ASTAP database folder set." } else { "No manual ASTAP database folder set; the bundled binary uses its own copy." };
@@ -3856,93 +3870,35 @@ impl AstroTApp {
                 if ui.button(self.tr("Download ASTAP D50 Star Database")).clicked() {
                     self.pending.push(Pending::ExecLine("download_astap".into()));
                 }
+                });
                 ui.add_space(4.0);
-                // `rcastro.py`: executable, engine, per-product license panels and the
-                // management buttons of the TL dialog, here instead of in the tabbed window.
-                ui.label(RichText::new("External Tools").strong().color(t.title_text));
-                egui::Grid::new(("settings.rcastro", id)).num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
-                    ui.label("RC-Astro Executable:");
-                    ui.horizontal(|ui| {
-                        ui.add_sized([170.0, 18.0], egui::TextEdit::singleline(&mut d.rcastro_exe));
-                        ui.label(path_mark(&d.rcastro_exe, false));
-                    });
-                    ui.end_row();
-                    ui.label("Compute Device:");
-                    egui::ComboBox::from_id_salt(("settings.rcengine", id)).selected_text(d.rcastro_engine.clone()).show_ui(ui, |ui| {
-                        for v in ["auto", "gpu", "cpu", "gpu0", "gpu1"] {
-                            ui.selectable_label(d.rcastro_engine == v, v).clicked().then(|| d.rcastro_engine = v.to_string());
+                ui.add_space(4.0);
+                crate::qt::group(ui, self.tr("Stacking defaults"), |ui| {
+                egui::Grid::new(("settings.stacking", id)).num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
+                    ui.label(self.tr("Rejection:"));
+                    egui::ComboBox::from_id_salt(("settings.rej", id)).selected_text(d.stack_rejection.clone()).show_ui(ui, |ui| {
+                        for v in ["sigma", "winsorized", "mad", "percentile", "none"] {
+                            ui.selectable_label(d.stack_rejection == v, v).clicked().then(|| d.stack_rejection = v.to_string());
                         }
                     });
                     ui.end_row();
-                    for (product, label) in [("bxt", "BlurXTerminator"), ("sxt", "StarXTerminator"), ("nxt", "NoiseXTerminator")] {
-                        ui.label(format!("{label} email/key:"));
-                        ui.horizontal(|ui| {
-                            let (email, key) = match product {
-                                "bxt" => (&mut d.rcastro_bxt_email, &mut d.rcastro_bxt_key),
-                                "sxt" => (&mut d.rcastro_sxt_email, &mut d.rcastro_sxt_key),
-                                _ => (&mut d.rcastro_nxt_email, &mut d.rcastro_nxt_key),
-                            };
-                            ui.add_sized([120.0, 18.0], egui::TextEdit::singleline(email).hint_text("license@example.com"));
-                            ui.add_sized([120.0, 18.0], egui::TextEdit::singleline(key).password(true).hint_text("XXXX-XXXX-XXXX-XXXX"));
-                        });
-                        ui.end_row();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    for (product, label) in [("bxt", "BlurXTerminator"), ("sxt", "StarXTerminator"), ("nxt", "NoiseXTerminator")] {
-                        if ui.button(format!("Activate {label}")).clicked() {
-                            let (email, key) = match product {
-                                "bxt" => (d.rcastro_bxt_email.trim().to_string(), d.rcastro_bxt_key.trim().to_string()),
-                                "sxt" => (d.rcastro_sxt_email.trim().to_string(), d.rcastro_sxt_key.trim().to_string()),
-                                _ => (d.rcastro_nxt_email.trim().to_string(), d.rcastro_nxt_key.trim().to_string()),
-                            };
-                            if email.is_empty() || key.is_empty() {
-                                self.session.log(LogLevel::Warning, format!("Enter the {label} email and license key first, then Apply the settings (OK) so the engine can see them."));
-                            } else if d.rcastro_exe.trim().is_empty() {
-                                self.session.log(LogLevel::Warning, "Set the RC-Astro executable path first.".to_string());
-                            } else {
-                                // Make the fresh draft values visible to the engine right now
-                                // (the same writes OK performs), then run the activation.
-                                self.session.engine.prefs.insert("rcastro.exe_path".into(), d.rcastro_exe.trim().to_string());
-                                self.pending.push(Pending::ExecLine(format!("rcastro -email={email} -key={key} -product={product}")));
-                            }
+                    ui.label(self.tr("Normalisation:"));
+                    egui::ComboBox::from_id_salt(("settings.norm", id)).selected_text(d.stack_norm.clone()).show_ui(ui, |ui| {
+                        for v in ["additive", "additive+scaling", "multiplicative", "multiplicative+scaling", "none"] {
+                            ui.selectable_label(d.stack_norm == v, v).clicked().then(|| d.stack_norm = v.to_string());
                         }
-                    }
+                    });
+                    ui.end_row();
+                    ui.label(self.tr("Drizzle scale:"));
+                    ui.add(egui::DragValue::new(&mut d.drizzle_scale).range(0.5..=4.0).speed(0.1));
+                    ui.end_row();
+                    ui.label(self.tr("Stack % best frames:"));
+                    ui.add(egui::DragValue::new(&mut d.planet_stack_percent).range(1..=100));
+                    ui.end_row();
                 });
-                ui.horizontal(|ui| {
-                    for (product, label) in [("bxt", "BlurXTerminator"), ("sxt", "StarXTerminator"), ("nxt", "NoiseXTerminator")] {
-                        if ui.button(format!("Check {label} Status")).clicked() {
-                            self.session.engine.prefs.insert("rcastro.exe_path".into(), d.rcastro_exe.trim().to_string());
-                            self.pending.push(Pending::ExecLine(format!("rcastro -status -product={product}")));
-                        }
-                    }
                 });
-                ui.horizontal(|ui| {
-                    if ui.button("Download All Models").clicked() {
-                        self.session.engine.prefs.insert("rcastro.exe_path".into(), d.rcastro_exe.trim().to_string());
-                        self.pending.push(Pending::ExecLine("rcastro -download_models".into()));
-                    }
-                    if ui.button("Upgrade RC-Astro CLI").clicked() {
-                        self.session.engine.prefs.insert("rcastro.exe_path".into(), d.rcastro_exe.trim().to_string());
-                        self.pending.push(Pending::ExecLine("rcastro -upgrade".into()));
-                    }
-                    if ui.button("List Devices").clicked() {
-                        self.session.engine.prefs.insert("rcastro.exe_path".into(), d.rcastro_exe.trim().to_string());
-                        self.pending.push(Pending::ExecLine("rcastro -list_devices".into()));
-                    }
-                    if ui.button("Probe Version").clicked() {
-                        self.session.engine.prefs.insert("rcastro.exe_path".into(), d.rcastro_exe.trim().to_string());
-                        self.pending.push(Pending::ExecLine("rcastro -probe".into()));
-                    }
-                });
-                // TStar RARDialog \"Download Latest Model (GitHub)\": the aberration model. The
-                // RAR tool dialog of the reference carries this button; here it lives with the
-                // other model managers.
-                if ui.button("Download Latest Aberration Model (GitHub)").clicked() {
-                    self.pending.push(Pending::ExecLine("download_rar".into()));
-                }
                 ui.add_space(4.0);
-                ui.label(RichText::new(self.tr("Engine")).strong().color(t.title_text));
+                crate::qt::group(ui, self.tr("Engine"), |ui| {
                 egui::Grid::new(("settings.engine", id)).num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
                     ui.label(self.tr("Worker threads (0 = all cores):"));
                     ui.add(egui::DragValue::new(&mut d.threads).range(0..=256));
@@ -3978,31 +3934,83 @@ impl AstroTApp {
                     });
                     ui.end_row();
                 });
-                ui.add_space(4.0);
-                ui.label(RichText::new(self.tr("Stacking defaults")).strong().color(t.title_text));
-                egui::Grid::new(("settings.stacking", id)).num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
-                    ui.label(self.tr("Rejection:"));
-                    egui::ComboBox::from_id_salt(("settings.rej", id)).selected_text(d.stack_rejection.clone()).show_ui(ui, |ui| {
-                        for v in ["sigma", "winsorized", "mad", "percentile", "none"] {
-                            ui.selectable_label(d.stack_rejection == v, v).clicked().then(|| d.stack_rejection = v.to_string());
-                        }
-                    });
-                    ui.end_row();
-                    ui.label(self.tr("Normalisation:"));
-                    egui::ComboBox::from_id_salt(("settings.norm", id)).selected_text(d.stack_norm.clone()).show_ui(ui, |ui| {
-                        for v in ["additive", "additive+scaling", "multiplicative", "multiplicative+scaling", "none"] {
-                            ui.selectable_label(d.stack_norm == v, v).clicked().then(|| d.stack_norm = v.to_string());
-                        }
-                    });
-                    ui.end_row();
-                    ui.label(self.tr("Drizzle scale:"));
-                    ui.add(egui::DragValue::new(&mut d.drizzle_scale).range(0.5..=4.0).speed(0.1));
-                    ui.end_row();
-                    ui.label(self.tr("Stack % best frames:"));
-                    ui.add(egui::DragValue::new(&mut d.planet_stack_percent).range(1..=100));
-                    ui.end_row();
                 });
             });
+        // `rcastro.py`: the executable, the licenses and the model managers of the RC-Astro tools,
+        // under both columns and by theme.
+        ui.add_space(4.0);
+        crate::qt::group(ui, "RC-Astro Command Line", |ui| {
+            let exe = d.rcastro_exe.trim().to_string();
+            let line = |app: &mut Self, text: String| {
+                app.session.engine.prefs.insert("rcastro.exe_path".into(), exe.clone());
+                app.pending.push(Pending::ExecLine(text));
+            };
+            egui::Grid::new(("settings.rcastro", id)).num_columns(6).spacing([8.0, 4.0]).show(ui, |ui| {
+                ui.label("Executable:");
+                ui.add_sized([420.0, 18.0], egui::TextEdit::singleline(&mut d.rcastro_exe));
+                ui.label(path_mark(&d.rcastro_exe, false));
+                if ui.button("Browse...").clicked() {
+                    self.pending.push(Pending::PickToolFile { window: id, key: "settings_rcastro_exe".into() });
+                }
+                ui.label("Compute Device:");
+                egui::ComboBox::from_id_salt(("settings.rcengine", id)).selected_text(d.rcastro_engine.clone()).show_ui(ui, |ui| {
+                    for v in ["auto", "gpu", "cpu", "gpu0", "gpu1"] {
+                        ui.selectable_label(d.rcastro_engine == v, v).clicked().then(|| d.rcastro_engine = v.to_string());
+                    }
+                });
+                ui.end_row();
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Download All Models").clicked() {
+                    line(self, "rcastro -download_models".into());
+                }
+                if ui.button("Upgrade RC-Astro CLI").clicked() {
+                    line(self, "rcastro -upgrade".into());
+                }
+                if ui.button("List Devices").clicked() {
+                    line(self, "rcastro -list_devices".into());
+                }
+                if ui.button("Probe Version").clicked() {
+                    line(self, "rcastro -probe".into());
+                }
+            });
+            ui.separator();
+            egui::Grid::new(("settings.rclicenses", id)).num_columns(5).spacing([8.0, 4.0]).show(ui, |ui| {
+                ui.label("");
+                ui.label("Email");
+                ui.label("License key");
+                ui.label("");
+                ui.label("");
+                ui.end_row();
+                for (product, label) in [("bxt", "BlurXTerminator"), ("sxt", "StarXTerminator"), ("nxt", "NoiseXTerminator")] {
+                    ui.label(label);
+                    let (email, key) = match product {
+                        "bxt" => (&mut d.rcastro_bxt_email, &mut d.rcastro_bxt_key),
+                        "sxt" => (&mut d.rcastro_sxt_email, &mut d.rcastro_sxt_key),
+                        _ => (&mut d.rcastro_nxt_email, &mut d.rcastro_nxt_key),
+                    };
+                    ui.add_sized([260.0, 18.0], egui::TextEdit::singleline(email).hint_text("license@example.com"));
+                    ui.add_sized([260.0, 18.0], egui::TextEdit::singleline(key).password(true).hint_text("XXXX-XXXX-XXXX-XXXX"));
+                    let (email, key) = (email.trim().to_string(), key.trim().to_string());
+                    if ui.button("Activate").clicked() {
+                        if email.is_empty() || key.is_empty() {
+                            self.session.log(
+                                LogLevel::Warning,
+                                format!("Enter the {label} email and license key first, then Apply the settings (OK) so the engine can see them."),
+                            );
+                        } else if exe.is_empty() {
+                            self.session.log(LogLevel::Warning, "Set the RC-Astro executable path first.".to_string());
+                        } else {
+                            line(self, format!("rcastro -email={email} -key={key} -product={product}"));
+                        }
+                    }
+                    if ui.button("Check Status").clicked() {
+                        line(self, format!("rcastro -status -product={product}"));
+                    }
+                    ui.end_row();
+                }
+            });
+        });
         });
 
         if check_now {
@@ -4036,7 +4044,7 @@ impl AstroTApp {
             return existing;
         }
         let id =
-            self.state.add_window(self.tr("Settings"), WindowKind::Settings { draft: Box::new(self.settings.clone()) }, [980.0, 620.0]);
+            self.state.add_window(self.tr("Settings"), WindowKind::Settings { draft: Box::new(self.settings.clone()) }, [980.0, 775.0]);
         self.state.activate(id);
         id
     }

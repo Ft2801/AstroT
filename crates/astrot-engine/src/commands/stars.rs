@@ -2065,7 +2065,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "star_stats",
             aliases: &[],
             usage: "star_stats [-sigma=5] [-minarea=5]",
-            summary: "TStar Star Analysis: the stars of the luminance by connected regions, with flux, HFR and axes",
+            summary: "AstroT Star Analysis: the stars of the luminance by connected regions, with flux, HFR and axes",
             origins: &[Application],
             needs_image: true,
             records_history: false,
