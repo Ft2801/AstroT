@@ -24,8 +24,8 @@ incorporated in it.
 */
 
 /* ═══════════════════════════════════════════════════════════════
-   VOID RUNNER — Enhanced Edition
-   game.js — Complete game logic
+   VOID RUNNER - Enhanced Edition
+   game.js - Complete game logic
    ═══════════════════════════════════════════════════════════════ */
 (function () {
   "use strict";
@@ -763,7 +763,7 @@ incorporated in it.
     const which = currentSpecial % specials.length;
 
     if (which === 0) {
-      // Nova burst — big explosion around ship
+      // Nova burst - big explosion around ship
       spawnShockwave(ship.x, ship.y, 180, C.cyan);
       spawnParticles(ship.x, ship.y, C.cyan, 50, 8);
       const range = 180;
@@ -787,7 +787,7 @@ incorporated in it.
       timeWarpTimer = 300;
       spawnFloatText(ship.x, ship.y - 50, "TIME WARP!", C.purple, 18);
     } else {
-      // EMP pulse — stuns enemies
+      // EMP pulse - stuns enemies
       empActive = true;
       empTimer = 200;
       spawnShockwave(ship.x, ship.y, 300, C.yellow);
@@ -950,7 +950,7 @@ incorporated in it.
       const maxSpd = d.speed + waveGlobal * 0.05;
 
       if (d.tier === 2) {
-        // Kamikaze — charge straight
+        // Kamikaze - charge straight
         d.vx += (dx / dist) * d.speed * 0.12;
         d.vy += (dy / dist) * d.speed * 0.12;
       } else if (dist > 180) {
@@ -1260,7 +1260,7 @@ incorporated in it.
     if (boss.flash > 0) boss.flash--;
     boss.rot += 0.015 * tw;
 
-    // Boss movement — orbit centre, lunge at player
+    // Boss movement - orbit centre, lunge at player
     boss.orbitAngle += 0.008 * tw;
     const orbitR = 180;
     const tx = W / 2 + Math.cos(boss.orbitAngle) * orbitR;
@@ -1789,10 +1789,10 @@ incorporated in it.
   /* ══ HUD ══════════════════════════════════════════════════════ */
   function updateHUD() {
     hudScore.textContent = score.toLocaleString();
-    hudWave.textContent = sector + " — " + waveInSector;
+    hudWave.textContent = sector + " - " + waveInSector;
     hudCredits.textContent = credits;
     hudCombo.textContent = "x" + combo;
-    missileCount.textContent = missiles + (getMissileMax() > 0 ? "/" + getMissileMax() : "—");
+    missileCount.textContent = missiles + (getMissileMax() > 0 ? "/" + getMissileMax() : "-");
     specialName.textContent = SPECIALS[currentSpecial % SPECIALS.length];
   }
   function updateBars() {
@@ -1835,7 +1835,7 @@ incorporated in it.
   function openShopBetweenWaves() {
     shopFromMenu = false;
     renderShop(true);
-    shopWaveInfo.textContent = "SECTOR " + sector + " — WAVE " + waveInSector + " COMPLETE";
+    shopWaveInfo.textContent = "SECTOR " + sector + " - WAVE " + waveInSector + " COMPLETE";
     showScreen("shop");
   }
 
@@ -1900,7 +1900,7 @@ incorporated in it.
       const failed = waveObjectives.failed;
       shopObjectives.innerHTML =
         `OBJECTIVE: <span class="${achieved ? "obj-done" : ""}">${waveObjectives.desc}</span><br>` +
-        `BONUS: <span class="col-yellow">${waveObjectives.bonus} CR</span> — ` +
+        `BONUS: <span class="col-yellow">${waveObjectives.bonus} CR</span> - ` +
         `<span class="${achieved ? "obj-done col-green" : "col-magenta"}">${achieved ? "ACHIEVED" : failed ? "FAILED" : "PENDING"}</span>`;
       if (achieved && !waveObjectives._paid) {
         waveObjectives._paid = true;
@@ -1989,7 +1989,7 @@ incorporated in it.
     const isBossWave = waveInSector === WAVES_PER_SECTOR;
 
     if (isBossWave) {
-      // Boss wave — show boss warning then announce
+      // Boss wave - show boss warning then announce
       bossTitle.textContent = BOSS_DEFS[Math.min(sector - 1, BOSS_DEFS.length - 1)].name;
       bossSub.textContent = BOSS_DEFS[Math.min(sector - 1, BOSS_DEFS.length - 1)].sub;
       showScreen("boss");
@@ -2018,7 +2018,7 @@ incorporated in it.
       });
     }
 
-    hudWave.textContent = sector + " — " + waveInSector;
+    hudWave.textContent = sector + " - " + waveInSector;
     updateHUD();
   }
 
@@ -2116,7 +2116,7 @@ incorporated in it.
     if (isNew) bestScore = score;
     winScore.textContent = score.toLocaleString();
     winBest.textContent = isNew ? "NEW RECORD" : "BEST: " + bestScore.toLocaleString();
-    winSub.textContent = "ALL SECTORS CLEARED — VOID RUNNER VICTORIOUS";
+    winSub.textContent = "ALL SECTORS CLEARED - VOID RUNNER VICTORIOUS";
     showScreen("win");
   }
 

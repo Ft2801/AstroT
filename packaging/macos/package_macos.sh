@@ -43,7 +43,17 @@ APP_NAME="AstroT"
 BUNDLE="packaging/stage/macos/${APP_NAME}.app"
 CONTENTS="${BUNDLE}/Contents"
 IDENTIFIER="io.github.ft2801.astrot"
-DMG_NAME="${APP_NAME}-${VERSION}-macos.dmg"
+# One disk image per architecture (Apple Silicon `arm64`, Intel `x86_64`), each with its own Python
+# runtime; two triples make one universal image instead.
+if [ "${#TRIPLES[@]}" -gt 1 ]; then
+    DMG_ARCH="universal"
+else
+    case "${TRIPLES[0]:-$(uname -m)}" in
+        aarch64* | arm64*) DMG_ARCH="arm64" ;;
+        *) DMG_ARCH="x86_64" ;;
+    esac
+fi
+DMG_NAME="${APP_NAME}-${VERSION}-macos-${DMG_ARCH}.dmg"
 
 echo "Building the ${APP_NAME} ${VERSION} application bundle"
 
@@ -51,14 +61,17 @@ python3 packaging/scripts/make_text_assets.py
 python3 packaging/scripts/make_assets.py
 
 binary_for() {
-    # The path of a release binary of one triple, or of the default release directory.
+    # The path of a binary of the dist profile (fat LTO, one code generation unit) of one triple,
+    # or of the default dist directory: no other profile is packaged.
     local triple="$1"
-    if [ -n "$triple" ] && [ -f "target/${triple}/release/astrot" ]; then
-        echo "target/${triple}/release/$2"
+    if [ -n "$triple" ] && [ -f "target/${triple}/dist/astrot" ]; then
+        echo "target/${triple}/dist/$2"
     else
-        echo "target/release/$2"
+        echo "target/dist/$2"
     fi
 }
+
+[ -d data/spcc-database ] || { echo "error: data/spcc-database is missing" >&2; exit 1; }
 
 rm -rf "packaging/stage/macos"
 mkdir -p "${CONTENTS}/MacOS" "${CONTENTS}/Resources/docs"

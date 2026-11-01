@@ -1,0 +1,512 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// Prominent Notice of Modification and Original Copyright
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from TStar
+// (https://github.com/Ft2801/TStar), a Professional Astrophotography
+// Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
+// under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
+// -----------------------------------------------------------------------------
+
+//! The manual of the Help & Tutorial window: one text, in a plain markup the window draws
+//! (`# `, `## ` and `### ` headings, `- ` bullets, `**bold**` and `` `code` `` spans).
+
+pub const MANUAL: &str = r#"# AstroT - Astrophotography Processing
+Welcome to AstroT! This guide covers all features and tools available in the application.
+## Getting Started
+AstroT supports FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, BMP and (when LibRaw support is available) major camera RAW formats such as CR2/CR3/NEF/ARW/DNG/ORF/RW2/RAF and others.
+- **Open Image:** Click Open or press Ctrl+O
+- **Save Image:** Click Save or press Ctrl+S
+- **Drag & Drop:** Drag files directly onto the workspace
+## Tool Search & Discovery
+Find and launch any tool quickly using the integrated Tool Search panel. Use arrow keys to navigate and Enter to launch.
+### Image Stats Widget
+Panel widget that computes and displays global pixel statistics, FWHM, roundness, and photometry for the active image.
+### Welcome Dialog
+Startup screen displaying a quick start guide and preliminary setup instructions for new users.
+## Workspace Projects
+Organize your astrophotography workflow using Workspace Projects. A project maintains a dedicated working directory where all associated images, calibration files, and processing results are stored.
+### Creating a New Project
+To create a new workspace project:
+- Open the Project menu and choose New Workspace Project...
+- Enter a project name and select a directory location
+- The project becomes active and sets its directory as the working location
+- All subsequent Open and Save operations default to the project directory
+### Opening an Existing Project
+To work with an existing project:
+- Open the Project menu, choose Open Workspace Project... and select the project file (.astrot_project.json)
+- Opening another project closes the current one and makes the new folder the working directory
+- The project's working directory automatically becomes the default location for file operations
+### Project Benefits
+- Isolation: Keep different imaging sessions completely separate
+- Organization: All related files (lights, darks, flats, processed results) in one place
+- Context: Scripts and processing operations maintain awareness of project-specific paths
+- Portability: Move entire projects to different machines with all relative paths intact
+### Working with Projects
+- Multiple Projects: Open only one project at a time; closing a project resets working directory to AppData
+- Project Info: View current project name and directory path in the window title and statusbar
+- Auto-save: Project state is automatically preserved between sessions
+- Closing Project: Use Project > Close Workspace Project to deactivate the current project
+### History Panel
+The History panel, located in the sidebar, shows the complete undo/redo stack for the currently active image window:
+- The topmost entry represents the original unmodified state of the image
+- Each subsequent entry corresponds to a processing operation that has been applied
+- The current state is displayed in bold so you can immediately locate your position in the history
+## Navigation Controls
+- **Zoom In/Out:** Mouse wheel or Ctrl + and Ctrl -
+- **Pan:** Click and drag to move around the image
+- **Fit to Window:** Press Ctrl+0
+- **1:1 Zoom:** Click the 1:1 button for 100% zoom
+- **Undo/Redo:** Ctrl+Z / Ctrl+Shift+Z
+### View Management
+- Open multiple image views in independent subwindows with preserved image aspect ratio
+- Tile views automatically (grid, horizontal, vertical) for side-by-side analysis
+- Collapse (shade) views to title bars and monitor them from the right-side preview panel
+- Optionally hide minimized/collapsed views from the workspace while keeping quick preview access
+- Use the magnifier (cursor-following loupe) for precise focus checks while navigating
+## Display Modes
+Use the dropdown menu in the toolbar to change visualization:
+- **Linear:** Raw pixel values without stretch
+- **Auto Stretch:** Automatic histogram stretch for best visibility
+- **Histogram:** Histogram equalization
+- **ArcSinh:** Non-linear stretch preserving star colors
+- **Square Root / Logarithmic:** Alternative stretches
+Tip: Toggle RGB Link to stretch channels independently or together.
+### 24-bit Display Stretch
+Enable in Settings for smoother gradients and reduced banding in auto-stretched previews. Uses high-precision floating-point calculations instead of 16-bit histogram binning.
+## Stretch Tools
+### Auto Stretch (Statistical)
+Automatically stretches the image based on statistical analysis. Ideal for quick previews.
+### GHS (Generalized Hyperbolic Stretch)
+Advanced stretch tool with full control:
+- **D (Stretch):** Controls stretch intensity (0-10)
+- **B (Intensity):** Local intensity adjustment (-5 to 15)
+- **SP (Symmetry Point):** Focus point for stretch (click on image to pick)
+- **LP/HP (Protection):** Protect shadows/highlights from clipping
+- **BP (Black Point):** Set black clipping level
+### Curves Transformation
+Adjust tonal curves for each RGB channel independently or together.
+### Histogram Transformation
+Manual histogram stretch with shadows, midtones, and highlights controls.
+### ArcSinh Stretch
+Specialized stretch that preserves star colors while increasing contrast.
+### Star Stretch
+Specialized tool to stretch stars while preserving their color and size:
+- **Stretch Amount:** Controls the non-linear expansion of stars.
+- **Color Boost:** Increases color saturation specifically for stars.
+- **SCNR:** Optional green noise removal during the stretch.
+## Color Management
+### Auto Background Extraction (ABE)
+Removes gradients and light pollution from your image:
+- Click to add sample points on the background
+- Adjust polynomial order for model complexity
+- Choose Subtract or Divide mode
+### Photometric Color Calibration (PCC)
+Calibrates colors using star catalog data:
+- Requires plate-solved image (WCS data)
+- Uses reference stars for accurate color calibration
+### Background Neutralization
+Neutralizes color casts in the background sky:
+- Select a region of pure background
+- The tool will balance RGB channels
+### PCC Distribution
+Visualizes the color distribution of stars after Photometric Color Calibration:
+- Shows Red/Green and Blue/Green scatter plots
+- Compares measured star colors (Image) vs expected colors (Catalog)
+- Useful for verifying calibration accuracy
+### SCNR (Selective Color Noise Reduction)
+Removes green color cast common in OSC/DSLR images.
+### SPCC (Spectrophotometric Color Calibration)
+Scientific color calibration based on spectral response curves and stellar photometry:
+- Uses spectral database data (filters, sensors, SED curves) for physically grounded calibration
+- Works with plate-solved images and measured star photometry
+- Supports model fitting and optional chromatic gradient correction
+### Saturation
+Adjust color saturation with protection for highlights and shadows.
+### Workspace Color Management
+AstroT includes workspace-level color management to keep display and processing behavior consistent across tools and sessions.
+### Catalog Background Extraction (CBE)
+Advanced background extraction using catalog reference images:
+- Downloads a reference image from online surveys (e.g., DSS2) based on the image's WCS coordinates
+- Analyzes the difference between your image and the reference to build a highly accurate gradient model
+- Requires a plate-solved image to accurately determine the sky region
+### Temperature / Tint
+Adjust the color balance of the image by shifting towards warm (red) or cool (blue) tones and balancing green/magenta tints. Useful for manual white balance correction.
+### Magenta Correction
+Specialized tool for removing magenta color casts commonly found in deep-sky astrophotography:
+- **Correction Strength:** Controls the intensity of magenta removal (0-100%)
+- **Preserve Details:** Maintains fine structures while removing color cast
+- **Channel Mode:** Choose between affecting all channels or specific color ranges
+- Ideal for correcting color casts caused by light pollution filters or atmospheric conditions
+- Works best when combined with Background Neutralization for optimal color balance
+### Selective Color Correction
+Adjust colors within a specific hue range without affecting other colors:
+- Select a color range using presets (Red, Green, Blue, etc.) or custom hue values
+- Adjust Cyan/Magenta/Yellow, RGB, Luminance, Saturation, and Contrast for the selected range
+- Use Smoothness to feather the selection edges
+## AI Processing
+### Cosmic Clarity
+AI-powered deconvolution and noise reduction:
+- Sharpens stars and details
+- Reduces noise without losing detail
+- Requires external Cosmic Clarity installation
+### GraXpert
+AI-based gradient removal:
+- Automatically detects and removes gradients
+- Includes dedicated Denoise operation for AI noise cleanup
+- More powerful than traditional ABE
+- Requires external GraXpert installation
+### StarNet++
+AI star removal for starless processing:
+- Creates a starless version of your image
+- Optionally creates a star-only mask
+- Requires external StarNet installation
+### Aberration Remover (RAR)
+Removes chromatic aberration and optical artifacts.
+## Image Pipeline
+AstroT includes a comprehensive pipeline for preprocessing and stacking astronomical images. Follow these steps in order: Conversion -> Calibration -> Registration -> Stacking.
+### Image Conversion
+Convert raw images to a standardized format before processing:
+- **RAW to FITS:** Converts camera RAW (CR2, NEF, ARW, etc.) to FITS format with metadata preservation
+- **Debayer:** Converts Bayer pattern (OSC/DSLR) images to full RGB color
+- **Format Normalization:** Ensures all input images are in the same format (FITS recommended for astrophotography)
+- **Batch Processing:** Convert multiple files at once
+- **Metadata Handling:** FITS keywords and image properties are automatically transferred to preserve EXIF data
+### Image Calibration
+Corrects light frames using master calibration images to remove instrumental signature and improve image quality:
+- **Master Bias:** Removes the electronic noise floor introduced by the camera sensor
+- **Master Dark:** Removes thermal noise that accumulates over exposure time
+- **Master Flat:** Corrects vignetting and uneven illumination across the field of view
+Calibration Workflow:
+- Create Master Frames: Average multiple bias/dark/flat exposures per filter
+- Load Light Frames: Select all science images to be calibrated
+- Apply Calibration: The Calibration Dialog applies masters in the correct order
+- Optional Normalization: Flat field normalization normalizes the flat frame before division
+- Output: Calibrated light frames ready for registration
+Tip: Create separate master frames for each filter (e.g., L, R, G, B, Ha, OIII, SII)
+### Image Registration
+Aligns a sequence of calibrated images to a common reference frame using star-based registration with sub-pixel accuracy:
+- **Star Detection:** Identifies bright stars in each image as reference points
+- **Transformation:** Computes translation, rotation, and optional scale corrections
+- **Sub-pixel Accuracy:** Aligns images with precision better than a single pixel for optimal stacking results
+- **Reference Frame:** First image in sequence used as reference (or manually selected)
+Registration Parameters:
+- **Star Threshold:** Adjust sensitivity for star detection (lower = more stars detected)
+- **Min Stars:** Minimum number of matching stars required for successful registration
+- **Max Rotation:** Maximum expected rotation angle between exposures
+Tip: Registration must be completed before stacking; misaligned frames will produce low-quality stacks
+### Image Stacking
+Combines registered images to reduce noise and increase signal-to-noise ratio (SNR). Different stacking modes offer various trade-offs between noise reduction and artifact rejection:
+- **Average:** Simple mean of all pixels. Fast but sensitive to outliers (cosmic rays, hot pixels).
+- **Median:** Middle value of sorted pixels. Excellent outlier rejection but slower than average.
+- **Kappa-Sigma:** Statistical clipping removes pixels beyond N standard deviations from the mean. Customizable rejection strength.
+- **Winsorized Sigma:** Similar to Kappa-Sigma but replaces outliers with clipped values instead of rejecting them completely.
+- **Iterative Sigma:** Applies Kappa-Sigma rejection multiple times for aggressive outlier removal.
+Advanced Stacking Options:
+- **Image Weighting:** Weight frames by quality (FWHM, star count, background) before combining
+- **Scaling:** Normalize brightness variations between frames
+- **Normalization Mode:** Fast normalization or K-Sigma-based normalization per frame
+- **Feathering:** Blend overlapping image edges smoothly to reduce seaming artifacts
+- **Percent Rejection:** Simple rejection of brightest/darkest N%% of pixels
+- **Fast Drizzle:** Accelerated drizzle integration mode for faster reconstruction when undersampled data benefits from drizzle.
+Stacking Workflow:
+- Load Registered Images: Select the aligned image sequence
+- Choose Stacking Mode: Select algorithm matching your needs and data quality
+- Configure Rejection: Set sigma levels or percentages based on frame count
+- Configure Weighting: Optionally weight by quality metrics
+- Configure Normalization: Select normalization method for frame scaling
+- Execute Stack: Combine and output final integrated image
+Tip: More frames allow aggressive rejection. With N=3 frames, use median. With N>10, can use Kappa-Sigma with ?=2.5
+### Output & Quality Assessment
+After stacking, the result is ready for post-processing:
+- Statistical Quality: Check SNR improvement from number of stacked frames
+- Visual Inspection: Inspect for comet trails, airplane tracks, or registration errors
+- Background Removal: Apply ABE or CBE to eliminate gradients
+- Color Correction: Calibrate colors using PCC or manual temperature adjustment
+- Stretching & Enhancement: Apply GHS, curves, or AI tools for final presentation
+## Channel Operations
+### Extract Channels
+Splits RGB image into separate R, G, B windows.
+### Combine Channels
+Combines separate channel images into one RGB image.
+### Linear Fit
+Equalizes the intensity of RGB channels by matching their medians. This is essential for achieving a neutral color balance before combining separate channels into a color image.
+### Star Recomposition
+Blends starless and star-only images with adjustable parameters.
+### Image Blending
+Advanced tool to blend two images (Base and Top) with various Photoshop-style blending modes and range masking:
+- **Supported Modes:** Normal, Multiply, Screen, Overlay, Add, Subtract, Difference, Soft Light, Hard Light.
+- **Range Masking:** Control the range of pixels from the top image that are applied using Low/High range and feathering.
+- **Channel Choice:** Select specific channels (R, G, B, or All) when blending a monochrome image onto a color one.
+### Debayer
+Converts RAW Bayer pattern images to full color.
+### Extract Luminance
+Extracts the luminance (brightness) channel from an RGB image into a separate grayscale window. Useful for processing the L channel independently before recombining.
+### Recombine Luminance
+Replaces the luminance channel of an RGB image with a processed version. Select the source luminance and target color image, then blend with adjustable intensity.
+### Remove Pedestal
+Automatically detects and subtracts the minimum pixel value (black floor) from the image. Essential before stretching to ensure true black levels.
+### Perfect Palette Picker
+Create stunning narrowband composites with full control:
+- Mix Ha, OIII, and SII channels with adjustable intensity
+- Choose from presets like SHO (Hubble), HOO, HSO, Foraxx, and more
+- Real-time preview of the color palette
+### Continuum Subtraction
+Enhances narrowband details by subtracting broadband continuum/star light:
+- Subtracts a scaled continuum image (or RGB channel) from narrowband data
+- Adjust Q-Factor to control subtraction strength
+- Reveals faint nebular structures hidden by stars
+### Align Channels
+Aligns multiple open images to a reference using star registration:
+- Ideal for aligning separate narrowband or RGB channel exposures
+- Supports translation, rotation, and scale correction
+### NB \u2192 RGB Stars
+Blends narrowband star channels with RGB star data:
+- Load Ha, OIII, and SII narrowband star channels
+- Optionally add OSC broadband star data
+- Adjust Ha:OIII ratio, star stretch, and color saturation
+### Narrowband Normalization
+Normalizes and balances narrowband channels for compositing:
+- Supports Ha/OIII/SII with multiple blend and lightness modes
+- Dynamic range compression with highlight recovery
+- Compatible with pure narrowband and mixed narrowband/OSC workflows
+### Multiscale Decomposition
+Decomposes the image into multiple wavelet layers for local editing:
+- Each layer represents structures at a specific spatial scale
+- Independently adjust gain, threshold, and noise reduction per layer
+- Preview individual layers or the final recomposed result
+- Export individual layers to new windows
+## Utilities
+### Plate Solving
+Identifies the exact sky coordinates of your image:
+- Adds WCS (World Coordinate System) metadata
+- Required for PCC and annotation tools
+- Supports ASTAP integration for professional solving and automatic database path handling
+- Can use bundled/local solver resources and catalog data for robust plate solutions
+### Pixel Math
+Apply mathematical expressions to images:
+- Combine images with formulas
+- Use variables like $T (target), $R, $G, $B
+### Star Analysis
+Analyzes star quality metrics (FWHM, roundness, etc.)
+### FITS Header Editor
+View and edit FITS header metadata.
+### Image Annotator
+Manual + automatic annotation system for scientific overlays and presentation exports:
+- Automatic catalogs: Messier, NGC, IC, LdN, Sh2, Stars, and Constellations
+- Optional WCS RA/Dec grid overlay with dynamic spacing
+- Manual drawing tools: circles, rectangles, arrows, and text labels
+- Undo/Redo editing workflow with persistent annotations across reopen
+- Use Save with Burn Annotations to imprint overlays into exported display images
+### CLAHE
+Contrast Limited Adaptive Histogram Equalization. Enhances local contrast in different regions of the image:
+- **Clip Limit:** Controls contrast amplification. Higher values increase contrast but may introduce noise.
+- **Grid Size:** Size of tiles for local processing. Smaller tiles increase local detail.
+### Wavescale HDR
+Multiscale HDR transformation to reveal details in both highlights and shadows:
+- Uses wavelet decomposition to process different structural scales
+- **Compression:** Controls dynamic range compression strength
+- **Scales:** Number of wavelet layers to process
+- **Mask Gamma:** Adjusts protection of bright areas
+### Aberration Inspector
+Displays a 3x3 grid of zoomed panels from the corners, edges, and center of your image. Useful for evaluating optical quality, coma, and field curvature across your frame.
+### Blink Comparator
+Overlay and compare two active views by alternating their display:
+- Select two views from the dropdown menus
+- Adjust blink rate (ms) and use Play/Pause to toggle the animation
+- Use zoom controls (+, -, Fit) and AutoStretch for better inspection
+### Correction Brush
+Interactive tool to remove artifacts and blemishes:
+- **Content-Aware:** Uses AI inpainting for seamless removal (slower but best quality)
+- **Standard:** Uses median sampling from surrounding areas (faster)
+### Rotate & Crop
+Crop and rotate the image with precision:
+- Draw a crop selection directly on the image
+- Set an aspect ratio constraint or crop freely
+- Rotate by any angle in degrees
+- Batch Crop: applies the same crop to all currently open images
+### Image Binning
+Reduce image dimensions by combining adjacent pixels:
+- Improves signal-to-noise ratio by coherent data aggregation
+- Supported binning factors: 1x1 (no binning), 2x2, 3x3
+- Useful for reducing file size while preserving essential data integrity
+- Ideal for preprocessing undersampled or noisy data
+### Image Upscale
+Enlarge images with selectable interpolation methods:
+- **Nearest Neighbor:** Fastest method, preserves sharp transitions, suitable for specific use cases
+- **Bilinear:** Good balance between speed and quality
+- **Bicubic:** Higher quality with smooth gradations (recommended for most astrophotography images)
+- **Lanczos4:** Highest quality interpolation, best for detailed astronomical data (slower)
+### Star Halo Removal
+Tool to detect and subtract halos around bright stars, improving image clarity and preventing halo overlaps.
+### Morphology
+Applies morphological operations (Erosion, Dilation, Opening, Closing) to modify the shape and size of structures in the image, such as stars. Useful for star reduction or enhancing fine details.
+### RAW to FITS Converter
+Batch converts camera RAW files to FITS format:
+- Supports all major RAW formats (Canon, Nikon, Sony, etc.)
+- Preserves capture metadata in FITS headers
+### WCS Mosaic Builder
+Assembles multiple plate-solved images into a single seamless mosaic:
+- Select two or more open images - all must carry valid WCS astrometric solutions
+- Choose a reference anchor image that defines the output projection plane and pixel scale
+- Set the feathering distance (pixels) to control the width of the blending transition between panels
+## Masks
+Create and apply masks for selective processing:
+- **Create Mask:** Generate masks using Binary, Range Selection, Lightness, Chrominance, Star Mask, and Color-based workflows
+- **Apply Mask:** Load and apply existing mask
+- **Invert Mask:** Invert mask selection
+- **Range Selection:** Control lower/upper limits, fuzziness, linked limits, inversion, and screening options
+- **Color Range:** Target Red/Orange/Yellow/Green/Cyan/Blue/Violet/Magenta with hue fuzziness
+- **Show Overlay:** Toggle mask visualization
+## Main Toolbar & View Controls
+- **Display Modes:** Linear, Auto Stretch, Histogram, ArcSinh, Square Root, and Logarithmic
+- **Channel View:** Switch display between RGB, R, G, and B channels
+- **RGB Link:** Toggle linked/unlinked channel stretching in preview
+- **AutoStretch Target:** Quick target-median presets for display stretch behavior
+- **Burn Display:** Permanently apply current display transform to image data
+- **Invert Colors:** Diagnostic inverted display toggle
+- **False Color:** False-color visualization for tonal/structural inspection
+- **Link Views:** Synchronize zoom/pan across multiple image windows
+- **View Tiling:** Smart grid, vertical, and horizontal tiling modes
+- **Magnifier Loupe:** Cursor-following magnifier for precise local inspection
+## Effects
+### AstroSpike
+Adds artificial diffraction spikes to bright stars for aesthetic effect.
+### RAW Editor
+Lightroom-style RAW editor for fast global light/color adjustments:
+- Exposure, contrast, highlights, shadows, whites, and blacks controls
+- White balance and color controls integrated with the AstroT workflow
+## Scripting & Automation
+AstroT supports scripting for automating processing workflows:
+### Scripts
+Browse and execute built-in processing scripts:
+- Pre-built workflows for common astrophotography tasks
+- Preview script content before executing
+- Double-click to run a script on the active image
+### Script Runner
+Write and run custom AstroT scripts (.tss):
+- Define named variables to parameterize script execution
+- Automate complex multi-step image processing workflows
+## Keyboard Shortcuts
+- Ctrl+O | Open file
+- Ctrl+S | Save file
+- Ctrl+Z | Undo
+- Ctrl+Shift+Z | Redo
+- Ctrl+0 | Fit to window
+- Ctrl + | Zoom in
+- Ctrl - | Zoom out
+## Tips & Best Practices
+- Always work on a copy of your original data
+- Use Undo frequently - every operation is reversible
+- For best results, stretch AFTER background removal
+- Enable RGB Link for color images to maintain color balance
+- Check the Console panel for processing messages
+## Appendix: Scripting Commands Reference
+AstroT scripts (.tss) use a simple command-based syntax. Parameters in [brackets] are optional.
+### File & Directory
+- `cd <path>`: Change working directory
+- `load <filename>`: Load an image into the script context
+- `save <filename> [--32b|--16b]`: Save current image (default 32-bit float)
+- `close`: Close the current image
+### Stacking & Sequencing
+- `stack <prefix> [method] [rejection] [sigma] [--out=...]`: Stack a sequence
+- `calibrate <prefix> [--bias=...] [--dark=...] [--flat=...]`: Calibrate sequence
+- `register <prefix> [--drizzle] [--norotation]`: Align images in sequence
+- `autostack <project_path>`: Run full automated pipeline
+### Preprocessing & Recovery
+- `debayer [--pattern=...] [--algo=...]`: Debayer current image or sequence
+- `background [--degree=...]`: Remove gradients (ABE)
+- `starnet [--nostarmask] [--stride=...]`: Run StarNet++ star removal
+- `rgbcomp <r> <g> <b> [-out=...]`: Create RGB from mono channels
+### Image math & Geometry
+- `pm <expression>`: Execute PixelMath formula
+- `rotate <angle>` | `resample <factor>`: Geometric transformations
+- `crop [x y w h]`: Crop image to box or selection
+- `fmul <val>` | `offset <val>` | `neg`: Basic pixel math
+AstroT (C) 2026 Fabio Tempera |"#;
+
+/// Draws the manual: headings, bullets and paragraphs, with the bold and code spans of the markup.
+pub fn render(ui: &mut egui::Ui) {
+    use crate::theme::PALETTE;
+    for line in MANUAL.lines() {
+        let (text, size, color, bullet) = if let Some(t) = line.strip_prefix("### ") {
+            (t, 15.0, PALETTE.help_h3, false)
+        } else if let Some(t) = line.strip_prefix("## ") {
+            ui.add_space(8.0);
+            (t, 17.0, PALETTE.help_h2, false)
+        } else if let Some(t) = line.strip_prefix("# ") {
+            (t, 22.0, PALETTE.help_h1, false)
+        } else if let Some(t) = line.strip_prefix("- ") {
+            (t, 13.0, PALETTE.help_body, true)
+        } else {
+            (line, 13.0, PALETTE.help_body, false)
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        let heading = size > 13.5;
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = ui.available_width() - if bullet { 18.0 } else { 0.0 };
+        let mut bold = false;
+        let mut code = false;
+        let mut rest = text;
+        while !rest.is_empty() {
+            let (cut, toggle) = match (rest.find("**"), rest.find('`')) {
+                (Some(a), Some(b)) if a < b => (a, 1),
+                (Some(a), None) => (a, 1),
+                (_, Some(b)) => (b, 2),
+                (None, None) => (rest.len(), 0),
+            };
+            let piece = &rest[..cut];
+            if !piece.is_empty() {
+                let mut format = egui::TextFormat {
+                    font_id: if code { egui::FontId::monospace(size - 1.0) } else { egui::FontId::proportional(size) },
+                    color: if bold && !heading { PALETTE.help_h3 } else { color },
+                    ..Default::default()
+                };
+                if code {
+                    format.background = egui::Color32::from_gray(51);
+                }
+                job.append(piece, 0.0, format);
+            }
+            match toggle {
+                1 => {
+                    bold = !bold;
+                    rest = &rest[cut + 2..];
+                }
+                2 => {
+                    code = !code;
+                    rest = &rest[cut + 1..];
+                }
+                _ => break,
+            }
+        }
+        if bullet {
+            ui.horizontal_top(|ui| {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("\u{2022}").color(PALETTE.help_body));
+                ui.label(job);
+            });
+        } else if heading {
+            ui.label(job);
+        } else {
+            ui.label(job);
+            ui.add_space(2.0);
+        }
+    }
+}

@@ -139,10 +139,9 @@ fn every_menu_entry_runs_and_representative_tools_apply() {
         ("Process/Stretch Tools/GHS (Generalized Hyperbolic)", "ghs"),
         ("Process/Stretch Tools/Histogram Transformation", "mtf"),
         ("Process/Stretch Tools/Auto Stretch", "stat_stretch"),
-        ("Process/Stretch Tools/GHT Payne Processing", "payne"),
         ("Process/Stretch Tools/Wavelets Processing", "wavelets"),
         ("Process/Stretch Tools/Star Stretch", "star_stretch"),
-        ("Process/Utilities/Background Extraction (polynomial, RBF, adaptive, median)...", "background"),
+        ("Process/Utilities/Unsharp Mask", "unsharp"),
         ("Process/Color Management/Background Neutralization", "background_neutralization"),
         ("Process/Color Management/Saturation", "saturation"),
     ] {

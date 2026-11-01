@@ -180,7 +180,7 @@ fn parse_larsen(args: &[String]) -> Result<Value> {
     ser(&p)
 }
 
-fn exec_larsen(e: &mut Engine, v: &Value) -> Result<Outcome> {
+pub(super) fn exec_larsen(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: LarsonParams = de(v)?;
     let img = e.image()?.clone();
     // The command takes the centre as x, y; the gradient kernel of the reference works with

@@ -1,7 +1,7 @@
 # Installers of AstroT
 
-The professional installation of AstroT on the three desktop systems: a wizard on Windows, a signed
-application bundle in a disk image on macOS, an AppImage and a Debian package on Linux. Every installer
+This directory contains the installers of AstroT for the three desktop systems: a wizard on Windows, a
+signed application bundle in a disk image on macOS, an AppImage and a Debian package on Linux. Every installer
 carries the logo of the application, a wizard picture, the licence and the changelog, and registers the
 desktop entry, the icon and the uninstaller of the system.
 
@@ -27,21 +27,25 @@ desktop entry, the icon and the uninstaller of the system.
 
 ## Build
 
-From the root of the repository, after `cargo build --release -p astrot-app -p astrot-cli`:
+The installers carry only binaries of the `dist` profile (`cargo build --profile dist`: fat LTO, one
+code generation unit, symbols stripped), verified by `scripts/check_binaries.py`, and the Python runtime
+of `packaging/python/setup_python.py`. From the root of the repository:
 
 ```bash
-# Windows (Inno Setup 6 in the PATH or in Program Files)
-packaging\windows\build_installer.bat 1.0.0
+# Windows: everything in one command (tools check, dist build, verification, Python runtime,
+# installer, portable archive, checksums)
+packaging\windows\build_release.bat
 
-# macOS, universal binary from the two release builds
-packaging/macos/package_macos.sh 1.0.0 x86_64-apple-darwin aarch64-apple-darwin
+# macOS, one disk image per architecture, after the dist build of that triple
+packaging/macos/package_macos.sh 1.0.0 aarch64-apple-darwin
 
-# Linux
-packaging/linux/package_linux.sh 1.0.0 x86_64
+# Linux, after the dist build of that triple
+packaging/linux/package_linux.sh 1.0.0 x86_64 x86_64-unknown-linux-gnu
 ```
 
-The results land in `dist/`: `AstroT_Setup_1.0.0.exe`, `AstroT-1.0.0-macos.dmg`,
-`AstroT-1.0.0-x86_64.AppImage`, `astrot_1.0.0_amd64.deb`.
+The results land in `dist/`: `AstroT_Setup_1.0.0.exe`, `AstroT-1.0.0-macos-arm64.dmg`,
+`AstroT-1.0.0-macos-x86_64.dmg`, `AstroT-1.0.0-x86_64.AppImage`, `astrot_1.0.0_amd64.deb` and the ARM64
+packages of Linux. See [BUILDING.md](../BUILDING.md) for the complete steps.
 
 ## What each installer does
 
@@ -54,14 +58,15 @@ still install for the current user only).
 
 **macOS.** `AstroT.app` carries the icon, the catalogues in `Contents/Resources/data` (the second directory
 the data lookup of the binary searches), the documentation and the licence, and declares the project and image
-types it opens. `lipo` merges the two architectures into one universal bundle. The disk image shows the
+types it opens. Each disk image carries the binaries and the Python runtime of one architecture (two
+triples make one universal bundle with `lipo`). The disk image shows the
 background with the arrow between the application and the `Applications` folder, and the build signs with
 `CODESIGN_IDENTITY` when it is set (ad hoc otherwise) and notarises with `NOTARIZE_PROFILE`.
 
 **Linux.** The AppImage is one file: `AppRun` points `ASTROT_DATA_DIR` at the bundled data and starts the
 binary, and the image carries the desktop entry and the icons of every size. The Debian package installs the
 same tree under `/usr`, refreshes the desktop database and the icon cache after the installation, and depends
-on the libraries the binary links.
+on the glibc of the system that built it (2.31 for the release packages, built in a Debian 11 container).
 
 ## The version
 
@@ -72,7 +77,7 @@ the Debian package always carry the version of the binaries.
 ## The update feed
 
 The application checks `https://github.com/Ft2801/AstroT/releases/latest` and downloads the asset whose name
-matches the platform: `AstroT_Setup_*.exe` on Windows, `AstroT-*-macos.dmg` on macOS,
-`AstroT-*-x86_64.AppImage` on Linux. The checksums of the assets of a release are published in
+matches the platform and its architecture: `AstroT_Setup_*.exe` on Windows, `AstroT-*-macos-arm64.dmg` or
+`AstroT-*-macos-x86_64.dmg` on macOS, `AstroT-*-x86_64.AppImage` or `AstroT-*-aarch64.AppImage` on Linux. The checksums of the assets of a release are published in
 `SHA256SUMS.txt`, and the download is verified against that file before it can be started. The names of the
 assets of this directory are chosen to match.

@@ -139,6 +139,10 @@ const WEIGHTS: &[&str] = &["None", "Star Count", "FWHM", "Noise", "Roundness", "
 const FILTERS: &[&str] =
     &["All Images", "Selected", "Best FWHM", "Best Weighted FWHM", "Best Roundness", "Best Background", "Best Star Count", "Best Quality"];
 
+fn first_frame() -> usize {
+    1
+}
+
 /// One position of the comet in one frame of the sequence (1-based frame number, pixel centre).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CometPick {
@@ -227,6 +231,15 @@ pub struct StackingForm {
     pub comet_enabled: bool,
     #[serde(default)]
     pub comet_a: CometPick,
+    /// The frame the Comet tab shows (1-based), and the pick the next click on it sets
+    /// (0: first, 1: last).
+    #[serde(default = "first_frame")]
+    pub comet_view: usize,
+    #[serde(default)]
+    pub comet_pick: Option<usize>,
+    /// Which of the two positions have been picked.
+    #[serde(default)]
+    pub comet_set: [bool; 2],
     #[serde(default)]
     pub comet_b: CometPick,
     pub log: Vec<String>,
@@ -285,6 +298,9 @@ impl StackingForm {
             fix_bad_lines: false,
             comet_enabled: false,
             comet_a: CometPick::default(),
+            comet_view: 1,
+            comet_pick: None,
+            comet_set: [false; 2],
             comet_b: CometPick { frame: 2, ..CometPick::default() },
             log: Vec::new(),
             done: false,
@@ -434,7 +450,7 @@ impl StackingForm {
         }
         // The comet: two picked positions give the velocity of the object, which the star
         // registration of the stack compensates.
-        if self.comet_enabled && self.comet_a.frame != self.comet_b.frame {
+        if self.comet_enabled && self.comet_set == [true, true] && self.comet_a.frame != self.comet_b.frame {
             lines.push(format!(
                 "register_comet {STACK_SEQ}_ -at={},{},{} -at={},{},{}",
                 self.comet_a.frame, self.comet_a.x, self.comet_a.y, self.comet_b.frame, self.comet_b.x, self.comet_b.y
@@ -748,6 +764,12 @@ pub struct PrepForm {
     pub hot_sigma: f64,
     pub cold_sigma: f64,
     pub lights_folder: String,
+    /// The light frames picked one by one (TStar "Add Files..."); empty: the whole folder.
+    #[serde(default)]
+    pub lights: Vec<String>,
+    /// The frames picked for a master that is being created, as (kind, path).
+    #[serde(default)]
+    pub sources: Vec<(String, String)>,
     /// Output directory; empty means the `astrot_process` work folder of the lights folder.
     #[serde(default)]
     pub output_dir: String,
@@ -779,6 +801,8 @@ impl PrepForm {
             hot_sigma: 3.0,
             cold_sigma: 0.0,
             lights_folder: folder,
+            lights: Vec::new(),
+            sources: Vec::new(),
             output_dir: String::new(),
             log: Vec::new(),
         }
@@ -1112,32 +1136,112 @@ fn draw_series_plot(ui: &mut egui::Ui, series: &[(f64, f64)], selected: &[bool],
 /// Comet page of the Stacking window: the two positions of the object that give its velocity.
 /// The registration compensates the motion on the star alignment, and the resulting shifts go
 /// into the same `stack` line as every other setting.
-fn comet_tab(ui: &mut egui::Ui, f: &mut StackingForm) {
-    group(ui, "Comet Alignment", |ui| {
-        ui.checkbox(&mut f.comet_enabled, "Align on the comet");
-        ui.add_enabled_ui(f.comet_enabled, |ui| {
-            ui.label("Pick the comet in two frames of the sequence: the velocity of the object is");
-            ui.label("the difference of the two positions over the difference of the two frames.");
-            for (label, pick) in [("First pick", &mut f.comet_a), ("Second pick", &mut f.comet_b)] {
-                ui.horizontal(|ui| {
-                    ui.label(format!("{label}: frame"));
-                    ui.add(egui::DragValue::new(&mut pick.frame).range(1..=9999).speed(1.0).fixed_decimals(0));
-                    ui.label("x");
-                    ui.add(egui::DragValue::new(&mut pick.x).range(0.0..=100000.0).speed(1.0).fixed_decimals(1));
-                    ui.label("y");
-                    ui.add(egui::DragValue::new(&mut pick.y).range(0.0..=100000.0).speed(1.0).fixed_decimals(1));
-                });
+impl AstroTApp {
+    /// The frame of the Comet tab as a texture: the stretched frame kept until the file changes,
+    /// with the size of the frame in pixels.
+    fn comet_preview(&mut self, ui: &mut egui::Ui, id: u64, path: &str) -> Option<(egui::TextureId, [usize; 2], [usize; 2])> {
+        let slot = id ^ (1u64 << 58);
+        let dims_id = egui::Id::unique(("comet.dims", id));
+        if self.aux_textures.get(&slot).is_none_or(|t| t.key != path) {
+            let image = astrot_io::load(path).ok();
+            let dims = image.as_ref().map_or([0, 0], |i| [i.width(), i.height()]);
+            let options = astrot_stretch::display::DisplayOptions { max_width: 1024, max_height: 1024, ..Default::default() };
+            self.store_aux_texture_with(ui, slot, path.to_string(), image.as_ref(), &options);
+            ui.data_mut(|d| d.insert_temp(dims_id, dims));
+        }
+        let tex = self.aux_textures.get(&slot)?;
+        let full = ui.data(|d| d.get_temp::<[usize; 2]>(dims_id))?;
+        (full[0] > 0 && full[1] > 0).then_some((tex.tex.id(), tex.image_size, full))
+    }
+
+    /// Comet page of the Stacking window (`StackingDialog` comet tab): "Pick First" and
+    /// "Pick Last" then a click on the comet centre in the frame shown, the status line and
+    /// "Compute Comet Shifts". The two positions go to `register_comet` of the engine, whose
+    /// shifts are applied on the star alignment at the stack.
+    fn comet_tab_ui(&mut self, ui: &mut egui::Ui, f: &mut StackingForm, id: u64) {
+        let t = PALETTE;
+        group(ui, "Comet Alignment", |ui| {
+            ui.label(
+                "1. Choose the first frame, click 'Pick First', then click the comet centre.\n2. Choose the last frame, click 'Pick Last', then click the comet centre.\n3. Click 'Compute Comet Shifts' to interpolate the motion of the comet.",
+            );
+            let frames = f.files.len().max(1);
+            f.comet_view = f.comet_view.clamp(1, frames);
+            ui.horizontal(|ui| {
+                ui.label("Frame:");
+                ui.add(egui::DragValue::new(&mut f.comet_view).range(1..=frames).speed(1.0).fixed_decimals(0));
+                if ui.selectable_label(f.comet_pick == Some(0), "Pick First").clicked() {
+                    f.comet_pick = Some(0);
+                }
+                if ui.selectable_label(f.comet_pick == Some(1), "Pick Last").clicked() {
+                    f.comet_pick = Some(1);
+                }
+            });
+            let status = match f.comet_set {
+                [false, false] => "Status: No comet positions set.".to_string(),
+                [true, false] => format!("Status: First position set (frame {}).", f.comet_a.frame),
+                [false, true] => format!("Status: Last position set (frame {}).", f.comet_b.frame),
+                [true, true] => format!("Status: First (frame {}) and Last (frame {}) positions set.", f.comet_a.frame, f.comet_b.frame),
+            };
+            ui.label(RichText::new(status).color(t.status_text));
+            if let Some(name) = f.files.get(f.comet_view - 1).map(|x| x.0.clone()) {
+                let path = abs_from(&f.folder, &name);
+                if let Some((tex, shown, full)) = self.comet_preview(ui, id, &path) {
+                    let room = egui::vec2(ui.available_width(), 300.0);
+                    let s = (room.x / shown[0] as f32).min(room.y / shown[1] as f32).min(1.0);
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(shown[0] as f32, shown[1] as f32) * s, egui::Sense::click());
+                    ui.painter().image(tex, rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+                    let to_screen = |p: &CometPick| {
+                        egui::pos2(
+                            rect.left() + (p.x as f32 / full[0] as f32) * rect.width(),
+                            rect.top() + ((full[1] as f32 - p.y as f32) / full[1] as f32) * rect.height(),
+                        )
+                    };
+                    for (k, pick) in [&f.comet_a, &f.comet_b].into_iter().enumerate() {
+                        if f.comet_set[k] && pick.frame == f.comet_view {
+                            ui.painter().circle_stroke(to_screen(pick), 8.0, egui::Stroke::new(2.0, Color32::YELLOW));
+                        }
+                    }
+                    if resp.hovered() && f.comet_pick.is_some() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                    }
+                    if resp.clicked()
+                        && let (Some(k), Some(pos)) = (f.comet_pick, resp.interact_pointer_pos())
+                    {
+                        let x = ((pos.x - rect.left()) / rect.width() * full[0] as f32) as f64;
+                        let y = full[1] as f64 - ((pos.y - rect.top()) / rect.height() * full[1] as f32) as f64;
+                        let pick = CometPick { frame: f.comet_view, x, y };
+                        if k == 0 {
+                            f.comet_a = pick;
+                        } else {
+                            f.comet_b = pick;
+                        }
+                        f.comet_set[k] = true;
+                        f.comet_pick = None;
+                    }
+                }
+            } else {
+                ui.label(RichText::new("Load a folder of frames in the Images tab first.").color(t.status_text));
             }
-            if f.comet_a.frame != f.comet_b.frame {
-                let df = (f.comet_b.frame as f64) - (f.comet_a.frame as f64);
-                ui.label(format!(
-                    "velocity: dx {:.3} px/frame, dy {:.3} px/frame",
-                    (f.comet_b.x - f.comet_a.x) / df,
-                    (f.comet_b.y - f.comet_a.y) / df
-                ));
+            if ui.button("Compute Comet Shifts").clicked() {
+                if f.comet_set != [true, true] || f.comet_a.frame == f.comet_b.frame {
+                    self.session
+                        .log(LogLevel::Warning, "Comet: set the first and the last position on two different frames first.".to_string());
+                } else {
+                    let df = (f.comet_b.frame as f64) - (f.comet_a.frame as f64);
+                    f.comet_enabled = true;
+                    self.session.log(
+                        LogLevel::Info,
+                        format!(
+                            "Comet shifts ready: dx {:.3} px/frame, dy {:.3} px/frame; they are applied on the star alignment at the stack.",
+                            (f.comet_b.x - f.comet_a.x) / df,
+                            (f.comet_b.y - f.comet_a.y) / df
+                        ),
+                    );
+                }
             }
+            ui.checkbox(&mut f.comet_enabled, "Align on the comet");
         });
-    });
+    }
 }
 
 fn analysis_tab(ui: &mut egui::Ui, f: &mut StackingForm, id: u64) {
@@ -1234,7 +1338,7 @@ impl AstroTApp {
                 analysis_tab(ui, &mut f, id);
             }
             if f.tab == 2 {
-                comet_tab(ui, &mut f);
+                self.comet_tab_ui(ui, &mut f, id);
             }
             if f.tab == 0 {
                 group(ui, "Image Sequence", |ui| {
@@ -1436,27 +1540,49 @@ impl AstroTApp {
         let t = PALETTE;
         let Some(WindowKind::Preprocessing(mut f)) = self.state.window(id).map(|w| w.kind.clone()) else { return };
         let mut start = false;
+        let mut pick: Option<String> = None;
+        // The frames chosen for a master arrive one by one: once the file browser is gone they
+        // are all here, and the master is stacked from them.
+        let browsing = self.state.windows.iter().any(|w| matches!(w.kind, WindowKind::Browser { .. }));
+        if !f.sources.is_empty() && !browsing {
+            let sources = std::mem::take(&mut f.sources);
+            let lines = self.build_master(&mut f, &sources);
+            f.log.extend(lines);
+        }
         group(ui, "Master Calibration Frames", |ui| {
-            for (label, value) in [("Master Bias:", &mut f.bias), ("Master Dark:", &mut f.dark), ("Master Flat:", &mut f.flat)] {
-                ui.horizontal(|ui| {
+            ui.columns(4, |cols| {
+                for (i, (label, kind)) in [("Bias:", "bias"), ("Dark:", "dark"), ("Flat:", "flat")].into_iter().enumerate() {
+                    let ui = &mut cols[i];
                     ui.label(label);
-                    ui.add(
-                        egui::TextEdit::singleline(value)
-                            .desired_width(ui.available_width())
-                            .hint_text("file name (built with Stacking, e.g. rej 3 3 -nonorm)"),
-                    );
-                });
-            }
-            ui.horizontal(|ui| {
+                    let value = match i {
+                        0 => &mut f.bias,
+                        1 => &mut f.dark,
+                        _ => &mut f.flat,
+                    };
+                    ui.add(egui::TextEdit::singleline(value).desired_width(ui.available_width()).hint_text("Select or create..."));
+                    ui.horizontal(|ui| {
+                        if ui.button("...").on_hover_text("Choose an existing master").clicked() {
+                            pick = Some(format!("prep_{kind}"));
+                        }
+                        if ui
+                            .button("Create")
+                            .on_hover_text("Stack the frames you choose into a master (rejection 3 3, as the stacking tool)")
+                            .clicked()
+                        {
+                            pick = Some(format!("prep_{kind}_files"));
+                        }
+                    });
+                }
+                let ui = &mut cols[3];
                 ui.label("Dark for Flat:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut f.darkflat)
-                        .desired_width(ui.available_width())
-                        .hint_text("(Optional)"),
-                )
-                .on_hover_text(
+                ui.add(egui::TextEdit::singleline(&mut f.darkflat).desired_width(ui.available_width()).hint_text("(Optional)")).on_hover_text(
                     "master dark matched to the flat: the flat is calibrated with it first (Pipeline calibrate_single -dark=, output df_<flat>.fit)",
                 );
+                ui.horizontal(|ui| {
+                    if ui.button("...").clicked() {
+                        pick = Some("prep_darkflat".into());
+                    }
+                });
             });
         });
         group(ui, "Calibration Options", |ui| {
@@ -1518,17 +1644,54 @@ impl AstroTApp {
             });
         });
         group(ui, "Light Frames to Calibrate", |ui| {
+            let selected_id = egui::Id::unique(("prep.light", id));
+            let mut selected: Option<usize> = ui.data(|d| d.get_temp(selected_id)).flatten();
+            ui.horizontal(|ui| {
+                if ui.button("Add Files...").clicked() {
+                    pick = Some("prep_lights_files".into());
+                }
+                if ui.button("Remove").clicked()
+                    && let Some(i) = selected.take().filter(|i| *i < f.lights.len())
+                {
+                    f.lights.remove(i);
+                }
+                if ui.button("Clear All").clicked() {
+                    f.lights.clear();
+                    selected = None;
+                }
+                ui.label(RichText::new(format!("{} files", f.lights.len())).color(t.status_text));
+            });
+            egui::Frame::NONE.fill(t.base).inner_margin(2.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt(("prep_lights", id)).max_height(86.0).auto_shrink([false, false]).show(ui, |ui| {
+                    if f.lights.is_empty() {
+                        ui.label(RichText::new("(the frames of the folder)").color(t.status_text).italics());
+                    }
+                    for (i, path) in f.lights.clone().iter().enumerate() {
+                        let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        if ui.selectable_label(selected == Some(i), name).on_hover_text(path).clicked() {
+                            selected = Some(i);
+                        }
+                    }
+                });
+            });
+            ui.data_mut(|d| d.insert_temp(selected_id, selected));
             ui.horizontal(|ui| {
                 ui.label("Folder:");
-                ui.add(egui::TextEdit::singleline(&mut f.lights_folder).desired_width(f32::INFINITY));
+                ui.add(egui::TextEdit::singleline(&mut f.lights_folder).desired_width(ui.available_width() - 40.0));
+                if ui.button("...").clicked() {
+                    pick = Some("prep_lights_dir".into());
+                }
             });
             ui.horizontal(|ui| {
                 ui.label("Output directory:");
                 ui.add(
                     egui::TextEdit::singleline(&mut f.output_dir)
-                        .desired_width(f32::INFINITY)
+                        .desired_width(ui.available_width() - 40.0)
                         .hint_text(format!("(Same as input)/{STACK_WORKDIR}")),
                 );
+                if ui.button("...").clicked() {
+                    pick = Some("prep_output_dir".into());
+                }
             });
         });
         // The log takes what the rows above leave, so the buttons sit on the bottom edge.
@@ -1565,6 +1728,9 @@ impl AstroTApp {
                 }
             });
         });
+        if let Some(key) = pick {
+            self.pending.push(Pending::PickToolFile { window: id, key });
+        }
         if start {
             match f.script_error() {
                 Some(err) => {
@@ -1572,8 +1738,31 @@ impl AstroTApp {
                     self.session.log(LogLevel::Error, err);
                 }
                 None => {
-                    clear_previous_links(std::path::Path::new(&f.work_dir()));
-                    let lines = f.script();
+                    // The frames picked one by one are gathered into a folder of their own, next to
+                    // the first of them; the folder of the window is then not read.
+                    let mut run = f.clone();
+                    if let Some(first) = f.lights.first() {
+                        let parent = std::path::Path::new(first).parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+                        let stage = parent.join("astrot_lights_selection");
+                        let _ = std::fs::remove_dir_all(&stage);
+                        let copied = std::fs::create_dir_all(&stage).is_ok()
+                            && f.lights
+                                .iter()
+                                .all(|p| std::path::Path::new(p).file_name().is_some_and(|n| std::fs::copy(p, stage.join(n)).is_ok()));
+                        if !copied {
+                            f.log = vec!["error: the selected light frames could not be gathered".into()];
+                            if let Some(w) = self.state.window_mut(id) {
+                                w.kind = WindowKind::Preprocessing(f);
+                            }
+                            return;
+                        }
+                        run.lights_folder = stage.display().to_string();
+                        if run.output_dir.trim().is_empty() {
+                            run.output_dir = parent.join(STACK_WORKDIR).display().to_string();
+                        }
+                    }
+                    clear_previous_links(std::path::Path::new(&run.work_dir()));
+                    let lines = run.script();
                     f.log = lines.iter().map(|l| format!("> {l}")).collect();
                     let out = run_lines(self, &lines);
                     f.log.extend(out);
@@ -1587,6 +1776,55 @@ impl AstroTApp {
 }
 
 impl AstroTApp {
+    /// `PreprocessingDialog` "Create": the frames picked for a master are copied to a folder of
+    /// their own, linked as a sequence and stacked with the rejection of the stacking tool
+    /// (`rej 3 3`, no normalisation for bias and dark, multiplicative for the flat). The master is
+    /// written next to the first frame and its name is put in the matching field.
+    fn build_master(&mut self, f: &mut PrepForm, sources: &[(String, String)]) -> Vec<String> {
+        let Some((kind, first)) = sources.first().cloned() else { return Vec::new() };
+        let files: Vec<&String> = sources.iter().filter(|(k, _)| *k == kind).map(|(_, p)| p).collect();
+        if files.len() < 3 {
+            return vec![format!("error: choose at least three {kind} frames to build a master")];
+        }
+        let parent = std::path::Path::new(&first).parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        let stage = std::env::temp_dir().join(format!("astrot-master-{kind}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&stage);
+        if std::fs::create_dir_all(&stage).is_err() {
+            return vec!["error: the working folder of the master could not be created".into()];
+        }
+        for (i, p) in files.iter().enumerate() {
+            let ext = std::path::Path::new(p.as_str()).extension().and_then(|e| e.to_str()).unwrap_or("fit");
+            if std::fs::copy(p.as_str(), stage.join(format!("frame_{i:05}.{ext}"))).is_err() {
+                return vec![format!("error: {p} could not be read")];
+            }
+        }
+        let master = parent.join(format!("master_{kind}.fit"));
+        let seq_dir = stage.join("seq");
+        let norm = if kind == "flat" { "-norm=mul" } else { "-nonorm" };
+        let back = self.session.engine.cwd.display().to_string();
+        let lines = vec![
+            format!("cd {}", q(&stage.display().to_string())),
+            format!("link mseq {}", q(&format!("-out={}", seq_dir.display()))),
+            format!("cd {}", q(&seq_dir.display().to_string())),
+            format!("stack mseq_ rej 3 3 {norm} {}", q(&format!("-out={}", master.display()))),
+            format!("cd {}", q(&back)),
+        ];
+        let mut out = vec![format!("Creating the master {kind} from {} frames...", files.len())];
+        out.extend(run_lines(self, &lines));
+        let _ = self.session.exec_line(None, &format!("cd {}", q(&back)));
+        let _ = std::fs::remove_dir_all(&stage);
+        if master.is_file() {
+            let name = master.display().to_string();
+            match kind.as_str() {
+                "bias" => f.bias = name.clone(),
+                "dark" => f.dark = name.clone(),
+                _ => f.flat = name.clone(),
+            }
+            out.push(format!("Master {kind} saved: {name}"));
+        }
+        out
+    }
+
     /// The Planet Stacking window: the frames of the sequence on the left, the alignment points
     /// and the rotation of the disc on the right, then the console of the run.
     pub(crate) fn planet_ui(&mut self, ui: &mut egui::Ui, id: u64) {
@@ -2090,6 +2328,30 @@ mod tests {
     }
 
     #[test]
+    fn create_stacks_the_picked_frames_into_a_master_next_to_them() {
+        let dir = std::env::temp_dir().join(format!("astrot_master_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the folder");
+        let mut sources = Vec::new();
+        for i in 0..4 {
+            let img = astrot_core::Image::from_planar(8, 8, 1, vec![0.1 + 0.01 * i as f32; 64]).expect("the frame");
+            let path = dir.join(format!("bias_{i}.fit"));
+            astrot_io::save(&path, &img, &astrot_io::SaveOptions::default()).expect("the file");
+            sources.push(("bias".to_string(), path.display().to_string()));
+        }
+        let mut app = crate::AstroTApp::new();
+        app.session.engine.cwd = dir.clone();
+        let mut f = PrepForm::new(dir.display().to_string());
+        let lines = app.build_master(&mut f, &sources);
+        let master = dir.join("master_bias.fit");
+        assert!(master.is_file(), "the master is written: {lines:?}");
+        assert!(f.bias.ends_with("master_bias.fit"), "the field points at it: {}", f.bias);
+        let too_few = app.build_master(&mut f, &sources[..2]);
+        assert!(too_few[0].starts_with("error"), "{too_few:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn planet_form_imports_a_capture_instead_of_linking() {
         // A SER or AVI of the folder is opened as a sequence: the multipoint engine reads the
         // frames of a sequence, so the window imports the capture first.
@@ -2118,6 +2380,7 @@ mod tests {
         f.fix_banding = true;
         f.fix_bad_lines = true;
         f.comet_enabled = true;
+        f.comet_set = [true, true];
         f.comet_a = CometPick { frame: 1, x: 100.0, y: 200.0 };
         f.comet_b = CometPick { frame: 11, x: 105.0, y: 190.0 };
         let s = f.script();

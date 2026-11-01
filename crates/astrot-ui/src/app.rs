@@ -29,7 +29,7 @@
 // under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use astrot_stretch::display::{ChannelView, DisplayMode, DisplayOptions};
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
@@ -196,6 +196,11 @@ pub enum Pending {
     SetHome(String),
     RunScriptFile(String),
     CombineRun(u64),
+    /// The browser of the scripts hands a script to the Script Runner.
+    OpenScriptInRunner {
+        browser: u64,
+        path: String,
+    },
     /// TStar MaskGenerationDialog: its "Generate Preview" builds the mask at the small
     /// canvas resolution and shows the LivePreview window for it.
     GenMaskPreview(u64),
@@ -401,6 +406,11 @@ pub struct AstroTApp {
     pub(crate) annotation_doc: Option<u64>,
     /// Whether the WCS coordinate grid and north/east compass are visible in MDI and Snapshot.
     pub(crate) wcs_grid_visible: bool,
+    /// TStar `ImageViewer::m_showMaskOverlay` (on by default): the image windows whose mask
+    /// overlay is switched off.
+    pub(crate) mask_overlay_off: HashSet<u64>,
+    /// The worker side of the Live Stacking windows, by window.
+    pub(crate) live_runs: HashMap<u64, crate::livestack::LiveRun>,
     /// Image document whose `findstar` command produced the current star overlay.
     pub(crate) star_overlay_doc: Option<u64>,
     pub(crate) star_overlays: Vec<StarOverlay>,
@@ -532,6 +542,8 @@ impl AstroTApp {
             pending_clipboard_image: None,
             annotation_doc: None,
             wcs_grid_visible: false,
+            mask_overlay_off: HashSet::new(),
+            live_runs: HashMap::new(),
             star_overlay_doc: None,
             star_overlays: Vec::new(),
             tilt_overlay_doc: None,
@@ -863,6 +875,18 @@ impl AstroTApp {
                     ui.separator();
                 }
                 let enabled = item.action != Action::Missing;
+                if item.action == Action::Ui(UiAction::ToggleMaskOverlay) {
+                    // TStar `m_toggleOverlayAct->setCheckable(true)`: checked while the active view
+                    // shows its mask overlay.
+                    let win = self.state.active_doc().and_then(|d| self.state.image_window_of(d));
+                    let mut on = win.is_some_and(|w| !self.mask_overlay_off.contains(&w));
+                    let text = self.tr(label).to_string();
+                    if crate::qt::check(ui, &mut on, &text).clicked() {
+                        self.pending.push(Pending::Menu(item));
+                        ui.close();
+                    }
+                    continue;
+                }
                 let resp = ui.add_enabled(enabled, egui::Button::new(self.tr(label)).frame(false));
                 let resp = if enabled { resp } else { resp.on_disabled_hover_text("This control needs an open image") };
                 if resp.clicked() {
@@ -2416,7 +2440,6 @@ impl AstroTApp {
             let rect = Rect::from_center_size(r.center(), Vec2::new(w as f32 * scale, h as f32 * scale));
             p.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
-        p.text(Pos2::new(r.max.x - 30.0, r.max.y - 20.0), Align2::RIGHT_BOTTOM, "AstroT", FontId::proportional(48.0), t.mdi_logo_text);
         let mut y = r.min.y + 35.0 - 14.0;
         p.text(Pos2::new(r.min.x + 25.0, y), Align2::LEFT_TOP, "Shortcuts", FontId::proportional(15.0), t.mdi_hint_text);
         y += 20.0;
@@ -2602,6 +2625,10 @@ impl AstroTApp {
         let need_doc = || doc.ok_or_else(|| "No Image: please select an image first".to_string());
         match a {
             UiAction::RunScript => {
+                self.open_script_browser();
+                Ok(())
+            }
+            UiAction::ScriptRunnerWindow => {
                 self.open_script_runner();
                 Ok(())
             }
@@ -2707,10 +2734,12 @@ impl AstroTApp {
                 Ok(())
             }
             UiAction::ShowHeader => {
-                // TStar's FITS Header Editor: the cards of the image and the Set/Delete row.
-                self.state.left_tab = Some(LeftTab::Header);
+                // TStar's FITS Header Editor: the cards of the image and the Set/Delete row. The
+                // Header panel of the left strip stays a separate surface, opened by its own tab.
                 if self.state.active_doc().is_some() {
                     let _ = self.open_tool("header_edit");
+                } else {
+                    self.state.left_tab = Some(LeftTab::Header);
                 }
                 Ok(())
             }
@@ -2723,6 +2752,35 @@ impl AstroTApp {
                 self.wcs_grid_visible = !self.wcs_grid_visible;
                 self.session
                     .log(LogLevel::Info, if self.wcs_grid_visible { "WCS grid and compass shown" } else { "WCS grid and compass hidden" });
+                Ok(())
+            }
+            UiAction::RemoveMask => {
+                let doc = need_doc()?;
+                if self.session.doc(doc).is_some_and(|d| d.mask.is_none()) {
+                    self.session.log(LogLevel::Warning, "No mask to remove.");
+                    return Ok(());
+                }
+                self.session.apply(doc, "remove_mask", &serde_json::json!({})).map_err(|e| e.to_string())?;
+                if let Some(win) = self.state.image_window_of(doc) {
+                    self.mask_overlay_off.insert(win);
+                }
+                self.session.log(LogLevel::Info, "Mask Removed.");
+                Ok(())
+            }
+            UiAction::Bundles => {
+                self.open_bundles();
+                Ok(())
+            }
+            UiAction::LiveStacking => {
+                self.open_live_stacking();
+                Ok(())
+            }
+            UiAction::ToggleMaskOverlay => {
+                if let Some(win) = doc.and_then(|d| self.state.image_window_of(d))
+                    && !self.mask_overlay_off.remove(&win)
+                {
+                    self.mask_overlay_off.insert(win);
+                }
                 Ok(())
             }
             UiAction::Snapshot => self.save_display_snapshot(need_doc()?),
@@ -3150,6 +3208,10 @@ impl AstroTApp {
             }
             Pending::RunScriptFile(path) => self.run_script_file(&path),
             Pending::CombineRun(id) => self.combine_run(id),
+            Pending::OpenScriptInRunner { browser, path } => {
+                self.open_script_in_runner(browser, &path);
+                Ok(())
+            }
             Pending::GenMaskPreview(id) => self.gen_mask_preview(id),
             Pending::SaveMaskName { window, doc, name } => {
                 if !name.is_empty()
@@ -3204,9 +3266,11 @@ impl AstroTApp {
                 let name = start.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let folder = key.ends_with("_dir");
                 let many = key.ends_with("_files");
+                let for_prep = key.starts_with("prep_");
                 self.state.pick_target = Some((window, key));
                 if many {
-                    self.browse(BrowserMode::PickMany, "Select RAW Files", dir, String::new());
+                    let title = if for_prep { "Select Frames" } else { "Select RAW Files" };
+                    self.browse(BrowserMode::PickMany, title, dir, String::new());
                 } else if folder {
                     self.browse(BrowserMode::PickDir, "Select Project Location", dir, String::new());
                 } else {
@@ -3244,6 +3308,48 @@ impl AstroTApp {
                             }
                         }
                         Err(e) => self.session.log(LogLevel::Error, format!("Cannot open script file: {path}: {e}")),
+                    }
+                    self.close_window(browser);
+                    return Ok(());
+                }
+                if let Some(field) = key.strip_prefix("live_") {
+                    if let Some(w) = self.state.window_mut(window)
+                        && let WindowKind::LiveStack(f) = &mut w.kind
+                    {
+                        match field {
+                            "folder_dir" => f.folder = path,
+                            "dark" => f.dark = path,
+                            "flat" => f.flat = path,
+                            _ => {}
+                        }
+                    }
+                    self.close_window(browser);
+                    return Ok(());
+                }
+                if key.starts_with("prep_") {
+                    if let Some(w) = self.state.window_mut(window)
+                        && let WindowKind::Preprocessing(f) = &mut w.kind
+                    {
+                        match key.as_str() {
+                            "prep_bias" => f.bias = path,
+                            "prep_dark" => f.dark = path,
+                            "prep_flat" => f.flat = path,
+                            "prep_darkflat" => f.darkflat = path,
+                            "prep_lights_dir" => {
+                                f.lights_folder = path;
+                                f.lights.clear();
+                            }
+                            "prep_output_dir" => f.output_dir = path,
+                            "prep_lights_files" => {
+                                if !f.lights.contains(&path) {
+                                    f.lights.push(path);
+                                }
+                            }
+                            other => {
+                                let kind = other.trim_start_matches("prep_").trim_end_matches("_files").to_string();
+                                f.sources.push((kind, path));
+                            }
+                        }
                     }
                     self.close_window(browser);
                     return Ok(());
@@ -3846,7 +3952,7 @@ fn sample_display_pixel(image: &crate::snapshot::Rgba, u: f32, v: f32) -> [u8; 4
 /// Directory scanned by the Script Browser. The user-configured extra scripts directory (the
 /// Settings "Extra scripts directory", the engine user script folders) wins; then TStar script
 /// folder list: `[cwd]/scripts`, `[cwd]/TStar`, `[cwd]/JS-Scripts`, else the working directory.
-fn choose_script_dir(cwd: &std::path::Path, extra: &str) -> std::path::PathBuf {
+pub(crate) fn choose_script_dir(cwd: &std::path::Path, extra: &str) -> std::path::PathBuf {
     let custom = std::path::PathBuf::from(extra);
     if !extra.trim().is_empty() && custom.is_dir() {
         return custom;
@@ -3962,10 +4068,6 @@ mod tests {
         assert_eq!(app.state.windows.len(), before, "no empty tool window is opened");
         let d = app.session.doc(doc).expect("the document");
         assert_eq!((d.image.width(), d.image.height()), (4, 3), "the frame is untouched");
-        // The same entry from the menu, which goes through the same call.
-        let item = menus::find("Process/Utilities/Image Information").expect("the menu entry");
-        app.invoke_menu(item).expect("the menu entry runs too");
-        assert_eq!(app.state.windows.len(), before);
     }
 
     #[test]
@@ -4187,7 +4289,7 @@ mod tests {
         for _ in 0..8 {
             host.frame(&mut app);
         }
-        assert!(app.widget_rects.contains_key(&format!("window.{tool_id}.distsummary")), "the statistics line is drawn");
+        assert!(app.widget_rects.contains_key(&format!("window.{tool_id}.distplot")), "the plots are drawn");
         let distribution = app.dist_plots.get(&tool_id).and_then(|c| c.shown()).expect("the plot is read from the file");
         assert_eq!(distribution.rg.points.len(), 2);
         assert_eq!(distribution.bg.points.len(), 2);

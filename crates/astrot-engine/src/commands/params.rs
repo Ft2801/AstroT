@@ -272,7 +272,10 @@ const ADD_STARS_MODE_LIST: &[(&str, &str)] = &[("Add", "Add"), ("Screen", "Scree
 const GRAXPERT_AI_VERSIONS: &[(&str, &str)] = &[("Latest (auto)", "Latest (auto)"), ("3.0.2", "3.0.2"), ("2.0.0", "2.0.0")];
 
 /// TStar CosmicClarityDialog: the four processing modes of the combo box.
-const COSMIC_MODES: &[(i64, &str)] = &[(0, "Sharpen"), (1, "Denoise"), (2, "Both"), (3, "Super Resolution")];
+const COSMIC_MODES: &[(i64, &str)] = &[(0, "Sharpen"), (1, "Denoise"), (2, "Both"), (3, "Super Resolution"), (4, "Satellite Removal")];
+
+/// SASPro CosmicClaritySatelliteDialog: the trails removed from the colour image or its luminance.
+const COSMIC_SAT_MODES: &[(&str, &str)] = &[("full", "Full"), ("luminance", "Luminance")];
 
 /// TStar CosmicClarityDialog: what the sharpening acts upon.
 const COSMIC_SHARPEN_MODES: &[(&str, &str)] =
@@ -2372,6 +2375,14 @@ pub(crate) const TABLES: &[ParamTable] = &[
                 kind: ParamKind::Choice { options: COSMIC_SCALES, default: "2x" },
                 tooltip: "Factor of the super-resolution",
             },
+            Param {
+                key: "satmode",
+                label: "Satellite Mode:",
+                kind: ParamKind::Choice { options: COSMIC_SAT_MODES, default: "full" },
+                tooltip: "Remove the trails from the colour image or from its luminance",
+            },
+            b("sat_clip", "Clip Satellite Trail to 0.000", true, "The trail pixels are set to zero, so the stacking rejects them"),
+            f("sat_sensitivity", "Clipping Sensitivity:", 0.01, 0.5, 0.1, 0.01, 2, "Lower values clip more of the trail (more aggressive)"),
             b("gpu", "Use GPU Acceleration", true, "Run the models on the GPU"),
         ],
     },
@@ -2785,7 +2796,26 @@ pub(crate) const TABLES: &[ParamTable] = &[
             i("top", "Top", -65535, 65535, 0, "Row the crop starts at, clamped to the image"),
             i("width", "Width", 0, 65535, 0, "Width of the crop; no crop at all when it is zero"),
             i("height", "Height", 0, 65535, 0, "Height of the crop; no crop at all when it is zero"),
-            f("angle", "Angle", -360.0, 360.0, 0.0, 0.1, 3, "Degrees clockwise, ignored below a tenth"),
+            f("angle", "Angle", -180.0, 180.0, 0.0, 0.1, 1, "Degrees clockwise, ignored below a tenth"),
+            Param {
+                key: "aspect",
+                label: "Aspect Ratio:",
+                kind: ParamKind::Choice {
+                    options: &[
+                        ("-1", "Free"),
+                        ("1", "1:1 (Square)"),
+                        ("1.5", "3:2"),
+                        ("0.6666", "2:3"),
+                        ("1.3333", "4:3"),
+                        ("0.75", "3:4"),
+                        ("1.7777", "16:9"),
+                        ("0.5625", "9:16"),
+                    ],
+                    default: "-1",
+                },
+                tooltip: "Ratio the crop rectangle keeps while it is drawn",
+            },
+            b("rotated", "Turn the crop rectangle", false, "The rectangle is turned by the angle instead of rotating the cropped image"),
         ],
     },
     // TStar ContinuumSubtractionDialog pipeline (`ChannelOps::continuumSubtractFull`): the image is the
@@ -3413,7 +3443,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
         command: "convo",
         defaults: "-radius=3 -kurtosis=2 -aspect=1 -rotation=0",
         params: &[
-            f("radius", "Radius:", 0.1, 50.0, 3.0, 0.1, 2, "Sigma of the elliptical Gaussian kernel"),
+            f("radius", "Radius:", 0.1, 200.0, 5.0, 0.1, 1, "Radius of the elliptical Gaussian kernel in pixels"),
             f("kurtosis", "Kurtosis:", 0.1, 10.0, 2.0, 0.1, 2, "Exponent of the Gaussian wings"),
             f("aspect", "Aspect:", 0.1, 10.0, 1.0, 0.1, 2, "Aspect ratio of the kernel axes"),
             f("rotation", "Rotation (deg):", 0.0, 360.0, 0.0, 1.0, 1, "Orientation of the long axis"),
@@ -3578,10 +3608,124 @@ pub(crate) const TABLES: &[ParamTable] = &[
     },
     ParamTable {
         command: "deconv",
-        defaults: "-iters=20 -sigma=2",
+        defaults: "-method=rl -psf_source=parametric -psf_radius=3 -psf_kurtosis=2 -psf_aspect=1 -psf_rotation=0 -iters=10 -sigma=2 -alpha=3000 -reg=none -gdstep=0.0003 -sb_iters=1 -wiener_alpha=500 -vc_iters=10 -relax=1 -ls_radial=0 -ls_angular=1 -ls_op=subtract",
         params: &[
+            Param {
+                key: "method",
+                label: "Algorithm:",
+                kind: ParamKind::Choice {
+                    options: &[
+                        ("rl", "Richardson-Lucy"),
+                        ("sb", "Split Bregman"),
+                        ("wiener", "Wiener"),
+                        ("vancittert", "Van Cittert"),
+                        ("ls", "Larson-Sekanina"),
+                        ("gaussian", "Gaussian PSF (simple)"),
+                    ],
+                    default: "rl",
+                },
+                tooltip: "Deconvolution kernel applied to the image",
+            },
+            Param {
+                key: "psf_source",
+                label: "PSF Source:",
+                kind: ParamKind::Choice {
+                    options: &[("parametric", "Parametric PSF"), ("kernel", "PSF of the session (stars or file)")],
+                    default: "parametric",
+                },
+                tooltip: "Build the PSF from the four rows below, or use the kernel the PSF Estimator or a loaded file left",
+            },
+            f("psf_radius", "PSF Radius:", 0.1, 100.0, 3.0, 0.1, 2, "Radius of the elliptical Gaussian PSF, in pixels"),
+            f("psf_kurtosis", "PSF Kurtosis:", 0.1, 10.0, 2.0, 0.1, 2, "Shape exponent of the PSF profile"),
+            f("psf_aspect", "PSF Aspect:", 0.1, 10.0, 1.0, 0.1, 2, "Ratio of the axes of the PSF"),
+            f("psf_rotation", "PSF Rotation:", 0.0, 360.0, 0.0, 1.0, 1, "Rotation of the PSF in degrees"),
             i("iters", "Iterations:", 1, 200, 20, "Richardson-Lucy iterations"),
             f("sigma", "PSF sigma:", 0.2, 20.0, 2.0, 0.1, 2, "Radius of the Gaussian PSF estimate"),
+            f(
+                "alpha",
+                "Regularization (alpha):",
+                0.0,
+                100000.0,
+                3000.0,
+                10.0,
+                1,
+                "Weight of the regularization of Richardson-Lucy and Split Bregman",
+            ),
+            Param {
+                key: "reg",
+                label: "Regularization:",
+                kind: ParamKind::Choice {
+                    options: &[("none", "None (Plain R-L)"), ("tv", "Total Variation (TV)"), ("fh", "Frobenius norm of the Hessian")],
+                    default: "none",
+                },
+                tooltip: "Regularization term of the Richardson-Lucy gradient",
+            },
+            b("mul", "Multiplicative form", false, "Use the multiplicative update of Richardson-Lucy"),
+            f("gdstep", "Gradient step:", 0.00001, 1.0, 0.0003, 0.0001, 5, "Step of the gradient descent of the additive forms"),
+            i("sb_iters", "Split Bregman iterations:", 1, 100, 1, "Iterations of the Split Bregman kernel"),
+            f("wiener_alpha", "Noise/Signal (alpha):", 0.0, 100000.0, 500.0, 10.0, 1, "Noise parameter of the Wiener filter"),
+            i("vc_iters", "Van Cittert iterations:", 1, 1000, 10, "Iterations of the Van Cittert restoration"),
+            f("relax", "Relaxation (0-1):", 0.01, 1.0, 1.0, 0.01, 2, "Relaxation of every Van Cittert step"),
+            f("ls_radial", "Radial Step (px):", 0.0, 50.0, 0.0, 0.5, 1, "Radial shift of the Larson-Sekanina gradient (0: none)"),
+            f("ls_angular", "Angular Step (deg):", 0.1, 360.0, 1.0, 0.5, 1, "Rotation of the Larson-Sekanina gradient"),
+            Param {
+                key: "ls_op",
+                label: "LS Operator:",
+                kind: ParamKind::Choice { options: &[("divide", "Divide"), ("subtract", "Subtract")], default: "subtract" },
+                tooltip: "How the rotated copy is combined with the image",
+            },
+        ],
+    },
+    // SASPro Classical Denoise tab.
+    ParamTable {
+        command: "classical_denoise",
+        defaults: "-method=tv",
+        params: &[
+            Param {
+                key: "method",
+                label: "Method:",
+                kind: ParamKind::Choice {
+                    options: &[
+                        ("tv", "TV Chambolle"),
+                        ("nlmeans", "Non-Local Means"),
+                        ("bilateral", "Bilateral"),
+                        ("gaussian", "Gaussian"),
+                        ("median", "Median"),
+                        ("wavelet", "Wavelet"),
+                    ],
+                    default: "tv",
+                },
+                tooltip: "The denoiser applied to the image",
+            },
+            b(
+                "lum_only",
+                "Operate on L* only (color images - preserves chroma)",
+                true,
+                "Run on the lightness of a Lab image and leave the chroma untouched",
+            ),
+            f("tv_weight", "TV Weight:", 0.0, 1.0, 0.1, 0.01, 2, "Weight of the total variation term"),
+            i("tv_iter", "Max Iterations:", 1, 100, 10, "Iterations of the projection algorithm"),
+            f("nlm_h", "h (strength):", 0.001, 0.3, 0.015, 0.001, 3, "Cut-off distance: the strength of the denoising"),
+            i("nlm_patch", "Patch size:", 3, 15, 5, "Patch size in pixels (odd)"),
+            i("nlm_dist", "Search dist:", 3, 21, 7, "Search distance in pixels (odd)"),
+            i("bil_d", "Diameter:", 1, 25, 9, "Diameter of the neighbourhood of each pixel"),
+            f("bil_sigma_color", "Sigma colour:", 1.0, 200.0, 50.0, 1.0, 0, "Sigma in colour space"),
+            f("bil_sigma_space", "Sigma space:", 1.0, 200.0, 50.0, 1.0, 0, "Sigma in coordinate space"),
+            f("gau_sigma", "Sigma:", 0.1, 10.0, 1.0, 0.1, 1, "Sigma of the Gaussian filter in pixels"),
+            i("med_size", "Kernel size:", 1, 15, 3, "Size of the median window (odd)"),
+            f("wav_sigma", "Noise σ (0=auto):", 0.0, 0.3, 0.0, 0.001, 3, "Noise of the image; 0 estimates it"),
+            Param {
+                key: "wav_wavelet",
+                label: "Wavelet:",
+                kind: ParamKind::Choice { options: &[("db1", "db1"), ("db2", "db2")], default: "db2" },
+                tooltip: "Wavelet family of the shrinkage",
+            },
+            Param {
+                key: "wav_mode",
+                label: "Threshold mode:",
+                kind: ParamKind::Choice { options: &[("soft", "soft"), ("hard", "hard")], default: "soft" },
+                tooltip: "Soft is smoother, hard keeps sharper edges and may ring",
+            },
         ],
     },
     ParamTable {
@@ -3595,9 +3739,41 @@ pub(crate) const TABLES: &[ParamTable] = &[
     },
     ParamTable {
         command: "icctool",
-        defaults: "-profile=srgb -intent=perceptual",
+        defaults: "-profile=srgb -intent=perceptual -action=convert",
         params: &[
-            text("profile", "Profile:", "srgb", false, "Built-in ICC profile name (srgb, adobe1998, prophoto, rec709, linear)"),
+            Param {
+                key: "action",
+                label: "Action",
+                kind: ParamKind::Choice {
+                    options: &[
+                        ("assign", "Assign Profile (keep pixel values, change interpretation)"),
+                        ("convert", "Convert to Profile (change pixel values to match visual intent)"),
+                    ],
+                    default: "convert",
+                },
+                tooltip: "Assign only changes how the colours are read; convert rewrites the pixel values",
+            },
+            Param {
+                key: "profile",
+                label: "Profile:",
+                kind: ParamKind::Choice {
+                    options: &[
+                        ("srgb", "sRGB IEC61966-2.1"),
+                        ("adobergb", "Adobe RGB (1998)"),
+                        ("prophoto", "ProPhoto RGB"),
+                        ("linear", "Linear RGB"),
+                        ("custom", "Custom ICC Profile..."),
+                    ],
+                    default: "srgb",
+                },
+                tooltip: "The destination profile",
+            },
+            Param {
+                key: "file",
+                label: "ICC File:",
+                kind: ParamKind::Path { optional: true },
+                tooltip: "The ICC file of the custom profile",
+            },
             text("intent", "Rendering intent:", "perceptual", false, "perceptual, relative, saturation or absolute"),
         ],
     },
@@ -4169,12 +4345,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
         command: "epf",
         defaults: "-guided -d=5 -si=11 -ss=11 -mod=1",
         params: &[
-            b(
-                "guided",
-                "Guided filter",
-                true,
-                "Follow the edges of the image itself instead of the bilateral filter, which is still being ported",
-            ),
+            b("guided", "Guided filter", true, "Follow the edges of the image itself (guided filter) instead of the bilateral filter"),
             f("d", "Diameter", 0.0, 20.0, 5.0, 1.0, 1, "Diameter of the filter, three times the radius of the guided one"),
             f(
                 "sigma_col",
@@ -4376,7 +4547,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
             i("sos", "SOS iterations:", 1, 20, 1, "Number of SOS iterations (1 disables them)"),
             f("rho", "Rho:", 0.0, 1.0, 0.2, 0.01, 2, "Step of the SOS loop, strictly between 0 and 1"),
             b("vst", "Anscombe transform (VST)", false, "Apply the generalised Anscombe variance stabilising transform first"),
-            b("da3d", "DA3D final stage", false, "Unavailable: the DA3D stage is not part of this release"),
+            b("da3d", "DA3D final stage", false, "Run the DA3D final stage after the NL-Bayes pass (not with the Anscombe transform)"),
             b("indep", "Denoise each channel on its own", false, "Run the mono NL-Bayes on every channel instead of a joint one"),
             b("nocosmetic", "No cosmetic correction", false, "Skip the cosmetic correction the reference runs first"),
         ],
@@ -4400,6 +4571,65 @@ pub(crate) const TABLES: &[ParamTable] = &[
     // the
     // white reference
     // the narrowband centres and the atmospheric model.
+    // SASPro SSSCDialog: the three filters and the two light pollution / cut filters of the system
+    // (no sensor curve), background neutralization and the number of stars measured.
+    // SASPro AstrobinExportTab: the light frames, the values of the acquisition the headers do not
+    // carry, the AstroBin IDs of the filters and the CSV written.
+    // SASPro GaiaDatabaseDialog: the region of the sky downloaded (empty RA / Dec: the field of the
+    // plate-solved image), the magnitude limit and the XP spectra.
+    ParamTable {
+        command: "gaia_library",
+        defaults: "",
+        params: &[
+            Param {
+                key: "action",
+                label: "Action:",
+                kind: ParamKind::Choice {
+                    options: &[("download", "Download region"), ("status", "Show library status"), ("clear", "Clear library")],
+                    default: "download",
+                },
+                tooltip: "What the library does",
+            },
+            text("ra", "RA (deg):", "", false, "Centre of the region; empty: the centre of the plate-solved image"),
+            text("dec", "Dec (deg):", "", false, "Centre of the region; empty: the centre of the plate-solved image"),
+            f("radius", "Radius (deg):", 0.05, 10.0, 1.0, 0.05, 2, "Radius of the region (the image: its half diagonal)"),
+            f("mag", "Limit magnitude (G):", 6.0, 20.0, 15.5, 0.1, 1, "Faintest star downloaded"),
+            b("xp", "Download the XP spectra", true, "The sampled Gaia XP spectra of the stars that have them"),
+            i("max", "Max stars:", 100, 500000, 20000, "Most stars downloaded, brightest first"),
+        ],
+    },
+    ParamTable {
+        command: "astrobin_export",
+        defaults: "",
+        params: &[
+            path("frames_dir", "Light frames folder:", true, "The folder of the light frames (FITS, XISF)"),
+            path("frames_files", "Add files:", true, "Light frames added one by one"),
+            text("fnumber", "f/number:", "", false, "Focal ratio of the telescope (e.g. 4.0)"),
+            text("darks", "Darks (#):", "", false, "Number of dark frames, when the headers do not say"),
+            text("flats", "Flats (#):", "", false, "Number of flat frames, when the headers do not say"),
+            text("flatdarks", "Flat-darks (#):", "", false, "Number of flat-dark frames, when the headers do not say"),
+            text("bias", "Bias (#):", "", false, "Number of bias frames, when the headers do not say"),
+            text("bortle", "Bortle:", "", false, "Bortle class of the site (0-9)"),
+            text("sqm", "Mean SQM:", "", false, "Mean sky brightness, e.g. 21.30"),
+            text("fwhm", "Mean FWHM:", "", false, "Mean FWHM of the frames, e.g. 2.10"),
+            text("filters", "Filter IDs:", "", true, "AstroBin ID of each filter name, one per line: Ha=4655"),
+            b("noon", "Group nights noon to noon", false, "A frame taken after midnight belongs to the evening before"),
+            text("out", "Save CSV as:", "astrobin_acquisitions.csv", false, "Beside the frames unless a full path is given"),
+        ],
+    },
+    ParamTable {
+        command: "sssc_calibrate",
+        defaults: "",
+        params: &[
+            text("r_filter", "R Filter:", "", false, "Transmission curve of the red filter"),
+            text("g_filter", "G Filter:", "", false, "Transmission curve of the green filter"),
+            text("b_filter", "B Filter:", "", false, "Transmission curve of the blue filter"),
+            text("lp1", "LP / Cut Filter 1:", "", false, "Optional light pollution or IR/UV cut filter"),
+            text("lp2", "LP / Cut Filter 2:", "", false, "Optional second light pollution or cut filter"),
+            b("neutralize", "BG Neutralize", false, "Bring the three backgrounds together before the photometry"),
+            i("maxstars", "Max stars:", 10, 5000, 500, "Gaia stars of the field fetched and measured"),
+        ],
+    },
     ParamTable {
         command: "spcc",
         defaults: "-catalog=gaia",
@@ -4448,6 +4678,27 @@ pub(crate) const TABLES: &[ParamTable] = &[
             f("obs_height", "Observer height (m):", 0.0, 9000.0, 0.0, 10.0, 1, "Height above sea level of the observation"),
             f("pressure_hpa", "Pressure (hPa):", 0.0, 1100.0, 0.0, 1.0, 1, "Atmospheric pressure of the observation (0: standard)"),
             b("pressure_is_slp", "Pressure at sea level", false, "The pressure is a sea-level value"),
+            Param {
+                key: "bg_method",
+                label: "Background Method:",
+                kind: ParamKind::Choice {
+                    options: &[("none", "None"), ("simple", "Simple"), ("poly2", "Poly2"), ("poly3", "Poly3")],
+                    default: "none",
+                },
+                tooltip: "Background model removed from every channel before the stars are measured",
+            },
+            b(
+                "matrix",
+                "Estimate full 3x3 correction matrix",
+                false,
+                "Fit the colour matrix in the R/G, B/G ratio space instead of three factors",
+            ),
+            Param {
+                key: "gradient",
+                label: "Gradient Surface Method:",
+                kind: ParamKind::Choice { options: &[("", "Off"), ("poly2", "poly2"), ("poly3", "poly3")], default: "" },
+                tooltip: "Remove the chromatic gradient after the calibration with a surface of this degree",
+            },
         ],
     },
     // The sky map viewer: the map file, the projection of the drawing and the size of the image.
@@ -8184,13 +8435,11 @@ const ROW_LINES: &[(&str, &str)] = &[
     ("cropregion", "-x={x} -y={y} -width={width} -height={height}"),
     ("darksub", "{filename}"),
     ("decontaminate", "-strength={strength}"),
-    // The rows of the deconvolution window carry the settings of every kernel it selects, not
-    // only the two of the dialog: a template that rendered just `iters` and `sigma` threw away
-    // the noise parameter of the Wiener filter and the file of the PSF on the way back to the
-    // command line, so the kernel always ran with its default.
+    // The rows of the deconvolution window carry the settings of every kernel it selects and the
+    // four rows of the parametric PSF, so the line keeps what the window shows.
     (
         "deconv",
-        "-iters={iters} -sigma={sigma} -alpha={alpha} -loadpsf={loadpsf} [-stop={stop}] [-gdstep={gdstep}] [-{tv}] [-{fh}] [-{mul}]",
+        "-method={method} -psf_source={psf_source} -psf_radius={psf_radius} -psf_kurtosis={psf_kurtosis} -psf_aspect={psf_aspect} -psf_rotation={psf_rotation} -iters={iters} -sigma={sigma} -alpha={alpha} -reg={reg} -gdstep={gdstep} -sb_iters={sb_iters} -wiener_alpha={wiener_alpha} -vc_iters={vc_iters} -relax={relax} -ls_radial={ls_radial} -ls_angular={ls_angular} -ls_op={ls_op} [-{mul}]",
     ),
     ("deskew", "-angle={angle}"),
     ("detectcr", "-out={out} -sigma={sigma} -iters={iters}"),
@@ -8705,7 +8954,8 @@ mod tests {
         assert_eq!(curves["points"], serde_json::json!([0.0, 0.0, 0.25, 0.25, 0.75, 0.75, 1.0, 1.0]));
         // The deconvolution window keeps the RL settings of the reference as its own rows.
         let deconv = e.dialog_defaults("deconv").expect("the deconv defaults parse");
-        assert_eq!(deconv["iters"], 20);
+        assert_eq!(deconv["iters"], 10);
+        assert_eq!(deconv["method"], "rl");
         assert_eq!(deconv["sigma"], 2.0);
         let show = e.dialog_defaults("show").expect("the show defaults parse");
         assert_eq!(show["mode"], "object");

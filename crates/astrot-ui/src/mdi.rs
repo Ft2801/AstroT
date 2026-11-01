@@ -426,6 +426,9 @@ impl AstroTApp {
                         WindowKind::Preprocessing(_) => self.preprocessing_ui(ui, id),
                         WindowKind::Registration(_) => self.registration_ui(ui, id),
                         WindowKind::ScriptRunner(_) => self.script_runner_ui(ui, id),
+                        WindowKind::ScriptBrowser(_) => self.script_browser_window_ui(ui, id),
+                        WindowKind::LiveStack(_) => self.live_stacking_window_ui(ui, id),
+                        WindowKind::Bundles(_) => self.bundles_window_ui(ui, id),
                         WindowKind::About => self.about_ui(ui, id),
                         WindowKind::Help => self.help_ui(ui, id),
                         WindowKind::Welcome => self.welcome_ui(ui, id),
@@ -937,9 +940,11 @@ impl AstroTApp {
         let d = self.session.doc(doc)?;
         let full = [d.image.width(), d.image.height()];
         let rev = d.revision;
+        let has_mask = d.mask.is_some();
         let preview = self.preview_for(doc);
         let opt = DisplayOptions { max_width: MAX_VIEW_SIDE, max_height: MAX_VIEW_SIDE, ..self.state.display };
-        let key = format!("{doc}:{rev}:{opt:?}:{}", preview.as_ref().map(|p| p.0.as_str()).unwrap_or(""));
+        let overlay = has_mask && !self.mask_overlay_off.contains(&id);
+        let key = format!("{doc}:{rev}:{opt:?}:{}:{overlay}", preview.as_ref().map(|p| p.0.as_str()).unwrap_or(""));
         if let Some(vt) = self.textures.get(&id) {
             if vt.key == key {
                 return Some((vt.tex.id(), full));
@@ -955,6 +960,9 @@ impl AstroTApp {
         // TStar `setPreviewLUT`: per-window display LUT applied after the stretch.
         if let Some(l) = &lut {
             crate::app::apply_preview_lut(&mut disp.rgba, l);
+        }
+        if overlay && let Some(mask) = &d.mask {
+            mask_overlay(&mut disp.rgba, [disp.width, disp.height], mask, [src.width(), src.height()]);
         }
         let img = egui::ColorImage::from_rgba_unmultiplied([disp.width, disp.height], &disp.rgba);
         let tex = ctx.load_texture(format!("view:{id}"), img, egui::TextureOptions::LINEAR);
@@ -1175,7 +1183,7 @@ impl AstroTApp {
         // Ctrl + drag pans as usual, and the rectangle stays on the image while the tool is open.
         let region_tool = self.state.windows.iter().rev().find_map(|w| match &w.kind {
             WindowKind::Tool { command, target: Some(t), values, .. }
-                if *t == doc && matches!(command.as_str(), "background_neutralization" | "ghs") =>
+                if *t == doc && matches!(command.as_str(), "background_neutralization" | "ghs" | "crop_rotate") =>
             {
                 Some((w.id, values.clone()))
             }
@@ -1184,9 +1192,23 @@ impl AstroTApp {
         let mut selecting = false;
         if let Some((tool, values)) = &region_tool {
             let n = |k: &str| values.get(k).and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
+            // The crop of the Rotate & Crop tool is turned by its angle about the centre of the box.
+            let (turn, ratio) = if values.get("rotated").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+                let ratio = values.get("aspect").and_then(serde_json::Value::as_str).and_then(|s| s.parse::<f32>().ok()).unwrap_or(-1.0);
+                (n("angle").to_radians(), ratio)
+            } else {
+                (0.0, -1.0)
+            };
             let paint = |p: &egui::Painter, r: Rect| {
-                p.rect_filled(r, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(255, 255, 0, 30));
-                let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+                let c = r.center();
+                let (cs, sn) = (turn.cos(), turn.sin());
+                let corner = |q: Pos2| {
+                    let d = q - c;
+                    c + Vec2::new(d.x * cs - d.y * sn, d.x * sn + d.y * cs)
+                };
+                let mut pts = vec![corner(r.left_top()), corner(r.right_top()), corner(r.right_bottom()), corner(r.left_bottom())];
+                p.add(egui::Shape::convex_polygon(pts.clone(), Color32::from_rgba_unmultiplied(255, 255, 0, 30), Stroke::NONE));
+                pts.push(pts[0]);
                 p.extend(egui::Shape::dashed_line(&pts, Stroke::new(2.0, Color32::YELLOW), 6.0, 4.0));
             };
             let ctrl = ui.input(|i| i.modifiers.command);
@@ -1201,6 +1223,14 @@ impl AstroTApp {
                     let now = resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos())).unwrap_or(img_rect.min);
                     let end = ((now - img_rect.min) / zoom).to_pos2();
                     let (iwf, ihf) = (iw as f32, ih as f32);
+                    // `ImageViewer::setAspectRatio`: the height follows the width of the drag.
+                    let end = if ratio > 0.0 {
+                        let w = (end.x - start.x).abs();
+                        let h = w / ratio;
+                        Pos2::new(end.x, start.y + h * (end.y - start.y).signum())
+                    } else {
+                        end
+                    };
                     let a = Pos2::new(start.x.min(end.x).clamp(0.0, iwf), start.y.min(end.y).clamp(0.0, ihf));
                     let b = Pos2::new(start.x.max(end.x).clamp(0.0, iwf), start.y.max(end.y).clamp(0.0, ihf));
                     paint(&p, Rect::from_min_max(img_rect.min + a.to_vec2() * zoom, img_rect.min + b.to_vec2() * zoom));
@@ -1418,6 +1448,30 @@ impl AstroTApp {
     }
 }
 
+/// TStar `ImageBuffer::getDisplayImage` with `showMask`: the mask tints the displayed pixels red,
+/// `r = r (1 - a) + 255 a`, `g = g (1 - a)`, `b = b (1 - a)` with `a` the mask value under the
+/// pixel. The display may be smaller than the image: each display pixel reads the mask at its
+/// source pixel. A mask that is not the size of the image is not drawn.
+pub(crate) fn mask_overlay(rgba: &mut [u8], [dw, dh]: [usize; 2], mask: &[f32], [iw, ih]: [usize; 2]) {
+    if mask.len() != iw * ih || dw == 0 || dh == 0 || rgba.len() < dw * dh * 4 {
+        return;
+    }
+    for y in 0..dh {
+        let sy = (y * ih / dh).min(ih - 1);
+        for x in 0..dw {
+            let sx = (x * iw / dw).min(iw - 1);
+            let a = mask[sy * iw + sx].clamp(0.0, 1.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let px = &mut rgba[(y * dw + x) * 4..(y * dw + x) * 4 + 3];
+            px[0] = (px[0] as f32 * (1.0 - a) + 255.0 * a).min(255.0) as u8;
+            px[1] = (px[1] as f32 * (1.0 - a)) as u8;
+            px[2] = (px[2] as f32 * (1.0 - a)) as u8;
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -1439,6 +1493,39 @@ mod tests {
         assert_eq!(proxy_mask(&mask, 8, 4, 8).unwrap(), mask);
         assert!(proxy_mask(&mask[..31], 8, 4, 3).is_none());
         assert!(proxy_mask(&mask, 8, 4, 0).is_none());
+    }
+
+    /// TStar's red tint: half a mask over a grey of 100 gives 177, 50, 50; no mask, no change.
+    #[test]
+    fn the_mask_overlay_tints_the_view_red_by_the_mask_value() {
+        let mut rgba = vec![100, 100, 100, 255, 100, 100, 100, 255];
+        mask_overlay(&mut rgba, [2, 1], &[0.5, 0.0], [2, 1]);
+        assert_eq!(rgba, vec![177, 50, 50, 255, 100, 100, 100, 255]);
+        // A mask of another size is not drawn.
+        let mut rgba = vec![100, 100, 100, 255];
+        mask_overlay(&mut rgba, [1, 1], &[1.0, 1.0], [1, 1]);
+        assert_eq!(rgba, vec![100, 100, 100, 255]);
+    }
+
+    /// TStar's mask menu: Create, Apply, Remove, Invert and the checkable Show Overlay; the
+    /// overlay of a view starts on, the entry switches it, Remove Mask switches it off.
+    #[test]
+    fn the_mask_menu_is_the_one_of_tstar_and_show_overlay_toggles_the_view() {
+        let entries: Vec<&str> = crate::menus::MENU.iter().filter(|m| m.path.starts_with("Mask/")).map(|m| m.path).collect();
+        assert_eq!(entries, ["Mask/Create Mask...", "Mask/Apply Mask...", "Mask/Remove Mask", "Mask/Invert Mask", "Mask/Show Overlay"]);
+        let mut app = AstroTApp::new().without_splash();
+        let doc = app.session.add_image("mask.fit", astrot_core::Image::filled(2, 2, 1, 0.5).unwrap(), None);
+        let win = app.show_doc(doc);
+        app.state.activate(win);
+        app.session.attach_mask(doc, vec![1.0; 4], "test").unwrap();
+        assert!(!app.mask_overlay_off.contains(&win), "the overlay of a view starts on");
+        app.ui_action(crate::menus::UiAction::ToggleMaskOverlay).unwrap();
+        assert!(app.mask_overlay_off.contains(&win));
+        app.ui_action(crate::menus::UiAction::ToggleMaskOverlay).unwrap();
+        assert!(!app.mask_overlay_off.contains(&win));
+        app.ui_action(crate::menus::UiAction::RemoveMask).unwrap();
+        assert!(app.session.doc(doc).unwrap().mask.is_none());
+        assert!(app.mask_overlay_off.contains(&win), "Remove Mask switches the overlay off");
     }
 
     #[test]

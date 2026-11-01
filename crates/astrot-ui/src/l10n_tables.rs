@@ -7046,6 +7046,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Make PSF Kernel (makepsf)",
         "Make PSF Kernel (makepsf)",
     ),
+    ("Manual", "Manuale", "Manual", "Manuel", "Handbuch"),
     (
         "Manual + automatic annotation system for scientific overlays and presentation exports:",
         "Sistema di annotazione manuale + automatico per overlay scientifici ed esportazioni per presentazioni:",
@@ -13530,4 +13531,4 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of translated labels (informational; asserted by a test).
 #[allow(dead_code)]
-pub(crate) const TABLE_LEN: usize = 3373;
+pub(crate) const TABLE_LEN: usize = 3374;

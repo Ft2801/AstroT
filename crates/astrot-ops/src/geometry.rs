@@ -187,6 +187,48 @@ pub fn rotate_bilinear(img: &Image, angle_degrees: f32) -> Result<Image> {
     img.with_data(nw, nh, c, out)
 }
 
+/// A crop of `width` x `height` pixels centred on `(cx, cy)` and turned by `angle_degrees`
+/// (clockwise, the sense of [`rotate_bilinear`]): the rectangle of the crop tool of the viewer when
+/// it is not aligned with the axes. The samples are bilinear, those that fall outside of the
+/// source stay at zero, and an angle below a tenth of a degree is a plain crop.
+pub fn crop_rotated(img: &Image, cx: f64, cy: f64, width: usize, height: usize, angle_degrees: f64) -> Result<Image> {
+    if width == 0 || height == 0 {
+        return Err(Error::param("width", "the crop has no area"));
+    }
+    if angle_degrees.abs() < 0.1 {
+        let left = (cx - width as f64 / 2.0).round() as i64;
+        let top = (cy - height as f64 / 2.0).round() as i64;
+        return crop_clamped(img, left, top, width as i64, height as i64);
+    }
+    let (w, h, c) = (img.width(), img.height(), img.channels());
+    let theta = angle_degrees.to_radians();
+    let (cos_t, sin_t) = (theta.cos(), theta.sin());
+    let planes: Vec<&[f32]> = img.planes().collect();
+    let np = width * height;
+    let mut out = vec![0.0_f32; np * c];
+    let (ox, oy) = (width as f64 / 2.0, height as f64 / 2.0);
+    for y in 0..height {
+        let dy = y as f64 + 0.5 - oy;
+        for x in 0..width {
+            let dx = x as f64 + 0.5 - ox;
+            let sx = cx + dx * cos_t - dy * sin_t - 0.5;
+            let sy = cy + dx * sin_t + dy * cos_t - 0.5;
+            if !(sx >= 0.0 && sx < (w - 1) as f64 && sy >= 0.0 && sy < (h - 1) as f64) {
+                continue;
+            }
+            let (px, py) = (sx as usize, sy as usize);
+            let (fx, fy) = ((sx - px as f64) as f32, (sy - py as f64) as f32);
+            let i00 = py * w + px;
+            for (ch, plane) in planes.iter().enumerate() {
+                let top = plane[i00] * (1.0 - fx) + plane[i00 + 1] * fx;
+                let bot = plane[i00 + w] * (1.0 - fx) + plane[i00 + w + 1] * fx;
+                out[ch * np + y * width + x] = top * (1.0 - fy) + bot * fy;
+            }
+        }
+    }
+    img.with_data(width, height, c, out)
+}
+
 /// Software binning by an integer factor (the engine `binxy`): mean by default, sum with `sum`.
 /// Trailing rows/columns that do not fill a whole bin are dropped (the engine behaviour).
 pub fn bin(img: &Image, factor: usize, sum: bool) -> Result<Image> {
@@ -570,5 +612,24 @@ mod canvas_tests {
         let same = resize_canvas(&img, 6, 4, CanvasAnchor::TopLeft, 0.0).expect("the same frame");
         assert_eq!(same.data(), img.data());
         assert!(resize_canvas(&img, 0, 4, CanvasAnchor::TopLeft, 0.0).is_err());
+    }
+}
+
+#[cfg(test)]
+mod crop_rotated_tests {
+    use super::*;
+
+    #[test]
+    fn a_turned_crop_samples_the_rotated_rectangle() {
+        // a horizontal ramp: turned by 90 degrees the crop shows it along the other axis.
+        let (w, h) = (64usize, 64usize);
+        let data: Vec<f32> = (0..w * h).map(|i| (i % w) as f32).collect();
+        let img = Image::from_planar(w, h, 1, data).unwrap();
+        let out = crop_rotated(&img, 32.0, 32.0, 20, 20, 90.0).unwrap();
+        let p = out.planes().next().unwrap();
+        assert!(p[0] > 0.0 && (p[19 * 20] - p[0]).abs() > 10.0, "the ramp runs down the columns: {} {}", p[0], p[19 * 20]);
+        assert!((p[0] - p[19]).abs() < 1.0, "and is flat along a row");
+        let flat = crop_rotated(&img, 32.0, 32.0, 20, 20, 0.0).unwrap();
+        assert_eq!((flat.width(), flat.height()), (20, 20));
     }
 }

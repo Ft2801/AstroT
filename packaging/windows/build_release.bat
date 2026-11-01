@@ -1,0 +1,112 @@
+@echo off
+rem -----------------------------------------------------------------------------
+rem This file is part of AstroT, a Professional Astrophotography Processing Suite.
+rem Copyright (C) 2026 Fabio Tempera (Ft2801)
+rem
+rem AstroT is free software: you can redistribute it and/or modify it under the
+rem terms of the GNU General Public License as published by the Free Software
+rem Foundation, either version 3 of the License, or (at your option) any later
+rem version.
+rem
+rem AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+rem WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+rem A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+rem
+rem You should have received a copy of the GNU General Public License along with
+rem AstroT.  If not, see <https://www.gnu.org/licenses/>.
+rem
+rem -----------------------------------------------------------------------------
+rem Prominent Notice of Modification and Original Copyright
+rem -----------------------------------------------------------------------------
+rem This file is an original work of AstroT: no code of another suite is
+rem incorporated in it.
+rem -----------------------------------------------------------------------------
+
+rem The complete Windows release of AstroT in one command, the same steps the release workflow
+rem runs on GitHub:
+rem
+rem     packaging\windows\build_release.bat [version] [/clean-python]
+rem
+rem  1. checks the tools: Rust with the x86_64-pc-windows-msvc target, the Visual C++ build tools,
+rem     Python 3 and Inno Setup 6;
+rem  2. builds astrot.exe and astrot-cli.exe with the dist profile (fat LTO, one code generation
+rem     unit, symbols stripped) and the static C runtime, for the x86-64 baseline of every 64-bit
+rem     Windows 10 and 11 PC;
+rem  3. verifies that the executables import no Visual C++ runtime DLL and that they start;
+rem  4. builds the Python runtime of the AI tools in deps\python (kept when it passes its self
+rem     test, rebuilt with /clean-python), with the Visual C++ runtime it needs next to python.exe;
+rem  5. builds dist\AstroT_Setup_<version>.exe and the portable archive, and writes their SHA-256.
+rem
+rem The version defaults to the one of Cargo.toml.
+setlocal enabledelayedexpansion
+
+set "ROOT=%~dp0..\.."
+pushd "%ROOT%" || exit /b 1
+set "TRIPLE=x86_64-pc-windows-msvc"
+set "OUT=target\%TRIPLE%\dist"
+
+set "VERSION="
+set "CLEAN_PYTHON=0"
+for %%A in (%*) do (
+    if /i "%%~A"=="/clean-python" (set "CLEAN_PYTHON=1") else (set "VERSION=%%~A")
+)
+
+echo [1/6] Checking the tools
+where cargo >nul 2>&1 || (echo error: cargo was not found, install Rust from https://rustup.rs & goto fail)
+where python >nul 2>&1 || (echo error: python was not found, install Python 3 from https://www.python.org & goto fail)
+rustup target list --installed | findstr /x "%TRIPLE%" >nul || (
+    echo installing the Rust target %TRIPLE%
+    rustup target add %TRIPLE% || goto fail
+)
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+if not exist "%VSWHERE%" (echo error: the Visual Studio Build Tools are missing, install them with the C++ workload & goto fail)
+set "ISCC="
+if exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
+if exist "%ProgramFiles%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
+if "%ISCC%"=="" (
+    where ISCC.exe >nul 2>&1 || (echo error: Inno Setup 6 is missing, install it from https://jrsoftware.org/isdl.php & goto fail)
+)
+if not exist "data\spcc-database" (echo error: data\spcc-database is missing & goto fail)
+if "%VERSION%"=="" (
+    for /f "usebackq delims=" %%V in (`python -c "import re;print(re.search(r'(?m)^version = .([0-9.]+).', open('Cargo.toml').read()).group(1))"`) do set "VERSION=%%V"
+)
+if "%VERSION%"=="" (echo error: the version could not be read from Cargo.toml & goto fail)
+echo AstroT %VERSION% for %TRIPLE%
+
+echo [2/6] Building the dist binaries (fat LTO, static C runtime)
+cargo build --profile dist --locked -p astrot-app -p astrot-cli --target %TRIPLE% || goto fail
+
+echo [3/6] Verifying the executables
+python packaging\scripts\check_binaries.py windows "%OUT%" || goto fail
+"%OUT%\astrot-cli.exe" --version || goto fail
+
+echo [4/6] Preparing the Python runtime of the AI tools
+set "PY_OK=0"
+if "%CLEAN_PYTHON%"=="0" if exist "deps\python\python.exe" (
+    python packaging\python\setup_python.py --check >nul 2>&1 && set "PY_OK=1"
+)
+if "%PY_OK%"=="1" (
+    echo deps\python passes its self test, kept
+) else (
+    python packaging\python\setup_python.py || goto fail
+)
+
+echo [5/6] Building the installer
+call packaging\windows\build_installer.bat %VERSION% %TRIPLE% || goto fail
+
+echo [6/6] Building the portable archive and the checksums
+powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\portable_zip.ps1 -Version "v%VERSION%" -Target %TRIPLE% || goto fail
+
+echo.
+echo The Windows release of AstroT %VERSION% is in dist\:
+dir /b dist\AstroT_Setup_%VERSION%.exe dist\AstroT-v%VERSION%-%TRIPLE%.zip dist\windows.SHA256SUMS.txt
+popd
+endlocal
+exit /b 0
+
+:fail
+echo.
+echo error: the Windows release was not built
+popd
+endlocal
+exit /b 1

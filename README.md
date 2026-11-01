@@ -1,190 +1,300 @@
-# AstroT
+<div align="center">
+  <img src="assets/logo-svg/Logo.png" alt="AstroT Logo" width="200"/>
+  <h1>AstroT</h1>
+  <h3>Professional Astrophotography Processing Suite</h3>
 
-A professional astrophotography processing suite: calibration, registration, stacking, colour,
-stretching, star removal, planetary work and a full scripting console, in one desktop application
-for Windows, macOS and Linux.
+  ![License](https://img.shields.io/badge/license-GPLv3-blue.svg)
+  ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-orange.svg)
+  ![Rust](https://img.shields.io/badge/Rust-1.85%2B-orange.svg)
+  ![egui](https://img.shields.io/badge/egui-0.37-green.svg)
+  ![Version](https://img.shields.io/badge/version-1.0.0-orange.svg)
+  ![Downloads](https://img.shields.io/github/downloads/Ft2801/AstroT/total)
+</div>
 
-AstroT is written in Rust, renders its interface with egui, and speaks the command language of the
-astrophotography engines: every tool you click is also a line you can type, and every line you type
-can live in a script.
+**Author:** Fabio Tempera
+
+**Repository:** [https://github.com/Ft2801/AstroT](https://github.com/Ft2801/AstroT)
 
 ## Table of Contents
 
-- [What it does](#what-it-does)
-- [Install](#install)
-- [The interface](#the-interface)
-- [Command line](#command-line)
-- [Scripting](#scripting)
-- [AI models](#ai-models)
-- [Updates](#updates)
-- [Languages](#languages)
-- [Repository](#repository)
-- [Building](#building)
+- [Overview](#overview)
+- [Key Features](#key-features)
+- [Tools and Functionalities](#tools-and-functionalities)
+  - [File Formats and I/O](#1-file-formats-and-io)
+  - [Stretching](#2-stretching)
+  - [Color Calibration and Correction](#3-color-calibration-and-correction)
+  - [AI and Restoration](#4-ai-and-restoration)
+  - [Channel Management](#5-channel-management)
+  - [Masking](#6-masking)
+  - [Image Pipeline (Preprocessing and Stacking)](#7-image-pipeline-preprocessing-and-stacking)
+  - [Utilities and Analysis](#8-utilities-and-analysis)
+  - [Workspace and Views](#9-workspace-and-views)
+  - [Scripting and Automation](#10-scripting-and-automation)
+- [AI Models](#ai-models)
+- [Translations](#translations)
+- [Installation](#installation)
+- [Building from Source](#building-from-source)
 - [Testing](#testing)
 - [Documentation](#documentation)
 - [License](#license)
+- [Acknowledgments](#acknowledgments)
 
-## What it does
+## Overview
 
-**Acquisition formats.** FITS, XISF, TIFF, PNG, JPEG, SER and the RAW containers of the major
-camera makers, with the Bayer and X-Trans grids, the ICC profile of a TIFF and the metadata of the
-frame preserved.
+AstroT is a high-performance, cross-platform image processing suite written in Rust, designed for the
+demands of astrophotography. It brings together the calibration, registration and stacking engine of
+Siril, the tools of TStar and the processing tools of Seti Astro Suite Pro in a single native desktop
+application for Windows, macOS and Linux.
 
-**Calibration.** Master bias or a synthetic offset, master dark with optional optimisation, master
-flat, cosmetic correction and defective-pixel repair.
+Every tool of the interface is also a command of the engine: a line typed in the console, a step of a
+script and a call of the headless command-line tool run the same code, with the same parameters and
+the same results.
 
-**Registration and stacking.** Star detection, the affine transform, quality weighting, sum, mean with the rejection algorithms,
-median, extremes, drizzle on a scaled grid, and multiframe deconvolution of the aligned frames.
+## Key Features
 
-**Planetary.** Frame selection, multipoint alignment, surface and limb registration, de-rotation,
-wavelet sharpening and the planetary stacking of a video or a SER sequence.
+| Feature                          | Description                                                                                                          |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| **Native FITS/XISF Support**     | Read and write of 8, 16 and 32-bit integer and 32-bit floating-point FITS and XISF files, with metadata preservation |
+| **MDI Workspace**                | Multi-Document Interface with aspect-ratio-aware image windows, tiling modes and linked views                        |
+| **Project Management**           | Workspace projects with dedicated working directories, checkpoints and state persistence                             |
+| **History Panel**                | Per-image history of every applied operation with undo and redo                                                      |
+| **Professional Astrometry**      | Native plate solver and ASTAP integration with WCS propagation to every downstream tool                              |
+| **Scientific Color Calibration** | PCC, SPCC and SSSC workflows grounded in photometric and spectrophotometric data                                     |
+| **Complete Preprocessing**       | Calibration, cosmetic correction, registration, stacking with rejection, drizzle and live stacking                   |
+| **Planetary Imaging**            | Multipoint registration and stacking, derotation and planetary projection                                            |
+| **AI Integration**               | GraXpert, Cosmic Clarity, StarNet++ and the Aberration Remover through a bundled Python runtime                      |
+| **Scripting Engine**             | Script files, a JavaScript console and command-line execution of every tool                                          |
+| **Headless Tool**                | `astrot-cli` runs the full command registry without a window                                                         |
+| **Cross-Platform**               | Windows, macOS (Apple Silicon and Intel) and Linux                                                                   |
 
-**Colour and tone.** SPCC with the bundled spectral database, PCC against a catalogue, background
-neutralisation, histogram transformation, GHS, arc-sinh, curves on R/G/B and L*, saturation and
-selective colour.
+## Tools and Functionalities
 
-**Background and structure.** Background extraction with polynomial, RBF and sampled models,
-gradient removal, morphology, multiscale decomposition, wavelets and deconvolution.
+### 1. File Formats and I/O
 
-**Stars and AI.** Star detection and analysis, star removal, denoise, sharpening, super-resolution
-and background extraction through the AI bundles (GraXpert, the aberration remover and Cosmic
-Clarity), each downloaded only when asked for.
+| Category     | Formats                                                                                      |
+| ------------ | -------------------------------------------------------------------------------------------- |
+| Astronomical | FITS (.fits, .fit, .fts, .fz), XISF                                                          |
+| Raster       | TIFF (8/16/32-bit), PNG, JPEG, WebP, PSB                                                     |
+| Video        | SER                                                                                          |
+| Camera RAW   | CR2, CR3, NEF, ARW, DNG, ORF, RW2, RAF, PEF and the other formats of the major camera makers |
 
-**Analysis.** Statistics, PSF and FWHM measurement, star profiles, quality maps, photometry,
-curves of light and 3D plots.
+- **Bit-Depth Aware Save:** 8, 16 and 32-bit integer and 32-bit floating-point output for the scientific formats.
+- **Metadata Preservation:** FITS and XISF headers, WCS solutions and ICC profiles follow the image through every step.
+- **RAW Handling:** Bayer and X-Trans grids are recognized and debayered with the selectable demosaicing algorithms.
 
-## Install
+### 2. Stretching
 
-| System               | Package                            | Notes                                                        |
-| -------------------- | ---------------------------------- | ------------------------------------------------------------ |
-| Windows 10/11 x86_64 | `AstroT_Setup_<version>.exe`       | wizard in English and Italian, Start menu entry, uninstaller |
-| macOS 11 or newer    | `AstroT-<version>-macos.dmg`       | one universal application for Apple Silicon and Intel        |
-| Linux x86_64         | `AstroT-<version>-x86_64.AppImage` | one file, run it                                             |
-| Linux x86_64         | `astrot_<version>_amd64.deb`       | installs the desktop entry and the icons                     |
+| Tool                                     | Description                                                                                                                  |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| **Auto Stretch**                         | Statistical stretch based on the image median and dispersion.                                                                |
+| **Generalized Hyperbolic Stretch (GHS)** | Parametric stretch with control over the symmetry point, the stretch intensity and the protection of shadows and highlights. |
+| **Histogram Transformation**             | Black point, midtones and white point with a real-time histogram.                                                            |
+| **Curves Transformation**                | Spline curves per channel and on luminance.                                                                                  |
+| **ArcSinh Stretch**                      | Color-preserving stretch with clipping statistics.                                                                           |
+| **Star Stretch**                         | Stretch dedicated to star layers.                                                                                            |
+| **Logarithmic Stretch**                  | Logarithmic intensity mapping.                                                                                               |
 
-Portable archives (`<target>.tar.gz` and `.zip`) carry the same application, the headless tool
-`astrot-cli`, the offline catalogues and the licences, and need no installation. Every release
-publishes `SHA256SUMS.txt` with the digest of each package.
+### 3. Color Calibration and Correction
 
-## The interface
+| Tool                                                    | Description                                                                                           |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| **Photometric Color Calibration (PCC)**                 | Star photometry matched against catalogue colors.                                                     |
+| **Spectrophotometric Color Calibration (SPCC)**         | Calibration on Gaia XP spectra through the sensor and filter curves of the bundled spectral database. |
+| **Spectrophotometric Standard Star Calibration (SSSC)** | The system response solved from the stars through the filter curves alone, without a sensor curve.    |
+| **PCC Distribution**                                    | Scatter plots of the reference stars of the last calibration.                                         |
+| **Auto and Catalog Background Extraction**              | Polynomial, RBF and sampled background models, and catalogue-referenced gradient extraction.          |
+| **Background Neutralization**                           | Removal of residual color casts from the background.                                                  |
+| **SCNR, Magenta Correction**                            | Removal of green or magenta casts.                                                                    |
+| **Saturation, Selective Color, Temperature and Tint**   | Global and per-hue color adjustments.                                                                 |
+| **Color Profile Management**                            | Assignment and conversion of ICC profiles (sRGB, Adobe RGB, ProPhoto RGB, Linear RGB or a file).      |
 
-A main window with the toolbar and the two sidebars: Console, Header and History on the left,
-Previews, Search, Stats and Script on the right, both sliding open and resizable from their edge. Every
-tool opens in its own window inside the workspace, with the parameters, the preview and the Apply
-and Close buttons; the windows resize from every edge and corner.
+### 4. AI and Restoration
 
-The toolbar holds the file and view buttons and the menus of an imaging session: Project, Process
-(stretch, colour, AI, channels, utilities, effects), Stacking, Mask, View and Settings. Help,
-About, the image annotation and the colour profiles sit at the bottom of the left sidebar.
+| Tool                            | Description                                                                                                           |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| **Cosmic Clarity**              | Sharpening, denoise, super-resolution and satellite trail removal.                                                    |
+| **GraXpert**                    | AI background extraction and denoise.                                                                                 |
+| **StarNet++**                   | Star removal for starless and stars-only workflows.                                                                   |
+| **Aberration Remover**          | Correction of optical aberrations and star elongation.                                                                |
+| **Convolution / Deconvolution** | Richardson-Lucy, Split Bregman, Wiener, Van Cittert, PSF estimation, classical denoise and multi-frame deconvolution. |
+| **Denoise**                     | NL-Bayes denoise with the variance-stabilizing transform and the DA3D final stage.                                    |
 
-The strips on the left of an image window act on the view: NAME dragged onto the workspace
-duplicates it (a double click renames it), LINK dragged onto another view links their pan and
-zoom, ADAPT dragged onto a window gives it the same size. Shift and a drag on an image open the
-selected area as a new view.
+### 5. Channel Management
 
-Every window is available from the command palette too: _View → All Commands_ lists every command
-of the registry with a filter over its name and its summary, and a row opens the same window its
-menu entry would open.
+| Tool                                   | Description                                                                                                          |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| **Extract / Combine Channels**         | Split an image into its channels or compose channels into a color image.                                             |
+| **Extract / Recombine Luminance**      | Independent luminance processing and recombination.                                                                  |
+| **Align Channels**                     | Star-based alignment of open images.                                                                                 |
+| **Debayer**                            | CFA to RGB conversion with selectable algorithms.                                                                    |
+| **Image Blending, Star Recomposition** | Blend modes with range masks, and starless and stars-only recomposition.                                             |
+| **Narrowband Tools**                   | Perfect Palette Picker, Narrowband Normalization, Narrowband Integration, Continuum Subtraction and NB to RGB Stars. |
 
-## Command line
+### 6. Masking
+
+| Item                     | Description                                                                            |
+| ------------------------ | -------------------------------------------------------------------------------------- |
+| **Create Mask**          | Luminance, chrominance, star, color, range and hand-drawn masks with blur and preview. |
+| **Apply Mask**           | Saved masks and the luminance of other open views.                                     |
+| **Remove / Invert Mask** | Removal and inversion of the active mask.                                              |
+| **Show Overlay**         | The mask drawn over the view as a red tint, switched per view.                         |
+
+### 7. Image Pipeline (Preprocessing and Stacking)
+
+| Stage                           | Description                                                                                                         |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| **Image Calibration**           | Master bias, dark and flat creation and application, with cosmetic correction.                                      |
+| **Registration**                | Star-based alignment with shift, similarity, affine and homography transforms, comet and multipoint registration.   |
+| **Stacking**                    | Sum, mean with rejection (sigma, winsorized, linear fit, generalized ESD and others), median, extremes and drizzle. |
+| **Normalization and Weighting** | Additive and multiplicative normalization, quality and noise weighting.                                             |
+| **Live Stacking**               | A watched folder stacked frame by frame with calibration and star registration.                                     |
+| **Planet Stacking**             | Frame selection, multipoint alignment and stacking of video and SER sequences.                                      |
+
+### 8. Utilities and Analysis
+
+| Tool                                                | Description                                                                         |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| **Plate Solving**                                   | Native solver and ASTAP, with WCS written to the headers.                           |
+| **Pixel Math**                                      | Expression engine across open images.                                               |
+| **Star Analysis, PSF Viewer**                       | FWHM, eccentricity and profile measurements.                                        |
+| **Image Annotator**                                 | Catalogue annotation with optional WCS grid and burn-in export.                     |
+| **CLAHE, Wavescale HDR, Multiscale Decomposition**  | Local contrast and multiscale tools.                                                |
+| **Morphology, Star Halo Removal, Correction Brush** | Structure and artifact correction.                                                  |
+| **Rotate & Crop, Binning, Upscale**                 | Geometry tools.                                                                     |
+| **Blink Comparator, Aberration Inspector**          | Visual comparison and optical quality inspection.                                   |
+| **WCS Mosaic Builder**                              | Mosaic assembly from plate-solved images.                                           |
+| **Header Editor**                                   | FITS keyword viewer and editor with import.                                         |
+| **Gaia Local Library**                              | Gaia DR3 stars and XP spectra of a sky region kept on disk for offline calibration. |
+| **AstroBin Exporter**                               | Acquisition CSV for AstroBin, grouped by night, filter and exposure.                |
+
+### 9. Workspace and Views
+
+| Feature              | Description                                                                                         |
+| -------------------- | --------------------------------------------------------------------------------------------------- |
+| **Sidebars**         | Console, Header and History on the left; Previews, Search, Stats and Script on the right.           |
+| **Tiling Modes**     | Grid, horizontal and vertical tiling of the open views.                                             |
+| **Linked Views**     | Synchronized zoom and pan between views.                                                            |
+| **Display Modes**    | Linear, auto stretch and the other display transforms, with per-channel inspection and false color. |
+| **Cursor Magnifier** | A loupe that follows the cursor.                                                                    |
+| **Command Search**   | Every command of the registry, searchable by name and summary.                                      |
+
+### 10. Scripting and Automation
+
+| Feature                       | Description                                                  |
+| ----------------------------- | ------------------------------------------------------------ |
+| **Script Files (.ssf, .tss)** | Scripts in the command language of the suite.                |
+| **JavaScript Console**        | A console with bindings to the session and an API reference. |
+| **Bundles and Workflows**     | Function Bundles, View Bundles and step-by-step workflows.   |
+| **Command Line**              | `astrot-cli` executes commands and scripts without a window. |
 
 ```bash
 astrot-cli exec "load in.fit" "autostretch -linked" "asinh -human 10" "save out"
-astrot-cli render in.fit view.png --mode auto      # the viewer display, saved to a PNG
-astrot-cli commands                               # the registry, with usage and summary
-astrot-cli snapshot --script tour.jsonl -o ui.png # the interface, rendered headless
+astrot-cli commands
 ```
 
-`astrot` is the application, `astrot-cli` is the headless tool: both run the same registry, so a
-script that works in the console works on the command line.
+## AI Models
 
-## Scripting
+The neural networks are not part of the installer. They are downloaded on request from the Settings
+window or with the `models` command, verified against the pinned size and SHA-256 checksum, and
+installed in the model store of the platform. They run in the Python runtime included in every
+package. AstroT works without any model: an AI command reports the missing bundle and names the
+command that installs it. See [docs/models.md](docs/models.md).
 
-Three dialects, one engine:
+## Translations
 
-- **`.ssf` and `.tss`** scripts, the command language of the suite.
-- **JavaScript**, in the Script page of the right sidebar (or _View → Script Console_), with the
-  console, the bindings to the session and the API reference.
-- **`.jsonl` tours**, the scripted session that drives the interface for a screenshot or a test.
+| Language | Code | Status    |
+| -------- | ---- | --------- |
+| English  | `en` | Default   |
+| Italian  | `it` | Available |
+| Spanish  | `es` | Available |
+| French   | `fr` | Available |
+| German   | `de` | Available |
 
-## AI models
+The interface language follows the settings or the locale of the system. Every translated string
+exists in all five languages; `dev/scripts/check_l10n.py` verifies it on every build.
 
-The neural networks are not part of the installer: `Settings → Models` and the `models` command
-download a bundle when the user asks for it, verify its size and its SHA-256 against the pinned
-manifest, and install it in the model store of the platform. The networks run in the Python
-runtime every package carries (numpy, tifffile, astropy and ONNX Runtime, on the GPU where there is
-one), so nothing else has to be installed. AstroT works without any model: an AI command reports
-the missing bundle and names the call that installs it.
+## Installation
 
-## Updates
+| System               | Package                                                                                  |
+| -------------------- | ---------------------------------------------------------------------------------------- |
+| Windows 10/11 x86_64 | `AstroT_Setup_<version>.exe` installer with Start menu entry and uninstaller             |
+| macOS Apple Silicon  | `AstroT-<version>-macos-arm64.dmg`, macOS 11 or newer                                    |
+| macOS Intel          | `AstroT-<version>-macos-x86_64.dmg`, macOS 11 or newer                                   |
+| Linux x86_64         | `AstroT-<version>-x86_64.AppImage` or `astrot_<version>_amd64.deb`, glibc 2.31 or newer  |
+| Linux ARM64          | `AstroT-<version>-aarch64.AppImage` or `astrot_<version>_arm64.deb`, glibc 2.31 or newer |
 
-AstroT reads the release feed, compares the version with the running build, shows the notes and
-downloads the installer of the platform, verified against the published checksum. The check runs
-two seconds after start-up and can be switched off in the settings; it is available on demand from
-_Help → Check for Updates_.
+Every package includes the Python runtime of the AI tools, the offline catalogues and the spectral
+database, so nothing else has to be installed. Portable archives carry the same application, the
+headless tool and the licences, and need no installation. Every release publishes `SHA256SUMS.txt` with
+the checksum of each package. AstroT checks the release feed for updates and verifies the downloaded
+package against the published checksum; the check can be switched off in the settings.
 
-## Languages
+## Building from Source
 
-English, Italian, Spanish, French and German. The interface language follows the settings, or the
-locale of the system, and every string the interface translates exists in all five languages:
-`dev/scripts/check_l10n.py` fails otherwise and the CI runs it on every push.
-
-## Repository
-
-```
-crates/          the 23-crate workspace: core, I/O, calibration, registration, stacking,
-                 colour, demosaic, engine, UI, cli and the numeric kernels
-xtask/           build and verification automation (cargo xtask ci is the full gate)
-packaging/       the installers of the three systems, their icons and their pictures
-data/            offline catalogues, the SPCC database and the spectral library
-dev/             the scripts that regenerate the generated sources and check the suite
-docs/            architecture, the control protocol and the model store
-assets/          the logo, the icons, the typeface and the minigame
-scripts/         the bridges to the external AI tools
-```
-
-## Building
-
-Rust stable 1.85 or newer, a C toolchain and the Linux window libraries. Short version:
+Rust 1.85 or newer, a C toolchain and, on Linux, the window system libraries.
 
 ```bash
 cargo build --release -p astrot-app -p astrot-cli
 ./target/release/astrot
 ```
 
-Per-platform instructions, the installers and the release pipeline are in
+Per-platform instructions, the installers and the release pipeline are documented in
 [BUILDING.md](BUILDING.md).
 
 ## Testing
 
 ```bash
-cargo xtask ci          # formatting, style, layers, assets, headers, translations, clippy, tests, binaries
-cargo test --workspace  # the test suites
+cargo xtask ci
+cargo test --workspace
 ```
 
-The interface has its own verification: `astrot_cli::snapshot` renders the real egui tree to a PNG
-without a window, so a dialog can be checked pixel by pixel in a test, and the control protocol
-drives a running application from a script.
+`cargo xtask ci` runs the full verification: formatting, style, layering, assets, license headers,
+translations, clippy, the test suites and the release binaries. The interface is tested headless:
+the real interface is rendered to an image without a window, so every dialog can be verified in a
+test.
 
 ## Documentation
 
-| Document                                             | Content                             |
-| ---------------------------------------------------- | ----------------------------------- |
-| [BUILDING.md](BUILDING.md)                           | build, packaging and release        |
-| [CONTRIBUTING.md](CONTRIBUTING.md)                   | how to add a command or a window    |
-| [docs/architecture.md](docs/architecture.md)         | crates, layers and data flow        |
-| [docs/control-protocol.md](docs/control-protocol.md) | the TCP protocol of the application |
-| [docs/models.md](docs/models.md)                     | the AI model store and its manifest |
-| [packaging/README.md](packaging/README.md)           | the installers, file by file        |
-| [CHANGELOG.md](CHANGELOG.md)                         | what each release contains          |
+| Document                                             | Content                                 |
+| ---------------------------------------------------- | --------------------------------------- |
+| [BUILDING.md](BUILDING.md)                           | Build, packaging and release            |
+| [CONTRIBUTING.md](CONTRIBUTING.md)                   | Adding a command or a window            |
+| [docs/architecture.md](docs/architecture.md)         | Crates, layers and data flow            |
+| [docs/control-protocol.md](docs/control-protocol.md) | The control protocol of the application |
+| [docs/models.md](docs/models.md)                     | The AI model store and its manifest     |
+| [packaging/README.md](packaging/README.md)           | The installers                          |
+| [CHANGELOG.md](CHANGELOG.md)                         | Release contents                        |
 
 ## License
 
-AstroT is free software, released under the **GNU General Public License v3.0 or later**
-(GPL-3.0-or-later); the distributed binaries are GPL-3.0.
+Copyright (c) 2026 Fabio Tempera.
 
-- [LICENSE](LICENSE): the full text of the licence.
-- [NOTICE](NOTICE): the notices the licence requires.
-- [ATTRIBUTION.md](ATTRIBUTION.md): the provenance of every source, asset and data file the suite
-  carries.
-- [LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md): the licence of every bundled component.
+This project is licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later). See the
+[LICENSE](LICENSE) file for the full text, [NOTICE](NOTICE) for the required notices,
+[ATTRIBUTION.md](ATTRIBUTION.md) for the provenance of every source, asset and data file, and
+[LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md) for the licences of the bundled components.
+
+**Note:** AstroT is a derivative work of [Siril](https://siril.org/) (hosted at https://gitlab.com/free-astro/siril),
+licensed under the GPLv3+, of [TStar](https://github.com/Ft2801/TStar), licensed under the GPLv3, and of
+[Seti Astro Suite Pro](https://github.com/setiastro/setiastrosuitepro), licensed under the GPLv3. AstroT
+incorporates modifications of their code made by Fabio Tempera (Ft2801) in 2026, and acknowledges the
+original copyright holders: team free-astro (c) 2012-2026 for Siril and Franklin Marek (Seti Astro)
+(c) 2024-2026 for Seti Astro Suite Pro. Every file derived from another project names it in its header.
+
+## Acknowledgments
+
+AstroT is built on the following open-source projects and libraries:
+
+| Project                                                                | Purpose                                                       |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------- |
+| [Siril](https://siril.org/)                                            | Calibration, registration, stacking and processing algorithms |
+| [TStar](https://github.com/Ft2801/TStar)                               | Tools, dialogs and processing workflow                        |
+| [Seti Astro Suite Pro](https://github.com/setiastro/setiastrosuitepro) | Processing tools and the Cosmic Clarity models                |
+| [RapidRAW](https://github.com/CyberTimon/RapidRAW)                     | RAW development algorithms                                    |
+| [egui](https://github.com/emilk/egui)                                  | User interface                                                |
+| [Rust](https://www.rust-lang.org/)                                     | Language and toolchain                                        |
+| [ONNX Runtime](https://onnxruntime.ai/)                                | Inference of the AI models                                    |
+| [ASTAP](https://www.hnsky.org/astap.htm)                               | Plate solving and star catalogues                             |
+| [Gaia DR3](https://www.cosmos.esa.int/web/gaia/dr3)                    | Astrometric and spectrophotometric catalogue                  |
+
+See [ATTRIBUTION.md](ATTRIBUTION.md) for the complete list with versions and licences.

@@ -96,8 +96,8 @@ pub use colour::{
 pub use display_stretch::{DisplayStretch, StretchResult, display_stretch};
 pub use extract_stars::{DetectedStar, extract_stars};
 pub use geometry::{
-    CanvasAnchor, Interpolation, anchor_offsets, bin, bin_block, bin_u16, crop, crop_clamped, mirror_x, mirror_y, resample, resample_u16,
-    resize_canvas, rotate_bilinear, rotate90_ccw, rotate90_cw, rotate180,
+    CanvasAnchor, Interpolation, anchor_offsets, bin, bin_block, bin_u16, crop, crop_clamped, crop_rotated, mirror_x, mirror_y, resample,
+    resample_u16, resize_canvas, rotate_bilinear, rotate90_ccw, rotate90_cw, rotate180,
 };
 pub use pupil_psf::PupilSpec;
 pub use spikes::{SpikeConfig, SpikeStar, apply as apply_spikes, detect_stars as detect_spike_stars};

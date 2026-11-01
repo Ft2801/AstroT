@@ -1170,7 +1170,16 @@ fn interleaved_floats(img: &Image) -> Vec<f32> {
 
 // Signature kept as the reference writes it, argument for argument.
 #[allow(clippy::too_many_arguments)]
-fn bilateral_filter_interleaved(src: &[f32], dst: &mut [f32], w: usize, h: usize, cn: usize, d: i32, sigma_col: f64, sigma_space: f64) {
+pub(super) fn bilateral_filter_interleaved(
+    src: &[f32],
+    dst: &mut [f32],
+    w: usize,
+    h: usize,
+    cn: usize,
+    d: i32,
+    sigma_col: f64,
+    sigma_space: f64,
+) {
     // diameter d: if 0, compute from sigma_space as the engine/OpenCV: d = cvRound(sigma_space*1.5)*2+1 -> radius
     let radius = if d > 0 { (d / 2) as usize } else { (sigma_space * 1.5).ceil() as usize };
     let radius = radius.clamp(1, 7);

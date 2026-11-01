@@ -33,14 +33,15 @@ VERSION="${1:?usage: package_release.sh <version> <target-triple>}"
 TARGET="${2:?usage: package_release.sh <version> <target-triple>}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 NAME="AstroT-${VERSION}-${TARGET}"
-BIN_DIR="${ROOT}/target/${TARGET}/release"
+# Only the dist profile (fat LTO, one code generation unit) is packaged.
+BIN_DIR="${ROOT}/target/${TARGET}/dist"
 
 if [ ! -x "${BIN_DIR}/astrot" ]; then
-    BIN_DIR="${ROOT}/target/release"
+    BIN_DIR="${ROOT}/target/dist"
 fi
 for bin in astrot astrot-cli; do
     if [ ! -x "${BIN_DIR}/${bin}" ]; then
-        echo "error: ${BIN_DIR}/${bin} is missing; build the release binaries first" >&2
+        echo "error: ${BIN_DIR}/${bin} is missing; run cargo build --profile dist first" >&2
         exit 1
     fi
 done

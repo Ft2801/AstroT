@@ -436,6 +436,12 @@ pub struct SpccArgs {
     pub obs_height: f64,
     pub pressure_hpa: f64,
     pub pressure_is_slp: bool,
+    /// Background model removed before the stars are measured (`-bgmethod=`).
+    pub bg_method: super::spcc_options::BgMethod,
+    /// Fit the full 3 x 3 colour matrix instead of the three factors (`-matrix`).
+    pub matrix: bool,
+    /// Degree of the chromatic gradient surface removed after the calibration (`-gradient=`).
+    pub gradient: Option<u8>,
 }
 
 impl Default for SpccArgs {
@@ -459,6 +465,9 @@ impl Default for SpccArgs {
             obs_height: 10.0,
             pressure_hpa: 1013.25,
             pressure_is_slp: true,
+            bg_method: super::spcc_options::BgMethod::None,
+            matrix: false,
+            gradient: None,
         }
     }
 }
@@ -550,6 +559,17 @@ fn parse_spcc(args: &[String]) -> Result<Value> {
             p.osc_lpf = Some(v.to_string());
         } else if let Some(v) = arg.strip_prefix("-whiteref=") {
             p.white_ref = Some(v.to_string());
+        } else if let Some(v) = arg.strip_prefix("-bgmethod=") {
+            p.bg_method = super::spcc_options::BgMethod::parse(v)
+                .ok_or_else(|| Error::param("spcc", format!("Invalid argument to {arg}, aborting.")))?;
+        } else if arg == "-matrix" {
+            p.matrix = true;
+        } else if let Some(v) = arg.strip_prefix("-gradient=") {
+            p.gradient = match v {
+                "poly2" => Some(2),
+                "poly3" => Some(3),
+                _ => return Err(Error::param("spcc", format!("Invalid argument to {arg}, aborting."))),
+            };
         } else if arg == "-atmos" {
             p.atmos = true;
         } else if arg == "-slp" {
@@ -615,6 +635,12 @@ struct SpccArgsJson {
     bgtol_lo: Option<f64>,
     #[serde(default)]
     bgtol_hi: Option<f64>,
+    #[serde(default)]
+    bg_method: String,
+    #[serde(default)]
+    matrix: bool,
+    #[serde(default)]
+    gradient: String,
 }
 
 impl From<&SpccArgs> for SpccArgsJson {
@@ -649,6 +675,13 @@ impl From<&SpccArgs> for SpccArgsJson {
             bwl: p.nb_center[2],
             bgtol_lo: Some(-p.bgtol.0),
             bgtol_hi: Some(p.bgtol.1),
+            bg_method: match p.bg_method {
+                super::spcc_options::BgMethod::None => "none".into(),
+                super::spcc_options::BgMethod::Simple => "simple".into(),
+                super::spcc_options::BgMethod::Poly(d) => format!("poly{d}"),
+            },
+            matrix: p.matrix,
+            gradient: p.gradient.map(|d| format!("poly{d}")).unwrap_or_default(),
         }
     }
 }
@@ -681,6 +714,13 @@ fn args_from_json(value: &Value) -> Result<SpccArgs> {
         obs_height: j.obs_height,
         pressure_hpa: j.pressure_hpa,
         pressure_is_slp: j.pressure_is_slp,
+        bg_method: super::spcc_options::BgMethod::parse(&j.bg_method).unwrap_or_default(),
+        matrix: j.matrix,
+        gradient: match j.gradient.as_str() {
+            "poly2" => Some(2),
+            "poly3" => Some(3),
+            _ => None,
+        },
     })
 }
 
@@ -826,14 +866,15 @@ pub fn xp_table_dir() -> Option<PathBuf> {
 }
 
 /// Every spectrum of the local XP table, read once per command.
-fn load_xp_table() -> Vec<astrot_ops::spcc_gaia::XpStar> {
-    let Some(dir) = xp_table_dir() else {
-        return Vec::new();
-    };
-    let Ok(reader) = std::fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut files: Vec<PathBuf> = reader.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "csv")).collect();
+pub(super) fn load_xp_table() -> Vec<astrot_ops::spcc_gaia::XpStar> {
+    // The table beside the database and the spectra of the Gaia Local Library.
+    let dirs: Vec<PathBuf> = xp_table_dir().into_iter().chain(Some(super::gaia_library::library_xp_dir()).filter(|d| d.is_dir())).collect();
+    let mut files: Vec<PathBuf> = dirs
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flat_map(|reader| reader.flatten().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "csv"))
+        .collect();
     files.sort();
     let mut stars = Vec::new();
     for path in files {
@@ -1068,19 +1109,31 @@ fn exec_spcc(e: &mut Engine, p: &Value) -> Result<Outcome> {
         radius * 2.0,
         limit_mag
     ));
-    e.require_online("spcc")?;
-    let gaia_table = astrot_net::table("gaia")
-        .or_else(|| astrot_net::table("gaiadr3"))
-        .ok_or_else(|| Error::param("spcc", "the Gaia catalogue is not available; check the network"))?;
-    let rows = astrot_net::cone_search(
-        gaia_table,
-        centre_world[0],
-        centre_world[1],
-        radius.max(0.001),
-        Some(limit_mag),
-        super::catalogue::BRIGHTEST_STARS * 2,
-    )
-    .map_err(|err| Error::param("spcc", format!("the Gaia query failed: {err}")))?;
+    let rows = if args.catalog == SpccCatalog::LocalGaia {
+        // The Gaia Local Library: no network.
+        super::gaia_library::local_cone(
+            centre_world[0],
+            centre_world[1],
+            radius.max(0.001),
+            Some(limit_mag),
+            super::catalogue::BRIGHTEST_STARS * 2,
+        )
+        .map_err(|err| Error::param("spcc", format!("the local Gaia catalogue: {err}")))?
+    } else {
+        e.require_online("spcc")?;
+        let gaia_table = astrot_net::table("gaia")
+            .or_else(|| astrot_net::table("gaiadr3"))
+            .ok_or_else(|| Error::param("spcc", "the Gaia catalogue is not available; check the network"))?;
+        astrot_net::cone_search(
+            gaia_table,
+            centre_world[0],
+            centre_world[1],
+            radius.max(0.001),
+            Some(limit_mag),
+            super::catalogue::BRIGHTEST_STARS * 2,
+        )
+        .map_err(|err| Error::param("spcc", format!("the Gaia query failed: {err}")))?
+    };
     let table = load_xp_table();
     if !table.is_empty() {
         messages.push(format!("{} Gaia XP spectra read from the local table", table.len()));
@@ -1107,7 +1160,17 @@ fn exec_spcc(e: &mut Engine, p: &Value) -> Result<Outcome> {
     } else {
         format!("Applying aperture photometry to {} stars.", rows.len())
     });
-    let planes: Vec<Vec<f32>> = img.planes().take(3).map(<[f32]>::to_vec).collect();
+    let mut planes: Vec<Vec<f32>> = img.planes().take(3).map(<[f32]>::to_vec).collect();
+    if args.bg_method != super::spcc_options::BgMethod::None {
+        let mut parts = planes.iter_mut().map(Vec::as_mut_slice);
+        let (Some(a), Some(b), Some(c)) = (parts.next(), parts.next(), parts.next()) else {
+            return Err(Error::param("spcc", "the image has no three channels, aborting."));
+        };
+        let mut trio: [&mut [f32]; 3] = [a, b, c];
+        if super::spcc_options::remove_background(&mut trio, w, h, args.bg_method) {
+            messages.push("Background model removed before the measurement of the stars.".to_string());
+        }
+    }
     let measured = measure_catalogue_stars(&planes, w, h, &wcs, &rows, &table, &responses, &ranges, config);
     let samples = measured.samples.clone();
     let offered = measured.offered;
@@ -1125,7 +1188,43 @@ fn exec_spcc(e: &mut Engine, p: &Value) -> Result<Outcome> {
     report_solution(&solution, &mut messages);
     // `get_stats_coefficients` and `apply_photometric_color_correction`: a flat background per
     // channel over the whole frame, and the offsets that pull the three of them together.
-    let bg = apply_solution(e.image_mut()?, &solution, args.bgtol);
+    let image = e.image_mut()?;
+    if args.bg_method != super::spcc_options::BgMethod::None {
+        let n = w * h;
+        let (p0, rest) = image.data_mut().split_at_mut(n);
+        let (p1, p2) = rest.split_at_mut(n);
+        super::spcc_options::remove_background(&mut [p0, p1, p2], w, h, args.bg_method);
+    }
+    // The full matrix replaces the three factors: the image only gets its background pulled
+    // together first, and the matrix then carries the colour.
+    let matrix = if args.matrix { super::spcc_options::fit_matrix(&samples, solution.wrg, solution.wbg) } else { None };
+    if args.matrix && matrix.is_none() {
+        messages.push("Too few stars for the colour matrix: the three factors are kept.".to_string());
+    }
+    let applied = if matrix.is_some() { Solution { k: [1.0; 3], ..solution.clone() } } else { solution.clone() };
+    let bg = apply_solution(image, &applied, args.bgtol);
+    let n = w * h;
+    let level = (bg[0] + bg[1] + bg[2]) / 3.0;
+    {
+        let (p0, rest) = image.data_mut().split_at_mut(n);
+        let (p1, p2) = rest.split_at_mut(n);
+        let mut trio: [&mut [f32]; 3] = [p0, p1, p2];
+        if let Some(m) = matrix {
+            super::spcc_options::apply_matrix(&mut trio, &m, [level; 3]);
+            messages.push(format!(
+                "Colour matrix: R {:.4} {:.4} {:.4} | B {:.4} {:.4} {:.4}",
+                m[0][0], m[0][1], m[0][2], m[2][0], m[2][1], m[2][2]
+            ));
+        }
+        if let Some(degree) = args.gradient
+            && super::spcc_options::remove_chromatic_gradient(&mut trio, w, h, degree)
+        {
+            messages.push(format!("Chromatic gradient removed with a polynomial of degree {degree}."));
+        }
+    }
+    image.meta.set("SPCC_R", CardValue::Real(solution.k[0]), "Spectrophotometric calibration factor, red");
+    image.meta.set("SPCC_G", CardValue::Real(solution.k[1]), "Spectrophotometric calibration factor, green");
+    image.meta.set("SPCC_B", CardValue::Real(solution.k[2]), "Spectrophotometric calibration factor, blue");
     let bg_mean = (bg[0] + bg[1] + bg[2]) / 3.0;
     messages.push("Background reference:".to_string());
     for (channel, value) in bg.iter().enumerate() {

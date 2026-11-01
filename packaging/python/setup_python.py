@@ -172,6 +172,54 @@ def install_windows(archive: Path) -> None:
     run(str(interpreter_path()), "-m", "pip", "install", "--force-reinstall", "--no-index", "--no-warn-script-location", str(wheel))
 
 
+# The Visual C++ runtime the native modules of the packages load (ONNX Runtime, numpy): the
+# embeddable package carries vcruntime140 alone, and a PC that never installed the Visual C++
+# Redistributable has none of the others. They are copied next to python.exe, the folder Windows
+# searches first, as the app-local deployment of the Visual Studio redistributable allows.
+VC_RUNTIME = (
+    "msvcp140.dll",
+    "msvcp140_1.dll",
+    "msvcp140_2.dll",
+    "msvcp140_atomic_wait.dll",
+    "msvcp140_codecvt_ids.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "concrt140.dll",
+    "vcomp140.dll",
+)
+VC_REQUIRED = ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+
+
+def vc_runtime_dirs() -> list[Path]:
+    """The folders that hold the x64 Visual C++ runtime: the redistributable of the Visual Studio
+    install (the newest first), then the system copy of the installed redistributable."""
+    dirs: list[Path] = []
+    redist = os.environ.get("VCToolsRedistDir")
+    roots = [Path(redist)] if redist else []
+    vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+    if vswhere.is_file():
+        out = subprocess.run([str(vswhere), "-all", "-products", "*", "-property", "installationPath"], capture_output=True, text=True)
+        for install in out.stdout.splitlines():
+            roots.extend(sorted((Path(install.strip()) / "VC" / "Redist" / "MSVC").glob("*"), reverse=True))
+    for root in roots:
+        dirs.extend(sorted(root.glob("x64/Microsoft.VC14*.CRT"), reverse=True))
+        dirs.extend(sorted(root.glob("x64/Microsoft.VC14*.OpenMP"), reverse=True))
+    dirs.append(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32")
+    return [d for d in dirs if d.is_dir()]
+
+
+def bundle_vc_runtime() -> None:
+    dirs = vc_runtime_dirs()
+    for name in VC_RUNTIME:
+        src = next((d / name for d in dirs if (d / name).is_file()), None)
+        if src is None:
+            if name in VC_REQUIRED:
+                raise SystemExit(f"error: {name} was not found; install the Visual Studio Build Tools (C++ workload)")
+            continue
+        shutil.copy2(src, DEST / name)
+        print(f"bundled {name} from {src.parent}")
+
+
 def install_standalone(archive: Path) -> None:
     with tarfile.open(archive) as tf:
         # The archive holds one top directory, `python/`, which becomes deps/python.
@@ -193,6 +241,7 @@ def build() -> None:
     DEST.mkdir(parents=True)
     if key[0] == "windows":
         install_windows(archive)
+        bundle_vc_runtime()
     else:
         install_standalone(archive)
     python = str(interpreter_path())
@@ -206,6 +255,10 @@ def check() -> None:
     python = interpreter_path()
     if not python.is_file():
         raise SystemExit(f"error: {python.relative_to(ROOT)} is missing; run packaging/python/setup_python.py")
+    if host()[0] == "windows":
+        missing = [n for n in VC_REQUIRED if not (DEST / n).is_file()]
+        if missing:
+            raise SystemExit(f"error: the Visual C++ runtime is not bundled ({', '.join(missing)}); run packaging/python/setup_python.py")
     run(str(python), "-I", "-c", SELF_TEST)
 
 

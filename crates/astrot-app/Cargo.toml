@@ -54,6 +54,7 @@ astrot-engine.workspace = true
 serde_json.workspace = true
 base64.workspace = true
 getrandom.workspace = true
+rfd.workspace = true
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "x11", "wayland", "clipboard"] }
 
 [lints]

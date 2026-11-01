@@ -5,6 +5,9 @@ target/
 plan/
 log/
 scratch/
+# Local work files: parity checks, temporary tests and notes, never committed.
+/local/
+tmp_*.rs
 __pycache__/
 # release packaging output
 /dist/

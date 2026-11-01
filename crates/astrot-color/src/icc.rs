@@ -52,6 +52,34 @@ fn rec2020_primaries() -> CIExyYTRIPLE {
     }
 }
 
+/// The white point of D50, the one of the ProPhoto RGB profile.
+fn d50() -> CIExyY {
+    CIExyY { x: 0.3457, y: 0.3585, Y: 1.0 }
+}
+
+/// The primaries of Adobe RGB (1998).
+fn adobe_primaries() -> CIExyYTRIPLE {
+    CIExyYTRIPLE {
+        Red: CIExyY { x: 0.64, y: 0.33, Y: 1.0 },
+        Green: CIExyY { x: 0.21, y: 0.71, Y: 1.0 },
+        Blue: CIExyY { x: 0.15, y: 0.06, Y: 1.0 },
+    }
+}
+
+/// The primaries of ProPhoto RGB (ROMM).
+fn prophoto_primaries() -> CIExyYTRIPLE {
+    CIExyYTRIPLE {
+        Red: CIExyY { x: 0.7347, y: 0.2653, Y: 1.0 },
+        Green: CIExyY { x: 0.1596, y: 0.8404, Y: 1.0 },
+        Blue: CIExyY { x: 0.0366, y: 0.0001, Y: 1.0 },
+    }
+}
+
+/// The name a profile carries, for the windows that show it.
+pub fn description(profile: &Profile) -> Option<String> {
+    profile.info(lcms2::InfoType::Description, lcms2::Locale::none())
+}
+
 /// The sRGB tone response curve, the piecewise one of IEC 61966-2.1, as a profile TRC (device
 /// to linear light).
 fn srgb_curve() -> ToneCurve {
@@ -72,7 +100,15 @@ pub fn builtin(name: &str) -> Option<Profile> {
         let curve = ToneCurve::new(1.0);
         Profile::new_rgb(&d65(), &primaries, &[&curve, &curve, &curve]).ok()
     };
-    if has("srgblinear") {
+    if has("adobergb") || has("adobe1998") {
+        // Adobe RGB (1998): D65 white and the 2.19921875 gamma of the specification.
+        let curve = ToneCurve::new(563.0 / 256.0);
+        Profile::new_rgb(&d65(), &adobe_primaries(), &[&curve, &curve, &curve]).ok()
+    } else if has("prophoto") {
+        // ProPhoto RGB: D50 white and a 1.8 gamma.
+        let curve = ToneCurve::new(1.8);
+        Profile::new_rgb(&d50(), &prophoto_primaries(), &[&curve, &curve, &curve]).ok()
+    } else if has("srgblinear") {
         linear(srgb_primaries())
     } else if has("srgb") {
         Some(Profile::new_srgb())

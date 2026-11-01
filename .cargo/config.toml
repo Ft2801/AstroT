@@ -23,3 +23,9 @@
 
 [alias]
 xtask = "run --quiet -p xtask --"
+
+# Windows: the C runtime is linked statically into the executables, so they run on every Windows
+# 10 and 11 PC without the Visual C++ Redistributable. The target CPU stays the x86-64 baseline of
+# the target triple (no target-cpu=native), so the binaries run on every 64-bit processor.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

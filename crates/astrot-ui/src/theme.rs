@@ -122,53 +122,53 @@ pub struct Tokens {
     pub sub_icon_size: f32,
 }
 
-/// TStar tokens.
+/// The tokens of the interface: the dark greys of TStar halved towards black, orange accents.
 pub const PALETTE: Tokens = Tokens {
-    window: rgb(53, 53, 53),
-    base: rgb(25, 25, 25),
+    window: rgb(27, 27, 27),
+    base: rgb(13, 13, 13),
     text: Color32::WHITE,
-    highlight: rgb(42, 130, 218),
-    toolbar_bg: rgb(0x25, 0x25, 0x25),
-    toolbar_border: rgb(0x1a, 0x1a, 0x1a),
-    tool_btn_bg: rgb(0x33, 0x33, 0x33),
-    tool_btn_border: rgb(0x55, 0x55, 0x55),
-    tool_btn_hover: rgb(0x44, 0x44, 0x44),
-    tool_btn_hover_border: rgb(0x66, 0x66, 0x66),
-    tool_btn_text: rgb(0xe0, 0xe0, 0xe0),
-    menu_btn_bg: rgb(0x2b, 0x2b, 0x2b),
-    menu_btn_hover: rgb(0x3a, 0x3a, 0x3a),
-    combo_bg: rgb(0x33, 0x33, 0x33),
-    combo_hover: rgb(0x44, 0x44, 0x44),
-    menu_bg: rgb(0x2b, 0x2b, 0x2b),
-    menu_border: rgb(0x55, 0x55, 0x55),
-    menu_selected: rgb(0x44, 0x44, 0x44),
-    mdi_bg: rgb(30, 30, 30),
+    highlight: rgb(255, 120, 0),
+    toolbar_bg: rgb(18, 18, 18),
+    toolbar_border: rgb(10, 10, 10),
+    tool_btn_bg: rgb(28, 28, 28),
+    tool_btn_border: rgb(48, 48, 48),
+    tool_btn_hover: rgb(40, 40, 40),
+    tool_btn_hover_border: rgb(255, 120, 0),
+    tool_btn_text: rgb(0xe8, 0xe8, 0xe8),
+    menu_btn_bg: rgb(22, 22, 22),
+    menu_btn_hover: rgb(38, 38, 38),
+    combo_bg: rgb(28, 28, 28),
+    combo_hover: rgb(40, 40, 40),
+    menu_bg: rgb(20, 20, 20),
+    menu_border: rgb(48, 48, 48),
+    menu_selected: rgb(96, 46, 4),
+    mdi_bg: rgb(15, 15, 15),
     mdi_logo_text: rgb(51, 51, 51),
     mdi_hint_text: rgb(136, 136, 136),
-    status_bg: rgb(0x1a, 0x1a, 0x1a),
+    status_bg: rgb(13, 13, 13),
     status_text: rgb(0xaa, 0xaa, 0xaa),
-    status_border: rgb(0x33, 0x33, 0x33),
+    status_border: rgb(26, 26, 26),
     pixel_info_text: rgb(0xcc, 0xcc, 0xcc),
-    strip_bg: rgb(0x25, 0x25, 0x25),
-    strip_border: rgb(0x1a, 0x1a, 0x1a),
-    tab_checked: rgb(0x00, 0x55, 0xaa),
-    tab_hover: rgb(0x44, 0x44, 0x44),
+    strip_bg: rgb(18, 18, 18),
+    strip_border: rgb(10, 10, 10),
+    tab_checked: rgb(180, 84, 0),
+    tab_hover: rgb(40, 40, 40),
     tab_text: rgb(0xcc, 0xcc, 0xcc),
     panel_bg: Color32::from_rgba_premultiplied(0, 0, 0, 128),
     panel_header_bg: rgb(0x20, 0x20, 0x20),
     panel_header_text: rgb(0xaa, 0xaa, 0xaa),
     alt_row: Color32::from_black_alpha(18),
     console_text: rgb(0xdc, 0xdc, 0xdc),
-    sub_border: rgb(0x44, 0x44, 0x44),
-    sub_border_active: rgb(0x00, 0xaa, 0xff),
-    sub_bg: rgb(0x20, 0x20, 0x20),
-    title_active: rgb(0x3a, 0x4b, 0x5b),
-    title_inactive: rgb(0x2a, 0x2a, 0x2a),
+    sub_border: rgb(46, 46, 46),
+    sub_border_active: rgb(152, 77, 9),
+    sub_bg: rgb(16, 16, 16),
+    title_active: rgb(48, 33, 18),
+    title_inactive: rgb(21, 21, 21),
     title_text: rgb(0xdd, 0xdd, 0xdd),
     zoom_text: rgb(0xaa, 0xaa, 0xaa),
-    strip_label_bg: rgb(0x3a, 0x3a, 0x3a),
+    strip_label_bg: rgb(30, 30, 30),
     strip_label_linked: rgb(0x2a, 0x5a, 0x2a),
-    btn_hover_window: rgb(0x4a, 0x6b, 0x7b),
+    btn_hover_window: rgb(92, 52, 14),
     btn_hover_close: rgb(0xcc, 0x00, 0x00),
     log_info: Color32::WHITE,
     log_success: rgb(0x90, 0xee, 0x90),
@@ -186,11 +186,11 @@ pub const PALETTE: Tokens = Tokens {
     help_shortcut: rgb(0xff, 0xcc, 0x00),
     help_close: rgb(0x3a, 0x7d, 0x44),
     about_link: rgb(0x4d, 0xa6, 0xff),
-    tooltip_bg: rgb(0x2a, 0x82, 0xda),
-    scroll_bg: rgb(0x2b, 0x2b, 0x2b),
-    scroll_handle: rgb(0x55, 0x55, 0x55),
-    combo_popup_bg: rgb(0x2a, 0x2a, 0x2a),
-    combo_popup_sel: rgb(0x4a, 0x7b, 0xa7),
+    tooltip_bg: rgb(34, 34, 34),
+    scroll_bg: rgb(20, 20, 20),
+    scroll_handle: rgb(64, 64, 64),
+    combo_popup_bg: rgb(20, 20, 20),
+    combo_popup_sel: rgb(120, 58, 4),
     toolbar_height: 36.0,
     status_height: 22.0,
     left_strip_width: 36.0,
@@ -212,14 +212,14 @@ pub fn apply(ctx: &egui::Context) {
         v.panel_fill = t.window;
         v.window_fill = t.window;
         v.window_stroke = Stroke::new(1.0, t.menu_border);
-        v.window_corner_radius = CornerRadius::ZERO;
-        v.menu_corner_radius = CornerRadius::ZERO;
+        v.window_corner_radius = CornerRadius::same(4);
+        v.menu_corner_radius = CornerRadius::same(4);
         v.extreme_bg_color = t.base;
         v.faint_bg_color = t.panel_header_bg;
         v.code_bg_color = t.base;
         v.hyperlink_color = t.highlight;
-        v.selection.bg_fill = t.highlight;
-        v.selection.stroke = Stroke::new(1.0, Color32::BLACK);
+        v.selection.bg_fill = t.combo_popup_sel;
+        v.selection.stroke = Stroke::new(1.0, rgb(255, 176, 96));
         v.warn_fg_color = t.log_warning;
         v.error_fg_color = t.log_error;
         v.window_shadow = egui::Shadow::NONE;
@@ -240,7 +240,7 @@ pub fn apply(ctx: &egui::Context) {
             wv.weak_bg_fill = bg;
             wv.bg_stroke = Stroke::new(1.0, border);
             wv.fg_stroke = Stroke::new(1.0, t.tool_btn_text);
-            wv.corner_radius = CornerRadius::same(3);
+            wv.corner_radius = CornerRadius::same(4);
             wv.expansion = 0.0;
         }
         style.spacing.item_spacing = Vec2::new(6.0, 4.0);

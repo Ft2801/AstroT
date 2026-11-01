@@ -591,10 +591,19 @@ fn parse_cosmic_clarity(args: &[String]) -> Result<Value> {
         "denoise" => 1,
         "both" => 2,
         "superres" | "super-resolution" | "superresx" => 3,
+        "satellite" | "satellite_removal" => 4,
         other => {
-            return Err(Error::param("mode", format!("{other} is not sharpen, denoise, both or superres, aborting.")));
+            return Err(Error::param("mode", format!("{other} is not sharpen, denoise, both, superres or satellite, aborting.")));
         }
     };
+    let sat_mode = words::opt(args, "satmode").unwrap_or("full").to_ascii_lowercase();
+    if !matches!(sat_mode.as_str(), "full" | "luminance") {
+        return Err(Error::param("satmode", format!("{sat_mode} is not full or luminance, aborting.")));
+    }
+    let sat_sensitivity = opt_num(args, "sensitivity", 0.1)?;
+    if !(0.01..=0.5).contains(&sat_sensitivity) {
+        return Err(Error::param("sensitivity", "the clipping sensitivity is between 0.01 and 0.5, aborting."));
+    }
     let sharpen_mode = words::opt(args, "sharpenmode").unwrap_or("Both").to_string();
     let denoise_mode = words::opt(args, "denoisemode").unwrap_or("full").to_string();
     let scale = words::opt(args, "scale").unwrap_or("2x").to_string();
@@ -604,7 +613,7 @@ fn parse_cosmic_clarity(args: &[String]) -> Result<Value> {
     let separate_denoise = words::flag(args, "separate_denoise");
     if !words::positionals(args).is_empty() {
         return Err(words::usage_err(
-            "cosmic_clarity [-mode=sharpen|denoise|both|superres] [-sharpenmode=Both] [-psf=3] [-stellar=0.5] [-nonstellar=0.5] [-luma=0.5] [-color=0.5] [-denoisemode=full|luminance] [-scale=2x|3x|4x] [-cpu]",
+            "cosmic_clarity [-mode=sharpen|denoise|both|superres|satellite] [-sharpenmode=Both] [-psf=3] [-stellar=0.5] [-nonstellar=0.5] [-luma=0.5] [-color=0.5] [-denoisemode=full|luminance] [-scale=2x|3x|4x] [-satmode=full|luminance] [-sensitivity=0.1] [-noclip] [-cpu]",
         ));
     }
     Ok(json!({
@@ -620,6 +629,9 @@ fn parse_cosmic_clarity(args: &[String]) -> Result<Value> {
         "color": opt_num(args, "color", 0.5)?,
         "separate_denoise": separate_denoise,
         "scale": scale,
+        "satmode": sat_mode,
+        "sat_clip": !words::flag(args, "noclip"),
+        "sat_sensitivity": sat_sensitivity,
         "gpu": gpu,
     }))
 }
@@ -628,11 +640,23 @@ fn parse_cosmic_clarity(args: &[String]) -> Result<Value> {
 /// of TStar in the order `QJsonDocument` writes them.
 fn cosmic_params_json(p: &Value, w: usize, h: usize, c: usize, models_dir: &str) -> String {
     let mode = get_i(p, "mode", 0);
-    let mode = ["sharpen", "denoise", "both", "superres"][mode.clamp(0, 3) as usize];
+    let mode = ["sharpen", "denoise", "both", "superres", "satellite"][mode.clamp(0, 4) as usize];
     let scale = ai_tools::cosmic_scale(p.get("scale").and_then(Value::as_str).unwrap_or("2x"));
     let b = |k: &str, d: bool| get_b(p, k, d);
     let f = |k: &str, d: f64| get_f(p, k, d) as f64;
     let q = |s: &str| format!("\"{s}\"");
+    // SASPro `CosmicClaritySatelliteDialog`: the satellite pass reads three keys of its own, written
+    // only for it so the parameters of the other modes stay the ones TStar writes.
+    let satellite = if mode == "satellite" {
+        format!(
+            "\"sat_clip_trail\": {},\"sat_mode\": {},\"sat_sensitivity\": {},",
+            b("sat_clip", true),
+            q(p.get("satmode").and_then(Value::as_str).unwrap_or("full")),
+            f("sat_sensitivity", 0.1)
+        )
+    } else {
+        String::new()
+    };
     format!(
         "{{\
 \"auto_psf\": {},\
@@ -645,7 +669,7 @@ fn cosmic_params_json(p: &Value, w: usize, h: usize, c: usize, models_dir: &str)
 \"models_dir\": {},\
 \"nonstellar_amount\": {},\
 \"nonstellar_psf\": {},\
-\"scale\": {},\
+{}\"scale\": {},\
 \"separate_channels_denoise\": {},\
 \"separate_channels_sharpen\": {},\
 \"sharpen_mode\": {},\
@@ -663,6 +687,7 @@ fn cosmic_params_json(p: &Value, w: usize, h: usize, c: usize, models_dir: &str)
         q(models_dir),
         f("nonstellar", 0.5),
         f("psf", 3.0),
+        satellite,
         scale,
         b("separate_denoise", false),
         b("separate_sharpen", false),
@@ -1184,7 +1209,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         ),
         s(
             "cosmic_clarity",
-            "cosmic_clarity [-mode=sharpen|denoise|both|superres] [-sharpenmode=Both] [-psf=3] [-stellar=0.5] [-nonstellar=0.5] [-luma=0.5] [-color=0.5] [-denoisemode=full|luminance] [-scale=2x|3x|4x] [-cpu]",
+            "cosmic_clarity [-mode=sharpen|denoise|both|superres|satellite] [-sharpenmode=Both] [-psf=3] [-stellar=0.5] [-nonstellar=0.5] [-luma=0.5] [-color=0.5] [-denoisemode=full|luminance] [-scale=2x|3x|4x] [-satmode=full|luminance] [-sensitivity=0.1] [-noclip] [-cpu]",
             "AstroT Cosmic Clarity: sharpening, denoising or super-resolution by the Cosmic Clarity models",
             true,
             parse_cosmic_clarity,
@@ -1229,6 +1254,23 @@ mod tests {
         assert!(e.exec_line("cosmic_clarity -mode=smooth").is_err(), "a made-up mode is refused");
         assert!(e.exec_line("cosmic_clarity -scale=7x").is_err(), "a made-up scale is refused");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SASPro Cosmic Clarity Satellite: the satellite pass writes its mode, the clipping of the
+    /// trail and its sensitivity; the other modes keep the keys TStar writes.
+    #[test]
+    fn cosmic_params_json_carries_the_satellite_fields_only_for_the_satellite_mode() {
+        let p = parse_cosmic_clarity(&["-mode=satellite".into(), "-satmode=luminance".into(), "-sensitivity=0.2".into(), "-noclip".into()])
+            .expect("the parse");
+        let text = cosmic_params_json(&p, 10, 10, 3, "/m");
+        assert!(text.contains("\"mode\": \"satellite\""), "{text}");
+        assert!(text.contains("\"sat_mode\": \"luminance\""), "{text}");
+        assert!(text.contains("\"sat_clip_trail\": false"), "{text}");
+        assert!(text.contains(&format!("\"sat_sensitivity\": {}", ((0.2f32) as f64))), "{text}");
+        assert!(serde_json::from_str::<Value>(&text).is_ok(), "the file is valid JSON: {text}");
+        let other = cosmic_params_json(&parse_cosmic_clarity(&["-mode=sharpen".into()]).expect("parse"), 10, 10, 3, "/m");
+        assert!(!other.contains("sat_"), "{other}");
+        assert!(parse_cosmic_clarity(&["-mode=satellite".into(), "-sensitivity=0.9".into()]).is_err());
     }
 
     #[test]

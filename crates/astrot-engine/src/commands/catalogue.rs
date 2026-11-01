@@ -285,7 +285,8 @@ fn plan_catalogue(name: &str) -> std::result::Result<&'static str, String> {
         "simbad" => Ok("simbad"),
         "pgc" => Ok("pgc"),
         "hyperleda" => Ok("hyperleda"),
-        "localgaia" => Err("the local Gaia catalogue is not installed".into()),
+        // The Gaia Local Library (`gaia_library download`).
+        "localgaia" => Ok("localgaia"),
         "exo" => Err("the exoplanet archive is not one of the catalogues AstroT queries".into()),
         "aavso_chart" => Err("the AAVSO chart service is not one of the catalogues AstroT queries".into()),
         "solsys" => Err("the solar system object service is not one of the catalogues AstroT queries".into()),
@@ -350,9 +351,14 @@ fn parse_catquery(args: &[String]) -> Result<Value> {
 }
 
 fn exec_catquery(e: &mut Engine, v: &Value) -> Result<Outcome> {
-    e.require_online("catquery")?;
     let p: CatQueryParams = de(v)?;
-    let table = astrot_net::table(&p.catalog).ok_or_else(|| Error::param("catquery", "the catalogue is not known"))?;
+    let local = p.catalog == "localgaia";
+    if !local {
+        e.require_online("catquery")?;
+    }
+    // The local catalogue keeps the columns of the Gaia table.
+    let table =
+        astrot_net::table(if local { "gaia" } else { &p.catalog }).ok_or_else(|| Error::param("catquery", "the catalogue is not known"))?;
     let mut messages = Vec::new();
     // The search runs around the given position, or around the centre of the plate-solved frame
     // with half its field of view as the radius when none is given.
@@ -382,8 +388,12 @@ fn exec_catquery(e: &mut Engine, v: &Value) -> Result<Outcome> {
         messages.push(format!("-obscode={code} is only used by the solar system catalogue and is ignored"));
     }
     let limit = p.limitmag.filter(|m| *m >= 0.0);
-    let rows = astrot_net::cone_search(table, ra, dec, radius, limit, 3000)
-        .map_err(|err| Error::param("catquery", format!("the catalogue query failed: {err}")))?;
+    let rows = if local {
+        super::gaia_library::local_cone(ra, dec, radius, limit, 3000)
+    } else {
+        astrot_net::cone_search(table, ra, dec, radius, limit, 3000)
+    }
+    .map_err(|err| Error::param("catquery", format!("the catalogue query failed: {err}")))?;
     let target = e.resolve(&p.out);
     std::fs::write(&target, astrot_net::to_csv(table, &rows))
         .map_err(|err| Error::param("catquery", format!("could not write {}: {err}", target.display())))?;
@@ -681,7 +691,7 @@ mod tests {
             de(&parse_catquery(&cat_args(&["-cat=gaia", "-ra=10", "-dec=20", "-radius=1"])).expect("the words")).expect("params");
         assert_eq!((p.catalog.as_str(), p.ra, p.dec, p.radius), ("gaia", Some(10.0), Some(20.0), Some(1.0)));
         assert_eq!(p.out, "cat.csv");
-        assert!(parse_catquery(&cat_args(&["-cat=localgaia"])).is_err(), "no local Gaia in AstroT");
+        assert!(parse_catquery(&cat_args(&["-cat=localgaia"])).is_ok(), "the Gaia Local Library is a catalogue");
         assert!(parse_catquery(&cat_args(&["-cat=nonsense"])).is_err());
         assert!(parse_catquery(&cat_args(&["-ra=10"])).is_err(), "the pair goes together");
         assert!(parse_catquery(&cat_args(&["-obscode=AB"])).is_err(), "three letters");

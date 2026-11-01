@@ -139,6 +139,12 @@ pub enum WindowKind {
     Registration(Box<crate::seqtools::RegisterForm>),
     /// TStar `ScriptDialog` ("Script Runner").
     ScriptRunner(Box<crate::scriptrunner::ScriptRunnerForm>),
+    /// TStar `ScriptBrowserDialog`: the list of the scripts, their preview, Edit and Run.
+    ScriptBrowser(Box<crate::scriptrunner::ScriptBrowserForm>),
+    /// SASPro `LiveStackWindow`: the watched folder, the masters and the running stack.
+    LiveStack(Box<crate::livestack::LiveStackForm>),
+    /// SASPro Function Bundles, View Bundles and Workflow Assistant, in one window.
+    Bundles(Box<crate::bundles::BundlesForm>),
     /// Planet stacking window: the multipoint engine of the discs (`planetarystacker`).
     PlanetStacking(Box<crate::seqtools::PlanetForm>),
     /// TStar `AboutDialog`.

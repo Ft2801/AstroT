@@ -51,6 +51,16 @@ const PREDEFINED: &[(&str, &str)] = &[
     ("Median filter and save", "fmedian 3 1\nsave ${NAME}_filtered"),
 ];
 
+/// What the Scripts window holds: the files found, the one picked and its text.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScriptBrowserForm {
+    /// `(file name, full path)` of the scripts of the folder.
+    pub files: Vec<(String, String)>,
+    pub selected: Option<usize>,
+    pub preview: String,
+    pub scanned: bool,
+}
+
 impl ScriptRunnerForm {
     /// `ScriptDialog::onRun`: the text with its variables replaced, one command per line.
     pub fn expanded(&self) -> String {
@@ -78,6 +88,142 @@ impl AstroTApp {
             form.vars.push(("NAME".into(), stem));
         }
         self.state.add_window("Script Runner", WindowKind::ScriptRunner(Box::new(form)), [906.0, 736.0]);
+    }
+
+    /// `MainWindow::openScriptDialog`: the browser of the scripts comes first.
+    pub(crate) fn open_script_browser(&mut self) {
+        if let Some(existing) = self.state.windows.iter().find(|w| matches!(w.kind, WindowKind::ScriptBrowser(_))).map(|w| w.id) {
+            self.state.activate(existing);
+            return;
+        }
+        self.state.add_window("Scripts", WindowKind::ScriptBrowser(Box::default()), [706.0, 536.0]);
+    }
+
+    /// The scripts of the folder AstroT reads them from: `.tss`, `.ssf` and `.txt` files.
+    fn scan_scripts(&self) -> Vec<(String, String)> {
+        let dir = crate::app::choose_script_dir(self.session.engine.cwd.as_path(), self.settings.scripts_dir.as_str());
+        let mut out: Vec<(String, String)> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| ["tss", "ssf", "txt"].contains(&e.to_ascii_lowercase().as_str()))
+            })
+            .filter_map(|p| Some((p.file_name()?.to_string_lossy().into_owned(), p.display().to_string())))
+            .collect();
+        out.sort_by_key(|(name, _)| name.to_lowercase());
+        out
+    }
+
+    /// `ScriptBrowserDialog`: "Available Scripts" with Refresh, "Script Preview", and Close,
+    /// Edit Script and Run Script. Both of the last two open the Script Runner on the script.
+    pub(crate) fn script_browser_window_ui(&mut self, ui: &mut egui::Ui, id: u64) {
+        use crate::qt;
+        let Some(WindowKind::ScriptBrowser(mut f)) = self.state.window(id).map(|w| w.kind.clone()) else { return };
+        crate::qt::style(ui);
+        if !f.scanned {
+            f.files = self.scan_scripts();
+            f.scanned = true;
+        }
+        let (mut refresh, mut close, mut open_script) = (false, false, false);
+        let room = (ui.available_height() - qt::ROW_H - 3.0 * qt::SPACING).max(120.0);
+        let width = ui.available_width();
+        let left_w = (width * 0.34).max(200.0).min(width - 120.0);
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(egui::vec2(left_w, room), Layout::top_down(egui::Align::Min), |ui| {
+                qt::group(ui, "Available Scripts", |ui| {
+                    let list_h = (room - qt::ROW_H - 3.0 * qt::SPACING - 24.0).max(60.0);
+                    egui::Frame::NONE.fill(PALETTE.base).show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt(("scripts.list", id)).max_height(list_h).auto_shrink([false, false]).show(
+                            ui,
+                            |ui| {
+                                if f.files.is_empty() {
+                                    ui.label("(No scripts found)");
+                                }
+                                for (i, (name, path)) in f.files.clone().iter().enumerate() {
+                                    let r = ui.selectable_label(f.selected == Some(i), name);
+                                    if r.clicked() {
+                                        f.selected = Some(i);
+                                        f.preview = std::fs::read_to_string(path).unwrap_or_default();
+                                    }
+                                    if r.double_clicked() {
+                                        open_script = true;
+                                    }
+                                }
+                            },
+                        );
+                    });
+                    if qt::button(ui, "Refresh", false).clicked() {
+                        refresh = true;
+                    }
+                });
+            });
+            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), room), Layout::top_down(egui::Align::Min), |ui| {
+                qt::group(ui, "Script Preview", |ui| {
+                    egui::Frame::NONE.fill(Color32::from_rgb(0x1e, 0x1e, 0x1e)).show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt(("scripts.preview", id))
+                            .max_height(room - 40.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(&f.preview).monospace().size(12.0).color(Color32::from_rgb(0xd4, 0xd4, 0xd4)));
+                            });
+                    });
+                });
+            });
+        });
+        let chosen = f.selected.and_then(|i| f.files.get(i)).map(|(_, p)| p.clone());
+        qt::row(ui, |ui| {
+            if qt::button(ui, "Close", false).clicked() {
+                close = true;
+            }
+            qt::right(ui, |ui| {
+                ui.add_enabled_ui(chosen.is_some(), |ui| {
+                    if qt::button(ui, "Run Script", true).clicked() {
+                        open_script = true;
+                    }
+                    if qt::button(ui, "Edit Script", false).clicked() {
+                        open_script = true;
+                    }
+                });
+            });
+        });
+        if refresh {
+            f.files = self.scan_scripts();
+            f.selected = None;
+            f.preview.clear();
+        }
+        if let Some(w) = self.state.window_mut(id) {
+            w.kind = WindowKind::ScriptBrowser(f);
+        }
+        if open_script && let Some(path) = chosen {
+            self.pending.push(Pending::OpenScriptInRunner { browser: id, path });
+        } else if close {
+            self.pending.push(Pending::CloseWindow(id));
+        }
+    }
+
+    /// The Script Runner on a script: `ScriptDialog::loadScript` after the browser accepted.
+    pub(crate) fn open_script_in_runner(&mut self, browser: u64, path: &str) {
+        self.close_window(browser);
+        self.open_script_runner();
+        let text = std::fs::read_to_string(path);
+        let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned());
+        match text {
+            Ok(text) => {
+                if let Some(w) = self.state.windows.iter_mut().find(|w| matches!(w.kind, WindowKind::ScriptRunner(_)))
+                    && let WindowKind::ScriptRunner(f) = &mut w.kind
+                {
+                    f.text = text;
+                    f.file = name;
+                }
+            }
+            Err(e) => self.session.log(LogLevel::Error, format!("Cannot open script file: {path}: {e}")),
+        }
     }
 
     /// The window: the toolbar (Predefined, Load..., Save...), "Script", "Variables" with Add and

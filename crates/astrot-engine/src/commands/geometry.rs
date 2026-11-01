@@ -176,6 +176,17 @@ struct CropRotateCmd {
     height: i64,
     #[serde(default)]
     angle: f64,
+    /// The rectangle itself is turned by `angle` (the crop tool of the viewer) instead of the
+    /// cropped image being rotated afterwards.
+    #[serde(default)]
+    rotated: bool,
+    /// The ratio the rectangle keeps while it is drawn: `-1` free, else width over height.
+    #[serde(default = "free_aspect")]
+    aspect: String,
+}
+
+fn free_aspect() -> String {
+    "-1".to_string()
 }
 
 /// TStar `CropRotate` (`JSCropRotateProcess`): every parameter is optional.
@@ -190,7 +201,9 @@ fn parse_crop_rotate(args: &[String]) -> Result<Value> {
         Some(v) => words::num(v, "angle")?,
         None => 0.0,
     };
-    ser(&CropRotateCmd { left: int("left")?, top: int("top")?, width: int("width")?, height: int("height")?, angle })
+    let rotated = args.iter().any(|a| a == "-rotated") || words::opt(args, "rotated").is_some_and(|v| v == "1" || v == "true");
+    let aspect = words::opt(args, "aspect").map_or_else(free_aspect, str::to_string);
+    ser(&CropRotateCmd { left: int("left")?, top: int("top")?, width: int("width")?, height: int("height")?, angle, rotated, aspect })
 }
 
 /// The crop is applied first, and only when the rectangle has an area; the rotation then takes
@@ -199,6 +212,14 @@ fn parse_crop_rotate(args: &[String]) -> Result<Value> {
 fn exec_crop_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let c: CropRotateCmd = de(p)?;
     let img = e.image()?;
+    if c.rotated && c.width > 0 && c.height > 0 {
+        // the rectangle is centred on the middle of the box the dialog gives.
+        let (cx, cy) = (c.left as f64 + c.width as f64 / 2.0, c.top as f64 + c.height as f64 / 2.0);
+        let out = astrot_ops::crop_rotated(img, cx, cy, c.width as usize, c.height as usize, c.angle)?;
+        let (w, h) = (out.width(), out.height());
+        e.image = Some(out);
+        return Ok(Outcome::msg(format!("Crop applied: {w}x{h} (angle {})", c.angle)));
+    }
     let mut out = if c.width > 0 && c.height > 0 { astrot_ops::crop_clamped(img, c.left, c.top, c.width, c.height)? } else { img.clone() };
     if c.angle.abs() > 0.001 {
         out = astrot_ops::rotate_bilinear(&out, c.angle as f32)?;

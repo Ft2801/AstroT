@@ -1182,20 +1182,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_app_renders_tstar_chrome() {
+    fn empty_app_renders_the_window_chrome() {
         let mut app = AstroTApp::new();
         let mut h = Headless::new(1000.0, 700.0, 1.0);
         let img = h.snapshot(&mut app, 3);
         assert_eq!((img.width, img.height), (1000, 700));
-        // Toolbar background #252525 at the top-left corner area (inside the toolbar).
+        // Toolbar background (18,18,18) at the top-left corner area (inside the toolbar).
         let top = img.pixel(500, 2).unwrap();
-        assert_eq!(&top[..3], &[0x25, 0x25, 0x25], "toolbar colour {top:?}");
-        // MDI background (30,30,30) near the bottom-left of the MDI area.
+        assert_eq!(&top[..3], &[18, 18, 18], "toolbar colour {top:?}");
+        // MDI background (15,15,15) near the bottom-left of the MDI area.
         let mdi = img.pixel(60, 600).unwrap();
-        assert_eq!(&mdi[..3], &[30, 30, 30], "mdi colour {mdi:?}");
-        // Status bar #1a1a1a at the very bottom.
+        assert_eq!(&mdi[..3], &[15, 15, 15], "mdi colour {mdi:?}");
+        // Status bar (13,13,13) at the very bottom.
         let st = img.pixel(500, 695).unwrap();
-        assert_eq!(&st[..3], &[0x1a, 0x1a, 0x1a], "status colour {st:?}");
+        assert_eq!(&st[..3], &[13, 13, 13], "status colour {st:?}");
         assert!(img.to_png().unwrap().len() > 1000);
     }
 

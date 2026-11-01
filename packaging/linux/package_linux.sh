@@ -53,11 +53,15 @@ echo "Building the ${APP_NAME} ${VERSION} packages for ${ARCH}"
 python3 packaging/scripts/make_text_assets.py
 python3 packaging/scripts/make_assets.py
 
-RELEASE="target/release"
-if [ -n "$TRIPLE" ] && [ -x "target/${TRIPLE}/release/astrot" ]; then
-    RELEASE="target/${TRIPLE}/release"
+# Only the dist profile (fat LTO, one code generation unit) is packaged.
+RELEASE="target/dist"
+if [ -n "$TRIPLE" ] && [ -x "target/${TRIPLE}/dist/astrot" ]; then
+    RELEASE="target/${TRIPLE}/dist"
 fi
-[ -x "${RELEASE}/astrot" ] || { echo "error: ${RELEASE}/astrot is missing, run cargo build --release first" >&2; exit 1; }
+[ -x "${RELEASE}/astrot" ] || { echo "error: ${RELEASE}/astrot is missing, run cargo build --profile dist first" >&2; exit 1; }
+[ -d data/spcc-database ] || { echo "error: data/spcc-database is missing" >&2; exit 1; }
+# The glibc the packages require is the one of the machine that built them.
+GLIBC="$(ldd --version | head -n1 | grep -oE '[0-9]+\.[0-9]+$')"
 
 # --- the AppDir shared by both packages ---------------------------------------
 rm -rf "packaging/stage/linux"
@@ -113,7 +117,7 @@ Section: graphics
 Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_KB}
-Depends: libc6 (>= 2.35), libgcc-s1, libxkbcommon0, libwayland-client0
+Depends: libc6 (>= ${GLIBC}), libgcc-s1 | libgcc1, libxkbcommon0, libwayland-client0, libgl1
 Maintainer: Fabio Tempera (Ft2801) <ft2801@users.noreply.github.com>
 Homepage: https://github.com/Ft2801/AstroT
 Description: professional astrophotography processing suite

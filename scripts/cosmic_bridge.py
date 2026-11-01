@@ -36,6 +36,7 @@ following processing modes:
   - denoise  : Luminance and optional chrominance denoising.
   - superres : Super-resolution upscaling by an integer scale factor.
   - both     : Sharpening followed by denoising in a single pass.
+  - satellite: Satellite trail detection and removal (two detectors, one removal model).
 
 Communication with the AstroT host uses raw float32 binary files and a JSON
 parameter file. Dimensional metadata is printed to stdout on the line:
@@ -657,6 +658,50 @@ def _every(*_, **__) -> bool:
 # Main processing pipeline
 # ===========================================================================
 
+
+# ===========================================================================
+# Satellite trails  (SASPro cosmicclarity_engines/satellite_engine.py)
+# ===========================================================================
+
+def _resize_bilinear(img: np.ndarray, out_h: int, out_w: int) -> np.ndarray:
+    """Bilinear resize of an HWC tile (area-averaged first when it shrinks)."""
+    h, w = img.shape[:2]
+    fy, fx = h // out_h, w // out_w
+    if fy > 1 or fx > 1:
+        fy, fx = max(fy, 1), max(fx, 1)
+        img = img[: (h // fy) * fy, : (w // fx) * fx]
+        img = img.reshape(h // fy, fy, w // fx, fx, -1).mean(axis=(1, 3))
+        h, w = img.shape[:2]
+    ys = np.clip((np.arange(out_h) + 0.5) * h / out_h - 0.5, 0, h - 1)
+    xs = np.clip((np.arange(out_w) + 0.5) * w / out_w - 0.5, 0, w - 1)
+    y0 = np.floor(ys).astype(int)
+    x0 = np.floor(xs).astype(int)
+    y1 = np.minimum(y0 + 1, h - 1)
+    x1 = np.minimum(x0 + 1, w - 1)
+    wy = (ys - y0)[:, None, None]
+    wx = (xs - x0)[None, :, None]
+    top = img[y0][:, x0] * (1 - wx) + img[y0][:, x1] * wx
+    bot = img[y1][:, x0] * (1 - wx) + img[y1][:, x1] * wx
+    return (top * (1 - wy) + bot * wy).astype(np.float32)
+
+
+def satellite_detect(tile_rgb01: np.ndarray, session) -> bool:
+    """`_onnx_detect`: the tile at 256 x 256, NCHW, a trail when the score passes 0.5."""
+    r = _resize_bilinear(tile_rgb01, 256, 256)
+    inp = np.transpose(r, (2, 0, 1))[None, ...].astype(np.float32)
+    out = session.run(None, {session.get_inputs()[0].name: inp})[0]
+    return bool(np.asarray(out).ravel()[0] > 0.5)
+
+
+def satellite_clip_trail(processed: np.ndarray, original: np.ndarray, sensitivity: float) -> np.ndarray:
+    """`_apply_clip_trail_logic`: what the model took away, amplified around its mean; the pixels
+    past the sensitivity are the trail and are clipped to zero, so a stack rejects them."""
+    trail = original - processed
+    clipped = np.clip((trail - float(np.mean(trail))) * 10.0, 0.0, 1.0)
+    mask3 = np.where(clipped < sensitivity, 0.0, 1.0).astype(np.float32)
+    return np.clip(original - mask3, 0.0, 1.0).astype(np.float32)
+
+
 def process(params_file: str, raw_in: str, raw_out: str) -> None:
     """
     Execute the full Cosmic Clarity processing pipeline as directed by the
@@ -1041,6 +1086,54 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
 
             # Merge the denoised luminance with the (optionally denoised) chrominance.
             result = merge_luminance(y_denoised, cb_out, cr_out)
+
+    # ===================================================================
+    # SATELLITE TRAIL REMOVAL  (Cosmic Clarity Satellite)
+    # ===================================================================
+
+    if mode == "satellite":
+        sat_mode    = str(params.get("sat_mode", "full"))
+        clip_trail  = bool(params.get("sat_clip_trail", True))
+        sensitivity = float(params.get("sat_sensitivity", 0.1))
+        paths = [os.path.join(mdir, n) for n in (
+            "satellite_trail_detector_AI3.5.onnx",
+            "satellite_trail_detector_mobilenetv2.5.onnx",
+            "satelliteRemovalAI4.onnx",
+        )]
+        missing = [p for p in paths if not os.path.isfile(p)]
+        if missing:
+            print(f"Error: satellite model not found: {missing[0]}", flush=True)
+            sys.exit(3)
+        det1, det2, rem = (ort.InferenceSession(p, sess_options=sess_opts, providers=providers) for p in paths)
+
+        if sat_mode == "luminance":
+            y_sat, cb_sat, cr_sat = extract_luminance(result)
+            work = np.stack([y_sat, y_sat, y_sat], axis=-1)
+        else:
+            work = result
+
+        tiles = list(split_chunks_rgb(work, chunk=256, overlap=64))
+        out_tiles = []
+        found = 0
+        for n, (tile, i, j) in enumerate(tiles, 1):
+            orig = np.clip(tile.astype(np.float32), 0.0, 1.0)
+            if satellite_detect(orig, det1) and satellite_detect(orig, det2):
+                found += 1
+                processed = np.clip(_infer_rgb(rem, orig), 0.0, 1.0)
+                if clip_trail:
+                    processed = satellite_clip_trail(processed, orig, sensitivity)
+                out_tiles.append((processed, i, j))
+            else:
+                out_tiles.append((orig, i, j))
+            if n % 20 == 0 or n == len(tiles):
+                print(f"[Bridge] Satellite tiles {n}/{len(tiles)}  trails={found}", flush=True)
+        work = stitch_chunks_rgb(out_tiles, work.shape, border=16)
+
+        if sat_mode == "luminance":
+            result = merge_luminance(work[..., 0], cb_sat, cr_sat)
+        else:
+            result = work
+        print(f"[Bridge] Satellite removal: trails in {found} of {len(tiles)} tiles", flush=True)
 
     # ===================================================================
     # SUPER-RESOLUTION

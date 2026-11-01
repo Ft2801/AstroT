@@ -380,7 +380,7 @@ impl Form<'_> {
             let hints: f32 = row.iter().filter_map(label_of).map(|t| text_w(t) + 16.0).sum();
             let share_extra = ((avail - others - spacing - hints) / n_buttons).max(0.0);
             for b in row {
-                let (name, text, default) = match b {
+                let (name, text, _default) = match b {
                     Btn::Stretch => {
                         ui.add_space(gap);
                         continue;
@@ -412,13 +412,7 @@ impl Form<'_> {
                 let w = if shared { text_w(text) + 16.0 + share_extra } else { w.max(text_w(text) + 16.0) };
                 let label = egui::RichText::new(text).color(egui::Color32::WHITE);
                 let label = if matches!(b, Btn::RunBold(_)) { label.strong() } else { label };
-                let mut button = egui::Button::new(label).min_size(egui::vec2(w, qt::ROW_H));
-                if default {
-                    button = button.stroke(egui::Stroke::new(1.0, qt::HIGHLIGHT));
-                }
-                if *b == Btn::ApplyGreen {
-                    button = button.fill(egui::Color32::from_rgb(0x3a, 0x7d, 0x44));
-                }
+                let button = egui::Button::new(label).min_size(egui::vec2(w, qt::ROW_H));
                 let r = ui.add_enabled(enabled, button);
                 match b {
                     Btn::Reset => c.reset = r.clicked(),
@@ -602,6 +596,10 @@ pub struct DialogCtx {
     /// RA and Dec of the plate solution of the target (`CRVAL1`, `CRVAL2`), for the dialogs
     /// [`reads_wcs`] names.
     pub wcs_center: Option<[f64; 2]>,
+    /// The name of the ICC profile the target carries (the Color Profile window).
+    pub icc_name: Option<String>,
+    /// The cards of the target header as (key, value, comment), for the Header Editor.
+    pub header_cards: Vec<(String, String, String)>,
 }
 
 /// The outcome of the last run of a dialog that stays open after it.
@@ -631,7 +629,7 @@ pub fn draws_exclusions(command: &str) -> bool {
 
 /// The dialogs that list the SPCC database.
 pub fn lists_spcc(command: &str) -> bool {
-    matches!(command, "spcc")
+    matches!(command, "spcc" | "sssc_calibrate")
 }
 
 /// The dialogs that report the plate solution of their image.
@@ -664,6 +662,10 @@ pub fn layout_for(command: &str) -> Option<Layout> {
             temperature_tint,
             &[PreviewCheck, Btn::Check("Protect Shadows/Highlights", "protect"), Stretch, Reset, Cancel, Apply(false)],
         ),
+        // CropRotateDialog: DialogBase "Rotate & Crop Tool" 350 x 150, Close | Batch Crop | Apply.
+        "crop_rotate" => {
+            ("Rotate & Crop Tool", [356.0, 190.0], false, crop_rotate, &[Close, Btn::Action("Batch Crop", "batch_crop"), Apply(false)])
+        }
         "background_neutralization" => ("Background Neutralization", [356.0, 136.0], false, background_neutralization, CANCEL_APPLY_WIDE),
         "extract_luminance" => ("Extract Luminance", [400.0, 350.0], false, extract_luminance, &[Stretch, Close, Btn::Run("Extract")]),
         "recombine_luminance" => ("Recombine Luminance", [450.0, 200.0], false, recombine_luminance, CLOSE_APPLY),
@@ -675,6 +677,13 @@ pub fn layout_for(command: &str) -> Option<Layout> {
             &[Close, Stretch, Reset, Btn::Idle("Cancel"), Btn::RunBold("Step 2: Run Calibration")],
         ),
         "platesolve" => ("Plate Solving", [406.0, 416.0], false, platesolve, &[Close, Stretch, Btn::Idle("Cancel"), Btn::Run("Solve")]),
+        "sssc_calibrate" => (
+            "Spectrophotometric Standard Star Calibration",
+            [560.0, 420.0],
+            false,
+            sssc,
+            &[Close, Stretch, Btn::RunBold("Run SSSC Calibration")],
+        ),
         "abe" => (
             "Auto Background Extraction",
             [306.0, 296.0],
@@ -737,6 +746,27 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         }
         "wavescale_hdr" => ("Wavescale HDR", [1106.0, 586.0], false, wavescale_hdr, &[]),
         "pcc" => ("Photometric Color Calibration", [400.0, 150.0], false, pcc, &[Cancel, Btn::RunWide("Run PCC")]),
+        "denoise" => ("Denoise", [420.0, 330.0], false, denoise, &[Stretch, Close, Apply(false)]),
+        // HeaderEditorDialog: 700 x 600, the Add/Update row, the table of the cards and its buttons.
+        "header_edit" => (
+            "Header Editor",
+            [706.0, 640.0],
+            false,
+            header_editor,
+            &[
+                Btn::Action("Delete Selected", "hdr_delete"),
+                Btn::Action("Import...", "hdr_import"),
+                Btn::Action("Save Changes", "hdr_save"),
+                Close,
+            ],
+        ),
+        // ColorProfileDialog: 450 x 350, Apply and Cancel.
+        "icctool" => ("Color Profile Management", [456.0, 410.0], false, color_profile, &[Stretch, Cancel, Apply(false)]),
+        // DeconvolutionDialog: the algorithms are the Siril kernels, the PSF is built here or taken
+        // from the session.
+        "deconv" => ("Convolution / Deconvolution", [476.0, 610.0], false, deconvolution, &[Stretch, Close, Apply(false)]),
+        // PCCDistributionDialog: 800 x 400, the two scatter plots paint the whole window.
+        "pcc_distribution" => ("PCC Distribution", [806.0, 436.0], false, pcc_distribution, &[]),
         "debayer" => ("Debayer", [356.0, 236.0], false, debayer, &[Stretch, Cancel, Apply(false)]),
         "ghs" => ("Generalized Hyperbolic Stretch", [450.0, 650.0], true, ghs, &[Reset, Stretch, Btn::ApplyGreen]),
         "mtf" => ("Histogram Stretch", [520.0, 600.0], true, histogram, &[Reset, Stretch, Cancel, Apply(false)]),
@@ -787,6 +817,17 @@ pub fn layout_for(command: &str) -> Option<Layout> {
             v["show_compass"] = json!(true);
             v["compass_pos"] = json!("Center");
         }),
+        // `m_rlIterSpin` opens on 30 in TStar; the Siril reference of Richardson-Lucy uses 10.
+        "deconv" => Some(|v| {
+            v["method"] = json!("rl");
+            v["psf_source"] = json!("parametric");
+            v["iters"] = json!(10);
+        }),
+        // The rectangle of the crop is the turned one; the box is drawn on the image.
+        "crop_rotate" => Some(|v| {
+            v["rotated"] = json!(true);
+            v["aspect"] = json!("-1");
+        }),
         // `m_exprEdit` opens empty, on its placeholder.
         "pm" => Some(|v| v["expression"] = json!("")),
         // `m_applyTargetCombo` opens on "Overwrite active view".
@@ -823,6 +864,557 @@ fn arcsinh(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     });
     f.check(ui, "Human-weighted luminance", "human_luminance");
     f.preview_check(ui);
+}
+
+/// TStar `HeaderEditorDialog`: the "Add/Update Key" row (keyword, value, comment and Set), the
+/// table of the cards of the image, and the view the header is imported from. The buttons under it
+/// delete the selected card, import a header, and save the file.
+fn header_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
+    ui.spacing_mut().item_spacing.y = 8.0;
+    for key in ["key", "value", "comment", "delete", "from"] {
+        f.mark(key);
+    }
+    let selected_id = egui::Id::unique(("hdr.selected", f.id));
+    let mut selected: Option<usize> = ui.data(|d| d.get_temp(selected_id)).flatten();
+    qt::group(ui, "Add/Update Key", |ui| {
+        qt::row(ui, |ui| {
+            let total = ui.available_width() - 60.0 - 3.0 * qt::SPACING;
+            f.line_edit(ui, "key", (total * 0.2).max(80.0), "KEYWORD");
+            f.line_edit(ui, "value", (total * 0.4).max(100.0), "Value");
+            f.line_edit(ui, "comment", (total * 0.4).max(100.0), "Comment");
+            if qt::button(ui, "Set", false).clicked() {
+                f.action = Some("hdr_set");
+            }
+        });
+    });
+    // The table: Key, Value, Comment; a click picks a card and fills the three rows above.
+    let table_h = (ui.available_height() - 4.0 * qt::ROW_H - 10.0 * qt::SPACING).max(120.0);
+    let widths = [110.0, (ui.available_width() - 110.0) * 0.45, (ui.available_width() - 110.0) * 0.55 - 24.0];
+    egui::Frame::NONE.fill(egui::Color32::from_gray(26)).stroke(egui::Stroke::new(1.0, qt::GROUP_FRAME)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        qt::row(ui, |ui| {
+            for (w, name) in widths.iter().zip(["Key", "Value", "Comment"]) {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(*w, qt::ROW_H), egui::Sense::hover());
+                ui.painter().text(
+                    r.left_center() + egui::vec2(4.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    name,
+                    egui::FontId::proportional(13.0),
+                    egui::Color32::WHITE,
+                );
+            }
+        });
+        egui::ScrollArea::vertical().id_salt(("hdr.table", f.id)).max_height(table_h).auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (i, (key, value, comment)) in ctx.header_cards.iter().enumerate() {
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), egui::Sense::click());
+                let on = selected == Some(i);
+                if on {
+                    ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, qt::HIGHLIGHT);
+                } else if i % 2 == 1 {
+                    ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, egui::Color32::from_gray(32));
+                }
+                let mut x = rect.left();
+                for (w, text) in widths.iter().zip([key, value, comment]) {
+                    let cell = egui::Rect::from_min_size(egui::pos2(x + 4.0, rect.top()), egui::vec2(*w - 6.0, rect.height()));
+                    ui.painter().with_clip_rect(cell).text(
+                        cell.left_center(),
+                        egui::Align2::LEFT_CENTER,
+                        text,
+                        egui::FontId::proportional(12.0),
+                        egui::Color32::WHITE,
+                    );
+                    x += *w;
+                }
+                if resp.clicked() {
+                    selected = Some(i);
+                    f.set("key", json!(key));
+                    f.set("value", json!(value));
+                    f.set("comment", json!(comment));
+                    f.set("_sel", json!(key));
+                }
+            }
+        });
+    });
+    ui.data_mut(|d| d.insert_temp(selected_id, selected));
+    qt::row(ui, |ui| {
+        qt::label(ui, "Import header from:");
+        let w = ui.available_width() - 8.0;
+        let others: Vec<(u64, String)> = ctx.views.iter().filter(|(id, _)| Some(*id) != ctx.target).cloned().collect();
+        f.view_combo(ui, "from", &others, w);
+    });
+}
+
+/// TStar `ColorProfileDialog`: the profile the image carries, the action (assign or convert) and
+/// the destination profile, with an ICC file for the custom one. The rendering intent is the one
+/// of the conversion of the reference.
+fn color_profile(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
+    ui.spacing_mut().item_spacing.y = 8.0;
+    f.mark("action");
+    qt::group(ui, "Current Image", |ui| {
+        qt::row(ui, |ui| {
+            qt::label(ui, "Embedded Profile:");
+            let text = match (&ctx.icc_name, ctx.target) {
+                (_, None) => "No active image.".to_string(),
+                (Some(name), _) => name.clone(),
+                (None, _) => "sRGB (Workspace Default)".to_string(),
+            };
+            ui.label(egui::RichText::new(text).color(egui::Color32::WHITE));
+        });
+    });
+    qt::group(ui, "Action", |ui| {
+        let current = f.s("action");
+        for (value, text) in [
+            ("assign", "Assign Profile (keep pixel values, change interpretation)"),
+            ("convert", "Convert to Profile (change pixel values to match visual intent)"),
+        ] {
+            if ui.radio(current == value, text).clicked() {
+                f.set("action", json!(value));
+            }
+        }
+    });
+    qt::group(ui, "Destination Profile", |ui| {
+        let lw = Form::form_width(ui, &["Profile:", "ICC File:", "Rendering intent:"]);
+        f.form_combo(ui, lw, "Profile:", "profile");
+        let custom = f.s("profile") == "custom";
+        ui.add_enabled_ui(custom, |ui| {
+            qt::row(ui, |ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(lw, qt::ROW_H), egui::Sense::hover());
+                ui.painter().text(
+                    r.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    "ICC File:",
+                    egui::FontId::proportional(13.0),
+                    egui::Color32::WHITE,
+                );
+                let bw = 80.0;
+                let w = ui.available_width() - bw - qt::SPACING;
+                f.line_edit(ui, "file", w, "");
+                if qt::button(ui, "Browse...", false).clicked() {
+                    f.pick = Some("file");
+                }
+            });
+        });
+        ui.add_enabled_ui(f.s("action") == "convert", |ui| {
+            f.mark("intent");
+            f.form_row(ui, lw, "Rendering intent:", |f, ui| {
+                let w = ui.available_width() - 8.0;
+                let options: Vec<(String, String)> = [
+                    ("perceptual", "Perceptual"),
+                    ("relative", "Relative Colorimetric"),
+                    ("saturation", "Saturation"),
+                    ("absolute", "Absolute Colorimetric"),
+                ]
+                .iter()
+                .map(|(v, t)| (v.to_string(), t.to_string()))
+                .collect();
+                let mut cur = f.s("intent");
+                if qt::combo(ui, ("tstar.combo", f.id, "intent"), &mut cur, &options, w) {
+                    f.set("intent", json!(cur));
+                }
+            });
+        });
+    });
+}
+
+/// The Denoise window: the NL-Bayes of the reference with its modulation, the SOS iterations and
+/// their step, the Anscombe transform and the DA3D final stage. The transform cannot be combined
+/// with the DA3D stage or with more than one SOS iteration, so the rows follow that rule.
+fn denoise(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
+    ui.spacing_mut().item_spacing.y = 8.0;
+    let vst = f.b("vst");
+    let da3d = f.b("da3d");
+    let sos = f.f("sos");
+    qt::group(ui, "NL-Bayes", |ui| {
+        f.label_slider_spin(ui, "Modulation:", "modulation");
+        ui.add_enabled_ui(!vst, |ui| {
+            f.label_spin(ui, "SOS iterations:", "sos");
+            f.label_slider_spin(ui, "Rho:", "rho");
+        });
+    });
+    qt::group(ui, "Options", |ui| {
+        ui.add_enabled_ui(!da3d && sos <= 1.0, |ui| f.check(ui, "Anscombe transform (VST)", "vst"));
+        ui.add_enabled_ui(!vst, |ui| f.check(ui, "DA3D final stage", "da3d"));
+        f.check(ui, "Denoise each channel on its own", "indep");
+        f.check(ui, "No cosmetic correction", "nocosmetic");
+    });
+    if vst {
+        f.set("sos", json!(1));
+        f.set("da3d", json!(false));
+    }
+}
+
+/// TStar `DeconvolutionDialog`: the "Deconvolution" tab (PSF, algorithm and the rows of the kernel
+/// it names) and the "PSF Estimator" tab, which builds the kernel of the session from the stars of
+/// the image with the engine `makepsf`.
+fn deconvolution(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
+    for key in [
+        "method",
+        "psf_source",
+        "psf_radius",
+        "psf_kurtosis",
+        "psf_aspect",
+        "psf_rotation",
+        "iters",
+        "sigma",
+        "alpha",
+        "reg",
+        "mul",
+        "gdstep",
+        "sb_iters",
+        "wiener_alpha",
+        "vc_iters",
+        "relax",
+        "ls_radial",
+        "ls_angular",
+        "ls_op",
+    ] {
+        f.mark(key);
+    }
+    let tab_id = egui::Id::unique(("deconv.tab", f.id));
+    let mut tab: usize = ui.data(|d| d.get_temp(tab_id)).unwrap_or(1);
+    qt::row(ui, |ui| {
+        for (i, name) in ["Convolution", "Deconvolution", "PSF Estimator", "Classical Denoise", "Multi-Frame"].iter().enumerate() {
+            if ui.add(egui::Button::selectable(tab == i, *name)).clicked() {
+                tab = i;
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(tab_id, tab));
+    // The tab tells Apply which tool runs: convolution, deconvolution or the denoisers.
+    f.set("_tab", json!(tab));
+    ui.spacing_mut().item_spacing.y = 8.0;
+    let lw = Form::form_width(ui, &["Regularization (alpha):", "Split Bregman iterations:", "PSF Source:"]);
+    if tab == 0 {
+        qt::group(ui, "Convolution", |ui| {
+            raw_spin(f, ui, lw, "Radius:", "cv_radius", (0.1, 200.0), 1, 0.1, 5.0);
+            raw_spin(f, ui, lw, "Kurtosis (σ):", "cv_kurtosis", (0.1, 10.0), 1, 0.1, 2.0);
+            raw_spin(f, ui, lw, "Aspect Ratio:", "cv_aspect", (0.1, 10.0), 1, 0.1, 1.0);
+            raw_spin(f, ui, lw, "Rotation:", "cv_rotation", (0.0, 360.0), 0, 1.0, 0.0);
+        });
+        return;
+    }
+    if tab == 3 {
+        classical_denoise_tab(f, ui, lw);
+        return;
+    }
+    if tab == 4 {
+        deconvolution_multi_frame(f, ui);
+        return;
+    }
+    if tab == 2 {
+        qt::group(ui, "Stellar PSF", |ui| {
+            ui.label(
+                egui::RichText::new(
+                    "Measures the stars of the image and keeps their mean profile as the PSF of the session. Choose \"PSF of the session\" in the Deconvolution tab to use it.",
+                )
+                .color(egui::Color32::GRAY),
+            );
+            qt::row(ui, |ui| {
+                if qt::button(ui, "Estimate PSF from Stars", true).clicked() {
+                    f.action = Some("deconv_psf_stars");
+                }
+                if qt::button(ui, "Clear PSF", false).clicked() {
+                    f.action = Some("deconv_psf_clear");
+                }
+            });
+        });
+        return;
+    }
+    qt::group(ui, "PSF", |ui| {
+        f.form_combo(ui, lw, "PSF Source:", "psf_source");
+        if f.s("psf_source") != "kernel" {
+            f.form_spin(ui, lw, "PSF Radius:", "psf_radius");
+            f.form_spin(ui, lw, "PSF Kurtosis:", "psf_kurtosis");
+            f.form_spin(ui, lw, "PSF Aspect:", "psf_aspect");
+            f.form_spin(ui, lw, "PSF Rotation:", "psf_rotation");
+        }
+    });
+    qt::group(ui, "Algorithm", |ui| {
+        f.form_combo(ui, lw, "Algorithm:", "method");
+        match f.s("method").as_str() {
+            "sb" => {
+                f.form_spin(ui, lw, "Regularization (alpha):", "alpha");
+                f.form_spin(ui, lw, "Split Bregman iterations:", "sb_iters");
+            }
+            "wiener" => f.form_spin(ui, lw, "Noise/Signal (alpha):", "wiener_alpha"),
+            "vancittert" => {
+                f.form_spin(ui, lw, "Iterations:", "vc_iters");
+                f.form_spin(ui, lw, "Relaxation (0-1):", "relax");
+            }
+            "ls" => {
+                f.form_spin(ui, lw, "Radial Step (px):", "ls_radial");
+                f.form_spin(ui, lw, "Angular Step (deg):", "ls_angular");
+                f.form_combo(ui, lw, "LS Operator:", "ls_op");
+            }
+            "gaussian" => {
+                f.form_spin(ui, lw, "Iterations:", "iters");
+                f.form_spin(ui, lw, "PSF sigma:", "sigma");
+            }
+            _ => {
+                f.form_spin(ui, lw, "Iterations:", "iters");
+                f.form_combo(ui, lw, "Regularization:", "reg");
+                f.form_spin(ui, lw, "Regularization (alpha):", "alpha");
+                f.form_spin(ui, lw, "Gradient step:", "gdstep");
+                f.check(ui, "Multiplicative form", "mul");
+            }
+        }
+    });
+}
+
+/// A numeric row of a tab whose values live in the window under their own names.
+#[allow(clippy::too_many_arguments)]
+fn raw_spin(
+    f: &mut Form,
+    ui: &mut Ui,
+    lw: f32,
+    label: &str,
+    key: &'static str,
+    range: (f64, f64),
+    decimals: usize,
+    step: f64,
+    default: f64,
+) {
+    f.form_row(ui, lw, label, |f, ui| {
+        let mut v = f.values.get(key).and_then(Value::as_f64).unwrap_or(default);
+        if qt::spin(ui, &mut v, range.0, range.1, decimals, step, 90.0).changed() {
+            f.set(key, if decimals == 0 { json!(v.round() as i64) } else { json!(v) });
+        }
+    });
+}
+
+/// A combo row of a tab whose values live in the window under their own names.
+fn raw_combo(f: &mut Form, ui: &mut Ui, lw: f32, label: &str, key: &'static str, options: &[(&str, &str)], default: &str) {
+    f.form_row(ui, lw, label, |f, ui| {
+        let list: Vec<(String, String)> = options.iter().map(|(v, t)| (v.to_string(), t.to_string())).collect();
+        let mut cur = f.values.get(key).and_then(Value::as_str).unwrap_or(default).to_string();
+        let w = ui.available_width() - 8.0;
+        if qt::combo(ui, ("deconv.raw", f.id, key), &mut cur, &list, w) {
+            f.set(key, json!(cur));
+        }
+    });
+}
+
+/// The "Classical Denoise" tab: the method, the L* switch and the rows of the method chosen.
+fn classical_denoise_tab(f: &mut Form, ui: &mut Ui, lw: f32) {
+    raw_combo(
+        f,
+        ui,
+        lw,
+        "Method:",
+        "dn_method",
+        &[
+            ("tv", "TV Chambolle"),
+            ("nlmeans", "Non-Local Means"),
+            ("bilateral", "Bilateral"),
+            ("gaussian", "Gaussian"),
+            ("median", "Median"),
+            ("wavelet", "Wavelet"),
+        ],
+        "tv",
+    );
+    let mut lum = f.values.get("dn_lum_only").and_then(Value::as_bool).unwrap_or(true);
+    if qt::check(ui, &mut lum, "Operate on L* only (color images - preserves chroma)").changed() {
+        f.set("dn_lum_only", json!(lum));
+    }
+    let method = f.values.get("dn_method").and_then(Value::as_str).unwrap_or("tv").to_string();
+    qt::group(ui, "Parameters", |ui| match method.as_str() {
+        "nlmeans" => {
+            raw_spin(f, ui, lw, "h (strength):", "dn_nlm_h", (0.001, 0.3), 3, 0.001, 0.015);
+            raw_spin(f, ui, lw, "Patch size:", "dn_nlm_patch", (3.0, 15.0), 0, 2.0, 5.0);
+            raw_spin(f, ui, lw, "Search dist:", "dn_nlm_dist", (3.0, 21.0), 0, 2.0, 7.0);
+        }
+        "bilateral" => {
+            raw_spin(f, ui, lw, "Diameter:", "dn_bil_d", (1.0, 25.0), 0, 2.0, 9.0);
+            raw_spin(f, ui, lw, "Sigma colour:", "dn_bil_sigma_color", (1.0, 200.0), 0, 1.0, 50.0);
+            raw_spin(f, ui, lw, "Sigma space:", "dn_bil_sigma_space", (1.0, 200.0), 0, 1.0, 50.0);
+        }
+        "gaussian" => raw_spin(f, ui, lw, "Sigma:", "dn_gau_sigma", (0.1, 10.0), 1, 0.1, 1.0),
+        "median" => raw_spin(f, ui, lw, "Kernel size:", "dn_med_size", (1.0, 15.0), 0, 2.0, 3.0),
+        "wavelet" => {
+            raw_spin(f, ui, lw, "Noise σ (0=auto):", "dn_wav_sigma", (0.0, 0.3), 3, 0.001, 0.0);
+            raw_combo(f, ui, lw, "Wavelet:", "dn_wav_wavelet", &[("db1", "db1"), ("db2", "db2")], "db2");
+            raw_combo(f, ui, lw, "Threshold mode:", "dn_wav_mode", &[("soft", "soft"), ("hard", "hard")], "soft");
+        }
+        _ => {
+            raw_spin(f, ui, lw, "TV Weight:", "dn_tv_weight", (0.0, 1.0), 2, 0.01, 0.1);
+            raw_spin(f, ui, lw, "Max Iterations:", "dn_tv_iter", (1.0, 100.0), 0, 1.0, 10.0);
+        }
+    });
+}
+
+/// What Apply runs for the tab of the Convolution / Deconvolution window: the convolution and
+/// the classical denoisers have their own commands, the other tabs run `deconv`.
+pub fn deconv_tab_request(values: &Value) -> Option<(String, Value)> {
+    let num = |k: &str, d: f64| values.get(k).and_then(Value::as_f64).unwrap_or(d);
+    // Larson-Sekanina is the gradient tool of the suite, not an iteration of `deconv`.
+    if values.get("_tab").and_then(Value::as_u64) == Some(1) && values.get("method").and_then(Value::as_str) == Some("ls") {
+        return Some((
+            "larsen".to_string(),
+            json!({
+                "center": Value::Null,
+                "radial": num("ls_radial", 0.0),
+                "angular": num("ls_angular", 1.0),
+                "divide": values.get("ls_op").and_then(Value::as_str) == Some("divide"),
+            }),
+        ));
+    }
+    match values.get("_tab").and_then(Value::as_u64) {
+        Some(0) => Some((
+            "convo".to_string(),
+            json!({
+                "radius": num("cv_radius", 5.0),
+                "kurtosis": num("cv_kurtosis", 2.0),
+                "aspect": num("cv_aspect", 1.0),
+                "rotation": num("cv_rotation", 0.0),
+            }),
+        )),
+        Some(3) => {
+            let text = |k: &str, d: &str| values.get(k).and_then(Value::as_str).unwrap_or(d).to_string();
+            Some((
+                "classical_denoise".to_string(),
+                json!({
+                    "method": text("dn_method", "tv"),
+                    "lum_only": values.get("dn_lum_only").and_then(Value::as_bool).unwrap_or(true),
+                    "tv_weight": num("dn_tv_weight", 0.1),
+                    "tv_iter": num("dn_tv_iter", 10.0).round() as i64,
+                    "nlm_h": num("dn_nlm_h", 0.015),
+                    "nlm_patch": num("dn_nlm_patch", 5.0).round() as i64,
+                    "nlm_dist": num("dn_nlm_dist", 7.0).round() as i64,
+                    "bil_d": num("dn_bil_d", 9.0).round() as i64,
+                    "bil_sigma_color": num("dn_bil_sigma_color", 50.0),
+                    "bil_sigma_space": num("dn_bil_sigma_space", 50.0),
+                    "gau_sigma": num("dn_gau_sigma", 1.0),
+                    "med_size": num("dn_med_size", 3.0).round() as i64,
+                    "wav_sigma": num("dn_wav_sigma", 0.0),
+                    "wav_wavelet": text("dn_wav_wavelet", "db2"),
+                    "wav_mode": text("dn_wav_mode", "soft"),
+                }),
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The "Multi-Frame" tab: the aligned frames, the output and the settings of the multi-frame
+/// deconvolution (`mfdeconv` of the engine: every frame is deconvolved and the results combined).
+/// The rows are kept in the values of the window under their own names.
+fn deconvolution_multi_frame(f: &mut Form, ui: &mut Ui) {
+    let list_key = "deconv_frames_files";
+    let frames: Vec<String> = f
+        .values
+        .get(list_key)
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let selected_id = egui::Id::unique(("deconv.mf.selected", f.id));
+    let mut selected: Option<usize> = ui.data(|d| d.get_temp(selected_id)).flatten();
+    qt::group(ui, "Aligned Frames", |ui| {
+        qt::row(ui, |ui| {
+            if qt::button(ui, "Add Frames...", false).clicked() {
+                f.pick = Some("deconv_frames_files");
+            }
+            if qt::button(ui, "Remove", false).clicked()
+                && let Some(i) = selected.take().filter(|i| *i < frames.len())
+            {
+                let mut left = frames.clone();
+                left.remove(i);
+                f.set(list_key, json!(left));
+            }
+            if qt::button(ui, "Clear All", false).clicked() {
+                f.set(list_key, json!(Vec::<String>::new()));
+                selected = None;
+            }
+        });
+        egui::Frame::NONE.fill(egui::Color32::from_gray(26)).inner_margin(2.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(("deconv.mf.list", f.id)).max_height(140.0).auto_shrink([false, false]).show(ui, |ui| {
+                for (i, path) in frames.iter().enumerate() {
+                    let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    if ui.selectable_label(selected == Some(i), name).on_hover_text(path).clicked() {
+                        selected = Some(i);
+                    }
+                }
+            });
+        });
+        ui.label(egui::RichText::new(format!("{} frames loaded", frames.len())).color(egui::Color32::GRAY));
+    });
+    ui.data_mut(|d| d.insert_temp(selected_id, selected));
+    qt::group(ui, "Output", |ui| {
+        qt::row(ui, |ui| {
+            qt::label(ui, "Output path:");
+            let mut out = f.values.get("mf_out").and_then(Value::as_str).unwrap_or_default().to_string();
+            let w = ui.available_width() - 8.0;
+            let r = ui.add_sized(
+                [w, qt::ROW_H],
+                egui::TextEdit::singleline(&mut out).hint_text("mfdeconv.fit").margin(egui::Margin::symmetric(4, 3)),
+            );
+            if r.changed() {
+                f.set("mf_out", json!(out));
+            }
+        });
+    });
+    qt::group(ui, "Iteration Parameters", |ui| {
+        let lw = Form::form_width(ui, &["Max Iterations:", "Combination:", "PSF:"]);
+        f.form_row(ui, lw, "Max Iterations:", |f, ui| {
+            let mut v = f.values.get("mf_iters").and_then(Value::as_f64).unwrap_or(20.0);
+            if qt::spin(ui, &mut v, 1.0, 500.0, 0, 1.0, 90.0).changed() {
+                f.set("mf_iters", json!(v.round() as i64));
+            }
+        });
+        f.form_row(ui, lw, "PSF:", |f, ui| {
+            let mut psf = f.values.get("mf_psf").and_then(Value::as_str).unwrap_or("auto").to_string();
+            let w = ui.available_width() - 8.0;
+            let r = ui.add_sized([w, qt::ROW_H], egui::TextEdit::singleline(&mut psf).margin(egui::Margin::symmetric(4, 3)));
+            r.on_hover_text(
+                "auto measures the median star of every frame; a number is a Gaussian sigma in pixels; a file name is a kernel",
+            );
+            f.set("mf_psf", json!(psf));
+        });
+        f.form_row(ui, lw, "Combination:", |f, ui| {
+            let options = vec![("mean".to_string(), "Mean".to_string()), ("median".to_string(), "Median".to_string())];
+            let mut cur = f.values.get("mf_combine").and_then(Value::as_str).unwrap_or("mean").to_string();
+            let w = ui.available_width() - 8.0;
+            if qt::combo(ui, ("deconv.mf.combine", f.id), &mut cur, &options, w) {
+                f.set("mf_combine", json!(cur));
+            }
+        });
+    });
+    qt::row(ui, |ui| {
+        qt::right(ui, |ui| {
+            ui.add_enabled_ui(!frames.is_empty(), |ui| {
+                if qt::button(ui, "Run Multi-Frame", true).clicked() {
+                    f.action = Some("deconv_mf_run");
+                }
+            });
+        });
+    });
+}
+
+/// TStar `PCCDistributionDialog`: no controls, the plots are painted over the window.
+fn pcc_distribution(f: &mut Form, _: &mut Ui, _: &DialogCtx) {
+    f.mark("dist");
+    f.mark("out");
+}
+
+/// TStar `CropRotateDialog` (350x150): "Rotation (deg):" with its spin box and the slider below
+/// (0.1 degree steps), the "Aspect Ratio:" combo; the rectangle is drawn on the image.
+fn crop_rotate(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
+    f.label_spin(ui, "Rotation (deg):", "angle");
+    f.slider(ui, "angle");
+    f.label_combo(ui, "Aspect Ratio:", "aspect", None, false);
+    // The box is drawn on the image: its numbers and the turn flag are not rows of the dialog.
+    for key in ["left", "top", "width", "height", "rotated"] {
+        f.mark(key);
+    }
+    let drawn = f.f("width") > 0.0 && f.f("height") > 0.0;
+    ui.label(
+        egui::RichText::new(if drawn {
+            format!("Crop: {} x {} at {}, {}", f.f("width") as i64, f.f("height") as i64, f.f("left") as i64, f.f("top") as i64)
+        } else {
+            "Drag on the image to draw the crop rectangle.".to_string()
+        })
+        .color(egui::Color32::GRAY),
+    );
 }
 
 /// TStar `SCNRDialog` (350x160): "Protection Method:" combo, "Amount:" slider and spin box.
@@ -1221,7 +1813,7 @@ fn graxpert(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
 /// mode only (sharpen, denoise, both, super resolution), the credit, Cancel and OK.
 fn cosmic_clarity(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     let mode = f.f("mode") as i64;
-    let (sharpen, denoise, superres) = (mode == 0 || mode == 2, mode == 1 || mode == 2, mode == 3);
+    let (sharpen, denoise, superres, satellite) = (mode == 0 || mode == 2, mode == 1 || mode == 2, mode == 3, mode == 4);
     qt::group(ui, "Parameters", |ui| {
         let w = Form::form_width(ui, &["Sharpening Mode:", "Denoise Mode:", "Use GPU:", "Mode:", "Scale:"]);
         f.form_combo(ui, w, "Mode:", "mode");
@@ -1254,6 +1846,11 @@ fn cosmic_clarity(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
         if superres {
             f.form_combo(ui, w, "Scale:", "scale");
         }
+        if satellite {
+            f.form_combo(ui, w, "Satellite Mode:", "satmode");
+            f.form_row(ui, w, "", |f, ui| f.check(ui, "Clip Satellite Trail to 0.000", "sat_clip"));
+            f.labelled_slider(ui, "Clipping Sensitivity (lower = more aggressive):", "sat_sensitivity", 2);
+        }
     });
     // The controls of the other modes are part of the dialog, hidden.
     for key in [
@@ -1268,6 +1865,9 @@ fn cosmic_clarity(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
         "denoisemode",
         "separate_denoise",
         "scale",
+        "satmode",
+        "sat_clip",
+        "sat_sensitivity",
         "gpu",
     ] {
         f.mark(key);
@@ -1355,10 +1955,10 @@ fn curves(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             let rich = if on && fill != qt::BUTTON_FACE { rich.strong() } else { rich };
             ui.add(egui::Button::new(rich).fill(if on { fill } else { qt::BUTTON_FACE }).min_size(egui::vec2(30.0, 30.0))).clicked()
         };
-        if toggle(ui, "Log", view.log, egui::Color32::from_rgb(0x2a, 0x82, 0xda)) {
+        if toggle(ui, "Log", view.log, qt::HIGHLIGHT) {
             view.log = !view.log;
         }
-        if toggle(ui, "Grid", !view.hide_grid, egui::Color32::from_rgb(0x2a, 0x82, 0xda)) {
+        if toggle(ui, "Grid", !view.hide_grid, qt::HIGHLIGHT) {
             view.hide_grid = !view.hide_grid;
         }
         let ch = f.s("channels");
@@ -2061,6 +2661,34 @@ fn pcc(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 /// One list of the SPCC database.
 type ListOf = fn(&astrot_engine::SpccLists) -> &Vec<String>;
 
+/// SASPro `SSSCDialog`: the filter curves of the system, without the sensor curve the
+/// calibration solves for, and the options of the run. The stars are fetched with the run.
+fn sssc(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
+    for key in ["r_filter", "g_filter", "b_filter", "lp1", "lp2"] {
+        f.mark(key);
+    }
+    let lists = ctx.spcc.as_deref();
+    let names = |pick: ListOf| lists.map(|l| pick(l).clone()).unwrap_or_default();
+    let mut lp: Vec<String> = names(|l| &l.osc_filters);
+    lp.extend(names(|l| &l.osc_lpf));
+    ui.spacing_mut().item_spacing.y = 8.0;
+    qt::group(ui, "Filters (system response solved from the stars)", |ui| {
+        let lw = Form::form_width(ui, &["LP / Cut Filter 1:", "R Filter:"]);
+        spcc_combo(f, ui, lw, "R Filter:", "r_filter", &names(|l| &l.mono_filters[0]), true, "Transmission curve of the red filter.");
+        spcc_combo(f, ui, lw, "G Filter:", "g_filter", &names(|l| &l.mono_filters[1]), true, "Transmission curve of the green filter.");
+        spcc_combo(f, ui, lw, "B Filter:", "b_filter", &names(|l| &l.mono_filters[2]), true, "Transmission curve of the blue filter.");
+        spcc_combo(f, ui, lw, "LP / Cut Filter 1:", "lp1", &lp, true, "Optional light pollution or IR/UV cut filter.");
+        spcc_combo(f, ui, lw, "LP / Cut Filter 2:", "lp2", &lp, true, "Optional second light pollution or cut filter.");
+    });
+    qt::group(ui, "Options", |ui| {
+        qt::row(ui, |ui| f.check(ui, "BG Neutralize", "neutralize"));
+        let lw = Form::form_width(ui, &["Max stars:"]);
+        f.form_spin(ui, lw, "Max stars:", "maxstars");
+    });
+    qt::label(ui, "The image has to be RGB and plate solved; the Gaia stars of the field are fetched online.");
+    qt::label(ui, "Fewer than 50 stars: one gain per channel. From 50: a colour-dependent gain.");
+}
+
 /// The white reference the engine calibrates on when the dialog names none (`selected_white_ref`).
 const SPCC_WHITE_DEFAULT: &str = "Average Spiral Galaxy";
 
@@ -2211,42 +2839,32 @@ fn spcc_left(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         );
     });
     qt::group(ui, "Options", |ui| {
-        let id = f.id;
-        ui.add_enabled_ui(false, |ui| {
-            let lw = Form::form_width(ui, &["Star Detect Threshold (sigma):", "Background Method:", "Gradient Surface Method:"]);
-            let form_row = |ui: &mut Ui, label: &str, field: &mut dyn FnMut(&mut Ui)| {
-                qt::row(ui, |ui| {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(lw, qt::ROW_H), egui::Sense::hover());
-                    ui.painter().text(
-                        r.left_center(),
-                        egui::Align2::LEFT_CENTER,
-                        label,
-                        egui::FontId::proportional(13.0),
-                        egui::Color32::WHITE,
-                    );
-                    field(ui);
-                });
-            };
-            form_row(ui, "Star Detect Threshold (sigma):", &mut |ui| {
-                ui.add_sized(egui::vec2(90.0, qt::ROW_H), egui::DragValue::new(&mut 5.0).fixed_decimals(2));
-            });
-            let methods: Vec<(String, String)> =
-                ["None", "Simple", "Poly2", "Poly3", "RBF"].map(|m| (m.to_string(), m.to_string())).to_vec();
-            form_row(ui, "Background Method:", &mut |ui| {
-                let w = ui.available_width() - 8.0;
-                qt::combo(ui, (id, "bg_method"), &mut "None".to_string(), &methods, w);
-            });
-            let grads: Vec<(String, String)> = ["poly2", "poly3"].map(|m| (m.to_string(), m.to_string())).to_vec();
-            form_row(ui, "Gradient Surface Method:", &mut |ui| {
-                let w = ui.available_width() - 8.0;
-                qt::combo(ui, (id, "grad_method"), &mut "poly3".to_string(), &grads, w);
-            });
-            qt::check(ui, &mut true, "Estimate full 3x3 correction matrix (uncheck for diagonal only)");
-            qt::check(ui, &mut true, "Standard Linear Application (Recommended)");
-            qt::check(ui, &mut false, "Run chromatic gradient extraction after calibration");
-        })
-        .response
-        .on_disabled_hover_text("These options are not used: the calibration of AstroT measures the stars and the background itself");
+        // The stars come from the catalogue positions, so there is no detection threshold: the
+        // field stays at the value TStar opens on, unused.
+        let lw = Form::form_width(ui, &["White Reference (SED):", "Star Detect Threshold (sigma):", "Gradient Surface Method:"]);
+        qt::row(ui, |ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(lw, qt::ROW_H), egui::Sense::hover());
+            ui.painter().text(
+                r.left_center(),
+                egui::Align2::LEFT_CENTER,
+                "Star Detect Threshold (sigma):",
+                egui::FontId::proportional(13.0),
+                egui::Color32::GRAY,
+            );
+            ui.add_enabled(false, egui::DragValue::new(&mut 5.0).fixed_decimals(2))
+                .on_disabled_hover_text("The stars are the catalogue ones: no detection threshold is needed");
+        });
+        f.form_row(ui, lw, "Background Method:", |f, ui| {
+            let w = ui.available_width() - 8.0;
+            f.combo(ui, "bg_method", None, w);
+        });
+        f.form_row(ui, lw, "Gradient Surface Method:", |f, ui| {
+            let w = ui.available_width() - 8.0;
+            f.combo(ui, "gradient", None, w);
+        });
+        f.check(ui, "Estimate full 3x3 correction matrix", "matrix");
+        ui.add_enabled(false, egui::Checkbox::new(&mut true, "Standard Linear Application (Recommended)"))
+            .on_disabled_hover_text("The calibration is always applied to the linear image");
     });
 }
 
@@ -2356,7 +2974,7 @@ fn matrix_table(ui: &Ui, rect: egui::Rect, k: Option<[f64; 3]>) {
     let font = egui::FontId::proportional(12.0);
     let (vh, hh) = (28.0, 22.0);
     p.rect_filled(rect, 0.0, qt::BASE);
-    let head = egui::Color32::from_rgb(0x35, 0x35, 0x35);
+    let head = qt::BUTTON_FACE;
     p.rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), hh)), 0.0, head);
     p.rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(vh, rect.height())), 0.0, head);
     let (cw, ch) = ((rect.width() - vh) / 3.0, (rect.height() - hh) / 3.0);
@@ -3197,7 +3815,7 @@ fn multiscale(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 let widths: Vec<f32> = natural.iter().map(|w| w + extra).collect();
                 let col_c = |c: usize| rect.left() + widths[..c].iter().sum::<f32>() + widths[c] / 2.0;
                 let head = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), row_h));
-                p.rect_filled(head, 0.0, egui::Color32::from_rgb(0x35, 0x35, 0x35));
+                p.rect_filled(head, 0.0, qt::BUTTON_FACE);
                 for (c, t) in heads.iter().enumerate() {
                     p.text(egui::pos2(col_c(c), head.center().y), egui::Align2::CENTER_CENTER, *t, font.clone(), egui::Color32::WHITE);
                 }
@@ -5734,6 +6352,8 @@ pub fn keeps_size(command: &str) -> bool {
     matches!(
         command,
         "blink_comparator"
+            | "header_edit"
+            | "pcc_distribution"
             | "wcs_mosaic_builder"
             | "raw_editor"
             | "astrospike"

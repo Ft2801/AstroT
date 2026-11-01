@@ -247,15 +247,17 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
         set(img, "PCC_NST", stars.len() as f64, "Catalogue stars used by the photometric calibration");
         img.meta.set("PCC_CAT", CardValue::Str(p.catalog.clone()), "Catalogue of the photometric calibration");
     }
+    let mut csv = String::from("panel,cat,img,slope,intercept\n");
+    for (c, m) in calibration.cat_rg.iter().zip(calibration.img_rg.iter()) {
+        csv.push_str(&format!("RG,{c:.8},{m:.8},{:.8},{:.8}\n", calibration.slope_rg, calibration.intercept_rg));
+    }
+    for (c, m) in calibration.cat_bg.iter().zip(calibration.img_bg.iter()) {
+        csv.push_str(&format!("BG,{c:.8},{m:.8},{:.8},{:.8}\n", calibration.slope_bg, calibration.intercept_bg));
+    }
+    // The PCC Distribution window reads the pairs of the last calibration from here.
+    e.prefs.insert("pcc.last_distribution".into(), csv.clone());
     if let Some(path) = p.dist.as_deref() {
         let target = e.resolve(path);
-        let mut csv = String::from("panel,cat,img,slope,intercept\n");
-        for (c, m) in calibration.cat_rg.iter().zip(calibration.img_rg.iter()) {
-            csv.push_str(&format!("RG,{c:.8},{m:.8},{:.8},{:.8}\n", calibration.slope_rg, calibration.intercept_rg));
-        }
-        for (c, m) in calibration.cat_bg.iter().zip(calibration.img_bg.iter()) {
-            csv.push_str(&format!("BG,{c:.8},{m:.8},{:.8},{:.8}\n", calibration.slope_bg, calibration.intercept_bg));
-        }
         std::fs::write(&target, csv).map_err(|err| Error::param("pcc", format!("could not write {}: {err}", target.display())))?;
     }
     let mut outcome = Outcome::default();

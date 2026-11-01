@@ -24,9 +24,7 @@
 // -----------------------------------------------------------------------------
 
 use astrot_engine::CalibrationPoint;
-use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
-
-use crate::theme::PALETTE;
+use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 
 /// The margin of the reference: forty pixels on every side, in a four hundred pixel panel.
 pub const MARGIN: f32 = 40.0;
@@ -102,15 +100,11 @@ pub struct Paint {
 /// The geometry of one panel inside `rect`, in the proportions of the reference.
 pub fn layout(rect: Rect, panel: &Panel) -> Paint {
     let mut paint = Paint::default();
-    let side = rect.width().min(rect.height());
-    if side <= 2.0 * MARGIN || panel.points.is_empty() {
+    if rect.width() <= 2.0 * MARGIN || rect.height() <= 2.0 * MARGIN || panel.points.is_empty() {
         return paint;
     }
-    // The reference draws in a square of four hundred pixels with a forty pixel margin, so the
-    // plot is the square minus two margins whatever the size of the window.
-    let scale = side / 400.0;
-    let margin = MARGIN * scale;
-    let plot = Rect::from_min_size(Pos2::new(rect.left() + margin, rect.top() + margin), Vec2::splat(side - 2.0 * margin));
+    // The plot is the half of the window minus a margin of forty pixels on every side.
+    let plot = rect.shrink(MARGIN);
     paint.frame = Some(plot);
     for i in 1..5 {
         let f = i as f32 / 5.0;
@@ -133,64 +127,45 @@ pub fn layout(rect: Rect, panel: &Panel) -> Paint {
     paint
 }
 
-/// Draws the two panels of the dialog side by side and returns the height it used.
-pub fn plot(ui: &mut egui::Ui, distribution: &Distribution) -> f32 {
-    let width = ui.available_width();
-    let side = (width / 2.0 - 8.0).clamp(80.0, 360.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, side), Sense::hover());
-    let painter = ui.painter();
+/// Draws the two panels of the dialog side by side on white, filling `rect`
+/// (`PCCDistributionDialog::paintEvent`): black axes, grey grid, light dots, the dashed fit, the
+/// title on top and the axis captions.
+pub fn plot(ui: &mut egui::Ui, rect: Rect, distribution: &Distribution) {
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, egui::CornerRadius::ZERO, Color32::WHITE);
+    let half = rect.width() / 2.0;
     for (index, panel) in [&distribution.rg, &distribution.bg].iter().enumerate() {
-        let cell = Rect::from_min_size(Pos2::new(rect.left() + index as f32 * (side + 16.0), rect.top()), Vec2::splat(side));
-        painter.rect_filled(cell, egui::CornerRadius::ZERO, Color32::from_gray(24));
+        let cell = Rect::from_min_size(Pos2::new(rect.left() + index as f32 * half, rect.top()), Vec2::new(half, rect.height()));
         let paint = layout(cell, panel);
         if let Some(frame) = paint.frame {
-            painter.rect_stroke(frame, egui::CornerRadius::ZERO, Stroke::new(1.0, Color32::from_gray(160)), egui::StrokeKind::Inside);
+            let axis = Stroke::new(1.0, Color32::BLACK);
+            painter.line_segment([frame.left_top(), frame.left_bottom()], axis);
+            painter.line_segment([frame.left_bottom(), frame.right_bottom()], axis);
         }
         for (a, b) in &paint.grid {
-            painter.line_segment([*a, *b], Stroke::new(1.0, Color32::from_gray(60)));
-        }
-        if let Some((a, b)) = paint.fit {
-            // The fit is the dashed black line of the reference: a dotted stroke stands for it.
-            let steps = 24;
-            for step in (0..steps).step_by(2) {
-                let t0 = step as f32 / steps as f32;
-                let t1 = (step + 1) as f32 / steps as f32;
-                let lerp = |t: f32| Pos2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
-                painter.line_segment([lerp(t0), lerp(t1)], Stroke::new(2.0, Color32::BLACK));
-            }
+            painter.line_segment([*a, *b], Stroke::new(1.0, Color32::from_gray(220)));
         }
         for dot in &paint.dots {
             painter.circle_filled(*dot, 3.0, panel.colour);
         }
+        if let Some((a, b)) = paint.fit {
+            painter.extend(egui::Shape::dashed_line(&[a, b], Stroke::new(2.0, Color32::BLACK), 8.0, 4.0));
+        }
+        let font = egui::FontId::proportional(13.0);
+        painter.text(Pos2::new(cell.center().x, cell.top() + 10.0), egui::Align2::CENTER_TOP, &panel.title, font.clone(), Color32::BLACK);
         painter.text(
-            Pos2::new(cell.center().x, cell.top() + 6.0),
-            egui::Align2::CENTER_TOP,
-            &panel.title,
-            egui::FontId::proportional(12.0),
-            PALETTE.text,
-        );
-        painter.text(
-            Pos2::new(cell.center().x, cell.bottom() - 4.0),
+            Pos2::new(cell.center().x, cell.bottom() - 10.0),
             egui::Align2::CENTER_BOTTOM,
             "Expected (Catalog)",
-            egui::FontId::proportional(11.0),
-            PALETTE.status_text,
+            font.clone(),
+            Color32::BLACK,
         );
+        let galley = painter.layout_no_wrap("Measured (Image)".to_string(), font, Color32::BLACK);
+        let at = Pos2::new(cell.left() + 15.0, cell.center().y + galley.size().x / 2.0);
+        painter.add(egui::epaint::TextShape::new(at, galley, Color32::BLACK).with_angle(-std::f32::consts::FRAC_PI_2));
     }
-    side
-}
-
-/// The statistics line of the dialog: how many points every panel holds and the fit of each.
-pub fn summary(distribution: &Distribution) -> String {
-    format!(
-        "R/G: {} points, slope {:.4}, intercept {:.4}   B/G: {} points, slope {:.4}, intercept {:.4}",
-        distribution.rg.points.len(),
-        distribution.rg.slope,
-        distribution.rg.intercept,
-        distribution.bg.points.len(),
-        distribution.bg.slope,
-        distribution.bg.intercept
-    )
+    painter
+        .line_segment([Pos2::new(rect.center().x, rect.top()), Pos2::new(rect.center().x, rect.bottom())], Stroke::new(1.0, Color32::GRAY));
 }
 
 /// A distribution read from a file, kept until the file changes.
@@ -212,6 +187,19 @@ impl PlotCache {
         self.path = shown.clone();
         self.stamp = stamp;
         self.distribution = astrot_engine::read_distribution(path).ok().map(|points| from_points(&points, &shown));
+        self.distribution.as_ref()
+    }
+
+    /// The distribution of a CSV held as text (the last calibration of the engine), read again only
+    /// when the text changed.
+    pub fn load_text(&mut self, text: &str) -> Option<&Distribution> {
+        let stamp = Some((text.len() as u64, None));
+        if self.path == "<last calibration>" && self.stamp == stamp {
+            return self.distribution.as_ref();
+        }
+        self.path = "<last calibration>".into();
+        self.stamp = stamp;
+        self.distribution = astrot_engine::parse_distribution(text).ok().map(|points| from_points(&points, "pcc"));
         self.distribution.as_ref()
     }
 
@@ -240,8 +228,6 @@ mod tests {
         assert_eq!(d.bg.points.len(), 2);
         assert!((d.rg.slope - 1.1).abs() < 1e-9, "the fit is the one the file carries");
         assert!((d.bg.intercept - 0.02).abs() < 1e-9);
-        assert!(summary(&d).contains("R/G: 3 points"));
-        assert!(summary(&d).contains("B/G: 2 points"));
     }
 
     #[test]

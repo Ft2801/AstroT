@@ -131,8 +131,18 @@ opt-level = 2
 [profile.test]
 opt-level = 1
 
-# Local release builds compile in parallel and link quickly. The distributed binaries add
-# whole-program optimisation in one code generation unit, which the release workflow turns on
-# with CARGO_PROFILE_RELEASE_LTO=fat and CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1.
+# Local release builds compile in parallel and link quickly.
 [profile.release]
 debug = false
+
+# The distributed binaries: every installer and archive of packaging/ and of the release workflow
+# is built with `cargo build --profile dist`, whole-program optimisation (fat LTO) in one code
+# generation unit, symbols stripped. The packaging scripts refuse binaries of any other profile.
+# Panics keep unwinding: the application catches them around every tool.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+debug = false
+strip = "symbols"

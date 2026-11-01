@@ -40,11 +40,22 @@ use crate::{Engine, Outcome};
 
 /// The profiles the engine builds itself, in the order it looks for them (`g_ascii_strncasecmp` on
 /// these prefixes, the first that matches winning).
-const BUILT_IN: [&str; 9] =
-    ["srgblinear", "srgb", "rec2020linear", "rec2020", "graysrgb", "grayrec2020", "graylinear", "working", "linear"];
+const BUILT_IN: [&str; 11] = [
+    "srgblinear",
+    "srgb",
+    "rec2020linear",
+    "rec2020",
+    "graysrgb",
+    "grayrec2020",
+    "graylinear",
+    "working",
+    "linear",
+    "adobergb",
+    "prophoto",
+];
 
 /// The profile a name stands for: one of the built-in ones, or the file the name points at.
-fn target_profile(e: &Engine, name: &str) -> Result<astrot_color::icc::Profile> {
+pub(super) fn target_profile(e: &Engine, name: &str) -> Result<astrot_color::icc::Profile> {
     let lower = name.to_ascii_lowercase();
     if let Some(found) = BUILT_IN.iter().find(|n| lower.starts_with(*n)) {
         let profile = astrot_color::icc::builtin(found).or_else(|| astrot_color::icc::builtin_gray(found));
@@ -96,7 +107,7 @@ fn is_icc(b: &[u8]) -> bool {
     b.len() > 40 && &b[36..40] == b"acsp"
 }
 
-fn exec_icc_assign(e: &mut Engine, v: &Value) -> Result<Outcome> {
+pub(super) fn exec_icc_assign(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: IccParams = de(v)?;
     let name = p.profile.to_ascii_lowercase();
     if let Some(built) = BUILT_IN.iter().find(|n| name.starts_with(*n)) {
@@ -123,7 +134,7 @@ fn exec_icc_assign(e: &mut Engine, v: &Value) -> Result<Outcome> {
     })
 }
 
-fn exec_icc_convert_to(e: &mut Engine, v: &Value) -> Result<Outcome> {
+pub(super) fn exec_icc_convert_to(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: IccParams = de(v)?;
     let source_bytes = match e.image()?.meta.icc_profile.clone() {
         Some(bytes) => bytes,

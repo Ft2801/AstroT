@@ -53,7 +53,8 @@ the Inno Setup project of the wizard, `packaging/macos/` bundles, signs and pack
 application uses, so no installer carries a stale mark.
 
 The update check of the application reads the same names those scripts produce: a release publishes
-`AstroT_Setup_<version>.exe`, `AstroT-<version>-macos.dmg`, `AstroT-<version>-x86_64.AppImage` and
-`astrot_<version>_amd64.deb`, next to the portable archives, and `SHA256SUMS.txt` lists them all.
+`AstroT_Setup_<version>.exe`, `AstroT-<version>-macos-arm64.dmg`, `AstroT-<version>-macos-x86_64.dmg`,
+the x86_64 and aarch64 AppImages and Debian packages, next to the portable archives, and `SHA256SUMS.txt`
+lists them all.
 `docs/models.md` covers the other half of the distribution: the AI networks, which are never
 bundled and are downloaded on request with a pinned size and SHA-256.

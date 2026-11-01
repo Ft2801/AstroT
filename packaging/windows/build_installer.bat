@@ -26,7 +26,8 @@ rem Builds the Windows installer of AstroT with Inno Setup 6.
 rem
 rem     packaging\windows\build_installer.bat [version] [target-triple]
 rem
-rem The binaries come from target\<triple>\release, or from target\release without a triple.
+rem The binaries come from target\<triple>\dist, or from target\dist without a triple: only the
+rem dist profile of Cargo.toml (fat LTO, one code generation unit, static C runtime) is packaged.
 rem The installer lands in dist\ as AstroT_Setup_<version>.exe.
 rem
 setlocal enabledelayedexpansion
@@ -37,12 +38,16 @@ pushd "%ROOT%" || exit /b 1
 set "VERSION=%~1"
 if "%VERSION%"=="" set "VERSION=1.0.0"
 set "TRIPLE=%~2"
-set "RELEASE=target\%TRIPLE%\release"
-if "%TRIPLE%"=="" set "RELEASE=target\release"
+set "RELEASE=target\%TRIPLE%\dist"
+if "%TRIPLE%"=="" set "RELEASE=target\dist"
 echo Building the AstroT %VERSION% installer from %RELEASE%
 
 if not exist "%RELEASE%\astrot.exe" (
-    echo error: %RELEASE%\astrot.exe is missing, run cargo build --release -p astrot-app first
+    echo error: %RELEASE%\astrot.exe is missing, run cargo build --profile dist -p astrot-app -p astrot-cli first
+    popd & exit /b 1
+)
+if not exist "data\spcc-database" (
+    echo error: data\spcc-database is missing, the installer would ship without the SPCC database
     popd & exit /b 1
 )
 

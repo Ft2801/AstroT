@@ -21,6 +21,17 @@
 # incorporated in it.
 # -----------------------------------------------------------------------------
 
+# The release of AstroT: every package is built natively on its own system with the dist profile of
+# Cargo.toml (fat LTO, one code generation unit, symbols stripped), its binaries are verified for
+# compatibility, the Python runtime of the AI tools is built and self-tested, and the finished
+# package is started once before it is published.
+#
+#   Windows x86_64        installer (Inno Setup) and portable archive
+#   macOS Apple Silicon   disk image and archive (arm64), macOS 11 or newer
+#   macOS Intel           disk image and archive (x86_64), macOS 11 or newer
+#   Linux x86_64          AppImage, Debian package and archive, glibc 2.31 or newer
+#   Linux ARM64           AppImage, Debian package and archive, glibc 2.31 or newer
+
 name: Release
 on:
   push:
@@ -33,46 +44,89 @@ on:
         default: v1.0.0
 env:
   CARGO_TERM_COLOR: always
-  # The distributed binaries: whole-program optimisation in one code generation unit (local
-  # release builds keep the parallel defaults of Cargo.toml).
-  CARGO_PROFILE_RELEASE_LTO: fat
-  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+  CARGO_INCREMENTAL: "0"
 jobs:
-  build:
-    name: Build ${{ matrix.target }}
+  windows:
+    name: Windows x86_64
+    runs-on: windows-2022
+    env:
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve the version
+        id: version
+        shell: bash
+        run: |
+          tag="${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "number=${tag#v}" >> "$GITHUB_OUTPUT"
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+      - name: Install Python for the packaging scripts
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Pillow and Inno Setup
+        run: |
+          python -m pip install --disable-pip-version-check pillow
+          choco install innosetup --no-progress -y
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: dist-${{ env.TARGET }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: dist-${{ env.TARGET }}-
+      - name: Build, verify and package (the script of local builds)
+        shell: cmd
+        run: packaging\windows\build_release.bat ${{ steps.version.outputs.number }} /clean-python
+      - name: Install the setup silently and start the installed application
+        shell: pwsh
+        run: |
+          $setup = "dist\AstroT_Setup_${{ steps.version.outputs.number }}.exe"
+          Start-Process -Wait -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$env:RUNNER_TEMP\AstroT"
+          & "$env:RUNNER_TEMP\AstroT\bin\astrot-cli.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "the installed astrot-cli does not start" }
+          & "$env:RUNNER_TEMP\AstroT\python\python.exe" -I -c "import numpy, onnxruntime; print('AI runtime', onnxruntime.get_available_providers())"
+          if ($LASTEXITCODE -ne 0) { throw "the installed Python runtime does not start" }
+      - name: Upload the packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: AstroT-windows-x86_64
+          path: |
+            dist/AstroT_Setup_*.exe
+            dist/AstroT-*.zip
+            dist/windows.SHA256SUMS.txt
+          retention-days: 30
+
+  macos:
+    name: macOS ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # macOS Intel (the macos-15-intel runner is x86_64; macos-13 was retired)
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            kind: tar
-          # macOS Apple Silicon (the macos-14 runner is arm64)
-          - os: macos-14
+          - name: Apple Silicon
+            os: macos-14
             target: aarch64-apple-darwin
-            kind: tar
-          # Linux x86_64
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            kind: tar
-            apt: true
-          # Windows x86_64
-          - os: windows-2022
-            target: x86_64-pc-windows-msvc
-            kind: zip
+            arch: arm64
+          - name: Intel
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: x86_64
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v4
-      - name: Resolve the version string
+      - name: Resolve the version
         id: version
         shell: bash
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            tag="${{ inputs.version }}"
-          else
-            tag="${GITHUB_REF_NAME}"
-          fi
+          tag="${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "number=${tag#v}" >> "$GITHUB_OUTPUT"
       - name: Install Rust stable
@@ -83,10 +137,10 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install Pillow (packaging/scripts/make_assets.py renders the icons with it)
-        run: python -m pip install --disable-pip-version-check pillow
-      - name: Build the Python runtime of the AI bridges (deps/python)
-        run: python packaging/python/setup_python.py
+      - name: Install Pillow and create-dmg
+        run: |
+          python -m pip install --disable-pip-version-check pillow
+          brew install create-dmg
       - name: Cache cargo
         uses: actions/cache@v4
         with:
@@ -94,166 +148,135 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ matrix.target }}-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ matrix.target }}-cargo-
-      - name: Install native prerequisites (Linux)
-        if: matrix.apt == true
+          key: dist-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: dist-${{ matrix.target }}-
+      - name: Build the dist binaries (fat LTO)
+        run: cargo build --profile dist --locked -p astrot-app -p astrot-cli --target ${{ matrix.target }}
+      - name: Verify the binaries (architecture, system libraries, minimum macOS)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libwayland-dev
-      - name: Build release binaries
-        run: cargo build --release -p astrot-app -p astrot-cli --target ${{ matrix.target }}
-      - name: Smoke run the CLI (POSIX)
-        if: matrix.kind == 'tar'
-        run: ./target/${{ matrix.target }}/release/astrot-cli --version
-      - name: Smoke run the CLI (Windows)
-        if: matrix.kind == 'zip'
-        run: ./target/${{ matrix.target }}/release/astrot-cli.exe --version
-      - name: Assemble the package (tar.gz)
-        if: matrix.kind == 'tar'
-        run: dev/scripts/package_release.sh "${{ steps.version.outputs.tag }}" "${{ matrix.target }}"
-      - name: Build the Linux packages (AppImage and Debian)
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+          python packaging/scripts/check_binaries.py macos target/${{ matrix.target }}/dist --arch ${{ matrix.arch }} --min-macos 11.0
+          target/${{ matrix.target }}/dist/astrot-cli --version
+      - name: Build and self-test the Python runtime of the AI tools
+        run: python packaging/python/setup_python.py
+      - name: Build the archive and the disk image
         run: |
-          sudo apt-get install -y dpkg-dev
-          curl -fsSL -o /tmp/appimagetool             "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
-          chmod +x /tmp/appimagetool
-          sudo mv /tmp/appimagetool /usr/local/bin/appimagetool
-          packaging/linux/package_linux.sh "${{ steps.version.outputs.number }}" x86_64 "${{ matrix.target }}"
-      - name: Hand the binaries and the Python runtime to the universal macOS job
-        if: startsWith(matrix.os, 'macos')
+          dev/scripts/package_release.sh "${{ steps.version.outputs.tag }}" "${{ matrix.target }}"
+          packaging/macos/package_macos.sh "${{ steps.version.outputs.number }}" "${{ matrix.target }}"
+      - name: Mount the disk image and start the application it carries
         run: |
-          arch="${{ matrix.target }}"
-          arch="${arch%%-*}"
-          mkdir -p parts/target/${{ matrix.target }}/release parts/deps
-          cp target/${{ matrix.target }}/release/astrot target/${{ matrix.target }}/release/astrot-cli parts/target/${{ matrix.target }}/release/
-          cp -R deps/python "parts/deps/python-${arch}"
-          tar -C parts -czf "macos-part-${{ matrix.target }}.tar.gz" .
-      - name: Upload the macOS part
-        if: startsWith(matrix.os, 'macos')
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-part-${{ matrix.target }}
-          path: macos-part-${{ matrix.target }}.tar.gz
-          retention-days: 1
-      - name: Assemble the package (zip)
-        if: matrix.kind == 'zip'
-        shell: pwsh
-        run: |
-          $name = "AstroT-${{ steps.version.outputs.tag }}-${{ matrix.target }}"
-          $stage = "dist/$name"
-          New-Item -ItemType Directory -Force -Path "$stage/bin" | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/astrot.exe" "$stage/bin/"
-          Copy-Item "target/${{ matrix.target }}/release/astrot-cli.exe" "$stage/bin/"
-          foreach ($doc in @("README.md", "LICENSE", "ATTRIBUTION.md", "NOTICE", "LICENSE-THIRD-PARTY.md", "data.lock")) {
-            Copy-Item $doc "$stage/"
-          }
-          if (Test-Path "data") { Copy-Item -Recurse "data" "$stage/share/astrot/data" }
-          New-Item -ItemType Directory -Force -Path "$stage/share/astrot/scripts" | Out-Null
-          foreach ($bridge in @("cosmic_bridge", "graxpert_bridge", "rar_worker", "starnet_converter")) {
-            Copy-Item "scripts/$bridge.py" "$stage/share/astrot/scripts/"
-          }
-          Copy-Item -Recurse "deps/python" "$stage/share/astrot/python"
-          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$name.zip" -Force
-          Get-FileHash "dist/$name.zip" -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $name.zip" } | Out-File -Encoding ascii "dist/$name.zip.sha256"
-      - name: Build the Windows installer
-        if: matrix.kind == 'zip'
-        shell: pwsh
-        run: |
-          choco install innosetup --no-progress -y
-          cmd /c "packaging\windows\build_installer.bat ${{ steps.version.outputs.number }} ${{ matrix.target }}"
-      - name: Checksums (Windows)
-        if: matrix.kind == 'zip'
-        shell: pwsh
-        run: |
-          $exe = "AstroT_Setup_${{ steps.version.outputs.number }}.exe"
-          Get-FileHash "dist/$exe" -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $exe" } |
-            Out-File -Encoding ascii "dist/${{ matrix.target }}.SHA256SUMS.txt"
-          Get-Content "dist/${{ matrix.target }}.SHA256SUMS.txt"
-      - name: Checksums (POSIX)
-        if: matrix.kind == 'tar'
-        shell: bash
+          dmg="dist/AstroT-${{ steps.version.outputs.number }}-macos-${{ matrix.arch }}.dmg"
+          mount="$(hdiutil attach -nobrowse -readonly "$dmg" | tail -n1 | cut -f3-)"
+          app="${mount}/AstroT.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          "$app/Contents/MacOS/astrot-cli" --version
+          py="$(ls -d "$app"/Contents/Resources/python-*/bin/python3 | head -n1)"
+          "$py" -I -c "import numpy, onnxruntime; print('AI runtime', onnxruntime.get_available_providers())"
+          hdiutil detach "$mount"
+      - name: Checksums
         run: |
           cd dist
-          sha256sum *.tar.gz *.dmg *.AppImage *.deb > "${{ matrix.target }}.SHA256SUMS.txt" 2>/dev/null ||
-            sha256sum *.tar.gz > "${{ matrix.target }}.SHA256SUMS.txt"
-          cat "${{ matrix.target }}.SHA256SUMS.txt"
-      - name: Upload the package
+          shasum -a 256 *.dmg *.tar.gz > "macos-${{ matrix.arch }}.SHA256SUMS.txt"
+          cat "macos-${{ matrix.arch }}.SHA256SUMS.txt"
+      - name: Upload the packages
         uses: actions/upload-artifact@v4
         with:
-          name: AstroT-${{ steps.version.outputs.tag }}-${{ matrix.target }}
+          name: AstroT-macos-${{ matrix.arch }}
           path: |
-            dist/*.tar.gz
-            dist/*.zip
             dist/*.dmg
-            dist/*.AppImage
-            dist/*.deb
-            dist/AstroT_Setup_*.exe
-            dist/*.SHA256SUMS.txt
-            dist/*.sha256
+            dist/*.tar.gz
+            dist/macos-${{ matrix.arch }}.SHA256SUMS.txt
           retention-days: 30
-  macos-universal:
-    name: Universal macOS application and disk image
-    runs-on: macos-14
-    needs: build
+
+  linux:
+    name: Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    # Debian 11 (glibc 2.31): the packages built here run on every distribution with glibc 2.31 or
+    # newer (Ubuntu 20.04, Debian 11, Fedora 32, openSUSE Leap 15.3 and later).
+    container: debian:bullseye
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            arch: aarch64
     steps:
+      - name: Install the build tools of the container
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config \
+            libxkbcommon-dev libwayland-dev python3 python3-pip file dpkg-dev binutils xz-utils
+          python3 -m pip install --disable-pip-version-check pillow
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          curl -fsSL -o /usr/local/bin/appimagetool \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.arch }}.AppImage"
+          chmod +x /usr/local/bin/appimagetool
       - uses: actions/checkout@v4
-      - name: Resolve the version string
+      - name: Resolve the version
         id: version
         shell: bash
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            tag="${{ inputs.version }}"
-          else
-            tag="${GITHUB_REF_NAME}"
-          fi
+          tag="${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "number=${tag#v}" >> "$GITHUB_OUTPUT"
-      - name: Install Python for the packaging scripts
-        uses: actions/setup-python@v5
+      - name: Cache cargo
+        uses: actions/cache@v4
         with:
-          python-version: "3.12"
-      - name: Install Pillow and create-dmg
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: dist-${{ matrix.target }}-bullseye-${{ hashFiles('Cargo.lock') }}
+          restore-keys: dist-${{ matrix.target }}-bullseye-
+      - name: Build the dist binaries (fat LTO)
+        run: cargo build --profile dist --locked -p astrot-app -p astrot-cli --target ${{ matrix.target }}
+      - name: Verify the binaries (glibc 2.31, desktop libraries only)
         run: |
-          python -m pip install --disable-pip-version-check pillow
-          brew install create-dmg || true
-      - name: Download the two macOS parts
-        uses: actions/download-artifact@v4
-        with:
-          pattern: macos-part-*
-          path: parts
-          merge-multiple: true
-      - name: Unpack the binaries and the two Python runtimes
+          python3 packaging/scripts/check_binaries.py linux target/${{ matrix.target }}/dist --max-glibc 2.31
+          target/${{ matrix.target }}/dist/astrot-cli --version
+      - name: Build and self-test the Python runtime of the AI tools
+        run: python3 packaging/python/setup_python.py
+      - name: Build the archive, the AppImage and the Debian package
+        shell: bash
         run: |
-          for part in parts/*.tar.gz; do
-            tar -xzf "$part" -C .
-          done
-          ls target/*/release deps
-      - name: Build the universal application and the disk image
-        # lipo merges the two binaries; Resources carries python-x86_64 and python-aarch64.
-        run: packaging/macos/package_macos.sh "${{ steps.version.outputs.number }}" x86_64-apple-darwin aarch64-apple-darwin
-      - name: Checksum of the disk image
+          dev/scripts/package_release.sh "${{ steps.version.outputs.tag }}" "${{ matrix.target }}"
+          packaging/linux/package_linux.sh "${{ steps.version.outputs.number }}" "${{ matrix.arch }}" "${{ matrix.target }}"
+      - name: Start the AppImage and the installed Debian package
+        shell: bash
+        run: |
+          APPIMAGE_EXTRACT_AND_RUN=1 dist/AstroT-${{ steps.version.outputs.number }}-${{ matrix.arch }}.AppImage --version
+          apt-get install -y ./dist/astrot_${{ steps.version.outputs.number }}_*.deb
+          astrot-cli --version
+          /usr/share/astrot/python/bin/python3 -I -c "import numpy, onnxruntime; print('AI runtime', onnxruntime.get_available_providers())"
+      - name: Checksums
+        shell: bash
         run: |
           cd dist
-          shasum -a 256 *.dmg > macos-universal.SHA256SUMS.txt
-          cat macos-universal.SHA256SUMS.txt
-      - name: Upload the disk image
+          sha256sum *.AppImage *.deb *.tar.gz > "linux-${{ matrix.arch }}.SHA256SUMS.txt"
+          cat "linux-${{ matrix.arch }}.SHA256SUMS.txt"
+      - name: Upload the packages
         uses: actions/upload-artifact@v4
         with:
-          name: AstroT-macos-universal
+          name: AstroT-linux-${{ matrix.arch }}
           path: |
-            dist/*.dmg
-            dist/macos-universal.SHA256SUMS.txt
+            dist/*.AppImage
+            dist/*.deb
+            dist/*.tar.gz
+            dist/linux-${{ matrix.arch }}.SHA256SUMS.txt
           retention-days: 30
+
   publish:
     name: Publish the GitHub release
-    runs-on: ubuntu-22.04
-    needs: [build, macos-universal]
+    runs-on: ubuntu-24.04
+    needs: [windows, macos, linux]
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - name: Download all packages
+      - name: Download every package
         uses: actions/download-artifact@v4
         with:
           pattern: AstroT-*
@@ -263,21 +286,21 @@ jobs:
         shell: bash
         run: |
           cd dist
-          # The update check of the application reads this file: it must list every package the
-          # release publishes, with the name the assets carry.
-          listed="$(sha256sum *.tar.gz *.zip *.dmg *.AppImage *.deb AstroT_Setup_*.exe 2>/dev/null || true)"
-          printf '%s\n' "$listed" | sed '/^$/d' > SHA256SUMS.txt
+          # The update check of the application reads this file: it lists every package of the
+          # release with the name the assets carry.
+          sha256sum AstroT_Setup_*.exe *.zip *.dmg *.tar.gz *.AppImage *.deb > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Create or update the release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
           files: |
-            dist/*.tar.gz
+            dist/AstroT_Setup_*.exe
             dist/*.zip
             dist/*.dmg
+            dist/*.tar.gz
             dist/*.AppImage
             dist/*.deb
-            dist/AstroT_Setup_*.exe
             dist/SHA256SUMS.txt
           generate_release_notes: true
         env:

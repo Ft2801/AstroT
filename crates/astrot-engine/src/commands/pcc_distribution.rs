@@ -89,6 +89,11 @@ pub fn read_distribution(path: &std::path::Path) -> Result<Vec<CalibrationPoint>
     read_csv(&text)
 }
 
+/// The pairs of a distribution held as text, the form the last calibration leaves in the engine.
+pub fn parse_distribution(text: &str) -> Result<Vec<CalibrationPoint>> {
+    read_csv(text)
+}
+
 fn read_csv(text: &str) -> Result<Vec<CalibrationPoint>> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#'));
     let header = lines.next().ok_or_else(|| Error::param("pcc_distribution", "the file is empty"))?;

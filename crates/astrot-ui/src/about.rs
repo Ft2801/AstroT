@@ -130,6 +130,14 @@ impl AstroTApp {
     /// Every heading and every sentence goes through `tr`, so the manual exists in the five
     /// languages of the suite and a missing translation is a missing table row, not an English
     /// sentence in the middle of an Italian window.
+    /// Opens the Help window on a page (the name of one of its sections).
+    pub fn show_help_section(&mut self, section: &str) {
+        let _ = self.ui_action(crate::menus::UiAction::Help);
+        if let Some(id) = self.state.windows.iter().rev().find(|w| matches!(w.kind, WindowKind::Help)).map(|w| w.id) {
+            self.help_sections.insert(id, section.to_string());
+        }
+    }
+
     pub(crate) fn help_ui(&mut self, ui: &mut egui::Ui, id: u64) {
         let cmds: Vec<(String, String, String)> =
             self.session.engine.commands().iter().map(|c| (c.name.to_string(), c.usage.to_string(), c.summary.to_string())).collect();
@@ -145,6 +153,7 @@ impl AstroTApp {
             "Updates",
             "Keyboard Shortcuts",
             "Commands",
+            "Manual",
         ]
         .iter()
         .map(|s| self.tr(s).to_string())
@@ -164,6 +173,11 @@ impl AstroTApp {
             egui::ScrollArea::vertical().id_salt(("help.text", id)).max_height(ui.available_height() - 40.0).auto_shrink([false, false]).show(
                 ui,
                 |ui| {
+                    // The manual of every tool, as its own page.
+                    if section == self.tr("Manual") {
+                        crate::help_manual::render(ui);
+                        return;
+                    }
                     ui.label(RichText::new(self.tr("AstroT - Astrophotography Processing")).size(22.0).strong().color(PALETTE.help_h1));
                     ui.label(
                         RichText::new(self.tr(

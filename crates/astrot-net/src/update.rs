@@ -222,10 +222,11 @@ pub fn suffixes_for(os: &str, arch: &str) -> Vec<String> {
         // enough, since it may be the archive of another system.
         vec!["AstroT_Setup_".into(), ".exe".into(), "-pc-windows-msvc.zip".into()]
     } else if os == "macos" {
-        // The disk image is universal, so one file serves both architectures; the triple and the
-        // architecture name follow for the releases that publish one archive per architecture.
-        let arch_name = if arch == "aarch64" { "Apple-Silicon" } else { "Intel" };
-        vec![".dmg".into(), format!("{arch}-apple-darwin"), arch_name.into()]
+        // One disk image per architecture (`macos-arm64.dmg`, `macos-x86_64.dmg`), then a
+        // universal one, then the portable archive of the triple; a disk image of the other
+        // architecture is never picked.
+        let dmg_arch = if arch == "aarch64" { "arm64" } else { "x86_64" };
+        vec![format!("macos-{dmg_arch}.dmg"), "macos-universal.dmg".into(), format!("{arch}-apple-darwin")]
     } else {
         // Linux names the architecture in every package: `x86_64.AppImage`, `_amd64.deb` and
         // the triple of the archive, so an ARM machine never receives an x86_64 build.
@@ -427,6 +428,12 @@ mod tests {
         assert!(linux_arm.iter().any(|s| s == "aarch64.AppImage"));
         let linux_x86 = suffixes_for("linux", "x86_64");
         assert!(linux_x86.iter().all(|s| !s.contains("aarch64") && !s.contains("arm64")), "{linux_x86:?}");
+        let mac_arm = suffixes_for("macos", "aarch64");
+        assert_eq!(mac_arm[0], "macos-arm64.dmg");
+        assert!(mac_arm.iter().all(|s| !s.contains("x86_64")), "{mac_arm:?}");
+        let mac_intel = suffixes_for("macos", "x86_64");
+        assert_eq!(mac_intel[0], "macos-x86_64.dmg");
+        assert!(mac_intel.iter().all(|s| !s.contains("arm64") && !s.contains("aarch64")), "{mac_intel:?}");
         let windows = suffixes_for("windows", "x86_64");
         assert!(!windows.iter().any(|s| s == ".zip"), "a bare .zip may be the archive of another system: {windows:?}");
     }

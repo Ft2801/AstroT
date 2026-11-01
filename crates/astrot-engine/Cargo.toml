@@ -37,6 +37,7 @@ rust-version.workspace = true
 astrot-background.workspace = true
 astrot-core.workspace = true
 astrot-cv.workspace = true
+chrono.workspace = true
 astrot-demosaic.workspace = true
 astrot-stats.workspace = true
 libm.workspace = true

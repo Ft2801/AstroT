@@ -53,7 +53,7 @@ pub use commands::process_dialogs::resize_bilinear as mask_resize_bilinear;
 pub use commands::shapes_mask as mask_preview_from_shapes;
 pub use commands::{
     CalibrationPoint, SpccLists, display_luts as tstar_display_luts, generate_tstar_mask, lut_lookup as tstar_lut_lookup,
-    read_distribution, spcc_lists,
+    parse_distribution, read_distribution, spcc_lists,
 };
 pub use registry::{CommandSpec, InfoSource, Origin, Param, ParamKind};
 pub use script::{ScriptLine, parse_script};
@@ -239,7 +239,7 @@ pub struct Engine {
 }
 
 /// Running accumulator of the live stacking session.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct LiveStackState {
     /// Sum of every sample of every stacked frame (f64 to avoid precision loss).
     pub sum: Vec<f64>,
@@ -251,6 +251,20 @@ pub struct LiveStackState {
     pub height: usize,
     /// Number of channels of the stacked frames.
     pub channels: usize,
+    /// `start_ls -dark=`: the master dark subtracted from every frame.
+    pub dark: Option<astrot_core::Image>,
+    /// `start_ls -flat=`: the master flat every frame is divided by, each plane scaled to a mean
+    /// of one.
+    pub flat: Option<astrot_core::Image>,
+    /// Whether every frame is registered on the first one by its stars (Siril's live stacking
+    /// always registers; `-rotate` lets the registration turn as well as shift).
+    pub register: bool,
+    /// `start_ls -rotate`: a similarity instead of a shift.
+    pub rotate: bool,
+    /// The stars of the first frame, the reference of the registration.
+    pub ref_stars: Vec<astrot_register::PsfStar>,
+    /// Frames refused because their stars did not match the reference.
+    pub rejected: usize,
 }
 
 /// A table document: a name, the names of the columns and the rows.

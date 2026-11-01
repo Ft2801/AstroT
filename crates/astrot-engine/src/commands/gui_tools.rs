@@ -475,29 +475,18 @@ fn exec_convo(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let aspect = p.get("aspect").and_then(Value::as_f64).unwrap_or(1.0);
     let rotation = p.get("rotation").and_then(Value::as_f64).unwrap_or(0.0);
     let (psf, ksize) =
-        astrot_ops::convo::elliptical_gaussian_psf(radius.clamp(0.1, 50.0), kurtosis.clamp(0.1, 10.0), aspect.clamp(0.1, 10.0), rotation);
+        astrot_ops::convo::elliptical_gaussian_psf(radius.clamp(0.1, 200.0), kurtosis.clamp(0.1, 10.0), aspect.clamp(0.1, 10.0), rotation);
     let img = e.image()?;
     let (w, h) = (img.width(), img.height());
     let mut out = img.data().to_vec();
     for c in 0..img.channels() {
         let plane = img.plane(c).ok_or_else(|| Error::Internal { op: "convo".into(), message: format!("channel {c} missing") })?;
-        let mut conv = vec![0.0f32; w * h];
-        let r = (ksize / 2) as i32;
-        for y in 0..h as i32 {
-            for x in 0..w as i32 {
-                let mut sum = 0.0f64;
-                for dy in -r..=r {
-                    for dx in -r..=r {
-                        let ny = (y + dy).clamp(0, h as i32 - 1) as usize;
-                        let nx = (x + dx).clamp(0, w as i32 - 1) as usize;
-                        sum += f64::from(psf[(dy + r) as usize * ksize + (dx + r) as usize]) * f64::from(plane[ny * w + nx]);
-                    }
-                }
-                conv[(y as usize) * w + (x as usize)] = sum as f32;
-            }
-        }
+        // The convolution of the reference: reflect padding of half the kernel, FFT, clipped to [0, 1].
+        let conv = super::classical_denoise::convolve_reflect(plane, w, h, &psf, ksize);
         let n = w * h;
-        out[c * n..(c + 1) * n].copy_from_slice(&conv);
+        for (dst, v) in out[c * n..(c + 1) * n].iter_mut().zip(conv) {
+            *dst = v.clamp(0.0, 1.0);
+        }
     }
     write_planes_back(e.image_mut()?, &out);
     Ok(Outcome::msg(format!("convo: elliptical Gaussian kernel {}x{} applied", ksize, ksize)))
@@ -1377,6 +1366,27 @@ pub(crate) fn exec_cosmeticcorr(e: &mut Engine, p: &Value) -> Result<Outcome> {
 /// verified Richardson-Lucy of the dialog (gaussian), the full RL of the word list, the Split
 /// Bregman and the Wiener of the same parser, or Van Cittert. Without a method the dialog runs.
 fn parse_deconv_unified(args: &[String]) -> Result<Value> {
+    // The rows of the Convolution / Deconvolution window travel as one flat line.
+    // The window writes `-psf_source=`; a line of its rows without the algorithm is the same form.
+    const WINDOW_ONLY: [&str; 11] = [
+        "-psf_",
+        "-alpha=",
+        "-gdstep=",
+        "-sb_iters=",
+        "-wiener_alpha=",
+        "-vc_iters=",
+        "-relax=",
+        "-reg=",
+        "-mul",
+        "-ls_radial=",
+        "-ls_angular=",
+    ];
+    let no_method = !args.iter().any(|a| a.starts_with("-method="));
+    if args.iter().any(|a| a.starts_with("-psf_source="))
+        || (no_method && args.iter().any(|a| WINDOW_ONLY.iter().any(|k| a.starts_with(k))))
+    {
+        return parse_deconv_window(args);
+    }
     let mut method = "gaussian";
     let mut rest: Vec<String> = Vec::new();
     for a in args {
@@ -1447,7 +1457,117 @@ fn flatten_named(key: &str, value: &str, sub: Value) -> Value {
     out
 }
 
+/// The line of the Convolution / Deconvolution window: the algorithm, the PSF source and the rows of
+/// every kernel, each under its own name (`-alpha=`, `-wiener_alpha=`, `-vc_iters=`...).
+fn parse_deconv_window(args: &[String]) -> Result<Value> {
+    let mut out = serde_json::Map::new();
+    out.insert("mul".into(), json!(false));
+    for a in args {
+        if a == "-mul" {
+            out.insert("mul".into(), json!(true));
+            continue;
+        }
+        let Some((key, value)) = a.strip_prefix('-').and_then(|r| r.split_once('=')) else {
+            return Err(Error::param("deconv", format!("Unknown parameter {a}, aborting.")));
+        };
+        let parsed = match key {
+            "method" => match value {
+                "rl" | "sb" | "wiener" | "vancittert" | "ls" | "gaussian" => json!(value),
+                other => return Err(Error::param("method", format!("unknown method {other} (rl, sb, wiener, vancittert, ls, gaussian)"))),
+            },
+            "psf_source" => match value {
+                "parametric" | "kernel" => json!(value),
+                other => return Err(Error::param("psf_source", format!("unknown source {other} (parametric, kernel)"))),
+            },
+            "ls_op" => match value {
+                "divide" | "subtract" => json!(value),
+                other => return Err(Error::param("ls_op", format!("unknown operator {other} (divide, subtract)"))),
+            },
+            "reg" => match value {
+                "none" | "tv" | "fh" => json!(value),
+                other => return Err(Error::param("reg", format!("unknown regularization {other} (none, tv, fh)"))),
+            },
+            "iters" | "sb_iters" | "vc_iters" => json!(words::int(value, key)?),
+            "psf_radius" | "psf_kurtosis" | "psf_aspect" | "psf_rotation" | "sigma" | "alpha" | "gdstep" | "wiener_alpha" | "relax"
+            | "ls_radial" | "ls_angular" => {
+                json!(words::num(value, key)?)
+            }
+            "mul" => json!(value == "true" || value == "1"),
+            _ => return Err(Error::param("deconv", format!("Unknown parameter {a}, aborting."))),
+        };
+        out.insert(key.to_string(), parsed);
+    }
+    Ok(Value::Object(out))
+}
+
+/// The flat dictionary of the Convolution / Deconvolution window, turned into the dictionary the
+/// method it names reads: the window shows one set of rows, the kernels (`rl`, `sb`, `wiener`,
+/// `vancittert`) keep their own words. The PSF of the window is either the kernel of the session
+/// or an elliptical Gaussian built from its four rows.
+fn deconv_window_request(e: &mut Engine, p: &Value) -> Result<Value> {
+    let num = |k: &str, d: f64| p.get(k).and_then(Value::as_f64).unwrap_or(d);
+    let flag = |k: &str| p.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let method = p.get("method").and_then(Value::as_str).unwrap_or("rl").to_string();
+    let mut psf = None;
+    if method != "gaussian" && p.get("psf_source").and_then(Value::as_str) == Some("parametric") {
+        let kernel = astrot_ops::convo::psf_kernel_image(
+            num("psf_radius", 3.0),
+            num("psf_kurtosis", 2.0),
+            num("psf_aspect", 1.0),
+            num("psf_rotation", 0.0),
+        )?;
+        let path = std::env::temp_dir().join(format!("astrot-psf-window-{}.fit", std::process::id()));
+        astrot_io::save(&path, &kernel, &astrot_io::SaveOptions { format: Some(astrot_io::FileFormat::Fits), ..Default::default() })?;
+        psf = Some(path.to_string_lossy().to_string());
+    }
+    let reg = p.get("reg").and_then(Value::as_str).unwrap_or("none");
+    let mut out = match method.as_str() {
+        "rl" => json!({
+            "alpha": num("alpha", 3000.0),
+            "iters": num("iters", 10.0).round().max(1.0) as u64,
+            "gdstep": num("gdstep", 0.0003),
+            "tv": reg == "tv",
+            "fh": reg == "fh",
+            "mul": flag("mul"),
+        }),
+        "sb" => json!({ "alpha": num("alpha", 3000.0), "iters": num("sb_iters", 1.0).round().max(1.0) as i64 }),
+        "wiener" => json!({ "alpha": num("wiener_alpha", 500.0) }),
+        "vancittert" => json!({ "iterations": num("vc_iters", 10.0).round().max(1.0) as u64, "relax": num("relax", 1.0) }),
+        "ls" => {
+            json!({ "center": Value::Null, "radial": num("ls_radial", 0.0), "angular": num("ls_angular", 1.0), "divide": p.get("ls_op").and_then(Value::as_str) == Some("divide") })
+        }
+        _ => json!({ "iters": num("iters", 20.0).round().max(1.0) as u64, "sigma": num("sigma", 2.0) }),
+    };
+    if let Some(map) = out.as_object_mut() {
+        map.insert("method".into(), json!(method));
+        if let Some(path) = &psf {
+            if matches!(method.as_str(), "rl" | "sb" | "wiener") {
+                map.insert("loadpsf".into(), json!(path));
+            } else {
+                super::filters::load_kernel_cmd(e, path)?;
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn exec_deconv_unified(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let built;
+    let p = if p.get("psf_source").is_some() {
+        built = deconv_window_request(e, p)?;
+        &built
+    } else if p.get("args").is_some() && !matches!(p.get("method").and_then(Value::as_str), Some("rldeconv" | "tstar")) {
+        // The line the window rows render into is the window's own; a command line carries its
+        // settings in the dictionary the parser built, which the kernels read directly.
+        let mut plain = p.clone();
+        if let Some(map) = plain.as_object_mut() {
+            map.remove("args");
+        }
+        built = plain;
+        &built
+    } else {
+        p
+    };
     let method = p.get("method").and_then(Value::as_str).unwrap_or("gaussian");
     match method {
         "rl" => super::sequence_tools::exec_rl(e, p),
@@ -1455,6 +1575,7 @@ fn exec_deconv_unified(e: &mut Engine, p: &Value) -> Result<Outcome> {
         "sb" => super::sequence_tools::exec_sb(e, p),
         "wiener" => super::sequence_tools::exec_wiener(e, p),
         "vancittert" => super::convo_extra::exec_vancittert(e, p),
+        "ls" => super::convo_extra::exec_larsen(e, p),
         "tstar" => super::gui_process::exec_deconvolution(e, p),
         _ => exec_deconv(e, p),
     }
@@ -1592,33 +1713,61 @@ pub(crate) fn exec_backgroundextr(e: &mut Engine, p: &Value) -> Result<Outcome> 
 fn parse_icctool(args: &[String]) -> Result<Value> {
     let mut profile = "srgb".to_string();
     let mut intent = "perceptual".to_string();
+    let mut action = "convert".to_string();
+    let mut file = String::new();
     for a in args {
         if let Some(v) = a.strip_prefix("-profile=") {
             profile = v.to_string();
         } else if let Some(v) = a.strip_prefix("-intent=") {
             intent = v.to_string();
+        } else if let Some(v) = a.strip_prefix("-action=") {
+            match v {
+                "assign" | "convert" => action = v.to_string(),
+                other => return Err(Error::param("action", format!("unknown action {other} (assign, convert)"))),
+            }
+        } else if let Some(v) = a.strip_prefix("-file=") {
+            file = v.to_string();
         } else {
             return Err(Error::param("icctool", format!("Unknown parameter {a}, aborting.")));
         }
     }
-    Ok(json!({ "profile": profile, "intent": intent }))
+    Ok(json!({ "profile": profile, "intent": intent, "action": action, "file": file }))
 }
 
 fn exec_icctool(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let profile_name = p.get("profile").and_then(Value::as_str).unwrap_or("srgb");
     let intent_name = p.get("intent").and_then(Value::as_str).unwrap_or("perceptual");
+    let action = p.get("action").and_then(Value::as_str).unwrap_or("convert");
+    let file = p.get("file").and_then(Value::as_str).map(str::trim).unwrap_or_default();
+    // The window names a destination profile or an ICC file; the profile of the image, when it has
+    // one, is the source of a conversion, as `icc_convert_to` of the reference takes it.
+    let destination = if profile_name == "custom" { file } else { profile_name };
+    if profile_name == "custom" && file.is_empty() {
+        return Err(Error::param("file", "choose the ICC file of the custom profile"));
+    }
+    let request = json!({ "profile": destination, "intent": intent_name });
+    if action == "assign" {
+        return super::icc::exec_icc_assign(e, &request);
+    }
+    if e.image()?.meta.icc_profile.is_some() {
+        let out = super::icc::exec_icc_convert_to(e, &request)?;
+        // The converted image now carries the destination profile.
+        super::icc::exec_icc_assign(e, &request)?;
+        return Ok(out);
+    }
+    let profile_name = destination;
     let channels = e.image()?.channels();
     if channels != 3 {
         return Err(Error::param("icctool", "the ICC conversion requires an RGB image"));
     }
+    let target = super::icc::target_profile(e, profile_name)?;
     let img = e.image_mut()?;
     let source = astrot_color::icc::builtin("srgb")
         .ok_or_else(|| Error::Internal { op: "icctool".into(), message: "no srgb profile".to_string() })?;
-    let target =
-        astrot_color::icc::builtin(profile_name).ok_or_else(|| Error::param("icctool", format!("unknown profile {profile_name}")))?;
     let intent = astrot_color::icc::intent_or_default(Some(intent_name));
     astrot_color::icc::convert(img.data_mut(), channels, &source, &target, intent)
         .map_err(|err| Error::param("icctool", format!("the ICC conversion failed: {err}")))?;
+    super::icc::exec_icc_assign(e, &request)?;
     Ok(Outcome::msg(format!("icctool: converted to profile {profile_name} ({intent_name})")))
 }
 

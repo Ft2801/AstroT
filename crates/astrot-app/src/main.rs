@@ -307,7 +307,7 @@ fn main() -> eframe::Result {
         viewport = viewport.with_icon(egui::IconData { rgba, width: w as u32, height: h as u32 });
     }
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
-    eframe::run_native(
+    let result = eframe::run_native(
         "AstroT",
         options,
         Box::new(move |cc| {
@@ -325,5 +325,38 @@ fn main() -> eframe::Result {
             let jobs = port.and_then(|p| start_control(p, cc.egui_ctx.clone()));
             Ok(Box::new(AstroTWindow { app, jobs, queued: Vec::new(), waiting_frames: Vec::new(), closing_since: None }))
         }),
-    )
+    );
+    if let Err(err) = &result {
+        report_startup_failure(&err.to_string());
+    }
+    result
+}
+
+/// The window could not be created: on Windows the application has no console, so the reason is
+/// written to `startup-error.log` in the data folder of AstroT and shown in a message box, with
+/// what usually fixes it (the OpenGL 2.0 driver of the graphics card).
+fn report_startup_failure(reason: &str) {
+    let log = astrot_core::dirs::data_home().map(|d| d.join("AstroT").join("startup-error.log"));
+    if let Some(path) = &log {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, format!("AstroT {} could not open its window:
+{reason}
+", env!("CARGO_PKG_VERSION")));
+    }
+    eprintln!("astrot: the window could not be opened: {reason}");
+    let mut text = format!(
+        "AstroT could not open its window.
+
+{reason}
+
+AstroT draws its interface with OpenGL 2.0 or newer. Install the latest driver of the graphics card (NVIDIA, AMD or Intel); on a virtual machine or a remote desktop session, enable 3D acceleration."
+    );
+    if let Some(path) = &log {
+        text.push_str(&format!("
+
+The details are saved in {}", path.display()));
+    }
+    let _ = rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("AstroT").set_description(text).set_buttons(rfd::MessageButtons::Ok).show();
 }
