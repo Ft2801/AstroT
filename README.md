@@ -68,15 +68,21 @@ publishes `SHA256SUMS.txt` with the digest of each package.
 
 ## The interface
 
-A main window with the toolbar, the menus and the two sidebars: Console, Header and History on the
-left, Previews, Search, Stats and Script on the right. Every tool opens in its own window inside
-the workspace, with the parameters, the preview and the Apply and Close buttons.
+A main window with the toolbar and the two sidebars: Console, Header and History on the left,
+Previews, Search, Stats and Script on the right, both sliding open and resizable from their edge. Every
+tool opens in its own window inside the workspace, with the parameters, the preview and the Apply
+and Close buttons; the windows resize from every edge and corner.
 
-Menus follow the workflow of an imaging session: File, Edit, View, Image, Process, Stacking,
-Script, Window, Help. The Help menu holds the tutorial, the welcome screen, the update check and
-the credits.
+The toolbar holds the file and view buttons and the menus of an imaging session: Project, Process
+(stretch, colour, AI, channels, utilities, effects), Stacking, Mask, View and Settings. Help,
+About, the image annotation and the colour profiles sit at the bottom of the left sidebar.
 
-Every window is available from the command palette too: _Help → All Commands_ lists every command
+The strips on the left of an image window act on the view: NAME dragged onto the workspace
+duplicates it (a double click renames it), LINK dragged onto another view links their pan and
+zoom, ADAPT dragged onto a window gives it the same size. Shift and a drag on an image open the
+selected area as a new view.
+
+Every window is available from the command palette too: _View → All Commands_ lists every command
 of the registry with a filter over its name and its summary, and a row opens the same window its
 menu entry would open.
 
@@ -97,8 +103,8 @@ script that works in the console works on the command line.
 Three dialects, one engine:
 
 - **`.ssf` and `.tss`** scripts, the command language of the suite.
-- **JavaScript**, in the script panel of the sidebar, with the console, the bindings to the session
-  and the API reference in the Help window.
+- **JavaScript**, in the Script page of the right sidebar (or _View → Script Console_), with the
+  console, the bindings to the session and the API reference.
 - **`.jsonl` tours**, the scripted session that drives the interface for a screenshot or a test.
 
 ## AI models

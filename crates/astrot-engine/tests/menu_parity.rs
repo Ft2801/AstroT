@@ -31,18 +31,21 @@ use std::path::PathBuf;
 use astrot_engine::Engine;
 
 /// Extract every `Action::Run("name")` payload from the menu catalogue source.
+/// The engine commands the menu entries run or open a window for (`Action::Run("..")` and
+/// `Tool("..")`).
 fn menu_run_commands(menus_rs: &str) -> Vec<String> {
-    const NEEDLE: &str = "Action::Run(\"";
     let mut out = Vec::new();
-    let mut rest = menus_rs;
-    while let Some(pos) = rest.find(NEEDLE) {
-        let after = &rest[pos + NEEDLE.len()..];
-        match after.find('"') {
-            Some(end) => {
-                out.push(after[..end].to_string());
-                rest = &after[end + 1..];
+    for needle in ["Action::Run(\"", "Tool(\""] {
+        let mut rest = menus_rs;
+        while let Some(pos) = rest.find(needle) {
+            let after = &rest[pos + needle.len()..];
+            match after.find('"') {
+                Some(end) => {
+                    out.push(after[..end].to_string());
+                    rest = &after[end + 1..];
+                }
+                None => break,
             }
-            None => break,
         }
     }
     out

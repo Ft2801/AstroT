@@ -235,15 +235,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "%1: Unerwartetes Dateiende in fortgesetzter Zeile",
     ),
     ("(C) 2026 Fabio Tempera", "(C) 2026 Fabio Tempera", "(C) 2026 Fabio Tempera", "(C) 2026 Fabio Tempera", "(C) 2026 Fabio Tempera"),
-    ("(C) 2026 Mike Cranfield", "(C) 2026 Mike Cranfield", "(C) 2026 Mike Cranfield", "(C) 2026 Mike Cranfield", "(C) 2026 Mike Cranfield"),
-    (
-        "(C) 2026 Riccardo Alberghi",
-        "(C) 2026 Riccardo Alberghi",
-        "(C) 2026 Riccardo Alberghi",
-        "(C) 2026 Riccardo Alberghi",
-        "(C) 2026 Riccardo Alberghi",
-    ),
-    ("(C) 2026 SetiAstro", "(C) 2026 SetiAstro", "(C) 2026 SetiAstro", "(C) 2026 SetiAstro", "(C) 2026 SetiAstro"),
     (
         "(no .tif files found)",
         "(nessun file .tif trovato)",
@@ -3328,6 +3319,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Convolution / Déconvolution",
         "Faltung / Entfaltung",
     ),
+    ("Copy", "Copia", "Copiar", "Copier", "Kopieren"),
     (
         "Copy Astrometric Solution...",
         "Copy Astrometric Solution...",
@@ -13538,4 +13530,4 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of translated labels (informational; asserted by a test).
 #[allow(dead_code)]
-pub(crate) const TABLE_LEN: usize = 3375;
+pub(crate) const TABLE_LEN: usize = 3373;

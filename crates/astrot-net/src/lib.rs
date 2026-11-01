@@ -417,6 +417,45 @@ pub fn cone_search(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Opt
     parse_csv(&body)
 }
 
+/// The CDS name resolver Siril asks for the coordinates of an object (`CDSSESAME`).
+pub const SESAME: &str = "https://cds.unistra.fr/cgi-bin/nph-sesame";
+
+/// `g_uri_escape_string(name, NULL, FALSE)`: every byte outside the unreserved set escaped.
+fn uri_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The coordinates of the answer of Sesame (`parse_resolver_buffer`): the first `%J ra dec`
+/// line, in degrees.
+pub fn parse_sesame(text: &str) -> Option<(f64, f64)> {
+    text.lines().find_map(|line| {
+        let rest = line.strip_prefix("%J ")?;
+        let mut fields = rest.split_whitespace();
+        let ra = fields.next()?.parse::<f64>().ok()?;
+        let dec = fields.next()?.parse::<f64>().ok()?;
+        (ra.is_finite() && dec.is_finite()).then_some((ra, dec))
+    })
+}
+
+/// Resolve an object name to its J2000 coordinates through CDS Sesame (`/-oI/A?name`), as the
+/// astrometry dialog of Siril does.
+pub fn sesame(name: &str) -> Result<(f64, f64), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("no object name".into());
+    }
+    let body = fetch(&format!("{SESAME}/-oI/A?{}", uri_escape(name)), Duration::from_secs(30))?;
+    parse_sesame(&body).ok_or_else(|| format!("{name} was not found"))
+}
+
 /// Write rows as the CSV of the command (`catalog_query` and the PCC cache): the catalogue
 /// columns of the engine plus the provenance table.
 pub fn to_csv(t: &Table, rows: &[Row]) -> String {
@@ -479,6 +518,25 @@ mod tests {
         assert!((rows[0].ra - 83.1).abs() < 1e-9);
         assert_eq!(rows[0].mag, Some(12.5));
         assert_eq!(rows[0].teff, Some(5800.0));
+    }
+
+    #[test]
+    fn the_sesame_answer_gives_the_j2000_position() {
+        let answer = "# M31
+#=Sc=Simbad (via url):    1
+%@ 503
+%I.0 M  31
+%J 10.68470833 +41.26875000 = 00:42:44.33 +41:16:07.5
+";
+        assert_eq!(parse_sesame(answer), Some((10.68470833, 41.26875)));
+        assert_eq!(
+            parse_sesame(
+                "#! *** Nothing found ***
+"
+            ),
+            None
+        );
+        assert_eq!(uri_escape("BD+30 3639"), "BD%2B30%203639");
     }
 
     #[test]

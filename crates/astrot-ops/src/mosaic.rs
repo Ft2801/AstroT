@@ -175,10 +175,138 @@ pub fn build_mosaic(inputs: &[MosaicInput]) -> Result<MosaicOutput> {
     Ok(MosaicOutput { data, width: out_w, height: out_h, channels, wcs: mosaic_wcs, weight })
 }
 
+/// TStar `Blending::featherFunction`: full weight from `feather` pixels inside the edge, a
+/// Hermite smooth step down to zero at the edge; no feathering at 0.
+fn feather_weight(distance: f32, feather: usize) -> f32 {
+    if feather == 0 || distance >= feather as f32 {
+        return 1.0;
+    }
+    if distance <= 0.0 {
+        return 0.0;
+    }
+    let t = (distance / feather as f32).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// TStar `WCSMosaicDialog::buildMosaic`: the frames projected onto the plane and pixel scale of the
+/// `anchor` frame, the output grown to the bounding box of their corners plus 10 px, each frame
+/// weighted by its edge feathering (`Blending::generateBlendMask`) and bilinearly resampled, the
+/// sums normalised by the weights. A frame with fewer channels repeats its last one.
+pub fn build_anchored_mosaic(inputs: &[MosaicInput], anchor: usize, feather: usize) -> Result<MosaicOutput> {
+    if inputs.len() < 2 {
+        return Err(Error::param("mosaic", "Insufficient valid images or missing anchor."));
+    }
+    let a = inputs.get(anchor).ok_or_else(|| Error::param("mosaic", "Insufficient valid images or missing anchor."))?;
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (1e9_f64, -1e9_f64, 1e9_f64, -1e9_f64);
+    let mut boxes = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let (w, h) = (input.width as f64, input.height as f64);
+        let mut b = (1e9_f64, -1e9_f64, 1e9_f64, -1e9_f64);
+        for (cx, cy) in [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)] {
+            let Some(sky) = input.wcs.pixel_to_world([cx, cy]) else { continue };
+            let Some(p) = a.wcs.world_to_pixel(sky[0], sky[1]) else { continue };
+            min_x = min_x.min(p[0]);
+            max_x = max_x.max(p[0]);
+            min_y = min_y.min(p[1]);
+            max_y = max_y.max(p[1]);
+            b = (b.0.min(p[0]), b.1.max(p[0]), b.2.min(p[1]), b.3.max(p[1]));
+        }
+        boxes.push(b);
+    }
+    min_x -= 10.0;
+    max_x += 10.0;
+    min_y -= 10.0;
+    max_y += 10.0;
+    let out_w = (max_x - min_x).ceil();
+    let out_h = (max_y - min_y).ceil();
+    if !(out_w > 0.0 && out_h > 0.0 && out_w <= 30000.0 && out_h <= 30000.0) {
+        return Err(Error::param(
+            "mosaic",
+            format!("Resulting mosaic dimensions ({out_w}x{out_h}) are invalid or excessively large. Check WCS data."),
+        ));
+    }
+    let (out_w, out_h) = (out_w as usize, out_h as usize);
+    let channels = a.channels;
+    let mut wcs = a.wcs.clone();
+    wcs.crpix[0] -= min_x;
+    wcs.crpix[1] -= min_y;
+    let mut data = vec![0.0_f32; out_w * out_h * channels];
+    let mut weight = vec![0.0_f32; out_w * out_h];
+    for (input, b) in inputs.iter().zip(&boxes) {
+        let (sw, sh) = (input.width, input.height);
+        let plane = sw * sh;
+        let mask: Vec<f32> = (0..plane)
+            .map(|i| {
+                let (x, y) = ((i % sw) as f32, (i / sw) as f32);
+                let d = x.min((sw - 1) as f32 - x).min(y.min((sh - 1) as f32 - y));
+                feather_weight(d, feather)
+            })
+            .collect();
+        for y in 0..out_h {
+            let dy = y as f64 + min_y;
+            if dy < b.2 - 50.0 || dy > b.3 + 50.0 {
+                continue;
+            }
+            for x in 0..out_w {
+                let dx = x as f64 + min_x;
+                if dx < b.0 - 50.0 || dx > b.1 + 50.0 {
+                    continue;
+                }
+                let Some(sky) = a.wcs.pixel_to_world([dx, dy]) else { continue };
+                let Some(p) = input.wcs.world_to_pixel(sky[0], sky[1]) else { continue };
+                let (px, py) = (p[0], p[1]);
+                if px < 0.0 || px >= (sw - 1) as f64 || py < 0.0 || py >= (sh - 1) as f64 {
+                    continue;
+                }
+                let w = bilinear(&mask, sw, sh, px, py);
+                if w <= 0.0 {
+                    continue;
+                }
+                let idx = y * out_w + x;
+                for c in 0..channels {
+                    let sc = c.min(input.channels - 1);
+                    let v = bilinear(&input.data[sc * plane..(sc + 1) * plane], sw, sh, px, py);
+                    data[c * out_w * out_h + idx] += v * w;
+                }
+                weight[idx] += w;
+            }
+        }
+    }
+    for idx in 0..out_w * out_h {
+        let w = weight[idx];
+        for c in 0..channels {
+            let v = &mut data[c * out_w * out_h + idx];
+            *v = if w > 0.0 { *v / w } else { 0.0 };
+        }
+    }
+    Ok(MosaicOutput { data, width: out_w, height: out_h, channels, wcs, weight })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    /// Two frames of the same sky side by side, the second offset by 50 px: the anchored mosaic
+    /// spans both, keeps the level where they overlap, and feathers to it.
+    #[test]
+    fn the_anchored_mosaic_spans_the_frames_and_keeps_the_level() {
+        let wcs = |crpix: f64| Wcs {
+            crval: [10.0, 20.0],
+            crpix: [crpix, 50.0],
+            cd: [-0.001, 0.0, 0.0, 0.001],
+            sip_a: Vec::new(),
+            sip_b: Vec::new(),
+            sip_ap: Vec::new(),
+            sip_bp: Vec::new(),
+        };
+        let frame = |crpix: f64| MosaicInput { data: vec![0.5; 100 * 100], width: 100, height: 100, channels: 1, wcs: wcs(crpix) };
+        let out = build_anchored_mosaic(&[frame(50.0), frame(0.0)], 0, 20).unwrap();
+        assert!(out.width >= 150 + 20 && out.width < 175, "{}", out.width);
+        let mid = (out.height / 2) * out.width + out.width / 2;
+        assert!((out.data[mid] - 0.5).abs() < 1e-4, "{}", out.data[mid]);
+        assert!(build_anchored_mosaic(&[frame(50.0)], 0, 20).is_err(), "one frame is not a mosaic");
+    }
 
     fn test_wcs(w: usize, h: usize) -> Wcs {
         Wcs {

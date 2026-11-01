@@ -38,6 +38,23 @@ pub fn vertical_text(p: &egui::Painter, rect: Rect, text: &str, font: FontId, co
     p.add(egui::epaint::TextShape::new(pos, galley, color).with_angle(angle));
 }
 
+/// Qt `QFontMetrics::elidedText(text, Qt::ElideRight, width)`: the text cut with an ellipsis so
+/// it fits in `width` points.
+pub fn elide(p: &egui::Painter, text: &str, font: FontId, width: f32) -> String {
+    let fits = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x <= width;
+    if fits(text) {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let candidate: String = chars[..mid].iter().collect::<String>() + "\u{2026}";
+        if fits(&candidate) { lo = mid } else { hi = mid - 1 }
+    }
+    chars[..lo].iter().collect::<String>() + "\u{2026}"
+}
+
 /// Vector stand-ins for the two TStar toolbar PNGs not present in the source upload
 /// (`images/open.png`, `images/save.png`) and for "1:1".
 pub fn fallback_icon(p: &egui::Painter, name: &str, r: Rect, tint: Color32) {
@@ -69,4 +86,25 @@ pub fn fallback_icon(p: &egui::Painter, name: &str, r: Rect, tint: Color32) {
             p.text(r.center(), Align2::CENTER_CENTER, "1:1", FontId::proportional(11.0), tint);
         }
     }
+}
+
+/// A slider that moves in steps of `step`, with whether the user changed it. egui snaps the value
+/// to `min + k * step` while it draws the slider, so a value off that grid would change without a
+/// touch of the user: the snapped value counts only when the slider was dragged, clicked or moved
+/// with the keys.
+pub fn step_slider(
+    ui: &mut egui::Ui,
+    value: &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    step: f64,
+    show_value: bool,
+) -> (egui::Response, bool) {
+    let before = *value;
+    let r = ui.add(egui::Slider::new(value, range).show_value(show_value).step_by(step));
+    let user = r.dragged() || r.clicked() || r.has_focus();
+    if r.changed() && !user {
+        *value = before;
+    }
+    let changed = r.changed() && user;
+    (r, changed)
 }

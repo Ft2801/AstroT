@@ -30,9 +30,145 @@ use crate::app::{AstroTApp, MAX_VIEW_SIDE, Pending, ViewTex};
 use crate::state::{SubWindow, WindowKind};
 use crate::theme::PALETTE;
 
+/// `AnnotationOverlay::drawAnnotation`: a circle (centre and a point of the rim), a rectangle, an
+/// arrow with 12 px heads at 30 degrees, or a 12 pt label, in the colour of the shape, 2 px wide;
+/// dashed while it is being drawn.
+fn paint_shape(p: &egui::Painter, s: &crate::app::AnnotShape, a: Pos2, b: Pos2, zoom: f32, dashed: bool) {
+    let color = Color32::from_rgb(s.color[0], s.color[1], s.color[2]);
+    let stroke = Stroke::new(2.0, color);
+    let line = |pts: &[Pos2]| {
+        if dashed {
+            p.extend(egui::Shape::dashed_line(pts, stroke, 6.0, 4.0));
+        } else {
+            p.add(egui::Shape::line(pts.to_vec(), stroke));
+        }
+    };
+    match s.kind {
+        1 => {
+            let r = ((s.b[0] - s.a[0]).hypot(s.b[1] - s.a[1])) * zoom;
+            let pts: Vec<Pos2> = (0..=64).map(|k| a + Vec2::angled(k as f32 / 64.0 * std::f32::consts::TAU) * r).collect();
+            line(&pts);
+        }
+        2 => {
+            let r = Rect::from_two_pos(a, b);
+            line(&[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()]);
+        }
+        3 => {
+            line(&[a, b]);
+            let angle = (b.y - a.y).atan2(b.x - a.x);
+            let size = if dashed { 15.0 } else { 12.0 };
+            for d in [-std::f32::consts::FRAC_PI_6, std::f32::consts::FRAC_PI_6] {
+                line(&[b, b - Vec2::angled(angle + d) * size]);
+            }
+        }
+        4 => {
+            p.text(a, Align2::LEFT_BOTTOM, &s.text, FontId::proportional(16.0), color);
+        }
+        _ => {}
+    }
+}
+
+/// `AnnotationOverlay::drawCompass`: at the chosen anchor (`compassAnchorInImage`, a margin of
+/// h / 13), a red north arrow with a filled head and its "N", and a white east arm half as long
+/// with its "E", the arm h / 20 image pixels long.
+fn paint_compass(p: &egui::Painter, img_rect: Rect, zoom: f32, wcs: &astrot_core::wcs::Wcs, w: usize, h: usize, position: &str) {
+    let (wf, hf) = (w as f64, h as f64);
+    let margin = hf / 13.0;
+    let anchor = match position {
+        "Top Left" => [margin, margin],
+        "Top Right" => [wf - margin, margin],
+        "Bottom Left" => [margin, hf - margin],
+        "Bottom Right" => [wf - margin, hf - margin],
+        _ => [wf / 2.0, hf / 2.0],
+    };
+    let Some(world) = wcs.pixel_to_world(anchor) else { return };
+    if 90.0 - world[1].abs() < 2.78e-3 {
+        return;
+    }
+    let (Some(north), Some(east)) = (wcs.world_to_pixel(world[0], world[1] + 0.1), wcs.world_to_pixel(world[0] + 0.1, world[1])) else {
+        return;
+    };
+    let to_screen = |q: [f64; 2]| img_rect.min + Vec2::new(q[0] as f32, q[1] as f32) * zoom;
+    let c = to_screen(anchor);
+    let dir_n = (to_screen(north) - c).normalized();
+    let dir_e = (to_screen(east) - c).normalized();
+    let len = (h as f32 / 20.0) * zoom;
+    let font = FontId::proportional((len / 3.0) * 4.0 / 3.0);
+    let perp = |d: Vec2| Vec2::new(-d.y, d.x);
+    let red = Color32::RED;
+    p.line_segment([c, c + dir_n * len], Stroke::new(3.0, red));
+    let tip = c + dir_n * len;
+    let head = vec![tip, c + dir_n * (0.75 * len) - perp(dir_n) * (0.15 * len), c + dir_n * (0.75 * len) + perp(dir_n) * (0.15 * len)];
+    p.add(egui::Shape::convex_polygon(head, red, Stroke::new(3.0, red)));
+    p.text(c + dir_n * (1.3 * len) + perp(dir_n) * (0.1 * len), Align2::CENTER_CENTER, "N", font.clone(), red);
+    p.line_segment([c, c + dir_e * (len / 2.0)], Stroke::new(3.0, Color32::WHITE));
+    p.text(c + dir_e * len - perp(dir_e) * (0.1 * len), Align2::CENTER_CENTER, "E", font, Color32::WHITE);
+}
+
+/// TStar `ImageBuffer::getAreaMean` averaged over the active channels: the mean of the pixels of
+/// the rectangle `a`..`b` (image pixels).
+fn area_mean(img: &astrot_core::Image, a: Pos2, b: Pos2, active: [bool; 3]) -> f64 {
+    let (w, h) = (img.width(), img.height());
+    let (x0, y0) = ((a.x.max(0.0) as usize).min(w), (a.y.max(0.0) as usize).min(h));
+    let (x1, y1) = ((b.x.max(0.0) as usize).clamp(x0, w), (b.y.max(0.0) as usize).clamp(y0, h));
+    let mono = img.channels() == 1;
+    let (mut sum, mut count) = (0.0f64, 0usize);
+    for (c, plane) in img.planes().enumerate() {
+        if !mono && !active.get(c).copied().unwrap_or(false) {
+            continue;
+        }
+        let (mut s, mut n) = (0.0f64, 0usize);
+        for y in y0..y1 {
+            for v in &plane[y * w + x0..y * w + x1] {
+                s += f64::from(*v);
+                n += 1;
+            }
+        }
+        if n > 0 {
+            sum += s / n as f64;
+            count += 1;
+        }
+    }
+    if count > 0 { (sum / count as f64).clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// What a drag of the left strip of an image window does when it is dropped (TStar's
+/// `application/x-tstar-duplicate`, `-link` and `-adapt` drags).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripKind {
+    Duplicate,
+    Link,
+    Adapt,
+}
+
+/// TStar `MainWindow::generateUniqueTitle`: "name" becomes "name (2)", "name (2)" becomes
+/// "name (3)".
+pub fn unique_title(base: &str) -> String {
+    if let Some(open) = base.rfind(" (") {
+        let tail = &base[open + 2..];
+        if let Some(num) = tail.strip_suffix(')').and_then(|n| n.parse::<u64>().ok()) {
+            return format!("{} ({})", &base[..open], num + 1);
+        }
+    }
+    format!("{base} (2)")
+}
+
+/// TStar `MainWindowCallbacks::buildChildTitle`: the parent title without its modified marker
+/// and image extension, plus `suffix`.
+pub fn child_title(parent: &str, suffix: &str) -> String {
+    let mut t = parent.strip_suffix('*').unwrap_or(parent);
+    if let Some(dot) = t.rfind('.') {
+        let ext = t[dot + 1..].to_ascii_lowercase();
+        if ["fits", "fit", "tif", "tiff", "png", "jpg", "jpeg", "xisf", "bmp"].contains(&ext.as_str()) {
+            t = &t[..dot];
+        }
+    }
+    format!("{}{suffix}", t.trim())
+}
+
 /// Minimum MDI subwindow size (TStar `CustomMdiSubWindow` FixedUI::minWindowWidth/Height).
-pub(crate) const MIN_WINDOW_WIDTH: f32 = 250.0;
-pub(crate) const MIN_WINDOW_HEIGHT: f32 = 350.0;
+pub const MIN_WINDOW_WIDTH: f32 = 250.0;
+pub const MIN_WINDOW_HEIGHT: f32 = 350.0;
 
 /// Size available to the image inside a window (rect minus border, title bar and left strip).
 pub fn image_area_size(w: &SubWindow) -> Vec2 {
@@ -114,6 +250,7 @@ pub(crate) fn previewable(command: &str) -> bool {
 fn mdi_previewable(command: &str) -> bool {
     // AstroSpike draws the sprite on the displayed frame, as its canvas does in the reference.
     matches!(command, "asinh" | "ghs" | "stat_stretch" | "mtf" | "scnr" | "astrospike")
+        || (crate::tstar_dialogs::layout_for(command).is_some_and(|l| l.preview) && !crate::tstar_dialogs::previews_inside(command))
 }
 
 impl AstroTApp {
@@ -123,8 +260,29 @@ impl AstroTApp {
         let hide_min = self.settings.hide_minimized_views;
         let ids: Vec<u64> = self.state.windows.iter().filter(|w| !(hide_min && w.shaded)).map(|w| w.id).collect();
         for id in ids {
-            self.draw_window(ui, mdi, id);
+            // `CustomMdiSubWindow::startFadeIn` (250 ms OutQuad on show) and `animateClose`
+            // (150 ms linear, then the window closes).
+            let opened = *self.opened_at.entry(id).or_insert(self.time);
+            let mut alpha = crate::anim::out_quad((self.time - opened) / 0.25) as f32;
+            if let Some(start) = self.closing.get(&id) {
+                let t = ((self.time - start) / 0.15) as f32;
+                if t >= 1.0 {
+                    self.closing.remove(&id);
+                    self.pending.push(Pending::CloseWindow(id));
+                    continue;
+                }
+                alpha *= 1.0 - t;
+            }
+            if alpha < 1.0 {
+                ui.ctx().request_repaint();
+            }
+            ui.scope(|ui| {
+                ui.set_opacity(alpha);
+                self.draw_window(ui, mdi, id);
+            });
         }
+        self.sync_linked_views();
+        self.strip_drag_ui(ui, mdi);
     }
 
     fn outer_rect(&self, mdi: Rect, w: &SubWindow) -> Rect {
@@ -186,11 +344,7 @@ impl AstroTApp {
         }
         if tr.dragged() && !w.maximized {
             let d = tr.drag_delta();
-            // The 8 px resize margin at the very top of the window overlays the first title
-            // pixels: TStar's recursive event filter resizes there instead of moving.
-            if matches!(self.resize_drag, Some((rid, m, _)) if rid == id && m != 0) {
-                self.apply_resize_drag(id, d);
-            } else if let Some(win) = self.state.window_mut(id) {
+            if let Some(win) = self.state.window_mut(id) {
                 win.rect[0] = (win.rect[0] + d.x).clamp(-win.rect[2] + 60.0, mdi.width() - 60.0);
                 win.rect[1] = (win.rect[1] + d.y).clamp(0.0, mdi.height() - 30.0);
             }
@@ -242,141 +396,89 @@ impl AstroTApp {
             }
         }
         if self.window_button(ui, close_r, "win_close", t.btn_hover_close, format!("window.{id}.close")) {
-            self.pending.push(Pending::CloseWindow(id));
+            self.closing.entry(id).or_insert(self.time);
         }
         if w.shaded {
             return;
         }
         let content = Rect::from_min_max(Pos2::new(inner.min.x, title.max.y), inner.max);
-        match w.kind.clone() {
-            WindowKind::Image { doc } => self.image_content(ui, id, doc, content),
-            WindowKind::Tool { .. } => {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
-                    ui.set_clip_rect(content);
-                    self.tool_ui(ui, id);
-                });
-            }
-            WindowKind::Browser { .. } => {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
-                    ui.set_clip_rect(content);
-                    self.browser_ui(ui, id);
-                });
-            }
-            WindowKind::SaveOptions { .. } => {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
-                    ui.set_clip_rect(content);
-                    self.save_options_ui(ui, id);
-                });
-            }
-            WindowKind::Combine { .. } => {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
-                    ui.set_clip_rect(content);
-                    self.combine_ui(ui, id);
-                });
-            }
-            WindowKind::Stacking(_) => {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
-                    ui.set_clip_rect(content);
-                    self.stacking_ui(ui, id);
-                });
-            }
-            WindowKind::PlanetStacking(_) => {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
-                    ui.set_clip_rect(content);
-                    self.planet_ui(ui, id);
-                });
-            }
-            WindowKind::Preprocessing(_) => {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
-                    ui.set_clip_rect(content);
-                    self.preprocessing_ui(ui, id);
-                });
-            }
-            WindowKind::About | WindowKind::Help => {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(10.0)), |ui| {
-                    ui.set_clip_rect(content);
-                    if matches!(w.kind, WindowKind::About) { self.about_ui(ui, id) } else { self.help_ui(ui, id) }
-                });
-            }
-            WindowKind::Welcome => {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(10.0)), |ui| {
-                    ui.set_clip_rect(content);
-                    self.welcome_ui(ui, id);
-                });
-            }
-            WindowKind::Update => {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(10.0)), |ui| {
-                    ui.set_clip_rect(content);
-                    self.update_ui(ui, id);
-                });
-            }
-            WindowKind::Pdf { .. } => {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
-                    ui.set_clip_rect(content);
-                    self.pdf_ui(ui, id);
-                });
-            }
-            WindowKind::Palette { .. } => {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
-                    ui.set_clip_rect(content);
-                    self.palette_ui(ui, id);
-                });
-            }
-            WindowKind::Settings { .. } => {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
-                    ui.set_clip_rect(content);
-                    self.settings_ui(ui, id);
-                });
-            }
-            WindowKind::MaskPreview { source, target } => {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(8.0)), |ui| {
-                    ui.set_clip_rect(content);
-                    self.mask_preview_ui(ui, id, source, target);
-                });
-            }
+        if let WindowKind::Image { doc } = w.kind {
+            self.image_content(ui, id, doc, content);
+        } else {
+            let margin =
+                if matches!(w.kind, WindowKind::About | WindowKind::Help | WindowKind::Welcome | WindowKind::Update) { 10.0 } else { 8.0 };
+            let area = content.shrink(margin);
+            // The hosted QDialog paints the Window colour of the Fusion palette inside the
+            // sub-window frame.
+            p.rect_filled(content, CornerRadius::ZERO, crate::qt::WINDOW);
+            let kind = w.kind.clone();
+            let used = ui
+                .scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                    ui.set_clip_rect(content.intersect(ui.clip_rect()));
+                    match kind {
+                        WindowKind::Image { .. } => {}
+                        WindowKind::Tool { .. } => self.tool_ui(ui, id),
+                        WindowKind::Browser { .. } => self.browser_ui(ui, id),
+                        WindowKind::SaveOptions { .. } => self.save_options_ui(ui, id),
+                        WindowKind::Combine { .. } => self.combine_ui(ui, id),
+                        WindowKind::Stacking(_) => self.stacking_ui(ui, id),
+                        WindowKind::PlanetStacking(_) => self.planet_ui(ui, id),
+                        WindowKind::Preprocessing(_) => self.preprocessing_ui(ui, id),
+                        WindowKind::About => self.about_ui(ui, id),
+                        WindowKind::Help => self.help_ui(ui, id),
+                        WindowKind::Welcome => self.welcome_ui(ui, id),
+                        WindowKind::Update => self.update_ui(ui, id),
+                        WindowKind::Pdf { .. } => self.pdf_ui(ui, id),
+                        WindowKind::Palette { .. } => self.palette_ui(ui, id),
+                        WindowKind::Settings { .. } => self.settings_ui(ui, id),
+                        WindowKind::MaskPreview { source, target } => self.mask_preview_ui(ui, id, source, target),
+                    }
+                })
+                .response
+                .rect;
+            self.fit_to_content(id, area, used, mdi);
         }
         // Resize zones (TStar CustomMdiSubWindow::getResizeEdge: an 8 px margin on every
         // edge + corners, minimum geometry 250x350, resize against the drag-start geometry).
+        // The handles are registered after the content, so they sit on top of the image and
+        // the dialog widgets the way the sub-window's event filter sees the margin first.
         if !w.maximized {
             const MARGIN: f32 = 8.0;
-            let zones: [Rect; 4] = [
-                // top, bottom, left, right
-                Rect::from_min_max(outer.min, Pos2::new(outer.max.x, outer.min.y + MARGIN)),
-                Rect::from_min_max(Pos2::new(outer.min.x, outer.max.y - MARGIN), outer.max),
-                Rect::from_min_max(outer.min, Pos2::new(outer.min.x + MARGIN, outer.max.y)),
-                Rect::from_min_max(Pos2::new(outer.max.x - MARGIN, outer.min.y), outer.max),
+            let (l, r, tp, b) = (outer.min.x, outer.max.x, outer.min.y, outer.max.y);
+            // Edges first, corners last: the corners win where they overlap the edges.
+            let handles: [(u8, Rect, egui::CursorIcon); 8] = [
+                (1, Rect::from_min_max(Pos2::new(l, tp), Pos2::new(r, tp + MARGIN)), egui::CursorIcon::ResizeVertical),
+                (2, Rect::from_min_max(Pos2::new(l, b - MARGIN), Pos2::new(r, b)), egui::CursorIcon::ResizeVertical),
+                (4, Rect::from_min_max(Pos2::new(l, tp), Pos2::new(l + MARGIN, b)), egui::CursorIcon::ResizeHorizontal),
+                (8, Rect::from_min_max(Pos2::new(r - MARGIN, tp), Pos2::new(r, b)), egui::CursorIcon::ResizeHorizontal),
+                (5, Rect::from_min_max(Pos2::new(l, tp), Pos2::new(l + MARGIN, tp + MARGIN)), egui::CursorIcon::ResizeNwSe),
+                (10, Rect::from_min_max(Pos2::new(r - MARGIN, b - MARGIN), Pos2::new(r, b)), egui::CursorIcon::ResizeNwSe),
+                (9, Rect::from_min_max(Pos2::new(r - MARGIN, tp), Pos2::new(r, tp + MARGIN)), egui::CursorIcon::ResizeNeSw),
+                (6, Rect::from_min_max(Pos2::new(l, b - MARGIN), Pos2::new(l + MARGIN, b)), egui::CursorIcon::ResizeNeSw),
             ];
-            let zone_at = |pos: Pos2| zones.iter().enumerate().fold(0u8, |m, (idx, r)| if r.contains(pos) { m | (1 << idx) } else { m });
-            let mask = match self.resize_drag {
-                Some((rid, m, _)) if rid == id => m,
-                _ => ui.input(|i| i.pointer.hover_pos()).filter(|pos| outer.contains(*pos)).map(zone_at).unwrap_or(0),
-            };
-            let cursor = match mask {
-                1 | 2 => Some(egui::CursorIcon::ResizeVertical),
-                4 | 8 => Some(egui::CursorIcon::ResizeHorizontal),
-                5 | 10 => Some(egui::CursorIcon::ResizeNwSe),
-                6 | 9 => Some(egui::CursorIcon::ResizeNeSw),
-                _ => None,
-            };
-            if let Some(c) = cursor {
-                ui.ctx().set_cursor_icon(c);
-            }
-            if bg.drag_started() {
-                let m = ui.input(|i| i.pointer.interact_pos()).map(zone_at).unwrap_or(0);
-                let start = self.state.window(id).map(|w| w.rect).unwrap_or([0.0; 4]);
-                self.resize_drag = Some((id, m, start));
-            }
-            if bg.dragged() {
-                // The geometry is recomputed from the drag-start rectangle, so the offset is the
-                // whole movement since the press, not the movement of the last frame.
-                let total = ui.input(|i| match (i.pointer.interact_pos(), i.pointer.press_origin()) {
-                    (Some(pos), Some(origin)) => pos - origin,
-                    _ => Vec2::ZERO,
-                });
-                self.apply_resize_drag(id, total);
-            }
-            if bg.drag_stopped() {
-                self.resize_drag = None;
+            for (mask, zone, cursor) in handles {
+                let h = ui.interact(zone, wid.with(("resize", mask)), Sense::drag());
+                if h.hovered() || h.dragged() {
+                    ui.ctx().set_cursor_icon(cursor);
+                }
+                if h.drag_started() {
+                    self.state.activate(id);
+                    self.user_sized.insert(id);
+                    let start = self.state.window(id).map(|w| w.rect).unwrap_or([0.0; 4]);
+                    self.resize_drag = Some((id, mask, start));
+                }
+                if h.dragged() {
+                    // The geometry is recomputed from the drag-start rectangle, so the offset is
+                    // the whole movement since the press, not the movement of the last frame.
+                    let total = ui.input(|i| match (i.pointer.interact_pos(), i.pointer.press_origin()) {
+                        (Some(pos), Some(origin)) => pos - origin,
+                        _ => Vec2::ZERO,
+                    });
+                    self.apply_resize_drag(id, total);
+                }
+                if h.drag_stopped() {
+                    self.resize_drag = None;
+                }
             }
             // Painted size grip in the bottom-right corner (TStar draws it via the style).
             for k in 0..3 {
@@ -387,6 +489,36 @@ impl AstroTApp {
                 );
             }
         }
+    }
+
+    /// Qt `QWidget::adjustSize` for the dialog windows: a window whose content needs more room
+    /// than it has grows to the size the content asks for (inside the MDI area) when it opens.
+    fn fit_to_content(&mut self, id: u64, area: Rect, used: Rect, mdi: Rect) {
+        // The size follows the content when the window shows (two passes, so text that wraps
+        // differently at the new width is measured again), then belongs to the user.
+        let passes = self.fit_passes.entry(id).or_insert(0);
+        if *passes >= 2 || self.user_sized.contains(&id) {
+            return;
+        }
+        *passes += 1;
+        let grow = Vec2::new((used.max.x - area.max.x).max(0.0), (used.max.y - area.max.y).max(0.0));
+        if grow.x < 0.5 && grow.y < 0.5 {
+            return;
+        }
+        let Some(win) = self.state.window_mut(id) else { return };
+        if win.maximized || win.shaded {
+            return;
+        }
+        let (max_w, max_h) = (mdi.width(), mdi.height());
+        // A dialog grows about its centre: TStar centres it once it has its final size.
+        let centre = (win.rect[0] + win.rect[2] / 2.0, win.rect[1] + win.rect[3] / 2.0);
+        win.rect[2] = (win.rect[2] + grow.x.ceil()).min(max_w);
+        win.rect[3] = (win.rect[3] + grow.y.ceil()).min(max_h);
+        win.rect[0] = (centre.0 - win.rect[2] / 2.0).floor();
+        win.rect[1] = (centre.1 - win.rect[3] / 2.0).floor();
+        // Keep the grown window inside the area: move it back from the right and bottom edges.
+        win.rect[0] = win.rect[0].min(max_w - win.rect[2]).max(0.0);
+        win.rect[1] = win.rect[1].min(max_h - win.rect[3]).max(0.0);
     }
 
     /// TStar `CustomMdiSubWindow::mouseMoveEvent`: resize the active window against the
@@ -429,29 +561,64 @@ impl AstroTApp {
         }
     }
 
-    /// Left strip of image windows: NAME / LINK / ADAPT labels and the fit button.
+    /// Left strip of image windows (TStar `NameStrip`, `LinkStrip`, `AdaptStrip`): three 24 px
+    /// labels as tall as the longest of NAME / LINK / LINKED / ADAPT plus 10 px, Segoe UI 9 pt
+    /// rotated -90 degrees, white on `#3a3a3a` (LINKED: green on `#2a5a2a`), an open-hand
+    /// cursor, then the fit button at the bottom.
+    ///
+    /// - NAME: a drag onto an empty part of the workspace duplicates the view, a double click
+    ///   renames it;
+    /// - LINK: a drag onto another image links the pan and zoom of the two views (and of every
+    ///   view linked already), a click on LINKED unlinks this view;
+    /// - ADAPT: a drag onto another window gives it the size of this one.
     fn image_strip(&mut self, ui: &mut egui::Ui, id: u64, strip: Rect) {
         let t = PALETTE;
         let p = ui.painter_at(strip);
-        let mut y = strip.min.y + 2.0;
-        for (label, linked) in
-            [("NAME", false), (if self.state.link_views { "LINKED" } else { "LINK" }, self.state.link_views), ("ADAPT", false)]
-        {
-            let galley = p.layout_no_wrap(label.to_string(), FontId::proportional(10.0), t.tab_text);
-            let h = galley.size().x + 10.0;
-            let r = Rect::from_min_size(Pos2::new(strip.min.x, y), Vec2::new(strip.width(), h));
-            p.rect_filled(
-                r.shrink2(Vec2::new(1.0, 1.0)),
-                CornerRadius::same(2),
+        let font = FontId::proportional(12.0);
+        let linked = self.state.window(id).is_some_and(|w| w.linked);
+        let labels =
+            [self.tr("NAME").to_string(), self.tr("LINK").to_string(), self.tr("LINKED").to_string(), self.tr("ADAPT").to_string()];
+        let longest = labels.iter().map(|l| p.layout_no_wrap(l.clone(), font.clone(), Color32::WHITE).size().x).fold(0.0, f32::max);
+        let h = (longest + 10.0).ceil();
+        let rows = [
+            (StripKind::Duplicate, labels[0].clone(), t.strip_label_bg, Color32::WHITE),
+            (
+                StripKind::Link,
+                if linked { labels[2].clone() } else { labels[1].clone() },
                 if linked { t.strip_label_linked } else { t.strip_label_bg },
-            );
-            let gs = galley.size();
-            let pos = Pos2::new(r.center().x - gs.y / 2.0, r.center().y + gs.x / 2.0);
-            p.add(egui::epaint::TextShape::new(pos, galley, t.tab_text).with_angle(-std::f32::consts::FRAC_PI_2));
-            if label.starts_with("LINK") && ui.interact(r, egui::Id::unique(("link", id)), Sense::click()).clicked() {
-                self.state.link_views = !self.state.link_views;
+                if linked { Color32::GREEN } else { Color32::WHITE },
+            ),
+            (StripKind::Adapt, labels[3].clone(), t.strip_label_bg, Color32::WHITE),
+        ];
+        for (k, (kind, label, bg, fg)) in rows.into_iter().enumerate() {
+            let r = Rect::from_min_size(Pos2::new(strip.min.x, strip.min.y + k as f32 * h), Vec2::new(strip.width(), h));
+            if r.max.y > strip.max.y - strip.width() {
+                break;
             }
-            y += h + 2.0;
+            p.rect_filled(r, CornerRadius::ZERO, bg);
+            crate::widgets::vertical_text(&p, r, &label, font.clone(), fg, false);
+            let name = match kind {
+                StripKind::Duplicate => "name",
+                StripKind::Link => "link",
+                StripKind::Adapt => "adapt",
+            };
+            self.note_rect(&format!("window.{id}.{name}"), r);
+            let resp = ui.interact(r, egui::Id::unique(("strip", name, id)), Sense::click_and_drag());
+            if resp.hovered() && self.strip_drag.is_none() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            if resp.drag_started() {
+                self.state.activate(id);
+                self.strip_drag = Some((kind, id));
+            }
+            match kind {
+                StripKind::Duplicate if resp.double_clicked() => {
+                    let title = self.state.window(id).map(|w| w.title.clone()).unwrap_or_default();
+                    self.rename = Some((id, title));
+                }
+                StripKind::Link if resp.clicked() && linked => self.unlink_view(id),
+                _ => {}
+            }
         }
         // TStar left strip layout: NAME, LINK, ADAPT, then addStretch, then the fit button
         // flush with the bottom of the strip (`leftLayout->addStretch(); addWidget(m_fitWindowBtn)`).
@@ -469,6 +636,205 @@ impl AstroTApp {
                 win.pan = [0.0, 0.0];
             }
         }
+    }
+
+    /// The drag of a strip in progress: the 32 px square of its colour follows the pointer
+    /// (cyan duplicate, green link, yellow adapt, as TStar's drag pixmaps) and the release drops
+    /// it on the window, or the empty workspace, under the pointer.
+    fn strip_drag_ui(&mut self, ui: &mut egui::Ui, mdi: Rect) {
+        let Some((kind, source)) = self.strip_drag else { return };
+        let (pos, down) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_down()));
+        if let Some(pos) = pos {
+            let color = match kind {
+                StripKind::Duplicate => Color32::from_rgb(0, 255, 255),
+                StripKind::Link => Color32::from_rgb(0, 255, 0),
+                StripKind::Adapt => Color32::from_rgb(255, 255, 0),
+            };
+            let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("strip_drag")));
+            painter.rect_filled(
+                Rect::from_min_size(pos + Vec2::new(4.0, 4.0), Vec2::splat(32.0)),
+                CornerRadius::ZERO,
+                color.gamma_multiply(0.85),
+            );
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        if down {
+            ui.ctx().request_repaint();
+            return;
+        }
+        self.strip_drag = None;
+        let Some(pos) = pos.filter(|p| mdi.contains(*p)) else { return };
+        // The topmost visible window under the pointer receives the drop.
+        let target = self.state.windows.iter().rev().find(|w| {
+            self.widget_rects
+                .get(&format!("window.{}", w.id))
+                .is_some_and(|r| Rect::from_min_size(Pos2::new(r[0], r[1]), Vec2::new(r[2], r[3])).contains(pos))
+        });
+        let target = target.map(|w| (w.id, matches!(w.kind, WindowKind::Image { .. })));
+        match (kind, target) {
+            // `MainWindow::eventFilter` on the MDI area: only a drop on the empty workspace.
+            (StripKind::Duplicate, None) => self.duplicate_view(source),
+            (StripKind::Link, Some((target, true))) if target != source => self.link_views(source, target),
+            (StripKind::Adapt, Some((target, _))) if target != source => {
+                let Some(src) = self.state.window(source).cloned() else { return };
+                if let Some(win) = self.state.window_mut(target) {
+                    if src.maximized {
+                        win.maximized = true;
+                    } else {
+                        win.maximized = false;
+                        win.shaded = false;
+                        win.rect[2] = src.rect[2];
+                        win.rect[3] = src.rect[3];
+                    }
+                }
+                self.user_sized.insert(target);
+            }
+            _ => {}
+        }
+    }
+
+    /// TStar `MainWindow::eventFilter` duplicate drop: a new view of the same pixels, titled with
+    /// `generateUniqueTitle` ("name (2)", "name (3)"...).
+    pub(crate) fn duplicate_view(&mut self, source: u64) {
+        let Some(WindowKind::Image { doc }) = self.state.window(source).map(|w| w.kind.clone()) else { return };
+        let Some(d) = self.session.doc(doc) else { return };
+        let (image, mask) = (d.image.clone(), d.mask.clone());
+        let base = self.state.window(source).map(|w| w.title.clone()).unwrap_or_else(|| d.title.clone());
+        let title = unique_title(&base);
+        let new_doc = self.session.add_image(title.clone(), image, None);
+        if let Some(nd) = self.session.docs.iter_mut().find(|d| d.id == new_doc) {
+            nd.mask = mask;
+        }
+        self.show_doc(new_doc);
+        self.session.log(crate::session::LogLevel::Success, format!("View Duplicated: {title}"));
+        self.show_console_temporarily(2.0);
+    }
+
+    /// TStar `CustomMdiSubWindow::handleDrop` link: the source, the target and every view that
+    /// is linked already form one group, all moved to the pan and zoom of the source.
+    pub(crate) fn link_views(&mut self, source: u64, target: u64) {
+        let Some(src) = self.state.window(source).cloned() else { return };
+        for w in &mut self.state.windows {
+            if w.id == target || w.id == source || (w.linked && matches!(w.kind, WindowKind::Image { .. })) {
+                w.linked = true;
+                if w.id != source {
+                    w.zoom = src.zoom;
+                    w.pan = src.pan;
+                    w.fit = src.fit;
+                }
+            }
+        }
+    }
+
+    /// TStar `LinkStrip::linkToggled`: a click on LINKED takes the view out of its group; a group
+    /// left with one view is no group any more.
+    pub(crate) fn unlink_view(&mut self, id: u64) {
+        if let Some(w) = self.state.window_mut(id) {
+            w.linked = false;
+        }
+        let rest: Vec<u64> = self.state.windows.iter().filter(|w| w.linked).map(|w| w.id).collect();
+        if rest.len() == 1 {
+            if let Some(w) = self.state.window_mut(rest[0]) {
+                w.linked = false;
+            }
+        }
+    }
+
+    /// `ImageViewer::viewChanged` -> `syncView`: the linked views follow the pan and zoom of the
+    /// active one.
+    fn sync_linked_views(&mut self) {
+        let Some(active) = self.state.active else { return };
+        let Some(src) = self.state.window(active).filter(|w| w.linked).cloned() else { return };
+        for w in &mut self.state.windows {
+            if w.id != active && w.linked {
+                w.zoom = src.zoom;
+                w.pan = src.pan;
+                w.fit = src.fit;
+            }
+        }
+    }
+
+    /// True while the "Rename View" dialog is open.
+    pub fn rename_pending(&self) -> bool {
+        self.rename.is_some()
+    }
+
+    /// TStar `CustomMdiSubWindow::requestRename`: the "Rename View" input dialog, which renames the
+    /// window and its image buffer.
+    pub(crate) fn rename_dialog(&mut self, ctx: &egui::Context) {
+        let Some((id, mut text)) = self.rename.take() else { return };
+        let mut done: Option<bool> = None;
+        egui::Window::new(self.tr("Rename View"))
+            .id(egui::Id::unique("rename_view"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(self.tr("New Name:"));
+                let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(260.0));
+                if ui.ctx().memory(|m| m.focused().is_none()) {
+                    r.request_focus();
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    done = Some(true);
+                }
+                ui.horizontal(|ui| {
+                    if ui.button(self.tr("OK")).clicked() {
+                        done = Some(true);
+                    }
+                    if ui.button(self.tr("Cancel")).clicked() {
+                        done = Some(false);
+                    }
+                });
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    done = Some(false);
+                }
+            });
+        match done {
+            Some(true) => {
+                let name = text.trim().to_string();
+                if !name.is_empty() {
+                    let doc = match self.state.window(id).map(|w| w.kind.clone()) {
+                        Some(WindowKind::Image { doc }) => Some(doc),
+                        _ => None,
+                    };
+                    if let Some(w) = self.state.window_mut(id) {
+                        w.title = name.clone();
+                    }
+                    if let Some(d) = doc.and_then(|d| self.session.docs.iter_mut().find(|x| x.id == d)) {
+                        d.title = name;
+                    }
+                }
+            }
+            Some(false) => {}
+            None => self.rename = Some((id, text)),
+        }
+    }
+
+    /// TStar `ImageViewer` Shift + drag: the rubber band (yellow, 2 px, dashed) becomes a new view
+    /// of the selected pixels, titled `<image>_selection`, with "Crop from Selection (ROI)" in its
+    /// history.
+    fn selection_to_new_view(&mut self, id: u64, doc: u64, a: Pos2, b: Pos2) {
+        let (x0, y0) = (a.x.min(b.x).round() as i64, a.y.min(b.y).round() as i64);
+        let (w, h) = ((a.x - b.x).abs().round() as i64, (a.y - b.y).abs().round() as i64);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let Some(d) = self.session.doc(doc) else { return };
+        let cropped = match astrot_ops::crop_clamped(&d.image, x0, y0, w, h) {
+            Ok(img) => img,
+            Err(e) => {
+                self.session.log(crate::session::LogLevel::Error, format!("Selection: {e}"));
+                return;
+            }
+        };
+        let parent = self.state.window(id).map(|w| w.title.clone()).unwrap_or_else(|| d.title.clone());
+        let title = child_title(&parent, "_selection");
+        let new_doc = self.session.add_image(title, cropped, None);
+        if let Some(nd) = self.session.docs.iter_mut().find(|d| d.id == new_doc) {
+            nd.history.push("Crop from Selection (ROI)".to_string());
+        }
+        self.show_doc(new_doc);
     }
 
     /// Preview image for `doc` from an open tool window with Preview checked. The existing
@@ -497,10 +863,10 @@ impl AstroTApp {
         use std::hash::{Hash, Hasher};
 
         let Some(source_doc) = self.session.doc(doc) else { return (None, false) };
-        let (source, revision, document_mask) = (source_doc.image.clone(), source_doc.revision, source_doc.mask.clone());
-        let mask = if matches!(command, "clahe" | "ghs") { document_mask } else { None };
+        let revision = source_doc.revision;
+        let uses_mask = matches!(command, "clahe" | "ghs");
         let mut mask_hasher = std::collections::hash_map::DefaultHasher::new();
-        if let Some(m) = &mask {
+        if let Some(m) = source_doc.mask.as_ref().filter(|_| uses_mask) {
             m.len().hash(&mut mask_hasher);
             for v in m {
                 v.to_bits().hash(&mut mask_hasher);
@@ -512,6 +878,10 @@ impl AstroTApp {
                 return (Some((key, image.clone())), false);
             }
         }
+        // Only a preview that has to be computed again copies the frame.
+        let Some(source_doc) = self.session.doc(doc) else { return (None, false) };
+        let source = source_doc.image.clone();
+        let mask = if uses_mask { source_doc.mask.clone() } else { None };
         if command == "clahe" && debounce {
             let since = match self.preview_debounce.get(&tool_id) {
                 Some((pending_key, since)) if *pending_key == key => *since,
@@ -753,11 +1123,252 @@ impl AstroTApp {
             }
         }
         self.note_rect(&format!("window.{id}.image"), img_rect);
+        // The image a tool is working on: dimmed, with the running tool and a turning arc.
+        if let Some(job) = self.job.as_ref().filter(|j| j.job.doc == doc) {
+            p.rect_filled(area, CornerRadius::ZERO, Color32::from_black_alpha(110));
+            let c = area.center();
+            let turn = (self.time * 4.0) as f32;
+            let pts: Vec<Pos2> = (0..=24)
+                .map(|k| {
+                    let a = turn + k as f32 / 24.0 * std::f32::consts::PI * 1.5;
+                    c + Vec2::new(a.cos(), a.sin()) * 14.0 - Vec2::new(0.0, 14.0)
+                })
+                .collect();
+            p.add(egui::Shape::line(pts, Stroke::new(3.0, t.sub_border_active)));
+            p.text(
+                c + Vec2::new(0.0, 16.0),
+                Align2::CENTER_CENTER,
+                format!("Processing {}...", job.title),
+                FontId::proportional(13.0),
+                Color32::WHITE,
+            );
+            if area.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::ZERO)) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Progress);
+            }
+        }
         let resp = ui.interact(area, egui::Id::unique(("view", id)), Sense::click_and_drag());
         if resp.clicked() || resp.drag_started() {
             self.state.activate(id);
         }
-        if resp.dragged() {
+        // Shift + drag: the rubber band of a new view (TStar `ImageViewer::mousePressEvent`).
+        if resp.drag_started() && ui.input(|i| i.modifiers.shift) {
+            if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
+                self.roi_drag = Some((id, ((pos - img_rect.min) / zoom).to_pos2()));
+            }
+        }
+        let roi = self.roi_drag.filter(|(rid, _)| *rid == id).map(|(_, start)| start);
+        if let (Some(start), Some(now)) = (roi, resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos()))) {
+            let a = img_rect.min + start.to_vec2() * zoom;
+            let r = Rect::from_two_pos(a, now);
+            let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+            p.extend(egui::Shape::dashed_line(&pts, Stroke::new(2.0, Color32::YELLOW), 6.0, 4.0));
+            if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                self.roi_drag = None;
+                let end = ((now - img_rect.min) / zoom).to_pos2();
+                self.selection_to_new_view(id, doc, start, end);
+            }
+        }
+        // `ImageViewer::Mode_Selection` while a tool takes a region of this image (Background
+        // Neutralization): a drag draws the rectangle (yellow, 2 px, dashed, filled at 30 alpha),
+        // Ctrl + drag pans as usual, and the rectangle stays on the image while the tool is open.
+        let region_tool = self.state.windows.iter().rev().find_map(|w| match &w.kind {
+            WindowKind::Tool { command, target: Some(t), values, .. }
+                if *t == doc && matches!(command.as_str(), "background_neutralization" | "ghs") =>
+            {
+                Some((w.id, values.clone()))
+            }
+            _ => None,
+        });
+        let mut selecting = false;
+        if let Some((tool, values)) = &region_tool {
+            let n = |k: &str| values.get(k).and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
+            let paint = |p: &egui::Painter, r: Rect| {
+                p.rect_filled(r, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(255, 255, 0, 30));
+                let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+                p.extend(egui::Shape::dashed_line(&pts, Stroke::new(2.0, Color32::YELLOW), 6.0, 4.0));
+            };
+            let ctrl = ui.input(|i| i.modifiers.command);
+            if resp.drag_started() && !ctrl && roi.is_none() {
+                if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
+                    self.sel_drag = Some((id, ((pos - img_rect.min) / zoom).to_pos2()));
+                }
+            }
+            match self.sel_drag.filter(|(sid, _)| *sid == id) {
+                Some((_, start)) => {
+                    selecting = true;
+                    let now = resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos())).unwrap_or(img_rect.min);
+                    let end = ((now - img_rect.min) / zoom).to_pos2();
+                    let (iwf, ihf) = (iw as f32, ih as f32);
+                    let a = Pos2::new(start.x.min(end.x).clamp(0.0, iwf), start.y.min(end.y).clamp(0.0, ihf));
+                    let b = Pos2::new(start.x.max(end.x).clamp(0.0, iwf), start.y.max(end.y).clamp(0.0, ihf));
+                    paint(&p, Rect::from_min_max(img_rect.min + a.to_vec2() * zoom, img_rect.min + b.to_vec2() * zoom));
+                    if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                        self.sel_drag = None;
+                        let (w, h) = ((b.x - a.x).round(), (b.y - a.y).round());
+                        // GHS: the symmetry point is the mean of the area over the active channels.
+                        let sp = self.state.window(*tool).and_then(|w| match &w.kind {
+                            WindowKind::Tool { command, values, .. } if command == "ghs" => {
+                                let on = |k: &str| values.get(k).and_then(serde_json::Value::as_bool).unwrap_or(true);
+                                let active = [on("channel_red"), on("channel_green"), on("channel_blue")];
+                                self.session.doc(doc).map(|d| area_mean(&d.image, a, b, active))
+                            }
+                            _ => None,
+                        });
+                        if let Some(win) = self.state.window_mut(*tool) {
+                            if let (Some(sp), WindowKind::Tool { values, .. }) = (sp, &mut win.kind) {
+                                if w > 0.0 && h > 0.0 {
+                                    values["sp"] = serde_json::json!(sp);
+                                }
+                            } else if let WindowKind::Tool { values, .. } = &mut win.kind {
+                                values["left"] = serde_json::json!(a.x.round() as i64);
+                                values["top"] = serde_json::json!(a.y.round() as i64);
+                                values["width"] = serde_json::json!(w as i64);
+                                values["height"] = serde_json::json!(h as i64);
+                            }
+                        }
+                    }
+                }
+                None if n("width") > 0.0 && n("height") > 0.0 => {
+                    let a = Pos2::new(n("left"), n("top"));
+                    let r = Rect::from_min_size(img_rect.min + a.to_vec2() * zoom, Vec2::new(n("width"), n("height")) * zoom);
+                    paint(&p, r);
+                }
+                None => {}
+            }
+        }
+        // `ImageViewer::setAbeMode`: while the ABE dialog of this image is open a drag draws a
+        // lasso (yellow, 2 px, dashed), a right click drops it, and a lasso of more than three
+        // points becomes an exclusion polygon of the dialog; Ctrl + drag pans as usual.
+        let lasso_tool = self.state.windows.iter().rev().find_map(|w| match &w.kind {
+            WindowKind::Tool { command, target: Some(t), values, .. } if *t == doc && crate::tstar_dialogs::draws_exclusions(command) => {
+                Some((w.id, values.get("exclude").cloned().unwrap_or_default()))
+            }
+            _ => None,
+        });
+        if let Some((tool, exclude)) = &lasso_tool {
+            let to_screen = |q: Pos2| img_rect.min + q.to_vec2() * zoom;
+            let outline = |p: &egui::Painter, pts: &[Pos2], close: bool| {
+                let mut line: Vec<Pos2> = pts.iter().map(|q| to_screen(*q)).collect();
+                if close && let Some(first) = line.first().copied() {
+                    line.push(first);
+                }
+                p.extend(egui::Shape::dashed_line(&line, Stroke::new(2.0, Color32::YELLOW), 6.0, 4.0));
+            };
+            for poly in exclude.as_array().into_iter().flatten().filter_map(serde_json::Value::as_array) {
+                let pts: Vec<Pos2> =
+                    poly.chunks(2).filter_map(|xy| Some(Pos2::new(xy.first()?.as_f64()? as f32, xy.get(1)?.as_f64()? as f32))).collect();
+                outline(&p, &pts, true);
+            }
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
+            let ctrl = ui.input(|i| i.modifiers.command);
+            if resp.drag_started() && !ctrl && roi.is_none() {
+                if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
+                    self.lasso = Some((id, vec![((pos - img_rect.min) / zoom).to_pos2()]));
+                }
+            }
+            if ui.input(|i| i.pointer.secondary_pressed()) && self.lasso.as_ref().is_some_and(|(l, _)| *l == id) {
+                self.lasso = None;
+            }
+            if let Some((_, pts)) = self.lasso.as_mut().filter(|(l, _)| *l == id) {
+                selecting = true;
+                if let Some(now) = ui.input(|i| i.pointer.latest_pos()) {
+                    let q = ((now - img_rect.min) / zoom).to_pos2();
+                    if pts.last().is_none_or(|l| l.distance(q) * zoom >= 1.0) {
+                        pts.push(q);
+                    }
+                }
+                outline(&p, pts, false);
+                if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                    let pts = std::mem::take(pts);
+                    self.lasso = None;
+                    if pts.len() > 3
+                        && let Some(WindowKind::Tool { values, .. }) = self.state.window_mut(*tool).map(|w| &mut w.kind)
+                    {
+                        let flat: Vec<f64> = pts.iter().flat_map(|q| [f64::from(q.x), f64::from(q.y)]).collect();
+                        let mut list = values.get("exclude").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+                        list.push(serde_json::json!(flat));
+                        values["exclude"] = serde_json::Value::Array(list);
+                    }
+                }
+            }
+        }
+        // `ImageViewer` with the Annotation Tool open on this image: the WCS grid, the compass, the
+        // shapes of the user, and the drawing of a new one with the tool of the dialog (a drag for
+        // a circle, a rectangle or an arrow, a click for a text label). Ctrl + drag pans as usual.
+        let annot_tool = self.state.windows.iter().rev().find_map(|w| match &w.kind {
+            WindowKind::Tool { command, target: Some(t), values, .. } if *t == doc && command == "annotate" => Some(values.clone()),
+            _ => None,
+        });
+        if let Some(v) = &annot_tool {
+            let flag = |k: &str| v.get(k).and_then(serde_json::Value::as_bool).unwrap_or(true);
+            let wcs = self.session.doc(doc).and_then(|d| astrot_core::wcs::Wcs::from_meta(&d.image.meta));
+            if flag("wcs_grid") && !self.wcs_grid_visible {
+                if let Some(geometry) = wcs.as_ref().and_then(|w| crate::snapshot::wcs_grid_geometry(w, iw, ih, 1)) {
+                    crate::snapshot::paint_wcs_grid(&p, img_rect, zoom, &geometry);
+                }
+            }
+            if flag("show_compass")
+                && let Some(w) = wcs.as_ref()
+            {
+                let pos = v.get("compass_pos").and_then(serde_json::Value::as_str).unwrap_or("Center");
+                paint_compass(&p, img_rect, zoom, w, iw, ih, pos);
+            }
+            let to_screen = |q: [f32; 2]| img_rect.min + Vec2::new(q[0], q[1]) * zoom;
+            if let Some(layer) = self.annot.get(&doc) {
+                for s in &layer.shapes {
+                    paint_shape(&p, s, to_screen(s.a), to_screen(s.b), zoom, false);
+                }
+            }
+            let tool = v.get("tool").and_then(serde_json::Value::as_i64).unwrap_or(0);
+            let color = v
+                .get("color")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|n| crate::tstar_dialogs::ANNOT_COLORS.iter().find(|c| c.0 == n))
+                .map_or([255, 255, 0], |c| c.1);
+            let ctrl = ui.input(|i| i.modifiers.command);
+            if (1..=4).contains(&tool) && !ctrl {
+                selecting = true;
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                }
+                let at = |pos: Pos2| -> [f32; 2] {
+                    let q = (pos - img_rect.min) / zoom;
+                    [q.x, q.y]
+                };
+                if tool == 4 {
+                    if resp.clicked()
+                        && let Some(pos) = resp.interact_pointer_pos()
+                    {
+                        self.text_prompt = Some(crate::app::TextPrompt { doc, at: at(pos), text: String::new(), color });
+                    }
+                } else {
+                    if resp.drag_started()
+                        && let Some(pos) = ui.input(|i| i.pointer.press_origin())
+                    {
+                        self.annot_drag = Some((id, at(pos)));
+                    }
+                    if let Some((_, start)) = self.annot_drag.filter(|(w, _)| *w == id)
+                        && let Some(now) = ui.input(|i| i.pointer.latest_pos())
+                    {
+                        let shape = crate::app::AnnotShape { kind: tool as u8, a: start, b: at(now), color, text: String::new() };
+                        // `m_isDrawing`: the shape follows the pointer, dashed, until the release.
+                        paint_shape(&p, &shape, to_screen(shape.a), now, zoom, true);
+                        if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                            self.annot_drag = None;
+                            let size = ((shape.b[0] - shape.a[0]).hypot(shape.b[1] - shape.a[1])) * zoom;
+                            if size > 2.0 {
+                                let layer = self.annot.entry(doc).or_default();
+                                layer.shapes.push(shape);
+                                layer.redo.clear();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if resp.dragged() && roi.is_none() && !selecting {
             let d = resp.drag_delta();
             if let Some(w) = self.state.window_mut(id) {
                 if w.fit {

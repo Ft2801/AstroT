@@ -2749,8 +2749,9 @@ pub(crate) const TABLES: &[ParamTable] = &[
             f("hueend", "Hue end", 0.0, 360.0, 360.0, 1.0, 1, "Last hue of the range, walking forwards from the start"),
             f("smoothness", "Smoothness", 0.0, 180.0, 0.0, 1.0, 1, "Degrees of ramp on either side of the range"),
             f("minchroma", "Minimum chroma", 0.0, 1.0, 0.0, 0.05, 2, "Pixels greyer than this are left out of the mask"),
-            f("intensity", "Intensity", 0.0, 1.0, 1.0, 0.05, 2, "Strength of the mask, one being all of it"),
+            f("intensity", "Intensity", 0.0, 2.0, 1.0, 0.1, 2, "Strength of the mask, one being all of it"),
             b("invert", "Invert mask", false, "Work on the hues outside the range instead of inside"),
+            b("show_mask", "Show Mask", false, "The image is replaced by the hue mask, in grey"),
             f("cyan", "Cyan", -100.0, 100.0, 0.0, 1.0, 1, "Red channel: cyan subtracts, red adds"),
             f("magenta", "Magenta", -100.0, 100.0, 0.0, 1.0, 1, "Green channel: magenta subtracts, green adds"),
             f("yellow", "Yellow", -100.0, 100.0, 0.0, 1.0, 1, "Blue channel: yellow subtracts, blue adds"),
@@ -3953,6 +3954,27 @@ pub(crate) const TABLES: &[ParamTable] = &[
                 tooltip: "Model of the extracted background",
             },
             f("radius", "Radius:", 8.0, 512.0, 32.0, 1.0, 0, "Radius of the background estimation window"),
+        ],
+    },
+    // TStar ABEDialog: the form of the dialog, at the values it opens on. The exclusion polygons
+    // are drawn on the image (`exclude`).
+    ParamTable {
+        command: "abe",
+        defaults: "-degree=2 -samples=100 -down=4 -patch=15 -rbf=1 -smooth=1 -normalize=1",
+        params: &[
+            i("degree", "Degree:", 0, 6, 2, "Degree of the polynomial surface, 0 for none"),
+            i("samples", "Samples:", 10, 10000, 100, "Background samples of the grid"),
+            i("down", "Downsample:", 1, 16, 4, "Box factor of the image the model is fitted on"),
+            i("patch", "Patch Size:", 5, 151, 15, "Side of the median box of a sample"),
+            b("rbf", "Enable RBF", true, "Fit a radial model to what the polynomial leaves"),
+            f("smooth", "RBF Smooth:", 0.01, 10.0, 1.0, 0.1, 2, "Regularisation of the radial model"),
+            b(
+                "normalize",
+                "Normalize Background (Undo Color Calib)",
+                true,
+                "If checked, aligns channel backgrounds to the same level.\nUncheck if you have already performed Photometric Color Calibration (PCC).",
+            ),
+            b("show_bg", "Result = Background Model", false, "The image is replaced by the background model"),
         ],
     },
     ParamTable {

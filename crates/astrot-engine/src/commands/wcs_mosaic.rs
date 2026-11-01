@@ -26,7 +26,7 @@
 
 use astrot_core::wcs::Wcs;
 use astrot_core::{CardValue, Error, Image, Result};
-use astrot_ops::mosaic::{MosaicInput, build_mosaic};
+use astrot_ops::mosaic::{MosaicInput, build_anchored_mosaic, build_mosaic};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -38,14 +38,25 @@ use crate::{Engine, Outcome};
 struct MosaicParams {
     files: Vec<String>,
     out: String,
+    /// The frame the mosaic is projected on (TStar `WCSMosaicDialog`), an index into `files`.
+    #[serde(default)]
+    reference: Option<usize>,
+    /// Feathering distance of the frame edges, in pixels.
+    #[serde(default)]
+    feather: Option<usize>,
 }
 
 fn parse(args: &[String]) -> Result<Value> {
     let mut files = Vec::new();
     let mut out = "mosaic.fit".to_string();
+    let (mut reference, mut feather) = (None, None);
     for a in args {
         if let Some(value) = a.strip_prefix("-out=") {
             out = value.to_string();
+        } else if let Some(value) = a.strip_prefix("-reference=") {
+            reference = Some(crate::words::uint(value, "reference")? as usize);
+        } else if let Some(value) = a.strip_prefix("-feather=") {
+            feather = Some(crate::words::uint(value, "feather")? as usize);
         } else if !a.starts_with('-') {
             files.push(a.clone());
         } else {
@@ -55,7 +66,7 @@ fn parse(args: &[String]) -> Result<Value> {
     if files.len() < 2 {
         return Err(Error::param("wcs_mosaic_builder", "at least two plate-solved FITS images are required"));
     }
-    ser(&MosaicParams { files, out })
+    ser(&MosaicParams { files, out, reference, feather })
 }
 
 fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
@@ -71,7 +82,13 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let data: Vec<f32> = img.data().to_vec();
         inputs.push(MosaicInput { data, width: w, height: h, channels: ch, wcs });
     }
-    let output = build_mosaic(&inputs)?;
+    // With a reference or a feathering distance the mosaic is TStar's, on the plane of the
+    // reference frame; otherwise the frames are averaged on a plane centred on the field.
+    let output = if p.reference.is_some() || p.feather.is_some() {
+        build_anchored_mosaic(&inputs, p.reference.unwrap_or(0), p.feather.unwrap_or(100))?
+    } else {
+        build_mosaic(&inputs)?
+    };
     let mut mosaic_img = Image::new(output.width, output.height, output.channels)?;
     mosaic_img.data_mut().copy_from_slice(&output.data);
     // Write the WCS of the mosaic into the metadata.
@@ -102,7 +119,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "wcs_mosaic_builder",
         aliases: &["mosaic", "build_mosaic"],
-        usage: "wcs_mosaic_builder file1.fit file2.fit [...] [-out=mosaic.fit]",
+        usage: "wcs_mosaic_builder file1.fit file2.fit [...] [-out=mosaic.fit] [-reference=0] [-feather=100]",
         summary: "Combine plate-solved images into one sky-correct mosaic FITS",
         origins: &[Origin::Engine, Origin::Application],
         needs_image: false,

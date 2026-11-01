@@ -163,6 +163,9 @@ pub struct SubWindow {
     /// Image offset of the view centre, in image pixels.
     pub pan: [f32; 2],
     pub fit: bool,
+    /// The view follows the pan and zoom of the other linked views (TStar LINKED strip).
+    #[serde(default)]
+    pub linked: bool,
 }
 
 /// Whole interface state.
@@ -171,16 +174,21 @@ pub struct UiState {
     /// Z-order: last is on top.
     pub windows: Vec<SubWindow>,
     pub active: Option<u64>,
+    /// Panel of the expanded left sidebar (`None`: collapsed).
     pub left_tab: Option<LeftTab>,
+    /// Content width of the expanded left sidebar (TStar `SidebarWidget::m_expandedWidth`,
+    /// 350 px, 100..800 with the resize handle).
     pub left_width: f32,
+    /// Panel of the expanded right sidebar (`None`: collapsed).
     pub right_tab: Option<RightTab>,
+    /// Base content width of the right sidebar (TStar `RightSidebarWidget::m_expandedWidth`,
+    /// 175 px); Search and Stats open at 1.5 times, Script at 3 times.
     pub right_width: f32,
     pub display: DisplayOptions,
     /// True once the user picks a display mode by hand: the Settings "Default Display Stretch"
     /// then no longer overrides the current choice for newly opened images.
     #[serde(default)]
     pub display_mode_touched: bool,
-    pub link_views: bool,
     pub search: String,
     pub script_input: String,
     /// Active bottom tab of the Script panel (`ScriptConsoleWidget` South tabs).
@@ -195,7 +203,11 @@ pub struct UiState {
     /// MDI area size seen in the last frame.
     pub mdi_size: [f32; 2],
     pub next_window_id: u64,
-    /// Time until which the console stays open after an apply (TStar `showConsoleTemporarily`).
+    /// The console was opened by `showConsoleTemporarily` and collapses at `console_until`
+    /// unless the pointer is over the sidebar.
+    #[serde(default)]
+    pub console_temp: bool,
+    /// Time of the next check of the temporary console (TStar `m_tempConsoleTimer`).
     pub console_until: f64,
     /// Tool window and value key that receive the file chosen in a `BrowserMode::Pick` browser.
     #[serde(default)]
@@ -208,12 +220,11 @@ impl Default for UiState {
             windows: Vec::new(),
             active: None,
             left_tab: None,
-            left_width: 320.0,
+            left_width: 350.0,
             right_tab: None,
-            right_width: 260.0,
+            right_width: 175.0,
             display: DisplayOptions::default(),
             display_mode_touched: false,
-            link_views: false,
             search: String::new(),
             script_input: String::new(),
             script_panel_tab: ScriptPanelTab::Console,
@@ -223,6 +234,7 @@ impl Default for UiState {
             status: String::new(),
             mdi_size: [800.0, 600.0],
             next_window_id: 1,
+            console_temp: false,
             console_until: 0.0,
             pick_target: None,
         }
@@ -273,7 +285,10 @@ impl UiState {
         // width clamp pair is its `winW = max(winW, 300)`, `winH = max(winH, 200)`), then a
         // cascade of step 25 shifts every later window; the batch lane cycles when the
         // vertical space runs out.
-        let (win_w, win_h) = (size[0].max(300.0), size[1].max(200.0));
+        // The 300 x 200 floor is the one of the image windows; a tool window keeps the size of its
+        // dialog.
+        let (win_w, win_h) =
+            if matches!(kind, WindowKind::Image { .. }) { (size[0].max(300.0), size[1].max(200.0)) } else { (size[0], size[1]) };
         let (start_x, start_y) = (((self.mdi_size[0] - win_w) / 2.0).max(0.0), ((self.mdi_size[1] - win_h) / 2.0).max(0.0));
         let step = 25.0f32;
         let available = self.mdi_size[1] - win_h - start_y;
@@ -296,6 +311,7 @@ impl UiState {
             zoom: 1.0,
             pan: [0.0, 0.0],
             fit: true,
+            linked: false,
         });
         self.active = Some(id);
         id

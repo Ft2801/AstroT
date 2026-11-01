@@ -232,6 +232,32 @@ pub fn dialog_apply(
     mode: i32,
     residual_enabled: bool,
 ) -> Vec<f32> {
+    dialog_view(img3, w, h, layers, base_sigma, cfgs, mode, residual_enabled, LayerView::Final)
+}
+
+/// What the viewer of the dialog shows (`m_comboPreview`): the reconstruction, the residual, or one
+/// tuned detail layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerView {
+    Final,
+    Residual,
+    Detail(usize),
+}
+
+/// `MultiscaleDecompDialog::rebuildPreview`: the residual clamped, a detail layer as
+/// `0.5 + 4 x`, or the final image as [`dialog_apply`] gives it.
+#[allow(clippy::too_many_arguments)]
+pub fn dialog_view(
+    img3: &[f32],
+    w: usize,
+    h: usize,
+    layers: usize,
+    base_sigma: f32,
+    cfgs: &[LayerCfg],
+    mode: i32,
+    residual_enabled: bool,
+    view: LayerView,
+) -> Vec<f32> {
     let (details, residual) = decompose(img3, w, h, 3, layers, base_sigma);
     let noise: Vec<f32> = details.iter().map(|d| robust_sigma(d)).collect();
     let mut tuned = details;
@@ -239,9 +265,15 @@ pub fn dialog_apply(
         let cfg = cfgs.get(i).copied().unwrap_or_default();
         apply_layer_ops(layer, &cfg, noise[i], i, mode);
     }
-    let res = if residual_enabled { residual } else { vec![0.0f32; img3.len()] };
-    let raw = reconstruct(&tuned, &res);
-    raw.into_iter().map(|v| if residual_enabled { v.clamp(0.0, 1.0) } else { (0.5 + v * 4.0).clamp(0.0, 1.0) }).collect()
+    match view {
+        LayerView::Residual => residual.into_iter().map(|v| v.clamp(0.0, 1.0)).collect(),
+        LayerView::Detail(i) if i < tuned.len() => tuned[i].iter().map(|v| (0.5 + v * 4.0).clamp(0.0, 1.0)).collect(),
+        _ => {
+            let res = if residual_enabled { residual } else { vec![0.0f32; img3.len()] };
+            let raw = reconstruct(&tuned, &res);
+            raw.into_iter().map(|v| if residual_enabled { v.clamp(0.0, 1.0) } else { (0.5 + v * 4.0).clamp(0.0, 1.0) }).collect()
+        }
+    }
 }
 
 /// `JSMultiscaleDecompProcess::executeOn`: base sigma 1, every detail layer times `amount`,

@@ -520,7 +520,12 @@ fn exec_multiscale(e: &mut Engine, p: &Value) -> Result<Outcome> {
             img3[i * 3 + k] = img.data()[if c == 1 { i } else { k * n + i }];
         }
     }
-    let out3 = multiscale::dialog_apply(
+    // `view` is what the viewer of the dialog shows; the image gets the final reconstruction.
+    let view = match p.get("view").and_then(Value::as_str).unwrap_or("final") {
+        "residual" => multiscale::LayerView::Residual,
+        v => v.parse::<usize>().map_or(multiscale::LayerView::Final, multiscale::LayerView::Detail),
+    };
+    let out3 = multiscale::dialog_view(
         &img3,
         w,
         h,
@@ -529,6 +534,7 @@ fn exec_multiscale(e: &mut Engine, p: &Value) -> Result<Outcome> {
         &cfgs,
         get_i(p, "mode", 0) as i32,
         get_b(p, "residual", true),
+        view,
     );
     let res = if c == 1 {
         img.with_data(w, h, 1, (0..n).map(|i| out3[i * 3]).collect())?
@@ -996,6 +1002,7 @@ fn parse_selective_color(args: &[String]) -> Result<Value> {
         "minchroma": opt_num(args, "minchroma", 0.0)?,
         "intensity": opt_num(args, "intensity", 1.0)?,
         "invert": words::flag(args, "invert"),
+        "show_mask": words::flag(args, "showmask"),
     });
     let map = p.as_object_mut().ok_or_else(|| Error::param("selective_color", "bad parameters"))?;
     for k in SELECTIVE_KEYS {
@@ -1055,6 +1062,13 @@ fn exec_selective_color(e: &mut Engine, p: &Value) -> Result<Outcome> {
         );
         mask.push(selective_weight(hsv[0], hsv[1], hsv[2], start, l, smoothness, min_chroma, invert));
     }
+    // "Show Mask" of `SelectiveColorDialog::updatePreview`: the hue mask itself, in grey.
+    if get_b(p, "show_mask", false) {
+        let grey: Vec<f32> = mask.iter().flat_map(|m| [*m, *m, *m]).collect();
+        let res = img.with_data(w, h, 3, deinterleave(&grey, w * h, 3))?;
+        *img = res;
+        return Ok(Outcome::msg("Selective Color: the hue mask"));
+    }
     let (cyan, mag, yel, red, gre, blu, lum) = (adj[0], adj[1], adj[2], adj[3], adj[4], adj[5], adj[6]);
     let (sat, con) = (adj[7], adj[8]);
     for (i, m) in mask.iter().enumerate() {
@@ -1097,35 +1111,87 @@ pub(crate) fn parse_abe(args: &[String]) -> Result<Value> {
             None => default as i64,
         })
     };
+    // A switch is `-name`, `-name=1` or `-name=0`.
+    let switch = |name: &str, default: bool| -> Result<bool> {
+        Ok(match words::opt(args, name) {
+            Some(v) => words::num(v, name)? != 0.0,
+            None => default || words::flag(args, name),
+        })
+    };
     let normalize = match words::opt(args, "normalize") {
         Some(v) => words::num(v, "normalize")? != 0.0,
         None => !words::flag(args, "nonormalize"),
     };
+    let smooth = match words::opt(args, "smooth") {
+        Some(v) => words::num(v, "smooth")?,
+        None => 1.0,
+    };
+    // `-exclude=x,y,x,y,...;x,y,...`: the exclusion polygons, in image pixels.
+    let mut exclude: Vec<Vec<f64>> = Vec::new();
+    if let Some(text) = words::opt(args, "exclude") {
+        for poly in text.split(';').filter(|p| !p.trim().is_empty()) {
+            let coords = poly.split(',').map(|v| words::num(v.trim(), "exclude")).collect::<Result<Vec<f64>>>()?;
+            if coords.len() < 6 || coords.len() % 2 != 0 {
+                return Err(Error::param("exclude", "a polygon takes three points or more, as x,y pairs"));
+            }
+            exclude.push(coords);
+        }
+    }
     Ok(json!({
         "degree": int("degree", 4.0)?, "samples": int("samples", 20.0)?,
         "down": int("down", 2.0)?, "patch": int("patch", 5.0)?, "normalize": normalize,
+        "rbf": switch("rbf", false)?, "smooth": smooth, "show_bg": switch("showbg", false)?,
+        "exclude": exclude,
     }))
 }
 
-/// TStar `ABE`: the polynomial background fitted to the dimmest patches of the field and
-/// subtracted, every channel brought back to the floor of the dimmest one by default.
+/// TStar `ABEDialog::generateModel`: the polynomial background fitted to the dimmest patches of
+/// the field outside the exclusion polygons, the radial model of what it leaves, then subtracted
+/// with every channel brought back to the floor of the dimmest one by default, or shown.
 pub(crate) fn exec_abe(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let (degree, samples) = (get_i(p, "degree", 4), get_i(p, "samples", 20));
-    let (down, patch) = (get_i(p, "down", 2).max(1), get_i(p, "patch", 5));
-    let normalize = p.get("normalize").and_then(Value::as_bool).unwrap_or(true);
+    let opts = astrot_ops::AbeOptions {
+        degree: get_i(p, "degree", 4) as i32,
+        samples: get_i(p, "samples", 20) as i32,
+        down: get_i(p, "down", 2).max(1) as i32,
+        patch: get_i(p, "patch", 5) as i32,
+        rbf: get_b(p, "rbf", false),
+        smooth: get_f(p, "smooth", 1.0),
+        normalize: get_b(p, "normalize", true),
+        show_background: get_b(p, "show_bg", false),
+    };
+    let exclude: Vec<Vec<(f32, f32)>> = p
+        .get("exclude")
+        .and_then(Value::as_array)
+        .map(|polys| {
+            polys
+                .iter()
+                .filter_map(Value::as_array)
+                .map(|c| c.chunks(2).filter_map(|xy| Some((xy.first()?.as_f64()? as f32, xy.get(1)?.as_f64()? as f32))).collect())
+                .collect()
+        })
+        .unwrap_or_default();
     let img = e.image_mut()?;
     let (w, h, c) = (img.width(), img.height(), img.channels());
     let mut data = interleave(img);
-    let fitted = astrot_ops::abe(&mut data, w, h, c, degree as i32, samples as i32, down as i32, patch as i32, normalize);
-    if !fitted {
+    if !astrot_ops::abe_with(&mut data, w, h, c, &opts, &exclude) {
         return Ok(Outcome::msg("ABE: no sample to fit, the image is left alone"));
     }
     let res = img.with_data(w, h, c, deinterleave(&data, w * h, c))?;
     *img = res;
-    Ok(Outcome::msg(format!(
-        "ABE: degree {degree}, {samples} samples, down {down}, patch {patch}{}",
-        if normalize { "" } else { ", each channel to its own floor" }
-    )))
+    let astrot_ops::AbeOptions { degree, samples, down, patch, rbf, smooth, normalize, show_background } = opts;
+    let mut line = format!("ABE: degree {degree}, {samples} samples, down {down}, patch {patch}");
+    if rbf {
+        line.push_str(&format!(", RBF smooth {}", astrot_core::cfmt::fmt_g(f64::from(smooth))));
+    }
+    if !exclude.is_empty() {
+        line.push_str(&format!(", {} exclusion area(s)", exclude.len()));
+    }
+    if show_background {
+        line.push_str(", background model shown");
+    } else if !normalize {
+        line.push_str(", each channel to its own floor");
+    }
+    Ok(Outcome::msg(line))
 }
 
 // ---- star_halo_removal -------------------------------------------------------------------
@@ -2675,6 +2741,18 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         params: &[],
     };
     vec![
+        CommandSpec {
+            name: "abe",
+            aliases: &[],
+            usage: "abe [-degree=0..6] [-samples=n] [-down=n] [-patch=n] [-rbf[=0|1]] [-smooth=x] [-normalize=0|1] [-showbg] [-exclude=x,y,...;...]",
+            summary: "TStar Automatic Background Extraction: polynomial and radial model through the dimmest patches, outside the exclusion areas",
+            origins: &[Application],
+            needs_image: true,
+            records_history: true,
+            parse: parse_abe,
+            exec: exec_abe,
+            params: &[],
+        },
         CommandSpec {
             name: "project_open",
             aliases: &[],

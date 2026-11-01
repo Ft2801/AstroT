@@ -51,6 +51,7 @@ base64.workspace = true
 boa_engine.workspace = true
 resvg.workspace = true
 rfd.workspace = true
+chrono.workspace = true
 
 [lints]
 workspace = true

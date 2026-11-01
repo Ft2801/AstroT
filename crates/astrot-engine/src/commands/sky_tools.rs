@@ -45,7 +45,9 @@ fn names_of(selection: &str) -> Vec<&'static str> {
     if selection == "all" {
         catalog::NAMES.iter().copied().filter(|n| *n != "pgc").collect()
     } else {
-        catalog::NAMES.iter().copied().filter(|n| *n == selection).collect()
+        // A list of catalogues, comma separated, as the annotation tool of the interface asks.
+        let wanted: Vec<&str> = selection.split(',').map(str::trim).collect();
+        catalog::NAMES.iter().copied().filter(|n| wanted.contains(n)).collect()
     }
 }
 

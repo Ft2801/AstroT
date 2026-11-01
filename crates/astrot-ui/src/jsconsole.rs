@@ -1959,8 +1959,7 @@ fn draw_widget_node(
                 getn("max", w, 100.0),
                 getn("step", w, 1.0).max(1.0),
             );
-            let r = ui.add(egui::Slider::new(&mut v, min..=max).step_by(step));
-            if r.changed() {
+            if crate::widgets::step_slider(ui, &mut v, min..=max, step, true).1 {
                 values.insert(wid, v);
                 events.push((wid, "valueChanged".into(), v));
             }

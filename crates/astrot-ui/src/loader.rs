@@ -166,7 +166,11 @@ mod tests {
             if let Some((loaded, i, n)) = loader.next(t) {
                 assert_eq!(n, 4);
                 assert_eq!(i, shown + failed + 1);
-                if loaded.result.is_ok() { shown += 1 } else { failed += 1 }
+                if loaded.result.is_ok() {
+                    shown += 1
+                } else {
+                    failed += 1
+                }
                 // A second image in the same instant waits for the display interval.
                 assert!(loader.next(t).is_none());
             }

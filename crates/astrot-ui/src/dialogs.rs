@@ -104,7 +104,7 @@ pub fn normalize_lists(params: &[Param], base: Option<&Value>, mut values: Value
     values
 }
 
-fn param_enabled(command: &str, key: &str, values: &Value) -> bool {
+pub(crate) fn param_enabled(command: &str, key: &str, values: &Value) -> bool {
     // the engine `GhsDialogPro._update_slider_visibility`: the dialog shows the rows of the active
     // function only. The universal stretch has alpha and beta, the Cranfield stretch has D, b
     // and its own protection points (LP, HP, BP), the four pivot-aware functions share the
@@ -228,6 +228,9 @@ fn param_enabled(command: &str, key: &str, values: &Value) -> bool {
 
 /// TStar window title of a command's tool window.
 pub fn tool_title(command: &str) -> String {
+    if let Some(l) = crate::tstar_dialogs::layout_for(command) {
+        return l.title.to_string();
+    }
     match command {
         "rcastro" => "RC-Astro Tools",
         // RawEditorDialog.cpp: DialogBase(parent, "RawEditor (Light and Color)", 1200, 750).
@@ -290,19 +293,27 @@ pub fn new_view_command(command: &str) -> bool {
 
 /// Initial tool window size (TStar `sub->resize(...)` values where TStar sets one).
 pub fn tool_size(command: &str, n_params: usize) -> [f32; 2] {
+    if let Some(l) = crate::tstar_dialogs::layout_for(command) {
+        return l.size;
+    }
     match command {
         "ghs" => [450.0, 650.0],
-        "asinh" => [420.0, 330.0],
+        // TStar sub-window sizes: the explicit `sub->resize` of MainWindow, or the DialogBase
+        // size plus the 6 x 36 px of the sub-window chrome (`setupToolSubwindow`).
+        "asinh" => [420.0, 300.0],
+        "scnr" => [356.0, 196.0],
+        "binning" => [206.0, 116.0],
+        "resample" => [306.0, 156.0],
         "stat_stretch" => [500.0, 700.0],
         // DialogBase sizes (MagentaCorrection 380x180, Saturation 500x250, TemperatureTint
         // 420x120) plus the title bar and the Apply row; Extract Luminance sub->resize(400, 350).
-        "magenta_correction" => [380.0, 230.0],
+        "magenta_correction" => [386.0, 216.0],
         "saturation" => [500.0, 330.0],
         "temperature_tint" => [420.0, 220.0],
         "extract_luminance" => [400.0, 350.0],
         // RGB composition: the three file rows, the output and the editor of the layered form.
         "rgbcomp" => [560.0, 520.0],
-        "star_stretch" => [450.0, 250.0],
+        "star_stretch" => [456.0, 236.0],
         // CBEDialog.cpp: minimum width 380, four form rows and the Apply row.
         "cbe" => [420.0, 300.0],
         "hips_fetch" => [460.0, 180.0],
@@ -352,14 +363,95 @@ fn info_text(source: InfoSource, image: Option<&astrot_core::Image>) -> String {
 
 /// One parameter row. Returns true when the value changed. `docs` lists the open images
 /// (id, title) for view selectors; `infos` carries the text of the read-only rows.
-fn param_row(command: &str, ui: &mut egui::Ui, p: &Param, values: &mut Value, docs: &[(u64, String)], infos: &[(String, String)]) -> bool {
+impl AstroTApp {
+    /// The histogram of a document, 1024 bins per channel on its 1024 px proxy, kept until the
+    /// pixels change.
+    pub(crate) fn histogram_of(&mut self, doc: u64) -> Option<std::sync::Arc<Vec<Vec<f32>>>> {
+        let d = self.session.doc(doc)?;
+        if let Some((cd, rev, h)) = &self.hist_cache
+            && *cd == doc
+            && *rev == d.revision
+        {
+            return Some(h.clone());
+        }
+        let proxy = crate::mdi::proxy_image(&d.image, 1024)?;
+        const BINS: usize = 1024;
+        let hist: Vec<Vec<f32>> = proxy
+            .planes()
+            .map(|plane| {
+                let mut bins = vec![0.0f32; BINS];
+                for v in plane {
+                    if v.is_finite() {
+                        bins[(v.clamp(0.0, 1.0) * (BINS - 1) as f32) as usize] += 1.0;
+                    }
+                }
+                bins
+            })
+            .collect();
+        let hist = std::sync::Arc::new(hist);
+        self.hist_cache = Some((doc, d.revision, hist.clone()));
+        Some(hist)
+    }
+}
+
+/// The values of the diffraction spikes at the scale of the preview proxy: the lengths, the radii
+/// and the points placed or erased are in image pixels, the proxy keeps one pixel in `1 / scale`.
+pub(crate) fn spike_proxy_values(values: &mut Value, scale: f64) {
+    if scale >= 1.0 {
+        return;
+    }
+    for key in ["length", "secondary_length", "min_star_size", "max_star_size", "star_size", "erase_radius"] {
+        if let Some(v) = values.get(key).and_then(Value::as_f64) {
+            values[key] = json!(v * scale);
+        }
+    }
+    for key in ["add_stars", "erase_stars"] {
+        if let Some(list) = values.get(key).and_then(Value::as_array).cloned() {
+            let scaled: Vec<Value> =
+                list.iter().filter_map(|p| Some(json!([p.get(0)?.as_f64()? * scale, p.get(1)?.as_f64()? * scale]))).collect();
+            values[key] = Value::Array(scaled);
+        }
+    }
+}
+
+/// Fractions of the samples at or under 0 and at or over 1 (the clipping line of the stretch
+/// dialogs).
+fn clip_fractions(img: &astrot_core::Image) -> (f64, f64) {
+    let (mut lo, mut hi, mut n) = (0usize, 0usize, 0usize);
+    for plane in img.planes() {
+        for &v in plane {
+            n += 1;
+            if v <= 0.0 {
+                lo += 1;
+            } else if v >= 1.0 {
+                hi += 1;
+            }
+        }
+    }
+    let n = n.max(1) as f64;
+    (lo as f64 / n, hi as f64 / n)
+}
+
+/// The label of a parameter row with its colon (the labels written as TStar's already end with one).
+fn form_label(label: &str) -> String {
+    if label.ends_with(':') { label.to_string() } else { format!("{label}:") }
+}
+
+pub(crate) fn param_row(
+    command: &str,
+    ui: &mut egui::Ui,
+    p: &Param,
+    values: &mut Value,
+    docs: &[(u64, String)],
+    infos: &[(String, String)],
+) -> bool {
     let mut changed = false;
     match p.kind {
         // TStar's read-only labels ("Detected:" beside the Bayer pattern combo), grey.
         ParamKind::Info { .. } => {
             let text = infos.iter().find(|(k, _)| k == p.key).map_or("(no image)", |(_, t)| t.as_str());
             let r = ui.horizontal(|ui| {
-                ui.label(format!("{}:", p.label));
+                ui.label(form_label(p.label));
                 ui.label(RichText::new(text).size(11.0).color(PALETTE.status_text));
             });
             if !p.tooltip.is_empty() {
@@ -370,7 +462,7 @@ fn param_row(command: &str, ui: &mut egui::Ui, p: &Param, values: &mut Value, do
             let cur = values.get(p.key).and_then(Value::as_u64);
             let label = cur.and_then(|id| docs.iter().find(|(d, _)| *d == id)).map_or_else(|| "(none)".to_string(), |(_, t)| t.clone());
             ui.horizontal(|ui| {
-                ui.label(format!("{}:", p.label));
+                ui.label(form_label(p.label));
                 let r = egui::ComboBox::from_id_salt(("view", p.key)).width(240.0).selected_text(label).show_ui(ui, |ui| {
                     if optional && ui.selectable_label(cur.is_none(), "(none)").clicked() {
                         values[p.key] = Value::Null;
@@ -393,7 +485,7 @@ fn param_row(command: &str, ui: &mut egui::Ui, p: &Param, values: &mut Value, do
         ParamKind::Path { .. } => {
             let mut text = values.get(p.key).and_then(Value::as_str).unwrap_or_default().to_string();
             ui.horizontal(|ui| {
-                ui.label(format!("{}:", p.label));
+                ui.label(form_label(p.label));
                 let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width((ui.available_width() - 8.0).max(80.0)));
                 if r.changed() {
                     values[p.key] = json!(text);
@@ -407,7 +499,7 @@ fn param_row(command: &str, ui: &mut egui::Ui, p: &Param, values: &mut Value, do
         ParamKind::Float { min, max, step, decimals, .. } => {
             let mut v = num(values, p.key).clamp(min, max);
             ui.horizontal(|ui| {
-                ui.label(format!("{}:", p.label));
+                ui.label(form_label(p.label));
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                     let drag = egui::DragValue::new(&mut v).range(min..=max).speed(step).fixed_decimals(decimals as usize);
                     let drag = if command == "clahe" && p.key == "opacity" { drag.suffix("%") } else { drag };
@@ -416,9 +508,11 @@ fn param_row(command: &str, ui: &mut egui::Ui, p: &Param, values: &mut Value, do
                 });
             });
             ui.spacing_mut().slider_width = ui.available_width();
-            let r = ui.add(egui::Slider::new(&mut v, min..=max).show_value(false).step_by(step));
-            let r = if p.tooltip.is_empty() { r } else { r.on_hover_text(p.tooltip) };
-            changed |= r.changed();
+            let (r, moved) = crate::widgets::step_slider(ui, &mut v, min..=max, step, false);
+            if !p.tooltip.is_empty() {
+                r.on_hover_text(p.tooltip);
+            }
+            changed |= moved;
             if changed {
                 values[p.key] = json!(v);
             }
@@ -458,7 +552,7 @@ fn param_row(command: &str, ui: &mut egui::Ui, p: &Param, values: &mut Value, do
             let cur = values.get(p.key).and_then(Value::as_str).unwrap_or("").to_string();
             let label = options.iter().find(|(v, _)| *v == cur).map(|(_, l)| *l).unwrap_or(cur.as_str()).to_string();
             ui.horizontal(|ui| {
-                ui.label(format!("{}:", p.label));
+                ui.label(form_label(p.label));
                 egui::ComboBox::from_id_salt(("choice", p.key)).width(200.0).selected_text(label).show_ui(ui, |ui| {
                     for (v, l) in options {
                         if ui.selectable_label(cur == *v, *l).clicked() {
@@ -471,7 +565,7 @@ fn param_row(command: &str, ui: &mut egui::Ui, p: &Param, values: &mut Value, do
         }
         ParamKind::Text { multiline, .. } => {
             let mut v = values.get(p.key).and_then(Value::as_str).unwrap_or("").to_string();
-            ui.label(format!("{}:", p.label));
+            ui.label(form_label(p.label));
             let edit = if multiline {
                 egui::TextEdit::multiline(&mut v).desired_rows(4).code_editor().desired_width(f32::INFINITY)
             } else {
@@ -488,7 +582,7 @@ fn param_row(command: &str, ui: &mut egui::Ui, p: &Param, values: &mut Value, do
             let cur = values.get(p.key).and_then(Value::as_i64).unwrap_or(0);
             let label = options.iter().find(|(v, _)| *v == cur).map(|(_, l)| *l).unwrap_or("?").to_string();
             ui.horizontal(|ui| {
-                ui.label(format!("{}:", p.label));
+                ui.label(form_label(p.label));
                 egui::ComboBox::from_id_salt(("ichoice", p.key)).width(200.0).selected_text(label).show_ui(ui, |ui| {
                     for (v, l) in options {
                         if ui.selectable_label(cur == *v, *l).clicked() {
@@ -511,6 +605,10 @@ impl AstroTApp {
         };
         let Some(spec) = self.session.engine.find(&command) else { return };
         let (params, needs_image) = (spec.params, spec.needs_image);
+        if let Some(layout) = crate::tstar_dialogs::layout_for(&command) {
+            self.tstar_tool_ui(ui, id, layout, (command, target, values, preview), params, needs_image);
+            return;
+        }
         let target_title = target.and_then(|d| self.session.doc(d)).map(|d| d.title.clone()).unwrap_or_else(|| "(no image)".into());
         ui.label(RichText::new(format!("Target: {target_title}")).size(11.0).color(t.status_text));
         ui.add_space(4.0);
@@ -542,12 +640,6 @@ impl AstroTApp {
         let mode = values.get("mode").and_then(serde_json::Value::as_str).unwrap_or("");
         if !crate::defectcanvas::slots_of(&command, mode).is_empty() {
             changed |= self.defect_canvas_ui(ui, id, target, &command, &mut values);
-            ui.add_space(4.0);
-        }
-        // The diffraction spike window: the stars the dialog draws on, placed or erased on the
-        // frame (the lists reach the command as `add_stars` / `erase_stars`).
-        if command == "astrospike" {
-            changed |= self.spike_canvas_ui(ui, id, target, &mut values);
             ui.add_space(4.0);
         }
         // Image Peeker window: the mosaic of the crops above the parameter rows.
@@ -705,6 +797,285 @@ impl AstroTApp {
         }
     }
 
+    /// A tool window with the layout of its TStar dialog (`crate::tstar_dialogs`): the Fusion
+    /// palette, the rows of the dialog, the options of the engine the dialog does not show, then
+    /// the buttons of the dialog at the bottom of the window.
+    fn tstar_tool_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: u64,
+        layout: crate::tstar_dialogs::Layout,
+        (command, target, mut values, mut preview): (String, Option<u64>, Value, bool),
+        params: &'static [astrot_engine::Param],
+        needs_image: bool,
+    ) {
+        crate::qt::style(ui);
+        let image_size = target.and_then(|d| self.session.doc(d)).map(|d| (d.image.width(), d.image.height()));
+        // The clipped fractions of the live preview (TStar's Low / High line).
+        let clip = if preview { target.and_then(|d| self.preview_for(d)).map(|(_, img)| clip_fractions(&img)) } else { None };
+        let docs: Vec<(u64, String)> = self.session.docs.iter().map(|d| (d.id, d.title.clone())).collect();
+        let bayer = target
+            .and_then(|d| self.session.doc(d))
+            .map(|d| info_text(InfoSource::BayerPattern, Some(&d.image)))
+            .filter(|s| !s.starts_with('('));
+        let hist = if crate::tstar_dialogs::draws_histogram(&command) { target.and_then(|d| self.histogram_of(d)) } else { None };
+        let reserve_id = egui::Id::unique(("tstar.reserve", id));
+        let reserve: f32 = ui.data(|d| d.get_temp(reserve_id)).unwrap_or(0.0);
+        let ghs = match (command.as_str(), target) {
+            ("ghs", Some(doc)) => self.session.doc(doc).map(|d| {
+                let revision = d.revision;
+                self.ghs_panels.entry(id).or_default().refresh(doc, revision, &d.image, &values).clone()
+            }),
+            _ => None,
+        };
+        // The tangent point of the plate solution, for the catalogue dialogs that report it.
+        let wcs_center = if crate::tstar_dialogs::reads_wcs(&command) {
+            target.and_then(|d| self.session.doc(d)).and_then(|d| astrot_core::wcs::Wcs::from_meta(&d.image.meta)).map(|w| w.crval)
+        } else {
+            None
+        };
+        let spcc = if crate::tstar_dialogs::lists_spcc(&command) { self.spcc_lists() } else { None };
+        // `updateScaleFromMetadata`: FOCALLEN, XPIXSZ and the pointing of the header.
+        let hints = (command == "platesolve").then(|| {
+            let meta = target.and_then(|d| self.session.doc(d)).map(|d| &d.image.meta);
+            let get = |k: &str| meta.and_then(|m| m.get_f64(k));
+            crate::tstar_dialogs::SolveHints { focal_mm: get("FOCALLEN"), pixel_um: get("XPIXSZ"), ra: get("RA"), dec: get("DEC") }
+        });
+        // The names resolved since the last frame (`SimbadSearcher::objectFound`).
+        let (done, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.lookups).into_iter().partition(|(w, _)| *w == id);
+        self.lookups = waiting;
+        let mut resolved = false;
+        for (w, rx) in done {
+            match rx.try_recv() {
+                Ok(answer) => {
+                    let line = match answer {
+                        Ok((ra, dec)) => {
+                            values["ra"] = json!(ra);
+                            values["dec"] = json!(dec);
+                            ui.data_mut(|d| {
+                                d.insert_temp(egui::Id::unique(("tstar.text", id, "ra".to_string())), astrot_core::cfmt::fmt_g(ra));
+                                d.insert_temp(egui::Id::unique(("tstar.text", id, "dec".to_string())), astrot_core::cfmt::fmt_g(dec));
+                            });
+                            resolved = true;
+                            format!("Simbad found: RA {}, Dec {}", astrot_core::cfmt::fmt_g(ra), astrot_core::cfmt::fmt_g(dec))
+                        }
+                        Err(e) => format!("Simbad Error: {e}"),
+                    };
+                    self.tool_results.entry(id).or_default().log.push(line);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.lookups.push((w, rx)),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+        let result = self.tool_results.get(&id).cloned();
+        let running = self.job.as_ref().is_some_and(|j| j.window == id);
+        let ctx = crate::tstar_dialogs::DialogCtx {
+            ghs,
+            reserve,
+            hist,
+            views: docs.clone(),
+            target,
+            bayer,
+            clip,
+            image_size,
+            spcc,
+            result,
+            running,
+            time: self.time,
+            wcs_views: if command == "wcs_mosaic_builder" {
+                self.session
+                    .docs
+                    .iter()
+                    .filter(|d| astrot_core::wcs::Wcs::from_meta(&d.image.meta).is_some())
+                    .map(|d| (d.id, d.title.clone()))
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            hints,
+            image_refs: if command == "pm" { self.pixel_math_refs().into_iter().map(|(_, t)| t).collect() } else { Vec::new() },
+            wcs_center,
+        };
+        let mut changed;
+        let rest: Vec<&'static astrot_engine::Param>;
+        let slots: Vec<(&'static str, egui::Rect)>;
+        let mut annot_action: Option<&'static str> = None;
+        let inner_clicked: Option<crate::tstar_dialogs::Clicked>;
+        {
+            let mut form = crate::tstar_dialogs::Form::new(id, &mut values, params);
+            form.preview = preview;
+            (layout.body)(&mut form, ui, &ctx);
+            changed = form.changed || resolved;
+            if !form.log.is_empty() {
+                self.tool_results.entry(id).or_default().log.append(&mut form.log);
+            }
+            // `SimbadSearcher::search`, on a worker thread.
+            if form.action == Some("simbad")
+                && let Some(name) = form.arg.take()
+            {
+                if self.session.engine.online {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let repaint = self.repaint.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(astrot_net::sesame(&name));
+                        if let Some(c) = repaint {
+                            c.request_repaint();
+                        }
+                    });
+                    self.lookups.push((id, rx));
+                } else {
+                    let line = "Simbad Error: the session is offline: run `online` to allow the network".to_string();
+                    self.tool_results.entry(id).or_default().log.push(line);
+                }
+            }
+            preview = form.preview;
+            if let Some(r) = form.preview_rect {
+                self.note_rect(&format!("window.{id}.preview"), r);
+            }
+            for (name, r) in &form.notes {
+                self.note_rect(&format!("window.{id}.{name}"), *r);
+            }
+            if let Some(key) = form.pick {
+                self.pending.push(Pending::PickToolFile { window: id, key: key.to_string() });
+            }
+            if let Some(line) = form.exec {
+                self.pending.push(Pending::ExecLine(line.to_string()));
+            }
+            // `HistogramStretchDialog::onAutoStretch`: the linked parameters of the display auto
+            // stretch on the active channels, at the target median of the toolbar.
+            if form.action == Some("auto_stretch")
+                && let Some(d) = target.and_then(|d| self.session.doc(d))
+            {
+                let mask: Vec<bool> = form
+                    .values
+                    .get("channels")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().map(|v| v.as_bool().unwrap_or(true)).collect())
+                    .unwrap_or_else(|| vec![true; 3]);
+                let p = astrot_stretch::stf::tstar_display_params(&d.image, true, self.state.display.target_median, &mask);
+                form.set("shadows", json!(p.shadows));
+                form.set("midtones", json!(p.midtones));
+                form.set("highlights", json!(p.highlights));
+                changed = true;
+            }
+            // `SPCCDialog::onOpenSaspViewer`: the summary of the spectral database.
+            if let Some(a) = form.action.filter(|a| a.starts_with("annot_")) {
+                annot_action = Some(a);
+            }
+            if form.action == Some("spectral_viewer") {
+                let text = match &ctx.spcc {
+                    Some(l) => format!(
+                        "Spectral database path:\n{}\n\nSEDs: {}    Filters: {}    Sensors: {}",
+                        l.dir.display(),
+                        l.white_references.len(),
+                        l.mono_filters.iter().map(Vec::len).sum::<usize>() + l.osc_filters.len() + l.osc_lpf.len(),
+                        l.mono_sensors.len() + l.osc_sensors.len()
+                    ),
+                    None => "Spectral database path:\n(not installed)\n\nSEDs: 0    Filters: 0    Sensors: 0".to_string(),
+                };
+                self.session.log(LogLevel::Info, text);
+                self.show_console_temporarily(2.0);
+            }
+            rest = form.rest();
+            slots = form.notes.clone();
+            inner_clicked = form.inner_clicked.take();
+        }
+        // The viewer shows the result while Preview is on (always, for the dialogs without the box).
+        let live = preview || !layout.preview;
+        self.fill_slots(ui, id, target, &command, &values, live, &slots);
+        if let Some(a) = annot_action {
+            self.annot_action(id, target, a, &values);
+        }
+        if command == "annotate" {
+            self.text_prompt_ui(ui);
+        }
+        let extras_top = ui.cursor().min.y;
+        // The options of the Siril and SASPro versions of the tool, after the TStar rows.
+        let in_buttons = |key: &str| layout.buttons.iter().any(|b| matches!(b, crate::tstar_dialogs::Btn::Check(_, k) if *k == key));
+        let rest: Vec<&'static astrot_engine::Param> =
+            rest.into_iter().filter(|p| !matches!(p.kind, ParamKind::Info { .. }) && !in_buttons(p.key)).collect();
+        if !rest.is_empty() {
+            // The window grows with the options up to the height of the workspace, then they
+            // scroll: the buttons and the footer stay in view.
+            let below = crate::qt::ROW_H + layout.footer.map_or(0.0, |(_, h)| h) + 2.0 * crate::qt::SPACING + 4.0;
+            let above = ui.cursor().min.y - ui.max_rect().top();
+            // The title bar and the margins: what the window has around its content.
+            let chrome = self.state.window(id).map_or(48.0, |w| (w.rect[3] - ui.max_rect().height()).max(0.0));
+            let limit = (self.state.mdi_size[1] - chrome - above - below).max(80.0);
+            egui::ScrollArea::vertical().id_salt(("tstar.extras", id)).max_height(limit).auto_shrink([false, true]).show(ui, |ui| {
+                crate::qt::group(ui, "", |ui| {
+                    for p in rest {
+                        let enabled = param_enabled(&command, p.key, &values);
+                        changed |= ui
+                            .add_enabled_ui(enabled, |ui| match p.kind {
+                                ParamKind::Path { .. } => self.path_row_ui(ui, id, &command, p, &mut values),
+                                _ => param_row(&command, ui, p, &mut values, &docs, &[]),
+                            })
+                            .inner;
+                    }
+                });
+            });
+        }
+        let extras_h = ui.cursor().min.y - extras_top;
+        ui.data_mut(|d| d.insert_temp(reserve_id, extras_h.max(0.0)));
+        let footer_h = layout.footer.map_or(0.0, |(_, h)| h);
+        let room = ui.available_height() - crate::qt::ROW_H - 2.0 - footer_h;
+        if room > 0.0 {
+            ui.add_space(room);
+        }
+        let clicked = if let Some(c) = inner_clicked {
+            c
+        } else if layout.buttons.is_empty() {
+            crate::tstar_dialogs::Clicked::default()
+        } else {
+            let mut form = crate::tstar_dialogs::Form::new(id, &mut values, params);
+            form.preview = preview;
+            let c = form.buttons(ui, layout.buttons, target.is_some() || !needs_image);
+            changed |= form.changed;
+            preview = form.preview;
+            if let Some(r) = form.preview_rect {
+                self.note_rect(&format!("window.{id}.preview"), r);
+            }
+            c
+        };
+        for (name, r) in &clicked.rects {
+            self.note_rect(&format!("window.{id}.{name}"), *r);
+        }
+        if let Some((footer, _)) = layout.footer {
+            let mut form = crate::tstar_dialogs::Form::new(id, &mut values, params);
+            footer(&mut form, ui, &ctx);
+        }
+        if clicked.apply {
+            self.pending.push(Pending::ApplyTool(id));
+        }
+        if clicked.reset {
+            self.pending.push(Pending::ResetTool(id));
+        }
+        if let Some(line) = clicked.exec {
+            self.pending.push(Pending::ExecLine(line.to_string()));
+        }
+        // `ABEDialog::clearPolys`.
+        // `MultiscaleDecompDialog::onApplyToImage` / `onSendToNewImage`.
+        if let Some(a @ ("apply_image" | "new_image")) = clicked.action {
+            values["apply_to"] = json!(if a == "new_image" { "1" } else { "0" });
+            changed = true;
+            self.pending.push(Pending::ApplyTool(id));
+        }
+        if let Some(a) = clicked.action.filter(|a| a.starts_with("brush_")) {
+            self.brush_action(id, target, a);
+        }
+        if clicked.action == Some("clear_exclusions") {
+            values["exclude"] = json!([]);
+            changed = true;
+        }
+        if clicked.close {
+            self.closing.entry(id).or_insert(self.time);
+        }
+        if changed && let Some(w) = self.state.window_mut(id) {
+            w.kind = WindowKind::Tool { command, target, values, preview };
+        }
+    }
+
     /// The layered form of the RGB composition: one to eight mono frames, each one tinted,
     /// weighted and shifted by whole pixels, summed into the three channels. The rows write the
     /// `layers` list the command composes; an empty list composes the three file rows instead.
@@ -848,7 +1219,7 @@ impl AstroTApp {
     fn path_row_ui(&mut self, ui: &mut egui::Ui, id: u64, command: &str, p: &Param, values: &mut Value) -> bool {
         let mut changed = false;
         ui.horizontal(|ui| {
-            ui.label(format!("{}:", p.label));
+            ui.label(form_label(p.label));
             let mut text = values.get(p.key).and_then(Value::as_str).unwrap_or_default().to_string();
             let width = (ui.available_width() - 78.0).max(80.0);
             let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(width));
@@ -1165,14 +1536,29 @@ impl AstroTApp {
         changed
     }
 
-    /// The curve panel of the engine's multi-function stretch dialog: the table of the active
-    /// function over the histograms of the frame, the ghost of the frame the dialog opened on and
-    /// the reference lines of the function (the symmetry point, the two protection points and the
-    /// black point for the Cranfield stretch, nothing for the power of inverted pixels). A click
-    /// or a drag on the panel picks the symmetry point, which is the value of the `sp` row.
+    /// The preview of the CLAHE dialog, under its rows.
     fn clahe_preview_ui(&mut self, ui: &mut egui::Ui, id: u64, target: Option<u64>, values: &Value, enabled: bool, immediate: bool) {
         let size = Vec2::new(ui.available_width(), ui.available_height().clamp(80.0, 360.0));
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        self.embedded_preview(ui, rect, id, target, "clahe", values, enabled, immediate, false);
+    }
+
+    /// The `ImageViewer` a dialog holds (CLAHE, Wavescale HDR): the result of `command` on the
+    /// target fitted into `rect`, or the image itself when `enabled` is false. Whether the result
+    /// is still being computed.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn embedded_preview(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        id: u64,
+        target: Option<u64>,
+        command: &str,
+        values: &Value,
+        enabled: bool,
+        immediate: bool,
+        zoomable: bool,
+    ) -> bool {
         ui.painter().rect_filled(rect, egui::CornerRadius::same(2), Color32::BLACK);
         let Some(doc) = target else {
             ui.painter().text(
@@ -1182,7 +1568,7 @@ impl AstroTApp {
                 egui::FontId::proportional(13.0),
                 PALETTE.status_text,
             );
-            return;
+            return false;
         };
         let Some((source, revision)) = self.session.doc(doc).map(|d| (d.image.clone(), d.revision)) else {
             ui.painter().text(
@@ -1192,10 +1578,11 @@ impl AstroTApp {
                 egui::FontId::proportional(13.0),
                 PALETTE.status_text,
             );
-            return;
+            return false;
         };
+        let (src_w, src_h) = (source.width() as f32, source.height() as f32);
         let (image, preview_key, pending) = if enabled {
-            let (preview, pending) = self.tool_preview_for(id, doc, "clahe", values, !immediate);
+            let (preview, pending) = self.tool_preview_for(id, doc, command, values, !immediate);
             if pending {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
             }
@@ -1211,23 +1598,60 @@ impl AstroTApp {
             max_height: crate::app::MAX_VIEW_SIDE,
             ..self.state.display
         };
-        let cache_key = format!("clahe-dialog:{doc}:{revision}:{preview_key}:{options:?}");
+        let cache_key = format!("{command}-dialog:{doc}:{revision}:{preview_key}:{options:?}");
         let needs_render = self.textures.get(&id).is_none_or(|tex| tex.key != cache_key);
         if needs_render {
             let rendered = astrot_stretch::display::render(&image, &options);
             if rendered.width > 0 && rendered.height > 0 {
                 let dimensions = [rendered.width, rendered.height];
                 let color = egui::ColorImage::from_rgba_unmultiplied(dimensions, &rendered.rgba);
-                let tex = ui.ctx().load_texture(format!("clahe-preview-{id}"), color, egui::TextureOptions::LINEAR);
+                let tex = ui.ctx().load_texture(format!("{command}-preview-{id}"), color, egui::TextureOptions::LINEAR);
                 self.textures.insert(id, crate::app::ViewTex { key: cache_key, tex, image_size: dimensions });
             }
         }
         if let Some(tex) = self.textures.get(&id) {
             let [iw, ih] = tex.image_size;
-            if iw > 0 && ih > 0 {
-                let scale = (rect.width() / iw as f32).min(rect.height() / ih as f32);
-                let image_rect = egui::Rect::from_center_size(rect.center(), Vec2::new(iw as f32 * scale, ih as f32 * scale));
-                ui.painter().image(
+            if iw > 0 && ih > 0 && src_w > 0.0 && src_h > 0.0 {
+                // The zoom counts screen pixels per image pixel; the fit is the start.
+                let fit = (rect.width() / src_w).min(rect.height() / src_h);
+                let (mut zoom, mut pan) = (fit, Vec2::ZERO);
+                if zoomable {
+                    let (zk, pk) = (egui::Id::unique(("tstar.view.zoom", id)), egui::Id::unique(("tstar.view.pan", id)));
+                    zoom = ui.data(|d| d.get_temp::<f32>(zk)).unwrap_or(fit);
+                    pan = ui.data(|d| d.get_temp::<Vec2>(pk)).unwrap_or_default();
+                    let resp = ui.interact(rect, egui::Id::unique(("tstar.view.drag", id)), egui::Sense::drag());
+                    let plain_wheel = ui.data(|d| d.get_temp::<bool>(egui::Id::unique(("tstar.view.plain_wheel", id)))).unwrap_or(false);
+                    // `eventFilter`: Ctrl + wheel zooms by 1.15, from 0.10 to 10.
+                    if resp.hovered() {
+                        let wheel: f32 = ui.input(|i| {
+                            i.raw
+                                .events
+                                .iter()
+                                .filter_map(|e| match e {
+                                    egui::Event::MouseWheel { delta, modifiers, .. }
+                                        if plain_wheel || modifiers.ctrl || modifiers.command =>
+                                    {
+                                        Some(delta.y)
+                                    }
+                                    _ => None,
+                                })
+                                .sum()
+                        });
+                        if wheel != 0.0 {
+                            zoom = (zoom * if wheel > 0.0 { 1.15 } else { 1.0 / 1.15 }).clamp(0.10, 10.0);
+                            ui.data_mut(|d| d.insert_temp(zk, zoom));
+                        }
+                    }
+                    // `ScrollHandDrag`.
+                    let locked = ui.data(|d| d.get_temp::<bool>(egui::Id::unique(("tstar.view.locked", id)))).unwrap_or(false);
+                    if resp.dragged() && !locked {
+                        pan += resp.drag_delta();
+                        ui.data_mut(|d| d.insert_temp(pk, pan));
+                    }
+                    ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.view.zoom_now", id)), zoom));
+                }
+                let image_rect = egui::Rect::from_center_size(rect.center() + pan, Vec2::new(src_w * zoom, src_h * zoom));
+                ui.painter().with_clip_rect(rect).image(
                     tex.tex.id(),
                     image_rect,
                     egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
@@ -1252,16 +1676,447 @@ impl AstroTApp {
                 Color32::WHITE,
             );
         }
+        pending
+    }
+
+    /// The areas a TStar layout reserved for pictures: the preview viewer of the dialog
+    /// (`embedded_preview`, at the values of its last "Update Preview", the opacity live, the
+    /// original while "Compare" is on) and the luminance mask of Wavescale HDR.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_slots(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: u64,
+        target: Option<u64>,
+        command: &str,
+        values: &Value,
+        live: bool,
+        slots: &[(&'static str, egui::Rect)],
+    ) {
+        for (name, rect) in slots {
+            match *name {
+                "embedded_preview" => {
+                    let compare = ui.data(|d| d.get_temp::<bool>(egui::Id::unique(("tstar.compare", id)))).unwrap_or(false);
+                    let mut shown: Value =
+                        ui.data(|d| d.get_temp::<Value>(egui::Id::unique(("tstar.preview.values", id)))).unwrap_or_else(|| values.clone());
+                    if let Some(opacity) = values.get("opacity") {
+                        shown["opacity"] = opacity.clone();
+                    }
+                    if command == "astrospike" {
+                        let side = target.and_then(|d| self.session.doc(d)).map_or(0, |d| d.image.width().max(d.image.height()));
+                        crate::dialogs::spike_proxy_values(&mut shown, 1.0 / side.div_ceil(1024).max(1) as f64);
+                    }
+                    let pending = self.embedded_preview(ui, *rect, id, target, command, &shown, live && !compare, false, true);
+                    ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.preview.pending", id)), pending));
+                }
+                "brush_canvas" => self.brush_canvas(ui, *rect, id, target, values),
+                "blink_canvas" => self.blink_canvas(ui, *rect, id, values),
+                "luminance_mask" => {
+                    let gamma = values.get("mask_gamma").and_then(Value::as_f64).unwrap_or(5.0) as f32;
+                    self.luminance_mask(ui, *rect, id, target, gamma);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `BlinkCanvas`: the shown view on #1a1a1a, the wheel zooming by 1.1 (0.05 to 100) and a left
+    /// drag panning; "No Image" without a view. Each view keeps its own texture, so the blink does
+    /// not render again.
+    fn blink_canvas(&mut self, ui: &mut egui::Ui, rect: egui::Rect, id: u64, values: &Value) {
+        ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(26, 26, 26));
+        let views: Vec<(u64, String)> = self.session.docs.iter().map(|d| (d.id, d.title.clone())).collect();
+        let idx = crate::tstar_dialogs::blink_index(ui, id, values, self.time);
+        let Some(doc) = crate::tstar_dialogs::blink_doc(values, if idx == 0 { "view1" } else { "view2" }, &views) else {
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "No Image", egui::FontId::proportional(13.0), Color32::WHITE);
+            return;
+        };
+        let Some(d) = self.session.doc(doc) else { return };
+        let (src_w, src_h) = (d.image.width() as f32, d.image.height() as f32);
+        let auto = values.get("autostretch").and_then(Value::as_bool).unwrap_or(false);
+        let options = astrot_stretch::display::DisplayOptions {
+            mode: if auto { astrot_stretch::display::DisplayMode::AutoStretch } else { astrot_stretch::display::DisplayMode::Linear },
+            max_width: crate::app::MAX_VIEW_SIDE,
+            max_height: crate::app::MAX_VIEW_SIDE,
+            ..Default::default()
+        };
+        let slot = id ^ (1u64 << 62) ^ ((idx as u64) << 61);
+        let key = format!("blink:{doc}:{}:{auto}", d.revision);
+        if self.aux_textures.get(&slot).is_none_or(|t| t.key != key) {
+            let rendered = astrot_stretch::display::render(&d.image, &options);
+            if rendered.width == 0 || rendered.height == 0 {
+                return;
+            }
+            let dims = [rendered.width, rendered.height];
+            let color = egui::ColorImage::from_rgba_unmultiplied(dims, &rendered.rgba);
+            let tex = ui.ctx().load_texture(format!("blink-{slot}"), color, egui::TextureOptions::LINEAR);
+            self.aux_textures.insert(slot, crate::app::ViewTex { key, tex, image_size: dims });
+        }
+        let (zk, pk) = (egui::Id::unique(("tstar.view.zoom", id)), egui::Id::unique(("tstar.view.pan", id)));
+        let fit = (rect.width() / src_w).min(rect.height() / src_h);
+        let mut zoom: f32 = ui.data(|d| d.get_temp(zk)).unwrap_or(fit);
+        let mut pan: Vec2 = ui.data(|d| d.get_temp(pk)).unwrap_or_default();
+        let resp = ui.interact(rect, egui::Id::unique(("tstar.blink.canvas", id)), egui::Sense::drag());
+        if resp.hovered() {
+            let wheel: f32 = ui.input(|i| {
+                i.raw.events.iter().filter_map(|e| if let egui::Event::MouseWheel { delta, .. } = e { Some(delta.y) } else { None }).sum()
+            });
+            if wheel != 0.0 {
+                zoom = (zoom * if wheel > 0.0 { 1.1 } else { 1.0 / 1.1 }).clamp(0.05, 100.0);
+                ui.data_mut(|d| d.insert_temp(zk, zoom));
+            }
+        }
+        if resp.dragged() {
+            pan += resp.drag_delta();
+            ui.data_mut(|d| d.insert_temp(pk, pan));
+        }
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.view.zoom_now", id)), zoom));
+        let image_rect = egui::Rect::from_center_size(rect.center() + pan, Vec2::new(src_w * zoom, src_h * zoom));
+        if let Some(t) = self.aux_textures.get(&slot) {
+            ui.painter().with_clip_rect(rect).image(
+                t.tex.id(),
+                image_rect,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+    }
+
+    /// The `QGraphicsView` of `CorrectionBrushDialog`: the working copy, the wheel zooming by 1.15
+    /// (0.05 to 8), a right drag panning, the red circle of the radius under the cursor, and a left
+    /// click healing there (`healAt`) with the engine `correction_brush` on the working copy.
+    fn brush_canvas(&mut self, ui: &mut egui::Ui, rect: egui::Rect, id: u64, target: Option<u64>, values: &Value) {
+        ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+        let Some(doc) = target else { return };
+        if !self.brush.contains_key(&id) {
+            let Some(d) = self.session.doc(doc) else { return };
+            self.brush.insert(id, crate::app::BrushWork { image: d.image.clone(), undo: Vec::new(), redo: Vec::new(), version: 0 });
+        }
+        let Some(work) = self.brush.get(&id) else { return };
+        let (src_w, src_h) = (work.image.width() as f32, work.image.height() as f32);
+        if src_w <= 0.0 || src_h <= 0.0 {
+            return;
+        }
+        // "Auto-stretch preview", "Target Median:" and "Linked channels".
+        let auto = values.get("autostretch").and_then(Value::as_bool).unwrap_or(false);
+        let median = values.get("target_median").and_then(Value::as_f64).unwrap_or(0.25) as f32;
+        let linked = values.get("linked").and_then(Value::as_bool).unwrap_or(true);
+        let options = astrot_stretch::display::DisplayOptions {
+            mode: if auto { astrot_stretch::display::DisplayMode::AutoStretch } else { astrot_stretch::display::DisplayMode::Linear },
+            linked,
+            target_median: median,
+            max_width: crate::app::MAX_VIEW_SIDE,
+            max_height: crate::app::MAX_VIEW_SIDE,
+            ..Default::default()
+        };
+        let key = format!("brush:{id}:{}:{options:?}", work.version);
+        if self.aux_textures.get(&id).is_none_or(|t| t.key != key) {
+            let rendered = astrot_stretch::display::render(&work.image, &options);
+            if rendered.width == 0 || rendered.height == 0 {
+                return;
+            }
+            let dims = [rendered.width, rendered.height];
+            let color = egui::ColorImage::from_rgba_unmultiplied(dims, &rendered.rgba);
+            let tex = ui.ctx().load_texture(format!("brush-{id}"), color, egui::TextureOptions::LINEAR);
+            self.aux_textures.insert(id, crate::app::ViewTex { key, tex, image_size: dims });
+        }
+        let (zk, pk) = (egui::Id::unique(("tstar.view.zoom", id)), egui::Id::unique(("tstar.view.pan", id)));
+        let fit = (rect.width() / src_w).min(rect.height() / src_h);
+        let mut zoom: f32 = ui.data(|d| d.get_temp(zk)).unwrap_or(fit);
+        let mut pan: Vec2 = ui.data(|d| d.get_temp(pk)).unwrap_or_default();
+        let resp = ui.interact(rect, egui::Id::unique(("tstar.brush", id)), egui::Sense::click_and_drag());
+        if resp.hovered() {
+            let wheel: f32 = ui.input(|i| {
+                i.raw.events.iter().filter_map(|e| if let egui::Event::MouseWheel { delta, .. } = e { Some(delta.y) } else { None }).sum()
+            });
+            if wheel != 0.0 {
+                zoom = (zoom * if wheel > 0.0 { 1.15 } else { 1.0 / 1.15 }).clamp(0.05, 8.0);
+                ui.data_mut(|d| d.insert_temp(zk, zoom));
+            }
+        }
+        if resp.dragged_by(egui::PointerButton::Secondary) {
+            pan += resp.drag_delta();
+            ui.data_mut(|d| d.insert_temp(pk, pan));
+        }
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.view.zoom_now", id)), zoom));
+        let image_rect = egui::Rect::from_center_size(rect.center() + pan, Vec2::new(src_w * zoom, src_h * zoom));
+        if let Some(t) = self.aux_textures.get(&id) {
+            ui.painter().with_clip_rect(rect).image(
+                t.tex.id(),
+                image_rect,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        let radius = values.get("radius").and_then(Value::as_f64).unwrap_or(12.0) as f32;
+        if let Some(pos) = resp.hover_pos() {
+            ui.painter().with_clip_rect(rect).circle_stroke(pos, radius * zoom, egui::Stroke::new(1.0, Color32::RED));
+        }
+        if resp.clicked_by(egui::PointerButton::Primary)
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            let at = (pos - image_rect.min) / zoom;
+            if at.x >= 0.0 && at.y >= 0.0 && at.x < src_w && at.y < src_h {
+                let mut params = values.clone();
+                params["x"] = json!(at.x as i64);
+                params["y"] = json!(at.y as i64);
+                // The table names the channels (`rgb`, `rg`, ...); the brush reads three flags.
+                if let Some(name) = params.get("channels").and_then(Value::as_str) {
+                    let n = name.to_ascii_lowercase();
+                    let all = n == "rgb" || n == "all";
+                    params["channels"] = json!([all || n.contains('r'), all || n.contains('g'), all || n.contains('b')]);
+                }
+                let before = self.brush.get(&id).map(|w| w.image.clone());
+                if let Some(before) = before {
+                    match self.session.run_on(before.clone(), "correction_brush", &params) {
+                        Ok(after) => {
+                            if let Some(w) = self.brush.get_mut(&id) {
+                                w.undo.push(before);
+                                w.redo.clear();
+                                w.image = after;
+                                w.version += 1;
+                            }
+                        }
+                        Err(e) => self.session.log(LogLevel::Error, format!("Correction Brush: {e}")),
+                    }
+                }
+            }
+        }
+    }
+
+    fn wcs_mosaic_apply(&mut self, id: u64, values: &Value) -> Result<(), String> {
+        let selected: Vec<u64> =
+            values.get("selected").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+        let reference = values.get("reference_doc").and_then(Value::as_u64);
+        if selected.len() < 2 {
+            return Err("Insufficient valid images or missing anchor.".into());
+        }
+        let dir = std::env::temp_dir().join("astrot-views");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
+        let mut files = Vec::new();
+        for doc in &selected {
+            let d = self.session.doc(*doc).ok_or("a selected image is closed")?;
+            let path = dir.join(format!("view{}-r{}.fit", d.id, d.revision));
+            astrot_io::save(&path, &d.image, &opts).map_err(|e| e.to_string())?;
+            files.push(path.to_string_lossy().into_owned());
+        }
+        let out = dir.join(format!("mosaic-{id}.fit"));
+        let anchor = reference.and_then(|r| selected.iter().position(|d| *d == r)).unwrap_or(0);
+        let feather = values.get("feather").and_then(Value::as_u64).unwrap_or(100);
+        let params = json!({ "files": files, "out": out.to_string_lossy(), "reference": anchor, "feather": feather });
+        self.session.log(LogLevel::Info, "Starting WCS Mosaic generation...");
+        let result = self.session.engine.exec_json("wcs_mosaic_builder", &params).and_then(|_| astrot_io::load(&out));
+        let _ = std::fs::remove_file(&out);
+        match result {
+            Ok(image) => {
+                let doc = self.session.add_image("Mosaic", image, None);
+                self.show_doc(doc);
+                self.session.log(LogLevel::Success, "WCS Mosaic successfully computed.");
+                self.show_console_temporarily(2.0);
+                self.tool_results.entry(id).or_default().status = "Ready".into();
+                Ok(())
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                self.session.log(LogLevel::Error, format!("Mosaic Error: {msg}"));
+                self.tool_results.entry(id).or_default().status = msg.clone();
+                Err(msg)
+            }
+        }
+    }
+
+    /// The buttons of `AnnotationToolDialog`: Undo, Redo and Clear All on the shapes of the image,
+    /// and "Annotate Image" (`refreshAutomaticAnnotations`) with the checked catalogues.
+    fn annot_action(&mut self, id: u64, target: Option<u64>, action: &str, values: &Value) {
+        let Some(doc) = target else { return };
+        let layer = self.annot.entry(doc).or_default();
+        match action {
+            "annot_undo" => {
+                if let Some(s) = layer.shapes.pop() {
+                    layer.redo.push(s);
+                }
+            }
+            "annot_redo" => {
+                if let Some(s) = layer.redo.pop() {
+                    layer.shapes.push(s);
+                }
+            }
+            "annot_clear" => {
+                layer.shapes.clear();
+                layer.redo.clear();
+                if self.annotation_doc == Some(doc) {
+                    self.annotation_doc = None;
+                }
+            }
+            "annot_run" => {
+                let catalogs: Vec<&str> = crate::tstar_dialogs::ANNOT_CATALOGS
+                    .iter()
+                    .filter(|(key, ..)| values.get(*key).and_then(Value::as_bool).unwrap_or(false))
+                    .map(|(.., name)| *name)
+                    .collect();
+                let status = if catalogs.is_empty() {
+                    self.annotation_doc = None;
+                    "Ready".to_string()
+                } else {
+                    match self.session.exec_line(Some(doc), &format!("whats_in_my_image -catalog={}", catalogs.join(","))) {
+                        Ok(_) => {
+                            self.annotation_doc = Some(doc);
+                            format!("Found {} objects.", self.session.engine.annotations.len())
+                        }
+                        Err(e) => format!("Error: {e}"),
+                    }
+                };
+                self.tool_results.entry(id).or_default().status = status;
+            }
+            _ => {}
+        }
+    }
+
+    /// The `QInputDialog` of the Text tool ("Text Label", "Enter text:"): OK adds the label where
+    /// the image was clicked.
+    fn text_prompt_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(mut prompt) = self.text_prompt.take() else { return };
+        let mut done: Option<bool> = None;
+        egui::Window::new("Text Label").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(
+            ui.ctx(),
+            |ui| {
+                crate::qt::style(ui);
+                ui.label("Enter text:");
+                let r = ui.add(egui::TextEdit::singleline(&mut prompt.text).desired_width(260.0));
+                r.request_focus();
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    done = Some(true);
+                }
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new("OK").min_size(Vec2::new(75.0, crate::qt::ROW_H))).clicked() {
+                        done = Some(true);
+                    }
+                    if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(75.0, crate::qt::ROW_H))).clicked() {
+                        done = Some(false);
+                    }
+                });
+            },
+        );
+        match done {
+            Some(true) if !prompt.text.trim().is_empty() => {
+                let layer = self.annot.entry(prompt.doc).or_default();
+                layer.shapes.push(crate::app::AnnotShape { kind: 4, a: prompt.at, b: prompt.at, color: prompt.color, text: prompt.text });
+                layer.redo.clear();
+            }
+            Some(_) => {}
+            None => self.text_prompt = Some(prompt),
+        }
+    }
+
+    /// The buttons of `CorrectionBrushDialog` that act on its working copy.
+    fn brush_action(&mut self, id: u64, target: Option<u64>, action: &str) {
+        match action {
+            "brush_undo" => {
+                if let Some(w) = self.brush.get_mut(&id)
+                    && let Some(prev) = w.undo.pop()
+                {
+                    w.redo.push(std::mem::replace(&mut w.image, prev));
+                    w.version += 1;
+                }
+            }
+            "brush_redo" => {
+                if let Some(w) = self.brush.get_mut(&id)
+                    && let Some(next) = w.redo.pop()
+                {
+                    w.undo.push(std::mem::replace(&mut w.image, next));
+                    w.version += 1;
+                }
+            }
+            // `onApply`: the working copy becomes the document, as one undo step, and the dialog
+            // closes.
+            "brush_apply" => {
+                if let (Some(doc), Some(w)) = (target, self.brush.get(&id)) {
+                    let image = w.image.clone();
+                    match self.session.replace_image(doc, image, "Correction Brush") {
+                        Ok(()) => {
+                            self.session.log(LogLevel::Success, "Correction Brush applied.");
+                            self.show_console_temporarily(2.0);
+                            self.closing.entry(id).or_insert(self.time);
+                        }
+                        Err(e) => self.session.log(LogLevel::Error, format!("Correction Brush: {e}")),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `WavescaleHDRDialog::updateQuickMask`: the Rec. 709 luminance of the image, sampled to at
+    /// most 400 px, raised to the mask gamma, fitted into `rect`.
+    fn luminance_mask(&mut self, ui: &mut egui::Ui, rect: egui::Rect, id: u64, target: Option<u64>, gamma: f32) {
+        let Some(d) = target.and_then(|t| self.session.doc(t)) else { return };
+        let key = format!("lmask:{}:{}:{gamma:.2}", d.id, d.revision);
+        if self.aux_textures.get(&id).is_none_or(|t| t.key != key) {
+            let img = &d.image;
+            let (w, h) = (img.width(), img.height());
+            if w == 0 || h == 0 {
+                return;
+            }
+            let scale = (400.0 / w.max(h) as f32).min(1.0);
+            let (cw, ch) = (((w as f32 * scale) as usize).max(1), ((h as f32 * scale) as usize).max(1));
+            let planes: Vec<&[f32]> = img.planes().collect();
+            let mut bytes = Vec::with_capacity(cw * ch);
+            for y in 0..ch {
+                for x in 0..cw {
+                    let (sx, sy) = (((x as f32 / scale) as usize).min(w - 1), ((y as f32 / scale) as usize).min(h - 1));
+                    let i = sy * w + sx;
+                    let r = planes[0][i];
+                    let g = planes.get(1).map_or(r, |p| p[i]);
+                    let b = planes.get(2).map_or(r, |p| p[i]);
+                    let mut v = (0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0.0, 1.0);
+                    if (gamma - 1.0).abs() > 0.01 {
+                        v = v.powf(gamma);
+                    }
+                    bytes.push((v * 255.0) as u8);
+                }
+            }
+            let color = egui::ColorImage::from_gray([cw, ch], &bytes);
+            let tex = ui.ctx().load_texture(format!("lmask-{id}"), color, egui::TextureOptions::LINEAR);
+            self.aux_textures.insert(id, crate::app::ViewTex { key, tex, image_size: [cw, ch] });
+        }
+        if let Some(t) = self.aux_textures.get(&id) {
+            let [iw, ih] = t.image_size;
+            let s = (rect.width() / iw as f32).min(rect.height() / ih as f32);
+            let r = egui::Rect::from_center_size(rect.center(), Vec2::new(iw as f32 * s, ih as f32 * s));
+            ui.painter().image(t.tex.id(), r, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
     }
 
     pub(crate) fn reset_tool(&mut self, id: u64) {
+        // `SPCCDialog::onReset`: the image goes back to the buffer the dialog opened on and the
+        // results clear; the selections stay.
+        if let Some(WindowKind::Tool { command, target, .. }) = self.state.window(id).map(|w| w.kind.clone())
+            && crate::tstar_dialogs::stays_open(&command)
+        {
+            let applied = self.tool_results.remove(&id).map_or(0, |r| r.applied);
+            if let Some(doc) = target {
+                for _ in 0..applied {
+                    if self.session.undo(doc).is_err() {
+                        break;
+                    }
+                }
+                if applied > 0 {
+                    self.after_geometry_change(doc);
+                }
+            }
+            return;
+        }
         if let Some(WindowKind::Tool { command, .. }) = self.state.window(id).map(|w| w.kind.clone()) {
             self.reset_tool_state(id, &command);
         }
         let Some(WindowKind::Tool { command, target, preview, .. }) = self.state.window(id).map(|w| w.kind.clone()) else { return };
         let Some(spec) = self.session.engine.find(&command) else { return };
         let Some(base) = self.session.engine.dialog_defaults(&command) else { return };
-        let values = overlay_defaults(spec.params, base);
+        let mut values = overlay_defaults(spec.params, base);
+        if let Some(init) = crate::tstar_dialogs::layout_for(&command).and_then(|l| l.init) {
+            init(&mut values);
+        }
         let preview = if command == "clahe" { true } else { preview };
         if let Some(w) = self.state.window_mut(id) {
             w.kind = WindowKind::Tool { command: command.clone(), target, values: values.clone(), preview };
@@ -1348,7 +2203,7 @@ impl AstroTApp {
                         self.session.log(LogLevel::Info, m);
                     }
                     self.session.log(LogLevel::Success, format!("{title} Applied to {doc_title}"));
-                    self.state.console_until = self.time + 2.0;
+                    self.show_console_temporarily(2.0);
                     self.close_window(id);
                     Ok(())
                 }
@@ -1372,7 +2227,7 @@ impl AstroTApp {
             }
             self.session.log(LogLevel::Info, self.tr("Mask Applied: %1").replace("%1", &key));
             self.session.log(LogLevel::Success, format!("{title} Applied to {doc_title}"));
-            self.state.console_until = self.time + 2.0;
+            self.show_console_temporarily(2.0);
             self.close_window(id);
             Ok(())
         }
@@ -1393,10 +2248,29 @@ impl AstroTApp {
     }
 
     pub(crate) fn apply_tool(&mut self, id: u64) -> Result<(), String> {
+        self.apply_tool_in(id, false)
+    }
+
+    /// Apply of a tool window; with `background` the command of an image runs on a worker
+    /// thread (TStar runs its tools in worker threads) and the result lands in a later frame.
+    pub(crate) fn apply_tool_in(&mut self, id: u64, background: bool) -> Result<(), String> {
         let Some(WindowKind::Tool { command, target, values, preview }) = self.state.window(id).map(|w| w.kind.clone()) else {
             return Err(format!("window {id} is not a tool window"));
         };
         let title = tool_title(&command);
+        // "Show Mask" only changes what the viewer of the dialog shows: Apply adjusts the colours.
+        let mut values = values;
+        if command == "selective_color"
+            && let Some(map) = values.as_object_mut()
+        {
+            map.remove("show_mask");
+        }
+        // The layer the multiscale viewer shows is not what Apply writes.
+        if command == "multiscale_decomp"
+            && let Some(map) = values.as_object_mut()
+        {
+            map.remove("view");
+        }
         // Create Mask with drawn shapes continues as mask_shapes (TStar MaskCanvas::createMask
         // + the dialog's Apply): the canvas layer replaces the current mask.
         if command == "create_mask"
@@ -1423,7 +2297,7 @@ impl AstroTApp {
                     }
                     let doc_title = self.session.doc(doc).map(|d| d.title.clone()).unwrap_or_default();
                     self.session.log(LogLevel::Success, format!("{title} applied to {doc_title}"));
-                    self.state.console_until = self.time + 2.0;
+                    self.show_console_temporarily(2.0);
                     self.open_mask_save_prompt(id, command, Some(doc), values, preview);
                     return Ok(());
                 }
@@ -1437,6 +2311,12 @@ impl AstroTApp {
         let mut next_ghs_values = (command == "ghs").then(|| values.clone());
         let values = self.resolve_views(&command, values)?;
         let values = self.normalize_lists(&command, values);
+        let values = if command == "pm" { self.pixel_math_values(values)? } else { values };
+        // `WCSMosaicDialog::onApply`: the selected views, the reference among them and the
+        // feathering go to the engine; the mosaic opens as the new view "Mosaic".
+        if command == "wcs_mosaic_builder" {
+            return self.wcs_mosaic_apply(id, &values);
+        }
         // The RGB composition writes a file instead of changing the target: the rows and the
         // layers go straight to the engine, and the composed frame opens as its own document.
         if command == "rgbcomp" {
@@ -1447,7 +2327,7 @@ impl AstroTApp {
                     }
                     let file = out.data.as_ref().and_then(|d| d.get("file")).and_then(Value::as_str).map(str::to_string);
                     self.session.log(LogLevel::Success, format!("{title} completed"));
-                    self.state.console_until = self.time + 2.0;
+                    self.show_console_temporarily(2.0);
                     self.close_window(id);
                     if let Some(path) = file {
                         let _ = self.open_path(&path);
@@ -1461,14 +2341,16 @@ impl AstroTApp {
                 }
             };
         }
-        if new_view_command(&command) {
+        // "Apply to: Create new view" of the dialogs that offer it.
+        let to_new_view = values.get("apply_to").and_then(Value::as_str) == Some("1");
+        if new_view_command(&command) || to_new_view {
             return match self.session.apply_new_view(target, &command, &values, &title) {
                 Ok((doc_id, out)) => {
                     for m in out.messages {
                         self.session.log(LogLevel::Info, m);
                     }
                     self.session.log(LogLevel::Success, format!("{title} completed"));
-                    self.state.console_until = self.time + 2.0;
+                    self.show_console_temporarily(2.0);
                     self.show_doc(doc_id);
                     self.close_window(id);
                     Ok(())
@@ -1489,7 +2371,7 @@ impl AstroTApp {
                         self.session.log(LogLevel::Info, m);
                     }
                     self.session.log(LogLevel::Success, format!("{title} completed"));
-                    self.state.console_until = self.time + 2.0;
+                    self.show_console_temporarily(2.0);
                     if command == "open_project" {
                         // TStar MainWindow::openExistingProject opens the Stacking dialog once the
                         // project has loaded.
@@ -1510,17 +2392,57 @@ impl AstroTApp {
         if command == "apply_mask" {
             return self.apply_mask_dialog_exec(id, doc, &values);
         }
-        match self.session.apply(doc, &command, &values) {
+        let next_ghs = next_ghs_values.take();
+        if background {
+            let job = self.session.prepare_apply(doc, &command, &values).map_err(|e| e.to_string())?;
+            let mut engine = self.session.lend_engine();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ctx = self.repaint.clone();
+            let worker = job.clone();
+            let spawned = std::thread::Builder::new().name("astrot-tool".into()).spawn(move || {
+                let result = astrot_core::catch_panic("tool", || crate::session::ApplyJob::run(&mut engine, &worker));
+                let _ = tx.send((engine, result));
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint();
+                }
+            });
+            if let Err(e) = spawned {
+                return Err(format!("{title}: the worker thread could not start: {e}"));
+            }
+            self.session.log(LogLevel::Info, format!("Processing {title}..."));
+            self.job = Some(crate::app::ToolJob { rx, job, window: id, command, title, values, preview, next_ghs, started: self.time });
+            return Ok(());
+        }
+        let result = self.session.apply(doc, &command, &values);
+        self.tool_applied(id, doc, command, title, values, preview, next_ghs, result)
+    }
+
+    /// The end of a tool Apply, on the interface thread: the log lines, the console, the window
+    /// that closes or stays for the next round.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn tool_applied(
+        &mut self,
+        id: u64,
+        doc: u64,
+        command: String,
+        title: String,
+        values: Value,
+        preview: bool,
+        mut next_ghs_values: Option<Value>,
+        result: astrot_core::Result<astrot_engine::Outcome>,
+    ) -> Result<(), String> {
+        match result {
             Ok(out) => {
                 if command.eq_ignore_ascii_case("show") {
                     self.annotation_doc = Some(doc);
                 }
+                let messages = out.messages.clone();
                 for m in out.messages {
                     self.session.log(LogLevel::Info, m);
                 }
                 let doc_title = self.session.doc(doc).map(|d| d.title.clone()).unwrap_or_default();
                 self.session.log(LogLevel::Success, format!("{title} Applied to {doc_title}"));
-                self.state.console_until = self.time + 2.0;
+                self.show_console_temporarily(2.0);
                 self.after_geometry_change(doc);
                 if let Some(mut values) = next_ghs_values.take() {
                     // TStar keeps GHSDialog open for iterative stretches and clears only D/B/BP;
@@ -1531,6 +2453,29 @@ impl AstroTApp {
                     if let Some(window) = self.state.window_mut(id) {
                         window.kind = WindowKind::Tool { command, target: Some(doc), values, preview };
                     }
+                } else if crate::tstar_dialogs::stays_open(&command) {
+                    // `SPCCDialog::onCalibrationFinished` and `PlateSolvingDialog::onSolverFinished`:
+                    // the dialog stays with its results.
+                    let crval = self.session.doc(doc).and_then(|d| astrot_core::wcs::Wcs::from_meta(&d.image.meta)).map(|w| w.crval);
+                    let entry = self.tool_results.entry(id).or_default();
+                    if command == "abe" {
+                        // `onApply` clears the selections; the dialog stays for another run.
+                        entry.status = "ABE applied.".into();
+                        if let Some(WindowKind::Tool { values, .. }) = self.state.window_mut(id).map(|w| &mut w.kind) {
+                            values["exclude"] = json!([]);
+                        }
+                    } else if command == "platesolve" {
+                        entry.log = solve_log_head(&values);
+                        entry.log.extend(messages);
+                        entry.log.push("Solved!".into());
+                        if let Some([a, b]) = crval {
+                            entry.log.push(format!("CRVAL: {a:.5}, {b:.5}"));
+                        }
+                    } else {
+                        entry.status = "Calibration complete.".into();
+                    }
+                    entry.data = out.data;
+                    entry.applied += 1;
                 } else if command == "create_mask" {
                     self.open_mask_save_prompt(id, command, Some(doc), values, preview);
                 } else {
@@ -1539,10 +2484,22 @@ impl AstroTApp {
                 Ok(())
             }
             Err(e) => {
+                if command == "platesolve" {
+                    let entry = self.tool_results.entry(id).or_default();
+                    entry.log = solve_log_head(&values);
+                    entry.log.push(format!("Failed: {e}"));
+                } else if crate::tstar_dialogs::stays_open(&command) {
+                    self.tool_results.entry(id).or_default().status = "Calibration failed.".into();
+                }
                 self.session.log(LogLevel::Error, format!("{title}: {e}"));
                 Err(e.to_string())
             }
         }
+    }
+
+    /// The lists of the SPCC database, read on first use.
+    fn spcc_lists(&mut self) -> Option<std::sync::Arc<astrot_engine::SpccLists>> {
+        self.spcc_lists.get_or_insert_with(|| astrot_engine::spcc_lists().ok().map(std::sync::Arc::new)).clone()
     }
 
     /// Replace every view parameter (an open document id) by a temporary FITS copy of that
@@ -1552,6 +2509,47 @@ impl AstroTApp {
         let Some(spec) = self.session.engine.find(command) else { return values };
         let base = self.session.engine.dialog_defaults(command);
         normalize_lists(spec.params, base.as_ref(), values)
+    }
+
+    /// `MainWindow::getImageRefsForPixelMath`: the open image views, last activated first, at
+    /// most ten (document, title).
+    pub(crate) fn pixel_math_refs(&self) -> Vec<(u64, String)> {
+        self.state
+            .windows
+            .iter()
+            .rev()
+            .filter_map(|w| match &w.kind {
+                WindowKind::Image { doc } if self.session.doc(*doc).is_some() => Some((*doc, w.title.clone())),
+                _ => None,
+            })
+            .take(10)
+            .collect()
+    }
+
+    /// The dialog runs TStar kernel (`PixelMathDialog::onApply`): the open views become the
+    /// references `I1`..`I10`, written as temporary FITS copies for the engine. An expression
+    /// with `$name$` inputs is the word list kernel of the engine and keeps its own options.
+    fn pixel_math_values(&mut self, mut values: Value) -> Result<Value, String> {
+        let expr = values.get("expression").and_then(Value::as_str).unwrap_or_default().to_string();
+        if expr.trim().is_empty() {
+            return Err("Pixel Math: enter an expression".into());
+        }
+        if expr.contains('$') {
+            return Ok(values);
+        }
+        let dir = std::env::temp_dir().join("astrot-views");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
+        let mut refs = Vec::new();
+        for (doc, _) in self.pixel_math_refs() {
+            let Some(d) = self.session.doc(doc) else { continue };
+            let path = dir.join(format!("view{}-r{}.fit", d.id, d.revision));
+            astrot_io::save(&path, &d.image, &opts).map_err(|e| e.to_string())?;
+            refs.push(json!(path.to_string_lossy()));
+        }
+        values["tstar"] = json!(true);
+        values["refs"] = Value::Array(refs);
+        Ok(values)
     }
 
     fn resolve_views(&mut self, command: &str, mut values: Value) -> Result<Value, String> {
@@ -1653,8 +2651,7 @@ impl AstroTApp {
             BrowserMode::Open => self.pending.push(Pending::OpenPath(path)),
             BrowserMode::Save => {
                 if let Some(doc) = self.state.active_doc().or_else(|| self.session.docs.last().map(|d| d.id)) {
-                    let ext =
-                        std::path::Path::new(&path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+                    let ext = std::path::Path::new(&path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
                     // Extensions TStar's Save As dialog offers (MainWindow.cpp:2300).
                     let can_save = ["fit", "fits", "fts", "xisf", "tif", "tiff", "png", "jpg", "jpeg"].contains(&ext.as_str());
                     if can_save {
@@ -2205,7 +3202,6 @@ impl AstroTApp {
         let old_default_stretch = self.settings.default_stretch;
         self.settings = draft;
         self.settings.apply_to_engine(&mut self.session.engine);
-        self.splash_enabled = self.settings.show_welcome;
         if self.settings.default_stretch != old_default_stretch {
             // The new default wins again over a hand-picked display mode for future opens.
             self.state.display_mode_touched = false;
@@ -2260,6 +3256,21 @@ pub(crate) fn path_mark(value: &str, want_dir: bool) -> RichText {
     let p = std::path::Path::new(trimmed);
     let ok = if want_dir { p.is_dir() } else { p.is_file() };
     if ok { RichText::new("ok").small().color(t.log_success) } else { RichText::new("missing").small().color(t.log_error) }
+}
+
+/// The first lines of the log of `PlateSolvingDialog::onSolve`, which clears it.
+fn solve_log_head(values: &Value) -> Vec<String> {
+    let g = |k: &str| values.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    vec![
+        "Starting Solver...".to_string(),
+        format!(
+            "Parameters: RA={}, Dec={}, Radius={}, PixelScale={:.3}",
+            astrot_core::cfmt::fmt_g(g("ra")),
+            astrot_core::cfmt::fmt_g(g("dec")),
+            astrot_core::cfmt::fmt_g(g("radius")),
+            g("pixelscale")
+        ),
+    ]
 }
 
 #[cfg(test)]

@@ -43,6 +43,105 @@ use crate::state::{BrowserMode, LeftTab, RightTab, UiState, WindowKind};
 use crate::theme::PALETTE;
 use crate::widgets;
 
+/// A histogram per channel, shared with the dialogs that draw it.
+pub(crate) type Histogram = std::sync::Arc<Vec<Vec<f32>>>;
+
+/// The value of a header card as the header table shows it.
+fn card_value(value: &astrot_core::CardValue) -> String {
+    match value {
+        astrot_core::CardValue::None => String::new(),
+        astrot_core::CardValue::Logical(b) => {
+            if *b {
+                "T".into()
+            } else {
+                "F".into()
+            }
+        }
+        astrot_core::CardValue::Int(i) => i.to_string(),
+        astrot_core::CardValue::Real(r) => format!("{r}"),
+        astrot_core::CardValue::Str(s) => format!("'{s}'"),
+    }
+}
+
+/// The working copy of a Correction Brush window and its own undo and redo stacks.
+pub(crate) struct BrushWork {
+    pub(crate) image: astrot_core::Image,
+    pub(crate) undo: Vec<astrot_core::Image>,
+    pub(crate) redo: Vec<astrot_core::Image>,
+    /// Bumped at every change, for the texture of the canvas.
+    pub(crate) version: u64,
+}
+
+/// A shape of the Annotation Tool, in image pixels: a circle (centre, rim), a rectangle, an
+/// arrow or a text label (1 to 4), with its colour.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct AnnotShape {
+    pub(crate) kind: u8,
+    pub(crate) a: [f32; 2],
+    pub(crate) b: [f32; 2],
+    pub(crate) color: [u8; 3],
+    pub(crate) text: String,
+}
+
+/// The shapes the user drew on one image, with the ones Undo took away.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AnnotLayer {
+    pub(crate) shapes: Vec<AnnotShape>,
+    pub(crate) redo: Vec<AnnotShape>,
+}
+
+/// The "Text Label" prompt of the Text tool.
+#[derive(Clone, Debug)]
+pub(crate) struct TextPrompt {
+    pub(crate) doc: u64,
+    pub(crate) at: [f32; 2],
+    pub(crate) text: String,
+    pub(crate) color: [u8; 3],
+}
+
+/// An object name resolving on a worker thread: its coordinates or the error.
+pub(crate) type Lookup = std::sync::mpsc::Receiver<Result<(f64, f64), String>>;
+
+/// A tool command running on a worker thread with the engine of the session.
+pub(crate) struct ToolJob {
+    pub(crate) rx: std::sync::mpsc::Receiver<(astrot_engine::Engine, astrot_core::Result<astrot_engine::Outcome>)>,
+    pub(crate) job: crate::session::ApplyJob,
+    pub(crate) window: u64,
+    pub(crate) command: String,
+    pub(crate) title: String,
+    pub(crate) values: Value,
+    pub(crate) preview: bool,
+    pub(crate) next_ghs: Option<Value>,
+    pub(crate) started: f64,
+}
+
+impl Pending {
+    /// The view actions that do not need the engine, which run while a tool is on the worker
+    /// thread.
+    pub(crate) fn runs_during_job(&self) -> bool {
+        matches!(
+            self,
+            Pending::Ui(
+                UiAction::ZoomIn
+                    | UiAction::ZoomOut
+                    | UiAction::FitToScreen
+                    | UiAction::Zoom100
+                    | UiAction::TileGrid
+                    | UiAction::TileVertical
+                    | UiAction::TileHorizontal
+                    | UiAction::Help
+                    | UiAction::About
+            )
+        )
+    }
+}
+
+impl std::fmt::Debug for ToolJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolJob").field("command", &self.command).field("window", &self.window).finish()
+    }
+}
+
 /// Work queued while drawing and executed after the frame's widgets (no borrow conflicts, and a
 /// single place where interface events turn into commands).
 #[derive(Debug, Clone, PartialEq)]
@@ -151,10 +250,61 @@ pub struct AstroTApp {
     /// Last seen `session.log_bump`; a new log line with the "Auto-open console on log"
     /// preference on opens the console temporarily (TStar `SidebarWidget` auto-open).
     log_seen_bump: u64,
+    /// Width animations of the sidebar content areas (TStar `m_widthAnim`, 250 ms OutQuad).
+    left_anim: crate::anim::Tween,
+    right_anim: crate::anim::Tween,
+    /// Panel drawn while a sidebar slides (the last one opened, kept during the collapse).
+    left_shown: LeftTab,
+    right_shown: RightTab,
+    /// Width at the press of a sidebar resize handle, while it is dragged.
+    left_drag: Option<f32>,
+    right_drag: Option<f32>,
+    /// Screen areas of the left sidebar in the last frame (`SidebarWidget::isInteracting`).
+    left_strip_rect: Rect,
+    left_panel_rect: Rect,
+    /// Number of collapsed image views in the last frame (the Previews list).
+    collapsed_views: usize,
+    /// The Search page takes the keyboard focus when its tab opens it (`m_searchBox->setFocus`).
+    search_focus: bool,
+    /// The selected header cards (indices into the cards of `header_doc`).
+    header_selected: std::collections::BTreeSet<usize>,
+    header_doc: Option<u64>,
+    /// Windows the user resized by hand: they keep their size instead of following the content.
+    pub(crate) user_sized: std::collections::HashSet<u64>,
+    /// Content fitting passes done per window (see `fit_to_content`).
+    pub(crate) fit_passes: HashMap<u64, u8>,
+    /// The strip drag in progress: what it does and the window it started from.
+    pub(crate) strip_drag: Option<(crate::mdi::StripKind, u64)>,
+    /// The Shift + drag selection in progress: its window and its start in image pixels.
+    pub(crate) roi_drag: Option<(u64, Pos2)>,
+    /// The region drawn for a tool in selection mode: its image window and its start in pixels.
+    pub(crate) sel_drag: Option<(u64, Pos2)>,
+    /// The exclusion polygon being drawn on an image window (image pixels).
+    pub(crate) lasso: Option<(u64, Vec<Pos2>)>,
+    /// The "Rename View" dialog: the window and the name being typed.
+    pub(crate) rename: Option<(u64, String)>,
+    /// When each window appeared (its fade in) and when the close of a window began (its fade
+    /// out).
+    pub(crate) opened_at: HashMap<u64, f64>,
+    pub(crate) closing: HashMap<u64, f64>,
+    /// Tool Apply runs on a worker thread (the desktop window); the headless renderer and the
+    /// tests apply in the same frame.
+    pub background_jobs: bool,
+    /// The tool command running on the worker thread.
+    pub(crate) job: Option<ToolJob>,
+    /// Handle that lets a worker thread wake the interface when it is done.
+    pub(crate) repaint: Option<egui::Context>,
+    /// The histogram of the last document a dialog drew one for (document, revision, bins).
+    pub(crate) hist_cache: Option<(u64, u64, Histogram)>,
+    /// The last run of the dialogs that stay open after it, per window.
+    pub(crate) tool_results: HashMap<u64, crate::tstar_dialogs::ToolResult>,
+    /// Object names resolving on a worker thread, per window ("Search Simbad").
+    pub(crate) lookups: Vec<(u64, Lookup)>,
+    /// The lists of the SPCC database, read once (`None` inside: not installed).
+    pub(crate) spcc_lists: Option<Option<std::sync::Arc<astrot_engine::SpccLists>>>,
     pub mask_canvases: crate::maskcanvas::MaskCanvases,
     /// Sample canvases of the background extraction windows, one per window.
     pub sample_canvases: crate::bgcanvas::SampleCanvases,
-    pub spike_canvases: crate::spikecanvas::SpikeCanvases,
     /// Point canvases of the repair windows (spot heal, clone stamp, linear defect).
     pub defect_canvases: crate::defectcanvas::DefectCanvases,
     /// Mosaics of the Image Peeker windows.
@@ -163,6 +313,16 @@ pub struct AstroTApp {
     pub dark_masks: crate::darkmask::DarkMaskPreviews,
     /// Rendered pages of the document windows: window id, page and zoom rendered, texture.
     pub(crate) pdf_textures: HashMap<u64, (usize, (usize, u32), TextureHandle)>,
+    /// Pictures a dialog draws besides its preview (the mask of Wavescale HDR), per window.
+    pub(crate) aux_textures: HashMap<u64, ViewTex>,
+    /// The Correction Brush windows and their working copies.
+    pub(crate) brush: HashMap<u64, BrushWork>,
+    /// The shapes of the Annotation Tool, per document.
+    pub(crate) annot: HashMap<u64, AnnotLayer>,
+    /// A shape being drawn: the image window and its first point.
+    pub(crate) annot_drag: Option<(u64, [f32; 2])>,
+    /// The open "Text Label" prompt.
+    pub(crate) text_prompt: Option<TextPrompt>,
     /// Pages of the document last opened, shown by every document window.
     pub(crate) pdf_count: usize,
     /// One histogram panel per open GHS window (TStar `HistogramWidget` cache).
@@ -278,15 +438,47 @@ impl AstroTApp {
             pending: Vec::new(),
             time: 0.0,
             log_seen_bump: 0,
+            left_anim: crate::anim::Tween::new(0.0, 0.25, crate::anim::out_quad),
+            right_anim: crate::anim::Tween::new(0.0, 0.25, crate::anim::out_quad),
+            left_shown: LeftTab::Console,
+            right_shown: RightTab::Previews,
+            left_drag: None,
+            right_drag: None,
+            left_strip_rect: Rect::NOTHING,
+            left_panel_rect: Rect::NOTHING,
+            collapsed_views: 0,
+            search_focus: false,
+            header_selected: std::collections::BTreeSet::new(),
+            header_doc: None,
+            user_sized: std::collections::HashSet::new(),
+            fit_passes: HashMap::new(),
+            strip_drag: None,
+            roi_drag: None,
+            sel_drag: None,
+            lasso: None,
+            rename: None,
+            opened_at: HashMap::new(),
+            closing: HashMap::new(),
+            background_jobs: false,
+            job: None,
+            repaint: None,
+            hist_cache: None,
+            tool_results: HashMap::new(),
+            lookups: Vec::new(),
+            spcc_lists: None,
             mask_canvases: crate::maskcanvas::MaskCanvases::default(),
             sample_canvases: crate::bgcanvas::SampleCanvases::default(),
-            spike_canvases: crate::spikecanvas::SpikeCanvases::default(),
             defect_canvases: crate::defectcanvas::DefectCanvases::default(),
             peeker_panels: crate::peekerpanel::PeekerPanels::default(),
             dark_masks: crate::darkmask::DarkMaskPreviews::default(),
             ghs_panels: HashMap::new(),
             dist_plots: HashMap::new(),
             pdf_textures: HashMap::new(),
+            aux_textures: HashMap::new(),
+            brush: HashMap::new(),
+            annot: HashMap::new(),
+            annot_drag: None,
+            text_prompt: None,
             pdf_count: 0,
             frame: 0,
             widget_rects: BTreeMap::new(),
@@ -330,9 +522,12 @@ impl AstroTApp {
         // once the MainWindow exists).
         me.log_seen_bump = me.session.log_bump;
         me.settings.apply_to_engine(&mut me.session.engine);
-        // TStar `general/show_welcome`: the startup splash honours the persisted toggle.
-        me.splash_enabled = me.settings.show_welcome;
         me
+    }
+
+    /// True while the window plays the splash window (its background is transparent then).
+    pub fn splash_showing(&self) -> bool {
+        self.splash.as_ref().is_some_and(|s| matches!(s.phase(), crate::splash::Phase::Splash | crate::splash::Phase::FadeOut))
     }
 
     /// Create the app without the startup splash (used by headless renderers and tests).
@@ -379,6 +574,33 @@ impl AstroTApp {
     pub fn open_path(&mut self, path: &str) -> Result<u64, String> {
         let doc = self.session.open(std::path::Path::new(path)).map_err(|e| e.to_string())?;
         Ok(self.show_doc(doc))
+    }
+
+    /// The result of the tool running on the worker thread, once it is there: the engine comes
+    /// back to the session, the document takes the new image and the tool window finishes as
+    /// after a direct Apply.
+    fn pump_job(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.job else { return };
+        match job.rx.try_recv() {
+            Ok((engine, result)) => {
+                let Some(job) = self.job.take() else { return };
+                self.session.restore_engine(engine);
+                let elapsed = self.time - job.started;
+                let doc = job.job.doc;
+                let result = self.session.finish_apply(job.job, result);
+                if result.is_ok() {
+                    self.session.log(LogLevel::Info, format!("{} finished in {elapsed:.1} s", job.title));
+                }
+                if let Err(e) = self.tool_applied(job.window, doc, job.command, job.title, job.values, job.preview, job.next_ghs, result) {
+                    self.state.status = e;
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.job = None;
+                self.session.log(LogLevel::Error, "The tool stopped without a result.");
+            }
+        }
     }
 
     /// Shows the next image the background loader has read, at the pace of TStar's display
@@ -431,6 +653,7 @@ impl AstroTApp {
     /// Draw one frame of the whole interface.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        self.repaint = Some(ctx.clone());
         if self.icons.is_none() {
             crate::theme::apply(&ctx);
             self.icons = Some(Icons::load(&ctx));
@@ -439,35 +662,45 @@ impl AstroTApp {
         self.frame += 1;
         // TStar `MainWindow::dropEvent`: the image files dropped on the window open in the
         // background, the other files are ignored (`dragEnterEvent` refuses them).
-        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
-            i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| crate::loader::accepts(p)).collect()
-        });
+        let dropped: Vec<std::path::PathBuf> =
+            ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| crate::loader::accepts(p)).collect());
         if !dropped.is_empty() {
             self.loader.start(dropped);
         }
         self.pump_loader(&ctx);
         self.widget_rects.clear();
 
-        // --- splash lifecycle (TStar/src/main.cpp + SplashScreen::startFadeIn/Out, MainWindow::startFadeIn) ---
+        // --- the startup of TStar (`main.cpp`, `SplashScreen`, `MainWindow::startFadeIn`) ---
+        // The window starts as the splash window; once the splash has faded out it becomes the
+        // main window, maximized, which then fades in.
         if self.splash_enabled && self.splash.is_none() && self.frame == 1 {
             self.splash = Some(Splash::new(self.time));
         }
-        let mut splash_done = false;
+        let now = self.time;
         if let Some(splash) = &mut self.splash {
-            splash.update(self.time);
-            if splash.active() {
-                ctx.request_repaint();
-                ctx.request_repaint_after(std::time::Duration::from_millis(16));
-            } else if splash.is_done() {
-                splash_done = true;
+            if splash.update(now) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1280.0, 800.0)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            }
+            ctx.request_repaint();
+            match splash.phase() {
+                crate::splash::Phase::Splash | crate::splash::Phase::FadeOut => {
+                    let rect = ctx.viewport_rect();
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| splash.paint(ui, rect, now));
+                    // The main window is not shown yet.
+                    return;
+                }
+                crate::splash::Phase::MainFadeIn => {}
+                crate::splash::Phase::Done => self.splash = None,
             }
         }
-        if splash_done {
-            self.splash = None;
-        }
-        let splash_visible = self.splash.as_ref().map(|s| s.splash_opacity() > 0.01).unwrap_or(false);
 
+        self.pump_job(&ctx);
         self.shortcuts(&ctx);
+        self.rename_dialog(&ctx);
         self.startup_dialogs(&ctx);
         self.pump_updates();
         self.js_runtime_pump(&ctx);
@@ -475,15 +708,17 @@ impl AstroTApp {
         if let Some(dlg) = self.js_dialog.as_mut() {
             crate::jsconsole::draw_js_dialog(&ctx, dlg);
         }
-        // TStar SidebarWidget "Auto-open console on log": any new log line opens the console
-        // panel for two seconds unless the preference is off or a panel is already pinned.
+        // TStar SidebarWidget "Auto-open console on log": a new log line opens the console for
+        // two seconds, except while a batch of images loads (`m_isLoadingBatch`).
         let bump = self.session.log_bump;
         if bump != self.log_seen_bump {
             self.log_seen_bump = bump;
-            if self.settings.console_auto_open && self.state.left_tab.is_none() {
-                self.state.console_until = self.time + 2.0;
+            if !self.loader.busy() {
+                self.show_console_temporarily(2.0);
             }
         }
+        self.console_timer(&ctx);
+        self.track_collapsed_views();
         // The chrome is drawn at full opacity underneath the splash; the splash's dim rect and
         // card provide the perceptual fade (egui has no native window opacity; this matches
         // TStar's SplashScreen 800 ms OutQuad + MainWindow 250 ms OutQuad within the toolkit).
@@ -500,22 +735,13 @@ impl AstroTApp {
             self.left_panel_overlay(ui, mdi);
             self.right_panel_overlay(ui, mdi);
         });
-        // Splash overlay centred on the entire window (foreground, frameless, stays on top,
-        // like Qt::SplashScreen | FramelessWindowHint | WindowStaysOnTopHint). Painted after
-        // all panels so it covers toolbars and status bar as well.
-        if splash_visible {
-            let viewport = ctx.viewport_rect();
-            egui::Area::new(egui::Id::unique("splash_overlay"))
-                .order(egui::Order::Foreground)
-                .interactable(true)
-                .fixed_pos(Pos2::ZERO)
-                .show(&ctx, |ui| {
-                    ui.set_clip_rect(viewport);
-                    let _r = ui.allocate_rect(viewport, egui::Sense::click_and_drag());
-                    if let Some(splash) = &mut self.splash {
-                        splash.paint(ui);
-                    }
-                });
+        // `MainWindow::startFadeIn`: the main window comes up from black over 250 ms (OutQuad).
+        if let Some(splash) = &self.splash {
+            let veil = 1.0 - splash.main_opacity(now);
+            if veil > 0.0 {
+                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("main_fade_in")));
+                painter.rect_filled(ctx.viewport_rect(), CornerRadius::ZERO, Color32::from_black_alpha((veil * 255.0) as u8));
+            }
         }
         self.run_pending();
         if let Some(image) = self.pending_clipboard_image.take() {
@@ -802,7 +1028,7 @@ impl AstroTApp {
 
     /// TStar `VerticalButton`: the left sidebar rotates its text by -90 degrees (reads bottom to
     /// top), the right sidebar by +90 degrees (reads top to bottom).
-    fn vertical_tab(&mut self, ui: &mut egui::Ui, label: &str, size: Vec2, checked: bool, clockwise: bool) -> bool {
+    fn vertical_tab(&mut self, ui: &mut egui::Ui, label: &str, tip: &str, size: Vec2, checked: bool, clockwise: bool) -> bool {
         let t = PALETTE;
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         self.note_rect(&format!("tab.{label}"), rect);
@@ -814,7 +1040,7 @@ impl AstroTApp {
         }
         let color = if checked { Color32::WHITE } else { t.tab_text };
         widgets::vertical_text(p, rect, label, FontId::proportional(13.0), color, clockwise);
-        resp.on_hover_text(label).clicked()
+        resp.on_hover_text(tip).clicked()
     }
 
     fn left_strip(&mut self, ui: &mut egui::Ui) {
@@ -826,6 +1052,7 @@ impl AstroTApp {
             .frame(egui::Frame::NONE.fill(t.strip_bg).inner_margin(egui::Margin::symmetric(2, 5)))
             .show(ui, |ui| {
                 let r = ui.max_rect();
+                self.left_strip_rect = r.expand2(Vec2::new(2.0, 5.0));
                 ui.painter().line_segment(
                     [Pos2::new(r.max.x + 1.5, r.min.y - 5.0), Pos2::new(r.max.x + 1.5, r.max.y + 5.0)],
                     Stroke::new(1.0, t.strip_border),
@@ -834,14 +1061,14 @@ impl AstroTApp {
                     // TStar SidebarWidget: margins (2, 5, 2, 5), spacing 5, tabs then a stretch
                     // then the bottom actions.
                     ui.spacing_mut().item_spacing.y = 5.0;
-                    let console_temp = self.time < self.state.console_until;
                     for (tab, label) in [(LeftTab::Console, "Console"), (LeftTab::Header, "Header"), (LeftTab::History, "History")] {
-                        let checked =
-                            self.state.left_tab == Some(tab) || (console_temp && tab == LeftTab::Console && self.state.left_tab.is_none());
+                        let checked = self.state.left_tab == Some(tab);
                         let shown = self.tr(label);
-                        if self.vertical_tab(ui, shown, Vec2::new(32.0, 120.0), checked, false) {
-                            self.state.left_tab = if self.state.left_tab == Some(tab) { None } else { Some(tab) };
-                            self.state.console_until = 0.0;
+                        if self.vertical_tab(ui, shown, shown, Vec2::new(32.0, 120.0), checked, false) {
+                            // `onTabClicked`: the active tab collapses the sidebar, another tab
+                            // switches the panel (and expands a collapsed sidebar).
+                            self.state.left_tab = if checked { None } else { Some(tab) };
+                            self.state.console_temp = false;
                         }
                     }
                     let bottom_h = 4.0 * 32.0 + 3.0 * 5.0;
@@ -858,195 +1085,431 @@ impl AstroTApp {
             .exact_size(t.right_strip_width)
             .resizable(false)
             .show_separator_line(false)
-            .frame(egui::Frame::NONE.fill(t.strip_bg).inner_margin(egui::Margin::symmetric(1, 6)))
+            .frame(egui::Frame::NONE.fill(t.strip_bg).inner_margin(egui::Margin::symmetric(1, 5)))
             .show(ui, |ui| {
                 let r = ui.max_rect();
                 ui.painter().line_segment(
-                    [Pos2::new(r.min.x - 1.5, r.min.y - 6.0), Pos2::new(r.min.x - 1.5, r.max.y + 6.0)],
+                    [Pos2::new(r.min.x - 1.5, r.min.y - 5.0), Pos2::new(r.min.x - 1.5, r.max.y + 5.0)],
                     Stroke::new(1.0, t.strip_border),
                 );
                 ui.vertical_centered(|ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    for (tab, label) in [
-                        (RightTab::Previews, "Previews"),
-                        (RightTab::Search, "Search"),
-                        (RightTab::Stats, "Stats"),
-                        (RightTab::Script, "Script"),
+                    // TStar RightSidebarWidget: margins (2, 5, 2, 5), spacing 5, 30x100 tabs. The
+                    // Script tab, hidden in TStar, is the JavaScript console of AstroT.
+                    ui.spacing_mut().item_spacing.y = 5.0;
+                    for (tab, label, tip) in [
+                        (RightTab::Previews, "Previews", "Collapsed Views"),
+                        (RightTab::Search, "Search", "Search Functions"),
+                        (RightTab::Stats, "Stats", "Image Statistics"),
+                        (RightTab::Script, "Script", "JavaScript Console"),
                     ] {
-                        let shown = self.tr(label);
-                        if self.vertical_tab(ui, shown, Vec2::new(30.0, 100.0), self.state.right_tab == Some(tab), true) {
-                            self.state.right_tab = if self.state.right_tab == Some(tab) { None } else { Some(tab) };
+                        let (shown, tip) = (self.tr(label), self.tr(tip));
+                        let checked = self.state.right_tab == Some(tab);
+                        if self.vertical_tab(ui, shown, tip, Vec2::new(30.0, 100.0), checked, true) {
+                            self.state.right_tab = if checked { None } else { Some(tab) };
+                            self.search_focus = !checked && tab == RightTab::Search;
                         }
                     }
                 });
             });
     }
 
-    fn panel_frame(&mut self, ui: &mut egui::Ui, rect: Rect, title: &str, add: impl FnOnce(&mut Self, &mut egui::Ui)) {
-        let t = PALETTE;
+    /// TStar `MainWindow::showConsoleTemporarily`: opens the console and collapses it again after
+    /// `seconds`, unless "Auto-open console on log" is off. A panel the user opened stays.
+    pub(crate) fn show_console_temporarily(&mut self, seconds: f64) {
+        if !self.settings.console_auto_open {
+            return;
+        }
+        if self.state.left_tab.is_some() && !self.state.console_temp {
+            return;
+        }
+        self.state.left_tab = Some(LeftTab::Console);
+        self.state.console_temp = true;
+        self.state.console_until = self.time + seconds;
+    }
+
+    /// TStar `m_tempConsoleTimer`: on timeout the temporary console collapses, or waits another
+    /// period while the pointer is over the sidebar (`SidebarWidget::isInteracting`).
+    fn console_timer(&mut self, ctx: &egui::Context) {
+        if !self.state.console_temp {
+            return;
+        }
+        if self.state.left_tab != Some(LeftTab::Console) {
+            self.state.console_temp = false;
+            return;
+        }
+        let left = self.time - self.state.console_until;
+        if left < 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(-left));
+            return;
+        }
+        let over =
+            ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| self.left_strip_rect.contains(p) || self.left_panel_rect.contains(p));
+        if over {
+            self.state.console_until = self.time + 2.0;
+            ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        } else {
+            self.state.left_tab = None;
+            self.state.console_temp = false;
+        }
+    }
+
+    /// The content area of a sidebar: TStar's `rgba(0, 0, 0, 128)` over the MDI area, the panel
+    /// laid out at its full width in `content` and clipped to the animated `visible` part.
+    fn sidebar_content(&mut self, ui: &mut egui::Ui, visible: Rect, content: Rect, id: &str, add: impl FnOnce(&mut Self, &mut egui::Ui)) {
         // Swallow pointer input over the panel so windows underneath do not react.
-        ui.interact(rect, egui::Id::unique(("panel", title)), Sense::click_and_drag());
-        // TStar SidebarWidget content: "background-color: rgba(0, 0, 0, 128)" over the MDI area.
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, t.panel_bg);
-        let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 26.0));
-        ui.painter().rect_filled(header, CornerRadius::ZERO, t.panel_header_bg);
-        ui.painter().line_segment([header.left_bottom(), header.right_bottom()], Stroke::new(1.0, t.strip_border));
-        ui.painter().text(
-            header.left_center() + Vec2::new(8.0, 0.0),
-            Align2::LEFT_CENTER,
-            title,
-            FontId::proportional(12.0),
-            t.panel_header_text,
-        );
-        let body = Rect::from_min_max(Pos2::new(rect.min.x + 6.0, header.max.y + 4.0), Pos2::new(rect.max.x - 6.0, rect.max.y - 4.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-            ui.set_clip_rect(body);
+        ui.interact(visible, egui::Id::unique(("sidebar", id)), Sense::click_and_drag());
+        ui.painter().rect_filled(visible, CornerRadius::ZERO, PALETTE.panel_bg);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(content).id_salt(("sidebar_content", id)), |ui| {
+            ui.set_clip_rect(visible.intersect(ui.clip_rect()));
             add(self, ui);
         });
     }
 
-    fn left_panel_overlay(&mut self, ui: &mut egui::Ui, mdi: Rect) {
-        let console_temp = self.time < self.state.console_until && self.state.left_tab.is_none();
-        let tab = if console_temp { Some(LeftTab::Console) } else { self.state.left_tab };
-        let Some(tab) = tab else { return };
-        if console_temp {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+    /// The 26 px bar at the top of a sidebar panel (`#202020`, bottom border `#1a1a1a`, margins
+    /// 8 px) holding its checkbox or search box; the rest of the panel goes below it.
+    fn panel_top_bar(&mut self, ui: &mut egui::Ui, add: impl FnOnce(&mut Self, &mut egui::Ui)) {
+        let t = PALETTE;
+        let full = ui.max_rect();
+        let bar = Rect::from_min_size(full.min, Vec2::new(full.width(), 26.0));
+        ui.painter().rect_filled(bar, CornerRadius::ZERO, t.panel_header_bg);
+        ui.painter().line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0, t.strip_border));
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(bar.shrink2(Vec2::new(8.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| add(self, ui),
+        );
+        ui.advance_cursor_after_rect(bar);
+    }
+
+    /// A drag handle of a sidebar (TStar `ResizeHandle`: 5 px, size-hor cursor, `#444` on hover).
+    /// Returns the horizontal movement since the press while it is dragged.
+    fn sidebar_handle(&mut self, ui: &mut egui::Ui, rect: Rect, id: &str) -> Option<f32> {
+        let resp = ui.interact(rect, egui::Id::unique(("sidebar_handle", id)), Sense::drag());
+        self.note_rect(&format!("{id}.handle"), rect);
+        if resp.hovered() || resp.dragged() {
+            ui.painter().rect_filled(rect, CornerRadius::ZERO, PALETTE.tab_hover);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
-        let w = self.state.left_width.clamp(100.0, 800.0).min(mdi.width() - 40.0);
-        let rect = Rect::from_min_size(mdi.min, Vec2::new(w, mdi.height()));
-        self.note_rect("panel.left", rect);
-        let title = match tab {
-            LeftTab::Console => self.tr("Console"),
-            LeftTab::Header => self.tr("FITS Header"),
-            LeftTab::History => self.tr("History"),
-        };
-        self.panel_frame(ui, rect, title, |app, ui| match tab {
+        if !resp.dragged() {
+            return None;
+        }
+        ui.input(|i| match (i.pointer.interact_pos(), i.pointer.press_origin()) {
+            (Some(p), Some(o)) => Some(p.x - o.x),
+            _ => None,
+        })
+    }
+
+    fn left_panel_overlay(&mut self, ui: &mut egui::Ui, mdi: Rect) {
+        if let Some(tab) = self.state.left_tab {
+            self.left_shown = tab;
+        }
+        let full = self.state.left_width.clamp(100.0, 800.0).min((mdi.width() - 40.0).max(0.0));
+        let target = if self.state.left_tab.is_some() { full } else { 0.0 };
+        if self.left_drag.is_some() {
+            self.left_anim.set(target);
+        } else {
+            self.left_anim.animate_to(target, self.time);
+        }
+        if self.left_anim.running(self.time) {
+            ui.ctx().request_repaint();
+        }
+        let w = self.left_anim.value(self.time).clamp(0.0, full.max(0.0));
+        if w < 0.5 {
+            self.left_panel_rect = Rect::NOTHING;
+            return;
+        }
+        let visible = Rect::from_min_size(mdi.min, Vec2::new(w, mdi.height()));
+        let content = Rect::from_min_size(mdi.min, Vec2::new(full, mdi.height()));
+        self.left_panel_rect = visible.expand2(Vec2::new(5.0, 0.0));
+        self.note_rect("panel.left", visible);
+        let tab = self.left_shown;
+        self.sidebar_content(ui, visible, content, "left", |app, ui| match tab {
             LeftTab::Console => app.console_panel(ui),
             LeftTab::Header => app.header_panel(ui),
             LeftTab::History => app.history_panel(ui),
         });
+        // `SidebarWidget::setExpandedWidth` from the drag: 100..800 px, applied at once.
+        let handle = Rect::from_min_size(Pos2::new(visible.max.x, mdi.min.y), Vec2::new(5.0, mdi.height()));
+        match self.sidebar_handle(ui, handle, "panel.left") {
+            Some(dx) => {
+                let start = *self.left_drag.get_or_insert(self.state.left_width);
+                self.state.left_width = (start + dx).clamp(100.0, 800.0);
+            }
+            None => self.left_drag = None,
+        }
+    }
+
+    /// Width factor of a right sidebar page (TStar `switchToTab`: Search and Stats 1.5, Script 3).
+    fn right_factor(tab: RightTab) -> f32 {
+        match tab {
+            RightTab::Previews => 1.0,
+            RightTab::Search | RightTab::Stats => 1.5,
+            RightTab::Script => 3.0,
+        }
     }
 
     fn right_panel_overlay(&mut self, ui: &mut egui::Ui, mdi: Rect) {
-        let Some(tab) = self.state.right_tab else { return };
-        let w = self.state.right_width.clamp(160.0, 600.0).min(mdi.width() - 40.0);
-        let rect = Rect::from_min_size(Pos2::new(mdi.max.x - w, mdi.min.y), Vec2::new(w, mdi.height()));
-        self.note_rect("panel.right", rect);
-        let title = match tab {
-            RightTab::Previews => self.tr("Collapsed Views"),
-            RightTab::Search => self.tr("Search Functions"),
-            RightTab::Stats => self.tr("Image Statistics"),
-            RightTab::Script => self.tr("Command Console"),
-        };
-        self.panel_frame(ui, rect, title, |app, ui| match tab {
+        if let Some(tab) = self.state.right_tab {
+            self.right_shown = tab;
+        }
+        let tab = self.right_shown;
+        let full = (self.state.right_width * Self::right_factor(tab)).min((mdi.width() - 40.0).max(0.0));
+        let target = if self.state.right_tab.is_some() { full } else { 0.0 };
+        if self.right_drag.is_some() {
+            self.right_anim.set(target);
+        } else {
+            self.right_anim.animate_to(target, self.time);
+        }
+        if self.right_anim.running(self.time) {
+            ui.ctx().request_repaint();
+        }
+        let w = self.right_anim.value(self.time).max(0.0);
+        if w < 0.5 {
+            return;
+        }
+        let visible = Rect::from_min_max(Pos2::new(mdi.max.x - w, mdi.min.y), mdi.max);
+        let content = Rect::from_min_size(visible.min, Vec2::new(full.max(w), mdi.height()));
+        self.note_rect("panel.right", visible);
+        self.sidebar_content(ui, visible, content, "right", |app, ui| match tab {
             RightTab::Previews => app.previews_panel(ui),
             RightTab::Search => app.search_panel(ui),
             RightTab::Stats => app.stats_panel(ui),
             RightTab::Script => app.script_panel(ui),
         });
+        let handle = Rect::from_min_size(Pos2::new(visible.min.x - 5.0, mdi.min.y), Vec2::new(5.0, mdi.height()));
+        match self.sidebar_handle(ui, handle, "panel.right") {
+            Some(dx) => {
+                let factor = Self::right_factor(tab);
+                let start = *self.right_drag.get_or_insert(self.state.right_width);
+                self.state.right_width = ((start * factor - dx) / factor).clamp(100.0, 800.0);
+            }
+            None => self.right_drag = None,
+        }
+    }
+
+    /// TStar's right sidebar lists the collapsed (shaded) views: it opens on Previews when the
+    /// first one is collapsed and closes again when the list empties (`addThumbnail`,
+    /// `removeThumbnail`).
+    fn track_collapsed_views(&mut self) {
+        let n = self.state.windows.iter().filter(|w| w.shaded && matches!(w.kind, WindowKind::Image { .. })).count();
+        if n != self.collapsed_views {
+            if n > self.collapsed_views && n == 1 && self.state.right_tab.is_none() {
+                self.state.right_tab = Some(RightTab::Previews);
+            }
+            if n == 0 && self.state.right_tab == Some(RightTab::Previews) {
+                self.state.right_tab = None;
+            }
+            self.collapsed_views = n;
+        }
     }
 
     fn console_panel(&mut self, ui: &mut egui::Ui) {
         let t = PALETTE;
         // TStar SidebarWidget top bar of the Console panel: the "Auto-open console on log"
         // checkbox (persisted in QSettings `Console/autoOpen`, default on).
-        let mut auto_open = self.settings.console_auto_open;
-        if ui.checkbox(&mut auto_open, self.tr("Auto-open console on log")).changed() {
-            self.settings.console_auto_open = auto_open;
-            self.settings_persist = true;
-        }
-        ui.separator();
-        egui::ScrollArea::vertical()
-            .id_salt("console.lines")
-            .stick_to_bottom(true)
-            .auto_shrink([false, false])
-            .max_height(ui.available_height() - 50.0)
-            .show(ui, |ui| {
-                for line in &self.session.log {
-                    let c = match line.level {
-                        LogLevel::Info => t.console_text,
-                        LogLevel::Success => t.log_success,
-                        LogLevel::Warning => t.log_warning,
-                        LogLevel::Error => t.log_error,
-                        LogLevel::Action => t.log_action,
-                    };
-                    ui.label(egui::RichText::new(&line.text).font(FontId::monospace(12.0)).color(c));
-                }
-            });
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(self.tr("Clear")).clicked() {
-                    self.pending.push(Pending::ClearConsole);
-                }
-                // Save the whole console text to a file.
-                if ui.button(self.tr("Save Log...")).clicked() {
-                    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-                    let text: String = self.session.log.iter().map(|l| format!("[{:?}] {}\n", l.level, l.text)).collect();
-                    let path = self.session.engine.cwd.join(format!("AstrotLog-{stamp}.txt"));
-                    match std::fs::write(&path, text) {
-                        Ok(()) => self.session.log(LogLevel::Success, format!("Log saved to {}", path.display())),
-                        Err(e) => self.session.log(LogLevel::Error, format!("Could not save the log: {e}")),
+        self.panel_top_bar(ui, |app, ui| {
+            let mut auto_open = app.settings.console_auto_open;
+            let text = egui::RichText::new(app.tr("Auto-open console on log")).size(11.0).color(t.status_text);
+            if ui.checkbox(&mut auto_open, text).changed() {
+                app.settings.console_auto_open = auto_open;
+                app.settings_persist = true;
+            }
+        });
+        // The read-only QTextEdit: `[HH:mm:ss]` in grey, the message in the colour of its level,
+        // Consolas, a 150 px bottom margin so the last line can be scrolled up.
+        let body = ui.available_rect_before_wrap().shrink2(Vec2::new(4.0, 0.0));
+        let resp = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                egui::ScrollArea::vertical().id_salt("console.lines").stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    for line in &self.session.log {
+                        let c = match line.level {
+                            LogLevel::Info => t.log_info,
+                            LogLevel::Success => t.log_success,
+                            LogLevel::Warning => t.log_warning,
+                            LogLevel::Error => t.log_error,
+                            LogLevel::Action => t.log_action,
+                        };
+                        let font = FontId::monospace(12.0);
+                        let mut job = egui::text::LayoutJob::default();
+                        job.wrap.max_width = ui.available_width();
+                        job.append(&format!("[{}] ", line.stamp), 0.0, egui::TextFormat::simple(font.clone(), Color32::GRAY));
+                        job.append(&line.text, 0.0, egui::TextFormat::simple(font, c));
+                        ui.label(job);
                     }
-                }
-            });
+                    ui.add_space(150.0);
+                });
+            })
+            .response;
+        // The QTextEdit context menu: copy the text, clear the console.
+        resp.interact(Sense::click()).context_menu(|ui| {
+            if ui.button(self.tr("Copy")).clicked() {
+                let text: String = self.session.log.iter().map(|l| format!("[{}] {}\n", l.stamp, l.text)).collect();
+                ui.ctx().copy_text(text);
+                ui.close();
+            }
+            if ui.button(self.tr("Clear")).clicked() {
+                self.pending.push(Pending::ClearConsole);
+                ui.close();
+            }
         });
     }
 
+    /// TStar `HeaderPanel` (left sidebar): margins 5, the "Filter FITS keys..." box that keeps
+    /// the cards whose key, value or comment contains the text, and the read-only Key / Value /
+    /// Comment table with alternating rows and whole-row selection (`#0055aa`). "Copy Selected" in
+    /// the context menu and Ctrl+C copy the selected cards as `KEY = value / comment` lines.
     fn header_panel(&mut self, ui: &mut egui::Ui) {
         let t = PALETTE;
-        // TStar HeaderViewerDialog: the search box narrows the table to the cards whose key
-        // contains the text. The text is taken out of the state for the duration of the widget so
-        // that the document can be borrowed for the table below.
-        let mut filter = std::mem::take(&mut self.header_filter);
-        ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Filter keys...").desired_width(f32::INFINITY));
-        self.header_filter = filter;
-        ui.separator();
-        let needle = self.header_filter.trim().to_lowercase();
-        let Some(doc) = self.state.active_doc().and_then(|d| self.session.doc(d)) else {
-            ui.label(egui::RichText::new("No image selected.").color(t.status_text));
-            return;
-        };
-        let img = &doc.image;
-        ui.label(
-            egui::RichText::new(format!("{}  {} x {} x {}", doc.title, img.width(), img.height(), img.channels())).color(t.title_text),
-        );
-        let mut shown = 0usize;
-        egui::ScrollArea::vertical().id_salt("header.body").auto_shrink([false, false]).show(ui, |ui| {
-            egui::Grid::new("fits_cards").num_columns(2).striped(true).spacing(Vec2::new(10.0, 2.0)).show(ui, |ui| {
-                for card in &img.meta.cards {
-                    if !needle.is_empty() && !card.key.to_lowercase().contains(&needle) {
-                        continue;
+        let body = ui.available_rect_before_wrap().shrink(5.0);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            ui.spacing_mut().item_spacing.y = 5.0;
+            let mut filter = std::mem::take(&mut self.header_filter);
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut filter)
+                    .hint_text(self.tr("Filter FITS keys..."))
+                    .background_color(Color32::from_rgb(0x33, 0x33, 0x33))
+                    .text_color(Color32::WHITE)
+                    .margin(egui::Margin::same(4))
+                    .desired_width(f32::INFINITY),
+            );
+            if r.changed() {
+                self.header_selected.clear();
+            }
+            self.header_filter = filter;
+            let needle = self.header_filter.trim().to_lowercase();
+            let doc = self.state.active_doc();
+            if doc != self.header_doc {
+                self.header_doc = doc;
+                self.header_selected.clear();
+            }
+            let rows: Vec<(usize, String, String, String)> = doc
+                .and_then(|d| self.session.doc(d))
+                .map(|d| {
+                    d.image
+                        .meta
+                        .cards
+                        .iter()
+                        .enumerate()
+                        .map(|(i, card)| (i, card.key.clone(), card_value(&card.value), card.comment.clone()))
+                        .filter(|(_, k, v, c)| {
+                            needle.is_empty()
+                                || k.to_lowercase().contains(&needle)
+                                || v.to_lowercase().contains(&needle)
+                                || c.to_lowercase().contains(&needle)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let copy = |rows: &[(usize, String, String, String)], selected: &std::collections::BTreeSet<usize>| -> String {
+                rows.iter()
+                    .filter(|(i, ..)| selected.contains(i))
+                    .map(|(_, k, v, c)| if c.is_empty() { format!("{k} = {v}\n") } else { format!("{k} = {v} / {c}\n") })
+                    .collect()
+            };
+            let frame =
+                egui::Frame::NONE.fill(Color32::from_rgb(0x22, 0x22, 0x22)).stroke(Stroke::new(1.0, Color32::from_rgb(0x44, 0x44, 0x44)));
+            let table = frame
+                .show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    let font = FontId::proportional(11.0);
+                    let key_w = rows
+                        .iter()
+                        .map(|(_, k, ..)| ui.painter().layout_no_wrap(k.clone(), font.clone(), Color32::WHITE).size().x)
+                        .fold(40.0f32, f32::max)
+                        + 8.0;
+                    let rest = ((ui.available_width() - key_w) / 2.0).max(40.0);
+                    let widths = [key_w, rest, rest];
+                    // Header row (`#333`, `#eee`, padding 4, border `#444`).
+                    let (hr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
+                    let mut x = hr.min.x;
+                    for (k, label) in [self.tr("Key"), self.tr("Value"), self.tr("Comment")].into_iter().enumerate() {
+                        let cell = Rect::from_min_size(Pos2::new(x, hr.min.y), Vec2::new(widths[k], hr.height()));
+                        ui.painter().rect_filled(cell, CornerRadius::ZERO, Color32::from_rgb(0x33, 0x33, 0x33));
+                        ui.painter().rect_stroke(
+                            cell,
+                            CornerRadius::ZERO,
+                            Stroke::new(1.0, Color32::from_rgb(0x44, 0x44, 0x44)),
+                            egui::StrokeKind::Inside,
+                        );
+                        ui.painter().text(
+                            cell.left_center() + Vec2::new(4.0, 0.0),
+                            Align2::LEFT_CENTER,
+                            label,
+                            font.clone(),
+                            Color32::from_rgb(0xee, 0xee, 0xee),
+                        );
+                        x += widths[k];
                     }
-                    shown += 1;
-                    ui.label(egui::RichText::new(&card.key).font(FontId::monospace(11.0)).color(t.log_action));
-                    let v = match &card.value {
-                        astrot_core::CardValue::None => String::new(),
-                        astrot_core::CardValue::Logical(b) => {
-                            if *b {
-                                "T".into()
+                    let (shift, command) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+                    egui::ScrollArea::vertical().id_salt("header.body").auto_shrink([false, false]).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for (n, (i, k, v, c)) in rows.iter().enumerate() {
+                            // Word-wrapped cells, the row as tall as its tallest cell.
+                            let galleys: Vec<_> = [k, v, c]
+                                .iter()
+                                .enumerate()
+                                .map(|(col, s)| {
+                                    ui.painter().layout((*s).clone(), font.clone(), Color32::from_rgb(0xdd, 0xdd, 0xdd), widths[col] - 8.0)
+                                })
+                                .collect();
+                            let h = galleys.iter().map(|g| g.size().y).fold(0.0, f32::max) + 8.0;
+                            let (row, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::click());
+                            let selected = self.header_selected.contains(i);
+                            let bg = if selected {
+                                t.tab_checked
+                            } else if n % 2 == 1 {
+                                Color32::from_rgb(0x2a, 0x2a, 0x2a)
                             } else {
-                                "F".into()
+                                Color32::from_rgb(0x22, 0x22, 0x22)
+                            };
+                            ui.painter().rect_filled(row, CornerRadius::ZERO, bg);
+                            let mut x = row.min.x;
+                            for (col, g) in galleys.into_iter().enumerate() {
+                                let cell = Rect::from_min_size(Pos2::new(x, row.min.y), Vec2::new(widths[col], h));
+                                ui.painter().rect_stroke(
+                                    cell,
+                                    CornerRadius::ZERO,
+                                    Stroke::new(1.0, Color32::from_rgb(0x44, 0x44, 0x44)),
+                                    egui::StrokeKind::Inside,
+                                );
+                                ui.painter().galley(cell.min + Vec2::new(4.0, 4.0), g, Color32::from_rgb(0xdd, 0xdd, 0xdd));
+                                x += widths[col];
+                            }
+                            if resp.clicked() || resp.secondary_clicked() && !selected {
+                                if command {
+                                    if !self.header_selected.remove(i) {
+                                        self.header_selected.insert(*i);
+                                    }
+                                } else if shift && let Some(&anchor) = self.header_selected.iter().next() {
+                                    let (a, b) = (anchor.min(*i), anchor.max(*i));
+                                    self.header_selected.extend(rows.iter().map(|r| r.0).filter(|j| (a..=b).contains(j)));
+                                } else {
+                                    self.header_selected.clear();
+                                    self.header_selected.insert(*i);
+                                }
                             }
                         }
-                        astrot_core::CardValue::Int(i) => i.to_string(),
-                        astrot_core::CardValue::Real(r) => format!("{r}"),
-                        astrot_core::CardValue::Str(s) => format!("'{s}'"),
-                    };
-                    let text = if card.comment.is_empty() { v } else { format!("{v}  / {}", card.comment) };
-                    ui.label(egui::RichText::new(text).font(FontId::monospace(11.0)).color(t.console_text));
-                    ui.end_row();
+                    });
+                })
+                .response;
+            let text = copy(&rows, &self.header_selected);
+            table.interact(Sense::click()).context_menu(|ui| {
+                if ui.button(self.tr("Copy Selected")).clicked() {
+                    if !text.is_empty() {
+                        ui.ctx().copy_text(text.clone());
+                    }
+                    ui.close();
                 }
             });
+            let hovered = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| body.contains(p));
+            // Ctrl+C reaches the window as the Copy event of the system (or as the key itself).
+            let copy_pressed = ui.input_mut(|i| {
+                i.events.iter().any(|e| matches!(e, egui::Event::Copy)) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::C)
+            });
+            if hovered && !text.is_empty() && copy_pressed {
+                ui.ctx().copy_text(text);
+            }
         });
-        if shown == 0 {
-            let msg = if needle.is_empty() {
-                "The frame carries no header card.".to_string()
-            } else {
-                format!("No header card contains `{needle}`.")
-            };
-            ui.label(egui::RichText::new(msg).color(t.status_text));
-        }
     }
 
     /// TStar `HistoryPanel` (left sidebar): a plain list with alternating row colors; the
@@ -1094,75 +1557,109 @@ impl AstroTApp {
         });
     }
 
+    /// TStar `RightSidebarWidget` Previews page: the "Hide minimized views" top bar (persisted
+    /// in QSettings `RightSidebar/hideMinimizedViews`; checked, the collapsed sub-windows also
+    /// leave the MDI area) and one `ThumbnailItem` per collapsed view in creation order: a
+    /// 160x120 thumbnail with a black 1 px border, the elided title (10 px, `#ccc`) below it,
+    /// `#333` rounded hover, a click restores and activates the view.
     fn previews_panel(&mut self, ui: &mut egui::Ui) {
         let t = PALETTE;
-        // TStar RightSidebarWidget Previews top bar: the "Hide minimized views" checkbox
-        // (persisted in QSettings `RightSidebar/hideMinimizedViews`); when checked the shaded
-        // sub-windows are hidden from the MDI area (MainWindow.cpp `hideMinimizedViewsToggled`)
-        // and from this list.
-        let mut hide_min = self.settings.hide_minimized_views;
-        if ui.checkbox(&mut hide_min, self.tr("Hide minimized views")).changed() {
-            self.settings.hide_minimized_views = hide_min;
-            self.settings_persist = true;
-        }
-        ui.separator();
-        let wins: Vec<(u64, String, bool)> = self
+        self.panel_top_bar(ui, |app, ui| {
+            let mut hide_min = app.settings.hide_minimized_views;
+            let text = egui::RichText::new(app.tr("Hide minimized views")).size(11.0).color(t.status_text);
+            if ui.checkbox(&mut hide_min, text).changed() {
+                app.settings.hide_minimized_views = hide_min;
+                app.settings_persist = true;
+            }
+        });
+        let wins: Vec<(u64, String)> = self
             .state
             .windows
             .iter()
-            .filter(|w| matches!(w.kind, WindowKind::Image { .. }) && !(hide_min && w.shaded))
-            .map(|w| (w.id, w.title.clone(), w.shaded))
+            .filter(|w| w.shaded && matches!(w.kind, WindowKind::Image { .. }))
+            .map(|w| (w.id, w.title.clone()))
             .collect();
-        if wins.is_empty() {
-            ui.label(egui::RichText::new("No open views.").color(t.status_text));
-            return;
-        }
+        let mut wins = wins;
+        wins.sort_by_key(|(id, _)| *id);
         egui::ScrollArea::vertical().id_salt("previews.list").auto_shrink([false, false]).show(ui, |ui| {
-            for (id, title, _shaded) in wins {
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 118.0), Sense::click());
-                ui.painter().rect_filled(rect, CornerRadius::same(3), t.tool_btn_bg);
-                let thumb = Rect::from_min_max(rect.min + Vec2::new(4.0, 4.0), Pos2::new(rect.max.x - 4.0, rect.max.y - 22.0));
+            ui.add_space(8.0);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            for (id, title) in wins {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0 + 120.0 + 3.0 + 18.0 + 4.0), Sense::click());
+                self.note_rect(&format!("previews.{id}"), rect);
+                if resp.hovered() {
+                    ui.painter().rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(0x33, 0x33, 0x33));
+                }
+                let thumb = Rect::from_min_size(rect.min + Vec2::new(4.0, 4.0), Vec2::new(rect.width() - 8.0, 120.0));
                 if let Some(vt) = self.textures.get(&id) {
                     let [iw, ih] = vt.image_size;
-                    let s = (thumb.width() / iw as f32).min(thumb.height() / ih as f32);
+                    let s = (160.0 / iw as f32).min(120.0 / ih as f32);
                     let r = Rect::from_center_size(thumb.center(), Vec2::new(iw as f32 * s, ih as f32 * s));
                     ui.painter().image(vt.tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 }
-                ui.painter().text(
-                    Pos2::new(rect.center().x, rect.max.y - 11.0),
-                    Align2::CENTER_CENTER,
-                    &title,
-                    FontId::proportional(10.0),
-                    t.tab_text,
-                );
-                if resp.clicked() {
-                    self.state.activate(id);
+                ui.painter().rect_stroke(thumb, CornerRadius::ZERO, Stroke::new(1.0, Color32::BLACK), egui::StrokeKind::Inside);
+                let label = Rect::from_min_size(Pos2::new(rect.min.x + 4.0, thumb.max.y + 3.0), Vec2::new(rect.width() - 8.0, 18.0));
+                let elided = widgets::elide(ui.painter(), &title, FontId::proportional(10.0), 160.0 - 4.0);
+                ui.painter().text(label.center(), Align2::CENTER_CENTER, elided, FontId::proportional(10.0), t.tab_text);
+                if resp.on_hover_text(&title).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     if let Some(w) = self.state.window_mut(id) {
                         w.shaded = false;
                     }
+                    self.state.activate(id);
                 }
             }
+            ui.add_space(8.0);
         });
     }
 
+    /// TStar `RightSidebarWidget` Search page: the search box in the top bar (`#333`, border
+    /// `#555`, 11 px, "Search functions...") and every menu action sorted alphabetically, one flat
+    /// left-aligned button per row (padding 6/10, `#ccc`, `#3a3a3a` bottom line, `#444` hover).
     fn search_panel(&mut self, ui: &mut egui::Ui) {
         let t = PALETTE;
-        let r = ui.add(egui::TextEdit::singleline(&mut self.state.search).hint_text("Search functions...").desired_width(f32::INFINITY));
-        self.note_rect("search.input", r.rect);
-        let q = self.state.search.to_ascii_lowercase();
+        self.panel_top_bar(ui, |app, ui| {
+            let hint = app.tr("Search functions...").to_string();
+            let edit = egui::TextEdit::singleline(&mut app.state.search)
+                .hint_text(hint)
+                .font(FontId::proportional(11.0))
+                .background_color(Color32::from_rgb(0x33, 0x33, 0x33))
+                .desired_width(f32::INFINITY);
+            let r = ui.add(edit);
+            app.note_rect("search.input", r.rect);
+            if app.search_focus {
+                r.request_focus();
+                app.search_focus = false;
+            }
+        });
+        let q = self.state.search.trim().to_lowercase();
+        let mut items: Vec<(&'static str, &'static menus::MenuItem)> = menus::MENU
+            .iter()
+            .filter(|item| item.action != Action::Missing)
+            .map(|item| (menus::leaf(item.path), item))
+            .filter(|(label, _)| q.is_empty() || label.to_lowercase().contains(&q))
+            .collect();
+        items.sort_by_key(|(label, _)| label.to_lowercase());
+        items.dedup_by_key(|(label, _)| label.to_lowercase());
         egui::ScrollArea::vertical().id_salt("search.results").auto_shrink([false, false]).show(ui, |ui| {
-            for item in menus::MENU {
-                let label = item.path.rsplit('/').next().unwrap_or(item.path);
-                if !q.is_empty() && !label.to_ascii_lowercase().contains(&q) {
-                    continue;
+            ui.add_space(8.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (label, item) in items {
+                let galley = ui.painter().layout(label.to_string(), FontId::proportional(11.0), t.tab_text, ui.available_width() - 20.0);
+                let h = galley.size().y + 12.0;
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(rect, CornerRadius::ZERO, t.tab_hover);
                 }
-                let enabled = item.action != Action::Missing;
-                let text = egui::RichText::new(label).size(11.0).color(if enabled { t.tab_text } else { Color32::from_gray(100) });
-                let resp = ui.add_enabled(enabled, egui::Button::new(text).frame(false));
-                if resp.on_hover_text(item.path).clicked() {
+                ui.painter().galley(Pos2::new(rect.min.x + 10.0, rect.min.y + 6.0), galley, t.tab_text);
+                ui.painter().line_segment(
+                    [rect.left_bottom() - Vec2::new(0.0, 0.5), rect.right_bottom() - Vec2::new(0.0, 0.5)],
+                    Stroke::new(1.0, Color32::from_rgb(0x3a, 0x3a, 0x3a)),
+                );
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(item.path).clicked() {
                     self.pending.push(Pending::Menu(item));
                 }
             }
+            ui.add_space(8.0);
         });
     }
 
@@ -1901,7 +2398,11 @@ impl AstroTApp {
         // The requested spelling decides the settings the window opens on; the canonical name is
         // the one the window runs.
         let values = self.session.engine.dialog_defaults(command).ok_or_else(|| format!("{canon} has no tool dialog"))?;
-        let values = crate::dialogs::overlay_defaults(spec_params, values);
+        let mut values = crate::dialogs::overlay_defaults(spec_params, values);
+        // The values the dialog of TStar opens on.
+        if let Some(init) = crate::tstar_dialogs::layout_for(&canon).and_then(|l| l.init) {
+            init(&mut values);
+        }
         let target = self.state.active_doc();
         if needs && target.is_none() {
             self.session.log(LogLevel::Warning, "Please select an image first.");
@@ -1930,9 +2431,16 @@ impl AstroTApp {
         let title = crate::dialogs::tool_title(&canon);
         self.session.log(LogLevel::Action, format!("Opening {title} Tool..."));
         let size = crate::dialogs::tool_size(&canon, spec_params.len());
-        // TStar's GHS and CLAHE dialogs open with live preview enabled.
-        let preview = matches!(canon.as_str(), "ghs" | "clahe");
-        Ok(self.state.add_window(title, WindowKind::Tool { command: canon, target, values, preview }, size))
+        // The dialogs of TStar whose Preview box starts checked.
+        let preview = matches!(canon.as_str(), "ghs" | "clahe") || crate::tstar_dialogs::layout_for(&canon).is_some_and(|l| l.preview);
+        let id = self.state.add_window(title, WindowKind::Tool { command: canon, target, values, preview }, size);
+        // `MainWindow::centerToolWindow`: a tool window opens in the centre of the workspace.
+        let [aw, ah] = self.state.mdi_size;
+        if let Some(w) = self.state.window_mut(id) {
+            w.rect[0] = ((aw - w.rect[2]) / 2.0).max(0.0).floor();
+            w.rect[1] = ((ah - w.rect[3]) / 2.0).max(0.0).floor();
+        }
+        Ok(id)
     }
 
     /// Apply a menu entry (also used by `ui.menu.invoke`).
@@ -2202,6 +2710,10 @@ impl AstroTApp {
                 self.state.add_window("Help & Tutorial", WindowKind::Help, [800.0, 600.0]);
                 Ok(())
             }
+            UiAction::ScriptConsole => {
+                self.state.right_tab = if self.state.right_tab == Some(RightTab::Script) { None } else { Some(RightTab::Script) };
+                Ok(())
+            }
             UiAction::PdfViewer => {
                 self.state.add_window("PDF Viewer", WindowKind::Pdf { path: String::new(), page: 0, scale: 1.0 }, [900.0, 700.0]);
                 Ok(())
@@ -2457,36 +2969,63 @@ impl AstroTApp {
         Ok(())
     }
 
+    /// TStar `tileImageViews` (smart grid: 2 views side by side, up to 4 in 2x2, then a square
+    /// grid), `tileImageViewsVertical` (stacked, full width) and `tileImageViewsHorizontal` (side
+    /// by side, full height): the visible, not collapsed image views in creation order, in whole
+    /// pixel cells, each fitted to its cell.
     fn tile(&mut self, a: UiAction) {
-        let ids = self.state.image_windows();
+        let mut ids: Vec<u64> = self.state.image_windows();
+        ids.retain(|id| self.state.window(*id).is_some_and(|w| !w.shaded));
+        ids.sort_unstable();
         let n = ids.len();
+        if a == UiAction::TileGrid && n < 2 {
+            self.session.log(LogLevel::Warning, "Need at least 2 images to tile.");
+            return;
+        }
         if n == 0 {
+            self.session.log(LogLevel::Warning, "No images to arrange.");
             return;
         }
         let [aw, ah] = self.state.mdi_size;
         let (cols, rows) = match a {
-            UiAction::TileVertical => (n, 1),
-            UiAction::TileHorizontal => (1, n),
+            UiAction::TileVertical => (1, n),
+            UiAction::TileHorizontal => (n, 1),
+            _ if n == 2 => (2, 1),
+            _ if n <= 4 => (2, 2),
             _ => {
-                let c = (n as f32).sqrt().ceil() as usize;
+                let c = (n as f64).sqrt().ceil() as usize;
                 (c, n.div_ceil(c))
             }
         };
-        let (cw, ch) = (aw / cols as f32, ah / rows as f32);
+        let (cw, ch) = ((aw / cols as f32).floor(), (ah / rows as f32).floor());
         for (i, id) in ids.into_iter().enumerate() {
             if let Some(w) = self.state.window_mut(id) {
                 let (cx, cy) = ((i % cols) as f32, (i / cols) as f32);
                 w.rect = [cx * cw, cy * ch, cw, ch];
                 w.fit = true;
+                w.pan = [0.0, 0.0];
                 w.maximized = false;
-                w.shaded = false;
             }
+            self.user_sized.insert(id);
         }
+        let msg = match a {
+            UiAction::TileVertical => format!("Arranged {n} images vertically."),
+            UiAction::TileHorizontal => format!("Arranged {n} images horizontally."),
+            _ => format!("Tiled {n} images in {cols}x{rows} layout."),
+        };
+        self.session.log(LogLevel::Success, msg);
+        self.show_console_temporarily(2.0);
     }
 
     fn run_pending(&mut self) {
         let pending = std::mem::take(&mut self.pending);
         for p in pending {
+            // While a tool runs on the worker thread the engine is lent out: what needs it waits
+            // for the result, the view actions run at once.
+            if self.job.is_some() && !p.runs_during_job() {
+                self.pending.push(p);
+                continue;
+            }
             let r = self.run_one(p);
             if let Err(e) = r {
                 self.state.status = e;
@@ -2500,7 +3039,7 @@ impl AstroTApp {
             Pending::Menu(item) => self.invoke_menu(item),
             Pending::OpenTool(c) => self.open_tool(&c).map(|_| ()),
             Pending::Run(c) => self.run_on_active(&c, &Value::Object(Default::default())),
-            Pending::ApplyTool(id) => self.apply_tool(id),
+            Pending::ApplyTool(id) => self.apply_tool_in(id, self.background_jobs),
             Pending::ResetTool(id) => {
                 self.reset_tool(id);
                 Ok(())
@@ -2615,7 +3154,26 @@ impl AstroTApp {
         }
     }
 
+    /// The shapes the Annotation Tool holds for a document (the control protocol and the tests).
+    pub fn annotation_shape_count(&self, doc: u64) -> usize {
+        self.annot.get(&doc).map_or(0, |l| l.shapes.len())
+    }
+
     pub fn close_window(&mut self, id: u64) {
+        self.tool_results.remove(&id);
+        self.aux_textures.remove(&id);
+        // The two textures of a Blink Comparator.
+        for slot in [id ^ (1u64 << 62), id ^ (1u64 << 62) ^ (1u64 << 61)] {
+            self.aux_textures.remove(&slot);
+        }
+        self.brush.remove(&id);
+        // The overlay of the Annotation Tool goes with it (it comes back when the tool reopens).
+        if let Some(crate::state::WindowKind::Tool { command, target: Some(doc), .. }) = self.state.window(id).map(|w| &w.kind)
+            && command == "annotate"
+            && self.annotation_doc == Some(*doc)
+        {
+            self.annotation_doc = None;
+        }
         // A Live Mask Preview is a child of its Create Mask window: it dies with it.
         let orphan_previews: Vec<u64> = self
             .state
@@ -2633,13 +3191,19 @@ impl AstroTApp {
         }
         self.mask_canvases.drop_window(id);
         self.sample_canvases.drop_window(id);
-        self.spike_canvases.drop_window(id);
         self.defect_canvases.drop_window(id);
         self.peeker_panels.drop_window(id);
         self.drop_dark_mask(id);
+        if self.state.window(id).is_some_and(|w| w.linked) {
+            self.unlink_view(id);
+        }
         let doc = self.state.window(id).and_then(|w| if let WindowKind::Image { doc } = w.kind { Some(doc) } else { None });
         self.state.close_window(id);
         self.textures.remove(&id);
+        self.opened_at.remove(&id);
+        self.closing.remove(&id);
+        self.user_sized.remove(&id);
+        self.fit_passes.remove(&id);
         self.preview_cache.remove(&id);
         self.preview_debounce.remove(&id);
         if let Some(doc) = doc {
@@ -4162,5 +4726,46 @@ mod tests {
         let Some(WindowKind::Tool { values, .. }) = app.state.window(id).map(|w| w.kind.clone()) else { panic!("still a tool window") };
         assert_eq!(values.get("red").and_then(Value::as_str), Some("/a/r.fit"));
         assert_eq!(values["layers"][0]["file"].as_str(), Some("/a/l.fit"));
+    }
+
+    #[test]
+    fn a_tool_applied_in_the_background_lands_in_a_later_frame() {
+        let mut app = AstroTApp::new();
+        app.background_jobs = true;
+        let (w, h) = (256usize, 192usize);
+        let data: Vec<f32> = (0..w * h).map(|i| 0.02 + 0.2 * (i % w) as f32 / w as f32).collect();
+        let img = astrot_core::Image::from_planar(w, h, 1, data).unwrap();
+        let doc = app.session.add_image("bg.fit", img, None);
+        app.show_doc(doc);
+        let item = crate::menus::find("Process/Stretch Tools/ArcSinh Stretch").unwrap();
+        app.invoke_menu(item).unwrap();
+        let tool = app.state.windows.iter().find(|w| matches!(w.kind, WindowKind::Tool { .. })).map(|w| w.id).unwrap();
+        let mut host = crate::snapshot::Headless::new(1200.0, 900.0, 1.0);
+        host.frame(&mut app);
+        let before = app.session.doc(doc).unwrap().revision;
+        app.pending.push(Pending::ApplyTool(tool));
+        host.frame(&mut app);
+        assert!(app.job.is_some(), "the command runs on the worker thread");
+        // A command that needs the engine waits for the result instead of running against the
+        // lent engine; a view action runs at once.
+        app.pending.push(Pending::Ui(UiAction::Undo));
+        app.pending.push(Pending::Ui(UiAction::ZoomIn));
+        host.frame(&mut app);
+        if app.job.is_some() {
+            assert!(app.pending.contains(&Pending::Ui(UiAction::Undo)), "the undo waits for the result");
+        }
+        app.pending.retain(|p| *p != Pending::Ui(UiAction::Undo));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while app.job.is_some() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            host.frame(&mut app);
+        }
+        assert!(app.job.is_none(), "the result came back");
+        host.frame(&mut app);
+        let d = app.session.doc(doc).unwrap();
+        assert_eq!(d.history.len(), 1, "one step in the history: {:?}", d.history);
+        assert!(d.revision > before && d.undo.len() == 1, "the new image with its undo step");
+        assert!(app.session.log.iter().any(|l| l.text.starts_with("Processing ")));
+        assert!(app.session.engine.find("asinh").is_some(), "the engine is back in the session");
     }
 }

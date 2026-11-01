@@ -78,8 +78,9 @@ fn find_dimmest_in(data: &[f32], w: usize, h: usize, cx: i32, cy: i32, patch: i3
 }
 
 /// One sample per cell of a `sqrt(samples)` x `sqrt(samples)` grid, walked to the dimmest patch
-/// of its cell: TStar `AbeMath::generateSamples`. The exclusion mask is empty here.
-fn generate_samples(data: &[f32], w: usize, h: usize, samples: i32, patch: i32, degree: i32) -> Vec<(f32, f32)> {
+/// of its cell: TStar `AbeMath::generateSamples`. A sample that ends inside an exclusion
+/// (`allowed` false at its pixel; empty allows everything) is dropped.
+fn generate_samples(data: &[f32], w: usize, h: usize, samples: i32, patch: i32, degree: i32, allowed: &[bool]) -> Vec<(f32, f32)> {
     let mut grid = (samples.max(1) as f64).sqrt() as i32;
     if grid < 1 {
         return Vec::new();
@@ -100,10 +101,122 @@ fn generate_samples(data: &[f32], w: usize, h: usize, samples: i32, patch: i32, 
                 ((step_x * (gx + 1) as f32) as i32 - 1).clamp(0, w as i32 - 1),
                 ((step_y * (gy + 1) as f32) as i32 - 1).clamp(0, h as i32 - 1),
             );
-            points.push(find_dimmest_in(data, w, h, cx, cy, patch, cell));
+            let p = find_dimmest_in(data, w, h, cx, cy, patch, cell);
+            let (px, py) = (p.0 as usize, p.1 as usize);
+            if !allowed.is_empty() && px < w && py < h && !allowed[py * w + px] {
+                continue;
+            }
+            points.push(p);
         }
     }
     points
+}
+
+/// TStar `ABEDialog::generateModel` when no sample survives: a uniform grid of
+/// `max(3, sqrt(samples))` cells per side, one point at the centre of each.
+fn uniform_grid(w: usize, h: usize, samples: i32) -> Vec<(f32, f32)> {
+    let n = ((samples.max(1) as f64).sqrt() as i32).max(3);
+    let (step_x, step_y) = (w as f32 / n as f32, h as f32 / n as f32);
+    let mut points = Vec::with_capacity((n * n) as usize);
+    for gy in 0..n {
+        for gx in 0..n {
+            let (x, y) = (step_x * (gx as f32 + 0.5), step_y * (gy as f32 + 0.5));
+            if x >= 0.0 && x < w as f32 && y >= 0.0 && y < h as f32 {
+                points.push((x, y));
+            }
+        }
+    }
+    points
+}
+
+/// TStar `AbeMath::rbfKernel`: the multiquadric `sqrt(r^2 + 1)`.
+fn rbf_kernel(r2: f32) -> f32 {
+    (r2 + 1.0).sqrt()
+}
+
+/// The centres and weights of the radial model: TStar `AbeMath::RbfModel`.
+#[derive(Default)]
+struct RbfModel {
+    centres: Vec<(f32, f32)>,
+    weights: Vec<f32>,
+}
+
+/// Most centres the radial model solves for: the dense system grows with the cube of their
+/// number, so a denser sample grid is thinned evenly to this many.
+const MAX_RBF_CENTRES: usize = 1024;
+
+/// TStar `AbeMath::fitRbf`: the weights of the multiquadric through the samples, `smooth` added
+/// to the diagonal. A singular system gives no model.
+fn fit_rbf(samples: &[(f32, f32, f32)], smooth: f32) -> RbfModel {
+    let step = samples.len().div_ceil(MAX_RBF_CENTRES).max(1);
+    let used: Vec<(f32, f32, f32)> = samples.iter().step_by(step).copied().collect();
+    let n = used.len();
+    if n == 0 {
+        return RbfModel::default();
+    }
+    let mut a = vec![0.0_f64; n * n];
+    let b: Vec<f64> = used.iter().map(|s| f64::from(s.2)).collect();
+    for i in 0..n {
+        for j in 0..n {
+            let (dx, dy) = (used[i].0 - used[j].0, used[i].1 - used[j].1);
+            let mut v = f64::from(rbf_kernel(dx * dx + dy * dy));
+            if i == j {
+                v += f64::from(smooth);
+            }
+            a[i * n + j] = v;
+        }
+    }
+    let mut w = Vec::new();
+    if !solve_linear(n, &mut a, &mut w, &b) {
+        return RbfModel::default();
+    }
+    RbfModel { centres: used.iter().map(|s| (s.0, s.1)).collect(), weights: w.iter().map(|v| *v as f32).collect() }
+}
+
+/// TStar `AbeMath::evalRbf`.
+fn eval_rbf(x: f32, y: f32, model: &RbfModel) -> f32 {
+    model.centres.iter().zip(&model.weights).map(|(c, w)| w * rbf_kernel((x - c.0) * (x - c.0) + (y - c.1) * (y - c.1))).sum()
+}
+
+/// The odd-even rule of `QPolygonF::containsPoint(p, Qt::OddEvenFill)`.
+fn inside(poly: &[(f32, f32)], x: f32, y: f32) -> bool {
+    let mut odd = false;
+    let n = poly.len();
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + n - 1) % n]);
+        if (a.1 > y) != (b.1 > y) && x < (b.0 - a.0) * (y - a.1) / (b.1 - a.1) + a.0 {
+            odd = !odd;
+        }
+    }
+    odd
+}
+
+/// The options of the Automatic Background Extraction of TStar `ABEDialog`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AbeOptions {
+    /// Degree of the polynomial, 0 for none.
+    pub degree: i32,
+    /// Samples of the grid (`sqrt` per side).
+    pub samples: i32,
+    /// Box factor of the image the model is fitted on.
+    pub down: i32,
+    /// Side of the median box of a sample.
+    pub patch: i32,
+    /// "Enable RBF": a multiquadric fitted to what the polynomial leaves.
+    pub rbf: bool,
+    /// "RBF Smooth": the regularisation of the radial model.
+    pub smooth: f32,
+    /// "Normalize Background": every channel raised to the floor of the dimmest one.
+    pub normalize: bool,
+    /// "Result = Background Model": the model replaces the image.
+    pub show_background: bool,
+}
+
+impl Default for AbeOptions {
+    /// The values `ABEDialog` opens on.
+    fn default() -> Self {
+        AbeOptions { degree: 2, samples: 100, down: 4, patch: 15, rbf: true, smooth: 1.0, normalize: true, show_background: false }
+    }
 }
 
 /// The monomials `x^i y^j` for `i + j <= degree`: TStar `AbeMath::getPolyTermValues`. The
@@ -208,12 +321,8 @@ fn eval_polynomial(x: f32, y: f32, coeffs: &[f32], degree: i32) -> f32 {
     sum
 }
 
-/// Automatic Background Extraction on interleaved data. `false` when the sample grid is empty
-/// and the image is left alone, exactly as TStar process does.
-///
-/// The image is boxed down by `down`, the sample points are chosen on the grey of the small
-/// image once for every channel, and each channel is fitted and subtracted on its own, the
-/// result being raised to the floor of the dimmest channel (`normalize`) or to its own floor.
+/// Automatic Background Extraction on interleaved data with the polynomial alone, the image
+/// replaced by the corrected one. `false` when no sample can be placed.
 #[allow(clippy::too_many_arguments)]
 pub fn abe(
     data: &mut [f32],
@@ -226,15 +335,38 @@ pub fn abe(
     patch: i32,
     normalize: bool,
 ) -> bool {
+    let opts = AbeOptions { degree, samples, down, patch, rbf: false, smooth: 1.0, normalize, show_background: false };
+    abe_with(data, w, h, channels, &opts, &[])
+}
+
+/// TStar `ABEDialog::generateModel` on interleaved data. The image is boxed down by `down`, the
+/// samples are chosen on the grey of the small image once for every channel, outside the
+/// `exclude` polygons (full resolution pixels); each channel gets the polynomial, then the radial
+/// model of what the polynomial leaves, upscaled bilinearly. The model is subtracted and the
+/// result raised to the floor of the dimmest channel (`normalize`) or to its own floor, or it
+/// replaces the image (`show_background`). `false` when no sample can be placed.
+pub fn abe_with(data: &mut [f32], w: usize, h: usize, channels: usize, opts: &AbeOptions, exclude: &[Vec<(f32, f32)>]) -> bool {
+    let AbeOptions { degree, samples, down, patch, rbf, smooth, normalize, show_background } = opts.clone();
     let ds = down.max(1);
     let (dw, dh) = ((w / ds as usize).max(1), (h / ds as usize).max(1));
+    // The exclusion mask on the small grid, read at the full resolution corner of each cell.
+    let allowed: Vec<bool> = if exclude.iter().any(|p| p.len() >= 3) {
+        (0..dw * dh)
+            .map(|i| {
+                let (x, y) = (((i % dw) * ds as usize) as f32, ((i / dw) * ds as usize) as f32);
+                !exclude.iter().any(|p| p.len() >= 3 && inside(p, x, y))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut small = vec![0.0_f32; dw * dh * channels];
     for y in 0..dh {
         for x in 0..dw {
             let (mut sum, mut count) = ([0.0_f32; 3], [0_i64; 3]);
             for sy in (y * ds as usize)..h.min((y + 1) * ds as usize) {
                 for sx in (x * ds as usize)..w.min((x + 1) * ds as usize) {
-                    for c in 0..channels {
+                    for c in 0..channels.min(3) {
                         let v = data[(sy * w + sx) * channels + c];
                         if v.is_finite() {
                             sum[c] += v;
@@ -243,7 +375,7 @@ pub fn abe(
                     }
                 }
             }
-            for c in 0..channels {
+            for c in 0..channels.min(3) {
                 small[(y * dw + x) * channels + c] = if count[c] > 0 { sum[c] / count[c] as f32 } else { 0.0 };
             }
         }
@@ -256,35 +388,50 @@ pub fn abe(
         }
         grey[i] = s / channels as f32;
     }
-    let points = generate_samples(&grey, dw, dh, samples, patch, degree);
+    let mut points = generate_samples(&grey, dw, dh, samples, patch, degree, &allowed);
+    if points.is_empty() {
+        points = uniform_grid(dw, dh, samples);
+    }
     if points.is_empty() {
         return false;
     }
+    let nx_den = if dw > 1 { (dw - 1) as f32 } else { 1.0 };
+    let ny_den = if dh > 1 { (dh - 1) as f32 } else { 1.0 };
     let mut total_bg = vec![0.0_f32; w * h * channels];
     let mut bg_mins = vec![f32::MAX; channels];
     for c in 0..channels {
         let ch: Vec<f32> = (0..dw * dh).map(|i| small[i * channels + c]).collect();
-        let samples_z: Vec<(f32, f32, f32)> =
+        let mut samples_z: Vec<(f32, f32, f32)> =
             points.iter().map(|p| (p.0, p.1, median_box(&ch, dw, dh, p.0 as i32, p.1 as i32, patch))).collect();
         // A singular system is degraded one degree at a time rather than replaced by a constant:
         // a constant background subtracts to nothing and would silently leave the gradient in.
         let coeffs = (1..=degree.max(0)).rev().find_map(|d| fit_polynomial(&samples_z, d, dw, dh)).unwrap_or_default();
+        // The radial model fits what the polynomial leaves, so the large scale is fitted once.
+        if rbf && degree > 0 {
+            for s in &mut samples_z {
+                s.2 -= eval_polynomial(s.0 / nx_den, s.1 / ny_den, &coeffs, degree);
+            }
+        }
+        let model = if rbf { fit_rbf(&samples_z, smooth) } else { RbfModel::default() };
         let mut small_bg = vec![0.0_f32; dw * dh];
-        if degree > 0 {
-            for (i, v) in small_bg.iter_mut().enumerate() {
-                let (x, y) = ((i % dw) as f32 / (dw - 1) as f32, (i / dw) as f32 / (dh - 1) as f32);
-                *v = eval_polynomial(x, y, &coeffs, degree);
+        for (i, v) in small_bg.iter_mut().enumerate() {
+            let (ix, iy) = ((i % dw) as f32, (i / dw) as f32);
+            if degree > 0 {
+                *v += eval_polynomial(ix / nx_den, iy / ny_den, &coeffs, degree);
+            }
+            if rbf {
+                *v += eval_rbf(ix, iy, &model);
             }
         }
         let mut ch_min = f32::MAX;
         for y in 0..h {
             let sy = y as f32 / ds as f32;
-            let y0 = sy as usize;
+            let y0 = (sy as usize).min(dh - 1);
             let y1 = (y0 + 1).min(dh - 1);
             let fy = sy - y0 as f32;
             for x in 0..w {
                 let sx = x as f32 / ds as f32;
-                let x0 = sx as usize;
+                let x0 = (sx as usize).min(dw - 1);
                 let x1 = (x0 + 1).min(dw - 1);
                 let fx = sx - x0 as f32;
                 let t = small_bg[y0 * dw + x0] * (1.0 - fx) + small_bg[y0 * dw + x1] * fx;
@@ -297,6 +444,10 @@ pub fn abe(
             }
         }
         bg_mins[c] = ch_min;
+    }
+    if show_background {
+        data.copy_from_slice(&total_bg);
+        return true;
     }
     let target_floor = bg_mins.iter().copied().fold(f32::MAX, f32::min);
     for (i, v) in data.iter_mut().enumerate() {
@@ -341,6 +492,40 @@ mod tests {
             let (s0, s1) = (std(&before), std(&data));
             assert!(s1 < s0 * 0.1, "degree {degree}: the gradient is still there, {s0:.4} -> {s1:.4}");
         }
+    }
+
+    /// The defaults of the dialog (polynomial of degree 2 plus the radial model) take a graded
+    /// frame away, and "Result = Background Model" returns the model itself.
+    #[test]
+    fn the_dialog_defaults_remove_a_gradient_and_show_the_model() {
+        let (w, h) = (96usize, 96usize);
+        let graded: Vec<f32> = (0..w * h).map(|i| 0.2 + 0.3 * (i % w) as f32 / w as f32 + 0.1 * (i / w) as f32 / h as f32).collect();
+        let std = |v: &[f32]| {
+            let m = v.iter().sum::<f32>() / v.len() as f32;
+            (v.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / v.len() as f32).sqrt()
+        };
+        let mut data = graded.clone();
+        let opts = AbeOptions { patch: 5, ..AbeOptions::default() };
+        assert!(abe_with(&mut data, w, h, 1, &opts, &[]));
+        assert!(std(&data) < std(&graded) * 0.1, "{} -> {}", std(&graded), std(&data));
+        let mut model = graded.clone();
+        assert!(abe_with(&mut model, w, h, 1, &AbeOptions { show_background: true, ..opts }, &[]));
+        let mid = (h / 2) * w + w / 2;
+        assert!((model[mid] - graded[mid]).abs() < 0.02, "{} vs {}", model[mid], graded[mid]);
+    }
+
+    /// An exclusion covering the whole frame leaves no sample, and the uniform grid of the
+    /// dialog takes over; a polygon is read with the odd-even rule.
+    #[test]
+    fn an_excluded_frame_falls_back_to_the_uniform_grid() {
+        let (w, h) = (32_usize, 32_usize);
+        let mut data = vec![0.3_f32; w * h];
+        let all = vec![vec![(-1.0, -1.0), (40.0, -1.0), (40.0, 40.0), (-1.0, 40.0)]];
+        let opts = AbeOptions { patch: 5, down: 2, samples: 9, rbf: false, ..AbeOptions::default() };
+        assert!(abe_with(&mut data, w, h, 1, &opts, &all));
+        assert!((data[0] - 0.3).abs() < 1e-5, "{}", data[0]);
+        let square = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        assert!(inside(&square, 5.0, 5.0) && !inside(&square, 15.0, 5.0));
     }
 
     /// The samples walk away from the bright pixel, so the model stays the background and the

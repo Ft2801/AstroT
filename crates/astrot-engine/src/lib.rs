@@ -52,7 +52,8 @@ pub use commands::panelstats::{PanelStats, PanelStatus, tstar_panel_stats};
 pub use commands::process_dialogs::resize_bilinear as mask_resize_bilinear;
 pub use commands::shapes_mask as mask_preview_from_shapes;
 pub use commands::{
-    CalibrationPoint, display_luts as tstar_display_luts, generate_tstar_mask, lut_lookup as tstar_lut_lookup, read_distribution,
+    CalibrationPoint, SpccLists, display_luts as tstar_display_luts, generate_tstar_mask, lut_lookup as tstar_lut_lookup,
+    read_distribution, spcc_lists,
 };
 pub use registry::{CommandSpec, InfoSource, Origin, Param, ParamKind};
 pub use script::{ScriptLine, parse_script};

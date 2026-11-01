@@ -220,6 +220,7 @@ fn ui_action_by_name(name: &str) -> Option<UiAction> {
         UiAction::Minigame,
         UiAction::AllCommands,
         UiAction::PdfViewer,
+        UiAction::ScriptConsole,
     ];
     all.into_iter().find(|a| format!("{a:?}").eq_ignore_ascii_case(name))
 }

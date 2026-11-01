@@ -53,6 +53,89 @@ pub enum LogLevel {
 pub struct LogLine {
     pub level: LogLevel,
     pub text: String,
+    /// Local time of the line, `HH:mm:ss` (the grey prefix of TStar's console).
+    pub stamp: String,
+}
+
+/// A command applied to a document, between [`Session::prepare_apply`] and
+/// [`Session::finish_apply`]; [`ApplyJob::run`] is the part that may run on another thread.
+#[derive(Debug, Clone)]
+pub struct ApplyJob {
+    pub doc: u64,
+    pub canon: String,
+    pub params: Value,
+    clears_mask: bool,
+    before_mask: Option<Vec<f32>>,
+}
+
+impl ApplyJob {
+    /// Runs the command on `engine` (loaded by `prepare_apply`).
+    pub fn run(engine: &mut Engine, job: &ApplyJob) -> Result<Outcome> {
+        engine.exec_json(&job.canon, &job.params)
+    }
+}
+
+/// What the interface reads from the engine while a worker thread holds it: the working folder,
+/// the save settings, the preferences and the overlays of the views.
+fn engine_view(e: &Engine) -> Engine {
+    let mut v = Engine::new();
+    v.cwd = e.cwd.clone();
+    v.fits_ext = e.fits_ext.clone();
+    v.save_format = e.save_format;
+    v.threads = e.threads;
+    v.prefs = e.prefs.clone();
+    v.online = e.online;
+    v.disto = e.disto;
+    v.mask_visible = e.mask_visible;
+    v.annotations = e.annotations.clone();
+    v.stars = e.stars.clone();
+    v.sequence = e.sequence.clone();
+    v
+}
+
+/// TStar `MainWindow::log`: the progress and status lines of a running tool replace the line
+/// before them instead of piling up, unless they report a result.
+pub fn is_transient(level: LogLevel, text: &str) -> bool {
+    if matches!(level, LogLevel::Success | LogLevel::Action) {
+        return false;
+    }
+    let low = text.to_lowercase();
+    for keep in ["result:", "complete", "successful", "saved tiff", "apertura", "avvio", "loading result"] {
+        if low.contains(keep) {
+            return false;
+        }
+    }
+    const MARKS: [&str; 18] = [
+        "progress:",
+        "chunk ",
+        "%",
+        "debug:",
+        "info:",
+        "shape=",
+        "patch size",
+        "mode=",
+        "input:",
+        "prepared:",
+        "before sharpen:",
+        "after sharpen:",
+        "tiles...",
+        "inference finished",
+        " - ",
+        "providers :",
+        "used providers :",
+        "model enforces",
+    ];
+    MARKS.iter().any(|m| low.contains(m)) || has_fraction(&low)
+}
+
+/// `\d+\s*/\s*\d+`: a counter such as `3/12` or `3 / 12`.
+fn has_fraction(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.iter().enumerate().filter(|(_, c)| **c == b'/').any(|(i, _)| {
+        let before = b[..i].iter().rev().find(|c| **c != b' ');
+        let after = b[i + 1..].iter().find(|c| **c != b' ');
+        matches!((before, after), (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit())
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +175,8 @@ pub struct Session {
     pub log: Vec<LogLine>,
     /// Monotonic counter bumped by every `log` call (TStar Console auto-open hook).
     pub log_bump: u64,
+    /// The last console line is a progress line that the next progress line replaces.
+    last_transient: bool,
     next_id: u64,
 }
 
@@ -130,12 +215,19 @@ fn changes_mask_geometry(command: &str) -> bool {
 
 impl Session {
     pub fn new() -> Self {
-        Self { docs: Vec::new(), engine: Engine::new(), log: Vec::new(), log_bump: 0, next_id: 1 }
+        Self { docs: Vec::new(), engine: Engine::new(), log: Vec::new(), log_bump: 0, last_transient: false, next_id: 1 }
     }
 
     pub fn log(&mut self, level: LogLevel, text: impl Into<String>) {
         self.log_bump += 1;
-        self.log.push(LogLine { level, text: text.into() });
+        let text = text.into();
+        let transient = is_transient(level, &text);
+        let line = LogLine { level, text, stamp: chrono::Local::now().format("%H:%M:%S").to_string() };
+        match self.log.last_mut() {
+            Some(last) if transient && self.last_transient => *last = line,
+            _ => self.log.push(line),
+        }
+        self.last_transient = transient;
         if self.log.len() > 2000 {
             self.log.drain(..500);
         }
@@ -179,6 +271,14 @@ impl Session {
 
     /// Run a command on a document; on success the previous pixels become one undo step.
     pub fn apply(&mut self, doc: u64, command: &str, params: &Value) -> Result<Outcome> {
+        let job = self.prepare_apply(doc, command, params)?;
+        let result = ApplyJob::run(&mut self.engine, &job);
+        self.finish_apply(job, result)
+    }
+
+    /// The first half of [`Session::apply`]: the command is resolved and the engine loaded with
+    /// the image, path and mask of `doc`.
+    pub fn prepare_apply(&mut self, doc: u64, command: &str, params: &Value) -> Result<ApplyJob> {
         let spec = self.engine.find(command).ok_or_else(|| Error::UnknownCommand(command.to_string()))?;
         let canon = spec.name.to_string();
         let clears_mask = changes_mask_geometry(&canon);
@@ -186,7 +286,25 @@ impl Session {
         self.engine.image = Some(image);
         self.engine.image_path = path;
         self.engine.mask = before_mask.clone();
-        let result = self.engine.exec_json(&canon, params);
+        Ok(ApplyJob { doc, canon, params: params.clone(), clears_mask, before_mask })
+    }
+
+    /// The engine of the session handed to a worker thread for `job`; the session keeps a view of
+    /// it for the interface (folder, preferences, overlays) until [`Session::restore_engine`].
+    pub fn lend_engine(&mut self) -> Engine {
+        let view = engine_view(&self.engine);
+        std::mem::replace(&mut self.engine, view)
+    }
+
+    /// The engine back from a worker thread.
+    pub fn restore_engine(&mut self, engine: Engine) {
+        self.engine = engine;
+    }
+
+    /// The second half of [`Session::apply`]: the new image replaces the one of the document, with
+    /// an undo step and a history line, or the failure leaves the document as it was.
+    pub fn finish_apply(&mut self, job: ApplyJob, result: Result<Outcome>) -> Result<Outcome> {
+        let ApplyJob { doc, canon, params, clears_mask, before_mask } = job;
         let new_image = self.engine.image.take();
         let next_mask = self.engine.mask.clone();
         let mut out = match result {
@@ -321,6 +439,33 @@ impl Session {
 
     /// Run a command whose result becomes a new document (the current image of `doc`, if any,
     /// is the engine's input). Returns the new document id.
+    /// Run `command` on an image that belongs to no document (the working copy of a dialog) and
+    /// return the result; the engine keeps the image it had.
+    pub fn run_on(&mut self, image: Image, command: &str, params: &Value) -> Result<Image> {
+        let spec = self.engine.find(command).ok_or_else(|| Error::UnknownCommand(command.to_string()))?;
+        let canon = spec.name.to_string();
+        let saved = (self.engine.image.take(), self.engine.image_path.take(), self.engine.mask.take());
+        self.engine.image = Some(image);
+        let result = self.engine.exec_json(&canon, params);
+        let out = self.engine.image.take();
+        (self.engine.image, self.engine.image_path, self.engine.mask) = saved;
+        result?;
+        out.ok_or(Error::NoImage)
+    }
+
+    /// Replace the image of a document as one undo step (a dialog that worked on its own copy).
+    pub fn replace_image(&mut self, doc: u64, image: Image, label: &str) -> Result<()> {
+        self.push_undo(doc, label)?;
+        let d = self.doc_mut(doc)?;
+        if d.mask.as_ref().is_some_and(|m| m.len() != image.pixel_count()) {
+            d.mask = None;
+        }
+        d.image = image;
+        d.history.push(label.to_string());
+        d.revision = d.revision.wrapping_add(1);
+        Ok(())
+    }
+
     pub fn apply_new_view(&mut self, doc: Option<u64>, command: &str, params: &Value, title: &str) -> Result<(u64, Outcome)> {
         let spec = self.engine.find(command).ok_or_else(|| Error::UnknownCommand(command.to_string()))?;
         let canon = spec.name.to_string();

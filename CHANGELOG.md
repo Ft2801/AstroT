@@ -9,8 +9,35 @@ The version follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### The application
 
 - A desktop workspace for Windows, macOS and Linux: toolbar, menus, MDI sub-windows, the left
-  sidebar with Console, Header and History, the right sidebar with Previews, Search, Stats and
-  Script, the pixel inspector, the plot windows and the session snapshots.
+  sidebar with Console, Header and History, the right sidebar with Previews, Search, Stats and the
+  Script page of the JavaScript console,
+  the pixel inspector, the plot windows and the session snapshots.
+- The startup splash in its own frameless window, centred on the screen, with the staged messages
+  and the progress bar; the window then opens maximized and fades in.
+- The sidebars slide open and closed in 250 ms; the left one is 350 px wide and the right one
+  175 px (Search and Stats one and a half times that, Script three times); both resize with the handle on their edge.
+  The console shows the time of every line, keeps a progress line in place while it updates, and
+  opens for two seconds on a new message unless the "Auto-open console on log" box is off.
+- Sub-windows resize from every edge and corner down to 250 x 350, fade in when they open and fade
+  out when they close, and grow to fit their content when they appear.
+- The strips of the image windows: NAME dragged onto the workspace duplicates the view and a double
+  click renames it, LINK dragged onto another view links the pan and zoom of the views, ADAPT
+  dragged onto a window gives it the same size. Shift and a drag on an image open the selected
+  area as a new view.
+- The Previews page lists the collapsed views and opens by itself when the first view collapses.
+- The menus open with the entries of TStar in TStar order, followed by the other tools of the
+  family; the View menu tiles the views in a grid, stacked or side by side.
+- Files open through the dialog of the system, several at a time, and by dropping them on the
+  window; they are read in the background and appear one after the other.
+- The tools run on a worker thread: the window keeps answering, the image being processed shows
+  the running tool, and the result lands with its undo step when the work is done.
+- The display stretch of the views is computed on every core.
+- The tool windows of the TStar tools carry the layout of their TStar dialog: the same rows,
+  groups, labels, ranges, defaults, buttons, titles and sizes in the dark Fusion palette, opened in
+  the centre of the workspace; the options of the Siril and SASPro versions of a tool follow the
+  TStar rows. Curves has its graph editor (points added, dragged and removed on the curve over the
+  histogram), Histogram and GHS their histogram widget with zoom, ghost and transfer curve, and
+  Background Neutralization and GHS take a rectangle drawn on the image.
 - Nine file formats read and written: FITS with tile compression, XISF, TIFF with its ICC profile,
   PNG, JPEG, the RAW containers of the major camera makers, SER, AVI and the project format.
 - Bayer and X-Trans demosaicing, including the edge-aware and markesteijn variants and the pass

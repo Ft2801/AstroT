@@ -348,6 +348,35 @@ pub fn load_database(dir: &Path) -> Result<SpccDatabase> {
     Ok(database)
 }
 
+/// The names of the database the SPCC dialog lists, and where the database was read from.
+#[derive(Clone, Debug, Default)]
+pub struct SpccLists {
+    pub dir: PathBuf,
+    pub white_references: Vec<String>,
+    pub osc_sensors: Vec<String>,
+    pub mono_sensors: Vec<String>,
+    /// The mono filters of the red, green and blue channel.
+    pub mono_filters: [Vec<String>; 3],
+    pub osc_filters: Vec<String>,
+    pub osc_lpf: Vec<String>,
+}
+
+/// The lists of the installed SPCC database (`spcc_list` for every list at once).
+pub fn spcc_lists() -> Result<SpccLists> {
+    let dir = database_dir()?;
+    let database = load_database(&dir)?;
+    let names = |objects: &[SpccObject]| objects.iter().map(|o| o.name.clone()).collect::<Vec<_>>();
+    Ok(SpccLists {
+        white_references: names(&database.white_references),
+        osc_sensors: database.osc_sensors.iter().map(|s| s.model.clone()).collect(),
+        mono_sensors: names(&database.mono_sensors),
+        mono_filters: [names(&database.mono_filters[0]), names(&database.mono_filters[1]), names(&database.mono_filters[2])],
+        osc_filters: names(&database.osc_filters),
+        osc_lpf: names(&database.osc_lpf),
+        dir,
+    })
+}
+
 /// `spcc_list <oscsensor|monosensor|redfilter|greenfilter|bluefilter|oscfilter|osclpf|whiteref>`
 fn parse_spcc_list(args: &[String]) -> Result<Value> {
     let name = args.first().ok_or_else(|| Error::param("arguments", "spcc_list needs the name of a list, aborting."))?;

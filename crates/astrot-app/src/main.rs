@@ -266,6 +266,11 @@ impl eframe::App for AstroTWindow {
         self.tick_waits(&ctx);
     }
 
+    /// The splash window is transparent around what it paints, so its fades show the desktop.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        if self.app.splash_showing() { [0.0; 4] } else { visuals.panel_fill.to_normalized_gamma_f32() }
+    }
+
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         raw_input.events.append(&mut self.queued);
     }
@@ -289,12 +294,19 @@ fn main() -> eframe::Result {
             other => files.push(other.to_string()),
         }
     }
-    let mut viewport =
-        egui::ViewportBuilder::default().with_title(format!("AstroT v{}", env!("CARGO_PKG_VERSION"))).with_inner_size([1280.0, 800.0]);
+    // TStar `SplashScreen`: the window opens as the frameless 500x320 splash, on top of the
+    // others and centred on the screen; the interface turns it into the main window.
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(format!("AstroT v{}", env!("CARGO_PKG_VERSION")))
+        .with_inner_size(astrot_ui::splash::SPLASH_SIZE)
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_transparent(true)
+        .with_always_on_top();
     if let Some((w, h, rgba)) = astrot_ui::assets::decode_png_rgba(astrot_ui::assets::LOGO_PNG) {
         viewport = viewport.with_icon(egui::IconData { rgba, width: w as u32, height: h as u32 });
     }
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
     eframe::run_native(
         "AstroT",
         options,
@@ -303,6 +315,8 @@ fn main() -> eframe::Result {
             let mut app = AstroTApp::new();
             // The window of the desktop shows the file dialogs of the system, as TStar does.
             app.native_dialogs = true;
+            // The tools run on a worker thread, so the window keeps answering while they work.
+            app.background_jobs = true;
             for f in &files {
                 if let Err(e) = app.open_path(f) {
                     app.session.log(astrot_ui::session::LogLevel::Error, format!("{f}: {e}"));

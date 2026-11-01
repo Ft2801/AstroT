@@ -30,6 +30,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable, clippy::approx_constant))]
 
 pub mod about;
+pub mod anim;
 pub mod app;
 pub mod assets;
 pub mod bgcanvas;
@@ -43,23 +44,24 @@ pub mod ghsdialog;
 pub mod jsconsole;
 pub mod jsconsole_data;
 pub mod l10n;
-pub mod loader;
 mod l10n_extra;
 pub(crate) mod l10n_tables;
+pub mod loader;
 pub mod maskcanvas;
 pub mod mdi;
 pub mod menus;
 pub mod pdfviewer;
 pub mod peekerpanel;
+pub mod qt;
 pub mod resmon;
 pub mod seqtools;
 pub mod session;
 pub mod settings;
 pub mod snapshot;
-pub mod spikecanvas;
 pub mod splash;
 pub mod state;
 pub mod theme;
+pub mod tstar_dialogs;
 pub mod updates_ui;
 pub mod widgets;
 

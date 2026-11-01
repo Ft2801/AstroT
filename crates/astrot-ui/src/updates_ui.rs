@@ -219,7 +219,9 @@ impl AstroTApp {
     pub(crate) fn welcome_ui(&mut self, ui: &mut egui::Ui, id: u64) {
         let mut close = false;
         egui::Frame::NONE.fill(PALETTE.help_bg).inner_margin(12.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt(("welcome", id)).auto_shrink([false, false]).show(ui, |ui| {
+            // The scroll area leaves the room of the Close row below it.
+            let room = (ui.available_height() - 40.0).max(60.0);
+            egui::ScrollArea::vertical().id_salt(("welcome", id)).max_height(room).auto_shrink([false, false]).show(ui, |ui| {
                 ui.label(RichText::new(self.tr("Welcome to AstroT")).size(22.0).strong().color(PALETTE.help_h1));
                 ui.add_space(4.0);
                 ui.label(

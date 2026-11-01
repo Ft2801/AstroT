@@ -24,6 +24,7 @@
 // -----------------------------------------------------------------------------
 
 use astrot_core::Image;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::stf::{tstar_channel_stats, tstar_mtf};
@@ -181,7 +182,7 @@ fn step_for(img: &Image, opt: &DisplayOptions) -> usize {
 fn auto_params(img: &Image, linked: bool, target_bg: f32) -> [(f32, f32, f32); 3] {
     const SHADOW_CLIP: f32 = -2.8;
     let nc = img.channels();
-    let stats: Vec<(f32, f32)> = (0..nc).map(|c| tstar_channel_stats(img, c)).collect();
+    let stats: Vec<(f32, f32)> = (0..nc).into_par_iter().map(|c| tstar_channel_stats(img, c)).collect();
     let one = |med: f32, mad: f32| {
         let mut shadow = (med + SHADOW_CLIP * mad).max(0.0);
         if shadow >= med {
@@ -308,7 +309,8 @@ pub fn render(img: &Image, opt: &DisplayOptions) -> DisplayImage {
     let gray = nc == 1 && !opt.false_color;
     if opt.mode == DisplayMode::AutoStretch {
         let params = auto_params(img, opt.linked, opt.target_median);
-        for y in 0..oh {
+        // Rows are independent: they are rendered on every core.
+        rgba.par_chunks_mut(ow * 4).enumerate().for_each(|(y, row)| {
             for x in 0..ow {
                 let mut v = [0.0f32; 3];
                 for (c, vc) in v.iter_mut().enumerate() {
@@ -327,23 +329,23 @@ pub fn render(img: &Image, opt: &DisplayOptions) -> DisplayImage {
                     let hue = (1.0 - false_color_intensity(nc, r, g, b)) * 300.0;
                     (r, g, b) = hsv_to_rgb(hue, 1.0, 1.0);
                 }
-                let o = (y * ow + x) * 4;
+                let o = x * 4;
                 if gray {
                     let q = (r * 255.0 + 0.5) as u8;
-                    rgba[o..o + 3].copy_from_slice(&[q, q, q]);
+                    row[o..o + 3].copy_from_slice(&[q, q, q]);
                 } else {
-                    rgba[o] = (r * 255.0 + 0.5) as u8;
-                    rgba[o + 1] = (g * 255.0 + 0.5) as u8;
-                    rgba[o + 2] = (b * 255.0 + 0.5) as u8;
+                    row[o] = (r * 255.0 + 0.5) as u8;
+                    row[o + 1] = (g * 255.0 + 0.5) as u8;
+                    row[o + 2] = (b * 255.0 + 0.5) as u8;
                 }
             }
-        }
+        });
     } else {
         let luts = build_luts(img, opt.mode);
         let idx = |v: f32| (v * (LUT_SIZE - 1) as f32) as usize;
-        for y in 0..oh {
+        rgba.par_chunks_mut(ow * 4).enumerate().for_each(|(y, row)| {
             for x in 0..ow {
-                let o = (y * ow + x) * 4;
+                let o = x * 4;
                 let (r, g, b) = if nc == 1 {
                     let mut out = luts[0][idx(safe_clamp01(sample(0, x, y)))];
                     if opt.inverted {
@@ -363,14 +365,14 @@ pub fn render(img: &Image, opt: &DisplayOptions) -> DisplayImage {
                 };
                 if opt.false_color {
                     let hue = (1.0 - false_color_intensity(nc, r, g, b)) * 300.0;
-                    rgba[o..o + 3].copy_from_slice(&hsv_to_rgb_u8(hue, 1.0, 1.0));
+                    row[o..o + 3].copy_from_slice(&hsv_to_rgb_u8(hue, 1.0, 1.0));
                 } else {
-                    rgba[o] = (r.clamp(0.0, 1.0) * 255.0) as u8;
-                    rgba[o + 1] = (g.clamp(0.0, 1.0) * 255.0) as u8;
-                    rgba[o + 2] = (b.clamp(0.0, 1.0) * 255.0) as u8;
+                    row[o] = (r.clamp(0.0, 1.0) * 255.0) as u8;
+                    row[o + 1] = (g.clamp(0.0, 1.0) * 255.0) as u8;
+                    row[o + 2] = (b.clamp(0.0, 1.0) * 255.0) as u8;
                 }
             }
-        }
+        });
     }
     if nc == 3 && !gray && opt.channel_view != ChannelView::Rgb {
         let ch = match opt.channel_view {
@@ -378,12 +380,12 @@ pub fn render(img: &Image, opt: &DisplayOptions) -> DisplayImage {
             ChannelView::B => 2,
             _ => 0,
         };
-        for px in rgba.chunks_exact_mut(4) {
+        rgba.par_chunks_exact_mut(4).for_each(|px| {
             let v = px[ch];
             px[0] = v;
             px[1] = v;
             px[2] = v;
-        }
+        });
     }
     DisplayImage { width: ow, height: oh, step, rgba }
 }

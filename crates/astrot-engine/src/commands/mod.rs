@@ -124,6 +124,7 @@ mod tools_extra;
 mod updates;
 pub use pcc_distribution::{CalibrationPoint, read_distribution};
 pub use process_dialogs::{display_luts, generate_tstar_mask, lut_lookup, shapes_mask};
+pub use spectral::{SpccLists, spcc_lists};
 
 /// The canned arguments an absorbed spelling adds before its own words.
 ///
@@ -165,7 +166,6 @@ pub(crate) const ALIAS_WORDS: &[(&str, &[&str])] = &[
     ("wrecons", &["-mode=reconstruct"]),
     ("waveletdecomp", &["-mode=decompose"]),
     ("waveletdetail", &["-mode=detail"]),
-    ("abe", &["-method=adaptive"]),
     ("backgroundextr", &["-method=const"]),
     ("pixel_math", &["-mode=tstar"]),
     ("image_blend", &[]),

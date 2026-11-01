@@ -1006,7 +1006,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
             name: "background",
-            aliases: &["abe", "backgroundextr", "background_extraction"],
+            aliases: &["backgroundextr", "background_extraction"],
             usage: "background [-method=auto|poly|rbf|median|adaptive|const] [-mode=subtract|divide] [...]",
             summary: "Background extraction: sample-free automatic model, polynomial or RBF through a grid, adaptive patches or the local median",
             origins: &[Engine, Application, Toolkit],
