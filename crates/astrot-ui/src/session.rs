@@ -442,6 +442,11 @@ impl Session {
     /// Run `command` on an image that belongs to no document (the working copy of a dialog) and
     /// return the result; the engine keeps the image it had.
     pub fn run_on(&mut self, image: Image, command: &str, params: &Value) -> Result<Image> {
+        self.run_on_with(image, command, params).map(|(image, _)| image)
+    }
+
+    /// [`Self::run_on`] with what the command reported (its `data` carries what it learned).
+    pub fn run_on_with(&mut self, image: Image, command: &str, params: &Value) -> Result<(Image, Outcome)> {
         let spec = self.engine.find(command).ok_or_else(|| Error::UnknownCommand(command.to_string()))?;
         let canon = spec.name.to_string();
         let saved = (self.engine.image.take(), self.engine.image_path.take(), self.engine.mask.take());
@@ -449,8 +454,8 @@ impl Session {
         let result = self.engine.exec_json(&canon, params);
         let out = self.engine.image.take();
         (self.engine.image, self.engine.image_path, self.engine.mask) = saved;
-        result?;
-        out.ok_or(Error::NoImage)
+        let outcome = result?;
+        out.map(|img| (img, outcome)).ok_or(Error::NoImage)
     }
 
     /// Replace the image of a document as one undo step (a dialog that worked on its own copy).

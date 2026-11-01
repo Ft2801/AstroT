@@ -88,7 +88,17 @@ pub(crate) fn run(mode: BrowserMode, title: &str, dir: &str, name: &str) -> Vec<
             }
             dialog.save_file().map(|p| with_extension(p, SAVE_FILTERS[0].1[0])).into_iter().collect()
         }
-        BrowserMode::Home => one(dialog.pick_folder()),
+        BrowserMode::Home | BrowserMode::PickDir => one(dialog.pick_folder()),
+        BrowserMode::PickMany => dialog
+            .add_filter("RAW Files", RAW_EXT)
+            .add_filter("FITS Files", &["fits", "fit", "fts"])
+            .add_filter("TIFF Files", &["tiff", "tif"])
+            .add_filter("All Files", &["*"])
+            .pick_files()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
         BrowserMode::Script => one(dialog.add_filter("Scripts", &["ssf", "tss"]).add_filter("All Files", &["*"]).pick_file()),
         BrowserMode::JsEdit => one(dialog.add_filter("JavaScript", &["js"]).add_filter("All Files", &["*"]).pick_file()),
         BrowserMode::JsSave => {

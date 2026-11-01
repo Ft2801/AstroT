@@ -2226,8 +2226,18 @@ impl AstroTApp {
             return;
         }
         let chosen = crate::filedlg::run(mode, title, &dir, &name);
-        if chosen.is_empty() && mode == crate::state::BrowserMode::Pick {
+        if chosen.is_empty()
+            && matches!(mode, crate::state::BrowserMode::Pick | crate::state::BrowserMode::PickDir | crate::state::BrowserMode::PickMany)
+        {
             self.state.pick_target = None;
+        }
+        if mode == crate::state::BrowserMode::PickMany {
+            if let Some((window, key)) = self.state.pick_target.take() {
+                for path in chosen {
+                    self.pending.push(Pending::ToolFilePicked { browser: 0, window, key: key.clone(), path });
+                }
+            }
+            return;
         }
         if mode == crate::state::BrowserMode::Open {
             // TStar `MainWindow::openFile`: the selection is read in parallel in the background.
@@ -2454,6 +2464,22 @@ impl AstroTApp {
     }
 
     pub(crate) fn run_on_active(&mut self, command: &str, params: &Value) -> Result<(), String> {
+        // A command that works on the session (the workspace project) runs as typed, with or
+        // without an image.
+        if command == "project_new" {
+            return match self.session.exec_line(None, command) {
+                Ok((_, out)) => {
+                    for m in out.messages {
+                        self.session.log(LogLevel::Info, m);
+                    }
+                    Ok(())
+                }
+                Err(e) => {
+                    self.session.log(LogLevel::Error, format!("{command}: {e}"));
+                    Err(e.to_string())
+                }
+            };
+        }
         let Some(doc) = self.state.active_doc() else {
             self.session.log(LogLevel::Warning, "Please select an image first.");
             return Err("No Image".into());
@@ -2563,6 +2589,8 @@ impl AstroTApp {
                     BrowserMode::JsEdit => "Load JavaScript",
                     BrowserMode::JsSave => "Save JavaScript",
                     BrowserMode::Pick => "Select File",
+                    BrowserMode::PickDir => "Select Folder",
+                    BrowserMode::PickMany => "Select RAW Files",
                 };
                 let dir = self.session.engine.cwd.display().to_string();
                 self.browse(mode, title, dir, name);
@@ -2625,9 +2653,18 @@ impl AstroTApp {
                 Ok(())
             }
             UiAction::CombineChannels => {
-                let monos: Vec<u64> = self.session.docs.iter().filter(|d| d.image.channels() == 1).map(|d| d.id).collect();
-                let pick = |i: usize| monos.get(i).copied();
-                self.state.add_window("Combine Channels", WindowKind::Combine { r: pick(0), g: pick(1), b: pick(2) }, [380.0, 220.0]);
+                // `ChannelCombinationDialog`: the channels are chosen by the names ("_R", " R", ...).
+                let monos: Vec<(u64, String)> =
+                    self.session.docs.iter().filter(|d| d.image.channels() == 1).map(|d| (d.id, d.title.clone())).collect();
+                let by_name = |letter: &str| {
+                    monos
+                        .iter()
+                        .rev()
+                        .find(|(_, t)| t.contains(&format!("_{letter}")) || t.trim_end_matches('*').ends_with(&format!(" {letter}")))
+                        .map(|m| m.0)
+                };
+                let (r, g, b) = (by_name("R"), by_name("G"), by_name("B"));
+                self.state.add_window("Channel Combination", WindowKind::Combine { r, g, b, fit: false }, [406.0, 236.0]);
                 Ok(())
             }
             UiAction::ShowHeader => {
@@ -2703,7 +2740,7 @@ impl AstroTApp {
                 Ok(())
             }
             UiAction::About => {
-                self.state.add_window("About AstroT", WindowKind::About, [450.0, 290.0]);
+                self.state.add_window("About AstroT", WindowKind::About, [450.0, 270.0]);
                 Ok(())
             }
             UiAction::Help => {
@@ -2812,9 +2849,8 @@ impl AstroTApp {
                 self.open_tool("open_project").map(|_| ())
             }
             UiAction::ConvertRaw => {
-                // `convertraw` decodes the RAW frames of the folder, debayers them and writes an
-                // output container when asked for one (RAW-001).
-                self.open_tool("convertraw").map(|_| ())
+                // TStar `ConversionDialog`: a list of files written one by one.
+                self.open_tool("convert_raw_fits").map(|_| ())
             }
             UiAction::Registration => self.open_tool("register").map(|_| ()),
         }
@@ -3114,8 +3150,16 @@ impl AstroTApp {
                     start.parent().map(|p| p.display().to_string()).unwrap_or_else(|| self.session.engine.cwd.display().to_string())
                 };
                 let name = start.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let folder = key.ends_with("_dir");
+                let many = key.ends_with("_files");
                 self.state.pick_target = Some((window, key));
-                self.browse(BrowserMode::Pick, "Select File", dir, name);
+                if many {
+                    self.browse(BrowserMode::PickMany, "Select RAW Files", dir, String::new());
+                } else if folder {
+                    self.browse(BrowserMode::PickDir, "Select Project Location", dir, String::new());
+                } else {
+                    self.browse(BrowserMode::Pick, "Select File", dir, name);
+                }
                 Ok(())
             }
             Pending::ToolFilePicked { browser, window, key, path } => {
@@ -3135,7 +3179,21 @@ impl AstroTApp {
                         {
                             o.insert(field, Value::String(path));
                         }
+                    } else if key.ends_with("_files") {
+                        // `ConversionDialog::onAddFiles`: a file already in the list is not added twice.
+                        let list = values.as_object_mut().map(|m| m.entry(key.clone()).or_insert_with(|| Value::Array(Vec::new())));
+                        if let Some(Value::Array(a)) = list
+                            && !a.iter().any(|v| v.as_str() == Some(path.as_str()))
+                        {
+                            a.push(Value::String(path));
+                        }
                     } else if let Some(map) = values.as_object_mut() {
+                        // `NewProjectDialog::onBrowse`: an empty name takes the name of the folder.
+                        if key == "path_dir" && map.get("name").and_then(Value::as_str).is_none_or(str::is_empty) {
+                            let last =
+                                std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            map.insert("name".into(), Value::String(last));
+                        }
                         map.insert(key, Value::String(path));
                     }
                 }
@@ -3157,6 +3215,14 @@ impl AstroTApp {
     /// The shapes the Annotation Tool holds for a document (the control protocol and the tests).
     pub fn annotation_shape_count(&self, doc: u64) -> usize {
         self.annot.get(&doc).map_or(0, |l| l.shapes.len())
+    }
+
+    /// The status line and the number of listed stars of the Star Analysis window (the control
+    /// protocol and the tests).
+    pub fn tool_status(&self, id: u64) -> Option<(String, usize)> {
+        let r = self.tool_results.get(&id)?;
+        let listed = r.data.as_ref().and_then(|d| d.get("list")).and_then(|l| l.as_array()).map_or(0, Vec::len);
+        Some((r.status.clone(), listed))
     }
 
     pub fn close_window(&mut self, id: u64) {
@@ -3610,11 +3676,36 @@ impl AstroTApp {
     }
 
     fn combine_run(&mut self, id: u64) -> Result<(), String> {
-        let Some(WindowKind::Combine { r: Some(r), g: Some(g), b: Some(b) }) = self.state.window(id).map(|w| w.kind.clone()) else {
-            return Err("select the three channels".into());
+        let Some(WindowKind::Combine { r: Some(r), g: Some(g), b: Some(b), fit }) = self.state.window(id).map(|w| w.kind.clone()) else {
+            self.session.log(LogLevel::Warning, "Please select a source for all R, G, B channels.");
+            return Err("Please select a source for all R, G, B channels.".into());
         };
         let get = |d: u64| self.session.doc(d).map(|x| x.image.clone()).ok_or_else(|| format!("document {d} is closed"));
-        let (ri, gi, bi) = (get(r)?, get(g)?, get(b)?);
+        let (mut ri, mut gi, mut bi) = (get(r)?, get(g)?, get(b)?);
+        if ri.width() != gi.width() || ri.height() != gi.height() || ri.width() != bi.width() || ri.height() != bi.height() {
+            self.session.log(LogLevel::Warning, "Selected images must have the same dimensions.");
+            return Err("Selected images must have the same dimensions.".into());
+        }
+        // "Linear Fit (Match medians)": every channel is scaled to the largest median.
+        if fit {
+            let median = |img: &astrot_core::Image| {
+                let mut v: Vec<f32> = img.plane(0).map(<[f32]>::to_vec).unwrap_or_default();
+                v.sort_by(f32::total_cmp);
+                v.get(v.len() / 2).copied().unwrap_or(0.0)
+            };
+            let meds = [median(&ri), median(&gi), median(&bi)];
+            let target = meds.iter().copied().fold(0.0_f32, f32::max);
+            if target > 0.0 {
+                for (img, m) in [&mut ri, &mut gi, &mut bi].into_iter().zip(meds) {
+                    if m > 1e-7 {
+                        let k = target / m;
+                        for p in img.planes_mut() {
+                            p.iter_mut().for_each(|v| *v *= k);
+                        }
+                    }
+                }
+            }
+        }
         let rgb = astrot_ops::merge_channels(&[&ri, &gi, &bi]).map_err(|e| e.to_string())?;
         let doc = self.session.add_image("RGB_combined", rgb, None);
         self.show_doc(doc);

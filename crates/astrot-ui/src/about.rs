@@ -43,70 +43,41 @@ use crate::state::WindowKind;
 use crate::theme::PALETTE;
 
 impl AstroTApp {
+    /// TStar `AboutDialog` (`DialogBase`, 450 x 250, margins 20 / 15, spacing 10): the title with
+    /// the version, who wrote it, the three links, the copyright year, the build time and the
+    /// italic description under them. Nothing else is named in the window.
     pub(crate) fn about_ui(&mut self, ui: &mut egui::Ui, _id: u64) {
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new(format!("AstroT {}", env!("CARGO_PKG_VERSION"))).size(22.0).strong().color(PALETTE.text));
-            ui.add_space(4.0);
-            ui.label(RichText::new(self.tr("Professional Astrophotography Processing Suite")).color(PALETTE.text));
-            ui.label(RichText::new(self.tr("Written by Fabio Tempera (Ft2801)")).color(PALETTE.text));
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.hyperlink_to(RichText::new("GitHub").color(PALETTE.about_link), "https://github.com/Ft2801");
-                ui.hyperlink_to(RichText::new("AstroT").color(PALETTE.about_link), astrot_net::update::REPOSITORY);
-                ui.hyperlink_to(RichText::new("Portfolio").color(PALETTE.about_link), "https://ft2801.github.io/Portfolio");
-                ui.hyperlink_to(
-                    RichText::new("FT-Astrophotography").color(PALETTE.about_link),
-                    "https://ft2801.github.io/FT-Astrophotography",
+        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(20, 15)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new(format!("AstroT {}", env!("CARGO_PKG_VERSION"))).size(22.0).strong().color(PALETTE.text));
+                ui.label(RichText::new(self.tr("Written by Fabio Tempera")).color(PALETTE.text));
+                for (label, text, url) in [
+                    ("Link to my ", "GitHub profile", "https://github.com/ft2801"),
+                    ("Link to my ", "portfolio", "https://ft2801.github.io/Portfolio"),
+                    ("Link to my ", "astronomy website", "https://ft2801.github.io/FT-Astrophotography"),
+                ] {
+                    ui.horizontal(|ui| {
+                        let w = ui.fonts_mut(|f| {
+                            [label, text]
+                                .iter()
+                                .map(|t| f.layout_no_wrap((*t).to_string(), egui::FontId::proportional(13.0), PALETTE.text).size().x)
+                                .sum::<f32>()
+                        });
+                        ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.label(RichText::new(self.tr(label)).color(PALETTE.text));
+                        ui.hyperlink_to(RichText::new(self.tr(text)).color(PALETTE.about_link), url);
+                    });
+                }
+                ui.label(RichText::new(self.tr("Copyright (C) 2026")).color(PALETTE.text));
+                ui.label(RichText::new(format!("{} {}", self.tr("Build:"), env!("ASTROT_BUILD_TIMESTAMP"))).strong().color(PALETTE.text));
+                ui.label(
+                    RichText::new(self.tr("AstroT is a professional astrophotography image processing application."))
+                        .italics()
+                        .color(Color32::from_rgb(0xaa, 0xaa, 0xaa)),
                 );
             });
-            ui.add_space(4.0);
-            // The legal notice is not translated: it names the holder and the licence verbatim, as the
-            // licence itself requires.
-            ui.label(RichText::new("Copyright (C) 2026 Fabio Tempera (Ft2801), GPL-3.0-or-later").small().color(PALETTE.text));
-            ui.label(RichText::new(format!("{}: {}", self.tr("Build"), env!("ASTROT_BUILD_TIMESTAMP"))).small().color(PALETTE.text));
-            ui.add_space(8.0);
-            ui.label(RichText::new(self.tr("Credits")).strong().color(PALETTE.text));
-        });
-        egui::ScrollArea::vertical().id_salt("about.credits").max_height(96.0).show(ui, |ui| {
-            for (project, author, url) in [
-                ("AstroT", "Fabio Tempera (Ft2801)", "https://github.com/Ft2801/AstroT"),
-                ("Siril", "Cyril Richard, Vincent Hourdin, team free-astro", "https://gitlab.com/free-astro/siril"),
-                ("Seti Astro Suite Pro", "Franklin Marek (Seti Astro)", "https://github.com/setiastro/setiastrosuitepro"),
-                ("RapidRAW", "Timon Kach", "https://github.com/CyberTimon/RapidRAW"),
-            ] {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(project).strong().color(PALETTE.text));
-                    ui.label(RichText::new(author).color(PALETTE.text));
-                    ui.hyperlink_to(RichText::new(url).small().color(PALETTE.about_link), url);
-                });
-            }
-            for (project, author, url) in [
-                ("GraXpert", "Frank Sackenheim, Steffen Hirtle and contributors", "https://github.com/Steffenhir/GraXpert"),
-                ("Aberration remover model", "Riccardo Alberghi", "https://github.com/riccardoalberghi/aberration_models"),
-                (
-                    "Space Grotesk font",
-                    "Florian Karsten, The Space Grotesk Project Authors",
-                    "https://github.com/floriankarsten/space-grotesk",
-                ),
-            ] {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(project).strong().color(PALETTE.text));
-                    ui.label(RichText::new(author).color(PALETTE.text));
-                    ui.hyperlink_to(RichText::new(url).small().color(PALETTE.about_link), url);
-                });
-            }
-        });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            if ui.button(self.tr("Check for updates now")).clicked() {
-                self.pending.push(Pending::Ui(UiAction::CheckForUpdates));
-            }
-            ui.label(
-                RichText::new(self.tr("AstroT is a professional astrophotography image processing application."))
-                    .italics()
-                    .small()
-                    .color(PALETTE.text),
-            );
         });
     }
 

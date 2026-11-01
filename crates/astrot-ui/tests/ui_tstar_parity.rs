@@ -612,6 +612,11 @@ fn every_ported_tstar_dialog_opens_with_its_title_and_buttons() {
         ("Process/Utilities/WCS Mosaic Builder", "WCS Mosaic Builder"),
         ("Process/Effects/RawEditor (Light and Color)", "RawEditor (Light and Color)"),
         ("Process/Effects/AstroSpike (Diffraction Spikes)", "AstroSpike"),
+        ("Process/Channel Operations/Perfect Palette Picker", "Perfect Palette Picker"),
+        ("Process/Channel Operations/Narrowband Normalization", "Narrowband Normalization"),
+        ("Process/Channel Operations/Star Recomposition", "Star Recomposition"),
+        ("Process/Channel Operations/Image Blending", "Image Blending"),
+        ("Process/Utilities/Aberration Inspector (9-Points)", "Aberration Inspector"),
     ] {
         let mut app = AstroTApp::new();
         app.settings.console_auto_open = false;
@@ -1022,4 +1027,140 @@ fn the_blink_comparator_switches_between_its_two_views() {
     click(&mut host, &mut app, switch);
     let second = probe(&mut host, &mut app);
     assert!(second > first + 40, "Manual blink shows View 2: {first} -> {second}");
+}
+
+#[test]
+fn nb_to_rgb_stars_has_push_and_clear_instead_of_apply() {
+    let mut app = AstroTApp::new();
+    app.settings.console_auto_open = false;
+    let mut host = Headless::new(1600.0, 1000.0, 1.0);
+    image_window(&mut app);
+    host.frame(&mut app);
+    app.invoke_menu(astrot_ui::menus::find("Process/Channel Operations/NB -> RGB Stars").unwrap()).unwrap();
+    for _ in 0..3 {
+        host.frame(&mut app);
+    }
+    let tool = app.state.windows.last().unwrap().id;
+    assert_eq!(app.state.window(tool).unwrap().title, "NB -> RGB Stars");
+    for name in ["push", "clear", "previewbtn", "channel_preview", "zoom_fit"] {
+        assert!(app.widget_rects.contains_key(&format!("window.{tool}.{name}")), "{name} is drawn");
+    }
+}
+
+#[test]
+fn continuum_subtraction_runs_the_pipeline_for_a_loaded_pair() {
+    let mut app = AstroTApp::new();
+    app.settings.console_auto_open = false;
+    let mut host = Headless::new(1600.0, 1000.0, 1.0);
+    let (w, h) = (96usize, 96usize);
+    let stars = [(20.0f32, 20.0f32), (70.0, 30.0), (40.0, 75.0), (80.0, 80.0)];
+    let mk = |gain: f32| -> Vec<f32> {
+        (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32, (i / w) as f32);
+                0.1 + stars.iter().map(|(cx, cy)| gain * (-((x - cx).powi(2) + (y - cy).powi(2)) / 4.0).exp()).sum::<f32>()
+            })
+            .collect()
+    };
+    let nb = app.session.add_image("ha.fit", astrot_core::Image::from_planar(w, h, 1, mk(0.5)).unwrap(), None);
+    let cont = app.session.add_image("red.fit", astrot_core::Image::from_planar(w, h, 1, mk(0.4)).unwrap(), None);
+    app.show_doc(nb);
+    app.show_doc(cont);
+    host.frame(&mut app);
+    app.invoke_menu(astrot_ui::menus::find("Process/Channel Operations/Continuum Subtraction").unwrap()).unwrap();
+    let tool = app.state.windows.last().unwrap().id;
+    for _ in 0..3 {
+        host.frame(&mut app);
+    }
+    assert_eq!(app.state.window(tool).unwrap().title, "Continuum Subtraction");
+    if let Some(astrot_ui::state::WindowKind::Tool { values, .. }) = app.state.window_mut(tool).map(|w| &mut w.kind) {
+        values["ha"] = serde_json::json!(nb);
+        values["red"] = serde_json::json!(cont);
+    }
+    host.frame(&mut app);
+    let execute = center(rect_of(&app, &format!("window.{tool}.continuum_run")));
+    click(&mut host, &mut app, execute);
+    for _ in 0..3 {
+        host.frame(&mut app);
+    }
+    let made = app.session.docs.iter().any(|d| d.title.starts_with("Ha (starry)_ContSub"));
+    assert!(made, "the starry result opens as a view: {:?}", app.session.docs.iter().map(|d| d.title.clone()).collect::<Vec<_>>());
+}
+
+#[test]
+fn star_analysis_measures_the_stars_of_the_target_and_follows_the_threshold() {
+    let mut app = AstroTApp::new();
+    app.settings.console_auto_open = false;
+    let mut host = Headless::new(1600.0, 1000.0, 1.0);
+    let (w, h) = (128usize, 128usize);
+    let stars = [(30.0f32, 30.0f32), (90.0, 40.0), (60.0, 100.0)];
+    let d: Vec<f32> = (0..w * h)
+        .map(|i| {
+            let (x, y) = ((i % w) as f32, (i / w) as f32);
+            0.08 + stars.iter().map(|(cx, cy)| 0.7 * (-((x - cx).powi(2) + (y - cy).powi(2)) / 5.0).exp()).sum::<f32>()
+        })
+        .collect();
+    let doc = app.session.add_image("f.fit", astrot_core::Image::from_planar(w, h, 1, d).unwrap(), None);
+    app.show_doc(doc);
+    host.frame(&mut app);
+    app.invoke_menu(astrot_ui::menus::find("Process/Utilities/Star Analysis").unwrap()).unwrap();
+    for _ in 0..4 {
+        host.frame(&mut app);
+    }
+    let tool = app.state.windows.last().unwrap().id;
+    assert_eq!(app.state.window(tool).unwrap().title, "Star Analysis");
+    let (status, listed) = app.tool_status(tool).unwrap();
+    assert!(status.starts_with("Star Analysis: Found 3 stars"), "{status}");
+    assert_eq!(listed, 3);
+}
+
+#[test]
+fn align_channels_registers_the_checked_views_onto_the_reference() {
+    let mut app = AstroTApp::new();
+    app.settings.console_auto_open = false;
+    let mut host = Headless::new(1600.0, 1000.0, 1.0);
+    let (w, h) = (160usize, 160usize);
+    let field = |dx: f32, dy: f32| -> Vec<f32> {
+        let mut d: Vec<f32> = (0..w * h).map(|i| 0.02 + ((i * 2654435761usize) % 1000) as f32 * 0.00002).collect();
+        for k in 0..40usize {
+            let (sx, sy) = (12.0 + ((k * 37) % 136) as f32 + dx, 12.0 + ((k * 61) % 136) as f32 + dy);
+            let amp = 0.4 + ((k * 13) % 7) as f32 * 0.08;
+            for y in 0..h {
+                for x in 0..w {
+                    let r2 = (x as f32 - sx).powi(2) + (y as f32 - sy).powi(2);
+                    d[y * w + x] += amp * (-r2 / (2.0 * 1.8 * 1.8)).exp();
+                }
+            }
+        }
+        d
+    };
+    let reference = app.session.add_image("ref.fit", astrot_core::Image::from_planar(w, h, 1, field(0.0, 0.0)).unwrap(), None);
+    let moved = app.session.add_image("moved.fit", astrot_core::Image::from_planar(w, h, 1, field(4.0, -3.0)).unwrap(), None);
+    app.show_doc(reference);
+    app.show_doc(moved);
+    host.frame(&mut app);
+    app.invoke_menu(astrot_ui::menus::find("Process/Channel Operations/Align Channels").unwrap()).unwrap();
+    let tool = app.state.windows.last().unwrap().id;
+    for _ in 0..3 {
+        host.frame(&mut app);
+    }
+    assert_eq!(app.state.window(tool).unwrap().title, "Align Channels");
+    if let Some(astrot_ui::state::WindowKind::Tool { values, .. }) = app.state.window_mut(tool).map(|w| &mut w.kind) {
+        values["file"] = serde_json::json!(reference);
+        values["t1"] = serde_json::json!(moved);
+        values["rotation"] = serde_json::json!(false);
+    }
+    host.frame(&mut app);
+    let diff = |app: &AstroTApp| -> f32 {
+        let a = app.session.doc(moved).unwrap().image.plane(0).unwrap().to_vec();
+        let b = app.session.doc(reference).unwrap().image.plane(0).unwrap().to_vec();
+        a.iter().zip(&b).map(|(x, y)| (x - y).abs()).sum()
+    };
+    let before = diff(&app);
+    let align = center(rect_of(&app, &format!("window.{tool}.align_run")));
+    click(&mut host, &mut app, align);
+    for _ in 0..3 {
+        host.frame(&mut app);
+    }
+    assert!(diff(&app) < before * 0.25, "the moved view lands on the reference");
 }

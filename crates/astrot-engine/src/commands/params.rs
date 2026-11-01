@@ -125,6 +125,13 @@ const GHS_MODE: &[(&str, &str)] = &[
 const GHS_MODE_INDEX: &[(i64, &str)] =
     &[(0, "Generalized Hyperbolic Stretch"), (1, "Inverse GHS"), (2, "Linear"), (3, "ArcSinh Stretch"), (4, "Inverse ArcSinh")];
 
+/// The colour methods of `star_recomposition -color=`.
+const GHS_COLOUR_INDEX: &[(i64, &str)] =
+    &[(0, "RGB (Independent)"), (1, "Human Weighted Luminance"), (2, "Even Weighted Luminance"), (3, "Saturation")];
+
+/// The blendings of `star_recomposition -clip=`.
+const GHS_CLIP_INDEX: &[(i64, &str)] = &[(0, "Clip"), (1, "Rescale"), (2, "RGB Blend"), (3, "Global Rescale")];
+
 const fn text(key: &'static str, label: &'static str, default: &'static str, multiline: bool, tooltip: &'static str) -> Param {
     Param { key, label, kind: ParamKind::Text { default, multiline }, tooltip }
 }
@@ -2774,6 +2781,29 @@ pub(crate) const TABLES: &[ParamTable] = &[
             f("angle", "Angle", -360.0, 360.0, 0.0, 0.1, 3, "Degrees clockwise, ignored below a tenth"),
         ],
     },
+    // TStar ContinuumSubtractionDialog pipeline (`ChannelOps::continuumSubtractFull`): the image is the
+    // narrowband frame, `file` the continuum frame.
+    ParamTable {
+        command: "continuum_pipeline",
+        defaults: "continuum",
+        params: &[
+            view("file", "Continuum frame", false, "The continuum frame the narrowband one is cleaned with"),
+            f("q", "Q-Factor", 0.1, 2.0, 0.8, 0.05, 2, "Scale of the broadband subtraction"),
+            f("threshold", "WB Star Threshold", 0.5, 50.0, 5.0, 0.5, 1, "Sigma threshold of the stars that balance the colours"),
+            b("linear", "Output Linear Image Only", true, "Leave the result linear; unchecked, it is stretched"),
+            f("target", "Target median", 0.01, 0.99, 0.25, 0.01, 2, "Median of the stretched result"),
+            f("curves", "Curves Boost", 0.0, 1.0, 0.5, 0.05, 2, "Strength of the curves step of the stretched result"),
+        ],
+    },
+    // TStar StarAnalysisDialog: the sigma threshold of the slider (1 to 20, 5 at the start).
+    ParamTable {
+        command: "star_stats",
+        defaults: "-sigma=5 -minarea=5",
+        params: &[
+            f("sigma", "Threshold (Sigma)", 1.0, 20.0, 5.0, 1.0, 0, "Detection threshold over the background noise"),
+            i("minarea", "Minimum area", 1, 10000, 5, "Smallest connected region that counts as a star"),
+        ],
+    },
     ParamTable {
         command: "star_analysis",
         defaults: "-channel=-1 -list",
@@ -3014,12 +3044,35 @@ pub(crate) const TABLES: &[ParamTable] = &[
 
     // Local Intensity (B) 0..15
     // Symmetry Point (SP) 0..1 step 0.001.
+    // TStar AlignChannelsDialog: Allow Rotation, Allow Scale and the Detection Threshold (2 to 20).
+    ParamTable {
+        command: "align_views",
+        defaults: "reference -rotation=1 -scale=0 -sigma=4",
+        params: &[
+            view("file", "Reference:", false, ""),
+            b("rotation", "Allow Rotation", true, ""),
+            b("scale", "Allow Scale", false, ""),
+            f("sigma", "Detection Threshold:", 2.0, 20.0, 4.0, 0.5, 1, ""),
+        ],
+    },
     ParamTable {
         command: "star_recomposition",
         defaults: "stars -stretch=0 -b=0 -sp=0",
         params: &[
             view("file", "Stars-Only View:", false, ""),
             Param { key: "mode", label: "Stretch Mode:", kind: ParamKind::IntChoice { options: GHS_MODE_INDEX, default: 0 }, tooltip: "" },
+            Param {
+                key: "color",
+                label: "Color Method:",
+                kind: ParamKind::IntChoice { options: GHS_COLOUR_INDEX, default: 0 },
+                tooltip: "",
+            },
+            Param {
+                key: "clip",
+                label: "Color Blending:",
+                kind: ParamKind::IntChoice { options: GHS_CLIP_INDEX, default: 0 },
+                tooltip: "",
+            },
             f("stretch", "Stretch Factor (D):", 0.0, 10.0, 0.0, 0.01, 3, ""),
             f("b", "Local Intensity (B):", 0.0, 15.0, 0.0, 0.01, 3, ""),
             f("sp", "Symmetry Point (SP):", 0.0, 1.0, 0.0, 0.001, 3, "Only the generalized and inverse hyperbolic stretches use it"),
@@ -6820,6 +6873,29 @@ pub(crate) const TABLES: &[ParamTable] = &[
             },
             tooltip: "Polarity model; the default is the photographic negative of the house dialog",
         }],
+    },
+    // TStar ConversionDialog: the files, the output directory, the format and the bit depth, and
+    // the debayering of the frames of a colour camera.
+    ParamTable {
+        command: "convert_raw_fits",
+        defaults: "",
+        params: &[
+            text("files", "Input Files:", "", true, "One file per line"),
+            text("outdir", "Output Directory:", "", false, "Empty: next to the input files"),
+            Param {
+                key: "format",
+                label: "Output Format:",
+                kind: ParamKind::Choice { options: &[("fits", "FITS"), ("xisf", "XISF"), ("tiff", "TIFF")], default: "fits" },
+                tooltip: "",
+            },
+            Param {
+                key: "bits",
+                label: "Bit Depth:",
+                kind: ParamKind::IntChoice { options: &[(16, "16-bit"), (32, "32-bit float")], default: 32 },
+                tooltip: "",
+            },
+            b("debayer", "Apply debayering (for color cameras)", true, ""),
+        ],
     },
     ParamTable {
         command: "newproject",

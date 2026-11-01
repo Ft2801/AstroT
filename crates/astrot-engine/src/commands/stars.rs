@@ -691,6 +691,69 @@ fn exec_star_analysis(e: &mut Engine, v: &Value) -> Result<Outcome> {
     Ok(Outcome { messages, data: Some(json!({ "stars": stars.len(), "channel": target, "list": list })) })
 }
 
+// ---------------------------------------------------------------------------- star_stats
+
+#[derive(Debug, Serialize, Deserialize)]
+struct StarStatsParams {
+    /// Detection threshold in units of the background `1.4826 MAD`.
+    #[serde(default = "five")]
+    sigma: f64,
+    /// Smallest connected region that counts as a star.
+    #[serde(default = "five")]
+    minarea: f64,
+}
+
+const fn five() -> f64 {
+    5.0
+}
+
+/// TStar `StarAnalysisDialog`: `[-sigma=] [-minarea=]`.
+fn parse_star_stats(args: &[String]) -> Result<Value> {
+    let num = |name: &str, default: f64| -> Result<f64> {
+        match words::opt(args, name) {
+            Some(v) => Ok(words::num(v, name)?),
+            None => Ok(default),
+        }
+    };
+    let sigma = num("sigma", 5.0)?;
+    if !(0.5..=100.0).contains(&sigma) {
+        return Err(Error::param("sigma", "the threshold is between 0.5 and 100 sigma"));
+    }
+    ser(&StarStatsParams { sigma, minarea: num("minarea", 5.0)?.max(1.0) })
+}
+
+/// The stars of the luminance of the image (`0.2126 R + 0.7152 G + 0.0722 B`, the plane of a
+/// monochrome one) by connected regions, with the flux, the half flux radius, the axes and the
+/// orientation of each; the image is left alone.
+fn exec_star_stats(e: &mut Engine, v: &Value) -> Result<Outcome> {
+    let p: StarStatsParams = de(v)?;
+    let img = e.image()?;
+    let (w, h) = (img.width(), img.height());
+    let mono: Vec<f32> = if img.channels() >= 3 {
+        match (img.plane(0), img.plane(1), img.plane(2)) {
+            (Some(r), Some(g), Some(b)) => r.iter().zip(g).zip(b).map(|((r, g), b)| 0.2126 * r + 0.7152 * g + 0.0722 * b).collect(),
+            _ => Vec::new(),
+        }
+    } else {
+        img.plane(0).map(<[f32]>::to_vec).unwrap_or_default()
+    };
+    let stars = astrot_ops::extract_stars(&mono, w, h, p.sigma as f32, p.minarea as usize);
+    let mut hfr: Vec<f32> = stars.iter().map(|s| s.hfr).collect();
+    hfr.sort_by(f32::total_cmp);
+    let median_hfr = hfr.get(hfr.len() / 2).copied().unwrap_or(0.0);
+    let mut message = format!("Star Analysis: Found {} stars", stars.len());
+    if !stars.is_empty() {
+        message.push_str(&format!(" (Median HFR: {median_hfr:.2} px)"));
+    }
+    let list: Vec<Value> = stars
+        .iter()
+        .map(|s| {
+            json!({"x": s.x, "y": s.y, "flux": s.flux, "peak": s.peak, "a": s.a, "b": s.b, "theta": s.theta, "hfr": s.hfr, "eccentricity": s.eccentricity()})
+        })
+        .collect();
+    Ok(Outcome { messages: vec![message], data: Some(json!({ "stars": stars.len(), "median_hfr": median_hfr, "list": list })) })
+}
+
 // ------------------------------------------------------------------ aberration_inspector
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1996,6 +2059,18 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             records_history: false,
             parse: parse_star_analysis,
             exec: exec_star_analysis,
+            params: &[],
+        },
+        CommandSpec {
+            name: "star_stats",
+            aliases: &[],
+            usage: "star_stats [-sigma=5] [-minarea=5]",
+            summary: "TStar Star Analysis: the stars of the luminance by connected regions, with flux, HFR and axes",
+            origins: &[Application],
+            needs_image: true,
+            records_history: false,
+            parse: parse_star_stats,
+            exec: exec_star_stats,
             params: &[],
         },
         CommandSpec {

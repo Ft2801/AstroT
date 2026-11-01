@@ -63,6 +63,10 @@ pub enum BrowserMode {
     JsEdit,
     /// Save the script console editor content as a `.js` file (TStar `Save` button).
     JsSave,
+    /// Pick a folder for a row of a tool window whose key ends in `_dir`.
+    PickDir,
+    /// Pick several files for a list of a tool window whose key ends in `_files`.
+    PickMany,
     /// Pick a file already on disk for a file row of a tool window (the mono frames of a
     /// composition, the file a command reads). `pick_target` says which row receives it.
     Pick,
@@ -124,6 +128,8 @@ pub enum WindowKind {
         r: Option<u64>,
         g: Option<u64>,
         b: Option<u64>,
+        /// "Linear Fit (Match medians)".
+        fit: bool,
     },
     /// TStar `StackingDialog` ("Image Stacking").
     Stacking(Box<crate::seqtools::StackingForm>),

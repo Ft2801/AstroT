@@ -288,7 +288,7 @@ pub fn tool_title(command: &str) -> String {
 
 /// Tools whose result opens in a new view (TStar "Apply to New View").
 pub fn new_view_command(command: &str) -> bool {
-    matches!(command, "perfect_palette" | "nb_normalization" | "nb_rgb_stars")
+    matches!(command, "perfect_palette" | "perfectpalette" | "nb_rgb_stars" | "star_recomposition" | "blend")
 }
 
 /// Initial tool window size (TStar `sub->resize(...)` values where TStar sets one).
@@ -749,7 +749,9 @@ impl AstroTApp {
             ui.add_space(4.0);
             self.clahe_preview_ui(ui, id, target, &values, preview, clahe_preview_now);
         }
-        ui.add_space(4.0);
+        // The buttons sit on the bottom edge of the window, as the button row of a dialog does.
+        let room = ui.available_height() - crate::qt::ROW_H - 1.0;
+        ui.add_space(room.max(4.0));
         ui.horizontal(|ui| {
             // TStar MaskGenerationDialog's action row: "Preview Mask" opens the LivePreview at the
             // small resolution; "Clear Shapes" empties the canvas (MaskCanvas::clearShapes).
@@ -777,7 +779,8 @@ impl AstroTApp {
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 let apply = ui.add_enabled(
                     target.is_some() || !needs_image,
-                    egui::Button::new(RichText::new("Apply").color(Color32::WHITE)).fill(t.highlight),
+                    egui::Button::new(RichText::new(if command == "create_mask" { "OK" } else { "Apply" }).color(Color32::WHITE))
+                        .fill(t.highlight),
                 );
                 self.note_rect(&format!("window.{id}.apply"), apply.rect);
                 if apply.clicked() {
@@ -867,6 +870,9 @@ impl AstroTApp {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
             }
         }
+        if command == "star_analysis" {
+            self.star_analysis_sync(ui, id, target, &values);
+        }
         let result = self.tool_results.get(&id).cloned();
         let running = self.job.as_ref().is_some_and(|j| j.window == id);
         let ctx = crate::tstar_dialogs::DialogCtx {
@@ -882,6 +888,11 @@ impl AstroTApp {
             result,
             running,
             time: self.time,
+            view_dims: if matches!(command.as_str(), "nb_normalization" | "nb_rgb_stars" | "blend" | "continuum_subtract") {
+                self.session.docs.iter().map(|d| (d.id, d.image.width(), d.image.height(), d.image.channels())).collect()
+            } else {
+                Vec::new()
+            },
             wcs_views: if command == "wcs_mosaic_builder" {
                 self.session
                     .docs
@@ -941,6 +952,7 @@ impl AstroTApp {
             if let Some(line) = form.exec {
                 self.pending.push(Pending::ExecLine(line.to_string()));
             }
+            changed |= self.channel_action(ui, id, &command, target, &mut form);
             // `HistogramStretchDialog::onAutoStretch`: the linked parameters of the display auto
             // stretch on the active channels, at the target median of the toolbar.
             if form.action == Some("auto_stretch")
@@ -1020,6 +1032,22 @@ impl AstroTApp {
         ui.data_mut(|d| d.insert_temp(reserve_id, extras_h.max(0.0)));
         let footer_h = layout.footer.map_or(0.0, |(_, h)| h);
         let room = ui.available_height() - crate::qt::ROW_H - 2.0 - footer_h;
+        // A window opens as tall as its content: the space left under the last row is taken off
+        // and a content that does not fit grows it, in the first frames only, so a window the
+        // user resizes keeps the size chosen.
+        let fit_key = egui::Id::unique(("tstar.autofit", id));
+        let frames: u32 = ui.data(|d| d.get_temp(fit_key)).unwrap_or(0);
+        if frames < 6 {
+            ui.data_mut(|d| d.insert_temp(fit_key, frames + 1));
+            if room.abs() > 2.0 && !crate::tstar_dialogs::previews_inside(&command) && !crate::tstar_dialogs::keeps_size(&command) {
+                let mdi_h = self.state.mdi_size[1];
+                if let Some(w) = self.state.window_mut(id) {
+                    let top = w.rect[1];
+                    w.rect[3] = (w.rect[3] - room).clamp(100.0, (mdi_h - top - 10.0).max(100.0));
+                }
+                ui.ctx().request_repaint();
+            }
+        }
         if room > 0.0 {
             ui.add_space(room);
         }
@@ -1030,7 +1058,12 @@ impl AstroTApp {
         } else {
             let mut form = crate::tstar_dialogs::Form::new(id, &mut values, params);
             form.preview = preview;
-            let c = form.buttons(ui, layout.buttons, target.is_some() || !needs_image);
+            let ready = match command.as_str() {
+                "newproject" => self.new_project_ready(&form),
+                "convert_raw_fits" => form.values.get("raw_files").and_then(Value::as_array).is_some_and(|a| !a.is_empty()),
+                _ => true,
+            };
+            let c = form.buttons(ui, layout.buttons, (target.is_some() || !needs_image) && ready);
             changed |= form.changed;
             preview = form.preview;
             if let Some(r) = form.preview_rect {
@@ -1045,7 +1078,12 @@ impl AstroTApp {
             let mut form = crate::tstar_dialogs::Form::new(id, &mut values, params);
             footer(&mut form, ui, &ctx);
         }
-        if clicked.apply {
+        if clicked.apply && command == "newproject" {
+            self.new_project_create(ui, id, &values);
+        } else if clicked.apply && command == "convert_raw_fits" {
+            self.convert_raw_run(ui, id, &mut values);
+            changed = true;
+        } else if clicked.apply {
             self.pending.push(Pending::ApplyTool(id));
         }
         if clicked.reset {
@@ -1063,6 +1101,28 @@ impl AstroTApp {
         }
         if let Some(a) = clicked.action.filter(|a| a.starts_with("brush_")) {
             self.brush_action(id, target, a);
+        }
+        if clicked.action == Some("align_run") {
+            self.align_run(ui, id, &values);
+        }
+        if clicked.action == Some("continuum_run") {
+            self.continuum_run(ui, id, &values);
+        }
+        if clicked.action == Some("clear_continuum") {
+            if let Some(m) = values.as_object_mut() {
+                for k in ["ha", "sii", "oiii", "hao3", "s2o3", "red", "green", "osc"] {
+                    m.remove(k);
+                    m.remove(&format!("{k}_sl"));
+                }
+            }
+            ui.data_mut(|d| {
+                for k in ["ha", "sii", "oiii", "hao3", "s2o3", "red", "green", "osc"] {
+                    d.remove::<String>(crate::tstar_dialogs::slot_label_id(id, k));
+                    d.remove::<String>(crate::tstar_dialogs::slot_label_id(id, &format!("{k}_sl")));
+                }
+                d.insert_temp(egui::Id::unique(("tstar.slot.status", id)), "All loaded images cleared.".to_string());
+            });
+            changed = true;
         }
         if clicked.action == Some("clear_exclusions") {
             values["exclude"] = json!([]);
@@ -1410,7 +1470,7 @@ impl AstroTApp {
             .show(ui, |ui| {
                 ui.label(RichText::new(self.tr("Preview Visualization")).strong().color(t.title_text));
                 ui.horizontal(|ui| {
-                    ui.label(format!("{}:", self.tr("Stretch:")));
+                    ui.label(self.tr("Stretch:"));
                     const STRETCHES: [&str; 6] = ["Linear", "Auto Stretch", "Histogram", "ArcSinh", "Sqrt", "Log"];
                     let mut sidx = values.get("stretch").and_then(Value::as_u64).unwrap_or(0) as usize;
                     egui::ComboBox::from_id_salt(format!("window.{id}.mask_stretch"))
@@ -1427,7 +1487,7 @@ impl AstroTApp {
                             }
                         });
                     ui.separator();
-                    ui.label(format!("{}:", self.tr("Size:")));
+                    ui.label(self.tr("Size:"));
                     const SIZES: [&str; 2] = ["512px", "1024px"];
                     let mut zidx = values.get("psz").and_then(Value::as_u64).unwrap_or(1) as usize;
                     egui::ComboBox::from_id_salt(format!("window.{id}.mask_sz")).selected_text(SIZES[zidx.min(1)]).show_ui(ui, |ui| {
@@ -1710,6 +1770,9 @@ impl AstroTApp {
                     ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.preview.pending", id)), pending));
                 }
                 "brush_canvas" => self.brush_canvas(ui, *rect, id, target, values),
+                "channel_preview" => self.channel_preview(ui, *rect, id, command, values),
+                "palette_thumbs" => self.palette_thumbs(ui, id, command, values),
+                "aberration_panels" => self.aberration_panels(ui, id, target),
                 "blink_canvas" => self.blink_canvas(ui, *rect, id, values),
                 "luminance_mask" => {
                     let gamma = values.get("mask_gamma").and_then(Value::as_f64).unwrap_or(5.0) as f32;
@@ -1717,6 +1780,756 @@ impl AstroTApp {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// `StarAnalysisDialog::onRunClicked`: the stars of the target are measured again when the
+    /// image or the threshold changed, half a second after the last change of the slider.
+    fn star_analysis_sync(&mut self, ui: &egui::Ui, id: u64, target: Option<u64>, values: &Value) {
+        let sigma = values.get("sigma").and_then(Value::as_f64).unwrap_or(5.0).round().clamp(1.0, 20.0);
+        let Some(doc) = target.and_then(|d| self.session.doc(d)).map(|d| (d.id, d.revision, d.image.clone())) else {
+            let r = self.tool_results.entry(id).or_default();
+            r.data = None;
+            r.status = "No Image".into();
+            return;
+        };
+        let key = format!("{}:{}:{sigma}", doc.0, doc.1);
+        if self.tool_results.get(&id).is_some_and(|r| r.key == key) {
+            return;
+        }
+        let first = self.tool_results.get(&id).is_none_or(|r| r.key.is_empty());
+        let wait = match self.preview_debounce.get(&id) {
+            Some((pending, since)) if *pending == key => 0.5 - (self.time - since),
+            _ => {
+                self.preview_debounce.insert(id, (key.clone(), self.time));
+                0.5
+            }
+        };
+        if !first && wait > 0.0 {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            self.tool_results.entry(id).or_default().status = "Processing...".into();
+            return;
+        }
+        self.preview_debounce.remove(&id);
+        let result = self.session.run_on_with(doc.2, "star_stats", &json!({ "sigma": sigma, "minarea": 5 }));
+        let entry = self.tool_results.entry(id).or_default();
+        entry.key = key;
+        match result {
+            Ok((_, out)) => {
+                entry.status = out.messages.first().cloned().unwrap_or_default();
+                entry.data = out.data;
+            }
+            Err(e) => {
+                entry.status = e.to_string();
+                entry.data = None;
+            }
+        }
+    }
+
+    /// `ConversionDialog::onConvert`: every listed file is written in the output folder; the list
+    /// shows the ones that worked in green and the ones that failed in red.
+    fn convert_raw_run(&mut self, ui: &egui::Ui, id: u64, values: &mut Value) {
+        let status = egui::Id::unique(("tstar.slot.status", id));
+        let progress = egui::Id::unique(("tstar.convert.progress", id));
+        let files: Vec<String> = values
+            .get("raw_files")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        if files.is_empty() {
+            ui.data_mut(|d| d.insert_temp(status, "Please add files to convert.".to_string()));
+            return;
+        }
+        let started = std::time::Instant::now();
+        let mut ok = Vec::new();
+        let format = ["fits", "xisf", "tiff"][values.get("format_idx").and_then(Value::as_u64).unwrap_or(0).min(2) as usize];
+        for file in &files {
+            let params = json!({
+                "files": file,
+                "outdir": values.get("outdir").cloned().unwrap_or(json!("")),
+                "format": format,
+                "bits": if values.get("bits").and_then(Value::as_str) == Some("16") { 16 } else { 32 },
+                "debayer": values.get("debayer").and_then(Value::as_bool).unwrap_or(true),
+            });
+            let done = self.session.engine.exec_json("convert_raw_fits", &params);
+            if let Err(e) = &done {
+                self.session.log(LogLevel::Error, format!("{file}: {e}"));
+            }
+            ok.push(done.is_ok());
+        }
+        let converted = ok.iter().filter(|o| **o).count();
+        values["raw_done"] = json!(ok);
+        let secs = started.elapsed().as_secs_f64();
+        ui.data_mut(|d| {
+            d.insert_temp(progress, 1.0f32);
+            d.insert_temp(status, format!("Converted {converted} files in {} ms", (secs * 1000.0).round() as i64));
+        });
+        let level = if converted == files.len() { LogLevel::Success } else { LogLevel::Warning };
+        self.session.log(level, format!("Convert RAW Files to FITS: {converted} of {} files", files.len()));
+    }
+
+    /// `NewProjectDialog::validateInputs`: Create Project needs a folder and a name.
+    fn new_project_ready(&self, form: &crate::tstar_dialogs::Form) -> bool {
+        !form.s("path_dir").trim().is_empty() && !form.s("name").trim().is_empty()
+    }
+
+    /// `NewProjectDialog::projectPath`: the folder, with the name added when it is not the name of
+    /// the folder itself.
+    fn new_project_path(values: &Value) -> String {
+        let text = |k: &str| values.get(k).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        let (base, name) = (text("path_dir"), text("name"));
+        let last = std::path::Path::new(&base).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if !base.is_empty() && !name.is_empty() && last != name { format!("{}/{name}", base.trim_end_matches(['/', '\\'])) } else { base }
+    }
+
+    /// `NewProjectDialog::onAccept` and `createProject`: a folder that holds a project already is
+    /// refused, a folder that is not empty is created in on the second click.
+    fn new_project_create(&mut self, ui: &egui::Ui, id: u64, values: &Value) {
+        let status = egui::Id::unique(("tstar.slot.status", id));
+        let say = |ui: &egui::Ui, text: String| ui.data_mut(|d| d.insert_temp(status, text));
+        let path = Self::new_project_path(values);
+        let dir = std::path::Path::new(&path);
+        let confirmed =
+            ui.data(|d| d.get_temp::<String>(egui::Id::unique(("tstar.newproject.confirm", id)))).as_deref() == Some(path.as_str());
+        if dir.is_dir() && std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()) {
+            if dir.join(".astrot_project.json").is_file() {
+                say(ui, "A project already exists at this location.".into());
+                return;
+            }
+            if !confirmed {
+                ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.newproject.confirm", id)), path));
+                say(ui, "The selected directory is not empty. Press Create Project again to create the project structure anyway.".into());
+                return;
+            }
+        }
+        match self.session.exec_line(None, &format!("newproject -mode=project \"{path}\"")) {
+            Ok((_, out)) => {
+                let text = out.messages.last().cloned().unwrap_or_default();
+                self.session.log(LogLevel::Success, text);
+                let now = self.time;
+                self.closing.entry(id).or_insert(now);
+            }
+            Err(e) => {
+                say(ui, format!("Failed to create the project: {e}"));
+            }
+        }
+    }
+
+    /// `AlignChannelsDialog::onApply`: every checked row is registered against the reference view
+    /// and its view takes the warped image (one undo step each).
+    fn align_run(&mut self, ui: &egui::Ui, id: u64, values: &Value) {
+        let status = egui::Id::unique(("tstar.slot.status", id));
+        let say = |ui: &egui::Ui, text: String| ui.data_mut(|d| d.insert_temp(status, text));
+        let doc = |k: &str| values.get(k).and_then(Value::as_u64);
+        let Some(reference) = doc("file").and_then(|d| self.session.doc(d)).map(|d| (d.id, d.image.clone())) else {
+            say(ui, "Select a valid reference image.".into());
+            return;
+        };
+        let targets: Vec<u64> = ["1", "2", "3"]
+            .iter()
+            .filter(|n| values.get(format!("c{n}")).and_then(Value::as_bool).unwrap_or(**n == "1"))
+            .filter_map(|n| doc(&format!("t{n}")))
+            .filter(|t| *t != reference.0 && self.session.doc(*t).is_some())
+            .collect();
+        if targets.is_empty() {
+            say(ui, "Select at least one image to align, different from the reference.".into());
+            return;
+        }
+        let dir = std::env::temp_dir().join("astrot-views");
+        let path = dir.join(format!("align{id}-ref.fit"));
+        let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
+        let written = std::fs::create_dir_all(&dir)
+            .map_err(|e| e.to_string())
+            .and_then(|()| astrot_io::save(&path, &reference.1, &opts).map_err(|e| e.to_string()));
+        if let Err(e) = written {
+            say(ui, e);
+            return;
+        }
+        let params = json!({
+            "file": path.to_string_lossy(),
+            "rotation": values.get("rotation").and_then(Value::as_bool).unwrap_or(true),
+            "scale": values.get("scale").and_then(Value::as_bool).unwrap_or(false),
+            "sigma": values.get("sigma").and_then(Value::as_f64).unwrap_or(4.0),
+        });
+        let total = targets.len();
+        let mut done = 0usize;
+        for (n, target) in targets.into_iter().enumerate() {
+            say(ui, format!("Aligning image {} / {total}...", n + 1));
+            let Some(image) = self.session.doc(target).map(|d| d.image.clone()) else { continue };
+            match self.session.run_on_with(image, "align_views", &params) {
+                Ok((img, out)) => {
+                    if self.session.replace_image(target, img, "Align Channels").is_ok() {
+                        done += 1;
+                    }
+                    let text = out.messages.last().cloned().unwrap_or_default();
+                    self.session.log(LogLevel::Info, format!("Image {}: {text}", n + 1));
+                }
+                Err(e) => {
+                    self.session.log(LogLevel::Error, format!("Image {}: registration failed - {e}", n + 1));
+                    say(ui, format!("Image {}: registration failed - {e}", n + 1));
+                }
+            }
+        }
+        let summary = if done == total {
+            format!("Completed: {done}/{total} images aligned successfully.")
+        } else {
+            format!("Completed with errors: {done}/{total} images aligned.")
+        };
+        say(ui, summary);
+    }
+
+    /// The image a slot of a channel dialog holds: an open view or a file.
+    fn slot_image(&self, v: Option<&Value>) -> Option<astrot_core::Image> {
+        match v? {
+            Value::Number(n) => n.as_u64().and_then(|d| self.session.doc(d)).map(|d| d.image.clone()),
+            Value::String(path) if !path.is_empty() => astrot_io::load(path).ok(),
+            _ => None,
+        }
+    }
+
+    /// `extractFromComposite`: the R channel of HaO3 / S2O3 fills the Ha / SII slot, its G channel
+    /// the OIII slot (averaged with what is already there).
+    fn continuum_composite(&mut self, ui: &egui::Ui, id: u64, form: &mut crate::tstar_dialogs::Form, composite: &str, starless: bool) {
+        use crate::tstar_dialogs::slot_label_id;
+        let key = format!("{}{}", composite.to_lowercase(), if starless { "_sl" } else { "" });
+        let status = egui::Id::unique(("tstar.slot.status", id));
+        let Some(img) = self.slot_image(form.values.get(&key)) else { return };
+        if img.channels() < 3 {
+            ui.data_mut(|d| {
+                d.insert_temp(status, format!("{composite} expects a 3-channel color image (R=emission, G=OIII). Cannot extract channels."))
+            });
+            return;
+        }
+        let (w, h) = (img.width(), img.height());
+        let plane = |c: usize| img.plane(c).map(<[f32]>::to_vec).unwrap_or_default();
+        let (red, green) = (plane(0), plane(1));
+        let (nb_key, nb_name) = if composite == "HaO3" { ("ha", "Ha") } else { ("sii", "SII") };
+        let suffix = if starless { "_sl" } else { "" };
+        let tail = if starless { " (starless)" } else { "" };
+        if let Ok(path) = Self::write_channel(id, &format!("{nb_key}{suffix}"), w, h, red) {
+            form.set(&format!("{nb_key}{suffix}"), json!(path));
+            let text = if starless { format!("{nb_name} from {composite} (starless)") } else { format!("{nb_name} from {composite} [R]") };
+            ui.data_mut(|d| d.insert_temp(slot_label_id(id, &format!("{nb_key}{suffix}")), text));
+        }
+        let oiii_key = format!("oiii{suffix}");
+        let existing = self.slot_image(form.values.get(&oiii_key)).filter(|o| o.width() == w && o.height() == h);
+        let (merged, label) = match existing.and_then(|o| o.plane(0).map(<[f32]>::to_vec)) {
+            Some(old) => (old.iter().zip(&green).map(|(a, b)| (a + b) * 0.5).collect(), format!("OIII from {composite} (averaged){tail}")),
+            None => (green, format!("OIII from {composite}{tail}")),
+        };
+        if let Ok(path) = Self::write_channel(id, &oiii_key, w, h, merged) {
+            form.set(&oiii_key, json!(path));
+            ui.data_mut(|d| d.insert_temp(slot_label_id(id, &oiii_key), label));
+        }
+        ui.data_mut(|d| d.insert_temp(status, format!("Loaded {composite}")));
+    }
+
+    /// The composite slots are split as soon as an image is there (a view or a picked file).
+    fn continuum_sync(&mut self, ui: &egui::Ui, id: u64, form: &mut crate::tstar_dialogs::Form) -> bool {
+        let mut changed = false;
+        for (key, composite, starless) in
+            [("hao3", "HaO3", false), ("hao3_sl", "HaO3", true), ("s2o3", "S2O3", false), ("s2o3_sl", "S2O3", true)]
+        {
+            let sig = form.values.get(key).map(Value::to_string).unwrap_or_default();
+            let seen = egui::Id::unique(("tstar.cont.sig", id, key.to_string()));
+            let last: String = ui.data(|d| d.get_temp(seen)).unwrap_or_default();
+            if sig != last {
+                ui.data_mut(|d| d.insert_temp(seen, sig.clone()));
+                if !sig.is_empty() {
+                    self.continuum_composite(ui, id, form, composite, starless);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// `ContinuumSubtractionDialog::getContinuumForFilter`: Ha and SII use the red source, OIII the
+    /// green one; the OSC frame stands in when the dedicated slot is empty.
+    fn continuum_for(&self, form: &Value, filter: &str, starless: bool) -> Option<astrot_core::Image> {
+        let sl = if starless { "_sl" } else { "" };
+        let direct = if filter == "OIII" { "green" } else { "red" };
+        if let Some(img) = self.slot_image(form.get(format!("{direct}{sl}"))) {
+            return Some(img);
+        }
+        let osc = self.slot_image(form.get(format!("osc{sl}")))?;
+        if osc.channels() < 3 {
+            return None;
+        }
+        let c = usize::from(filter == "OIII");
+        let (w, h) = (osc.width(), osc.height());
+        astrot_core::Image::from_planar(w, h, 1, osc.plane(c)?.to_vec()).ok()
+    }
+
+    /// `onExecute`: for Ha, SII and OIII the starry pair runs the full pipeline and its recipe goes
+    /// to the starless pair; every result opens as `<name> (starry)_ContSub` / `(starless)_ContSub`.
+    fn continuum_run(&mut self, ui: &egui::Ui, id: u64, values: &Value) {
+        let status = egui::Id::unique(("tstar.slot.status", id));
+        let say = |ui: &egui::Ui, text: String| ui.data_mut(|d| d.insert_temp(status, text));
+        let num = |k: &str, d: f64| values.get(k).and_then(Value::as_f64).unwrap_or(d);
+        let (q, threshold, curves) = (num("q", 0.8), num("threshold", 5.0), num("curves", 0.5));
+        let linear = values.get("linear").and_then(Value::as_bool).unwrap_or(true);
+        let denoise = values.get("denoise").and_then(Value::as_bool).unwrap_or(false);
+        let dir = std::env::temp_dir().join("astrot-views");
+        if std::fs::create_dir_all(&dir).is_err() {
+            say(ui, "The temporary folder cannot be written.".into());
+            return;
+        }
+        let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
+        let mut made = 0usize;
+        for (name, key) in [("Ha", "ha"), ("SII", "sii"), ("OIII", "oiii")] {
+            let nb = [self.slot_image(values.get(key)), self.slot_image(values.get(format!("{key}_sl")))];
+            let cont = [self.continuum_for(values, name, false), self.continuum_for(values, name, true)];
+            let pair = |i: usize| nb[i].clone().zip(cont[i].clone());
+            let (starry, starless) = (pair(0), pair(1));
+            if starry.is_none() && starless.is_none() {
+                continue;
+            }
+            for (label, p) in [("starry", &starry), ("starless", &starless)] {
+                if let Some((n, c)) = p
+                    && (n.width() != c.width() || n.height() != c.height())
+                {
+                    say(
+                        ui,
+                        format!(
+                            "{name} {label}: NB ({}x{}) and Continuum ({}x{}) dimensions must match.",
+                            n.width(),
+                            n.height(),
+                            c.width(),
+                            c.height()
+                        ),
+                    );
+                    return;
+                }
+            }
+            let mut recipe: Option<Value> = None;
+            for (label, pair, is_starless) in [("starry", starry, false), ("starless", starless, true)] {
+                let Some((nb_img, cont_img)) = pair else { continue };
+                say(ui, format!("Processing {name} ({label})..."));
+                let path = dir.join(format!("cont{id}-{key}-{label}.fit"));
+                if let Err(e) = astrot_io::save(&path, &cont_img, &opts) {
+                    say(ui, e.to_string());
+                    return;
+                }
+                let mut params = json!({ "file": path.to_string_lossy(), "q": q, "threshold": threshold, "linear": linear, "target": 0.25, "curves": curves });
+                match (&recipe, is_starless) {
+                    (Some(r), true) => params["recipe"] = r.clone(),
+                    // The starless-only path of the Python original uses Q = 0.9.
+                    (None, true) if self.slot_image(values.get(key)).is_none() => params["q"] = json!(0.9),
+                    _ => {}
+                }
+                match self.session.run_on_with(nb_img, "continuum_pipeline", &params) {
+                    Ok((mut img, out)) => {
+                        if !is_starless {
+                            recipe = out.data.as_ref().and_then(|d| d.get("recipe")).cloned();
+                        }
+                        if denoise {
+                            let cc = json!({ "mode": 1, "luma": 0.9, "color": 0.9, "denoisemode": "full" });
+                            if let Ok(done) = self.session.run_on(img.clone(), "cosmic_clarity", &cc) {
+                                img = done;
+                            }
+                        }
+                        let title = format!("{name} ({label})_ContSub");
+                        let doc = self.session.add_image(title.clone(), img, None);
+                        self.show_doc(doc);
+                        self.session.log(LogLevel::Info, format!("Continuum Subtraction: created '{title}'"));
+                        made += 1;
+                    }
+                    Err(e) => {
+                        say(ui, format!("{name} ({label}): {e}"));
+                        return;
+                    }
+                }
+            }
+        }
+        if made == 0 {
+            say(ui, "Load at least one NB filter + matching continuum (or OSC).".into());
+        } else {
+            say(ui, "Done.".into());
+        }
+    }
+
+    /// A channel of a narrowband dialog as a temporary file (the value of `ha`, `oiii` or `sii`).
+    fn write_channel(id: u64, name: &str, width: usize, height: usize, data: Vec<f32>) -> Result<String, String> {
+        let dir = std::env::temp_dir().join("astrot-views");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join(format!("channel{id}-{name}.fit"));
+        let img = astrot_core::Image::from_planar(width, height, 1, data).map_err(|e| e.to_string())?;
+        let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
+        astrot_io::save(&path, &img, &opts).map_err(|e| e.to_string())?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    /// The buttons of the narrowband dialogs that need the images: the OSC extractions, the import
+    /// of a mapped RGB view, Clear and "Push as New View". Returns true when the values changed.
+    fn channel_action(
+        &mut self,
+        ui: &egui::Ui,
+        id: u64,
+        command: &str,
+        target: Option<u64>,
+        form: &mut crate::tstar_dialogs::Form,
+    ) -> bool {
+        use crate::tstar_dialogs::slot_label_id;
+        let synced = command == "continuum_subtract" && self.continuum_sync(ui, id, form);
+        let Some(action) = form.action else { return synced };
+        let arg = form.arg.clone().unwrap_or_default();
+        let status_id = egui::Id::unique(("tstar.slot.status", id));
+        let set_status = |ui: &egui::Ui, text: String| ui.data_mut(|d| d.insert_temp(status_id, text));
+        let set_label = |ui: &egui::Ui, which: &str, text: String| ui.data_mut(|d| d.insert_temp(slot_label_id(id, which), text));
+        let mut changed = synced;
+        match action {
+            "extract_osc" => {
+                let (which, doc) = arg.split_once('|').unwrap_or((&arg, ""));
+                let Some(d) = doc.parse::<u64>().ok().and_then(|d| self.session.doc(d)) else { return false };
+                let (w, h, c) = (d.image.width(), d.image.height(), d.image.channels());
+                if c < 3 {
+                    set_status(ui, "OSC requires an RGB image.".into());
+                    return false;
+                }
+                let red = d.image.plane(0).map(<[f32]>::to_vec).unwrap_or_default();
+                let gb: Vec<f32> = match (d.image.plane(1), d.image.plane(2)) {
+                    (Some(g), Some(b)) => g.iter().zip(b).map(|(g, b)| (g + b) * 0.5).collect(),
+                    _ => Vec::new(),
+                };
+                // OSC1 = Ha/OIII (Ha from R), OSC2 = SII/OIII (SII from R); OIII from (G+B)/2.
+                let first = if which == "OSC1" { ("ha", "Ha") } else { ("sii", "SII") };
+                match (Self::write_channel(id, first.0, w, h, red), Self::write_channel(id, "oiii", w, h, gb)) {
+                    (Ok(a), Ok(b)) => {
+                        form.set(first.0, json!(a));
+                        form.set("oiii", json!(b));
+                        set_label(ui, first.1, format!("From {which} R"));
+                        set_label(ui, "OIII", format!("From {which} G+B"));
+                        set_label(ui, which, format!("Extracted from View ({w}x{h})"));
+                        set_status(ui, format!("{which} loaded."));
+                        changed = true;
+                    }
+                    (Err(e), _) | (_, Err(e)) => {
+                        set_status(ui, e);
+                    }
+                }
+            }
+            "import_mapped" => {
+                if let Some(idx) = ["SHO", "HSO", "HOS", "HOO"].iter().position(|s| *s == arg) {
+                    form.set("scenario", json!(idx));
+                    changed = true;
+                }
+                let Some(d) = target.and_then(|t| self.session.doc(t)) else {
+                    set_status(ui, "Select an RGB mapped view first.".into());
+                    return changed;
+                };
+                if d.image.channels() < 3 {
+                    set_status(ui, "Import requires an RGB mapped composite (3-channel).".into());
+                    return changed;
+                }
+                let (w, h) = (d.image.width(), d.image.height());
+                let plane = |c: usize| d.image.plane(c).map(<[f32]>::to_vec).unwrap_or_default();
+                let (r, g, b) = (plane(0), plane(1), plane(2));
+                // SHO: R=SII G=Ha B=OIII; HSO: R=Ha G=SII B=OIII; HOS: R=Ha G=OIII B=SII; HOO: R=Ha, OIII=(G+B)/2.
+                let (ha, oiii, sii) = match arg.as_str() {
+                    "SHO" => (g, b, Some(r)),
+                    "HSO" => (r, b, Some(g)),
+                    "HOS" => (r, g, Some(b)),
+                    _ => {
+                        let mean = g.iter().zip(&b).map(|(g, b)| (g + b) * 0.5).collect();
+                        (r, mean, None)
+                    }
+                };
+                let written = (Self::write_channel(id, "ha", w, h, ha), Self::write_channel(id, "oiii", w, h, oiii));
+                if let (Ok(a), Ok(b)) = written {
+                    form.set("ha", json!(a));
+                    form.set("oiii", json!(b));
+                    let text = format!("From {arg} import");
+                    set_label(ui, "Ha", text.clone());
+                    set_label(ui, "OIII", text.clone());
+                    match sii.map(|s| Self::write_channel(id, "sii", w, h, s)) {
+                        Some(Ok(p)) => {
+                            form.set("sii", json!(p));
+                            set_label(ui, "SII", text);
+                        }
+                        _ => {
+                            if let Some(m) = form.values.as_object_mut() {
+                                m.remove("sii");
+                            }
+                            ui.data_mut(|d| d.remove::<String>(slot_label_id(id, "SII")));
+                        }
+                    }
+                    set_status(ui, format!("Imported {arg} view -> channels split."));
+                    changed = true;
+                }
+            }
+            "clear_channels" => {
+                if let Some(m) = form.values.as_object_mut() {
+                    for k in ["ha", "oiii", "sii", "osc"] {
+                        m.remove(k);
+                    }
+                }
+                ui.data_mut(|d| {
+                    for w in ["Ha", "OIII", "SII", "OSC", "OSC1", "OSC2"] {
+                        d.remove::<String>(slot_label_id(id, w));
+                    }
+                });
+                set_status(ui, "Cleared.".into());
+                changed = true;
+            }
+            "push_new_view" => {
+                let values = form.values.clone();
+                let result = self
+                    .resolve_views(command, values)
+                    .map(|v| self.normalize_lists(command, v))
+                    .and_then(|v| self.session.apply_new_view(target, command, &v, &arg).map_err(|e| e.to_string()));
+                match result {
+                    Ok((doc, _)) => {
+                        self.show_doc(doc);
+                        set_status(ui, "Done.".into());
+                        self.session.log(LogLevel::Success, format!("{arg} result created."));
+                    }
+                    Err(e) => {
+                        set_status(ui, e);
+                    }
+                }
+            }
+            _ => {}
+        }
+        changed
+    }
+
+    /// The nine crops of the Aberration Inspector (`updatePanels`): 20 % of the shorter side, at
+    /// least 10 px, clamped inside the image, auto-stretched and fitted in their 140 px panels.
+    fn aberration_panels(&mut self, ui: &mut egui::Ui, id: u64, target: Option<u64>) {
+        let tiles: Vec<(String, egui::Rect)> = ui.data(|d| d.get_temp(egui::Id::unique(("tstar.aberr.tiles", id)))).unwrap_or_default();
+        let Some((image, revision, doc)) = target.and_then(|d| self.session.doc(d)).map(|d| (d.image.clone(), d.revision, d.id)) else {
+            return;
+        };
+        let (w, h, c) = (image.width(), image.height(), image.channels());
+        if w == 0 || h == 0 {
+            return;
+        }
+        let size = ((w.min(h) as f32 * 0.20) as usize).max(10);
+        let half = size / 2;
+        let xs = [half, w / 2, w.saturating_sub(half)];
+        let ys = [half, h / 2, h.saturating_sub(half)];
+        let options = astrot_stretch::display::DisplayOptions {
+            mode: astrot_stretch::display::DisplayMode::AutoStretch,
+            max_width: crate::app::MAX_VIEW_SIDE,
+            max_height: crate::app::MAX_VIEW_SIDE,
+            ..Default::default()
+        };
+        for (i, (_, rect)) in tiles.iter().enumerate() {
+            let slot = (id.wrapping_mul(64) + i as u64) ^ (1u64 << 57);
+            let key = format!("aberr:{doc}:{revision}:{size}");
+            if self.aux_textures.get(&slot).is_none_or(|t| t.key != key) {
+                let x0 = xs[i % 3].saturating_sub(half).min(w.saturating_sub(size));
+                let y0 = ys[i / 3].saturating_sub(half).min(h.saturating_sub(size));
+                let (cw, ch) = (size.min(w - x0), size.min(h - y0));
+                let mut data = Vec::with_capacity(cw * ch * c);
+                for plane in image.planes() {
+                    for row in 0..ch {
+                        let start = (y0 + row) * w + x0;
+                        data.extend_from_slice(&plane[start..start + cw]);
+                    }
+                }
+                let crop = astrot_core::Image::from_planar(cw, ch, c, data).ok();
+                self.store_aux_texture_with(ui, slot, key, crop.as_ref(), &options);
+            }
+            if let Some(t) = self.aux_textures.get(&slot)
+                && t.image_size[0] > 1
+            {
+                let [iw, ih] = t.image_size;
+                let fit = (rect.width() / iw as f32).min(rect.height() / ih as f32);
+                let shown = egui::Rect::from_center_size(rect.center(), egui::vec2(iw as f32 * fit, ih as f32 * fit));
+                ui.painter().with_clip_rect(*rect).image(
+                    t.tex.id(),
+                    shown,
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+        }
+    }
+
+    /// The inputs of a channel dialog at the size of a preview: every view parameter of the command
+    /// becomes a file of at most `side` px (a view is taken at its proxy, a picked file is loaded
+    /// first). Returns the parameters with the files and the first of the images.
+    fn channel_inputs(&mut self, id: u64, tag: &str, command: &str, values: &Value, side: usize) -> Option<(Value, astrot_core::Image)> {
+        let spec = self.session.engine.find(command)?;
+        let dir = std::env::temp_dir().join("astrot-views");
+        let _ = std::fs::create_dir_all(&dir);
+        let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
+        let mut params = values.clone();
+        let mut first: Option<astrot_core::Image> = None;
+        if let Some(m) = params.as_object_mut() {
+            for key in ["show_preview", "high_res"] {
+                m.remove(key);
+            }
+            for key in ["starless", "base"] {
+                if let Some(doc) = m.remove(key).and_then(|v| v.as_u64()) {
+                    first = self.session.doc(doc).and_then(|d| crate::mdi::proxy_image(&d.image, side));
+                }
+            }
+        }
+        for p in spec.params {
+            let ParamKind::View { optional } = p.kind else { continue };
+            let source = match values.get(p.key) {
+                Some(Value::Number(n)) => n.as_u64().and_then(|d| self.session.doc(d)).map(|d| d.image.clone()),
+                Some(Value::String(path)) if !path.is_empty() => astrot_io::load(path).ok(),
+                _ => None,
+            };
+            match source.and_then(|img| crate::mdi::proxy_image(&img, side)) {
+                Some(img) => {
+                    let path = dir.join(format!("preview{id}-{tag}-{}.fit", p.key));
+                    astrot_io::save(&path, &img, &opts).ok()?;
+                    params[p.key] = json!(path.to_string_lossy());
+                    first.get_or_insert(img);
+                }
+                None if optional => params[p.key] = Value::Null,
+                None => return None,
+            }
+        }
+        let params = self.normalize_lists(command, params);
+        first.map(|img| (params, img))
+    }
+
+    /// The key a channel preview depends on: the values and the revisions of the views they name.
+    fn channel_key(&self, command: &str, values: &Value) -> String {
+        let revisions: Vec<(u64, u64)> = values
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.values())
+            .filter_map(Value::as_u64)
+            .filter_map(|d| self.session.doc(d).map(|doc| (d, doc.revision)))
+            .collect();
+        format!("{command}:{values}:{revisions:?}")
+    }
+
+    /// An image as a texture of the aux store under `slot` (the key tells when it is stale).
+    fn store_aux_texture(&mut self, ui: &egui::Ui, slot: u64, key: String, image: Option<&astrot_core::Image>) {
+        let options = astrot_stretch::display::DisplayOptions {
+            mode: astrot_stretch::display::DisplayMode::Linear,
+            max_width: crate::app::MAX_VIEW_SIDE,
+            max_height: crate::app::MAX_VIEW_SIDE,
+            ..Default::default()
+        };
+        self.store_aux_texture_with(ui, slot, key, image, &options);
+    }
+
+    /// [`Self::store_aux_texture`] with the display options of the caller.
+    fn store_aux_texture_with(
+        &mut self,
+        ui: &egui::Ui,
+        slot: u64,
+        key: String,
+        image: Option<&astrot_core::Image>,
+        options: &astrot_stretch::display::DisplayOptions,
+    ) {
+        self.aux_textures.remove(&slot);
+        let rendered = image.map(|img| astrot_stretch::display::render(img, options)).filter(|r| r.width > 0 && r.height > 0);
+        let (dims, color) = match rendered {
+            Some(r) => ([r.width, r.height], egui::ColorImage::from_rgba_unmultiplied([r.width, r.height], &r.rgba)),
+            // Nothing to show yet: the key still marks this state as computed.
+            None => ([1, 1], egui::ColorImage::filled([1, 1], Color32::BLACK)),
+        };
+        let tex = ui.ctx().load_texture(format!("channel-{slot}"), color, egui::TextureOptions::LINEAR);
+        self.aux_textures.insert(slot, crate::app::ViewTex { key, tex, image_size: dims });
+    }
+
+    /// The preview of a channel dialog (`PerfectPaletteDialog::onCreatePalettes`): the command runs
+    /// on the inputs at 1024 px and the result is painted on black with a 1 px #333 border, kept
+    /// inside the label as `Qt::KeepAspectRatio` does. It runs again only when a value or one of the
+    /// views changed.
+    fn channel_preview(&mut self, ui: &mut egui::Ui, rect: egui::Rect, id: u64, command: &str, values: &Value) {
+        ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+        ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0, Color32::from_rgb(0x33, 0x33, 0x33)), egui::StrokeKind::Inside);
+        let key = self.channel_key(command, values);
+        let slot = id ^ (1u64 << 60);
+        if self.aux_textures.get(&slot).is_none_or(|t| t.key != key) {
+            let flag = |k: &str| values.get(k).and_then(Value::as_bool).unwrap_or(true);
+            let side = if command == "blend" && flag("high_res") { 2048 } else { 1024 };
+            let show = command != "blend" || flag("show_preview");
+            let result = self
+                .channel_inputs(id, "main", command, values, side)
+                .and_then(|(params, img)| if show { self.session.run_on(img, command, &params).ok() } else { Some(img) });
+            self.store_aux_texture(ui, slot, key, result.as_ref());
+        }
+        let zoomable = ui.data(|d| d.get_temp::<bool>(egui::Id::unique(("tstar.view.zoomable", id)))).unwrap_or(false);
+        if let Some(t) = self.aux_textures.get(&slot)
+            && t.image_size[0] > 1
+        {
+            let [iw, ih] = t.image_size;
+            let fit = (rect.width() / iw as f32).min(rect.height() / ih as f32);
+            let (mut zoom, mut pan) = (fit, egui::Vec2::ZERO);
+            if zoomable {
+                // `ScrollHandDrag`; the buttons of the dialog set the zoom, "Fit" clears it.
+                let (zk, pk) = (egui::Id::unique(("tstar.view.zoom", id)), egui::Id::unique(("tstar.view.pan", id)));
+                zoom = ui.data(|d| d.get_temp::<f32>(zk)).unwrap_or(fit);
+                pan = ui.data(|d| d.get_temp::<egui::Vec2>(pk)).unwrap_or_default();
+                let resp = ui.interact(rect, egui::Id::unique(("tstar.view.drag", id)), egui::Sense::drag());
+                if resp.dragged() {
+                    pan += resp.drag_delta();
+                    ui.data_mut(|d| d.insert_temp(pk, pan));
+                }
+                ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.view.zoom_now", id)), zoom));
+            }
+            let shown = egui::Rect::from_center_size(rect.center() + pan, egui::vec2(iw as f32 * zoom, ih as f32 * zoom));
+            ui.painter().with_clip_rect(rect).image(
+                t.tex.id(),
+                shown,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+    }
+
+    /// The thumbnails of the palette tiles (`tstar.palette.tiles`, left by the dialog): each
+    /// palette is rendered at 160 px with the current intensities and stretch and painted in the
+    /// top of its tile; two a frame, so the dialog stays alive while they are computed.
+    fn palette_thumbs(&mut self, ui: &mut egui::Ui, id: u64, command: &str, values: &Value) {
+        let tiles: Vec<(String, egui::Rect)> = ui.data(|d| d.get_temp(egui::Id::unique(("tstar.palette.tiles", id)))).unwrap_or_default();
+        let mut base = values.clone();
+        if let Some(m) = base.as_object_mut() {
+            m.remove("palette");
+        }
+        let family = self.channel_key(command, &base);
+        let mut budget = 2;
+        let mut pending = false;
+        let mut inputs: Option<(Value, astrot_core::Image)> = None;
+        for (i, (name, rect)) in tiles.iter().enumerate() {
+            let slot = (id.wrapping_mul(64) + i as u64) ^ (1u64 << 58);
+            let key = format!("{family}:{name}");
+            if self.aux_textures.get(&slot).is_none_or(|t| t.key != key) {
+                if budget == 0 {
+                    pending = true;
+                    continue;
+                }
+                budget -= 1;
+                if inputs.is_none() {
+                    inputs = self.channel_inputs(id, "thumb", command, values, 160);
+                }
+                let result = inputs.as_ref().and_then(|(params, img)| {
+                    let mut p = params.clone();
+                    p["palette"] = json!(name);
+                    self.session.run_on(img.clone(), command, &p).ok()
+                });
+                self.store_aux_texture(ui, slot, key, result.as_ref());
+            }
+            let thumb = egui::Rect::from_min_max(rect.min + egui::vec2(3.0, 3.0), egui::pos2(rect.max.x - 3.0, rect.max.y - 22.0));
+            ui.painter().rect_filled(thumb, 0.0, Color32::BLACK);
+            if let Some(t) = self.aux_textures.get(&slot)
+                && t.image_size[0] > 1
+            {
+                let [iw, ih] = t.image_size;
+                let fit = (thumb.width() / iw as f32).min(thumb.height() / ih as f32);
+                let shown = egui::Rect::from_center_size(thumb.center(), egui::vec2(iw as f32 * fit, ih as f32 * fit));
+                ui.painter().with_clip_rect(thumb).image(
+                    t.tex.id(),
+                    shown,
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+        }
+        if pending {
+            ui.ctx().request_repaint();
         }
     }
 
@@ -2341,10 +3154,31 @@ impl AstroTApp {
                 }
             };
         }
+        // `StarRecompositionDialog::onApply`: the starless view of the combo is the image the
+        // command works on, and the result is the new view "<starless>_recomposed".
+        let mut values = values;
+        let mut target = target;
+        let mut recomposed = None;
+        let (own_key, suffix) = if command == "blend" { ("base", "_blended") } else { ("starless", "_recomposed") };
+        if matches!(command.as_str(), "star_recomposition" | "blend")
+            && let Some(m) = values.as_object_mut()
+        {
+            m.remove("show_preview");
+            m.remove("high_res");
+            if let Some(doc) = m.remove(own_key).and_then(|v| v.as_u64()) {
+                target = Some(doc);
+                recomposed = self.session.doc(doc).map(|d| format!("{}{suffix}", d.title.trim_end_matches('*')));
+            }
+        }
         // "Apply to: Create new view" of the dialogs that offer it.
         let to_new_view = values.get("apply_to").and_then(Value::as_str) == Some("1");
         if new_view_command(&command) || to_new_view {
-            return match self.session.apply_new_view(target, &command, &values, &title) {
+            // `PerfectPaletteDialog::onApply`: the new view is named after the palette.
+            let new_title = match (command.as_str(), values.get("palette").and_then(Value::as_str)) {
+                ("perfectpalette", Some(p)) => format!("Palette_{p}"),
+                _ => recomposed.clone().unwrap_or_else(|| title.clone()),
+            };
+            return match self.session.apply_new_view(target, &command, &values, &new_title) {
                 Ok((doc_id, out)) => {
                     for m in out.messages {
                         self.session.log(LogLevel::Info, m);
@@ -2556,6 +3390,9 @@ impl AstroTApp {
         let Some(spec) = self.session.engine.find(command) else { return Ok(values) };
         for p in spec.params {
             let ParamKind::View { optional } = p.kind else { continue };
+            if values.get(p.key).and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+                continue;
+            }
             match values.get(p.key).and_then(Value::as_u64) {
                 Some(id) => {
                     let doc = self.session.doc(id).ok_or_else(|| format!("{}: the selected image is closed", p.label))?;
@@ -2667,7 +3504,7 @@ impl AstroTApp {
                 }
             }
             BrowserMode::Home => self.pending.push(Pending::SetHome(path)),
-            BrowserMode::Pick => {
+            BrowserMode::Pick | BrowserMode::PickDir | BrowserMode::PickMany => {
                 // The row that asked for the file: read once, then forgotten.
                 if let Some((window, key)) = self.state.pick_target.take() {
                     self.pending.push(Pending::ToolFilePicked { browser: browser.unwrap_or(0), window, key, path });
@@ -2762,7 +3599,7 @@ impl AstroTApp {
                     }
                 });
         });
-        if mode != BrowserMode::Home {
+        if !matches!(mode, BrowserMode::Home | BrowserMode::PickDir) {
             ui.horizontal(|ui| {
                 ui.label("File name:");
                 ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY));
@@ -2778,11 +3615,13 @@ impl AstroTApp {
                     BrowserMode::JsEdit => "Open",
                     BrowserMode::JsSave => "Save",
                     BrowserMode::Pick => "Select",
+                    BrowserMode::PickDir => "Select Folder",
+                    BrowserMode::PickMany => "Select",
                 };
                 let r = ui.add(egui::Button::new(RichText::new(ok).color(Color32::WHITE)).fill(t.highlight));
                 self.note_rect(&format!("window.{id}.ok"), r.rect);
                 if r.clicked() {
-                    choose = Some(if mode == BrowserMode::Home {
+                    choose = Some(if matches!(mode, BrowserMode::Home | BrowserMode::PickDir) {
                         dir.clone()
                     } else {
                         std::path::Path::new(&dir).join(&name).display().to_string()
@@ -2806,37 +3645,44 @@ impl AstroTApp {
     }
 
     pub(crate) fn combine_ui(&mut self, ui: &mut egui::Ui, id: u64) {
-        let Some(WindowKind::Combine { mut r, mut g, mut b }) = self.state.window(id).map(|w| w.kind.clone()) else { return };
+        let Some(WindowKind::Combine { mut r, mut g, mut b, mut fit }) = self.state.window(id).map(|w| w.kind.clone()) else { return };
         let monos: Vec<(u64, String)> =
             self.session.docs.iter().filter(|d| d.image.channels() == 1).map(|d| (d.id, d.title.clone())).collect();
+        // `QHBoxLayout { QLabel, QComboBox }` x 3: "None" first, then the views.
+        let mut options: Vec<(String, String)> = vec![("none".into(), "None".into())];
+        options.extend(monos.iter().map(|(i, t)| (i.to_string(), t.trim_end_matches('*').to_string())));
         for (label, slot) in [("Red:", &mut r), ("Green:", &mut g), ("Blue:", &mut b)] {
-            ui.horizontal(|ui| {
-                ui.add_sized(Vec2::new(50.0, 20.0), egui::Label::new(label));
-                let cur = slot.and_then(|d| monos.iter().find(|(i, _)| *i == d)).map(|(_, t)| t.clone()).unwrap_or_else(|| "(none)".into());
-                egui::ComboBox::from_id_salt((id, label)).width(240.0).selected_text(cur).show_ui(ui, |ui| {
-                    for (i, t) in &monos {
-                        if ui.selectable_label(*slot == Some(*i), t).clicked() {
-                            *slot = Some(*i);
-                        }
-                    }
-                });
+            crate::qt::row(ui, |ui| {
+                crate::qt::label(ui, label);
+                let mut cur = slot.map_or("none".to_string(), |d| d.to_string());
+                let w = ui.available_width() - 8.0;
+                if crate::qt::combo(ui, (id, label), &mut cur, &options, w) {
+                    *slot = cur.parse::<u64>().ok();
+                }
             });
         }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                let ok = ui.add_enabled(r.is_some() && g.is_some() && b.is_some(), egui::Button::new("Combine"));
+        crate::qt::check(ui, &mut fit, "Linear Fit (Match medians)");
+        let room = ui.available_height() - crate::qt::ROW_H - crate::qt::SPACING;
+        if room > 0.0 {
+            ui.add_space(room);
+        }
+        crate::qt::row(ui, |ui| {
+            crate::qt::right(ui, |ui| {
+                let ok =
+                    ui.add(egui::Button::new(RichText::new("Apply").color(Color32::WHITE)).min_size(Vec2::new(75.0, crate::qt::ROW_H)));
                 self.note_rect(&format!("window.{id}.ok"), ok.rect);
                 if ok.clicked() {
                     self.pending.push(Pending::CombineRun(id));
                 }
-                if ui.button("Cancel").clicked() {
+                let cancel =
+                    ui.add(egui::Button::new(RichText::new("Cancel").color(Color32::WHITE)).min_size(Vec2::new(75.0, crate::qt::ROW_H)));
+                if cancel.clicked() {
                     self.pending.push(Pending::CloseWindow(id));
                 }
             });
         });
         if let Some(w) = self.state.window_mut(id) {
-            w.kind = WindowKind::Combine { r, g, b };
+            w.kind = WindowKind::Combine { r, g, b, fit };
         }
     }
 
@@ -3240,8 +4086,8 @@ pub fn save_file_accept(mode: BrowserMode, ext: &str) -> bool {
         BrowserMode::Script => ["ssf", "tss"].contains(&ext),
         BrowserMode::JsEdit | BrowserMode::JsSave => ext == "js",
         // A pick row takes any file the browser shows: the command decides what it can read.
-        BrowserMode::Pick => true,
-        BrowserMode::Home => false,
+        BrowserMode::Pick | BrowserMode::PickMany => true,
+        BrowserMode::Home | BrowserMode::PickDir => false,
     }
 }
 

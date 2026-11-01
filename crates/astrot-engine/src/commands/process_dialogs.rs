@@ -168,6 +168,75 @@ fn exec_align_channels(e: &mut Engine, p: &Value) -> Result<Outcome> {
 const MAX_STARS_ALIGN: usize = 2000;
 const MIN_PAIRS_ALIGN: i32 = 6;
 
+// ---- align_views --------------------------------------------------------------------------
+
+/// TStar `AlignChannelsDialog::onApply`: the image is registered against a reference image of
+/// its own (its stars matched with the reference's, Allow Rotation / Allow Scale choosing what
+/// the transformation may be, the detection threshold of the star finder) and warped onto it;
+/// whatever the warp pulls in from outside the frame is black.
+fn parse_align_views(args: &[String]) -> Result<Value> {
+    let pos = words::positionals(args);
+    let [file] = pos.as_slice() else {
+        return Err(words::usage_err("align_views reference [-rotation=1] [-scale=0] [-sigma=4]"));
+    };
+    let flag = |k: &str, d: bool| -> Result<bool> {
+        match words::opt(args, k) {
+            None => Ok(d),
+            Some(v) => match v.to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => Ok(true),
+                "0" | "false" | "no" | "off" => Ok(false),
+                other => Err(Error::param(k, format!("{other} is not 0 or 1, aborting."))),
+            },
+        }
+    };
+    let sigma = opt_num(args, "sigma", 4.0)?;
+    if !(2.0..=20.0).contains(&sigma) {
+        return Err(Error::param("sigma", "the detection threshold is between 2 and 20, aborting."));
+    }
+    Ok(json!({ "file": file, "rotation": flag("rotation", true)?, "scale": flag("scale", false)?, "sigma": sigma }))
+}
+
+fn exec_align_views(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let reference = load_aux(e, p.get("file").and_then(Value::as_str).unwrap_or_default())?;
+    // The threshold of the dialog counts sigmas of the background; the star finder of the engine
+    // multiplies its own by five.
+    let sigma = p.get("sigma").and_then(Value::as_f64).unwrap_or(4.0) / 5.0;
+    // A shift alone when nothing may turn or grow; a similarity otherwise.
+    let ttype = if get_b(p, "rotation", true) || get_b(p, "scale", false) { Transformation::Similarity } else { Transformation::Shift };
+    let (width, height, channels) = {
+        let img = e.image()?;
+        (img.width(), img.height(), img.channels())
+    };
+    let layer = |img: &Image| usize::from(img.channels() > 1);
+    let ref_stars = super::stars::detect_frame_sigma(e, &reference, layer(&reference), MAX_STARS_ALIGN, None, Some(sigma))?.stars;
+    let found = super::stars::detect_frame_sigma(e, e.image()?, layer(e.image()?), MAX_STARS_ALIGN, None, Some(sigma))?;
+    if ref_stars.len() < ttype.min_stars() || found.stars.len() < ttype.min_stars() {
+        return Err(Error::param(
+            "align_views",
+            format!("not enough stars to register ({} in the reference, {} in the image)", ref_stars.len(), found.stars.len()),
+        ));
+    }
+    let mut messages = found.messages;
+    let h = match star_match_and_checks(&ref_stars, &found.stars, ttype, MIN_PAIRS_ALIGN, 0) {
+        MatchOutcome::Matched { h, warning } => {
+            messages.extend(warning);
+            h.h
+        }
+        MatchOutcome::Failed(m) => return Err(Error::param("align_views", m)),
+    };
+    let eye = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    let hh = astrot_cv::linalg::solve3x3(&eye, &h);
+    let planes: Vec<Vec<f32>> = e.image()?.planes().map(<[f32]>::to_vec).collect();
+    let warped =
+        astrot_register::global::transform_planes(&planes, width, height, width, height, &hh, 1.0, astrot_cv::Interpolation::Linear, false);
+    let img = e.image_mut()?;
+    *img = img.with_data(width, height, channels, warped.concat())?;
+    let (dx, dy) = (hh[2], hh[5]);
+    let rotation = hh[3].atan2(hh[0]).to_degrees();
+    messages.push(format!("Align Channels: aligned (shift={dx:.1},{dy:.1}  rot={rotation:.2} deg)"));
+    Ok(Outcome { messages, ..Outcome::default() })
+}
+
 // ---- blink_comparator ---------------------------------------------------------------------
 
 /// TStar `JSBlinkComparatorProcess::executeOn`: the difference, the absolute difference or the
@@ -1237,9 +1306,23 @@ fn parse_star_recomposition(args: &[String]) -> Result<Value> {
         "invasinh" | "invarcsinh" => 4,
         other => return Err(Error::param("mode", format!("unknown mode `{other}`"))),
     };
+    let color = match words::opt(args, "color").unwrap_or("independent").to_ascii_lowercase().as_str() {
+        "independent" | "rgb" => 0,
+        "weightedlum" | "human" | "lum" => 1,
+        "evenlum" | "even" => 2,
+        "saturation" | "sat" => 3,
+        other => return Err(Error::param("color", format!("unknown colour method `{other}`"))),
+    };
+    let clip = match words::opt(args, "clip").unwrap_or("clip").to_ascii_lowercase().as_str() {
+        "clip" => 0,
+        "rescale" => 1,
+        "rgbblend" | "blend" => 2,
+        "globalrescale" | "rescaleglobal" => 3,
+        other => return Err(Error::param("clip", format!("unknown blending `{other}`"))),
+    };
     Ok(json!({
         "file": file, "stretch": opt_num(args, "stretch", 0.0)?, "b": opt_num(args, "b", 0.5)?,
-        "sp": opt_num(args, "sp", 0.0)?, "mode": mode,
+        "sp": opt_num(args, "sp", 0.0)?, "mode": mode, "color": color, "clip": clip,
     }))
 }
 
@@ -1272,16 +1355,38 @@ fn exec_star_recomposition(e: &mut Engine, p: &Value) -> Result<Outcome> {
         hp: 1.0,
         bp: 0.0,
         stretch,
-        colour: astrot_stretch::ght::ColourModel::Independent,
-        clip: astrot_stretch::ClipMode::Clip,
+        colour: match get_i(p, "color", 0) {
+            1 => astrot_stretch::ght::ColourModel::HumanLuminance,
+            2 => astrot_stretch::ght::ColourModel::EvenLuminance,
+            3 => astrot_stretch::ght::ColourModel::Saturation,
+            _ => astrot_stretch::ght::ColourModel::Independent,
+        },
+        clip: match get_i(p, "clip", 0) {
+            1 => astrot_stretch::ClipMode::Rescale,
+            2 => astrot_stretch::ClipMode::RgbBlend,
+            3 => astrot_stretch::ClipMode::RescaleGlobal,
+            _ => astrot_stretch::ClipMode::Clip,
+        },
         channels: astrot_stretch::ChannelMask::default(),
     };
     let coeffs = astrot_stretch::ght::setup(g.b, g.d, g.lp, g.sp, g.hp, g.stretch);
     let base = img.to_interleaved();
-    let mut stars = layer.to_interleaved();
+    // `applyGHS` with a colour method or a blending of its own: the star layer goes through the
+    // GHT of the engine; the independent, clipped stretch keeps the per-sample path below.
+    let mut stars = if d != 0.0
+        && star_c == 3
+        && (g.colour != astrot_stretch::ght::ColourModel::Independent || g.clip != astrot_stretch::ClipMode::Clip)
+    {
+        let mut l = layer.clone();
+        astrot_stretch::ght::apply(&mut l, &g)?;
+        l.to_interleaved()
+    } else {
+        layer.to_interleaved()
+    };
+    let shaped = g.colour != astrot_stretch::ght::ColourModel::Independent || g.clip != astrot_stretch::ClipMode::Clip;
     for v in &mut stars {
         let x = v.clamp(0.0, 1.0);
-        *v = if d == 0.0 {
+        *v = if d == 0.0 || (shaped && star_c == 3) {
             // Both the setup and the evaluation are short-circuited at `D == 0`: the curve is
             // the identity, and a black sample is never run through it in the first place.
             x
@@ -2940,6 +3045,14 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             exec_nbstars,
         ),
         s(
+            "align_views",
+            "align_views reference [-rotation=1] [-scale=0] [-sigma=4]",
+            "AstroT Align Channels: registers the image against a reference image and warps it onto it",
+            false,
+            parse_align_views,
+            exec_align_views,
+        ),
+        s(
             "star_recomposition",
             "star_recomposition star_layer [-stretch=0] [-b=0.5] [-sp=0] [-mode=ghs]",
             "AstroT Star Recomposition: a stretched star layer blended back with screen",
@@ -3167,6 +3280,66 @@ mod tests {
         let mut v = img.plane(c).expect("the plane").to_vec();
         v.sort_by(f32::total_cmp);
         v[v.len() / 2]
+    }
+
+    /// The colour method and the blending of the star stretch reach the stretch: a luminance
+    /// stretch keeps the hue of a coloured star where the independent one shifts it.
+    #[test]
+    fn star_recomposition_honours_the_colour_method_and_the_blending() {
+        let dir = scratch("recomp");
+        let mut stars = Image::new(8, 8, 3).expect("the stars");
+        for (c, plane) in stars.planes_mut().enumerate() {
+            plane.fill([0.30, 0.10, 0.05][c]);
+        }
+        astrot_io::save(dir.join("stars.fit"), &stars, &astrot_io::SaveOptions::default()).expect("saved");
+        let run = |extra: &str| {
+            let mut e = crate::Engine::new();
+            e.image = Some(Image::new(8, 8, 3).expect("the base"));
+            e.cwd = dir.clone();
+            e.exec_line(&format!("star_recomposition stars.fit -stretch=3 -b=1 {extra}")).expect("runs");
+            e.image.take().expect("the image")
+        };
+        let ratio = |img: &Image| img.plane(1).expect("g")[0] / img.plane(0).expect("r")[0];
+        let independent = run("");
+        let weighted = run("-color=weightedlum -clip=rgbblend");
+        assert!((ratio(&independent) - ratio(&weighted)).abs() > 1e-3);
+        assert!(ratio(&weighted) < 0.4);
+        assert!(run("-color=saturation -clip=rescale").plane(0).expect("r")[0] > 0.0);
+    }
+
+    /// A frame of Gaussian stars, moved by (`dx`, `dy`) pixels.
+    fn star_field(dx: f32, dy: f32) -> Image {
+        let (w, h) = (160usize, 160usize);
+        let mut data: Vec<f32> = (0..w * h).map(|i| 0.02 + ((i * 2654435761usize) % 1000) as f32 * 0.00002).collect();
+        for k in 0..40usize {
+            let (sx, sy) = (12.0 + ((k * 37) % 136) as f32 + dx, 12.0 + ((k * 61) % 136) as f32 + dy);
+            let amp = 0.4 + ((k * 13) % 7) as f32 * 0.08;
+            for y in 0..h {
+                for x in 0..w {
+                    let r2 = (x as f32 - sx).powi(2) + (y as f32 - sy).powi(2);
+                    data[y * w + x] += amp * (-r2 / (2.0 * 1.8 * 1.8)).exp();
+                }
+            }
+        }
+        Image::from_planar(w, h, 1, data).expect("the field")
+    }
+
+    /// The image is warped onto its reference: the stars of a frame moved by a few pixels land
+    /// back on the ones of the reference.
+    #[test]
+    fn align_views_registers_a_shifted_frame_onto_its_reference() {
+        let dir = scratch("alignviews");
+        let reference = star_field(0.0, 0.0);
+        astrot_io::save(dir.join("ref.fit"), &reference, &astrot_io::SaveOptions::default()).expect("saved");
+        let mut e = crate::Engine::new();
+        e.image = Some(star_field(4.0, -3.0));
+        e.cwd = dir.clone();
+        let before: f32 =
+            e.image().expect("image").plane(0).expect("p").iter().zip(reference.plane(0).expect("p")).map(|(a, b)| (a - b).abs()).sum();
+        e.exec_line("align_views ref.fit -rotation=0 -scale=0 -sigma=4").expect("aligned");
+        let after: f32 =
+            e.image().expect("image").plane(0).expect("p").iter().zip(reference.plane(0).expect("p")).map(|(a, b)| (a - b).abs()).sum();
+        assert!(after < before * 0.25, "{after} against {before}");
     }
 
     /// The automatic finder lands on the darkest part of the frame and the median of that sample

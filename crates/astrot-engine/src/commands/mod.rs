@@ -43,6 +43,8 @@ mod color_tools;
 mod colour;
 #[cfg(test)]
 mod composite_tests;
+mod continuum;
+mod convert_fits;
 mod convo_extra;
 mod curves_tools;
 mod cut;
@@ -241,6 +243,7 @@ pub(crate) fn all() -> Vec<CommandSpec> {
     v.extend(statistics::specs());
     v.extend(seqmeta::specs());
     v.extend(stars::specs());
+    v.extend(continuum::specs());
     v.extend(atrous::specs());
     v.extend(rgbalign::specs());
     v.extend(hdr::specs());
@@ -315,6 +318,7 @@ pub(crate) fn all() -> Vec<CommandSpec> {
     v.extend(models::specs());
     v.extend(updates::specs());
     v.extend(project::specs());
+    v.extend(convert_fits::specs());
     v.extend(background::specs());
     v.extend(settings::specs());
     v.extend(debayer::specs());

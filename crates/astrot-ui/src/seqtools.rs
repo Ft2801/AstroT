@@ -1258,11 +1258,13 @@ impl AstroTApp {
                 });
             }
         });
+        // The log takes what the rows above leave, so the buttons sit on the bottom edge.
+        let log_h = (ui.available_height() - 84.0).max(60.0);
         group(ui, "Progress", |ui| {
             egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt(("stack_log", id))
-                    .max_height(110.0)
+                    .max_height(log_h)
                     .auto_shrink([false, false])
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
@@ -1414,11 +1416,13 @@ impl AstroTApp {
                 );
             });
         });
+        // The log takes what the rows above leave, so the buttons sit on the bottom edge.
+        let log_h = (ui.available_height() - 84.0).max(60.0);
         group(ui, "Progress", |ui| {
             egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt(("prep_log", id))
-                    .max_height(120.0)
+                    .max_height(log_h)
                     .auto_shrink([false, false])
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
@@ -1619,11 +1623,13 @@ impl AstroTApp {
                     ui.label(RichText::new(err).color(t.log_error).size(11.0));
                 }
             });
+            // The log takes what the rows above leave, so the buttons sit on the bottom edge.
+            let log_h = (ui.available_height() - 84.0).max(60.0);
             group(ui, "Progress", |ui| {
                 egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt(("planet_log", id))
-                        .max_height(180.0)
+                        .max_height(log_h)
                         .auto_shrink([false, false])
                         .stick_to_bottom(true)
                         .show(ui, |ui| {

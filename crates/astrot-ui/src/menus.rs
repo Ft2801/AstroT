@@ -135,7 +135,7 @@ pub const MENU_BUTTONS: &[&str] = &["Project", "Process", "Stacking", "Mask", "V
 /// The full catalogue, in display order.
 pub const MENU: &[MenuItem] = &[
     // --- Project: the TStar entries in TStar order, then the other tools ---
-    m("Project/New Workspace Project...", Tool("project_new")),
+    m("Project/New Workspace Project...", Action::Run("project_new")),
     m("Project/Open Workspace Project...", Tool("project_open")),
     sep("Project/Save Workspace Project", Action::Run("project_save")),
     m("Project/Save Workspace Project As...", Tool("project_save_as")),
@@ -197,7 +197,7 @@ pub const MENU: &[MenuItem] = &[
     // --- Process/Channel Operations: the TStar entries in TStar order, then the other tools ---
     m("Process/Channel Operations/Extract Channels", Ui(UiAction::ExtractChannels)),
     m("Process/Channel Operations/Combine Channels", Ui(UiAction::CombineChannels)),
-    m("Process/Channel Operations/Align Channels", Tool("align_channels")),
+    m("Process/Channel Operations/Align Channels", Tool("align_views")),
     m("Process/Channel Operations/Extract Luminance", Tool("extract_luminance")),
     m("Process/Channel Operations/Recombine Luminance", Tool("recombine_luminance")),
     m("Process/Channel Operations/Remove Pedestal (Auto)", Action::Run("remove_pedestal")),
