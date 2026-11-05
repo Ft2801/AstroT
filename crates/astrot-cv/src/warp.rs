@@ -72,9 +72,16 @@ pub trait Sample: Copy + Default + Send + Sync + 'static {
     fn cast(v: f32) -> Self;
     /// `saturate_cast<T>(double)` of the border value.
     fn cast_border(v: f64) -> Self;
+    /// The samples as single precision floats when they already are, for the vector kernels.
+    fn as_f32(_data: &[Self]) -> Option<&[f32]> {
+        None
+    }
 }
 
 impl Sample for f32 {
+    fn as_f32(data: &[Self]) -> Option<&[f32]> {
+        Some(data)
+    }
     fn to_f32(self) -> f32 {
         self
     }
@@ -86,10 +93,30 @@ impl Sample for f32 {
     }
 }
 
+/// `saturate_cast<int>(std::max(INT_MIN, std::min(INT_MAX, v)))` of `WarpPerspectiveInvoker`:
+/// NaN and values above the range give `INT_MAX`, values below it `INT_MIN`, the rest are rounded
+/// half to even. Written with plain comparisons and the rounding constant so that it vectorises.
+#[inline(always)]
+fn round_saturated(v: f64) -> i32 {
+    const MAGIC: f64 = 6_755_399_441_055_744.0;
+    let t = if v < 2_147_483_647.0 { v } else { 2_147_483_647.0 };
+    let t = if -2_147_483_648.0 < t { t } else { -2_147_483_648.0 };
+    ((t + MAGIC) - MAGIC) as i32
+}
+
 /// `cvRound(float)` / `cvRound(double)` (round half to even; NaN and overflow give `INT_MIN`).
+/// Below `2^32` in magnitude the value is rounded by adding and removing `1.5 * 2^52`, which
+/// leaves no fraction bits, the round-to-nearest-even of `_mm_cvtsd_si32` (the baseline target
+/// has no rounding instruction and `round_ties_even` would call the C library for every pixel).
+#[inline(always)]
+#[allow(clippy::neg_cmp_op_on_partial_ord)] // a NaN must take this branch
 fn cv_round(v: f64) -> i32 {
-    let r = v.round_ties_even();
-    if r.is_nan() || r >= 2_147_483_648.0 || r < -2_147_483_648.0 { i32::MIN } else { r as i32 }
+    const MAGIC: f64 = 6_755_399_441_055_744.0;
+    if !(v.abs() < 4_294_967_296.0) {
+        return i32::MIN;
+    }
+    let r = (v + MAGIC) - MAGIC;
+    if r >= 2_147_483_648.0 || r < -2_147_483_648.0 { i32::MIN } else { r as i32 }
 }
 
 impl Sample for u16 {
@@ -237,6 +264,7 @@ impl<T: Sample> Src<'_, T> {
 }
 
 /// Samples one destination pixel (all channels) from its fixed-point coordinates.
+#[inline(always)]
 fn sample_pixel<T: Sample>(src: &Src<'_, T>, d: &mut [T], sx0: i32, sy0: i32, alpha: usize, interp: Interpolation, border: Border) {
     let cn = src.cn;
     let (constant, cval) = match border {
@@ -269,6 +297,19 @@ fn sample_pixel<T: Sample>(src: &Src<'_, T>, d: &mut [T], sx0: i32, sy0: i32, al
             let width1 = (sw - 1).max(0) as u32;
             let height1 = (sh - 1).max(0) as u32;
             if (sx as u32) < width1 && (sy as u32) < height1 {
+                if cn == 3 {
+                    if let Some(data) = T::as_f32(src.data) {
+                        let stride = sw as usize * 3;
+                        let base = sy as usize * stride + sx as usize * 3;
+                        if base + stride + 3 + 4 <= data.len() {
+                            let v = bilinear_c3(data, base, stride, w);
+                            for (dk, vk) in d.iter_mut().zip(v) {
+                                *dk = T::cast(vk);
+                            }
+                            return;
+                        }
+                    }
+                }
                 for (k, dk) in d.iter_mut().enumerate().take(cn) {
                     let v = src.at(sy, sx, k) * w[0]
                         + src.at(sy, sx + 1, k) * w[1]
@@ -307,6 +348,39 @@ fn sample_pixel<T: Sample>(src: &Src<'_, T>, d: &mut [T], sx0: i32, sy0: i32, al
                     let v3 = if sx1 >= 0 && sy1 >= 0 { src.at(sy1, sx1, k) } else { cvk };
                     *dk = T::cast(v0 * w[0] + v1 * w[1] + v2 * w[2] + v3 * w[3]);
                 }
+            } else if sx >= 0 && sx < sw && sy >= 0 && sy < sh {
+                // BORDER_TRANSPARENT of OpenCV 4.11 (`remapBilinear`): a point still inside the
+                // source that lacks one of its four neighbours is computed from the ones it has,
+                // their weights scaled back to the full kernel. A point outside stays untouched.
+                let (right, below) = (sx < sw - 1, sy < sh - 1);
+                let mut w_tot = w[0];
+                if right {
+                    w_tot += w[1];
+                }
+                if below {
+                    w_tot += w[2];
+                }
+                if right && below {
+                    w_tot += w[3];
+                }
+                if w_tot == 0.0 {
+                    return;
+                }
+                let w_tot_ini = w[0] + w[1] + w[2] + w[3];
+                for (k, dk) in d.iter_mut().enumerate().take(cn) {
+                    let mut t0 = 0f32;
+                    t0 += src.at(sy, sx, k) * w[0];
+                    if right {
+                        t0 += src.at(sy, sx + 1, k) * w[1];
+                    }
+                    if below {
+                        t0 += src.at(sy + 1, sx, k) * w[2];
+                    }
+                    if right && below {
+                        t0 += src.at(sy + 1, sx + 1, k) * w[3];
+                    }
+                    *dk = T::cast(t0 * w_tot_ini / w_tot);
+                }
             }
         }
         Interpolation::Cubic => kernel_nxn::<T, 4>(src, d, sx0, sy0, &bicubic_tab()[alpha * 16..alpha * 16 + 16], constant, cval, edge),
@@ -314,8 +388,48 @@ fn sample_pixel<T: Sample>(src: &Src<'_, T>, d: &mut [T], sx0: i32, sy0: i32, al
     }
 }
 
+/// The interior of `remapBicubic` / `remapLanczos4` for three interleaved channels: the three
+/// channels of a tap are computed side by side as the lanes of one four-wide vector (the fourth
+/// lane is ignored), so each channel sees the very products and sums of the scalar loop, in the
+/// same order, single precision and unfused. `data` must hold
+/// `base + (K - 1) * stride + (K - 1) * 3 + 4` samples.
+#[inline(always)]
+fn kernel_c3<const K: usize>(data: &[f32], base: usize, stride: usize, w: &[f32]) -> [f32; 3] {
+    let mut sum = [0f32; 4];
+    for r in 0..K {
+        let start = base + r * stride;
+        let line = &data[start..start + (K - 1) * 3 + 4];
+        let wr = &w[r * K..r * K + K];
+        let mut rs = [0f32; 4];
+        for (c, &wc) in wr.iter().enumerate() {
+            let v = &line[c * 3..c * 3 + 4];
+            for q in 0..4 {
+                rs[q] = if c == 0 { v[q] * wc } else { rs[q] + v[q] * wc };
+            }
+        }
+        for q in 0..4 {
+            sum[q] = if K == 4 && r == 0 { rs[q] } else { sum[q] + rs[q] };
+        }
+    }
+    [sum[0], sum[1], sum[2]]
+}
+
+/// The interior of `remapBilinear` for three interleaved channels, in the scalar order
+/// `S00*w0 + S01*w1 + S10*w2 + S11*w3`. `data` must hold `base + stride + 3 + 4` samples.
+#[inline(always)]
+fn bilinear_c3(data: &[f32], base: usize, stride: usize, w: &[f32]) -> [f32; 3] {
+    let top = &data[base..base + 7];
+    let bot = &data[base + stride..base + stride + 7];
+    let mut v = [0f32; 4];
+    for q in 0..4 {
+        v[q] = top[q] * w[0] + top[3 + q] * w[1] + bot[q] * w[2] + bot[3 + q] * w[3];
+    }
+    [v[0], v[1], v[2]]
+}
+
 /// `remapBicubic` (`K = 4`) and `remapLanczos4` (`K = 8`) for one pixel.
 #[allow(clippy::too_many_arguments)] // the sample position, its weights and the edge rules
+#[inline(always)]
 fn kernel_nxn<T: Sample, const K: usize>(
     src: &Src<'_, T>,
     d: &mut [T],
@@ -333,13 +447,30 @@ fn kernel_nxn<T: Sample, const K: usize>(
     let height1 = (sh - (K as i32 - 1)).max(0) as u32;
     let cn = src.cn;
     if (sx as u32) < width1 && (sy as u32) < height1 {
+        // The whole kernel is inside the source: one slice per kernel row, the products summed
+        // in the same order as `remapLanczos4` / `remapBicubic`.
+        let stride = src.w as usize * cn;
+        let base = sy as usize * stride + sx as usize * cn;
+        if cn == 3 {
+            if let Some(data) = T::as_f32(src.data) {
+                if base + (K - 1) * stride + (K - 1) * 3 + 4 <= data.len() {
+                    let v = kernel_c3::<K>(data, base, stride, w);
+                    for (dk, vk) in d.iter_mut().zip(v) {
+                        *dk = T::cast(vk);
+                    }
+                    return;
+                }
+            }
+        }
         for (k, dk) in d.iter_mut().enumerate().take(cn) {
             let mut sum = 0f32;
             for r in 0..K {
-                let row = sy + r as i32;
-                let mut rs = src.at(row, sx, k) * w[r * K];
+                let start = base + r * stride + k;
+                let line = &src.data[start..start + (K - 1) * cn + 1];
+                let wr = &w[r * K..r * K + K];
+                let mut rs = line[0].to_f32() * wr[0];
                 for c in 1..K {
-                    rs += src.at(row, sx + c as i32, k) * w[r * K + c];
+                    rs += line[c * cn].to_f32() * wr[c];
                 }
                 if K == 4 && r == 0 {
                     sum = rs;
@@ -435,28 +566,29 @@ pub fn warp_perspective<T: Sample>(
             let x0 = mm[0] * xbf + mm[1] * yf + mm[2];
             let y0 = mm[3] * xbf + mm[4] * yf + mm[5];
             let w0 = mm[6] * xbf + mm[7] * yf + mm[8];
+            // WarpPerspectiveInvoker: the coordinates of the whole block row first (a loop the
+            // compiler vectorises, the same double operations per pixel), then the samples.
+            let (mut xs, mut ys, mut al) = ([0i32; 1024], [0i32; 1024], [0u16; 1024]);
+            let nearest = interp == Interpolation::Nearest;
+            let tab = if nearest { 1.0 } else { f64::from(INTER_TAB_SIZE) };
             for x1 in 0..bw {
                 let x1f = x1 as f64;
-                let mut w = w0 + mm[6] * x1f;
-                let px = &mut row[(xb + x1) * cn..(xb + x1 + 1) * cn];
-                if interp == Interpolation::Nearest {
-                    w = if w != 0.0 { 1.0 / w } else { 0.0 };
-                    let fx = ((x0 + mm[0] * x1f) * w).min(f64::from(i32::MAX)).max(f64::from(i32::MIN));
-                    let fy = ((y0 + mm[3] * x1f) * w).min(f64::from(i32::MAX)).max(f64::from(i32::MIN));
-                    let sx = cv_round(fx).clamp(-32768, 32767);
-                    let sy = cv_round(fy).clamp(-32768, 32767);
-                    sample_pixel(&s, px, sx, sy, 0, interp, border);
+                let w = w0 + mm[6] * x1f;
+                let w = if w != 0.0 { tab / w } else { 0.0 };
+                let ix = round_saturated((x0 + mm[0] * x1f) * w);
+                let iy = round_saturated((y0 + mm[3] * x1f) * w);
+                if nearest {
+                    xs[x1] = ix.clamp(-32768, 32767);
+                    ys[x1] = iy.clamp(-32768, 32767);
                 } else {
-                    w = if w != 0.0 { f64::from(INTER_TAB_SIZE) / w } else { 0.0 };
-                    let fx = ((x0 + mm[0] * x1f) * w).min(f64::from(i32::MAX)).max(f64::from(i32::MIN));
-                    let fy = ((y0 + mm[3] * x1f) * w).min(f64::from(i32::MAX)).max(f64::from(i32::MIN));
-                    let ix = cv_round(fx);
-                    let iy = cv_round(fy);
-                    let sx = (ix >> INTER_BITS).clamp(-32768, 32767);
-                    let sy = (iy >> INTER_BITS).clamp(-32768, 32767);
-                    let alpha = ((iy & (INTER_TAB_SIZE - 1)) * INTER_TAB_SIZE + (ix & (INTER_TAB_SIZE - 1))) as usize;
-                    sample_pixel(&s, px, sx, sy, alpha, interp, border);
+                    xs[x1] = (ix >> INTER_BITS).clamp(-32768, 32767);
+                    ys[x1] = (iy >> INTER_BITS).clamp(-32768, 32767);
+                    al[x1] = ((iy & (INTER_TAB_SIZE - 1)) * INTER_TAB_SIZE + (ix & (INTER_TAB_SIZE - 1))) as u16;
                 }
+            }
+            for x1 in 0..bw {
+                let px = &mut row[(xb + x1) * cn..(xb + x1 + 1) * cn];
+                sample_pixel(&s, px, xs[x1], ys[x1], al[x1] as usize, interp, border);
             }
             xb += bw;
         }
@@ -542,10 +674,9 @@ mod tests {
             warp_perspective(&src, w, h, 1, &mut dst, w, h, &id, false, interp, Border::Transparent);
             for y in 0..h {
                 for x in 0..w {
-                    // Bilinear sampling leaves the last row and column untouched with a transparent border.
-                    let keep = interp == Interpolation::Linear && (x == w - 1 || y == h - 1);
-                    let want = if keep { 0.0 } else { src[y * w + x] };
-                    assert_eq!(dst[y * w + x], want, "{interp:?} {x},{y}");
+                    // The last row and column keep their samples too: a point inside the source
+                    // is computed from the neighbours it has (`remapBilinear` of OpenCV 4.11).
+                    assert_eq!(dst[y * w + x], src[y * w + x], "{interp:?} {x},{y}");
                 }
             }
         }

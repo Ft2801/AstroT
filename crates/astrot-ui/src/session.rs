@@ -68,6 +68,31 @@ pub struct ApplyJob {
     before_mask: Option<Vec<f32>>,
 }
 
+/// A command line ready for the worker thread (the engine is loaded when it works on an image).
+#[derive(Debug, Clone)]
+pub struct LineWork {
+    doc: Option<u64>,
+    canon: String,
+    params: Value,
+    apply: Option<ApplyJob>,
+    note: Option<String>,
+}
+
+impl LineWork {
+    /// Runs the command on `engine`.
+    pub fn run(&self, engine: &mut Engine) -> Result<Outcome> {
+        engine.exec_json(&self.canon, &self.params)
+    }
+}
+
+/// How a command line starts: done already (it needed the documents of the session), or work for
+/// the worker thread.
+#[derive(Debug)]
+pub enum LineStart {
+    Done(Option<u64>, Outcome),
+    Work(LineWork),
+}
+
 impl ApplyJob {
     /// Runs the command on `engine` (loaded by `prepare_apply`).
     pub fn run(engine: &mut Engine, job: &ApplyJob) -> Result<Outcome> {
@@ -263,7 +288,7 @@ impl Session {
     /// Open an image file (any format of `astrot-io`) as a new document.
     pub fn open(&mut self, path: &Path) -> Result<u64> {
         let full = self.engine.resolve(&path.to_string_lossy());
-        let img = astrot_core::catch_panic("load", || astrot_io::load(&full))?;
+        let img = astrot_core::catch_panic("load", || astrot_io::load_plan(&full))?;
         let id = self.add_image(title_of(&full), img, Some(full.clone()));
         self.log(LogLevel::Success, format!("Opened {}", full.display()));
         Ok(id)
@@ -412,7 +437,7 @@ impl Session {
     /// as on TStar's buffer-level `JSImage::load`.
     pub fn load_into(&mut self, doc: u64, path: &Path) -> Result<()> {
         let full = self.engine.resolve(&path.to_string_lossy());
-        let img = astrot_core::catch_panic("load", || astrot_io::load(&full))?;
+        let img = astrot_core::catch_panic("load", || astrot_io::load_plan(&full))?;
         let d = self.doc_mut(doc)?;
         if d.mask.as_ref().is_some_and(|m| m.len() != img.pixel_count()) {
             d.mask = None;
@@ -519,6 +544,41 @@ impl Session {
             out.messages.insert(0, note);
         }
         Ok((d, out))
+    }
+
+    /// The first half of [`Session::exec_line`] for a worker thread: `load` and the saves work on
+    /// the documents here, every other command is prepared for [`LineWork::run`].
+    pub fn begin_line(&mut self, doc: Option<u64>, line: &str) -> Result<LineStart> {
+        let words = astrot_engine::words::split(line)?;
+        let note = astrot_engine::words::quote_warning(&words);
+        let Some((name, args)) = words.split_first() else { return Ok(LineStart::Done(doc, Outcome::default())) };
+        let (canon, params) = self.engine.parse_words(name, args)?;
+        if matches!(canon.as_str(), "load" | "save" | "savetif" | "savetif8" | "savetif32" | "savepng" | "savexisf") {
+            let (d, mut out) = self.exec_split(doc, &words)?;
+            if let Some(note) = note {
+                out.messages.insert(0, note);
+            }
+            return Ok(LineStart::Done(d, out));
+        }
+        let apply = if self.engine.find(&canon).map(|s| s.needs_image).unwrap_or(false) {
+            Some(self.prepare_apply(doc.ok_or(Error::NoImage)?, &canon, &params)?)
+        } else {
+            None
+        };
+        Ok(LineStart::Work(LineWork { doc, canon, params, apply, note }))
+    }
+
+    /// The second half of [`Session::begin_line`], with the engine back.
+    pub fn finish_line(&mut self, work: LineWork, result: Result<Outcome>) -> Result<(Option<u64>, Outcome)> {
+        let LineWork { doc, apply, note, .. } = work;
+        let mut out = match apply {
+            Some(job) => self.finish_apply(job, result)?,
+            None => result?,
+        };
+        if let Some(note) = note {
+            out.messages.insert(0, note);
+        }
+        Ok((doc, out))
     }
 
     fn exec_split(&mut self, doc: Option<u64>, words: &[String]) -> Result<(Option<u64>, Outcome)> {

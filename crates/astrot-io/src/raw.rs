@@ -22,6 +22,11 @@
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
 // licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
 // in 2026.
+//
+// This file is derived from or incorporates data from LibRaw
+// (https://github.com/LibRaw/LibRaw), Copyright (C) 2008-2026 LibRaw LLC,
+// licensed under LGPL-2.1 or CDDL-1.0 (used here under LGPL-2.1, which
+// GPL-3.0 accepts).  Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
 use astrot_core::{Error, Image, Metadata, SampleFormat};
@@ -88,14 +93,13 @@ mod option_tests {
     #[test]
     fn the_black_level_option_keeps_the_sensor_offsets() {
         let raw = image([100, 100, 100, 100], [1100, 1100, 1100, 1100]);
-        let with = image_from_raw_with(&raw, RawOptions { black_level: true }).expect("the frame decodes");
-        let without = image_from_raw_with(&raw, RawOptions { black_level: false }).expect("the frame decodes");
+        let with = image_from_raw_with(&raw, RawOptions { black_level: true, bottom_up: false }).expect("the frame decodes");
+        let without = image_from_raw_with(&raw, RawOptions { black_level: false, bottom_up: false }).expect("the frame decodes");
         let first_with = with.plane(0).expect("plane")[0];
         let first_without = without.plane(0).expect("plane")[0];
         assert!((first_with - 0.1).abs() < 1e-6, "black level subtracted: {first_with}");
-        // 200 / 1100: the offset stays, the white level of the sensor is still divided out.
-        assert!((first_without - 200.0 / 1100.0).abs() < 1e-6, "raw offset kept: {first_without}");
-        assert!(first_without > first_with, "the frame without the black level is brighter");
+        // 200 / 65535: the samples of the sensor as they are, as the conversion of the reference.
+        assert!((first_without - 200.0 / 65535.0).abs() < 1e-9, "raw offset kept: {first_without}");
         // The default keeps the camera behaviour of the reference.
         let by_default = image_from_raw(&raw).expect("the frame decodes");
         assert_eq!(by_default.plane(0).expect("plane")[0], first_with);
@@ -134,16 +138,147 @@ impl Samples {
 /// here: the samples stay the ones of the sensor, the gains travel in the header (`WBRED`, ...).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RawOptions {
-    /// Subtract the black level of each channel before dividing by the white level (the camera
-    /// level, which is what the reference does). `false` keeps the raw offsets and divides by
-    /// the white level only, for a frame whose black level is to be measured later.
+    /// Subtract the black level of each channel and divide by the white level, for a frame shown
+    /// as the camera renders it. `false` keeps the samples of the sensor as they are (the 16-bit
+    /// value over 65535), which is what the conversion of the reference (`readraw_in_cfa`) writes.
     pub black_level: bool,
+    /// Store the rows from the bottom of the frame up and say so in `ROWORDER`, as the
+    /// conversion of the reference does; `false` keeps the rows from the top down.
+    pub bottom_up: bool,
 }
 
 impl Default for RawOptions {
     fn default() -> Self {
-        Self { black_level: true }
+        Self { black_level: true, bottom_up: false }
     }
+}
+
+impl RawOptions {
+    /// The decoding of `convert`: the samples of the sensor, bottom-up, as `readraw_in_cfa`.
+    pub const CONVERSION: Self = Self { black_level: false, bottom_up: true };
+}
+
+/// `LibRaw::identify` table of the Canon sensors: raw width, raw height, left margin, top
+/// margin, width decrement, height decrement. The visible area of a Canon frame is the one of
+/// this table whenever the size of the raw frame is in it.
+const CANON_MARGINS: &[[usize; 6]] = &[
+    [1944, 1416, 0, 0, 48, 0],
+    [2144, 1560, 4, 8, 52, 2],
+    [2224, 1456, 48, 6, 0, 2],
+    [2376, 1728, 12, 6, 52, 2],
+    [2672, 1968, 12, 6, 44, 2],
+    [3152, 2068, 64, 12, 0, 0],
+    [3160, 2344, 44, 12, 4, 4],
+    [3344, 2484, 4, 6, 52, 6],
+    [3516, 2328, 42, 14, 0, 0],
+    [3596, 2360, 74, 12, 0, 0],
+    [3744, 2784, 52, 12, 8, 12],
+    [3944, 2622, 30, 18, 6, 2],
+    [3948, 2622, 42, 18, 0, 2],
+    [3984, 2622, 76, 20, 0, 2],
+    [4032, 2656, 112, 44, 10, 0],
+    [4104, 3048, 48, 12, 24, 12],
+    [4116, 2178, 4, 2, 0, 0],
+    [4152, 2772, 192, 12, 0, 0],
+    [4160, 3124, 104, 11, 8, 65],
+    [4176, 3062, 96, 17, 8, 0],
+    [4192, 3062, 96, 17, 24, 0],
+    [4312, 2876, 22, 18, 0, 2],
+    [4352, 2850, 144, 46, 0, 0],
+    [4352, 2874, 62, 18, 0, 0],
+    [4476, 2954, 90, 34, 0, 0],
+    [4480, 3348, 12, 10, 36, 12],
+    [4480, 3366, 80, 50, 0, 0],
+    [4496, 3366, 80, 50, 12, 0],
+    [4768, 3516, 96, 16, 0, 0],
+    [4832, 3204, 62, 26, 0, 0],
+    [4832, 3228, 62, 51, 0, 0],
+    [5108, 3349, 98, 13, 0, 0],
+    [5120, 3318, 142, 45, 62, 0],
+    [5280, 3528, 72, 52, 0, 0],
+    [5344, 3516, 142, 51, 0, 0],
+    [5344, 3584, 126, 100, 0, 2],
+    [5344, 3950, 98, 18, 0, 0],
+    [5360, 3516, 158, 51, 0, 0],
+    [5568, 3708, 72, 38, 0, 0],
+    [5632, 3710, 96, 17, 0, 0],
+    [5712, 3774, 62, 20, 10, 2],
+    [5792, 3804, 158, 51, 0, 0],
+    [5920, 3950, 122, 80, 2, 0],
+    [6096, 4051, 76, 35, 0, 0],
+    [6096, 4056, 72, 34, 0, 0],
+    [6288, 4056, 264, 36, 0, 0],
+    [6384, 4224, 120, 44, 0, 0],
+    [6880, 4544, 136, 42, 0, 0],
+    [6888, 4546, 146, 48, 0, 0],
+    [7128, 4732, 144, 72, 0, 0],
+    [8896, 5920, 160, 64, 0, 0],
+    [6192, 4152, 160, 120, 0, 0],
+    [6192, 4060, 168, 52, 24, 8],
+    [6188, 4120, 154, 96, 12, 0],
+    [8480, 5650, 258, 162, 0, 0],
+    [5376, 3574, 258, 162, 0, 0],
+    [6160, 4144, 128, 120, 0, 0],
+];
+
+/// The visible area as `(left, top, width, height)`: the LibRaw table for a Canon sensor it
+/// knows, the crops of the decoder otherwise.
+fn visible_area(raw: &rawloader::RawImage) -> Option<(usize, usize, usize, usize)> {
+    if raw.clean_make.eq_ignore_ascii_case("Canon") && raw.cpp == 1 {
+        let hit = CANON_MARGINS.iter().find(|m| m[0] == raw.width && m[1] == raw.height);
+        if let Some(&[_, _, left, top, wdec, hdec]) = hit
+            && raw.width > left + wdec
+            && raw.height > top + hdec
+        {
+            return Some((left, top, raw.width - left - wdec, raw.height - top - hdec));
+        }
+    }
+    let [top, right, bottom, left] = raw.crops;
+    if raw.width <= left + right || raw.height <= top + bottom {
+        return None;
+    }
+    Some((left, top, raw.width - left - right, raw.height - top - bottom))
+}
+
+/// `estimate_pixel_pitch` of the reference: the width of the sensor format over the width of
+/// the frame, in micrometres rounded to 0.01. The format is the one LibRaw gives the Canon
+/// bodies (`setCanonBodyFeatures`); for other makers the pitch stays unknown.
+fn pixel_pitch(raw: &rawloader::RawImage, width: usize) -> Option<f32> {
+    if !raw.clean_make.eq_ignore_ascii_case("Canon") || width == 0 {
+        return None;
+    }
+    let upper = raw.clean_model.to_ascii_uppercase();
+    let compact: String = upper.chars().filter(char::is_ascii_alphanumeric).collect();
+    let model = compact.trim_start_matches("EOS");
+    const FULL_FRAME: &[&str] = &[
+        "1DS",
+        "1DSMARKII",
+        "1DSMARKIII",
+        "1DX",
+        "1DXMARKII",
+        "1DXMARKIII",
+        "1DC",
+        "5D",
+        "5DMARKII",
+        "5DMARKIII",
+        "5DMARKIV",
+        "5DS",
+        "5DSR",
+        "6D",
+        "6DMARKII",
+    ];
+    const APS_H: &[&str] = &["1D", "1DMARKII", "1DMARKIIN", "1DMARKIII", "1DMARKIV"];
+    let sensor_mm = if FULL_FRAME.contains(&model) {
+        36.0f32
+    } else if APS_H.contains(&model) {
+        28.7
+    } else if upper.starts_with("EOS") {
+        22.3
+    } else {
+        return None;
+    };
+    let pitch = sensor_mm / width as f32 * 1000.0;
+    Some((pitch * 100.0).round() / 100.0)
 }
 
 /// Decode the pixels of a raw image into the single channel (Bayer frame) or the three channels
@@ -157,16 +292,15 @@ pub fn image_from_raw_with(raw: &rawloader::RawImage, opts: RawOptions) -> Resul
     if raw.cpp == 0 || raw.cpp > 3 {
         return Err(Error::unsupported("RAW", format!("{} components per pixel", raw.cpp)));
     }
-    let [top, right, bottom, left] = raw.crops;
-    if raw.width <= left + right || raw.height <= top + bottom {
-        return Err(Error::format("RAW", "the active area of the frame is empty"));
-    }
-    let (w, h) = (raw.width - left - right, raw.height - top - bottom);
+    let (left, top, w, h) = visible_area(raw).ok_or_else(|| Error::format("RAW", "the active area of the frame is empty"))?;
     let cpp = raw.cpp;
-    // A 16-bit sample of the sensor, after the black level of its channel is removed and the
-    // white level divided out.
+    // A 16-bit sample of the sensor: as it is over 65535, or with the black level of its
+    // channel removed and the white level divided out.
     let sample = |value: f32, channel: usize| -> f32 {
-        let black = if opts.black_level { f32::from(raw.blacklevels[channel.min(3)]) } else { 0.0 };
+        if !opts.black_level {
+            return (value / 65535.0).clamp(0.0, 1.0);
+        }
+        let black = f32::from(raw.blacklevels[channel.min(3)]);
         let white = f32::from(raw.whitelevels[channel.min(3)]);
         let span = if white > black { white - black } else { 65535.0 - black };
         // Without the black level the offset keeps the whole scale of the sensor.
@@ -181,6 +315,8 @@ pub fn image_from_raw_with(raw: &rawloader::RawImage, opts: RawOptions) -> Resul
     };
     let mut data = Vec::with_capacity(w * h * cpp);
     for y in 0..h {
+        // `readraw_in_cfa` copies the rows from the last one of the visible area up.
+        let y = if opts.bottom_up { h - 1 - y } else { y };
         let row = (top + y) * raw.width;
         for x in 0..w {
             let px = row + left + x;
@@ -194,10 +330,27 @@ pub fn image_from_raw_with(raw: &rawloader::RawImage, opts: RawOptions) -> Resul
     let mut meta = Metadata { source_format: Some(SampleFormat::U16), ..Metadata::default() };
     if cpp == 1 {
         // The reference stores the pattern of the sensor in `BAYERPAT`, as a FITS header would.
-        meta.set("BAYERPAT", astrot_core::CardValue::Str(cfa_name(&raw.cfa)), "Bayer pattern of the sensor");
+        // The pattern of the first pixel of the visible area, read from the top as LibRaw does.
+        meta.set("BAYERPAT", astrot_core::CardValue::Str(cfa_name(&raw.cfa.shift(left, top))), "Bayer pattern of the sensor");
+        if opts.bottom_up {
+            meta.set("XBAYROFF", astrot_core::CardValue::Int(0), "X offset of Bayer array");
+            meta.set("YBAYROFF", astrot_core::CardValue::Int(0), "Y offset of Bayer array");
+        }
+    }
+    if opts.bottom_up {
+        meta.set("ROWORDER", astrot_core::CardValue::Str("BOTTOM-UP".into()), "Order of the rows in image array");
+        meta.row_order = astrot_core::RowOrder::BottomUp;
+        // `readraw_in_cfa`: a RAW frame is one exposure without binning.
+        meta.set("XBINNING", astrot_core::CardValue::Int(1), "Camera binning mode");
+        meta.set("YBINNING", astrot_core::CardValue::Int(1), "Camera binning mode");
+        meta.set("STACKCNT", astrot_core::CardValue::Int(1), "Stack frames");
+    }
+    if let Some(pitch) = pixel_pitch(raw, w) {
+        meta.set("XPIXSZ", astrot_core::CardValue::Real(f64::from(pitch)), "[um] Pixel X axis size");
+        meta.set("YPIXSZ", astrot_core::CardValue::Real(f64::from(pitch)), "[um] Pixel Y axis size");
     }
     let instrument = format!("{} {}", raw.clean_make.trim(), raw.clean_model.trim());
-    meta.set("INSTRUME", astrot_core::CardValue::Str(instrument.trim().to_string()), "camera");
+    meta.set("INSTRUME", astrot_core::CardValue::Str(instrument.trim().to_string()), "Instrument name");
     meta.set("CAMERA", astrot_core::CardValue::Str(raw.clean_model.trim().to_string()), "camera model");
     if raw.wb_coeffs[0].is_finite() && raw.wb_coeffs[1].is_finite() && raw.wb_coeffs[2].is_finite() {
         // Kept for the white balance of the frame; `convert` applies none by itself.
@@ -216,15 +369,26 @@ pub fn decode_raw(path: &std::path::Path) -> Result<Image, Error> {
 
 /// [`decode_raw`] with explicit decoder options.
 pub fn decode_raw_with(path: &std::path::Path, opts: RawOptions) -> Result<Image, Error> {
-    let raw = rawloader::decode_file(path).map_err(|e| Error::format("RAW", format!("{}: {e}", path.display())))?;
-    image_from_raw_with(&raw, opts)
+    let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
+    let mut cursor = std::io::Cursor::new(&bytes);
+    let raw = rawloader::decode(&mut cursor).map_err(|e| Error::format("RAW", format!("{}: {e}", path.display())))?;
+    let mut img = image_from_raw_with(&raw, opts)?;
+    crate::exif::shooting_cards(&bytes, &mut img.meta);
+    if opts.bottom_up
+        && let Some(name) = path.file_name()
+    {
+        img.meta.set("FILENAME", astrot_core::CardValue::Str(name.to_string_lossy().into_owned()), "");
+    }
+    Ok(img)
 }
 
 /// Decode RAW bytes, as when the file cannot be read twice.
 pub fn decode_raw_bytes(bytes: &[u8]) -> Result<Image, Error> {
     let mut cursor = std::io::Cursor::new(bytes);
     let raw = rawloader::decode(&mut cursor).map_err(|e| Error::format("RAW", e.to_string()))?;
-    image_from_raw(&raw)
+    let mut img = image_from_raw(&raw)?;
+    crate::exif::shooting_cards(bytes, &mut img.meta);
+    Ok(img)
 }
 
 #[cfg(test)]

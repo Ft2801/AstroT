@@ -56,6 +56,7 @@ fi
 # The AI bridges and the Python runtime they run in (packaging/python/setup_python.py).
 mkdir -p "${WORK}/${NAME}/share/astrot/scripts"
 cp "${ROOT}"/scripts/{cosmic_bridge,graxpert_bridge,rar_worker,starnet_converter}.py "${WORK}/${NAME}/share/astrot/scripts/"
+cp "${ROOT}"/scripts/*.tss "${WORK}/${NAME}/share/astrot/scripts/"
 if [ ! -d "${ROOT}/deps/python" ]; then
     echo "error: ${ROOT}/deps/python is missing; run packaging/python/setup_python.py first" >&2
     exit 1

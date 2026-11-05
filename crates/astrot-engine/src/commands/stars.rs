@@ -348,6 +348,7 @@ pub(crate) fn detect_frame_equatorial(
     let threads = e.max_threads();
     let mut messages = Vec::new();
     let (mut data, ushort) = layer_samples(img, layer);
+
     let depth = cfa::plan_depth(img);
     let mut work_img: Option<Image> = None;
     if is_cfa(img) {

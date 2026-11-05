@@ -1297,7 +1297,7 @@ fn combo(ui: &mut egui::Ui, id: (&str, u64), label: &str, items: &[&str], sel: &
     });
 }
 
-fn run_lines(app: &mut AstroTApp, lines: &[String]) -> Vec<String> {
+pub(crate) fn run_lines(app: &mut AstroTApp, lines: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for l in lines {
         app.session.log(LogLevel::Action, format!("> {l}"));
@@ -1520,11 +1520,21 @@ impl AstroTApp {
             f.plot = None;
             let lines = f.script();
             f.log = lines.iter().map(|l| format!("> {l}")).collect();
-            let out = run_lines(self, &lines);
-            f.done = !out.iter().any(|l| l.starts_with("error"));
-            f.log.extend(out);
-            if f.done {
-                open_result = true;
+            if let Some(w) = self.state.window_mut(id) {
+                w.kind = WindowKind::Stacking(f.clone());
+            }
+            self.run_lines_then(id, lines, move |app, out| {
+                let Some(w) = app.state.window_mut(id) else { return };
+                let WindowKind::Stacking(f) = &mut w.kind else { return };
+                f.done = !out.iter().any(|l| l.starts_with("error"));
+                f.log.extend(out);
+                if f.done {
+                    let path = f.output_path();
+                    app.pending.push(Pending::OpenPath(path));
+                }
+            });
+            if let Some(WindowKind::Stacking(now)) = self.state.window(id).map(|w| w.kind.clone()) {
+                f = now;
             }
         }
         if open_result {
@@ -1546,8 +1556,29 @@ impl AstroTApp {
         let browsing = self.state.windows.iter().any(|w| matches!(w.kind, WindowKind::Browser { .. }));
         if !f.sources.is_empty() && !browsing {
             let sources = std::mem::take(&mut f.sources);
-            let lines = self.build_master(&mut f, &sources);
-            f.log.extend(lines);
+            if self.background_jobs {
+                match self.plan_master(&sources) {
+                    Ok(plan) => {
+                        f.log.extend(plan.head.clone());
+                        if let Some(w) = self.state.window_mut(id) {
+                            w.kind = WindowKind::Preprocessing(f.clone());
+                        }
+                        let lines = plan.lines.clone();
+                        self.run_lines_then(id, lines, move |app, out| {
+                            let Some(WindowKind::Preprocessing(mut now)) = app.state.window(id).map(|w| w.kind.clone()) else { return };
+                            let tail = app.finish_master(&mut now, plan, out);
+                            now.log.extend(tail);
+                            if let Some(w) = app.state.window_mut(id) {
+                                w.kind = WindowKind::Preprocessing(now);
+                            }
+                        });
+                    }
+                    Err(msg) => f.log.extend(msg),
+                }
+            } else {
+                let lines = self.build_master(&mut f, &sources);
+                f.log.extend(lines);
+            }
         }
         group(ui, "Master Calibration Frames", |ui| {
             ui.columns(4, |cols| {
@@ -1764,8 +1795,19 @@ impl AstroTApp {
                     clear_previous_links(std::path::Path::new(&run.work_dir()));
                     let lines = run.script();
                     f.log = lines.iter().map(|l| format!("> {l}")).collect();
-                    let out = run_lines(self, &lines);
-                    f.log.extend(out);
+                    if let Some(w) = self.state.window_mut(id) {
+                        w.kind = WindowKind::Preprocessing(f.clone());
+                    }
+                    self.run_lines_then(id, lines, move |app, out| {
+                        if let Some(w) = app.state.window_mut(id)
+                            && let WindowKind::Preprocessing(f) = &mut w.kind
+                        {
+                            f.log.extend(out);
+                        }
+                    });
+                    if let Some(WindowKind::Preprocessing(now)) = self.state.window(id).map(|w| w.kind.clone()) {
+                        f = now;
+                    }
                 }
             }
         }
@@ -1775,27 +1817,50 @@ impl AstroTApp {
     }
 }
 
+/// A master to build: its folders, the lines that stack it and the first lines of its log.
+struct MasterPlan {
+    kind: String,
+    stage: std::path::PathBuf,
+    master: std::path::PathBuf,
+    back: String,
+    lines: Vec<String>,
+    head: Vec<String>,
+}
+
 impl AstroTApp {
     /// `PreprocessingDialog` "Create": the frames picked for a master are copied to a folder of
     /// their own, linked as a sequence and stacked with the rejection of the stacking tool
     /// (`rej 3 3`, no normalisation for bias and dark, multiplicative for the flat). The master is
     /// written next to the first frame and its name is put in the matching field.
     fn build_master(&mut self, f: &mut PrepForm, sources: &[(String, String)]) -> Vec<String> {
-        let Some((kind, first)) = sources.first().cloned() else { return Vec::new() };
+        match self.plan_master(sources) {
+            Ok(plan) => {
+                let mut out = plan.head.clone();
+                let ran = run_lines(self, &plan.lines);
+                out.extend(self.finish_master(f, plan, ran));
+                out
+            }
+            Err(out) => out,
+        }
+    }
+
+    /// The working folder of a master, with its frames, and the lines that stack them.
+    fn plan_master(&mut self, sources: &[(String, String)]) -> Result<MasterPlan, Vec<String>> {
+        let Some((kind, first)) = sources.first().cloned() else { return Err(Vec::new()) };
         let files: Vec<&String> = sources.iter().filter(|(k, _)| *k == kind).map(|(_, p)| p).collect();
         if files.len() < 3 {
-            return vec![format!("error: choose at least three {kind} frames to build a master")];
+            return Err(vec![format!("error: choose at least three {kind} frames to build a master")]);
         }
         let parent = std::path::Path::new(&first).parent().map(std::path::Path::to_path_buf).unwrap_or_default();
         let stage = std::env::temp_dir().join(format!("astrot-master-{kind}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&stage);
         if std::fs::create_dir_all(&stage).is_err() {
-            return vec!["error: the working folder of the master could not be created".into()];
+            return Err(vec!["error: the working folder of the master could not be created".into()]);
         }
         for (i, p) in files.iter().enumerate() {
             let ext = std::path::Path::new(p.as_str()).extension().and_then(|e| e.to_str()).unwrap_or("fit");
             if std::fs::copy(p.as_str(), stage.join(format!("frame_{i:05}.{ext}"))).is_err() {
-                return vec![format!("error: {p} could not be read")];
+                return Err(vec![format!("error: {p} could not be read")]);
             }
         }
         let master = parent.join(format!("master_{kind}.fit"));
@@ -1809,8 +1874,14 @@ impl AstroTApp {
             format!("stack mseq_ rej 3 3 {norm} {}", q(&format!("-out={}", master.display()))),
             format!("cd {}", q(&back)),
         ];
-        let mut out = vec![format!("Creating the master {kind} from {} frames...", files.len())];
-        out.extend(run_lines(self, &lines));
+        let head = vec![format!("Creating the master {kind} from {} frames...", files.len())];
+        Ok(MasterPlan { kind, stage, master, back, lines, head })
+    }
+
+    /// The end of a master: the working folder goes away and the field takes its name.
+    fn finish_master(&mut self, f: &mut PrepForm, plan: MasterPlan, ran: Vec<String>) -> Vec<String> {
+        let MasterPlan { kind, stage, master, back, .. } = plan;
+        let mut out = ran;
         let _ = self.session.exec_line(None, &format!("cd {}", q(&back)));
         let _ = std::fs::remove_dir_all(&stage);
         if master.is_file() {
@@ -2024,11 +2095,21 @@ impl AstroTApp {
                     clear_links_of(std::path::Path::new(&f.folder), PLANET_SEQ);
                     let lines = f.script();
                     f.log = lines.iter().map(|l| format!("> {l}")).collect();
-                    let out = run_lines(self, &lines);
-                    f.done = !out.iter().any(|l| l.starts_with("error"));
-                    f.log.extend(out);
-                    if f.done {
-                        open_result = true;
+                    if let Some(w) = self.state.window_mut(id) {
+                        w.kind = WindowKind::PlanetStacking(f.clone());
+                    }
+                    self.run_lines_then(id, lines, move |app, out| {
+                        let Some(w) = app.state.window_mut(id) else { return };
+                        let WindowKind::PlanetStacking(f) = &mut w.kind else { return };
+                        f.done = !out.iter().any(|l| l.starts_with("error"));
+                        f.log.extend(out);
+                        if f.done {
+                            let path = f.output_path();
+                            app.pending.push(Pending::OpenPath(path));
+                        }
+                    });
+                    if let Some(WindowKind::PlanetStacking(now)) = self.state.window(id).map(|w| w.kind.clone()) {
+                        f = now;
                     }
                 }
             }
@@ -2180,13 +2261,23 @@ impl AstroTApp {
             clear_previous_links(std::path::Path::new(&f.folder).join(f.work_dir()).as_path());
             let lines = f.script();
             f.log = lines.iter().map(|l| format!("> {l}")).collect();
-            let out = run_lines(self, &lines);
-            let failed = out.iter().any(|l| l.starts_with("error"));
-            f.log.extend(out);
-            f.read_results();
-            let done = f.results.iter().filter(|r| r.is_some()).count();
-            f.progress = 1.0;
-            f.summary = if failed { "Registration failed.".to_string() } else { format!("Registered {done} of {} images.", f.files.len()) };
+            if let Some(w) = self.state.window_mut(id) {
+                w.kind = WindowKind::Registration(f.clone());
+            }
+            self.run_lines_then(id, lines, move |app, out| {
+                let Some(w) = app.state.window_mut(id) else { return };
+                let WindowKind::Registration(f) = &mut w.kind else { return };
+                let failed = out.iter().any(|l| l.starts_with("error"));
+                f.log.extend(out);
+                f.read_results();
+                let done = f.results.iter().filter(|r| r.is_some()).count();
+                f.progress = 1.0;
+                f.summary =
+                    if failed { "Registration failed.".to_string() } else { format!("Registered {done} of {} images.", f.files.len()) };
+            });
+            if let Some(WindowKind::Registration(now)) = self.state.window(id).map(|w| w.kind.clone()) {
+                f = now;
+            }
         }
         if let Some(w) = self.state.window_mut(id) {
             w.kind = WindowKind::Registration(f);

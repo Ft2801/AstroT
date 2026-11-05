@@ -1,0 +1,313 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// Prominent Notice of Modification and Original Copyright
+// -----------------------------------------------------------------------------
+// This file is an original work of AstroT: no code of another suite is
+// incorporated in it.
+// -----------------------------------------------------------------------------
+
+//! Command lines on a worker thread: scripts, the command line and the sequence windows run one
+//! line at a time with the engine lent out, so the interface keeps answering and shows the live
+//! log (log lines in the console and in the window that asked, progress in a bar) while they work.
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+use astrot_core::live::{self, Kind};
+use astrot_core::{Result as CoreResult, catch_panic};
+use astrot_engine::{Engine, Outcome};
+
+use crate::app::AstroTApp;
+use crate::session::{LineStart, LineWork, LogLevel};
+use crate::state::WindowKind;
+
+static QUEUE: Mutex<Vec<(Kind, String)>> = Mutex::new(Vec::new());
+
+/// The desktop window receives the live log: what the workers print waits here for the next frame.
+pub fn install_live_log(ctx: egui::Context) {
+    live::install(move |kind, line| {
+        if let Ok(mut q) = QUEUE.lock() {
+            q.push((kind, line.to_string()));
+        }
+        ctx.request_repaint();
+    });
+}
+
+fn drain_queue() -> Vec<(Kind, String)> {
+    QUEUE.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+}
+
+/// `text, 12.34%` or `12.34%`: the text, when there is one, and the fraction.
+fn parse_progress(line: &str) -> Option<(Option<String>, f32)> {
+    let (text, value) = match line.rsplit_once(", ") {
+        Some((t, v)) => (Some(t.trim().to_string()), v),
+        None => (None, line),
+    };
+    let percent = value.trim().strip_suffix('%')?.parse::<f32>().ok()?;
+    Some((text, (percent / 100.0).clamp(0.0, 1.0)))
+}
+
+/// What to run when a job ends: the messages still in the outcomes of its lines, `error: ...` for
+/// a failed line (the last one).
+type JobDone = Box<dyn FnOnce(&mut AstroTApp, Vec<String>)>;
+
+struct RunningLine {
+    rx: Receiver<(Engine, CoreResult<Outcome>)>,
+    work: LineWork,
+    line: String,
+    number: usize,
+}
+
+/// The lines of a job and the line on the worker thread.
+pub(crate) struct LineJob {
+    lines: VecDeque<(usize, String)>,
+    running: Option<RunningLine>,
+    /// The window that shows the log of the job.
+    window: Option<u64>,
+    /// Commands on the active image (the console) or without one (the sequence windows).
+    active_doc: bool,
+    /// A whole script: its end is reported as the reference reports it.
+    script: bool,
+    started: std::time::Instant,
+    out: Vec<String>,
+    failed: bool,
+    done: Option<JobDone>,
+}
+
+impl std::fmt::Debug for LineJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LineJob").field("left", &self.lines.len()).field("window", &self.window).finish()
+    }
+}
+
+/// The lines of a parsed script, as the command line would read them.
+pub(crate) fn script_lines(text: &str) -> astrot_core::Result<Vec<(usize, String)>> {
+    Ok(astrot_engine::parse_script(text)?
+        .into_iter()
+        .map(|l| {
+            (l.number, l.words.iter().map(|w| if w.contains(' ') { format!("\"{w}\"") } else { w.clone() }).collect::<Vec<_>>().join(" "))
+        })
+        .collect())
+}
+
+impl AstroTApp {
+    /// A tool or a job of lines holds the engine.
+    pub(crate) fn engine_busy(&self) -> bool {
+        self.job.is_some() || self.line_job.is_some()
+    }
+
+    /// Run a script on the worker thread, its log going to `window` too.
+    pub(crate) fn start_script(&mut self, window: Option<u64>, lines: Vec<(usize, String)>) {
+        self.start_lines(window, lines, true, true, None);
+    }
+
+    /// One line of the command line on the worker thread.
+    pub(crate) fn start_console_line(&mut self, line: String) {
+        self.start_lines(None, vec![(1, line)], true, false, None);
+    }
+
+    /// The lines of a sequence window: on the worker thread on the desktop, here otherwise, and
+    /// then `done` with the messages left and `error: ...` for the line that failed.
+    pub(crate) fn run_lines_then(&mut self, window: u64, lines: Vec<String>, done: impl FnOnce(&mut AstroTApp, Vec<String>) + 'static) {
+        if self.background_jobs {
+            let numbered = lines.into_iter().enumerate().map(|(i, l)| (i + 1, l)).collect();
+            self.start_lines(Some(window), numbered, false, false, Some(Box::new(done)));
+        } else {
+            let out = crate::seqtools::run_lines(self, &lines);
+            done(self, out);
+        }
+    }
+
+    fn start_lines(&mut self, window: Option<u64>, lines: Vec<(usize, String)>, active_doc: bool, script: bool, done: Option<JobDone>) {
+        if self.engine_busy() {
+            self.session.log(LogLevel::Warning, "Another command is running: wait for it to finish.");
+            return;
+        }
+        self.line_job = Some(LineJob {
+            lines: lines.into(),
+            running: None,
+            window,
+            active_doc,
+            script,
+            started: std::time::Instant::now(),
+            out: Vec::new(),
+            failed: false,
+            done,
+        });
+        self.next_line();
+    }
+
+    /// A line of the log, in the console and in the window of the job.
+    fn job_log(&mut self, window: Option<u64>, kind: &str, line: &str) {
+        let Some(w) = window.and_then(|id| self.state.window_mut(id)) else { return };
+        match &mut w.kind {
+            WindowKind::ScriptRunner(f) => f.log.push((kind.to_string(), line.to_string())),
+            WindowKind::Stacking(f) => f.log.push(line.to_string()),
+            WindowKind::Preprocessing(f) => f.log.push(line.to_string()),
+            WindowKind::PlanetStacking(f) => f.log.push(line.to_string()),
+            WindowKind::Registration(f) => f.log.push(line.to_string()),
+            _ => {}
+        }
+    }
+
+    /// The lines the workers printed since the last frame.
+    pub(crate) fn pump_live_log(&mut self) {
+        let window = self.line_job.as_ref().and_then(|j| j.window);
+        for (kind, line) in drain_queue() {
+            match kind {
+                Kind::Progress => {
+                    if let Some((text, fraction)) = parse_progress(&line) {
+                        let text = text.or_else(|| self.live_progress.as_ref().map(|p| p.0.clone())).unwrap_or_default();
+                        self.live_progress = Some((text, fraction));
+                    }
+                }
+                Kind::Log | Kind::Raw => {
+                    self.job_log(window, "info", &line);
+                    self.session.log(LogLevel::Info, line);
+                }
+            }
+        }
+    }
+
+    /// The line on the worker thread, once it is done, and the next one.
+    pub(crate) fn pump_line_job(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.line_job.as_mut() else { return };
+        let Some(run) = job.running.as_ref() else { return };
+        match run.rx.try_recv() {
+            Ok((engine, result)) => {
+                let Some(run) = job.running.take() else { return };
+                self.session.restore_engine(engine);
+                let result = self.session.finish_line(run.work, result);
+                self.line_done(&run.line, run.number, result);
+                self.next_line();
+                ctx.request_repaint();
+            }
+            Err(TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+            Err(TryRecvError::Disconnected) => {
+                self.session.log(LogLevel::Error, "The command stopped without a result.");
+                if let Some(j) = self.line_job.as_mut() {
+                    j.running = None;
+                    j.failed = true;
+                    j.lines.clear();
+                }
+                self.next_line();
+            }
+        }
+    }
+
+    fn line_done(&mut self, line: &str, number: usize, result: CoreResult<(Option<u64>, Outcome)>) {
+        let window = self.line_job.as_ref().and_then(|j| j.window);
+        let mut left = Vec::new();
+        let finished = self.line_outcome(line, result, Some(&mut left));
+        for m in &left {
+            self.job_log(window, "info", m);
+        }
+        let script = self.line_job.as_ref().is_some_and(|j| j.script);
+        if let Err(e) = &finished {
+            self.job_log(window, "error", &format!("Script failed: {e} (line {number})"));
+            if script {
+                self.session.log(LogLevel::Error, format!("Script stopped at line {number}: {e}"));
+            }
+        }
+        if let Some(j) = self.line_job.as_mut() {
+            // The window has shown them already: the end of the job only needs the failure.
+            if let Err(e) = finished {
+                j.out.push(format!("error: {e}"));
+                j.failed = true;
+                j.lines.clear();
+            }
+        }
+    }
+
+    /// Start the next line, or end the job. Lines that do not need the worker finish here.
+    fn next_line(&mut self) {
+        loop {
+            let Some(job) = self.line_job.as_mut() else { return };
+            let Some((number, line)) = job.lines.pop_front() else { break };
+            let window = job.window;
+            let active_doc = job.active_doc;
+            let script = job.script;
+            if script {
+                let name = line.split_whitespace().next().unwrap_or_default().to_string();
+                self.job_log(window, "info", &format!("Running command: {name}"));
+                self.session.log(LogLevel::Info, format!("Running command: {name}"));
+            } else {
+                self.session.log(LogLevel::Action, format!("> {line}"));
+            }
+            let doc = if active_doc { self.state.active_doc() } else { None };
+            match self.session.begin_line(doc, &line) {
+                Ok(LineStart::Done(doc, out)) => self.line_done(&line, number, Ok((doc, out))),
+                Err(e) => self.line_done(&line, number, Err(e)),
+                Ok(LineStart::Work(work)) => {
+                    let (tx, rx) = channel();
+                    let mut engine = self.session.lend_engine();
+                    let worker = work.clone();
+                    let ctx = self.repaint.clone();
+                    let spawned = std::thread::Builder::new().name("astrot-line".into()).spawn(move || {
+                        let result = catch_panic("command", || worker.run(&mut engine));
+                        let _ = tx.send((engine, result));
+                        if let Some(ctx) = ctx {
+                            ctx.request_repaint();
+                        }
+                    });
+                    if let Err(e) = spawned {
+                        self.session.log(LogLevel::Error, format!("The worker thread could not start: {e}"));
+                        self.line_job = None;
+                        return;
+                    }
+                    if let Some(j) = self.line_job.as_mut() {
+                        j.running = Some(RunningLine { rx, work, line, number });
+                    }
+                    return;
+                }
+            }
+        }
+        // No line left.
+        let Some(mut job) = self.line_job.take() else { return };
+        self.pump_live_log();
+        self.live_progress = None;
+        if job.script && !job.failed {
+            let total = live::format_time_diff(job.started.elapsed().as_secs_f64());
+            self.job_log(job.window, "ok", "Script execution finished successfully.");
+            self.job_log(job.window, "ok", &format!("Total execution time: {total}"));
+            self.session.log(LogLevel::Success, "Script execution finished successfully.");
+            self.session.log(LogLevel::Info, format!("Total execution time: {total}"));
+        }
+        if let Some(done) = job.done.take() {
+            done(self, job.out);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_lines_are_read_as_the_console_writes_them() {
+        assert_eq!(parse_progress("12.34%"), Some((None, 0.1234)));
+        assert_eq!(parse_progress("Converting files, 50.00%"), Some((Some("Converting files".into()), 0.5)));
+        assert_eq!(parse_progress(", 100.00%"), Some((Some(String::new()), 1.0)));
+        assert_eq!(
+            parse_progress("Global star registration. Processing image 3 (a, b.fit), 25.00%"),
+            Some((Some("Global star registration. Processing image 3 (a, b.fit)".into()), 0.25))
+        );
+        assert_eq!(parse_progress("no number"), None);
+    }
+}

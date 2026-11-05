@@ -1184,7 +1184,7 @@ impl AstroTApp {
                     .and_then(Value::as_array)
                     .map(|a| a.iter().map(|v| v.as_bool().unwrap_or(true)).collect())
                     .unwrap_or_else(|| vec![true; 3]);
-                let p = astrot_stretch::stf::tstar_display_params(&d.image, true, self.state.display.target_median, &mask);
+                let p = astrot_stretch::stf::active_params(&d.image, self.state.display.target_median, &mask);
                 form.set("shadows", json!(p.shadows));
                 form.set("midtones", json!(p.midtones));
                 form.set("highlights", json!(p.highlights));

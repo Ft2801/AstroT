@@ -38,6 +38,7 @@ astrot-core.workspace = true
 astrot-stats.workspace = true
 astrot-fits.workspace = true
 astrot-io.workspace = true
+rayon.workspace = true
 
 [lints]
 workspace = true

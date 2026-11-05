@@ -43,7 +43,6 @@
 mod commands;
 mod registry;
 mod script;
-pub mod tss;
 pub mod words;
 
 pub use commands::annotate::{BurnOptions as BurnAnnotations, burn as burn_annotations, items_of as annotation_items};
@@ -206,13 +205,10 @@ pub struct Engine {
     /// the engine preferences set by commands (`setmem`, `setcompress`), keyed like the engine's
     /// `set`/`get` variables (`core.mem_ratio`, `core.fits_compress`, ...).
     pub prefs: std::collections::BTreeMap<String, String>,
-    /// True while a TStar script (`.tss`) runs: commands shared by both dialects follow
-    /// TStar's semantics where they differ (FITS float normalisation on `load`).
-    pub tss_dialect: bool,
     /// The loaded sequence (the engine `com.seq`, set by `load_seq`): the sequence the commands that
     /// work on one take when the line does not name it.
     pub sequence: Option<String>,
-    /// the engine `online_status`: what `online` and `offline` set, `false` as AstroT starts.
+    /// the engine `online_status`: what `online` and `offline` set, `true` as AstroT starts.
     pub online: bool,
 
     // NOTE: `require_online` below is the single gate of the network commands.
@@ -338,9 +334,8 @@ impl Engine {
             photometry: Photometry::default(),
             wavelets: [None, None, None],
             prefs: std::collections::BTreeMap::new(),
-            tss_dialect: false,
             sequence: None,
-            online: false,
+            online: true,
             exit_requested: false,
             visu: None,
             disto: false,
@@ -506,32 +501,22 @@ impl Engine {
         self.exec_json(&canon, &params)
     }
 
-    /// Parse one script/console line without running it, translating TStar dialect
-    /// first. Returns the canonical command name. The console uses it to prove that a
-    /// generated process line is valid before an image is available.
+    /// Parse one script/console line without running it. Returns the canonical command name.
+    /// The console uses it to prove that a generated process line is valid before an image is
+    /// available.
     pub fn check_line(&self, line: &str) -> Result<String> {
         let w = words::split(line)?;
         let (name, args) = w.split_first().ok_or_else(|| Error::param("command", "empty command line"))?;
-        if let Some(lines) = tss::translate(&w, false)? {
-            for l in &lines {
-                let (n, a) = l.split_first().ok_or_else(|| Error::param("command", "empty command line"))?;
-                self.parse_words(n, a)?;
-            }
-            return Ok(name.clone());
-        }
         let (canon, _) = self.parse_words(name, args)?;
         Ok(canon)
     }
 
-    /// Execute one script/console line (comments and blank lines are no-ops). A TStar line
-    /// (double-dash options) is translated to the engine commands that serve it ([`tss`]).
+    /// Execute one script/console line (comments and blank lines are no-ops), with the syntax
+    /// and the semantics of the commands of the reference.
     pub fn exec_line(&mut self, line: &str) -> Result<Outcome> {
         let w = words::split(line)?;
         if w.is_empty() {
             return Ok(Outcome::default());
-        }
-        if let Some(lines) = tss::translate(&w, false)? {
-            return self.exec_translated(&w, &lines);
         }
         let mut out = self.exec_words(&w)?;
         if let Some(note) = words::quote_warning(&w) {
@@ -540,72 +525,73 @@ impl Engine {
         Ok(out)
     }
 
-    /// Runs the engine lines a TStar line was translated to; the outcome starts with a note
-    /// showing the translation.
-    fn exec_translated(&mut self, orig: &[String], lines: &[Vec<String>]) -> Result<Outcome> {
-        let mut out = Outcome::default();
-        for l in lines {
-            out.messages.push(format!("AstroT: {} -> {}", orig.join(" "), l.join(" ")));
-            let o = self.exec_words(l)?;
-            out.messages.extend(o.messages);
-            out.data = o.data;
-        }
-        Ok(out)
-    }
-
-    /// Run a whole SSF/TSS script; stops at the first failing line (the engine behaviour).
+    /// Run a whole script (`.ssf`, or `.tss`, which is the same language); stops at the first
+    /// failing line, as the reference does.
     pub fn run_script(&mut self, text: &str) -> Result<Vec<Outcome>> {
-        self.run_script_dialect(text, false)
-    }
-
-    /// Run a script; with `tss` (a `.tss` file) TStar-specific commands are translated even
-    /// without double-dash options.
-    pub fn run_script_dialect(&mut self, text: &str, tss: bool) -> Result<Vec<Outcome>> {
-        let previous = std::mem::replace(&mut self.tss_dialect, tss);
-        let r = self.run_script_lines(text, tss);
-        self.tss_dialect = previous;
-        r
+        let mut outs = Vec::new();
+        self.run_script_into(text, &mut outs)?;
+        Ok(outs)
     }
 
     /// Run a script and return the outcomes of the lines that succeeded together with the error
     /// that stopped it, if any (the engine logs every message up to the failing line).
-    pub fn run_script_partial(&mut self, text: &str, tss: bool) -> (Vec<Outcome>, Option<Error>) {
-        let previous = std::mem::replace(&mut self.tss_dialect, tss);
+    pub fn run_script_partial(&mut self, text: &str) -> (Vec<Outcome>, Option<Error>) {
         let mut outs = Vec::new();
-        let r = self.run_script_into(text, tss, &mut outs);
-        self.tss_dialect = previous;
+        let r = self.run_script_into(text, &mut outs);
         (outs, r.err())
     }
 
-    fn run_script_lines(&mut self, text: &str, tss: bool) -> Result<Vec<Outcome>> {
-        let mut outs = Vec::new();
-        self.run_script_into(text, tss, &mut outs)?;
-        Ok(outs)
-    }
-
-    fn run_script_into(&mut self, text: &str, tss: bool, outs: &mut Vec<Outcome>) -> Result<()> {
+    fn run_script_into(&mut self, text: &str, outs: &mut Vec<Outcome>) -> Result<()> {
+        use astrot_core::live::{self, Kind};
+        let t_start = std::time::Instant::now();
+        // The console of the reference shows the comments of a script as it reaches them.
+        let raw: Vec<&str> = text.lines().collect();
+        let mut next_raw = 0usize;
+        let comments_until = |from: &mut usize, to: usize| {
+            for l in raw.iter().take(to).skip(*from) {
+                if l.trim_start().starts_with('#') {
+                    live::emit(Kind::Log, l.trim_end());
+                }
+            }
+            *from = to;
+        };
         for line in parse_script(text)? {
             // `exit` asks for the end of the script: the lines that follow are not run.
             if self.exit_requested {
                 break;
             }
-            let translated = tss::translate(&line.words, tss).map_err(|e| Error::Script { line: line.number, reason: e.to_string() })?;
-            if let Some(lines) = translated {
-                match self.exec_translated(&line.words, &lines) {
-                    Ok(o) => outs.push(o),
-                    Err(e) => return Err(Error::Script { line: line.number, reason: e.to_string() }),
+            comments_until(&mut next_raw, line.number);
+            // `processcommand`: with a live log the command is announced before it runs and its
+            // lines are printed while it runs, as the reference's console does.
+            let live = live::active();
+            let note = words::quote_warning(&line.words);
+            if live {
+                if let Some(name) = line.words.first() {
+                    live::emit(Kind::Log, &format!("Running command: {name}"));
                 }
-                continue;
+                if let Some(n) = &note {
+                    live::emit(Kind::Log, n);
+                }
             }
             match self.exec_words(&line.words) {
                 Ok(mut o) => {
-                    if let Some(note) = words::quote_warning(&line.words) {
+                    if live {
+                        // The console of the reference shows the log only, not the data a
+                        // command hands back to a caller.
+                        live::flush(&mut o.messages);
+                        o.data = None;
+                    } else if let Some(note) = note {
                         o.messages.insert(0, note);
                     }
                     outs.push(o)
                 }
                 Err(e) => return Err(Error::Script { line: line.number, reason: e.to_string() }),
             }
+        }
+        if live::active() && !self.exit_requested {
+            comments_until(&mut next_raw, raw.len());
+            live::emit(Kind::Log, "Script execution finished successfully.");
+            live::time_msg("Total execution time", t_start);
         }
         Ok(())
     }

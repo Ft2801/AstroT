@@ -34,6 +34,7 @@ the repository root, so the pages of the Windows installer can never show a stal
 
 from __future__ import annotations
 
+import html
 import re
 import sys
 from pathlib import Path
@@ -53,6 +54,8 @@ def to_plain_text(markdown: str) -> str:
     text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1 (\2)", text)
     text = re.sub(r"^[-*]\s+", "  - ", text, flags=re.M)
     text = re.sub(r"^>\s?", "", text, flags=re.M)
+    # Character references such as `&copy;` render in Markdown but not on a plain text page.
+    text = html.unescape(text)
     text = text.replace("\u2014", "-").replace("\u2013", "-").replace("\u2019", "'")
     text = re.sub(r"[ \t]+$", "", text, flags=re.M)
     text = re.sub(r"\n{3,}", "\n\n", text)
@@ -60,8 +63,11 @@ def to_plain_text(markdown: str) -> str:
 
 
 def write_plain(source: Path, target: Path) -> None:
-    target.write_text(to_plain_text(source.read_text(encoding="utf-8")), encoding="utf-8")
-    print(f"{target.relative_to(ROOT)}  ({len(target.read_text(encoding='utf-8').splitlines())} lines)")
+    # Inno Setup reads a text page without a byte order mark in the ANSI code page of the system,
+    # which garbles every character outside ASCII (the copyright sign, accented names); the BOM
+    # makes it read UTF-8.
+    target.write_text(to_plain_text(source.read_text(encoding="utf-8")), encoding="utf-8-sig")
+    print(f"{target.relative_to(ROOT)}  ({len(target.read_text(encoding='utf-8-sig').splitlines())} lines)")
 
 
 def main() -> int:

@@ -38,6 +38,7 @@ First public release.
   AVI, the RAW formats of the major camera makers and the project format.
 - Bayer and X-Trans demosaicing with the edge-aware and Markesteijn algorithms.
 - Header Editor with add, update, delete and import of FITS keywords.
+- FITS Bundle export: several images written as the extensions of one multi-extension FITS file.
 - Color Profile Management: assignment of and conversion to sRGB, Adobe RGB, ProPhoto RGB, Linear RGB
   or an ICC profile file.
 
@@ -83,6 +84,15 @@ First public release.
   decomposition, CLAHE and Wavescale HDR.
 - Rotate & Crop with a rotated rectangle drawn on the image, aspect ratio presets and batch crop.
 
+### Effects
+
+- RawEditor (Light and Color): exposure, tone, white balance, HSL, color grading, curves, detail,
+  vignette and grain, with a live preview.
+- AstroSpike: artificial diffraction spikes, secondary spikes, halos and rainbow effects on the
+  detected stars, with stars added or erased by hand on the canvas.
+- Diffraction Spikes: spikes computed from a simulated telescope pupil, with its aperture, central
+  obstruction, spider vanes and rotation.
+
 ### Masks
 
 - Create Mask, Apply Mask, Remove Mask, Invert Mask and Show Overlay; the mask is drawn over the
@@ -115,6 +125,7 @@ First public release.
 - Script files (`.ssf`, `.tss`) with a script browser and the Script Runner, a JavaScript console with
   its API reference, and `.jsonl` tours that drive the interface.
 - Bundles and Workflows: Function Bundles, View Bundles and step-by-step workflows.
+- Table Documents: tables of named columns and rows, edited in the session and saved as CSV.
 - `astrot-cli`: the command registry, the executor, the viewer renderer and the headless snapshot of
   the interface.
 - A TCP control protocol that opens windows, clicks widgets and takes screenshots of a running

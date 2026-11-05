@@ -156,6 +156,7 @@ pub const MENU: &[MenuItem] = &[
     m("Project/Export Picture as WebP...", Tool("save_webp")),
     m("Project/Export Picture as PSB...", Tool("save_psb")),
     m("Project/Export FITS...", Tool("exportfits")),
+    m("Project/Export FITS Bundle...", Tool("fits_bundle")),
     // --- Process/Stretch Tools: the TStar entries in TStar order, then the other tools ---
     m("Process/Stretch Tools/Auto Stretch", Tool("stat_stretch")),
     m("Process/Stretch Tools/ArcSinh Stretch", Tool("asinh")),
@@ -261,6 +262,7 @@ pub const MENU: &[MenuItem] = &[
     m("Process/Utilities/Online Catalogue Query...", Tool("catalog_query")),
     m("Process/Utilities/Gaia Local Library...", Tool("gaia_library")),
     m("Process/Utilities/Bundles and Workflows...", Ui(UiAction::Bundles)),
+    m("Process/Utilities/Table Documents...", Tool("table")),
     m("Process/Utilities/What's In My Image...", Tool("whats_in_my_image")),
     m("Process/Utilities/What's In My Sky...", Tool("whats_in_my_sky")),
     m("Process/Utilities/Sky Map Projection...", Tool("healpix")),
@@ -311,6 +313,7 @@ pub const MENU: &[MenuItem] = &[
     // --- Process/Effects: the TStar entries in TStar order, then the other tools ---
     m("Process/Effects/RawEditor (Light and Color)", Tool("raw_editor")),
     m("Process/Effects/AstroSpike (Diffraction Spikes)", Tool("astrospike")),
+    m("Process/Effects/Diffraction Spikes (Telescope Pupil)", Tool("star_spikes")),
     // --- Stacking: the TStar entries in TStar order, then the other tools ---
     m("Stacking/New Project...", Ui(UiAction::StackingNew)),
     m("Stacking/Open Project...", Ui(UiAction::StackingOpen)),

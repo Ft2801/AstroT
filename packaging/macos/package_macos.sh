@@ -110,6 +110,7 @@ done
 # from deps/python for the architecture of this machine.
 mkdir -p "${CONTENTS}/Resources/scripts"
 cp scripts/cosmic_bridge.py scripts/graxpert_bridge.py scripts/rar_worker.py scripts/starnet_converter.py "${CONTENTS}/Resources/scripts/"
+cp scripts/*.tss "${CONTENTS}/Resources/scripts/"
 HOST_ARCH="$(uname -m)"
 [ "$HOST_ARCH" = "arm64" ] && HOST_ARCH="aarch64"
 ARCHES=()

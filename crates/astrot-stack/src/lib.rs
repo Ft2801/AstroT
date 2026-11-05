@@ -594,10 +594,30 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
         layers: seq.nb_layers.max(1) as usize,
         wcs_offset,
     };
+    if let Some(layer) = plan.reglayer {
+        astrot_core::live::log(&format!("This operation will use registration data of layer {layer}"));
+    }
     if use32 {
         log.push("Stacking result will be stored as a 32-bit image".into());
     }
 
+    // normalization.c: the live log announces the normalisation, its threads and its time.
+    astrot_core::live::flush(&mut log);
+    let live_norm = plan.normalize != Normalization::None && !overlap_norm && astrot_core::live::active();
+    let t_norm = std::time::Instant::now();
+    if live_norm {
+        use astrot_core::live::{Kind, emit};
+        let threads = astrot_seq::parallel::max_threads();
+        emit(Kind::Log, "Computing normalization...");
+        astrot_core::live::progress("Computing normalization...", 0.0);
+        emit(
+            Kind::Log,
+            &format!(
+                "With the current memory and thread ({threads}) limits, up to {} thread(s) can be used for sequence normalization",
+                normalization_threads(seq, threads)
+            ),
+        );
+    }
     let (coeffs, stats_updated) = if overlap_norm && plan.normalize != Normalization::None {
         compute_normalization_overlaps(seq, &plan.indices, plan.ref_image, plan.normalize, cfg.lite_norm, plan.reglayer)?
     } else {
@@ -630,6 +650,24 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
         seq_saved = true;
     }
 
+    if live_norm {
+        astrot_core::live::time_msg("Normalization computation time", t_norm);
+    }
+    astrot_core::live::flush(&mut log);
+    if matches!(cfg.method, Method::Mean | Method::Median) && astrot_core::live::active() {
+        use astrot_core::live;
+        if plan.reglayer.is_none() {
+            live::log("No registration layer passed, ignoring registration data!");
+        }
+        live::progress_fraction(0.0);
+        live::progress("Opening images for stacking", 1.0);
+        log_stack_blocks(cfg, &plan, seq.is_drizzle);
+        live::log("Starting stacking...");
+        live::progress(
+            if cfg.method == Method::Mean { "Rejection stacking in progress..." } else { "Median stacking in progress..." },
+            0.0,
+        );
+    }
     let run = |seq: &Sequence| match cfg.method {
         Method::Mean | Method::Median => stack_mean_median(seq, cfg, &plan, &coeffs),
         Method::Sum => stack_sum(seq, &plan),
@@ -675,6 +713,12 @@ fn plan_ref_position(indices: &[usize], ref_image: usize) -> usize {
 type MethodResult = (Image, SampleFormat, Vec<(String, Image, bool)>, Vec<String>);
 /// Per output row: rejection counts per pixel (low, high) and row totals.
 type RowRejections = (Vec<[u16; 2]>, [u64; 2]);
+/// Channel and first row of a block of rows.
+type BlockKey = (usize, usize);
+/// The rows of a block, one vector per frame, read ahead of its combination.
+type ReadAhead<T> = Option<(BlockKey, Result<Vec<Vec<T>>>)>;
+/// The combined rows of a block and their rejections.
+type Combined = (Vec<Vec<f32>>, Vec<RowRejections>);
 
 /// sum.c:429-437 `reframe_wcs(result->keywords.wcslib, &Hs)` + `update_wcsdata_from_wcs` (and
 /// median_and_mean.c:199-213 with offset = (xmin, -ymin)): when the stacked canvas differs
@@ -901,32 +945,105 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
     // `-feather=` (the engine `compute_masks` before `stack_mean_or_median`): one ramped distance
     // mask per frame from its reference layer, green for RGB sequences (`compute_mask_image_hook`).
     let masks: Option<Vec<Vec<f32>>> = if is_mean && cfg.feather > 0 {
-        let mut out = Vec::with_capacity(n);
         let layer = if layers == 3 { 1 } else { 0 };
-        for (f, fr) in frames.iter_mut().enumerate() {
-            let (fw, fh) = p.sizes[f];
-            let plane = fr.read_rows_f32(layer, 0, fh)?;
-            let bin: Vec<bool> = plane.iter().map(|&v| v != 0.0).collect();
-            out.push(feather::frame_mask(&bin, fw, fh, cfg.feather, p.scale));
-        }
-        Some(out)
+        let computed: Result<Vec<Vec<f32>>> = frames
+            .par_iter_mut()
+            .enumerate()
+            .map(|(f, fr)| {
+                let (fw, fh) = p.sizes[f];
+                let plane = fr.read_rows_f32(layer, 0, fh)?;
+                let bin: Vec<bool> = plane.iter().map(|&v| v != 0.0).collect();
+                Ok(feather::frame_mask(&bin, fw, fh, cfg.feather, p.scale))
+            })
+            .collect();
+        Some(computed?)
     } else {
         None
     };
 
+    // The rows of a block are read from every frame at once; while a block is combined, the
+    // next one is read, so the readers and the combination run together as the threads of the
+    // reference, each reading and combining its own rows, do.
+    let read_block_f32 = |frames: &mut [Frame], c: usize, y0: usize, bh: usize| -> Result<Vec<Vec<f32>>> {
+        frames
+            .par_iter_mut()
+            .enumerate()
+            .map(|(f, fr)| {
+                let (fw, fh) = p.sizes[f];
+                read_shifted(fh * p.scale, fw * p.scale, w, y0, bh, p.shifts[f].1, |a, b| read_rows_upscaled_f32(fr, c, a, b, p.scale))
+            })
+            .collect()
+    };
+    let read_block_u16 = |frames: &mut [Frame], c: usize, y0: usize, bh: usize| -> Result<Vec<Vec<u16>>> {
+        frames
+            .par_iter_mut()
+            .enumerate()
+            .map(|(f, fr)| {
+                let (fw, fh) = p.sizes[f];
+                read_shifted(fh * p.scale, fw * p.scale, w, y0, bh, p.shifts[f].1, |a, b| read_rows_upscaled_u16(fr, c, a, b, p.scale))
+            })
+            .collect()
+    };
+    let next_block = |c: usize, y0: usize, bh: usize| -> Option<(usize, usize)> {
+        if y0 + bh < h {
+            Some((c, y0 + bh))
+        } else if c + 1 < layers {
+            Some((c + 1, 0))
+        } else {
+            None
+        }
+    };
+    // The progress of the reference: every 16 rows of all the channels.
+    let live = astrot_core::live::active();
+    let rows_done = std::sync::atomic::AtomicUsize::new(0);
+    let rows_total = (layers * h + 2) as f64;
+    let row_done = || {
+        if live {
+            let k = rows_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if k % 16 == 0 {
+                astrot_core::live::progress_fraction(k as f64 / rows_total);
+            }
+        }
+    };
+    let mut pending: Option<(BlockKey, Vec<Vec<f32>>)> = None;
+    let mut pending_words: Option<(BlockKey, Vec<Vec<u16>>)> = None;
+    // The integer lane: the rows of frames without shifts, masks or weights are taken straight,
+    // their normalised values from one table per frame, computed as each sample would be.
+    let plain_rows = masks.is_none() && wframes.is_none() && p.shifts.iter().all(|s| s.0 == 0);
     for c in 0..layers {
+        let word_tables: Vec<Vec<u16>> = if p.lane == Lane::U16 && plain_rows && p.normalize != Normalization::None {
+            (0..n)
+                .into_par_iter()
+                .map(|f| {
+                    (0..=u16::MAX)
+                        .map(|px| match p.normalize {
+                            Normalization::None => px,
+                            Normalization::Additive | Normalization::AdditiveScaling => {
+                                if px > 0 {
+                                    round_to_word(f64::from(px) * coeffs.scale[c][f] - coeffs.offset[c][f])
+                                } else {
+                                    0
+                                }
+                            }
+                            Normalization::Multiplicative | Normalization::MultiplicativeScaling => {
+                                round_to_word(f64::from(px) * coeffs.scale[c][f] * coeffs.mul[c][f])
+                            }
+                        })
+                        .collect()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut y0 = 0usize;
         while y0 < h {
             let bh = block_h.min(h - y0);
             let (rows_out, rej_rows): (Vec<Vec<f32>>, Vec<RowRejections>) = match p.lane {
                 Lane::F32 => {
-                    let mut pix: Vec<Vec<f32>> = Vec::with_capacity(n);
-                    for (f, fr) in frames.iter_mut().enumerate() {
-                        let (fw, fh) = p.sizes[f];
-                        pix.push(read_shifted(fh * p.scale, fw * p.scale, w, y0, bh, p.shifts[f].1, |a, b| {
-                            read_rows_upscaled_f32(fr, c, a, b, p.scale)
-                        })?);
-                    }
+                    let pix: Vec<Vec<f32>> = match pending.take() {
+                        Some((key, v)) if key == (c, y0) => v,
+                        _ => read_block_f32(&mut frames, c, y0, bh)?,
+                    };
                     let wpix: Option<Vec<Vec<f32>>> = match wframes.as_mut() {
                         Some(wfs) => {
                             let mut v = Vec::with_capacity(n);
@@ -941,91 +1058,109 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                         }
                         None => None,
                     };
-                    (0..bh)
-                        .into_par_iter()
-                        .map_init(
-                            || Scratch::<f32>::new(n),
-                            |sc, r| {
-                                let mut row = vec![0.0f32; w];
-                                let mut rr = vec![[0u16; 2]; if want_maps { w } else { 0 }];
-                                let mut tot = [0u64; 2];
-                                let mut mw: Vec<f64> = if masks.is_some() { vec![0.0; n] } else { Vec::new() };
-                                let mut dz: Vec<f32> = if wpix.is_some() { vec![0.0; n] } else { Vec::new() };
-                                for x in 0..w {
-                                    for f in 0..n {
-                                        let sx = p.shifts[f].0;
-                                        let ix = x as i64 - i64::from(sx);
-                                        if sx != 0 && (ix < 0 || ix >= w as i64) {
-                                            sc.stack[f] = 0.0;
-                                            continue;
-                                        }
-                                        if let Some(ms) = masks.as_ref() {
-                                            let (vfw, vfh) = (p.sizes[f].0 * p.scale, p.sizes[f].1 * p.scale);
-                                            let ixv = x as i64 - i64::from(sx);
-                                            let iyv = (y0 + r) as i64 - i64::from(p.shifts[f].1);
-                                            mw[f] = if iyv >= 0 && iyv < vfh as i64 && ixv >= 0 && ixv < vfw as i64 {
-                                                f64::from(ms[f][(iyv as usize / p.scale) * p.sizes[f].0 + ixv as usize / p.scale])
-                                            } else {
-                                                0.0
-                                            };
-                                        }
-                                        if let Some(wpx) = wpix.as_ref() {
-                                            dz[f] = wpx[f][r * w + ix as usize];
-                                        }
-                                        let fp = pix[f][r * w + ix as usize];
-                                        sc.stack[f] = match p.normalize {
-                                            Normalization::None => fp,
-                                            Normalization::Additive | Normalization::AdditiveScaling => {
-                                                if fp != 0.0 {
-                                                    let tmp = f64::from(fp) * coeffs.scale[c][f];
-                                                    (tmp - coeffs.offset[c][f]) as f32
-                                                } else {
-                                                    0.0
+                    let ahead_of = next_block(c, y0, bh).filter(|_| wpix.is_none());
+                    let (combined, ahead): (Combined, ReadAhead<f32>) = rayon::join(
+                        || {
+                            (0..bh)
+                                .into_par_iter()
+                                .map_init(
+                                    || Scratch::<f32>::new(n),
+                                    |sc, r| {
+                                        let mut row = vec![0.0f32; w];
+                                        let mut rr = vec![[0u16; 2]; if want_maps { w } else { 0 }];
+                                        let mut tot = [0u64; 2];
+                                        let mut mw: Vec<f64> = if masks.is_some() { vec![0.0; n] } else { Vec::new() };
+                                        let mut dz: Vec<f32> = if wpix.is_some() { vec![0.0; n] } else { Vec::new() };
+                                        for x in 0..w {
+                                            for f in 0..n {
+                                                let sx = p.shifts[f].0;
+                                                let ix = x as i64 - i64::from(sx);
+                                                if sx != 0 && (ix < 0 || ix >= w as i64) {
+                                                    sc.stack[f] = 0.0;
+                                                    continue;
                                                 }
+                                                if let Some(ms) = masks.as_ref() {
+                                                    let (vfw, vfh) = (p.sizes[f].0 * p.scale, p.sizes[f].1 * p.scale);
+                                                    let ixv = x as i64 - i64::from(sx);
+                                                    let iyv = (y0 + r) as i64 - i64::from(p.shifts[f].1);
+                                                    mw[f] = if iyv >= 0 && iyv < vfh as i64 && ixv >= 0 && ixv < vfw as i64 {
+                                                        f64::from(ms[f][(iyv as usize / p.scale) * p.sizes[f].0 + ixv as usize / p.scale])
+                                                    } else {
+                                                        0.0
+                                                    };
+                                                }
+                                                if let Some(wpx) = wpix.as_ref() {
+                                                    dz[f] = wpx[f][r * w + ix as usize];
+                                                }
+                                                let fp = pix[f][r * w + ix as usize];
+                                                sc.stack[f] = match p.normalize {
+                                                    Normalization::None => fp,
+                                                    Normalization::Additive | Normalization::AdditiveScaling => {
+                                                        if fp != 0.0 {
+                                                            let tmp = f64::from(fp) * coeffs.scale[c][f];
+                                                            (tmp - coeffs.offset[c][f]) as f32
+                                                        } else {
+                                                            0.0
+                                                        }
+                                                    }
+                                                    Normalization::Multiplicative | Normalization::MultiplicativeScaling => {
+                                                        let tmp = f64::from(fp) * coeffs.scale[c][f];
+                                                        (tmp * coeffs.mul[c][f]) as f32
+                                                    }
+                                                };
                                             }
-                                            Normalization::Multiplicative | Normalization::MultiplicativeScaling => {
-                                                let tmp = f64::from(fp) * coeffs.scale[c][f];
-                                                (tmp * coeffs.mul[c][f]) as f32
-                                            }
-                                        };
-                                    }
-                                    let result = if is_mean {
-                                        let mut rej = [0i32; 2];
-                                        let wl = weights.as_ref().map(|w| w[c].as_slice());
-                                        let dzl = if dz.is_empty() { None } else { Some(dz.as_slice()) };
-                                        let m = mean_and_reject_f32(&params, sc, wl, masks.as_ref().map(|_| mw.as_slice()), dzl, &mut rej);
-                                        tot[0] += rej[0] as u64;
-                                        tot[1] += rej[1] as u64;
-                                        if want_maps {
-                                            rr[x] = if cfg.rejmaps == RejMaps::Merged {
-                                                [robust::truncate_to_word(i64::from(rej[0] + rej[1])), 0]
+                                            let result = if is_mean {
+                                                let mut rej = [0i32; 2];
+                                                let wl = weights.as_ref().map(|w| w[c].as_slice());
+                                                let dzl = if dz.is_empty() { None } else { Some(dz.as_slice()) };
+                                                let m = mean_and_reject_f32(
+                                                    &params,
+                                                    sc,
+                                                    wl,
+                                                    masks.as_ref().map(|_| mw.as_slice()),
+                                                    dzl,
+                                                    &mut rej,
+                                                );
+                                                tot[0] += rej[0] as u64;
+                                                tot[1] += rej[1] as u64;
+                                                if want_maps {
+                                                    rr[x] = if cfg.rejmaps == RejMaps::Merged {
+                                                        [robust::truncate_to_word(i64::from(rej[0] + rej[1])), 0]
+                                                    } else {
+                                                        [
+                                                            robust::truncate_to_word(i64::from(rej[0])),
+                                                            robust::truncate_to_word(i64::from(rej[1])),
+                                                        ]
+                                                    };
+                                                }
+                                                m
                                             } else {
-                                                [robust::truncate_to_word(i64::from(rej[0])), robust::truncate_to_word(i64::from(rej[1]))]
+                                                robust::quickmedian_f32(&mut sc.stack[..n])
+                                            };
+                                            row[x] = if use32 {
+                                                if output_norm { result as f32 } else { set_float_in_interval(result as f32, 0.0, 1.0) }
+                                            } else {
+                                                f32::from(round_to_word(result)) / 65535.0
                                             };
                                         }
-                                        m
-                                    } else {
-                                        robust::quickmedian_f32(&mut sc.stack[..n])
-                                    };
-                                    row[x] = if use32 {
-                                        if output_norm { result as f32 } else { set_float_in_interval(result as f32, 0.0, 1.0) }
-                                    } else {
-                                        f32::from(round_to_word(result)) / 65535.0
-                                    };
-                                }
-                                (row, (rr, tot))
-                            },
-                        )
-                        .unzip()
+                                        row_done();
+                                        (row, (rr, tot))
+                                    },
+                                )
+                                .unzip()
+                        },
+                        || ahead_of.map(|(nc, ny)| ((nc, ny), read_block_f32(&mut frames, nc, ny, block_h.min(h - ny)))),
+                    );
+                    if let Some((key, block)) = ahead {
+                        pending = Some((key, block?));
+                    }
+                    combined
                 }
                 Lane::U16 => {
-                    let mut pix: Vec<Vec<u16>> = Vec::with_capacity(n);
-                    for (f, fr) in frames.iter_mut().enumerate() {
-                        let (fw, fh) = p.sizes[f];
-                        pix.push(read_shifted(fh * p.scale, fw * p.scale, w, y0, bh, p.shifts[f].1, |a, b| {
-                            read_rows_upscaled_u16(fr, c, a, b, p.scale)
-                        })?);
-                    }
+                    let pix: Vec<Vec<u16>> = match pending_words.take() {
+                        Some((key, v)) if key == (c, y0) => v,
+                        _ => read_block_u16(&mut frames, c, y0, bh)?,
+                    };
                     let wpix: Option<Vec<Vec<f32>>> = match wframes.as_mut() {
                         Some(wfs) => {
                             let mut v = Vec::with_capacity(n);
@@ -1039,84 +1174,118 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                         }
                         None => None,
                     };
-                    (0..bh)
-                        .into_par_iter()
-                        .map_init(
-                            || Scratch::<u16>::new(n),
-                            |sc, r| {
-                                let mut row = vec![0.0f32; w];
-                                let mut rr = vec![[0u16; 2]; if want_maps { w } else { 0 }];
-                                let mut tot = [0u64; 2];
-                                let mut mw: Vec<f64> = if masks.is_some() { vec![0.0; n] } else { Vec::new() };
-                                let mut dz: Vec<f32> = if wpix.is_some() { vec![0.0; n] } else { Vec::new() };
-                                for x in 0..w {
-                                    for f in 0..n {
-                                        let sx = p.shifts[f].0;
-                                        let ix = x as i64 - i64::from(sx);
-                                        if sx != 0 && (ix < 0 || ix >= w as i64) {
-                                            sc.stack[f] = 0;
-                                            continue;
-                                        }
-                                        if let Some(ms) = masks.as_ref() {
-                                            let (vfw, vfh) = (p.sizes[f].0 * p.scale, p.sizes[f].1 * p.scale);
-                                            let ixv = x as i64 - i64::from(sx);
-                                            let iyv = (y0 + r) as i64 - i64::from(p.shifts[f].1);
-                                            mw[f] = if iyv >= 0 && iyv < vfh as i64 && ixv >= 0 && ixv < vfw as i64 {
-                                                f64::from(ms[f][(iyv as usize / p.scale) * p.sizes[f].0 + ixv as usize / p.scale])
-                                            } else {
-                                                0.0
-                                            };
-                                        }
-                                        if let Some(wpx) = wpix.as_ref() {
-                                            dz[f] = wpx[f][r * w + ix as usize];
-                                        }
-                                        let px = pix[f][r * w + ix as usize];
-                                        sc.stack[f] = match p.normalize {
-                                            Normalization::None => px,
-                                            Normalization::Additive | Normalization::AdditiveScaling => {
-                                                if px > 0 {
-                                                    let tmp = f64::from(px) * coeffs.scale[c][f];
-                                                    round_to_word(tmp - coeffs.offset[c][f])
+                    let ahead_of = next_block(c, y0, bh).filter(|_| wpix.is_none());
+                    let (combined, ahead): (Combined, ReadAhead<u16>) = rayon::join(
+                        || {
+                            (0..bh)
+                                .into_par_iter()
+                                .map_init(
+                                    || Scratch::<u16>::new(n),
+                                    |sc, r| {
+                                        let mut row = vec![0.0f32; w];
+                                        let mut rr = vec![[0u16; 2]; if want_maps { w } else { 0 }];
+                                        let mut tot = [0u64; 2];
+                                        let mut mw: Vec<f64> = if masks.is_some() { vec![0.0; n] } else { Vec::new() };
+                                        let mut dz: Vec<f32> = if wpix.is_some() { vec![0.0; n] } else { Vec::new() };
+                                        let rows: Vec<&[u16]> =
+                                            if plain_rows { pix.iter().map(|v| &v[r * w..(r + 1) * w]).collect() } else { Vec::new() };
+                                        for x in 0..w {
+                                            if plain_rows {
+                                                if word_tables.is_empty() {
+                                                    for (s, row) in sc.stack[..n].iter_mut().zip(&rows) {
+                                                        *s = row[x];
+                                                    }
                                                 } else {
-                                                    0
+                                                    for ((s, row), t) in sc.stack[..n].iter_mut().zip(&rows).zip(&word_tables) {
+                                                        *s = t[row[x] as usize];
+                                                    }
                                                 }
                                             }
-                                            Normalization::Multiplicative | Normalization::MultiplicativeScaling => {
-                                                let tmp = f64::from(px) * coeffs.scale[c][f];
-                                                round_to_word(tmp * coeffs.mul[c][f])
+                                            for f in 0..if plain_rows { 0 } else { n } {
+                                                let sx = p.shifts[f].0;
+                                                let ix = x as i64 - i64::from(sx);
+                                                if sx != 0 && (ix < 0 || ix >= w as i64) {
+                                                    sc.stack[f] = 0;
+                                                    continue;
+                                                }
+                                                if let Some(ms) = masks.as_ref() {
+                                                    let (vfw, vfh) = (p.sizes[f].0 * p.scale, p.sizes[f].1 * p.scale);
+                                                    let ixv = x as i64 - i64::from(sx);
+                                                    let iyv = (y0 + r) as i64 - i64::from(p.shifts[f].1);
+                                                    mw[f] = if iyv >= 0 && iyv < vfh as i64 && ixv >= 0 && ixv < vfw as i64 {
+                                                        f64::from(ms[f][(iyv as usize / p.scale) * p.sizes[f].0 + ixv as usize / p.scale])
+                                                    } else {
+                                                        0.0
+                                                    };
+                                                }
+                                                if let Some(wpx) = wpix.as_ref() {
+                                                    dz[f] = wpx[f][r * w + ix as usize];
+                                                }
+                                                let px = pix[f][r * w + ix as usize];
+                                                sc.stack[f] = match p.normalize {
+                                                    Normalization::None => px,
+                                                    Normalization::Additive | Normalization::AdditiveScaling => {
+                                                        if px > 0 {
+                                                            let tmp = f64::from(px) * coeffs.scale[c][f];
+                                                            round_to_word(tmp - coeffs.offset[c][f])
+                                                        } else {
+                                                            0
+                                                        }
+                                                    }
+                                                    Normalization::Multiplicative | Normalization::MultiplicativeScaling => {
+                                                        let tmp = f64::from(px) * coeffs.scale[c][f];
+                                                        round_to_word(tmp * coeffs.mul[c][f])
+                                                    }
+                                                };
                                             }
-                                        };
-                                    }
-                                    let result = if is_mean {
-                                        let mut rej = [0i32; 2];
-                                        let wl = weights.as_ref().map(|w| w[c].as_slice());
-                                        let dzl = if dz.is_empty() { None } else { Some(dz.as_slice()) };
-                                        let m = mean_and_reject_u16(&params, sc, wl, masks.as_ref().map(|_| mw.as_slice()), dzl, &mut rej);
-                                        tot[0] += rej[0] as u64;
-                                        tot[1] += rej[1] as u64;
-                                        if want_maps {
-                                            rr[x] = if cfg.rejmaps == RejMaps::Merged {
-                                                [robust::truncate_to_word(i64::from(rej[0] + rej[1])), 0]
+                                            let result = if is_mean {
+                                                let mut rej = [0i32; 2];
+                                                let wl = weights.as_ref().map(|w| w[c].as_slice());
+                                                let dzl = if dz.is_empty() { None } else { Some(dz.as_slice()) };
+                                                let m = mean_and_reject_u16(
+                                                    &params,
+                                                    sc,
+                                                    wl,
+                                                    masks.as_ref().map(|_| mw.as_slice()),
+                                                    dzl,
+                                                    &mut rej,
+                                                );
+                                                tot[0] += rej[0] as u64;
+                                                tot[1] += rej[1] as u64;
+                                                if want_maps {
+                                                    rr[x] = if cfg.rejmaps == RejMaps::Merged {
+                                                        [robust::truncate_to_word(i64::from(rej[0] + rej[1])), 0]
+                                                    } else {
+                                                        [
+                                                            robust::truncate_to_word(i64::from(rej[0])),
+                                                            robust::truncate_to_word(i64::from(rej[1])),
+                                                        ]
+                                                    };
+                                                }
+                                                m
                                             } else {
-                                                [robust::truncate_to_word(i64::from(rej[0])), robust::truncate_to_word(i64::from(rej[1]))]
+                                                robust::quickmedian_u16(&mut sc.stack[..n])
+                                            };
+                                            row[x] = if use32 {
+                                                let v = double_ushort_to_float_range(result);
+                                                if output_norm { v } else { set_float_in_interval(v, 0.0, 1.0) }
+                                            } else {
+                                                let r = if output_norm && byte_input { result * (65535.0 / 255.0) } else { result };
+                                                f32::from(round_to_word(r)) / 65535.0
                                             };
                                         }
-                                        m
-                                    } else {
-                                        robust::quickmedian_u16(&mut sc.stack[..n])
-                                    };
-                                    row[x] = if use32 {
-                                        let v = double_ushort_to_float_range(result);
-                                        if output_norm { v } else { set_float_in_interval(v, 0.0, 1.0) }
-                                    } else {
-                                        let r = if output_norm && byte_input { result * (65535.0 / 255.0) } else { result };
-                                        f32::from(round_to_word(r)) / 65535.0
-                                    };
-                                }
-                                (row, (rr, tot))
-                            },
-                        )
-                        .unzip()
+                                        row_done();
+                                        (row, (rr, tot))
+                                    },
+                                )
+                                .unzip()
+                        },
+                        || ahead_of.map(|(nc, ny)| ((nc, ny), read_block_u16(&mut frames, nc, ny, block_h.min(h - ny)))),
+                    );
+                    if let Some((key, block)) = ahead {
+                        pending_words = Some((key, block?));
+                    }
+                    combined
                 }
             };
             for (r, row) in rows_out.into_iter().enumerate() {
@@ -1139,6 +1308,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
             y0 += bh;
         }
     }
+    astrot_core::live::progress("Finalizing stacking...", rows_done.load(std::sync::atomic::Ordering::Relaxed) as f64 / rows_total);
     let mut log = Vec::new();
     if is_mean {
         let nb_tot = w as f64 * h as f64 * n as f64;
@@ -1153,6 +1323,8 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
     if use32 && output_norm {
         norm_to_0_1_range(&mut out);
     }
+    astrot_core::live::flush(&mut log);
+    astrot_core::live::progress(if is_mean { "Rejection stacking complete." } else { "Median stacking complete." }, 1.0);
     log.push(format!("{} stacking complete. {} images have been stacked.", if is_mean { "Rejection" } else { "Median" }, n));
     let mut img = Image::from_planar(w, h, layers, out)?;
     let format = if use32 { SampleFormat::F32 } else { SampleFormat::U16 };
@@ -1175,6 +1347,62 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
         }
     }
     Ok((img, format, maps, log))
+}
+
+/// `normalization_get_max_number_of_threads`.
+fn normalization_threads(seq: &Sequence, threads: usize) -> usize {
+    let pixels = seq.rx as u64 * seq.ry as u64;
+    let layers = seq.nb_layers.max(1) as u64;
+    let per_image = if seq.bitpix == -32 { pixels * (layers + 2) * 4 } else { pixels * ((layers + 1) * 2 + 8) };
+    let mb = (per_image / (1024 * 1024)).max(1);
+    astrot_seq::parallel::max_memory_mb().map_or(threads, |avail| (avail / mb) as usize).min(threads)
+}
+
+/// `stack_get_max_number_of_rows` and `stack_compute_parallel_blocks` of the reference: the memory
+/// available for the stacking and its plan of parallel blocks, on the live log.
+fn log_stack_blocks(cfg: &StackConfig, p: &Plan, drizzle: bool) {
+    const MB: u64 = 1024 * 1024;
+    let Some(avail) = astrot_seq::parallel::max_memory_mb() else { return };
+    let ((w, h), layers) = ((p.canvas.0 as u64, p.canvas.1 as u64), p.layers as u64);
+    let n = p.indices.len() as u64;
+    let elem = if p.lane == Lane::F32 { 4 } else { 2 };
+    let is_mean = cfg.method == Method::Mean;
+    let maps = match (is_mean && p.rejection != Rejection::None, cfg.rejmaps) {
+        (false, _) | (_, RejMaps::None) => 0,
+        (_, RejMaps::Merged) => 1,
+        (_, RejMaps::LowHigh) => 2,
+    };
+    let memory = avail.saturating_sub(w * h * layers * elem / MB).saturating_sub(maps * w * h * layers * 2 / MB);
+    astrot_core::live::log(&format!("Using {memory} MB memory maximum for stacking"));
+    let masking = is_mean && cfg.feather > 0;
+    let per_row = n * w * (elem + if masking { 4 } else { 0 } + if drizzle { 4 } else { 0 }) + if masking { w * 4 } else { 0 };
+    let rows = (memory * MB / per_row.max(1)).min(h * layers);
+    let threads = astrot_seq::parallel::max_threads() as u64;
+    if rows == 0 {
+        return;
+    }
+    let mut candidate = threads;
+    while rows * candidate / threads < h * layers {
+        candidate += 1;
+    }
+    let factor = if layers == 3 { 3 } else { 1 };
+    let ceiling = |v: u64, m: u64| v.div_ceil(m) * m;
+    let blocks = if threads < 4 {
+        let of = if factor != 1 && threads % factor == 0 { threads } else { factor * threads };
+        ceiling(candidate, of)
+    } else {
+        let allowed = if threads < 8 { 1 } else { 3 };
+        let mut c = ceiling(candidate, factor);
+        loop {
+            let rem = c % threads;
+            if rem == 0 || rem >= threads - allowed {
+                break c;
+            }
+            c += factor;
+        }
+    };
+    let remainder = h % (blocks / layers).max(1);
+    astrot_core::live::log(&format!("We have {blocks} parallel blocks of size {} (+{remainder}) for stacking.", h * layers / blocks));
 }
 
 /// `norm_to_0_1_range`: min/max over non-zero samples starting at index 1 (as in C).
@@ -1225,23 +1453,43 @@ fn stack_sum(seq: &Sequence, p: &Plan) -> Result<MethodResult> {
     // the weights sum in `fweight` replaces the usual max normalisation.
     let mut fweight = if drizzle { vec![0.0f64; nbdata * layers] } else { Vec::new() };
     let mut isum = vec![0u64; nbdata * layers];
-    for (f, fr) in frames.iter_mut().enumerate() {
+    // The frames are read by parallel workers, a batch at a time; the sums keep the order of the
+    // frames, so the rounding of the accumulation does not depend on the workers.
+    let workers = astrot_seq::parallel::parallel_images(astrot_seq::parallel::image_mb(w, h, layers, 8), frames.len());
+    type SumFrame = (Option<Vec<f32>>, Option<Vec<u16>>, Option<Vec<f32>>);
+    let mut pending: std::collections::VecDeque<SumFrame> = std::collections::VecDeque::new();
+    let total = frames.len();
+    for f in 0..total {
+        if pending.is_empty() {
+            let end = (f + workers).min(total);
+            let read: Result<Vec<SumFrame>> = frames[f..end]
+                .par_iter_mut()
+                .enumerate()
+                .map(|(k, fr)| {
+                    let (_, fh) = p.sizes[f + k];
+                    let fnb = p.sizes[f + k].0 * fh;
+                    let fdata = if p.lane == Lane::F32 { Some(read_frame_f32(fr, layers)?) } else { None };
+                    let udata = if p.lane == Lane::U16 { Some(read_frame_u16(fr, layers)?) } else { None };
+                    let wdata = if drizzle {
+                        let mut wf = Frame::open(&drizzle_weight_path(seq, p.indices[f + k]))?;
+                        let mut v = vec![0.0f32; fnb * layers];
+                        for l in 0..layers {
+                            let rows = wf.read_rows_f32(l, 0, fh)?;
+                            v[l * fnb..(l + 1) * fnb].copy_from_slice(&rows);
+                        }
+                        Some(v)
+                    } else {
+                        None
+                    };
+                    Ok((fdata, udata, wdata))
+                })
+                .collect();
+            pending.extend(read?);
+        }
+        let Some((fdata, udata, wdata)) = pending.pop_front() else { break };
         let (sx, sy) = p.shifts[f];
         let (fw, fh) = p.sizes[f];
         let fnb = fw * fh;
-        let fdata = if p.lane == Lane::F32 { Some(read_frame_f32(fr, layers)?) } else { None };
-        let udata = if p.lane == Lane::U16 { Some(read_frame_u16(fr, layers)?) } else { None };
-        let wdata = if drizzle {
-            let mut wf = Frame::open(&drizzle_weight_path(seq, p.indices[f]))?;
-            let mut v = vec![0.0f32; fnb * layers];
-            for l in 0..layers {
-                let rows = wf.read_rows_f32(l, 0, fh)?;
-                v[l * fnb..(l + 1) * fnb].copy_from_slice(&rows);
-            }
-            Some(v)
-        } else {
-            None
-        };
         let mut pixel = 0usize;
         let (vfw, vfh) = (fw * p.scale, fh * p.scale);
         for y in 0..h as i64 {

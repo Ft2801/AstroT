@@ -1404,15 +1404,14 @@ fn exec_findcompstars(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     Ok(out)
 }
-/// `seqplatesolve sequencename [ra,dec] [-force] [-noreg] [-focal=] [-pixelsize=] [-radius=] [-limitmag=]`.
+/// `seqplatesolve sequencename [ra,dec] [-force] [-noreg] [-nocache] [-order=] [-focal=] [-pixelsize=]
+/// [-radius=] [-limitmag=]`.
 ///
-/// The reference walks the included images of the sequence, solves the ones that carry no
-/// solution (or all of them with `-force`), writes the WCS into their headers and reports how
-/// many were solved and how many were skipped. AstroT uses the solver of its `platesolve`
-/// command (ASTAP) and accepts the options that shape the search: the centre, the radius, the
-/// pixel scale (given or computed from the focal length and the pixel size) and the magnitude
-/// limit of the stars the solver uses. The options of the astrometry.net backend and of the
-/// distortion model are rejected: they ask for a solver AstroT does not run.
+/// The included images of the sequence are solved with the solver of the reference against an
+/// online catalogue, except those that carry a solution already (unless `-force`), and the
+/// astrometric registration goes in the sequence (unless `-noreg`). A single-file sequence (FITSEQ,
+/// SER) goes through the `platesolve` command frame by frame. The options of the astrometry.net
+/// backend are rejected: they ask for a solver AstroT does not run.
 fn parse_seqplatesolve(args: &[String]) -> Result<Value> {
     let pos = words::positionals(args);
     let seq: String = pos.first().map(|s| (*s).to_string()).ok_or_else(|| {
@@ -1429,6 +1428,8 @@ fn parse_seqplatesolve(args: &[String]) -> Result<Value> {
         pixelsize: None,
         radius: 4.0,
         limitmag: None,
+        nocache: false,
+        order: None,
     };
     let mut first = true;
     for a in args {
@@ -1463,11 +1464,18 @@ fn parse_seqplatesolve(args: &[String]) -> Result<Value> {
             p.pixelsize = Some(f);
         } else if let Some(v) = a.strip_prefix("-limitmag=") {
             p.limitmag = Some(v.parse().map_err(|_| Error::param("seqplatesolve", format!("Invalid argument to {a}, aborting.")))?);
-        } else if matches!(
-            a.as_str(),
-            "-downscale" | "-nocache" | "-noflip" | "-nocrop" | "-blindpos" | "-blindres" | "-localasnet" | "-disto="
-        ) || a.starts_with("-disto=")
-            || a.starts_with("-order=")
+        } else if *a == "-nocache" {
+            p.nocache = true;
+        } else if *a == "-noflip" {
+            // The frames of a sequence are never flipped: they may be registered already.
+        } else if let Some(v) = a.strip_prefix("-order=") {
+            let order: usize = v.parse().map_err(|_| Error::param("seqplatesolve", format!("Invalid argument to {a}, aborting.")))?;
+            if !(1..=5).contains(&order) {
+                return Err(Error::param("seqplatesolve", format!("Invalid argument to {a}, aborting.")));
+            }
+            p.order = Some(order);
+        } else if matches!(a.as_str(), "-downscale" | "-nocrop" | "-blindpos" | "-blindres" | "-localasnet" | "-disto=")
+            || a.starts_with("-disto=")
             || a.starts_with("-catalog=")
         {
             return Err(Error::unsupported(
@@ -1493,6 +1501,10 @@ struct SeqPlateSolveParams {
     pixelsize: Option<f64>,
     radius: f64,
     limitmag: Option<f64>,
+    #[serde(default)]
+    nocache: bool,
+    #[serde(default)]
+    order: Option<usize>,
 }
 
 /// Add or replace one card of a header.
@@ -1507,9 +1519,25 @@ fn put_card(cards: &mut Vec<astrot_core::Card>, key: &str, value: astrot_core::C
 
 fn exec_seqplatesolve(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: SeqPlateSolveParams = de(v)?;
-    let seq = astrot_seq::Sequence::read(e.cwd.join(format!("{}.seq", p.sequence)))
+    let seq = super::sequence::load_sequence(e, &p.sequence)
         .or_else(|_| astrot_seq::Sequence::read(e.cwd.join(&p.sequence)))
         .map_err(|_| Error::param("seqplatesolve", format!("Loading sequence `{}' failed.", p.sequence)))?;
+    // The solver of the engine for a sequence of FITS files; a single file or a SER goes on through
+    // the external solver, the same frame by frame.
+    if seq.seq_type != astrot_seq::SeqType::FitSeq && seq.seq_type != astrot_seq::SeqType::Ser {
+        let options = super::seq_platesolve::SolveOptions {
+            target: p.ra.zip(p.dec),
+            force: p.force,
+            noreg: p.noreg,
+            nocache: p.nocache,
+            focal: p.focal,
+            pixelsize: p.pixelsize,
+            limitmag: p.limitmag,
+            order: p.order.unwrap_or(super::seq_platesolve::DEFAULT_SIP_ORDER),
+        };
+        let (messages, data) = super::seq_platesolve::solve_sequence(e, seq, &options)?;
+        return Ok(Outcome { messages, data: Some(data) });
+    }
     let mut messages = vec!["Running sequence plate solving using the ASTAP solver".to_string()];
     // The scale of the solver, from the focal length and the pixel size when both are given.
     let pixel_scale = match (p.focal, p.pixelsize) {
@@ -9348,9 +9376,10 @@ mod tests {
         assert_eq!(v["radius"], 2.0);
         assert_eq!(v["force"], true);
         assert_eq!(v["noreg"], true);
+        assert!(parse_seqplatesolve(&["lights".to_string(), "-nocache".into(), "-order=3".into()]).is_ok(), "the solver reads them");
         // The astrometry.net and distortion options ask for a backend AstroT does not run and
         // are refused, not ignored.
-        for option in ["-downscale", "-nocache", "-localasnet", "-order=3", "-disto=master"] {
+        for option in ["-downscale", "-localasnet", "-disto=master"] {
             let err = parse_seqplatesolve(&["lights".to_string(), option.to_string()]).expect_err("refused");
             assert!(err.to_string().contains("astrometry.net or distortion backend"), "{option}: {err}");
         }

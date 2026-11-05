@@ -279,6 +279,7 @@ pub fn link(cwd: &Path, opts: &ConvertOptions) -> Result<ConvertReport> {
     if files.is_empty() {
         return Err(Error::param("link", "no FITS files were found for link"));
     }
+    let t_start = std::time::Instant::now();
     let mut messages = Vec::new();
     if opts.sort_by_date {
         messages.push("Sorting FITS files using DATE-OBS".to_string());
@@ -297,14 +298,39 @@ pub fn link(cwd: &Path, opts: &ConvertOptions) -> Result<ConvertReport> {
     let mut first_out = None;
     let dests: Vec<(String, PathBuf)> = files.iter().enumerate().map(|(k, _)| out_name(&plan, opts.start + k as i32)).collect();
     let staged = stage_colliding_inputs(&files, &dests.iter().map(|(_, d)| d.clone()).collect::<Vec<_>>())?;
-    for (k, src) in files.iter().enumerate() {
-        let (rel, dest) = dests[k].clone();
+    astrot_core::live::flush(&mut messages);
+    astrot_core::live::progress("Converting files", 0.0);
+    // The frames are placed by parallel workers, as the conversion of the reference; the report
+    // keeps the order of the files.
+    let order: Vec<usize> = (0..files.len()).collect();
+    let workers = crate::parallel::max_threads().min(files.len()).max(1);
+    let placed_count = std::sync::atomic::AtomicUsize::new(0);
+    let first_read = std::sync::atomic::AtomicBool::new(true);
+    let placed = crate::parallel::map_ordered(&order, workers, |&k| -> Result<PathBuf> {
+        let src = &files[k];
+        let (rel, dest) = &dests[k];
         let from = staged.as_ref().map(|s| s[k].clone()).unwrap_or_else(|| src.clone());
-        let src_abs_place = place_frame(&from, &dest, staged.is_some())?;
-        let src_abs = std::fs::canonicalize(src).unwrap_or_else(|_| src_abs_place.clone());
-        report.push(format!("'{}' -> '{}'\n", src_abs.display(), rel));
+        let src_abs_place = place_frame(&from, dest, staged.is_some())?;
+        if astrot_core::live::active()
+            && let Ok(r) = astrot_fits::FitsImageReader::open(dest)
+        {
+            let (w, h, c, bits) = (r.width(), r.height(), r.channels(), r.bitpix().unsigned_abs() as u32);
+            let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            astrot_core::live::reading_fits(&name, c, w, h, bits);
+            if first_read.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                let fmt = if bits == 32 { SampleFormat::F32 } else { SampleFormat::U16 };
+                astrot_core::live::log(&format!("{} image(s) can be processed in parallel", images_in_parallel(w, h, c, fmt)));
+            }
+            astrot_core::live::saving_fits(&display_dest(rel), c, w, h, bits);
+            let done = placed_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            astrot_core::live::progress_fraction(done as f64 / files.len() as f64);
+        }
+        Ok(std::fs::canonicalize(src).unwrap_or(src_abs_place))
+    });
+    for (k, src_abs) in placed.into_iter().enumerate() {
+        report.push(format!("'{}' -> '{}'\n", src_abs?.display(), dests[k].0));
         if first_out.is_none() {
-            first_out = Some(dest.clone());
+            first_out = Some(dests[k].1.clone());
         }
     }
     if let Some(staged) = staged {
@@ -316,6 +342,9 @@ pub fn link(cwd: &Path, opts: &ConvertOptions) -> Result<ConvertReport> {
     let first = first_out.ok_or_else(|| Error::param("link", "nothing linked"))?;
     let seq = finish(&plan, opts.start, files.len(), &first, opts.out_dir.is_none())?;
     messages.push(succeeded(files.len()));
+    astrot_core::live::flush(&mut messages);
+    astrot_core::live::progress("", 1.0);
+    astrot_core::live::time_msg("Execution time", t_start);
     Ok(ConvertReport { seq, converted: files.len(), messages })
 }
 
@@ -350,7 +379,7 @@ fn link_file(src: &Path, dest: &Path) -> Result<PathBuf> {
 
 /// Per-image transformation of `convert` (the engine `-debayer`): the loaded image in, the image to
 /// write out; it may append log lines or fail the conversion.
-pub type ConvertHook<'a> = dyn FnMut(Image, &mut Vec<String>) -> Result<Image> + 'a;
+pub type ConvertHook<'a> = dyn Fn(Image, &mut Vec<String>) -> Result<Image> + Sync + 'a;
 
 /// the engine `convert` (FITS, XISF, TIFF and PNG inputs): FITS files are linked (the engine's
 /// `allow_link`), other images are rewritten as FITS files keeping their sample format and
@@ -362,7 +391,7 @@ pub fn convert(cwd: &Path, opts: &ConvertOptions) -> Result<ConvertReport> {
 /// [`convert`] with a per-image [`ConvertHook`]; with a hook every image (FITS included) is read,
 /// transformed and written, as the engine does with `-debayer`.
 pub fn convert_with(cwd: &Path, opts: &ConvertOptions, hook: Option<&mut ConvertHook>) -> Result<ConvertReport> {
-    convert_with_raw(cwd, opts, astrot_io::raw::RawOptions::default(), hook)
+    convert_with_raw(cwd, opts, astrot_io::raw::RawOptions::CONVERSION, hook)
 }
 
 /// [`convert_with`] with explicit RAW decoder options (`convertraw -black=`): the frames the
@@ -413,6 +442,38 @@ fn convert_sample_format(img: &Image) -> SampleFormat {
     }
 }
 
+/// `readraw`: the lines of the RAW decoder on the live log.
+fn log_raw_decoding(img: &Image, name: &str) {
+    let (iso, shutter) = (img.meta.get_f64("ISOSPEED").unwrap_or(0.0), img.meta.get_f64("EXPTIME").unwrap_or(0.0));
+    let camera = img.meta.get_str("INSTRUME").unwrap_or_default().trim().to_string();
+    let iso = astrot_core::cfmt::fmt_g(iso);
+    astrot_core::live::log(&if shutter > 0.0 && shutter < 1.0 {
+        format!("Decoding {camera} file (ISO={iso}, Exposure=1/{:.1} sec)", 1.0 / shutter)
+    } else {
+        format!("Decoding {camera} file (ISO={iso}, Exposure={shutter:.1} sec)")
+    });
+    if let Some(pattern) = img.meta.get_str("BAYERPAT") {
+        astrot_core::live::log(&format!("Filter pattern: {}", pattern.trim()));
+    }
+    astrot_core::live::log(&format!("Reading RAW: file {name}, {} layer(s), {}x{} pixels", img.channels(), img.width(), img.height()));
+}
+
+/// `compute_nb_images_fit_mem` without debayer: the frames converted at once.
+fn images_in_parallel(w: usize, h: usize, c: usize, fmt: SampleFormat) -> usize {
+    let bytes = if fmt == SampleFormat::F32 { 4 } else { 2 };
+    let image = crate::parallel::image_mb(w, h, c, bytes);
+    let threads = crate::parallel::max_threads();
+    crate::parallel::max_memory_mb().map_or(threads, |avail| ((avail + image) / image) as usize).min(threads)
+}
+
+/// The output of a conversion as the reference names it: its folder, then the system separator.
+fn display_dest(rel: &str) -> String {
+    match rel.rfind(['/', '\\']) {
+        Some(at) => format!("{}{}{}", &rel[..at], std::path::MAIN_SEPARATOR, &rel[at + 1..]),
+        None => rel.to_string(),
+    }
+}
+
 fn load_convert_image(
     src: &Path,
     raw: astrot_io::raw::RawOptions,
@@ -447,7 +508,7 @@ pub fn convert_fitseq_with(
     }
 
     let mut messages = vec![format!("Convert: processing {} file{}...", files.len(), if files.len() == 1 { "" } else { "s" })];
-    let raw = astrot_io::raw::RawOptions::default();
+    let raw = astrot_io::raw::RawOptions::CONVERSION;
     let first = load_convert_image(&files[0], raw, &mut hook, &mut messages)?;
     let format = convert_sample_format(&first);
     let mut writer = match compression {
@@ -617,7 +678,7 @@ fn run(
     names: Option<&[String]>,
     hook: Option<&mut ConvertHook>,
 ) -> Result<ConvertReport> {
-    run_raw(cwd, opts, files, names, astrot_io::raw::RawOptions::default(), hook)
+    run_raw(cwd, opts, files, names, astrot_io::raw::RawOptions::CONVERSION, hook)
 }
 
 fn run_raw(
@@ -626,43 +687,80 @@ fn run_raw(
     files: &[PathBuf],
     names: Option<&[String]>,
     raw: astrot_io::raw::RawOptions,
-    mut hook: Option<&mut ConvertHook>,
+    hook: Option<&mut ConvertHook>,
 ) -> Result<ConvertReport> {
     let plan = plan(cwd, opts)?;
     let mut report = Vec::new();
     let mut first_out = None;
+    let t_start = std::time::Instant::now();
     let mut messages = vec![format!("Convert: processing {} file{}...", files.len(), if files.len() == 1 { "" } else { "s" })];
     let dests: Vec<(String, PathBuf)> = files.iter().enumerate().map(|(k, _)| out_name(&plan, opts.start + k as i32)).collect();
     let staged = stage_colliding_inputs(files, &dests.iter().map(|(_, d)| d.clone()).collect::<Vec<_>>())?;
-    for (k, src) in files.iter().enumerate() {
-        let (rel, dest) = dests[k].clone();
-        let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let is_fits = ext_lower(&name).is_some_and(|e| is_fits_ext(&e) && !e.ends_with(".fz"));
-        let from = staged.as_ref().map(|s| s[k].clone()).unwrap_or_else(|| src.clone());
-        let src_abs = if hook.is_none() && is_fits {
-            place_frame(&from, &dest, staged.is_some())?
-        } else {
-            let mut img = astrot_io::load_plan_with(src, raw)?;
-            if let Some(h) = hook.as_mut() {
-                img = h(img, &mut messages)?;
+    // Every file is decoded and saved by its own worker, as the conversion of the reference runs
+    // on all the cores; the report and the log keep the order of the files.
+    {
+        let hook: Option<&ConvertHook> = hook.map(|h| &*h);
+        let order: Vec<usize> = (0..files.len()).collect();
+        let workers = crate::parallel::max_threads().min(files.len()).max(1);
+        astrot_core::live::flush(&mut messages);
+        astrot_core::live::progress("Converting files", 0.0);
+        let done = std::sync::atomic::AtomicUsize::new(0);
+        let tick = || {
+            let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            astrot_core::live::progress_fraction(n as f64 / files.len().max(1) as f64);
+        };
+        let first_read = std::sync::atomic::AtomicBool::new(true);
+        let placed = crate::parallel::map_ordered(&order, workers, |&k| -> Result<(PathBuf, Vec<String>)> {
+            let src = &files[k];
+            let dest = &dests[k].1;
+            let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let is_fits = ext_lower(&name).is_some_and(|e| is_fits_ext(&e) && !e.ends_with(".fz"));
+            let from = staged.as_ref().map(|s| s[k].clone()).unwrap_or_else(|| src.clone());
+            if is_fits && hook.is_none() {
+                let placed = place_frame(&from, dest, staged.is_some());
+                tick();
+                return placed.map(|p| (p, Vec::new()));
             }
-            let fmt = img.meta.source_format.unwrap_or(SampleFormat::F32);
-            let fmt = match fmt {
-                SampleFormat::U8 | SampleFormat::U16 | SampleFormat::F32 => fmt,
+            let mut img = astrot_io::load_plan_with(src, raw)?;
+            let mut log = Vec::new();
+            if let Some(h) = hook {
+                img = h(img, &mut log)?;
+                astrot_core::live::flush(&mut log);
+            }
+            let fmt = match img.meta.source_format.unwrap_or(SampleFormat::F32) {
+                f @ (SampleFormat::U8 | SampleFormat::U16 | SampleFormat::F32) => f,
                 SampleFormat::I16 => SampleFormat::U16,
                 _ => SampleFormat::F32,
             };
-            astrot_fits::write_image(&dest, &img, fmt)?;
-            std::fs::canonicalize(src).unwrap_or_else(|_| src.clone())
-        };
-        let shown = names.map(|n| n[k].clone()).unwrap_or_else(|| {
-            // The report entry of a conversion shows the named input file (the engine: the name it
-            // was opened with), not the staged temporary path used to protect collisions.
-            std::fs::canonicalize(src).unwrap_or_else(|_| src_abs.clone()).display().to_string()
+            let (w, h, c) = (img.width(), img.height(), img.channels());
+            if astrot_core::live::active() {
+                if ext_lower(&name).is_some_and(|e| astrot_io::raw::is_raw_ext(&e)) {
+                    log_raw_decoding(&img, &name);
+                }
+                if first_read.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    astrot_core::live::log(&format!("{} image(s) can be processed in parallel", images_in_parallel(w, h, c, fmt)));
+                }
+            }
+            astrot_fits::write_image(dest, &img, fmt)?;
+            let bits = match fmt {
+                SampleFormat::U8 => 8,
+                SampleFormat::U16 => 16,
+                _ => 32,
+            };
+            astrot_core::live::saving_fits(&display_dest(&dests[k].0), c, w, h, bits);
+            tick();
+            Ok((std::fs::canonicalize(src).unwrap_or_else(|_| src.clone()), log))
         });
-        report.push(format!("'{shown}' -> '{rel}'\n"));
-        if first_out.is_none() {
-            first_out = Some(dest);
+        for (k, (src, placed)) in files.iter().zip(placed).enumerate() {
+            let (src_abs, mut log) = placed?;
+            messages.append(&mut log);
+            let shown = names
+                .map(|n| n[k].clone())
+                .unwrap_or_else(|| std::fs::canonicalize(src).unwrap_or_else(|_| src_abs.clone()).display().to_string());
+            report.push(format!("'{shown}' -> '{}'\n", dests[k].0));
+            if first_out.is_none() {
+                first_out = Some(dests[k].1.clone());
+            }
         }
     }
     if let Some(staged) = staged {
@@ -674,6 +772,9 @@ fn run_raw(
     let first = first_out.ok_or_else(|| Error::param("convert", "nothing converted"))?;
     let seq = finish(&plan, opts.start, files.len(), &first, opts.out_dir.is_none())?;
     messages.push(succeeded(files.len()));
+    astrot_core::live::flush(&mut messages);
+    astrot_core::live::progress("", 1.0);
+    astrot_core::live::time_msg("Execution time", t_start);
     Ok(ConvertReport { seq, converted: files.len(), messages })
 }
 

@@ -35,6 +35,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable, clippy::approx_constant))]
 
 pub mod avi;
+mod exif;
 pub mod export;
 pub mod jpeg;
 pub mod raw;

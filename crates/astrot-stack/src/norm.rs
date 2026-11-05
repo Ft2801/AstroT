@@ -66,9 +66,20 @@ pub fn compute_normalization(
     })?;
     let level = if lite { StatsLevel::LiteNorm } else { StatsLevel::Norm };
     let mut updated = false;
-    for (k, &idx) in indices.iter().enumerate() {
-        let (stats, computed) = frame_stats(seq, idx, level)
-            .map_err(|e| Error::format("normalisation", format!("Normalization failed. Check image {} first: {e}", idx + 1)))?;
+    // compute_normalization: the statistics of the frames are computed by parallel workers
+    // (`com.max_thread`), then stored in the sequence in order.
+    let seq_shared: &Sequence = seq;
+    let workers = astrot_seq::parallel::max_threads().min(indices.len()).max(1);
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    let all_stats = astrot_seq::parallel::map_ordered(indices, workers, |&idx| {
+        let stats = frame_stats(seq_shared, idx, level);
+        let k = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        astrot_core::live::progress_fraction(k as f64 / indices.len().max(1) as f64);
+        stats
+    });
+    for ((k, &idx), result) in indices.iter().enumerate().zip(all_stats) {
+        let (stats, computed) =
+            result.map_err(|e| Error::format("normalisation", format!("Normalization failed. Check image {} first: {e}", idx + 1)))?;
         if computed {
             seq.set_stats(idx, &stats);
             updated = true;
@@ -417,86 +428,85 @@ pub fn compute_normalization_overlaps(
     let mut mij = vec![vec![vec![0.0f64; frames]; frames]; layers];
     let mut sij = vec![vec![vec![0.0f64; frames]; frames]; layers];
     let mut nij = vec![vec![vec![0u64; frames]; frames]; layers];
-    for pi in 0..frames {
-        for pj in pi + 1..frames {
-            let (i, j) = (indices[pi], indices[pj]);
-            let Some(((xi, yi), (xj, yj))) = compute_overlap(seq, i, j, regl) else { continue };
-            let mut fi = Frame::open_sequence(seq, i)
-                .map_err(|e| Error::format("overlap normalization", format!("Normalization failed. Check image {} first: {e}", i + 1)))?;
-            let mut fj = Frame::open_sequence(seq, j)
-                .map_err(|e| Error::format("overlap normalization", format!("Normalization failed. Check image {} first: {e}", i + 1)))?;
-            // Overlap rectangle extent (identical in both frames by construction).
-            let sz = |k: usize| {
-                if seq.is_variable {
-                    (i64::from(seq.imgparam[k].rx), i64::from(seq.imgparam[k].ry))
+    // `#pragma omp parallel for`: the overlaps of the pairs of frames are measured by parallel
+    // workers; each one fills its own cells of the matrices.
+    let pairs: Vec<(usize, usize)> = (0..frames).flat_map(|pi| (pi + 1..frames).map(move |pj| (pi, pj))).collect();
+    let workers = astrot_seq::parallel::parallel_images(2 * astrot_seq::parallel::image_mb(seq.rx, seq.ry, layers, 4), pairs.len());
+    type PairCells = (usize, usize, Vec<(usize, u64, f64, f64, f64, f64)>);
+    let measured = astrot_seq::parallel::map_ordered(&pairs, workers, |&(pi, pj)| -> Result<PairCells> {
+        let mut cells = Vec::new();
+        let (i, j) = (indices[pi], indices[pj]);
+        let Some(((xi, yi), (xj, yj))) = compute_overlap(seq, i, j, regl) else { return Ok((pi, pj, cells)) };
+        let mut fi = Frame::open_sequence(seq, i)
+            .map_err(|e| Error::format("overlap normalization", format!("Normalization failed. Check image {} first: {e}", i + 1)))?;
+        let mut fj = Frame::open_sequence(seq, j)
+            .map_err(|e| Error::format("overlap normalization", format!("Normalization failed. Check image {} first: {e}", i + 1)))?;
+        // Overlap rectangle extent (identical in both frames by construction).
+        let sz = |k: usize| {
+            if seq.is_variable { (i64::from(seq.imgparam[k].rx), i64::from(seq.imgparam[k].ry)) } else { (seq.rx as i64, seq.ry as i64) }
+        };
+        let t = |k: usize| {
+            seq.regparam.get(regl).and_then(Option::as_ref).and_then(|v| v.get(k)).map_or((0.0, 0.0), astrot_seq::RegParam::translation)
+        };
+        let (dxi, dyi) = t(i);
+        let (dxj, dyj) = t(j);
+        let dx = (dxj - dxi).round() as i64;
+        let dy = (dyi - dyj).round() as i64;
+        let (ow, oh) = {
+            let (rxi, ryi) = sz(i);
+            let (rxj, ryj) = sz(j);
+            let (x_bri, y_bri) = (rxi.min(dx + rxj), ryi.min(dy + ryj));
+            ((x_bri - xi as i64) as usize, (y_bri - yi as i64) as usize)
+        };
+        if fi.height() < yi + oh || fi.width() < xi + ow || fj.height() < yj + oh || fj.width() < xj + ow {
+            return Ok((pi, pj, cells));
+        }
+        for n in 0..layers {
+            let mut datai: Vec<f32> = Vec::with_capacity(ow * oh);
+            let mut dataj: Vec<f32> = Vec::with_capacity(ow * oh);
+            let (rows_i, rows_j) = (fi.read_rows_f32(n, yi, oh)?, fj.read_rows_f32(n, yj, oh)?);
+            let (wi, wj) = (fi.width(), fj.width());
+            for row in 0..oh {
+                let (ri, rj) = (&rows_i[row * wi..(row + 1) * wi], &rows_j[row * wj..(row + 1) * wj]);
+                for px in 0..ow {
+                    let (vi, vj) = (ri[xi + px], rj[xj + px]);
+                    if vi == 0.0 || vj == 0.0 {
+                        continue;
+                    }
+                    datai.push(vi);
+                    dataj.push(vj);
+                }
+            }
+            let nij_pair = datai.len();
+            if nij_pair > 3 {
+                let medi = astrot_stats::robust::histogram_median_f32(&datai) as f32;
+                let medj = astrot_stats::robust::histogram_median_f32(&dataj) as f32;
+                let madi = astrot_stats::robust::mad_f32(&datai, f64::from(medi)) as f32;
+                let madj = astrot_stats::robust::mad_f32(&dataj, f64::from(medj)) as f32;
+                if lite {
+                    cells.push((n, nij_pair as u64, f64::from(medi), f64::from(medj), f64::from(madi), f64::from(madj)));
                 } else {
-                    (seq.rx as i64, seq.ry as i64)
-                }
-            };
-            let t = |k: usize| {
-                seq.regparam.get(regl).and_then(Option::as_ref).and_then(|v| v.get(k)).map_or((0.0, 0.0), astrot_seq::RegParam::translation)
-            };
-            let (dxi, dyi) = t(i);
-            let (dxj, dyj) = t(j);
-            let dx = (dxj - dxi).round() as i64;
-            let dy = (dyi - dyj).round() as i64;
-            let (ow, oh) = {
-                let (rxi, ryi) = sz(i);
-                let (rxj, ryj) = sz(j);
-                let (x_bri, y_bri) = (rxi.min(dx + rxj), ryi.min(dy + ryj));
-                ((x_bri - xi as i64) as usize, (y_bri - yi as i64) as usize)
-            };
-            if fi.height() < yi + oh || fi.width() < xi + ow || fj.height() < yj + oh || fj.width() < xj + ow {
-                continue;
-            }
-            for n in 0..layers {
-                let mut datai: Vec<f32> = Vec::with_capacity(ow * oh);
-                let mut dataj: Vec<f32> = Vec::with_capacity(ow * oh);
-                for row in 0..oh {
-                    let ri = fi.read_rows_f32(n, yi + row, 1)?;
-                    let rj = fj.read_rows_f32(n, yj + row, 1)?;
-                    for px in 0..ow {
-                        let (vi, vj) = (ri[xi + px], rj[xj + px]);
-                        if vi == 0.0 || vj == 0.0 {
-                            continue;
-                        }
-                        datai.push(vi);
-                        dataj.push(vj);
-                    }
-                }
-                let nij_pair = datai.len();
-                if nij_pair > 3 {
-                    nij[n][pi][pj] = nij_pair as u64;
-                    nij[n][pj][pi] = nij_pair as u64;
-                    let medi = astrot_stats::robust::histogram_median_f32(&datai) as f32;
-                    let medj = astrot_stats::robust::histogram_median_f32(&dataj) as f32;
-                    let madi = astrot_stats::robust::mad_f32(&datai, f64::from(medi)) as f32;
-                    let madj = astrot_stats::robust::mad_f32(&dataj, f64::from(medj)) as f32;
-                    if lite {
-                        mij[n][pi][pj] = f64::from(medi);
-                        mij[n][pj][pi] = f64::from(medj);
-                        sij[n][pi][pj] = f64::from(madi);
-                        sij[n][pj][pi] = f64::from(madj);
-                    } else {
-                        let li = astrot_stats::robust::ikss_lite(&mut datai, medi, madi).ok_or_else(|| {
-                            Error::format(
-                                "overlap normalization",
-                                format!("Normalization failed on overlap of images {} and {}", i + 1, j + 1),
-                            )
-                        })?;
-                        let lj = astrot_stats::robust::ikss_lite(&mut dataj, medj, madj).ok_or_else(|| {
-                            Error::format(
-                                "overlap normalization",
-                                format!("Normalization failed on overlap of images {} and {}", i + 1, j + 1),
-                            )
-                        })?;
-                        mij[n][pi][pj] = li.0;
-                        mij[n][pj][pi] = lj.0;
-                        sij[n][pi][pj] = li.1;
-                        sij[n][pj][pi] = lj.1;
-                    }
+                    let li = astrot_stats::robust::ikss_lite(&mut datai, medi, madi).ok_or_else(|| {
+                        Error::format("overlap normalization", format!("Normalization failed on overlap of images {} and {}", i + 1, j + 1))
+                    })?;
+                    let lj = astrot_stats::robust::ikss_lite(&mut dataj, medj, madj).ok_or_else(|| {
+                        Error::format("overlap normalization", format!("Normalization failed on overlap of images {} and {}", i + 1, j + 1))
+                    })?;
+                    cells.push((n, nij_pair as u64, li.0, lj.0, li.1, lj.1));
                 }
             }
+        }
+        Ok((pi, pj, cells))
+    });
+    for pair in measured {
+        let (pi, pj, cells) = pair?;
+        for (n, count, mi, mj, si, sj) in cells {
+            nij[n][pi][pj] = count;
+            nij[n][pj][pi] = count;
+            mij[n][pi][pj] = mi;
+            mij[n][pj][pi] = mj;
+            sij[n][pi][pj] = si;
+            sij[n][pj][pi] = sj;
         }
     }
     let index: Vec<usize> = (0..frames).filter(|&k| k != ref_idx).collect();

@@ -1,0 +1,43 @@
+#####################################################################
+# Prominent Notice of Modification & Original Copyright:
+# This script is derived from original Siril scripts
+# (hosted at https://gitlab.com/free-astro/siril-scripts).
+# Modified by Ft2801 in 2026.
+# Original copyright (c) 2012-2026 team free-astro.
+# Released under the GNU General Public License v3.0.
+#####################################################################
+
+############################################
+# Mono_Preprocessing_BGE
+# Mono preprocessing with background extraction
+#
+# Folder structure (in the working directory):
+#   biases/, flats/, darks/, lights/
+############################################
+
+requires 1.2.0
+cd biases
+convert bias -out=../process
+cd ../process
+stack bias rej 3 3 -nonorm
+cd ..
+cd flats
+convert flat -out=../process
+cd ../process
+calibrate flat -bias=bias_stacked
+stack pp_flat rej 3 3 -norm=mul
+cd ..
+cd darks
+convert dark -out=../process
+cd ../process
+stack dark rej 3 3 -nonorm
+cd ..
+cd lights
+convert light -out=../process
+cd ../process
+calibrate light -dark=dark_stacked -flat=pp_flat_stacked
+seqsubsky pp_light 1
+register bkg_pp_light
+stack r_bkg_pp_light rej 3 3 -norm=addscale -output_norm -out=../result
+cd ..
+close

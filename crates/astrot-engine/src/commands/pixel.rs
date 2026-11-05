@@ -638,7 +638,12 @@ mod tests {
     fn run(values: &[f32], line: &str, tss: bool) -> Vec<f32> {
         let mut e = Engine::new();
         e.image = Some(ramp(values));
-        e.run_script_dialect(line, tss).expect("the line runs");
+        // `-tss` asks for the TStar thresholds explicitly; a script line never gets it implied.
+        let line = match line.split_once(' ') {
+            Some((cmd, rest)) if tss => format!("{cmd} -tss {rest}"),
+            _ => line.to_string(),
+        };
+        e.run_script(&line).expect("the line runs");
         e.image.as_ref().expect("image").data().to_vec()
     }
 

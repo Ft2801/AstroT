@@ -34,6 +34,7 @@ pub mod convert;
 pub mod filter;
 pub mod frames;
 pub mod import;
+pub mod parallel;
 pub mod seqfile;
 
 pub use frames::{Frame, Lane, StatsLevel, frame_stats};
@@ -159,6 +160,9 @@ pub fn load_sequence(dir: &Path, name: &str, ext: &str) -> Result<Sequence> {
     let alt = (!name.ends_with(".seq") && !base.ends_with('_')).then(|| dir.join(format!("{base}_.seq")));
     let exists = |p: &Path| p.is_file();
     if !exists(&file) && !alt.as_deref().is_some_and(exists) {
+        if astrot_core::live::active() {
+            astrot_core::live::log(&format!("Checking sequences in the directory: {}.", dir.display()));
+        }
         check_seq(dir, ext)?;
     }
     let mut seq = if exists(&file) {

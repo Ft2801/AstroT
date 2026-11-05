@@ -136,6 +136,9 @@ pub fn image_header_records(path: impl AsRef<Path>) -> Result<Vec<String>> {
     Err(Error::format("FITS", "no image HDU found"))
 }
 
+/// Samples read at a time by the row readers.
+const CHUNK_SAMPLES: usize = 1 << 18;
+
 impl FitsImageReader {
     /// Open `path` and locate its first HDU holding a 2-D or 3-D image.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -330,10 +333,60 @@ impl FitsImageReader {
         let bps = bytes_per_sample(self.bitpix)?;
         let first = (channel * self.height + y0) * self.width;
         let n = h * self.width;
-        let mut raw = vec![0u8; n * bps];
         self.file.seek(SeekFrom::Start(self.data_offset + (first * bps) as u64)).map_err(|e| Error::io(&self.path, e))?;
-        self.file.read_exact(&mut raw).map_err(|e| Error::io(&self.path, e))?;
-        crate::decode_samples(&raw, self.bitpix, self.bscale, self.bzero)
+        // The samples are read a slice at a time into one small buffer and decoded straight into
+        // the result, without a second copy of the rows in their file encoding.
+        let plain_float = self.bitpix == -32 && self.bscale == 1.0 && self.bzero == 0.0;
+        let mut out = vec![0.0f32; n];
+        let mut raw = vec![0u8; CHUNK_SAMPLES.min(n.max(1)) * bps];
+        for part in out.chunks_mut(CHUNK_SAMPLES) {
+            let buf = &mut raw[..part.len() * bps];
+            self.file.read_exact(buf).map_err(|e| Error::io(&self.path, e))?;
+            if plain_float {
+                for (o, b) in part.iter_mut().zip(buf.chunks_exact(4)) {
+                    *o = f32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+                }
+            } else {
+                part.copy_from_slice(&crate::decode_samples(buf, self.bitpix, self.bscale, self.bzero)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Rows `y0 .. y0 + h` of one channel of a 16-bit integer file as the engine `WORD` values
+    /// (the stored value shifted by 32768, with or without `BZERO`), `None` for any other file.
+    pub fn read_rows_words(&mut self, channel: usize, y0: usize, h: usize) -> Result<Option<Vec<u16>>> {
+        self.rows_of_words(channel, y0, h, |w| w)
+    }
+
+    /// [`Self::read_rows_words`] as `word * scale` floats.
+    pub fn read_rows_words_scaled(&mut self, channel: usize, y0: usize, h: usize, scale: f32) -> Result<Option<Vec<f32>>> {
+        self.rows_of_words(channel, y0, h, |w| f32::from(w) * scale)
+    }
+
+    fn rows_of_words<T: Copy + Default>(&mut self, channel: usize, y0: usize, h: usize, map: impl Fn(u16) -> T) -> Result<Option<Vec<T>>> {
+        if self.bitpix != 16 || self.bscale != 1.0 || !(self.bzero == 0.0 || self.bzero == 32768.0) || self.owned.is_some() {
+            return Ok(None);
+        }
+        if channel >= self.channels || y0 + h > self.height {
+            return Err(Error::param(
+                "rows",
+                format!("rows {y0}+{h} of channel {channel} outside {}x{}x{}", self.width, self.height, self.channels),
+            ));
+        }
+        let first = (channel * self.height + y0) * self.width;
+        let n = h * self.width;
+        self.file.seek(SeekFrom::Start(self.data_offset + (first * 2) as u64)).map_err(|e| Error::io(&self.path, e))?;
+        let mut out = vec![T::default(); n];
+        let mut raw = vec![0u8; CHUNK_SAMPLES.min(n.max(1)) * 2];
+        for part in out.chunks_mut(CHUNK_SAMPLES) {
+            let buf = &mut raw[..part.len() * 2];
+            self.file.read_exact(buf).map_err(|e| Error::io(&self.path, e))?;
+            for (o, b) in part.iter_mut().zip(buf.chunks_exact(2)) {
+                *o = map(u16::from_be_bytes([b[0], b[1]]) ^ 0x8000);
+            }
+        }
+        Ok(Some(out))
     }
 
     /// Physical values of a whole channel.

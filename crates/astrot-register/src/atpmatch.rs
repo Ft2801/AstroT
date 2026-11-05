@@ -122,14 +122,169 @@ struct Triangle {
     c_index: i32,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct Trans {
-    x00: f64,
-    x10: f64,
-    x01: f64,
-    y00: f64,
-    y10: f64,
-    y01: f64,
+/// `TRANS`: the polynomial of each coordinate, its terms ordered `x00, x10, x01, x20, x11, x02,
+/// x30, x21, x12, x03, ...` up to the order of the transformation.
+#[derive(Debug, Clone, Copy)]
+pub struct Trans {
+    pub order: usize,
+    pub x: [f64; 21],
+    pub y: [f64; 21],
+    /// Pairs matched and pairs kept in the solution.
+    pub nm: i32,
+    pub nr: i32,
+}
+
+impl Default for Trans {
+    fn default() -> Self {
+        Self { order: 1, x: [0.0; 21], y: [0.0; 21], nm: 0, nr: 0 }
+    }
+}
+
+/// The number of terms of a polynomial of `order`.
+fn terms_of(order: usize) -> usize {
+    (order + 1) * (order + 2) / 2
+}
+
+/// `(power of x, power of y)` of each term of the polynomial, in order.
+fn powers(order: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::with_capacity(terms_of(order));
+    for degree in 0..=order {
+        for a in (0..=degree).rev() {
+            out.push((a, degree - a));
+        }
+    }
+    out
+}
+
+/// `start * x * ... * x * y * ... * y`, multiplied in that order.
+fn monomial(start: f64, x: f64, y: f64, a: usize, b: usize) -> f64 {
+    let mut v = start;
+    for _ in 0..a {
+        v *= x;
+    }
+    for _ in 0..b {
+        v *= y;
+    }
+    v
+}
+
+/// `AT_MATCH_REQUIRE_*` and `AT_MATCH_STARTN_*`.
+fn pairs_of(order: usize) -> (usize, usize) {
+    match order {
+        1 => (AT_MATCH_REQUIRE_LINEAR, AT_MATCH_STARTN_LINEAR),
+        2 => (6, 12),
+        3 => (10, 20),
+        4 => (15, 30),
+        _ => (21, 42),
+    }
+}
+
+/// `gauss_matrix` on a system of any size.
+#[allow(clippy::needless_range_loop)] // the indices of the rows and columns of the reference
+fn gauss_any(m: &mut [Vec<f64>], v: &mut [f64], order: usize) -> bool {
+    let num = v.len();
+    let maxtol = MATRIX_TOL.powi(order as i32);
+    let mut big = vec![0f64; num];
+    for i in 0..num {
+        big[i] = m[i][0].abs();
+        for j in 1..num {
+            if m[i][j].abs() > big[i] {
+                big[i] = m[i][j].abs();
+            }
+        }
+        if big[i] == 0.0 {
+            return false;
+        }
+    }
+    for i in 0..num - 1 {
+        let mut pivot_row = i;
+        let mut b = (m[i][i] / big[i]).abs();
+        for r in i + 1..num {
+            let other = (m[r][i] / big[r]).abs();
+            if other > b {
+                b = other;
+                pivot_row = r;
+            }
+        }
+        if pivot_row != i {
+            for col in i..num {
+                let t = m[pivot_row][col];
+                m[pivot_row][col] = m[i][col];
+                m[i][col] = t;
+            }
+            v.swap(pivot_row, i);
+            big.swap(pivot_row, i);
+        }
+        if (m[i][i] / big[i]).abs() < maxtol {
+            return false;
+        }
+        for j in i + 1..num {
+            let factor = m[j][i] / m[i][i];
+            for k in i + 1..num {
+                m[j][k] -= factor * m[i][k];
+            }
+            v[j] -= factor * v[i];
+        }
+    }
+    if (m[num - 1][num - 1] / big[num - 1]).abs() < maxtol {
+        return false;
+    }
+    let mut sol = vec![0f64; num];
+    sol[num - 1] = v[num - 1] / m[num - 1][num - 1];
+    for i in (0..num - 1).rev() {
+        let mut sum = 0.0;
+        for j in i + 1..num {
+            sum += m[i][j] * sol[j];
+        }
+        sol[i] = (v[i] - sum) / m[i][i];
+    }
+    v.copy_from_slice(&sol);
+    true
+}
+
+/// `calc_trans_quadratic` to `calc_trans_quintic`: the normal equations of the polynomial.
+fn calc_trans_higher(nbright: usize, a: &[SStar], b: &[SStar], wa: &[i32], wb: &[i32], trans: &mut Trans) -> bool {
+    let order = trans.order;
+    let terms = powers(order);
+    let n = terms.len();
+    let side = 2 * order + 1;
+    let mut sums = vec![0.0f64; side * side];
+    let mut xp = vec![0.0f64; n];
+    let mut yp = vec![0.0f64; n];
+    for i in 0..nbright {
+        let s1 = &a[wa[i] as usize];
+        let s2 = &b[wb[i] as usize];
+        for (k, &(pa, pb)) in terms.iter().enumerate() {
+            xp[k] += monomial(s2.x, s1.x, s1.y, pa, pb);
+            yp[k] += monomial(s2.y, s1.x, s1.y, pa, pb);
+        }
+        for pa in 0..side {
+            for pb in 0..side - pa {
+                sums[pa * side + pb] += if pa + pb == 0 { 1.0 } else { monomial(1.0, s1.x, s1.y, pa, pb) };
+            }
+        }
+    }
+    let matrix = || -> Vec<Vec<f64>> {
+        terms.iter().map(|&(ra, rb)| terms.iter().map(|&(ca, cb)| sums[(ra + ca) * side + rb + cb]).collect()).collect()
+    };
+    let mut m = matrix();
+    if !gauss_any(&mut m, &mut xp, order) {
+        return false;
+    }
+    let mut m = matrix();
+    if !gauss_any(&mut m, &mut yp, order) {
+        return false;
+    }
+    trans.x = [0.0; 21];
+    trans.y = [0.0; 21];
+    trans.x[..n].copy_from_slice(&xp);
+    trans.y[..n].copy_from_slice(&yp);
+    true
+}
+
+/// `calc_trans`.
+fn calc_trans(nbright: usize, a: &[SStar], b: &[SStar], wa: &[i32], wb: &[i32], trans: &mut Trans) -> bool {
+    if trans.order == 1 { calc_trans_linear(nbright, a, b, wa, wb, trans) } else { calc_trans_higher(nbright, a, b, wa, wb, trans) }
 }
 
 fn cmp_f64(a: f64, b: f64) -> Ordering {
@@ -430,12 +585,21 @@ fn calc_trans_linear(nbright: usize, a: &[SStar], b: &[SStar], wa: &[i32], wb: &
     if !gauss_matrix(&mut m, &mut w) {
         return false;
     }
-    *trans = Trans { x00: v[0], x10: v[1], x01: v[2], y00: w[0], y10: w[1], y01: w[2] };
+    trans.x[..3].copy_from_slice(&v);
+    trans.y[..3].copy_from_slice(&w);
     true
 }
 
 fn trans_coords(s: &SStar, t: &Trans) -> (f64, f64) {
-    (t.x00 + t.x10 * s.x + t.x01 * s.y, t.y00 + t.y10 * s.x + t.y01 * s.y)
+    if t.order == 1 {
+        return (t.x[0] + t.x[1] * s.x + t.x[2] * s.y, t.y[0] + t.y[1] * s.x + t.y[2] * s.y);
+    }
+    let (mut x, mut y) = (0.0f64, 0.0f64);
+    for (k, (a, b)) in powers(t.order).into_iter().enumerate() {
+        x += monomial(t.x[k], s.x, s.y, a, b);
+        y += monomial(t.y[k], s.x, s.y, a, b);
+    }
+    (x, y)
 }
 
 /// `find_percentile` on a sorted array.
@@ -459,11 +623,12 @@ fn iter_trans(
     recalc: bool,
     trans: &mut Trans,
 ) -> bool {
-    if nbright < AT_MATCH_REQUIRE_LINEAR {
+    let (required_pairs, start_pairs) = pairs_of(trans.order);
+    if nbright < required_pairs {
         return false;
     }
-    let initial_pairs = if recalc { nbright } else { AT_MATCH_STARTN_LINEAR };
-    if !calc_trans_linear(initial_pairs, a, b, wa, wb, trans) {
+    let initial_pairs = if recalc { nbright } else { start_pairs };
+    if !calc_trans(initial_pairs, a, b, wa, wb, trans) {
         return false;
     }
     let mut nr = nbright;
@@ -528,11 +693,11 @@ fn iter_trans(
         if nb == 0 {
             is_ok = true;
         }
-        if nr < AT_MATCH_REQUIRE_LINEAR {
+        if nr < required_pairs {
             is_ok = false;
             break;
         }
-        if !calc_trans_linear(nr, a, b, wa, wb, trans) {
+        if !calc_trans(nr, a, b, wa, wb, trans) {
             return false;
         }
         iters += 1;
@@ -541,6 +706,7 @@ fn iter_trans(
         }
     }
     let _sig = if nr > 1 { find_percentile(&dist2_sorted, nr, ONE_STDEV_PERCENTILE) } else { 0.0 };
+    trans.nr = nr as i32;
     is_ok
 }
 
@@ -582,7 +748,7 @@ fn at_recalc_trans(list_a: &[SStar], list_b: &[SStar], trans: &mut Trans) -> boo
     let a = list_to_array(list_a);
     let b = list_to_array(list_b);
     let min = a.len().min(b.len());
-    if min < AT_MATCH_STARTN_LINEAR {
+    if min < pairs_of(trans.order).1 {
         return false;
     }
     let mut wv = vec![100i32; min];
@@ -795,6 +961,113 @@ pub fn new_star_match(
     let mut h = cv_calcul_h(&ma, &mb, ttype)?;
     h.pair_matched = num_matches;
     Some(h)
+}
+
+/// Two matched star lists of an astrometric solution (`new_star_match` for astrometry): the stars
+/// of the image with their own coordinates and their catalogue stars, in the same order.
+#[derive(Debug, Clone)]
+pub struct CatalogMatch {
+    pub trans: Trans,
+    list_a: Vec<SStar>,
+    list_b: Vec<SStar>,
+}
+
+/// The first half of a solve: the linear transformation from the stars of the image `s1` to the
+/// catalogue stars `s2`.
+pub fn catalog_star_match(s1: &[PsfStar], s2: &[PsfStar], nobj_override: i32, min_scale: f64, max_scale: f64) -> Option<CatalogMatch> {
+    if min_scale != -1.0 && max_scale != -1.0 && min_scale > max_scale {
+        return None;
+    }
+    let nobj = (s1.len().max(s2.len()) as i32).min(nobj_override);
+    let mut list_a = get_stars(s1);
+    let list_a_copy = list_a.clone();
+    let list_b = get_stars(s2);
+    let mut trans = Trans::default();
+    if !at_find_trans(&list_a, &list_b, nobj, min_scale, max_scale, &mut trans) {
+        return None;
+    }
+    at_apply_trans(&mut list_a, &trans);
+    let (mut ma, mb) = at_match_lists(&list_a, &list_b, AT_MATCH_RADIUS);
+    trans.nm = ma.len() as i32;
+    if !reset_a_coords(&mut ma, &list_a_copy) || !at_recalc_trans(&ma, &mb, &mut trans) {
+        return None;
+    }
+    if !reset_a_coords(&mut list_a, &list_a_copy) {
+        return None;
+    }
+    at_apply_trans(&mut list_a, &trans);
+    let (mut ma, mb) = at_match_lists(&list_a, &list_b, AT_MATCH_RADIUS);
+    trans.nm = ma.len() as i32;
+    if !reset_a_coords(&mut ma, &list_a_copy) || !at_recalc_trans(&ma, &mb, &mut trans) {
+        return None;
+    }
+    Some(CatalogMatch { trans, list_a: ma, list_b: mb })
+}
+
+impl CatalogMatch {
+    /// `update_stars_positions` and `atRecalcTrans`: the catalogue stars projected again.
+    pub fn recalc_with(&mut self, s2: &[PsfStar]) -> bool {
+        for star in &mut self.list_b {
+            let Some(p) = s2.get(star.id as usize) else { return false };
+            star.x = p.xpos;
+            star.y = p.ypos;
+        }
+        at_recalc_trans(&self.list_a, &self.list_b, &mut self.trans)
+    }
+}
+
+/// `re_star_match`: the whole lists matched again from the transformation `trans`, of its order.
+pub fn re_star_match(s1: &[PsfStar], s2: &[PsfStar], trans: &mut Trans) -> bool {
+    let mut list_a = get_stars(s1);
+    let list_a_copy = list_a.clone();
+    let list_b = get_stars(s2);
+    at_apply_trans(&mut list_a, trans);
+    let (mut ma, mb) = at_match_lists(&list_a, &list_b, AT_MATCH_RADIUS);
+    trans.nm = ma.len() as i32;
+    if !reset_a_coords(&mut ma, &list_a_copy) || !at_recalc_trans(&ma, &mb, trans) {
+        return false;
+    }
+    if !reset_a_coords(&mut list_a, &list_a_copy) {
+        return false;
+    }
+    at_apply_trans(&mut list_a, trans);
+    let (mut ma, mb) = at_match_lists(&list_a, &list_b, AT_MATCH_RADIUS);
+    trans.nm = ma.len() as i32;
+    reset_a_coords(&mut ma, &list_a_copy) && at_recalc_trans(&ma, &mb, trans)
+}
+
+/// `create_grid_list`.
+fn grid_list(rx: usize, ry: usize, nbpoints: usize) -> Vec<SStar> {
+    let pace_x = rx as f64 / (nbpoints - 1) as f64;
+    let pace_y = ry as f64 / (nbpoints - 1) as f64;
+    let mut curr_x = -0.5 * rx as f64;
+    let mut out = Vec::with_capacity(nbpoints * nbpoints);
+    for _ in 0..nbpoints {
+        let mut curr_y = -0.5 * ry as f64;
+        for _ in 0..nbpoints {
+            out.push(SStar { id: out.len() as i32, index: -1, x: curr_x, y: curr_y, mag: 0.0, match_id: -1 });
+            curr_y += pace_y;
+        }
+        curr_x += pace_x;
+    }
+    out
+}
+
+/// The reverse transformation of `add_disto_to_wcslib`: from corrected coordinates, through the
+/// inverse of the `CD` matrix, back to the pixels of a grid of `NB_GRID_POINTS` per side.
+pub fn inverse_on_grid(trans: &Trans, cd_inv: [[f64; 2]; 2], rx: usize, ry: usize) -> Option<Trans> {
+    const NB_GRID_POINTS: usize = 7;
+    let uvgrid = grid_list(rx, ry, NB_GRID_POINTS);
+    let mut xygrid = grid_list(rx, ry, NB_GRID_POINTS);
+    at_apply_trans(&mut xygrid, trans);
+    let mut to_uv = Trans::default();
+    to_uv.x[1] = cd_inv[0][0];
+    to_uv.x[2] = cd_inv[0][1];
+    to_uv.y[1] = cd_inv[1][0];
+    to_uv.y[2] = cd_inv[1][1];
+    at_apply_trans(&mut xygrid, &to_uv);
+    let mut rev = Trans { order: trans.order, ..Trans::default() };
+    at_recalc_trans(&xygrid, &uvgrid, &mut rev).then_some(rev)
 }
 
 /// Outcome of `star_match_and_checks`: the transformation, or the message the engine logs when the

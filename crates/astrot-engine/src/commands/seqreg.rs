@@ -438,23 +438,28 @@ fn exec_seqfindstar(e: &mut Engine, v: &Value) -> Result<Outcome> {
         .map(|r| r.h)
         .filter(|h| guess_transform_from_h(h) != -2);
     let n = seq.number.max(0) as usize;
-    let mut processed = 0usize;
-    let mut total_stars = 0usize;
-    for i in (0..n).filter(|&i| seq.imgparam[i].incl) {
-        processed += 1;
+    // generic_sequence_worker: the frames are searched by parallel workers, the log kept in order.
+    let chosen: Vec<usize> = (0..n).filter(|&i| seq.imgparam[i].incl).collect();
+    let processed = chosen.len();
+    let workers = astrot_seq::parallel::parallel_images(
+        2 * astrot_seq::parallel::image_mb(seq.rx, seq.ry, seq.nb_layers.max(1) as usize, 4),
+        chosen.len(),
+    );
+    let found = astrot_seq::parallel::map_ordered(&chosen, workers, |&i| -> Result<(usize, Vec<String>)> {
         let cache = star_list_path(e, &seq, i);
         if let Some(c) = cache.as_ref() {
             if cache_is_newer(&seq, i, c) {
                 if let Some(stars) = super::stars::read_star_list(c, &e.starfinder, max_stars, layer) {
-                    messages.push(format!("Found {} stars with same settings in {}, skipping detection", stars.len(), c.display()));
-                    total_stars += stars.len();
-                    continue;
+                    return Ok((
+                        stars.len(),
+                        vec![format!("Found {} stars with same settings in {}, skipping detection", stars.len(), c.display())],
+                    ));
                 }
             }
         }
         let path =
             seq.image_path(i).ok_or_else(|| Error::param("seqfindstar", format!("image {} of sequence {} not found", i + 1, seq.name)))?;
-        let img = astrot_io::load(&path)?;
+        let img = astrot_io::load_plan(&path)?;
         // The frame's own solution comes first; without one, its homography carries the stars
         // onto the reference and the reference's solution names them.
         let own = astrot_core::wcs::Wcs::from_meta(&img.meta);
@@ -472,9 +477,15 @@ fn exec_seqfindstar(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 Some(super::stars::Equatorial { wcs: wcs.clone(), transform: Some((h, h_ref)), height: img.height() })
             }),
         };
-        let det = super::stars::detect_frame_equatorial(e, &img, layer, max_stars, cache.as_deref(), None, eq.as_ref())?;
-        total_stars += det.stars.len();
-        messages.extend(det.messages);
+        let mut det = super::stars::detect_frame_equatorial(e, &img, layer, max_stars, cache.as_deref(), None, eq.as_ref())?;
+        astrot_core::live::flush(&mut det.messages);
+        Ok((det.stars.len(), det.messages))
+    });
+    let mut total_stars = 0usize;
+    for frame in found {
+        let (count, mut log) = frame?;
+        total_stars += count;
+        messages.append(&mut log);
     }
     Ok(Outcome { messages, data: Some(json!({"frames": processed, "stars": total_stars, "layer": layer})) })
 }
@@ -751,7 +762,9 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let Some(first) = words.first() else {
         return Err(Error::param("seqapplyreg", "a sequence name is required"));
     };
+    let t_start = std::time::Instant::now();
     let mut seq = load_sequence(e, first)?;
+    astrot_core::live::progress("Registration: Applying existing data", 0.0);
     let p = WordsParams { words };
     let drizzle_sel = parse_drizzle_options(&p.words)?;
     let mut messages = Vec::new();
@@ -857,7 +870,7 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
     messages.push(crit.describe(&seq));
     // check_before_applyreg
     let n = seq.number.max(0) as usize;
-    let regs: Vec<RegParam> = seq.regparam[layer].clone().unwrap_or_default();
+    let mut regs: Vec<RegParam> = seq.regparam[layer].clone().unwrap_or_default();
     let seq_ref = if seq.reference_image >= 0 { seq.reference_image as usize } else { seq.find_refimage() };
     if guess_transform_from_h(&regs[seq_ref].h) == -2 {
         return fail(messages, "The reference image has a null matrix and was not previously aligned, choose another one, aborting");
@@ -925,11 +938,66 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
         }
         messages.push(format!("Reference image is not included in the filtered list, using image #{} instead", reference + 1));
     }
+    // applyreg.c:1183-1203: a plate solved sequence is registered again from the solutions of the
+    // frames kept (`collect_sequence_astrometry` and `compute_Hs_from_astrometry`).
+    let mut astro_wcsref: Option<super::astrometric::TanWcs> = None;
+    let astrometric = seq.distoparam(layer).is_some_and(|d| d.source == DistoSource::Files);
+    if astrometric {
+        let mut solutions: Vec<Option<super::astrometric::TanWcs>> = vec![None; n];
+        let mut unselected = false;
+        for (i, solution) in solutions.iter_mut().enumerate() {
+            if !crit.accepts(&seq, i) {
+                continue;
+            }
+            let path = seq
+                .image_path(i)
+                .ok_or_else(|| Error::param("seqapplyreg", format!("Could not load image {} from sequence {}", i + 1, seq.name)))?;
+            let (meta, _, _) = astrot_fits::read_metadata(&path)
+                .map_err(|_| Error::param("seqapplyreg", format!("Could not load image {} from sequence {}", i + 1, seq.name)))?;
+            *solution = super::astrometric::TanWcs::from_meta(&meta);
+            if solution.is_none() {
+                messages.push(format!("Image {} has not been plate-solved, unselecting", i + 1));
+                seq.imgparam[i].incl = false;
+                unselected = true;
+            }
+        }
+        if unselected {
+            seq.fix_selnum();
+            fcfg.included = true;
+            crit = match convert(&fcfg, &seq, &mut messages) {
+                Ok(c) => c,
+                Err(m) => return fail(messages, &m),
+            };
+        }
+        let astro_framing = match framing {
+            Framing::Current => super::astrometric::AstroFraming::Current,
+            Framing::Max => super::astrometric::AstroFraming::Max,
+            _ => super::astrometric::AstroFraming::Mean,
+        };
+        let frame_size = |i: usize| -> (usize, usize) {
+            if seq.is_variable { (seq.imgparam[i].rx.max(0) as usize, seq.imgparam[i].ry.max(0) as usize) } else { (seq.rx, seq.ry) }
+        };
+        let Some(reg) = super::astrometric::compute_hs_from_astrometry(&solutions, &frame_size, reference, astro_framing) else {
+            return fail(messages, "Could not compute the astrometric registration, aborting");
+        };
+        messages.extend(reg.log);
+        for (r, h) in regs.iter_mut().zip(&reg.h) {
+            if let Some(h) = h {
+                r.h = *h;
+            }
+        }
+        astro_wcsref = Some(reg.wcsref);
+        // The matrices of the mosaic stay in the sequence.
+        seq.regparam[layer] = Some(regs.clone());
+        seq.reference_image = reference as i32;
+        seq.write()?;
+    }
     let indices = crit.indices(&seq);
     // applyreg.c:1211-1237: on an ext_ref sequence the H matrices are absolute (wrt the ext
     // reference): Htransf is the identity. If the ext file cannot be read back, seqapplyreg
     // falls back on the internal reference image and the sequence forgets its ext_ref.
-    let mut href = regs[reference].h;
+    // compute_Hs_from_astrometry: the matrices are already relative to the output frame.
+    let mut href = if astrometric { EYE } else { regs[reference].h };
     let mut ext_ref_wcs: Vec<(String, astrot_core::CardValue, String)> = Vec::new();
     if seq.ext_ref {
         match seq.ext_ref_path.as_deref().map(|p| astrot_fits::read_metadata(e.cwd.join(p))) {
@@ -1196,16 +1264,44 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut out_reg: Vec<RegParam> = Vec::new();
     let mut failed = 0usize;
     let mut new_ref_index: i32 = -1;
-    for (out_index, &i) in indices.iter().enumerate() {
+    // generic_sequence_worker: the frames are transformed by parallel workers; a drizzle keeps its
+    // weights folder and its accumulators to one frame at a time.
+    let workers = if drizzle_sel.is_some() {
+        1
+    } else {
+        let (out_w, out_h) = (fr.w.max(1) as usize, fr.h.max(1) as usize);
+        let required = super::registration::registration_memory_mb(
+            &seq,
+            out_w.min(seq.rx),
+            out_h.min(seq.ry),
+            f64::from(scale),
+            clamp,
+            disto_setup.is_some(),
+        );
+        astrot_seq::parallel::parallel_images(required, indices.len())
+    };
+    messages.push(format!("Apply registration: with the current memory and thread limits, up to {workers} thread(s) can be used"));
+    messages.push("Apply registration: processing...".to_string());
+    astrot_core::live::flush(&mut messages);
+    let progress = astrot_seq::parallel::Progress::new("Apply registration", indices.len());
+    let numbered: Vec<(usize, usize)> = indices.iter().copied().enumerate().collect();
+    let e_shared: &Engine = &*e;
+    let seq_shared: &Sequence = &seq;
+    let regs_shared: &[RegParam] = &regs;
+    let frames = astrot_seq::parallel::map_ordered(&numbered, workers, |&(_out_index, i)| -> Result<Option<(ImgParam, RegParam)>> {
+        let e = e_shared;
+        let seq = seq_shared;
+        let regs = regs_shared;
         let himg = regs[i].h;
         if guess_transform_from_h(&himg) == -2 {
-            failed += 1;
-            continue;
+            return Ok(None);
         }
         let path =
             seq.image_path(i).ok_or_else(|| Error::param("seqapplyreg", format!("image {} of sequence {} not found", i + 1, seq.name)))?;
         let frm = read_frame(&path)?;
         let (w, h) = (frm.img.width(), frm.img.height());
+        let file_of = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        astrot_core::live::reading_fits(&file_of(&path), frm.img.channels(), w, h, 32);
         let (hh, hs, dw, dh) = if framing == Framing::Max {
             compute_hmax(&himg, &fr.htransf, w, h, f64::from(scale))
         } else {
@@ -1282,7 +1378,7 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 img.meta.remove("LIBRAW");
             }
             // Save the drizzle weights in the drizztmp folder (float32).
-            let wname = super::seqproc::prefixed_name(&seq, &prefix, seq.imgparam[i].filenum, ".fit");
+            let wname = super::seqproc::prefixed_name(seq, &prefix, seq.imgparam[i].filenum, ".fit");
             let wimg = Image::from_planar(ow, oh, res.channels, res.counts.clone())?;
             astrot_fits::write_image(e.cwd.join("drizztmp").join(&wname), &wimg, astrot_core::SampleFormat::F32)
                 .map_err(|err| Error::param("seqapplyreg", format!("Error saving the drizzle weights for image {}: {err}", i + 1)))?;
@@ -1302,6 +1398,28 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
             };
             (image_from_planes(&frm.img, &planes, ow, oh)?, ow, oh)
         };
+        if let Some(wcsref) = &astro_wcsref {
+            // applyreg.c:416-446: the solution of the frame gives way to the one of the output.
+            let keys: Vec<String> = out.meta.cards.iter().filter(|c| is_wcs_key(&c.key)).map(|c| c.key.clone()).collect();
+            for k in keys {
+                out.meta.remove(&k);
+            }
+            let framed = if framing == Framing::Max {
+                // Hshift = Hs (without the scale), composed with the shift of the framing.
+                let sc = f64::from(scale);
+                let mut shift = EYE;
+                shift[2] = -(fr.htransf[2] + hs[2] / sc);
+                shift[5] = fr.htransf[5] + hs[5] / sc + f64::from((dh as f64 / sc) as i32) - h as f64;
+                wcsref.reframed(&shift)
+            } else {
+                Some(wcsref.clone())
+            };
+            if let Some(framed) = framed {
+                for (k, v, c) in framed.cards() {
+                    out.meta.set(k, v, c);
+                }
+            }
+        }
         if !ext_ref_wcs.is_empty() {
             // applyreg.c:424-427: `if (has_wcs(fit) || (seq->ext_ref && regargs->wcsref))` -> the
             // current solution is dropped and the external reference's one is written instead
@@ -1338,9 +1456,6 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 }
             }
         }
-        if i == reference {
-            new_ref_index = out_index as i32;
-        }
         let mut r = RegParam { h: hs, ..regs[i] };
         r.quality = 0.0;
         if scale != 1.0 {
@@ -1367,11 +1482,26 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
             r.weighted_fwhm *= scale;
         }
         let filenum = seq.imgparam[i].filenum;
-        let name = super::seqproc::prefixed_name(&seq, &prefix, filenum, &ext);
-        write_frame(&e.cwd.join(&name), &out, force16 && frm.was_ushort)?;
-        out_img.push(ImgParam { filenum, incl: true, rx: ow as i32, ry: oh as i32 });
-        out_reg.push(r);
+        let name = super::seqproc::prefixed_name(seq, &prefix, filenum, &ext);
+        let ushort_out = force16 && frm.was_ushort;
+        write_frame(&e.cwd.join(&name), &out, ushort_out)?;
+        astrot_core::live::saving_fits(&name, out.channels(), ow, oh, if ushort_out { 16 } else { 32 });
+        progress.image_done(i, &file_of(&path));
+        Ok(Some((ImgParam { filenum, incl: true, rx: ow as i32, ry: oh as i32 }, r)))
+    });
+    for (&(out_index, i), frame) in numbered.iter().zip(frames) {
+        match frame? {
+            Some((img, r)) => {
+                if i == reference {
+                    new_ref_index = out_index as i32;
+                }
+                out_img.push(img);
+                out_reg.push(r);
+            }
+            None => failed += 1,
+        }
     }
+    astrot_core::live::sequence_done(t_start, failed, indices.len());
     seq.fix_selnum();
     let new_total = indices.len() - failed;
     if new_total <= 1 {

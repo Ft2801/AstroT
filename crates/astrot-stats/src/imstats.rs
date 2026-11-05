@@ -279,55 +279,72 @@ pub fn fn_noise1_f32(array: &[f32], nx: usize, ny: usize) -> f64 {
     if nx < 3 || array.len() < nx.saturating_mul(ny) {
         return 0.0;
     }
-    let mut rows: Vec<f64> = Vec::with_capacity(ny);
-    let mut differences = vec![0.0f32; nx];
+    // `#pragma omp parallel for`: the rows are independent; their noise values keep the row order.
+    use rayon::prelude::*;
     let valid = |v: f32| v != 0.0 && !v.is_nan();
-    for rowpix in array.chunks_exact(nx).take(ny) {
-        let mut ii = 0usize;
-        while ii < nx && !valid(rowpix[ii]) {
-            ii += 1;
-        }
-        if ii == nx {
-            continue;
-        }
-        let mut v1 = rowpix[ii];
-        let mut nvals = 0usize;
-        ii += 1;
-        while ii < nx {
-            while ii < nx && !valid(rowpix[ii]) {
+    let mut rows: Vec<f64> = array[..nx * ny]
+        .par_chunks_exact(nx)
+        .map_init(
+            || vec![0.0f32; nx],
+            |differences, rowpix| -> Option<f64> {
+                let mut ii = 0usize;
+                while ii < nx && !valid(rowpix[ii]) {
+                    ii += 1;
+                }
+                if ii == nx {
+                    return None;
+                }
+                let mut v1 = rowpix[ii];
+                let mut nvals = 0usize;
                 ii += 1;
-            }
-            if ii == nx {
-                break;
-            }
-            differences[nvals] = v1 - rowpix[ii];
-            nvals += 1;
-            v1 = rowpix[ii];
-            ii += 1;
-        }
-        if nvals < 2 {
-            continue;
-        }
-        let (_, mut mean, mut stdev) = fn_mean_sigma_f32(&differences[..nvals]);
-        if stdev > 0.0 {
-            for _ in 0..NITER {
-                let m = mean as f32;
-                let mut kk = 0usize;
-                for i in 0..nvals {
-                    if f64::from((differences[i] - m).abs()) < SIGMA_CLIP * stdev {
-                        differences[kk] = differences[i];
-                        kk += 1;
+                while ii < nx {
+                    while ii < nx && !valid(rowpix[ii]) {
+                        ii += 1;
+                    }
+                    if ii == nx {
+                        break;
+                    }
+                    differences[nvals] = v1 - rowpix[ii];
+                    nvals += 1;
+                    v1 = rowpix[ii];
+                    ii += 1;
+                }
+                if nvals < 2 {
+                    return None;
+                }
+                let (_, mut mean, mut stdev) = fn_mean_sigma_f32(&differences[..nvals]);
+                if stdev > 0.0 {
+                    for _ in 0..NITER {
+                        // The kept values and the sums of the next iteration share one pass.
+                        let m = mean as f32;
+                        let limit = SIGMA_CLIP * stdev;
+                        let mut kk = 0usize;
+                        let (mut n, mut sum, mut sum2) = (0usize, 0.0f64, 0.0f64);
+                        for i in 0..nvals {
+                            let d = differences[i];
+                            if f64::from((d - m).abs()) < limit {
+                                differences[kk] = d;
+                                kk += 1;
+                                if d != 0.0 && !d.is_nan() {
+                                    n += 1;
+                                    let x = f64::from(d);
+                                    sum += x;
+                                    sum2 += x * x;
+                                }
+                            }
+                        }
+                        if kk == nvals {
+                            break;
+                        }
+                        nvals = kk;
+                        (_, mean, stdev) = robust::mean_sigma_from(n, sum, sum2);
                     }
                 }
-                if kk == nvals {
-                    break;
-                }
-                nvals = kk;
-                (_, mean, stdev) = fn_mean_sigma_f32(&differences[..nvals]);
-            }
-        }
-        rows.push(stdev);
-    }
+                Some(stdev)
+            },
+        )
+        .flatten()
+        .collect();
     let xnoise = match rows.len() {
         0 => 0.0,
         1 => rows[0],
@@ -460,6 +477,34 @@ pub fn minmax_f32(data: &[f32]) -> (f32, f32) {
     (mn, mx)
 }
 
+/// [`minmax_f32`] and [`fn_mean_sigma_f32`] in one pass, each with its own order of operations.
+fn minmax_mean_sigma_f32(data: &[f32]) -> ((f32, f32), (usize, f64, f64)) {
+    let Some(&first) = data.first() else { return ((0.0, 0.0), fn_mean_sigma_f32(data)) };
+    let (mut mn, mut mx) = (first, first);
+    let (mut n, mut sum, mut sum2) = (0usize, 0.0f64, 0.0f64);
+    for &x in data {
+        if !x.is_nan() {
+            mn = if mn < x { mn } else { x };
+            mx = if mx > x { mx } else { x };
+            if x != 0.0 {
+                n += 1;
+                let v = f64::from(x);
+                sum += v;
+                sum2 += v * v;
+            }
+        }
+    }
+    let ms = match n {
+        0 => (0, 0.0, 0.0),
+        1 => (1, sum, 0.0),
+        _ => {
+            let m = sum / n as f64;
+            (n, m, (sum2 / n as f64 - m * m).sqrt())
+        }
+    };
+    ((mn, mx), ms)
+}
+
 /// `stats_ushort_minmax`.
 pub fn minmax_u16(data: &[u16]) -> (u16, u16) {
     let Some(&first) = data.first() else { return (0, 0) };
@@ -562,6 +607,78 @@ pub fn stats_float(
     depth: Depth,
     threads: usize,
 ) -> Option<ImStats> {
+    let (mut st, range) = stats_first_pass(data, nx, ny, option, cached, depth)?;
+    let data = &data[..nx * ny];
+    let ngood = usize::try_from(st.ngoodpix).ok()?;
+    // The samples are only read from here on: the image itself serves unless zeros and NaN have
+    // to be left out.
+    let good: std::borrow::Cow<'_, [f32]> = if wants_median(option) && st.total != st.ngoodpix {
+        std::borrow::Cow::Owned(nonnull_f32(data, ngood))
+    } else if wants_median(option) {
+        std::borrow::Cow::Borrowed(data)
+    } else {
+        std::borrow::Cow::Borrowed(&data[..ngood.min(data.len())])
+    };
+    stats_robust(&mut st, &good, range, option, threads);
+    if wants_ikss(&st, option) {
+        let nv = st.norm_value;
+        let (loc, scale) = robust::ikss_lite_from(&good, (st.median / nv) as f32, (st.mad / nv) as f32, threads)?;
+        st.location = loc * nv;
+        st.scale = scale * nv;
+    }
+    Some(st)
+}
+
+/// [`stats_float`] of samples no longer needed: they are reordered and overwritten in place
+/// instead of being copied, with the same results.
+pub fn stats_float_in_place(
+    data: &mut [f32],
+    nx: usize,
+    ny: usize,
+    option: u32,
+    cached: Option<ImStats>,
+    depth: Depth,
+    threads: usize,
+) -> Option<ImStats> {
+    let (mut st, range) = stats_first_pass(data, nx, ny, option, cached, depth)?;
+    let data = &mut data[..nx * ny];
+    let ngood = usize::try_from(st.ngoodpix).ok()?.min(data.len());
+    if wants_median(option) && st.total != st.ngoodpix {
+        let mut k = 0usize;
+        for i in 0..data.len() {
+            let v = data[i];
+            if v != 0.0 && !v.is_nan() && k < ngood {
+                data[k] = v;
+                k += 1;
+            }
+        }
+        data[k..ngood].fill(0.0);
+    }
+    let good = if wants_median(option) && st.total == st.ngoodpix { data } else { &mut data[..ngood] };
+    stats_robust(&mut st, good, range, option, threads);
+    if wants_ikss(&st, option) {
+        let nv = st.norm_value;
+        let (loc, scale) = robust::ikss_lite_in_place(good, (st.median / nv) as f32, (st.mad / nv) as f32, threads)?;
+        st.location = loc * nv;
+        st.scale = scale * nv;
+    }
+    Some(st)
+}
+
+fn wants_ikss(st: &ImStats, option: u32) -> bool {
+    option & STATS_IKSS != 0 && (is_null(st.location) || is_null(st.scale))
+}
+
+/// The statistics computed on the whole plane: extremes, mean, sigma and noise. `None` when
+/// the engine returns NULL; the extremes are returned when they were computed here.
+fn stats_first_pass(
+    data: &[f32],
+    nx: usize,
+    ny: usize,
+    option: u32,
+    cached: Option<ImStats>,
+    depth: Depth,
+) -> Option<(ImStats, Option<(f32, f32)>)> {
     let mut st = cached.unwrap_or_default();
     let total = nx.checked_mul(ny)?;
     st.total = total as i64;
@@ -577,13 +694,25 @@ pub fn stats_float(
         };
     }
     let nv = st.norm_value;
-    if option & (STATS_MINMAX | STATS_BASIC) != 0 && (is_null(st.min) || is_null(st.max)) {
-        let (mn, mx) = minmax_f32(data);
+    let want_minmax = option & (STATS_MINMAX | STATS_BASIC) != 0 && (is_null(st.min) || is_null(st.max));
+    let want_sigmean =
+        option & (STATS_SIGMEAN | STATS_BASIC) != 0 && (st.ngoodpix <= 0 || is_null(st.mean) || is_null(st.sigma) || is_null(st.bgnoise));
+    // The extremes and the sums share one pass over the samples when both are needed.
+    let mut range: Option<(f32, f32)> = None;
+    let mut sums: Option<(usize, f64, f64)> = None;
+    if want_minmax && want_sigmean {
+        let (mm, ms) = minmax_mean_sigma_f32(data);
+        range = Some(mm);
+        sums = Some(ms);
+    } else if want_minmax {
+        range = Some(minmax_f32(data));
+    }
+    if let Some((mn, mx)) = range {
         st.min = f64::from(mn) * nv;
         st.max = f64::from(mx) * nv;
     }
-    if option & (STATS_SIGMEAN | STATS_BASIC) != 0 && (st.ngoodpix <= 0 || is_null(st.mean) || is_null(st.sigma) || is_null(st.bgnoise)) {
-        let (ngood, mean, sigma) = fn_mean_sigma_f32(data);
+    if want_sigmean {
+        let (ngood, mean, sigma) = sums.unwrap_or_else(|| fn_mean_sigma_f32(data));
         st.ngoodpix = ngood as i64;
         st.mean = mean * nv;
         st.sigma = sigma * nv;
@@ -592,31 +721,29 @@ pub fn stats_float(
     if st.ngoodpix == 0 {
         return None;
     }
-    let compute_median = wants_median(option);
-    let ngood = usize::try_from(st.ngoodpix).ok()?;
-    let mut good: Vec<f32> = if compute_median && st.total != st.ngoodpix { nonnull_f32(data, ngood) } else { data.to_vec() };
-    if !compute_median {
-        good.truncate(ngood.min(good.len()));
-    }
-    if compute_median && is_null(st.median) {
-        st.median = robust::histogram_median_f32(&good) * nv;
+    Some((st, range))
+}
+
+/// The statistics computed on the non-null samples, before IKSS.
+fn stats_robust(st: &mut ImStats, good: &[f32], range: Option<(f32, f32)>, option: u32, threads: usize) {
+    let nv = st.norm_value;
+    if wants_median(option) && is_null(st.median) {
+        // Without zeros nor NaN the extremes found above are those the median histogram needs.
+        st.median = match range {
+            Some((mn, mx)) if st.total == st.ngoodpix => robust::histogram_median_f32_in(good, mn, mx),
+            _ => robust::histogram_median_f32(good),
+        } * nv;
     }
     if option & STATS_AVGDEV != 0 && is_null(st.avg_dev) {
-        st.avg_dev = absdev_m_f32(&good, st.median / nv) * nv;
+        st.avg_dev = absdev_m_f32(good, st.median / nv) * nv;
     }
     if option & (STATS_MAD | STATS_BWMV | STATS_IKSS) != 0 && is_null(st.mad) {
-        st.mad = robust::mad_f32(&good, st.median / nv) * nv;
+        st.mad = robust::mad_f32(good, st.median / nv) * nv;
     }
     if option & STATS_BWMV != 0 && is_null(st.sqrtbwmv) {
-        let bwmv = robust::bwmv_f32_threads(&good, (st.mad / nv) as f32, (st.median / nv) as f32, threads);
+        let bwmv = robust::bwmv_f32_threads(good, (st.mad / nv) as f32, (st.median / nv) as f32, threads);
         st.sqrtbwmv = bwmv.sqrt() * nv;
     }
-    if option & STATS_IKSS != 0 && (is_null(st.location) || is_null(st.scale)) {
-        let (loc, scale) = robust::ikss_lite_threads(&mut good, (st.median / nv) as f32, (st.mad / nv) as f32, threads)?;
-        st.location = loc * nv;
-        st.scale = scale * nv;
-    }
-    Some(st)
 }
 
 /// `statistics_internal_ushort` on WORD samples (see [`stats_float`]). Values stay in ADU;

@@ -41,6 +41,23 @@ pub mod hips;
 pub mod models;
 pub mod update;
 
+/// The host of the star catalogues the solvers download, and how long the check at startup waits.
+pub const CATALOGUE_HOST: &str = "tapvizier.cds.unistra.fr";
+pub const CATALOGUE_PING_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// Whether `host` accepts a connection on `port` within `timeout`: nothing is sent, and a slow name
+/// lookup counts in the time.
+pub fn reachable(host: &str, port: u16, timeout: Duration) -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let (tx, rx) = std::sync::mpsc::channel();
+    let host = host.to_string();
+    let worker = std::thread::Builder::new().name("astrot-ping".into()).spawn(move || {
+        let address = (host.as_str(), port).to_socket_addrs().ok().and_then(|mut all| all.next());
+        let _ = tx.send(address.is_some_and(|a| TcpStream::connect_timeout(&a, timeout).is_ok()));
+    });
+    worker.is_ok() && rx.recv_timeout(timeout).unwrap_or(false)
+}
+
 /// The TAP endpoints of the reference.
 pub mod server {
     /// `VIZIER_TAP_QUERY` of `remote_catalogues.h`.
@@ -479,6 +496,16 @@ pub fn to_csv(t: &Table, rows: &[Row]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_host_answers_or_the_time_runs_out() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(reachable("127.0.0.1", port, Duration::from_secs(2)));
+        drop(listener);
+        assert!(!reachable("127.0.0.1", port, Duration::from_millis(500)));
+        assert!(!reachable("name that cannot resolve", 80, Duration::from_millis(500)));
+    }
+
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;

@@ -247,6 +247,7 @@ dependencies = [
 name = "astrot-demosaic"
 version = "1.0.0"
 dependencies = [
+ "rayon",
  "safe_arch",
 ]
 
@@ -313,6 +314,7 @@ dependencies = [
  "astrot-core",
  "astrot-fits",
  "astrot-xisf",
+ "chrono",
  "flate2",
  "jpeg-encoder",
  "jxl-encoder",
@@ -364,6 +366,7 @@ dependencies = [
  "astrot-fits",
  "astrot-io",
  "astrot-stats",
+ "rayon",
 ]
 
 [[package]]
@@ -382,6 +385,7 @@ name = "astrot-stats"
 version = "1.0.0"
 dependencies = [
  "libm",
+ "rayon",
  "serde",
 ]
 

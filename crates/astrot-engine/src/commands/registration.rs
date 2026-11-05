@@ -669,8 +669,22 @@ pub(super) struct Frame {
     pub was_ushort: bool,
 }
 
+/// [`read_frame`] for a frame that is only searched for stars and warped: when the image already
+/// holds the samples in the engine's order, the planes stay empty instead of being a second copy.
+fn read_frame_once(path: &std::path::Path) -> Result<Frame> {
+    let src = astrot_io::load_plan(path)?;
+    let floats = src.meta.plan_float || !matches!(src.meta.source_format, Some(SampleFormat::U8 | SampleFormat::U16 | SampleFormat::I16));
+    if floats && !src.meta.display_top_down {
+        return Ok(Frame { img: src, planes: Vec::new(), was_ushort: false });
+    }
+    frame_of(src)
+}
+
 pub(super) fn read_frame(path: &std::path::Path) -> Result<Frame> {
-    let src = astrot_io::load(path)?;
+    frame_of(astrot_io::load_plan(path)?)
+}
+
+fn frame_of(src: Image) -> Result<Frame> {
     let cn = src.channels();
     let mut planes = Vec::with_capacity(cn);
     let mut was_ushort = false;
@@ -695,13 +709,25 @@ pub(super) fn read_frame(path: &std::path::Path) -> Result<Frame> {
 
 /// The output image: `planes` (the engine order) with the metadata of `like`.
 pub(super) fn image_from_planes(like: &Image, planes: &[Vec<f32>], w: usize, h: usize) -> Result<Image> {
+    // `set_plan_plane` of every plane, written straight into the planar buffer: rows put back in
+    // AstroT's order, a plane of the wrong size left at zero.
     let cn = planes.len();
-    let mut out = Image::from_planar(w, h, cn, vec![0f32; w * h * cn])?;
+    let n = w * h;
+    let mut data = Vec::with_capacity(n * cn);
+    for p in planes {
+        if p.len() != n || w == 0 {
+            data.resize(data.len() + n, 0.0);
+        } else if like.meta.display_top_down {
+            for row in p.chunks_exact(w).rev() {
+                data.extend_from_slice(row);
+            }
+        } else {
+            data.extend_from_slice(p);
+        }
+    }
+    let mut out = Image::from_planar(w, h, cn, data)?;
     out.meta = like.meta.clone();
     out.meta.plan_float = true;
-    for (c, p) in planes.iter().enumerate() {
-        cfa::set_plan_plane(&mut out, c, &Samples::Floats(p.clone()));
-    }
     Ok(out)
 }
 
@@ -731,7 +757,7 @@ pub(super) fn star_list_path(e: &Engine, seq: &Sequence, i: usize) -> Option<Pat
     Some(e.cwd.join("cache").join(format!("{stem}.lst")))
 }
 
-fn store_stats(seq: &mut Sequence, layer: usize, i: usize, st: Option<SeqStats>) {
+pub(super) fn store_stats(seq: &mut Sequence, layer: usize, i: usize, st: Option<SeqStats>) {
     let Some(st) = st else { return };
     let n = seq.number.max(0) as usize;
     if seq.stats.len() <= layer {
@@ -802,6 +828,49 @@ fn detect_and_store(
     };
     store_stats(seq, layer, i, st);
     Ok(det.stars)
+}
+
+/// One frame of the parallel registration: its log, the statistics its star detection
+/// computed, its registration data and what became of it.
+struct RegFrame {
+    messages: Vec<String>,
+    stats: Option<SeqStats>,
+    reg: RegParam,
+    outcome: RegOutcome,
+}
+
+/// What the registration made of one frame.
+enum RegOutcome {
+    Failed,
+    Drizzle,
+    Written(ImgParam, RegParam),
+}
+
+/// [`frame_stars`] for a parallel worker: the sequence is only read, and the statistics of a
+/// fresh detection are returned for the caller to store in order.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn frame_stars_pure(
+    e: &Engine,
+    seq: &Sequence,
+    i: usize,
+    img: &Image,
+    layer: usize,
+    max_stars: usize,
+    save: bool,
+    stats_norm: Option<f64>,
+    messages: &mut Vec<String>,
+) -> Result<(Vec<PsfStar>, Option<SeqStats>)> {
+    if let Some(stars) = cached_stars(e, seq, i, layer, max_stars, messages) {
+        return Ok((stars, None));
+    }
+    let cache = star_list_path(e, seq, i);
+    let det = crate::commands::stars::detect_frame(e, img, layer, max_stars, if save { cache.as_deref() } else { None })?;
+    messages.extend(det.messages);
+    let st = match (det.stats, stats_norm) {
+        (Some(st), Some(n)) => Some(scaled_stats(st, n)),
+        (st, _) => st,
+    };
+    Ok((det.stars, st))
 }
 
 /// `findstar_image_worker`: the cached star list of frame `i` when it is valid, a fresh
@@ -913,7 +982,33 @@ fn register_form_words(dict: &serde_json::Map<String, Value>) -> Result<Vec<Stri
     Ok(words)
 }
 
+/// `apply_reg_compute_mem_consumption`: the memory one frame of the registration needs, in MB.
+pub(super) fn registration_memory_mb(seq: &Sequence, dst_w: usize, dst_h: usize, scale: f64, clamp: bool, undistort: bool) -> u64 {
+    use astrot_seq::parallel::image_mb;
+    let layers = seq.nb_layers.max(1) as usize;
+    let is_float = seq.bitpix == -32;
+    let bytes = if is_float { 4 } else { 2 };
+    let orig = image_mb(seq.rx, seq.ry, layers, bytes);
+    let scaled = image_mb(dst_w, dst_h, layers, bytes);
+    let mut required = orig + scaled;
+    if undistort {
+        required += 2 * image_mb(dst_w, dst_h, 1, 4);
+    }
+    if layers == 3 {
+        if scale < 1.0 {
+            required = required + orig - scaled;
+        } else if scale > std::f64::consts::SQRT_2 {
+            required = (required + scaled).saturating_sub(2 * orig);
+        }
+    }
+    if clamp {
+        required = (required as f64 + (1.0 + if is_float { 0.25 } else { 0.5 }) * scaled as f64) as u64;
+    }
+    required
+}
+
 fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
+    let t_start = std::time::Instant::now();
     let p: RegisterParams = if let Some(w) = v.get("words").and_then(|w| w.as_array()) {
         RegisterParams { words: w.iter().filter_map(|x| x.as_str().map(str::to_string)).collect() }
     } else if let Some(dict) = v.as_object() {
@@ -967,6 +1062,11 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if clamp {
         messages.push("Interpolation clamping active".into());
     }
+    astrot_core::live::flush(&mut messages);
+    if clamp {
+        astrot_core::live::progress("Interpolation clamping active\n", 0.0);
+    }
+    astrot_core::live::progress_fraction(0.0);
     let layer = o.layer;
     let force16 = e.save_format == SampleFormat::U16;
     let n = seq.number.max(0) as usize;
@@ -996,11 +1096,16 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
     } else {
         let ref_path = seq.image_path(reference).ok_or_else(|| Error::param("register", "Could not load reference image"))?;
         // the prepare hook reads the reference without force_float
-        ref_native = astrot_io::load(&ref_path)?;
+        ref_native = astrot_io::load_plan(&ref_path)?;
         ref_wcs = None;
+        if let Some(file) = ref_path.file_name() {
+            astrot_core::live::reading_fits(&file.to_string_lossy(), ref_native.channels(), ref_native.width(), ref_native.height(), 32);
+        }
         messages.push("Reference Image:".into());
+        astrot_core::live::flush(&mut messages);
         refstars = frame_stars(e, &mut seq, reference, &ref_native, layer, o.max_stars, !o.no_starlist, None, &mut messages)?;
     }
+    astrot_core::live::flush(&mut messages);
     let (rw, rh) = (ref_native.width(), ref_native.height());
     let ref_msg_layer = o.layer;
     messages.push(format!("Found {} stars in reference, channel #{ref_msg_layer}", refstars.len()));
@@ -1066,11 +1171,13 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if seq.bitpix != -32 {
         b = (f64::from(b) / 65535.0) as f32;
     }
-    messages.push(format!("FWHMx:{fx:12.2} px"));
-    messages.push(format!("FWHMy:{fy:12.2} px"));
+    // `fwhm_to_arcsec_if_needed`: the unit of the reference stars when the header gives the scale.
+    let known = |key: &str| ref_native.meta.get_f64(key).is_some_and(|v| v > 0.0);
+    let units = if ["FOCALLEN", "XPIXSZ", "YPIXSZ", "XBINNING", "YBINNING"].iter().all(|k| known(k)) { "\"" } else { "px" };
+    messages.push(format!("FWHMx:{fx:12.2} {units}"));
+    messages.push(format!("FWHMy:{fy:12.2} {units}"));
     regdata[reference] =
         RegParam { roundness: fy / fx, fwhm: fx, weighted_fwhm: fx, background_lvl: b, number_of_stars: fitted as i32, ..zero_reg() };
-    messages.push("Global star registration: processing...".into());
 
     // previous outputs with this prefix are removed (remove_prefixed_sequence_files)
     let ext = super::seqproc::fits_ext(e);
@@ -1090,17 +1197,51 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
         Interp::Cv(i) => i,
         Interp::None => Interpolation::Nearest,
     };
-    for &i in &indices {
+    // generic_sequence_worker: every frame is read, matched, transformed and saved by parallel
+    // workers; the sequence, its statistics and the registration data are updated in order.
+    let workers = astrot_seq::parallel::parallel_images(
+        registration_memory_mb(&seq, dst_w, dst_h, o.scale, clamp, disto_setup.is_some()),
+        indices.len(),
+    );
+    messages.push(format!("Global star registration: with the current memory and thread limits, up to {workers} thread(s) can be used"));
+    messages.push("Global star registration: processing...".into());
+    astrot_core::live::flush(&mut messages);
+    let progress = astrot_seq::parallel::Progress::new("Global star registration", indices.len());
+    let e_shared: &Engine = &*e;
+    let seq_shared: &Sequence = &seq;
+    let regdata_shared: &[RegParam] = &regdata;
+    let frames = astrot_seq::parallel::map_ordered(&indices, workers, |&i| -> Result<RegFrame> {
+        let e = e_shared;
+        let seq = seq_shared;
+        let mut messages: Vec<String> = Vec::new();
+        let mut reg = regdata_shared[i];
+        let mut stats: Option<SeqStats> = None;
         let filenum = seq.imgparam[i].filenum;
         let path =
             seq.image_path(i).ok_or_else(|| Error::param("register", format!("image {} of sequence {} not found", i + 1, seq.name)))?;
-        let fr = read_frame(&path)?;
+        let warped_only = i != reference && !extref_active && disto_setup.is_none() && matches!(o.interp, Interp::Cv(_));
+        let mut fr = if warped_only { read_frame_once(&path)? } else { read_frame(&path)? };
+        if let Some(file) = path.file_name() {
+            astrot_core::live::reading_fits(&file.to_string_lossy(), fr.img.channels(), fr.img.width(), fr.img.height(), 32);
+        }
         let (w, fh) = (fr.img.width(), fr.img.height());
         let ushort_out = force16 && fr.was_ushort;
         // star_align_image_hook: `if (in_index != reference_image || regargs->use_external_ref)`
+        let mut samples: Option<Vec<f32>> = None;
         let result: std::result::Result<Image, ()> = if i != reference || extref_active {
             let norm = if fr.was_ushort && !force16 { Some(if seq.bitpix == 8 { 255.0 } else { 65535.0 }) } else { None };
-            let mut stars = frame_stars(e, &mut seq, i, &fr.img, layer, o.max_stars, !o.no_starlist, norm, &mut messages)?;
+            let mut stars = {
+                let (found, st) = frame_stars_pure(e, seq, i, &fr.img, layer, o.max_stars, !o.no_starlist, norm, &mut messages)?;
+                stats = st;
+                astrot_core::live::flush(&mut messages);
+                // Only the header of the frame is needed from here on: its samples are released.
+                let shell = fr.img.with_data(1, 1, fr.img.channels(), vec![0.0; fr.img.channels()])?;
+                let whole = std::mem::replace(&mut fr.img, shell);
+                if fr.planes.is_empty() {
+                    samples = Some(whole.into_data());
+                }
+                found
+            };
             // disto_correct_stars of global.c:350 (current image stars)
             if let Some(ds) = &disto_setup {
                 let d: Option<&DistoData> = match (&ds.map, &ds.per_frame) {
@@ -1133,8 +1274,9 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
                         let (fx, fy, b) = fwhm_stats(&stars);
                         let roundness = fy / fx;
                         messages.extend(alignment_report(&h.h, h.pair_matched, h.inliers, filenum, fx, roundness));
+                        astrot_core::live::flush(&mut messages);
                         let wf = (f64::from(2.0 * fx) * (fitted as f64 - f64::from(h.inliers)) / fitted as f64 + f64::from(fx)) as f32;
-                        regdata[i] = RegParam {
+                        reg = RegParam {
                             roundness,
                             fwhm: fx,
                             weighted_fwhm: wf,
@@ -1143,6 +1285,8 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
                             h: h.h,
                             ..zero_reg()
                         };
+                        let mut return_image: Option<Image> = None;
+                        let cn = fr.img.channels();
                         let planes = match o.interp {
                             Interp::Cv(_) => {
                                 // apply_reg_image_hook: H = Htransf.inv() * Himg with Htransf = I
@@ -1159,22 +1303,49 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
                                     Some(d) if d.dtype != DistoType::None => {
                                         transform_planes_disto(&fr.planes, w, fh, dst_w, dst_h, &hh, o.scale, interp, clamp, d)
                                     }
-                                    _ => transform_planes(&fr.planes, w, fh, dst_w, dst_h, &hh, o.scale, interp, clamp),
+                                    _ => {
+                                        let top_down = fr.img.meta.display_top_down;
+                                        let planar = match samples.take() {
+                                            Some(data) => astrot_register::global::transform_buffer_to_planar(
+                                                data, cn, w, fh, dst_w, dst_h, &hh, o.scale, interp, clamp, top_down,
+                                            ),
+                                            None => astrot_register::global::transform_to_planar(
+                                                std::mem::take(&mut fr.planes),
+                                                w,
+                                                fh,
+                                                dst_w,
+                                                dst_h,
+                                                &hh,
+                                                o.scale,
+                                                interp,
+                                                clamp,
+                                                top_down,
+                                            ),
+                                        };
+                                        let mut out = Image::from_planar(dst_w, dst_h, cn, planar)?;
+                                        out.meta = fr.img.meta.clone();
+                                        out.meta.plan_float = true;
+                                        return_image = Some(out);
+                                        Vec::new()
+                                    }
                                 }
                             }
                             Interp::None => shift_planes(&fr.planes, w, fh, &h.h),
                         };
-                        Ok(image_from_planes(
-                            &fr.img,
-                            &planes,
-                            if o.interp == Interp::None { w } else { dst_w },
-                            if o.interp == Interp::None { fh } else { dst_h },
-                        )?)
+                        match return_image.take() {
+                            Some(out) => Ok(out),
+                            None => Ok(image_from_planes(
+                                &fr.img,
+                                &planes,
+                                if o.interp == Interp::None { w } else { dst_w },
+                                if o.interp == Interp::None { fh } else { dst_h },
+                            )?),
+                        }
                     }
                 }
             }
         } else {
-            regdata[i].h = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+            reg.h = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
             // global.c:401-402: with distortion (or scaling) the reference itself is resampled
             if o.scale != 1.0 || disto_setup.is_some() {
                 let eye = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
@@ -1194,22 +1365,18 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 Ok(image_from_planes(&fr.img, &fr.planes, w, fh)?)
             }
         };
-        match result {
-            Err(()) => {
-                seq.imgparam[i].incl = false;
-                failed += 1;
-            }
+        let outcome = match result {
+            Err(()) => RegOutcome::Failed,
             Ok(out) if o.drizzle && !o.two_pass => {
                 // -drizzle: registration data only here; the drizzle accumulate below rebuilds
                 // the outputs (drizztmp weights + debayered r_ frames) via seqapplyreg.
                 let _ = out;
-                seq.imgparam[i].incl = true;
+                RegOutcome::Drizzle
             }
             Ok(mut out) => {
-                seq.imgparam[i].incl = true;
-                let mut r = regdata[i];
+                let mut r = reg;
                 // WCS propagation (AST-001): update CRPIX and CD for the homography applied.
-                let hh = &regdata[i].h;
+                let hh = &reg.h;
                 // applyreg save: `if (has_wcs(fit) || (seq->ext_ref && regargs->wcsref))`; when the
                 // external reference is plate-solved its solution is the base of every output.
                 // 1.5: the output WCS is the merged reference astrometry whenever it exists
@@ -1251,15 +1418,40 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
                     r.fwhm *= o.scale as f32;
                     r.weighted_fwhm *= o.scale as f32;
                 }
-                let name = super::seqproc::prefixed_name(&seq, &o.prefix, filenum, &ext);
+                let name = super::seqproc::prefixed_name(seq, &o.prefix, filenum, &ext);
                 write_frame(&e.cwd.join(&name), &out, ushort_out)?;
-                out_img.push(ImgParam { filenum, incl: true, rx: out.width() as i32, ry: out.height() as i32 });
+                astrot_core::live::saving_fits(&name, out.channels(), out.width(), out.height(), if ushort_out { 16 } else { 32 });
+                RegOutcome::Written(ImgParam { filenum, incl: true, rx: out.width() as i32, ry: out.height() as i32 }, r)
+            }
+        };
+        astrot_core::live::flush(&mut messages);
+        progress
+            .image_done(i, &seq.image_path(i).and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default());
+        Ok(RegFrame { messages, stats, reg, outcome })
+    });
+    for (k, frame) in frames.into_iter().enumerate() {
+        let frame = frame?;
+        let i = indices[k];
+        messages.extend(frame.messages);
+        store_stats(&mut seq, layer, i, frame.stats);
+        regdata[i] = frame.reg;
+        match frame.outcome {
+            RegOutcome::Failed => {
+                seq.imgparam[i].incl = false;
+                failed += 1;
+            }
+            RegOutcome::Drizzle => seq.imgparam[i].incl = true,
+            RegOutcome::Written(img, r) => {
+                seq.imgparam[i].incl = true;
+                out_img.push(img);
                 out_reg.push(r);
             }
         }
     }
     seq.fix_selnum();
     seq.regparam[layer] = Some(regdata);
+    astrot_core::live::flush(&mut messages);
+    astrot_core::live::sequence_done(t_start, failed, indices.len());
     let new_total = indices.len() - failed;
     if new_total <= 1 {
         messages.push("No image was registered to the reference".into());
@@ -1476,58 +1668,71 @@ fn compute_transform(
     };
     let nb_ref = ref_stars.len();
     let mut nb_aligned = 0usize;
-    for i in 0..n {
-        if !included[i] {
-            continue;
+    // `#pragma omp parallel for`: every frame on its own, the results kept in the order of the frames.
+    let chosen: Vec<usize> = (0..n).filter(|&i| included[i]).collect();
+    let seq_shared: &Sequence = seq;
+    let computed: Vec<(Option<RegParam>, Vec<String>)> =
+        astrot_seq::parallel::map_ordered(&chosen, astrot_seq::parallel::max_threads().min(chosen.len()).max(1), |&i| {
+            let mut log = Vec::new();
+            let frame_corrected: Vec<PsfStar> = match disto_setup {
+                Some(ds) => {
+                    let d: Option<&DistoData> = match (&ds.map, &ds.per_frame) {
+                        (Some(m), _) => Some(m),
+                        (None, Some(pf)) => pf.get(i).and_then(|x| x.as_ref()),
+                        _ => None,
+                    };
+                    match d {
+                        Some(d) => correct_star_list(fr.stars[i].as_ref().unwrap_or(&empty), d),
+                        None => fr.stars[i].clone().unwrap_or_default(),
+                    }
+                }
+                None => Vec::new(),
+            };
+            let stars: &[PsfStar] = if disto_setup.is_some() { &frame_corrected } else { fr.stars[i].as_ref().unwrap_or(&empty) };
+            let h = if i == reference && ref_stars_override.is_none() {
+                EYE
+            } else {
+                let filenum = seq_shared.imgparam[i].filenum;
+                match star_match_and_checks(ref_stars, stars, ttype, min_pairs, filenum) {
+                    MatchOutcome::Failed(m) => {
+                        log.push(m);
+                        return (None, log);
+                    }
+                    MatchOutcome::Matched { h, warning } => {
+                        if let Some(wm) = warning {
+                            log.push(wm);
+                        }
+                        if verbose {
+                            log.extend(alignment_report(&h.h, h.pair_matched, h.inliers, filenum, fr.fwhm[i], fr.roundness[i]));
+                        }
+                        h.h
+                    }
+                }
+            };
+            let f = fr.fwhm[i];
+            let reg = RegParam {
+                roundness: fr.roundness[i],
+                fwhm: f,
+                weighted_fwhm: (f64::from(2.0 * f) * (nb_ref as f64 - stars.len() as f64) / nb_ref as f64 + f64::from(f)) as f32,
+                background_lvl: fr.b[i],
+                number_of_stars: stars.len() as i32,
+                h,
+                ..zero_reg()
+            };
+            (Some(reg), log)
+        });
+    for (&i, (reg, mut log)) in chosen.iter().zip(computed) {
+        messages.append(&mut log);
+        match reg {
+            Some(r) => {
+                regdata[i] = r;
+                nb_aligned += 1;
+            }
+            None => {
+                *failed += 1;
+                included[i] = false;
+            }
         }
-        let frame_corrected: Vec<PsfStar> = match disto_setup {
-            Some(ds) => {
-                let d: Option<&DistoData> = match (&ds.map, &ds.per_frame) {
-                    (Some(m), _) => Some(m),
-                    (None, Some(pf)) => pf.get(i).and_then(|x| x.as_ref()),
-                    _ => None,
-                };
-                match d {
-                    Some(d) => correct_star_list(fr.stars[i].as_ref().unwrap_or(&empty), d),
-                    None => fr.stars[i].clone().unwrap_or_default(),
-                }
-            }
-            None => Vec::new(),
-        };
-        let stars: &[PsfStar] = if disto_setup.is_some() { &frame_corrected } else { fr.stars[i].as_ref().unwrap_or(&empty) };
-        let h = if i == reference && ref_stars_override.is_none() {
-            EYE
-        } else {
-            let filenum = seq.imgparam[i].filenum;
-            match star_match_and_checks(ref_stars, stars, ttype, min_pairs, filenum) {
-                MatchOutcome::Failed(m) => {
-                    messages.push(m);
-                    *failed += 1;
-                    included[i] = false;
-                    continue;
-                }
-                MatchOutcome::Matched { h, warning } => {
-                    if let Some(wm) = warning {
-                        messages.push(wm);
-                    }
-                    if verbose {
-                        messages.extend(alignment_report(&h.h, h.pair_matched, h.inliers, filenum, fr.fwhm[i], fr.roundness[i]));
-                    }
-                    h.h
-                }
-            }
-        };
-        nb_aligned += 1;
-        let f = fr.fwhm[i];
-        regdata[i] = RegParam {
-            roundness: fr.roundness[i],
-            fwhm: f,
-            weighted_fwhm: (f64::from(2.0 * f) * (nb_ref as f64 - stars.len() as f64) / nb_ref as f64 + f64::from(f)) as f32,
-            background_lvl: fr.b[i],
-            number_of_stars: stars.len() as i32,
-            h,
-            ..zero_reg()
-        };
     }
     seq.regparam[layer] = Some(regdata);
     nb_aligned
@@ -1629,20 +1834,40 @@ fn register_two_pass(
     };
     // 1. finding stars (apply_findstar_to_sequence, native reads)
     let mut fr = TwoPassFrames { stars: vec![None; n], fwhm: vec![0.0; n], roundness: vec![0.0; n], b: vec![0.0; n] };
-    for i in 0..n {
-        if o.selected && !seq.imgparam[i].incl {
-            continue;
-        }
-        let stars = match cached_stars(e, &seq, i, layer, o.max_stars, &mut messages) {
-            Some(s) => s,
-            None => {
-                let path = seq
-                    .image_path(i)
-                    .ok_or_else(|| Error::param("register", format!("image {} of sequence {} not found", i + 1, seq.name)))?;
-                let img = astrot_io::load(&path)?;
-                detect_and_store(e, &mut seq, i, &img, layer, o.max_stars, !o.no_starlist, None, &mut messages)?
+    let chosen: Vec<usize> = (0..n).filter(|&i| !o.selected || seq.imgparam[i].incl).collect();
+    let workers = astrot_seq::parallel::parallel_images(
+        2 * astrot_seq::parallel::image_mb(seq.rx, seq.ry, seq.nb_layers.max(1) as usize, 4),
+        chosen.len(),
+    );
+    let found = {
+        let (e_shared, seq_shared): (&Engine, &Sequence) = (&*e, &seq);
+        astrot_seq::parallel::map_ordered(&chosen, workers, |&i| -> Result<(Vec<PsfStar>, Option<SeqStats>, Vec<String>)> {
+            let mut log = Vec::new();
+            if let Some(stars) = cached_stars(e_shared, seq_shared, i, layer, o.max_stars, &mut log) {
+                astrot_core::live::flush(&mut log);
+                return Ok((stars, None, log));
             }
-        };
+            let path = seq_shared
+                .image_path(i)
+                .ok_or_else(|| Error::param("register", format!("image {} of sequence {} not found", i + 1, seq_shared.name)))?;
+            let img = astrot_io::load_plan(&path)?;
+            let cache = star_list_path(e_shared, seq_shared, i);
+            let det = crate::commands::stars::detect_frame(
+                e_shared,
+                &img,
+                layer,
+                o.max_stars,
+                if o.no_starlist { None } else { cache.as_deref() },
+            )?;
+            log.extend(det.messages);
+            astrot_core::live::flush(&mut log);
+            Ok((det.stars, det.stats, log))
+        })
+    };
+    for (&i, frame) in chosen.iter().zip(found) {
+        let (stars, stats, mut log) = frame?;
+        messages.append(&mut log);
+        store_stats(&mut seq, layer, i, stats);
         fr.stars[i] = Some(stars);
     }
 
@@ -2091,6 +2316,8 @@ mod tests {
                 first_meta = Some(image.meta.clone());
                 first_data = Some(d.clone());
             }
+            // a float frame holds normalised values: 40000 ADU without DATAMAX would be read as they are
+            image.map_inplace(|v| v / 65535.0);
             astrot_io::save(dir.join(format!("s_{:05}.fit", k + 1)), &image, &astrot_io::SaveOptions::default()).unwrap();
         }
         let mut e = crate::Engine::new();
@@ -2474,7 +2701,9 @@ mod tests {
             d
         };
         for (k, &(dx, dy)) in [(0.0f64, 0.0f64), (2.0, 1.0), (-1.0, 2.0), (1.0, -1.0)].iter().enumerate() {
-            let image = astrot_core::Image::from_planar(w, h, 1, frame(dx, dy)).unwrap();
+            let mut image = astrot_core::Image::from_planar(w, h, 1, frame(dx, dy)).unwrap();
+            // a float frame holds normalised values: 40000 ADU without DATAMAX would be read as they are
+            image.map_inplace(|v| v / 65535.0);
             astrot_io::save(dir.join(format!("stars_{:05}.fit", k + 1)), &image, &astrot_io::SaveOptions::default()).unwrap();
         }
         let mut e = crate::Engine::new();
@@ -2546,7 +2775,9 @@ mod tests {
             d
         };
         for (k, &(dx, dy)) in [(0.0f64, 0.0f64), (2.0, 1.0), (-1.0, 2.0), (1.0, -1.0)].iter().enumerate() {
-            let image = astrot_core::Image::from_planar(w, h, 1, frame(dx, dy)).unwrap();
+            let mut image = astrot_core::Image::from_planar(w, h, 1, frame(dx, dy)).unwrap();
+            // a float frame holds normalised values: 40000 ADU without DATAMAX would be read as they are
+            image.map_inplace(|v| v / 65535.0);
             astrot_io::save(dir.join(format!("stars_{:05}.fit", k + 1)), &image, &astrot_io::SaveOptions::default()).unwrap();
         }
         let mut e = crate::Engine::new();
@@ -2601,6 +2832,8 @@ mod tests {
         if waxes {
             image.meta = sip_meta(w as i64, h as i64, false);
         }
+        // a float frame holds normalised values: 40000 ADU without DATAMAX would be read as they are
+        image.map_inplace(|v| v / 65535.0);
         astrot_io::save(dir.join("ext.fit"), &image, &astrot_io::SaveOptions::default()).unwrap();
     }
 

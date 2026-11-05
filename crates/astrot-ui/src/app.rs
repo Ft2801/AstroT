@@ -332,6 +332,10 @@ pub struct AstroTApp {
     pub background_jobs: bool,
     /// The tool command running on the worker thread.
     pub(crate) job: Option<ToolJob>,
+    /// The script or the command lines running on the worker thread.
+    pub(crate) line_job: Option<crate::linejobs::LineJob>,
+    /// The last progress report of the running command: its text and fraction.
+    pub(crate) live_progress: Option<(String, f32)>,
     /// Handle that lets a worker thread wake the interface when it is done.
     pub(crate) repaint: Option<egui::Context>,
     /// The histogram of the last document a dialog drew one for (document, revision, bins).
@@ -391,6 +395,9 @@ pub struct AstroTApp {
     pub update_state: crate::updates_ui::UpdateState,
     /// The worker that reads the release feed or downloads a package, while it runs.
     pub(crate) update_rx: Option<std::sync::mpsc::Receiver<crate::updates_ui::UpdateMsg>>,
+    /// The check at startup of the catalogue server: started, and its answer while it runs.
+    pub(crate) catalogue_ping_started: bool,
+    pub(crate) catalogue_ping: Option<std::sync::mpsc::Receiver<bool>>,
     /// Whether the welcome window has been shown in this run (it is shown once).
     pub(crate) welcome_shown: bool,
     /// Whether the startup update check has been started in this run.
@@ -506,6 +513,8 @@ impl AstroTApp {
             closing: HashMap::new(),
             background_jobs: false,
             job: None,
+            line_job: None,
+            live_progress: None,
             repaint: None,
             hist_cache: None,
             tool_results: HashMap::new(),
@@ -535,6 +544,8 @@ impl AstroTApp {
             splash_enabled: true,
             update_state: crate::updates_ui::UpdateState::default(),
             update_rx: None,
+            catalogue_ping_started: false,
+            catalogue_ping: None,
             welcome_shown: false,
             update_started: false,
             startup_dialogs_enabled: true,
@@ -745,7 +756,9 @@ impl AstroTApp {
             }
         }
 
+        self.pump_live_log();
         self.pump_job(&ctx);
+        self.pump_line_job(&ctx);
         self.shortcuts(&ctx);
         self.rename_dialog(&ctx);
         self.startup_dialogs(&ctx);
@@ -1051,6 +1064,10 @@ impl AstroTApp {
                 ui.horizontal_centered(|ui| {
                     // TStar: pixel readout on the left (`m_pixelInfoLabel`, Consolas), the
                     // ResourceMonitorWidget on the right (color #999, 11 px monospace, 500 ms).
+                    if let Some((text, fraction)) = &self.live_progress {
+                        ui.add(egui::ProgressBar::new(*fraction).desired_width(320.0).text(format!("{text} {:.2}%", fraction * 100.0)));
+                        ui.separator();
+                    }
                     let info = if self.state.pixel_info.is_empty() { self.state.status.clone() } else { self.state.pixel_info.clone() };
                     ui.label(egui::RichText::new(info).font(FontId::monospace(12.0)).color(t.pixel_info_text));
                     // The update notice of the right of the status bar: the version of a release
@@ -3163,7 +3180,7 @@ impl AstroTApp {
         for p in pending {
             // While a tool runs on the worker thread the engine is lent out: what needs it waits
             // for the result, the view actions run at once.
-            if self.job.is_some() && !p.runs_during_job() {
+            if self.engine_busy() && !p.runs_during_job() {
                 self.pending.push(p);
                 continue;
             }
@@ -3187,6 +3204,10 @@ impl AstroTApp {
             }
             Pending::CloseWindow(id) => {
                 self.close_window(id);
+                Ok(())
+            }
+            Pending::ExecLine(line) if self.background_jobs => {
+                self.start_console_line(line);
                 Ok(())
             }
             Pending::ExecLine(line) => self.exec_console_line(&line),
@@ -3828,12 +3849,24 @@ impl AstroTApp {
     pub fn exec_console_line(&mut self, line: &str) -> Result<(), String> {
         self.session.log(LogLevel::Action, format!("> {line}"));
         let active = self.state.active_doc();
+        let result = self.session.exec_line(active, line);
+        self.line_outcome(line, result, None)
+    }
+
+    /// The end of a command line on the interface thread: the overlays, the log lines (also given
+    /// to `left` when asked) and the window of a new image.
+    pub(crate) fn line_outcome(
+        &mut self,
+        line: &str,
+        result: astrot_core::Result<(Option<u64>, astrot_engine::Outcome)>,
+        mut left: Option<&mut Vec<String>>,
+    ) -> Result<(), String> {
         let mut words = line.split_whitespace();
         let command = words.next().unwrap_or("");
         let is_show = command.eq_ignore_ascii_case("show");
         let is_tilt_clear =
             command.eq_ignore_ascii_case("tilt") && words.next().is_some_and(|argument| argument.eq_ignore_ascii_case("clear"));
-        match self.session.exec_line(active, line) {
+        match result {
             Ok((doc, out)) => {
                 if is_show {
                     self.annotation_doc = doc;
@@ -3842,6 +3875,9 @@ impl AstroTApp {
                     self.update_display_overlays(doc, command, is_tilt_clear, out.data.as_ref());
                 }
                 for m in out.messages {
+                    if let Some(l) = left.as_deref_mut() {
+                        l.push(m.clone());
+                    }
                     self.session.log(LogLevel::Info, m);
                 }
                 if let Some(d) = doc {
@@ -3863,6 +3899,11 @@ impl AstroTApp {
     fn run_script_file(&mut self, path: &str) -> Result<(), String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
         self.session.log(LogLevel::Action, format!("Running script: {path}"));
+        if self.background_jobs {
+            let lines = crate::linejobs::script_lines(&text).map_err(|e| e.to_string())?;
+            self.start_script(None, lines);
+            return Ok(());
+        }
         let lines = astrot_engine::parse_script(&text).map_err(|e| e.to_string())?;
         for l in lines {
             let line = l.words.iter().map(|w| if w.contains(' ') { format!("\"{w}\"") } else { w.clone() }).collect::<Vec<_>>().join(" ");

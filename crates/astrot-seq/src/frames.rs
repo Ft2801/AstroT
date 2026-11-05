@@ -186,6 +186,9 @@ impl Frame {
     pub fn read_rows_u16(&mut self, channel: usize, y0: usize, h: usize) -> Result<Vec<u16>> {
         let v = match &mut self.source {
             FrameSource::Fits(r) => {
+                if let Some(words) = r.read_rows_words(channel, y0, h)? {
+                    return Ok(words);
+                }
                 let v = r.read_rows(channel, y0, h)?;
                 let shift = if self.format == SampleFormat::I16 { 32768.0 } else { 0.0 };
                 v.into_iter().map(|x| (x + shift).clamp(0.0, 65535.0) as u16).collect()
@@ -198,7 +201,14 @@ impl Frame {
     /// Rows `y0 .. y0 + h` of `channel` as the engine `float` values.
     pub fn read_rows_f32(&mut self, channel: usize, y0: usize, h: usize) -> Result<Vec<f32>> {
         let mut v = match &mut self.source {
-            FrameSource::Fits(r) => r.read_rows(channel, y0, h)?,
+            FrameSource::Fits(r) => {
+                if matches!(self.format, SampleFormat::U16 | SampleFormat::I16)
+                    && let Some(scaled) = r.read_rows_words_scaled(channel, y0, h, INV_USHRT_MAX_SINGLE)?
+                {
+                    return Ok(scaled);
+                }
+                r.read_rows(channel, y0, h)?
+            }
             FrameSource::Ser { reader, index } => return reader.read_rows_f32(*index, channel, y0, h),
         };
         match self.format {
@@ -274,6 +284,22 @@ pub fn stats_float(
     imstats::stats_float(data, width, height, option, cached, depth, 1)
 }
 
+/// [`stats_float`] of a plane no longer needed: the samples are reordered in place.
+fn stats_of_plane(data: &mut [f32], width: usize, height: usize, norm_value: f64, level: StatsLevel) -> Option<SeqStats> {
+    let depth = if norm_value == 1.0 {
+        imstats::Depth::Float
+    } else if norm_value == 255.0 {
+        imstats::Depth::Byte
+    } else {
+        imstats::Depth::Ushort
+    };
+    let option = match level {
+        StatsLevel::LiteNorm => imstats::STATS_LITENORM,
+        StatsLevel::Norm => imstats::STATS_NORM,
+    };
+    imstats::stats_float_in_place(data, width, height, option, None, depth, 1)
+}
+
 /// the engine `normValue` for a file sample format.
 pub fn norm_value(f: SampleFormat) -> f64 {
     match f {
@@ -297,20 +323,30 @@ pub fn frame_stats(seq: &Sequence, i: usize, level: StatsLevel) -> Result<(Vec<S
         return Err(Error::format("sequence", "It looks like your sequence contains a mix of monochrome and RGB images"));
     }
     let (w, h) = (frame.width(), frame.height());
+    let nv = norm_value(frame.format());
+    // `compute_all_channels_statistics_seqimage` reads the frame with `force_float`, then computes
+    // the channels still missing in parallel. The first `statistics()` call without data failed,
+    // which resets the cached values (`stats_set_default_values`): everything is recomputed, the
+    // median included (a median cached at `%g` precision would otherwise change the MAD).
+    let mut planes: Vec<Option<Vec<f32>>> = Vec::with_capacity(layers);
+    for (l, c) in cached.iter().enumerate() {
+        planes.push(if c.is_some_and(|s| stats_complete(&s, level)) { None } else { Some(frame.read_rows_f32(l, 0, h)?) });
+    }
+    drop(frame);
+    if let Some(file) = seq.image_path(i).and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())) {
+        astrot_core::live::reading_fits(&file, layers, w, h, 32);
+    }
+    use rayon::prelude::*;
+    let computed: Vec<Option<SeqStats>> =
+        planes.par_iter_mut().map(|d| d.as_mut().and_then(|d| stats_of_plane(d, w, h, nv, level))).collect();
     let mut out = Vec::with_capacity(layers);
-    for (l, c) in cached.into_iter().enumerate() {
-        if let Some(s) = c.filter(|s| stats_complete(s, level)) {
-            out.push(s);
-            continue;
+    for (l, (c, (d, st))) in cached.into_iter().zip(planes.iter().zip(computed)).enumerate() {
+        match (d, c) {
+            (None, Some(s)) => out.push(s),
+            _ => out.push(
+                st.ok_or_else(|| Error::format("statistics", format!("statistics cannot be computed for image {} layer {l}", i + 1)))?,
+            ),
         }
-        // `compute_all_channels_statistics_seqimage` reads the frame with `force_float`. The
-        // first `statistics()` call without data failed, which resets the cached values
-        // (`stats_set_default_values`): everything is recomputed, the median included (a median
-        // cached at `%g` precision would otherwise change the MAD).
-        let _ = c;
-        let d = frame.read_rows_f32(l, 0, h)?;
-        let st = stats_float(&d, w, h, norm_value(frame.format()), None, level);
-        out.push(st.ok_or_else(|| Error::format("statistics", format!("statistics cannot be computed for image {} layer {l}", i + 1)))?);
     }
     Ok((out, true))
 }

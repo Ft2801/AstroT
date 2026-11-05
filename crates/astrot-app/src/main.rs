@@ -317,6 +317,8 @@ fn main() -> eframe::Result {
             app.native_dialogs = true;
             // The tools run on a worker thread, so the window keeps answering while they work.
             app.background_jobs = true;
+            // The commands print while they run, in the console and in the window that asked.
+            astrot_ui::linejobs::install_live_log(cc.egui_ctx.clone());
             for f in &files {
                 if let Err(e) = app.open_path(f) {
                     app.session.log(astrot_ui::session::LogLevel::Error, format!("{f}: {e}"));
@@ -341,9 +343,15 @@ fn report_startup_failure(reason: &str) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(path, format!("AstroT {} could not open its window:
+        let _ = std::fs::write(
+            path,
+            format!(
+                "AstroT {} could not open its window:
 {reason}
-", env!("CARGO_PKG_VERSION")));
+",
+                env!("CARGO_PKG_VERSION")
+            ),
+        );
     }
     eprintln!("astrot: the window could not be opened: {reason}");
     let mut text = format!(
@@ -354,9 +362,17 @@ fn report_startup_failure(reason: &str) {
 AstroT draws its interface with OpenGL 2.0 or newer. Install the latest driver of the graphics card (NVIDIA, AMD or Intel); on a virtual machine or a remote desktop session, enable 3D acceleration."
     );
     if let Some(path) = &log {
-        text.push_str(&format!("
+        text.push_str(&format!(
+            "
 
-The details are saved in {}", path.display()));
+The details are saved in {}",
+            path.display()
+        ));
     }
-    let _ = rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("AstroT").set_description(text).set_buttons(rfd::MessageButtons::Ok).show();
+    let _ = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("AstroT")
+        .set_description(text)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
 }

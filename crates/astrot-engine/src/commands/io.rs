@@ -150,9 +150,14 @@ pub(super) fn find_input(e: &Engine, name: &str) -> Result<std::path::PathBuf> {
 fn exec_load(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let pp: PathParam = de(p)?;
     let path = find_input(e, &expand_home(&pp.path))?;
-    // the engine scripts load with the engine's FITS rules, TStar scripts with TStar's.
-    let img = if e.tss_dialect { astrot_io::load(&path)? } else { astrot_io::load_plan(&path)? };
-    let msg = format!("Reading image: file {}, {} layer(s), {}x{} pixels", path.display(), img.channels(), img.width(), img.height());
+    let img = astrot_io::load_plan(&path)?;
+    let bits = if super::plan_ushort(&img) { 16 } else { 32 };
+    let msg = if astrot_core::live::active() {
+        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        format!("Reading FITS: file {file}, {} layer(s), {}x{} pixels, {bits} bits", img.channels(), img.width(), img.height())
+    } else {
+        format!("Reading image: file {}, {} layer(s), {}x{} pixels", path.display(), img.channels(), img.width(), img.height())
+    };
     e.image = Some(img);
     e.image_path = Some(path);
     e.history.clear();
@@ -207,8 +212,34 @@ pub(crate) fn fits_compress_plan(e: &Engine) -> Result<Option<astrot_io::Compres
 /// (the engine converts them on load), TIFF and PNG integer data stay 16-bit. Images read from a
 /// top-down raster are written bottom-up with `ROWORDER = 'TOP-DOWN'`, as the engine does.
 fn exec_save(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let mut out = save_fits(e, p)?;
+    // savefits on the live log: the name as it was written.
+    if astrot_core::live::active()
+        && let Ok(sp) = de::<SaveParams>(p)
+        && let Ok(img) = e.image()
+    {
+        let parsed = path_parse(Some(&img.meta), e.sequence.as_deref(), &e.prefs, &sp.path, Mode::WriteNofail, &e.cwd);
+        let raw = parsed.out.unwrap_or(sp.path);
+        let name = plan_fits_name_compressible(&raw, &e.fits_ext, false);
+        let bits = match plan_memory_format(img, e.save_format) {
+            SampleFormat::U8 => 8,
+            SampleFormat::U16 | SampleFormat::I16 => 16,
+            _ => 32,
+        };
+        out.messages =
+            vec![format!("Saving FITS: file {name}, {} layer(s), {}x{} pixels, {bits} bits", img.channels(), img.width(), img.height())];
+    }
+    Ok(out)
+}
+
+fn save_fits(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let sp: SaveParams = de(p)?;
-    let name = plan_fits_name_compressible(&sp.path, &e.fits_ext, fits_compress_plan(e)?.is_some());
+    // process_save: the name may hold keywords of the header (`$OBJECT:%s$`).
+    let parsed = path_parse(Some(&e.image()?.meta), e.sequence.as_deref(), &e.prefs, &sp.path, Mode::WriteNofail, &e.cwd);
+    let Some(raw) = parsed.out else {
+        return Err(Error::param("save", format!("Could not parse the file name {}", sp.path)));
+    };
+    let name = plan_fits_name_compressible(&raw, &e.fits_ext, fits_compress_plan(e)?.is_some());
     let img = e.image()?;
     let sample = plan_memory_format(img, e.save_format);
     if img.meta.display_top_down {
@@ -526,8 +557,24 @@ fn exec_cd(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if !d.is_dir() {
         return Err(Error::io(&d, std::io::Error::new(std::io::ErrorKind::NotFound, "not a directory")));
     }
-    e.cwd = d;
+    // `siril_change_dir`: the new directory as the system resolves it (`g_get_current_dir`).
+    e.cwd = resolved_dir(d);
     Ok(Outcome::msg(format!("Setting CWD (Current working directory) to '{}'", e.cwd.display())))
+}
+
+/// The absolute form of `d` without `.` and `..`, a plain drive path on Windows (without the
+/// `\\?\` prefix of the extended form); `d` itself when it cannot be resolved.
+fn resolved_dir(d: std::path::PathBuf) -> std::path::PathBuf {
+    match std::fs::canonicalize(&d) {
+        Ok(c) => {
+            let text = c.to_string_lossy();
+            match text.strip_prefix(r"\\?\") {
+                Some(rest) if rest.as_bytes().get(1) == Some(&b':') => std::path::PathBuf::from(rest),
+                _ => c,
+            }
+        }
+        Err(_) => d,
+    }
 }
 
 /// the engine `process_ls` (`dir` and `ls` are the same command): `scandir` ordered by `alphasort`,

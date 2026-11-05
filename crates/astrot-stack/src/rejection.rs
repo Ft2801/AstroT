@@ -249,9 +249,10 @@ pub fn apply_rejection_f32(p: &RejectionParams, sc: &mut Scratch<f32>, drizzle: 
     let mut median = 0.0f64;
     let mut r: i64 = 0;
 
-    // median_and_mean.c pre-check: PERCENTILE | SIGMA | MAD | SIGMEDIAN | WINSORIZED give up on
-    // a mostly-zero stack (median is 0), clearing the whole pixel column.
-    if matches!(p.rejection, Rejection::Percentile | Rejection::Sigma | Rejection::Mad | Rejection::SigMedian | Rejection::Winsorized) {
+    // rejection_float.c pre-check: PERCENTILE | SIGMA | MAD give up on a mostly-zero stack
+    // (median is 0), clearing the whole pixel column. Unlike the WORD lane of median_and_mean.c,
+    // SIGMEDIAN and WINSORIZED compute no median here, so their stack keeps its order.
+    if matches!(p.rejection, Rejection::Percentile | Rejection::Sigma | Rejection::Mad) {
         median = quickmedian_f32(&mut stack[..n]);
         if median == 0.0 {
             return 0;

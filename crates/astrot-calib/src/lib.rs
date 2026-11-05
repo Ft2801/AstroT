@@ -471,9 +471,16 @@ fn fix_xtrans_master(m: &mut Master, cfg: &CalibConfig) -> Result<xtrans::Xtrans
 /// Load the masters and precompute flat normalisation and deviant pixels.
 pub fn prepare(dir: &Path, cfg: &CalibConfig, seq_bitpix: i64) -> Result<Prepared> {
     let mut log = Vec::new();
+    // `readfits` of a master, under the name it was given.
+    let read_master = |p: &Path| -> Result<Master> {
+        let m = read_float(&resolve_master(dir, &p.to_string_lossy())?)?;
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        astrot_core::live::reading_fits(&name, m.channels, m.width, m.height, 32);
+        Ok(m)
+    };
     let (mut bias, bias_level) = match &cfg.bias {
         BiasSpec::None => (None, None),
-        BiasSpec::Master(p) => (Some(read_float(&resolve_master(dir, &p.to_string_lossy())?)?), None),
+        BiasSpec::Master(p) => (Some(read_master(p)?), None),
         BiasSpec::Level(l) => {
             let maxlevel = if seq_bitpix == 8 { 255 } else { 65535 };
             if *l > maxlevel || *l < -maxlevel {
@@ -488,11 +495,11 @@ pub fn prepare(dir: &Path, cfg: &CalibConfig, seq_bitpix: i64) -> Result<Prepare
         }
     };
     let mut dark = match &cfg.dark {
-        Some(p) => Some(read_float(&resolve_master(dir, &p.to_string_lossy())?)?),
+        Some(p) => Some(read_master(p)?),
         None => None,
     };
     let mut flat = match &cfg.flat {
-        Some(p) => Some(read_float(&resolve_master(dir, &p.to_string_lossy())?)?),
+        Some(p) => Some(read_master(p)?),
         None => None,
     };
     if cfg.opt != DarkOpt::None && dark.is_none() {
@@ -698,18 +705,53 @@ fn output_meta(src: &astrot_fits::FitsImageReader, history: &[String]) -> Metada
 }
 
 /// Per-image step applied after calibration and cosmetic correction, before saving (the engine
-/// `prepro_image_hook`: `-debayer`); it may append log lines or abort with an error.
-pub type PostHook<'a> = dyn FnMut(Image, &mut Vec<String>) -> Result<Image> + 'a;
+/// `prepro_image_hook`: `-debayer`); it may append log lines or abort with an error. The frames
+/// are calibrated in parallel, so the hook is shared between the workers.
+pub type PostHook<'a> = dyn Fn(Image, &mut Vec<String>) -> Result<Image> + Sync + 'a;
 
 /// the engine `calibrate` on a sequence: writes `<prefix><seqname><index>.fit` (float) and the
 /// output `.seq` file.
 pub fn calibrate_sequence(seq: &mut Sequence, cfg: &CalibConfig) -> Result<CalibOutput> {
-    calibrate_sequence_with(seq, cfg, &mut |img, _| Ok(img))
+    calibrate_sequence_with(seq, cfg, &|img, _| Ok(img))
+}
+
+/// One calibrated frame: the image (kept only for a FITS sequence output, written in order
+/// afterwards), its number, its size and the lines of its log.
+struct CalibratedFrame {
+    image: Option<Image>,
+    filenum: i32,
+    dims: (usize, usize, usize),
+    dest: Option<PathBuf>,
+    log: Vec<String>,
+}
+
+/// `prepro_compute_mem_limits`: how many frames are calibrated at once. Each worker holds its
+/// input frame, twice as much when integers become floats, and its debayered output (three
+/// planes) or the three copies of the dark optimisation; the masters stay in memory once.
+fn calibration_workers(seq: &Sequence, cfg: &CalibConfig, p: &Prepared, frames: usize, debayer: bool) -> usize {
+    use astrot_seq::parallel::{image_mb, max_memory_mb, max_threads};
+    let input_float = seq.bitpix == -32;
+    let layers = seq.nb_layers.max(1) as usize;
+    let mut mb_in = image_mb(seq.rx.max(1), seq.ry.max(1), layers, if input_float { 4 } else { 2 });
+    if !input_float {
+        mb_in *= 2;
+    }
+    let masters = [p.dark.is_some(), p.bias.is_some(), p.flat.is_some()].iter().filter(|&&m| m).count() as u64;
+    let required = if debayer {
+        mb_in + mb_in * 3
+    } else if cfg.opt != DarkOpt::None && p.dark.is_some() {
+        4 * mb_in
+    } else {
+        mb_in
+    };
+    let limit = max_memory_mb().map_or(max_threads(), |avail| (avail.saturating_sub(masters * mb_in) / required.max(1)) as usize);
+    limit.min(max_threads()).min(frames).max(1)
 }
 
 /// [`calibrate_sequence`] with a [`PostHook`] run on every calibrated image.
-pub fn calibrate_sequence_with(seq: &mut Sequence, cfg: &CalibConfig, post: &mut PostHook) -> Result<CalibOutput> {
+pub fn calibrate_sequence_with(seq: &mut Sequence, cfg: &CalibConfig, post: &PostHook) -> Result<CalibOutput> {
     seq.check_basic_data()?;
+    let t_start = std::time::Instant::now();
     let mut p = prepare(&seq.dir, cfg, seq.bitpix)?;
     let mut log = std::mem::take(&mut p.log);
     let indices: Vec<usize> = (0..seq.imgparam.len()).filter(|&i| cfg.all || seq.imgparam[i].incl).collect();
@@ -726,15 +768,31 @@ pub fn calibrate_sequence_with(seq: &mut Sequence, cfg: &CalibConfig, post: &mut
     let fitseq_path = cfg.fitseq.then(|| seq.dir.join(format!("{out_name}.fit")));
     let mut fitseq_writer: Option<astrot_fits::FitsSequenceWriter> = None;
     let mut files = Vec::new();
-    for &i in &indices {
+    // generic_sequence_worker: the frames are calibrated, debayered and saved by parallel workers.
+    let workers = calibration_workers(seq, cfg, &p, indices.len(), true);
+    log.push(format!("Preprocessing: with the current memory and thread limits, up to {workers} thread(s) can be used"));
+    log.push("Preprocessing: processing...".into());
+    astrot_core::live::flush(&mut log);
+    let progress = astrot_seq::parallel::Progress::new("Preprocessing", indices.len());
+    let seq_ref: &Sequence = seq;
+    let p_ref: &Prepared = &p;
+    let frames = astrot_seq::parallel::map_ordered(&indices, workers, |&i| -> Result<CalibratedFrame> {
+        let mut log = Vec::new();
+        let seq = seq_ref;
+        let p = p_ref;
         let mut f = Frame::open_sequence(seq, i)?;
         let (w, h, c) = (f.width(), f.height(), f.channels());
-        let mut data = Vec::with_capacity(w * h * c);
-        for ch in 0..c {
+        let mut data = if c == 1 { f.read_rows_f32(0, 0, h)? } else { Vec::with_capacity(w * h * c) };
+        for ch in 0..if c == 1 { 0 } else { c } {
             data.extend(f.read_rows_f32(ch, 0, h)?);
         }
+        if let Some(file) = seq.image_path(i).and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())) {
+            astrot_core::live::reading_fits(&file, c, w, h, 32);
+        }
         let exposure = f.fits_reader().map(exposure_of).unwrap_or(0.0);
-        let (extra_hist, mut extra_log) = calibrate_frame(&p, &mut data, w, h, c, exposure, i)?;
+        let (extra_hist, mut extra_log) = calibrate_frame(p, &mut data, w, h, c, exposure, i)?;
+        astrot_core::live::flush(&mut extra_log);
+
         log.append(&mut extra_log);
         let mut hist: Vec<String> = Vec::new();
         // the engine appends the dark optimisation line to the per-image copy of the list.
@@ -749,9 +807,39 @@ pub fn calibrate_sequence_with(seq: &mut Sequence, cfg: &CalibConfig, post: &mut
             img.meta = astrot_core::Metadata { source_format: Some(f.format()), ..Default::default() };
             img.meta.history = hist;
         }
+        drop(f);
         let img = post(img, &mut log)?;
-        let (out_w, out_h, out_c) = (img.width(), img.height(), img.channels());
+        let dims = (img.width(), img.height(), img.channels());
+
+        let filenum = seq.imgparam[i].filenum;
+        let done = |log: &mut Vec<String>| {
+            astrot_core::live::flush(log);
+            progress.image_done(
+                i,
+                &seq.image_path(i).and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default(),
+            );
+        };
+        if fitseq_path.is_some() {
+            done(&mut log);
+            return Ok(CalibratedFrame { image: Some(img), filenum, dims, dest: None, log });
+        }
+        let fname = if seq.fixed <= 1 {
+            format!("{out_name}{filenum}.fit")
+        } else {
+            format!("{out_name}{filenum:0width$}.fit", width = seq.fixed as usize)
+        };
+        let dest = seq.dir.join(&fname);
+        astrot_fits::write_image(&dest, &img, SampleFormat::F32)?;
+        log.push(format!("Saving FITS: file {fname}, {} layer(s), {}x{} pixels, 32 bits", dims.2, dims.0, dims.1));
+        done(&mut log);
+        Ok(CalibratedFrame { image: None, filenum, dims, dest: Some(dest), log })
+    });
+    for frame in frames {
+        let frame = frame?;
+        log.extend(frame.log);
+        let (out_w, out_h, out_c) = frame.dims;
         if let Some(dest) = &fitseq_path {
+            let img = frame.image.ok_or_else(|| Error::param("calibrate", "the calibrated frame is missing"))?;
             if let Some(writer) = fitseq_writer.as_mut() {
                 writer.append(&img)?;
             } else {
@@ -765,22 +853,17 @@ pub fn calibrate_sequence_with(seq: &mut Sequence, cfg: &CalibConfig, post: &mut
             log.push(format!("writer: Saving image {filenum}, {out_c} layer(s), {out_w}x{out_h} pixels, 32 bits"));
             out_seq.imgparam.push(ImgParam { filenum, incl: true, rx: 0, ry: 0 });
         } else {
-            let filenum = seq.imgparam[i].filenum;
-            let fname = if seq.fixed <= 1 {
-                format!("{out_name}{filenum}.fit")
-            } else {
-                format!("{out_name}{filenum:0width$}.fit", width = seq.fixed as usize)
-            };
-            let dest = seq.dir.join(&fname);
-            astrot_fits::write_image(&dest, &img, SampleFormat::F32)?;
-            log.push(format!("Saving FITS: file {fname}, {out_c} layer(s), {out_w}x{out_h} pixels, 32 bits"));
-            out_seq.imgparam.push(ImgParam { filenum, incl: true, rx: 0, ry: 0 });
-            files.push(dest);
+            out_seq.imgparam.push(ImgParam { filenum: frame.filenum, incl: true, rx: 0, ry: 0 });
+            if let Some(dest) = frame.dest {
+                files.push(dest);
+            }
         }
     }
     if let Some(writer) = fitseq_writer {
         writer.finish()?;
     }
+    astrot_core::live::flush(&mut log);
+    astrot_core::live::sequence_done(t_start, 0, indices.len());
     out_seq.number = out_seq.imgparam.len() as i32;
     out_seq.selnum = out_seq.number;
     out_seq.beg = out_seq.imgparam.first().map(|p| p.filenum).unwrap_or(0);
@@ -795,11 +878,11 @@ pub fn calibrate_sequence_with(seq: &mut Sequence, cfg: &CalibConfig, post: &mut
 
 /// the engine `calibrate_single`: calibrate one image file, save `<prefix><name>.fit`.
 pub fn calibrate_single(dir: &Path, file: &str, cfg: &CalibConfig) -> Result<(PathBuf, Vec<String>)> {
-    calibrate_single_with(dir, file, cfg, &mut |img, _| Ok(img))
+    calibrate_single_with(dir, file, cfg, &|img, _| Ok(img))
 }
 
 /// [`calibrate_single`] with a [`PostHook`] run on the calibrated image.
-pub fn calibrate_single_with(dir: &Path, file: &str, cfg: &CalibConfig, post: &mut PostHook) -> Result<(PathBuf, Vec<String>)> {
+pub fn calibrate_single_with(dir: &Path, file: &str, cfg: &CalibConfig, post: &PostHook) -> Result<(PathBuf, Vec<String>)> {
     let path = resolve_master(dir, file)?;
     let mut f = if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ser")) {
         Frame::open_ser_frame(&path, 0)?

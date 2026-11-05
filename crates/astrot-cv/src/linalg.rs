@@ -35,6 +35,27 @@
 //!   `GEMMSingleMul` the unrolled loop is vectorised (in-order reduction, products rounded) for
 //!   the first `8*floor(m/8)` groups of four when `m = n/4 >= 8`.
 
+/// True when OpenCV's dispatcher runs the AVX-512 SKX build of the `matmul` group on this
+/// processor (AVX-512 F, CD, BW, DQ and VL), the build these formulas were first measured on;
+/// otherwise the AVX2 build runs, whose order the engine's own DLL shows (see [`gemm33`]).
+fn avx512_dispatch() -> bool {
+    static DETECTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DETECTED.get_or_init(|| {
+        #[cfg(target_arch = "x86_64")]
+        {
+            std::arch::is_x86_feature_detected!("avx512f")
+                && std::arch::is_x86_feature_detected!("avx512cd")
+                && std::arch::is_x86_feature_detected!("avx512bw")
+                && std::arch::is_x86_feature_detected!("avx512dq")
+                && std::arch::is_x86_feature_detected!("avx512vl")
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            false
+        }
+    })
+}
+
 /// OpenCV's private `hypot` template of `lapack.cpp`.
 fn hypot_cv(a: f64, b: f64) -> f64 {
     let a = a.abs();
@@ -302,12 +323,16 @@ pub fn solve_eig(a: &[f64], n: usize, b: &[f64]) -> Vec<f64> {
     x
 }
 
-/// `cv::invert(A, dst, DECOMP_EIG)` of a symmetric `n x n` matrix.
+/// `cv::invert(A, dst, DECOMP_EIG)` of a symmetric `n x n` matrix: `eigen()`, which the engine's
+/// OpenCV runs through Eigen ([`crate::selfadjoint`]), then the back substitution.
 pub fn invert_eig(a: &[f64], n: usize) -> Vec<f64> {
-    let mut aa = a[..n * n].to_vec();
-    let mut w = vec![0f64; n];
-    let mut vt = vec![0f64; n * n];
-    jacobi(&mut aa, n, &mut w, Some(&mut vt));
+    let (w, vt) = crate::selfadjoint::eigen_symmetric(&a[..n * n], n).unwrap_or_else(|| {
+        let mut aa = a[..n * n].to_vec();
+        let mut w = vec![0f64; n];
+        let mut vt = vec![0f64; n * n];
+        jacobi(&mut aa, n, &mut w, Some(&mut vt));
+        (w, vt)
+    });
     let mut u = vec![0f64; n * n];
     for i in 0..n {
         for j in 0..n {
@@ -409,10 +434,18 @@ pub fn det3_matx(a: &[f64; 9]) -> f64 {
 /// `t = fma(a2, b2, fma(a0, b0, a1*b1))`, then `t*1 + 0*0`).
 pub fn gemm33(a: &[f64; 9], b: &[f64; 9]) -> [f64; 9] {
     let mut d = [0f64; 9];
+    let fused = avx512_dispatch();
     for i in 0..3 {
         for j in 0..3 {
-            let t = a[i * 3 + 2].mul_add(b[6 + j], a[i * 3].mul_add(b[j], a[i * 3 + 1] * b[3 + j]));
-            d[i * 3 + j] = t.mul_add(1.0, 0.0);
+            d[i * 3 + j] = if fused {
+                let t = a[i * 3 + 2].mul_add(b[6 + j], a[i * 3].mul_add(b[j], a[i * 3 + 1] * b[3 + j]));
+                t.mul_add(1.0, 0.0)
+            } else {
+                // The AVX2 build keeps `t0 = a0*b0 + a1*b1 + a2*b2; d = t0*alpha + c*beta` as
+                // written, with the static zero of `gemmImpl` for `c`.
+                let t = a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j];
+                t * 1.0 + 0.0 * 0.0
+            };
         }
     }
     d
@@ -443,6 +476,22 @@ pub fn mul_transposed_ata(j: &[f64], rows: usize, cols: usize) -> Vec<f64> {
 fn gemm_row_2t(a: &[f64], b: &[f64]) -> f64 {
     let n = a.len();
     let m = n / 4;
+    if !avx512_dispatch() {
+        // AVX2 build: the four partial sums as written, each product rounded then added.
+        let mut s = [0f64; 4];
+        let mut k = 0;
+        while k + 4 <= n {
+            for q in 0..4 {
+                s[q] += a[k + q] * b[k + q];
+            }
+            k += 4;
+        }
+        while k < n {
+            s[0] += a[k] * b[k];
+            k += 1;
+        }
+        return ((s[0] + s[1]) + s[2]) + s[3];
+    }
     let nv = if m >= 8 { (m / 8) * 8 } else { 0 };
     let mut s = [0f64; 4];
     let mut k = 0;
@@ -473,9 +522,47 @@ pub fn gemm_atb(j: &[f64], rows: usize, cols: usize, r: &[f64]) -> Vec<f64> {
             for (k, e) in col.iter_mut().enumerate() {
                 *e = j[k * cols + c];
             }
-            gemm_row_2t(&col, &r[..rows]) * 1.0
+            if rows >= HAL_GEMM_SMALL_MATRIX_THRESH {
+                openblas_dgemm_dot(&r[..rows], &col, 1.0)
+            } else {
+                gemm_row_2t(&col, &r[..rows]) * 1.0
+            }
         })
         .collect()
+}
+
+/// `HAL_GEMM_SMALL_MATRIX_THRESH` of `hal_internal.cpp`: from this many rows of `A` the engine's
+/// OpenCV, built with LAPACK, hands `gemm` to OpenBLAS (`lapack_gemm64f`).
+const HAL_GEMM_SMALL_MATRIX_THRESH: usize = 100;
+
+/// One element of `cblas_dgemm` in OpenBLAS 0.3.33 (`DYNAMIC_ARCH`, Zen and Haswell kernels, the
+/// Windows ABI): the level-3 driver cuts `K` into blocks of `GEMM_Q = 128` (the last two halved
+/// and rounded up to `GEMM_UNROLL_M = 4` when they exceed it); `dgemm_kernel_4x8_haswell`
+/// accumulates each block with fused multiply-adds from zero, scales it by `alpha` and adds it to
+/// the output. The product `M * N * K` of these calls stays under the threading threshold.
+fn openblas_dgemm_dot(x: &[f64], y: &[f64], alpha: f64) -> f64 {
+    const GEMM_Q: usize = 128;
+    const GEMM_UNROLL_M: usize = 4;
+    let k = x.len();
+    let mut c = 0.0f64;
+    let mut ls = 0;
+    while ls < k {
+        let rem = k - ls;
+        let len = if rem >= 2 * GEMM_Q {
+            GEMM_Q
+        } else if rem > GEMM_Q {
+            (rem / 2).div_ceil(GEMM_UNROLL_M) * GEMM_UNROLL_M
+        } else {
+            rem
+        };
+        let mut acc = 0.0f64;
+        for i in ls..ls + len {
+            acc = x[i].mul_add(y[i], acc);
+        }
+        c += alpha * acc;
+        ls += len;
+    }
+    c
 }
 
 /// `gemm(A, d, alpha, c, beta, dst)` for an `n x n` matrix `A` and column vectors.
@@ -484,7 +571,8 @@ pub fn gemm_ax(a: &[f64], n: usize, x: &[f64], alpha: f64, c: Option<(&[f64], f6
         .map(|i| {
             let s = gemm_row_2t(&a[i * n..(i + 1) * n], &x[..n]) * alpha;
             match c {
-                Some((cv, beta)) => cv[i].mul_add(beta, s),
+                Some((cv, beta)) if avx512_dispatch() => cv[i].mul_add(beta, s),
+                Some((cv, beta)) => s + cv[i] * beta,
                 None => s,
             }
         })
@@ -494,6 +582,9 @@ pub fn gemm_ax(a: &[f64], n: usize, x: &[f64], alpha: f64, c: Option<(&[f64], f6
 /// `Mat::dot` of two double vectors (`dotProd_64f`, AVX-512 build).
 pub fn dot(x: &[f64], y: &[f64]) -> f64 {
     let len = x.len().min(y.len());
+    if !avx512_dispatch() {
+        return dot_avx2(&x[..len], &y[..len]);
+    }
     let mut r = 0.0f64;
     let mut i = 0;
     while i + 4 <= len {
@@ -504,6 +595,36 @@ pub fn dot(x: &[f64], y: &[f64]) -> f64 {
     while i < len {
         r = x[i].mul_add(y[i], r);
         i += 1;
+    }
+    r
+}
+
+/// `dotProd_64f` of the AVX2 build, as the engine's DLL computes it: the groups of four are taken
+/// two at a time (`r + fma(a3, b3, fma(a2, b2, fma(a1, b1, a0*b0)))`), an odd last group as
+/// `r + fma(a3, b3, fma(a2, b2, fma(a0, b0, a1*b1)))`; of the one to three elements left, the
+/// first two are added as rounded products and an odd last one is fused.
+fn dot_avx2(x: &[f64], y: &[f64]) -> f64 {
+    let n = x.len();
+    let groups = n / 4;
+    let paired = if groups >= 2 { groups / 2 * 2 } else { 0 };
+    let mut r = 0.0f64;
+    for g in 0..groups {
+        let k = 4 * g;
+        let s = if g < paired {
+            x[k + 3].mul_add(y[k + 3], x[k + 2].mul_add(y[k + 2], x[k + 1].mul_add(y[k + 1], x[k] * y[k])))
+        } else {
+            x[k + 3].mul_add(y[k + 3], x[k + 2].mul_add(y[k + 2], x[k].mul_add(y[k], x[k + 1] * y[k + 1])))
+        };
+        r += s;
+    }
+    let tail = &x[4 * groups..];
+    let ytail = &y[4 * groups..];
+    let pairs = if tail.len() >= 2 { 2 } else { 0 };
+    for i in 0..pairs {
+        r += tail[i] * ytail[i];
+    }
+    for i in pairs..tail.len() {
+        r = tail[i].mul_add(ytail[i], r);
     }
     r
 }

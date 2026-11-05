@@ -230,7 +230,6 @@ pub(crate) fn exec_register_dft(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     let area = squared_selection(e, seq.rx as i64, seq.ry as i64)?;
     let size = area.w as usize;
-    let np = size * size;
     let n = seq.number.max(0) as usize;
     let reference = seq.find_refimage();
     let filter_included = true; // GUI: "register only selected frames" combo defaults accordingly
@@ -259,38 +258,47 @@ pub(crate) fn exec_register_dft(e: &mut Engine, v: &Value) -> Result<Outcome> {
     regs[reference].h = h_eye();
     regs[reference].quality = q_ref;
 
-    let indices: Vec<usize> = (0..n).filter(|&i| !filter_included || seq.imgparam[i].incl).collect();
-    for i in indices {
-        if i == reference {
-            continue;
-        }
-        let path =
-            seq.image_path(i).ok_or_else(|| Error::param("register_dft", format!("image {} of sequence {} not found", i + 1, seq.name)))?;
-        let img = astrot_io::load(&path)?;
-        let (cur_region, cur_ushort, cw, ch) = region_samples(&img, layer, area)?;
-        if cw != size || ch != size {
-            // the engine aborts the whole registration here
-            return Err(Error::param("register_dft", "Register: could not load first image to register, aborting."));
-        }
-        let qual = if cur_ushort {
-            let d16: Vec<u16> = cur_region.iter().map(|&x| x as u16).collect();
-            astrot_register::shiftmethods::quality_estimate_u16(&d16, size, size)
-        } else {
-            astrot_register::shiftmethods::quality_estimate_f32(&cur_region, size, size)
-        };
-        let cur_f64: Vec<f64> = cur_region.iter().map(|&x| f64::from(x)).collect();
-        let (shiftx, shifty) = astrot_register::shiftmethods::shift_dft(&ref_f64, &cur_f64, size);
-        // set_shifts(seq, frame, layer, shiftx, shifty, fit.top_down)
-        let sy = if img.meta.display_top_down { -f64::from(shifty) } else { f64::from(shifty) };
+    // `#pragma omp parallel for`: the frames are measured by parallel workers, kept in their order.
+    let indices: Vec<usize> = (0..n).filter(|&i| i != reference && (!filter_included || seq.imgparam[i].incl)).collect();
+    let workers = astrot_seq::parallel::parallel_images(
+        2 * astrot_seq::parallel::image_mb(seq.rx, seq.ry, seq.nb_layers.max(1) as usize, 4),
+        indices.len(),
+    );
+    let shifts = {
+        let seq_shared: &Sequence = &seq;
+        astrot_seq::parallel::map_ordered(&indices, workers, |&i| -> Result<(f64, [f64; 9])> {
+            let path = seq_shared
+                .image_path(i)
+                .ok_or_else(|| Error::param("register_dft", format!("image {} of sequence {} not found", i + 1, seq_shared.name)))?;
+            let img = astrot_io::load_plan(&path)?;
+            let (cur_region, cur_ushort, cw, ch) = region_samples(&img, layer, area)?;
+            if cw != size || ch != size {
+                // the engine aborts the whole registration here
+                return Err(Error::param("register_dft", "Register: could not load first image to register, aborting."));
+            }
+            let qual = if cur_ushort {
+                let d16: Vec<u16> = cur_region.iter().map(|&x| x as u16).collect();
+                astrot_register::shiftmethods::quality_estimate_u16(&d16, size, size)
+            } else {
+                astrot_register::shiftmethods::quality_estimate_f32(&cur_region, size, size)
+            };
+            let cur_f64: Vec<f64> = cur_region.iter().map(|&x| f64::from(x)).collect();
+            let (shiftx, shifty) = astrot_register::shiftmethods::shift_dft(&ref_f64, &cur_f64, size);
+            // set_shifts(seq, frame, layer, shiftx, shifty, fit.top_down)
+            let sy = if img.meta.display_top_down { -f64::from(shifty) } else { f64::from(shifty) };
+            Ok((qual, h_from_translation(f64::from(shiftx), sy)))
+        })
+    };
+    for (&i, frame) in indices.iter().zip(shifts) {
+        let (qual, h) = frame?;
         let regs = reglayer(&mut seq, layer)?;
-        regs[i].h = h_from_translation(f64::from(shiftx), sy);
+        regs[i].h = h;
         regs[i].quality = qual;
         if qual > q_max {
             q_max = qual;
             q_index = i;
         }
         q_min = q_min.min(qual);
-        let _ = np;
     }
     let q_max_all = q_max.max(q_ref);
     let regs = reglayer(&mut seq, layer)?;
@@ -346,6 +354,9 @@ pub(crate) fn parse_register_kombat(args: &[String]) -> Result<Value> {
     }
     ser(&p)
 }
+
+/// The quality of a frame and, except for the reference, where its pattern was found (x, y, top-down).
+type KombatFrame = (f64, Option<Option<(i32, i32, bool)>>);
 
 /// `register_kombat`: the selection is the template; every frame is searched around the place it
 /// was found in the reference, extended by `percent_moved` of the full size. Frames below the
@@ -417,36 +428,51 @@ pub(crate) fn exec_register_kombat(e: &mut Engine, v: &Value) -> Result<Outcome>
             *rr = RegParam { h: [0.0; 9], ..RegParam::default() };
         }
     }
+    // `#pragma omp parallel for`: the frames are measured by parallel workers, kept in their order.
     let indices: Vec<usize> = (0..n).filter(|&i| seq.imgparam[i].incl).collect();
-    for i in indices {
-        let path = seq
-            .image_path(i)
-            .ok_or_else(|| Error::param("register_kombat", format!("image {} of sequence {} not found", i + 1, seq.name)))?;
-        let img = astrot_io::load(&path)?;
-        let (full_i, ushort_i, w, h) = region_samples(&img, layer, full)?;
-        if w != fw || h != fh {
-            return Err(Error::param("register_kombat", "Register: could not load first image to register, aborting."));
-        }
-        // QualityEstimate on the (green-filled) full frame of this layer
-        let qual = if ushort_i {
-            let d16: Vec<u16> = full_i.iter().map(|&x| x.round() as u16).collect();
-            astrot_register::shiftmethods::quality_estimate_u16(&d16, w, h)
-        } else {
-            astrot_register::shiftmethods::quality_estimate_f32(&full_i, w, h)
-        };
+    let workers = astrot_seq::parallel::parallel_images(
+        2 * astrot_seq::parallel::image_mb(seq.rx, seq.ry, seq.nb_layers.max(1) as usize, 4),
+        indices.len(),
+    );
+    let located = {
+        let seq_shared: &Sequence = &seq;
+        astrot_seq::parallel::map_ordered(&indices, workers, |&i| -> Result<KombatFrame> {
+            let path = seq_shared
+                .image_path(i)
+                .ok_or_else(|| Error::param("register_kombat", format!("image {} of sequence {} not found", i + 1, seq_shared.name)))?;
+            let img = astrot_io::load_plan(&path)?;
+            let (full_i, ushort_i, w, h) = region_samples(&img, layer, full)?;
+            if w != fw || h != fh {
+                return Err(Error::param("register_kombat", "Register: could not load first image to register, aborting."));
+            }
+            // QualityEstimate on the (green-filled) full frame of this layer
+            let qual = if ushort_i {
+                let d16: Vec<u16> = full_i.iter().map(|&x| x.round() as u16).collect();
+                astrot_register::shiftmethods::quality_estimate_u16(&d16, w, h)
+            } else {
+                astrot_register::shiftmethods::quality_estimate_f32(&full_i, w, h)
+            };
+            if i == reference {
+                return Ok((qual, None));
+            }
+            let im8 = if ushort_i {
+                let d16: Vec<u16> = full_i.iter().map(|&x| x.round() as u16).collect();
+                astrot_register::shiftmethods::to_u8_u16(&d16)
+            } else {
+                astrot_register::shiftmethods::to_u8_f32(&full_i)
+            };
+            let found =
+                astrot_register::shiftmethods::kombat_find_template(&tpl, tw, th, &im8, w, h, Some((ref_dx, ref_dy)), percent_moved);
+            Ok((qual, Some(found.map(|(cx, cy, _score)| (cx, cy, img.meta.display_top_down)))))
+        })
+    };
+    for (&i, frame) in indices.iter().zip(located) {
+        let (qual, place) = frame?;
         reglayer(&mut seq, layer)?[i].quality = qual;
-        if i == reference {
-            // the engine quirk: the reference frame of a KOMBAT registration keeps the all-zero H
-            // of the memset (only `quality` is stored); applyreg expands it from the index.
-            continue;
-        }
-        let im8 = if ushort_i {
-            let d16: Vec<u16> = full_i.iter().map(|&x| x.round() as u16).collect();
-            astrot_register::shiftmethods::to_u8_u16(&d16)
-        } else {
-            astrot_register::shiftmethods::to_u8_f32(&full_i)
-        };
-        match astrot_register::shiftmethods::kombat_find_template(&tpl, tw, th, &im8, w, h, Some((ref_dx, ref_dy)), percent_moved) {
+        // the engine quirk: the reference frame of a KOMBAT registration keeps the all-zero H
+        // of the memset (only `quality` is stored); applyreg expands it from the index.
+        let Some(place) = place else { continue };
+        match place {
             None => {
                 messages.push(format!("Register: KOMBAT could not find alignment pattern on image #{i}."));
                 seq.imgparam[i].incl = false;
@@ -454,10 +480,10 @@ pub(crate) fn exec_register_kombat(e: &mut Engine, v: &Value) -> Result<Outcome>
                 reglayer(&mut seq, layer)?[i].quality = -1.0;
                 excluded += 1;
             }
-            Some((cx, cy, _score)) => {
+            Some((cx, cy, top_down)) => {
                 // set_shifts(seq, frame, layer, ref_align.dx - cur_align.dx, ref_align.dy - cur_align.dy, top_down)
                 let dy = ref_dy - cy;
-                let dy = if img.meta.display_top_down { -dy } else { dy };
+                let dy = if top_down { -dy } else { dy };
                 reglayer(&mut seq, layer)?[i].h = h_from_translation((ref_dx - cx) as f64, dy as f64);
             }
         }

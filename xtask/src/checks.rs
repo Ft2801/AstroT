@@ -173,7 +173,7 @@ pub fn banned_char(c: char) -> Option<&'static str> {
 }
 
 const TEXT_EXT: &[&str] = &["rs", "md", "toml", "py", "sh", "json", "txt", "cpp", "h", "ssf", "tss", "yml", "yaml", "lock", "jsonl", "svg"];
-const SKIP_DIRS: &[&str] = &["target", ".git", "data", "deps", "node_modules"];
+const SKIP_DIRS: &[&str] = &["target", ".git", "data", "deps", "node_modules", "local"];
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
@@ -254,7 +254,7 @@ pub const HEADER_MARKER: &str = "This file is part of AstroT, a Professional Ast
 const HEADER_EXT: &[&str] = &["rs", "toml", "py", "sh", "yml", "yaml", "bat", "cmd", "iss", "js", "css", "html"];
 
 /// Directories whose files are generated or fetched, never written by hand.
-const HEADER_SKIP: &[&str] = &["target", ".git", "data", "deps", "node_modules", "generated", "stage"];
+const HEADER_SKIP: &[&str] = &["target", ".git", "data", "deps", "node_modules", "generated", "stage", "local"];
 
 fn walk_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else { return };

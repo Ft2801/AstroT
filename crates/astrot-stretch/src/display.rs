@@ -27,7 +27,8 @@ use astrot_core::Image;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::stf::{tstar_channel_stats, tstar_mtf};
+use crate::mtf::mtf;
+use crate::stf::{DEFAULT_SHADOWS_CLIP, is_ushort, plan_params_typed};
 
 /// TStar `ImageBuffer::DisplayMode` (toolbar combo order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -110,33 +111,14 @@ pub struct DisplayImage {
 
 const LUT_SIZE: usize = 65536;
 
-/// TStar `safeClamp01`: NaN -> 0, values above 1 -> 1.
-fn safe_clamp01(v: f32) -> f32 {
-    if v.is_nan() || v < 0.0 {
-        return 0.0;
-    }
-    if v > 1.0 { 1.0 } else { v }
+/// the engine `roundf_to_BYTE` (a NaN gives 0).
+fn round_byte(f: f32) -> u8 {
+    (f + 0.5).clamp(0.0, 255.0) as u8
 }
 
-/// TStar `hsvToRgb` (float variant used by the 24-bit path).
-fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
-    if s <= 0.0 {
-        return (v, v, v);
-    }
-    let hh = if h < 360.0 { h } else { 0.0 } / 60.0;
-    let i = hh as i32;
-    let ff = hh - i as f32;
-    let p = v * (1.0 - s);
-    let q = v * (1.0 - s * ff);
-    let t = v * (1.0 - s * (1.0 - ff));
-    match i % 6 {
-        0 => (v, t, p),
-        1 => (q, v, p),
-        2 => (p, v, t),
-        3 => (p, q, v),
-        4 => (t, p, v),
-        _ => (v, p, q),
-    }
+/// the engine `float_to_ushort_range`: the 16-bit level of a sample, the index of the display tables.
+fn word_of(v: f32) -> u16 {
+    (v * 65535.0 + 0.5).clamp(0.0, 65535.0) as u16
 }
 
 /// TStar `hsvToRgb` (uchar variant used by the LUT path: truncating `* 255`).
@@ -178,121 +160,133 @@ fn step_for(img: &Image, opt: &DisplayOptions) -> usize {
     sx.max(sy).max(1)
 }
 
-/// Per-channel MTF parameters of the 24-bit AutoStretch path: (shadow, midtone, norm).
-fn auto_params(img: &Image, linked: bool, target_bg: f32) -> [(f32, f32, f32); 3] {
-    const SHADOW_CLIP: f32 = -2.8;
-    let nc = img.channels();
-    let stats: Vec<(f32, f32)> = (0..nc).into_par_iter().map(|c| tstar_channel_stats(img, c)).collect();
-    let one = |med: f32, mad: f32| {
-        let mut shadow = (med + SHADOW_CLIP * mad).max(0.0);
-        if shadow >= med {
-            shadow = (med - 0.001).max(0.0);
-        }
-        let mut mid = med - shadow;
-        if mid <= 0.0 {
-            mid = 0.5;
-        }
-        let m = tstar_mtf(target_bg, mid);
-        let norm = 1.0 / (1.0 - shadow + 1e-9);
-        (shadow, m, norm)
-    };
-    let mut out = [(0.0f32, 0.0f32, 0.0f32); 3];
-    if linked && nc == 3 {
-        let (mut am, mut ad, mut active) = (0.0f32, 0.0f32, 0);
-        for &(m, d) in &stats {
-            if m > 1e-9 || d > 1e-9 {
-                am += m;
-                ad += d;
-                active += 1;
-            }
-        }
-        if active > 0 {
-            am /= active as f32;
-            ad /= active as f32;
-        } else {
-            am = (stats[0].0 + stats[1].0 + stats[2].0) / 3.0;
-            ad = (stats[0].1 + stats[1].1 + stats[2].1) / 3.0;
-        }
-        let p = one(am, ad);
-        out = [p, p, p];
-    } else {
-        for (c, &(m, d)) in stats.iter().enumerate().take(3) {
-            out[c] = one(m, d);
-        }
+/// the engine's cutoffs of the linear, log, square root and arcsinh views, in 16-bit levels:
+/// `MIPS-HI`/`MIPS-LO` (or their float forms) when the file has them, otherwise the extrema of all
+/// the channels (`init_layers_hi_and_lo_values`).
+fn cutoffs(img: &Image) -> (u16, u16) {
+    let key = |k: &str| img.meta.get_f64(k).unwrap_or(0.0);
+    let (mut lo, mut hi) = (key("MIPS-LO") as u16, key("MIPS-HI") as u16);
+    if hi == 0 && !is_ushort(img) {
+        lo = word_of(key("MIPS-FLO") as f32);
+        hi = word_of(key("MIPS-FHI") as f32);
     }
-    out
+    if hi != 0 {
+        return (lo, hi);
+    }
+    let extrema = |a: (f32, f32), b: (f32, f32)| (a.0.min(b.0), a.1.max(b.1));
+    let (min, max) = img
+        .planes()
+        .map(|p| {
+            p.par_chunks(1 << 16)
+                .map(|c| c.iter().filter(|v| !v.is_nan()).fold((f32::MAX, f32::MIN), |r, &v| extrema(r, (v, v))))
+                .reduce(|| (f32::MAX, f32::MIN), extrema)
+        })
+        .fold((f32::MAX, f32::MIN), extrema);
+    (word_of(min), word_of(max))
 }
 
-fn build_luts(img: &Image, mode: DisplayMode) -> Vec<Vec<f32>> {
-    let nc = img.channels();
-    let n = nc.max(3);
-    let ident = |i: usize| i as f32 / (LUT_SIZE - 1) as f32;
-    let mut luts = vec![vec![0.0f32; LUT_SIZE]; n];
-    match mode {
-        DisplayMode::ArcSinh => {
-            let strength = 100.0f32;
-            for lut in luts.iter_mut().take(nc) {
-                for (i, v) in lut.iter_mut().enumerate() {
-                    *v = (ident(i) * strength).asinh() / strength.asinh();
-                }
-            }
+/// One table of the engine `make_index_for_current_display`: levels from `level` until one reaches
+/// the maximum, the maximum afterwards.
+fn table(level: impl Fn(usize) -> u8) -> Vec<u8> {
+    let mut lut = vec![u8::MAX; LUT_SIZE];
+    for (i, v) in lut.iter_mut().enumerate() {
+        *v = level(i);
+        if *v == u8::MAX {
+            break;
         }
-        DisplayMode::Sqrt => {
-            for lut in luts.iter_mut().take(nc) {
-                for (i, v) in lut.iter_mut().enumerate() {
-                    *v = ident(i).sqrt();
+    }
+    lut
+}
+
+/// the engine's histogram equalisation table of one channel (`computeHisto` and `remap`): zero
+/// samples stay out of the histogram but count in the number of pixels.
+fn equalised(plane: &[f32], ushort: bool) -> Vec<u8> {
+    let bins = LUT_SIZE;
+    let xmax = 1.0 + 1.0 / 65535.0f64;
+    let range = |i: usize| (i as f64 / bins as f64) * xmax;
+    let hist = plane
+        .par_chunks(1 << 16)
+        .fold(
+            || vec![0u64; bins],
+            |mut h, chunk| {
+                for &v in chunk {
+                    if v == 0.0 || v.is_nan() {
+                        continue;
+                    }
+                    if ushort {
+                        h[word_of(v) as usize] += 1;
+                        continue;
+                    }
+                    let x = f64::from(v);
+                    if !(0.0..xmax).contains(&x) {
+                        continue;
+                    }
+                    // gsl_histogram_increment: the uniform guess, corrected against the bin ranges
+                    let mut b = (((x / xmax) * bins as f64) as usize).min(bins - 1);
+                    while x < range(b) && b > 0 {
+                        b -= 1;
+                    }
+                    while b + 1 < bins && x >= range(b + 1) {
+                        b += 1;
+                    }
+                    h[b] += 1;
                 }
-            }
+                h
+            },
+        )
+        .reduce(
+            || vec![0u64; bins],
+            |mut a, b| {
+                for (x, y) in a.iter_mut().zip(&b) {
+                    *x += *y;
+                }
+                a
+            },
+        );
+    let pixels = plane.len() as f64;
+    let mut lut = vec![0u8; bins];
+    let mut sum = hist[0] as f64;
+    for i in 1..bins {
+        sum += hist[i] as f64;
+        lut[i] = (sum / pixels * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+    }
+    lut
+}
+
+/// The tables of the view, indexed by 16-bit level: one per channel, or a single one shared by
+/// all of them.
+fn build_luts(img: &Image, opt: &DisplayOptions) -> Vec<Vec<u8>> {
+    let ushort = is_ushort(img);
+    let delta = || {
+        let (lo, hi) = cutoffs(img);
+        f32::from(hi) - f32::from(lo)
+    };
+    match opt.mode {
+        DisplayMode::AutoStretch => plan_params_typed(img, DEFAULT_SHADOWS_CLIP, opt.target_median, opt.linked, ushort)
+            .into_iter()
+            .map(|p| table(|i| round_byte(mtf(i as f32 / 65535.0, p.midtones, p.shadows, p.highlights) * 255.0)))
+            .collect(),
+        DisplayMode::Histogram => img.planes().map(|p| equalised(p, ushort)).collect(),
+        DisplayMode::Linear => {
+            let slope = 255.0 / delta();
+            vec![table(|i| round_byte(i as f32 * slope))]
         }
         DisplayMode::Log => {
-            let scale = 65535.0f32 / 10.0;
-            let norm = 1.0 / scale.ln();
-            let min_val = 10.0f32 / 65535.0;
-            for lut in luts.iter_mut().take(nc) {
-                for (i, v) in lut.iter_mut().enumerate() {
-                    let x = ident(i);
-                    *v = if x < min_val { 0.0 } else { (x * scale).ln() * norm };
-                }
-            }
+            let slope = (255.0 / (delta() * 0.1).ln()).abs();
+            vec![table(|i| if i < 10 { 0 } else { round_byte((i as f32 / 10.0).ln() * slope) })]
         }
-        DisplayMode::Histogram => {
-            let (w, h) = (img.width(), img.height());
-            let total = w * h * nc;
-            let skip = if total > 2_000_000 { 4 } else { 1 };
-            let mut hists = vec![vec![0i64; LUT_SIZE]; nc];
-            // TStar walks the interleaved buffer with stride skip * channels: pixel p, p + skip...
-            let mut p = 0usize;
-            while p < w * h {
-                for (c, hist) in hists.iter_mut().enumerate() {
-                    let v = img.plane(c).map(|pl| pl[p]).unwrap_or(0.0);
-                    let idx = ((v * (LUT_SIZE - 1) as f32) as i64).clamp(0, LUT_SIZE as i64 - 1) as usize;
-                    hist[idx] += 1;
-                }
-                p += skip;
-            }
-            for (c, hist) in hists.iter().enumerate() {
-                let n_total: i64 = hist.iter().sum();
-                let min_cdf = hist.iter().copied().find(|&x| x > 0).unwrap_or(0);
-                let mut cdf = 0i64;
-                for (i, v) in luts[c].iter_mut().enumerate() {
-                    cdf += hist[i];
-                    let val = if n_total > min_cdf { (cdf - min_cdf) as f32 / (n_total - min_cdf) as f32 } else { ident(i) };
-                    *v = val.clamp(0.0, 1.0);
-                }
-            }
+        DisplayMode::Sqrt => {
+            let slope = 255.0 / delta().sqrt();
+            vec![table(|i| round_byte((i as f32).sqrt() * slope))]
         }
-        DisplayMode::Linear | DisplayMode::AutoStretch => {
-            for lut in luts.iter_mut().take(nc) {
-                for (i, v) in lut.iter_mut().enumerate() {
-                    *v = ident(i);
-                }
-            }
+        DisplayMode::ArcSinh => {
+            let slope = 255.0 / (delta() * 0.001).asinh();
+            vec![table(|i| round_byte((i as f32 / 1000.0).asinh() * slope))]
         }
     }
-    luts
 }
 
-/// Render the display picture of `img` with TStar's viewer semantics.
+/// Render the display picture of `img`: the views of the engine (`remap`), on TStar's viewer options.
 pub fn render(img: &Image, opt: &DisplayOptions) -> DisplayImage {
     let (w, h, nc) = (img.width(), img.height(), img.channels());
     let step = step_for(img, opt);
@@ -307,73 +301,30 @@ pub fn render(img: &Image, opt: &DisplayOptions) -> DisplayImage {
         planes.get(c).map(|p| p[sy * w + sx]).unwrap_or(0.0)
     };
     let gray = nc == 1 && !opt.false_color;
-    if opt.mode == DisplayMode::AutoStretch {
-        let params = auto_params(img, opt.linked, opt.target_median);
-        // Rows are independent: they are rendered on every core.
-        rgba.par_chunks_mut(ow * 4).enumerate().for_each(|(y, row)| {
-            for x in 0..ow {
-                let mut v = [0.0f32; 3];
-                for (c, vc) in v.iter_mut().enumerate() {
-                    let raw = if c < nc { sample(c, x, y) } else { 0.0 };
-                    let (shadow, m, norm) = params[c];
-                    let mut t = safe_clamp01(raw);
-                    t = (t - shadow) * norm;
-                    t = tstar_mtf(m, safe_clamp01(t));
-                    if opt.inverted {
-                        t = 1.0 - t;
-                    }
-                    *vc = safe_clamp01(t);
-                }
-                let (mut r, mut g, mut b) = (v[0], v[1], v[2]);
-                if opt.false_color {
-                    let hue = (1.0 - false_color_intensity(nc, r, g, b)) * 300.0;
-                    (r, g, b) = hsv_to_rgb(hue, 1.0, 1.0);
-                }
-                let o = x * 4;
-                if gray {
-                    let q = (r * 255.0 + 0.5) as u8;
-                    row[o..o + 3].copy_from_slice(&[q, q, q]);
-                } else {
-                    row[o] = (r * 255.0 + 0.5) as u8;
-                    row[o + 1] = (g * 255.0 + 0.5) as u8;
-                    row[o + 2] = (b * 255.0 + 0.5) as u8;
+    let luts = build_luts(img, opt);
+    let lut = |c: usize| &luts[c.min(luts.len() - 1)];
+    // Rows are independent: they are rendered on every core.
+    rgba.par_chunks_mut(ow * 4).enumerate().for_each(|(y, row)| {
+        for x in 0..ow {
+            let mut v = [0u8; 3];
+            for (c, vc) in v.iter_mut().enumerate().take(nc) {
+                *vc = lut(c)[word_of(sample(c, x, y)) as usize];
+                if opt.inverted {
+                    *vc = u8::MAX - *vc;
                 }
             }
-        });
-    } else {
-        let luts = build_luts(img, opt.mode);
-        let idx = |v: f32| (v * (LUT_SIZE - 1) as f32) as usize;
-        rgba.par_chunks_mut(ow * 4).enumerate().for_each(|(y, row)| {
-            for x in 0..ow {
-                let o = x * 4;
-                let (r, g, b) = if nc == 1 {
-                    let mut out = luts[0][idx(safe_clamp01(sample(0, x, y)))];
-                    if opt.inverted {
-                        out = 1.0 - out;
-                    }
-                    (out, out, out)
-                } else {
-                    let mut c3 = [0.0f32; 3];
-                    for (c, cv) in c3.iter_mut().enumerate() {
-                        let raw = if c < nc { sample(c, x, y) } else { 0.0 };
-                        *cv = luts[c][idx(safe_clamp01(raw))];
-                        if opt.inverted {
-                            *cv = 1.0 - *cv;
-                        }
-                    }
-                    (c3[0], c3[1], c3[2])
-                };
-                if opt.false_color {
-                    let hue = (1.0 - false_color_intensity(nc, r, g, b)) * 300.0;
-                    row[o..o + 3].copy_from_slice(&hsv_to_rgb_u8(hue, 1.0, 1.0));
-                } else {
-                    row[o] = (r.clamp(0.0, 1.0) * 255.0) as u8;
-                    row[o + 1] = (g.clamp(0.0, 1.0) * 255.0) as u8;
-                    row[o + 2] = (b.clamp(0.0, 1.0) * 255.0) as u8;
-                }
+            let o = x * 4;
+            if opt.false_color {
+                let f = |b: u8| f32::from(b) / 255.0;
+                let hue = (1.0 - false_color_intensity(nc, f(v[0]), f(v[1]), f(v[2]))) * 300.0;
+                row[o..o + 3].copy_from_slice(&hsv_to_rgb_u8(hue, 1.0, 1.0));
+            } else if gray {
+                row[o..o + 3].copy_from_slice(&[v[0]; 3]);
+            } else {
+                row[o..o + 3].copy_from_slice(&v);
             }
-        });
-    }
+        }
+    });
     if nc == 3 && !gray && opt.channel_view != ChannelView::Rgb {
         let ch = match opt.channel_view {
             ChannelView::G => 1,
@@ -402,12 +353,32 @@ mod tests {
     }
 
     #[test]
-    fn linear_is_truncated_identity() {
-        let img = Image::from_planar(2, 1, 1, vec![0.5, 1.0]).unwrap();
+    fn linear_rounds_between_the_cutoffs() {
+        let img = Image::from_planar(3, 1, 1, vec![0.0, 0.5, 1.0]).unwrap();
         let d = render(&img, &DisplayOptions { mode: DisplayMode::Linear, ..Default::default() });
-        // trunc(0.5 * 65535) / 65535 * 255 = 127.498 -> 127 (truncation, TStar LUT path)
-        assert_eq!(&d.rgba[..4], &[127, 127, 127, 255]);
-        assert_eq!(&d.rgba[4..8], &[255, 255, 255, 255]);
+        // level 32768 of 65535 (min 0, max 1): 127.5 + 0.5 rounds up
+        assert_eq!(&d.rgba[..4], &[0, 0, 0, 255]);
+        assert_eq!(&d.rgba[4..8], &[128, 128, 128, 255]);
+        assert_eq!(&d.rgba[8..12], &[255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn auto_stretch_puts_the_median_on_the_target() {
+        let data: Vec<f32> = (0..4096).map(|i| 0.05 + 0.002 * ((i % 13) as f32 / 6.0 - 1.0)).collect();
+        let img = Image::from_planar(64, 64, 1, data).unwrap();
+        let d = render(&img, &DisplayOptions::default());
+        let mut grey: Vec<u8> = d.rgba.chunks_exact(4).map(|p| p[0]).collect();
+        grey.sort_unstable();
+        assert!((i32::from(grey[grey.len() / 2]) - 64).abs() <= 2, "{}", grey[grey.len() / 2]);
+    }
+
+    #[test]
+    fn histogram_view_ignores_zeros_but_counts_them() {
+        let img = Image::from_planar(4, 1, 1, vec![0.0, 0.0, 0.5, 1.0]).unwrap();
+        let d = render(&img, &DisplayOptions { mode: DisplayMode::Histogram, ..Default::default() });
+        assert_eq!(d.rgba[0], 0);
+        assert_eq!(d.rgba[8], 64);
+        assert_eq!(d.rgba[12], 128);
     }
 
     #[test]

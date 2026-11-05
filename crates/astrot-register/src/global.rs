@@ -32,6 +32,7 @@
 use astrot_cv::linalg::{gemm33, solve3x3};
 use astrot_cv::warp::Sample;
 use astrot_cv::{Border, Interpolation, warp_perspective};
+use rayon::prelude::*;
 
 use crate::PsfStar;
 
@@ -104,33 +105,64 @@ pub fn prepare_h(h: &[f64; 9], scale: f64, source_ry: usize, target_ry: usize) -
 const CLAMPING_FACTOR: f64 = 0.98;
 
 /// Interleaves the engine planes (R, G, B) as OpenCV BGR.
-fn to_bgr<T: Copy>(planes: &[Vec<T>]) -> Vec<T> {
+fn to_bgr<T: Copy + Default + Send + Sync>(planes: &[Vec<T>]) -> Vec<T> {
     if planes.len() == 1 {
         return planes[0].clone();
     }
-    let mut v = Vec::with_capacity(planes[0].len() * 3);
-    for ((r, g), b) in planes[0].iter().zip(&planes[1]).zip(&planes[2]) {
-        v.push(*b);
-        v.push(*g);
-        v.push(*r);
-    }
+    let mut v = vec![T::default(); planes[0].len() * 3];
+    v.par_chunks_mut(3 * 4096).enumerate().for_each(|(k, chunk)| {
+        let at = k * 4096;
+        for (i, px) in chunk.chunks_exact_mut(3).enumerate() {
+            px[0] = planes[2][at + i];
+            px[1] = planes[1][at + i];
+            px[2] = planes[0][at + i];
+        }
+    });
     v
 }
 
-fn from_bgr<T: Copy>(v: &[T], cn: usize) -> Vec<Vec<T>> {
+fn from_bgr<T: Copy + Default + Send + Sync>(v: &[T], cn: usize) -> Vec<Vec<T>> {
     if cn == 1 {
         return vec![v.to_vec()];
     }
     let n = v.len() / 3;
-    let mut r = Vec::with_capacity(n);
-    let mut g = Vec::with_capacity(n);
-    let mut b = Vec::with_capacity(n);
-    for i in 0..n {
-        b.push(v[i * 3]);
-        g.push(v[i * 3 + 1]);
-        r.push(v[i * 3 + 2]);
-    }
+    let (mut r, mut g, mut b) = (vec![T::default(); n], vec![T::default(); n], vec![T::default(); n]);
+    r.par_chunks_mut(4096).zip(g.par_chunks_mut(4096)).zip(b.par_chunks_mut(4096)).enumerate().for_each(|(k, ((r, g), b))| {
+        let src = &v[k * 4096 * 3..];
+        for i in 0..r.len() {
+            b[i] = src[i * 3];
+            g[i] = src[i * 3 + 1];
+            r[i] = src[i * 3 + 2];
+        }
+    });
     vec![r, g, b]
+}
+
+/// The clamping of `cvTransformImage`: `tmp1 = out < guide * CLAMPING_FACTOR`, dilated with the
+/// 3x3 ellipse (a cross), then `copyTo(guide, out, tmp1)`, per channel.
+fn clamp_with_guide<T: TransformSample>(out: &mut [T], guide: &[T], tw: usize, th: usize, cn: usize) {
+    let row = tw * cn;
+    let mut mask = vec![false; out.len()];
+    mask.par_chunks_mut(row).zip(out.par_chunks(row)).zip(guide.par_chunks(row)).for_each(|((m, o), g)| {
+        for ((m, o), g) in m.iter_mut().zip(o).zip(g) {
+            *m = *o < g.scale_guide();
+        }
+    });
+    out.par_chunks_mut(row).zip(guide.par_chunks(row)).enumerate().for_each(|(y, (o, g))| {
+        let here = &mask[y * row..(y + 1) * row];
+        let above = (y > 0).then(|| &mask[(y - 1) * row..y * row]);
+        let below = (y + 1 < th).then(|| &mask[(y + 1) * row..(y + 2) * row]);
+        for i in 0..row {
+            let on = here[i]
+                || (i >= cn && here[i - cn])
+                || (i + cn < row && here[i + cn])
+                || above.is_some_and(|a| a[i])
+                || below.is_some_and(|b| b[i]);
+            if on {
+                o[i] = g[i];
+            }
+        }
+    });
 }
 
 /// Sample types of `cvTransformImage`: the guide scaling of the clamp (`guide * 0.98` through
@@ -173,28 +205,121 @@ pub fn transform_planes<T: TransformSample>(
     if clamp && matches!(interp, Interpolation::Lanczos4 | Interpolation::Cubic) {
         let mut guide = vec![T::default(); target_w * target_h * cn];
         warp_perspective(&src, w, h, cn, &mut guide, target_w, target_h, &m, false, Interpolation::Area, Border::Transparent);
-        // tmp1 = out < guide * CLAMPING_FACTOR, dilated with the 3x3 ellipse (a cross), then
-        // copyTo(guide, out, tmp1), per channel.
-        let mask: Vec<bool> = out.iter().zip(&guide).map(|(o, g)| *o < g.scale_guide()).collect();
-        let (tw, th) = (target_w, target_h);
-        for y in 0..th {
-            for x in 0..tw {
-                for c in 0..cn {
-                    let at = |yy: usize, xx: usize| mask[(yy * tw + xx) * cn + c];
-                    let on = at(y, x)
-                        || (x > 0 && at(y, x - 1))
-                        || (x + 1 < tw && at(y, x + 1))
-                        || (y > 0 && at(y - 1, x))
-                        || (y + 1 < th && at(y + 1, x));
-                    if on {
-                        let i = (y * tw + x) * cn + c;
-                        out[i] = guide[i];
-                    }
-                }
-            }
-        }
+        clamp_with_guide(&mut out, &guide, target_w, target_h, cn);
     }
     from_bgr(&out, cn)
+}
+
+/// [`transform_planes`] for the registration of a sequence, sparing memory: the input planes are
+/// released once interleaved, the guide and its mask once the clamping is done, and the result is
+/// laid out straight as one planar buffer (rows reversed when `top_down`, AstroT's order of a
+/// top-down image), the very samples [`transform_planes`] gives.
+#[allow(clippy::too_many_arguments)]
+pub fn transform_to_planar<T: TransformSample>(
+    planes: Vec<Vec<T>>,
+    w: usize,
+    h: usize,
+    target_w: usize,
+    target_h: usize,
+    hom: &[f64; 9],
+    scale: f64,
+    interp: Interpolation,
+    clamp: bool,
+    top_down: bool,
+) -> Vec<T> {
+    let cn = planes.len();
+    let src = to_bgr(&planes);
+    drop(planes);
+    warp_to_planar(src, cn, w, h, target_w, target_h, hom, scale, interp, clamp, top_down)
+}
+
+/// [`transform_to_planar`] of an image held as one planar buffer: its planes are not copied first.
+#[allow(clippy::too_many_arguments)]
+pub fn transform_buffer_to_planar<T: TransformSample>(
+    data: Vec<T>,
+    cn: usize,
+    w: usize,
+    h: usize,
+    target_w: usize,
+    target_h: usize,
+    hom: &[f64; 9],
+    scale: f64,
+    interp: Interpolation,
+    clamp: bool,
+    top_down: bool,
+) -> Vec<T> {
+    let src = if cn == 1 {
+        data
+    } else {
+        let n = w * h;
+        let (r, rest) = data.split_at(n);
+        let (g, b) = rest.split_at(n);
+        let mut v = vec![T::default(); n * 3];
+        v.par_chunks_mut(3 * 4096).enumerate().for_each(|(k, chunk)| {
+            let at = k * 4096;
+            for (i, px) in chunk.chunks_exact_mut(3).enumerate() {
+                px[0] = b[at + i];
+                px[1] = g[at + i];
+                px[2] = r[at + i];
+            }
+        });
+        drop(data);
+        v
+    };
+    warp_to_planar(src, cn, w, h, target_w, target_h, hom, scale, interp, clamp, top_down)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn warp_to_planar<T: TransformSample>(
+    src: Vec<T>,
+    cn: usize,
+    w: usize,
+    h: usize,
+    target_w: usize,
+    target_h: usize,
+    hom: &[f64; 9],
+    scale: f64,
+    interp: Interpolation,
+    clamp: bool,
+    top_down: bool,
+) -> Vec<T> {
+    let m = prepare_h(hom, scale, h, target_h);
+    let mut out = vec![T::default(); target_w * target_h * cn];
+    warp_perspective(&src, w, h, cn, &mut out, target_w, target_h, &m, false, interp, Border::Transparent);
+    if clamp && matches!(interp, Interpolation::Lanczos4 | Interpolation::Cubic) {
+        let mut guide = vec![T::default(); target_w * target_h * cn];
+        warp_perspective(&src, w, h, cn, &mut guide, target_w, target_h, &m, false, Interpolation::Area, Border::Transparent);
+        drop(src);
+        clamp_with_guide(&mut out, &guide, target_w, target_h, cn);
+    } else {
+        drop(src);
+    }
+    if cn == 1 {
+        if top_down {
+            let mut flipped = Vec::with_capacity(out.len());
+            for row in out.chunks_exact(target_w).rev() {
+                flipped.extend_from_slice(row);
+            }
+            return flipped;
+        }
+        return out;
+    }
+    // from_bgr, plane by plane (R, G, B), each row put in place.
+    let n = target_w * target_h;
+    let mut planar = vec![T::default(); n * cn];
+    let (r, rest) = planar.split_at_mut(n);
+    let (g, b) = rest.split_at_mut(n);
+    let row_px = target_w;
+    r.par_chunks_mut(row_px).zip(g.par_chunks_mut(row_px)).zip(b.par_chunks_mut(row_px)).enumerate().for_each(|(y, ((r, g), b))| {
+        let src_row = if top_down { target_h - 1 - y } else { y };
+        let src = &out[src_row * row_px * 3..(src_row + 1) * row_px * 3];
+        for x in 0..row_px {
+            b[x] = src[x * 3];
+            g[x] = src[x * 3 + 1];
+            r[x] = src[x * 3 + 2];
+        }
+    });
+    planar
 }
 
 /// `cvTransformImage` with a distortion: the dst-to-src homography is applied through the
@@ -214,13 +339,13 @@ pub fn transform_planes_disto<T: TransformSample>(
     clamp: bool,
     disto: &crate::distorsion::DistoData,
 ) -> Vec<Vec<T>> {
-    use astrot_cv::linalg::solve3x3;
+    use astrot_cv::linalg::{invert3x3, solve3x3};
     let cn = planes.len();
     let src = to_bgr(planes);
     let m = prepare_h(hom, scale, h, target_h);
-    // H.inv() of cvTransformImage (LU solve against the identity, as cvInvert with CV_LU)
+    // H.inv() of cvTransformImage: the direct formula OpenCV uses up to three rows.
     let eye = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-    let hinv = solve3x3(&m, &eye);
+    let hinv = invert3x3(&m).unwrap_or_else(|| solve3x3(&m, &eye));
     let (mut xmap, mut ymap) = (Vec::new(), Vec::new());
     crate::distorsion::prepare_h_with_disto_4remap(&hinv, w, h, target_w, target_h, disto, &mut xmap, &mut ymap);
     let mut out = vec![T::default(); target_w * target_h * cn];
@@ -228,24 +353,7 @@ pub fn transform_planes_disto<T: TransformSample>(
     if clamp && matches!(interp, Interpolation::Lanczos4 | Interpolation::Cubic) {
         let mut guide = vec![T::default(); target_w * target_h * cn];
         astrot_cv::warp::remap(&src, w, h, cn, &mut guide, target_w, target_h, &xmap, &ymap, Interpolation::Area, Border::Transparent);
-        let mask: Vec<bool> = out.iter().zip(&guide).map(|(o, g)| *o < g.scale_guide()).collect();
-        let (tw, th) = (target_w, target_h);
-        for y in 0..th {
-            for x in 0..tw {
-                for c in 0..cn {
-                    let at = |yy: usize, xx: usize| mask[(yy * tw + xx) * cn + c];
-                    let on = at(y, x)
-                        || (x > 0 && at(y, x - 1))
-                        || (x + 1 < tw && at(y, x + 1))
-                        || (y > 0 && at(y - 1, x))
-                        || (y + 1 < th && at(y + 1, x));
-                    if on {
-                        let i = (y * tw + x) * cn + c;
-                        out[i] = guide[i];
-                    }
-                }
-            }
-        }
+        clamp_with_guide(&mut out, &guide, target_w, target_h, cn);
     }
     from_bgr(&out, cn)
 }

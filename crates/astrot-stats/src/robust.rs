@@ -269,25 +269,16 @@ pub(crate) fn quickselect<T: PartialOrd + Copy>(a: &mut [T]) -> usize {
 }
 
 /// `quickmedian_float`: sortnet below 9 samples, otherwise quickselect; the even case averages
-/// the two middle order statistics in double precision.
-///
-/// The reference averages `a[k-1]` and `a[k]` straight after the partial quickselect, but the
-/// partition only guarantees the position of `a[k]`: the element left in `a[k-1]` can be any
-/// sample of the lower half, so the median of an even sample depends on the partition path
-/// The lower middle order statistic is the maximum of the
-/// lower half, and that is what is averaged here.
+/// `a[k - 1]` and `a[k]` in double precision straight after the partial quickselect, as the
+/// reference does. The partition only places `a[k]`: `a[k - 1]` is whatever sample of the lower
+/// half the partition path left there, and the result must be that very value.
 pub fn quickmedian_f32(a: &mut [f32]) -> f64 {
     let n = a.len();
     if n < 9 {
         return sortnet_median_f32(a);
     }
     let k = quickselect(a);
-    if n % 2 == 0 {
-        let lower = a[..k].iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        (f64::from(lower) + f64::from(a[k])) / 2.0
-    } else {
-        f64::from(a[k])
-    }
+    if n % 2 == 0 { (f64::from(a[k - 1]) + f64::from(a[k])) / 2.0 } else { f64::from(a[k]) }
 }
 
 /// `quickmedian_double`: sortnet below 9 samples, otherwise quickselect; the even case
@@ -298,12 +289,7 @@ pub fn quickmedian_f64(a: &mut [f64]) -> f64 {
         return sortnet_median_f64(a);
     }
     let k = quickselect(a);
-    if n % 2 == 0 {
-        let lower = a[..k].iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        (lower + a[k]) / 2.0
-    } else {
-        a[k]
-    }
+    if n % 2 == 0 { (a[k - 1] + a[k]) / 2.0 } else { a[k] }
 }
 
 /// `stats_trmean_from_sorted_data` (`src/algos/statistics_float.c`): the mean of the
@@ -484,13 +470,26 @@ pub fn find_min_max_percentile(data: &[f32], min_prct: f32, max_prct: f32) -> Op
         min_val = if v < min_val { v } else { min_val };
         max_val = if max_val < v { v } else { max_val };
     }
+    Some(percentile_in_range(data.iter().copied(), size, min_val, max_val, min_prct, max_prct))
+}
+
+/// The histogram stage of [`find_min_max_percentile`] on `size` values whose extremes are
+/// already known; `values` yields them in the order of the data.
+fn percentile_in_range(
+    values: impl Iterator<Item = f32>,
+    size: usize,
+    min_val: f32,
+    max_val: f32,
+    min_prct: f32,
+    max_prct: f32,
+) -> (f32, f32) {
     if (max_val - min_val).abs() == 0.0 {
-        return Some((min_val, min_val));
+        return (min_val, min_val);
     }
     let histo_size = size.min(65536);
     let scale = (histo_size - 1) as f32 / (max_val - min_val);
     let mut histo = vec![0u32; histo_size];
-    for &v in data {
+    for v in values {
         // static_cast<uint16_t>(float): truncation toward zero, values are in [0, histo_size - 1].
         let idx = (scale * (v - min_val)) as u16 as usize;
         if let Some(h) = histo.get_mut(idx) {
@@ -527,7 +526,15 @@ pub fn find_min_max_percentile(data: &[f32], min_prct: f32, max_prct: f32) -> Op
     max_out /= scale;
     max_out += min_val;
     max_out = max_out.clamp(min_val, max_val);
-    Some((min_out, max_out))
+    (min_out, max_out)
+}
+
+/// [`histogram_median_f32`] of samples whose extremes are already known.
+pub fn histogram_median_f32_in(data: &[f32], min_val: f32, max_val: f32) -> f64 {
+    if data.is_empty() {
+        return 0.0;
+    }
+    f64::from(percentile_in_range(data.iter().copied(), data.len(), min_val, max_val, 0.5, 0.5).1)
 }
 
 /// `histogram_median_float`: the histogram-interpolated median (not an order statistic).
@@ -563,9 +570,18 @@ pub fn histogram_median_u16(a: &mut [u16]) -> f64 {
 
 /// `stats_float_mad` of the reference: histogram median of `|x - (float)m|`.
 pub fn mad_f32(data: &[f32], m: f64) -> f64 {
+    // The deviations are computed twice (their extremes, then their histogram) instead of being
+    // stored: the same values in the same order, without a second buffer of the image size.
     let median = m as f32;
-    let tmp: Vec<f32> = data.iter().map(|&v| (v - median).abs()).collect();
-    histogram_median_f32(&tmp)
+    let dev = |v: f32| (v - median).abs();
+    let Some(&first) = data.first() else { return 0.0 };
+    let (mut min_val, mut max_val) = (dev(first), dev(first));
+    for &v in &data[1..] {
+        let d = dev(v);
+        min_val = if d < min_val { d } else { min_val };
+        max_val = if max_val < d { d } else { max_val };
+    }
+    f64::from(percentile_in_range(data.iter().map(|&v| dev(v)), data.len(), min_val, max_val, 0.5, 0.5).1)
 }
 
 /// `stats_ushort_mad`: integer deviations from `round_to_int(m)`, exact histogram median.
@@ -642,6 +658,44 @@ pub fn ikss_lite_threads(data: &mut [f32], median: f32, mad: f32, threads: usize
     Some((location, scale))
 }
 
+/// [`ikss_lite_threads`] on a copy of `data` made while filtering it: the kept samples are
+/// gathered in one pass, their extremes found on the way.
+pub fn ikss_lite_from(data: &[f32], median: f32, mad: f32, threads: usize) -> Option<(f64, f64)> {
+    ikss_lite_in_place(&mut data.to_vec(), median, mad, threads)
+}
+
+/// [`ikss_lite_from`] of samples no longer needed: the kept ones stay at the start of `data`.
+pub fn ikss_lite_in_place(data: &mut [f32], median: f32, mad: f32, threads: usize) -> Option<(f64, f64)> {
+    let xlow = (f64::from(median) - 6.0 * f64::from(mad)) as f32;
+    let xhigh = (f64::from(median) + 6.0 * f64::from(mad)) as f32;
+    let mut k = 0usize;
+    let (mut min_val, mut max_val) = (f32::NAN, f32::NAN);
+    for i in 0..data.len() {
+        let v = data[i];
+        if v >= xlow && v <= xhigh {
+            if k == 0 {
+                (min_val, max_val) = (v, v);
+            } else {
+                min_val = if v < min_val { v } else { min_val };
+                max_val = if max_val < v { v } else { max_val };
+            }
+            data[k] = v;
+            k += 1;
+        }
+    }
+    if k == 0 {
+        return None;
+    }
+    let kept = &data[..k];
+    let location = f64::from(percentile_in_range(kept.iter().copied(), kept.len(), min_val, max_val, 0.5, 0.5).1);
+    let mad2 = mad_f32(kept, location) as f32;
+    if mad2 == 0.0 {
+        return None;
+    }
+    let scale = bwmv_f32_threads(kept, mad2, location as f32, threads).sqrt() * 0.991;
+    Some((location, scale))
+}
+
 /// `fit_linear` (GSL-derived running fit with precomputed `1/(i+1)` weights in `x`).
 /// Returns `(c0, c1)` = (intercept, slope).
 pub fn fit_linear(x: &[f32], y: &[f32], m_x: f32, m_dx2: f32, n: usize) -> (f32, f32) {
@@ -673,6 +727,11 @@ pub fn fn_mean_sigma_f32(data: &[f32]) -> (usize, f64, f64) {
             sum2 += x * x;
         }
     }
+    mean_sigma_from(n, sum, sum2)
+}
+
+/// The result of `FnMeanSigma_float` from its count and sums.
+pub fn mean_sigma_from(n: usize, sum: f64, sum2: f64) -> (usize, f64, f64) {
     match n {
         0 => (0, 0.0, 0.0),
         1 => (1, sum, 0.0),

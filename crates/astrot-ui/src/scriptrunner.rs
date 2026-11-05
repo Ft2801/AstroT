@@ -99,22 +99,28 @@ impl AstroTApp {
         self.state.add_window("Scripts", WindowKind::ScriptBrowser(Box::default()), [706.0, 536.0]);
     }
 
-    /// The scripts of the folder AstroT reads them from: `.tss`, `.ssf` and `.txt` files.
+    /// The scripts of every folder AstroT reads them from: `.tss`, `.ssf` and `.txt` files. A
+    /// name found in an earlier folder hides the same name further down the list.
     fn scan_scripts(&self) -> Vec<(String, String)> {
-        let dir = crate::app::choose_script_dir(self.session.engine.cwd.as_path(), self.settings.scripts_dir.as_str());
-        let mut out: Vec<(String, String)> = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.is_file()
-                    && p.extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| ["tss", "ssf", "txt"].contains(&e.to_ascii_lowercase().as_str()))
-            })
-            .filter_map(|p| Some((p.file_name()?.to_string_lossy().into_owned(), p.display().to_string())))
-            .collect();
+        let chosen = crate::app::choose_script_dir(self.session.engine.cwd.as_path(), self.settings.scripts_dir.as_str());
+        let mut out: Vec<(String, String)> = Vec::new();
+        for dir in script_dirs(chosen) {
+            let mut found: Vec<(String, String)> = std::fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| ["tss", "ssf", "txt"].contains(&e.to_ascii_lowercase().as_str()))
+                })
+                .filter_map(|p| Some((p.file_name()?.to_string_lossy().into_owned(), p.display().to_string())))
+                .filter(|(name, _)| !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)))
+                .collect();
+            out.append(&mut found);
+        }
         out.sort_by_key(|(name, _)| name.to_lowercase());
         out
     }
@@ -310,7 +316,9 @@ impl AstroTApp {
                 });
         });
         ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-            let r = ui.add(
+            let busy = self.engine_busy();
+            let r = ui.add_enabled(
+                !busy,
                 egui::Button::new(RichText::new("Run Script").color(Color32::WHITE)).fill(t.highlight).min_size(egui::vec2(120.0, 0.0)),
             );
             self.note_rect(&format!("window.{id}.run"), r.rect);
@@ -318,6 +326,13 @@ impl AstroTApp {
                 run = true;
             }
             ui.add_enabled(false, egui::Button::new("Stop"));
+            if let Some((text, fraction)) = self.live_progress.clone().filter(|_| self.line_job.is_some()) {
+                ui.add(
+                    egui::ProgressBar::new(fraction)
+                        .desired_width(ui.available_width() - 8.0)
+                        .text(format!("{text} {:.2}%", fraction * 100.0)),
+                );
+            }
         });
         if load {
             self.pending.push(Pending::PickToolFile { window: id, key: "script_runner_load".into() });
@@ -335,6 +350,17 @@ impl AstroTApp {
                 let text = f.expanded();
                 match astrot_engine::parse_script(&text) {
                     Err(e) => f.log.push(("error".into(), format!("Script failed: {e}"))),
+                    Ok(_) if self.background_jobs => {
+                        // The log of the script reaches the window line by line from the worker.
+                        let lines = crate::linejobs::script_lines(&text).unwrap_or_default();
+                        if let Some(w) = self.state.window_mut(id) {
+                            w.kind = WindowKind::ScriptRunner(f.clone());
+                        }
+                        self.start_script(Some(id), lines);
+                        if let Some(WindowKind::ScriptRunner(now)) = self.state.window(id).map(|w| w.kind.clone()) {
+                            f = now;
+                        }
+                    }
                     Ok(lines) => {
                         let mut failed = false;
                         for l in lines {
@@ -368,4 +394,31 @@ impl AstroTApp {
             w.kind = WindowKind::ScriptRunner(f);
         }
     }
+}
+
+/// `ScriptBrowserDialog::scriptDirs`: the scripts of the user (kept across updates), the folder
+/// of the settings or of the working directory, then the scripts shipped with the application:
+/// `{app}\scripts` of the Windows installer, `Contents/Resources/scripts` of the macOS bundle,
+/// `share/astrot/scripts` of the Linux packages and the `scripts` of a development checkout.
+fn script_dirs(chosen: std::path::PathBuf) -> Vec<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(user) = astrot_core::dirs::data_home().map(|d| d.join("AstroT").join("scripts")) {
+        // The folder of the user scripts exists from the first start, as in the reference.
+        let _ = std::fs::create_dir_all(&user);
+        dirs.push(user);
+    }
+    dirs.push(chosen);
+    if let Some(bin) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)) {
+        for rel in ["scripts", "../scripts", "../Resources/scripts", "../share/astrot/scripts", "../../scripts", "../../../scripts"] {
+            dirs.push(bin.join(rel));
+        }
+    }
+    let mut unique: Vec<std::path::PathBuf> = Vec::new();
+    for dir in dirs.into_iter().filter(|d| d.is_dir()) {
+        let canonical = dir.canonicalize().unwrap_or(dir);
+        if !unique.contains(&canonical) {
+            unique.push(canonical);
+        }
+    }
+    unique
 }

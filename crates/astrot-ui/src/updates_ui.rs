@@ -212,6 +212,40 @@ impl AstroTApp {
             self.start_update_check(false);
             ctx.request_repaint();
         }
+        self.check_catalogue_server(ctx);
+    }
+
+    /// At startup, once: the server of the star catalogues is tried for a few seconds on a worker
+    /// thread. Only a server that does not answer is reported.
+    fn check_catalogue_server(&mut self, ctx: &egui::Context) {
+        if !self.catalogue_ping_started {
+            self.catalogue_ping_started = true;
+            if self.session.engine.online {
+                let (tx, rx) = channel();
+                self.catalogue_ping = Some(rx);
+                let repaint = ctx.clone();
+                let _ = std::thread::Builder::new().name("astrot-catalogue-ping".into()).spawn(move || {
+                    let answered = astrot_net::reachable(astrot_net::CATALOGUE_HOST, 443, astrot_net::CATALOGUE_PING_TIMEOUT);
+                    let _ = tx.send(answered);
+                    repaint.request_repaint();
+                });
+            }
+        }
+        let answer = self.catalogue_ping.as_ref().map(|rx| rx.try_recv());
+        match answer {
+            Some(Ok(true)) | Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => self.catalogue_ping = None,
+            Some(Ok(false)) => {
+                self.catalogue_ping = None;
+                self.session.log(
+                    LogLevel::Error,
+                    format!(
+                        "The star catalogue server ({}) does not answer: plate solving and the other tools that download catalogues may fail until it is back.",
+                        astrot_net::CATALOGUE_HOST
+                    ),
+                );
+            }
+            _ => {}
+        }
     }
 
     /// The welcome window (`WelcomeDialog`): the setup steps, the quick start and the switch that

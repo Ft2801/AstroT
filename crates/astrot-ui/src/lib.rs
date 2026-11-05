@@ -48,6 +48,7 @@ pub mod jsconsole_data;
 pub mod l10n;
 mod l10n_extra;
 pub(crate) mod l10n_tables;
+pub mod linejobs;
 mod livestack;
 pub mod loader;
 pub mod maskcanvas;

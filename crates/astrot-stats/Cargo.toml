@@ -39,6 +39,7 @@ rust-version.workspace = true
 
 [dependencies]
 libm.workspace = true
+rayon.workspace = true
 serde.workspace = true
 
 [lints]

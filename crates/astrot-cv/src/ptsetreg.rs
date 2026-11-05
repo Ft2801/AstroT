@@ -156,6 +156,11 @@ fn ransac_run<K: Kernel>(
 }
 
 /// `compressElems`: keeps the masked elements, in order.
+/// `scaleFor` of `fundam.cpp`: the factor that brings an entry to 1, unless it is too small.
+fn scale_for(x: f64) -> f64 {
+    if x.abs() > f64::from(f32::EPSILON) { 1.0 / x } else { 1.0 }
+}
+
 fn compress<T: Copy>(v: &[T], mask: &[u8]) -> Vec<T> {
     v.iter().zip(mask).filter(|(_, m)| **m != 0).map(|(p, _)| *p).collect()
 }
@@ -236,14 +241,22 @@ impl Kernel for HomographyKernel {
                 ltl[j * 9 + k] = ltl[k * 9 + j];
             }
         }
-        let mut w = [0f64; 9];
-        let mut v = [0f64; 81];
-        jacobi(&mut ltl, 9, &mut w, Some(&mut v));
+        // `eigen(LtL, W, V)` of an OpenCV built with Eigen, the engine's build; the Jacobi solver
+        // of OpenCV's own code only when the QR iterations do not converge.
+        let v = match crate::selfadjoint::eigen_symmetric(&ltl, 9) {
+            Some((_, v)) => v,
+            None => {
+                let mut w = [0f64; 9];
+                let mut v = vec![0f64; 81];
+                jacobi(&mut ltl, 9, &mut w, Some(&mut v));
+                v
+            }
+        };
         let mut h0 = [0f64; 9];
         h0.copy_from_slice(&v[72..81]);
         let htemp = gemm33(&inv_hnorm, &h0);
         let h0 = gemm33(&htemp, &hnorm2);
-        let scale = 1.0 / h0[8];
+        let scale = scale_for(h0[8]);
         if (scale - 1.0).abs() < f64::EPSILON {
             return Some(h0.to_vec());
         }
@@ -251,10 +264,10 @@ impl Kernel for HomographyKernel {
     }
 
     fn compute_error(&self, big: &[P2], small: &[P2], model: &[f64], err: &mut Vec<f32>) {
-        let hf: Vec<f32> = model[..8].iter().map(|&h| h as f32).collect();
+        let hf: Vec<f32> = model[..9].iter().map(|&h| h as f32).collect();
         err.clear();
         for (b, s) in big.iter().zip(small) {
-            let ww = 1.0f32 / (hf[6] * b[0] + hf[7] * b[1] + 1.0);
+            let ww = 1.0f32 / (hf[6] * b[0] + hf[7] * b[1] + hf[8]);
             let dx = (hf[0] * b[0] + hf[1] * b[1] + hf[2]) * ww - s[0];
             let dy = (hf[3] * b[0] + hf[4] * b[1] + hf[5]) * ww - s[1];
             err.push(dx * dx + dy * dy);
@@ -276,15 +289,16 @@ impl LmCallback for HomographyRefine<'_> {
         }
         for (s, d) in self.src.iter().zip(self.dst) {
             let (mx, my) = (f64::from(s[0]), f64::from(s[1]));
-            let mut ww = h[6] * mx + h[7] * my + 1.0;
+            let mut ww = h[6] * mx + h[7] * my + h[8];
             ww = if ww.abs() > f64::EPSILON { 1.0 / ww } else { 0.0 };
             let xi = (h[0] * mx + h[1] * my + h[2]) * ww;
             let yi = (h[3] * mx + h[4] * my + h[5]) * ww;
             err.push(xi - f64::from(d[0]));
             err.push(yi - f64::from(d[1]));
             if let Some(j) = jv.as_deref_mut() {
-                j.extend_from_slice(&[mx * ww, my * ww, ww, 0.0, 0.0, 0.0, -mx * ww * xi, -my * ww * xi]);
-                j.extend_from_slice(&[0.0, 0.0, 0.0, mx * ww, my * ww, ww, -mx * ww * yi, -my * ww * yi]);
+                // OpenCV 4.11 refines the nine entries (`HomographyRefineCallback`, `J.cols == 9`).
+                j.extend_from_slice(&[mx * ww, my * ww, ww, 0.0, 0.0, 0.0, -mx * ww * xi, -my * ww * xi, -ww * xi]);
+                j.extend_from_slice(&[0.0, 0.0, 0.0, mx * ww, my * ww, ww, -mx * ww * yi, -my * ww * yi, -ww * yi]);
             }
         }
         true
@@ -311,10 +325,14 @@ pub fn find_homography(src: &[P2], dst: &[P2], threshold: f64, max_iters: i32, c
             if let Some(h) = cb.run_kernel(&s, &d) {
                 res.model = h;
             }
-            let mut h8 = [0f64; 8];
-            h8.copy_from_slice(&res.model[..8]);
-            lm_run(&HomographyRefine { src: &s, dst: &d }, &mut h8, 10);
-            res.model[..8].copy_from_slice(&h8);
+            let mut h9 = [0f64; 9];
+            h9.copy_from_slice(&res.model[..9]);
+            lm_run(&HomographyRefine { src: &s, dst: &d }, &mut h9, 10);
+            // `H.convertTo(H, H.type(), scaleFor(H.at<double>(2,2)))`.
+            let scale = scale_for(h9[8]);
+            for (m, h) in res.model.iter_mut().zip(h9) {
+                *m = if (scale - 1.0).abs() < f64::EPSILON { h } else { h * scale + 0.0 };
+            }
         }
     }
     Some(res)

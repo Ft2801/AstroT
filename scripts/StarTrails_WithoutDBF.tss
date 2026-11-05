@@ -1,0 +1,30 @@
+#####################################################################
+# Prominent Notice of Modification & Original Copyright:
+# This script is derived from original Siril scripts
+# (hosted at https://gitlab.com/free-astro/siril-scripts).
+# Modified by Ft2801 in 2026.
+# Original copyright (c) 2012-2026 team free-astro.
+# Released under the GNU General Public License v3.0.
+#####################################################################
+
+############################################
+# StarTrails_WithoutDBF
+# Creates star trails without calibration frames
+#
+# Folder structure:
+#   lights/   - Copy your light files here
+############################################
+
+# Convert Light Frames
+cd lights
+convert light -out=../process
+cd ../process
+
+# Calibrate Light Frames (debayer only)
+calibrate light -cfa -equalize_cfa -debayer
+
+# Stack using MAX to create star trails
+stack r_pp_light max -output_norm -out=../result
+
+cd ..
+close

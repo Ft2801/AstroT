@@ -66,9 +66,10 @@ pub(crate) struct ConvParams {
     /// debayered frame with the gains the RAW header carries.
     #[serde(default = "wb_none")]
     pub(crate) wb: String,
-    /// `convertraw -black=` (`camera` or `none`): whether the black level of the sensor is
-    /// subtracted by the decoder.
-    #[serde(default = "black_camera")]
+    /// `convertraw -black=` (`none` or `camera`): `none` keeps the samples of the sensor, as
+    /// the conversion of the reference writes them; `camera` subtracts the black level of the
+    /// sensor and divides by its white level.
+    #[serde(default = "black_none")]
     pub(crate) black: String,
     /// `convertraw -fix_xtrans`: repair the auto-focus pixels of the X-Trans sensor.
     #[serde(default)]
@@ -79,8 +80,8 @@ fn wb_none() -> String {
     "none".to_string()
 }
 
-fn black_camera() -> String {
-    "camera".to_string()
+fn black_none() -> String {
+    "none".to_string()
 }
 
 fn one() -> i32 {
@@ -114,7 +115,7 @@ pub(crate) fn parse_conv(args: &[String], flags: ConvFlags) -> Result<Value> {
         fitseq: false,
         ser: false,
         wb: wb_none(),
-        black: black_camera(),
+        black: black_none(),
         fix_xtrans: false,
     };
     for a in &args[1..] {
@@ -226,10 +227,10 @@ pub(crate) fn exec_convert(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if p.wb == "camera" && !p.debayer {
         return Err(Error::param("-wb", "camera white balance is applied to the debayered frame: add -debayer"));
     }
-    if p.black == "none" && (p.ser || p.fitseq) {
+    if p.black == "camera" && (p.ser || p.fitseq) {
         return Err(Error::param(
             "-black",
-            "-black=none decodes the frames of a FITS sequence: write one with -fitseq after the conversion, or drop the option",
+            "-black=camera decodes the frames of a FITS sequence: write one with -fitseq after the conversion, or drop the option",
         ));
     }
     let prefs = super::debayer::DebayerPrefs::from_engine(e);
@@ -251,7 +252,7 @@ pub(crate) fn exec_convert(e: &mut Engine, v: &Value) -> Result<Outcome> {
         Ok(out)
     };
     let hook_on = p.debayer || p.fix_xtrans;
-    let raw = astrot_io::raw::RawOptions { black_level: p.black != "none" };
+    let raw = astrot_io::raw::RawOptions { black_level: p.black == "camera", ..astrot_io::raw::RawOptions::CONVERSION };
     let r = if p.ser {
         astrot_seq::convert::convert_ser_with(&e.cwd, &conv_opts(&p), if hook_on { Some(&mut hook) } else { None })?
     } else if p.fitseq {
@@ -777,8 +778,11 @@ fn stack_one(e: &mut Engine, p: &StackParams, seqname: &str, messages: &mut Vec<
             format!("Processing all images in the sequence ({})", seq.number)
         });
     }
+    astrot_core::live::flush(messages);
+    let t_stack = std::time::Instant::now();
     let out = astrot_stack::stack(&mut seq, &cfg)?;
     messages.extend(out.log.iter().cloned());
+
     let ext = format!(".{}", e.fits_ext);
     let result_file = match &p.out {
         Some(o) => {
@@ -823,6 +827,8 @@ fn stack_one(e: &mut Engine, p: &StackParams, seqname: &str, messages: &mut Vec<
         save_result(&mp, map, SampleFormat::F32, plan.as_ref())?;
     }
     messages.push("Stacked sequence successfully.".into());
+    astrot_core::live::flush(messages);
+    astrot_core::live::time_msg("Execution time", t_stack);
     Ok((path.to_string_lossy().into_owned(), json!({"images": out.nb_stacked, "seq_saved": out.seq_saved})))
 }
 
@@ -1609,14 +1615,15 @@ mod tests {
         std::fs::copy(&src, dir.join("raw.dng")).expect("the RAW fixture is copied");
         let mut e = crate::Engine::new();
         e.cwd = dir.clone();
-        // The plain conversion of the RAW, then the same frame without the black level.
+        // The plain conversion of the RAW (the samples of the sensor), then the same frame with
+        // the black level of the camera taken off.
         e.exec_line("convertraw plain").expect("the RAW converts");
-        e.exec_line("convertraw noblack -black=none").expect("the RAW converts without the black level");
+        e.exec_line("convertraw camera -black=camera").expect("the RAW converts with the black level of the camera");
         let a = astrot_io::load(dir.join("plain_00001.fit")).expect("the default frame");
-        let b = astrot_io::load(dir.join("noblack_00001.fit")).expect("the frame without black level");
+        let b = astrot_io::load(dir.join("camera_00001.fit")).expect("the frame without black level");
         let mean =
             |img: &Image| -> f64 { img.plane(0).map(|p| p.iter().map(|v| f64::from(*v)).sum::<f64>() / p.len() as f64).unwrap_or(0.0) };
-        assert!(mean(&b) > mean(&a), "the frame without the black level keeps its offsets: {} vs {}", mean(&b), mean(&a));
+        assert_ne!(mean(&a), mean(&b), "the black level of the camera changes the samples");
         // The white balance needs the debayered frame, and the repair runs on the CFA frame.
         let err = e.exec_line("convertraw wb -wb=camera").expect_err("white balance without debayer");
         assert!(err.to_string().contains("-debayer"), "{err}");
@@ -1729,7 +1736,9 @@ mod tests {
             d
         };
         for (k, &(dx, dy)) in [(0.0f64, 0.0f64), (1.0, 1.0), (-1.0, 1.0), (1.0, -1.0)].iter().enumerate() {
-            let image = Image::from_planar(w, h, 1, frame(dx, dy)).expect("the frame allocation");
+            let mut image = Image::from_planar(w, h, 1, frame(dx, dy)).expect("the frame allocation");
+            // a float frame holds normalised values: 40000 ADU without DATAMAX would be read as they are
+            image.map_inplace(|v| v / 65535.0);
             astrot_io::save(dir.join(format!("light_{:05}.fit", k + 1)), &image, &astrot_io::SaveOptions::default())
                 .expect("the source frame is saved");
         }
@@ -2552,7 +2561,7 @@ fn calib_post_hook(
     debayer: bool,
     bpm: Option<String>,
     cfa: bool,
-) -> impl FnMut(Image, &mut Vec<String>) -> Result<Image> + use<> {
+) -> impl Fn(Image, &mut Vec<String>) -> Result<Image> + Sync + use<> {
     let prefs = super::debayer::DebayerPrefs::from_engine(e);
     move |mut img: Image, log: &mut Vec<String>| -> Result<Image> {
         // the engine ignores the return value: malformed lines go to stderr and the frame is
@@ -2612,8 +2621,9 @@ fn exec_calibrate(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     // the engine's hook runs the bad pixel map only when the correction does not come from the dark.
     let apply_bpm = if p.cc_dark.is_none() { bpm } else { None };
-    let mut post = calib_post_hook(e, p.debayer, apply_bpm, p.cfa);
-    let out = astrot_calib::calibrate_sequence_with(&mut seq, &cfg, &mut post)?;
+    let post = calib_post_hook(e, p.debayer, apply_bpm, p.cfa);
+    astrot_core::live::flush(&mut messages);
+    let out = astrot_calib::calibrate_sequence_with(&mut seq, &cfg, &post)?;
     let image_count = out.seq.number;
     messages.extend(out.log);
     Ok(Outcome { messages, data: Some(json!({"sequence": out.seq.name, "images": image_count})) })
@@ -2639,8 +2649,8 @@ fn exec_calibrate_single(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     messages.push("Preprocessing...".to_string());
     let apply_bpm = if p.cc_dark.is_none() { bpm } else { None };
-    let mut post = calib_post_hook(e, p.debayer, apply_bpm, p.cfa);
-    let (dest, mut log) = astrot_calib::calibrate_single_with(&e.cwd, &p.target, &cfg, &mut post)?;
+    let post = calib_post_hook(e, p.debayer, apply_bpm, p.cfa);
+    let (dest, mut log) = astrot_calib::calibrate_single_with(&e.cwd, &p.target, &cfg, &post)?;
     log.insert(0, format!("Pre-processing image {}", p.target));
     messages.extend(log);
     Ok(Outcome { messages, data: Some(json!({"result": dest.to_string_lossy()})) })

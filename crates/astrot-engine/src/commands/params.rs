@@ -7839,7 +7839,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
         params: &[
             text("dec", "Dec:", "", false, "Declination, in degrees"),
             text("focal", "Focal:", "", false, "Focal length of the instrument, in millimetres"),
-            b("force", "Force:", false, "solve every frame of a sequence with the ASTAP solver and write its WCS"),
+            b("force", "Force:", false, "solve every frame of a sequence again, also those that already have a solution"),
             text("limitmag", "Limit magnitude:", "", false, "Faintest magnitude the search keeps"),
             b("noreg", "No registration:", false, "Skip the registration of the frames"),
             text("pixelsize", "Pixelsize:", "", false, "Size of a pixel of the sensor, in micrometres"),

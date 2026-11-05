@@ -38,6 +38,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+rayon.workspace = true
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 # Safe wrappers of the SSE intrinsics: the fast bilinear demosaicer of librtprocess uses the

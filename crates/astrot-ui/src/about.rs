@@ -206,7 +206,7 @@ impl AstroTApp {
                             ("Open Image:", "click Open or press Ctrl+O"),
                             ("Save Image:", "click Save or press Ctrl+S"),
                             ("Drag and Drop:", "drop a file on the workspace to open it"),
-                            ("Run a Script:", "Stacking, Run Script... (the .ssf and .tss dialects)"),
+                            ("Run a Script:", "Stacking, Run Script... (.ssf and .tss files)"),
                         ] {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(self.tr(k)).strong().color(PALETTE.help_body));

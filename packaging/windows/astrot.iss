@@ -89,6 +89,8 @@ Source: "{#SourceDir}\bin\astrot-cli.exe"; DestDir: "{app}\bin"; Flags: ignoreve
 Source: "{#SourceDir}\share\astrot\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; The AI bridges and the Python runtime (with ONNX Runtime DirectML) they run in.
 Source: "{#SourceDir}\scripts\*.py"; DestDir: "{app}\scripts"; Flags: ignoreversion
+; The processing scripts of the Run Script dialog.
+Source: "{#SourceDir}\scripts\*.tss"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "{#SourceDir}\python\*"; DestDir: "{app}\python"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourceDir}\*.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion

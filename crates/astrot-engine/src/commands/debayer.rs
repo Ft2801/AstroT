@@ -308,8 +308,27 @@ pub(crate) fn debayer_image(img: &Image, method: i64, pattern: usize, prefs: &De
                 *v = (*v - min) * factor;
             }
             let out = astrot_demosaic::demosaic_plan(m, w, h, &buf, name, 1.0).map_err(|e| demosaic_error(e, cannot()))?;
-            let back = |p: &[f32]| -> Vec<f32> { p.iter().map(|&x| x * invfactor + min).collect() };
-            [Samples::Floats(back(&out.red)), Samples::Floats(back(&out.green)), Samples::Floats(back(&out.blue))]
+            // The planes are scaled back in place and laid out once in the output buffer (what
+            // `set_plan_plane` does for float samples, rows back in AstroT's order).
+            let mut data = Vec::with_capacity(w * h * 3);
+            for mut plane in [out.red, out.green, out.blue] {
+                for x in &mut plane {
+                    *x = *x * invfactor + min;
+                }
+                if img.meta.display_top_down {
+                    for row in plane.chunks_exact(w).rev() {
+                        data.extend_from_slice(row);
+                    }
+                } else {
+                    data.extend_from_slice(&plane);
+                }
+            }
+            let mut out = img.with_data(w, h, 3, data)?;
+            out.meta.remove("BAYERPAT");
+            out.meta.remove("XBAYROFF");
+            out.meta.remove("YBAYROFF");
+            out.meta.icc_profile = None;
+            return Ok(out);
         }
     };
     let mut out = img.with_data(w, h, 3, vec![0.0; w * h * 3])?;

@@ -49,6 +49,7 @@ pub mod ptsetreg;
 pub mod resize;
 pub mod rng;
 pub mod rotate;
+pub mod selfadjoint;
 pub mod smooth;
 pub mod streakmask;
 pub mod warp;

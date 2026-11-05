@@ -306,6 +306,14 @@ Apply mathematical expressions to images:
 Analyzes star quality metrics (FWHM, roundness, etc.)
 ### FITS Header Editor
 View and edit FITS header metadata.
+### FITS Bundle Export
+Writes several images into one multi-extension FITS file:
+- One cube of frames, or one image extension per frame
+- 32-bit or 64-bit float, 16-bit or 8-bit integer samples
+### Table Documents
+Tables of named columns and rows kept in the session:
+- Create a table, add, delete or clear rows, and list the open tables
+- Save a table as a comma separated file
 ### Image Annotator
 Manual + automatic annotation system for scientific overlays and presentation exports:
 - Automatic catalogs: Messier, NGC, IC, LdN, Sh2, Stars, and Constellations
@@ -386,11 +394,19 @@ Create and apply masks for selective processing:
 - **Magnifier Loupe:** Cursor-following magnifier for precise local inspection
 ## Effects
 ### AstroSpike
-Adds artificial diffraction spikes to bright stars for aesthetic effect.
-### RAW Editor
-Lightroom-style RAW editor for fast global light/color adjustments:
-- Exposure, contrast, highlights, shadows, whites, and blacks controls
-- White balance and color controls integrated with the AstroT workflow
+Adds artificial diffraction spikes to bright stars for aesthetic effect:
+- Detection threshold and star size range of the stars that receive spikes
+- Primary and secondary spikes, halos and rainbow effects with their own sliders
+- Add Star and Eraser tools to place or remove stars by hand on the canvas
+### Diffraction Spikes (Telescope Pupil)
+Spikes computed from a simulated telescope pupil rather than drawn as lines:
+- Pupil radius, central obstruction, number and width of the spider vanes and rotation
+- Brightness range of the stars that receive spikes and the scale of each spike
+### RawEditor (Light and Color)
+Global light and color adjustments on one view, with a live preview:
+- Exposure, brightness, contrast, highlights, shadows, whites and blacks
+- White balance, saturation, vibrance, HSL per color band and color grading
+- Tone curves, sharpness, clarity, structure, dehaze, noise reduction, vignette and grain
 ## Scripting & Automation
 AstroT supports scripting for automating processing workflows:
 ### Scripts

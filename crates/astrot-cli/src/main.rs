@@ -109,9 +109,8 @@ fn cmd_script(args: &[String]) -> Result<()> {
         let dir = args.get(i + 1).ok_or_else(|| Error::param("-d", "missing directory"))?;
         e.cwd = std::path::PathBuf::from(dir);
     }
-    let tss = std::path::Path::new(file).extension().is_some_and(|x| x.eq_ignore_ascii_case("tss"));
     // Messages of the lines that ran are printed even when a later line fails (as the engine logs).
-    let (outs, err) = e.run_script_partial(&text, tss);
+    let (outs, err) = e.run_script_partial(&text);
     for o in &outs {
         print_outcome(o);
     }
@@ -349,6 +348,12 @@ fn main() -> ExitCode {
     // import/export are additionally wrapped in catch_unwind, so user data is kept.
     std::panic::set_hook(Box::new(|info| eprintln!("astrot-cli: internal error, please report: {info}")));
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The console of the reference: every line is printed while the commands run.
+    astrot_core::live::install(|kind, line| match kind {
+        astrot_core::live::Kind::Log => println!("log: {line}"),
+        astrot_core::live::Kind::Progress => println!("progress: {line}"),
+        astrot_core::live::Kind::Raw => println!("{line}"),
+    });
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

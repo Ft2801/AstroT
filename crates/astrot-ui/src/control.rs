@@ -207,6 +207,7 @@ fn ui_action_by_name(name: &str) -> Option<UiAction> {
         UiAction::CombineChannels,
         UiAction::ShowHeader,
         UiAction::RunScript,
+        UiAction::ScriptRunnerWindow,
         UiAction::ToggleWcsGrid,
         UiAction::RemoveMask,
         UiAction::ToggleMaskOverlay,

@@ -28,6 +28,8 @@
 // GPL-3.0-or-later.  Original copyright (C) the RawTherapee contributors.
 // -----------------------------------------------------------------------------
 
+use rayon::prelude::*;
+
 fn factors(sigma: f64) -> (f64, f64, f64, f64, [[f64; 3]; 3]) {
     let q = if sigma < 2.5 { 3.97156 - 4.14554 * (1.0 - 0.26891 * sigma).sqrt() } else { 0.98711 * sigma - 0.96330 };
     let b0 = 1.57825 + 2.44413 * q + 1.4281 * q * q + 0.422205 * q * q * q;
@@ -58,6 +60,7 @@ fn factors(sigma: f64) -> (f64, f64, f64, f64, [[f64; 3]; 3]) {
 }
 
 /// One lane of the SSE kernels: filter the sequence `src` (length `n`) in single precision.
+#[cfg(test)]
 fn lane_f32(src: &[f32], out: &mut [f32], c: &Coeffs) {
     let n = src.len();
     let (b, b1, b2, b3) = (c.bf, c.b1f, c.b2f, c.b3f);
@@ -96,6 +99,69 @@ fn lane_f32(src: &[f32], out: &mut [f32], c: &Coeffs) {
 }
 
 /// The scalar border code of the SSE kernels: double arithmetic, float storage.
+/// The rows or columns filtered side by side by [`gaussian_blur`].
+const LANES: usize = 16;
+
+/// [`lane_f32`] in place on `LANES` sequences at once (`buf[j][l]` is sample `j` of sequence
+/// `l`): every lane performs the very operations of the single sequence, in the same order.
+fn lanes_f32(buf: &mut [[f32; LANES]], c: &Coeffs) {
+    let n = buf.len();
+    let (b, b1, b2, b3) = (c.bf, c.b1f, c.b2f, c.b3f);
+    let tv0 = buf[0];
+    let tvn = buf[n - 1];
+    let (mut tm3, mut tm2, mut r) = ([0f32; LANES], [0f32; LANES], [0f32; LANES]);
+    for l in 0..LANES {
+        tm3[l] = tv0[l] * (((b + b1) + b2) + b3);
+    }
+    buf[0] = tm3;
+    for l in 0..LANES {
+        tm2[l] = buf[1][l] * b + tm3[l] * b1 + tv0[l] * (b2 + b3);
+    }
+    buf[1] = tm2;
+    for l in 0..LANES {
+        r[l] = buf[2][l] * b + tm2[l] * b1 + tm3[l] * b2 + tv0[l] * b3;
+    }
+    buf[2] = r;
+    for slot in buf.iter_mut().take(n).skip(3) {
+        let t = r;
+        let s = *slot;
+        for l in 0..LANES {
+            r[l] = s[l] * b + t[l] * b1 + tm2[l] * b2 + tm3[l] * b3;
+        }
+        *slot = r;
+        tm3 = tm2;
+        tm2 = t;
+    }
+    let m = &c.mf;
+    let (mut temp2wp1, mut temp2w) = ([0f32; LANES], [0f32; LANES]);
+    for l in 0..LANES {
+        let tv = tvn[l];
+        temp2wp1[l] = tv + m[2][0] * (r[l] - tv) + m[2][1] * (tm2[l] - tv) + m[2][2] * (tm3[l] - tv);
+        temp2w[l] = tv + m[1][0] * (r[l] - tv) + m[1][1] * (tm2[l] - tv) + m[1][2] * (tm3[l] - tv);
+        r[l] = tv + m[0][0] * (r[l] - tv) + m[0][1] * (tm2[l] - tv) + m[0][2] * (tm3[l] - tv);
+    }
+    buf[n - 1] = r;
+    for l in 0..LANES {
+        tm2[l] = b * tm2[l] + b1 * r[l] + b2 * temp2w[l] + b3 * temp2wp1[l];
+    }
+    buf[n - 2] = tm2;
+    for l in 0..LANES {
+        tm3[l] = b * tm3[l] + b1 * tm2[l] + b2 * r[l] + b3 * temp2w[l];
+    }
+    buf[n - 3] = tm3;
+    std::mem::swap(&mut r, &mut tm3);
+    for j in (0..n.saturating_sub(3)).rev() {
+        let t = r;
+        let s = buf[j];
+        for l in 0..LANES {
+            r[l] = s[l] * b + t[l] * b1 + tm2[l] * b2 + tm3[l] * b3;
+        }
+        buf[j] = r;
+        tm3 = tm2;
+        tm2 = t;
+    }
+}
+
 fn lane_scalar(src: &[f32], tmp: &mut [f32], c: &Coeffs) {
     let n = src.len();
     let (b, b1, b2, b3) = (c.b, c.b1, c.b2, c.b3);
@@ -157,36 +223,77 @@ pub fn gaussian_blur(data: &mut [f32], w: usize, h: usize, sigma: f64) -> bool {
         return false;
     }
     let c = Coeffs::new(sigma as f32);
-    // gaussHorizontalSse(src, dst = src)
-    let mut row_out = vec![0.0f32; w];
-    // `for (i = 0; i < H - 3; i += 4)` covers H - H % 4 rows; the rest is scalar.
+    // gaussHorizontalSse(src, dst = src) and gaussVerticalSse(dst, dst): every row, then every
+    // column, is filtered on its own; [`lanes_f32`] runs `LANES` of them side by side, as the
+    // reference's vector registers do, with the operations of [`lane_f32`] in each lane.
+    // `for (i = 0; i < H - 3; i += 4)` covers H - H % 4 rows and the columns below W - W % 8; the
+    // rest is filtered by the scalar code.
     let vec_rows = h - h % 4;
-    for r in 0..h {
-        let src = data[r * w..(r + 1) * w].to_vec();
-        if r < vec_rows {
-            lane_f32(&src, &mut row_out, &c);
-        } else {
-            lane_scalar(&src, &mut row_out, &c);
-        }
-        data[r * w..(r + 1) * w].copy_from_slice(&row_out);
-    }
-    // gaussVerticalSse(dst, dst)
     let vec_cols = w - w % 8;
-    let mut col = vec![0.0f32; h];
-    let mut col_out = vec![0.0f32; h];
-    for x in 0..w {
-        for y in 0..h {
-            col[y] = data[y * w + x];
+    data[..w * h].par_chunks_mut(LANES * w).enumerate().for_each_init(
+        || (vec![[0.0f32; LANES]; w], vec![0.0f32; w], vec![0.0f32; w]),
+        |(buf, src, row_out), (g, rows)| {
+            let r0 = g * LANES;
+            let n = rows.len() / w;
+            let lanes = n.min(vec_rows.saturating_sub(r0));
+            if lanes > 0 {
+                for x in 0..w {
+                    for l in 0..lanes {
+                        buf[x][l] = rows[l * w + x];
+                    }
+                }
+                lanes_f32(buf, &c);
+                for x in 0..w {
+                    for l in 0..lanes {
+                        rows[l * w + x] = buf[x][l];
+                    }
+                }
+            }
+            for l in lanes..n {
+                src.copy_from_slice(&rows[l * w..(l + 1) * w]);
+                lane_scalar(src, row_out, &c);
+                rows[l * w..(l + 1) * w].copy_from_slice(row_out);
+            }
+        },
+    );
+    let nblocks = w.div_ceil(LANES);
+    let shared: &[f32] = data;
+    let blocks: Vec<Vec<[f32; LANES]>> = (0..nblocks)
+        .into_par_iter()
+        .map(|bi| {
+            let x0 = bi * LANES;
+            let n = LANES.min(w - x0);
+            let mut buf = vec![[0.0f32; LANES]; h];
+            for (y, lane) in buf.iter_mut().enumerate() {
+                lane[..n].copy_from_slice(&shared[y * w + x0..y * w + x0 + n]);
+            }
+            let lanes = n.min(vec_cols.saturating_sub(x0));
+            let scalar: Vec<(usize, Vec<f32>)> = (lanes..n)
+                .map(|k| {
+                    let col: Vec<f32> = buf.iter().map(|l| l[k]).collect();
+                    let mut out = vec![0.0f32; h];
+                    lane_scalar(&col, &mut out, &c);
+                    (k, out)
+                })
+                .collect();
+            if lanes > 0 {
+                lanes_f32(&mut buf, &c);
+            }
+            for (k, out) in scalar {
+                for (lane, v) in buf.iter_mut().zip(out) {
+                    lane[k] = v;
+                }
+            }
+            buf
+        })
+        .collect();
+    data[..w * h].par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        for (bi, block) in blocks.iter().enumerate() {
+            let x0 = bi * LANES;
+            let n = LANES.min(w - x0);
+            row[x0..x0 + n].copy_from_slice(&block[y][..n]);
         }
-        if x < vec_cols {
-            lane_f32(&col, &mut col_out, &c);
-        } else {
-            lane_scalar(&col, &mut col_out, &c);
-        }
-        for y in 0..h {
-            data[y * w + x] = col_out[y];
-        }
-    }
+    });
     true
 }
 
@@ -210,6 +317,28 @@ mod tests {
         assert!((sum - 1.0).abs() < 1e-3, "{sum}");
         assert!(imp[10 * w + 10] > imp[10 * w + 12] && imp[10 * w + 12] > imp[10 * w + 14]);
         assert!((imp[10 * w + 8] - imp[10 * w + 12]).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_lanes_filter_exactly_as_one_sequence() {
+        let c = Coeffs::new(2.0);
+        let n = 37;
+        let mut buf = vec![[0.0f32; LANES]; n];
+        let mut seqs = vec![vec![0.0f32; n]; LANES];
+        for (l, seq) in seqs.iter_mut().enumerate() {
+            for (j, v) in seq.iter_mut().enumerate() {
+                *v = (((j * 7919 + l * 104729) % 1009) as f32 / 1009.0).powi(3);
+                buf[j][l] = *v;
+            }
+        }
+        lanes_f32(&mut buf, &c);
+        for (l, seq) in seqs.iter().enumerate() {
+            let mut out = vec![0.0f32; n];
+            lane_f32(seq, &mut out, &c);
+            for j in 0..n {
+                assert_eq!(out[j].to_bits(), buf[j][l].to_bits(), "lane {l} sample {j}");
+            }
+        }
     }
 
     #[test]

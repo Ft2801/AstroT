@@ -375,7 +375,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Stapeln, Registrierung: der Sterndetektor, die Transformation der Referenz und die Qualitätsschätzung jedes Bildes.",
     ),
     (
-        "Stacking, Run Script... (the .ssf and .tss dialects)",
+        "Stacking, Run Script... (.ssf and .tss files)",
         "Stacking, Esegui script... (i dialetti .ssf e .tss)",
         "Apilado, Ejecutar script... (los dialectos .ssf y .tss)",
         "Empilement, Exécuter un script... (les dialectes .ssf et .tss)",

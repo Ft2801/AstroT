@@ -598,6 +598,14 @@ pub fn write_image_extension_bytes(img: &Image, format: SampleFormat) -> Result<
 }
 
 fn write_hdu_bytes(img: &Image, format: SampleFormat, primary: bool) -> Result<Vec<u8>> {
+    let mut out = hdu_header_bytes(img, format, primary, BLOCK * 2 + img.data().len() * 4)?;
+    encode_samples(img.data(), format, &mut out);
+    out.resize(out.len().div_ceil(BLOCK) * BLOCK, 0);
+    Ok(out)
+}
+
+/// The header of an HDU, padded to its last block, in a buffer of `capacity` bytes.
+fn hdu_header_bytes(img: &Image, format: SampleFormat, primary: bool, capacity: usize) -> Result<Vec<u8>> {
     let mut cards: Vec<Card> = Vec::new();
     let int = |v: i64| CardValue::Int(v);
     // FITS standard has no 16-bit float BITPIX; Float16 exists only in XISF
@@ -647,7 +655,7 @@ fn write_hdu_bytes(img: &Image, format: SampleFormat, primary: bool) -> Result<V
             cards.push(Card::new("HISTORY", CardValue::None, h.clone()));
         }
     }
-    let mut out = Vec::with_capacity(BLOCK * 2 + img.data().len() * 4);
+    let mut out = Vec::with_capacity(capacity);
     for c in &cards {
         for line in format_card(c) {
             out.extend_from_slice(line.as_bytes());
@@ -655,8 +663,6 @@ fn write_hdu_bytes(img: &Image, format: SampleFormat, primary: bool) -> Result<V
     }
     out.extend_from_slice(format!("{:<80}", "END").as_bytes());
     out.resize(out.len().div_ceil(BLOCK) * BLOCK, b' ');
-    encode_samples(img.data(), format, &mut out);
-    out.resize(out.len().div_ceil(BLOCK) * BLOCK, 0);
     Ok(out)
 }
 
@@ -922,8 +928,9 @@ impl FitsSequenceWriter {
             // The profile of the sequence goes after its last frame, as the reference writes it.
             file.write_all(&icc_extension_bytes(profile)?).map_err(|e| Error::io(&self.temp, e))?;
         }
+        // The file is handed to the system as cfitsio does (no forced flush to the disk): the
+        // rename still publishes it whole.
         file.flush().map_err(|e| Error::io(&self.temp, e))?;
-        file.sync_all().map_err(|e| Error::io(&self.temp, e))?;
         drop(file);
         match std::fs::rename(&self.temp, &self.path) {
             Ok(()) => {}
@@ -1003,8 +1010,10 @@ fn encode_samples(data: &[f32], format: SampleFormat, out: &mut Vec<u8>) {
         // F16 is rejected by write_hdu_bytes before encoding, so it can use
         // the same f32 bytes as an unreachable fallback without danger.
         SampleFormat::F32 | SampleFormat::F16 => {
-            for &v in data {
-                out.extend_from_slice(&v.to_be_bytes());
+            let start = out.len();
+            out.resize(start + data.len() * 4, 0);
+            for (d, v) in out[start..].chunks_exact_mut(4).zip(data) {
+                d.copy_from_slice(&v.to_be_bytes());
             }
         }
         SampleFormat::F64 => {
@@ -1015,6 +1024,32 @@ fn encode_samples(data: &[f32], format: SampleFormat, out: &mut Vec<u8>) {
     }
 }
 
+/// [`write_image`] without a checksum: the header, then the samples encoded a slice at a time
+/// into the file (the bytes of [`write_image_bytes`] without a buffer of the whole file).
+fn write_image_streamed(path: &Path, img: &Image, format: SampleFormat) -> Result<()> {
+    const CHUNK: usize = 1 << 18;
+    let header = hdu_header_bytes(img, format, true, BLOCK * 2)?;
+    let tmp = path.with_extension("astrot-tmp");
+    {
+        let mut f = std::fs::File::create(&tmp).map_err(|e| Error::io(&tmp, e))?;
+        f.write_all(&header).map_err(|e| Error::io(&tmp, e))?;
+        let mut buf = Vec::with_capacity(CHUNK * 8);
+        let mut written = 0usize;
+        for chunk in img.data().chunks(CHUNK) {
+            buf.clear();
+            encode_samples(chunk, format, &mut buf);
+            written += buf.len();
+            f.write_all(&buf).map_err(|e| Error::io(&tmp, e))?;
+        }
+        let pad = written.div_ceil(BLOCK) * BLOCK - written;
+        f.write_all(&vec![0u8; pad]).map_err(|e| Error::io(&tmp, e))?;
+        if let Some(profile) = &img.meta.icc_profile {
+            f.write_all(&icc_extension_bytes(profile)?).map_err(|e| Error::io(&tmp, e))?;
+        }
+    }
+    std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
+}
+
 /// Write a FITS file (atomically: temp file + rename).
 pub fn write_image(path: impl AsRef<Path>, img: &Image, format: SampleFormat) -> Result<()> {
     write_image_checksum(path, img, format, false)
@@ -1023,6 +1058,9 @@ pub fn write_image(path: impl AsRef<Path>, img: &Image, format: SampleFormat) ->
 /// [`write_image`], optionally with the CHECKSUM and DATASUM keywords (the engine `save -chksum`).
 pub fn write_image_checksum(path: impl AsRef<Path>, img: &Image, format: SampleFormat, checksum: bool) -> Result<()> {
     let path = path.as_ref();
+    if !checksum {
+        return write_image_streamed(path, img, format);
+    }
     let mut bytes = write_image_bytes(img, format)?;
     if checksum {
         bytes = checksum::add_checksum(&bytes, &astrot_core::time::iso_utc_now())?;
@@ -1033,8 +1071,8 @@ pub fn write_image_checksum(path: impl AsRef<Path>, img: &Image, format: SampleF
     let tmp = path.with_extension("astrot-tmp");
     {
         let mut f = std::fs::File::create(&tmp).map_err(|e| Error::io(&tmp, e))?;
+        // No forced flush to the disk, as cfitsio: the rename publishes the file whole.
         f.write_all(&bytes).map_err(|e| Error::io(&tmp, e))?;
-        f.sync_all().map_err(|e| Error::io(&tmp, e))?;
     }
     std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
 }

@@ -28,8 +28,9 @@
   - [Masking](#6-masking)
   - [Image Pipeline (Preprocessing and Stacking)](#7-image-pipeline-preprocessing-and-stacking)
   - [Utilities and Analysis](#8-utilities-and-analysis)
-  - [Workspace and Views](#9-workspace-and-views)
-  - [Scripting and Automation](#10-scripting-and-automation)
+  - [Effects](#9-effects)
+  - [Workspace and Views](#10-workspace-and-views)
+  - [Scripting and Automation](#11-scripting-and-automation)
 - [AI Models](#ai-models)
 - [Translations](#translations)
 - [Installation](#installation)
@@ -166,8 +167,18 @@ the same results.
 | **Header Editor**                                   | FITS keyword viewer and editor with import.                                         |
 | **Gaia Local Library**                              | Gaia DR3 stars and XP spectra of a sky region kept on disk for offline calibration. |
 | **AstroBin Exporter**                               | Acquisition CSV for AstroBin, grouped by night, filter and exposure.                |
+| **FITS Bundle Export**                              | Several images written as the extensions of one multi-extension FITS file.          |
+| **Table Documents**                                 | Tables of named columns and rows, edited in the session and saved as CSV.           |
 
-### 9. Workspace and Views
+### 9. Effects
+
+| Tool                            | Description                                                                                                     |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| **RawEditor (Light and Color)** | Exposure, tone, white balance, HSL, color grading, curves, detail, vignette and grain on one view.              |
+| **AstroSpike**                  | Artificial diffraction spikes, halos and rainbow effects on detected stars, with stars added or erased by hand. |
+| **Diffraction Spikes**          | Spikes computed from a simulated telescope pupil: aperture, central obstruction, spider vanes and rotation.     |
+
+### 10. Workspace and Views
 
 | Feature              | Description                                                                                         |
 | -------------------- | --------------------------------------------------------------------------------------------------- |
@@ -178,7 +189,7 @@ the same results.
 | **Cursor Magnifier** | A loupe that follows the cursor.                                                                    |
 | **Command Search**   | Every command of the registry, searchable by name and summary.                                      |
 
-### 10. Scripting and Automation
+### 11. Scripting and Automation
 
 | Feature                       | Description                                                  |
 | ----------------------------- | ------------------------------------------------------------ |

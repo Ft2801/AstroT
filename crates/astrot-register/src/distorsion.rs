@@ -288,7 +288,8 @@ pub fn prepare_h_with_disto_4remap(
     for y in 0..ry_out {
         for x in 0..rx_out {
             let (x0, y0) = (x as f32, y as f32);
-            let z = 1.0 / (f64::from(x0) * h[6] + f64::from(y0) * h[7] + h[8]);
+            // `float z`: the scale is rounded to single precision before it is used.
+            let z = f64::from((1.0 / (f64::from(x0) * h[6] + f64::from(y0) * h[7] + h[8])) as f32);
             xmap.push(((f64::from(x0) * h[0] + f64::from(y0) * h[1] + h[2]) * z) as f32);
             ymap.push(((f64::from(x0) * h[3] + f64::from(y0) * h[4] + h[5]) * z) as f32);
             index += 1;

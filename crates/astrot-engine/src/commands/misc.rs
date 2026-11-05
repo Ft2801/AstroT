@@ -1488,7 +1488,8 @@ mod tests {
     #[test]
     fn online_and_offline_are_the_two_states_of_the_session() {
         let mut e = crate::Engine::new();
-        assert!(!e.online);
+        assert!(e.online, "the session starts online, as the reference does");
+        e.online = false;
         let out = e.exec_line("online").expect("online runs");
         assert_eq!(out.messages, vec!["AstroT is in online mode."]);
         assert!(e.online);

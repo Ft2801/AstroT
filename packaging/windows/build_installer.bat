@@ -80,6 +80,7 @@ mkdir "%STAGE%\scripts" 2>nul
 for %%S in (cosmic_bridge graxpert_bridge rar_worker starnet_converter) do (
     copy /y "scripts\%%S.py" "%STAGE%\scripts\" >nul || exit /b 1
 )
+copy /y "scripts\*.tss" "%STAGE%\scripts\" >nul || exit /b 1
 xcopy /e /i /q /y "deps\python" "%STAGE%\python" >nul || exit /b 1
 for %%D in (README.md CHANGELOG.md BUILDING.md) do (
     if exist "%%D" copy /y "%%D" "%STAGE%\" >nul

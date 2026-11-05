@@ -70,6 +70,7 @@ cp "${RELEASE}/astrot" "${RELEASE}/astrot-cli" "${APPDIR}/${PREFIX}/bin/"
 # The AI bridges and the Python runtime they run in (packaging/python/setup_python.py).
 mkdir -p "${APPDIR}/${PREFIX}/share/astrot/scripts"
 cp scripts/{cosmic_bridge,graxpert_bridge,rar_worker,starnet_converter}.py "${APPDIR}/${PREFIX}/share/astrot/scripts/"
+cp scripts/*.tss "${APPDIR}/${PREFIX}/share/astrot/scripts/"
 if [ ! -x deps/python/bin/python3 ]; then
     echo "error: deps/python is missing; run packaging/python/setup_python.py first" >&2
     exit 1
