@@ -86,6 +86,8 @@ fn exec_setmem(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     e.prefs.insert("core.mem_ratio".into(), fmt_g(ratio));
     e.prefs.insert("core.mem_mode".into(), "0".into());
+    astrot_seq::parallel::set_memory_ratio(ratio);
+    e.save_preferences();
     messages.push(format!("Usable memory for stacking changed to {}", fmt_g(ratio)));
     Ok(Outcome { messages, data: Some(json!({"ratio": ratio})) })
 }
@@ -105,6 +107,7 @@ fn exec_setcompress(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let compress = c0 == b'1' || c0 == b'y';
     if !compress {
         e.prefs.insert("compression.enabled".into(), "false".into());
+        e.save_preferences();
         return Ok(Outcome { messages: vec!["No compression enabled.".into()], data: Some(json!({"compress": false})) });
     }
     let names = ["rice", "GZIP1", "GZIP2"];
@@ -139,6 +142,7 @@ fn exec_setcompress(e: &mut Engine, v: &Value) -> Result<Outcome> {
     e.prefs.insert("compression.enabled".into(), "true".into());
     e.prefs.insert("compression.method".into(), method.to_string());
     e.prefs.insert("compression.quantization".into(), format!("{q}"));
+    e.save_preferences();
     Ok(Outcome {
         messages: vec![format!("Compression enabled with the {} algorithm and a quantization value of {q:.2}", names[method])],
         data: Some(json!({"compress": true, "method": method, "quantization": q})),

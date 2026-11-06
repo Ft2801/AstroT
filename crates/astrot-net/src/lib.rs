@@ -45,6 +45,111 @@ pub mod update;
 pub const CATALOGUE_HOST: &str = "tapvizier.cds.unistra.fr";
 pub const CATALOGUE_PING_TIMEOUT: Duration = Duration::from_secs(4);
 
+/// The mirrors of VizieR, tried in turn when the server of the reference does not answer.
+pub const VIZIER_MIRRORS: [&str; 7] = [
+    "https://vizier.cfa.harvard.edu",
+    "https://vizier.idia.ac.za",
+    "https://vizier.nao.ac.jp",
+    "https://vizier.iucaa.in",
+    "http://vizier.china-vo.org",
+    "https://vizier.cds.unistra.fr",
+    "https://vizier.u-strasbg.fr",
+];
+
+/// A cone of a VizieR table asked to the mirrors, which speak ASU instead of TAP.
+#[derive(Debug, Clone, Copy)]
+pub struct MirrorCone<'a> {
+    /// The table, as `I/297/out`.
+    pub source: &'a str,
+    /// `(column, alias)` of the answer.
+    pub columns: &'a [(&'a str, &'a str)],
+    pub mag_column: &'a str,
+    pub limit: Option<f64>,
+    pub ra: f64,
+    pub dec: f64,
+    pub radius_arcmin: f64,
+}
+
+impl MirrorCone<'_> {
+    /// The ASU request of the cone on a mirror.
+    pub fn url(&self, mirror: &str) -> String {
+        let columns: Vec<&str> = self.columns.iter().map(|c| c.0).collect();
+        let sign = if self.dec < 0.0 { "-" } else { "%2B" };
+        let mut url = format!(
+            "{mirror}/viz-bin/asu-tsv?-source={}&-c={:.4}%20{sign}{:.4}&-c.eq=J2000&-c.rm={:.2}&-c.geom=r&-out.max=unlimited&-oc.form=dec&-out={}",
+            self.source,
+            self.ra,
+            self.dec.abs(),
+            self.radius_arcmin,
+            columns.join(",")
+        );
+        if let Some(limit) = self.limit {
+            url.push_str(&format!("&{}=%3C%3D{limit:.1}", self.mag_column));
+        }
+        url
+    }
+}
+
+/// The table of an ASU answer as the CSV of a TAP answer, with the aliases as header: `None` when
+/// it holds no star, or not the columns asked (a mirror does not carry every catalogue).
+pub fn asu_to_csv(text: &str, columns: &[(&str, &str)]) -> Option<String> {
+    let mut lines = text.lines().map(|l| l.trim_end_matches('\r')).filter(|l| !l.is_empty() && !l.starts_with('#'));
+    let header: Vec<&str> = lines.next()?.split('\t').map(str::trim).collect();
+    let at: Option<Vec<usize>> = columns.iter().map(|c| header.iter().position(|h| *h == c.0)).collect();
+    let at = at?;
+    let mut csv = columns.iter().map(|c| c.1).collect::<Vec<_>>().join(",");
+    csv.push('\n');
+    let mut rows = 0usize;
+    for line in lines {
+        let fields: Vec<&str> = line.split('\t').map(str::trim).collect();
+        // The line of the units and the rule under the header have no number in them.
+        if fields.first().is_none_or(|f| f.parse::<f64>().is_err()) {
+            continue;
+        }
+        let row: Vec<&str> = at.iter().map(|&k| fields.get(k).copied().unwrap_or("")).collect();
+        csv.push_str(&row.join(","));
+        csv.push('\n');
+        rows += 1;
+    }
+    (rows > 0).then_some(csv)
+}
+
+/// The mirror that answered last: the next requests of the run start from it.
+static GOOD_MIRROR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The cone from the first mirror that gives it, as CSV, with the name of the mirror.
+pub fn fetch_from_mirrors(cone: &MirrorCone, timeout: Duration) -> Result<(String, &'static str), String> {
+    let n = VIZIER_MIRRORS.len();
+    let first = GOOD_MIRROR.load(std::sync::atomic::Ordering::Relaxed);
+    for k in (first..first + n).map(|k| k % n) {
+        let mirror = VIZIER_MIRRORS[k];
+        let Ok(body) = fetch(&cone.url(mirror), timeout) else { continue };
+        if let Some(csv) = asu_to_csv(&body, cone.columns) {
+            GOOD_MIRROR.store(k, std::sync::atomic::Ordering::Relaxed);
+            return Ok((csv, mirror));
+        }
+    }
+    Err("no VizieR server can be reached at the moment".to_string())
+}
+
+/// Whether the server of the reference or any mirror of VizieR accepts a connection in time.
+pub fn catalogue_servers_reachable() -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let hosts =
+        std::iter::once(CATALOGUE_HOST.to_string()).chain(VIZIER_MIRRORS.iter().map(|m| m.rsplit('/').next().unwrap_or(m).to_string()));
+    let mut asked = 0usize;
+    for host in hosts {
+        let tx = tx.clone();
+        let spawned = std::thread::Builder::new().name("astrot-ping".into()).spawn(move || {
+            let port = 443;
+            let _ = tx.send(reachable(&host, port, CATALOGUE_PING_TIMEOUT) || reachable(&host, 80, CATALOGUE_PING_TIMEOUT));
+        });
+        asked += usize::from(spawned.is_ok());
+    }
+    drop(tx);
+    (0..asked).any(|_| rx.recv().unwrap_or(false))
+}
+
 /// Whether `host` accepts a connection on `port` within `timeout`: nothing is sent, and a slow name
 /// lookup counts in the time.
 pub fn reachable(host: &str, port: u16, timeout: Duration) -> bool {
@@ -378,10 +483,7 @@ pub fn download_to_file(
         .timeout(timeout)
         .user_agent(concat!("AstroT/", env!("CARGO_PKG_VERSION"), " (package downloader)"))
         .build();
-    let response = agent.get(url).call().map_err(|err| match err {
-        ureq::Error::Status(code, _) => format!("the server answered HTTP {code}"),
-        ureq::Error::Transport(t) => format!("the request failed: {t}"),
-    })?;
+    let response = agent.get(url).call().map_err(|_| "the server cannot be reached at the moment".to_string())?;
     let total = response.header("Content-Length").and_then(|v| v.parse::<u64>().ok());
     let mut file = std::fs::File::create(dest).map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
     let mut written: u64 = 0;
@@ -411,10 +513,7 @@ pub fn fetch(url: &str, timeout: Duration) -> Result<String, String> {
         .timeout(timeout)
         .user_agent(concat!("AstroT/", env!("CARGO_PKG_VERSION"), " (catalogue TAP client)"))
         .build();
-    let response = agent.get(url).call().map_err(|err| match err {
-        ureq::Error::Status(code, _) => format!("the server answered HTTP {code}"),
-        ureq::Error::Transport(t) => format!("the request failed: {t}"),
-    })?;
+    let response = agent.get(url).call().map_err(|_| "the VizieR servers cannot be reached at the moment".to_string())?;
     let mut body = String::new();
     response
         .into_reader()
@@ -430,8 +529,35 @@ pub fn cone_search(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Opt
         return Err("the cone search needs a finite position and a positive radius".into());
     }
     let url = cone_url(t, ra, dec, radius_deg, limit_mag, max);
-    let body = fetch(&url, Duration::from_secs(60))?;
-    parse_csv(&body)
+    match fetch(&url, Duration::from_secs(60)) {
+        Ok(body) => parse_csv(&body),
+        Err(err) if t.server == server::VIZIER => {
+            // The mirrors carry the same tables under the same names.
+            let mut columns: Vec<(&str, &str)> =
+                vec![(t.ra, "ra"), (t.dec, "dec"), (t.mag, "mag"), (t.bmag, "bmag"), (t.pmra, "pmra"), (t.pmdec, "pmdec")];
+            if let Some(teff) = t.teff {
+                columns.push((teff, "teff"));
+            }
+            if let Some(name) = t.name_col {
+                columns.push((name, "name"));
+            }
+            columns.retain(|c| !c.0.is_empty());
+            let cone = MirrorCone {
+                source: t.code.trim_matches('"'),
+                columns: &columns,
+                mag_column: t.mag,
+                limit: limit_mag.filter(|m| m.is_finite() && !t.mag.is_empty()),
+                ra,
+                dec,
+                radius_arcmin: radius_deg * 60.0,
+            };
+            let (csv, _) = fetch_from_mirrors(&cone, Duration::from_secs(30)).map_err(|_| err)?;
+            let mut rows = parse_csv(&csv)?;
+            rows.truncate(max.max(1));
+            Ok(rows)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// The CDS name resolver Siril asks for the coordinates of an object (`CDSSESAME`).
@@ -496,6 +622,35 @@ pub fn to_csv(t: &Table, rows: &[Row]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_table_of_a_mirror_becomes_the_csv_of_the_reference() {
+        let columns = [("RAJ2000", "ra"), ("DEJ2000", "dec"), ("Vmag", "mag")];
+        let answer =
+            "#INFO\tname=x\n\n#RESOURCE=\nRAJ2000\tDEJ2000\tVmag\nmag\tdeg\tdeg\n---\t---\t---\n270.5\t-24.1\t 9.25\n271.0\t-24.2\t\n";
+        assert_eq!(asu_to_csv(answer, &columns).as_deref(), Some("ra,dec,mag\n270.5,-24.1,9.25\n271.0,-24.2,\n"));
+        assert_eq!(asu_to_csv("#only comments\n", &columns), None, "no table");
+        assert_eq!(asu_to_csv("RAJ2000\tDEJ2000\tVmag\nmag\tdeg\tdeg\n", &columns), None, "no star");
+        assert_eq!(asu_to_csv("RAJ2000\tVmag\n1\t2\n", &columns), None, "a column is missing");
+    }
+
+    #[test]
+    fn the_request_of_a_mirror_keeps_the_cone_and_the_limit() {
+        let columns = [("RAJ2000", "ra"), ("DEJ2000", "dec")];
+        let cone = MirrorCone {
+            source: "I/297/out",
+            columns: &columns,
+            mag_column: "Vmag",
+            limit: Some(17.0),
+            ra: 270.9,
+            dec: -24.4,
+            radius_arcmin: 60.0,
+        };
+        assert_eq!(
+            cone.url("https://m"),
+            "https://m/viz-bin/asu-tsv?-source=I/297/out&-c=270.9000%20-24.4000&-c.eq=J2000&-c.rm=60.00&-c.geom=r&-out.max=unlimited&-oc.form=dec&-out=RAJ2000,DEJ2000&Vmag=%3C%3D17.0"
+        );
+    }
+
     #[test]
     fn a_host_answers_or_the_time_runs_out() {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();

@@ -94,9 +94,9 @@ impl AstroTApp {
         };
         let mut open: Option<String> = None;
         egui::Frame::NONE.fill(PALETTE.help_bg).inner_margin(10.0).show(ui, |ui| {
-            ui.label(RichText::new("All Commands").size(18.0).strong().color(PALETTE.help_h1));
+            ui.label(RichText::new(crate::l10n::t("All Commands")).size(18.0).strong().color(PALETTE.help_h1));
             ui.horizontal(|ui| {
-                ui.label("Filter");
+                ui.label(crate::l10n::t("Filter"));
                 ui.text_edit_singleline(&mut filter);
             });
             let needle = filter.trim().to_ascii_lowercase();
@@ -124,210 +124,28 @@ impl AstroTApp {
         }
     }
 
-    /// The Help & Tutorial window (`HelpDialog` of the reference, 800 x 600): the manual of the
-    /// program, section by section, and then the table of every registered command.
-    ///
-    /// Every heading and every sentence goes through `tr`, so the manual exists in the five
-    /// languages of the suite and a missing translation is a missing table row, not an English
-    /// sentence in the middle of an Italian window.
-    /// Opens the Help window on a page (the name of one of its sections).
-    pub fn show_help_section(&mut self, section: &str) {
-        let _ = self.ui_action(crate::menus::UiAction::Help);
-        if let Some(id) = self.state.windows.iter().rev().find(|w| matches!(w.kind, WindowKind::Help)).map(|w| w.id) {
-            self.help_sections.insert(id, section.to_string());
-        }
-    }
-
+    /// The Help & Tutorial window (`HelpDialog` of the reference, 800 x 600): one continuous guide,
+    /// and then the table of every registered command.
     pub(crate) fn help_ui(&mut self, ui: &mut egui::Ui, id: u64) {
         let cmds: Vec<(String, String, String)> =
             self.session.engine.commands().iter().map(|c| (c.name.to_string(), c.usage.to_string(), c.summary.to_string())).collect();
-        let section: String = self.help_sections.get(&id).cloned().unwrap_or_default();
-        let mut chosen: Option<String> = None;
-        let sections: Vec<String> = [
-            "Getting Started",
-            "Image Pipeline",
-            "Stacking",
-            "Colour and Stretch",
-            "AI Tools and Models",
-            "Projects and History",
-            "Updates",
-            "Keyboard Shortcuts",
-            "Commands",
-            "Manual",
-        ]
-        .iter()
-        .map(|s| self.tr(s).to_string())
-        .collect();
+        let lang = self.settings.language;
         egui::Frame::NONE.fill(PALETTE.help_bg).inner_margin(10.0).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui.selectable_label(section.is_empty(), self.tr("Overview")).clicked() {
-                    chosen = Some(String::new());
-                }
-                for name in &sections {
-                    if ui.selectable_label(section == *name, name).clicked() {
-                        chosen = Some(name.clone());
+            egui::ScrollArea::vertical()
+                .id_salt(("help.text", id))
+                .max_height(ui.available_height() - 40.0)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    crate::help_manual::render(ui, lang);
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(self.tr("Reference of All the Commands")).size(17.0).color(PALETTE.help_h2));
+                    for (name, usage, summary) in &cmds {
+                        ui.label(RichText::new(name).color(PALETTE.help_h3));
+                        ui.label(RichText::new(usage).monospace().color(PALETTE.help_shortcut));
+                        ui.label(RichText::new(self.tr(summary)).color(PALETTE.help_body));
                     }
-                }
-            });
-            ui.separator();
-            egui::ScrollArea::vertical().id_salt(("help.text", id)).max_height(ui.available_height() - 40.0).auto_shrink([false, false]).show(
-                ui,
-                |ui| {
-                    // The manual of every tool, as its own page.
-                    if section == self.tr("Manual") {
-                        crate::help_manual::render(ui);
-                        return;
-                    }
-                    ui.label(RichText::new(self.tr("AstroT - Astrophotography Processing")).size(22.0).strong().color(PALETTE.help_h1));
-                    ui.label(
-                        RichText::new(self.tr(
-                            "Welcome to AstroT! This guide covers all features and tools available in the application.",
-                        ))
-                        .color(PALETTE.help_body),
-                    );
-                    ui.label(
-                        RichText::new(self.tr(
-                            "AstroT is a complete astrophotography suite: the interface, the engine and every tool live in one application.",
-                        ))
-                        .italics()
-                        .color(PALETTE.help_body),
-                    );
-                    let all = section.is_empty();
-                    let show = |label: &str| all || section == self.tr(label);
-                    if show("Getting Started") {
-                        ui.label(RichText::new(self.tr("Getting Started")).size(17.0).color(PALETTE.help_h2));
-                        ui.label(
-                            RichText::new(self.tr(
-                                "AstroT reads FITS, XISF, TIFF, PNG, JPEG, SER, the major camera RAW formats and its own project files.",
-                            ))
-                            .color(PALETTE.help_body),
-                        );
-                        for (k, v) in [
-                            ("Open Image:", "click Open or press Ctrl+O"),
-                            ("Save Image:", "click Save or press Ctrl+S"),
-                            ("Drag and Drop:", "drop a file on the workspace to open it"),
-                            ("Run a Script:", "Stacking, Run Script... (.ssf and .tss files)"),
-                        ] {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(self.tr(k)).strong().color(PALETTE.help_body));
-                                ui.label(RichText::new(self.tr(v)).color(PALETTE.help_body));
-                            });
-                        }
-                    }
-                    if show("Image Pipeline") {
-                        ui.label(RichText::new(self.tr("Image Pipeline")).size(17.0).color(PALETTE.help_h2));
-                        for (title, text) in [
-                            (
-                                "Image Calibration",
-                                "Stacking, Preprocessing: master bias or a synthetic offset, master dark with optional optimisation, master flat and the cosmetic correction of the reference engine.",
-                            ),
-                            (
-                                "Registration",
-                                "Stacking, Registration: the star detector, the transform of the reference and the quality estimate of every frame.",
-                            ),
-                            (
-                                "Plate Solving",
-                                "Process, Utilities, Plate Solving: the native solver or ASTAP, and the WCS written into the header of the frame.",
-                            ),
-                        ] {
-                            ui.label(RichText::new(self.tr(title)).color(PALETTE.help_h3));
-                            ui.label(RichText::new(self.tr(text)).color(PALETTE.help_body));
-                        }
-                    }
-                    if show("Stacking") {
-                        ui.label(RichText::new(self.tr("Stacking")).size(17.0).color(PALETTE.help_h2));
-                        for (title, text) in [
-                            (
-                                "Deep-sky stacking",
-                                "Stacking, Stacking: sum, mean with the rejection algorithms, median, extremes, normalized and weighted combination, drizzle, and the quality weighting of the reference engine.",
-                            ),
-                            (
-                                "Planetary stacking",
-                                "Stacking, Planet Stacking: the frame selection, the multipoint alignment, the surface and limb registration and the de-rotation of a video or a SER sequence.",
-                            ),
-                        ] {
-                            ui.label(RichText::new(self.tr(title)).color(PALETTE.help_h3));
-                            ui.label(RichText::new(self.tr(text)).color(PALETTE.help_body));
-                        }
-                    }
-                    if show("Colour and Stretch") {
-                        ui.label(RichText::new(self.tr("Colour and Stretch")).size(17.0).color(PALETTE.help_h2));
-                        for (title, text) in [
-                            (
-                                "Colour calibration",
-                                "Process, Colour Calibration: SPCC with the bundled spectral database, PCC against a catalogue, and the manual background neutralisation.",
-                            ),
-                            (
-                                "Stretch",
-                                "Process, Stretch Tools: auto stretch, histogram transformation, GHS, arc-sinh, curves, and the display stretch that never touches the pixels.",
-                            ),
-                        ] {
-                            ui.label(RichText::new(self.tr(title)).color(PALETTE.help_h3));
-                            ui.label(RichText::new(self.tr(text)).color(PALETTE.help_body));
-                        }
-                    }
-                    if show("AI Tools and Models") {
-                        ui.label(RichText::new(self.tr("AI Tools and Models")).size(17.0).color(PALETTE.help_h2));
-                        ui.label(
-                            RichText::new(self.tr(
-                                "The AI networks are not distributed with AstroT: the models command downloads the bundle you ask for, verifies its size and SHA-256 and installs it in the model store. Settings, Updates and Models shows the state of every bundle.",
-                            ))
-                            .color(PALETTE.help_body),
-                        );
-                    }
-                    if show("Projects and History") {
-                        ui.label(RichText::new(self.tr("Projects and History")).size(17.0).color(PALETTE.help_h2));
-                        ui.label(
-                            RichText::new(self.tr(
-                                "A workspace project keeps the directory, the documents and the state of the session; every image has its own history, and any step can be selected again from the history panel.",
-                            ))
-                            .color(PALETTE.help_body),
-                        );
-                    }
-                    if show("Updates") {
-                        ui.label(RichText::new(self.tr("Updates")).size(17.0).color(PALETTE.help_h2));
-                        ui.label(
-                            RichText::new(self.tr(
-                                "AstroT checks the release feed two seconds after start-up when Settings, Check for updates on startup is on, and on demand from Help, Check for Updates. The update window shows the notes and downloads the package of this platform, verified against the published checksum.",
-                            ))
-                            .color(PALETTE.help_body),
-                        );
-                    }
-                    if show("Keyboard Shortcuts") {
-                        ui.label(RichText::new(self.tr("Keyboard Shortcuts")).size(17.0).color(PALETTE.help_h2));
-                        for (k, v) in [
-                            ("Ctrl+O", "Open an image"),
-                            ("Ctrl+S", "Save the active image"),
-                            ("Ctrl+Z", "Undo the last step of the history"),
-                            ("Ctrl+Y", "Redo"),
-                            ("F1", "Help & Tutorial"),
-                            ("Ctrl+M", "Open the minigame"),
-                            ("Ctrl+Enter", "Run the script in the editor"),
-                        ] {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(k).monospace().color(PALETTE.help_shortcut));
-                                ui.label(RichText::new(self.tr(v)).color(PALETTE.help_body));
-                            });
-                        }
-                    }
-                    if show("Commands") {
-                        ui.label(RichText::new(self.tr("Commands")).size(17.0).color(PALETTE.help_h2));
-                        ui.label(
-                            RichText::new(self.tr("Every tool is also a console and script command (the command syntax of the reference engine)."))
-                                .color(PALETTE.help_body),
-                        );
-                        for (name, usage, summary) in &cmds {
-                            ui.label(RichText::new(name).color(PALETTE.help_h3));
-                            ui.label(RichText::new(usage).monospace().color(PALETTE.help_shortcut));
-                            ui.label(RichText::new(summary).color(PALETTE.help_body));
-                        }
-                    }
-                },
-            );
+                });
         });
-        if let Some(name) = chosen {
-            self.help_sections.insert(id, name);
-        }
         ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add(

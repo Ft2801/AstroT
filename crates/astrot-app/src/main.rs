@@ -317,6 +317,8 @@ fn main() -> eframe::Result {
             app.native_dialogs = true;
             // The tools run on a worker thread, so the window keeps answering while they work.
             app.background_jobs = true;
+            // The preferences the commands save outlive the run, and win over the defaults.
+            app.remember_preferences();
             // The commands print while they run, in the console and in the window that asked.
             astrot_ui::linejobs::install_live_log(cc.egui_ctx.clone());
             for f in &files {

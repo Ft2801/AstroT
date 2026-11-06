@@ -391,7 +391,7 @@ impl crate::app::AstroTApp {
     /// The MaskCanvas section of the Create Mask tool window: mode buttons, zoom, canvas.
     pub(crate) fn mask_canvas_ui(&mut self, ui: &mut egui::Ui, id: u64, target: Option<u64>, values: &serde_json::Value) {
         let Some(doc_id) = target else {
-            ui.label(RichText::new("No image selected.").small());
+            ui.label(RichText::new(crate::l10n::t("No image selected.")).small());
             return;
         };
         let Some((w, h, undo_len)) = self.session.doc(doc_id).map(|d| (d.image.width(), d.image.height(), d.undo.len())) else { return };
@@ -399,6 +399,7 @@ impl crate::app::AstroTApp {
             return;
         }
         let (pw, ph) = Self::mask_canvas_proxy(w, h);
+        let flip = self.session.doc(doc_id).is_some_and(|d| !d.image.meta.display_top_down);
         let tex = self.mask_canvas_bg(ui, id, doc_id, undo_len, pw, ph, values);
         let entry = self.mask_canvases.inner.entry(id).or_default();
 
@@ -420,13 +421,13 @@ impl crate::app::AstroTApp {
                 }
             }
             ui.separator();
-            if ui.button("Zoom Out").clicked() {
+            if ui.button(crate::l10n::t("Zoom Out")).clicked() {
                 entry.zoom = (entry.zoom / 1.25).max(0.05);
             }
-            if ui.button("Zoom In").clicked() {
+            if ui.button(crate::l10n::t("Zoom In")).clicked() {
                 entry.zoom = (entry.zoom * 1.25).min(32.0);
             }
-            if ui.button("Fit").clicked() {
+            if ui.button(crate::l10n::t("Fit")).clicked() {
                 entry.zoom = 1.0;
             }
             ui.separator();
@@ -451,15 +452,15 @@ impl crate::app::AstroTApp {
         let fit_zoom = (rect.width() / pw).min(rect.height() / ph);
         let zoom = (entry.zoom * fit_zoom).max(0.01);
         let origin = rect.center() - Vec2::new(pw * zoom, ph * zoom) / 2.0;
-        let to_screen = |p: [f32; 2]| Pos2::new(origin.x + p[0] * zoom, origin.y + p[1] * zoom);
+        let to_screen = |p: [f32; 2]| Pos2::new(origin.x + p[0] * zoom, origin.y + (if flip { ph - p[1] } else { p[1] }) * zoom);
         let to_image = |p: Pos2| -> Option<[f32; 2]> {
             let x = (p.x - origin.x) / zoom;
             let y = (p.y - origin.y) / zoom;
-            (x >= 0.0 && y >= 0.0 && x < pw && y < ph).then_some([x, y])
+            (x >= 0.0 && y >= 0.0 && x < pw && y < ph).then_some([x, if flip { ph - y } else { y }])
         };
         let img_rect = egui::Rect::from_min_size(origin, Vec2::new(pw * zoom, ph * zoom));
         if let Some(tex) = tex {
-            painter.image(tex, img_rect, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            painter.image(tex, img_rect, crate::theme::image_uv(!flip), Color32::WHITE);
         }
 
         let draw_shape = |painter: &egui::Painter, sh: &Shape, selected: bool| {
@@ -747,7 +748,7 @@ impl crate::app::AstroTApp {
     pub(crate) fn mask_preview_ui(&mut self, ui: &mut egui::Ui, id: u64, source: u64, target: u64) {
         // Live connection to the parent dialog: the params come from its current values.
         let Some(crate::state::WindowKind::Tool { values, .. }) = self.state.window(source).map(|w| w.kind.clone()) else {
-            ui.label(RichText::new("The Create Mask window was closed.").small());
+            ui.label(RichText::new(crate::l10n::t("The Create Mask window was closed.")).small());
             return;
         };
         let pack = crate::maskcanvas::mask_dialog_pack(&values);
@@ -786,7 +787,7 @@ impl crate::app::AstroTApp {
             }
         }
         let Some(tex) = self.mask_canvases.preview_tex.get(&id).map(|h| h.id()) else {
-            ui.label(RichText::new("No mask data generated. Please draw shapes or select a mask type.").small());
+            ui.label(RichText::new(crate::l10n::t("No mask data generated. Please draw shapes or select a mask type.")).small());
             return;
         };
 
@@ -801,7 +802,7 @@ impl crate::app::AstroTApp {
                 zoom = (zoom / 1.25).clamp(0.05, 16.0);
                 fitted = true;
             }
-            if ui.button("Fit").clicked() {
+            if ui.button(crate::l10n::t("Fit")).clicked() {
                 zoom = 1.0;
                 pan = Vec2::ZERO;
                 fitted = true;
@@ -827,7 +828,12 @@ impl crate::app::AstroTApp {
         let center = rect.center() + pan;
         let img_rect = egui::Rect::from_center_size(center, draw_size);
         ui.painter_at(rect).rect_filled(rect, egui::CornerRadius::same(3), CANVAS_DARK);
-        ui.painter_at(rect).image(tex, img_rect, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        ui.painter_at(rect).image(
+            tex,
+            img_rect,
+            crate::theme::image_uv(self.session.doc(target).is_none_or(|d| d.image.meta.display_top_down)),
+            Color32::WHITE,
+        );
         // Persist the view state (zoom/pan/fitted).
         let _ = fitted;
         self.mask_canvases.preview_view.insert(id, (if fitted { zoom } else { 1.0 }, pan, fitted));

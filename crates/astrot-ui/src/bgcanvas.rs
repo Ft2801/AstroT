@@ -104,7 +104,7 @@ impl crate::app::AstroTApp {
         empty_hint: &str,
     ) -> bool {
         let Some(doc_id) = target else {
-            ui.label(RichText::new("No image selected.").small());
+            ui.label(RichText::new(crate::l10n::t("No image selected.")).small());
             return false;
         };
         let Some((w, h, undo_len)) = self.session.doc(doc_id).map(|d| (d.image.width(), d.image.height(), d.undo.len())) else {
@@ -113,6 +113,7 @@ impl crate::app::AstroTApp {
         if w == 0 || h == 0 {
             return false;
         }
+        let flip = self.session.doc(doc_id).is_some_and(|d| !d.image.meta.display_top_down);
         let (pw, ph) = Self::sample_canvas_proxy(w, h);
         let tex = self.sample_canvas_bg(ui, id, doc_id, undo_len, pw, ph);
         #[allow(clippy::unwrap_or_default)] // the canvas starts at the dialog defaults, not at zeros
@@ -138,25 +139,25 @@ impl crate::app::AstroTApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{} point(s)", entry.points.len())).small());
             ui.separator();
-            if ui.add_enabled(!entry.points.is_empty(), egui::Button::new("Undo")).clicked() {
+            if ui.add_enabled(!entry.points.is_empty(), egui::Button::new(crate::l10n::t("Undo"))).clicked() {
                 entry.points.pop();
                 entry.selected = None;
                 entry.drag = None;
                 changed = true;
             }
-            if ui.add_enabled(!entry.points.is_empty(), egui::Button::new("Remove All")).clicked() {
+            if ui.add_enabled(!entry.points.is_empty(), egui::Button::new(crate::l10n::t("Remove All"))).clicked() {
                 entry.points.clear();
                 entry.selected = None;
                 entry.drag = None;
                 changed = true;
             }
-            if ui.button("Zoom Out").clicked() {
+            if ui.button(crate::l10n::t("Zoom Out")).clicked() {
                 entry.zoom = (entry.zoom / 1.25).max(0.25);
             }
-            if ui.button("Zoom In").clicked() {
+            if ui.button(crate::l10n::t("Zoom In")).clicked() {
                 entry.zoom = (entry.zoom * 1.25).min(8.0);
             }
-            if ui.button("Fit").clicked() {
+            if ui.button(crate::l10n::t("Fit")).clicked() {
                 entry.zoom = 1.0;
             }
         });
@@ -168,15 +169,15 @@ impl crate::app::AstroTApp {
         let fit_zoom = (rect.width() / pw).min(rect.height() / ph);
         let zoom = (entry.zoom * fit_zoom).max(0.01);
         let origin = rect.center() - Vec2::new(pw * zoom, ph * zoom) / 2.0;
-        let to_screen = |p: [f32; 2]| Pos2::new(origin.x + p[0] * zoom, origin.y + p[1] * zoom);
+        let to_screen = |p: [f32; 2]| Pos2::new(origin.x + p[0] * zoom, origin.y + (if flip { ph - p[1] } else { p[1] }) * zoom);
         let to_image = |p: Pos2| -> Option<[f32; 2]> {
             let x = (p.x - origin.x) / zoom;
             let y = (p.y - origin.y) / zoom;
-            (x >= 0.0 && y >= 0.0 && x < pw && y < ph).then_some([x, y])
+            (x >= 0.0 && y >= 0.0 && x < pw && y < ph).then_some([x, if flip { ph - y } else { y }])
         };
         let img_rect = egui::Rect::from_min_size(origin, Vec2::new(pw * zoom, ph * zoom));
         if let Some(tex) = tex {
-            painter.image(tex, img_rect, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            painter.image(tex, img_rect, crate::theme::image_uv(!flip), Color32::WHITE);
         }
         for (i, p) in entry.points.iter().enumerate() {
             let c = to_screen(*p);

@@ -141,14 +141,14 @@ impl AstroTApp {
         let left_w = (width * 0.34).max(200.0).min(width - 120.0);
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(egui::vec2(left_w, room), Layout::top_down(egui::Align::Min), |ui| {
-                qt::group(ui, "Available Scripts", |ui| {
+                qt::group(ui, crate::l10n::t("Available Scripts"), |ui| {
                     let list_h = (room - qt::ROW_H - 3.0 * qt::SPACING - 24.0).max(60.0);
                     egui::Frame::NONE.fill(PALETTE.base).show(ui, |ui| {
                         egui::ScrollArea::vertical().id_salt(("scripts.list", id)).max_height(list_h).auto_shrink([false, false]).show(
                             ui,
                             |ui| {
                                 if f.files.is_empty() {
-                                    ui.label("(No scripts found)");
+                                    ui.label(crate::l10n::t("(No scripts found)"));
                                 }
                                 for (i, (name, path)) in f.files.clone().iter().enumerate() {
                                     let r = ui.selectable_label(f.selected == Some(i), name);
@@ -169,7 +169,7 @@ impl AstroTApp {
                 });
             });
             ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), room), Layout::top_down(egui::Align::Min), |ui| {
-                qt::group(ui, "Script Preview", |ui| {
+                qt::group(ui, crate::l10n::t("Script Preview"), |ui| {
                     egui::Frame::NONE.fill(Color32::from_rgb(0x1e, 0x1e, 0x1e)).show(ui, |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt(("scripts.preview", id))
@@ -239,7 +239,7 @@ impl AstroTApp {
         let Some(WindowKind::ScriptRunner(mut f)) = self.state.window(id).map(|w| w.kind.clone()) else { return };
         let (mut load, mut save, mut run) = (false, false, false);
         ui.horizontal(|ui| {
-            ui.label("Predefined:");
+            ui.label(crate::l10n::t("Predefined:"));
             egui::ComboBox::from_id_salt(("script_predef", id)).selected_text("(Select predefined script)").width(260.0).show_ui(
                 ui,
                 |ui| {
@@ -252,25 +252,25 @@ impl AstroTApp {
                 },
             );
             ui.add_space(8.0);
-            if ui.button("Load...").clicked() {
+            if ui.button(crate::l10n::t("Load...")).clicked() {
                 load = true;
             }
-            if ui.button("Save...").clicked() {
+            if ui.button(crate::l10n::t("Save...")).clicked() {
                 save = true;
             }
         });
         let room = ui.available_height();
         let editor_h = (room * 0.42).max(120.0);
-        ui.label(RichText::new("Script").color(t.title_text));
+        ui.label(RichText::new(crate::l10n::t("Script")).color(t.title_text));
         egui::ScrollArea::vertical().id_salt(("script_text", id)).max_height(editor_h).auto_shrink([false, false]).show(ui, |ui| {
             ui.add(egui::TextEdit::multiline(&mut f.text).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).desired_rows(10));
         });
-        ui.label(RichText::new("Variables").color(t.title_text));
+        ui.label(RichText::new(crate::l10n::t("Variables")).color(t.title_text));
         egui::Frame::NONE.fill(t.base).show(ui, |ui| {
             egui::ScrollArea::vertical().id_salt(("script_vars", id)).max_height(90.0).auto_shrink([false, false]).show(ui, |ui| {
                 egui::Grid::new(("script_vars_grid", id)).num_columns(2).striped(true).show(ui, |ui| {
-                    ui.label(RichText::new("Name").strong());
-                    ui.label(RichText::new("Value").strong());
+                    ui.label(RichText::new(crate::l10n::t("Name")).strong());
+                    ui.label(RichText::new(crate::l10n::t("Value")).strong());
                     ui.end_row();
                     let ScriptRunnerForm { vars, selected_var, .. } = &mut *f;
                     for (i, (name, value)) in vars.iter_mut().enumerate() {
@@ -286,16 +286,16 @@ impl AstroTApp {
             });
         });
         ui.horizontal(|ui| {
-            if ui.button("Add").clicked() {
+            if ui.button(crate::l10n::t("Add")).clicked() {
                 f.vars.push((String::new(), String::new()));
             }
-            if ui.button("Remove").clicked()
+            if ui.button(crate::l10n::t("Remove")).clicked()
                 && let Some(i) = f.selected_var.take().filter(|i| *i < f.vars.len())
             {
                 f.vars.remove(i);
             }
         });
-        ui.label(RichText::new("Output").color(t.title_text));
+        ui.label(RichText::new(crate::l10n::t("Output")).color(t.title_text));
         let log_h = (ui.available_height() - 40.0).max(60.0);
         egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
             egui::ScrollArea::vertical()
@@ -319,13 +319,15 @@ impl AstroTApp {
             let busy = self.engine_busy();
             let r = ui.add_enabled(
                 !busy,
-                egui::Button::new(RichText::new("Run Script").color(Color32::WHITE)).fill(t.highlight).min_size(egui::vec2(120.0, 0.0)),
+                egui::Button::new(RichText::new(crate::l10n::t("Run Script")).color(Color32::WHITE))
+                    .fill(t.highlight)
+                    .min_size(egui::vec2(120.0, 0.0)),
             );
             self.note_rect(&format!("window.{id}.run"), r.rect);
             if r.clicked() {
                 run = true;
             }
-            ui.add_enabled(false, egui::Button::new("Stop"));
+            ui.add_enabled(false, egui::Button::new(crate::l10n::t("Stop")));
             if let Some((text, fraction)) = self.live_progress.clone().filter(|_| self.line_job.is_some()) {
                 ui.add(
                     egui::ProgressBar::new(fraction)
@@ -373,14 +375,12 @@ impl AstroTApp {
                             f.log.push(("info".into(), format!("-> {}", l.words.first().cloned().unwrap_or_default())));
                             if let Err(e) = self.exec_console_line(&line) {
                                 f.log.push(("error".into(), format!("Script failed: {e} (line {})", l.number)));
-                                self.session.log(LogLevel::Error, format!("Script stopped at line {}: {e}", l.number));
                                 failed = true;
                                 break;
                             }
                         }
                         if !failed {
                             f.log.push(("ok".into(), "Script finished successfully.".into()));
-                            self.session.log(LogLevel::Success, "Script finished.");
                         }
                     }
                 }

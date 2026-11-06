@@ -171,9 +171,10 @@ impl AstroTApp {
                     }
                     self.update_rx = None;
                 }
-                UpdateMsg::Checked(Err(err)) => {
-                    self.session.log(LogLevel::Warning, format!("Update check failed: {err}"));
-                    self.update_state = UpdateState::Failed(err);
+                UpdateMsg::Checked(Err(_)) => {
+                    let text = self.tr("The update server cannot be reached at the moment.").to_string();
+                    self.session.log(LogLevel::Warning, text.clone());
+                    self.update_state = UpdateState::Failed(text);
                     self.update_rx = None;
                 }
                 UpdateMsg::Progress { done, total } => {
@@ -225,7 +226,7 @@ impl AstroTApp {
                 self.catalogue_ping = Some(rx);
                 let repaint = ctx.clone();
                 let _ = std::thread::Builder::new().name("astrot-catalogue-ping".into()).spawn(move || {
-                    let answered = astrot_net::reachable(astrot_net::CATALOGUE_HOST, 443, astrot_net::CATALOGUE_PING_TIMEOUT);
+                    let answered = astrot_net::catalogue_servers_reachable();
                     let _ = tx.send(answered);
                     repaint.request_repaint();
                 });
@@ -236,13 +237,8 @@ impl AstroTApp {
             Some(Ok(true)) | Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => self.catalogue_ping = None,
             Some(Ok(false)) => {
                 self.catalogue_ping = None;
-                self.session.log(
-                    LogLevel::Error,
-                    format!(
-                        "The star catalogue server ({}) does not answer: plate solving and the other tools that download catalogues may fail until it is back.",
-                        astrot_net::CATALOGUE_HOST
-                    ),
-                );
+                let text = self.tr("The VizieR servers cannot be reached at the moment: plate solving and the other tools that download catalogues may fail until they are back.").to_string();
+                self.session.log(LogLevel::Error, text);
             }
             _ => {}
         }
@@ -263,49 +259,7 @@ impl AstroTApp {
                         .color(PALETTE.help_body),
                 );
                 ui.add_space(10.0);
-                ui.label(
-                    RichText::new(self.tr(
-                        "AstroT is a complete astrophotography suite: the interface, the engine and every tool live in one application.",
-                    ))
-                    .italics()
-                    .color(PALETTE.help_body),
-                );
-                ui.add_space(10.0);
-                ui.label(RichText::new(self.tr("Preliminary Setup")).size(17.0).color(PALETTE.help_h2));
-                for (title, text) in [
-                    (
-                        self.tr("AI models:"),
-                        self.tr("open Settings, Models, and download the GraXpert and Cosmic Clarity bundles with the Update and Models buttons."),
-                    ),
-                    (
-                        self.tr("Star catalog:"),
-                        self.tr("download the ASTAP star database from Settings to enable plate solving and photometric calibration."),
-                    ),
-                    (
-                        self.tr("External tools:"),
-                        self.tr("set the execution paths of the AI tools in Settings so the AI dialogs can launch them."),
-                    ),
-                ] {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(title).strong().color(PALETTE.help_h3));
-                        ui.label(RichText::new(text).color(PALETTE.help_body));
-                    });
-                }
-                ui.add_space(10.0);
-                ui.label(RichText::new(self.tr("Quick Start Guide")).size(17.0).color(PALETTE.help_h2));
-                for step in [
-                    self.tr("Open a stacked image (FITS, XISF or TIFF) from Project, Open, or drop it on the workspace."),
-                    self.tr("Solve the field (Process, Utilities, Plate Solving) to attach the sky coordinates."),
-                    self.tr("Remove the light pollution gradient (Process, Background Extraction)."),
-                    self.tr("Balance the colour (Process, Colour Calibration, SPCC or PCC)."),
-                    self.tr("Stretch the image (Process, Stretch Tools, Histogram or GHS) and refine it with Curves."),
-                    self.tr("Open Help & Tutorial from the sidebar for every tool and every command."),
-                ] {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("-").color(PALETTE.help_body));
-                        ui.label(RichText::new(step).color(PALETTE.help_body));
-                    });
-                }
+                crate::help_manual::render_text(ui, crate::help_manual::welcome_text(), self.settings.language);
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui.button(self.tr("Help & Tutorial")).clicked() {

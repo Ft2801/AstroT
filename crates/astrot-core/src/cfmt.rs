@@ -29,11 +29,18 @@
 // -----------------------------------------------------------------------------
 
 pub fn fmt_g(v: f64) -> String {
-    fmt_g_prec(v, 6)
+    g_with_exponent(v, 6, PRINTF_EXPONENT)
 }
 
-/// `%.{p}g`.
+/// The digits of the exponent of `printf`: at least three in the runtime of the reference on Windows.
+const PRINTF_EXPONENT: usize = if cfg!(windows) { 3 } else { 2 };
+
+/// `%.{p}g` with two digits in the exponent, as the FITS cards write it.
 pub fn fmt_g_prec(v: f64, p: usize) -> String {
+    g_with_exponent(v, p, 2)
+}
+
+fn g_with_exponent(v: f64, p: usize, digits: usize) -> String {
     let p = p.max(1);
     if v.is_nan() {
         return if v.is_sign_negative() { "-nan".into() } else { "nan".into() };
@@ -53,15 +60,24 @@ pub fn fmt_g_prec(v: f64, p: usize) -> String {
     if x < -4 || x >= p as i32 {
         let m = strip_zeros(mant);
         let sign = if x < 0 { '-' } else { '+' };
-        format!("{m}e{sign}{:02}", x.unsigned_abs())
+        format!("{m}e{sign}{:0digits$}", x.unsigned_abs())
     } else {
         let decimals = (p as i32 - 1 - x).max(0) as usize;
         strip_zeros(&format!("{v:.decimals$}"))
     }
 }
 
-/// Format like C `%.{p}e` (at least two exponent digits, explicit sign).
+/// Format like C `%.{p}e` in the log and the sequence files.
 pub fn fmt_e(v: f64, p: usize) -> String {
+    e_with_exponent(v, p, PRINTF_EXPONENT)
+}
+
+/// `%.{p}e` with two digits in the exponent, as the FITS cards write it.
+pub fn fmt_e_card(v: f64, p: usize) -> String {
+    e_with_exponent(v, p, 2)
+}
+
+fn e_with_exponent(v: f64, p: usize, digits: usize) -> String {
     if !v.is_finite() {
         return fmt_g(v);
     }
@@ -69,7 +85,7 @@ pub fn fmt_e(v: f64, p: usize) -> String {
     match r.split_once('e') {
         Some((m, e)) => {
             let x: i32 = e.parse().unwrap_or(0);
-            format!("{m}e{}{:02}", if x < 0 { '-' } else { '+' }, x.unsigned_abs())
+            format!("{m}e{}{:0digits$}", if x < 0 { '-' } else { '+' }, x.unsigned_abs())
         }
         None => r,
     }
@@ -96,11 +112,11 @@ mod tests {
             (1.0, "1"),
             (768.0, "768"),
             (0.95, "0.95"),
-            (1234567.0, "1.23457e+06"),
-            (0.0000123456, "1.23456e-05"),
+            (1234567.0, if cfg!(windows) { "1.23457e+006" } else { "1.23457e+06" }),
+            (0.0000123456, if cfg!(windows) { "1.23456e-005" } else { "1.23456e-05" }),
             (0.0001, "0.0001"),
             (100000.0, "100000"),
-            (999999.5, "1e+06"),
+            (999999.5, if cfg!(windows) { "1e+006" } else { "1e+06" }),
             (-0.5, "-0.5"),
             (2.0f64.sqrt(), "1.41421"),
             (0.0, "0"),
@@ -109,8 +125,8 @@ mod tests {
             assert_eq!(fmt_g(*v), *want, "{v}");
         }
         assert_eq!(fmt_g(f64::INFINITY), "inf");
-        assert_eq!(fmt_e(0.01807, 3), "1.807e-02");
-        assert_eq!(fmt_e(12345.0, 2), "1.23e+04");
+        assert_eq!(fmt_e_card(0.01807, 3), "1.807e-02");
+        assert_eq!(fmt_e_card(12345.0, 2), "1.23e+04");
         assert_eq!(fmt_g(f64::NAN), "nan");
     }
 }

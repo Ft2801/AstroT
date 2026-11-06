@@ -473,7 +473,7 @@ impl StackingForm {
 /// Alignment modes of the multipoint engine (`planetarystacker -align=`).
 pub const PLANET_ALIGN: [&str; 2] = ["planet", "surface"];
 /// Stacking engines of the multipoint stage (`planetarystacker -engine=`).
-pub const PLANET_ENGINES: [&str; 2] = ["warp", "patch"];
+pub const PLANET_ENGINES: [&str; 3] = ["lucky", "warp", "patch"];
 
 /// State of the Planet Stacking window (menu Stacking). It writes the `planetarystacker` line of
 /// the multipoint engine: alignment points, per-point searches, lucky-frame percentage, the
@@ -493,6 +493,16 @@ pub struct PlanetForm {
     pub debayer: usize,
     /// Percentage of the frames the engine keeps for the stack (`-keep=`).
     pub keep: i32,
+    /// Side of the window of an alignment point (`-ap-size=`, lucky engine).
+    pub ap_size: i32,
+    /// Spacing of the grid of alignment points (`-ap-spacing=`, lucky engine).
+    pub ap_spacing: i32,
+    /// Mean brightness a window needs to become a point (`-ap-min=`, lucky engine).
+    pub ap_min: f64,
+    /// Brightness above which a pixel belongs to the disc (`-disc-threshold=`, lucky engine).
+    pub disc_threshold: f64,
+    /// Centre the disc in the frame (`-center`, lucky engine).
+    pub center: bool,
     /// Frames kept by the stack itself (`-stack-frames=`, negative: every kept frame).
     pub stack_frames: i32,
     /// Spacing of the alignment point grid in pixels (`-ap-step=`, 0: engine default).
@@ -530,7 +540,12 @@ impl PlanetForm {
             align: 0,
             engine: 0,
             debayer: 0,
-            keep: 50,
+            keep: 20,
+            ap_size: 64,
+            ap_spacing: 48,
+            ap_min: 0.03,
+            disc_threshold: 0.05,
+            center: false,
             stack_frames: -1,
             ap_step: 0,
             half_box: 24,
@@ -602,6 +617,24 @@ impl PlanetForm {
 
     /// Options of the `planetarystacker` line, one per control of the window.
     pub fn command_words(&self) -> String {
+        if self.engine == 0 {
+            let mut w = vec![
+                format!("-align={}", PLANET_ALIGN[self.align.min(PLANET_ALIGN.len() - 1)]),
+                "-engine=lucky".to_string(),
+                format!("-keep={}", self.keep),
+                format!("-ap-size={}", self.ap_size),
+                format!("-ap-spacing={}", self.ap_spacing),
+                format!("-ap-min={}", self.ap_min),
+                format!("-disc-threshold={}", self.disc_threshold),
+            ];
+            if self.center {
+                w.push("-center".into());
+            }
+            if self.force32 {
+                w.push("-32b".into());
+            }
+            return w.join(" ");
+        }
         let mut w: Vec<String> = vec![
             format!("-align={}", PLANET_ALIGN[self.align.min(PLANET_ALIGN.len() - 1)]),
             format!("-engine={}", PLANET_ENGINES[self.engine.min(PLANET_ENGINES.len() - 1)]),
@@ -660,6 +693,9 @@ impl PlanetForm {
     pub fn script_error(&self) -> Option<String> {
         if !(1..=100).contains(&self.keep) {
             return Some("-keep must run from 1 to 100".into());
+        }
+        if self.engine == 0 && self.derot {
+            return Some("the disc is derotated by the warp and patch engines".into());
         }
         if self.derot && self.derot_step == 0.0 && !(self.derot_period > 0.0 && self.derot_interval > 0.0) {
             return Some(
@@ -1160,14 +1196,14 @@ impl AstroTApp {
     /// shifts are applied on the star alignment at the stack.
     fn comet_tab_ui(&mut self, ui: &mut egui::Ui, f: &mut StackingForm, id: u64) {
         let t = PALETTE;
-        group(ui, "Comet Alignment", |ui| {
+        group(ui, crate::l10n::t("Comet Alignment"), |ui| {
             ui.label(
                 "1. Choose the first frame, click 'Pick First', then click the comet centre.\n2. Choose the last frame, click 'Pick Last', then click the comet centre.\n3. Click 'Compute Comet Shifts' to interpolate the motion of the comet.",
             );
             let frames = f.files.len().max(1);
             f.comet_view = f.comet_view.clamp(1, frames);
             ui.horizontal(|ui| {
-                ui.label("Frame:");
+                ui.label(crate::l10n::t("Frame:"));
                 ui.add(egui::DragValue::new(&mut f.comet_view).range(1..=frames).speed(1.0).fixed_decimals(0));
                 if ui.selectable_label(f.comet_pick == Some(0), "Pick First").clicked() {
                     f.comet_pick = Some(0);
@@ -1220,26 +1256,23 @@ impl AstroTApp {
                     }
                 }
             } else {
-                ui.label(RichText::new("Load a folder of frames in the Images tab first.").color(t.status_text));
+                ui.label(RichText::new(crate::l10n::t("Load a folder of frames in the Images tab first.")).color(t.status_text));
             }
-            if ui.button("Compute Comet Shifts").clicked() {
+            if ui.button(crate::l10n::t("Compute Comet Shifts")).clicked() {
                 if f.comet_set != [true, true] || f.comet_a.frame == f.comet_b.frame {
                     self.session
                         .log(LogLevel::Warning, "Comet: set the first and the last position on two different frames first.".to_string());
                 } else {
                     let df = (f.comet_b.frame as f64) - (f.comet_a.frame as f64);
                     f.comet_enabled = true;
-                    self.session.log(
-                        LogLevel::Info,
-                        format!(
-                            "Comet shifts ready: dx {:.3} px/frame, dy {:.3} px/frame; they are applied on the star alignment at the stack.",
-                            (f.comet_b.x - f.comet_a.x) / df,
-                            (f.comet_b.y - f.comet_a.y) / df
-                        ),
-                    );
+                    f.log.push(format!(
+                        "Comet shifts ready: dx {:.3} px/frame, dy {:.3} px/frame; they are applied on the star alignment at the stack.",
+                        (f.comet_b.x - f.comet_a.x) / df,
+                        (f.comet_b.y - f.comet_a.y) / df
+                    ));
                 }
             }
-            ui.checkbox(&mut f.comet_enabled, "Align on the comet");
+            ui.checkbox(&mut f.comet_enabled, crate::l10n::t("Align on the comet"));
         });
     }
 }
@@ -1249,9 +1282,9 @@ fn analysis_tab(ui: &mut egui::Ui, f: &mut StackingForm, id: u64) {
         let series = plot_series(&f.folder, f.plot_metric);
         f.plot = Some((f.plot_metric, f.run_counter, series));
     }
-    group(ui, "Analysis", |ui| {
+    group(ui, crate::l10n::t("Analysis"), |ui| {
         ui.horizontal(|ui| {
-            ui.label("Metric:");
+            ui.label(crate::l10n::t("Metric:"));
             egui::ComboBox::from_id_salt(("stack_metric", id)).selected_text(STACK_METRICS[f.plot_metric]).width(160.0).show_ui(ui, |ui| {
                 for (i, name) in STACK_METRICS.iter().enumerate() {
                     ui.selectable_value(&mut f.plot_metric, i, *name);
@@ -1266,7 +1299,7 @@ fn analysis_tab(ui: &mut egui::Ui, f: &mut StackingForm, id: u64) {
                 draw_series_plot(ui, series, &selected, &mut f.table_sel);
             }
             _ => {
-                ui.label("No quality data available");
+                ui.label(crate::l10n::t("No quality data available"));
             }
         }
     });
@@ -1286,7 +1319,7 @@ fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
 
 fn combo(ui: &mut egui::Ui, id: (&str, u64), label: &str, items: &[&str], sel: &mut usize, enabled_upto: usize) {
     ui.horizontal(|ui| {
-        ui.label(format!("{label}:"));
+        ui.label(crate::l10n::t(&format!("{label}:")));
         egui::ComboBox::from_id_salt(id).selected_text(items.get(*sel).copied().unwrap_or("")).width(180.0).show_ui(ui, |ui| {
             for (i, it) in items.iter().enumerate() {
                 ui.add_enabled_ui(i < enabled_upto, |ui| {
@@ -1300,18 +1333,10 @@ fn combo(ui: &mut egui::Ui, id: (&str, u64), label: &str, items: &[&str], sel: &
 pub(crate) fn run_lines(app: &mut AstroTApp, lines: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for l in lines {
-        app.session.log(LogLevel::Action, format!("> {l}"));
         match app.session.exec_line(None, l) {
-            Ok((_, o)) => {
-                for m in o.messages {
-                    app.session.log(LogLevel::Info, m.clone());
-                    out.push(m);
-                }
-            }
+            Ok((_, o)) => out.extend(o.messages),
             Err(e) => {
-                let msg = format!("error: {e}");
-                app.session.log(LogLevel::Error, msg.clone());
-                out.push(msg);
+                out.push(format!("error: {e}"));
                 break;
             }
         }
@@ -1341,19 +1366,19 @@ impl AstroTApp {
                 self.comet_tab_ui(ui, &mut f, id);
             }
             if f.tab == 0 {
-                group(ui, "Image Sequence", |ui| {
+                group(ui, crate::l10n::t("Image Sequence"), |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Folder:");
+                        ui.label(crate::l10n::t("Folder:"));
                         ui.add(egui::TextEdit::singleline(&mut f.folder).desired_width(ui.available_width() - 110.0));
-                        if ui.button("Load Folder...").clicked() {
+                        if ui.button(crate::l10n::t("Load Folder...")).clicked() {
                             f.scan();
                         }
                     });
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button("Select All").clicked() {
+                        if ui.button(crate::l10n::t("Select All")).clicked() {
                             f.files.iter_mut().for_each(|x| x.1 = true);
                         }
-                        if ui.button("Deselect All").clicked() {
+                        if ui.button(crate::l10n::t("Deselect All")).clicked() {
                             f.files.iter_mut().for_each(|x| x.1 = false);
                         }
                     });
@@ -1372,7 +1397,7 @@ impl AstroTApp {
                                         }
                                         if ui
                                             .selectable_label(is_ref, RichText::new(label).color(t.console_text))
-                                            .on_hover_text("click to set the reference image")
+                                            .on_hover_text(crate::l10n::t("click to set the reference image"))
                                             .clicked()
                                         {
                                             set_ref = Some(i);
@@ -1396,14 +1421,14 @@ impl AstroTApp {
             }
             let ui = &mut cols[1];
             if f.tab == 0 {
-                group(ui, "Stacking Parameters", |ui| {
+                group(ui, crate::l10n::t("Stacking Parameters"), |ui| {
                     combo(ui, ("stack_method", id), "Method", METHODS, &mut f.method, METHODS.len());
                     ui.add_enabled_ui(f.method == 0, |ui| {
                         combo(ui, ("stack_rej", id), "Rejection", REJECTIONS, &mut f.rejection, REJECTIONS.len());
                         ui.horizontal(|ui| {
-                            ui.label("Sigma Low:");
+                            ui.label(crate::l10n::t("Sigma Low:"));
                             ui.add(egui::DragValue::new(&mut f.sig_low).range(0.0..=10.0).speed(0.1).fixed_decimals(2));
-                            ui.label("Sigma High:");
+                            ui.label(crate::l10n::t("Sigma High:"));
                             ui.add(egui::DragValue::new(&mut f.sig_high).range(0.0..=10.0).speed(0.1).fixed_decimals(2));
                         });
                     });
@@ -1411,30 +1436,32 @@ impl AstroTApp {
                     ui.add_enabled_ui(f.method == 0, |ui| {
                         combo(ui, ("stack_weight", id), "Weighting", WEIGHTS, &mut f.weighting, WEIGHTS.len())
                     });
-                    ui.checkbox(&mut f.force32, "32-bit output");
-                    ui.checkbox(&mut f.output_norm, "Normalize output to [0,1]");
-                    ui.checkbox(&mut f.equalize_rgb, "Equalize RGB channels");
-                    ui.checkbox(&mut f.maximize, "Maximize framing");
-                    ui.checkbox(&mut f.rejmaps, "Create rejection maps");
-                    ui.checkbox(&mut f.fastnorm, "Fast normalization");
+                    ui.checkbox(&mut f.force32, crate::l10n::t("32-bit output"));
+                    ui.checkbox(&mut f.output_norm, crate::l10n::t("Normalize output to [0,1]"));
+                    ui.checkbox(&mut f.equalize_rgb, crate::l10n::t("Equalize RGB channels"));
+                    ui.checkbox(&mut f.maximize, crate::l10n::t("Maximize framing"));
+                    ui.checkbox(&mut f.rejmaps, crate::l10n::t("Create rejection maps"));
+                    ui.checkbox(&mut f.fastnorm, crate::l10n::t("Fast normalization"));
                     ui.add_enabled_ui(f.method == 0, |ui| {
-                        ui.checkbox(&mut f.overlap_norm, "Normalize on overlaps");
+                        ui.checkbox(&mut f.overlap_norm, crate::l10n::t("Normalize on overlaps"));
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut f.feather_enabled, "Feather blending:");
+                            ui.checkbox(&mut f.feather_enabled, crate::l10n::t("Feather blending:"));
                             ui.add_enabled(
                                 f.feather_enabled,
                                 egui::DragValue::new(&mut f.feather).range(1..=2000).speed(1.0).fixed_decimals(0),
                             );
                         });
                     });
-                    ui.checkbox(&mut f.drizzle, "Enable Drizzle 2x").on_hover_text(
+                    ui.checkbox(&mut f.drizzle, crate::l10n::t("Enable Drizzle 2x")).on_hover_text(
                         "registers the sequence with -drizzle -scale=2 and integrates the weight maps; the stack itself is not upscaled",
                     );
                     ui.add_enabled_ui(f.drizzle, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("Pixfrac:");
+                            ui.label(crate::l10n::t("Pixfrac:"));
                             ui.add(egui::DragValue::new(&mut f.drizzle_pixfrac).range(0.0..=1.0).speed(0.05).fixed_decimals(2))
-                                .on_hover_text("fraction of the input pixel that reaches the output grid (register -pixfrac=)");
+                                .on_hover_text(crate::l10n::t(
+                                    "fraction of the input pixel that reaches the output grid (register -pixfrac=)",
+                                ));
                             egui::ComboBox::from_id_salt(("stack_drizzle_kernel", id))
                                 .selected_text(DRIZZLE_KERNELS[f.drizzle_kernel.min(DRIZZLE_KERNELS.len() - 1)])
                                 .width(100.0)
@@ -1445,33 +1472,33 @@ impl AstroTApp {
                                 });
                         });
                     });
-                    ui.checkbox(&mut f.upscale, "Upscale 2x at stacking")
-                        .on_hover_text("stack -upscale: doubles the integrated frame without a drizzle kernel");
-                    ui.checkbox(&mut f.debayer, "Debayer (CFA Images)");
-                    ui.checkbox(&mut f.fix_banding, "Fix banding");
-                    ui.checkbox(&mut f.fix_bad_lines, "Fix bad lines");
+                    ui.checkbox(&mut f.upscale, crate::l10n::t("Upscale 2x at stacking"))
+                        .on_hover_text(crate::l10n::t("stack -upscale: doubles the integrated frame without a drizzle kernel"));
+                    ui.checkbox(&mut f.debayer, crate::l10n::t("Debayer (CFA Images)"));
+                    ui.checkbox(&mut f.fix_banding, crate::l10n::t("Fix banding"));
+                    ui.checkbox(&mut f.fix_bad_lines, crate::l10n::t("Fix bad lines"));
                 });
-                group(ui, "Quality Filters", |ui| {
-                    ui.checkbox(&mut f.q_enabled, "Drop frames outside the bounds");
+                group(ui, crate::l10n::t("Quality Filters"), |ui| {
+                    ui.checkbox(&mut f.q_enabled, crate::l10n::t("Drop frames outside the bounds"));
                     ui.add_enabled_ui(f.q_enabled, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("FWHM max:");
+                            ui.label(crate::l10n::t("FWHM max:"));
                             ui.add(egui::DragValue::new(&mut f.q_fwhm).range(0.0..=50.0).speed(0.05).fixed_decimals(2))
-                                .on_hover_text("0 leaves the bound off");
-                            ui.label("Roundness min:");
+                                .on_hover_text(crate::l10n::t("0 leaves the bound off"));
+                            ui.label(crate::l10n::t("Roundness min:"));
                             ui.add(egui::DragValue::new(&mut f.q_round).range(0.0..=1.0).speed(0.01).fixed_decimals(2));
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Background max:");
+                            ui.label(crate::l10n::t("Background max:"));
                             ui.add(egui::DragValue::new(&mut f.q_bkg).range(0.0..=1.0).speed(0.005).fixed_decimals(3));
-                            ui.label("Stars min:");
+                            ui.label(crate::l10n::t("Stars min:"));
                             ui.add(egui::DragValue::new(&mut f.q_nbstars).range(0..=5000).speed(1.0).fixed_decimals(0));
                         });
                     });
                 });
-                group(ui, "Output", |ui| {
+                group(ui, crate::l10n::t("Output"), |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Save to:");
+                        ui.label(crate::l10n::t("Save to:"));
                         ui.add(egui::TextEdit::singleline(&mut f.output).desired_width(f32::INFINITY));
                     });
                 });
@@ -1479,7 +1506,7 @@ impl AstroTApp {
         });
         // The log takes what the rows above leave, so the buttons sit on the bottom edge.
         let log_h = (ui.available_height() - 84.0).max(60.0);
-        group(ui, "Progress", |ui| {
+        group(ui, crate::l10n::t("Progress"), |ui| {
             egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt(("stack_log", id))
@@ -1498,7 +1525,7 @@ impl AstroTApp {
             });
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 let r = ui.add(
-                    egui::Button::new(RichText::new("Start Stacking").color(Color32::WHITE))
+                    egui::Button::new(RichText::new(crate::l10n::t("Start Stacking")).color(Color32::WHITE))
                         .fill(t.highlight)
                         .min_size(egui::vec2(120.0, 0.0)),
                 );
@@ -1506,10 +1533,10 @@ impl AstroTApp {
                 if r.clicked() {
                     start = true;
                 }
-                if f.done && ui.button("Open Result").clicked() {
+                if f.done && ui.button(crate::l10n::t("Open Result")).clicked() {
                     open_result = true;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(crate::l10n::t("Cancel")).clicked() {
                     self.pending.push(Pending::CloseWindow(id));
                 }
             });
@@ -1580,7 +1607,7 @@ impl AstroTApp {
                 f.log.extend(lines);
             }
         }
-        group(ui, "Master Calibration Frames", |ui| {
+        group(ui, crate::l10n::t("Master Calibration Frames"), |ui| {
             ui.columns(4, |cols| {
                 for (i, (label, kind)) in [("Bias:", "bias"), ("Dark:", "dark"), ("Flat:", "flat")].into_iter().enumerate() {
                     let ui = &mut cols[i];
@@ -1592,12 +1619,12 @@ impl AstroTApp {
                     };
                     ui.add(egui::TextEdit::singleline(value).desired_width(ui.available_width()).hint_text("Select or create..."));
                     ui.horizontal(|ui| {
-                        if ui.button("...").on_hover_text("Choose an existing master").clicked() {
+                        if ui.button("...").on_hover_text(crate::l10n::t("Choose an existing master")).clicked() {
                             pick = Some(format!("prep_{kind}"));
                         }
                         if ui
-                            .button("Create")
-                            .on_hover_text("Stack the frames you choose into a master (rejection 3 3, as the stacking tool)")
+                            .button(crate::l10n::t("Create"))
+                            .on_hover_text(crate::l10n::t("Stack the frames you choose into a master (rejection 3 3, as the stacking tool)"))
                             .clicked()
                         {
                             pick = Some(format!("prep_{kind}_files"));
@@ -1605,7 +1632,7 @@ impl AstroTApp {
                     });
                 }
                 let ui = &mut cols[3];
-                ui.label("Dark for Flat:");
+                ui.label(crate::l10n::t("Dark for Flat:"));
                 ui.add(egui::TextEdit::singleline(&mut f.darkflat).desired_width(ui.available_width()).hint_text("(Optional)")).on_hover_text(
                     "master dark matched to the flat: the flat is calibrated with it first (Pipeline calibrate_single -dark=, output df_<flat>.fit)",
                 );
@@ -1616,34 +1643,38 @@ impl AstroTApp {
                 });
             });
         });
-        group(ui, "Calibration Options", |ui| {
+        group(ui, crate::l10n::t("Calibration Options"), |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut f.use_bias, "Use Bias calibration");
-                ui.checkbox(&mut f.use_dark, "Use Dark calibration");
-                ui.checkbox(&mut f.use_flat, "Use Flat calibration");
-                ui.checkbox(&mut f.dark_optim, "Optimize dark scaling");
+                ui.checkbox(&mut f.use_bias, crate::l10n::t("Use Bias calibration"));
+                ui.checkbox(&mut f.use_dark, crate::l10n::t("Use Dark calibration"));
+                ui.checkbox(&mut f.use_flat, crate::l10n::t("Use Flat calibration"));
+                ui.checkbox(&mut f.dark_optim, crate::l10n::t("Optimize dark scaling"));
             });
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut f.fix_banding, "Fix banding")
-                    .on_hover_text("repairs the horizontal CMOS readout banding before/after dark subtraction (calibrate -fixbanding)");
-                ui.checkbox(&mut f.bad_lines, "Fix bad lines")
-                    .on_hover_text("interpolates defective rows and columns from the good neighbours (calibrate -bad_lines)");
-                ui.checkbox(&mut f.fix_xtrans, "Fix X-Trans")
-                    .on_hover_text("corrects the auto-focus pixels of the Fuji X-Trans masters (calibrate -fix_xtrans)");
+                ui.checkbox(&mut f.fix_banding, crate::l10n::t("Fix banding")).on_hover_text(crate::l10n::t(
+                    "repairs the horizontal CMOS readout banding before/after dark subtraction (calibrate -fixbanding)",
+                ));
+                ui.checkbox(&mut f.bad_lines, crate::l10n::t("Fix bad lines")).on_hover_text(crate::l10n::t(
+                    "interpolates defective rows and columns from the good neighbours (calibrate -bad_lines)",
+                ));
+                ui.checkbox(&mut f.fix_xtrans, crate::l10n::t("Fix X-Trans"))
+                    .on_hover_text(crate::l10n::t("corrects the auto-focus pixels of the Fuji X-Trans masters (calibrate -fix_xtrans)"));
             });
             ui.horizontal(|ui| {
-                ui.label("Bias value:");
+                ui.label(crate::l10n::t("Bias value:"));
                 ui.add(egui::DragValue::new(&mut f.bias_value).range(0..=65535))
-                    .on_hover_text("synthetic offset in ADU (0: use the master bias)");
-                ui.label("Pedestal:");
-                ui.add(egui::DragValue::new(&mut f.pedestal).range(0.0..=10000.0).speed(1.0))
-                    .on_hover_text("ADU added after the dark subtraction (Pipeline pedestal through a negative bias level)");
-                ui.label("Prefix:");
+                    .on_hover_text(crate::l10n::t("synthetic offset in ADU (0: use the master bias)"));
+                ui.label(crate::l10n::t("Pedestal:"));
+                ui.add(egui::DragValue::new(&mut f.pedestal).range(0.0..=10000.0).speed(1.0)).on_hover_text(crate::l10n::t(
+                    "ADU added after the dark subtraction (Pipeline pedestal through a negative bias level)",
+                ));
+                ui.label(crate::l10n::t("Prefix:"));
                 ui.add(egui::TextEdit::singleline(&mut f.prefix).desired_width(60.0));
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut f.debayer, "Debayer:")
-                    .on_hover_text("demosaic the calibrated frames with the debayer preferences (Pipeline calibrate -debayer)");
+                ui.checkbox(&mut f.debayer, crate::l10n::t("Debayer:")).on_hover_text(crate::l10n::t(
+                    "demosaic the calibrated frames with the debayer preferences (Pipeline calibrate -debayer)",
+                ));
                 ui.add_enabled_ui(f.debayer, |ui| {
                     egui::ComboBox::from_id_salt(("prep_pattern", id))
                         .selected_text(DEBAYER_PATTERNS[f.bayer_pattern.min(7)])
@@ -1662,31 +1693,31 @@ impl AstroTApp {
                             }
                         });
                 });
-                ui.checkbox(&mut f.cfa_equalize, "Equalize CFA");
+                ui.checkbox(&mut f.cfa_equalize, crate::l10n::t("Equalize CFA"));
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut f.cosmetic, "Cosmetic correction:");
-                ui.label("From Master Dark");
-                ui.label("Hot sigma:");
+                ui.checkbox(&mut f.cosmetic, crate::l10n::t("Cosmetic correction:"));
+                ui.label(crate::l10n::t("From Master Dark"));
+                ui.label(crate::l10n::t("Hot sigma:"));
                 ui.add(egui::DragValue::new(&mut f.hot_sigma).range(0.0..=10.0).speed(0.1));
-                ui.label("Cold sigma:");
+                ui.label(crate::l10n::t("Cold sigma:"));
                 ui.add(egui::DragValue::new(&mut f.cold_sigma).range(0.0..=10.0).speed(0.1))
-                    .on_hover_text("0 disables cold pixel detection");
+                    .on_hover_text(crate::l10n::t("0 disables cold pixel detection"));
             });
         });
-        group(ui, "Light Frames to Calibrate", |ui| {
+        group(ui, crate::l10n::t("Light Frames to Calibrate"), |ui| {
             let selected_id = egui::Id::unique(("prep.light", id));
             let mut selected: Option<usize> = ui.data(|d| d.get_temp(selected_id)).flatten();
             ui.horizontal(|ui| {
-                if ui.button("Add Files...").clicked() {
+                if ui.button(crate::l10n::t("Add Files...")).clicked() {
                     pick = Some("prep_lights_files".into());
                 }
-                if ui.button("Remove").clicked()
+                if ui.button(crate::l10n::t("Remove")).clicked()
                     && let Some(i) = selected.take().filter(|i| *i < f.lights.len())
                 {
                     f.lights.remove(i);
                 }
-                if ui.button("Clear All").clicked() {
+                if ui.button(crate::l10n::t("Clear All")).clicked() {
                     f.lights.clear();
                     selected = None;
                 }
@@ -1695,7 +1726,7 @@ impl AstroTApp {
             egui::Frame::NONE.fill(t.base).inner_margin(2.0).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt(("prep_lights", id)).max_height(86.0).auto_shrink([false, false]).show(ui, |ui| {
                     if f.lights.is_empty() {
-                        ui.label(RichText::new("(the frames of the folder)").color(t.status_text).italics());
+                        ui.label(RichText::new(crate::l10n::t("(the frames of the folder)")).color(t.status_text).italics());
                     }
                     for (i, path) in f.lights.clone().iter().enumerate() {
                         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1707,14 +1738,14 @@ impl AstroTApp {
             });
             ui.data_mut(|d| d.insert_temp(selected_id, selected));
             ui.horizontal(|ui| {
-                ui.label("Folder:");
+                ui.label(crate::l10n::t("Folder:"));
                 ui.add(egui::TextEdit::singleline(&mut f.lights_folder).desired_width(ui.available_width() - 40.0));
                 if ui.button("...").clicked() {
                     pick = Some("prep_lights_dir".into());
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Output directory:");
+                ui.label(crate::l10n::t("Output directory:"));
                 ui.add(
                     egui::TextEdit::singleline(&mut f.output_dir)
                         .desired_width(ui.available_width() - 40.0)
@@ -1727,7 +1758,7 @@ impl AstroTApp {
         });
         // The log takes what the rows above leave, so the buttons sit on the bottom edge.
         let log_h = (ui.available_height() - 84.0).max(60.0);
-        group(ui, "Progress", |ui| {
+        group(ui, crate::l10n::t("Progress"), |ui| {
             egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt(("prep_log", id))
@@ -1746,7 +1777,7 @@ impl AstroTApp {
             });
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 let r = ui.add(
-                    egui::Button::new(RichText::new("Start Calibration").color(Color32::WHITE))
+                    egui::Button::new(RichText::new(crate::l10n::t("Start Calibration")).color(Color32::WHITE))
                         .fill(t.highlight)
                         .min_size(egui::vec2(120.0, 0.0)),
                 );
@@ -1754,7 +1785,7 @@ impl AstroTApp {
                 if r.clicked() {
                     start = true;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(crate::l10n::t("Cancel")).clicked() {
                     self.pending.push(Pending::CloseWindow(id));
                 }
             });
@@ -1766,7 +1797,6 @@ impl AstroTApp {
             match f.script_error() {
                 Some(err) => {
                     f.log = vec![format!("error: {err}")];
-                    self.session.log(LogLevel::Error, err);
                 }
                 None => {
                     // The frames picked one by one are gathered into a folder of their own, next to
@@ -1905,24 +1935,24 @@ impl AstroTApp {
         let mut open_result = false;
         ui.columns(2, |cols| {
             let ui = &mut cols[0];
-            group(ui, "Image Sequence", |ui| {
+            group(ui, crate::l10n::t("Image Sequence"), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Folder:");
+                    ui.label(crate::l10n::t("Folder:"));
                     ui.add(egui::TextEdit::singleline(&mut f.folder).desired_width(ui.available_width() - 110.0));
-                    if ui.button("Load Folder...").clicked() {
+                    if ui.button(crate::l10n::t("Load Folder...")).clicked() {
                         f.scan();
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Select All").clicked() {
+                    if ui.button(crate::l10n::t("Select All")).clicked() {
                         f.files.iter_mut().for_each(|x| x.1 = true);
                     }
-                    if ui.button("Deselect All").clicked() {
+                    if ui.button(crate::l10n::t("Deselect All")).clicked() {
                         f.files.iter_mut().for_each(|x| x.1 = false);
                     }
                     if let Some(c) = f.capture().map(str::to_string) {
                         ui.label(RichText::new(format!("capture: {c}")).color(t.console_text).size(11.0))
-                            .on_hover_text("the file is imported as a sequence before the stack");
+                            .on_hover_text(crate::l10n::t("the file is imported as a sequence before the stack"));
                     }
                 });
                 egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
@@ -1937,7 +1967,7 @@ impl AstroTApp {
                                     let label = if is_ref { format!("{name}  (reference)") } else { name.clone() };
                                     if ui
                                         .selectable_label(is_ref, RichText::new(label).color(t.console_text))
-                                        .on_hover_text("click to set the reference image")
+                                        .on_hover_text(crate::l10n::t("click to set the reference image"))
                                         .clicked()
                                     {
                                         set_ref = Some(i);
@@ -1951,96 +1981,126 @@ impl AstroTApp {
                     );
                 });
             });
-            group(ui, "Alignment Points", |ui| {
+            group(ui, crate::l10n::t("Alignment Points"), |ui| {
                 combo(ui, ("planet_align", id), "Alignment", &PLANET_ALIGN, &mut f.align, PLANET_ALIGN.len());
                 combo(ui, ("planet_engine", id), "Engine", &PLANET_ENGINES, &mut f.engine, PLANET_ENGINES.len());
+                if f.engine == 0 {
+                    ui.horizontal(|ui| {
+                        ui.label(crate::l10n::t("AP size:"));
+                        ui.add(egui::DragValue::new(&mut f.ap_size).range(16..=256).speed(1.0).fixed_decimals(0))
+                            .on_hover_text(crate::l10n::t("side of the window around each alignment point, in pixels"));
+                        ui.label(crate::l10n::t("Spacing:"));
+                        ui.add(egui::DragValue::new(&mut f.ap_spacing).range(4..=1024).speed(1.0).fixed_decimals(0))
+                            .on_hover_text(crate::l10n::t("distance between the alignment points, in pixels"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(crate::l10n::t("Min brightness:"));
+                        ui.add(egui::DragValue::new(&mut f.ap_min).range(0.0..=1.0).speed(0.005).fixed_decimals(3))
+                            .on_hover_text(crate::l10n::t("mean brightness a window needs to become an alignment point"));
+                        ui.label(crate::l10n::t("Disc threshold:"));
+                        ui.add(egui::DragValue::new(&mut f.disc_threshold).range(0.0..=1.0).speed(0.005).fixed_decimals(2))
+                            .on_hover_text(crate::l10n::t("Pixels above this brightness are used to find the centre of the disc"));
+                        ui.checkbox(&mut f.center, crate::l10n::t("Center the disc"));
+                    });
+                }
+                if f.engine != 0 {
+                    ui.horizontal(|ui| {
+                        ui.label(crate::l10n::t("Debayer:"));
+                        egui::ComboBox::from_id_salt(("planet_debayer", id))
+                            .selected_text(PLANET_DEBAYER[f.debayer.min(PLANET_DEBAYER.len() - 1)])
+                            .width(110.0)
+                            .show_ui(ui, |ui| {
+                                for (i, name) in PLANET_DEBAYER.iter().enumerate() {
+                                    ui.selectable_value(&mut f.debayer, i, *name);
+                                }
+                            });
+                    });
+                }
                 ui.horizontal(|ui| {
-                    ui.label("Debayer:");
-                    egui::ComboBox::from_id_salt(("planet_debayer", id))
-                        .selected_text(PLANET_DEBAYER[f.debayer.min(PLANET_DEBAYER.len() - 1)])
-                        .width(110.0)
-                        .show_ui(ui, |ui| {
-                            for (i, name) in PLANET_DEBAYER.iter().enumerate() {
-                                ui.selectable_value(&mut f.debayer, i, *name);
-                            }
-                        });
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Keep:");
+                    ui.label(crate::l10n::t("Keep:"));
                     ui.add(egui::DragValue::new(&mut f.keep).range(1..=100).speed(1.0).fixed_decimals(0))
-                        .on_hover_text("percentage of the frames the engine keeps for the stack");
-                    ui.label("%  AP step:");
-                    ui.add(egui::DragValue::new(&mut f.ap_step).range(0..=512).speed(1.0).fixed_decimals(0))
-                        .on_hover_text("spacing of the alignment point grid in pixels (0: engine default)");
+                        .on_hover_text(crate::l10n::t("percentage of the frames the engine keeps for the stack"));
+                    ui.label("%");
+                    ui.checkbox(&mut f.force32, crate::l10n::t("32-bit output"));
                 });
-                ui.horizontal(|ui| {
-                    ui.label("Half box:");
-                    ui.add(egui::DragValue::new(&mut f.half_box).range(1..=256).speed(1.0).fixed_decimals(0));
-                    ui.label("Search:");
-                    ui.add(egui::DragValue::new(&mut f.search_width).range(1..=128).speed(1.0).fixed_decimals(0))
-                        .on_hover_text("search half-width of every alignment point in pixels");
-                    ui.label("global:");
-                    ui.add(egui::DragValue::new(&mut f.search_global).range(1..=256).speed(1.0).fixed_decimals(0))
-                        .on_hover_text("search width of the global pass that seeds the points");
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Min structure:");
-                    ui.add(egui::DragValue::new(&mut f.min_structure).range(0.0..=1.0).speed(0.005).fixed_decimals(3));
-                    ui.label("Min brightness:");
-                    ui.add(egui::DragValue::new(&mut f.min_brightness).range(0..=65535).speed(1.0).fixed_decimals(0));
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Min contrast:");
-                    ui.add(egui::DragValue::new(&mut f.min_contrast).range(0..=65535).speed(1.0).fixed_decimals(0));
-                    ui.label("Shift smooth:");
-                    ui.add(egui::DragValue::new(&mut f.shift_smooth).range(0.0..=64.0).speed(0.1).fixed_decimals(1))
-                        .on_hover_text("smoothing of the shift field over the alignment points, in ap steps");
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut f.skip_failed_aps, "Skip failed APs")
-                        .on_hover_text("alignment points whose search fails are dropped instead of shrinking the stack");
-                    ui.checkbox(&mut f.no_normalize, "No normalization");
-                    ui.checkbox(&mut f.force32, "32-bit output");
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Stack frames:");
-                    ui.add(egui::DragValue::new(&mut f.stack_frames).range(-1..=100000).speed(1.0).fixed_decimals(0))
-                        .on_hover_text("frames the stack itself integrates (-1: every frame the engine keeps)");
-                });
+                if f.engine != 0 {
+                    ui.horizontal(|ui| {
+                        ui.label(crate::l10n::t("AP step:"));
+                        ui.add(egui::DragValue::new(&mut f.ap_step).range(0..=512).speed(1.0).fixed_decimals(0))
+                            .on_hover_text(crate::l10n::t("spacing of the alignment point grid in pixels (0: engine default)"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(crate::l10n::t("Half box:"));
+                        ui.add(egui::DragValue::new(&mut f.half_box).range(1..=256).speed(1.0).fixed_decimals(0));
+                        ui.label(crate::l10n::t("Search:"));
+                        ui.add(egui::DragValue::new(&mut f.search_width).range(1..=128).speed(1.0).fixed_decimals(0))
+                            .on_hover_text(crate::l10n::t("search half-width of every alignment point in pixels"));
+                        ui.label(crate::l10n::t("global:"));
+                        ui.add(egui::DragValue::new(&mut f.search_global).range(1..=256).speed(1.0).fixed_decimals(0))
+                            .on_hover_text(crate::l10n::t("search width of the global pass that seeds the points"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(crate::l10n::t("Min structure:"));
+                        ui.add(egui::DragValue::new(&mut f.min_structure).range(0.0..=1.0).speed(0.005).fixed_decimals(3));
+                        ui.label(crate::l10n::t("Min brightness:"));
+                        ui.add(egui::DragValue::new(&mut f.min_brightness).range(0..=65535).speed(1.0).fixed_decimals(0));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(crate::l10n::t("Min contrast:"));
+                        ui.add(egui::DragValue::new(&mut f.min_contrast).range(0..=65535).speed(1.0).fixed_decimals(0));
+                        ui.label(crate::l10n::t("Shift smooth:"));
+                        ui.add(egui::DragValue::new(&mut f.shift_smooth).range(0.0..=64.0).speed(0.1).fixed_decimals(1))
+                            .on_hover_text(crate::l10n::t("smoothing of the shift field over the alignment points, in ap steps"));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut f.skip_failed_aps, crate::l10n::t("Skip failed APs")).on_hover_text(crate::l10n::t(
+                            "alignment points whose search fails are dropped instead of shrinking the stack",
+                        ));
+                        ui.checkbox(&mut f.no_normalize, crate::l10n::t("No normalization"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(crate::l10n::t("Stack frames:"));
+                        ui.add(egui::DragValue::new(&mut f.stack_frames).range(-1..=100000).speed(1.0).fixed_decimals(0))
+                            .on_hover_text(crate::l10n::t("frames the stack itself integrates (-1: every frame the engine keeps)"));
+                    });
+                }
             });
             let ui = &mut cols[1];
-            group(ui, "Rotation of the Disc", |ui| {
-                ui.checkbox(&mut f.derot, "Derotate the disc")
-                    .on_hover_text("turns every frame back by the rotation of the planet before stacking");
+            group(ui, crate::l10n::t("Rotation of the Disc"), |ui| {
+                if f.engine == 0 {
+                    f.derot = false;
+                }
+                ui.add_enabled(f.engine != 0, egui::Checkbox::new(&mut f.derot, crate::l10n::t("Derotate the disc")))
+                    .on_hover_text(crate::l10n::t("turns every frame back by the rotation of the planet before stacking"));
                 ui.add_enabled_ui(f.derot, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Centre:");
+                        ui.label(crate::l10n::t("Centre:"));
                         ui.add(egui::DragValue::new(&mut f.derot_cx).range(0.0..=100000.0).speed(1.0).fixed_decimals(1))
-                            .on_hover_text("x of the centre (0: middle of the frame)");
+                            .on_hover_text(crate::l10n::t("x of the centre (0: middle of the frame)"));
                         ui.add(egui::DragValue::new(&mut f.derot_cy).range(0.0..=100000.0).speed(1.0).fixed_decimals(1))
-                            .on_hover_text("y of the centre (0: middle of the frame)");
+                            .on_hover_text(crate::l10n::t("y of the centre (0: middle of the frame)"));
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Radius:");
+                        ui.label(crate::l10n::t("Radius:"));
                         ui.add(egui::DragValue::new(&mut f.derot_r).range(0.0..=100000.0).speed(1.0).fixed_decimals(1))
-                            .on_hover_text("radius of the disc (0: 45% of the shorter side)");
+                            .on_hover_text(crate::l10n::t("radius of the disc (0: 45% of the shorter side)"));
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Step:");
+                        ui.label(crate::l10n::t("Step:"));
                         ui.add(egui::DragValue::new(&mut f.derot_step).range(-90.0..=90.0).speed(0.01).fixed_decimals(3))
-                            .on_hover_text("degrees per frame");
-                        ui.label("or period:");
+                            .on_hover_text(crate::l10n::t("degrees per frame"));
+                        ui.label(crate::l10n::t("or period:"));
                         ui.add(egui::DragValue::new(&mut f.derot_period).range(0.0..=100.0).speed(0.01).fixed_decimals(3))
-                            .on_hover_text("rotation period in hours, with the interval below");
-                        ui.label("every");
+                            .on_hover_text(crate::l10n::t("rotation period in hours, with the interval below"));
+                        ui.label(crate::l10n::t("every"));
                         ui.add(egui::DragValue::new(&mut f.derot_interval).range(0.0..=3600.0).speed(0.1).fixed_decimals(2));
                         ui.label("s");
                     });
                 });
             });
-            group(ui, "Output", |ui| {
+            group(ui, crate::l10n::t("Output"), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("File:");
+                    ui.label(crate::l10n::t("File:"));
                     ui.add(egui::TextEdit::singleline(&mut f.output).desired_width(ui.available_width()));
                 });
                 if let Some(err) = f.script_error() {
@@ -2049,7 +2109,7 @@ impl AstroTApp {
             });
             // The log takes what the rows above leave, so the buttons sit on the bottom edge.
             let log_h = (ui.available_height() - 84.0).max(60.0);
-            group(ui, "Progress", |ui| {
+            group(ui, crate::l10n::t("Progress"), |ui| {
                 egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt(("planet_log", id))
@@ -2069,7 +2129,7 @@ impl AstroTApp {
             });
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 let r = ui.add(
-                    egui::Button::new(RichText::new("Start Stacking").color(Color32::WHITE))
+                    egui::Button::new(RichText::new(crate::l10n::t("Start Stacking")).color(Color32::WHITE))
                         .fill(t.highlight)
                         .min_size(egui::vec2(120.0, 0.0)),
                 );
@@ -2077,10 +2137,10 @@ impl AstroTApp {
                 if r.clicked() {
                     start = true;
                 }
-                if f.done && ui.button("Open Result").clicked() {
+                if f.done && ui.button(crate::l10n::t("Open Result")).clicked() {
                     open_result = true;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(crate::l10n::t("Cancel")).clicked() {
                     self.pending.push(Pending::CloseWindow(id));
                 }
             });
@@ -2089,7 +2149,6 @@ impl AstroTApp {
             match f.script_error() {
                 Some(err) => {
                     f.log = vec![format!("error: {err}")];
-                    self.session.log(LogLevel::Error, err);
                 }
                 None => {
                     clear_links_of(std::path::Path::new(&f.folder), PLANET_SEQ);
@@ -2136,16 +2195,16 @@ impl AstroTApp {
         let mut set_ref = false;
         let mut auto_ref = false;
         let table_h = (ui.available_height() - 360.0).max(80.0);
-        group(ui, "Image Sequence", |ui| {
+        group(ui, crate::l10n::t("Image Sequence"), |ui| {
             ui.horizontal(|ui| {
-                if ui.button("Load Images...").clicked() {
+                if ui.button(crate::l10n::t("Load Images...")).clicked() {
                     load = true;
                 }
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Auto").clicked() {
+                    if ui.button(crate::l10n::t("Auto")).clicked() {
                         auto_ref = true;
                     }
-                    if ui.button("Set Reference").clicked() {
+                    if ui.button(crate::l10n::t("Set Reference")).clicked() {
                         set_ref = true;
                     }
                     let text = match f.reference.and_then(|r| f.files.get(r).map(|n| (r, n))) {
@@ -2169,7 +2228,7 @@ impl AstroTApp {
                             }
                             match f.results.get(i).copied().flatten() {
                                 Some((dx, dy, n)) => {
-                                    ui.label("OK");
+                                    ui.label(crate::l10n::t("OK"));
                                     ui.label(format!("{dx:.1}"));
                                     ui.label(format!("{dy:.1}"));
                                     ui.label(n.to_string());
@@ -2186,23 +2245,23 @@ impl AstroTApp {
                 });
             });
         });
-        group(ui, "Registration Parameters", |ui| {
+        group(ui, crate::l10n::t("Registration Parameters"), |ui| {
             egui::Grid::new(("reg_params", id)).num_columns(4).show(ui, |ui| {
-                ui.label("Detection Sigma:");
+                ui.label(crate::l10n::t("Detection Sigma:"));
                 ui.add(egui::DragValue::new(&mut f.sigma).range(1.0..=10.0).speed(0.1).fixed_decimals(1));
-                ui.label("Min Stars:");
+                ui.label(crate::l10n::t("Min Stars:"));
                 ui.add(egui::DragValue::new(&mut f.min_stars).range(5..=100));
                 ui.end_row();
-                ui.label("Max Stars:");
+                ui.label(crate::l10n::t("Max Stars:"));
                 ui.add(egui::DragValue::new(&mut f.max_stars).range(50..=2000));
-                ui.label("Match Tolerance:");
+                ui.label(crate::l10n::t("Match Tolerance:"));
                 ui.add(egui::DragValue::new(&mut f.tolerance).range(0.0001..=0.01).speed(0.0001).fixed_decimals(4));
                 ui.end_row();
-                ui.checkbox(&mut f.allow_rotation, "Allow Rotation");
+                ui.checkbox(&mut f.allow_rotation, crate::l10n::t("Allow Rotation"));
                 ui.label("");
-                ui.checkbox(&mut f.high_precision, "High Precision (subpixel)");
+                ui.checkbox(&mut f.high_precision, crate::l10n::t("High Precision (subpixel)"));
                 ui.end_row();
-                ui.label("Output Directory:");
+                ui.label(crate::l10n::t("Output Directory:"));
                 ui.add(egui::TextEdit::singleline(&mut f.output_dir).desired_width(260.0).hint_text("Leave empty for source folder"));
                 ui.label("");
                 if ui.button("...").clicked() {
@@ -2212,7 +2271,7 @@ impl AstroTApp {
             });
         });
         let log_h = (ui.available_height() - 110.0).clamp(40.0, 100.0);
-        group(ui, "Progress", |ui| {
+        group(ui, crate::l10n::t("Progress"), |ui| {
             ui.add(egui::ProgressBar::new(f.progress).show_percentage());
             egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
                 egui::ScrollArea::vertical()
@@ -2234,7 +2293,7 @@ impl AstroTApp {
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 let r = ui.add_enabled(
                     !f.files.is_empty(),
-                    egui::Button::new(RichText::new("Start Registration").color(Color32::WHITE))
+                    egui::Button::new(RichText::new(crate::l10n::t("Start Registration")).color(Color32::WHITE))
                         .fill(t.highlight)
                         .min_size(egui::vec2(130.0, 0.0)),
                 );
@@ -2242,7 +2301,7 @@ impl AstroTApp {
                 if r.clicked() {
                     start = true;
                 }
-                ui.add_enabled(false, egui::Button::new("Cancel"));
+                ui.add_enabled(false, egui::Button::new(crate::l10n::t("Cancel")));
             });
         });
         if load {
@@ -2367,8 +2426,7 @@ mod tests {
         assert_eq!(
             *line,
             format!(
-                "planetarystacker astrot_planet_ -align=planet -engine=warp -debayer=none -keep=50 -half-box=24 \
-                 -search-width=14 -search-global=34 -min-structure=0.04 -min-brightness=10 -shift-smooth=2.5 -32b \
+                "planetarystacker astrot_planet_ -align=planet -engine=lucky -keep=20 -ap-size=64 -ap-spacing=48 -ap-min=0.03 -disc-threshold=0.05 -32b \
                  \"-out={}\"",
                 j("/nonexistent", "planet_stack.fit")
             )
@@ -2378,6 +2436,8 @@ mod tests {
 
         // The rotation of the disc is expressed by a step, or by a period with its interval.
         f.derot = true;
+        assert!(f.script_error().is_some(), "the lucky engine does not derotate");
+        f.engine = 1;
         assert!(f.script_error().is_some(), "a derotation without a rotation is refused");
         f.derot_step = 0.25;
         f.derot_r = 120.0;
@@ -2392,7 +2452,7 @@ mod tests {
         // Every other control is one option of the command.
         let mut f = PlanetForm::new("/data".into());
         f.align = 1;
-        f.engine = 1;
+        f.engine = 2;
         f.debayer = 8;
         f.keep = 20;
         f.ap_step = 32;

@@ -658,6 +658,32 @@ pub fn ikss_lite_threads(data: &mut [f32], median: f32, mad: f32, threads: usize
     Some((location, scale))
 }
 
+/// `IKSSlite` as its callers see it when they ignore its result: the values start at
+/// (`location`, `scale`) = (0, 1), the location is written before the MAD is tested, and the scale
+/// only after. The second value says that the MAD was null.
+pub fn ikss_lite_outcome(data: &mut [f32], median: f32, mad: f32) -> ((f64, f64), bool) {
+    let xlow = (f64::from(median) - 6.0 * f64::from(mad)) as f32;
+    let xhigh = (f64::from(median) + 6.0 * f64::from(mad)) as f32;
+    let mut kept = 0usize;
+    for i in 0..data.len() {
+        let v = data[i];
+        if v >= xlow && v <= xhigh {
+            data[kept] = v;
+            kept += 1;
+        }
+    }
+    if kept == 0 {
+        return ((0.0, 1.0), false);
+    }
+    let kept_data = &data[..kept];
+    let location = histogram_median_f32(kept_data);
+    let mad2 = mad_f32(kept_data, location) as f32;
+    if mad2 == 0.0 {
+        return ((location, 1.0), true);
+    }
+    ((location, bwmv_f32_threads(kept_data, mad2, location as f32, 1).sqrt() * 0.991), false)
+}
+
 /// [`ikss_lite_threads`] on a copy of `data` made while filtering it: the kept samples are
 /// gathered in one pass, their extremes found on the way.
 pub fn ikss_lite_from(data: &[f32], median: f32, mad: f32, threads: usize) -> Option<(f64, f64)> {

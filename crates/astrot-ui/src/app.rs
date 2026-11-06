@@ -406,7 +406,6 @@ pub struct AstroTApp {
     /// headless renderers, snapshots and tests, where nothing may open a window or a socket.
     pub startup_dialogs_enabled: bool,
     /// The section each Help & Tutorial window is showing; empty means the whole manual.
-    pub(crate) help_sections: HashMap<u64, String>,
     /// Image awaiting delivery through egui's platform clipboard output at the end of this frame.
     pub(crate) pending_clipboard_image: Option<egui::ColorImage>,
     /// Image document whose `show` command produced the current annotation list.
@@ -549,7 +548,6 @@ impl AstroTApp {
             welcome_shown: false,
             update_started: false,
             startup_dialogs_enabled: true,
-            help_sections: HashMap::new(),
             pending_clipboard_image: None,
             annotation_doc: None,
             wcs_grid_visible: false,
@@ -710,6 +708,7 @@ impl AstroTApp {
 
     /// Draw one frame of the whole interface.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        crate::l10n::set_current(self.settings.language);
         let ctx = ui.ctx().clone();
         self.repaint = Some(ctx.clone());
         if self.icons.is_none() {
@@ -1002,7 +1001,7 @@ impl AstroTApp {
                     }
                 }
             });
-            let resp = r.response.on_hover_text("Channel View");
+            let resp = r.response.on_hover_text(crate::l10n::t("Channel View"));
             self.note_rect("toolbar.channel_view", resp.rect);
         });
     }
@@ -1025,7 +1024,7 @@ impl AstroTApp {
                     }
                 }
             });
-            let resp = r.response.on_hover_text("Target Median for Auto Stretch");
+            let resp = r.response.on_hover_text(crate::l10n::t("Target Median for Auto Stretch"));
             self.note_rect("toolbar.median", resp.rect);
         });
     }
@@ -1229,7 +1228,7 @@ impl AstroTApp {
         }
     }
 
-    /// The content area of a sidebar: TStar's `rgba(0, 0, 0, 128)` over the MDI area, the panel
+    /// The content area of a sidebar: TStar's black background over the MDI area, the panel
     /// laid out at its full width in `content` and clipped to the animated `visible` part.
     fn sidebar_content(&mut self, ui: &mut egui::Ui, visible: Rect, content: Rect, id: &str, add: impl FnOnce(&mut Self, &mut egui::Ui)) {
         // Swallow pointer input over the panel so windows underneath do not react.
@@ -1595,7 +1594,7 @@ impl AstroTApp {
     fn history_panel(&mut self, ui: &mut egui::Ui) {
         let t = PALETTE;
         let Some(id) = self.state.active_doc() else {
-            ui.label(egui::RichText::new("No image selected.").color(t.status_text));
+            ui.label(egui::RichText::new(crate::l10n::t("No image selected.")).color(t.status_text));
             return;
         };
         let Some(doc) = self.session.doc(id) else { return };
@@ -1671,7 +1670,11 @@ impl AstroTApp {
                     let [iw, ih] = vt.image_size;
                     let s = (160.0 / iw as f32).min(120.0 / ih as f32);
                     let r = Rect::from_center_size(thumb.center(), Vec2::new(iw as f32 * s, ih as f32 * s));
-                    ui.painter().image(vt.tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                    let flip = match self.state.window(id).map(|w| &w.kind) {
+                        Some(WindowKind::Image { doc }) => self.session.doc(*doc).is_some_and(|d| !d.image.meta.display_top_down),
+                        _ => false,
+                    };
+                    ui.painter().image(vt.tex.id(), r, crate::theme::image_uv(!flip), Color32::WHITE);
                 }
                 ui.painter().rect_stroke(thumb, CornerRadius::ZERO, Stroke::new(1.0, Color32::BLACK), egui::StrokeKind::Inside);
                 let label = Rect::from_min_size(Pos2::new(rect.min.x + 4.0, thumb.max.y + 3.0), Vec2::new(rect.width() - 8.0, 18.0));
@@ -1843,7 +1846,7 @@ impl AstroTApp {
         // Pinned at the bottom like `m_calculateBtn` after `mainLayout->addStretch()`.
         ui.add_space(4.0);
         let enabled = active.is_some();
-        let btn = egui::Button::new(egui::RichText::new("Calculate Statistics").size(11.0))
+        let btn = egui::Button::new(egui::RichText::new(crate::l10n::t("Calculate Statistics")).size(11.0))
             .fill(if enabled { Color32::from_rgb(0x33, 0x33, 0x33) } else { Color32::from_rgb(0x1a, 0x1a, 0x1a) })
             .stroke(Stroke::new(1.0, if enabled { Color32::from_rgb(0x55, 0x55, 0x55) } else { Color32::from_rgb(0x33, 0x33, 0x33) }))
             .corner_radius(2.0)
@@ -2344,9 +2347,9 @@ impl AstroTApp {
             ui.label(egui::RichText::new(self.tr("Scripts Directory:")).color(t.status_text));
             let dl = ui
                 .label(egui::RichText::new(dir.display().to_string()).color(t.console_text).font(FontId::monospace(11.0)))
-                .on_hover_text("Scanned in order: the Settings extra scripts directory, then [cwd]/scripts, [cwd]/AstroT, [cwd]/JS-Scripts; otherwise the working directory itself.");
+                .on_hover_text(crate::l10n::t("Scanned in order: the Settings extra scripts directory, then [cwd]/scripts, [cwd]/AstroT, [cwd]/JS-Scripts; otherwise the working directory itself."));
             self.note_rect("script.dir", dl.rect);
-            let rr = ui.button(self.tr("Refresh")).on_hover_text("Scan the scripts directory again.");
+            let rr = ui.button(self.tr("Refresh")).on_hover_text(crate::l10n::t("Scan the scripts directory again."));
             self.note_rect("script.refresh", rr.rect);
             if rr.clicked() {
                 self.script_cache_dir = None;
@@ -2356,7 +2359,7 @@ impl AstroTApp {
         let mut picked: Option<String> = None;
         let scroll = egui::ScrollArea::vertical().id_salt("script.files").max_height(100.0).auto_shrink([false, false]).show(ui, |ui| {
             if files.is_empty() {
-                ui.label(egui::RichText::new("(no .ssf/.tss/.js scripts found)").color(t.status_text).italics());
+                ui.label(egui::RichText::new(crate::l10n::t("(no .ssf/.tss/.js scripts found)")).color(t.status_text).italics());
             }
             for (path, runnable) in &files {
                 let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.clone());
@@ -2406,7 +2409,7 @@ impl AstroTApp {
             }
             if self.state.active_doc().is_none() {
                 ui.label(
-                    egui::RichText::new("No active image: the script still runs, but image commands will fail.")
+                    egui::RichText::new(crate::l10n::t("No active image: the script still runs, but image commands will fail."))
                         .color(t.log_warning)
                         .small(),
                 );
@@ -2458,7 +2461,7 @@ impl AstroTApp {
             p.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         let mut y = r.min.y + 35.0 - 14.0;
-        p.text(Pos2::new(r.min.x + 25.0, y), Align2::LEFT_TOP, "Shortcuts", FontId::proportional(15.0), t.mdi_hint_text);
+        p.text(Pos2::new(r.min.x + 25.0, y), Align2::LEFT_TOP, crate::l10n::t("Shortcuts"), FontId::proportional(15.0), t.mdi_hint_text);
         y += 20.0;
         for line in [
             "Ctrl+O: open image",
@@ -2468,7 +2471,7 @@ impl AstroTApp {
             "Ctrl+0: fit to screen",
             "Ctrl+M: minigame",
         ] {
-            p.text(Pos2::new(r.min.x + 25.0, y), Align2::LEFT_TOP, line, FontId::proportional(12.0), t.mdi_hint_text);
+            p.text(Pos2::new(r.min.x + 25.0, y), Align2::LEFT_TOP, crate::l10n::t(line), FontId::proportional(12.0), t.mdi_hint_text);
             y += 18.0;
         }
     }
@@ -3864,6 +3867,9 @@ impl AstroTApp {
         let mut words = line.split_whitespace();
         let command = words.next().unwrap_or("");
         let is_show = command.eq_ignore_ascii_case("show");
+        let is_close = command.eq_ignore_ascii_case("close");
+        // A tool with its own console keeps its log there.
+        let in_console = !self.line_job.as_ref().is_some_and(|j| j.window.is_some());
         let is_tilt_clear =
             command.eq_ignore_ascii_case("tilt") && words.next().is_some_and(|argument| argument.eq_ignore_ascii_case("clear"));
         match result {
@@ -3878,7 +3884,16 @@ impl AstroTApp {
                     if let Some(l) = left.as_deref_mut() {
                         l.push(m.clone());
                     }
-                    self.session.log(LogLevel::Info, m);
+                    if in_console {
+                        self.session.log(LogLevel::Info, m);
+                    }
+                }
+                // `close`: the image goes with its window.
+                if is_close {
+                    if let Some(window) = doc.and_then(|d| self.state.image_window_of(d)) {
+                        self.pending.push(Pending::CloseWindow(window));
+                    }
+                    return Ok(());
                 }
                 if let Some(d) = doc {
                     if self.state.image_window_of(d).is_none() {
@@ -3890,7 +3905,9 @@ impl AstroTApp {
                 Ok(())
             }
             Err(e) => {
-                self.session.log(LogLevel::Error, e.to_string());
+                if in_console {
+                    self.session.log(LogLevel::Error, e.to_string());
+                }
                 Err(e.to_string())
             }
         }
@@ -4802,6 +4819,15 @@ mod tests {
         app.run_one(Pending::ClearConsole).expect("the console clears");
         assert_eq!(app.session.log.len(), 1, "only the action notice remains after clearing");
         assert!(app.session.log[0].text.contains("cleared"), "the action is logged honestly");
+    }
+
+    #[test]
+    fn the_close_command_closes_the_window_of_the_image() {
+        let mut app = AstroTApp::new().without_splash();
+        let doc = app.session.add_image("x.fit", astrot_core::Image::new(8, 8, 1).unwrap(), None);
+        let window = app.show_doc(doc);
+        app.exec_console_line("close").expect("close runs");
+        assert!(app.pending.iter().any(|p| matches!(p, Pending::CloseWindow(w) if *w == window)), "the window goes with the image");
     }
 
     #[test]

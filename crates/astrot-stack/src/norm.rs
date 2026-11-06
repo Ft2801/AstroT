@@ -24,7 +24,7 @@
 // in 2026.
 // -----------------------------------------------------------------------------
 
-use astrot_core::{Error, Result};
+use astrot_core::{Error, Result, SampleFormat};
 use astrot_seq::{Frame, Sequence, StatsLevel, frame_stats};
 
 use crate::{Normalization, Weighting};
@@ -135,18 +135,14 @@ pub fn compute_normalization(
 #[cfg(test)]
 mod overlap_tests {
     use super::*;
-    use astrot_core::{Image, SampleFormat};
+    use astrot_core::Image;
     use astrot_fits::write_image;
     use astrot_seq::seqfile::{RegParam, SeqType};
 
     fn frame(dir: &std::path::Path, name: &str, off: f64) {
         let (w, h) = (16usize, 16usize);
-        let mut data = vec![0.0f32; w * h];
-        for y in 0..h {
-            for x in 0..w {
-                data[y * w + x] = (0.2 + 0.02 * x as f64 + 0.01 * y as f64 + off) as f32;
-            }
-        }
+        // A flat level: any common area of the frames measures it, wherever the shifts put it.
+        let data = vec![(0.2 + off) as f32; w * h];
         let mut img = Image::from_planar(w, h, 1, data).expect("frame");
         img.meta.source_format = Some(SampleFormat::F32);
         write_image(dir.join(name), &img, SampleFormat::F32).expect("written");
@@ -193,12 +189,7 @@ mod overlap_tests {
         std::fs::create_dir_all(&dir).expect("scratch");
         let scaled = |dir: &std::path::Path, name: &str, gain: f64| {
             let (w, h) = (16usize, 16usize);
-            let mut data = vec![0.0f32; w * h];
-            for y in 0..h {
-                for x in 0..w {
-                    data[y * w + x] = ((0.2 + 0.02 * x as f64 + 0.01 * y as f64) * gain) as f32;
-                }
-            }
+            let data = vec![(0.2 * gain) as f32; w * h];
             let mut img = Image::from_planar(w, h, 1, data).expect("frame");
             img.meta.source_format = Some(SampleFormat::F32);
             write_image(dir.join(name), &img, SampleFormat::F32).expect("written");
@@ -300,6 +291,7 @@ mod weights_tests {
 
 /// `gsl_linalg_LU_decomp`/`_LU_solve`: Gaussian elimination with partial pivoting.
 fn lu_solve(nb: usize, a: &mut [f64], b: &[f64]) -> Option<Vec<f64>> {
+    let mut y = b.to_vec();
     for col in 0..nb {
         let mut best = col;
         for row in col + 1..nb {
@@ -310,22 +302,22 @@ fn lu_solve(nb: usize, a: &mut [f64], b: &[f64]) -> Option<Vec<f64>> {
         for cc in 0..nb {
             a.swap(col * nb + cc, best * nb + cc);
         }
+        y.swap(col, best);
         if a[col * nb + col] == 0.0 {
             return None;
         }
         let piv = a[col * nb + col];
+        // `LU_decomp_L2`: the column is scaled by the reciprocal of the pivot.
+        let inverse = 1.0 / piv;
         for row in col + 1..nb {
-            let f = a[row * nb + col] / piv;
-            if f != 0.0 {
-                for cc in col + 1..nb {
-                    a[row * nb + cc] -= f * a[col * nb + cc];
-                }
+            let f = if piv.abs() >= f64::MIN_POSITIVE { a[row * nb + col] * inverse } else { a[row * nb + col] / piv };
+            for cc in col + 1..nb {
+                a[row * nb + cc] -= f * a[col * nb + cc];
             }
             a[row * nb + col] = f;
         }
     }
     // Forward substitution Ly = b, then back substitution Ux = y.
-    let mut y = b.to_vec();
     for i in 0..nb {
         for j in 0..i {
             y[i] -= a[i * nb + j] * y[j];
@@ -379,29 +371,88 @@ fn solve_overlap_coeffs(
     lu_solve(nb, &mut a, &b)
 }
 
+/// The common rectangle of two frames: its corner in each frame, from the top, and its size.
+struct Overlap {
+    corner_i: (usize, usize),
+    corner_j: (usize, usize),
+    size: (usize, usize),
+}
+
 /// `compute_overlap`: common rectangle of sequence frames `i` and `j` given their native
-/// registrations; returns the top-left corners in each frame's coordinates, or `None` when
-/// the frames do not overlap.
-fn compute_overlap(seq: &Sequence, i: usize, j: usize, reglayer: usize) -> Option<((usize, usize), (usize, usize))> {
+/// registrations, or `None` when the frames do not overlap.
+fn compute_overlap(seq: &Sequence, i: usize, j: usize, reglayer: usize) -> Option<Overlap> {
     let size = |k: usize| {
-        if seq.is_variable { (seq.imgparam[k].rx.max(1) as i64, seq.imgparam[k].ry.max(1) as i64) } else { (seq.rx as i64, seq.ry as i64) }
+        if seq.is_variable { (i64::from(seq.imgparam[k].rx), i64::from(seq.imgparam[k].ry)) } else { (seq.rx as i64, seq.ry as i64) }
     };
     let t = |k: usize| {
         seq.regparam.get(reglayer).and_then(Option::as_ref).and_then(|v| v.get(k)).map_or((0.0, 0.0), astrot_seq::RegParam::translation)
     };
-    let (dxi, dyi) = t(i);
-    let (dxj, dyj) = t(j);
-    let dx = (dxj - dxi).round() as i64;
-    let dy = (dyi - dyj).round() as i64;
+    // `translation_from_H`: dy is the opposite of the term of the homography.
+    let (dxi, h12i) = t(i);
+    let (dxj, h12j) = t(j);
+    let dx = astrot_stats::robust::round_to_int(dxj - dxi) as i64;
+    let dy = astrot_stats::robust::round_to_int(-h12i + h12j) as i64;
     let (rxi, ryi) = size(i);
     let (rxj, ryj) = size(j);
     let (x_tli, y_tli) = (dx.max(0), dy.max(0));
     let (x_bri, y_bri) = (rxi.min(dx + rxj), ryi.min(dy + ryj));
     if x_tli < x_bri && y_tli < y_bri {
-        Some(((x_tli as usize, y_tli as usize), ((-dx).max(0) as usize, (-dy).max(0) as usize)))
+        Some(Overlap {
+            corner_i: (x_tli as usize, y_tli as usize),
+            corner_j: ((-dx).max(0) as usize, (-dy).max(0) as usize),
+            size: ((x_bri - x_tli) as usize, (y_bri - y_tli) as usize),
+        })
     } else {
         None
     }
+}
+
+/// The area of a pair as `_compute_estimators_for_images` takes it: from the statistics of the
+/// sequence when they know the pair, whatever the registration data says now.
+fn overlap_of_pair(seq: &Sequence, i: usize, j: usize, reglayer: usize) -> (bool, Option<Overlap>) {
+    let index = astrot_seq::pair_index(seq.number, i as i32, j as i32);
+    if let Some(st) = seq.ostats.get(reglayer).and_then(|l| l.get(index)).filter(|st| st.i == i as i32 && st.j == j as i32) {
+        let found = (st.size.0 > 0 && st.size.1 > 0).then_some(Overlap {
+            corner_i: (st.corner_i.0 as usize, st.corner_i.1 as usize),
+            corner_j: (st.corner_j.0 as usize, st.corner_j.1 as usize),
+            size: (st.size.0 as usize, st.size.1 as usize),
+        });
+        return (true, found);
+    }
+    (false, compute_overlap(seq, i, j, reglayer))
+}
+
+/// `normalization_overlap_get_max_number_of_threads`: the workers the largest overlap leaves room
+/// for, with its log.
+fn overlap_workers(seq: &Sequence, indices: &[usize], layers: usize, reglayer: usize) -> Result<usize> {
+    const MB: u64 = 1024 * 1024;
+    let threads = astrot_seq::parallel::max_threads();
+    let mut largest = 0u64;
+    for (a, &i) in indices.iter().enumerate() {
+        for &j in &indices[a + 1..] {
+            if let Some(o) = overlap_of_pair(seq, i, j, reglayer).1 {
+                largest = largest.max(o.size.0 as u64 * o.size.1 as u64);
+            }
+        }
+    }
+    let elem = if seq.bitpix == -32 { 4 } else { 2 };
+    let per_pair = ((2 * layers as u64 * largest * elem + 2 * largest * 4) / MB).max(1);
+    let workers = match astrot_seq::parallel::max_memory_mb() {
+        Some(mb) if per_pair > mb => {
+            return Err(Error::format(
+                "overlap normalization",
+                format!(
+                    "Your system does not have enough memory to normalize images overlaps for stacking operation ({mb} MB free for {per_pair} MB required)"
+                ),
+            ));
+        }
+        Some(mb) => ((mb / per_pair) as usize).min(threads),
+        None => threads,
+    };
+    astrot_core::live::log(&format!(
+        "With the current memory and thread ({threads}) limits, up to {workers} thread(s) can be used for sequence overlaps normalization"
+    ));
+    Ok(workers.min(indices.len()).max(1))
 }
 
 /// `compute_normalization_overlaps`: per-frame normalization coefficients fitted by least
@@ -424,126 +475,338 @@ pub fn compute_normalization_overlaps(
     let ref_idx = indices.iter().position(|&i| i == ref_image).ok_or_else(|| {
         Error::param("reference image", "The reference image is not in the selected set of images. Please choose another reference image.")
     })?;
-    let regl = reglayer.unwrap_or(1);
+    let regl = reglayer.unwrap_or(1).min(layers - 1);
+    let mut updated = seq.alloc_ostats();
     let mut mij = vec![vec![vec![0.0f64; frames]; frames]; layers];
     let mut sij = vec![vec![vec![0.0f64; frames]; frames]; layers];
     let mut nij = vec![vec![vec![0u64; frames]; frames]; layers];
     // `#pragma omp parallel for`: the overlaps of the pairs of frames are measured by parallel
-    // workers; each one fills its own cells of the matrices.
+    // workers; each one gives back the statistics of its pair.
     let pairs: Vec<(usize, usize)> = (0..frames).flat_map(|pi| (pi + 1..frames).map(move |pj| (pi, pj))).collect();
-    let workers = astrot_seq::parallel::parallel_images(2 * astrot_seq::parallel::image_mb(seq.rx, seq.ry, layers, 4), pairs.len());
-    type PairCells = (usize, usize, Vec<(usize, u64, f64, f64, f64, f64)>);
-    let measured = astrot_seq::parallel::map_ordered(&pairs, workers, |&(pi, pj)| -> Result<PairCells> {
-        let mut cells = Vec::new();
-        let (i, j) = (indices[pi], indices[pj]);
-        let Some(((xi, yi), (xj, yj))) = compute_overlap(seq, i, j, regl) else { return Ok((pi, pj, cells)) };
-        let mut fi = Frame::open_sequence(seq, i)
-            .map_err(|e| Error::format("overlap normalization", format!("Normalization failed. Check image {} first: {e}", i + 1)))?;
-        let mut fj = Frame::open_sequence(seq, j)
-            .map_err(|e| Error::format("overlap normalization", format!("Normalization failed. Check image {} first: {e}", i + 1)))?;
-        // Overlap rectangle extent (identical in both frames by construction).
-        let sz = |k: usize| {
-            if seq.is_variable { (i64::from(seq.imgparam[k].rx), i64::from(seq.imgparam[k].ry)) } else { (seq.rx as i64, seq.ry as i64) }
-        };
-        let t = |k: usize| {
-            seq.regparam.get(regl).and_then(Option::as_ref).and_then(|v| v.get(k)).map_or((0.0, 0.0), astrot_seq::RegParam::translation)
-        };
-        let (dxi, dyi) = t(i);
-        let (dxj, dyj) = t(j);
-        let dx = (dxj - dxi).round() as i64;
-        let dy = (dyi - dyj).round() as i64;
-        let (ow, oh) = {
-            let (rxi, ryi) = sz(i);
-            let (rxj, ryj) = sz(j);
-            let (x_bri, y_bri) = (rxi.min(dx + rxj), ryi.min(dy + ryj));
-            ((x_bri - xi as i64) as usize, (y_bri - yi as i64) as usize)
-        };
-        if fi.height() < yi + oh || fi.width() < xi + ow || fj.height() < yj + oh || fj.width() < xj + ow {
-            return Ok((pi, pj, cells));
-        }
-        for n in 0..layers {
-            let mut datai: Vec<f32> = Vec::with_capacity(ow * oh);
-            let mut dataj: Vec<f32> = Vec::with_capacity(ow * oh);
-            let (rows_i, rows_j) = (fi.read_rows_f32(n, yi, oh)?, fj.read_rows_f32(n, yj, oh)?);
-            let (wi, wj) = (fi.width(), fj.width());
-            for row in 0..oh {
-                let (ri, rj) = (&rows_i[row * wi..(row + 1) * wi], &rows_j[row * wj..(row + 1) * wj]);
-                for px in 0..ow {
-                    let (vi, vj) = (ri[xi + px], rj[xj + px]);
-                    if vi == 0.0 || vj == 0.0 {
-                        continue;
-                    }
-                    datai.push(vi);
-                    dataj.push(vj);
-                }
-            }
-            let nij_pair = datai.len();
-            if nij_pair > 3 {
-                let medi = astrot_stats::robust::histogram_median_f32(&datai) as f32;
-                let medj = astrot_stats::robust::histogram_median_f32(&dataj) as f32;
-                let madi = astrot_stats::robust::mad_f32(&datai, f64::from(medi)) as f32;
-                let madj = astrot_stats::robust::mad_f32(&dataj, f64::from(medj)) as f32;
-                if lite {
-                    cells.push((n, nij_pair as u64, f64::from(medi), f64::from(medj), f64::from(madi), f64::from(madj)));
-                } else {
-                    let li = astrot_stats::robust::ikss_lite(&mut datai, medi, madi).ok_or_else(|| {
-                        Error::format("overlap normalization", format!("Normalization failed on overlap of images {} and {}", i + 1, j + 1))
-                    })?;
-                    let lj = astrot_stats::robust::ikss_lite(&mut dataj, medj, madj).ok_or_else(|| {
-                        Error::format("overlap normalization", format!("Normalization failed on overlap of images {} and {}", i + 1, j + 1))
-                    })?;
-                    cells.push((n, nij_pair as u64, li.0, lj.0, li.1, lj.1));
-                }
-            }
-        }
-        Ok((pi, pj, cells))
+    let workers = overlap_workers(seq, indices, layers, regl)?;
+    let (done, total) = (std::sync::atomic::AtomicUsize::new(0), pairs.len() as f64);
+    astrot_core::live::progress_fraction(0.0);
+    let shared: &Sequence = seq;
+    let measured = astrot_seq::parallel::map_ordered(&pairs, workers, |&(pi, pj)| -> Result<(Vec<astrot_seq::OverlapStats>, bool)> {
+        let result = pair_statistics(shared, indices[pi], indices[pj], layers, regl, lite);
+        let k = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        astrot_core::live::progress_fraction(k as f64 / total);
+        result
     });
-    for pair in measured {
-        let (pi, pj, cells) = pair?;
-        for (n, count, mi, mj, si, sj) in cells {
-            nij[n][pi][pj] = count;
-            nij[n][pj][pi] = count;
-            mij[n][pi][pj] = mi;
-            mij[n][pj][pi] = mj;
-            sij[n][pi][pj] = si;
-            sij[n][pj][pi] = sj;
+    for (&(pi, pj), pair) in pairs.iter().zip(measured) {
+        let (stats, changed) = pair?;
+        updated |= changed;
+        let index = astrot_seq::pair_index(seq.number, indices[pi] as i32, indices[pj] as i32);
+        for (n, st) in stats.into_iter().enumerate() {
+            seq.ostats[n][index] = st;
+            if st.nij == 0 {
+                continue;
+            }
+            nij[n][pi][pj] = st.nij;
+            nij[n][pj][pi] = st.nij;
+            if lite {
+                mij[n][pi][pj] = f64::from(st.medij);
+                mij[n][pj][pi] = f64::from(st.medji);
+                sij[n][pi][pj] = f64::from(st.madij);
+                sij[n][pj][pi] = f64::from(st.madji);
+            } else {
+                mij[n][pi][pj] = f64::from(st.locij);
+                mij[n][pj][pi] = f64::from(st.locji);
+                sij[n][pi][pj] = f64::from(st.scaij);
+                sij[n][pj][pi] = f64::from(st.scaji);
+            }
         }
     }
     let index: Vec<usize> = (0..frames).filter(|&k| k != ref_idx).collect();
-    if matches!(norm, Normalization::MultiplicativeScaling | Normalization::AdditiveScaling) {
-        for n in 0..layers {
-            let solved = solve_overlap_coeffs(frames, &index, ref_idx, &nij[n], &sij[n], false)
-                .ok_or_else(|| Error::format("overlap normalization", "singular overlap system for the scale estimate"))?;
-            for (k, &pos) in index.iter().enumerate() {
-                c.scale[n][pos] = solved[k];
+    // A system without a solution: `gsl_linalg_LU_solve` fails and the reference goes on with the
+    // uninitialised memory of its result, a different image at every run. It happens when frames
+    // share no valid pixel, and in 16-bit mode when saturated pixels stop the reading of the
+    // overlaps (`area_samples`). There is no result of the reference to follow: the overlaps are
+    // measured on the real samples and the frames that share nothing with the others stay as they are.
+    let (mut solved_layers, mut singular) = (Vec::with_capacity(layers), false);
+    for n in 0..layers {
+        let solved = solve_layer(norm, frames, &index, ref_idx, &nij[n], &mut mij[n].clone(), &sij[n]);
+        singular |= solved.is_none();
+        solved_layers.push(solved);
+    }
+    if singular {
+        astrot_core::live::log(
+            "Normalization on overlaps: the statistics of the sequence leave some frames without a solution, measuring the overlaps on their real samples",
+        );
+        let shared: &Sequence = seq;
+        let measured = astrot_seq::parallel::map_ordered(&pairs, workers, |&(pi, pj)| {
+            plain_pair_statistics(shared, indices[pi], indices[pj], layers, regl, lite)
+        });
+        let mut plain_n = vec![vec![vec![0u64; frames]; frames]; layers];
+        let mut plain_m = vec![vec![vec![0.0f64; frames]; frames]; layers];
+        let mut plain_s = vec![vec![vec![0.0f64; frames]; frames]; layers];
+        for (&(pi, pj), pair) in pairs.iter().zip(measured) {
+            for (n, count, mi, mj, si, sj) in pair? {
+                plain_n[n][pi][pj] = count;
+                plain_n[n][pj][pi] = count;
+                plain_m[n][pi][pj] = mi;
+                plain_m[n][pj][pi] = mj;
+                plain_s[n][pi][pj] = si;
+                plain_s[n][pj][pi] = sj;
             }
-            // Re-normalize the location matrix by the scales found at this step.
-            for ii in 0..frames {
-                for jj in 0..frames {
-                    mij[n][ii][jj] *= c.scale[n][ii];
-                }
+        }
+        solved_layers = (0..layers).map(|n| Some(solve_connected(norm, frames, ref_idx, &plain_n[n], &plain_m[n], &plain_s[n]))).collect();
+    }
+    for (n, solved) in solved_layers.into_iter().enumerate() {
+        let Some(layer) = solved else { continue };
+        for (k, (scale, offset, mul)) in layer.into_iter().enumerate() {
+            c.scale[n][k] = scale;
+            c.offset[n][k] = offset;
+            c.mul[n][k] = mul;
+        }
+    }
+    Ok((c, updated))
+}
+
+/// The samples of an area as `readfits_partial_all_layers` gives them. That reader takes the type
+/// of the file before the scaling of its header: an unsigned 16-bit file is read as signed values,
+/// with 2^15 added afterwards. A value that does not fit stops the reading at the end of its row:
+/// the rows left hold only the 2^15, and the layers after it nothing. 8-bit samples stay as they
+/// are, in a 16-bit image. Rows from the bottom, the first ones of the file first.
+fn area_samples(rows: &[f32], w: usize, x: usize, ow: usize, oh: usize, format: SampleFormat, stopped: &mut bool) -> Vec<f32> {
+    let invnorm = (1.0f64 / 65535.0) as f32;
+    let mut out = Vec::with_capacity(ow * oh);
+    if format == SampleFormat::U16 {
+        if *stopped {
+            out.resize(ow * oh, 0.0);
+            return out;
+        }
+        let mut overflow = false;
+        for row in rows.chunks_exact(w).take(oh) {
+            if overflow {
+                out.extend(std::iter::repeat_n(32768.0 * invnorm, ow));
+                continue;
+            }
+            for &v in &row[x..x + ow] {
+                let word = (f64::from(v) * 65535.0).round() as u32;
+                overflow |= word > 32767;
+                out.push((word.min(32767) + 32768) as f32 * invnorm);
+            }
+        }
+        *stopped = overflow;
+        return out;
+    }
+    for row in rows.chunks_exact(w).take(oh) {
+        if format == SampleFormat::U8 {
+            out.extend(row[x..x + ow].iter().map(|&v| (v * 255.0).round() * invnorm));
+        } else {
+            out.extend_from_slice(&row[x..x + ow]);
+        }
+    }
+    out
+}
+
+/// The end of `compute_normalization_overlaps` on a layer: (scale, offset, mul) of each stacked
+/// frame, or `None` when a system has no solution.
+fn solve_layer(
+    norm: Normalization,
+    frames: usize,
+    index: &[usize],
+    ref_idx: usize,
+    nij: &[Vec<u64>],
+    mij: &mut [Vec<f64>],
+    sij: &[Vec<f64>],
+) -> Option<Vec<(f64, f64, f64)>> {
+    let mut out = vec![(1.0, 0.0, 1.0); frames];
+    if matches!(norm, Normalization::MultiplicativeScaling | Normalization::AdditiveScaling) {
+        let solved = solve_overlap_coeffs(frames, index, ref_idx, nij, sij, false)?;
+        for (k, &pos) in index.iter().enumerate() {
+            out[pos].0 = solved[k];
+        }
+        // Re-normalize the location matrix by the scales found at this step.
+        for ii in 0..frames {
+            for jj in 0..frames {
+                mij[ii][jj] *= out[ii].0;
             }
         }
     }
     if matches!(norm, Normalization::Additive | Normalization::AdditiveScaling) {
-        for n in 0..layers {
-            let solved = solve_overlap_coeffs(frames, &index, ref_idx, &nij[n], &mij[n], true)
-                .ok_or_else(|| Error::format("overlap normalization", "singular overlap system for the offset estimate"))?;
-            for (k, &pos) in index.iter().enumerate() {
-                c.offset[n][pos] = -solved[k];
-            }
+        let solved = solve_overlap_coeffs(frames, index, ref_idx, nij, mij, true)?;
+        for (k, &pos) in index.iter().enumerate() {
+            out[pos].1 = -solved[k];
         }
     }
     if matches!(norm, Normalization::Multiplicative) {
-        for n in 0..layers {
-            let solved = solve_overlap_coeffs(frames, &index, ref_idx, &nij[n], &mij[n], false)
-                .ok_or_else(|| Error::format("overlap normalization", "singular overlap system for the gain estimate"))?;
-            for (k, &pos) in index.iter().enumerate() {
-                c.mul[n][pos] = solved[k];
+        let solved = solve_overlap_coeffs(frames, index, ref_idx, nij, mij, false)?;
+        for (k, &pos) in index.iter().enumerate() {
+            out[pos].2 = solved[k];
+        }
+    }
+    Some(out)
+}
+
+/// [`solve_layer`] on the frames connected to the reference by shared pixels; the others keep the
+/// neutral coefficients, since nothing relates them to the reference.
+fn solve_connected(
+    norm: Normalization,
+    frames: usize,
+    ref_idx: usize,
+    nij: &[Vec<u64>],
+    mij: &[Vec<f64>],
+    sij: &[Vec<f64>],
+) -> Vec<(f64, f64, f64)> {
+    let mut connected = vec![false; frames];
+    connected[ref_idx] = true;
+    let mut stack = vec![ref_idx];
+    while let Some(k) = stack.pop() {
+        for other in 0..frames {
+            if !connected[other] && nij[k][other] > 0 {
+                connected[other] = true;
+                stack.push(other);
             }
         }
     }
-    Ok((c, false))
+    let kept: Vec<usize> = (0..frames).filter(|&k| connected[k]).collect();
+    let pick = |m: &[Vec<f64>]| -> Vec<Vec<f64>> { kept.iter().map(|&a| kept.iter().map(|&b| m[a][b]).collect()).collect() };
+    let n_kept: Vec<Vec<u64>> = kept.iter().map(|&a| kept.iter().map(|&b| nij[a][b]).collect()).collect();
+    let reference = kept.iter().position(|&k| k == ref_idx).unwrap_or(0);
+    let index: Vec<usize> = (0..kept.len()).filter(|&k| k != reference).collect();
+    let mut out = vec![(1.0, 0.0, 1.0); frames];
+    if let Some(solved) = solve_layer(norm, kept.len(), &index, reference, &n_kept, &mut pick(mij), &pick(sij)) {
+        for (k, coeffs) in solved.into_iter().enumerate() {
+            out[kept[k]] = coeffs;
+        }
+    }
+    out
+}
+
+/// One measured channel of a pair of frames: its index, the samples and the four statistics.
+type PairArea = (usize, u64, f64, f64, f64, f64);
+
+/// The statistics of a pair of frames on their real samples.
+fn plain_pair_statistics(seq: &Sequence, i: usize, j: usize, layers: usize, regl: usize, lite: bool) -> Result<Vec<PairArea>> {
+    let mut cells = Vec::new();
+    let Some(o) = compute_overlap(seq, i, j, regl) else { return Ok(cells) };
+    let check = |e: Error| Error::format("overlap normalization", format!("Normalization failed. Check image {} first: {e}", i + 1));
+    let mut fi = Frame::open_sequence(seq, i).map_err(check)?;
+    let mut fj = Frame::open_sequence(seq, j).map_err(check)?;
+    let ((xi, yi), (xj, yj), (ow, oh)) = (o.corner_i, o.corner_j, o.size);
+    let (first_i, first_j) = (fi.height() - yi - oh, fj.height() - yj - oh);
+    let (wi, wj) = (fi.width(), fj.width());
+    for n in 0..layers {
+        let (rows_i, rows_j) = (fi.read_rows_f32(n, first_i, oh)?, fj.read_rows_f32(n, first_j, oh)?);
+        let (mut datai, mut dataj) = (Vec::with_capacity(ow * oh), Vec::with_capacity(ow * oh));
+        for row in 0..oh {
+            let (ri, rj) = (&rows_i[row * wi..(row + 1) * wi], &rows_j[row * wj..(row + 1) * wj]);
+            for px in 0..ow {
+                let (vi, vj) = (ri[xi + px], rj[xj + px]);
+                if vi != 0.0 && vj != 0.0 {
+                    datai.push(vi);
+                    dataj.push(vj);
+                }
+            }
+        }
+        if datai.len() > 3 {
+            let medi = astrot_stats::robust::histogram_median_f32(&datai) as f32;
+            let medj = astrot_stats::robust::histogram_median_f32(&dataj) as f32;
+            let madi = astrot_stats::robust::mad_f32(&datai, f64::from(medi)) as f32;
+            let madj = astrot_stats::robust::mad_f32(&dataj, f64::from(medj)) as f32;
+            let count = datai.len() as u64;
+            if lite {
+                cells.push((n, count, f64::from(medi), f64::from(medj), f64::from(madi), f64::from(madj)));
+            } else {
+                let li = astrot_stats::robust::ikss_lite(&mut datai, medi, madi).unwrap_or((f64::from(medi), f64::from(madi)));
+                let lj = astrot_stats::robust::ikss_lite(&mut dataj, medj, madj).unwrap_or((f64::from(medj), f64::from(madj)));
+                cells.push((n, count, li.0, lj.0, li.1, lj.1));
+            }
+        }
+    }
+    Ok(cells)
+}
+
+/// `_compute_estimators_for_images`: the statistics of a pair of frames on every layer, what the
+/// sequence does not have yet read from the images, and whether anything changed.
+fn pair_statistics(
+    seq: &Sequence,
+    i: usize,
+    j: usize,
+    layers: usize,
+    regl: usize,
+    lite: bool,
+) -> Result<(Vec<astrot_seq::OverlapStats>, bool)> {
+    use astrot_seq::NULL_OVERLAP_STAT as NULL;
+    let index = astrot_seq::pair_index(seq.number, i as i32, j as i32);
+    let mut stats: Vec<astrot_seq::OverlapStats> = (0..layers).map(|n| seq.ostats[n][index]).collect();
+    let (was_cached, area) = overlap_of_pair(seq, i, j, regl);
+    let mut changed = false;
+    if !was_cached {
+        changed = true;
+        for st in &mut stats {
+            st.i = i as i32;
+            st.j = j as i32;
+            if let Some(o) = &area {
+                st.corner_i = (o.corner_i.0 as i32, o.corner_i.1 as i32);
+                st.corner_j = (o.corner_j.0 as i32, o.corner_j.1 as i32);
+                st.size = (o.size.0 as i32, o.size.1 as i32);
+            }
+        }
+    }
+    let Some(o) = area else { return Ok((stats, changed)) };
+    let needs_lite = |st: &astrot_seq::OverlapStats| !was_cached || [st.madij, st.medij, st.madji, st.medji].contains(&NULL);
+    let needs_detail = |st: &astrot_seq::OverlapStats| !lite && (!was_cached || [st.locij, st.scaij, st.locji, st.scaji].contains(&NULL));
+    if !stats.iter().any(|st| needs_lite(st) || needs_detail(st)) {
+        return Ok((stats, changed));
+    }
+    changed = true;
+    let check = |e: Error| Error::format("overlap normalization", format!("Normalization failed. Check image {} first: {e}", i + 1));
+    let mut fi = Frame::open_sequence(seq, i).map_err(check)?;
+    let mut fj = Frame::open_sequence(seq, j).map_err(check)?;
+    let ((xi, yi), (xj, yj), (ow, oh)) = (o.corner_i, o.corner_j, o.size);
+    if fi.height() < yi + oh || fi.width() < xi + ow || fj.height() < yj + oh || fj.width() < xj + ow {
+        return Err(Error::format("overlap normalization", format!("Could not read overlap data between image {} and {}", i + 1, j + 1)));
+    }
+    // The areas are counted from the top of the frames, the rows of the files from the bottom.
+    let (first_i, first_j) = (fi.height() - yi - oh, fj.height() - yj - oh);
+    let (wi, wj) = (fi.width(), fj.width());
+    let (format_i, format_j) = (fi.format(), fj.format());
+    let (mut stopped_i, mut stopped_j) = (false, false);
+    let mut datai: Vec<f32> = Vec::with_capacity(ow * oh);
+    let mut dataj: Vec<f32> = Vec::with_capacity(ow * oh);
+    for (n, st) in stats.iter_mut().enumerate() {
+        // Every layer is read, whatever is needed of it: an overflow stops the following ones.
+        let (recalc_lite, recalc_detail) = (needs_lite(st), needs_detail(st));
+        datai.clear();
+        dataj.clear();
+        let (rows_i, rows_j) = (fi.read_rows_f32(n, first_i, oh)?, fj.read_rows_f32(n, first_j, oh)?);
+        let area_i = area_samples(&rows_i, wi, xi, ow, oh, format_i, &mut stopped_i);
+        let area_j = area_samples(&rows_j, wj, xj, ow, oh, format_j, &mut stopped_j);
+        if !recalc_lite && !recalc_detail {
+            continue;
+        }
+        for (&vi, &vj) in area_i.iter().zip(&area_j) {
+            if vi == 0.0 || vj == 0.0 {
+                continue;
+            }
+            datai.push(vi);
+            dataj.push(vj);
+        }
+        if datai.len() > 3 {
+            st.nij = datai.len() as u64;
+            if recalc_lite {
+                st.medij = astrot_stats::robust::histogram_median_f32(&datai) as f32;
+                st.medji = astrot_stats::robust::histogram_median_f32(&dataj) as f32;
+                st.madij = astrot_stats::robust::mad_f32(&datai, f64::from(st.medij)) as f32;
+                st.madji = astrot_stats::robust::mad_f32(&dataj, f64::from(st.medji)) as f32;
+            }
+            if recalc_detail {
+                let (li, null_i) = astrot_stats::robust::ikss_lite_outcome(&mut datai, st.medij, st.madij);
+                let (lj, null_j) = astrot_stats::robust::ikss_lite_outcome(&mut dataj, st.medji, st.madji);
+                for _ in 0..u8::from(null_i) + u8::from(null_j) {
+                    astrot_core::live::log("MAD is null. Statistics cannot be computed.");
+                }
+                st.locij = li.0 as f32;
+                st.locji = lj.0 as f32;
+                st.scaij = li.1 as f32;
+                st.scaji = lj.1 as f32;
+            }
+        }
+    }
+    Ok((stats, changed))
 }
 
 /// Weights per layer and frame, normalised to a mean of 1 (`compute_*_weights`).

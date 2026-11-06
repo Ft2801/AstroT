@@ -28,8 +28,22 @@
 //! (`seq_compute_mem_limits`, `compute_nb_images_fit_memory`), each worker loading, processing
 //! and saving its own frame; the results come back in the order of the frames.
 
-/// `com.pref.memory_ratio`: the share of the available memory the processing may use.
+/// The default of `com.pref.memory_ratio`: the share of the available memory the processing may use.
 pub const MEMORY_RATIO: f64 = 0.9;
+
+static MEMORY_RATIO_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `setmem`: the share of the available memory the processing may use from now on.
+pub fn set_memory_ratio(ratio: f64) {
+    MEMORY_RATIO_BITS.store(ratio.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn memory_ratio() -> f64 {
+    match MEMORY_RATIO_BITS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => MEMORY_RATIO,
+        bits => f64::from_bits(bits),
+    }
+}
 
 /// `com.max_thread`: the number of logical processors.
 pub fn max_threads() -> usize {
@@ -40,7 +54,7 @@ pub fn max_threads() -> usize {
 /// may use, in MB (`None` when the system does not say how much memory is available).
 pub fn max_memory_mb() -> Option<u64> {
     let bytes = astrot_core::host::available_memory_bytes()?;
-    Some((MEMORY_RATIO * bytes as f64 / (1024.0 * 1024.0)).round() as u64)
+    Some((memory_ratio() * bytes as f64 / (1024.0 * 1024.0)).round() as u64)
 }
 
 /// The size of one image in MB (`compute_nb_images_fit_memory_from_dimensions`), at least 1.

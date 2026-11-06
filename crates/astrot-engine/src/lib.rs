@@ -160,6 +160,8 @@ pub struct Engine {
     pub cwd: PathBuf,
     /// Default FITS extension for bare names (the engine `setext`).
     pub fits_ext: String,
+    /// The file of the preferences that outlive a run (`writeinitfile`); the front ends set it.
+    pub preferences_file: Option<std::path::PathBuf>,
     /// Sample format used by `save` (the engine `set16bits` / `set32bits`).
     pub save_format: SampleFormat,
     /// Commands applied to the current image, oldest first.
@@ -312,12 +314,69 @@ impl Default for Engine {
 /// and stores `roundf_to_WORD(65535 * out)` (directly or through a 65536-entry LUT).
 const USHORT_GENERIC: &[&str] = &["mtf", "invmtf", "autostretch", "asinh"];
 
+/// The preferences the commands of the reference save at once (`writeinitfile`): the depth and the
+/// extension of the images, the memory ratio and the compression.
+const PERSISTED_PREFS: [&str; 5] =
+    ["core.mem_ratio", "core.mem_mode", "compression.enabled", "compression.method", "compression.quantization"];
+
+impl Engine {
+    /// The front ends of the application remember the preferences between runs, in the
+    /// configuration folder (`$ASTROT_CONFIG`, else the one of the user).
+    pub fn enable_preferences(&mut self) {
+        let dir = std::env::var_os("ASTROT_CONFIG")
+            .map(std::path::PathBuf::from)
+            .or_else(|| astrot_core::dirs::config_home().map(|d| d.join("astrot")));
+        self.preferences_file = dir.map(|d| d.join("engine.json"));
+        self.load_preferences();
+    }
+
+    fn load_preferences(&mut self) {
+        let Some(text) = self.preferences_file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()) else { return };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+        match v.get("bits").and_then(serde_json::Value::as_i64) {
+            Some(16) => self.save_format = SampleFormat::U16,
+            Some(32) => self.save_format = SampleFormat::F32,
+            _ => {}
+        }
+        if let Some(ext) = v.get("ext").and_then(serde_json::Value::as_str) {
+            self.fits_ext = ext.to_string();
+        }
+        for key in PERSISTED_PREFS {
+            if let Some(value) = v.get(key).and_then(serde_json::Value::as_str) {
+                self.prefs.insert(key.to_string(), value.to_string());
+            }
+        }
+        if let Some(ratio) = self.prefs.get("core.mem_ratio").and_then(|r| r.parse::<f64>().ok()) {
+            astrot_seq::parallel::set_memory_ratio(ratio);
+        }
+    }
+
+    /// `writeinitfile`. A preference that cannot be saved stays for this run only.
+    pub fn save_preferences(&self) {
+        let Some(file) = self.preferences_file.as_ref() else { return };
+        let mut v = serde_json::json!({
+            "bits": if self.save_format == SampleFormat::U16 { 16 } else { 32 },
+            "ext": self.fits_ext,
+        });
+        for key in PERSISTED_PREFS {
+            if let Some(value) = self.prefs.get(key) {
+                v[key] = serde_json::Value::String(value.clone());
+            }
+        }
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(file, v.to_string());
+    }
+}
+
 impl Engine {
     pub fn new() -> Self {
         Self {
             image: None,
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             fits_ext: "fit".into(),
+            preferences_file: None,
             save_format: SampleFormat::F32,
             history: Vec::new(),
             threads: None,

@@ -1168,7 +1168,7 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     let refstars = &refstars[..];
     let (fx, fy, mut b) = fwhm_stats(refstars);
-    if seq.bitpix != -32 {
+    if !force16 && seq.bitpix != -32 {
         b = (f64::from(b) / 65535.0) as f32;
     }
     // `fwhm_to_arcsec_if_needed`: the unit of the reference stars when the header gives the scale.
@@ -1226,6 +1226,10 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
         }
         let (w, fh) = (fr.img.width(), fr.img.height());
         let ushort_out = force16 && fr.was_ushort;
+        // `force_float` is off in 16-bit mode: the stars are searched on the words.
+        if ushort_out {
+            fr.img.meta.plan_float = false;
+        }
         // star_align_image_hook: `if (in_index != reference_image || regargs->use_external_ref)`
         let mut samples: Option<Vec<f32>> = None;
         let result: std::result::Result<Image, ()> = if i != reference || extref_active {
@@ -1309,6 +1313,20 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
                                             Some(data) => astrot_register::global::transform_buffer_to_planar(
                                                 data, cn, w, fh, dst_w, dst_h, &hh, o.scale, interp, clamp, top_down,
                                             ),
+                                            // `force_float` is off in 16-bit mode: the words themselves are interpolated.
+                                            None if ushort_out => {
+                                                let words: Vec<Vec<u16>> = fr
+                                                    .planes
+                                                    .iter()
+                                                    .map(|p| p.iter().map(|&v| (f64::from(v) * 65535.0).round() as u16).collect())
+                                                    .collect();
+                                                astrot_register::global::transform_to_planar(
+                                                    words, w, fh, dst_w, dst_h, &hh, o.scale, interp, clamp, top_down,
+                                                )
+                                                .into_iter()
+                                                .map(|v| f32::from(v) * INV_USHRT_MAX_SINGLE)
+                                                .collect()
+                                            }
                                             None => astrot_register::global::transform_to_planar(
                                                 std::mem::take(&mut fr.planes),
                                                 w,

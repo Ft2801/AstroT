@@ -219,6 +219,7 @@ fn ui_action_by_name(name: &str) -> Option<UiAction> {
         UiAction::BurnDisplay,
         UiAction::Settings,
         UiAction::Stacking,
+        UiAction::PlanetStacking,
         UiAction::Preprocessing,
         UiAction::About,
         UiAction::Help,

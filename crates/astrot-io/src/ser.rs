@@ -560,6 +560,32 @@ mod tests {
         assert!(!path.exists());
     }
 
+    /// A capture as the programs write it: a LuID, a Bayer colour id and the depth at their places.
+    #[test]
+    fn reads_the_header_of_a_camera_capture() {
+        let dir = std::env::temp_dir().join(format!("astrot_ser_cam_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cam.ser");
+        let mut h = vec![0u8; 178];
+        h[..14].copy_from_slice(b"LUCAM-RECORDER");
+        for (off, v) in [(14, 4660i32), (18, 8), (22, 0), (26, 4), (30, 2), (34, 8), (38, 2)] {
+            h[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        h[42..50].copy_from_slice(b"Observer");
+        h[82..90].copy_from_slice(b"ASI224MC");
+        h[122..131].copy_from_slice(b"Telescope");
+        h.extend_from_slice(&[10u8; 16]);
+        std::fs::write(&path, &h).unwrap();
+        let r = SerReader::open(&path).unwrap();
+        let head = r.header();
+        assert_eq!((head.width, head.height, head.frame_count), (4, 2, 2));
+        assert_eq!(head.color, SerColor::BayerRggb);
+        assert_eq!(head.depth, SerDepth::U8);
+        assert_eq!((head.observer.as_str(), head.instrument.as_str(), head.telescope.as_str()), ("Observer", "ASI224MC", "Telescope"));
+        assert_eq!(r.frame_span(1), (178 + 8, 8));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn quantization_rounds_and_clamps_like_the_conversion() {
         let mut img = Image::new(4, 1, 1).unwrap();
@@ -591,6 +617,10 @@ pub struct SerHeader {
     /// Number of frames as written in the header (the trailer timestamps reduce the apparent
     /// size of the pixel area when present; `SerReader` trusts the header count, as the engine does).
     pub frame_count: u32,
+    /// Bits per sample the header declares: words can hold 10, 12 or 14 bit samples.
+    pub bits: i32,
+    /// The words are stored most significant byte first.
+    pub big_endian: bool,
     /// The Observer field, '\\0'-terminated and zero-padded to 40 bytes.
     pub observer: String,
     /// The Instrument field.
@@ -636,17 +666,14 @@ impl SerReader {
         if &hdr[..FILE_ID.len()] != FILE_ID {
             return Err(Error::param("SER", format!("{}: not a SER file (bad file id)", path.display())));
         }
-        let little_endian = read_le_i32(&hdr, 18) == 0;
-        if !little_endian {
-            // the engine: `ser_file->big_endian` is accepted but pixel swaps on reading; refuse the
-            // big-endian form honestly rather than misinterpreting it.
-            return Err(Error::unsupported("SER", "big-endian SER files"));
-        }
+        // Header of the format: LuID at 14, colour at 18, byte order at 22 (0 is little endian in
+        // the convention the capture programs follow), then width, height, depth and frames.
+        let big_endian = read_le_i32(&hdr, 22) != 0;
         let width = read_le_i32(&hdr, 26) as usize;
         let height = read_le_i32(&hdr, 30) as usize;
-        let bits = read_le_i32(&hdr, 26 + 8);
+        let bits = read_le_i32(&hdr, 34);
         let frame_count = read_le_i32(&hdr, 38) as u32;
-        let color = match read_le_i32(&hdr, 14) {
+        let color = match read_le_i32(&hdr, 18) {
             0 => SerColor::Mono,
             8 => SerColor::BayerRggb,
             9 => SerColor::BayerGrbg,
@@ -657,8 +684,8 @@ impl SerReader {
             other => return Err(Error::unsupported("SER", format!("colour id {other}"))),
         };
         let depth = match bits {
-            8 => SerDepth::U8,
-            16 => SerDepth::U16,
+            1..=8 => SerDepth::U8,
+            9..=16 => SerDepth::U16,
             other => return Err(Error::param("SER", format!("{}: unsupported pixel depth {other} bits", path.display()))),
         };
         if width == 0 || height == 0 {
@@ -686,9 +713,11 @@ impl SerReader {
             color,
             depth,
             frame_count,
-            observer: nul_string(&hdr[54..94]),
-            instrument: nul_string(&hdr[94..134]),
-            telescope: nul_string(&hdr[134..174]),
+            bits,
+            big_endian,
+            observer: nul_string(&hdr[42..82]),
+            instrument: nul_string(&hdr[82..122]),
+            telescope: nul_string(&hdr[122..162]),
             timestamps,
         };
         let _ = trailer_offset;
@@ -723,11 +752,18 @@ impl SerReader {
         Ok(buf)
     }
 
+    /// Where the samples of frame `index` lie in the file: offset and length in bytes, for callers
+    /// that read many frames from many threads.
+    pub fn frame_span(&self, index: usize) -> (u64, usize) {
+        (self.data_offset + self.frame_bytes * index as u64, self.frame_bytes as usize)
+    }
+
     /// Read the whole frame `index` as normalized float planes (planar, FITS data order with
     /// row 0 at the bottom), mirroring the writer's normalization and row flip.
     pub fn frame_planes(&mut self, index: usize) -> Result<Vec<f32>> {
         let (w, h) = (self.header.width, self.header.height);
         let planes = self.header.color.planes();
+        let big = self.header.big_endian;
         let raw = self.read_frame_raw(index)?;
         let mut out = vec![0f32; w * h * planes];
         match self.header.depth {
@@ -748,7 +784,8 @@ impl SerReader {
                     for x in 0..w {
                         for p in 0..planes {
                             let o = ((fy * w + x) * planes + p) * 2;
-                            let v = u16::from_le_bytes([raw[o], raw[o + 1]]) as f32;
+                            let word = [raw[o], raw[o + 1]];
+                            let v = if big { u16::from_be_bytes(word) } else { u16::from_le_bytes(word) } as f32;
                             out[p * w * h + y * w + x] = v * (1.0 / 65535.0);
                         }
                     }

@@ -39,17 +39,18 @@ use crate::{Engine, Outcome, Selection};
 
 /// `H_from_translation`: a pure translation homography (the engine's row-major h, h02, h12).
 pub(super) fn h_from_translation(dx: f64, dy: f64) -> [f64; 9] {
-    [1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0, 1.0]
+    [1.0, 0.0, dx, 0.0, 1.0, -dy, 0.0, 0.0, 1.0]
 }
 
 /// Eye matrix (`cvGetEye`).
 pub(super) fn h_eye() -> [f64; 9] {
-    h_from_translation(0.0, 0.0)
+    [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
 }
 
 /// `cum_shifts`: `H = Hshift * res`: the translation applied in output space.
 pub(super) fn cum_shifts(h: [f64; 9], shiftx: f64, shifty: f64) -> [f64; 9] {
-    let t = h_from_translation(shiftx, shifty);
+    // `Hshift.h12 = shifty`: here the sign stays as given, unlike `H_from_translation`
+    let t = [1.0, 0.0, shiftx, 0.0, 1.0, shifty, 0.0, 0.0, 1.0];
     // cvMultH(Hshift, H, &res)
     let mut res = [0.0; 9];
     for r in 0..3 {
@@ -255,7 +256,7 @@ pub(crate) fn exec_register_dft(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut q_index = reference;
     let regs = reglayer(&mut seq, layer)?;
 
-    regs[reference].h = h_eye();
+    regs[reference].h = h_from_translation(0.0, 0.0);
     regs[reference].quality = q_ref;
 
     // `#pragma omp parallel for`: the frames are measured by parallel workers, kept in their order.
@@ -427,6 +428,8 @@ pub(crate) fn exec_register_kombat(e: &mut Engine, v: &Value) -> Result<Outcome>
         for rr in regs.iter_mut() {
             *rr = RegParam { h: [0.0; 9], ..RegParam::default() };
         }
+        // `set_shifts(seq, ref_idx, layer, 0.0, 0.0, FALSE)`.
+        regs[reference].h = h_from_translation(0.0, 0.0);
     }
     // `#pragma omp parallel for`: the frames are measured by parallel workers, kept in their order.
     let indices: Vec<usize> = (0..n).filter(|&i| seq.imgparam[i].incl).collect();
@@ -469,8 +472,7 @@ pub(crate) fn exec_register_kombat(e: &mut Engine, v: &Value) -> Result<Outcome>
     for (&i, frame) in indices.iter().zip(located) {
         let (qual, place) = frame?;
         reglayer(&mut seq, layer)?[i].quality = qual;
-        // the engine quirk: the reference frame of a KOMBAT registration keeps the all-zero H
-        // of the memset (only `quality` is stored); applyreg expands it from the index.
+        // the reference frame has its null translation already, written above
         let Some(place) = place else { continue };
         match place {
             None => {
@@ -1170,7 +1172,7 @@ mod tests {
         // the engine set_shifts convention: H = translation of the shift aligning frame onto ref
         for (k, &(dx, dy)) in shifts.iter().enumerate() {
             assert_eq!(h[k][2], -(dx as f64), "frame {} h02", k + 1);
-            assert_eq!(h[k][5], -(dy as f64), "frame {} h12", k + 1);
+            assert_eq!(h[k][5], dy as f64, "frame {} h12", k + 1);
         }
         // quality in [0,1], reference is eye
         let seq = load_sequence(&e, "moon").unwrap();
@@ -1193,13 +1195,13 @@ mod tests {
         let out = exec_register_kombat(&mut e, &parse_register_kombat(&["lune".to_string()]).unwrap()).expect("kombat registration");
         assert!(out.messages.iter().any(|m| m == "Registration finished."));
         let h = reg_h(&e, "lune");
-        // frame 2 moved content by (+5,+3): it must be shifted by (-5,-3) to realign
+        // frame 2 moved content by (+5,+3): realigned by (-5,-3), and H_from_translation stores -dy in h12
         assert_eq!(h[1][2], -5.0);
-        assert_eq!(h[1][5], -3.0);
+        assert_eq!(h[1][5], 3.0);
         assert_eq!(h[2][2], 3.0);
-        assert_eq!(h[2][5], -4.0);
-        // the reference keeps the zero H of the memset (the engine quirk)
-        assert!(h[0].iter().all(|v| *v == 0.0));
+        assert_eq!(h[2][5], 4.0);
+        // the reference is written with a null translation
+        assert_eq!(h[0], [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1238,7 +1240,7 @@ mod tests {
         let hs = reg_h(&e, "stars");
         // C formulas: shiftx = xref-xcur, shifty = ycur-yref (memory/plane coords)
         assert!((hs[1][2] - -2.5).abs() < 0.2, "h02 {}", hs[1][2]);
-        assert!((hs[1][5] - -1.5).abs() < 0.2, "h12 {}", hs[1][5]);
+        assert!((hs[1][5] - 1.5).abs() < 0.2, "h12 {}", hs[1][5]);
         // two stars, rotation allowed
         let out =
             exec_register_3stars(&mut e, &parse_register_3stars(&["stars".into(), "-at=60,60".into(), "-at=110,100".into()]).unwrap())
@@ -1266,7 +1268,7 @@ mod tests {
             let dtx = -(10.0 / 10800.0) * (k as f64 * 3600.0);
             let dty = -(16.0 / 10800.0) * (k as f64 * 3600.0);
             assert!((h[k][2] - (-(k as f64) + dtx)).abs() < 1e-3, "frame {}: {:?} vs {:?}", k + 1, h[k][2], -(k as f64) + dtx);
-            assert!((h[k][5] - (-(k as f64) + dty)).abs() < 1e-3, "frame {}: {}", k + 1, h[k][5]);
+            assert!((h[k][5] - (k as f64 + dty)).abs() < 1e-3, "frame {}: {}", k + 1, h[k][5]);
         }
         // the engine chain, comet.c:157-175: the velocity is kept in the .seq (D line,
         // px/hour in the y-up FITS frame) so that seqapplyreg reframes the WCS of the outputs.

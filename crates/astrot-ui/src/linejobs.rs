@@ -79,7 +79,7 @@ pub(crate) struct LineJob {
     lines: VecDeque<(usize, String)>,
     running: Option<RunningLine>,
     /// The window that shows the log of the job.
-    window: Option<u64>,
+    pub(crate) window: Option<u64>,
     /// Commands on the active image (the console) or without one (the sequence windows).
     active_doc: bool,
     /// A whole script: its end is reported as the reference reports it.
@@ -96,17 +96,50 @@ impl std::fmt::Debug for LineJob {
     }
 }
 
-/// The lines of a parsed script, as the command line would read them.
+/// The lines of a parsed script, as the command line would read them, with its comments in place.
 pub(crate) fn script_lines(text: &str) -> astrot_core::Result<Vec<(usize, String)>> {
-    Ok(astrot_engine::parse_script(text)?
-        .into_iter()
-        .map(|l| {
-            (l.number, l.words.iter().map(|w| if w.contains(' ') { format!("\"{w}\"") } else { w.clone() }).collect::<Vec<_>>().join(" "))
-        })
-        .collect())
+    let raw: Vec<&str> = text.lines().collect();
+    let mut next_raw = 0usize;
+    let mut out = Vec::new();
+    let comments = |out: &mut Vec<(usize, String)>, from: &mut usize, to: usize| {
+        for (k, l) in raw.iter().enumerate().take(to).skip(*from) {
+            if l.trim_start().starts_with('#') {
+                out.push((k + 1, l.trim().to_string()));
+            }
+        }
+        *from = to;
+    };
+    for l in astrot_engine::parse_script(text)? {
+        comments(&mut out, &mut next_raw, l.number);
+        out.push((
+            l.number,
+            l.words.iter().map(|w| if w.contains(' ') { format!("\"{w}\"") } else { w.clone() }).collect::<Vec<_>>().join(" "),
+        ));
+    }
+    comments(&mut out, &mut next_raw, raw.len());
+    Ok(out)
 }
 
 impl AstroTApp {
+    /// The engine remembers its preferences; the Settings window shows what a command changed.
+    pub fn remember_preferences(&mut self) {
+        self.session.engine.enable_preferences();
+        self.sync_settings_from_engine();
+    }
+
+    /// `set16bits`, `set32bits` and `setext` change the same values as the Settings window.
+    pub(crate) fn sync_settings_from_engine(&mut self) {
+        use crate::settings::SaveBits;
+        let bits = if self.session.engine.save_format == astrot_core::SampleFormat::U16 { SaveBits::Bits16 } else { SaveBits::Bits32F };
+        if self.settings.save_format != bits || self.settings.fits_ext != self.session.engine.fits_ext {
+            self.settings.save_format = bits;
+            self.settings.fits_ext = self.session.engine.fits_ext.clone();
+            if let Err(err) = self.settings.save() {
+                self.session.log(LogLevel::Warning, format!("the settings could not be saved: {err}"));
+            }
+        }
+    }
+
     /// A tool or a job of lines holds the engine.
     pub(crate) fn engine_busy(&self) -> bool {
         self.job.is_some() || self.line_job.is_some()
@@ -178,8 +211,12 @@ impl AstroTApp {
                     }
                 }
                 Kind::Log | Kind::Raw => {
-                    self.job_log(window, "info", &line);
-                    self.session.log(LogLevel::Info, line);
+                    // A tool with its own console keeps its log there.
+                    if window.is_some() {
+                        self.job_log(window, "info", &line);
+                    } else {
+                        self.session.log(LogLevel::Info, line);
+                    }
                 }
             }
         }
@@ -194,6 +231,7 @@ impl AstroTApp {
                 let Some(run) = job.running.take() else { return };
                 self.session.restore_engine(engine);
                 let result = self.session.finish_line(run.work, result);
+                self.sync_settings_from_engine();
                 self.line_done(&run.line, run.number, result);
                 self.next_line();
                 ctx.request_repaint();
@@ -221,7 +259,7 @@ impl AstroTApp {
         let script = self.line_job.as_ref().is_some_and(|j| j.script);
         if let Err(e) = &finished {
             self.job_log(window, "error", &format!("Script failed: {e} (line {number})"));
-            if script {
+            if script && window.is_none() {
                 self.session.log(LogLevel::Error, format!("Script stopped at line {number}: {e}"));
             }
         }
@@ -243,11 +281,23 @@ impl AstroTApp {
             let window = job.window;
             let active_doc = job.active_doc;
             let script = job.script;
+            // The console of the reference shows the comments of a script as it reaches them.
+            if script && line.starts_with('#') {
+                if window.is_some() {
+                    self.job_log(window, "info", &line);
+                } else {
+                    self.session.log(LogLevel::Info, line);
+                }
+                continue;
+            }
             if script {
                 let name = line.split_whitespace().next().unwrap_or_default().to_string();
-                self.job_log(window, "info", &format!("Running command: {name}"));
-                self.session.log(LogLevel::Info, format!("Running command: {name}"));
-            } else {
+                if window.is_some() {
+                    self.job_log(window, "info", &format!("Running command: {name}"));
+                } else {
+                    self.session.log(LogLevel::Info, format!("Running command: {name}"));
+                }
+            } else if window.is_none() {
                 self.session.log(LogLevel::Action, format!("> {line}"));
             }
             let doc = if active_doc { self.state.active_doc() } else { None };
@@ -284,10 +334,13 @@ impl AstroTApp {
         self.live_progress = None;
         if job.script && !job.failed {
             let total = live::format_time_diff(job.started.elapsed().as_secs_f64());
-            self.job_log(job.window, "ok", "Script execution finished successfully.");
-            self.job_log(job.window, "ok", &format!("Total execution time: {total}"));
-            self.session.log(LogLevel::Success, "Script execution finished successfully.");
-            self.session.log(LogLevel::Info, format!("Total execution time: {total}"));
+            if job.window.is_some() {
+                self.job_log(job.window, "ok", "Script execution finished successfully.");
+                self.job_log(job.window, "ok", &format!("Total execution time: {total}"));
+            } else {
+                self.session.log(LogLevel::Success, "Script execution finished successfully.");
+                self.session.log(LogLevel::Info, format!("Total execution time: {total}"));
+            }
         }
         if let Some(done) = job.done.take() {
             done(self, job.out);

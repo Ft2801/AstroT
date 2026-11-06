@@ -1390,6 +1390,15 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
                         Some(d @ DistoData { dtype: DistoType::MapD2S | DistoType::D2S, .. }) => {
                             transform_planes_disto(&frm.planes, w, h, dw, dh, &hh, f64::from(scale), cv_interp, clamp, d)
                         }
+                        // `force_float` is off in 16-bit mode: the words themselves are interpolated.
+                        _ if force16 && frm.was_ushort => {
+                            let words: Vec<Vec<u16>> =
+                                frm.planes.iter().map(|p| p.iter().map(|&v| (f64::from(v) * 65535.0).round() as u16).collect()).collect();
+                            transform_planes(&words, w, h, dw, dh, &hh, f64::from(scale), cv_interp, clamp)
+                                .iter()
+                                .map(|p| p.iter().map(|&v| f32::from(v) * (1.0f32 / 65535.0)).collect())
+                                .collect()
+                        }
                         _ => transform_planes(&frm.planes, w, h, dw, dh, &hh, f64::from(scale), cv_interp, clamp),
                     };
                     (planes, dw, dh)

@@ -26,7 +26,7 @@
 
 The interface calls `self.tr("...")` and `l10n::tr(Lang::X, "...")`; the translations live in the
 catalogue of the reference application (`l10n_tables.rs`, generated) and in the table this suite
-adds (`l10n_extra.rs`). A string that is in neither is an English label in the middle of an Italian
+adds (`l10n_extra.rs`, `l10n_manual.rs`). A string that is in neither is an English label in the middle of an Italian
 window, which is exactly the defect the interface must not have.
 
     python3 dev/scripts/check_l10n.py [--verbose]
@@ -44,7 +44,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 UI = ROOT / "crates" / "astrot-ui" / "src"
-TABLES = [UI / "l10n_tables.rs", UI / "l10n_extra.rs"]
+TABLES = [UI / "l10n_tables.rs", UI / "l10n_extra.rs", UI / "l10n_manual.rs", UI / "l10n_ui.rs"]
 
 CALL = re.compile(r'\btr\(\s*(?:Lang::\w+\s*,\s*)?"((?:[^"\\]|\\.)*)"\s*\)')
 
@@ -100,7 +100,7 @@ def table_keys() -> set[str]:
 def used_strings() -> set[str]:
     used: set[str] = set()
     for path in UI.rglob("*.rs"):
-        if path.name in {"l10n.rs", "l10n_tables.rs", "l10n_extra.rs"}:
+        if path.name in {"l10n.rs", "l10n_tables.rs", "l10n_extra.rs", "l10n_ui.rs", "l10n_manual.rs"}:
             continue
         for match in CALL.finditer(path.read_text(encoding="utf-8")):
             text = match.group(1).replace('\\"', '"')

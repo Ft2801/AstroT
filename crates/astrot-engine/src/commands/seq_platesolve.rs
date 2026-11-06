@@ -213,6 +213,34 @@ fn cone_stars(online: bool, cone: &Cone, log: &mut Vec<String>) -> Option<Vec<Ca
             }
             Err(err) => {
                 log.push(format!("URL retrieval failed. {err}"));
+                // The server of the reference does not answer: the mirrors of VizieR carry the same
+                // tables, and what they give goes in the cache under the same name.
+                log.push("Trying the mirrors of VizieR".to_string());
+                astrot_core::live::flush(log);
+                let columns = cone.catalogue.columns;
+                let mirror_cone = astrot_net::MirrorCone {
+                    source: cone.catalogue.code.trim_start_matches("%22").trim_end_matches("%22"),
+                    columns,
+                    mag_column: cone.catalogue.mag_column,
+                    limit: Some(cone.limit),
+                    ra: cone.ra,
+                    dec: cone.dec,
+                    radius_arcmin: cone.radius,
+                };
+                if let Ok((body, mirror)) = astrot_net::fetch_from_mirrors(&mirror_cone, std::time::Duration::from_secs(20)) {
+                    log.push(format!("Catalogue {} downloaded from {mirror}", cone.catalogue.name));
+                    if let (Some(d), Some(p)) = (&dir, &path) {
+                        let _ = std::fs::create_dir_all(d);
+                        let _ = std::fs::write(p, &body);
+                    }
+                    let mut stars = parse_catalogue(&body);
+                    if stars.is_empty() {
+                        return None;
+                    }
+                    astrot_core::qsort::qsort(&mut stars, |a, b| a.mag.partial_cmp(&b.mag).unwrap_or(std::cmp::Ordering::Equal));
+                    log.push(format!("Fetched {} stars from {} catalogue", stars.len(), cone.catalogue.name));
+                    return Some(stars);
+                }
                 log.push(format!(
                     "Error: unable to retrieve the remote catalogue from the server at {url}. This is not a bug: it means the server is not available."
                 ));
@@ -224,7 +252,7 @@ fn cone_stars(online: bool, cone: &Cone, log: &mut Vec<String>) -> Option<Vec<Ca
     if stars.is_empty() {
         return None;
     }
-    stars.sort_by(|a, b| a.mag.partial_cmp(&b.mag).unwrap_or(std::cmp::Ordering::Equal));
+    astrot_core::qsort::qsort(&mut stars, |a, b| a.mag.partial_cmp(&b.mag).unwrap_or(std::cmp::Ordering::Equal));
     log.push(format!("Fetched {} stars from {} catalogue", stars.len(), cone.catalogue.name));
     Some(stars)
 }

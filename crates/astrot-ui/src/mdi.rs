@@ -71,7 +71,17 @@ fn paint_shape(p: &egui::Painter, s: &crate::app::AnnotShape, a: Pos2, b: Pos2, 
 /// `AnnotationOverlay::drawCompass`: at the chosen anchor (`compassAnchorInImage`, a margin of
 /// h / 13), a red north arrow with a filled head and its "N", and a white east arm half as long
 /// with its "E", the arm h / 20 image pixels long.
-fn paint_compass(p: &egui::Painter, img_rect: Rect, zoom: f32, wcs: &astrot_core::wcs::Wcs, w: usize, h: usize, position: &str) {
+#[allow(clippy::too_many_arguments)]
+fn paint_compass(
+    p: &egui::Painter,
+    img_rect: Rect,
+    zoom: f32,
+    wcs: &astrot_core::wcs::Wcs,
+    w: usize,
+    h: usize,
+    position: &str,
+    flip: bool,
+) {
     let (wf, hf) = (w as f64, h as f64);
     let margin = hf / 13.0;
     let anchor = match position {
@@ -81,6 +91,8 @@ fn paint_compass(p: &egui::Painter, img_rect: Rect, zoom: f32, wcs: &astrot_core
         "Bottom Right" => [wf - margin, hf - margin],
         _ => [wf / 2.0, hf / 2.0],
     };
+    // The corners are those of the screen.
+    let anchor = if flip { [anchor[0], hf - anchor[1]] } else { anchor };
     let Some(world) = wcs.pixel_to_world(anchor) else { return };
     if 90.0 - world[1].abs() < 2.78e-3 {
         return;
@@ -88,7 +100,10 @@ fn paint_compass(p: &egui::Painter, img_rect: Rect, zoom: f32, wcs: &astrot_core
     let (Some(north), Some(east)) = (wcs.world_to_pixel(world[0], world[1] + 0.1), wcs.world_to_pixel(world[0] + 0.1, world[1])) else {
         return;
     };
-    let to_screen = |q: [f64; 2]| img_rect.min + Vec2::new(q[0] as f32, q[1] as f32) * zoom;
+    let to_screen = |q: [f64; 2]| {
+        let y = if flip { hf - q[1] } else { q[1] };
+        img_rect.min + Vec2::new(q[0] as f32, y as f32) * zoom
+    };
     let c = to_screen(anchor);
     let dir_n = (to_screen(north) - c).normalized();
     let dir_e = (to_screen(east) - c).normalized();
@@ -361,7 +376,7 @@ impl AstroTApp {
         let title_clip = Rect::from_min_max(title.min, Pos2::new(shade_r.min.x - 4.0, title.max.y));
         let tp = ui.painter_at(title_clip);
         // TStar title label: Segoe UI 11 px bold (#ddd); the zoom label is 10 px (#aaa).
-        let galley = tp.layout_no_wrap(w.title.clone(), FontId::proportional(11.0), t.title_text);
+        let galley = tp.layout_no_wrap(self.tr(&w.title).to_string(), FontId::proportional(11.0), t.title_text);
         let gw = galley.size().x;
         tp.galley(Pos2::new(title.min.x + 5.0, title.center().y - galley.size().y / 2.0), galley, t.title_text);
         if let Some(z) = zoom_text {
@@ -635,7 +650,7 @@ impl AstroTApp {
         if let Some(tex) = self.icons.as_ref().and_then(|i| i.get("resize")) {
             p.image(tex.id(), fit.shrink(2.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
-        if fr.on_hover_text("Resize the window so it matches the image at its current zoom level").clicked() {
+        if fr.on_hover_text(crate::l10n::t("Resize the window so it matches the image at its current zoom level")).clicked() {
             if let Some(win) = self.state.window_mut(id) {
                 win.fit = true;
                 win.pan = [0.0, 0.0];
@@ -990,7 +1005,16 @@ impl AstroTApp {
         let center = area.center() - Vec2::new(pan[0] * zoom, pan[1] * zoom);
         let img_rect = Rect::from_center_size(center, size);
         let p = ui.painter_at(area);
-        p.image(tex, img_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        // Image pixels and screen, row 0 of a FITS image at the bottom as the engine shows it.
+        let flip = self.session.doc(doc).is_some_and(|d| !d.image.meta.display_top_down);
+        let ihf = ih as f32;
+        let origin = img_rect.min;
+        let to_view = move |x: f32, y: f32| Pos2::new(origin.x + x * zoom, origin.y + (if flip { ihf - y } else { y }) * zoom);
+        let to_pixels = move |pos: Pos2| {
+            let v = (pos.y - origin.y) / zoom;
+            Pos2::new((pos.x - origin.x) / zoom, if flip { ihf - v } else { v })
+        };
+        p.image(tex, img_rect, crate::theme::image_uv(!flip), Color32::WHITE);
         // TStar magnifier (`display/hide_magnifier`): while the pointer is over the image, a
         // loupe shows the pixels around it at four times the current zoom.
         if !self.settings.hide_magnifier
@@ -1004,9 +1028,10 @@ impl AstroTApp {
             let half_v = (LENS * 0.5) / (img_rect.height() * MAGNIFICATION);
             let u = (cursor.x - img_rect.min.x) / img_rect.width();
             let v = (cursor.y - img_rect.min.y) / img_rect.height();
+            let (v_top, v_bottom) = if flip { (1.0 - v + half_v, 1.0 - v - half_v) } else { (v - half_v, v + half_v) };
             let uv = Rect::from_min_max(
-                Pos2::new((u - half_u).clamp(0.0, 1.0), (v - half_v).clamp(0.0, 1.0)),
-                Pos2::new((u + half_u).clamp(0.0, 1.0), (v + half_v).clamp(0.0, 1.0)),
+                Pos2::new((u - half_u).clamp(0.0, 1.0), v_top.clamp(0.0, 1.0)),
+                Pos2::new((u + half_u).clamp(0.0, 1.0), v_bottom.clamp(0.0, 1.0)),
             );
             let mut lens = Rect::from_min_size(cursor + Vec2::new(18.0, 18.0), Vec2::splat(LENS));
             if lens.max.x > area.max.x {
@@ -1020,11 +1045,12 @@ impl AstroTApp {
         }
         if self.star_overlay_doc == Some(doc) {
             for star in &self.star_overlays {
+                let at = to_view(star.x as f32, star.y as f32);
                 let mark = crate::snapshot::StarMark {
-                    center: (img_rect.min.x + star.x as f32 * zoom, img_rect.min.y + star.y as f32 * zoom),
+                    center: (at.x, at.y),
                     radius_x: (star.fwhmx * 2.0) as f32 * zoom,
                     radius_y: (star.fwhmy * 2.0) as f32 * zoom,
-                    angle_deg: star.angle_deg as f32,
+                    angle_deg: if flip { -star.angle_deg as f32 } else { star.angle_deg as f32 },
                     saturated: star.saturated,
                 };
                 let Some(points) = crate::snapshot::star_ellipse_vertices(mark) else { continue };
@@ -1042,7 +1068,7 @@ impl AstroTApp {
         if self.wcs_grid_visible {
             if let Some(wcs) = self.session.doc(doc).and_then(|image| astrot_core::wcs::Wcs::from_meta(&image.image.meta)) {
                 if let Some(geometry) = crate::snapshot::wcs_grid_geometry(&wcs, iw, ih, 1) {
-                    crate::snapshot::paint_wcs_grid(&p, img_rect, zoom, &geometry);
+                    crate::snapshot::paint_wcs_grid(&p, img_rect, zoom, &geometry, flip);
                 }
             }
         }
@@ -1055,12 +1081,12 @@ impl AstroTApp {
                 if !x.is_finite() || !y.is_finite() {
                     continue;
                 }
-                let center = img_rect.min + Vec2::new(x as f32 * zoom, y as f32 * zoom);
+                let center = to_view(x as f32, y as f32);
                 let radius = crate::snapshot::annotation_radius_px(annotation, wcs.as_ref()).map(|r| r * zoom).filter(|r| r.is_finite());
                 let mut label = center + Vec2::new(5.0, -5.0);
                 if let Some((x, y)) = annotation.end_position {
                     if x.is_finite() && y.is_finite() {
-                        let end = img_rect.min + Vec2::new(x as f32 * zoom, y as f32 * zoom);
+                        let end = to_view(x as f32, y as f32);
                         p.line_segment([center, end], stroke);
                     }
                 } else if !crate::snapshot::annotation_label_only(annotation, radius) {
@@ -1090,19 +1116,17 @@ impl AstroTApp {
             if let Some(tilt) = self.tilt_overlay {
                 let metrics = crate::snapshot::TiltMetrics { quadrants: tilt.quadrants, centre_fwhm: tilt.centre_fwhm };
                 if let Some(geometry) = crate::snapshot::tilt_overlay_geometry(iw, ih, metrics) {
-                    let points = geometry.points.map(|(x, y)| img_rect.min + Vec2::new(x * zoom, y * zoom));
-                    let centre = img_rect.min + Vec2::new(geometry.centre.0 * zoom, geometry.centre.1 * zoom);
+                    let points = geometry.points.map(|(x, y)| to_view(x, y));
+                    let centre = to_view(geometry.centre.0, geometry.centre.1);
                     let color = Color32::from_rgb(255, 204, 179);
                     let stroke = Stroke::new(2.0, color);
                     for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 1), (3, 0), (0, 2)] {
                         p.line_segment([Pos2::new(points[a].x, points[a].y), Pos2::new(points[b].x, points[b].y)], stroke);
                     }
-                    let labels = [
-                        (points[0], Align2::CENTER_BOTTOM),
-                        (points[1], Align2::CENTER_BOTTOM),
-                        (points[2], Align2::CENTER_TOP),
-                        (points[3], Align2::CENTER_TOP),
-                    ];
+                    // The labels stay outside the figure, whichever way up it is.
+                    let (first, second) =
+                        if flip { (Align2::CENTER_TOP, Align2::CENTER_BOTTOM) } else { (Align2::CENTER_BOTTOM, Align2::CENTER_TOP) };
+                    let labels = [(points[0], first), (points[1], first), (points[2], second), (points[3], second)];
                     for (value, (point, alignment)) in geometry.labels[..4].iter().zip(labels) {
                         let offset = if alignment == Align2::CENTER_BOTTOM { Vec2::new(0.0, -20.0) } else { Vec2::new(0.0, 20.0) };
                         p.text(point + offset, alignment, format!("{value:.2}"), FontId::proportional(20.0), color);
@@ -1124,8 +1148,8 @@ impl AstroTApp {
                 let stroke = Stroke::new(3.0, color);
                 if let Some(image) = self.session.doc(doc) {
                     for (start, end) in crate::snapshot::wcs_distortion_vectors(&wcs, image.image.width(), image.image.height()) {
-                        let a = img_rect.min + Vec2::new(start.0 * zoom, start.1 * zoom);
-                        let b = img_rect.min + Vec2::new(end.0 * zoom, end.1 * zoom);
+                        let a = to_view(start.0, start.1);
+                        let b = to_view(end.0, end.1);
                         p.circle_filled(a, radius, color);
                         p.line_segment([a, b], stroke);
                     }
@@ -1163,18 +1187,18 @@ impl AstroTApp {
         // Shift + drag: the rubber band of a new view (TStar `ImageViewer::mousePressEvent`).
         if resp.drag_started() && ui.input(|i| i.modifiers.shift) {
             if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
-                self.roi_drag = Some((id, ((pos - img_rect.min) / zoom).to_pos2()));
+                self.roi_drag = Some((id, to_pixels(pos)));
             }
         }
         let roi = self.roi_drag.filter(|(rid, _)| *rid == id).map(|(_, start)| start);
         if let (Some(start), Some(now)) = (roi, resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos()))) {
-            let a = img_rect.min + start.to_vec2() * zoom;
+            let a = to_view(start.x, start.y);
             let r = Rect::from_two_pos(a, now);
             let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
             p.extend(egui::Shape::dashed_line(&pts, Stroke::new(2.0, Color32::YELLOW), 6.0, 4.0));
             if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
                 self.roi_drag = None;
-                let end = ((now - img_rect.min) / zoom).to_pos2();
+                let end = to_pixels(now);
                 self.selection_to_new_view(id, doc, start, end);
             }
         }
@@ -1214,14 +1238,14 @@ impl AstroTApp {
             let ctrl = ui.input(|i| i.modifiers.command);
             if resp.drag_started() && !ctrl && roi.is_none() {
                 if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
-                    self.sel_drag = Some((id, ((pos - img_rect.min) / zoom).to_pos2()));
+                    self.sel_drag = Some((id, to_pixels(pos)));
                 }
             }
             match self.sel_drag.filter(|(sid, _)| *sid == id) {
                 Some((_, start)) => {
                     selecting = true;
                     let now = resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos())).unwrap_or(img_rect.min);
-                    let end = ((now - img_rect.min) / zoom).to_pos2();
+                    let end = to_pixels(now);
                     let (iwf, ihf) = (iw as f32, ih as f32);
                     // `ImageViewer::setAspectRatio`: the height follows the width of the drag.
                     let end = if ratio > 0.0 {
@@ -1233,7 +1257,7 @@ impl AstroTApp {
                     };
                     let a = Pos2::new(start.x.min(end.x).clamp(0.0, iwf), start.y.min(end.y).clamp(0.0, ihf));
                     let b = Pos2::new(start.x.max(end.x).clamp(0.0, iwf), start.y.max(end.y).clamp(0.0, ihf));
-                    paint(&p, Rect::from_min_max(img_rect.min + a.to_vec2() * zoom, img_rect.min + b.to_vec2() * zoom));
+                    paint(&p, Rect::from_two_pos(to_view(a.x, a.y), to_view(b.x, b.y)));
                     if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
                         self.sel_drag = None;
                         let (w, h) = ((b.x - a.x).round(), (b.y - a.y).round());
@@ -1262,7 +1286,7 @@ impl AstroTApp {
                 }
                 None if n("width") > 0.0 && n("height") > 0.0 => {
                     let a = Pos2::new(n("left"), n("top"));
-                    let r = Rect::from_min_size(img_rect.min + a.to_vec2() * zoom, Vec2::new(n("width"), n("height")) * zoom);
+                    let r = Rect::from_two_pos(to_view(a.x, a.y), to_view(a.x + n("width"), a.y + n("height")));
                     paint(&p, r);
                 }
                 None => {}
@@ -1278,7 +1302,7 @@ impl AstroTApp {
             _ => None,
         });
         if let Some((tool, exclude)) = &lasso_tool {
-            let to_screen = |q: Pos2| img_rect.min + q.to_vec2() * zoom;
+            let to_screen = |q: Pos2| to_view(q.x, q.y);
             let outline = |p: &egui::Painter, pts: &[Pos2], close: bool| {
                 let mut line: Vec<Pos2> = pts.iter().map(|q| to_screen(*q)).collect();
                 if close && let Some(first) = line.first().copied() {
@@ -1297,7 +1321,7 @@ impl AstroTApp {
             let ctrl = ui.input(|i| i.modifiers.command);
             if resp.drag_started() && !ctrl && roi.is_none() {
                 if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
-                    self.lasso = Some((id, vec![((pos - img_rect.min) / zoom).to_pos2()]));
+                    self.lasso = Some((id, vec![to_pixels(pos)]));
                 }
             }
             if ui.input(|i| i.pointer.secondary_pressed()) && self.lasso.as_ref().is_some_and(|(l, _)| *l == id) {
@@ -1306,7 +1330,7 @@ impl AstroTApp {
             if let Some((_, pts)) = self.lasso.as_mut().filter(|(l, _)| *l == id) {
                 selecting = true;
                 if let Some(now) = ui.input(|i| i.pointer.latest_pos()) {
-                    let q = ((now - img_rect.min) / zoom).to_pos2();
+                    let q = to_pixels(now);
                     if pts.last().is_none_or(|l| l.distance(q) * zoom >= 1.0) {
                         pts.push(q);
                     }
@@ -1338,16 +1362,16 @@ impl AstroTApp {
             let wcs = self.session.doc(doc).and_then(|d| astrot_core::wcs::Wcs::from_meta(&d.image.meta));
             if flag("wcs_grid") && !self.wcs_grid_visible {
                 if let Some(geometry) = wcs.as_ref().and_then(|w| crate::snapshot::wcs_grid_geometry(w, iw, ih, 1)) {
-                    crate::snapshot::paint_wcs_grid(&p, img_rect, zoom, &geometry);
+                    crate::snapshot::paint_wcs_grid(&p, img_rect, zoom, &geometry, flip);
                 }
             }
             if flag("show_compass")
                 && let Some(w) = wcs.as_ref()
             {
                 let pos = v.get("compass_pos").and_then(serde_json::Value::as_str).unwrap_or("Center");
-                paint_compass(&p, img_rect, zoom, w, iw, ih, pos);
+                paint_compass(&p, img_rect, zoom, w, iw, ih, pos, flip);
             }
-            let to_screen = |q: [f32; 2]| img_rect.min + Vec2::new(q[0], q[1]) * zoom;
+            let to_screen = |q: [f32; 2]| to_view(q[0], q[1]);
             if let Some(layer) = self.annot.get(&doc) {
                 for s in &layer.shapes {
                     paint_shape(&p, s, to_screen(s.a), to_screen(s.b), zoom, false);
@@ -1366,7 +1390,7 @@ impl AstroTApp {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
                 }
                 let at = |pos: Pos2| -> [f32; 2] {
-                    let q = (pos - img_rect.min) / zoom;
+                    let q = to_pixels(pos);
                     [q.x, q.y]
                 };
                 if tool == 4 {
@@ -1428,8 +1452,9 @@ impl AstroTApp {
                     w.pan = [off.x / nz, off.y / nz];
                 }
             }
-            let ix = ((pos.x - img_rect.min.x) / zoom).floor();
-            let iy = ((pos.y - img_rect.min.y) / zoom).floor();
+            let at_pixel = to_pixels(pos);
+            let ix = at_pixel.x.floor();
+            let iy = at_pixel.y.floor();
             if ix >= 0.0 && iy >= 0.0 && (ix as usize) < iw && (iy as usize) < ih {
                 let (x, y) = (ix as usize, iy as usize);
                 if let Some(d) = self.session.doc(doc) {

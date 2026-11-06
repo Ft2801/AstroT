@@ -38,7 +38,7 @@ pub mod parallel;
 pub mod seqfile;
 
 pub use frames::{Frame, Lane, StatsLevel, frame_stats};
-pub use seqfile::{ImgParam, RegParam, SeqStats, SeqType, Sequence};
+pub use seqfile::{ImgParam, NULL_OVERLAP_STAT, OverlapStats, RegParam, SeqStats, SeqType, Sequence, pair_index};
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -82,8 +82,24 @@ pub fn index_and_basename(file: &str, ext: &str) -> Option<(String, i32, i32)> {
 /// has none yet. Returns the names of the sequences found.
 pub fn check_seq(dir: &Path, ext: &str) -> Result<Vec<String>> {
     let mut found: BTreeMap<String, (i32, i32, i32)> = BTreeMap::new();
+    let mut names = Vec::new();
     for ent in std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))?.flatten() {
         let name = ent.file_name().to_string_lossy().into_owned();
+        // A SER capture is a sequence by itself.
+        if let Some(base) = name.strip_suffix(".ser").or_else(|| name.strip_suffix(".SER"))
+            && !dir.join(format!("{base}.seq")).exists()
+            && let Ok(reader) = astrot_io::ser::SerReader::open(dir.join(&name))
+        {
+            let head = reader.header();
+            let mut seq = Sequence::new_regular(dir.to_path_buf(), base, 0, head.frame_count as i32, 0);
+            seq.seq_type = SeqType::Ser;
+            seq.rx = head.width;
+            seq.ry = head.height;
+            seq.nb_layers = head.color.planes() as i32;
+            seq.bitpix = if matches!(head.depth, astrot_io::ser::SerDepth::U8) { 8 } else { 20 };
+            seq.write()?;
+            names.push(base.to_string());
+        }
         let Some(file_ext) = Path::new(&name).extension().and_then(|e| e.to_str()) else { continue };
         if name.len() < 4 || !file_ext.eq_ignore_ascii_case(ext.trim_start_matches('.')) {
             continue;
@@ -95,7 +111,6 @@ pub fn check_seq(dir: &Path, ext: &str) -> Result<Vec<String>> {
             e.2 = e.2.max(fixed);
         }
     }
-    let mut names = Vec::new();
     for (base, (beg, end, fixed)) in found {
         if beg == end || end <= 0 {
             continue;

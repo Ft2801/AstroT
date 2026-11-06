@@ -62,6 +62,10 @@ pub struct CalibConfig {
     pub dark: Option<PathBuf>,
     pub flat: Option<PathBuf>,
     pub prefix: String,
+    /// `com.pref.ext`: the extension of the frames written, without the dot.
+    pub ext: String,
+    /// `com.pref.force_16bit`: the integer frames stay integers through the calibration.
+    pub force_16bit: bool,
     /// `-cc=dark [sigma_low sigma_high]`: `Some([cold, hot])`, -1 disables a side.
     pub cc_dark: Option<[f64; 2]>,
     pub cfa: bool,
@@ -92,6 +96,8 @@ impl Default for CalibConfig {
             dark: None,
             flat: None,
             prefix: "pp_".into(),
+            ext: "fit".into(),
+            force_16bit: false,
             cc_dark: None,
             cfa: false,
             equalize_cfa: false,
@@ -118,6 +124,8 @@ pub struct Master {
     pub bayer: Option<String>,
     pub instrument: Option<String>,
     pub row_order_bottom_up: bool,
+    /// The file holds integers and the mode keeps them: `data` holds the words, not 0..1.
+    pub words: bool,
 }
 
 fn exposure_of(r: &astrot_fits::FitsImageReader) -> f64 {
@@ -157,7 +165,7 @@ pub fn read_float(path: &Path) -> Result<Master> {
     let bayer = f.bayer_pattern();
     let instrument = fits.and_then(|r| r.value("INSTRUME")).and_then(CardValue::as_str).map(|s| s.trim().to_string());
     let row_order_bottom_up = fits.and_then(|r| r.value("ROWORDER")).and_then(CardValue::as_str).is_some_and(|s| s.trim() == "BOTTOM-UP");
-    Ok(Master { data, width: w, height: h, channels: c, exposure, bayer, instrument, row_order_bottom_up })
+    Ok(Master { data, width: w, height: h, channels: c, exposure, bayer, instrument, row_order_bottom_up, words: false })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,14 +239,22 @@ fn find_deviant_pixels(m: &Master, sig: [f64; 2]) -> (Vec<Deviant>, usize, usize
         return (Vec::new(), 0, 0);
     }
     let plane = &m.data[..m.width * m.height];
-    let (n, _mean, sigma) = robust::fn_mean_sigma_f32(plane);
+    let (n, sigma, median) = if m.words {
+        let words: Vec<u16> = plane.iter().map(|&v| v as u16).collect();
+        let (n, _mean, sigma) = robust::fn_mean_sigma_u16(&words);
+        let mut good: Vec<u16> = words.into_iter().filter(|&v| v != 0).collect();
+        (n, sigma, robust::histogram_median_u16(&mut good))
+    } else {
+        let (n, _mean, sigma) = robust::fn_mean_sigma_f32(plane);
+        let good: Vec<f32> = plane.iter().copied().filter(|v| *v != 0.0 && !v.is_nan()).collect();
+        (n, sigma, robust::histogram_median_f32(&good))
+    };
     if n == 0 {
         return (Vec::new(), 0, 0);
     }
-    let good: Vec<f32> = plane.iter().copied().filter(|v| *v != 0.0 && !v.is_nan()).collect();
-    let median = robust::histogram_median_f32(&good);
     let thres_cold = if sig[0] == -1.0 { -1.0f32 } else { ((median - sig[0] * sigma) as f32).max(0.0) };
-    let thres_hot = if sig[1] == -1.0 { 65535.0f32 + 1.0 } else { ((median + sig[1] * sigma) as f32).min(1.0) };
+    let thres_hot =
+        if sig[1] == -1.0 { 65535.0f32 + 1.0 } else { ((median + sig[1] * sigma) as f32).min(if m.words { 65535.0 } else { 1.0 }) };
     let mut dev = Vec::new();
     let (mut cold, mut hot) = (0usize, 0usize);
     for y in 0..m.height {
@@ -377,6 +393,13 @@ pub fn grey_flat(m: &mut Master) {
         for col in 0..width {
             let pat_cell = (row % pat_width) * pat_width + col % pat_width;
             match cfa[pat_cell] {
+                // `equalize_cfa_fit_with_coeffs`: a word divided in single precision and rounded.
+                b'R' if m.words => {
+                    m.data[col + row * width] = f32::from(robust::round_to_word(f64::from(m.data[col + row * width] / coeff1)))
+                }
+                b'B' if m.words => {
+                    m.data[col + row * width] = f32::from(robust::round_to_word(f64::from(m.data[col + row * width] / coeff2)))
+                }
                 b'R' => m.data[col + row * width] /= coeff1,
                 b'B' => m.data[col + row * width] /= coeff2,
                 _ => {}
@@ -441,6 +464,220 @@ fn golden_section_search(raw: &[f32], dark: &[f32], rx: usize, ry: usize, c: usi
     (b + a) * 0.5
 }
 
+/// `imoper_to_ushort`, subtraction: the master in words, or in floats brought to words.
+fn words_sub(a: &mut [u16], b: &Master, norm: f32) {
+    for (v, &m) in a.iter_mut().zip(&b.data) {
+        let bval = if b.words { m as i64 } else { i64::from(roundf_to_int(m * norm)) };
+        *v = robust::truncate_to_word(i64::from(*v) - bval);
+    }
+}
+
+/// `roundf_to_int`.
+fn roundf_to_int(f: f32) -> i32 {
+    if f >= 0.0 { (f + 0.5) as i32 } else { (f - 0.5) as i32 }
+}
+
+/// `imoper_to_ushort`, division by the flat with its normalisation.
+fn words_div(a: &mut [u16], b: &Master, norm: f32, factor: f32) {
+    for (v, &m) in a.iter_mut().zip(&b.data) {
+        if m == 0.0 {
+            *v = 0;
+            continue;
+        }
+        let aval = f32::from(*v);
+        let bval = if b.words { m } else { m * norm };
+        *v = robust::roundf_to_word(if factor != 1.0 { factor * (aval / bval) } else { aval / bval });
+    }
+}
+
+/// `soper` of a master by the factor of the dark optimisation: the words stay words.
+fn scaled_master(m: &Master, k: f32, invnorm: f32) -> Master {
+    let mut out = m.clone();
+    if m.words {
+        let k = k * invnorm;
+        for v in &mut out.data {
+            *v = f32::from(robust::roundf_to_word(*v * k));
+        }
+    } else {
+        for v in &mut out.data {
+            *v *= k;
+        }
+    }
+    out
+}
+
+/// `evaluateNoiseOfCalibratedImage` on words.
+fn noise_of_calibrated_words(
+    raw: &[u16],
+    dark: &Master,
+    k: f32,
+    (rx, ry, channels): (usize, usize, usize),
+    norm: f32,
+    invnorm: f32,
+) -> f32 {
+    let size = 512i64;
+    let ax = ((rx as i64 - size) / 2).max(0) as usize;
+    let ay = ((ry as i64 - size) / 2).max(0) as usize;
+    let (aw, ah) = ((size as usize).min(rx), (size as usize).min(ry));
+    let dk = scaled_master(dark, k, invnorm);
+    let mut tmp = raw.to_vec();
+    words_sub(&mut tmp, &dk, norm);
+    let mut noise = 0.0f32;
+    let np = rx * ry;
+    for ch in 0..channels {
+        let plane = &tmp[ch * np..(ch + 1) * np];
+        let mut area = Vec::with_capacity(aw * ah);
+        // The first data row of a selection counted from the top of the display.
+        let first = ry - ay - ah;
+        for y in first..first + ah {
+            area.extend_from_slice(&plane[y * rx + ax..y * rx + ax + aw]);
+        }
+        let (_, _, sigma) = robust::fn_mean_sigma_u16(&area);
+        noise = (f64::from(noise) + sigma / f64::from(norm)) as f32;
+    }
+    noise
+}
+
+fn golden_section_search_words(raw: &[u16], dark: &Master, shape: (usize, usize, usize), norm: f32, invnorm: f32) -> f32 {
+    let (mut a, mut b, tol) = (0.0f32, 2.0f32, 0.001f32);
+    let gr = golden();
+    let noise = |k: f32| noise_of_calibrated_words(raw, dark, k, shape, norm, invnorm);
+    let mut cc = b - gr * (b - a);
+    let mut d = a + gr * (b - a);
+    let mut fc = noise(cc);
+    let mut fd = noise(d);
+    if fc == fd {
+        return 1.0;
+    }
+    for _ in 0..10_000 {
+        if fc < 0.0 || fd < 0.0 {
+            return -1.0;
+        }
+        if fc < fd {
+            b = d;
+            d = cc;
+            fd = fc;
+            cc = b - gr * (b - a);
+            fc = noise(cc);
+        } else {
+            a = cc;
+            cc = d;
+            fc = fd;
+            d = a + gr * (b - a);
+            fd = noise(d);
+        }
+        if (cc - d).abs() <= tol {
+            break;
+        }
+    }
+    (b + a) * 0.5
+}
+
+/// `cosmeticCorrection` on words: the mean of the neighbours rounded, their median truncated.
+fn cosmetic_correction_words(buf: &mut [u16], w: usize, h: usize, dev: &[Deviant], is_cfa: bool) {
+    let step = if is_cfa { 2i64 } else { 1 };
+    for d in dev {
+        let (xx, yy) = (d.x as i64, d.y as i64);
+        let radius = if d.hot { step } else { 2 * step };
+        let mut values = Vec::with_capacity(25);
+        let mut y = yy - radius;
+        while y <= yy + radius {
+            let mut x = xx - radius;
+            while x <= xx + radius {
+                if y >= 0 && y < h as i64 && x >= 0 && x < w as i64 && (x != xx || y != yy) {
+                    values.push(buf[(x + y * w as i64) as usize]);
+                }
+                x += step;
+            }
+            y += step;
+        }
+        let v = if d.hot {
+            let mut value = 0.0f32;
+            for &v in &values {
+                value += f32::from(v);
+            }
+            let mean = if values.is_empty() { 0.0 } else { value / values.len() as f32 };
+            robust::round_to_word(f64::from(mean))
+        } else {
+            robust::quickmedian_u16(&mut values) as u16
+        };
+        buf[d.x + d.y * w] = v;
+    }
+}
+
+/// `prepro_image_hook` in 16-bit mode, on the words of a frame. `norm` is the largest value of the
+/// input (`USHRT_MAX` or `UCHAR_MAX`).
+#[allow(clippy::too_many_arguments)]
+fn calibrate_words(
+    p: &Prepared,
+    a: &mut [u16],
+    w: usize,
+    h: usize,
+    c: usize,
+    exposure: f64,
+    index: usize,
+    norm: f32,
+    hist: &mut Vec<String>,
+    log: &mut Vec<String>,
+) -> Result<()> {
+    let invnorm = if norm < 256.0 { 1.0 / 255.0f32 } else { 1.0 };
+    if p.cfg.opt != DarkOpt::None {
+        if let Some(d) = &p.dark {
+            check_dims(d, w, h, c, "dark")?;
+            let k0 = if p.cfg.opt == DarkOpt::Exposure {
+                if d.exposure <= 0.0 {
+                    return Err(Error::param("dark", "The dark frame contains no exposure data or incorrect exposure data."));
+                }
+                if exposure <= 0.0 {
+                    return Err(Error::param(
+                        "light",
+                        format!("The light frame ({index}) contains no exposure data or incorrect exposure data."),
+                    ));
+                }
+                let k = (exposure / d.exposure) as f32;
+                if k > 1.0 {
+                    log.push("Warning: master dark is shorter than lights. It is recommended that the master dark be at least as long as the lights.".to_string());
+                }
+                k
+            } else {
+                golden_section_search_words(a, d, (w, h, c), norm, invnorm)
+            };
+            if k0 < 0.0 {
+                return Err(Error::param("dark", format!("Dark optimization of image {index} failed")));
+            }
+            words_sub(a, &scaled_master(d, k0, invnorm), norm);
+            log.push(format!("Dark optimization of image {index}: k0={k0:.3}"));
+            if !p.history.is_empty() {
+                hist.push(format!("Calibrated with an optimized master dark (factor: {k0:.3})"));
+            }
+        }
+    }
+    if let Some(level) = p.bias_level {
+        // `soper_ushort_to_ushort`: through the normalized value.
+        let inv = 1.0 / norm;
+        for v in a.iter_mut() {
+            *v = robust::roundf_to_word((f32::from(*v) * inv - level) * 65535.0);
+        }
+    } else if let Some(b) = &p.bias {
+        check_dims(b, w, h, c, "bias")?;
+        words_sub(a, b, norm);
+    }
+    if p.cfg.opt == DarkOpt::None {
+        if let Some(d) = &p.dark {
+            check_dims(d, w, h, c, "dark")?;
+            words_sub(a, d, norm);
+        }
+    }
+    if let Some(f) = &p.flat {
+        check_dims(f, w, h, c, "flat")?;
+        words_div(a, f, norm, p.normalisation);
+    }
+    if !p.deviants.is_empty() {
+        cosmetic_correction_words(&mut a[..w * h], w, h, &p.deviants, p.cfg.cfa);
+    }
+    Ok(())
+}
+
 /// Everything prepared once per run (`prepro_prepare_hook`).
 #[derive(Debug, Clone)]
 pub struct Prepared {
@@ -453,6 +690,8 @@ pub struct Prepared {
     deviants: Vec<Deviant>,
     history: Vec<String>,
     pub log: Vec<String>,
+    /// The largest value of the integer input, in 16-bit mode (`None`: floats).
+    words_norm: Option<f32>,
     /// Bayer master-dark pattern string (used by `fix_banding` / `bad_lines` to split the
     /// rows by CFA phase, like TStar `extractCfaPattern` of the preprocessing form).
     pub dark_bayer: Option<String>,
@@ -473,9 +712,20 @@ pub fn prepare(dir: &Path, cfg: &CalibConfig, seq_bitpix: i64) -> Result<Prepare
     let mut log = Vec::new();
     // `readfits` of a master, under the name it was given.
     let read_master = |p: &Path| -> Result<Master> {
-        let m = read_float(&resolve_master(dir, &p.to_string_lossy())?)?;
+        let path = resolve_master(dir, &p.to_string_lossy())?;
+        let mut m = read_float(&path)?;
+        // `readfits(..., !force_16bit)`: in 16-bit mode a master in integers stays in integers.
+        let integer = cfg.force_16bit
+            && Frame::open(&path).is_ok_and(|f| matches!(f.format(), SampleFormat::U8 | SampleFormat::U16 | SampleFormat::I16));
+        if integer {
+            let unit = if Frame::open(&path).is_ok_and(|f| f.format() == SampleFormat::U8) { 255.0f64 } else { 65535.0 };
+            for v in &mut m.data {
+                *v = (f64::from(*v) * unit).round() as f32;
+            }
+            m.words = true;
+        }
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        astrot_core::live::reading_fits(&name, m.channels, m.width, m.height, 32);
+        astrot_core::live::reading_fits(&name, m.channels, m.width, m.height, if integer { 16 } else { 32 });
         Ok(m)
     };
     let (mut bias, bias_level) = match &cfg.bias {
@@ -529,6 +779,10 @@ pub fn prepare(dir: &Path, cfg: &CalibConfig, seq_bitpix: i64) -> Result<Prepare
         let (sx, sy) = (w / 3, h / 3);
         let (_, mean, _) = selection_mean_sigma(&f.data[..w * h], w, h, sx as i64, sy as i64, sx as i64, sy as i64);
         normalisation = mean as f32;
+        // The special cases of the division factor, caused by how `imoper` works.
+        if cfg.force_16bit && !f.words {
+            normalisation *= if seq_bitpix == 8 { 255.0 } else { 65535.0 };
+        }
         log.push(format!("Normalisation value auto evaluated: {normalisation:.3}"));
         history.push(format!("Calibrated with a master flat, normalization of {normalisation:.3}"));
     }
@@ -560,7 +814,8 @@ pub fn prepare(dir: &Path, cfg: &CalibConfig, seq_bitpix: i64) -> Result<Prepare
         }
     }
     let dark_bayer = dark.as_ref().and_then(|d| d.bayer.clone());
-    Ok(Prepared { cfg: cfg.clone(), bias, bias_level, dark, flat, normalisation, deviants, history, log, dark_bayer })
+    let words_norm = (cfg.force_16bit && seq_bitpix != -32).then_some(if seq_bitpix == 8 { 255.0 } else { 65535.0 });
+    Ok(Prepared { cfg: cfg.clone(), bias, bias_level, dark, flat, normalisation, deviants, history, log, words_norm, dark_bayer })
 }
 
 fn check_dims(m: &Master, w: usize, h: usize, c: usize, what: &str) -> Result<()> {
@@ -603,7 +858,18 @@ pub fn calibrate_frame_cfa(
 ) -> Result<(Vec<String>, Vec<String>)> {
     let mut hist = Vec::new();
     let mut log = Vec::new();
-    if p.cfg.opt != DarkOpt::None {
+    if p.cfg.force_16bit && p.words_norm.is_none() && (p.dark.is_some() || p.flat.is_some() || p.bias.is_some() || p.bias_level.is_some()) {
+        return Err(Error::param("calibrate", "Image operations can only be kept 16 bits if first input images are 16 bits. Aborting."));
+    }
+    if let Some(norm) = p.words_norm {
+        let mut words: Vec<u16> = data.iter().map(|&v| (f64::from(v) * f64::from(norm)).round() as u16).collect();
+        calibrate_words(p, &mut words, w, h, c, exposure, index, norm, &mut hist, &mut log)?;
+        // The frame goes on as a 16-bit image, whatever the input was.
+        for (v, &word) in data.iter_mut().zip(&words) {
+            *v = f32::from(word) * robust::INV_USHRT_MAX_SINGLE;
+        }
+    }
+    if p.words_norm.is_none() && p.cfg.opt != DarkOpt::None {
         if let Some(d) = &p.dark {
             check_dims(d, w, h, c, "dark")?;
             let k0 = if p.cfg.opt == DarkOpt::Exposure {
@@ -638,7 +904,9 @@ pub fn calibrate_frame_cfa(
         }
     }
     // preprocess()
-    if let Some(level) = p.bias_level {
+    if p.words_norm.is_some() {
+        // done on the words
+    } else if let Some(level) = p.bias_level {
         for v in data.iter_mut() {
             *v -= level;
         }
@@ -646,7 +914,7 @@ pub fn calibrate_frame_cfa(
         check_dims(b, w, h, c, "bias")?;
         imoper(data, &b.data, Oper::Sub, 1.0);
     }
-    if p.cfg.opt == DarkOpt::None {
+    if p.words_norm.is_none() && p.cfg.opt == DarkOpt::None {
         if let Some(d) = &p.dark {
             check_dims(d, w, h, c, "dark")?;
             let neg = imoper(data, &d.data, Oper::Sub, 1.0);
@@ -658,12 +926,14 @@ pub fn calibrate_frame_cfa(
             }
         }
     }
-    if let Some(f) = &p.flat {
-        check_dims(f, w, h, c, "flat")?;
-        imoper(data, &f.data, Oper::Div, p.normalisation);
-    }
-    if !p.deviants.is_empty() {
-        cosmetic_correction(&mut data[..w * h], w, h, &p.deviants, p.cfg.cfa);
+    if p.words_norm.is_none() {
+        if let Some(f) = &p.flat {
+            check_dims(f, w, h, c, "flat")?;
+            imoper(data, &f.data, Oper::Div, p.normalisation);
+        }
+        if !p.deviants.is_empty() {
+            cosmetic_correction(&mut data[..w * h], w, h, &p.deviants, p.cfg.cfa);
+        }
     }
     // TStar preprocessing form ("Fix banding" / "Fix bad lines" of the calibration phase,
     // `CalibrationEngine::fixBanding` / `fixBadLines`; GPL-3.0 port in `sensor_fixes.rs`).
@@ -765,7 +1035,7 @@ pub fn calibrate_sequence_with(seq: &mut Sequence, cfg: &CalibConfig, post: &Pos
         out_seq.seq_type = astrot_seq::SeqType::FitSeq;
         out_seq.nb_layers = -1;
     }
-    let fitseq_path = cfg.fitseq.then(|| seq.dir.join(format!("{out_name}.fit")));
+    let fitseq_path = cfg.fitseq.then(|| seq.dir.join(format!("{out_name}.{}", cfg.ext)));
     let mut fitseq_writer: Option<astrot_fits::FitsSequenceWriter> = None;
     let mut files = Vec::new();
     // generic_sequence_worker: the frames are calibrated, debayered and saved by parallel workers.
@@ -808,6 +1078,10 @@ pub fn calibrate_sequence_with(seq: &mut Sequence, cfg: &CalibConfig, post: &Pos
             img.meta.history = hist;
         }
         drop(f);
+        if cfg.force_16bit {
+            img.meta.source_format = Some(SampleFormat::U16);
+            img.meta.plan_float = false;
+        }
         let img = post(img, &mut log)?;
         let dims = (img.width(), img.height(), img.channels());
 
@@ -824,12 +1098,12 @@ pub fn calibrate_sequence_with(seq: &mut Sequence, cfg: &CalibConfig, post: &Pos
             return Ok(CalibratedFrame { image: Some(img), filenum, dims, dest: None, log });
         }
         let fname = if seq.fixed <= 1 {
-            format!("{out_name}{filenum}.fit")
+            format!("{out_name}{filenum}.{}", cfg.ext)
         } else {
-            format!("{out_name}{filenum:0width$}.fit", width = seq.fixed as usize)
+            format!("{out_name}{filenum:0width$}.{}", cfg.ext, width = seq.fixed as usize)
         };
         let dest = seq.dir.join(&fname);
-        astrot_fits::write_image(&dest, &img, SampleFormat::F32)?;
+        astrot_fits::write_image(&dest, &img, if cfg.force_16bit { SampleFormat::U16 } else { SampleFormat::F32 })?;
         log.push(format!("Saving FITS: file {fname}, {} layer(s), {}x{} pixels, 32 bits", dims.2, dims.0, dims.1));
         done(&mut log);
         Ok(CalibratedFrame { image: None, filenum, dims, dest: Some(dest), log })
@@ -843,7 +1117,11 @@ pub fn calibrate_sequence_with(seq: &mut Sequence, cfg: &CalibConfig, post: &Pos
             if let Some(writer) = fitseq_writer.as_mut() {
                 writer.append(&img)?;
             } else {
-                fitseq_writer = Some(astrot_fits::FitsSequenceWriter::create(dest, &img, SampleFormat::F32)?);
+                fitseq_writer = Some(astrot_fits::FitsSequenceWriter::create(
+                    dest,
+                    &img,
+                    if cfg.force_16bit { SampleFormat::U16 } else { SampleFormat::F32 },
+                )?);
                 files.push(dest.clone());
                 out_seq.rx = out_w;
                 out_seq.ry = out_h;
@@ -910,10 +1188,14 @@ pub fn calibrate_single_with(dir: &Path, file: &str, cfg: &CalibConfig, post: &P
         img.meta = astrot_core::Metadata { source_format: Some(f.format()), ..Default::default() };
         img.meta.history = hist;
     }
+    if cfg.force_16bit {
+        img.meta.source_format = Some(SampleFormat::U16);
+        img.meta.plan_float = false;
+    }
     let img = post(img, &mut log)?;
     let stem = Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let dest = dir.join(format!("{}{}.fit", cfg.prefix, stem));
-    astrot_fits::write_image(&dest, &img, SampleFormat::F32)?;
+    let dest = dir.join(format!("{}{}.{}", cfg.prefix, stem, cfg.ext));
+    astrot_fits::write_image(&dest, &img, if cfg.force_16bit { SampleFormat::U16 } else { SampleFormat::F32 })?;
     log.push(format!("Saving image {stem}"));
     Ok((dest, log))
 }
@@ -957,8 +1239,17 @@ mod tests {
                 };
             }
         }
-        let mut m =
-            Master { data, width: w, height: h, channels: 1, exposure: 0.0, bayer: None, instrument: None, row_order_bottom_up: false };
+        let mut m = Master {
+            data,
+            words: false,
+            width: w,
+            height: h,
+            channels: 1,
+            exposure: 0.0,
+            bayer: None,
+            instrument: None,
+            row_order_bottom_up: false,
+        };
         grey_flat(&mut m);
         assert!(m.data.iter().all(|v| (v - 0.5).abs() < 1e-6), "{:?}", &m.data[..4]);
     }

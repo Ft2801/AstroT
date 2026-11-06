@@ -95,6 +95,7 @@ fn cmd_help(name: &str) -> Result<()> {
 
 fn cmd_exec(lines: &[String]) -> Result<()> {
     let mut e = Engine::new();
+    e.enable_preferences();
     for l in lines {
         print_outcome(&e.exec_line(l)?);
     }
@@ -105,6 +106,7 @@ fn cmd_script(args: &[String]) -> Result<()> {
     let file = args.first().ok_or_else(|| Error::param("script", "missing script file"))?;
     let text = std::fs::read_to_string(file).map_err(|e| Error::io(file, e))?;
     let mut e = Engine::new();
+    e.enable_preferences();
     if let Some(i) = args.iter().position(|a| a == "-d") {
         let dir = args.get(i + 1).ok_or_else(|| Error::param("-d", "missing directory"))?;
         e.cwd = std::path::PathBuf::from(dir);
@@ -131,6 +133,7 @@ fn cmd_preset(args: &[String]) -> Result<()> {
     let steps: Value = serde_json::from_str(&text).map_err(|e| Error::format("JSON", e.to_string()))?;
     let steps = steps.as_array().ok_or_else(|| Error::format("JSON", "preset must be an array"))?;
     let mut e = Engine::new();
+    e.enable_preferences();
     if let Some(i) = flag_value(args, "-i") {
         e.image = Some(astrot_io::load(i)?);
     }
@@ -147,6 +150,7 @@ fn cmd_preset(args: &[String]) -> Result<()> {
 
 fn cmd_info(path: &str) -> Result<()> {
     let mut e = Engine::new();
+    e.enable_preferences();
     e.image = Some(astrot_io::load(path)?);
     print_outcome(&e.exec_line("info")?);
     print_outcome(&e.exec_line("stat")?);

@@ -393,13 +393,15 @@ fn sub_sample_u16(pix: &[u16], img_w: usize, x_size: usize, y_size: usize) -> u1
 
 /// Float variant used for 32-bit FITS (`quality_float.c`): no rounding.
 fn sub_sample_f32(pix: &[f32], img_w: usize, x_size: usize, y_size: usize) -> f32 {
-    let mut total = 0f64;
+    // the sum is kept in single precision, as the reference does: on a large frame this is
+    // what decides the sixth digit of the quality
+    let mut total = 0f32;
     for y in 0..y_size {
         for x in 0..x_size {
-            total += f64::from(pix[y * img_w + x]);
+            total += pix[y * img_w + x];
         }
     }
-    (total / (x_size * y_size) as f64) as f32
+    total / (x_size * y_size) as f32
 }
 
 /// the engine `Gradient(const WORD *buf, ...)`: THRESHOLD_USHRT = 10240, map = 3x3 dilation of
@@ -536,7 +538,7 @@ pub fn quality_estimate_u16(data: &[u16], w: usize, h: usize) -> f64 {
         // 3x3 smoothing
         smooth16_exact(&mut buf, x_samples, y_samples);
         let q = gradient_u16(&buf, x_samples, y_samples);
-        dval += q * 9.0 / (subsample * subsample) as f64;
+        dval += q * (9.0 / (subsample * subsample) as f64);
         // the engine do { subsample += QSUBSAMPLE_INC; } while (width/subsample == x_samples &&
         // height/subsample == y_samples); - skip sample counts that change nothing.
         loop {
@@ -638,7 +640,7 @@ pub fn quality_estimate_f32(data: &[f32], w: usize, h: usize) -> f64 {
         }
         smoothf32_exact(&mut buf, x_samples, y_samples);
         let q = gradient_f32(&buf, x_samples, y_samples);
-        dval += q * 9.0 / (subsample * subsample) as f64;
+        dval += q * (9.0 / (subsample * subsample) as f64);
         loop {
             subsample += QSUBSAMPLE_INC;
             if w / subsample != x_samples || h / subsample != y_samples {
@@ -682,8 +684,8 @@ fn gradient_f32(buf: &[f32], w: usize, h: usize) -> f64 {
         for x in xborder..w.saturating_sub(xborder) {
             let o = y * w + x;
             if map[o] {
-                let d1 = f64::from(buf[o]) - f64::from(buf[o + 1]);
-                let d2 = f64::from(buf[o]) - f64::from(buf[o + w]);
+                let d1 = f64::from(buf[o] - buf[o + 1]);
+                let d2 = f64::from(buf[o] - buf[o + w]);
                 val += d1 * d1 + d2 * d2;
                 pixels += 1;
             }
@@ -1116,7 +1118,7 @@ mod tests {
         // exact data formula f64::from<u16> instead:
         let star_f: Vec<f32> = gauss_u16(64, 64, 32.0, 32.0, 8.0, 60000.0, 500.0).iter().map(|&v| f32::from(v) / 65535.5).collect();
         let q = quality_estimate_f32(&star_f, 64, 64);
-        assert!((q - 0.060023455401463).abs() < 1e-9, "q={q}");
+        assert!((q - 0.060023454081471).abs() < 1e-9, "q={q}");
         let blur_f: Vec<f32> = gauss_u16(96, 96, 48.0, 48.0, 6.0, 30000.0, 200.0).iter().map(|&v| f32::from(v) / 65535.5).collect();
         let qb = quality_estimate_f32(&blur_f, 96, 96);
         assert!((qb - 0.038353325138117).abs() < 1e-9, "qb={qb}");

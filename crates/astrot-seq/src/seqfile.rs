@@ -105,6 +105,82 @@ impl RegParam {
 /// Units follow the engine: ADU for 8/16-bit sequences, `[0, 1]` for float ones.
 pub type SeqStats = astrot_stats::imstats::ImStats;
 
+/// `NULL_STATS`: a statistic of an overlap not computed yet.
+pub const NULL_OVERLAP_STAT: f32 = -999999.0;
+
+/// `overlap_stats_t`: the statistics of the common area of two frames, on one layer. They live in
+/// the `O` lines of the sequence file, in single precision and at the precision of `%g`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OverlapStats {
+    /// Frames of the pair (-1: no data yet).
+    pub i: i32,
+    pub j: i32,
+    pub corner_i: (i32, i32),
+    pub corner_j: (i32, i32),
+    pub size: (i32, i32),
+    pub nij: u64,
+    pub medij: f32,
+    pub medji: f32,
+    pub madij: f32,
+    pub madji: f32,
+    pub locij: f32,
+    pub locji: f32,
+    pub scaij: f32,
+    pub scaji: f32,
+}
+
+impl Default for OverlapStats {
+    fn default() -> Self {
+        let n = NULL_OVERLAP_STAT;
+        Self {
+            i: -1,
+            j: -1,
+            corner_i: (0, 0),
+            corner_j: (0, 0),
+            size: (0, 0),
+            nij: 0,
+            medij: n,
+            medji: n,
+            madij: n,
+            madji: n,
+            locij: n,
+            locji: n,
+            scaij: n,
+            scaji: n,
+        }
+    }
+}
+
+/// `get_ijth_pair_index`.
+pub fn pair_index(number: i32, i: i32, j: i32) -> usize {
+    (i64::from(i) * (2 * i64::from(number) - i64::from(i) - 1) / 2 + i64::from(j) - i64::from(i) - 1) as usize
+}
+
+fn parse_overlap_line(rest: &str) -> Option<OverlapStats> {
+    let w: Vec<&str> = rest.split_whitespace().collect();
+    if w.len() != 17 {
+        return None;
+    }
+    let int = |k: usize| w[k].parse::<i32>().ok();
+    let real = |k: usize| w[k].parse::<f32>().ok();
+    Some(OverlapStats {
+        i: int(0)?,
+        j: int(1)?,
+        corner_i: (int(2)?, int(3)?),
+        corner_j: (int(4)?, int(5)?),
+        size: (int(6)?, int(7)?),
+        nij: w[8].parse().ok()?,
+        medij: real(9)?,
+        medji: real(10)?,
+        madij: real(11)?,
+        madji: real(12)?,
+        locij: real(13)?,
+        locji: real(14)?,
+        scaij: real(15)?,
+        scaji: real(16)?,
+    })
+}
+
 /// A the engine sequence.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sequence {
@@ -131,6 +207,8 @@ pub struct Sequence {
     pub regparam: Vec<Option<Vec<RegParam>>>,
     /// Cached statistics per layer and image.
     pub stats: Vec<Vec<Option<SeqStats>>>,
+    /// Statistics of the overlaps per layer and pair of frames (empty: never computed).
+    pub ostats: Vec<Vec<OverlapStats>>,
     /// Lines this implementation does not interpret (distortion `D`, CFA backups), kept verbatim.
     pub extra_lines: Vec<String>,
     /// External reference (`E` line, the engine 1.5 `register -extref=`): whether the sequence is
@@ -286,6 +364,7 @@ impl Sequence {
             imgparam,
             regparam: Vec::new(),
             stats: Vec::new(),
+            ostats: Vec::new(),
             extra_lines: Vec::new(),
             ext_ref: false,
             ext_ref_path: None,
@@ -536,6 +615,16 @@ impl Sequence {
                     s.ext_ref_ry = ref_ry;
                     s.ext_ref = active != 0;
                 }
+                'O' => {
+                    let s = seq.as_mut().ok_or_else(|| perr(line))?;
+                    let layer = line[1..2.min(line.len())].parse::<usize>().map_err(|_| perr(line))?;
+                    let stat = parse_overlap_line(line.get(3..).unwrap_or_default()).ok_or_else(|| perr(line))?;
+                    s.alloc_ostats();
+                    let index = pair_index(s.number, stat.i, stat.j);
+                    if let Some(slot) = s.ostats.get_mut(layer).and_then(|l| l.get_mut(index)) {
+                        *slot = stat;
+                    }
+                }
                 'D' => {
                     if let Some(s) = seq.as_mut() {
                         if parse_disto_line(line).is_none() && !line.starts_with('#') {
@@ -653,7 +742,43 @@ impl Sequence {
             o.push_str(l);
             o.push('\n');
         }
+        for (layer, stats) in self.ostats.iter().enumerate() {
+            for st in stats.iter().filter(|st| st.i != -1) {
+                let g = |v: f32| fmt_g(f64::from(v));
+                let _ = writeln!(
+                    o,
+                    "O{layer} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                    st.i,
+                    st.j,
+                    st.corner_i.0,
+                    st.corner_i.1,
+                    st.corner_j.0,
+                    st.corner_j.1,
+                    st.size.0,
+                    st.size.1,
+                    st.nij,
+                    g(st.medij),
+                    g(st.medji),
+                    g(st.madij),
+                    g(st.madji),
+                    g(st.locij),
+                    g(st.locji),
+                    g(st.scaij),
+                    g(st.scaji)
+                );
+            }
+        }
         o
+    }
+
+    /// `alloc_ostats`, once, for all the images of the sequence. Returns whether it was needed.
+    pub fn alloc_ostats(&mut self) -> bool {
+        if !self.ostats.is_empty() {
+            return false;
+        }
+        let n = i64::from(self.number.max(0));
+        self.ostats = vec![vec![OverlapStats::default(); (n * (n - 1) / 2) as usize]; self.nb_layers.max(1) as usize];
+        true
     }
 
     /// Write `<dir>/<name>.seq`.

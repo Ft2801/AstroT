@@ -405,7 +405,17 @@ struct PlanetParams {
     #[serde(default = "planet_debayer")]
     debayer: String,
     #[serde(default = "planet_keep")]
-    keep: i64,
+    keep: f64,
+    #[serde(default = "planet_ap_size")]
+    ap_size: i64,
+    #[serde(default = "planet_ap_spacing")]
+    ap_spacing: i64,
+    #[serde(default = "planet_ap_min")]
+    ap_min: f64,
+    #[serde(default = "planet_disc_threshold")]
+    disc_threshold: f64,
+    #[serde(default)]
+    center: bool,
     #[serde(default = "minus_one")]
     stack_frames: i64,
     #[serde(default)]
@@ -454,13 +464,25 @@ fn planet_align() -> String {
     "planet".into()
 }
 fn planet_engine() -> String {
-    "warp".into()
+    "lucky".into()
 }
 fn planet_debayer() -> String {
     "lmmse".into()
 }
-fn planet_keep() -> i64 {
-    50
+fn planet_keep() -> f64 {
+    20.0
+}
+fn planet_ap_size() -> i64 {
+    64
+}
+fn planet_ap_spacing() -> i64 {
+    48
+}
+fn planet_ap_min() -> f64 {
+    0.03
+}
+fn planet_disc_threshold() -> f64 {
+    0.05
 }
 fn minus_one() -> i64 {
     -1
@@ -490,11 +512,11 @@ impl PlanetParams {
         let mut a = MppArgs { seqname: self.sequence.clone(), ..MppArgs::default() };
         a.out = self.out.clone();
         a.align = Some(self.align.clone());
-        a.engine = Some(self.engine.clone());
+        a.engine = Some(if self.engine == "patch" { "patch".to_string() } else { "warp".to_string() });
         if self.debayer != "none" {
             a.debayer = Some(self.debayer.clone());
         }
-        a.stack_percent = Some(self.keep.clamp(1, 100) as i32);
+        a.stack_percent = Some(self.keep.round().clamp(1.0, 100.0) as i32);
         if self.stack_frames >= 0 {
             a.stack_frames = Some(self.stack_frames as i32);
         }
@@ -528,7 +550,7 @@ fn parse_planetarystacker(args: &[String]) -> Result<Value> {
     let pos = positionals(args);
     if pos.len() != 1 {
         return Err(words::usage_err(
-            "planetarystacker sequencename [-out=file] [-keep=percent] [-stack-frames=N] [-align={planet|surface}] [-engine={warp|patch}] [-debayer={none|bilinear|vng|ahd|amaze|dcb|hphd|igv|lmmse|rcd}] [-ap-step=N] [-half-box=N] [-search-width=N] [-search-global=N] [-min-structure=F] [-min-brightness=N] [-min-contrast=N] [-shift-smooth=F] [-skip-failed-aps] [-no-normalize] [-32b] [-derot ...]",
+            "planetarystacker sequencename [-out=file] [-keep=percent] [-stack-frames=N] [-align={planet|surface}] [-engine={lucky|warp|patch}] [-ap-size=N] [-ap-spacing=N] [-ap-min=F] [-disc-threshold=F] [-center] [-debayer={none|bilinear|vng|ahd|amaze|dcb|hphd|igv|lmmse|rcd}] [-ap-step=N] [-half-box=N] [-search-width=N] [-search-global=N] [-min-structure=F] [-min-brightness=N] [-min-contrast=N] [-shift-smooth=F] [-skip-failed-aps] [-no-normalize] [-32b] [-derot ...]",
         ));
     }
     let mut p = PlanetParams {
@@ -538,6 +560,11 @@ fn parse_planetarystacker(args: &[String]) -> Result<Value> {
         engine: planet_engine(),
         debayer: planet_debayer(),
         keep: planet_keep(),
+        ap_size: planet_ap_size(),
+        ap_spacing: planet_ap_spacing(),
+        ap_min: planet_ap_min(),
+        disc_threshold: planet_disc_threshold(),
+        center: false,
         stack_frames: minus_one(),
         ap_step: 0,
         half_box: planet_half_box(),
@@ -572,9 +599,9 @@ fn parse_planetarystacker(args: &[String]) -> Result<Value> {
         if let Some(v) = a.strip_prefix("-out=") {
             p.out = Some(v.to_string());
         } else if let Some(v) = a.strip_prefix("-keep=").or_else(|| a.strip_prefix("-pct=")) {
-            let n: i64 = v.parse().map_err(|_| Error::param("-keep", format!("Invalid argument to {a}, aborting.")))?;
-            if !(1..=100).contains(&n) {
-                return Err(Error::param("-keep", "-keep must run from 1 to 100"));
+            let n: f64 = v.parse().map_err(|_| Error::param("-keep", format!("Invalid argument to {a}, aborting.")))?;
+            if !(0.1..=100.0).contains(&n) {
+                return Err(Error::param("-keep", "-keep must run from 0.1 to 100"));
             }
             p.keep = n;
         } else if a.starts_with("-stack-frames=") {
@@ -586,7 +613,7 @@ fn parse_planetarystacker(args: &[String]) -> Result<Value> {
             }
         } else if let Some(v) = a.strip_prefix("-engine=") {
             match v {
-                "warp" | "patch" => p.engine = v.to_string(),
+                "lucky" | "warp" | "patch" => p.engine = v.to_string(),
                 _ => return Err(Error::param("-engine", format!("Unknown argument to {a}, aborting."))),
             }
         } else if let Some(v) = a.strip_prefix("-debayer=") {
@@ -594,6 +621,22 @@ fn parse_planetarystacker(args: &[String]) -> Result<Value> {
                 "none" | "bilinear" | "vng" | "ahd" | "amaze" | "dcb" | "hphd" | "igv" | "lmmse" | "rcd" => p.debayer = v.to_string(),
                 _ => return Err(Error::param("-debayer", format!("Unknown argument to {a}, aborting."))),
             }
+        } else if a.starts_with("-ap-size=") {
+            p.ap_size = num(a, "-ap-size=")? as i64;
+            if !(16..=256).contains(&p.ap_size) {
+                return Err(Error::param("-ap-size", "-ap-size must run from 16 to 256"));
+            }
+        } else if a.starts_with("-ap-spacing=") {
+            p.ap_spacing = num(a, "-ap-spacing=")? as i64;
+            if !(4..=4096).contains(&p.ap_spacing) {
+                return Err(Error::param("-ap-spacing", "-ap-spacing must run from 4 to 4096"));
+            }
+        } else if a.starts_with("-ap-min=") {
+            p.ap_min = num(a, "-ap-min=")?;
+        } else if a.starts_with("-disc-threshold=") {
+            p.disc_threshold = num(a, "-disc-threshold=")?;
+        } else if a == "-center" {
+            p.center = true;
         } else if a.starts_with("-ap-step=") {
             p.ap_step = num(a, "-ap-step=")? as i64;
         } else if a.starts_with("-half-box=") {
@@ -643,8 +686,234 @@ fn parse_planetarystacker(args: &[String]) -> Result<Value> {
 
 fn exec_planetarystacker(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: PlanetParams = de(v)?;
+    if p.engine == "lucky" {
+        // An option the lucky engine has no use for must not be dropped silently.
+        let foreign = p.derot
+            || p.ap_step != 0
+            || p.stack_frames >= 0
+            || p.half_box != planet_half_box()
+            || p.search_width != planet_search()
+            || p.search_global != planet_search_global()
+            || p.min_structure != planet_structure()
+            || p.shift_smooth != planet_smooth()
+            || p.min_brightness != planet_min_brightness()
+            || p.min_contrast != 0
+            || p.skip_failed_aps
+            || p.no_normalize
+            || p.debayer != planet_debayer();
+        if foreign {
+            return Err(Error::param("-engine", "this option belongs to the multipoint engine: add -engine=warp or -engine=patch"));
+        }
+        return run_lucky(e, &p);
+    }
     let args = p.to_mpp();
     super::mpp::run_mpp_with(e, &args, "planetarystacker")
+}
+
+/// One frame of a SER capture as the lucky engine reads it: turned by 180 degrees, demosaiced by
+/// the bilinear kernel and scaled to `[0, 1]`.
+fn ser_frame(
+    path: &std::path::Path,
+    span: (u64, usize),
+    head: (usize, usize, astrot_io::ser::SerColor, f32),
+    swap: bool,
+) -> std::result::Result<astrot_register::planet::Frame, String> {
+    use astrot_cv::ocv::{BayerCode, mpp_bayer_to_rgb_u16};
+    use astrot_io::ser::SerColor;
+    use std::io::{Read, Seek, SeekFrom};
+    let (w, h, color, scale) = head;
+    let mut file = std::fs::File::open(path).map_err(|err| err.to_string())?;
+    file.seek(SeekFrom::Start(span.0)).map_err(|err| err.to_string())?;
+    let mut raw = vec![0u8; span.1];
+    file.read_exact(&mut raw).map_err(|err| err.to_string())?;
+    let cn = color.planes();
+    let mut words: Vec<u16> = if span.1 == w * h * cn {
+        raw.iter().map(|&b| u16::from(b)).collect()
+    } else if swap {
+        raw.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]])).collect()
+    } else {
+        raw.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect()
+    };
+    if cn == 1 {
+        words.reverse();
+    } else {
+        let flat: Vec<&[u16]> = words.chunks_exact(cn).rev().collect();
+        words = flat.concat();
+        if matches!(color, SerColor::Bgr) {
+            for p in words.chunks_exact_mut(3) {
+                p.swap(0, 2);
+            }
+        }
+    }
+    let code = match color {
+        SerColor::BayerRggb => Some(BayerCode::Bggr),
+        SerColor::BayerBggr => Some(BayerCode::Rggb),
+        SerColor::BayerGbrg => Some(BayerCode::Gbrg),
+        SerColor::BayerGrbg => Some(BayerCode::Grbg),
+        _ => None,
+    };
+    let (channels, samples) = match code {
+        Some(code) => (3, mpp_bayer_to_rgb_u16(&words, w, h, code)),
+        None => (cn, words),
+    };
+    Ok(astrot_register::planet::Frame { width: w, height: h, channels, data: samples.iter().map(|&v| f32::from(v) / scale).collect() })
+}
+
+/// Whether the words of a capture are stored big endian, judged on the samples: the low byte of
+/// a correct reading is the richer one, then the depth declared by the header decides.
+fn ser_words_swapped(raw: &[u8], depth_bits: i32) -> bool {
+    let words: Vec<u16> = raw.chunks_exact(2).take(200_000).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    if words.len() < 2048 {
+        return false;
+    }
+    let distinct = |low: &dyn Fn(u16) -> u8| {
+        let mut seen = [false; 256];
+        for w in &words {
+            seen[low(*w) as usize] = true;
+        }
+        seen.iter().filter(|v| **v).count() as i64
+    };
+    let (ua, ub) = (distinct(&|w| (w & 0xFF) as u8), distinct(&|w| (w >> 8) as u8));
+    if ua >= ub + 32 {
+        return false;
+    }
+    if ub >= ua + 32 {
+        return true;
+    }
+    if depth_bits > 8 && depth_bits < 16 {
+        let top = |swap: bool| {
+            let mut v: Vec<f64> = words.iter().map(|w| f64::from(if swap { w.swap_bytes() } else { *w })).collect();
+            v.sort_by(f64::total_cmp);
+            let pos = 0.999 * (v.len() - 1) as f64;
+            let lo = pos.floor() as usize;
+            v[lo] + (pos - pos.floor()) * (v[(lo + 1).min(v.len() - 1)] - v[lo])
+        };
+        let maxv = f64::from((1i32 << depth_bits) - 1);
+        let (da, db) = ((top(false) - maxv).abs(), (top(true) - maxv).abs());
+        return db < da;
+    }
+    false
+}
+
+/// `planetarystacker -engine=lucky`: analysis and stack of the frames of a capture.
+fn run_lucky(e: &mut Engine, p: &PlanetParams) -> Result<Outcome> {
+    use astrot_register::planet::{self, Frame, PlanetConfig};
+    let seq = super::sequence::load_sequence(e, &p.sequence)?;
+    let n = seq.number.max(0) as usize;
+    let started = std::time::Instant::now();
+    let cfg = PlanetConfig {
+        keep_percent: p.keep,
+        ap_size: p.ap_size.max(16) as usize,
+        ap_spacing: p.ap_spacing.max(4) as usize,
+        ap_min_mean: p.ap_min as f32,
+        surface: p.align == "surface",
+        disc_threshold: p.disc_threshold as f32,
+        center_on_planet: p.center,
+    };
+    let log = |line: &str| {
+        if astrot_core::live::active() {
+            astrot_core::live::log(line);
+        }
+    };
+    let threads = e.threads.or_else(|| std::thread::available_parallelism().ok().map(std::num::NonZero::get)).unwrap_or(1);
+    let pool =
+        rayon::ThreadPoolBuilder::new().num_threads(threads).build().map_err(|err| Error::param("planetarystacker", err.to_string()))?;
+    let included: Vec<bool> = (0..n).map(|i| seq.imgparam[i].incl).collect();
+    let selection = (!included.iter().all(|v| *v)).then_some(included.as_slice());
+    let run = |frame: &(dyn Fn(usize) -> std::result::Result<Frame, String> + Sync)| {
+        pool.install(|| {
+            let analysis = planet::analyze(n, &frame, &cfg, &log)?;
+            let analysed = started.elapsed().as_secs_f64();
+            let (image, kept) = planet::stack(n, &frame, &cfg, &analysis, selection, &log)?;
+            Ok::<_, String>((image, kept, analysis, analysed))
+        })
+    };
+    let outcome = if seq.seq_type == astrot_seq::SeqType::Ser {
+        use std::io::{Read, Seek, SeekFrom};
+        let path = seq.ser_file_path();
+        let reader = astrot_io::ser::SerReader::open(&path)?;
+        let head = reader.header().clone();
+        let span0 = reader.frame_span(0);
+        let (w, h) = (head.width, head.height);
+        // 10, 12 or 14 bit samples in words are scaled to the depth the header declares.
+        let depth_bits = head.bits;
+        let mut f = std::fs::File::open(&path).map_err(|err| Error::io(&path, err))?;
+        let bytes_per_sample = span0.1 / (w * h * head.color.planes()).max(1);
+        let scale = if bytes_per_sample == 1 {
+            255.0
+        } else if depth_bits > 8 && depth_bits < 16 {
+            ((1i64 << depth_bits) - 1) as f32
+        } else {
+            65535.0
+        };
+        let swap = bytes_per_sample == 2 && {
+            f.seek(SeekFrom::Start(span0.0)).map_err(|err| Error::io(&path, err))?;
+            let mut raw = vec![0u8; span0.1];
+            f.read_exact(&mut raw).map_err(|err| Error::io(&path, err))?;
+            ser_words_swapped(&raw, depth_bits)
+        };
+        let frame = |i: usize| ser_frame(&path, reader.frame_span(i), (w, h, head.color, scale), swap);
+        run(&frame)
+    } else {
+        let frame = |i: usize| -> std::result::Result<Frame, String> {
+            let img = seq.load_image(i).map_err(|err| err.to_string())?;
+            let (w, h, c) = (img.width(), img.height(), img.channels());
+            let flat = img.to_interleaved();
+            let mut data = Vec::with_capacity(flat.len());
+            // the frames of a sequence are stored from the bottom row up
+            for y in (0..h).rev() {
+                data.extend_from_slice(&flat[y * w * c..(y + 1) * w * c]);
+            }
+            Ok(Frame { width: w, height: h, channels: c, data })
+        };
+        run(&frame)
+    };
+    let (image, kept, analysis, analysed) = outcome.map_err(|err| Error::param("planetarystacker", err))?;
+    // TEMP-DUMP
+    if let Ok(dir) = std::env::var("ASTROT_PLANET_DUMP") {
+        let wf = |n: &str, v: &[f32]| {
+            let b: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+            let _ = std::fs::write(format!("{dir}/{n}.bin"), b);
+        };
+        wf("quality", &analysis.quality);
+        wf("dx", &analysis.dx);
+        wf("dy", &analysis.dy);
+        wf("conf", &analysis.conf);
+        wf("ref", &analysis.reference.data);
+        wf("out", &image.data);
+        wf("order", &analysis.order.iter().map(|&v| v as f32).collect::<Vec<_>>());
+        wf("aps", &analysis.ap_centers.iter().flat_map(|&(a, b)| [a as f32, b as f32]).collect::<Vec<_>>());
+    }
+    // TEMP-DUMP-END
+    let total = started.elapsed().as_secs_f64();
+    // Row 0 of the stack is the top of the view: the file holds the bottom row first.
+    let (w, h, c) = (image.width, image.height, image.channels);
+    let mut rows = Vec::with_capacity(image.data.len());
+    for y in (0..h).rev() {
+        rows.extend_from_slice(&image.data[y * w * c..(y + 1) * w * c]);
+    }
+    let img = astrot_core::Image::from_interleaved(w, h, c, &rows)
+        .map_err(|err| Error::param("planetarystacker", format!("invalid stacked image: {err}")))?;
+    let mut out_path = p.out.clone().unwrap_or_else(|| format!("{}_stacked", seq.name));
+    if std::path::Path::new(&out_path).extension().is_none() {
+        out_path = format!("{out_path}.{}", e.fits_ext);
+    }
+    let target = e.cwd.join(&out_path);
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir).map_err(|err| Error::io(dir, err))?;
+    }
+    let format = if p.out_32b || e.save_format == astrot_core::SampleFormat::F32 {
+        astrot_core::SampleFormat::F32
+    } else {
+        astrot_core::SampleFormat::U16
+    };
+    astrot_fits::write_image(&target, &img, format)?;
+    let messages = vec![
+        format!("planetarystacker: {n} frames, reference {}, {} alignment points", analysis.order[0] + 1, analysis.ap_centers.len()),
+        format!("planetarystacker: {kept} frames stacked, analysis {analysed:.2} s, total {total:.2} s"),
+        format!("planetarystacker: stacked image saved to {out_path} ({w}x{h})"),
+    ];
+    Ok(Outcome { messages, data: None })
 }
 
 // -------------------------------------------------------------------------- surfacemosaic
@@ -694,7 +963,12 @@ fn exec_stackingsuite(e: &mut Engine, v: &Value) -> Result<Outcome> {
             align: if mode == "lunar" { "surface".into() } else { "planet".into() },
             engine: "warp".into(),
             debayer: planet_debayer(),
-            keep: if mode == "lunar" { 100 } else { 50 },
+            keep: if mode == "lunar" { 100.0 } else { 50.0 },
+            ap_size: planet_ap_size(),
+            ap_spacing: planet_ap_spacing(),
+            ap_min: planet_ap_min(),
+            disc_threshold: planet_disc_threshold(),
+            center: false,
             stack_frames: -1,
             ap_step: 0,
             half_box: if mode == "lunar" { 32 } else { planet_half_box() },
@@ -901,12 +1175,46 @@ mod tests {
         assert_eq!(v["twopass"], json!(true));
     }
 
+    /// A capture on disk reached by its name: the frames have a bright disc that moves by whole
+    /// pixels, so the stack keeps the disc sharp and the shape of the file.
+    #[test]
+    fn planetarystacker_stacks_a_ser_capture_with_the_lucky_engine() {
+        let dir = std::env::temp_dir().join(format!("astrot_lucky_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (w, h, n) = (96usize, 80usize, 6usize);
+        let mut file = vec![0u8; 178];
+        file[..14].copy_from_slice(b"LUCAM-RECORDER");
+        for (off, v) in [(14, 4660i32), (18, 0), (22, 0), (26, w as i32), (30, h as i32), (34, 8), (38, n as i32)] {
+            file[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        for f in 0..n {
+            for y in 0..h {
+                for x in 0..w {
+                    let (dx, dy) = (x as f64 - 48.0 - f as f64, y as f64 - 40.0 + f as f64);
+                    let inside = dx * dx + dy * dy < 15.0 * 15.0;
+                    let texture = ((x * 7 + y * 3) % 23) as u8;
+                    file.push(if inside { 180 + texture } else { 4 });
+                }
+            }
+        }
+        std::fs::write(dir.join("cap.ser"), &file).unwrap();
+        let mut e = Engine { cwd: dir.clone(), ..Default::default() };
+        let out = e.exec_line("planetarystacker cap -keep=50 -out=stack").unwrap();
+        assert!(out.messages.iter().any(|m| m.contains("3 frames stacked")), "{:?}", out.messages);
+        let img = astrot_io::load(dir.join("stack.fit")).unwrap();
+        assert_eq!((img.width(), img.height(), img.channels()), (w, h, 1));
+        // The option of the other engine is refused, not dropped.
+        assert!(e.exec_line("planetarystacker cap -half-box=12").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn planetarystacker_reads_the_options_of_the_multipoint_engine() {
         let err = parse_err("planetarystacker light_ -keep=0");
-        assert!(err.to_string().contains("-keep must run from 1 to 100"), "{err}");
+        assert!(err.to_string().contains("-keep must run from 0.1 to 100"), "{err}");
         let err = parse_err("planetarystacker light_ -pct=101");
-        assert!(err.to_string().contains("-keep must run from 1 to 100"), "{err}");
+        assert!(err.to_string().contains("-keep must run from 0.1 to 100"), "{err}");
         let err = parse_err("planetarystacker");
         assert!(err.to_string().contains("planetarystacker sequencename"), "{err}");
         let err = parse_err("planetarystacker light_ -width=2");
@@ -916,7 +1224,7 @@ mod tests {
         let err = parse_err("planetarystacker light_ -align=deepsky");
         assert!(err.to_string().contains("Unknown argument"), "{err}");
         let v = parse_ok("planetarystacker light_ -pct=25 -out=best.fit");
-        assert_eq!(v["keep"], json!(25));
+        assert_eq!(v["keep"], json!(25.0));
         assert_eq!(v["out"], json!("best.fit"));
         // The engine options reach the canonical parameters, and the planet defaults are the
         // ones a planetary workflow needs.
@@ -938,8 +1246,10 @@ mod tests {
         assert_eq!(v["out_32b"], json!(true));
         let v = parse_ok("planetarystacker light_");
         assert_eq!(v["align"], json!("planet"));
-        assert_eq!(v["engine"], json!("warp"));
-        assert_eq!(v["keep"], json!(50));
+        assert_eq!(v["engine"], json!("lucky"));
+        assert_eq!(v["keep"], json!(20.0));
+        assert_eq!(v["ap_size"], json!(64));
+        assert_eq!(v["ap_spacing"], json!(48));
         // Derotation: on by a flag, with the geometry of the disc or with the rotation period.
         let v = parse_ok(
             "planetarystacker light_ -derot -derot-r=120 -derot-cx=100 -derot-cy=90 -derot-pole=15 -derot-sublat=-3 -derot-step=0.5",
@@ -1173,7 +1483,9 @@ mod tests {
         let mut e = engine_in(&dir);
         e.exec_line("convert light_").expect("convert");
         let r = e
-            .exec_line("planetarystacker light_ -keep=100 -half-box=12 -ap-step=24 -search-width=8 -min-brightness=0 -out=planet.fit")
+            .exec_line(
+                "planetarystacker light_ -engine=warp -keep=100 -half-box=12 -ap-step=24 -search-width=8 -min-brightness=0 -out=planet.fit",
+            )
             .expect("the planetary pipeline runs");
         let log = r.messages.join("\n");
         assert!(log.contains("planetarystacker: Stage A done"), "the engine stages are traceable: {log}");
@@ -1204,14 +1516,14 @@ mod tests {
         let mut e = engine_in(&dir);
         e.exec_line("convert light_").expect("convert");
         let r = e
-            .exec_line("planetarystacker light_ -keep=100 -half-box=12 -ap-step=24 -search-width=8 -min-brightness=0 -derot -derot-r=60 -derot-step=0.5 -out=derot.fit")
+            .exec_line("planetarystacker light_ -engine=warp -keep=100 -half-box=12 -ap-step=24 -search-width=8 -min-brightness=0 -derot -derot-r=60 -derot-step=0.5 -out=derot.fit")
             .expect("the derotating pipeline runs");
         assert!(r.messages.iter().any(|m| m.contains("Derotating the disc")), "{:?}", r.messages);
         assert!(r.messages.iter().any(|m| m.contains("0.5000 degrees per frame")), "{:?}", r.messages);
         assert!(dir.join("derot.fit").exists());
         // Without a step or a period the command refuses instead of turning nothing.
         let err = e
-            .exec_line("planetarystacker light_ -keep=100 -half-box=12 -ap-step=24 -min-brightness=0 -derot")
+            .exec_line("planetarystacker light_ -engine=warp -keep=100 -half-box=12 -ap-step=24 -min-brightness=0 -derot")
             .expect_err("no step, no derotation");
         assert!(err.to_string().contains("-derot-step"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);

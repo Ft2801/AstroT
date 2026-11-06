@@ -660,6 +660,67 @@ pub fn remap<T: Sample>(
     });
 }
 
+/// `cv::warpAffine(src, M, size, INTER_LINEAR, BORDER_REPLICATE)` of `CV_32F` samples with `cn`
+/// interleaved channels: the matrix is inverted, the coordinates run in fixed point with 10
+/// fraction bits and the weights come from the table of `1/32` of a sample.
+pub fn warp_affine_linear_replicate(src: &[f32], w: usize, h: usize, cn: usize, m: &[f64; 6], dst: &mut [f32]) {
+    let d = m[0] * m[4] - m[1] * m[3];
+    let d = if d != 0.0 { 1.0 / d } else { 0.0 };
+    let (a11, a22) = (m[4] * d, m[0] * d);
+    let (a12, a21) = (-m[1] * d, -m[3] * d);
+    let b1 = -a11 * m[2] - a12 * m[5];
+    let b2 = -a21 * m[2] - a22 * m[5];
+    const AB_SCALE: f64 = 1024.0;
+    const ROUND_DELTA: i32 = 16;
+    let adelta: Vec<i32> = (0..w).map(|x| cv_round(a11 * x as f64 * AB_SCALE)).collect();
+    let bdelta: Vec<i32> = (0..w).map(|x| cv_round(a21 * x as f64 * AB_SCALE)).collect();
+    let s = Src { data: src, w: w as i32, h: h as i32, cn };
+    for (y, row) in dst.chunks_exact_mut(w * cn).enumerate() {
+        let x0 = cv_round((a12 * y as f64 + b1) * AB_SCALE) + ROUND_DELTA;
+        let y0 = cv_round((a22 * y as f64 + b2) * AB_SCALE) + ROUND_DELTA;
+        for x in 0..w {
+            let xx = (x0 + adelta[x]) >> 5;
+            let yy = (y0 + bdelta[x]) >> 5;
+            let alpha = ((yy & (INTER_TAB_SIZE - 1)) * INTER_TAB_SIZE + (xx & (INTER_TAB_SIZE - 1))) as usize;
+            let px = &mut row[x * cn..(x + 1) * cn];
+            sample_pixel(
+                &s,
+                px,
+                (xx >> 5).clamp(-32768, 32767),
+                (yy >> 5).clamp(-32768, 32767),
+                alpha,
+                Interpolation::Linear,
+                Border::Replicate,
+            );
+        }
+    }
+}
+
+/// `cv::remap(src, map_x, map_y, INTER_LINEAR, BORDER_REPLICATE)` of `CV_32F` samples: each
+/// coordinate is multiplied by 32 in single precision and rounded half to even.
+pub fn remap_linear_replicate(src: &[f32], w: usize, h: usize, cn: usize, map_x: &[f32], map_y: &[f32], dst: &mut [f32]) {
+    let s = Src { data: src, w: w as i32, h: h as i32, cn };
+    let tab = INTER_TAB_SIZE as f32;
+    for (y, row) in dst.chunks_exact_mut(w * cn).enumerate() {
+        for x in 0..w {
+            let i = y * w + x;
+            let xx = cv_round(f64::from(map_x[i] * tab));
+            let yy = cv_round(f64::from(map_y[i] * tab));
+            let alpha = ((yy & (INTER_TAB_SIZE - 1)) * INTER_TAB_SIZE + (xx & (INTER_TAB_SIZE - 1))) as usize;
+            let px = &mut row[x * cn..(x + 1) * cn];
+            sample_pixel(
+                &s,
+                px,
+                (xx >> 5).clamp(-32768, 32767),
+                (yy >> 5).clamp(-32768, 32767),
+                alpha,
+                Interpolation::Linear,
+                Border::Replicate,
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

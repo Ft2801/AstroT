@@ -967,9 +967,12 @@ pub(crate) fn draw_wcs_grid_overlay(
 }
 
 /// Paint the same WCS grid and compass directly into an MDI image window.
-pub(crate) fn paint_wcs_grid(painter: &egui::Painter, image_rect: Rect, zoom: f32, geometry: &WcsGridGeometry) {
+pub(crate) fn paint_wcs_grid(painter: &egui::Painter, image_rect: Rect, zoom: f32, geometry: &WcsGridGeometry, flip: bool) {
     let painter = painter.with_clip_rect(image_rect);
-    let screen = |point: (f32, f32)| Pos2::new(image_rect.min.x + point.0 * zoom, image_rect.min.y + point.1 * zoom);
+    let screen = |point: (f32, f32)| {
+        let y = if flip { image_rect.max.y - point.1 * zoom } else { image_rect.min.y + point.1 * zoom };
+        Pos2::new(image_rect.min.x + point.0 * zoom, y)
+    };
     let red = Color32::from_rgb(204, 0, 0);
     let blue = Color32::from_rgb(0, 128, 255);
     for &(a, b) in &geometry.dec_lines {

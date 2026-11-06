@@ -44,11 +44,13 @@ pub struct ConvertOptions {
     pub sort_by_date: bool,
     /// `convertraw`: only the RAW files of the working directory are taken.
     pub raw_only: bool,
+    /// `com.pref.ext`: the extension of the frames written, without the dot.
+    pub ext: String,
 }
 
 impl Default for ConvertOptions {
     fn default() -> Self {
-        Self { dest_root: String::new(), start: 1, out_dir: None, sort_by_date: false, raw_only: false }
+        Self { dest_root: String::new(), start: 1, out_dir: None, sort_by_date: false, raw_only: false, ext: "fit".into() }
     }
 }
 
@@ -166,6 +168,7 @@ struct Plan {
     root_rel: String,
     seq_name: String,
     noext_abs: String,
+    ext: String,
 }
 
 fn plan(cwd: &Path, opts: &ConvertOptions) -> Result<Plan> {
@@ -187,12 +190,18 @@ fn plan(cwd: &Path, opts: &ConvertOptions) -> Result<Plan> {
     let (noext_rel, underscore) = naming(&root_rel);
     let base = Path::new(&noext_rel).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let seq_name = if underscore { format!("{base}_") } else { base };
-    Ok(Plan { out_dir, root_rel: noext_rel.clone(), seq_name, noext_abs: cwd.join(&noext_rel).to_string_lossy().into_owned() })
+    Ok(Plan {
+        out_dir,
+        root_rel: noext_rel.clone(),
+        seq_name,
+        noext_abs: cwd.join(&noext_rel).to_string_lossy().into_owned(),
+        ext: opts.ext.clone(),
+    })
 }
 
 fn out_name(plan: &Plan, index: i32) -> (String, PathBuf) {
     let (noext, underscore) = naming(&plan.root_rel);
-    let rel = format!("{}{}{:05}.fit", noext, if underscore { "_" } else { "" }, index);
+    let rel = format!("{}{}{:05}.{}", noext, if underscore { "_" } else { "" }, index, plan.ext);
     let name = Path::new(&rel).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     (rel, plan.out_dir.join(name))
 }
@@ -281,6 +290,7 @@ pub fn link(cwd: &Path, opts: &ConvertOptions) -> Result<ConvertReport> {
     }
     let t_start = std::time::Instant::now();
     let mut messages = Vec::new();
+    note_symlinks(&mut messages);
     if opts.sort_by_date {
         messages.push("Sorting FITS files using DATE-OBS".to_string());
         let dated: Option<Vec<(String, PathBuf)>> = files.iter().map(|f| date_obs(f).map(|d| (d, f.clone()))).collect();
@@ -355,6 +365,34 @@ fn succeeded(n: usize) -> String {
 
 /// Symbolic link (copy when links are impossible) from `dest` to `src`; returns the absolute
 /// source path.
+/// `test_if_symlink_is_ok`: symbolic links ask for the Developer Mode on Windows.
+#[cfg(windows)]
+fn symlinks_allowed() -> bool {
+    use std::os::windows::process::CommandExt;
+    static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    *ALLOWED.get_or_init(|| {
+        std::process::Command::new("reg")
+            .args(["query", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock", "/v", "AllowDevelopmentWithoutDevLicense"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("0x1"))
+    })
+}
+
+#[cfg(not(windows))]
+fn symlinks_allowed() -> bool {
+    true
+}
+
+/// `convert_thread_worker`: the log says when the frames will be copied instead of linked.
+fn note_symlinks(messages: &mut Vec<String>) {
+    if !symlinks_allowed() {
+        messages
+            .push("You should enable the Developer Mode in order to create symbolic links instead of simply copying files.".to_string());
+    }
+}
+
 fn link_file(src: &Path, dest: &Path) -> Result<PathBuf> {
     let src_abs = std::fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
     // `convert basename` on a working directory whose frames already carry the output name:
@@ -369,7 +407,9 @@ fn link_file(src: &Path, dest: &Path) -> Result<PathBuf> {
     }
     #[cfg(unix)]
     let linked = std::os::unix::fs::symlink(&src_abs, dest).is_ok();
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let linked = symlinks_allowed() && std::os::windows::fs::symlink_file(&src_abs, dest).is_ok();
+    #[cfg(not(any(unix, windows)))]
     let linked = false;
     if !linked {
         std::fs::copy(&src_abs, dest).map_err(|e| Error::io(dest, e))?;
@@ -430,7 +470,13 @@ fn fitseq_plan(cwd: &Path, opts: &ConvertOptions) -> Result<Plan> {
         _ => root_rel.clone(),
     };
     let seq_name = Path::new(&noext_rel).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(Plan { out_dir, root_rel: noext_rel.clone(), seq_name, noext_abs: cwd.join(&noext_rel).to_string_lossy().into_owned() })
+    Ok(Plan {
+        out_dir,
+        root_rel: noext_rel.clone(),
+        seq_name,
+        noext_abs: cwd.join(&noext_rel).to_string_lossy().into_owned(),
+        ext: opts.ext.clone(),
+    })
 }
 
 fn convert_sample_format(img: &Image) -> SampleFormat {
@@ -693,7 +739,9 @@ fn run_raw(
     let mut report = Vec::new();
     let mut first_out = None;
     let t_start = std::time::Instant::now();
-    let mut messages = vec![format!("Convert: processing {} file{}...", files.len(), if files.len() == 1 { "" } else { "s" })];
+    let mut messages = Vec::new();
+    note_symlinks(&mut messages);
+    messages.push(format!("Convert: processing {} file{}...", files.len(), if files.len() == 1 { "" } else { "s" }));
     let dests: Vec<(String, PathBuf)> = files.iter().enumerate().map(|(k, _)| out_name(&plan, opts.start + k as i32)).collect();
     let staged = stage_colliding_inputs(files, &dests.iter().map(|(_, d)| d.clone()).collect::<Vec<_>>())?;
     // Every file is decoded and saved by its own worker, as the conversion of the reference runs

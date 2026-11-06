@@ -85,6 +85,7 @@ pub fn style(ui: &mut Ui) {
 
 /// A `QLabel`.
 pub fn label(ui: &mut Ui, text: &str) -> Response {
+    let text = crate::l10n::t(text);
     ui.add(egui::Label::new(egui::RichText::new(text).color(Color32::WHITE)).wrap_mode(egui::TextWrapMode::Extend))
 }
 
@@ -196,6 +197,7 @@ pub fn slider(ui: &mut Ui, value: &mut f64, min: f64, max: f64) -> Response {
 
 /// A `QCheckBox`: a rounded box, filled in orange with a white tick when checked.
 pub fn check(ui: &mut Ui, value: &mut bool, text: &str) -> Response {
+    let text = crate::l10n::t(text);
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, Color32::WHITE);
     let box_side = 16.0;
@@ -238,6 +240,7 @@ pub fn check(ui: &mut Ui, value: &mut bool, text: &str) -> Response {
 /// A `QPushButton`. Every push button of the dialogs has the same dark face, the default one
 /// (`setDefault(true)`) included.
 pub fn button(ui: &mut Ui, text: &str, _default: bool) -> Response {
+    let text = crate::l10n::t(text);
     ui.add(
         egui::Button::new(egui::RichText::new(text).color(Color32::WHITE))
             .min_size(Vec2::new(75.0, ROW_H))
@@ -253,11 +256,11 @@ pub fn combo(
     options: &[(String, String)],
     width: f32,
 ) -> bool {
-    let shown = options.iter().find(|(v, _)| v == current).map(|(_, l)| l.clone()).unwrap_or_else(|| current.clone());
+    let shown = options.iter().find(|(v, _)| v == current).map(|(_, l)| crate::l10n::t(l).to_string()).unwrap_or_else(|| current.clone());
     let mut changed = false;
     egui::ComboBox::from_id_salt(id).width(width).selected_text(shown).show_ui(ui, |ui| {
         for (v, l) in options {
-            if ui.selectable_label(v == current, l).clicked() && v != current {
+            if ui.selectable_label(v == current, crate::l10n::t(l)).clicked() && v != current {
                 *current = v.clone();
                 changed = true;
             }
@@ -269,6 +272,7 @@ pub fn combo(
 /// A `QGroupBox`: the title over the top line of a 1 px frame, the content inside with the
 /// layout margins.
 pub fn group<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let title = crate::l10n::t(title);
     let font = FontId::proportional(13.0);
     let title_h = if title.is_empty() { 0.0 } else { 8.0 };
     ui.add_space(title_h);

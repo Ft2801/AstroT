@@ -1994,7 +1994,7 @@ fn draw_widget_node(
                 .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
                 .unwrap_or_default();
             if items.is_empty() {
-                ui.label("(no items)");
+                ui.label(crate::l10n::t("(no items)"));
             } else {
                 let cur_i = values.get(&wid).copied().unwrap_or_else(|| getn("selectedIndex", w, 0.0)).clamp(0.0, (items.len() - 1) as f64)
                     as usize;

@@ -154,7 +154,8 @@ pub const PALETTE: Tokens = Tokens {
     tab_checked: rgb(180, 84, 0),
     tab_hover: rgb(40, 40, 40),
     tab_text: rgb(0xcc, 0xcc, 0xcc),
-    panel_bg: Color32::from_rgba_premultiplied(0, 0, 0, 128),
+    // TStar's `rgba(0, 0, 0, 128)` cascades to the three nested widgets that paint it.
+    panel_bg: Color32::from_black_alpha(224),
     panel_header_bg: rgb(0x20, 0x20, 0x20),
     panel_header_text: rgb(0xaa, 0xaa, 0xaa),
     alt_row: Color32::from_black_alpha(18),
@@ -251,4 +252,14 @@ pub fn apply(ctx: &egui::Context) {
         style.spacing.scroll.bar_width = 10.0;
         style.interaction.tooltip_delay = 0.4;
     });
+}
+
+/// The texture coordinates of an image shown as the engine shows it: row 0 of a FITS image at the
+/// bottom, row 0 of a top-down raster (`display_top_down`) at the top.
+pub(crate) fn image_uv(top_down: bool) -> egui::Rect {
+    if top_down {
+        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0))
+    } else {
+        egui::Rect::from_min_max(egui::Pos2::new(0.0, 1.0), egui::Pos2::new(1.0, 0.0))
+    }
 }

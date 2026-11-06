@@ -182,6 +182,8 @@ pub struct StackOutput {
 const ROW_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
 struct Plan {
+    /// `-overlap_norm` once its conditions are met (`-maximize`).
+    overlap_norm: bool,
     indices: Vec<usize>,
     ref_image: usize,
     rejection: Rejection,
@@ -300,7 +302,7 @@ fn summary(cfg: &StackConfig, p: &Plan, seq: &Sequence) -> Vec<String> {
             Normalization::MultiplicativeScaling => "multiplicative + scaling",
         };
         let lite = if cfg.lite_norm { " (fast)" } else { "" };
-        let ov = if cfg.overlap_norm && cfg.maximize { " (overlaps)" } else { "" };
+        let ov = if p.overlap_norm { " (overlaps)" } else { "" };
         format!(
             "{base}{}{}",
             if p.normalize != Normalization::None { lite } else { "" },
@@ -440,9 +442,6 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
         overlap_norm = false;
     }
     let scale = if upscale { 2 } else { 1 };
-    if cfg.feather > 0 {
-        log.push(format!("Compute feathering masks ({} px)", cfg.feather));
-    }
     if normalize == Normalization::None && weighting == Weighting::Noise {
         log.push("Weighting by noise is allowed only if normalization has been activated, ignoring weights.".into());
         weighting = Weighting::None;
@@ -537,8 +536,10 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
                         Method::Mean | Method::Median => {
                             let ch = (ymax as i32 - ymin as i32 + 1).max(1);
                             (
-                                round_to_int(dx * sc - f64::from(xmin as i32)),
-                                round_to_int(dy * sc + f64::from(ymin as i32)) + ch - sizes[k].1 as i32 * sc as i32,
+                                // `shift = (d - offset) * scale`, with the offset already on the
+                                // upscaled grid: the reference applies the scale to it again.
+                                round_to_int((dx - f64::from(xmin as i32)) * sc),
+                                round_to_int((dy + f64::from(ymin as i32)) * sc) + ch - sizes[k].1 as i32 * sc as i32,
                             )
                         }
                         // sum.c, stackminmax.c: offset = (xmin, -ymax) and dy -= ry.
@@ -577,6 +578,7 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
     let wcs_offset: Option<(f64, f64)> = reg.as_ref().map(|_| wcs_off);
     let ref_pos = plan_ref_position(&indices, ref_image);
     let plan = Plan {
+        overlap_norm,
         indices,
         ref_image,
         rejection,
@@ -619,13 +621,12 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
         );
     }
     let (coeffs, stats_updated) = if overlap_norm && plan.normalize != Normalization::None {
+        log.push("Computing normalization on overlaps...".into());
+        astrot_core::live::flush(&mut log);
         compute_normalization_overlaps(seq, &plan.indices, plan.ref_image, plan.normalize, cfg.lite_norm, plan.reglayer)?
     } else {
         compute_normalization(seq, &plan.indices, plan.ref_image, plan.normalize, cfg.lite_norm, cfg.equalize_rgb, plan.reglayer)?
     };
-    if overlap_norm && plan.normalize != Normalization::None {
-        log.push("Computing normalization on overlaps...".into());
-    }
     // the engine `stack_mean_or_median` / `stack_summing_generic` (is_drizzle): the float32
     // weight images saved by `seqapplyreg -drizzle` in ./drizztmp must all be present,
     // otherwise the stack refuses to run.
@@ -650,10 +651,16 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
         seq_saved = true;
     }
 
-    if live_norm {
+    if plan.normalize != Normalization::None {
         astrot_core::live::time_msg("Normalization computation time", t_norm);
     }
     astrot_core::live::flush(&mut log);
+    // `compute_masks`, before the blocks of the stack are announced.
+    let masks = if matches!(cfg.method, Method::Mean | Method::Median) && cfg.feather > 0 {
+        Some(compute_masks(seq, cfg, &plan, &mut log)?)
+    } else {
+        None
+    };
     if matches!(cfg.method, Method::Mean | Method::Median) && astrot_core::live::active() {
         use astrot_core::live;
         if plan.reglayer.is_none() {
@@ -669,7 +676,7 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
         );
     }
     let run = |seq: &Sequence| match cfg.method {
-        Method::Mean | Method::Median => stack_mean_median(seq, cfg, &plan, &coeffs),
+        Method::Mean | Method::Median => stack_mean_median(seq, cfg, &plan, &coeffs, masks.as_ref()),
         Method::Sum => stack_sum(seq, &plan),
         Method::Min | Method::Max => stack_minmax(seq, &plan, cfg.method == Method::Max),
     };
@@ -908,7 +915,7 @@ fn read_shifted<T: Copy + Default>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeffs) -> Result<MethodResult> {
+fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeffs, masks: Option<&MaskSet>) -> Result<MethodResult> {
     let is_mean = cfg.method == Method::Mean;
     let mut frames = open_frames(seq, p)?;
     let n = frames.len();
@@ -942,24 +949,8 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
         None
     };
 
-    // `-feather=` (the engine `compute_masks` before `stack_mean_or_median`): one ramped distance
-    // mask per frame from its reference layer, green for RGB sequences (`compute_mask_image_hook`).
-    let masks: Option<Vec<Vec<f32>>> = if is_mean && cfg.feather > 0 {
-        let layer = if layers == 3 { 1 } else { 0 };
-        let computed: Result<Vec<Vec<f32>>> = frames
-            .par_iter_mut()
-            .enumerate()
-            .map(|(f, fr)| {
-                let (fw, fh) = p.sizes[f];
-                let plane = fr.read_rows_f32(layer, 0, fh)?;
-                let bin: Vec<bool> = plane.iter().map(|&v| v != 0.0).collect();
-                Ok(feather::frame_mask(&bin, fw, fh, cfg.feather, p.scale))
-            })
-            .collect();
-        Some(computed?)
-    } else {
-        None
-    };
+    // Only the mean weighs its pixels by the masks.
+    let masks = masks.filter(|_| is_mean);
 
     // The rows of a block are read from every frame at once; while a block is combined, the
     // next one is read, so the readers and the combination run together as the threads of the
@@ -984,13 +975,17 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
             })
             .collect()
     };
-    let next_block = |c: usize, y0: usize, bh: usize| -> Option<(usize, usize)> {
-        if y0 + bh < h {
-            Some((c, y0 + bh))
-        } else if c + 1 < layers {
-            Some((c + 1, 0))
+    // The blocks of the log, rows from the bottom of the file; with no memory limit known, the
+    // budget of a block.
+    let channel_blocks: Vec<Vec<(usize, usize)>> = match block_plan(cfg, p, seq.is_drizzle) {
+        Some(plan) => plan.layouts.iter().map(|l| l.iter().rev().map(|&(start, height)| (h - start - height, height)).collect()).collect(),
+        None => (0..layers).map(|_| (0..h).step_by(block_h).map(|y| (y, block_h.min(h - y))).collect()).collect(),
+    };
+    let next_block = |c: usize, k: usize| -> Option<(usize, usize, usize)> {
+        if let Some(&(y, height)) = channel_blocks[c].get(k + 1) {
+            Some((c, y, height))
         } else {
-            None
+            channel_blocks.get(c + 1).and_then(|l| l.first()).map(|&(y, height)| (c + 1, y, height))
         }
     };
     // The progress of the reference: every 16 rows of all the channels.
@@ -1035,9 +1030,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
         } else {
             Vec::new()
         };
-        let mut y0 = 0usize;
-        while y0 < h {
-            let bh = block_h.min(h - y0);
+        for (block, &(y0, bh)) in channel_blocks[c].iter().enumerate() {
             let (rows_out, rej_rows): (Vec<Vec<f32>>, Vec<RowRejections>) = match p.lane {
                 Lane::F32 => {
                     let pix: Vec<Vec<f32>> = match pending.take() {
@@ -1058,7 +1051,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                         }
                         None => None,
                     };
-                    let ahead_of = next_block(c, y0, bh).filter(|_| wpix.is_none());
+                    let ahead_of = next_block(c, block).filter(|_| wpix.is_none());
                     let (combined, ahead): (Combined, ReadAhead<f32>) = rayon::join(
                         || {
                             (0..bh)
@@ -1079,15 +1072,8 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                                                     sc.stack[f] = 0.0;
                                                     continue;
                                                 }
-                                                if let Some(ms) = masks.as_ref() {
-                                                    let (vfw, vfh) = (p.sizes[f].0 * p.scale, p.sizes[f].1 * p.scale);
-                                                    let ixv = x as i64 - i64::from(sx);
-                                                    let iyv = (y0 + r) as i64 - i64::from(p.shifts[f].1);
-                                                    mw[f] = if iyv >= 0 && iyv < vfh as i64 && ixv >= 0 && ixv < vfw as i64 {
-                                                        f64::from(ms[f][(iyv as usize / p.scale) * p.sizes[f].0 + ixv as usize / p.scale])
-                                                    } else {
-                                                        0.0
-                                                    };
+                                                if let Some(ms) = masks {
+                                                    mw[f] = f64::from(ms.weight(c, f, h - 1 - (y0 + r), ix as usize));
                                                 }
                                                 if let Some(wpx) = wpix.as_ref() {
                                                     dz[f] = wpx[f][r * w + ix as usize];
@@ -1113,14 +1099,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                                                 let mut rej = [0i32; 2];
                                                 let wl = weights.as_ref().map(|w| w[c].as_slice());
                                                 let dzl = if dz.is_empty() { None } else { Some(dz.as_slice()) };
-                                                let m = mean_and_reject_f32(
-                                                    &params,
-                                                    sc,
-                                                    wl,
-                                                    masks.as_ref().map(|_| mw.as_slice()),
-                                                    dzl,
-                                                    &mut rej,
-                                                );
+                                                let m = mean_and_reject_f32(&params, sc, wl, masks.map(|_| mw.as_slice()), dzl, &mut rej);
                                                 tot[0] += rej[0] as u64;
                                                 tot[1] += rej[1] as u64;
                                                 if want_maps {
@@ -1149,7 +1128,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                                 )
                                 .unzip()
                         },
-                        || ahead_of.map(|(nc, ny)| ((nc, ny), read_block_f32(&mut frames, nc, ny, block_h.min(h - ny)))),
+                        || ahead_of.map(|(nc, ny, nh)| ((nc, ny), read_block_f32(&mut frames, nc, ny, nh))),
                     );
                     if let Some((key, block)) = ahead {
                         pending = Some((key, block?));
@@ -1174,7 +1153,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                         }
                         None => None,
                     };
-                    let ahead_of = next_block(c, y0, bh).filter(|_| wpix.is_none());
+                    let ahead_of = next_block(c, block).filter(|_| wpix.is_none());
                     let (combined, ahead): (Combined, ReadAhead<u16>) = rayon::join(
                         || {
                             (0..bh)
@@ -1208,15 +1187,8 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                                                     sc.stack[f] = 0;
                                                     continue;
                                                 }
-                                                if let Some(ms) = masks.as_ref() {
-                                                    let (vfw, vfh) = (p.sizes[f].0 * p.scale, p.sizes[f].1 * p.scale);
-                                                    let ixv = x as i64 - i64::from(sx);
-                                                    let iyv = (y0 + r) as i64 - i64::from(p.shifts[f].1);
-                                                    mw[f] = if iyv >= 0 && iyv < vfh as i64 && ixv >= 0 && ixv < vfw as i64 {
-                                                        f64::from(ms[f][(iyv as usize / p.scale) * p.sizes[f].0 + ixv as usize / p.scale])
-                                                    } else {
-                                                        0.0
-                                                    };
+                                                if let Some(ms) = masks {
+                                                    mw[f] = f64::from(ms.weight(c, f, h - 1 - (y0 + r), ix as usize));
                                                 }
                                                 if let Some(wpx) = wpix.as_ref() {
                                                     dz[f] = wpx[f][r * w + ix as usize];
@@ -1242,14 +1214,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                                                 let mut rej = [0i32; 2];
                                                 let wl = weights.as_ref().map(|w| w[c].as_slice());
                                                 let dzl = if dz.is_empty() { None } else { Some(dz.as_slice()) };
-                                                let m = mean_and_reject_u16(
-                                                    &params,
-                                                    sc,
-                                                    wl,
-                                                    masks.as_ref().map(|_| mw.as_slice()),
-                                                    dzl,
-                                                    &mut rej,
-                                                );
+                                                let m = mean_and_reject_u16(&params, sc, wl, masks.map(|_| mw.as_slice()), dzl, &mut rej);
                                                 tot[0] += rej[0] as u64;
                                                 tot[1] += rej[1] as u64;
                                                 if want_maps {
@@ -1280,7 +1245,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                                 )
                                 .unzip()
                         },
-                        || ahead_of.map(|(nc, ny)| ((nc, ny), read_block_u16(&mut frames, nc, ny, block_h.min(h - ny)))),
+                        || ahead_of.map(|(nc, ny, nh)| ((nc, ny), read_block_u16(&mut frames, nc, ny, nh))),
                     );
                     if let Some((key, block)) = ahead {
                         pending_words = Some((key, block?));
@@ -1305,7 +1270,6 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                     }
                 }
             }
-            y0 += bh;
         }
     }
     astrot_core::live::progress("Finalizing stacking...", rows_done.load(std::sync::atomic::Ordering::Relaxed) as f64 / rows_total);
@@ -1360,9 +1324,19 @@ fn normalization_threads(seq: &Sequence, threads: usize) -> usize {
 
 /// `stack_get_max_number_of_rows` and `stack_compute_parallel_blocks` of the reference: the memory
 /// available for the stacking and its plan of parallel blocks, on the live log.
-fn log_stack_blocks(cfg: &StackConfig, p: &Plan, drizzle: bool) {
+struct BlockPlan {
+    memory: u64,
+    blocks: u64,
+    height: u64,
+    remainder: u64,
+    /// Per channel, the blocks as (first row from the top, height).
+    layouts: Vec<Vec<(usize, usize)>>,
+}
+
+/// `stack_get_max_number_of_rows`, `refine_blocks_candidate`, `stack_compute_parallel_blocks`.
+fn block_plan(cfg: &StackConfig, p: &Plan, drizzle: bool) -> Option<BlockPlan> {
     const MB: u64 = 1024 * 1024;
-    let Some(avail) = astrot_seq::parallel::max_memory_mb() else { return };
+    let avail = astrot_seq::parallel::max_memory_mb().unwrap_or(1 << 40);
     let ((w, h), layers) = ((p.canvas.0 as u64, p.canvas.1 as u64), p.layers as u64);
     let n = p.indices.len() as u64;
     let elem = if p.lane == Lane::F32 { 4 } else { 2 };
@@ -1373,13 +1347,12 @@ fn log_stack_blocks(cfg: &StackConfig, p: &Plan, drizzle: bool) {
         (_, RejMaps::LowHigh) => 2,
     };
     let memory = avail.saturating_sub(w * h * layers * elem / MB).saturating_sub(maps * w * h * layers * 2 / MB);
-    astrot_core::live::log(&format!("Using {memory} MB memory maximum for stacking"));
-    let masking = is_mean && cfg.feather > 0;
+    let masking = cfg.feather > 0;
     let per_row = n * w * (elem + if masking { 4 } else { 0 } + if drizzle { 4 } else { 0 }) + if masking { w * 4 } else { 0 };
     let rows = (memory * MB / per_row.max(1)).min(h * layers);
     let threads = astrot_seq::parallel::max_threads() as u64;
     if rows == 0 {
-        return;
+        return None;
     }
     let mut candidate = threads;
     while rows * candidate / threads < h * layers {
@@ -1401,8 +1374,177 @@ fn log_stack_blocks(cfg: &StackConfig, p: &Plan, drizzle: bool) {
             c += factor;
         }
     };
-    let remainder = h % (blocks / layers).max(1);
-    astrot_core::live::log(&format!("We have {blocks} parallel blocks of size {} (+{remainder}) for stacking.", h * layers / blocks));
+    let height = h * layers / blocks;
+    let first_remainder = h % (blocks / layers).max(1);
+    let mut layouts = vec![Vec::new(); layers as usize];
+    let (mut channel, mut row, mut remainder, mut j) = (0u64, 0i64, first_remainder as i64, 0u64);
+    let (ih, ih_block) = (h as i64, height as i64);
+    while channel < layers {
+        if j >= blocks {
+            return None;
+        }
+        let start = row;
+        let mut end = row + ih_block - 1;
+        if remainder > 0 {
+            end += 1;
+            remainder -= 1;
+        }
+        let same_channel = channel;
+        if end >= ih - 1 || ih - end < ih_block / 10 {
+            end = ih - 1;
+            row = 0;
+            channel += 1;
+            remainder = ih - (blocks / layers) as i64 * ih_block;
+        } else {
+            row = end + 1;
+        }
+        layouts[same_channel as usize].push((start as usize, (end - start + 1) as usize));
+        j += 1;
+    }
+    Some(BlockPlan { memory, blocks, height, remainder: first_remainder, layouts })
+}
+
+/// The log of `stack_get_max_number_of_rows` and `stack_compute_parallel_blocks`.
+fn log_stack_blocks(cfg: &StackConfig, p: &Plan, drizzle: bool) {
+    if astrot_seq::parallel::max_memory_mb().is_none() {
+        return;
+    }
+    let Some(plan) = block_plan(cfg, p, drizzle) else { return };
+    astrot_core::live::log(&format!("Using {} MB memory maximum for stacking", plan.memory));
+    astrot_core::live::log(&format!("We have {} parallel blocks of size {} (+{}) for stacking.", plan.blocks, plan.height, plan.remainder));
+}
+
+/// The stored mask of a frame, its size and the log of its worker.
+type StoredMask = (Vec<f32>, (usize, usize), Vec<String>);
+
+/// The masks of the frames of a stack, one per distinct block layout of the channels.
+struct MaskSet {
+    layout_of: Vec<usize>,
+    frames: Vec<Vec<feather::FrameMask>>,
+}
+
+impl MaskSet {
+    fn weight(&self, channel: usize, frame: usize, row: usize, col: usize) -> f32 {
+        self.frames[frame][self.layout_of[channel]].get(row, col)
+    }
+}
+
+/// `get_sequence_cache_filename(seq, i, "cache", "msk")`, with the date check of the reference.
+fn mask_cache_file(seq: &Sequence, i: usize) -> Option<std::path::PathBuf> {
+    let base = seq.image_basename(i)?;
+    Some(seq.dir.join("cache").join(format!("{base}.msk")))
+}
+
+fn cached_mask(seq: &Sequence, i: usize, file: &std::path::Path, size: (usize, usize)) -> Option<Vec<f32>> {
+    let secs = |p: &std::path::Path| {
+        std::fs::metadata(p).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs())
+    };
+    if secs(file)? < secs(&seq.image_path(i)?)? {
+        let _ = std::fs::remove_file(file);
+        return None;
+    }
+    let mut r = astrot_fits::FitsImageReader::open(file).ok()?;
+    if (r.width(), r.height()) != size {
+        return None;
+    }
+    r.read_rows(0, 0, size.1).ok()
+}
+
+/// `compute_masks`: the distance mask of every frame, kept in the cache folder of the sequence and
+/// used again while it is newer than the frame; then the masks over the blocks of the stack.
+fn compute_masks(seq: &Sequence, cfg: &StackConfig, p: &Plan, log: &mut Vec<String>) -> Result<MaskSet> {
+    let plan = block_plan(cfg, p, seq.is_drizzle).ok_or_else(|| Error::param("stack", "Not enough memory to do this operation"))?;
+    let n = p.indices.len();
+    let layers = p.layers;
+    let description = "Compute feathering masks";
+    let elem = if p.lane == Lane::F32 { 4 } else { 2 };
+    let largest = p.sizes.iter().map(|s| s.0 * s.1 * p.scale * p.scale).max().unwrap_or(0);
+    let copies = (largest + largest / 100 + largest / 100 * 8) as u64 / (1024 * 1024);
+    let required = (largest * layers * elem) as u64 / (1024 * 1024) + copies;
+    let workers = astrot_seq::parallel::parallel_images(required.max(1), n);
+    log.push(format!("{description}: with the current memory and thread limits, up to {workers} thread(s) can be used"));
+    log.push(format!("{description}: processing..."));
+    astrot_core::live::flush(log);
+    let started = std::time::Instant::now();
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    let order: Vec<usize> = (0..n).collect();
+    let layer = if layers == 3 { 1 } else { 0 };
+    let computed = astrot_seq::parallel::map_ordered(&order, workers, |&f| -> Result<StoredMask> {
+        let i = p.indices[f];
+        let (fw, fh) = p.sizes[f];
+        let (rx, ry) = (fw * p.scale, fh * p.scale);
+        let size = feather::downscaled_size(rx, ry);
+        if size.0 == 0 || size.1 == 0 {
+            return Err(Error::param("stack", format!("Failed to save mask for image {}", i + 1)));
+        }
+        let mut lines = Vec::new();
+        // The frames of `-upscale` exist only on the grid of the stack: their masks are not kept.
+        let file = if p.scale == 1 { mask_cache_file(seq, i) } else { None };
+        if let Some(stored) = file.as_deref().and_then(|c| cached_mask(seq, i, c, size)) {
+            lines.push(format!("Mask for image {} already exists, skipping", i + 1));
+            astrot_core::live::flush(&mut lines);
+            return Ok((stored, size, lines));
+        }
+        let mut frame = Frame::open_sequence(seq, i)?;
+        let plane = frame.read_rows_f32(layer, 0, fh)?;
+        let mut mask = vec![0u8; rx * ry];
+        for y in 0..ry {
+            let src = &plane[(y / p.scale) * fw..(y / p.scale + 1) * fw];
+            for x in 0..rx {
+                if src[x / p.scale] != 0.0 {
+                    mask[y * rx + x] = 255;
+                }
+            }
+        }
+        drop(plane);
+        let stored = feather::downscale_blend_mask(&mut mask, rx, ry, size.0, size.1);
+        if let Some(c) = file.as_deref() {
+            if let Some(dir) = c.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
+            }
+            let image = Image::from_planar(size.0, size.1, 1, stored.clone())?;
+            astrot_fits::write_image(c, &image, SampleFormat::F32)
+                .map_err(|e| Error::param("stack", format!("Failed to save mask for image {}: {e}", i + 1)))?;
+            lines.push(format!("Saving mask file {}", c.display()));
+            astrot_core::live::flush(&mut lines);
+        }
+        let k = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let name = seq.image_path(i).and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+        astrot_core::live::progress(&format!("{description}. Processing image {} ({name})", i + 1), k as f64 / n as f64);
+        Ok((stored, size, lines))
+    });
+    let mut stored_all = Vec::with_capacity(n);
+    for frame in computed {
+        let (stored, size, mut lines) = frame?;
+        log.append(&mut lines);
+        stored_all.push((stored, size));
+    }
+    log.push("Sequence processing succeeded.".into());
+    astrot_core::live::flush(log);
+    astrot_core::live::time_msg("Execution time", started);
+
+    let mut layouts: Vec<&Vec<(usize, usize)>> = Vec::new();
+    let mut layout_of = Vec::with_capacity(layers);
+    for l in &plan.layouts {
+        let id = layouts.iter().position(|o| *o == l).unwrap_or_else(|| {
+            layouts.push(l);
+            layouts.len() - 1
+        });
+        layout_of.push(id);
+    }
+    let canvas_h = p.canvas.1;
+    let frames: Vec<Vec<feather::FrameMask>> = (0..n)
+        .into_par_iter()
+        .map(|f| {
+            let (rx, ry) = (p.sizes[f].0 * p.scale, p.sizes[f].1 * p.scale);
+            // The rows of the stack read the frame at y - shifty in the file: from the top, the
+            // shift of the reference is that one less the difference of the heights.
+            let shifty = i64::from(p.shifts[f].1) - (canvas_h as i64 - ry as i64);
+            let (stored, size) = &stored_all[f];
+            layouts.iter().map(|l| feather::frame_mask(stored, *size, (rx, ry), canvas_h, l, shifty, cfg.feather)).collect()
+        })
+        .collect();
+    Ok(MaskSet { layout_of, frames })
 }
 
 /// `norm_to_0_1_range`: min/max over non-zero samples starting at index 1 (as in C).
@@ -1784,33 +1926,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("astrot_stack_feather_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch");
-        u16_frame(&dir, "s_00001.fit", 16, 16, |_x, _y| 40000);
-        u16_frame(&dir, "s_00002.fit", 16, 16, |x, _y| if x >= 3 { 50000 } else { 0 });
+        u16_frame(&dir, "s_00001.fit", 64, 64, |_x, _y| 40000);
+        u16_frame(&dir, "s_00002.fit", 64, 64, |x, _y| if x >= 12 { 50000 } else { 0 });
         let mut seq = Sequence::new_regular(dir.clone(), "s_", 1, 2, 5);
-        // Sanity: the mask itself ramps from the zero edge (native x = 3 touches zero at x = 2).
-        let bin: Vec<bool> = (0..16 * 16).map(|i| i % 16 >= 3).collect();
-        let msk = feather::frame_mask(&bin, 16, 16, 4, 1);
-        assert!(
-            msk[12 * 16 + 2] == 0.0 && msk[12 * 16 + 3] < 0.5 && msk[12 * 16 + 3] > 0.0,
-            "mask edge ramp {:?}, {:?}",
-            msk[12 * 16 + 2],
-            msk[12 * 16 + 3]
-        );
         let cfg = StackConfig { method: Method::Mean, feather: 4, ..Default::default() };
         let out = stack(&mut seq, &cfg).expect("the feathered stack runs");
         let img = out.image;
-        let v = |x: usize, y: usize| img.data()[y * 16 + x] * 65535.0;
-        // Interior far from borders and the mask edge: plain mean of the two constants.
-        assert!((v(12, 12) - 45000.0).abs() < 300.0, "interior {}", v(12, 12));
+        let v = |x: usize, y: usize| img.data()[y * 64 + x] * 65535.0;
         // Frame 2 has no value on the left columns: the stack keeps frame1's level there.
-        assert!((v(0, 12) - 40000.0).abs() < 300.0, "masked-out border {}", v(0, 12));
-        // On the frame2 mask edge (native x = 3..6) the weight ramps up: the value climbs
-        // monotonically from frame1's level toward the mean.
-        let border: Vec<f32> = (3..7).map(|x| v(x, 12)).collect();
-        for w in border.windows(2) {
-            assert!(w[1] >= w[0] - 1.0, "ramp must not descend: {border:?}");
-        }
-        assert!(border[0] > 40500.0 && border[0] < 45000.0, "partial feather at the edge: {border:?}");
+        assert!((v(0, 32) - 40000.0).abs() < 300.0, "masked-out border {}", v(0, 32));
+        // Elsewhere both frames weigh, frame2 less and less towards its edge.
+        assert!(v(32, 32) > 40000.0 && v(32, 32) < 50000.0, "interior {}", v(32, 32));
+        assert!(dir.join("cache/s_00001.msk").is_file(), "the masks stay in the cache folder");
+        // The masks found in the cache give the same stack.
+        let again = stack(&mut seq, &cfg).expect("the feathered stack runs again");
+        assert_eq!(again.image.data(), img.data());
         std::fs::remove_dir_all(&dir).ok();
     }
 

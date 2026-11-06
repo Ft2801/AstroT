@@ -499,6 +499,7 @@ fn exec_grey_flat(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     // `round_to_WORD(w / coeff)` for the red and blue cells.
     let data = if ushort { img.data().iter().map(|&v| f32::from(robust::word_of(v))).collect() } else { img.data().to_vec() };
     let mut m = astrot_calib::Master {
+        words: false,
         data,
         width: w,
         height: h,

@@ -663,15 +663,18 @@ fn parse_setext(args: &[String]) -> Result<Value> {
 
 fn exec_setext(e: &mut Engine, p: &Value) -> Result<Outcome> {
     e.fits_ext = p.get("ext").and_then(Value::as_str).unwrap_or("fit").to_string();
+    e.save_preferences();
     Ok(Outcome::default())
 }
 
 fn exec_set16(e: &mut Engine, _: &Value) -> Result<Outcome> {
     e.save_format = SampleFormat::U16;
+    e.save_preferences();
     Ok(Outcome::msg("16-bit per channel in processed images mode is active"))
 }
 fn exec_set32(e: &mut Engine, _: &Value) -> Result<Outcome> {
     e.save_format = SampleFormat::F32;
+    e.save_preferences();
     Ok(Outcome::msg("32-bit per channel in processed images mode is active"))
 }
 

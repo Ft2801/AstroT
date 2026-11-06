@@ -876,7 +876,7 @@ fn header_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     }
     let selected_id = egui::Id::unique(("hdr.selected", f.id));
     let mut selected: Option<usize> = ui.data(|d| d.get_temp(selected_id)).flatten();
-    qt::group(ui, "Add/Update Key", |ui| {
+    qt::group(ui, crate::l10n::t("Add/Update Key"), |ui| {
         qt::row(ui, |ui| {
             let total = ui.available_width() - 60.0 - 3.0 * qt::SPACING;
             f.line_edit(ui, "key", (total * 0.2).max(80.0), "KEYWORD");
@@ -951,7 +951,7 @@ fn header_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 fn color_profile(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     ui.spacing_mut().item_spacing.y = 8.0;
     f.mark("action");
-    qt::group(ui, "Current Image", |ui| {
+    qt::group(ui, crate::l10n::t("Current Image"), |ui| {
         qt::row(ui, |ui| {
             qt::label(ui, "Embedded Profile:");
             let text = match (&ctx.icc_name, ctx.target) {
@@ -962,7 +962,7 @@ fn color_profile(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             ui.label(egui::RichText::new(text).color(egui::Color32::WHITE));
         });
     });
-    qt::group(ui, "Action", |ui| {
+    qt::group(ui, crate::l10n::t("Action"), |ui| {
         let current = f.s("action");
         for (value, text) in [
             ("assign", "Assign Profile (keep pixel values, change interpretation)"),
@@ -973,7 +973,7 @@ fn color_profile(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             }
         }
     });
-    qt::group(ui, "Destination Profile", |ui| {
+    qt::group(ui, crate::l10n::t("Destination Profile"), |ui| {
         let lw = Form::form_width(ui, &["Profile:", "ICC File:", "Rendering intent:"]);
         f.form_combo(ui, lw, "Profile:", "profile");
         let custom = f.s("profile") == "custom";
@@ -1025,14 +1025,14 @@ fn denoise(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     let vst = f.b("vst");
     let da3d = f.b("da3d");
     let sos = f.f("sos");
-    qt::group(ui, "NL-Bayes", |ui| {
+    qt::group(ui, crate::l10n::t("NL-Bayes"), |ui| {
         f.label_slider_spin(ui, "Modulation:", "modulation");
         ui.add_enabled_ui(!vst, |ui| {
             f.label_spin(ui, "SOS iterations:", "sos");
             f.label_slider_spin(ui, "Rho:", "rho");
         });
     });
-    qt::group(ui, "Options", |ui| {
+    qt::group(ui, crate::l10n::t("Options"), |ui| {
         ui.add_enabled_ui(!da3d && sos <= 1.0, |ui| f.check(ui, "Anscombe transform (VST)", "vst"));
         ui.add_enabled_ui(!vst, |ui| f.check(ui, "DA3D final stage", "da3d"));
         f.check(ui, "Denoise each channel on its own", "indep");
@@ -1086,7 +1086,7 @@ fn deconvolution(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     ui.spacing_mut().item_spacing.y = 8.0;
     let lw = Form::form_width(ui, &["Regularization (alpha):", "Split Bregman iterations:", "PSF Source:"]);
     if tab == 0 {
-        qt::group(ui, "Convolution", |ui| {
+        qt::group(ui, crate::l10n::t("Convolution"), |ui| {
             raw_spin(f, ui, lw, "Radius:", "cv_radius", (0.1, 200.0), 1, 0.1, 5.0);
             raw_spin(f, ui, lw, "Kurtosis (σ):", "cv_kurtosis", (0.1, 10.0), 1, 0.1, 2.0);
             raw_spin(f, ui, lw, "Aspect Ratio:", "cv_aspect", (0.1, 10.0), 1, 0.1, 1.0);
@@ -1103,7 +1103,7 @@ fn deconvolution(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
         return;
     }
     if tab == 2 {
-        qt::group(ui, "Stellar PSF", |ui| {
+        qt::group(ui, crate::l10n::t("Stellar PSF"), |ui| {
             ui.label(
                 egui::RichText::new(
                     "Measures the stars of the image and keeps their mean profile as the PSF of the session. Choose \"PSF of the session\" in the Deconvolution tab to use it.",
@@ -1121,7 +1121,7 @@ fn deconvolution(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
         });
         return;
     }
-    qt::group(ui, "PSF", |ui| {
+    qt::group(ui, crate::l10n::t("PSF"), |ui| {
         f.form_combo(ui, lw, "PSF Source:", "psf_source");
         if f.s("psf_source") != "kernel" {
             f.form_spin(ui, lw, "PSF Radius:", "psf_radius");
@@ -1130,7 +1130,7 @@ fn deconvolution(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
             f.form_spin(ui, lw, "PSF Rotation:", "psf_rotation");
         }
     });
-    qt::group(ui, "Algorithm", |ui| {
+    qt::group(ui, crate::l10n::t("Algorithm"), |ui| {
         f.form_combo(ui, lw, "Algorithm:", "method");
         match f.s("method").as_str() {
             "sb" => {
@@ -1218,7 +1218,7 @@ fn classical_denoise_tab(f: &mut Form, ui: &mut Ui, lw: f32) {
         f.set("dn_lum_only", json!(lum));
     }
     let method = f.values.get("dn_method").and_then(Value::as_str).unwrap_or("tv").to_string();
-    qt::group(ui, "Parameters", |ui| match method.as_str() {
+    qt::group(ui, crate::l10n::t("Parameters"), |ui| match method.as_str() {
         "nlmeans" => {
             raw_spin(f, ui, lw, "h (strength):", "dn_nlm_h", (0.001, 0.3), 3, 0.001, 0.015);
             raw_spin(f, ui, lw, "Patch size:", "dn_nlm_patch", (3.0, 15.0), 0, 2.0, 5.0);
@@ -1309,7 +1309,7 @@ fn deconvolution_multi_frame(f: &mut Form, ui: &mut Ui) {
         .unwrap_or_default();
     let selected_id = egui::Id::unique(("deconv.mf.selected", f.id));
     let mut selected: Option<usize> = ui.data(|d| d.get_temp(selected_id)).flatten();
-    qt::group(ui, "Aligned Frames", |ui| {
+    qt::group(ui, crate::l10n::t("Aligned Frames"), |ui| {
         qt::row(ui, |ui| {
             if qt::button(ui, "Add Frames...", false).clicked() {
                 f.pick = Some("deconv_frames_files");
@@ -1339,7 +1339,7 @@ fn deconvolution_multi_frame(f: &mut Form, ui: &mut Ui) {
         ui.label(egui::RichText::new(format!("{} frames loaded", frames.len())).color(egui::Color32::GRAY));
     });
     ui.data_mut(|d| d.insert_temp(selected_id, selected));
-    qt::group(ui, "Output", |ui| {
+    qt::group(ui, crate::l10n::t("Output"), |ui| {
         qt::row(ui, |ui| {
             qt::label(ui, "Output path:");
             let mut out = f.values.get("mf_out").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -1353,7 +1353,7 @@ fn deconvolution_multi_frame(f: &mut Form, ui: &mut Ui) {
             }
         });
     });
-    qt::group(ui, "Iteration Parameters", |ui| {
+    qt::group(ui, crate::l10n::t("Iteration Parameters"), |ui| {
         let lw = Form::form_width(ui, &["Max Iterations:", "Combination:", "PSF:"]);
         f.form_row(ui, lw, "Max Iterations:", |f, ui| {
             let mut v = f.values.get("mf_iters").and_then(Value::as_f64).unwrap_or(20.0);
@@ -1490,7 +1490,7 @@ fn stat_stretch(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     let h = (ui.available_height() - qt::ROW_H - 2.0 * qt::SPACING).max(80.0);
     egui::ScrollArea::vertical().id_salt(("stat_stretch", f.id)).max_height(h).auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 12.0;
-        qt::group(ui, "Statistical Parameters", |ui| {
+        qt::group(ui, crate::l10n::t("Statistical Parameters"), |ui| {
             ui.spacing_mut().item_spacing.y = qt::SPACING;
             let w = Form::form_width(ui, &["Target Median:", "Black Point Sigma:"]);
             f.form_spin(ui, w, "Target Median:", "target_median");
@@ -1501,7 +1501,7 @@ fn stat_stretch(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
                 f.check(ui, "Normalize", "normalize");
             });
         });
-        qt::group(ui, "Curves & HDR", |ui| {
+        qt::group(ui, crate::l10n::t("Curves & HDR"), |ui| {
             ui.spacing_mut().item_spacing.y = qt::SPACING;
             let w = Form::form_width(ui, &["Curve Strength:"]);
             f.form_row(ui, w, "", |f, ui| f.check(ui, "Apply S-Curve Boost", "apply_curves"));
@@ -1662,7 +1662,7 @@ fn extract_luminance(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     });
     let method = f.f("method") as i64;
     ui.add_enabled_ui(method == 7, |ui| {
-        qt::group(ui, "Custom RGB Weights", |ui| {
+        qt::group(ui, crate::l10n::t("Custom RGB Weights"), |ui| {
             qt::row(ui, |ui| {
                 for (i, label) in ["R:", "G:", "B:"].into_iter().enumerate() {
                     qt::label(ui, label);
@@ -1672,7 +1672,7 @@ fn extract_luminance(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
         });
     });
     ui.add_enabled_ui(method == 6, |ui| {
-        qt::group(ui, "SNR Settings", |ui| {
+        qt::group(ui, crate::l10n::t("SNR Settings"), |ui| {
             let mut auto = f.values.get("noise").is_none_or(Value::is_null);
             if qt::check(ui, &mut auto, "Auto Estimate Noise").changed() {
                 f.set("noise", if auto { Value::Null } else { json!([0.01, 0.01, 0.01]) });
@@ -1717,7 +1717,7 @@ fn recombine_luminance(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 /// label) and the "Interpolation Method" group, then Cancel and Apply.
 fn debayer(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     f.mark("detected");
-    qt::group(ui, "Bayer Pattern", |ui| {
+    qt::group(ui, crate::l10n::t("Bayer Pattern"), |ui| {
         qt::row(ui, |ui| {
             let detected = format!("Detected: {}", ctx.bayer.clone().unwrap_or_else(|| "(none)".into()));
             let tw = Form::form_width(ui, &[&detected]);
@@ -1726,7 +1726,7 @@ fn debayer(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             ui.label(egui::RichText::new(detected).color(egui::Color32::GRAY));
         });
     });
-    qt::group(ui, "Interpolation Method", |ui| {
+    qt::group(ui, crate::l10n::t("Interpolation Method"), |ui| {
         qt::row(ui, |ui| f.combo(ui, "method", None, 140.0));
     });
 }
@@ -1795,7 +1795,7 @@ impl Form<'_> {
 /// the form with "Smoothing/Strength:" (the smoothing of the extraction or the strength of the
 /// denoise) and "AI Model:" (denoise only), then "Use GPU Acceleration"; Cancel and OK.
 fn graxpert(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
-    qt::group(ui, "Operation", |ui| {
+    qt::group(ui, crate::l10n::t("Operation"), |ui| {
         f.radio(ui, "Background Extraction", "denoise", false);
         f.radio(ui, "Denoise", "denoise", true);
     });
@@ -1814,7 +1814,7 @@ fn graxpert(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
 fn cosmic_clarity(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     let mode = f.f("mode") as i64;
     let (sharpen, denoise, superres, satellite) = (mode == 0 || mode == 2, mode == 1 || mode == 2, mode == 3, mode == 4);
-    qt::group(ui, "Parameters", |ui| {
+    qt::group(ui, crate::l10n::t("Parameters"), |ui| {
         let w = Form::form_width(ui, &["Sharpening Mode:", "Denoise Mode:", "Use GPU:", "Mode:", "Scale:"]);
         f.form_combo(ui, w, "Mode:", "mode");
         if !superres {
@@ -1877,7 +1877,7 @@ fn cosmic_clarity(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
 /// TStar `StarNetDialog` (300x200, opened 100 px wider): the "Parameters" group with "Linear
 /// Data (Pre-stretch)", "Generate Star Mask", "Use GPU" and "Stride:"; Close and Run.
 fn starnet(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
-    qt::group(ui, "Parameters", |ui| {
+    qt::group(ui, crate::l10n::t("Parameters"), |ui| {
         f.check(ui, "Linear Data (Pre-stretch)", "linear");
         f.check(ui, "Generate Star Mask", "mask");
         f.check(ui, "Use GPU", "gpu");
@@ -1892,14 +1892,14 @@ fn starnet(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
 /// TStar `RARDialog` (400x300): the "Model" group (path, Browse..., the download of the latest
 /// model) and the "Parameters" grid (Patch Size, Overlap, Provider); the credit, Close and Run.
 fn rar(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
-    qt::group(ui, "Model", |ui| {
+    qt::group(ui, crate::l10n::t("Model"), |ui| {
         f.file_field(ui, "model");
         let w = ui.available_width();
-        if ui.add_sized([w, qt::ROW_H], egui::Button::new("Download Latest Model (GitHub)")).clicked() {
+        if ui.add_sized([w, qt::ROW_H], egui::Button::new(crate::l10n::t("Download Latest Model (GitHub)"))).clicked() {
             f.exec = Some("download_rar");
         }
     });
-    qt::group(ui, "Parameters", |ui| {
+    qt::group(ui, crate::l10n::t("Parameters"), |ui| {
         let w = Form::form_width(ui, &["Patch Size:", "Overlap:", "Provider:"]);
         f.form_row(ui, w, "Patch Size:", |f, ui| {
             let fw = ui.available_width();
@@ -2357,7 +2357,7 @@ fn histogram(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         ui.add_space(10.0);
         ui.label(egui::RichText::new(format!("High: {:.2}%", hi_c * 100.0)).color(egui::Color32::from_rgb(0x88, 0x88, 0xff)));
     });
-    qt::group(ui, "Parameters", |ui| {
+    qt::group(ui, crate::l10n::t("Parameters"), |ui| {
         ui.spacing_mut().item_spacing.y = qt::SPACING;
         let w = Form::form_width(ui, &["Shadows:", "Midtones:", "Highlights:"]);
         for (label, key) in [("Shadows:", "shadows"), ("Midtones:", "midtones"), ("Highlights:", "highlights")] {
@@ -2407,14 +2407,18 @@ fn ghs(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let mut view: HistView = ui.data(|d| d.get_temp(mem_id)).unwrap_or_default();
     qt::row(ui, |ui| {
         qt::label(ui, "Zoom:");
-        if ui.add(egui::Button::new("-").min_size(egui::vec2(24.0, qt::ROW_H))).on_hover_text("Zoom Out").clicked() && view.zoom > 1 {
+        if ui.add(egui::Button::new("-").min_size(egui::vec2(24.0, qt::ROW_H))).on_hover_text(crate::l10n::t("Zoom Out")).clicked()
+            && view.zoom > 1
+        {
             view.zoom -= 1;
         }
         qt::label(ui, &format!("{:.2}x", hist_zoom_scale(view.zoom)));
-        if ui.add(egui::Button::new("+").min_size(egui::vec2(24.0, qt::ROW_H))).on_hover_text("Zoom In").clicked() && view.zoom < 100 {
+        if ui.add(egui::Button::new("+").min_size(egui::vec2(24.0, qt::ROW_H))).on_hover_text(crate::l10n::t("Zoom In")).clicked()
+            && view.zoom < 100
+        {
             view.zoom += 1;
         }
-        if ui.button("1:1").on_hover_text("Reset zoom to 1").clicked() {
+        if ui.button("1:1").on_hover_text(crate::l10n::t("Reset zoom to 1")).clicked() {
             view.zoom = 1;
             view.scroll = 0.0;
         }
@@ -2501,12 +2505,12 @@ fn ghs(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         ui.min_rect()
     });
     f.notes.push(("histstats", r));
-    qt::group(ui, "Stretch Mode", |ui| {
+    qt::group(ui, crate::l10n::t("Stretch Mode"), |ui| {
         let w = ui.available_width();
         qt::row(ui, |ui| f.combo(ui, "stretch", None, w - 8.0));
         qt::row(ui, |ui| f.combo(ui, "colour", None, w - 8.0));
     });
-    qt::group(ui, "Parameters", |ui| {
+    qt::group(ui, crate::l10n::t("Parameters"), |ui| {
         ui.spacing_mut().item_spacing.y = qt::SPACING;
         let w = Form::form_width(
             ui,
@@ -2672,7 +2676,7 @@ fn sssc(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let mut lp: Vec<String> = names(|l| &l.osc_filters);
     lp.extend(names(|l| &l.osc_lpf));
     ui.spacing_mut().item_spacing.y = 8.0;
-    qt::group(ui, "Filters (system response solved from the stars)", |ui| {
+    qt::group(ui, crate::l10n::t("Filters (system response solved from the stars)"), |ui| {
         let lw = Form::form_width(ui, &["LP / Cut Filter 1:", "R Filter:"]);
         spcc_combo(f, ui, lw, "R Filter:", "r_filter", &names(|l| &l.mono_filters[0]), true, "Transmission curve of the red filter.");
         spcc_combo(f, ui, lw, "G Filter:", "g_filter", &names(|l| &l.mono_filters[1]), true, "Transmission curve of the green filter.");
@@ -2680,7 +2684,7 @@ fn sssc(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         spcc_combo(f, ui, lw, "LP / Cut Filter 1:", "lp1", &lp, true, "Optional light pollution or IR/UV cut filter.");
         spcc_combo(f, ui, lw, "LP / Cut Filter 2:", "lp2", &lp, true, "Optional second light pollution or cut filter.");
     });
-    qt::group(ui, "Options", |ui| {
+    qt::group(ui, crate::l10n::t("Options"), |ui| {
         qt::row(ui, |ui| f.check(ui, "BG Neutralize", "neutralize"));
         let lw = Form::form_width(ui, &["Max stars:"]);
         f.form_spin(ui, lw, "Max stars:", "maxstars");
@@ -2733,7 +2737,7 @@ fn spcc_left(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     });
     let lists = ctx.spcc.as_deref();
     let names = |pick: fn(&astrot_engine::SpccLists) -> &Vec<String>| lists.map(|l| pick(l).clone()).unwrap_or_default();
-    qt::group(ui, "Equipment / Filters", |ui| {
+    qt::group(ui, crate::l10n::t("Equipment / Filters"), |ui| {
         let lw = Form::form_width(
             ui,
             &[
@@ -2761,7 +2765,7 @@ fn spcc_left(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         f.form_row(ui, lw, "White Reference (SED):", |f, ui| {
             let w = ui.available_width() - 8.0;
             let r = ui.scope(|ui| qt::combo(ui, (f.id, "white_ref"), &mut cur, &options, w));
-            r.response.on_hover_text("Stellar SED used as the white point reference (e.g., G2V for Sun-like).");
+            r.response.on_hover_text(crate::l10n::t("Stellar SED used as the white point reference (e.g., G2V for Sun-like)."));
             if r.inner {
                 f.set("white_ref", json!(cur));
             }
@@ -2794,7 +2798,7 @@ fn spcc_left(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         f.form_row(ui, lw, "Sensor (QE curve):", |f, ui| {
             let w = ui.available_width() - 8.0;
             let r = ui.scope(|ui| qt::combo(ui, (f.id, "sensor"), &mut cur, &sensors, w));
-            r.response.on_hover_text("Quantum Efficiency curve of the camera sensor. Applies to all channels.");
+            r.response.on_hover_text(crate::l10n::t("Quantum Efficiency curve of the camera sensor. Applies to all channels."));
             if r.inner {
                 // The engine takes the mono filters with a mono sensor, the OSC filters with an
                 // OSC one: the other set clears.
@@ -2838,7 +2842,7 @@ fn spcc_left(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             "A second optional filter curve (e.g., combining L-Pro with an IR-cut).",
         );
     });
-    qt::group(ui, "Options", |ui| {
+    qt::group(ui, crate::l10n::t("Options"), |ui| {
         // The stars come from the catalogue positions, so there is no detection threshold: the
         // field stays at the value TStar opens on, unused.
         let lw = Form::form_width(ui, &["White Reference (SED):", "Star Detect Threshold (sigma):", "Gradient Surface Method:"]);
@@ -2863,7 +2867,7 @@ fn spcc_left(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             f.combo(ui, "gradient", None, w);
         });
         f.check(ui, "Estimate full 3x3 correction matrix", "matrix");
-        ui.add_enabled(false, egui::Checkbox::new(&mut true, "Standard Linear Application (Recommended)"))
+        ui.add_enabled(false, egui::Checkbox::new(&mut true, crate::l10n::t("Standard Linear Application (Recommended)")))
             .on_disabled_hover_text("The calibration is always applied to the linear image");
     });
 }
@@ -2943,7 +2947,7 @@ fn spcc_results(ui: &mut Ui, ctx: &DialogCtx) {
         [Some(r), Some(g), Some(b)] => Some([r, g, b]),
         _ => None,
     };
-    qt::group(ui, "Results", |ui| {
+    qt::group(ui, crate::l10n::t("Results"), |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         let stars = match (num(&["stars"]), num(&["offered"])) {
             (Some(s), Some(o)) => format!("Matched stars: {} (from {} detected)", s as i64, o as i64),
@@ -3103,13 +3107,14 @@ fn platesolve(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             f.log.push(format!("Calculated pixel scale: {scale:.3} arcsec/px"));
         }
     }
-    qt::group(ui, "Target Coordinates", |ui| {
+    qt::group(ui, crate::l10n::t("Target Coordinates"), |ui| {
         qt::row(ui, |ui| {
             let bw = text_w("Search Simbad") + 16.0;
             let (mem, mut name) = kept_text(ui, id, "object", String::new);
             line_field(ui, &mut name, "Object Name (e.g. M31)", ui.available_width() - bw - qt::SPACING, false);
             let r = ui.add(
-                egui::Button::new(egui::RichText::new("Search Simbad").color(egui::Color32::WHITE)).min_size(egui::vec2(bw, qt::ROW_H)),
+                egui::Button::new(egui::RichText::new(crate::l10n::t("Search Simbad")).color(egui::Color32::WHITE))
+                    .min_size(egui::vec2(bw, qt::ROW_H)),
             );
             f.notes.push(("simbad", r.rect));
             // `onSearchSimbad`: nothing without a name.
@@ -3146,7 +3151,7 @@ fn platesolve(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         // `QLineEdit("3.0")`: a whole number keeps its decimal.
         number_field(f, ui, "radius", "", w, |v| if v.fract() == 0.0 { format!("{v:.1}") } else { qnum(v) });
     });
-    qt::group(ui, "Optical Settings", |ui| {
+    qt::group(ui, crate::l10n::t("Optical Settings"), |ui| {
         let lw = Form::form_width(ui, &["Focal Length (mm):", "Pixel Size (um):", "Pixel Scale (arcsec/px):"]);
         let bw = text_w("Calculate") + 16.0;
         let field_w = |ui: &Ui| ui.available_width() - bw - 8.0;
@@ -3166,8 +3171,10 @@ fn platesolve(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             let scale = f.f("pixelscale");
             let mut shown = if scale > 0.0 { format!("{scale:.3}") } else { String::new() };
             line_field(ui, &mut shown, "Auto-calculated", w, true);
-            let r =
-                ui.add(egui::Button::new(egui::RichText::new("Calculate").color(egui::Color32::WHITE)).min_size(egui::vec2(bw, qt::ROW_H)));
+            let r = ui.add(
+                egui::Button::new(egui::RichText::new(crate::l10n::t("Calculate")).color(egui::Color32::WHITE))
+                    .min_size(egui::vec2(bw, qt::ROW_H)),
+            );
             f.notes.push(("calculate", r.rect));
             // `calculatePixelScale`: 206.265 * pixel size / focal length.
             if r.clicked() {
@@ -3229,7 +3236,7 @@ fn abe(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     wide(f, ui, "RBF Smooth:", "smooth");
     qt::row(ui, |ui| {
         let r = ui.scope(|ui| f.check(ui, "Normalize Background (Undo Color Calib)", "normalize")).response;
-        r.on_hover_text("If checked, aligns channel backgrounds to the same level.\nUncheck if you have already performed Photometric Color Calibration (PCC).");
+        r.on_hover_text(crate::l10n::t("If checked, aligns channel backgrounds to the same level.\nUncheck if you have already performed Photometric Color Calibration (PCC)."));
     });
     f.check(ui, "Result = Background Model", "show_bg");
     f.mark("exclude");
@@ -3278,7 +3285,7 @@ fn wavescale_hdr(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         ui.vertical(|ui| {
             ui.set_width(right_w - 10.0);
             ui.set_min_height(h);
-            qt::group(ui, "HDR Controls", |ui| {
+            qt::group(ui, crate::l10n::t("HDR Controls"), |ui| {
                 let lw = Form::form_width(ui, &["Scales:", "Compression:", "Mask Gamma:", "Dimming Gamma:"]);
                 let rows: [(&str, &'static str, usize); 4] = [
                     ("Scales:", "scales", 0),
@@ -3294,13 +3301,13 @@ fn wavescale_hdr(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     });
                 }
             });
-            qt::group(ui, "Mask Preview", |ui| {
+            qt::group(ui, crate::l10n::t("Mask Preview"), |ui| {
                 ui.vertical_centered(|ui| {
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(350.0, 200.0), egui::Sense::hover());
                     f.notes.push(("luminance_mask", rect));
                 });
             });
-            qt::group(ui, "Opacity:", |ui| {
+            qt::group(ui, crate::l10n::t("Opacity:"), |ui| {
                 qt::row(ui, |ui| {
                     let pct = format!("{}%", (f.f("opacity") * 100.0).round() as i64);
                     let w = ui.available_width() - 36.0 - qt::SPACING;
@@ -3323,7 +3330,10 @@ fn wavescale_hdr(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 ui.data_mut(|d| d.insert_temp(compare_key, compare));
             }
             let w = ui.available_width();
-            let r = ui.add_sized([w, qt::ROW_H], egui::Button::new(egui::RichText::new("Update Preview").color(egui::Color32::WHITE)));
+            let r = ui.add_sized(
+                [w, qt::ROW_H],
+                egui::Button::new(egui::RichText::new(crate::l10n::t("Update Preview")).color(egui::Color32::WHITE)),
+            );
             f.notes.push(("update_preview", r.rect));
             if r.clicked() {
                 preview_snapshot(f, ui, true);
@@ -3409,7 +3419,7 @@ fn dialog_view(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 /// "Reduction:" (slider 0 to 3 and its name), "Linear data" and "Apply to:", the preview viewer with
 /// its zoom row, then Preview, Reset, Cancel and Apply.
 fn star_halo_removal(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
-    qt::group(ui, "Halo removal parameters", |ui| {
+    qt::group(ui, crate::l10n::t("Halo removal parameters"), |ui| {
         let lw = Form::form_width(ui, &["Reduction:", "Apply to:"]);
         f.form_row(ui, lw, "Reduction:", |f, ui| {
             let names = ["Extra Low", "Low", "Medium", "High"];
@@ -3438,7 +3448,7 @@ fn star_halo_removal(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 fn morphology(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     f.ranges.push(("size", 1.0, 31.0, 2.0));
     f.ranges.push(("iterations", 1.0, 10.0, 1.0));
-    qt::group(ui, "Morphological Parameters", |ui| {
+    qt::group(ui, crate::l10n::t("Morphological Parameters"), |ui| {
         let lw = Form::form_width(ui, &["Operation:", "Kernel size:", "Iterations:", "Apply to:"]);
         f.form_row(ui, lw, "Operation:", |f, ui| {
             let w = ui.available_width() - 8.0;
@@ -3480,7 +3490,7 @@ fn morphology(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 /// "Parameters" with "Clip Limit:", "Grid Size:" (`8x8`) and "Opacity:" (`100%`), each a slider and
 /// its value, the preview viewer (Ctrl + wheel zooms), then Preview, Reset, Close and Apply.
 fn clahe(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
-    qt::group(ui, "Parameters", |ui| {
+    qt::group(ui, crate::l10n::t("Parameters"), |ui| {
         let lw = Form::form_width(ui, &["Clip Limit:", "Grid Size:", "Opacity:"]);
         let rows: [(&str, &'static str); 3] = [("Clip Limit:", "clip"), ("Grid Size:", "size"), ("Opacity:", "opacity")];
         for (label, key) in rows {
@@ -3539,7 +3549,7 @@ fn selective_color(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             ui.set_width(left_w);
             ui.set_min_height(h);
             ui.spacing_mut().item_spacing.y = 8.0;
-            qt::group(ui, "Hue Selection", |ui| {
+            qt::group(ui, crate::l10n::t("Hue Selection"), |ui| {
                 let lw = Form::form_width(ui, &["Preset:", "Hue Start (deg):", "Smoothness (deg):", "Intensity:"]);
                 let lw2 = Form::form_width(ui, &["Hue End (deg):", "Min Chroma:"]);
                 f.form_row(ui, lw, "Preset:", |f, ui| {
@@ -3649,10 +3659,10 @@ fn pixel_math(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         rich_line(ui, &[("      sinh cosh tanh floor ceil trunc sign", false)]);
         rich_line(ui, &[("Examples:", true), ("   R = r + I2.r * 0.5;  |  R = I1.r;  |  r + I2 * 0.3", false)]);
     });
-    qt::group(ui, "Image References", |ui| {
+    qt::group(ui, crate::l10n::t("Image References"), |ui| {
         ui.set_width(ui.available_width());
         if ctx.image_refs.is_empty() {
-            ui.label(egui::RichText::new("No additional images loaded.").italics().color(egui::Color32::WHITE));
+            ui.label(egui::RichText::new(crate::l10n::t("No additional images loaded.")).italics().color(egui::Color32::WHITE));
         } else {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -3667,7 +3677,7 @@ fn pixel_math(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             });
         }
     });
-    qt::group(ui, "Channel Expressions", |ui| {
+    qt::group(ui, crate::l10n::t("Channel Expressions"), |ui| {
         f.mark("expression");
         let mut text = f.s("expression");
         let h = (ui.available_height() - 2.0 * qt::ROW_H - 4.0 * qt::SPACING - ctx.reserve - 30.0).max(80.0);
@@ -3763,7 +3773,7 @@ fn multiscale(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         ui.vertical(|ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(h);
-            qt::group(ui, "Global", |ui| {
+            qt::group(ui, crate::l10n::t("Global"), |ui| {
                 let lw = Form::form_width(ui, &["Layers:", "Base sigma:", "Mode:", "Layer preview:"]);
                 f.form_row(ui, lw, "Layers:", |f, ui| f.spin(ui, "layers", 90.0));
                 f.form_row(ui, lw, "Base sigma:", |f, ui| f.spin(ui, "sigma", 90.0));
@@ -3799,7 +3809,7 @@ fn multiscale(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             let table_h = (ui.available_height() - editor_h - qt::ROW_H - 4.0 * qt::SPACING - 40.0).max(80.0);
             let mut residual = f.b("residual");
             let mut cfg_changed = false;
-            qt::group(ui, "Layers", |ui| {
+            qt::group(ui, crate::l10n::t("Layers"), |ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), table_h), egui::Sense::hover());
                 f.notes.push(("layers_table", rect));
                 let p = ui.painter().clone();
@@ -3880,7 +3890,7 @@ fn multiscale(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 }
             });
             ui.data_mut(|d| d.insert_temp(sel_key, sel));
-            qt::group(ui, "Selected Layer", |ui| {
+            qt::group(ui, crate::l10n::t("Selected Layer"), |ui| {
                 let is_residual = sel == layers;
                 let label = if is_residual { "Layer: R (Residual)".to_string() } else { format!("Layer: {} / {}", sel + 1, layers) };
                 qt::row(ui, |ui| qt::label(ui, &label));
@@ -3965,7 +3975,7 @@ fn correction_brush(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             });
         }
     });
-    qt::group(ui, "Controls", |ui| {
+    qt::group(ui, crate::l10n::t("Controls"), |ui| {
         let lw = Form::form_width(ui, &["Radius:", "Feather:", "Opacity:", "Method:", "Target Median:"]);
         for (label, key) in [("Radius:", "radius"), ("Feather:", "feather"), ("Opacity:", "opacity")] {
             f.form_row(ui, lw, label, |f, ui| f.slider(ui, key));
@@ -4058,7 +4068,7 @@ fn annotate(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         f.mark(key);
     }
     ui.spacing_mut().item_spacing.y = 8.0;
-    qt::group(ui, "Drawing Tools", |ui| {
+    qt::group(ui, crate::l10n::t("Drawing Tools"), |ui| {
         qt::row(ui, |ui| {
             let current = f.f("tool").round() as i64;
             let tools: [(&str, &str); 5] = [
@@ -4114,7 +4124,7 @@ fn annotate(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     });
     let status = ctx.result.as_ref().map_or("Ready".to_string(), |r| r.status.clone());
     qt::row(ui, |ui| qt::label(ui, &status));
-    qt::group(ui, "Catalogs & Grid", |ui| {
+    qt::group(ui, crate::l10n::t("Catalogs & Grid"), |ui| {
         let col = (ui.available_width() - 2.0 * qt::SPACING) / 3.0;
         let check = |f: &mut Form, ui: &mut Ui, key: &'static str, text: &str, w: f32| {
             ui.scope(|ui| {
@@ -4146,14 +4156,14 @@ fn annotate(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 cur = "Center".into();
             }
             let r = ui.scope(|ui| qt::combo(ui, ("tstar.annot.pos", f.id), &mut cur, &options, col - 8.0));
-            r.response.on_hover_text("Choose where the compass is placed on the image");
+            r.response.on_hover_text(crate::l10n::t("Choose where the compass is placed on the image"));
             if r.inner {
                 f.set("compass_pos", json!(cur));
             }
         });
         let r = ui.add_sized(
             [ui.available_width(), qt::ROW_H],
-            egui::Button::new(egui::RichText::new("Annotate Image").color(egui::Color32::WHITE)),
+            egui::Button::new(egui::RichText::new(crate::l10n::t("Annotate Image")).color(egui::Color32::WHITE)),
         );
         f.notes.push(("annot_run", r.rect));
         if r.clicked() {
@@ -4260,7 +4270,7 @@ fn blink_comparator(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             }
             ui.add_space(20.0);
             let mut auto = f.values.get("autostretch").and_then(Value::as_bool).unwrap_or(false);
-            let mut b = egui::Button::new(egui::RichText::new("AutoStretch").color(egui::Color32::WHITE));
+            let mut b = egui::Button::new(egui::RichText::new(crate::l10n::t("AutoStretch")).color(egui::Color32::WHITE));
             if auto {
                 b = b.fill(qt::HIGHLIGHT);
             }
@@ -4352,7 +4362,7 @@ fn wcs_mosaic(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         None => ctx.target.filter(|t| ctx.wcs_views.iter().any(|v| v.0 == *t)).into_iter().collect(),
     };
     selected.retain(|d| ctx.wcs_views.iter().any(|v| v.0 == *d));
-    qt::group(ui, "Input Images", |ui| {
+    qt::group(ui, crate::l10n::t("Input Images"), |ui| {
         let h = (ui.available_height() - 4.0 * qt::ROW_H - 6.0 * qt::SPACING - 60.0).max(80.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover());
         f.notes.push(("mosaic_list", rect));
@@ -4391,7 +4401,7 @@ fn wcs_mosaic(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     if stored != selected || f.values.get("selected").is_none() {
         f.set("selected", json!(selected));
     }
-    qt::group(ui, "Mosaic Settings", |ui| {
+    qt::group(ui, crate::l10n::t("Mosaic Settings"), |ui| {
         let lw = Form::form_width(ui, &["Reference anchor:", "Feathering distance:"]);
         f.form_row(ui, lw, "Reference anchor:", |f, ui| {
             let w = ui.available_width() - 8.0;
@@ -4580,7 +4590,7 @@ fn raw_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     "Detail",
                     &[("Sharpness", "sharpness"), ("Clarity", "clarity"), ("Structure", "structure"), ("Dehaze", "dehaze")],
                 );
-                qt::group(ui, "HSL", |ui| {
+                qt::group(ui, crate::l10n::t("HSL"), |ui| {
                     for (name, keys) in RAW_HSL {
                         raw_heading(ui, name);
                         for (label, key) in ["Hue", "Saturation", "Luminance"].into_iter().zip(keys) {
@@ -4588,7 +4598,7 @@ fn raw_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                         }
                     }
                 });
-                qt::group(ui, "Color Grading", |ui| {
+                qt::group(ui, crate::l10n::t("Color Grading"), |ui| {
                     for (name, keys) in RAW_ZONES {
                         raw_heading(ui, name);
                         for (label, key) in ["Hue", "Saturation", "Luminance"].into_iter().zip(keys) {
@@ -4613,7 +4623,7 @@ fn raw_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 raw_section(f, ui, "Grain", &[("Amount", "grain_amount"), ("Size", "grain_size"), ("Roughness", "grain_roughness")]);
                 // The controls of the engine that TStar does not show.
                 raw_section(f, ui, "Noise Reduction", &[("Luminance", "luma_nr"), ("Color", "color_nr")]);
-                qt::group(ui, "Curves", |ui| {
+                qt::group(ui, crate::l10n::t("Curves"), |ui| {
                     let lw = Form::form_width(ui, &["Luma:", "Red:", "Green:", "Blue:"]);
                     for (label, key) in [("Luma:", "luma_curve"), ("Red:", "red_curve"), ("Green:", "green_curve"), ("Blue:", "blue_curve")]
                     {
@@ -4809,9 +4819,9 @@ fn astrospike(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 }
             }
             ui.add_space(10.0);
-            ui.label(egui::RichText::new("Size:").color(egui::Color32::from_rgb(0x88, 0x88, 0x88)));
+            ui.label(egui::RichText::new(crate::l10n::t("Size:")).color(egui::Color32::from_rgb(0x88, 0x88, 0x88)));
             spike_brush(f, ui, "star_size", 4.0, (1.0, 50.0));
-            ui.label(egui::RichText::new("Erase:").color(egui::Color32::from_rgb(0x88, 0x88, 0x88)));
+            ui.label(egui::RichText::new(crate::l10n::t("Erase:")).color(egui::Color32::from_rgb(0x88, 0x88, 0x88)));
             spike_brush(f, ui, "erase_radius", 20.0, (5.0, 200.0));
             ui.add_space(20.0);
             ui.label(
@@ -4961,7 +4971,7 @@ fn load_slot(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx, key: &'static str, butt
         if !ctx.views.is_empty() {
             ui.separator();
         }
-        if ui.button("From File...").clicked() {
+        if ui.button(crate::l10n::t("From File...")).clicked() {
             f.pick = Some(key);
         }
     });
@@ -5049,7 +5059,7 @@ fn perfect_palette_picker(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 // `#2c3e50` with white bold text, 40 px high.
                 let ready = f.values.get("oiii").is_some_and(|v| !v.is_null())
                     && (f.values.get("ha").is_some_and(|v| !v.is_null()) || f.values.get("sii").is_some_and(|v| !v.is_null()));
-                let b = egui::Button::new(egui::RichText::new("Apply to New View").color(egui::Color32::WHITE).strong())
+                let b = egui::Button::new(egui::RichText::new(crate::l10n::t("Apply to New View")).color(egui::Color32::WHITE).strong())
                     .fill(egui::Color32::from_rgb(0x2c, 0x3e, 0x50));
                 let r = ui.add_enabled(ready, b.min_size(egui::vec2(ui.available_width(), 40.0)));
                 f.inner_clicked = Some(Clicked { apply: r.clicked(), rects: vec![("apply", r.rect)], ..Default::default() });
@@ -5171,7 +5181,7 @@ fn nb_slot(
             if !ctx.views.is_empty() {
                 ui.separator();
             }
-            if ui.button("From File...").clicked() {
+            if ui.button(crate::l10n::t("From File...")).clicked() {
                 f.pick = Some(k);
                 ui.data_mut(|d| d.remove::<String>(slot_label_id(id, which)));
             }
@@ -5328,7 +5338,7 @@ fn nb_normalization_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                         ui.spacing_mut().item_spacing.x = 10.0;
                         ui.vertical(|ui| {
                             ui.set_width(col_a);
-                            qt::group(ui, "Import mapped RGB view", |ui| {
+                            qt::group(ui, crate::l10n::t("Import mapped RGB view"), |ui| {
                                 for s in ["SHO", "HSO", "HOS", "HOO"] {
                                     let b = ui.add_sized(
                                         [ui.available_width(), 28.0],
@@ -5342,21 +5352,21 @@ fn nb_normalization_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                                 }
                             });
                             qt::bold_label(ui, "Load channels", egui::Color32::WHITE);
-                            qt::group(ui, "Narrowband channels", |ui| {
+                            qt::group(ui, crate::l10n::t("Narrowband channels"), |ui| {
                                 nb_slot(f, ui, ctx, "Ha", Some("ha"), "Load Ha...", "No Ha loaded.", SlotMode::Plain);
                                 nb_slot(f, ui, ctx, "OIII", Some("oiii"), "Load OIII...", "No OIII loaded.", SlotMode::Plain);
                                 if !hoo {
                                     nb_slot(f, ui, ctx, "SII", Some("sii"), "Load SII...", "No SII loaded.", SlotMode::Plain);
                                 }
                             });
-                            qt::group(ui, "OSC extractions", |ui| {
+                            qt::group(ui, crate::l10n::t("OSC extractions"), |ui| {
                                 nb_slot(f, ui, ctx, "OSC1", None, "Load OSC1 (Ha/OIII)...", "No OSC1 loaded.", SlotMode::Extract);
                                 nb_slot(f, ui, ctx, "OSC2", None, "Load OSC2 (SII/OIII)...", "No OSC2 loaded.", SlotMode::Extract);
                             });
                         });
                         ui.vertical(|ui| {
                             ui.set_width(col_b);
-                            qt::group(ui, "Normalization", |ui| {
+                            qt::group(ui, crate::l10n::t("Normalization"), |ui| {
                                 let mut labels = vec![
                                     "Scenario:",
                                     "Mode:",
@@ -5405,7 +5415,7 @@ fn nb_normalization_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                                     nb_form_row(f, ui, lw, "", |f, ui| f.check(ui, "SCNR (reduce green cast)", "scnr"));
                                 }
                             });
-                            qt::group(ui, "Actions", |ui| {
+                            qt::group(ui, crate::l10n::t("Actions"), |ui| {
                                 let wide = |ui: &mut Ui, text: &str, enabled: bool| {
                                     ui.add_enabled(
                                         enabled,
@@ -5491,7 +5501,7 @@ fn nb_rgb_stars_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     let half = (ui.available_width() - qt::SPACING) / 2.0;
                     let r = ui.add_sized(
                         [half, qt::ROW_H],
-                        egui::Button::new(egui::RichText::new("Preview Combine").color(egui::Color32::WHITE)),
+                        egui::Button::new(egui::RichText::new(crate::l10n::t("Preview Combine")).color(egui::Color32::WHITE)),
                     );
                     f.notes.push(("previewbtn", r.rect));
                     if r.clicked() {
@@ -5503,7 +5513,7 @@ fn nb_rgb_stars_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     }
                     let r = ui.add_enabled(
                         ready,
-                        egui::Button::new(egui::RichText::new("Push Final to New View").color(egui::Color32::WHITE))
+                        egui::Button::new(egui::RichText::new(crate::l10n::t("Push Final to New View")).color(egui::Color32::WHITE))
                             .min_size(egui::vec2(half, qt::ROW_H)),
                     );
                     f.notes.push(("push", r.rect));
@@ -5514,7 +5524,7 @@ fn nb_rgb_stars_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 });
                 let r = ui.add_sized(
                     [ui.available_width(), qt::ROW_H],
-                    egui::Button::new(egui::RichText::new("Clear Inputs").color(egui::Color32::WHITE)),
+                    egui::Button::new(egui::RichText::new(crate::l10n::t("Clear Inputs")).color(egui::Color32::WHITE)),
                 );
                 f.notes.push(("clear", r.rect));
                 if r.clicked() {
@@ -5564,7 +5574,7 @@ fn star_recomposition_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     f.view_combo(ui, key, &ctx.views, field);
                 });
             }
-            qt::group(ui, "Stars Stretch Parameters", |ui| {
+            qt::group(ui, crate::l10n::t("Stars Stretch Parameters"), |ui| {
                 let labels = [
                     "Stretch Mode:",
                     "Color Method:",
@@ -5611,8 +5621,10 @@ fn star_recomposition_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             let w = ui.available_width();
             ui.horizontal(|ui| {
                 qt::label(ui, "Preview:");
-                let r =
-                    ui.add(egui::Button::new(egui::RichText::new("Fit").color(egui::Color32::WHITE)).min_size(egui::vec2(40.0, qt::ROW_H)));
+                let r = ui.add(
+                    egui::Button::new(egui::RichText::new(crate::l10n::t("Fit")).color(egui::Color32::WHITE))
+                        .min_size(egui::vec2(40.0, qt::ROW_H)),
+                );
                 f.notes.push(("zoom_fit", r.rect));
                 if r.clicked() {
                     ui.data_mut(|d| {
@@ -5676,7 +5688,7 @@ fn image_blending_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             ui.set_width(left_w);
             ui.set_min_height(h);
             ui.spacing_mut().item_spacing.y = 10.0;
-            qt::group(ui, "Selection", |ui| {
+            qt::group(ui, crate::l10n::t("Selection"), |ui| {
                 let lw = Form::form_width(ui, &["Base Image:", "Top Image:", "Channel (Mono Top):"]);
                 let field = ui.available_width() - lw - qt::SPACING - 8.0;
                 for (label, key) in [("Base Image:", "base"), ("Top Image:", "file")] {
@@ -5706,7 +5718,7 @@ fn image_blending_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     });
                 }
             });
-            qt::group(ui, "Blending", |ui| {
+            qt::group(ui, crate::l10n::t("Blending"), |ui| {
                 let lw = Form::form_width(ui, &["Mode:", "Opacity:"]);
                 qt::row(ui, |ui| {
                     let (r, _) = ui.allocate_exact_size(egui::vec2(lw, qt::ROW_H), egui::Sense::hover());
@@ -5722,13 +5734,13 @@ fn image_blending_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 });
                 blend_slider(f, ui, lw, "Opacity:", "opacity", format!("{}%", (f.f("opacity") * 100.0).round() as i64));
             });
-            qt::group(ui, "Range Mask", |ui| {
+            qt::group(ui, crate::l10n::t("Range Mask"), |ui| {
                 let lw = Form::form_width(ui, &["Low Range:", "High Range:", "Feathering:"]);
                 blend_slider(f, ui, lw, "Low Range:", "low", format!("{:.2}", f.f("low")));
                 blend_slider(f, ui, lw, "High Range:", "high", format!("{:.2}", f.f("high")));
                 blend_slider(f, ui, lw, "Feathering:", "feather", format!("{:.2}", f.f("feather")));
             });
-            qt::group(ui, "Preview Options", |ui| {
+            qt::group(ui, crate::l10n::t("Preview Options"), |ui| {
                 for (text, key) in [("Show Preview", "show_preview"), ("High Res (2048px)", "high_res")] {
                     let mut on = flag(f, key);
                     if qt::check(ui, &mut on, text).changed() {
@@ -5791,7 +5803,7 @@ fn aberration_inspector_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             qt::right(ui, |ui| {
                 let r = ui.add_enabled(
                     ctx.target.is_some(),
-                    egui::Button::new(egui::RichText::new("Create Mosaic").color(egui::Color32::WHITE))
+                    egui::Button::new(egui::RichText::new(crate::l10n::t("Create Mosaic")).color(egui::Color32::WHITE))
                         .min_size(egui::vec2(110.0, qt::ROW_H)),
                 );
                 f.inner_clicked = Some(Clicked { apply: r.clicked(), rects: vec![("apply", r.rect)], ..Default::default() });
@@ -5822,7 +5834,7 @@ fn continuum_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(col_w);
-                    qt::group(ui, "Narrowband Filters", |ui| {
+                    qt::group(ui, crate::l10n::t("Narrowband Filters"), |ui| {
                         let slots: [(&'static str, &str, SlotMode); 10] = [
                             ("ha", "Ha", SlotMode::Titled),
                             ("ha_sl", "Ha (Starless)", SlotMode::Titled),
@@ -5842,7 +5854,7 @@ fn continuum_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 });
                 ui.vertical(|ui| {
                     ui.set_width(col_w);
-                    qt::group(ui, "Continuum Sources", |ui| {
+                    qt::group(ui, crate::l10n::t("Continuum Sources"), |ui| {
                         let slots: [(&'static str, &str); 6] = [
                             ("red", "Red"),
                             ("red_sl", "Red (Starless)"),
@@ -5855,7 +5867,7 @@ fn continuum_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                             nb_slot(f, ui, ctx, key, Some(key), &format!("Load {name}"), "-", SlotMode::Titled);
                         }
                     });
-                    qt::group(ui, "Parameters", |ui| {
+                    qt::group(ui, crate::l10n::t("Parameters"), |ui| {
                         // Q-Factor: the slider 10..200 and the spin box 0.10..2.00 in 0.05 steps.
                         qt::row(ui, |ui| {
                             qt::label(ui, "Q-Factor:");
@@ -5877,8 +5889,8 @@ fn continuum_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                         if r.changed() {
                             f.set("denoise", json!(denoise));
                         }
-                        r.on_hover_text("Runs Cosmic Clarity denoise on the linear continuum-subtracted image before any non-linear stretch.");
-                        qt::group(ui, "Settings", |ui| {
+                        r.on_hover_text(crate::l10n::t("Runs Cosmic Clarity denoise on the linear continuum-subtracted image before any non-linear stretch."));
+                        qt::group(ui, crate::l10n::t("Settings"), |ui| {
                             let lw = Form::form_width(ui, &["WB Star Threshold:", "Curves Boost:"]);
                             qt::row(ui, |ui| {
                                 qt::label(ui, "WB Star Threshold:");
@@ -6142,14 +6154,14 @@ fn align_channels_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         {
             f.set("file", json!(first.0));
         }
-        qt::group(ui, "Reference Image", |ui| {
+        qt::group(ui, crate::l10n::t("Reference Image"), |ui| {
             qt::row(ui, |ui| {
                 qt::label(ui, "Reference:");
                 let w = ui.available_width() - 8.0;
                 f.view_combo(ui, "file", &ctx.views, w);
             });
         });
-        qt::group(ui, "Images to Align", |ui| {
+        qt::group(ui, crate::l10n::t("Images to Align"), |ui| {
             let labels = ["Image 1:", "Image 2:", "Image 3:"];
             let lw = Form::form_width(ui, &labels) + 24.0;
             for (i, label) in labels.into_iter().enumerate() {
@@ -6171,7 +6183,7 @@ fn align_channels_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 });
             }
         });
-        qt::group(ui, "Registration Parameters", |ui| {
+        qt::group(ui, crate::l10n::t("Registration Parameters"), |ui| {
             for (key, label, default) in [("rotation", "Allow Rotation", true), ("scale", "Allow Scale", false)] {
                 let mut v = f.values.get(key).and_then(Value::as_bool).unwrap_or(default);
                 if qt::check(ui, &mut v, label).changed() {
@@ -6205,7 +6217,7 @@ fn new_project_dialog(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
         egui::Frame::NONE.inner_margin(10).show(ui, |ui| {
             ui.add(egui::Label::new(egui::RichText::new(info).color(egui::Color32::from_rgb(0xaa, 0xaa, 0xaa))).wrap());
         });
-        qt::group(ui, "Project Location", |ui| {
+        qt::group(ui, crate::l10n::t("Project Location"), |ui| {
             f.file_field(ui, "path_dir");
             qt::row(ui, |ui| {
                 qt::label(ui, "Project Name:");
@@ -6244,12 +6256,14 @@ fn convert_raw_dialog(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     egui::Frame::NONE.inner_margin(9).show(ui, |ui| {
         ui.add(
             egui::Label::new(
-                egui::RichText::new("Convert RAW camera files (CR2, NEF, ARW, DNG, etc.) to FITS format for astrophotography processing.")
-                    .color(egui::Color32::from_rgb(0xaa, 0xaa, 0xaa)),
+                egui::RichText::new(crate::l10n::t(
+                    "Convert RAW camera files (CR2, NEF, ARW, DNG, etc.) to FITS format for astrophotography processing.",
+                ))
+                .color(egui::Color32::from_rgb(0xaa, 0xaa, 0xaa)),
             )
             .wrap(),
         );
-        qt::group(ui, "Input Files", |ui| {
+        qt::group(ui, crate::l10n::t("Input Files"), |ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 190.0), egui::Sense::hover());
             ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(0x1e, 0x1e, 0x1e));
             let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(2.0)));
@@ -6307,7 +6321,7 @@ fn convert_raw_dialog(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
                 }
             });
         });
-        qt::group(ui, "Output Settings", |ui| {
+        qt::group(ui, crate::l10n::t("Output Settings"), |ui| {
             qt::row(ui, |ui| {
                 qt::label(ui, "Output Directory:");
                 let bw = 80.0;

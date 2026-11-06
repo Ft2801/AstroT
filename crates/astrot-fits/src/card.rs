@@ -198,11 +198,12 @@ pub(crate) fn push_with_continue(cards: &mut Vec<Card>, card: Card) {
 /// uses: `%.15G` (`%.15E` beyond 1E99), `%.1E` when the exponent form has no decimal point,
 /// a trailing `.` when the value has neither point nor exponent.
 fn format_real(v: f64) -> String {
-    use astrot_core::cfmt::{fmt_e, fmt_g_prec};
+    use astrot_core::cfmt::{fmt_e_card, fmt_g_prec};
     let a = v.abs();
-    let mut s = if v != 0.0 && !(1.0e-99..=1.0e99).contains(&a) { fmt_e(v, 15).to_uppercase() } else { fmt_g_prec(v, 15).to_uppercase() };
+    let mut s =
+        if v != 0.0 && !(1.0e-99..=1.0e99).contains(&a) { fmt_e_card(v, 15).to_uppercase() } else { fmt_g_prec(v, 15).to_uppercase() };
     if !s.contains('.') && s.contains('E') {
-        return fmt_e(v, 1).to_uppercase();
+        return fmt_e_card(v, 1).to_uppercase();
     }
     if !s.contains('.') && !s.contains('E') && !s.contains('N') {
         s.push('.');

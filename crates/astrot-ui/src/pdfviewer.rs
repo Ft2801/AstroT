@@ -83,12 +83,12 @@ impl AstroTApp {
         let (mut path, mut page, mut scale) = (path, page, scale);
         let mut reopen = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("File:").color(t.console_text));
+            ui.label(RichText::new(crate::l10n::t("File:")).color(t.console_text));
             let response = ui.add(egui::TextEdit::singleline(&mut path).desired_width(ui.available_width() - 180.0));
             if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 reopen = true;
             }
-            if ui.button("Open").clicked() {
+            if ui.button(crate::l10n::t("Open")).clicked() {
                 reopen = true;
             }
         });
@@ -112,11 +112,11 @@ impl AstroTApp {
         }
         let count = self.pdf_count.max(1);
         ui.horizontal(|ui| {
-            if ui.button("< Prev").clicked() && page > 0 {
+            if ui.button(crate::l10n::t("< Prev")).clicked() && page > 0 {
                 page -= 1;
             }
             ui.label(RichText::new(format!("Page {} of {count}", page + 1)).color(t.console_text));
-            if ui.button("Next >").clicked() && page + 1 < count {
+            if ui.button(crate::l10n::t("Next >")).clicked() && page + 1 < count {
                 page += 1;
             }
             if ui.button("-").clicked() {
@@ -126,7 +126,7 @@ impl AstroTApp {
             if ui.button("+").clicked() {
                 scale = (scale * 1.25).clamp(0.25, 8.0);
             }
-            if ui.button("Fit").clicked() {
+            if ui.button(crate::l10n::t("Fit")).clicked() {
                 scale = 1.0;
             }
         });
@@ -137,7 +137,7 @@ impl AstroTApp {
                 ui.add(egui::Image::new(texture).fit_to_exact_size(size));
             }
             None => {
-                ui.label(RichText::new("Open a PDF file to read it here.").color(Color32::from_gray(160)));
+                ui.label(RichText::new(crate::l10n::t("Open a PDF file to read it here.")).color(Color32::from_gray(160)));
             }
         });
         if let Some(w) = self.state.window_mut(id) {

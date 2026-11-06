@@ -179,8 +179,7 @@ pub fn fetch_url(url: &str, timeout: Duration) -> Result<Vec<u8>, String> {
     }
     let agent = ureq::AgentBuilder::new().timeout(timeout).user_agent(USER_AGENT).build();
     let response = agent.get(url).call().map_err(|err| match err {
-        ureq::Error::Status(code, _) => format!("the server answered HTTP {code}"),
-        ureq::Error::Transport(t) => format!("the request failed: {t}"),
+        ureq::Error::Status(..) | ureq::Error::Transport(_) => "the sky survey server cannot be reached at the moment".to_string(),
     })?;
     let mut body = Vec::new();
     response.into_reader().take(512 * 1024 * 1024).read_to_end(&mut body).map_err(|err| format!("the answer could not be read: {err}"))?;

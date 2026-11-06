@@ -46,6 +46,7 @@ astrot-stretch.workspace = true
 astrot-net.workspace = true
 astrot-ops.workspace = true
 astrot-fits.workspace = true
+rayon.workspace = true
 astrot-seq.workspace = true
 astrot-stack.workspace = true
 astrot-register.workspace = true

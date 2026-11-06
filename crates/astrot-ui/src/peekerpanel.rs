@@ -77,7 +77,7 @@ impl crate::app::AstroTApp {
     /// The mosaic section of the Image Peeker window.
     pub(crate) fn peeker_panel_ui(&mut self, ui: &mut egui::Ui, id: u64, target: Option<u64>, values: &Value) {
         let Some(doc_id) = target else {
-            ui.label(egui::RichText::new("No image selected.").small());
+            ui.label(egui::RichText::new(crate::l10n::t("No image selected.")).small());
             return;
         };
         let Some((w, h, revision)) = self.session.doc(doc_id).map(|d| (d.image.width(), d.image.height(), d.revision)) else {
@@ -102,6 +102,7 @@ impl crate::app::AstroTApp {
                 None => entry.error = Some("The frame cannot be cut into crops.".to_string()),
             }
         }
+        let top_down = self.session.doc(doc_id).is_none_or(|d| d.image.meta.display_top_down);
         let entry = self.peeker_panels.inner.entry(id).or_default();
         let side = panel.min(w.min(h)).max(1);
         ui.label(
@@ -113,7 +114,7 @@ impl crate::app::AstroTApp {
             let side_px = (grid * panel + (grid + 1) * sep).max(1) as f32;
             let scale = (ui.available_width() / side_px).min(1.0);
             let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(side_px * scale, side_px * scale), egui::Sense::hover());
-            ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
+            ui.painter().image(tex.id(), rect, crate::theme::image_uv(top_down), egui::Color32::WHITE);
         } else if let Some(err) = &entry.error {
             ui.label(egui::RichText::new(err.clone()).small().color(egui::Color32::from_rgb(0xff, 0xb0, 0x40)));
         }

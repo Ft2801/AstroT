@@ -799,9 +799,9 @@ pub enum BayerCode {
     Rggb,
     /// B G / G R mosaic (cv::COLOR_BayerRG2RGB).
     Bggr,
-    /// G B / R G mosaic (cv::COLOR_BayerGR2RGB).
+    /// cv::COLOR_BayerGB2RGB.
     Gbrg,
-    /// G R / B G mosaic (cv::COLOR_BayerGB2RGB).
+    /// cv::COLOR_BayerGR2RGB.
     Grbg,
 }
 

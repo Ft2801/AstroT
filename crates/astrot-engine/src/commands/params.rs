@@ -4073,7 +4073,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
     },
     ParamTable {
         command: "planetarystacker",
-        defaults: "seq_ -keep=50",
+        defaults: "seq_ -keep=20",
         params: &[
             text("sequence", "Sequence:", "", false, "Name of the planetary sequence"),
             path("out", "Output file:", true, "The stacked FITS written (empty: the sequence name)"),
@@ -4086,7 +4086,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
             Param {
                 key: "engine",
                 label: "Engine:",
-                kind: ParamKind::Choice { options: &[("warp", "Warp"), ("patch", "Patch")], default: "warp" },
+                kind: ParamKind::Choice { options: &[("lucky", "Lucky"), ("warp", "Warp"), ("patch", "Patch")], default: "lucky" },
                 tooltip: "How the aligned frames are warped onto the reference",
             },
             Param {

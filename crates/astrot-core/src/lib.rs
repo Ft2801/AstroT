@@ -51,6 +51,7 @@ pub mod dirs;
 pub mod host;
 pub mod live;
 pub mod path_parse;
+pub mod qsort;
 pub mod time;
 pub mod wcs;
 pub use error::{Error, Result, catch_panic};

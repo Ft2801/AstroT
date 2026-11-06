@@ -765,7 +765,12 @@ mod tests {
     fn csv_lines_use_c_exponent_format() {
         let s = ImStats { mean: 1234.5, median: 0.0, sigma: 1e-7, min: 1.0, max: 65535.0, bgnoise: 12.25, ..Default::default() };
         let l = seqstat_line(SeqStatOption::Basic, 0, 2, &s);
-        assert_eq!(l, "1\t2\t1.234500e+03\t0.000000e+00\t1.000000e-07\t1.000000e+00\t6.553500e+04\t1.225000e+01\n");
+        let expected = if cfg!(windows) {
+            "1\t2\t1.234500e+003\t0.000000e+000\t1.000000e-007\t1.000000e+000\t6.553500e+004\t1.225000e+001\n"
+        } else {
+            "1\t2\t1.234500e+03\t0.000000e+00\t1.000000e-07\t1.000000e+00\t6.553500e+04\t1.225000e+01\n"
+        };
+        assert_eq!(l, expected);
     }
 
     #[test]

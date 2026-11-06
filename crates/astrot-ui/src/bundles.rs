@@ -192,12 +192,12 @@ impl AstroTApp {
             _ => self.workflow_tab(ui, &mut f, room),
         }
         // Where the bundles run and what they did.
-        qt::group(ui, "Apply To", |ui| {
+        qt::group(ui, crate::l10n::t("Apply To"), |ui| {
             qt::row(ui, |ui| {
-                ui.radio_value(&mut f.to_views, false, "Active image");
+                ui.radio_value(&mut f.to_views, false, crate::l10n::t("Active image"));
                 let names: Vec<String> = f.views.iter().map(|v| v.name.clone()).collect();
                 ui.add_enabled_ui(!names.is_empty(), |ui| {
-                    ui.radio_value(&mut f.to_views, true, "View Bundle:");
+                    ui.radio_value(&mut f.to_views, true, crate::l10n::t("View Bundle:"));
                     let options: Vec<(String, String)> = names.iter().enumerate().map(|(i, n)| (i.to_string(), n.clone())).collect();
                     let mut cur = f.view.map(|v| v.to_string()).unwrap_or_default();
                     if qt::combo(ui, ("bundles.target", id), &mut cur, &options, 180.0) {
@@ -239,7 +239,7 @@ impl AstroTApp {
         egui::Frame::NONE.fill(crate::qt::BASE).corner_radius(4).inner_margin(4).show(ui, |ui| {
             egui::ScrollArea::vertical().id_salt(salt).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
                 if names.is_empty() {
-                    ui.label(egui::RichText::new("(none)").color(egui::Color32::from_gray(140)));
+                    ui.label(egui::RichText::new(crate::l10n::t("(none)")).color(egui::Color32::from_gray(140)));
                 }
                 for (i, n) in names.iter().enumerate() {
                     if ui.selectable_label(selected == Some(i), n).clicked() {
@@ -256,7 +256,7 @@ impl AstroTApp {
         let width = ui.available_width();
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(egui::vec2(width * 0.32, room), egui::Layout::top_down(egui::Align::Min), |ui| {
-                qt::group(ui, "Bundles", |ui| {
+                qt::group(ui, crate::l10n::t("Bundles"), |ui| {
                     let names: Vec<String> = f.bundles.iter().map(|b| format!("{} ({})", b.name, b.steps.len())).collect();
                     if let Some(i) = Self::name_list(ui, ("bundles.list", id), &names, f.bundle, room - 110.0) {
                         f.bundle = Some(i);
@@ -268,19 +268,19 @@ impl AstroTApp {
                             [ui.available_width() - 60.0, qt::ROW_H],
                             egui::TextEdit::singleline(&mut f.name).hint_text("New bundle name"),
                         );
-                        if ui.button("Add").clicked() && !f.name.trim().is_empty() {
+                        if ui.button(crate::l10n::t("Add")).clicked() && !f.name.trim().is_empty() {
                             f.bundles.push(FunctionBundle { name: f.name.trim().to_string(), steps: Vec::new() });
                             f.bundle = Some(f.bundles.len() - 1);
                             f.name.clear();
                         }
                     });
                     qt::row(ui, |ui| {
-                        if ui.add_enabled(f.bundle.is_some(), egui::Button::new("Delete")).clicked()
+                        if ui.add_enabled(f.bundle.is_some(), egui::Button::new(crate::l10n::t("Delete"))).clicked()
                             && let Some(i) = f.bundle.take()
                         {
                             f.bundles.remove(i);
                         }
-                        if ui.add_enabled(f.bundle.is_some(), egui::Button::new("Duplicate")).clicked()
+                        if ui.add_enabled(f.bundle.is_some(), egui::Button::new(crate::l10n::t("Duplicate"))).clicked()
                             && let Some(b) = f.bundle.and_then(|i| f.bundles.get(i)).cloned()
                         {
                             f.bundles.push(FunctionBundle { name: format!("{} copy", b.name), steps: b.steps });
@@ -289,9 +289,9 @@ impl AstroTApp {
                 });
             });
             ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), room), egui::Layout::top_down(egui::Align::Min), |ui| {
-                qt::group(ui, "Steps", |ui| {
+                qt::group(ui, crate::l10n::t("Steps"), |ui| {
                     let Some(bi) = f.bundle.filter(|i| *i < f.bundles.len()) else {
-                        ui.label("Choose or add a bundle.");
+                        ui.label(crate::l10n::t("Choose or add a bundle."));
                         return;
                     };
                     let mut remove = None;
@@ -320,16 +320,19 @@ impl AstroTApp {
                     });
                     qt::row(ui, |ui| {
                         let sel = f.step.filter(|s| *s < f.bundles[bi].steps.len());
-                        if ui.add_enabled(sel.is_some_and(|s| s > 0), egui::Button::new("Up")).clicked() {
+                        if ui.add_enabled(sel.is_some_and(|s| s > 0), egui::Button::new(crate::l10n::t("Up"))).clicked() {
                             swap = sel.map(|s| (s, s - 1));
                         }
-                        if ui.add_enabled(sel.is_some_and(|s| s + 1 < f.bundles[bi].steps.len()), egui::Button::new("Down")).clicked() {
+                        if ui
+                            .add_enabled(sel.is_some_and(|s| s + 1 < f.bundles[bi].steps.len()), egui::Button::new(crate::l10n::t("Down")))
+                            .clicked()
+                        {
                             swap = sel.map(|s| (s, s + 1));
                         }
-                        if ui.add_enabled(sel.is_some(), egui::Button::new("Remove")).clicked() {
+                        if ui.add_enabled(sel.is_some(), egui::Button::new(crate::l10n::t("Remove"))).clicked() {
                             remove = sel;
                         }
-                        if ui.add_enabled(!f.bundles[bi].steps.is_empty(), egui::Button::new("Run Bundle")).clicked() {
+                        if ui.add_enabled(!f.bundles[bi].steps.is_empty(), egui::Button::new(crate::l10n::t("Run Bundle"))).clicked() {
                             let steps = f.bundles[bi].steps.clone();
                             self.run_steps(f, &steps);
                         }
@@ -354,7 +357,7 @@ impl AstroTApp {
                             [w, qt::ROW_H],
                             egui::TextEdit::singleline(&mut f.line).hint_text("Command line, e.g. asinh -beta=10"),
                         );
-                        if ui.button("Add Step").clicked() {
+                        if ui.button(crate::l10n::t("Add Step")).clicked() {
                             match self.step_of_line(f.line.trim()) {
                                 Ok(step) => {
                                     f.bundles[bi].steps.push(step);
@@ -404,7 +407,7 @@ impl AstroTApp {
         let width = ui.available_width();
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(egui::vec2(width * 0.32, room), egui::Layout::top_down(egui::Align::Min), |ui| {
-                qt::group(ui, "View Bundles", |ui| {
+                qt::group(ui, crate::l10n::t("View Bundles"), |ui| {
                     let names: Vec<String> = f.views.iter().map(|v| format!("{} ({})", v.name, v.docs.len())).collect();
                     if let Some(i) = Self::name_list(ui, ("views.list", id), &names, f.view, room - 110.0) {
                         f.view = Some(i);
@@ -414,13 +417,13 @@ impl AstroTApp {
                             [ui.available_width() - 60.0, qt::ROW_H],
                             egui::TextEdit::singleline(&mut f.name).hint_text("New View Bundle"),
                         );
-                        if ui.button("Add").clicked() && !f.name.trim().is_empty() {
+                        if ui.button(crate::l10n::t("Add")).clicked() && !f.name.trim().is_empty() {
                             f.views.push(ViewBundle { name: f.name.trim().to_string(), docs: Vec::new() });
                             f.view = Some(f.views.len() - 1);
                             f.name.clear();
                         }
                     });
-                    if ui.add_enabled(f.view.is_some(), egui::Button::new("Delete")).clicked()
+                    if ui.add_enabled(f.view.is_some(), egui::Button::new(crate::l10n::t("Delete"))).clicked()
                         && let Some(i) = f.view.take()
                     {
                         f.views.remove(i);
@@ -429,9 +432,9 @@ impl AstroTApp {
                 });
             });
             ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), room), egui::Layout::top_down(egui::Align::Min), |ui| {
-                qt::group(ui, "Images of the Bundle", |ui| {
+                qt::group(ui, crate::l10n::t("Images of the Bundle"), |ui| {
                     let Some(vi) = f.view.filter(|i| *i < f.views.len()) else {
-                        ui.label("Choose or add a View Bundle.");
+                        ui.label(crate::l10n::t("Choose or add a View Bundle."));
                         return;
                     };
                     // Every open image, ticked when it belongs to the bundle.
@@ -441,7 +444,7 @@ impl AstroTApp {
                             ui,
                             |ui| {
                                 if docs.is_empty() {
-                                    ui.label("No open image.");
+                                    ui.label(crate::l10n::t("No open image."));
                                 }
                                 for (doc, title) in &docs {
                                     let mut member = f.views[vi].docs.contains(doc);
@@ -457,10 +460,10 @@ impl AstroTApp {
                         );
                     });
                     qt::row(ui, |ui| {
-                        if ui.button("Add All Open Images").clicked() {
+                        if ui.button(crate::l10n::t("Add All Open Images")).clicked() {
                             f.views[vi].docs = docs.iter().map(|(d, _)| *d).collect();
                         }
-                        if ui.button("Clear").clicked() {
+                        if ui.button(crate::l10n::t("Clear")).clicked() {
                             f.views[vi].docs.clear();
                         }
                     });
@@ -471,7 +474,7 @@ impl AstroTApp {
 
     fn workflow_tab(&mut self, ui: &mut egui::Ui, f: &mut BundlesForm, room: f32) {
         use crate::qt;
-        qt::group(ui, "Workflow", |ui| {
+        qt::group(ui, crate::l10n::t("Workflow"), |ui| {
             let names: Vec<(String, String)> = f.bundles.iter().enumerate().map(|(i, b)| (i.to_string(), b.name.clone())).collect();
             qt::row(ui, |ui| {
                 qt::label(ui, "Bundle:");
@@ -482,7 +485,7 @@ impl AstroTApp {
                 }
             });
             let Some(bi) = f.bundle.filter(|i| *i < f.bundles.len()) else {
-                ui.label("Choose a bundle: its steps are the steps of the workflow.");
+                ui.label(crate::l10n::t("Choose a bundle: its steps are the steps of the workflow."));
                 return;
             };
             let steps = f.bundles[bi].steps.clone();
@@ -527,21 +530,21 @@ impl AstroTApp {
             });
             qt::row(ui, |ui| {
                 let left = f.cursor < steps.len();
-                if ui.add_enabled(left, egui::Button::new("Run Next Step")).clicked()
+                if ui.add_enabled(left, egui::Button::new(crate::l10n::t("Run Next Step"))).clicked()
                     && let Some(step) = steps.get(f.cursor).cloned()
                 {
                     self.run_steps(f, std::slice::from_ref(&step));
                     f.cursor += 1;
                 }
-                if ui.add_enabled(left, egui::Button::new("Skip Step")).clicked() {
+                if ui.add_enabled(left, egui::Button::new(crate::l10n::t("Skip Step"))).clicked() {
                     f.cursor += 1;
                 }
-                if ui.add_enabled(left, egui::Button::new("Run to the End")).clicked() {
+                if ui.add_enabled(left, egui::Button::new(crate::l10n::t("Run to the End"))).clicked() {
                     let rest = steps[f.cursor..].to_vec();
                     self.run_steps(f, &rest);
                     f.cursor = steps.len();
                 }
-                if ui.button("Restart").clicked() {
+                if ui.button(crate::l10n::t("Restart")).clicked() {
                     f.cursor = 0;
                 }
             });

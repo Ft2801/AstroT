@@ -24,7 +24,9 @@
 // -----------------------------------------------------------------------------
 
 use crate::l10n_extra::EXTRA;
+use crate::l10n_manual::MANUAL_TABLE;
 use crate::l10n_tables::TABLE;
+use crate::l10n_ui::UI_TABLE;
 
 /// TStar language selector values; serialized with the exact TStar combo tags
 /// (`System` / `en` / `it` / `es` / `fr` / `de`).
@@ -85,6 +87,42 @@ fn system_lang() -> Lang {
     }
 }
 
+static CURRENT: std::sync::Mutex<Lang> = std::sync::Mutex::new(Lang::System);
+
+/// The language the widgets without a handle on the application translate to; the application
+/// sets it at the start of every frame.
+pub(crate) fn set_current(lang: Lang) {
+    if let Ok(mut c) = CURRENT.lock() {
+        *c = lang;
+    }
+}
+
+/// Translate into the current language. A label that ends with a colon finds its translation
+/// under the text without it, so one entry serves both forms.
+pub(crate) fn t(origin: &str) -> &str {
+    let lang = CURRENT.lock().map_or(Lang::System, |c| *c);
+    let found = tr(lang, origin);
+    if !std::ptr::eq(found, origin) {
+        return found;
+    }
+    let Some(stem) = origin.strip_suffix(':') else { return origin };
+    let translated = tr(lang, stem);
+    if std::ptr::eq(translated, stem) {
+        return origin;
+    }
+    static WITH_COLON: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, &'static str>>> = std::sync::OnceLock::new();
+    let spaced = matches!(lang, Lang::Fr) || (lang == Lang::System && system_lang() == Lang::Fr);
+    let text = format!("{translated}{}", if spaced { " :" } else { ":" });
+    let cache = WITH_COLON.get_or_init(Default::default);
+    let Ok(mut cache) = cache.lock() else { return origin };
+    if let Some(v) = cache.get(&text) {
+        return v;
+    }
+    let leaked: &'static str = Box::leak(text.clone().into_boxed_str());
+    cache.insert(text, leaked);
+    leaked
+}
+
 /// Translate a UI label. `origin` is the English source string used in the source code; the
 /// returned string is either a table translation or the origin itself when untranslated.
 pub(crate) fn tr(lang: Lang, origin: &str) -> &str {
@@ -111,7 +149,24 @@ pub(crate) fn tr(lang: Lang, origin: &str) -> &str {
             3 => EXTRA[i].3,
             _ => EXTRA[i].4,
         },
-        Err(_) => origin,
+        // Last, the guide.
+        Err(_) => match MANUAL_TABLE.binary_search_by(|p| p.0.to_ascii_lowercase().cmp(&key)) {
+            Ok(i) => match col {
+                1 => MANUAL_TABLE[i].1,
+                2 => MANUAL_TABLE[i].2,
+                3 => MANUAL_TABLE[i].3,
+                _ => MANUAL_TABLE[i].4,
+            },
+            Err(_) => match UI_TABLE.binary_search_by(|p| p.0.to_ascii_lowercase().cmp(&key)) {
+                Ok(i) => match col {
+                    1 => UI_TABLE[i].1,
+                    2 => UI_TABLE[i].2,
+                    3 => UI_TABLE[i].3,
+                    _ => UI_TABLE[i].4,
+                },
+                Err(_) => origin,
+            },
+        },
     }
 }
 
@@ -119,6 +174,23 @@ pub(crate) fn tr(lang: Lang, origin: &str) -> &str {
 mod tests {
     use super::*;
     use crate::l10n_tables::TABLE_LEN;
+
+    #[test]
+    fn every_sentence_of_the_guide_has_its_translations() {
+        assert!(MANUAL_TABLE.windows(2).all(|p| p[0].0.to_ascii_lowercase() < p[1].0.to_ascii_lowercase()), "sorted for the search");
+        for line in crate::help_manual::MANUAL.lines() {
+            let text = line.trim_start_matches('#').trim_start().trim_start_matches("- ");
+            // The proper names of the tools stay as they are.
+            const NAMES: [&str; 5] =
+                ["GHS (Generalized Hyperbolic Stretch)", "Star Stretch", "Cosmic Clarity", "Plate Solving", "Wavescale HDR"];
+            if text.is_empty() || NAMES.contains(&text) {
+                continue;
+            }
+            for lang in [Lang::It, Lang::Es, Lang::Fr, Lang::De] {
+                assert!(tr(lang, text) != text || text.len() < 12 || !text.contains(' '), "not translated: {text}");
+            }
+        }
+    }
 
     #[test]
     fn table_is_sorted_for_binary_search() {

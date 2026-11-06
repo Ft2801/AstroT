@@ -172,9 +172,16 @@ fn parse_convert(args: &[String]) -> Result<Value> {
     parse_conv(args, ConvFlags { date: false, debayer: true, container: true, raw_options: true })
 }
 
-fn conv_opts(p: &ConvParams) -> ConvertOptions {
+fn conv_opts(p: &ConvParams, e: &Engine) -> ConvertOptions {
     let out_dir = (!p.out.is_empty()).then(|| p.out.clone());
-    ConvertOptions { dest_root: p.name.clone(), start: p.start, out_dir, sort_by_date: p.date, raw_only: p.raw_only }
+    ConvertOptions {
+        dest_root: p.name.clone(),
+        start: p.start,
+        out_dir,
+        sort_by_date: p.date,
+        raw_only: p.raw_only,
+        ext: e.fits_ext.clone(),
+    }
 }
 
 fn exec_link(e: &mut Engine, v: &Value) -> Result<Outcome> {
@@ -188,10 +195,10 @@ fn exec_link(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if p.fitseq {
         let ext = super::seqproc::fits_ext(e);
         let plan = super::io::fits_compress_plan(e)?;
-        let r = astrot_seq::convert::convert_fitseq_with(&e.cwd, &conv_opts(&p), &ext, None, plan.as_ref())?;
+        let r = astrot_seq::convert::convert_fitseq_with(&e.cwd, &conv_opts(&p, e), &ext, None, plan.as_ref())?;
         return Ok(Outcome { messages: r.messages, data: Some(json!({"sequence": r.seq.name, "images": r.converted})) });
     }
-    let r = link(&e.cwd, &conv_opts(&p))?;
+    let r = link(&e.cwd, &conv_opts(&p, e))?;
     Ok(Outcome { messages: r.messages, data: Some(json!({"sequence": r.seq.name, "images": r.converted})) })
 }
 
@@ -254,13 +261,19 @@ pub(crate) fn exec_convert(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let hook_on = p.debayer || p.fix_xtrans;
     let raw = astrot_io::raw::RawOptions { black_level: p.black == "camera", ..astrot_io::raw::RawOptions::CONVERSION };
     let r = if p.ser {
-        astrot_seq::convert::convert_ser_with(&e.cwd, &conv_opts(&p), if hook_on { Some(&mut hook) } else { None })?
+        astrot_seq::convert::convert_ser_with(&e.cwd, &conv_opts(&p, e), if hook_on { Some(&mut hook) } else { None })?
     } else if p.fitseq {
         let ext = super::seqproc::fits_ext(e);
         let plan = super::io::fits_compress_plan(e)?;
-        astrot_seq::convert::convert_fitseq_with(&e.cwd, &conv_opts(&p), &ext, if hook_on { Some(&mut hook) } else { None }, plan.as_ref())?
+        astrot_seq::convert::convert_fitseq_with(
+            &e.cwd,
+            &conv_opts(&p, e),
+            &ext,
+            if hook_on { Some(&mut hook) } else { None },
+            plan.as_ref(),
+        )?
     } else {
-        astrot_seq::convert::convert_with_raw(&e.cwd, &conv_opts(&p), raw, if hook_on { Some(&mut hook) } else { None })?
+        astrot_seq::convert::convert_with_raw(&e.cwd, &conv_opts(&p, e), raw, if hook_on { Some(&mut hook) } else { None })?
     };
     Ok(Outcome { messages: r.messages, data: Some(json!({"sequence": r.seq.name, "images": r.converted})) })
 }
@@ -384,7 +397,8 @@ fn exec_merge(e: &mut Engine, v: &Value) -> Result<Outcome> {
             names.push(shown);
         }
     }
-    let opts = ConvertOptions { dest_root: p.out.clone(), start: 1, out_dir: None, sort_by_date: false, raw_only: false };
+    let opts =
+        ConvertOptions { dest_root: p.out.clone(), start: 1, out_dir: None, sort_by_date: false, raw_only: false, ext: e.fits_ext.clone() };
     let r = convert_files(&e.cwd, &opts, &files, Some(&names))?;
     Ok(Outcome { messages: r.messages, data: Some(json!({"sequence": r.seq.name, "images": r.converted})) })
 }
@@ -753,6 +767,7 @@ fn stack_one(e: &mut Engine, p: &StackParams, seqname: &str, messages: &mut Vec<
     let mut seq = load_sequence(e, seqname)?;
     let mut cfg = to_config(p)?;
     cfg.threads = e.threads;
+    cfg.force_16bit_pref = e.save_format == astrot_core::SampleFormat::U16;
     let mut described = false;
     if !p.filters.is_empty() {
         described = true;
@@ -1170,7 +1185,8 @@ fn exec_convertall(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     let seq = pattern.trim_end_matches('*').to_string();
     let seq = if seq.is_empty() { "converted".to_string() } else { seq };
-    let opts = ConvertOptions { dest_root: seq.clone(), start: 0, out_dir: out, sort_by_date: false, raw_only: false };
+    let opts =
+        ConvertOptions { dest_root: seq.clone(), start: 0, out_dir: out, sort_by_date: false, raw_only: false, ext: e.fits_ext.clone() };
     let r = convert_files(&e.cwd, &opts, &files, None)?;
     let mut messages = r.messages;
     messages.insert(0, format!("Converting {} file(s) into the sequence {seq}", files.len()));
@@ -2513,6 +2529,8 @@ fn calib_config(p: &CalibParams, reffile: &std::path::Path, e: &Engine, referenc
         o => return Err(Error::param("opt", format!("unknown dark optimisation {o}"))),
     };
     Ok(astrot_calib::CalibConfig {
+        force_16bit: e.save_format == SampleFormat::U16,
+        ext: e.fits_ext.clone(),
         bias,
         dark: p.dark.as_ref().map(Into::into),
         flat: p.flat.as_ref().map(Into::into),

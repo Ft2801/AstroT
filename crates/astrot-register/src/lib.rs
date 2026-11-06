@@ -40,6 +40,7 @@ pub mod global;
 pub mod gsl;
 pub mod mpp;
 pub mod photometry;
+pub mod planet;
 pub mod psf;
 pub mod rtgauss;
 pub mod shiftmethods;

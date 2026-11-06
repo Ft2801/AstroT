@@ -102,6 +102,7 @@ impl AstroTApp {
                 }
             }
         }
+        let top_down = self.session.doc(doc_id).is_none_or(|d| d.image.meta.display_top_down);
         let entry = self.dark_masks.inner.entry(id).or_default();
         ui.label(
             egui::RichText::new(format!("Darkness mask of the frame, {pw} x {ph} preview (scales {scales}, gamma {gamma:.2})"))
@@ -111,7 +112,7 @@ impl AstroTApp {
         if let Some((tex, _)) = &entry.tex {
             let scale = (ui.available_width() / pw as f32).min(PANEL_HEIGHT / ph as f32).max(0.05);
             let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(pw as f32 * scale, ph as f32 * scale), egui::Sense::hover());
-            ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
+            ui.painter().image(tex.id(), rect, crate::theme::image_uv(top_down), egui::Color32::WHITE);
         }
         if let Some(note) = &entry.error {
             ui.label(egui::RichText::new(note.clone()).small().color(t.status_text));

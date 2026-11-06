@@ -37,6 +37,7 @@
 
 pub mod clahe;
 pub mod da3d;
+pub mod fops;
 pub mod guided;
 pub mod hough;
 pub mod hsv;
@@ -45,6 +46,7 @@ pub mod levmarq;
 pub mod linalg;
 pub mod morph;
 pub mod nlbayes;
+pub mod phasecorr;
 pub mod ptsetreg;
 pub mod resize;
 pub mod rng;

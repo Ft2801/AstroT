@@ -28,6 +28,36 @@
 
 pub const MANUAL: &str = r#"# AstroT - Astrophotography Processing
 Welcome to AstroT! This guide covers all features and tools available in the application.
+This single guide explains the whole application from the first start to the final image. Scroll through it, or use the Tool Search panel to reach a tool directly.
+## Before You Start
+- **AI models:** open Settings, Models, and download the GraXpert and Cosmic Clarity bundles with the Update and Models buttons.
+- **Star catalog:** download the ASTAP star database from Settings to enable plate solving and photometric calibration.
+- **External tools:** set the execution paths of the AI tools in Settings so the AI dialogs can launch them.
+- **Online catalogues:** plate solving and photometric tools query the VizieR servers. When they cannot be reached the console says so at startup: the tools work again as soon as the servers are back.
+## Recommended Workflow
+Follow these steps in order. The order matters: every step prepares the data for the next one, and some tools only work on linear data, before the stretch.
+### 1. From Frames to a Stacked Image
+- **Convert:** turn the lights, darks, flats and biases into sequences (Stacking, Conversion).
+- **Calibrate:** subtract the master bias and the master dark and divide by the master flat (Stacking, Preprocessing).
+- **Register:** align every frame on the reference with the stars (Stacking, Registration). Mosaics are registered from their plate solutions.
+- **Stack:** combine the aligned frames with rejection and normalization (Stacking, Stacking). For a mosaic add the overlap normalization and the feathering.
+- **Or run a script:** the scripts of the Script Runner chain these four steps in one click, for color cameras, mono cameras and mosaics.
+### 2. On the Linear Image
+- **Crop:** remove the dark or uneven edges that the alignment leaves around the image.
+- **Remove the gradient:** take out the light pollution with Background Extraction or GraXpert, before any color work.
+- **Solve the field:** Plate Solving writes the sky coordinates in the header. The color calibration and the annotations need them.
+- **Calibrate the color:** use SPCC or PCC for a color based on the real spectra of the stars, then remove any residual green with SCNR.
+- **Sharpen and denoise:** run the deconvolution and the first noise reduction now, while the data is still linear.
+### 3. The Stretch
+- **Separate the stars (optional):** StarNet++ divides the image into nebula and stars, so each one can be stretched at its own pace.
+- **Stretch:** make the image visible for good with Histogram or GHS. The Auto Stretch of the display never changes the pixels: it only shows them.
+### 4. On the Stretched Image
+- **Refine:** adjust contrast and color with Curves and Saturation, using masks to work only where it is needed.
+- **Final noise reduction:** remove what the stretch has made visible, without flattening the details.
+- **Put the stars back:** Star Recomposition returns the stars to the processed nebula, with their own intensity.
+- **Save and export:** keep a 32-bit FITS or XISF master of the work, and export a TIFF, PNG or JPEG for publication.
+## Consoles and Logs
+The console on the left shows the messages of the application and of the commands you type there. Conversion, calibration, registration, stacking, planetary stacking, scripts and the other tools with a console of their own keep their log in their own window, line by line while they work.
 ## Getting Started
 AstroT supports FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, BMP and (when LibRaw support is available) major camera RAW formats such as CR2/CR3/NEF/ARW/DNG/ORF/RW2/RAF and others.
 - **Open Image:** Click Open or press Ctrl+O
@@ -221,8 +251,9 @@ Advanced Stacking Options:
 - **Image Weighting:** Weight frames by quality (FWHM, star count, background) before combining
 - **Scaling:** Normalize brightness variations between frames
 - **Normalization Mode:** Fast normalization or K-Sigma-based normalization per frame
-- **Feathering:** Blend overlapping image edges smoothly to reduce seaming artifacts
-- **Percent Rejection:** Simple rejection of brightest/darkest N%% of pixels
+- **Overlap Normalization:** Levels the frames of a mosaic by measuring only the areas they share, using the statistics stored in the sequence file.
+- **Feathering:** Blends the edges of the frames over the chosen distance, using distance masks kept in the cache folder of the sequence.
+- **Percent Rejection:** Simple rejection of brightest/darkest N% of pixels
 - **Fast Drizzle:** Accelerated drizzle integration mode for faster reconstruction when undersampled data benefits from drizzle.
 Stacking Workflow:
 - Load Registered Images: Select the aligned image sequence
@@ -231,7 +262,7 @@ Stacking Workflow:
 - Configure Weighting: Optionally weight by quality metrics
 - Configure Normalization: Select normalization method for frame scaling
 - Execute Stack: Combine and output final integrated image
-Tip: More frames allow aggressive rejection. With N=3 frames, use median. With N>10, can use Kappa-Sigma with ?=2.5
+Tip: More frames allow aggressive rejection. With N=3 frames, use median. With N>10, can use Kappa-Sigma with sigma=2.5
 ### Output & Quality Assessment
 After stacking, the result is ready for post-processing:
 - Statistical Quality: Check SNR improvement from number of stacked frames
@@ -275,7 +306,7 @@ Enhances narrowband details by subtracting broadband continuum/star light:
 Aligns multiple open images to a reference using star registration:
 - Ideal for aligning separate narrowband or RGB channel exposures
 - Supports translation, rotation, and scale correction
-### NB \u2192 RGB Stars
+### NB to RGB Stars
 Blends narrowband star channels with RGB star data:
 - Load Ha, OIII, and SII narrowband star channels
 - Optionally add OSC broadband star data
@@ -432,34 +463,43 @@ Write and run custom AstroT scripts (.tss):
 - For best results, stretch AFTER background removal
 - Enable RGB Link for color images to maintain color balance
 - Check the Console panel for processing messages
-## Appendix: Scripting Commands Reference
-AstroT scripts (.tss) use a simple command-based syntax. Parameters in [brackets] are optional.
-### File & Directory
-- `cd <path>`: Change working directory
-- `load <filename>`: Load an image into the script context
-- `save <filename> [--32b|--16b]`: Save current image (default 32-bit float)
+## Commands of the Scripts
+Scripts (.tss and .ssf) contain one command per line. Parameters in [brackets] are optional, and a line that starts with # is a comment shown in the log.
+- `cd <path>`: Change the working directory
+- `load <file>`: Load an image
+- `save <file>`: Save the current image, at the depth chosen with set16bits or set32bits
 - `close`: Close the current image
-### Stacking & Sequencing
-- `stack <prefix> [method] [rejection] [sigma] [--out=...]`: Stack a sequence
-- `calibrate <prefix> [--bias=...] [--dark=...] [--flat=...]`: Calibrate sequence
-- `register <prefix> [--drizzle] [--norotation]`: Align images in sequence
-- `autostack <project_path>`: Run full automated pipeline
-### Preprocessing & Recovery
-- `debayer [--pattern=...] [--algo=...]`: Debayer current image or sequence
-- `background [--degree=...]`: Remove gradients (ABE)
-- `starnet [--nostarmask] [--stride=...]`: Run StarNet++ star removal
-- `rgbcomp <r> <g> <b> [-out=...]`: Create RGB from mono channels
-### Image math & Geometry
-- `pm <expression>`: Execute PixelMath formula
-- `rotate <angle>` | `resample <factor>`: Geometric transformations
-- `crop [x y w h]`: Crop image to box or selection
-- `fmul <val>` | `offset <val>` | `neg`: Basic pixel math
-AstroT (C) 2026 Fabio Tempera |"#;
+- `convert <name> [-debayer] [-out=<folder>]`: Convert the files of the folder into a sequence
+- `link <name> [-out=<folder>]`: Link the FITS files of the folder into a sequence
+- `calibrate <seq> [-bias=<file>] [-dark=<file>] [-flat=<file>] [-cfa] [-debayer]`: Calibrate a sequence
+- `register <seq> [-2pass] [-drizzle]`: Register a sequence on its stars
+- `seqplatesolve <seq> [-force] [-noreg]`: Solve every frame of a sequence, skipping those already solved
+- `seqapplyreg <seq> [-framing=max]`: Write the aligned frames of a registered sequence
+- `stack <seq> rej <low> <high> [-norm=addscale] [-overlap_norm] [-feather=<px>] [-out=<name>]`: Stack a sequence
+- `rgbcomp <r> <g> <b> [-out=<name>]`: Create a color image from three mono images
+- `pm "<expression>"`: Run a PixelMath formula
+- `rotate <angle>`, `resample <factor>`, `crop [x y w h]`: Geometric transformations
+- `fmul <value>`, `offset <value>`, `neg`: Basic pixel operations
+"#;
 
-/// Draws the manual: headings, bullets and paragraphs, with the bold and code spans of the markup.
-pub fn render(ui: &mut egui::Ui) {
+/// The opening of the guide, the text of the welcome window: what to set up and the recommended
+/// workflow.
+pub fn welcome_text() -> &'static str {
+    let opening = MANUAL.split_once("## Getting Started").map_or(MANUAL, |(opening, _)| opening);
+    // The window has its own title.
+    opening.split_once('\n').map_or(opening, |(_, rest)| rest)
+}
+
+/// Draws the whole guide.
+pub fn render(ui: &mut egui::Ui, lang: crate::l10n::Lang) {
+    render_text(ui, MANUAL, lang);
+}
+
+/// Draws a part of the guide in a language: headings, bullets and paragraphs, with the bold and
+/// code spans of the markup.
+pub fn render_text(ui: &mut egui::Ui, source: &str, lang: crate::l10n::Lang) {
     use crate::theme::PALETTE;
-    for line in MANUAL.lines() {
+    for line in source.lines() {
         let (text, size, color, bullet) = if let Some(t) = line.strip_prefix("### ") {
             (t, 15.0, PALETTE.help_h3, false)
         } else if let Some(t) = line.strip_prefix("## ") {
@@ -475,6 +515,7 @@ pub fn render(ui: &mut egui::Ui) {
         if text.trim().is_empty() {
             continue;
         }
+        let text = crate::l10n::tr(lang, text);
         let heading = size > 13.5;
         let mut job = egui::text::LayoutJob::default();
         job.wrap.max_width = ui.available_width() - if bullet { 18.0 } else { 0.0 };
@@ -516,7 +557,8 @@ pub fn render(ui: &mut egui::Ui) {
             ui.horizontal_top(|ui| {
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("\u{2022}").color(PALETTE.help_body));
-                ui.label(job);
+                // In a row a label takes the width of its text unless it is told to wrap.
+                ui.add(egui::Label::new(job).wrap());
             });
         } else if heading {
             ui.label(job);

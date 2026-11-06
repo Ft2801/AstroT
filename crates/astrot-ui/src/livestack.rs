@@ -36,7 +36,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::app::{AstroTApp, Pending};
-use crate::session::LogLevel;
 use crate::state::WindowKind;
 
 /// What the Live Stacking window holds.
@@ -143,22 +142,22 @@ impl AstroTApp {
         let busy = f.running;
         let (mut start, mut stop, mut save, mut close) = (false, false, false, false);
         ui.add_enabled_ui(!busy, |ui| {
-            qt::group(ui, "Watch Folder", |ui| {
+            qt::group(ui, crate::l10n::t("Watch Folder"), |ui| {
                 let mut folder = f.folder.clone();
                 self.live_path_row(ui, id, "Folder:", &mut folder, "live_folder_dir");
                 f.folder = folder;
             });
-            qt::group(ui, "Calibration", |ui| {
+            qt::group(ui, crate::l10n::t("Calibration"), |ui| {
                 let (mut dark, mut flat) = (f.dark.clone(), f.flat.clone());
                 self.live_path_row(ui, id, "Master dark:", &mut dark, "live_dark");
                 self.live_path_row(ui, id, "Master flat:", &mut flat, "live_flat");
                 (f.dark, f.flat) = (dark, flat);
             });
-            qt::group(ui, "Registration", |ui| {
+            qt::group(ui, crate::l10n::t("Registration"), |ui| {
                 qt::check(ui, &mut f.rotate, "Allow rotation (field rotation, meridian flip)");
             });
         });
-        qt::group(ui, "Status", |ui| {
+        qt::group(ui, crate::l10n::t("Status"), |ui| {
             qt::row(ui, |ui| {
                 qt::label(ui, &format!("Frames stacked: {}", f.frames));
                 ui.add_space(24.0);
@@ -252,7 +251,6 @@ impl AstroTApp {
         (f.frames, f.rejected) = (0, 0);
         f.last.clear();
         f.log.push(format!("Watching {}", dir.display()));
-        self.session.log(LogLevel::Action, format!("Live stacking started on {}", dir.display()));
         self.live_runs.insert(id, LiveRun { engine: Some(engine), ..LiveRun::default() });
     }
 
