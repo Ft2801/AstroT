@@ -266,7 +266,6 @@ impl eframe::App for AstroTWindow {
         self.tick_waits(&ctx);
     }
 
-    /// The splash window is transparent around what it paints, so its fades show the desktop.
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         if self.app.splash_showing() { [0.0; 4] } else { visuals.panel_fill.to_normalized_gamma_f32() }
     }
@@ -294,8 +293,7 @@ fn main() -> eframe::Result {
             other => files.push(other.to_string()),
         }
     }
-    // TStar `SplashScreen`: the window opens as the frameless 500x320 splash, on top of the
-    // others and centred on the screen; the interface turns it into the main window.
+    // The application window opens as the frameless transparent splash, centred on screen.
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(format!("AstroT v{}", env!("CARGO_PKG_VERSION")))
         .with_inner_size(astrot_ui::splash::SPLASH_SIZE)

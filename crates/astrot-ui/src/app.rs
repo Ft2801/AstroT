@@ -583,7 +583,7 @@ impl AstroTApp {
 
     /// True while the window plays the splash window (its background is transparent then).
     pub fn splash_showing(&self) -> bool {
-        self.splash.as_ref().is_some_and(|s| matches!(s.phase(), crate::splash::Phase::Splash | crate::splash::Phase::FadeOut))
+        self.splash.as_ref().is_some_and(|s| matches!(s.phase(), crate::splash::Phase::Splash | crate::splash::Phase::FadeOut | crate::splash::Phase::Maximize))
     }
 
     /// Create the app without the startup splash (used by headless renderers and tests).
@@ -736,21 +736,30 @@ impl AstroTApp {
         let now = self.time;
         if let Some(splash) = &mut self.splash {
             if splash.update(now) {
+                // Splash has faded out completely. Maximize borderless first to avoid border zoom animation.
                 ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1280.0, 800.0)));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
             }
             ctx.request_repaint();
             match splash.phase() {
                 crate::splash::Phase::Splash | crate::splash::Phase::FadeOut => {
                     let rect = ctx.viewport_rect();
-                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| splash.paint(ui, rect, now));
+                    let card_rect = Rect::from_center_size(rect.center(), Vec2::from(crate::splash::SPLASH_SIZE));
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                        splash.paint(ui, card_rect, now);
+                    });
                     // The main window is not shown yet.
                     return;
                 }
-                crate::splash::Phase::MainFadeIn => {}
+                crate::splash::Phase::Maximize => {
+                    // While the window maximizes silently in the background, keep main window hidden
+                    return;
+                }
+                crate::splash::Phase::MainFadeIn => {
+                    // Window is now full-screen: enable decorations and resizability in place
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(true));
+                }
                 crate::splash::Phase::Done => self.splash = None,
             }
         }
@@ -2458,7 +2467,7 @@ impl AstroTApp {
             let [w, h] = tex.size();
             let scale = side / w.max(h) as f32;
             let rect = Rect::from_center_size(r.center(), Vec2::new(w as f32 * scale, h as f32 * scale));
-            p.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            p.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_white_alpha(64));
         }
         let mut y = r.min.y + 35.0 - 14.0;
         p.text(Pos2::new(r.min.x + 25.0, y), Align2::LEFT_TOP, crate::l10n::t("Shortcuts"), FontId::proportional(15.0), t.mdi_hint_text);

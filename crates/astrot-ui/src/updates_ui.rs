@@ -269,27 +269,30 @@ impl AstroTApp {
                         self.start_update_check(true);
                     }
                 });
-                ui.add_space(6.0);
-                let mut show = self.settings.show_welcome;
-                if ui.checkbox(&mut show, self.tr("Do not show this welcome screen again")).changed() {
-                    self.settings.show_welcome = !show;
-                    if let Err(err) = self.settings.save() {
-                        self.session.log(LogLevel::Warning, format!("the settings could not be saved: {err}"));
-                    }
-                }
             });
         });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(
-                    egui::Button::new(RichText::new(self.tr("Close")).color(Color32::WHITE))
-                        .fill(PALETTE.help_close)
-                        .min_size(egui::vec2(100.0, 0.0)),
-                )
-                .clicked()
-            {
-                close = true;
+        ui.horizontal(|ui| {
+            let mut dont_show = !self.settings.show_welcome;
+            if ui.checkbox(&mut dont_show, self.tr("Do not show this welcome screen again")).changed() {
+                self.settings.show_welcome = !dont_show;
+                if let Err(err) = self.settings.save() {
+                    self.session.log(LogLevel::Warning, format!("the settings could not be saved: {err}"));
+                }
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new(self.tr("Close")).color(Color32::WHITE))
+                            .fill(PALETTE.help_close)
+                            .min_size(egui::vec2(100.0, 0.0)),
+                    )
+                    .clicked()
+                {
+                    self.settings.show_welcome = !dont_show;
+                    let _ = self.settings.save();
+                    close = true;
+                }
+            });
         });
         if close {
             self.pending.push(Pending::CloseWindow(id));

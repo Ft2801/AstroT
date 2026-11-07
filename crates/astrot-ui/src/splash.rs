@@ -38,7 +38,7 @@ pub const SPLASH_SIZE: [f32; 2] = [500.0, 320.0];
 const FADE_IN: f64 = 0.8;
 const FADE_OUT: f64 = 0.8;
 /// `MainWindow::startFadeIn`.
-const MAIN_FADE_IN: f64 = 0.25;
+const MAIN_FADE_IN: f64 = 0.8;
 /// `main.cpp`: 50 x 10 ms of events after `startFadeIn` before the first step.
 const STEPS_AFTER: f64 = 0.5;
 
@@ -69,6 +69,8 @@ pub enum Phase {
     Splash,
     /// The splash window fades out.
     FadeOut,
+    /// Maximizing the window silently while transparent before starting main fade in.
+    Maximize,
     /// The window has become the main window, which fades in.
     MainFadeIn,
     /// The main window is up.
@@ -123,7 +125,6 @@ pub struct Splash {
     message: String,
     last: f64,
     logo: Option<egui::TextureHandle>,
-    bg: Option<egui::TextureHandle>,
 }
 
 impl std::fmt::Debug for Splash {
@@ -145,7 +146,6 @@ impl Splash {
             message: "Starting...".to_string(),
             last: now,
             logo: None,
-            bg: None,
         }
     }
 
@@ -211,9 +211,16 @@ impl Splash {
             }
             Phase::FadeOut => {
                 if now - self.fade_start >= FADE_OUT {
-                    self.phase = Phase::MainFadeIn;
-                    self.fade_start += FADE_OUT;
+                    self.phase = Phase::Maximize;
+                    self.fade_start = now;
                     return true;
+                }
+                false
+            }
+            Phase::Maximize => {
+                if now - self.fade_start >= 0.12 {
+                    self.phase = Phase::MainFadeIn;
+                    self.fade_start = now;
                 }
                 false
             }
@@ -233,11 +240,6 @@ impl Splash {
                 self.logo = Some(ctx.load_texture("splash_logo", img, egui::TextureOptions::LINEAR));
             }
         }
-        if self.bg.is_none() {
-            if let Some(img) = crate::assets::decode_png(crate::assets::BACKGROUND_PNG) {
-                self.bg = Some(ctx.load_texture("splash_bg", img, egui::TextureOptions::LINEAR));
-            }
-        }
     }
 
     /// `SplashScreen::paintEvent` into `rect` (the 500x320 window), at the opacity of `now`.
@@ -250,38 +252,23 @@ impl Splash {
         let p = ui.painter_at(rect);
         let (w, h) = (rect.width(), rect.height());
         let at = |x: f32, y: f32| rect.min + Vec2::new(x, y);
-        // Deep-space base gradient.
+        // Pure black base background.
+        p.rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha((alpha * 255.0).round() as u8));
+        // Orange gradient from bottom (25% opacity) to top (0% opacity) with RGB(255, 120, 0).
         gradient(
             &p,
             rect,
-            &[(0.0, Color32::from_rgb(15, 15, 25)), (0.5, Color32::from_rgb(25, 25, 45)), (1.0, Color32::from_rgb(10, 10, 20))],
+            &[
+                (0.0, Color32::from_rgba_unmultiplied(255, 120, 0, 0)),
+                (1.0, Color32::from_rgba_unmultiplied(255, 120, 0, 64)),
+            ],
             alpha,
             false,
         );
-        // The background picture at 35 % (KeepAspectRatioByExpanding, centre crop), faded into
-        // the base over the lower half.
-        if let Some(bg) = &self.bg {
-            let [iw, ih] = bg.size();
-            let s = (w / iw as f32).max(h / ih as f32);
-            let (cw, ch) = (w / s / iw as f32, h / s / ih as f32);
-            let uv = Rect::from_center_size(Pos2::new(0.5, 0.5), Vec2::new(cw, ch));
-            p.image(bg.id(), rect, uv, faded(Color32::from_white_alpha(255), 0.35 * alpha));
-            gradient(
-                &p,
-                Rect::from_min_max(at(0.0, h * 0.5), rect.max),
-                &[
-                    (0.0, Color32::from_rgba_unmultiplied(15, 15, 25, 0)),
-                    (0.7, Color32::from_rgba_unmultiplied(15, 15, 25, 200)),
-                    (1.0, Color32::from_rgba_unmultiplied(10, 10, 20, 255)),
-                ],
-                alpha,
-                false,
-            );
-        }
         p.rect_stroke(
             rect.shrink(0.5),
             CornerRadius::ZERO,
-            Stroke::new(1.0, faded(Color32::from_rgb(60, 60, 80), alpha)),
+            Stroke::new(1.0, faded(Color32::from_rgb(50, 50, 50), alpha)),
             egui::StrokeKind::Middle,
         );
         // The logo scaled to 120 px (KeepAspectRatio) at y = 40.

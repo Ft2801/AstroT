@@ -99,9 +99,6 @@ pub fn render_logo_ui(side: u32) -> Option<ColorImage> {
 /// The logo of TStar (window icon).
 pub const LOGO_PNG: &[u8] = include_bytes!("../../../assets/images/logo.png");
 
-/// TStar splash background (`TStar/src/images/background.jpg`, converted to PNG for egui).
-pub const BACKGROUND_PNG: &[u8] = include_bytes!("../../../assets/images/background.png");
-
 /// Space Grotesk Regular, the UI font (SIL Open Font License 1.1, see `assets/fonts/OFL.txt`,
 /// <https://github.com/floriankarsten/space-grotesk>).
 pub const SPACE_GROTESK_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/SpaceGrotesk-Regular.ttf");
@@ -181,7 +178,6 @@ mod tests {
             assert!(img.is_some(), "icon {name} does not decode");
         }
         assert!(decode_png_rgba(LOGO_PNG).is_some());
-        assert!(decode_png_rgba(BACKGROUND_PNG).is_some());
     }
 
     #[test]
