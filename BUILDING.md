@@ -175,7 +175,7 @@ AstroT-<tag>-<target>/
 ```
 
 The icons and the pictures of the installers are rendered by `packaging/scripts/make_assets.py` from
-`assets/logo-svg/Logo.png`, so a change of the logo reaches every installer in one run.
+`assets/images/logo.png`, so a change of the logo reaches every installer in one run.
 
 ### The Python Runtime of the AI Tools
 

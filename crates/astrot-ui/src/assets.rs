@@ -27,7 +27,7 @@ use std::collections::HashMap;
 
 use egui::{ColorImage, TextureHandle, TextureOptions};
 
-/// The application logo at the standard icon sizes, rendered from `assets/logo-svg/Logo.png` by
+/// The application logo at the standard icon sizes, rendered from `assets/images/logo.png` by
 /// `packaging/scripts/make_assets.py`.
 pub const LOGO_SIZES: &[(&str, &[u8])] = &[
     ("16", include_bytes!("../../../assets/icons/app/logo_16.png")),
@@ -74,7 +74,7 @@ pub const ICONS: &[(&str, &[u8])] = &[
 /// The logo drawn in the middle of the empty workspace, kept as a vector drawing: it is rendered
 /// at the exact size it takes on the screen (see [`render_logo_ui`]), so it is sharp at every
 /// zoom and on every monitor.
-pub const LOGO_UI_SVG: &[u8] = include_bytes!("../../../assets/logo-svg/Logo_UI.svg");
+pub const LOGO_UI_SVG: &[u8] = include_bytes!("../../../assets/logo-svg/logo_ui.svg");
 
 /// The width over the height of [`LOGO_UI_SVG`], from its view box.
 pub fn logo_ui_aspect() -> Option<f32> {

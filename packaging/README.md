@@ -9,7 +9,7 @@ desktop entry, the icon and the uninstaller of the system.
 
 | Path                          | Role                                                                                                        |
 | ----------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `scripts/make_assets.py`      | renders every icon and bitmap from `assets/logo-svg/Logo.png` and the Space Grotesk font of the application |
+| `scripts/make_assets.py`      | renders every icon and bitmap from `assets/images/logo.png` and the Space Grotesk font of the application   |
 | `scripts/make_text_assets.py` | writes `generated/LICENSE.txt` and `generated/CHANGELOG.txt`, the plain text the Windows wizard shows       |
 | `assets/AstroT.ico`           | multi-size icon of Windows (16 to 256 px)                                                                   |
 | `assets/AstroT.icns`          | icon bundle of macOS (16 to 1024 px)                                                                        |

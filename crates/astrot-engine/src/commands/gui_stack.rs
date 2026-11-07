@@ -869,22 +869,6 @@ fn run_lucky(e: &mut Engine, p: &PlanetParams) -> Result<Outcome> {
         run(&frame)
     };
     let (image, kept, analysis, analysed) = outcome.map_err(|err| Error::param("planetarystacker", err))?;
-    // TEMP-DUMP
-    if let Ok(dir) = std::env::var("ASTROT_PLANET_DUMP") {
-        let wf = |n: &str, v: &[f32]| {
-            let b: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
-            let _ = std::fs::write(format!("{dir}/{n}.bin"), b);
-        };
-        wf("quality", &analysis.quality);
-        wf("dx", &analysis.dx);
-        wf("dy", &analysis.dy);
-        wf("conf", &analysis.conf);
-        wf("ref", &analysis.reference.data);
-        wf("out", &image.data);
-        wf("order", &analysis.order.iter().map(|&v| v as f32).collect::<Vec<_>>());
-        wf("aps", &analysis.ap_centers.iter().flat_map(|&(a, b)| [a as f32, b as f32]).collect::<Vec<_>>());
-    }
-    // TEMP-DUMP-END
     let total = started.elapsed().as_secs_f64();
     // Row 0 of the stack is the top of the view: the file holds the bottom row first.
     let (w, h, c) = (image.width, image.height, image.channels);

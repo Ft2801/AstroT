@@ -1,14 +1,15 @@
 <div align="center">
-  <img src="assets/logo-svg/Logo.png" alt="AstroT Logo" width="200"/>
+  <img src="assets/images/logo.png" alt="AstroT Logo" width="200"/>
   <h1>AstroT</h1>
   <h3>Professional Astrophotography Processing Suite</h3>
 
-  ![License](https://img.shields.io/badge/license-GPLv3-blue.svg)
-  ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-orange.svg)
-  ![Rust](https://img.shields.io/badge/Rust-1.85%2B-orange.svg)
-  ![egui](https://img.shields.io/badge/egui-0.37-green.svg)
-  ![Version](https://img.shields.io/badge/version-1.0.0-orange.svg)
-  ![Downloads](https://img.shields.io/github/downloads/Ft2801/AstroT/total)
+![License](https://img.shields.io/badge/license-GPLv3-blue.svg)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-orange.svg)
+![Rust](https://img.shields.io/badge/Rust-1.85%2B-orange.svg)
+![egui](https://img.shields.io/badge/egui-0.37-green.svg)
+![Version](https://img.shields.io/badge/version-1.0.0-orange.svg)
+![Downloads](https://img.shields.io/github/downloads/Ft2801/AstroT/total)
+
 </div>
 
 **Author:** Fabio Tempera

@@ -25,7 +25,7 @@
 """Generate every icon and bitmap the installers use, from the logo of the application.
 
 The assets are not hand-edited bitmaps committed once and forgotten: they are rendered from
-`assets/logo-svg/Logo.png` (the 1000 px master of the logo) and the Space Grotesk font that the
+`assets/images/logo.png` (the 1000 px master of the logo) and the Space Grotesk font that the
 application already ships, so a change of the logo or of the name is one run of this script away
 from every Windows, macOS and Linux installer.
 
@@ -57,7 +57,11 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 ROOT = Path(__file__).resolve().parents[2]
 ASSETS = ROOT / "packaging" / "assets"
 APP_ICONS = ROOT / "assets" / "icons" / "app"
-SOURCE_LOGO = ROOT / "assets" / "logo-svg" / "Logo.png"
+SOURCE_LOGO = ROOT / "assets" / "images" / "logo.png"
+if not SOURCE_LOGO.is_file():
+    SOURCE_LOGO = ROOT / "assets" / "logo-svg" / "logo.png"
+if not SOURCE_LOGO.is_file():
+    SOURCE_LOGO = ROOT / "assets" / "logo-svg" / "Logo.png"
 FONT = ROOT / "assets" / "fonts" / "SpaceGrotesk-Regular.ttf"
 
 APP_NAME = "AstroT"

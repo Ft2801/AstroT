@@ -60,7 +60,15 @@ pub struct PlanetConfig {
 
 impl Default for PlanetConfig {
     fn default() -> Self {
-        Self { keep_percent: 20.0, ap_size: 64, ap_spacing: 48, ap_min_mean: 0.03, surface: false, disc_threshold: 0.05, center_on_planet: false }
+        Self {
+            keep_percent: 20.0,
+            ap_size: 64,
+            ap_spacing: 48,
+            ap_min_mean: 0.03,
+            surface: false,
+            disc_threshold: 0.05,
+            center_on_planet: false,
+        }
     }
 }
 
@@ -575,7 +583,15 @@ where
 /// The shift of one frame in the surface mode: the drift, what the alignment points add to it and
 /// the refinement on the edges.
 #[allow(clippy::too_many_arguments)]
-fn surface_shift(f: &Frame, coarse: (f32, f32, f32), ref_m: &[f32], rgc: &[f32], crop: Crop, pts: &[(usize, usize)], size: usize) -> (f32, f32, f32) {
+fn surface_shift(
+    f: &Frame,
+    coarse: (f32, f32, f32),
+    ref_m: &[f32],
+    rgc: &[f32],
+    crop: Crop,
+    pts: &[(usize, usize)],
+    size: usize,
+) -> (f32, f32, f32) {
     let (w, h) = (f.width, f.height);
     let m = to_mono(f);
     let (cdx, cdy) = (f64::from(coarse.0), f64::from(coarse.1));
@@ -680,6 +696,11 @@ where
         })
         .collect();
     let shifts = shifts?;
+    let mut confidences: Vec<f32> = shifts.iter().map(|s| s.2).collect();
+    confidences.sort_by(f32::total_cmp);
+    if confidences[confidences.len() / 2] >= 0.5 {
+        log("The object fills most of the frame: a surface (Moon, Sun) stacks much sharper with the surface alignment");
+    }
     Ok(Analysis {
         quality,
         dx: shifts.iter().map(|s| s.0).collect(),
@@ -817,6 +838,36 @@ mod tests {
         let cfg = PlanetConfig::default();
         let a = analyze(2, &frame, &cfg, &|_| {}).unwrap();
         assert!(stack(2, &frame, &cfg, &a, Some(&[false, false]), &|_| {}).is_err());
+    }
+
+    #[test]
+    fn surface_mode_follows_a_textured_field_against_the_first_frame() {
+        let (w, h) = (320usize, 240usize);
+        let shifts = [(0.0f64, 0.0f64), (3.0, -2.0), (-4.0, 5.0), (6.0, 1.0)];
+        let scene = |x: f64, y: f64| -> f32 {
+            (0.45 + 0.2 * (x * 0.31).sin() * (y * 0.23).cos() + 0.15 * (x * 0.083 + y * 0.057).sin() + 0.1 * (x * 0.71 - y * 0.47).cos())
+                as f32
+        };
+        let frame = |i: usize| -> Result<Frame, String> {
+            let (sx, sy) = shifts[i];
+            let mut data = Vec::with_capacity(w * h);
+            for y in 0..h {
+                for x in 0..w {
+                    data.push(scene(x as f64 - sx, y as f64 - sy));
+                }
+            }
+            Ok(Frame { width: w, height: h, channels: 1, data })
+        };
+        let cfg = PlanetConfig { surface: true, keep_percent: 100.0, ..PlanetConfig::default() };
+        let a = analyze(4, &frame, &cfg, &|_| {}).unwrap();
+        // Within a pixel: a periodic pattern is a hard case for the last refinement; the agreement
+        // with the reference is measured on real captures.
+        for (i, shift) in shifts.iter().enumerate() {
+            assert!((f64::from(a.dx[i]) + shift.0).abs() < 1.0, "dx of {i}: {}", a.dx[i]);
+            assert!((f64::from(a.dy[i]) + shift.1).abs() < 1.0, "dy of {i}: {}", a.dy[i]);
+        }
+        // The reference of the surface mode is the first frame, whatever scores best.
+        assert_eq!(a.reference.data, frame(0).unwrap().data);
     }
 
     #[test]

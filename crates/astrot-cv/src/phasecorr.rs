@@ -925,7 +925,8 @@ pub fn match_template_ccoeff_normed(img: &[f32], w: usize, h: usize, tpl: &[f32]
     let mut out = vec![0f32; rw * rh];
     for y in 0..rh {
         for x in 0..rw {
-            let box_of = |t: &[f64]| t[(y + th) * (w + 1) + x + tw] - t[y * (w + 1) + x + tw] - t[(y + th) * (w + 1) + x] + t[y * (w + 1) + x];
+            let box_of =
+                |t: &[f64]| t[(y + th) * (w + 1) + x + tw] - t[y * (w + 1) + x + tw] - t[(y + th) * (w + 1) + x] + t[y * (w + 1) + x];
             let s = box_of(&sum);
             let var = (box_of(&sq) - s * s / area).max(0.0);
             let denom = (var * tnorm).sqrt();
