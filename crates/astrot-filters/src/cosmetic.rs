@@ -46,7 +46,7 @@ fn in_interval(val: f32, low: f32, high: f32) -> bool {
 
 /// `median24`: mean of the 12th and 13th order statistics, in single precision.
 fn median24(v: &mut [f32; 24]) -> f32 {
-    v.sort_by(f32::total_cmp);
+    crate::parx::sort_total(&mut v[..]);
     (v[11] + v[12]) / 2.0
 }
 
@@ -319,7 +319,7 @@ pub fn correct_line_cfa(plane: &mut PlaneMut, w: usize, h: usize, row: i64, is_c
     match plane {
         PlaneMut::F32(buf) => {
             let mut line = vec![0f32; w];
-            for (xx, out) in line.iter_mut().enumerate() {
+            crate::parx::each_mut_enum(&mut (line)[..], |xx, out| {
                 let xx = xx as i64;
                 let mut n = 0i32;
                 let mut value = 0f32;
@@ -338,12 +338,12 @@ pub fn correct_line_cfa(plane: &mut PlaneMut, w: usize, h: usize, row: i64, is_c
                     y += r;
                 }
                 *out = if n == 0 { 0.0 } else { value / n as f32 };
-            }
+            });
             buf[(row * wi) as usize..((row + 1) * wi) as usize].copy_from_slice(&line);
         }
         PlaneMut::U16(buf) => {
             let mut line = vec![0u16; w];
-            for (xx, out) in line.iter_mut().enumerate() {
+            crate::parx::each_mut_enum(&mut (line)[..], |xx, out| {
                 let xx = xx as i64;
                 let mut n = 0i32;
                 let mut value = 0f32;
@@ -362,7 +362,7 @@ pub fn correct_line_cfa(plane: &mut PlaneMut, w: usize, h: usize, row: i64, is_c
                     y += r;
                 }
                 *out = if n == 0 { 0 } else { round_to_word(f64::from(value / n as f32)) };
-            }
+            });
             buf[(row * wi) as usize..((row + 1) * wi) as usize].copy_from_slice(&line);
         }
     }

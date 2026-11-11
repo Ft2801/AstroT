@@ -516,7 +516,7 @@ fn exec_catmag(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if rows.is_empty() {
         return Err(Error::param("catmag", "Failed to get stars from catalog"));
     }
-    rows.sort_by(|a, b| a.mag.unwrap_or(f64::MAX).total_cmp(&b.mag.unwrap_or(f64::MAX)));
+    crate::parx::sort_stable(&mut rows[..], |a, b| a.mag.unwrap_or(f64::MAX).total_cmp(&b.mag.unwrap_or(f64::MAX)));
     let found = rows.len();
     messages.push(format!("Found {found} stars in the catalog"));
 

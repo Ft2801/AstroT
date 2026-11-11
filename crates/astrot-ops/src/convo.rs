@@ -54,9 +54,9 @@ pub fn elliptical_gaussian_psf(radius: f64, kurtosis: f64, aspect: f64, rotation
         }
     }
     if total != 0.0 {
-        for v in psf.iter_mut() {
+        crate::parx::each_mut(&mut (psf)[..], |v| {
             *v = (*v as f64 / total) as f32;
-        }
+        });
     }
     (psf, size)
 }
@@ -83,7 +83,8 @@ fn van_cittert_kernel() -> Vec<f32> {
         k.push(v as f32);
         sum += v;
     }
-    k.iter().map(|v| (*v as f64 / sum) as f32).collect()
+
+    crate::parx::map_collect(&k[..], |v| (*v as f64 / sum) as f32)
 }
 
 /// The separable convolution of one plane with a one dimensional kernel, zero outside the
@@ -91,7 +92,10 @@ fn van_cittert_kernel() -> Vec<f32> {
 fn convolve_separable(src: &[f32], w: usize, h: usize, k: &[f32], tmp: &mut [f32], out: &mut [f32]) {
     let half = (k.len() / 2) as isize;
     // Rows first.
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (tmp)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let mut acc = 0.0_f64;
             for (t, tap) in k.iter().enumerate() {
@@ -100,11 +104,14 @@ fn convolve_separable(src: &[f32], w: usize, h: usize, k: &[f32], tmp: &mut [f32
                     acc += f64::from(src[y * w + sx as usize]) * f64::from(*tap);
                 }
             }
-            tmp[y * w + x] = acc as f32;
+            row_out[x] = acc as f32;
         }
-    }
+    });
     // Then columns.
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let mut acc = 0.0_f64;
             for (t, tap) in k.iter().enumerate() {
@@ -113,9 +120,9 @@ fn convolve_separable(src: &[f32], w: usize, h: usize, k: &[f32], tmp: &mut [f32
                     acc += f64::from(tmp[sy as usize * w + x]) * f64::from(*tap);
                 }
             }
-            out[y * w + x] = acc as f32;
+            row_out[x] = acc as f32;
         }
-    }
+    });
 }
 
 /// `van_cittert_deconv`: the Van Cittert restoration of one plane, clipped to [0, 1] at the end.
@@ -131,7 +138,8 @@ pub fn van_cittert_plane(src: &[f32], w: usize, h: usize, iterations: usize, rel
             f[i] = v as f32;
         }
     }
-    f.iter().map(|v| v.clamp(0.0, 1.0)).collect()
+
+    crate::parx::map_collect(&f[..], |v| v.clamp(0.0, 1.0))
 }
 
 /// The bilinear reader of `_bilinear_interpolate_gray`: the four corners are taken with the
@@ -180,7 +188,10 @@ pub fn larson_sekanina_plane(
     let dtheta = angular_step_deg / 180.0 * std::f64::consts::PI;
     let two_pi = 2.0 * std::f64::consts::PI;
     let mut rotated = vec![0.0_f32; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (rotated)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         let dy = y as f64 - y0;
         for x in 0..w {
             let dx = x as f64 - x0;
@@ -196,13 +207,13 @@ pub fn larson_sekanina_plane(
             let theta2 = (theta + dtheta) % two_pi;
             let x2 = x0 + r2 * theta2.cos();
             let y2 = y0 + r2 * theta2.sin();
-            rotated[y * w + x] = bilinear(src, w, h, y2, x2, 0.0);
+            row_out[x] = bilinear(src, w, h, y2, x2, 0.0);
         }
-    }
+    });
     match operator {
         LarsonOperator::Divide => {
             let mut sorted = rotated.clone();
-            sorted.sort_by(f32::total_cmp);
+            crate::parx::sort_total(&mut sorted[..]);
             // `numpy.median`: the middle value, or the mean of the two middle values.
             let n = sorted.len();
             let med = if n == 0 {
@@ -213,15 +224,18 @@ pub fn larson_sekanina_plane(
                 (sorted[n / 2 - 1] + sorted[n / 2]) * 0.5
             };
             let med = if med > 0.0 { med } else { 1e-6 };
-            (0..w * h).map(|i| (f64::from(src[i]) * (f64::from(med) / (f64::from(rotated[i]) + 1e-6))).clamp(0.0, 1.0) as f32).collect()
+
+            crate::parx::collect_range(w * h, |i| {
+                (f64::from(src[i]) * (f64::from(med) / (f64::from(rotated[i]) + 1e-6))).clamp(0.0, 1.0) as f32
+            })
         }
         LarsonOperator::Subtract => {
-            let mut diff: Vec<f32> = (0..w * h).map(|i| (src[i] - rotated[i]).max(0.0)).collect();
+            let mut diff: Vec<f32> = crate::parx::collect_range(w * h, |i| (src[i] - rotated[i]).max(0.0));
             let maxv = diff.iter().copied().fold(0.0_f32, f32::max);
             if maxv > 0.0 {
-                for v in diff.iter_mut() {
+                crate::parx::each_mut(&mut (diff)[..], |v| {
                     *v /= maxv;
-                }
+                });
             } else {
                 diff.iter_mut().for_each(|v| *v = 0.0);
             }
@@ -272,7 +286,8 @@ pub fn larson_sekanina(
     let (w, h) = (img.width(), img.height());
     let gray: Vec<f32> = if img.channels() >= 3 {
         let (r, g, b) = (img.plane(0).unwrap_or(&[]), img.plane(1).unwrap_or(&[]), img.plane(2).unwrap_or(&[]));
-        (0..w * h).map(|i| 0.2125 * r[i] + 0.7154 * g[i] + 0.0721 * b[i]).collect()
+
+        crate::parx::collect_range(w * h, |i| 0.2125 * r[i] + 0.7154 * g[i] + 0.0721 * b[i])
     } else {
         img.plane(0).unwrap_or(&[]).to_vec()
     };

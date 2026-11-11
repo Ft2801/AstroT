@@ -249,11 +249,14 @@ impl ImgMap {
 mod mat3 {
     pub fn mul(a: &[f64; 9], b: &[f64; 9]) -> [f64; 9] {
         let mut r = [0.0_f64; 9];
-        for i in 0..3 {
-            for j in 0..3 {
-                r[i * 3 + j] = a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j];
+        crate::parx::chunks_mut_enum(&mut (r)[..], 3, |i, row_out| {
+            if i >= 3 {
+                return;
             }
-        }
+            for j in 0..3 {
+                row_out[j] = a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j];
+            }
+        });
         r
     }
 
@@ -1132,10 +1135,10 @@ fn boxer(is: f32, js: f32, x: &[f32; 4], y: &[f32; 4]) -> f32 {
     let js = js - 0.5;
     let mut px = [0.0_f32; 4];
     let mut py = [0.0_f32; 4];
-    for i in 0..4 {
-        px[i] = x[i] - is;
-        py[i] = y[i] - js;
-    }
+    crate::parx::each_mut_enum2(&mut px[..4], &mut py[..4], |i, px_at, py_at| {
+        (*px_at) = x[i] - is;
+        (*py_at) = y[i] - js;
+    });
     let mut sum = 0.0;
     for i in 0..4 {
         sum += sgarea(px[i], py[i], px[(i + 1) & 0x3], py[(i + 1) & 0x3]);

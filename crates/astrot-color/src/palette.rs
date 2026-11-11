@@ -123,9 +123,9 @@ pub fn statistical_stretch(data: &mut [f32], target_median: f32) {
     if denom.abs() < 1e-6 {
         denom = 1e-6;
     }
-    for v in data.iter_mut() {
+    crate::parx::each_mut(&mut (data)[..], |v| {
         *v = clamp01((*v - bp) / denom);
-    }
+    });
     let new_med = clamp01((med - bp) / denom);
     if new_med > 0.0 && new_med < 1.0 {
         let m = (new_med * (target_median - 1.0)) / (new_med * (2.0 * target_median - 1.0) - target_median);
@@ -135,22 +135,22 @@ pub fn statistical_stretch(data: &mut [f32], target_median: f32) {
         };
         let m_1 = m - 1.0;
         let m2_1 = 2.0 * m - 1.0;
-        for v in data.iter_mut() {
+        crate::parx::each_mut(&mut (data)[..], |v| {
             let x = *v;
             let mut den = m2_1 * x - m;
             if den.abs() < 1e-9 {
                 den = 1e-9;
             }
             *v = (m_1 * x) / den;
-        }
+        });
     }
 }
 
 /// `ImageBuffer::multiply`: `max(0, min(1, v * factor))`.
 fn multiply(data: &mut [f32], factor: f32) {
-    for v in data.iter_mut() {
+    crate::parx::each_mut(&mut (data)[..], |v| {
         *v = clamp01(*v * factor);
-    }
+    });
 }
 
 // Indexing the three outputs and inputs by the same sample index mirrors `getPixelFlat`.

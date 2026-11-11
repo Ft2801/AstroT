@@ -87,7 +87,7 @@ pub fn plan_params_typed(img: &Image, shadows_clip: f32, target_bg: f32, linked:
     if linked {
         vec![balance(&stats, shadows_clip, target_bg)]
     } else {
-        stats.iter().map(|s| balance(std::slice::from_ref(s), shadows_clip, target_bg)).collect()
+        crate::parx::map_collect(&stats[..], |s| balance(std::slice::from_ref(s), shadows_clip, target_bg))
     }
 }
 

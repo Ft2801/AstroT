@@ -487,9 +487,9 @@ fn stage_input(dir: &TempDir, img: &Image) -> Result<PathBuf> {
         3 => inter,
         c => return Err(Error::param("rcastro", format!("Unsupported channel count {c} for the RC-Astro tools."))),
     };
-    for v in rgb.iter_mut() {
+    crate::parx::each_mut(&mut (rgb)[..], |v| {
         *v = v.clamp(0.0, 1.0);
-    }
+    });
     let input = dir.0.join("input.tif");
     astrot_io::save(&input, &Image::from_interleaved(w, h, 3, &rgb)?, &astrot_io::SaveOptions::default())?;
     Ok(input)

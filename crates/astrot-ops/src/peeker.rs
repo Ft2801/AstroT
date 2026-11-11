@@ -144,7 +144,8 @@ pub fn histogram(values: &[f64], bins: usize) -> Vec<Bin> {
         hi = lo + 1.0;
     }
     let step = (hi - lo) / bins as f64;
-    let mut out: Vec<Bin> = (0..bins).map(|i| Bin { left: lo + i as f64 * step, right: lo + (i + 1) as f64 * step, count: 0 }).collect();
+    let mut out: Vec<Bin> =
+        crate::parx::collect_range(bins, |i| Bin { left: lo + i as f64 * step, right: lo + (i + 1) as f64 * step, count: 0 });
     for v in values {
         let idx = (((v - lo) / step) as usize).min(bins - 1);
         if let Some(b) = out.get_mut(idx) {

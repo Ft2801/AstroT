@@ -36,7 +36,10 @@ pub fn dilate_rect_u8(src: &[u8], width: usize, height: usize, k: usize) -> Vec<
         return dst;
     }
     let anchor = (k / 2) as isize;
-    for y in 0..height {
+    crate::parx::chunks_mut_enum(&mut (dst)[..], width, |y, row_out| {
+        if y >= height {
+            return;
+        }
         for x in 0..width {
             let mut best = 0u8;
             for dy in 0..k as isize {
@@ -56,9 +59,9 @@ pub fn dilate_rect_u8(src: &[u8], width: usize, height: usize, k: usize) -> Vec<
                     }
                 }
             }
-            dst[y * width + x] = best;
+            row_out[x] = best;
         }
-    }
+    });
     dst
 }
 

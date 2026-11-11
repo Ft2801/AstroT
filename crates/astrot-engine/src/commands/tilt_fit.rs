@@ -281,17 +281,17 @@ fn exec_tilt(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let data = img.data().to_vec();
         let stars = detect_stars_hq(&data, w, h, img.channels(), -1);
         let limited: Vec<_> = stars.iter().take(p.stars).collect();
-        let xs = limited.iter().map(|s| f64::from(s.x)).collect::<Vec<_>>();
-        let ys = limited.iter().map(|s| f64::from(s.y)).collect::<Vec<_>>();
+        let xs = crate::parx::map_collect(&limited[..], |s| f64::from(s.x));
+        let ys = crate::parx::map_collect(&limited[..], |s| f64::from(s.y));
         // The detector reports the half width at half maximum; the reference measures the two
         // second moments, so the width here is twice that radius.
-        let fw = limited.iter().map(|s| 2.0 * f64::from(s.radius) * p.pixel).collect::<Vec<_>>();
+        let fw = crate::parx::map_collect(&limited[..], |s| 2.0 * f64::from(s.radius) * p.pixel);
         (xs, ys, fw)
     } else {
         let path = e.resolve(&p.catalog);
         let (xs, ys, ab) = read_catalog(&path)?;
         let n = xs.len();
-        let fw = (0..n).map(|i| 2.3548200450309493 * (ab[i] * ab[n + i]).sqrt() * p.pixel).collect::<Vec<_>>();
+        let fw = crate::parx::collect_range(n, |i| 2.3548200450309493 * (ab[i] * ab[n + i]).sqrt() * p.pixel);
         (xs, ys, fw)
     };
 

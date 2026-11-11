@@ -214,10 +214,10 @@ fn ag_inpaint_lowpass(
     // of the frame. The scale is doubled until the kernel reaches a sample from every pixel.
     let mut wsum = vec![0.0f32; n];
     let mut wtmp = vec![0.0f32; n];
-    for i in 0..n {
-        f0[i] = if mask[i] { img[i] } else { 0.0 };
-        f1[i] = if mask[i] { 1.0 } else { 0.0 };
-    }
+    crate::parx::each_mut_enum2(&mut f0[..n], &mut f1[..n], |i, f0_at, f1_at| {
+        (*f0_at) = if mask[i] { img[i] } else { 0.0 };
+        (*f1_at) = if mask[i] { 1.0 } else { 0.0 };
+    });
     let mut scale = sigma.max(1.0);
     let limit = w.max(h) as f64;
     loop {
@@ -229,20 +229,20 @@ fn ag_inpaint_lowpass(
         }
         scale *= 2.0;
     }
-    for i in 0..n {
-        f0[i] = if mask[i] {
+    crate::parx::each_mut_enum(&mut f0[..n], |i, f0_at| {
+        (*f0_at) = if mask[i] {
             img[i]
         } else if wtmp[i] > 1e-6 {
             wsum[i] / wtmp[i]
         } else {
             known_mean
         };
-    }
+    });
     for _ in 0..n_fill {
         ag_gauss(&f0[..n], &mut f1[..n], w, h, sigma);
-        for i in 0..n {
-            f0[i] = if mask[i] { img[i] } else { f1[i] };
-        }
+        crate::parx::each_mut_enum(&mut f0[..n], |i, f0_at| {
+            (*f0_at) = if mask[i] { img[i] } else { f1[i] };
+        });
     }
     ag_gauss(&f0[..n], &mut output[..n], w, h, sigma);
 }
@@ -275,9 +275,9 @@ fn ag_structure_mask(
     let grow_r = grow_r.max(1);
     ag_gauss(&det[..n], &mut grown[..n], w, h, ag_sigma(grow_r, AG_STRUCTURE_PASSES));
     let cutoff = (1.0 - protect_amount) * 0.5 + 1e-3;
-    for i in 0..n {
-        structure_mask[i] = grown[i] > cutoff;
-    }
+    crate::parx::each_mut_enum(&mut structure_mask[..n], |i, structure_mask_at| {
+        (*structure_mask_at) = grown[i] > cutoff;
+    });
 }
 
 /// `ag_poly_nterms`: the number of terms `x^i y^j` with `i + j <= degree`.
@@ -346,9 +346,9 @@ fn ag_poly_fit(ch: &[f32], mask: &[bool], w: usize, h: usize, degree: usize, xn:
             if !mask[idx] {
                 continue;
             }
-            for k in 0..t {
-                tv[k] = xn[x].powf(ei[k] as f64) * yn[y].powf(ej[k] as f64);
-            }
+            crate::parx::each_mut_enum(&mut tv[..t], |k, tv_at| {
+                (*tv_at) = xn[x].powf(ei[k] as f64) * yn[y].powf(ej[k] as f64);
+            });
             let b = f64::from(ch[idx]);
             for a in 0..t {
                 let ta = tv[a];
@@ -368,15 +368,18 @@ fn ag_poly_fit(ch: &[f32], mask: &[bool], w: usize, h: usize, degree: usize, xn:
     if !cholesky_solve(&mut ata, t, &atb, &mut coef) {
         return false;
     }
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (model)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let mut v = 0.0f64;
             for k in 0..t {
                 v += coef[k] * xn[x].powf(ei[k] as f64) * yn[y].powf(ej[k] as f64);
             }
-            model[y * w + x] = v as f32;
+            row_out[x] = v as f32;
         }
-    }
+    });
     true
 }
 
@@ -420,8 +423,8 @@ fn ag_estimate_background(ch: &[f32], w: usize, h: usize, radius: i32, p: &AutoG
     let mut s2 = vec![0.0f32; n];
     let (xn, yn) = if use_poly {
         (
-            (0..w).map(|x| x as f64 / if w > 1 { (w - 1) as f64 } else { 1.0 } * 2.0 - 1.0).collect::<Vec<f64>>(),
-            (0..h).map(|y| y as f64 / if h > 1 { (h - 1) as f64 } else { 1.0 } * 2.0 - 1.0).collect::<Vec<f64>>(),
+            crate::parx::collect_range(w, |x| x as f64 / if w > 1 { (w - 1) as f64 } else { 1.0 } * 2.0 - 1.0),
+            crate::parx::collect_range(h, |y| y as f64 / if h > 1 { (h - 1) as f64 } else { 1.0 } * 2.0 - 1.0),
         )
     } else {
         (Vec::new(), Vec::new())
@@ -437,18 +440,18 @@ fn ag_estimate_background(ch: &[f32], w: usize, h: usize, radius: i32, p: &AutoG
     }
     let hp_radius = radius.max(2);
     for it in 0..AG_N_ITER {
-        for i in 0..n {
-            residual[i] = ch[i] - model[i];
-        }
+        crate::parx::each_mut_enum(&mut residual[..n], |i, residual_at| {
+            (*residual_at) = ch[i] - model[i];
+        });
         // The rejection reads the high pass of the residual at the scale of the model, not the
         // residual itself: what it has to remove is a structure, a compact deviation, while the
         // smooth error of the surface (its edge bias, the part of the gradient not yet followed)
         // is exactly what the fit absorbs. Clipping the plain residual gave the smooth error to
         // the mask, which then inpainted it from the interior and flattened the background.
         ag_gauss(&residual[..n], &mut reference[..n], w, h, ag_sigma(hp_radius, AG_PASSES));
-        for i in 0..n {
-            reference[i] = residual[i] - reference[i];
-        }
+        crate::parx::each_mut_enum(&mut reference[..n], |i, reference_at| {
+            (*reference_at) = residual[i] - (*reference_at);
+        });
         // The clip is measured on every pixel, not on the ones that survived the previous round:
         // a statistic that only reads the surviving set depends on its own mask, so the window
         // shrinks with it and the surface collapses towards a constant.
@@ -456,25 +459,25 @@ fn ag_estimate_background(ch: &[f32], w: usize, h: usize, radius: i32, p: &AutoG
         let (med, sigma) = ag_mad_sigma(&reference[..nref], &mut sortbuf);
         let hi = med + AG_HIGH_K * sigma;
         let lo = med - AG_LOW_K * sigma;
-        for i in 0..n {
-            new_keep[i] = reference[i] <= hi && reference[i] >= lo;
-        }
+        crate::parx::each_mut_enum(&mut new_keep[..n], |i, new_keep_at| {
+            (*new_keep_at) = reference[i] <= hi && reference[i] >= lo;
+        });
         if p.protect {
-            for i in 0..n {
-                s2[i] = reference[i] - med;
-            }
+            crate::parx::each_mut_enum(&mut s2[..n], |i, s2_at| {
+                (*s2_at) = reference[i] - med;
+            });
             ag_structure_mask(&s2[..n], w, h, radius, p.protect_threshold as f32, p.protect_amount as f32, &mut smask, &mut s0, &mut s1);
-            for i in 0..n {
+            crate::parx::each_mut_enum(&mut new_keep[..n], |i, new_keep_at| {
                 if smask[i] {
-                    new_keep[i] = false;
+                    (*new_keep_at) = false;
                 }
-            }
+            });
         }
         let mut kept = new_keep.iter().filter(|k| **k).count();
         if kept < min_keep {
             // never empty the fit set
             sortbuf[..n].copy_from_slice(&reference[..n]);
-            sortbuf[..n].sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            sortbuf[..n].sort_by(|a, b| crate::parx::cmp_nan_last(a, b));
             let rank = if min_keep >= n { n - 1 } else { min_keep };
             let thr = sortbuf[rank];
             kept = 0;
@@ -513,7 +516,10 @@ fn ag_downsample(img: &[f64], w: usize, h: usize, f: usize) -> (Vec<f32>, usize,
     let ow = w / f;
     let oh = h / f;
     let mut out = vec![0.0f32; ow * oh];
-    for y in 0..oh {
+    crate::parx::chunks_mut_enum(&mut (out)[..], ow, |y, row_out| {
+        if y >= oh {
+            return;
+        }
         for x in 0..ow {
             let mut s = 0.0f64;
             for by in 0..f {
@@ -521,9 +527,9 @@ fn ag_downsample(img: &[f64], w: usize, h: usize, f: usize) -> (Vec<f32>, usize,
                     s += img[(y * f + by) * w + (x * f + bx)];
                 }
             }
-            out[y * ow + x] = (s / (f * f) as f64) as f32;
+            row_out[x] = (s / (f * f) as f64) as f32;
         }
-    }
+    });
     (out, ow, oh)
 }
 
@@ -535,7 +541,10 @@ fn ag_resize_bilinear(img: &[f32], sw: usize, sh: usize, ow: usize, oh: usize) -
         out.copy_from_slice(img);
         return out;
     }
-    for y in 0..oh {
+    crate::parx::chunks_mut_enum(&mut (out)[..], ow, |y, row_out| {
+        if y >= oh {
+            return;
+        }
         let fy = if oh > 1 { y as f64 * (sh - 1) as f64 / (oh - 1) as f64 } else { 0.0 };
         let y0 = fy as usize;
         let y1 = if y0 + 1 < sh { y0 + 1 } else { sh - 1 };
@@ -549,9 +558,9 @@ fn ag_resize_bilinear(img: &[f32], sw: usize, sh: usize, ow: usize, oh: usize) -
             let (ic, id) = (f64::from(img[y1 * sw + x0]), f64::from(img[y1 * sw + x1]));
             let top = ia * (1.0 - wx) + ib * wx;
             let bottom = ic * (1.0 - wx) + id * wx;
-            out[y * ow + x] = (top * (1.0 - wy) + bottom * wy) as f32;
+            row_out[x] = (top * (1.0 - wy) + bottom * wy) as f32;
         }
-    }
+    });
     out
 }
 
@@ -585,16 +594,16 @@ pub fn auto_gradient_channel(image: &mut [f64], w: usize, h: usize, p: &AutoGrad
         if !first {
             return Err("the polynomial of the simplified model could not be fitted");
         }
-        for i in 0..sw * sh {
-            small[i] -= poly[i];
-        }
+        crate::parx::each_mut_enum(&mut small[..sw * sh], |i, small_at| {
+            (*small_at) -= poly[i];
+        });
         let second = ag_estimate_background(&small, sw, sh, radius, p, false, &mut model_small);
         if !second {
             return Err("the multiscale model could not be fitted");
         }
-        for i in 0..sw * sh {
-            model_small[i] += poly[i];
-        }
+        crate::parx::each_mut_enum(&mut model_small[..sw * sh], |i, model_small_at| {
+            (*model_small_at) += poly[i];
+        });
         true
     } else {
         ag_estimate_background(&small, sw, sh, radius, p, false, &mut model_small)
@@ -616,15 +625,15 @@ pub fn correct(image: &mut [f64], bg: &[f32], mode: Correction) {
     let level = quickmedian_f32(&mut sortbuf);
     match mode {
         Correction::Divide => {
-            for i in 0..n {
+            crate::parx::each_mut_enum(&mut image[..n], |i, image_at| {
                 let b = if bg[i] > 1e-6 { f64::from(bg[i]) } else { f64::from(1e-6f32) };
-                image[i] = image[i] / b * level;
-            }
+                (*image_at) = (*image_at) / b * level;
+            });
         }
         Correction::Subtract => {
-            for i in 0..n {
-                image[i] = image[i] - f64::from(bg[i]) + level;
-            }
+            crate::parx::each_mut_enum(&mut image[..n], |i, image_at| {
+                (*image_at) = (*image_at) - f64::from(bg[i]) + level;
+            });
         }
     }
 }

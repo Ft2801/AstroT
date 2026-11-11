@@ -39,8 +39,11 @@
 // The policy above is about production code: a test that cannot fail loudly is not a test,
 // so the unit tests of this crate may unwrap, expect and assert directly.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable, clippy::approx_constant))]
+// The element loops run on every core through `parx`, which indexes rows by position.
+#![allow(clippy::needless_range_loop)]
 
 mod commands;
+use astrot_par as parx;
 mod registry;
 mod script;
 pub mod words;
@@ -48,6 +51,7 @@ pub mod words;
 pub use commands::annotate::{BurnOptions as BurnAnnotations, burn as burn_annotations, items_of as annotation_items};
 pub use commands::debayer::detect_pattern_from_header;
 pub use commands::panelstats::{PanelStats, PanelStatus, tstar_panel_stats};
+pub use commands::params::normalize_lists;
 pub use commands::process_dialogs::resize_bilinear as mask_resize_bilinear;
 pub use commands::shapes_mask as mask_preview_from_shapes;
 pub use commands::{
@@ -319,6 +323,11 @@ const USHORT_GENERIC: &[&str] = &["mtf", "invmtf", "autostretch", "asinh"];
 const PERSISTED_PREFS: [&str; 5] =
     ["core.mem_ratio", "core.mem_mode", "compression.enabled", "compression.method", "compression.quantization"];
 
+/// The text fields a command cannot run without: an empty one would be read as the working
+/// folder (or as `.fit`).
+const REQUIRED_TEXT: &[(&str, &str)] =
+    &[("add_stars", "with"), ("image_combine", "with"), ("dither_analysis", "file"), ("save_psb", "file"), ("save_webp", "file")];
+
 impl Engine {
     /// The front ends of the application remember the preferences between runs, in the
     /// configuration folder (`$ASTROT_CONFIG`, else the one of the user).
@@ -482,7 +491,36 @@ impl Engine {
         // A row of a window that addresses a field of a nested object (`inner.d`) is written into
         // that object before the command reads its parameters.
         let expanded = commands::params::expand_dotted(params);
+        // The text fields of a window that stand for a list or an optional value are turned
+        // into what the command reads, whoever sent them (window, console, script, control).
+        let expanded = match (commands::params::table(canon), self.dialog_defaults(canon)) {
+            (Some(t), Some(base)) => commands::params::normalize_lists(t.params, Some(&base), expanded),
+            _ => expanded,
+        };
         let params = &expanded;
+        // A window whose image or file is still to be chosen says so, before the command reads an
+        // empty name as the working folder.
+        if let Some(t) = commands::params::table(canon) {
+            for p in t.params {
+                let Some(v) = params.get(p.key) else { continue };
+                let empty = v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty());
+                let label = p.label.trim().trim_end_matches(':');
+                match p.kind {
+                    ParamKind::View { optional: false } if empty => {
+                        return Err(Error::param(p.key, format!("{label}: please select an image first.")));
+                    }
+                    ParamKind::Path { optional: false } if empty => {
+                        return Err(Error::param(p.key, format!("{label}: no file selected.")));
+                    }
+                    // Text fields that name the second image or the file of the command.
+                    ParamKind::Text { .. } if empty && REQUIRED_TEXT.contains(&(canon, p.key)) => {
+                        let what = if p.key == "with" { "please select an image first." } else { "no file selected." };
+                        return Err(Error::param(p.key, format!("{label}: {what}")));
+                    }
+                    _ => {}
+                }
+            }
+        }
         // The dialog of a command whose parameters are the line itself: the rows of the window
         // are rendered back into that line, so a widget reaches the command.
         let rebuilt = commands::params::row_line(canon).filter(|_| commands::params::has_rows(canon, params)).map(|template| {
@@ -546,7 +584,7 @@ impl Engine {
         // opens the workspace form, `rldeconv` the Richardson-Lucy method, ...).
         let canned = commands::alias_words(name);
         if !canned.is_empty() {
-            let mut with: Vec<String> = canned.iter().map(|w| (*w).to_string()).collect();
+            let mut with: Vec<String> = crate::parx::map_collect(canned, |w| (*w).to_string());
             with.append(&mut words);
             words = with;
         }

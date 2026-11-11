@@ -314,7 +314,7 @@ pub fn norm_value(f: SampleFormat) -> f64 {
 /// Returns the stats and whether anything had to be computed (the `.seq` then needs saving).
 pub fn frame_stats(seq: &Sequence, i: usize, level: StatsLevel) -> Result<(Vec<SeqStats>, bool)> {
     let layers = seq.nb_layers.max(1) as usize;
-    let cached: Vec<Option<SeqStats>> = (0..layers).map(|l| seq.stats.get(l).and_then(|v| v.get(i)).copied().flatten()).collect();
+    let cached: Vec<Option<SeqStats>> = crate::parx::collect_range(layers, |l| seq.stats.get(l).and_then(|v| v.get(i)).copied().flatten());
     if cached.iter().all(|c| c.is_some_and(|s| stats_complete(&s, level))) {
         return Ok((cached.into_iter().flatten().collect(), false));
     }

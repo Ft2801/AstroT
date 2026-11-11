@@ -38,6 +38,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+astrot-par.workspace = true
 rayon.workspace = true
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]

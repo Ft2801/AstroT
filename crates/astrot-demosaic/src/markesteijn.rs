@@ -126,12 +126,15 @@ pub fn compile_xtrans_pattern(pattern: &str, flip: bool, flip_offset: usize, x_o
     source.copy_from_slice(bytes);
     if flip {
         let original = source;
-        for row in 0..6 {
+        crate::parx::chunks_mut_enum(&mut (source)[..], 6, |row, row_out| {
+            if row >= 6 {
+                return;
+            }
             let from_row = (5 + 6 - row + flip_offset % 6) % 6;
             for col in 0..6 {
-                source[row * 6 + col] = original[from_row * 6 + col];
+                row_out[col] = original[from_row * 6 + col];
             }
-        }
+        });
     }
     let xo = x_offset.rem_euclid(6) as usize;
     let yo = y_offset.rem_euclid(6) as usize;

@@ -258,10 +258,7 @@ impl Splash {
         gradient(
             &p,
             rect,
-            &[
-                (0.0, Color32::from_rgba_unmultiplied(255, 120, 0, 0)),
-                (1.0, Color32::from_rgba_unmultiplied(255, 120, 0, 64)),
-            ],
+            &[(0.0, Color32::from_rgba_unmultiplied(255, 120, 0, 0)), (1.0, Color32::from_rgba_unmultiplied(255, 120, 0, 64))],
             alpha,
             false,
         );

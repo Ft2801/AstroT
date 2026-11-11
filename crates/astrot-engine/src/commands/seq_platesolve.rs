@@ -147,7 +147,7 @@ impl Cone {
 
     /// `siril_catalog_conesearch_get_url`.
     fn url(&self) -> String {
-        let columns: Vec<String> = self.catalogue.columns.iter().map(|(c, a)| format!("{c}+as+{a}")).collect();
+        let columns: Vec<String> = crate::parx::map_collect(self.catalogue.columns, |(c, a)| format!("{c}+as+{a}"));
         format!(
             "{VIZIER_TAP_QUERY}{}+FROM+{}+WHERE+CONTAINS(POINT('ICRS',{},{}),CIRCLE('ICRS',{:.4},{:.4},{:.2}))=1+AND+({}<={:.1})",
             columns.join(","),
@@ -203,7 +203,16 @@ fn cone_stars(online: bool, cone: &Cone, log: &mut Vec<String>) -> Option<Vec<Ca
         log.push("Contacting server".to_string());
         astrot_core::live::flush(log);
         let url = cone.url();
-        match astrot_net::fetch(&url, std::time::Duration::from_secs(20)) {
+        // A server that failed a few minutes ago is left aside: the mirrors answer at once
+        // instead of every frame of a sequence waiting for it again.
+        let answer = if astrot_net::primary_resting() {
+            Err("the server did not answer a few minutes ago".to_string())
+        } else {
+            let answer = astrot_net::fetch(&url, std::time::Duration::from_secs(20));
+            astrot_net::primary_answered(answer.is_ok());
+            answer
+        };
+        match answer {
             Ok(body) => {
                 if let (Some(d), Some(p)) = (&dir, &path) {
                     let _ = std::fs::create_dir_all(d);
@@ -237,7 +246,7 @@ fn cone_stars(online: bool, cone: &Cone, log: &mut Vec<String>) -> Option<Vec<Ca
                     if stars.is_empty() {
                         return None;
                     }
-                    astrot_core::qsort::qsort(&mut stars, |a, b| a.mag.partial_cmp(&b.mag).unwrap_or(std::cmp::Ordering::Equal));
+                    astrot_core::qsort::qsort(&mut stars, |a, b| crate::parx::cmp_nan_last(a.mag, b.mag));
                     log.push(format!("Fetched {} stars from {} catalogue", stars.len(), cone.catalogue.name));
                     return Some(stars);
                 }
@@ -252,7 +261,7 @@ fn cone_stars(online: bool, cone: &Cone, log: &mut Vec<String>) -> Option<Vec<Ca
     if stars.is_empty() {
         return None;
     }
-    astrot_core::qsort::qsort(&mut stars, |a, b| a.mag.partial_cmp(&b.mag).unwrap_or(std::cmp::Ordering::Equal));
+    astrot_core::qsort::qsort(&mut stars, |a, b| crate::parx::cmp_nan_last(a.mag, b.mag));
     log.push(format!("Fetched {} stars from {} catalogue", stars.len(), cone.catalogue.name));
     Some(stars)
 }
@@ -857,11 +866,11 @@ pub(super) fn solve_sequence(e: &mut Engine, mut seq: Sequence, o: &SolveOptions
         let size = |_: usize| (rx0, ry0);
         if let Some(reg) = compute_hs_from_astrometry(&solutions, &size, refindex, AstroFraming::Current) {
             messages.extend(reg.log);
-            for (r, h) in regs.iter_mut().zip(&reg.h) {
+            crate::parx::each_mut_zip(&mut (regs)[..], &(reg.h)[..], |r, h| {
                 if let Some(h) = h {
                     r.h = *h;
                 }
-            }
+            });
         }
         seq.reference_image = refindex as i32;
         seq.regparam[layer] = Some(regs);

@@ -111,7 +111,7 @@ fn angular_diff(a: f64, b: f64) -> f64 {
 
 /// The steps between the frames that cross a meridian flip.
 fn detect_flips(transforms: &[Option<Affine>]) -> Vec<bool> {
-    let angles: Vec<Option<f64>> = transforms.iter().map(|m| m.as_ref().map(rotation_deg)).collect();
+    let angles: Vec<Option<f64>> = crate::parx::map_collect(transforms, |m| m.as_ref().map(rotation_deg));
     let n = angles.len();
     if n < 2 {
         return Vec::new();
@@ -136,10 +136,10 @@ pub fn center_offsets(transforms: &[Option<Affine>], ref_shape: (usize, usize)) 
     let (h, w) = ref_shape;
     let (cx, cy) = (w as f64 / 2.0, h as f64 / 2.0);
     let flips = detect_flips(transforms);
-    let points: Vec<Option<(f64, f64)>> = transforms.iter().map(|m| m.as_ref().map(|m| apply(m, cx, cy))).collect();
+    let points: Vec<Option<(f64, f64)>> = crate::parx::map_collect(transforms, |m| m.as_ref().map(|m| apply(m, cx, cy)));
     let origin = points.iter().flatten().copied().next().unwrap_or((cx, cy));
-    let dx = points.iter().map(|p| p.map_or(f64::NAN, |(x, _)| x - origin.0)).collect();
-    let dy = points.iter().map(|p| p.map_or(f64::NAN, |(_, y)| y - origin.1)).collect();
+    let dx = crate::parx::map_collect(&points[..], |p| p.map_or(f64::NAN, |(x, _)| x - origin.0));
+    let dy = crate::parx::map_collect(&points[..], |p| p.map_or(f64::NAN, |(_, y)| y - origin.1));
     (dx, dy, flips)
 }
 
@@ -149,7 +149,7 @@ fn hull_area(points: &[(f64, f64)]) -> f64 {
         return 0.0;
     }
     let mut p = points.to_vec();
-    p.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut p[..], |a, b| crate::parx::cmp_nan_last(a, b));
     let cross = |o: (f64, f64), a: (f64, f64), b: (f64, f64)| (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0);
     let mut lower: Vec<(f64, f64)> = Vec::new();
     for &pt in &p {
@@ -265,7 +265,7 @@ fn cluster_stats(dx: &[f64], steps: &[f64]) -> (usize, f64, usize, f64, f64, boo
     }
     let n_frames = dx.len();
     let mut sorted = steps.to_vec();
-    sorted.sort_by(f64::total_cmp);
+    crate::parx::sort_total64(&mut sorted[..]);
     let threshold = if sorted.len() > 2 {
         let mut best_gap = 0.0f64;
         let mut gap_idx = 0usize;
@@ -349,7 +349,7 @@ pub fn stats(dx: &[f64], dy: &[f64], flips: &[bool]) -> DitherStats {
         1.0
     };
     let temporal_drift_corr = if n > 3 {
-        let idx: Vec<f64> = (0..n).map(|i| i as f64).collect();
+        let idx: Vec<f64> = crate::parx::collect_range(n, |i| i as f64);
         pearson(&idx, &radii)
     } else {
         0.0

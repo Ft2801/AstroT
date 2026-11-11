@@ -28,7 +28,7 @@ use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind
 /// Text rotated by 90 degrees and centred in `rect` (TStar `VerticalButton`): clockwise reads
 /// top to bottom (right sidebar), counter-clockwise bottom to top (left sidebar, sub-window strip).
 pub fn vertical_text(p: &egui::Painter, rect: Rect, text: &str, font: FontId, color: Color32, clockwise: bool) {
-    let galley = p.layout_no_wrap(text.to_string(), font, color);
+    let galley = p.layout_no_wrap(crate::l10n::t(text).to_string(), font, color);
     let gs = galley.size();
     let (pos, angle) = if clockwise {
         (Pos2::new(rect.center().x + gs.y / 2.0, rect.center().y - gs.x / 2.0), std::f32::consts::FRAC_PI_2)

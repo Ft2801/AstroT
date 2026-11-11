@@ -53,7 +53,10 @@ fn step_of(num_plan: usize) -> i64 {
 pub fn linear_smooth(imag: &[f32], smooth: &mut [f32], nl: usize, nc: usize, num_plan: usize) {
     let step = step_of(num_plan);
     let (nli, nci) = (nl as i64, nc as i64);
-    for i in 0..nl {
+    crate::parx::chunks_mut_enum(&mut (smooth)[..], nc, |i, row_out| {
+        if i >= nl {
+            return;
+        }
         let ii = i as i64;
         let i1 = test_ind(ii - step, nli);
         let i2 = test_ind(ii + step, nli);
@@ -62,11 +65,11 @@ pub fn linear_smooth(imag: &[f32], smooth: &mut [f32], nl: usize, nc: usize, num
             let j1 = test_ind(jj - step, nci);
             let j2 = test_ind(jj + step, nci);
             let at = |r: usize, c: usize| imag[r * nc + c];
-            smooth[i * nc + j] = (1.0f32 / 16.0) * (at(i1, j1) + at(i1, j2) + at(i2, j1) + at(i2, j2))
+            row_out[j] = (1.0f32 / 16.0) * (at(i1, j1) + at(i1, j2) + at(i2, j1) + at(i2, j2))
                 + (1.0f32 / 8.0) * (at(i1, j) + at(i, j1) + at(i, j2) + at(i2, j))
                 + (1.0f32 / 4.0) * at(i, j);
         }
-    }
+    });
 }
 
 /// `pave_2d_bspline_smooth`: single precision group sums scaled by double constants, summed in
@@ -74,7 +77,10 @@ pub fn linear_smooth(imag: &[f32], smooth: &mut [f32], nl: usize, nc: usize, num
 pub fn bspline_smooth(imag: &[f32], smooth: &mut [f32], nl: usize, nc: usize, num_plan: usize) {
     let step = step_of(num_plan);
     let (nli, nci) = (nl as i64, nc as i64);
-    for i in 0..nl {
+    crate::parx::chunks_mut_enum(&mut (smooth)[..], nc, |i, row_out| {
+        if i >= nl {
+            return;
+        }
         let ii = i as i64;
         let i1 = test_ind(ii - step, nli);
         let i2 = test_ind(ii + step, nli);
@@ -98,9 +104,9 @@ pub fn bspline_smooth(imag: &[f32], smooth: &mut [f32], nl: usize, nc: usize, nu
                 + 0.0625 * f64::from(g4)
                 + 0.093_75 * f64::from(g5)
                 + 0.140_625 * f64::from(at(i, j));
-            smooth[i * nc + j] = v as f32;
+            row_out[j] = v as f32;
         }
-    }
+    });
 }
 
 /// A computed transform: `nbr_plan` planes of `nl x nc` samples (the last one is the smoothed
@@ -159,9 +165,9 @@ pub fn transform(pict: &[f32], nl: usize, nc: usize, nbr_plan: usize, kind: i32)
         } else {
             bspline_smooth(plan, &mut imag, nl, nc, num_plan);
         }
-        for (p, s) in plan.iter_mut().zip(&imag) {
+        crate::parx::each_mut_zip(&mut (plan)[..], &(imag)[..], |p, s| {
             *p -= *s;
-        }
+        });
     }
     pave[n * (nbr_plan - 1)..].copy_from_slice(&imag);
     Some(Transform { nl, nc, nbr_plan, kind, pave })
@@ -182,9 +188,9 @@ pub fn build(t: &Transform, coef: &[f32]) -> Vec<f32> {
         if c == 0.0 {
             continue;
         }
-        for (o, p) in imag.iter_mut().zip(t.plane(num_plan)) {
+        crate::parx::each_mut_zip(&mut (imag)[..], t.plane(num_plan), |o, p| {
             *o += c * *p;
-        }
+        });
     }
     imag
 }
@@ -206,7 +212,8 @@ pub fn reget_rawdata(imag: &[f32]) -> Vec<u16> {
         }
     }
     let ratio = if maximum > 65535.0 { 65535.0f64 / f64::from(maximum) } else { 1.0 };
-    imag.iter().map(|&v| round_to_word(f64::from(v) * ratio)).collect()
+
+    crate::parx::map_collect(imag, |&v| round_to_word(f64::from(v) * ratio))
 }
 
 #[cfg(test)]

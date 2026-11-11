@@ -136,10 +136,10 @@ pub fn ahd_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArray,
     let d65_white: [f32; 3] = [0.950_456, 1.0, 1.088_754];
 
     let mut cbrt = vec![0.0f32; 65536];
-    for (i, v) in cbrt.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (cbrt)[..], |i, v| {
         let r = i as f64 / 65535.0;
         *v = (if r > 0.008856 { glibc_cbrt(r) } else { 7.787 * r + 16.0 / 116.0 }) as f32;
-    }
+    });
     let mut xyz_cam = [[0.0f32; 3]; 3];
     for i in 0..3 {
         for j in 0..3 {

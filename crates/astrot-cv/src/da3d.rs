@@ -284,10 +284,10 @@ fn fft_1d(buf: &mut [Cf32], inverse: bool) {
     }
     if inverse {
         let inv = 1.0 / n as f32;
-        for v in buf.iter_mut() {
+        crate::parx::each_mut(&mut (buf)[..], |v| {
             v.re *= inv;
             v.im *= inv;
-        }
+        });
     }
 }
 
@@ -352,9 +352,9 @@ impl DftPatch {
         let chans = self.chans;
         let mut buf = vec![Cf32::default(); n * n];
         for chan in 0..chans {
-            for (i, b) in buf.iter_mut().enumerate() {
+            crate::parx::each_mut_enum(&mut (buf)[..], |i, b| {
                 *b = Cf32 { re: self.space[i * chans + chan], im: 0.0 };
-            }
+            });
             fft_2d(&mut buf, n, false);
             for (i, b) in buf.iter().enumerate() {
                 self.freq[i * chans + chan] = *b;
@@ -369,9 +369,9 @@ impl DftPatch {
         let chans = self.chans;
         let mut buf = vec![Cf32::default(); n * n];
         for chan in 0..chans {
-            for (i, b) in buf.iter_mut().enumerate() {
+            crate::parx::each_mut_enum(&mut (buf)[..], |i, b| {
                 *b = self.freq[i * chans + chan];
-            }
+            });
             fft_2d(&mut buf, n, true);
             for (i, b) in buf.iter().enumerate() {
                 self.space[i * chans + chan] = b.re;
@@ -415,11 +415,14 @@ impl WeightMap {
             map.cols[l] = cols_rounded;
             // zeros inside the map, +infinity in the padding, like the reference
             let mut d = vec![f32::INFINITY; rows_rounded * cols_rounded];
-            for row in 0..logical_rows {
-                for col in 0..logical_cols {
-                    d[row * cols_rounded + col] = 0.0;
+            crate::parx::chunks_mut_enum(&mut (d)[..], cols_rounded, |row, row_out| {
+                if row >= logical_rows {
+                    return;
                 }
-            }
+                for col in 0..logical_cols {
+                    row_out[col] = 0.0;
+                }
+            });
             map.data[l] = d;
             logical_rows = (logical_rows + 1) >> 1;
             logical_cols = (logical_cols + 1) >> 1;
@@ -655,12 +658,12 @@ fn compute_regression_plane(y: &Img, g: &Img, k: &Img, r: i32, reg_plane: &mut [
     }
     let det = a * c - b * b;
     if det.abs() < epsilon {
-        for p in reg_plane.iter_mut() {
+        crate::parx::each_mut(&mut (reg_plane)[..], |p| {
             *p = (0.0, 0.0);
-        }
+        });
         return;
     }
-    for (chan, plane) in reg_plane.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (reg_plane)[..], |chan, plane| {
         let (mut d, mut e) = (0.0f32, 0.0f32);
         let central = g.get(r as usize, r as usize, chan);
         for row in 0..y.rows {
@@ -674,7 +677,7 @@ fn compute_regression_plane(y: &Img, g: &Img, k: &Img, r: i32, reg_plane: &mut [
             }
         }
         *plane = ((c * d - b * e) / det, (a * e - b * d) / det);
-    }
+    });
 }
 
 /// `SubtractPlane`: the fitted plane removed from every channel of the patch.
@@ -751,9 +754,9 @@ fn da3d_block(noisy: &Img, guide: &Img, sigma: f32, o: &Da3dOptions) -> (Img, Im
         subtract_plane(r, &reg_plane, &mut g);
         bilateral_weight(&g, &mut k, r, gamma_r_sigma2, sigma_s2);
         if k.sum() < 10.0 {
-            for v in k.data.iter_mut() {
+            crate::parx::each_mut(&mut (k.data)[..], |v| {
                 *v *= *v;
-            }
+            });
             for row in 0..s {
                 for col in 0..s {
                     let kv = k.get(col, row, 0);

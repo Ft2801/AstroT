@@ -153,8 +153,8 @@ fn exec_astrospike(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     let add = point_list(v, "add_stars")?;
     let erase = point_list(v, "erase_stars")?;
-    let placed: Vec<(f32, f32, f32)> = add.iter().map(|[x, y]| (*x, *y, edits.star_size)).collect();
-    let erased: Vec<(f32, f32)> = erase.iter().map(|[x, y]| (*x, *y)).collect();
+    let placed: Vec<(f32, f32, f32)> = crate::parx::map_collect(&add[..], |[x, y]| (*x, *y, edits.star_size));
+    let erased: Vec<(f32, f32)> = crate::parx::map_collect(&erase[..], |[x, y]| (*x, *y));
     let drawn = astrot_ops::spikes::apply_with_edits(e.image_mut()?, &p, &placed, &erased, edits.erase_radius)?;
     if drawn == 0 {
         if add.is_empty() {

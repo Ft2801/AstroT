@@ -105,16 +105,32 @@ pub struct AppSettings {
     pub rcastro_nxt_key: String,
     /// Extra user scripts directory for the Script Browser (the engine user scripts folders).
     pub scripts_dir: String,
-    // Stacking defaults (the engine preferences; the stacking/preprocessing forms start from these).
-    /// the engine stacking default rejection method (e.g. "sigma", "winsorized", "mad", "none").
+    // Stacking defaults: the Image Stacking and Planet Stacking windows open on these. They are
+    // Siril's (`settings.c`: Winsorized rejection, additive with scaling; drizzle scale 1).
+    /// Default rejection: "none", "percentile", "sigma", "mad", "median", "winsorized",
+    /// "linear", "gesd".
     pub stack_rejection: String,
-    /// the engine stacking default normalisation ("additive", "multiplicative", "none").
+    /// Default normalisation: "none", "additive", "multiplicative", "additive+scaling",
+    /// "multiplicative+scaling".
     pub stack_norm: String,
-    /// the engine stacking default drizzle scale (1.0 = off, the engine keeps 0.5 .. 4.0).
+    /// Default output scale of the drizzle (Siril: 1.0, from 0.1 to 3).
     pub drizzle_scale: f64,
-    // Planetary stacking (the engine lucky imaging defaults for the Stacking form).
-    /// the engine planet-stack percentage of best frames kept (1 .. 100).
+    /// Percentage of the best frames the planet stacking keeps (1 .. 100).
     pub planet_stack_percent: u32,
+    /// Version of the stacking defaults: the values written before they reached the windows
+    /// (version 0) never had an effect, so they are set to Siril's once.
+    #[serde(default)]
+    pub stack_defaults_version: u32,
+}
+
+/// The index of `name` in the rejection list of the Image Stacking window.
+pub(crate) fn rejection_index(name: &str) -> usize {
+    ["none", "percentile", "sigma", "mad", "median", "winsorized", "linear", "gesd"].iter().position(|n| *n == name).unwrap_or(5)
+}
+
+/// The index of `name` in the normalisation list of the Image Stacking window.
+pub(crate) fn norm_index(name: &str) -> usize {
+    ["none", "additive", "multiplicative", "additive+scaling", "multiplicative+scaling"].iter().position(|n| *n == name).unwrap_or(3)
 }
 
 impl Default for AppSettings {
@@ -152,10 +168,11 @@ impl Default for AppSettings {
             rcastro_nxt_email: String::new(),
             rcastro_nxt_key: String::new(),
             scripts_dir: String::new(),
-            stack_rejection: "sigma".into(),
-            stack_norm: "additive".into(),
+            stack_rejection: "winsorized".into(),
+            stack_norm: "additive+scaling".into(),
             drizzle_scale: 1.0,
-            planet_stack_percent: 25,
+            planet_stack_percent: 20,
+            stack_defaults_version: 1,
         }
     }
 }
@@ -183,7 +200,16 @@ impl AppSettings {
     /// Load from an explicit path (the test hook; `load` uses the config path).
     pub(crate) fn load_from(path: &std::path::Path) -> Self {
         let Ok(text) = std::fs::read_to_string(path) else { return Self::default() };
-        serde_json::from_str(&text).unwrap_or_default()
+        let mut s: Self = serde_json::from_str(&text).unwrap_or_default();
+        if s.stack_defaults_version < 1 {
+            let d = Self::default();
+            s.stack_rejection = d.stack_rejection;
+            s.stack_norm = d.stack_norm;
+            s.drizzle_scale = d.drizzle_scale;
+            s.planet_stack_percent = d.planet_stack_percent;
+            s.stack_defaults_version = d.stack_defaults_version;
+        }
+        s
     }
 
     /// Persist the settings; creates the config directory if needed. Returns the file path.
@@ -283,8 +309,26 @@ mod tests {
         let s = AppSettings::load_from(&path);
         assert_eq!(s.language, crate::l10n::Lang::It);
         assert_eq!(s.threads, 2);
-        assert_eq!(s.planet_stack_percent, 25, "missing keys take the defaults");
+        assert_eq!(s.planet_stack_percent, 20, "missing keys take the defaults");
         assert!(s.check_updates);
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn the_stacking_defaults_written_before_they_were_used_become_sirils() {
+        let dir = std::env::temp_dir().join(format!("astrot_settings_stack_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        // A file of the version that saved the defaults without using them.
+        std::fs::write(&path, r#"{"stack_rejection":"sigma","stack_norm":"additive","drizzle_scale":1.0,"planet_stack_percent":25}"#)
+            .unwrap();
+        let s = AppSettings::load_from(&path);
+        assert_eq!((s.stack_rejection.as_str(), s.stack_norm.as_str(), s.planet_stack_percent), ("winsorized", "additive+scaling", 20));
+        assert_eq!((rejection_index(&s.stack_rejection), norm_index(&s.stack_norm)), (5, 3));
+        // A choice made with the defaults in use stays.
+        std::fs::write(&path, r#"{"stack_rejection":"mad","stack_norm":"none","stack_defaults_version":1}"#).unwrap();
+        let s = AppSettings::load_from(&path);
+        assert_eq!((s.stack_rejection.as_str(), s.stack_norm.as_str()), ("mad", "none"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

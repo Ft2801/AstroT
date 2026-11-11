@@ -140,10 +140,11 @@ fn fill_ap_record(ap: &mut ApRecord, y: i32, x: i32, ext: &Ext, num_pixels_y: i3
 /// `blur_mean_frame_for_ap`: u16 cast → GaussianBlur(frames_gauss_width) →
 /// back to i32 (as f64 storage for later structure measurements).
 pub fn blur_mean_frame_for_ap(mean_frame_i32: &[i32], width: usize, height: usize, cfg: &MppConfig) -> Vec<i32> {
-    let u16_data: Vec<u16> = mean_frame_i32.iter().map(|&v| v.clamp(0, 65535) as u16).collect();
+    let u16_data: Vec<u16> = crate::parx::map_collect(mean_frame_i32, |&v| v.clamp(0, 65535) as u16);
     let mut blurred = vec![0u16; u16_data.len()];
     astrot_cv::smooth::gaussian_blur_16u_ksize(&u16_data, &mut blurred, width, height, cfg.frames_gauss_width.max(1) as usize, 0.0);
-    blurred.iter().map(|&v| i32::from(v)).collect()
+
+    crate::parx::map_collect(&blurred[..], |&v| i32::from(v))
 }
 
 /// `ap_create_grid(mean_frame_i32, cfg)`.

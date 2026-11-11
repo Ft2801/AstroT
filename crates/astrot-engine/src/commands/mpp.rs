@@ -575,7 +575,7 @@ fn read_frame_raw_u16(seq: &Sequence, i: usize) -> Option<Vec<Vec<u16>>> {
             let mut planes = Vec::with_capacity(img.channels());
             for c in 0..img.channels() {
                 let p = img.plane(c)?;
-                planes.push(p.iter().map(|&v| (v * 65535.0).round().clamp(0.0, 65535.0) as u16).collect());
+                planes.push(crate::parx::map_collect(p, |&v| (v * 65535.0).round().clamp(0.0, 65535.0) as u16));
             }
             Some(planes)
         }
@@ -826,7 +826,7 @@ fn run_stage_c(
     let pat = frame_bayer_pattern(seq, 0);
     let is_cfa = seq_is_cfa(seq);
     let n = seq.number.max(0) as usize;
-    let live: Vec<u8> = (0..n).map(|i| u8::from(seq.imgparam[i].incl)).collect();
+    let live: Vec<u8> = crate::parx::collect_range(n, |i| u8::from(seq.imgparam[i].incl));
     let live_ref: Option<&[u8]> = Some(&live);
     let run_cfg_clone = run.cfg.clone();
     let read_full = |i: usize| -> Option<Vec<u16>> { read_full_frame(seq, i, cfg_stack.unwrap_or(&run_cfg_clone), pat.as_deref()) };
@@ -872,7 +872,7 @@ fn build_cfg(seq: &Sequence, a: &MppArgs, accept_register: bool, accept_stack: b
 /// translation_from_H convention (dx = h02, dy = -h12).
 fn seed_from_regdata(seq: &Sequence) -> Vec<f64> {
     let layers: Vec<Vec<(f64, f64)>> =
-        seq.regparam.iter().map(|l| l.as_deref().unwrap_or(&[]).iter().map(|rp| (rp.h[2], -rp.h[5])).collect()).collect();
+        crate::parx::map_collect(&seq.regparam[..], |l| l.as_deref().unwrap_or(&[]).iter().map(|rp| (rp.h[2], -rp.h[5])).collect());
     let pairs = seed_from_translations(&layers);
     let mut out = Vec::with_capacity(pairs.len() * 2);
     for (dy, dx) in pairs {
@@ -887,7 +887,7 @@ fn max_threads(e: &Engine) -> usize {
 }
 
 fn save_stacked(e: &Engine, path: &str, out: &StackOutput) -> Result<usize> {
-    let data: Vec<f32> = out.data_u16.iter().map(|&v| f32::from(v) * (1.0 / 65535.0)).collect();
+    let data: Vec<f32> = crate::parx::map_collect(&out.data_u16[..], |&v| f32::from(v) * (1.0 / 65535.0));
     let img = astrot_core::Image::from_interleaved(out.width, out.height, out.channels, &data)
         .map_err(|err| Error::param("mpp", format!("invalid stacked image: {err}")))?;
     let fmt = if out.output_32bit { astrot_core::SampleFormat::F32 } else { astrot_core::SampleFormat::U16 };
@@ -929,7 +929,7 @@ pub(crate) fn run_mpp_with(e: &mut Engine, p: &MppArgs, label: &str) -> Result<O
         if cfg.output_scale > 1.001 { " (upscaled)" } else { "" }
     ));
     let n = seq.number.max(0) as usize;
-    let included: Vec<u8> = (0..n).map(|i| u8::from(seq.imgparam[i].incl)).collect();
+    let included: Vec<u8> = crate::parx::collect_range(n, |i| u8::from(seq.imgparam[i].incl));
     let seed = if cfg.align_frames_seed_from_regdata { seed_from_regdata(&seq) } else { Vec::new() };
     let mut run = mpp_analyze_pipeline(&seq, &cfg, &included, &seed, max_threads(e), &mut messages)?;
     messages.push(format!(
@@ -961,7 +961,7 @@ fn exec_register_mpp(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut messages: Vec<String> = Vec::new();
     messages.push(format!("register_mpp: {} frames, {}x{}, bitdepth={}", seq.number, seq.rx, seq.ry, cfg.bitdepth));
     let n = seq.number.max(0) as usize;
-    let included: Vec<u8> = (0..n).map(|i| u8::from(seq.imgparam[i].incl)).collect();
+    let included: Vec<u8> = crate::parx::collect_range(n, |i| u8::from(seq.imgparam[i].incl));
     let seed = if cfg.align_frames_seed_from_regdata { seed_from_regdata(&seq) } else { Vec::new() };
     let mut run = mpp_analyze_pipeline(&seq, &cfg, &included, &seed, max_threads(e), &mut messages)?;
     messages.push(format!(

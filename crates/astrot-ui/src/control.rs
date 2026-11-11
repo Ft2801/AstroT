@@ -245,7 +245,7 @@ impl AstroTApp {
                     .map(|c| {
                         json!({
                             "name": c.name, "aliases": c.aliases, "usage": c.usage, "summary": c.summary,
-                            "origins": c.origins.iter().map(|o| format!("{o:?}")).collect::<Vec<_>>(),
+                            "origins": crate::parx::map_collect(c.origins, |o| format!("{o:?}")),
                             "needs_image": c.needs_image, "records_history": c.records_history, "params": c.params,
                             "params_doc": c.params_doc(),
                         })

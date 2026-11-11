@@ -33,3 +33,19 @@ __pycache__/
 # Display snapshots and console logs the application saves in its working directory.
 AstroT-Snapshot-*.png
 AstrotLog-*.txt
+
+# Files commands write beside the working directory when a test or a dev run starts from a crate
+# folder (the spectra of `fftd`, the plots of `histogram` and `wcs_grid`, saved images).
+/crates/*/modulus
+/crates/*/phase
+/crates/*/*.svg
+/crates/*/*.fit
+/crates/*/*.fits
+/crates/*/*.fit.fz
+/crates/*/*.tif
+/crates/*/*.tiff
+/crates/*/*.png
+/crates/*/*.xisf
+/crates/*/*.seq
+/modulus
+/phase

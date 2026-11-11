@@ -144,9 +144,9 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
             }
             if lsum > 1.0 {
                 let inv = (1.0 / lsum) as f32;
-                for e in list.iter_mut() {
+                crate::parx::each_mut(&mut (list)[..], |e| {
                     e.lambda *= inv;
-                }
+                });
             }
         }
     }
@@ -184,7 +184,7 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
 
     let median_brightness = if cfg.frames_normalization {
         let mut sorted_b = frame_brightness.to_vec();
-        sorted_b.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        crate::parx::sort_stable(&mut sorted_b[..], |a, b| crate::parx::cmp_nan_last(a, b));
         let nn = sorted_b.len();
         if nn == 0 {
             0.0
@@ -235,9 +235,10 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
             let Some(frame_raw) = provider(f) else { continue };
             let frame_f32: Vec<f32> = if cfg.frames_normalization && f < frame_brightness.len() {
                 let sc = (median_brightness / (frame_brightness[f] + 1e-7)) as f32;
-                frame_raw.iter().map(|&v| f32::from(v) * sc).collect()
+
+                crate::parx::map_collect(&frame_raw[..], |&v| f32::from(v) * sc)
             } else {
-                frame_raw.iter().map(|&v| f32::from(v)).collect()
+                crate::parx::map_collect(&frame_raw[..], |&v| f32::from(v))
             };
             let (fw_s, fh_s) = if s_scale != 1.0 {
                 ((frame_src_w as f64 * s_scale).round() as usize, (frame_src_h as f64 * s_scale).round() as usize)
@@ -289,9 +290,9 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
                     continue;
                 }
                 let hl = vy.len() / 2;
-                vy.select_nth_unstable_by(hl, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                vy.select_nth_unstable_by(hl, |a, b| crate::parx::cmp_nan_last(a, b));
                 let hc = vx.len() / 2;
-                vx.select_nth_unstable_by(hc, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                vx.select_nth_unstable_by(hc, |a, b| crate::parx::cmp_nan_last(a, b));
                 let my = vy[vy.len() / 2];
                 let mx = vx[vx.len() / 2];
                 if (sy_a[a] - my).abs() > clamp_thr || (sx_a[a] - mx).abs() > clamp_thr {
@@ -397,20 +398,20 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
             let s32 = s_scale as f32;
             let mut mapy = vec![0f32; d_y * d_x];
             let mut mapx = vec![0f32; d_y * d_x];
-            for i in 0..d_y * d_x {
+            crate::parx::each_mut_enum2(&mut mapy[..d_y * d_x], &mut mapx[..d_y * d_x], |i, mapy_at, mapx_at| {
                 let by = if have_derot { dmy[i] } else { row_idx[i] };
                 let bx = if have_derot { dmx[i] } else { col_idx[i] };
-                mapy[i] = by + oy - dyd[i] * s32;
-                mapx[i] = bx + ox - dxd[i] * s32;
-            }
+                (*mapy_at) = by + oy - dyd[i] * s32;
+                (*mapx_at) = bx + ox - dxd[i] * s32;
+            });
 
             // Zero the weight where the sample leaves the source frame.
             let mut vf = vec![0f32; d_y * d_x];
-            for i in 0..d_y * d_x {
+            crate::parx::each_mut_enum(&mut vf[..d_y * d_x], |i, vf_at| {
                 if mapy[i] >= 0.0 && mapy[i] <= (hd - 1) as f32 && mapx[i] >= 0.0 && mapx[i] <= (wd_f - 1) as f32 {
-                    vf[i] = 1.0;
+                    (*vf_at) = 1.0;
                 }
-            }
+            });
             for i in 0..wd.len() {
                 wd[i] *= vf[i];
             }
@@ -480,7 +481,7 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
         let mut parts: Vec<WorkerSums> = Vec::with_capacity(slices.len());
         let mut worker_panicked = false;
         std::thread::scope(|scope| {
-            let handles: Vec<_> = slices.iter().map(|sl| scope.spawn(|| worker(sl))).collect();
+            let handles: Vec<_> = crate::parx::map_collect(&slices[..], |sl| scope.spawn(|| worker(sl)));
             for h in handles {
                 match h.join() {
                     Ok(part) => parts.push(part),
@@ -525,15 +526,15 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
 
     if holes && apq.stack_size > 0 {
         let blend_denom = cfg.stack_frames_background_blend_threshold * apq.stack_size as f64;
-        let mut fg: Vec<f32> = wsum.iter().map(|&w| (f64::from(w) * 0.5 / blend_denom).clamp(0.0, 1.0) as f32).collect();
+        let mut fg: Vec<f32> = crate::parx::map_collect(&wsum[..], |&w| (f64::from(w) * 0.5 / blend_denom).clamp(0.0, 1.0) as f32);
         // smoothstep: fg = 3fg² − 2fg³.
-        for v in fg.iter_mut() {
+        crate::parx::each_mut(&mut (fg)[..], |v| {
             let t = *v;
             *v = 3.0 * t * t - 2.0 * t * t * t;
-        }
+        });
         let lo = dc_signal_floor(cfg);
         if lo > 0.0 {
-            let cov: Vec<f32> = wsum.iter().map(|&w| (f64::from(w) * 10.0 / blend_denom).clamp(0.0, 1.0) as f32).collect();
+            let cov: Vec<f32> = crate::parx::map_collect(&wsum[..], |&w| (f64::from(w) * 10.0 / blend_denom).clamp(0.0, 1.0) as f32);
             let gray = dc_gray_planes(&mean_ch, d_x, d_y, c_ch);
             let s = dc_signal_ramp_f32(&gray, lo);
             for i in 0..fg.len() {

@@ -323,10 +323,17 @@ pub struct AstroTApp {
     pub(crate) lasso: Option<(u64, Vec<Pos2>)>,
     /// The "Rename View" dialog: the window and the name being typed.
     pub(crate) rename: Option<(u64, String)>,
-    /// When each window appeared (its fade in) and when the close of a window began (its fade
-    /// out).
+    /// How far the fade in of each window has run (seconds, up to 0.25) and when the close of a
+    /// window began (its fade out).
     pub(crate) opened_at: HashMap<u64, f64>,
     pub(crate) closing: HashMap<u64, f64>,
+    /// The `QMessageBox` waiting for an answer (unsaved changes, exit).
+    pub(crate) message_box: Option<crate::msgbox::MessageBox>,
+    /// Every question of the exit has been answered: the host closes the window.
+    pub(crate) exit_confirmed: bool,
+    /// The workspace project signature (documents and their revisions, windows and their
+    /// geometry) the project file holds, and whether a change since has been marked.
+    pub(crate) project_baseline: Option<(u64, bool)>,
     /// Tool Apply runs on a worker thread (the desktop window); the headless renderer and the
     /// tests apply in the same frame.
     pub background_jobs: bool,
@@ -381,7 +388,15 @@ pub struct AstroTApp {
     pub(crate) stats_cache: Option<(u64, Box<astrot_engine::PanelStats>, astrot_engine::PanelStatus)>,
     /// Set by the "Calculate Statistics" button; the panel computes next frame.
     pub(crate) pending_stats_calc: Option<()>,
-    pub(crate) preview_cache: HashMap<u64, (String, astrot_core::Image)>,
+    pub(crate) preview_cache: HashMap<u64, (String, std::sync::Arc<astrot_core::Image>)>,
+    /// The 1024 px proxy each document gives the previews, with the revision it was taken at:
+    /// taken once per revision instead of from a copy of the frame at every change.
+    pub(crate) proxy_cache: HashMap<u64, (u64, std::sync::Arc<astrot_core::Image>)>,
+    /// The stars AstroSpike found in each image (revision, the list once the detection thread
+    /// is done): `StarDetectionThread` runs once per image, the sliders only draw.
+    pub(crate) spike_stars: HashMap<u64, (u64, crate::mdi::SpikeDetection)>,
+    /// The 2048 px copy of each image the AstroSpike preview draws on, per revision.
+    pub(crate) spike_base: HashMap<u64, (u64, std::sync::Arc<astrot_core::Image>)>,
     /// Pending debounced full-resolution preview key and the time it was first seen.
     pub(crate) preview_debounce: HashMap<u64, (String, f64)>,
     /// The TStar splash screen (`TStar src/widgets/SplashScreen` + `src/main.cpp` staged progress).
@@ -510,6 +525,9 @@ impl AstroTApp {
             rename: None,
             opened_at: HashMap::new(),
             closing: HashMap::new(),
+            message_box: None,
+            exit_confirmed: false,
+            project_baseline: None,
             background_jobs: false,
             job: None,
             line_job: None,
@@ -538,6 +556,9 @@ impl AstroTApp {
             stats_cache: None,
             pending_stats_calc: None,
             preview_cache: HashMap::new(),
+            proxy_cache: HashMap::new(),
+            spike_stars: HashMap::new(),
+            spike_base: HashMap::new(),
             preview_debounce: HashMap::new(),
             splash: None,
             splash_enabled: true,
@@ -583,7 +604,9 @@ impl AstroTApp {
 
     /// True while the window plays the splash window (its background is transparent then).
     pub fn splash_showing(&self) -> bool {
-        self.splash.as_ref().is_some_and(|s| matches!(s.phase(), crate::splash::Phase::Splash | crate::splash::Phase::FadeOut | crate::splash::Phase::Maximize))
+        self.splash.as_ref().is_some_and(|s| {
+            matches!(s.phase(), crate::splash::Phase::Splash | crate::splash::Phase::FadeOut | crate::splash::Phase::Maximize)
+        })
     }
 
     /// Create the app without the startup splash (used by headless renderers and tests).
@@ -591,6 +614,20 @@ impl AstroTApp {
         self.splash_enabled = false;
         self.splash = None;
         self.startup_dialogs_enabled = false;
+        // A headless session (the tests) never reaches the network: a random click on a
+        // download entry would otherwise fetch and launch an installer on the machine.
+        self.session.engine.online = false;
+        self.resmon.gpu_off = true;
+        // Commands that write beside the working directory (the spectra of `fftd`, the plots of
+        // `histogram` and `wcs_grid`) land in a scratch folder, never in the source tree the
+        // tests run from.
+        let scratch = std::env::temp_dir().join(format!("astrot_headless_{}", std::process::id()));
+        if std::fs::create_dir_all(&scratch).is_ok() {
+            self.session.engine.cwd = scratch;
+        }
+        // The tests read the English labels whatever the language of the machine running them.
+        self.settings.language = crate::l10n::Lang::En;
+        crate::l10n::set_current(crate::l10n::Lang::En);
         self
     }
 
@@ -672,6 +709,7 @@ impl AstroTApp {
                     let doc = self.session.add_image(title, image, Some(loaded.path.clone()));
                     self.session.log(LogLevel::Success, format!("Opened {}", loaded.path.display()));
                     self.show_doc(doc);
+                    self.check_color_profile(doc);
                 }
                 Err(e) => self.session.log(LogLevel::Error, format!("{}: {e}", loaded.path.display())),
             }
@@ -700,10 +738,16 @@ impl AstroTApp {
         ];
         // TStar `display/default_stretch`: images open with the stretch mode chosen in Settings,
         // until the user picks a display mode by hand (which then wins over the default).
+        // The new view starts from the display of the toolbar; the view left behind keeps its own.
+        let id = self.state.add_window(title, WindowKind::Image { doc }, size);
         if !self.state.display_mode_touched {
             self.state.display.mode = self.settings.default_stretch;
+            let shown = self.state.display;
+            if let Some(w) = self.state.window_mut(id) {
+                w.display = Some(shown);
+            }
         }
-        self.state.add_window(title, WindowKind::Image { doc }, size)
+        id
     }
 
     /// Draw one frame of the whole interface.
@@ -769,6 +813,8 @@ impl AstroTApp {
         self.pump_line_job(&ctx);
         self.shortcuts(&ctx);
         self.rename_dialog(&ctx);
+        self.message_box_ui(&ctx);
+        self.track_project_changes();
         self.startup_dialogs(&ctx);
         self.pump_updates();
         self.js_runtime_pump(&ctx);
@@ -909,7 +955,7 @@ impl AstroTApp {
                     continue;
                 }
                 let resp = ui.add_enabled(enabled, egui::Button::new(self.tr(label)).frame(false));
-                let resp = if enabled { resp } else { resp.on_disabled_hover_text("This control needs an open image") };
+                let resp = if enabled { resp } else { resp.on_disabled_hover_text(crate::l10n::t("This control needs an open image")) };
                 if resp.clicked() {
                     self.pending.push(Pending::Menu(item));
                     ui.close();
@@ -984,8 +1030,9 @@ impl AstroTApp {
                         ui.add(egui::Separator::default().vertical().spacing(6.0));
                     }
                     let settings_label = self.tr("Settings");
-                    let settings =
-                        ui.add(egui::Button::new(settings_label).fill(t.menu_btn_bg).stroke(Stroke::new(1.0, t.tool_btn_border)));
+                    let settings = ui.add(
+                        egui::Button::new(crate::l10n::t(settings_label)).fill(t.menu_btn_bg).stroke(Stroke::new(1.0, t.tool_btn_border)),
+                    );
                     if settings.clicked() {
                         self.pending.push(Pending::Ui(UiAction::Settings));
                     }
@@ -1000,11 +1047,24 @@ impl AstroTApp {
             ChannelView::G => "G",
             ChannelView::B => "B",
         };
+        // TStar `subWindowActivated`: a mono view shows "Mono" on the disabled button.
+        let mono = self.state.display_owner.and_then(|w| match self.state.window(w).map(|w| &w.kind) {
+            Some(WindowKind::Image { doc }) => self.session.doc(*doc).map(|d| d.image.channels() != 3),
+            _ => None,
+        });
+        if mono == Some(true) {
+            ui.scope(|ui| {
+                ui.spacing_mut().button_padding = Vec2::new(4.0, 3.0);
+                let r = ui.add_enabled(false, egui::Button::new(crate::l10n::t("Mono")));
+                self.note_rect("toolbar.channel_view", r.rect);
+            });
+            return;
+        }
         ui.scope(|ui| {
             ui.spacing_mut().button_padding = Vec2::new(4.0, 3.0);
             let r = ui.menu_button(label, |ui| {
                 for (v, l) in [(ChannelView::Rgb, "RGB"), (ChannelView::R, "R"), (ChannelView::G, "G"), (ChannelView::B, "B")] {
-                    if ui.selectable_label(self.state.display.channel_view == v, l).clicked() {
+                    if ui.selectable_label(self.state.display.channel_view == v, crate::l10n::t(l)).clicked() {
                         self.state.display.channel_view = v;
                         ui.close();
                     }
@@ -1040,17 +1100,18 @@ impl AstroTApp {
 
     fn display_combo(&mut self, ui: &mut egui::Ui) {
         let current = self.state.display.mode;
-        let r = egui::ComboBox::from_id_salt("display_mode").width(120.0).selected_text(current.label()).show_ui(ui, |ui| {
-            for (m, l) in DisplayMode::ALL {
-                if ui.selectable_label(current == m, l).clicked() {
-                    if self.state.display.mode != m {
-                        self.session.log(LogLevel::Info, format!("Display Mode changed to: {l}"));
+        let r =
+            egui::ComboBox::from_id_salt("display_mode").width(120.0).selected_text(crate::l10n::t(current.label())).show_ui(ui, |ui| {
+                for (m, l) in DisplayMode::ALL {
+                    if ui.selectable_label(current == m, crate::l10n::t(l)).clicked() {
+                        if self.state.display.mode != m {
+                            self.session.log(LogLevel::Info, format!("Display Mode changed to: {l}"));
+                        }
+                        self.state.display.mode = m;
+                        self.state.display_mode_touched = true;
                     }
-                    self.state.display.mode = m;
-                    self.state.display_mode_touched = true;
                 }
-            }
-        });
+            });
         self.note_rect("toolbar.display_mode", r.response.rect);
     }
 
@@ -1124,7 +1185,7 @@ impl AstroTApp {
         }
         let color = if checked { Color32::WHITE } else { t.tab_text };
         widgets::vertical_text(p, rect, label, FontId::proportional(13.0), color, clockwise);
-        resp.on_hover_text(tip).clicked()
+        resp.on_hover_text(crate::l10n::t(tip)).clicked()
     }
 
     fn left_strip(&mut self, ui: &mut egui::Ui) {
@@ -1518,7 +1579,7 @@ impl AstroTApp {
                         ui.painter().text(
                             cell.left_center() + Vec2::new(4.0, 0.0),
                             Align2::LEFT_CENTER,
-                            label,
+                            crate::l10n::t(label),
                             font.clone(),
                             Color32::from_rgb(0xee, 0xee, 0xee),
                         );
@@ -1620,7 +1681,7 @@ impl AstroTApp {
                     ui.painter().rect_filled(stripe, CornerRadius::ZERO, t.alt_row);
                 }
                 let is_current = index == current;
-                let label = egui::RichText::new(text).font(FontId::proportional(10.0)).color(t.console_text);
+                let label = egui::RichText::new(crate::l10n::t(text)).font(FontId::proportional(10.0)).color(t.console_text);
                 let label = if is_current { label.strong() } else { label };
                 let resp = ui.selectable_label(is_current, label);
                 if resp.clicked() {
@@ -1689,9 +1750,9 @@ impl AstroTApp {
                 let label = Rect::from_min_size(Pos2::new(rect.min.x + 4.0, thumb.max.y + 3.0), Vec2::new(rect.width() - 8.0, 18.0));
                 let elided = widgets::elide(ui.painter(), &title, FontId::proportional(10.0), 160.0 - 4.0);
                 ui.painter().text(label.center(), Align2::CENTER_CENTER, elided, FontId::proportional(10.0), t.tab_text);
-                if resp.on_hover_text(&title).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    if let Some(w) = self.state.window_mut(id) {
-                        w.shaded = false;
+                if resp.on_hover_text(crate::l10n::t(&title)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    if self.state.window(id).is_some_and(|w| w.shaded) {
+                        self.state.toggle_shade(id);
                     }
                     self.state.activate(id);
                 }
@@ -1786,7 +1847,7 @@ impl AstroTApp {
         let cached: Option<&(u64, Box<astrot_engine::PanelStats>, astrot_engine::PanelStatus)> =
             active.and_then(|id| self.stats_cache.as_ref().filter(|c| c.0 == id));
         let status: &'static str = if cached.is_some() { "Status: Cached" } else { "Status: Ready" };
-        ui.label(egui::RichText::new(status).color(t.status_text).size(11.0));
+        ui.label(egui::RichText::new(crate::l10n::t(status)).color(t.status_text).size(11.0));
         ui.add_space(4.0);
 
         let body = ui.available_rect_before_wrap();
@@ -1798,7 +1859,7 @@ impl AstroTApp {
             .show(ui, |ui| {
                 let section = |ui: &mut egui::Ui, title: &str| {
                     ui.add_space(8.0);
-                    ui.label(egui::RichText::new(title).strong().size(11.0).color(Color32::WHITE));
+                    ui.label(egui::RichText::new(crate::l10n::t(title)).strong().size(11.0).color(Color32::WHITE));
                 };
                 let row = |ui: &mut egui::Ui, text: String| {
                     ui.add_space(1.0);
@@ -1893,7 +1954,7 @@ impl AstroTApp {
                         [(ScriptPanelTab::Console, self.tr("Console")), (ScriptPanelTab::ApiReference, self.tr("API Reference"))]
                     {
                         let selected = self.state.script_panel_tab == tb;
-                        let text = egui::RichText::new(label).size(10.0).color(if selected {
+                        let text = egui::RichText::new(crate::l10n::t(label)).size(10.0).color(if selected {
                             egui::Color32::from_gray(0xdd)
                         } else {
                             egui::Color32::from_gray(0x88)
@@ -1933,8 +1994,11 @@ impl AstroTApp {
         self.js_status_bar(ui, &t);
         ui.separator();
         ui.label(egui::RichText::new(self.tr("Command line (SSF/TSS syntax), runs on the active image:")).size(10.0).color(t.status_text));
-        let r =
-            ui.add(egui::TextEdit::singleline(&mut self.state.script_input).hint_text("e.g. asinh -human 20").desired_width(f32::INFINITY));
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut self.state.script_input)
+                .hint_text(crate::l10n::t("e.g. asinh -human 20"))
+                .desired_width(f32::INFINITY),
+        );
         self.note_rect("script.input", r.rect);
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.horizontal(|ui| {
@@ -1971,7 +2035,10 @@ impl AstroTApp {
                         .show_ui(ui, |ui| {
                             for f in &scripts {
                                 if ui
-                                    .selectable_label(false, egui::RichText::new(f).size(10.0).color(egui::Color32::from_gray(0xcc)))
+                                    .selectable_label(
+                                        false,
+                                        egui::RichText::new(crate::l10n::t(f)).size(10.0).color(egui::Color32::from_gray(0xcc)),
+                                    )
                                     .clicked()
                                 {
                                     picked = Some(f.clone());
@@ -1997,7 +2064,10 @@ impl AstroTApp {
                         .show_ui(ui, |ui| {
                             for (i, (name, _)) in crate::jsconsole_data::TEMPLATES.iter().enumerate() {
                                 if ui
-                                    .selectable_label(false, egui::RichText::new(*name).size(10.0).color(egui::Color32::from_gray(0xcc)))
+                                    .selectable_label(
+                                        false,
+                                        egui::RichText::new(crate::l10n::t(name)).size(10.0).color(egui::Color32::from_gray(0xcc)),
+                                    )
                                     .clicked()
                                 {
                                     template_pick = Some(i);
@@ -2075,7 +2145,7 @@ impl AstroTApp {
                     .desired_width(f32::INFINITY)
                     .min_size(egui::vec2(ui.available_width(), height))
                     .layouter(&mut layouter)
-                    .hint_text("// Write your AstroT script here...\n// Select a template from the dropdown to get started.\n\nvar view = App.activeWindow();\nConsole.log(\"Hello from AstroT!\");"),
+                    .hint_text(crate::l10n::t("// Write your AstroT script here...\n// Select a template from the dropdown to get started.\n\nvar view = App.activeWindow();\nConsole.log(\"Hello from AstroT!\");")),
             );
             self.note_rect("js.editor", r.rect);
             // Ctrl+Enter = Run (TStar tooltip "Execute Script (Ctrl+Enter)").
@@ -2120,7 +2190,7 @@ impl AstroTApp {
                             crate::jsconsole::LineKind::Info => egui::Color32::from_gray(0xcc),
                             crate::jsconsole::LineKind::Status => egui::Color32::from_rgb(0x56, 0x9c, 0xd6),
                         };
-                        ui.label(egui::RichText::new(text).font(egui::FontId::monospace(10.0)).color(color));
+                        ui.label(egui::RichText::new(crate::l10n::t(text)).font(egui::FontId::monospace(10.0)).color(color));
                     }
                 },
             );
@@ -2329,7 +2399,7 @@ impl AstroTApp {
         }
         if mode == crate::state::BrowserMode::Open {
             // TStar `MainWindow::openFile`: the selection is read in parallel in the background.
-            let paths = chosen.iter().map(|p| self.session.engine.resolve(p)).collect();
+            let paths = crate::parx::map_collect(&chosen[..], |p| self.session.engine.resolve(p));
             self.loader.start(paths);
             return;
         }
@@ -2380,11 +2450,11 @@ impl AstroTApp {
                 };
                 let resp = ui.selectable_label(selected, rich);
                 let resp = if *runnable {
-                    resp.on_hover_text(path)
+                    resp.on_hover_text(crate::l10n::t(path))
                 } else {
-                    resp.on_hover_text(
+                    resp.on_hover_text(crate::l10n::t(
                         "JavaScript files run in the Console: open the file there, or keep the script as .ssf / .tss to run it from here.",
-                    )
+                    ))
                 };
                 if resp.clicked() {
                     picked = Some(path.clone());
@@ -2508,7 +2578,21 @@ impl AstroTApp {
         // A command without options has nothing to ask: its menu entry is an action, and the
         // reference runs it at once instead of opening a window with an empty form.
         if spec_params.is_empty() {
-            let Some(doc) = target else {
+            // A download asks first: it fetches large files from the internet (the ASTAP
+            // database installer is about 870 MB and starts when it arrives), then it runs on a
+            // worker so the interface keeps answering.
+            if let Some(text) = crate::msgbox::download_question(&canon) {
+                self.message_box = Some(crate::msgbox::MessageBox {
+                    title: self.tr("Download").to_string(),
+                    text: crate::l10n::t(text).to_string(),
+                    buttons: vec![crate::msgbox::Answer::Yes, crate::msgbox::Answer::No],
+                    topic: crate::msgbox::Topic::RunLine(canon),
+                });
+                return Ok(0);
+            }
+            // A download runs on the session even when an image is open: it is no change of that
+            // image. The other commands without options still work on the image when there is one.
+            let Some(doc) = target.filter(|_| !canon.starts_with("download_")) else {
                 // A command that needs no image and asks nothing: it runs on the session.
                 let out = self.session.engine.exec_json(&canon, &values).map_err(|e| e.to_string())?;
                 for m in out.messages {
@@ -2819,19 +2903,45 @@ impl AstroTApp {
                 Ok(())
             }
             UiAction::BurnDisplay => {
-                // the engine bakes the stretch the view is showing and then turns the view stretch
-                // off, so this uses the target and the linked flag of the toolbar and leaves the
-                // image linear again (the default 24-bit table and sigma 3 of the reference).
+                // TStar `MainWindow::onBurnDisplay`: the view as it is shown (mode, target median,
+                // linked channels, inversion, false colour and channel) becomes the pixels, then
+                // the view goes back to linear, not inverted and not in false colour.
                 need_doc()?;
-                let target = self.state.display.target_median;
-                let linked = self.state.display.linked;
-                let mut line = format!("bake_display_stretch -target={target}");
-                if linked {
+                let d = self.state.display;
+                let mode = match d.mode {
+                    DisplayMode::Linear => "linear",
+                    DisplayMode::AutoStretch => "autostretch",
+                    DisplayMode::Histogram => "histogram",
+                    DisplayMode::ArcSinh => "arcsinh",
+                    DisplayMode::Sqrt => "sqrt",
+                    DisplayMode::Log => "log",
+                };
+                let mut line = format!("burn_display -mode={mode} -target={}", d.target_median);
+                if d.linked {
                     line.push_str(" -linked");
+                }
+                if d.inverted {
+                    line.push_str(" -inverted");
+                }
+                if d.false_color {
+                    line.push_str(" -falsecolor");
+                }
+                // The burn reads the samples as the view does (Settings: 24-bit Autostretch).
+                if !self.settings.stf_24bit {
+                    line.push_str(" -table");
+                }
+                match d.channel_view {
+                    astrot_stretch::display::ChannelView::R => line.push_str(" -channel=r"),
+                    astrot_stretch::display::ChannelView::G => line.push_str(" -channel=g"),
+                    astrot_stretch::display::ChannelView::B => line.push_str(" -channel=b"),
+                    astrot_stretch::display::ChannelView::Rgb => {}
                 }
                 self.exec_console_line(&line)?;
                 self.state.display.mode = DisplayMode::Linear;
-                self.session.log(LogLevel::Info, "Display stretch baked into the image, view set to linear".to_string());
+                self.state.display.inverted = false;
+                self.state.display.false_color = false;
+                self.state.display.channel_view = astrot_stretch::display::ChannelView::Rgb;
+                self.show_console_temporarily(2.0);
                 Ok(())
             }
             UiAction::Settings => {
@@ -2840,18 +2950,24 @@ impl AstroTApp {
             }
             UiAction::Stacking => {
                 let dir = self.session.engine.cwd.display().to_string();
-                self.state.add_window(
-                    "Image Stacking",
-                    WindowKind::Stacking(Box::new(crate::seqtools::StackingForm::new(dir))),
-                    [1000.0, 700.0],
-                );
+                // The window opens on the stacking defaults of the settings (Siril's).
+                let mut form = crate::seqtools::StackingForm::new(dir);
+                form.rejection = crate::settings::rejection_index(&self.settings.stack_rejection);
+                form.norm = crate::settings::norm_index(&self.settings.stack_norm);
+                form.drizzle_scale = self.settings.drizzle_scale.clamp(0.1, 3.0);
+                form.sync_rejection_values();
+                self.state.add_window("Image Stacking", WindowKind::Stacking(Box::new(form)), [1000.0, 700.0]);
                 Ok(())
             }
             UiAction::PlanetStacking => {
                 let dir = self.session.engine.cwd.display().to_string();
                 self.state.add_window(
                     "Planet Stacking",
-                    WindowKind::PlanetStacking(Box::new(crate::seqtools::PlanetForm::new(dir))),
+                    WindowKind::PlanetStacking(Box::new({
+                        let mut form = crate::seqtools::PlanetForm::new(dir);
+                        form.keep = self.settings.planet_stack_percent.clamp(1, 100) as i32;
+                        form
+                    })),
                     [980.0, 660.0],
                 );
                 Ok(())
@@ -3105,12 +3221,13 @@ impl AstroTApp {
     }
 
     fn render_display_snapshot(&mut self, doc: u64) -> Result<crate::snapshot::Rgba, String> {
-        let preview = self.preview_for(doc).map(|(_, image)| image);
+        let preview = self.preview_for(doc).map(|(_, image)| (*image).clone());
         let source = preview
             .as_ref()
             .or_else(|| self.session.doc(doc).map(|d| &d.image))
             .ok_or_else(|| "No Image: please select an image first".to_string())?;
-        let options = DisplayOptions { max_width: MAX_VIEW_SIDE, max_height: MAX_VIEW_SIDE, ..self.state.display };
+        let options =
+            DisplayOptions { max_width: MAX_VIEW_SIDE, max_height: MAX_VIEW_SIDE, hd: self.settings.stf_24bit, ..self.state.display };
         let mut rendered = astrot_stretch::display::render(source, &options);
         if rendered.width == 0 || rendered.height == 0 {
             return Err("The displayed image is empty".into());
@@ -3849,11 +3966,11 @@ impl AstroTApp {
 /// TStar `ImageViewer::setPreviewLUT`: map displayed RGB through the per-window
 /// 256-entry LUT (after the display stretch, before texture upload).
 pub(crate) fn apply_preview_lut(rgba: &mut [u8], lut: &[[u8; 256]; 3]) {
-    for px in rgba.chunks_exact_mut(4) {
+    crate::parx::chunks_exact_mut(&mut (rgba)[..], 4, |px| {
         px[0] = lut[0][px[0] as usize];
         px[1] = lut[1][px[1] as usize];
         px[2] = lut[2][px[2] as usize];
-    }
+    });
 }
 
 impl AstroTApp {
@@ -3932,7 +4049,7 @@ impl AstroTApp {
         }
         let lines = astrot_engine::parse_script(&text).map_err(|e| e.to_string())?;
         for l in lines {
-            let line = l.words.iter().map(|w| if w.contains(' ') { format!("\"{w}\"") } else { w.clone() }).collect::<Vec<_>>().join(" ");
+            let line = crate::parx::map_collect(&l.words[..], |w| if w.contains(' ') { format!("\"{w}\"") } else { w.clone() }).join(" ");
             if let Err(e) = self.exec_console_line(&line) {
                 self.session.log(LogLevel::Error, format!("Script stopped at line {}: {e}", l.number));
                 return Err(e);

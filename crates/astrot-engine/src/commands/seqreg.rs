@@ -530,10 +530,10 @@ fn det3(m: &[f64; 9]) -> f64 {
 /// `gemm(A, b)` for a 3x3 by 3x1 product (column branch of OpenCV's small-matrix `gemmImpl`).
 fn gemm31(a: &[f64; 9], b: &[f64; 3]) -> [f64; 3] {
     let mut d = [0f64; 3];
-    for (i, di) in d.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (d)[..], |i, di| {
         let t = a[i * 3 + 2].mul_add(b[2], a[i * 3].mul_add(b[0], a[i * 3 + 1] * b[1]));
         *di = t.mul_add(1.0, 0.0);
-    }
+    });
     d
 }
 
@@ -635,16 +635,16 @@ fn compute_framing(
     let transformed = |i: usize, h: &[f64; 9]| -> [(f64, f64); 4] {
         let (w, hh) = size(i);
         let mut pts = corners(w, hh);
-        for p in pts.iter_mut() {
+        crate::parx::each_mut(&mut (pts)[..], |p| {
             transf_point(&mut p.0, &mut p.1, &regs[i].h, h, 1.0);
-        }
+        });
         pts
     };
     let sorted = |pts: &[(f64, f64); 4]| {
         let mut xs = [pts[0].0, pts[1].0, pts[2].0, pts[3].0];
         let mut ys = [pts[0].1, pts[1].1, pts[2].1, pts[3].1];
-        xs.sort_by(f64::total_cmp);
-        ys.sort_by(f64::total_cmp);
+        crate::parx::sort_total64(&mut xs[..]);
+        crate::parx::sort_total64(&mut ys[..]);
         (xs, ys)
     };
     let overlap_check = |i: usize, h: &[f64; 9], messages: &mut Vec<String>| -> bool {
@@ -857,9 +857,10 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
         // With drizzle there is no interpolation: dobox does the resampling instead.
         messages.push("Interpolation clamping active".into());
     }
+    // The lines logged before the failure go to the log, the error is the reason alone.
     let fail = |mut messages: Vec<String>, m: &str| -> Result<Outcome> {
-        messages.push(m.to_string());
-        Err(Error::param("seqapplyreg", messages.join("\n")))
+        astrot_core::live::flush(&mut messages);
+        Err(Error::param("seqapplyreg", m.to_string()))
     };
 
     // ---- register_apply_reg
@@ -981,11 +982,11 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
             return fail(messages, "Could not compute the astrometric registration, aborting");
         };
         messages.extend(reg.log);
-        for (r, h) in regs.iter_mut().zip(&reg.h) {
+        crate::parx::each_mut_zip(&mut (regs)[..], &(reg.h)[..], |r, h| {
             if let Some(h) = h {
                 r.h = *h;
             }
-        }
+        });
         astro_wcsref = Some(reg.wcsref);
         // The matrices of the mosaic stay in the sequence.
         seq.regparam[layer] = Some(regs.clone());
@@ -1326,8 +1327,8 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
                         init_disto_map(w, h, &mut d2);
                     }
                     let dm = if d.dtype == DistoType::MapS2D && d.xmap.is_some() { d } else { &d2 };
-                    xm = dm.xmap.clone().unwrap_or_else(|| (0..w * h).map(|p| (p % w) as f32).collect());
-                    ym = dm.ymap.clone().unwrap_or_else(|| (0..w * h).map(|p| (p / w) as f32).collect());
+                    xm = dm.xmap.clone().unwrap_or_else(|| crate::parx::collect_range(w * h, |p| (p % w) as f32));
+                    ym = dm.ymap.clone().unwrap_or_else(|| crate::parx::collect_range(w * h, |p| (p / w) as f32));
                     let hp = astrot_register::global::prepare_h(&hh, f64::from(scale), h, dh);
                     let harr: [f32; 9] = [
                         hp[0] as f32,
@@ -1368,7 +1369,7 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
             .map_err(|err| Error::param("seqapplyreg", format!("Drizzle error on image {}: {err}", i + 1)))?;
             let (ow, oh) = (res.rx as usize, res.ry as usize);
             // Split the planar output into per-channel planes.
-            let chans: Vec<Vec<f32>> = (0..res.channels).map(|c| res.data[c * ow * oh..(c + 1) * ow * oh].to_vec()).collect();
+            let chans: Vec<Vec<f32>> = crate::parx::collect_range(res.channels, |c| res.data[c * ow * oh..(c + 1) * ow * oh].to_vec());
             let mut img = image_from_planes(&frm.img, &chans, ow, oh)?;
             if driz_cfa.is_some() {
                 // clear_Bayer_information: the output is debayered RGB.
@@ -1392,11 +1393,12 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
                         }
                         // `force_float` is off in 16-bit mode: the words themselves are interpolated.
                         _ if force16 && frm.was_ushort => {
-                            let words: Vec<Vec<u16>> =
-                                frm.planes.iter().map(|p| p.iter().map(|&v| (f64::from(v) * 65535.0).round() as u16).collect()).collect();
+                            let words: Vec<Vec<u16>> = crate::parx::map_collect(&frm.planes[..], |p| {
+                                p.iter().map(|&v| (f64::from(v) * 65535.0).round() as u16).collect()
+                            });
                             transform_planes(&words, w, h, dw, dh, &hh, f64::from(scale), cv_interp, clamp)
                                 .iter()
-                                .map(|p| p.iter().map(|&v| f32::from(v) * (1.0f32 / 65535.0)).collect())
+                                .map(|p| crate::parx::map_collect(&p[..], |&v| f32::from(v) * (1.0f32 / 65535.0)))
                                 .collect()
                         }
                         _ => transform_planes(&frm.planes, w, h, dw, dh, &hh, f64::from(scale), cv_interp, clamp),

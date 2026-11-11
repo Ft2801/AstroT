@@ -88,13 +88,13 @@ pub(super) fn normalize_quality_data(regs: &mut [RegParam], q_min: f64, q_max: f
         q_min = 0.0;
         diff = if q_max == 0.0 { 1.0 } else { q_max };
     }
-    for r in regs.iter_mut() {
+    crate::parx::each_mut(&mut (regs)[..], |r| {
         r.quality -= q_min;
         r.quality /= diff;
         if r.quality < 0.0 || r.quality.is_nan() {
             r.quality = -1.0;
         }
-    }
+    });
 }
 
 /// `get_the_registration_area` for `REQUIRES_SQUARED_SELECTION`: the biggest square centred on
@@ -244,9 +244,9 @@ pub(crate) fn exec_register_dft(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if rw != size || rh != size {
         return Err(Error::param("register_dft", "Register: could not load first image to register, aborting."));
     }
-    let ref_f64: Vec<f64> = ref_region.iter().map(|&x| f64::from(x)).collect();
+    let ref_f64: Vec<f64> = crate::parx::map_collect(&ref_region[..], |&x| f64::from(x));
     let q_ref = if ref_ushort {
-        let d16: Vec<u16> = ref_region.iter().map(|&x| x as u16).collect();
+        let d16: Vec<u16> = crate::parx::map_collect(&ref_region[..], |&x| x as u16);
         astrot_register::shiftmethods::quality_estimate_u16(&d16, size, size)
     } else {
         astrot_register::shiftmethods::quality_estimate_f32(&ref_region, size, size)
@@ -278,12 +278,12 @@ pub(crate) fn exec_register_dft(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 return Err(Error::param("register_dft", "Register: could not load first image to register, aborting."));
             }
             let qual = if cur_ushort {
-                let d16: Vec<u16> = cur_region.iter().map(|&x| x as u16).collect();
+                let d16: Vec<u16> = crate::parx::map_collect(&cur_region[..], |&x| x as u16);
                 astrot_register::shiftmethods::quality_estimate_u16(&d16, size, size)
             } else {
                 astrot_register::shiftmethods::quality_estimate_f32(&cur_region, size, size)
             };
-            let cur_f64: Vec<f64> = cur_region.iter().map(|&x| f64::from(x)).collect();
+            let cur_f64: Vec<f64> = crate::parx::map_collect(&cur_region[..], |&x| f64::from(x));
             let (shiftx, shifty) = astrot_register::shiftmethods::shift_dft(&ref_f64, &cur_f64, size);
             // set_shifts(seq, frame, layer, shiftx, shifty, fit.top_down)
             let sy = if img.meta.display_top_down { -f64::from(shifty) } else { f64::from(shifty) };
@@ -402,13 +402,13 @@ pub(crate) fn exec_register_kombat(e: &mut Engine, v: &Value) -> Result<Outcome>
     let (templ_raw, templ_ushort, tw, th) = region_samples(&ref_img, layer, area)?;
     let (full_raw, _fs, fw, fh) = region_samples(&ref_img, layer, full)?;
     let tpl = if templ_ushort {
-        let d16: Vec<u16> = templ_raw.iter().map(|&x| x.round() as u16).collect();
+        let d16: Vec<u16> = crate::parx::map_collect(&templ_raw[..], |&x| x.round() as u16);
         astrot_register::shiftmethods::to_u8_u16(&d16)
     } else {
         astrot_register::shiftmethods::to_u8_f32(&templ_raw)
     };
     let ref_full = if templ_ushort {
-        let d16: Vec<u16> = full_raw.iter().map(|&x| x.round() as u16).collect();
+        let d16: Vec<u16> = crate::parx::map_collect(&full_raw[..], |&x| x.round() as u16);
         astrot_register::shiftmethods::to_u8_u16(&d16)
     } else {
         astrot_register::shiftmethods::to_u8_f32(&full_raw)
@@ -425,9 +425,9 @@ pub(crate) fn exec_register_kombat(e: &mut Engine, v: &Value) -> Result<Outcome>
     let mut excluded = 0usize;
     {
         let regs = reglayer(&mut seq, layer)?;
-        for rr in regs.iter_mut() {
+        crate::parx::each_mut(&mut (regs)[..], |rr| {
             *rr = RegParam { h: [0.0; 9], ..RegParam::default() };
-        }
+        });
         // `set_shifts(seq, ref_idx, layer, 0.0, 0.0, FALSE)`.
         regs[reference].h = h_from_translation(0.0, 0.0);
     }
@@ -450,7 +450,7 @@ pub(crate) fn exec_register_kombat(e: &mut Engine, v: &Value) -> Result<Outcome>
             }
             // QualityEstimate on the (green-filled) full frame of this layer
             let qual = if ushort_i {
-                let d16: Vec<u16> = full_i.iter().map(|&x| x.round() as u16).collect();
+                let d16: Vec<u16> = crate::parx::map_collect(&full_i[..], |&x| x.round() as u16);
                 astrot_register::shiftmethods::quality_estimate_u16(&d16, w, h)
             } else {
                 astrot_register::shiftmethods::quality_estimate_f32(&full_i, w, h)
@@ -459,7 +459,7 @@ pub(crate) fn exec_register_kombat(e: &mut Engine, v: &Value) -> Result<Outcome>
                 return Ok((qual, None));
             }
             let im8 = if ushort_i {
-                let d16: Vec<u16> = full_i.iter().map(|&x| x.round() as u16).collect();
+                let d16: Vec<u16> = crate::parx::map_collect(&full_i[..], |&x| x.round() as u16);
                 astrot_register::shiftmethods::to_u8_u16(&d16)
             } else {
                 astrot_register::shiftmethods::to_u8_f32(&full_i)
@@ -897,13 +897,13 @@ pub(crate) fn exec_register_3stars(e: &mut Engine, v: &Value) -> Result<Outcome>
     let mut failed = 0usize;
     let mut included = vec![false; n];
     let mut scores = vec![0.0f32; n];
-    let filenums: Vec<i32> = seq.imgparam.iter().map(|im| im.filenum).collect();
-    let incl0: Vec<bool> = seq.imgparam.iter().map(|im| im.incl).collect();
+    let filenums: Vec<i32> = crate::parx::map_collect(&seq.imgparam[..], |im| im.filenum);
+    let incl0: Vec<bool> = crate::parx::map_collect(&seq.imgparam[..], |im| im.incl);
     {
         let regs = reglayer(&mut seq, layer)?;
-        for rr in regs.iter_mut() {
+        crate::parx::each_mut(&mut (regs)[..], |rr| {
             *rr = RegParam { h: [0.0; 9], ..RegParam::default() };
-        }
+        });
         for i in 0..n {
             if !incl0[i] && selected {
                 continue;
@@ -1007,9 +1007,9 @@ pub(crate) fn exec_register_3stars(e: &mut Engine, v: &Value) -> Result<Outcome>
                     }
                 }
                 let arr_ref: Vec<astrot_register::shiftmethods::StarXY> =
-                    arr_ref.iter().map(|&(x, y)| astrot_register::shiftmethods::StarXY { x, y }).collect();
+                    crate::parx::map_collect(&arr_ref[..], |&(x, y)| astrot_register::shiftmethods::StarXY { x, y });
                 let arr_cur: Vec<astrot_register::shiftmethods::StarXY> =
-                    arr_cur.iter().map(|&(x, y)| astrot_register::shiftmethods::StarXY { x, y }).collect();
+                    crate::parx::map_collect(&arr_cur[..], |&(x, y)| astrot_register::shiftmethods::StarXY { x, y });
                 let Some((h, err)) = astrot_register::shiftmethods::rigid_transform(&arr_ref, &arr_cur, nb_stars) else {
                     // degenerate (NaN) transform: the engine's err would be NaN > fwhm is false,
                     // but H with NaNs must never reach the seqfile - treat as a skip.

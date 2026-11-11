@@ -34,7 +34,7 @@ pub const BAYER_PATTERNS: [&str; 4] = ["RGGB", "BGGR", "GBRG", "GRBG"];
 
 fn median_of(slice: &mut [f32]) -> f32 {
     // Median with the same convention as qsort + indexing (`samples[len/2]`).
-    slice.select_nth_unstable_by(slice.len() / 2, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    slice.select_nth_unstable_by(slice.len() / 2, |a, b| crate::parx::cmp_nan_last(a, b));
     slice[slice.len() / 2]
 }
 
@@ -57,7 +57,7 @@ pub fn fix_banding(data: &mut [f32], width: usize, height: usize, channels: usiz
     let phases_y = cfa_phases_y(channels, cfa_code);
     for c in 0..channels {
         let mut targets = [0.0_f32; 6];
-        for p in 0..phases_y.min(6) {
+        crate::parx::each_mut_enum(&mut targets[..phases_y.min(6)], |p, targets_at| {
             // 1st quartile of the phase samples; subsample very large images with step 10.
             let step = if width * height > 2_000_000 { 10 } else { 1 };
             let mut samples: Vec<f32> = Vec::new();
@@ -68,14 +68,14 @@ pub fn fix_banding(data: &mut [f32], width: usize, height: usize, channels: usiz
             }
             if !samples.is_empty() {
                 let q1 = samples.len() / 4;
-                samples.select_nth_unstable_by(q1, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                targets[p] = samples[q1];
+                samples.select_nth_unstable_by(q1, |a, b| crate::parx::cmp_nan_last(a, b));
+                (*targets_at) = samples[q1];
             }
-        }
+        });
         // Per-row 1st quartile; the correction brings the row background to the phase target.
         for y in 0..height {
-            let mut row: Vec<f32> = (0..width).map(|x| data[(y * width + x) * channels + c]).collect();
-            row.select_nth_unstable_by(width / 4, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let mut row: Vec<f32> = crate::parx::collect_range(width, |x| data[(y * width + x) * channels + c]);
+            row.select_nth_unstable_by(width / 4, |a, b| crate::parx::cmp_nan_last(a, b));
             let correction = targets[y % phases_y] - row[width / 4];
             for x in 0..width {
                 data[(y * width + x) * channels + c] += correction;

@@ -50,7 +50,7 @@ impl AstroTApp {
         egui::Frame::NONE.inner_margin(egui::Margin::symmetric(20, 15)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new(format!("AstroT {}", env!("CARGO_PKG_VERSION"))).size(22.0).strong().color(PALETTE.text));
+                ui.label(RichText::new(format!("AstroT v{}", env!("CARGO_PKG_VERSION"))).size(22.0).strong().color(PALETTE.text));
                 ui.label(RichText::new(self.tr("Written by Fabio Tempera")).color(PALETTE.text));
                 for (label, text, url) in [
                     ("Link to my ", "GitHub profile", "https://github.com/ft2801"),
@@ -140,8 +140,8 @@ impl AstroTApp {
                     ui.add_space(8.0);
                     ui.label(RichText::new(self.tr("Reference of All the Commands")).size(17.0).color(PALETTE.help_h2));
                     for (name, usage, summary) in &cmds {
-                        ui.label(RichText::new(name).color(PALETTE.help_h3));
-                        ui.label(RichText::new(usage).monospace().color(PALETTE.help_shortcut));
+                        ui.label(RichText::new(crate::l10n::t(name)).color(PALETTE.help_h3));
+                        ui.label(RichText::new(crate::l10n::t(usage)).monospace().color(PALETTE.help_shortcut));
                         ui.label(RichText::new(self.tr(summary)).color(PALETTE.help_body));
                     }
                 });
@@ -184,7 +184,7 @@ impl AstroTApp {
                 let r = egui::Rect::from_center_size(rect.center(), egui::vec2(24.0, 24.0));
                 ui.painter().image(tex.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
             }
-            if resp.on_hover_text(tip).clicked() {
+            if resp.on_hover_text(crate::l10n::t(tip)).clicked() {
                 match action {
                     Some(a) => self.pending.push(Pending::Ui(a)),
                     None => self.session.log(LogLevel::Warning, missing),

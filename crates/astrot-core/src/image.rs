@@ -109,12 +109,29 @@ impl Image {
     /// Copy out as interleaved data.
     pub fn to_interleaved(&self) -> Vec<f32> {
         let np = self.pixel_count();
+        let ch = self.channels;
         let mut out = vec![0.0f32; self.data.len()];
-        for (c, plane) in self.data.chunks_exact(np).enumerate() {
-            for (i, v) in plane.iter().enumerate() {
-                out[i * self.channels + c] = *v;
-            }
+        if np == 0 || ch == 0 {
+            return out;
         }
+        // Large frames are copied on every core: blocks of pixels, each writing its own part of
+        // the output.
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(32);
+        let per = np.div_ceil(threads).max(1 << 16);
+        let data = &self.data;
+        std::thread::scope(|scope| {
+            for (k, block) in out.chunks_mut(per * ch).enumerate() {
+                scope.spawn(move || {
+                    let first = k * per;
+                    for (j, px) in block.chunks_exact_mut(ch).enumerate() {
+                        let i = first + j;
+                        for (c, v) in px.iter_mut().enumerate() {
+                            *v = data[c * np + i];
+                        }
+                    }
+                });
+            }
+        });
         out
     }
 

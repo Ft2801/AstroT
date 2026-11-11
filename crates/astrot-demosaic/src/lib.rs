@@ -46,6 +46,7 @@ pub mod hphd;
 pub mod igv;
 pub mod lmmse;
 pub mod markesteijn;
+use astrot_par as parx;
 pub mod rcd;
 pub mod sleef;
 pub mod vng4;

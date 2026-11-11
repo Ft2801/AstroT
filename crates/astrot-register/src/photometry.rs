@@ -138,9 +138,9 @@ pub fn robustmean(x: &[f64]) -> Result<(f64, f64), i32> {
     }
     let mut xx = x.to_vec();
     let mut a = qmed_d(&mut xx);
-    for (i, v) in xx.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (xx)[..], |i, v| {
         *v = (x[i] - a).abs();
-    }
+    });
     let s = qmed_d(&mut xx) / 0.6745;
 
     // Almost identical points on input.

@@ -211,7 +211,7 @@ pub(crate) fn build_csv(
     let quote = |v: &str| if v.contains([',', '"', '\n']) { format!("\"{}\"", v.replace('"', "\"\"")) } else { v.to_string() };
     let mut out = fields.join(",") + "\r\n";
     for r in &rows {
-        out += &fields.iter().map(|f| quote(r.get(f).map(String::as_str).unwrap_or(""))).collect::<Vec<_>>().join(",");
+        out += &crate::parx::map_collect(&fields[..], |f| quote(r.get(f).map(String::as_str).unwrap_or(""))).join(",");
         out += "\r\n";
     }
     (out, rows.len())

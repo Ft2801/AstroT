@@ -508,7 +508,7 @@ fn minimize_candidates(
         }
     }
     // qsort(star_cmp_by_mag_est): glibc's merge sort is stable, as is sort_by.
-    cands.sort_by(|a, b| {
+    crate::parx::sort_stable(&mut cands[..], |a, b| {
         if a.mag_est > b.mag_est {
             std::cmp::Ordering::Less
         } else if a.mag_est < b.mag_est {
@@ -582,7 +582,7 @@ fn minimize_candidates(
     }
     let many = upper_limit > 0 && (psf_failure as f32 / upper_limit as f32) > 0.5;
     // sort_stars_by_mag: stable merge sort, ascending magnitude
-    results.sort_by(|a, b| {
+    crate::parx::sort_stable(&mut results[..], |a, b| {
         if a.mag < b.mag {
             std::cmp::Ordering::Less
         } else if a.mag > b.mag {

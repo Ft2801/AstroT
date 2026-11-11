@@ -248,6 +248,8 @@ fn cmd_render(args: &[String]) -> Result<()> {
         channel_view,
         max_width,
         max_height,
+        // `--table`: the 16-bit table of the view with the 24-bit AutoStretch off.
+        hd: !args.iter().any(|a| a == "--table"),
     };
     let img = astrot_io::load(std::path::Path::new(src))?;
     let d = astrot_stretch::display::render(&img, &opt);

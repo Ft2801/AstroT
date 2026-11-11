@@ -168,9 +168,9 @@ fn interpolate_lanczos4(x: f32) -> [f32; 8] {
         sum += *c;
     }
     let inv = 1.0f32 / sum;
-    for c in coeffs.iter_mut() {
+    crate::parx::each_mut(&mut (coeffs)[..], |c| {
         *c *= inv;
-    }
+    });
     coeffs
 }
 
@@ -178,7 +178,7 @@ fn interpolate_lanczos4(x: f32) -> [f32; 8] {
 fn tab2d(ksize: usize, one: fn(f32) -> Vec<f32>) -> Vec<f32> {
     let n = INTER_TAB_SIZE as usize;
     let scale = 1.0f32 / INTER_TAB_SIZE as f32;
-    let t1: Vec<Vec<f32>> = (0..n).map(|i| one(i as f32 * scale)).collect();
+    let t1: Vec<Vec<f32>> = crate::parx::collect_range(n, |i| one(i as f32 * scale));
     let mut tab = vec![0f32; n * n * ksize * ksize];
     for i in 0..n {
         for j in 0..n {
@@ -280,9 +280,9 @@ fn sample_pixel<T: Sample>(src: &Src<'_, T>, d: &mut [T], sx0: i32, sy0: i32, al
                     *dk = src.data[(sy0 as usize * sw as usize + sx0 as usize) * cn + k];
                 }
             } else if constant {
-                for e in d.iter_mut() {
+                crate::parx::each_mut(&mut (d)[..], |e| {
                     *e = cval;
-                }
+                });
             } else if edge == EdgeMode::Replicate {
                 let rx = border_replicate(sx0, sw);
                 let ry = border_replicate(sy0, sh);
@@ -331,9 +331,9 @@ fn sample_pixel<T: Sample>(src: &Src<'_, T>, d: &mut [T], sx0: i32, sy0: i32, al
                 }
             } else if constant {
                 if sx >= sw || sx + 1 < 0 || sy >= sh || sy + 1 < 0 {
-                    for e in d.iter_mut() {
+                    crate::parx::each_mut(&mut (d)[..], |e| {
                         *e = cval;
-                    }
+                    });
                     return;
                 }
                 let sx0 = border_interpolate(sx, sw, true);
@@ -486,10 +486,10 @@ fn kernel_nxn<T: Sample, const K: usize>(
         // BORDER_REPLICATE: all taps clamp into range, ordinary sum, no constant anchor.
         let mut xs = [0i32; K];
         let mut ys = [0i32; K];
-        for i in 0..K {
-            xs[i] = border_replicate(sx + i as i32, sw);
-            ys[i] = border_replicate(sy + i as i32, sh);
-        }
+        crate::parx::each_mut_enum2(&mut xs[..K], &mut ys[..K], |i, xs_at, ys_at| {
+            (*xs_at) = border_replicate(sx + i as i32, sw);
+            (*ys_at) = border_replicate(sy + i as i32, sh);
+        });
         for (k, dk) in d.iter_mut().enumerate().take(cn) {
             let mut sum = 0f32;
             for i in 0..K {
@@ -505,17 +505,17 @@ fn kernel_nxn<T: Sample, const K: usize>(
         return; // BORDER_TRANSPARENT: the centre pixel is outside
     }
     if constant && (sx >= sw || sx + K as i32 <= 0 || sy >= sh || sy + K as i32 <= 0) {
-        for e in d.iter_mut() {
+        crate::parx::each_mut(&mut (d)[..], |e| {
             *e = cval;
-        }
+        });
         return;
     }
     let mut xs = [0i32; K];
     let mut ys = [0i32; K];
-    for i in 0..K {
-        xs[i] = border_interpolate(sx + i as i32, sw, constant);
-        ys[i] = border_interpolate(sy + i as i32, sh, constant);
-    }
+    crate::parx::each_mut_enum2(&mut xs[..K], &mut ys[..K], |i, xs_at, ys_at| {
+        (*xs_at) = border_interpolate(sx + i as i32, sw, constant);
+        (*ys_at) = border_interpolate(sy + i as i32, sh, constant);
+    });
     for (k, dk) in d.iter_mut().enumerate().take(cn) {
         let cvf = cval.to_f32();
         let mut sum = cvf * 1.0;
@@ -629,9 +629,9 @@ pub fn remap<T: Sample>(
                     Border::Transparent | Border::Replicate => T::cast_border(0.0),
                     Border::Constant(v) => T::cast_border(v),
                 };
-                for e in px.iter_mut() {
+                crate::parx::each_mut(&mut (px)[..], |e| {
                     *e = cval;
-                }
+                });
                 continue;
             }
             if interp == Interpolation::Nearest {
@@ -672,10 +672,10 @@ pub fn warp_affine_linear_replicate(src: &[f32], w: usize, h: usize, cn: usize, 
     let b2 = -a21 * m[2] - a22 * m[5];
     const AB_SCALE: f64 = 1024.0;
     const ROUND_DELTA: i32 = 16;
-    let adelta: Vec<i32> = (0..w).map(|x| cv_round(a11 * x as f64 * AB_SCALE)).collect();
-    let bdelta: Vec<i32> = (0..w).map(|x| cv_round(a21 * x as f64 * AB_SCALE)).collect();
+    let adelta: Vec<i32> = crate::parx::collect_range(w, |x| cv_round(a11 * x as f64 * AB_SCALE));
+    let bdelta: Vec<i32> = crate::parx::collect_range(w, |x| cv_round(a21 * x as f64 * AB_SCALE));
     let s = Src { data: src, w: w as i32, h: h as i32, cn };
-    for (y, row) in dst.chunks_exact_mut(w * cn).enumerate() {
+    crate::parx::chunks_exact_mut_enum(&mut (dst)[..], w * cn, |y, row| {
         let x0 = cv_round((a12 * y as f64 + b1) * AB_SCALE) + ROUND_DELTA;
         let y0 = cv_round((a22 * y as f64 + b2) * AB_SCALE) + ROUND_DELTA;
         for x in 0..w {
@@ -693,7 +693,7 @@ pub fn warp_affine_linear_replicate(src: &[f32], w: usize, h: usize, cn: usize, 
                 Border::Replicate,
             );
         }
-    }
+    });
 }
 
 /// `cv::remap(src, map_x, map_y, INTER_LINEAR, BORDER_REPLICATE)` of `CV_32F` samples: each
@@ -701,7 +701,7 @@ pub fn warp_affine_linear_replicate(src: &[f32], w: usize, h: usize, cn: usize, 
 pub fn remap_linear_replicate(src: &[f32], w: usize, h: usize, cn: usize, map_x: &[f32], map_y: &[f32], dst: &mut [f32]) {
     let s = Src { data: src, w: w as i32, h: h as i32, cn };
     let tab = INTER_TAB_SIZE as f32;
-    for (y, row) in dst.chunks_exact_mut(w * cn).enumerate() {
+    crate::parx::chunks_exact_mut_enum(&mut (dst)[..], w * cn, |y, row| {
         for x in 0..w {
             let i = y * w + x;
             let xx = cv_round(f64::from(map_x[i] * tab));
@@ -718,7 +718,7 @@ pub fn remap_linear_replicate(src: &[f32], w: usize, h: usize, cn: usize, map_x:
                 Border::Replicate,
             );
         }
-    }
+    });
 }
 
 #[cfg(test)]

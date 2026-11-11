@@ -211,13 +211,13 @@ pub fn hdr_compress_highlights(data: &mut [f32], amount: f32, knee: f32) {
     let a = amount.clamp(0.0, 1.0);
     let k = knee.clamp(0.0, 0.99);
     let m1 = (1.0 + 4.0 * a).clamp(1.0, 5.0);
-    for v in data.iter_mut() {
+    crate::parx::each_mut(&mut (data)[..], |v| {
         if *v > k {
             let t = ((*v - k) / (1.0 - k)).clamp(0.0, 1.0);
             *v = k + (1.0 - k) * hermite(t, m1);
         }
         *v = v.clamp(0.0, 1.0);
-    }
+    });
 }
 
 /// TStar `hdrCompressColorLuminance` (interleaved RGB).
@@ -227,17 +227,17 @@ pub fn hdr_compress_color_luminance(data: &mut [f32], amount: f32, knee: f32, lu
     }
     let w = luma_weights(luma_mode);
     let m1 = 1.0 + 4.0 * amount.clamp(0.0, 1.0);
-    for px in data.chunks_exact_mut(3) {
+    crate::parx::chunks_exact_mut(&mut (data)[..], 3, |px| {
         let l = w[0] * px[0] + w[1] * px[1] + w[2] * px[2];
         if l > knee && l > 1e-10 {
             let t = ((l - knee) / (1.0 - knee)).clamp(0.0, 1.0);
             let lc = knee + (1.0 - knee) * hermite(t, m1);
             let s = lc / l;
-            for v in px.iter_mut() {
+            crate::parx::each_mut(&mut (px)[..], |v| {
                 *v = (*v * s).clamp(0.0, 1.0);
-            }
+            });
         }
-    }
+    });
 }
 
 /// TStar `applyCurvesAdjustment`.
@@ -286,7 +286,8 @@ pub fn high_range_rescale(
         data[..pixels].to_vec()
     } else {
         let w = luma_weights(0);
-        (0..pixels).map(|i| w[0] * data[i * channels] + w[1] * data[i * channels + 1] + w[2] * data[i * channels + 2]).collect()
+
+        crate::parx::collect_range(pixels, |i| w[0] * data[i * channels] + w[1] * data[i * channels + 1] + w[2] * data[i * channels + 2])
     };
     let mut s = lum.clone();
     let mid = s.len() / 2;
@@ -296,7 +297,7 @@ pub fn high_range_rescale(
     let floor = (median - floor_sigma * noise).max(min_val);
     let stride = (lum.len() / 500_000).max(1);
     let mut perc: Vec<f32> = lum.iter().step_by(stride).copied().collect();
-    perc.sort_unstable_by(f32::total_cmp);
+    crate::parx::sort_total(&mut perc[..]);
     let idx = |p: f32| ((p / 100.0 * perc.len() as f32) as usize).min(perc.len() - 1);
     let mut soft = perc[idx(soft_pct)];
     let mut hard = perc[idx(hard_pct)];
@@ -310,9 +311,9 @@ pub fn high_range_rescale(
     let sc = (0.98 - ped) / (soft - floor + 1e-12);
     let ss = (1.0 - ped) / (hard - floor + 1e-12);
     let k = sc.min(ss);
-    for v in data.iter_mut() {
+    crate::parx::each_mut(&mut (data)[..], |v| {
         *v = ((*v - floor) * k + ped).clamp(0.0, 1.0);
-    }
+    });
     if target > 0.0 && target < 1.0 {
         let mut after: Vec<f32> = data.iter().step_by((stride * channels).max(1)).copied().collect();
         if !after.is_empty() {
@@ -320,9 +321,9 @@ pub fn high_range_rescale(
             let cur = nth(&mut after, am);
             if cur > 0.0 && cur < 1.0 && (cur - target).abs() > 1e-3 {
                 let m = mtf_parameter(cur, target);
-                for v in data.iter_mut() {
+                crate::parx::each_mut(&mut (data)[..], |v| {
                     *v = mtf_tstar(*v, m).clamp(0.0, 1.0);
-                }
+                });
             }
         }
     }
@@ -347,15 +348,16 @@ pub fn apply(img: &mut Image, p: &StatStretchParams) -> Result<()> {
         let stats: Vec<ChannelStats> = if p.linked {
             vec![compute_stats(&data, stride, 0, 1, p.blackpoint_sigma, p.no_black_clip)]
         } else {
-            (0..ch).map(|c| compute_stats(&data, stride, c, ch, p.blackpoint_sigma, p.no_black_clip)).collect()
+            crate::parx::collect_range(ch, |c| compute_stats(&data, stride, c, ch, p.blackpoint_sigma, p.no_black_clip))
         };
-        let med_rescaled: Vec<f32> = stats.iter().map(|s| ((s.median - s.blackpoint) / s.denominator).clamp(1e-6, 1.0 - 1e-6)).collect();
-        for (i, v) in data.iter_mut().enumerate() {
+        let med_rescaled: Vec<f32> =
+            crate::parx::map_collect(&stats[..], |s| ((s.median - s.blackpoint) / s.denominator).clamp(1e-6, 1.0 - 1e-6));
+        crate::parx::each_mut_enum(&mut (data)[..], |i, v| {
             let si = if p.linked { 0 } else { i % ch };
             let s = stats[si];
             let rescaled = ((*v - s.blackpoint) / s.denominator).max(0.0);
             *v = stretch_formula(rescaled, med_rescaled[si], p.target_median).clamp(0.0, 1.0);
-        }
+        });
         if p.apply_curves && p.curves_boost > 0.0 {
             apply_curves(&mut data, p.target_median, p.curves_boost);
         }
@@ -390,15 +392,15 @@ pub fn apply(img: &mut Image, p: &StatStretchParams) -> Result<()> {
 fn normalize(data: &mut [f32]) {
     let mx = data.iter().copied().fold(0.0f32, f32::max);
     if mx > 1e-9 {
-        for v in data.iter_mut() {
+        crate::parx::each_mut(&mut (data)[..], |v| {
             *v /= mx;
-        }
+        });
     }
 }
 
 fn luma_only(data: &mut [f32], pixels: usize, p: &StatStretchParams) {
     let w = luma_weights(p.luma_mode);
-    let lum: Vec<f32> = (0..pixels).map(|i| w[0] * data[i * 3] + w[1] * data[i * 3 + 1] + w[2] * data[i * 3 + 2]).collect();
+    let lum: Vec<f32> = crate::parx::collect_range(pixels, |i| w[0] * data[i * 3] + w[1] * data[i * 3 + 1] + w[2] * data[i * 3 + 2]);
     let stride = pixels / 100_000 + 1;
     let st = compute_stats(&lum, stride, 0, 1, p.blackpoint_sigma, p.no_black_clip);
     let mr = (st.median - st.blackpoint) / st.denominator;
@@ -417,9 +419,9 @@ fn luma_only(data: &mut [f32], pixels: usize, p: &StatStretchParams) {
         let px = &mut data[i * 3..i * 3 + 3];
         if old > 1e-10 {
             let s = new / old;
-            for v in px.iter_mut() {
+            crate::parx::each_mut(&mut (px)[..], |v| {
                 *v = (*v * s).clamp(0.0, 1.0);
-            }
+            });
         } else {
             px.fill(new);
         }

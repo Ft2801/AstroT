@@ -70,13 +70,13 @@ fn cv_descale(x: i64, n: i32) -> i64 {
 pub fn rgb_to_gray_u16(src: &[u16], width: usize, height: usize, swap_blue: bool, dst: &mut [u16]) {
     assert!(src.len() >= width * height * 3 && dst.len() >= width * height);
     let (cb, cg, cr) = if swap_blue { (RY15, GY15, BY15) } else { (BY15, GY15, RY15) };
-    for i in 0..width * height {
+    crate::parx::each_mut_enum(&mut dst[..width * height], |i, dst_at| {
         let b = i32::from(src[i * 3]);
         let g = i32::from(src[i * 3 + 1]);
         let r = i32::from(src[i * 3 + 2]);
         let acc = (b as i64) * (cb as i64) + (g as i64) * (cg as i64) + (r as i64) * (cr as i64);
-        dst[i] = cv_descale(acc, GRAY_SHIFT).clamp(0, 65535) as u16;
-    }
+        (*dst_at) = cv_descale(acc, GRAY_SHIFT).clamp(0, 65535) as u16;
+    });
 }
 
 /// `cvtColor(COLOR_RGB2GRAY)` on a CV_32F interleaved RGB image (coeffs 0.299/0.587/0.114,
@@ -87,9 +87,9 @@ pub fn rgb_to_gray_f32(src: &[f32], width: usize, height: usize, swap_blue: bool
     const G2YF: f32 = 0.587;
     const B2YF: f32 = 0.114;
     let (cb, cg, cr) = if swap_blue { (R2YF, G2YF, B2YF) } else { (B2YF, G2YF, R2YF) };
-    for i in 0..width * height {
-        dst[i] = src[i * 3] * cb + src[i * 3 + 1] * cg + src[i * 3 + 2] * cr;
-    }
+    crate::parx::each_mut_enum(&mut dst[..width * height], |i, dst_at| {
+        (*dst_at) = src[i * 3] * cb + src[i * 3 + 1] * cg + src[i * 3 + 2] * cr;
+    });
 }
 
 /// Bayer bilinear demosaic of `demosaicing.cpp` for a CV_16U mosaic
@@ -179,32 +179,38 @@ pub fn laplacian_1_u16_f32(src: &[u16], width: usize, height: usize, dst: &mut [
     assert_eq!(dst.len(), width * height);
     // OpenCV processes filter borders separately (RowFilter with BORDER_REFLECT_101
     // and ColumnFilter likewise). Scalar closed form:
-    for y in 0..height {
+    crate::parx::chunks_mut_enum(&mut (dst)[..], width, |y, row_out| {
+        if y >= height {
+            return;
+        }
         for x in 0..width {
             let l = if x > 0 { f64::from(src[y * width + x - 1]) } else { f64::from(src[y * width + usize::from(width > 1)]) };
             let r = if x + 1 < width { f64::from(src[y * width + x + 1]) } else { f64::from(src[y * width + width.saturating_sub(2)]) };
             let u = if y > 0 { f64::from(src[(y - 1) * width + x]) } else { f64::from(src[usize::from(height > 1) * width + x]) };
             let d = if y + 1 < height { f64::from(src[(y + 1) * width + x]) } else { f64::from(src[height.saturating_sub(2) * width + x]) };
             let c = f64::from(src[y * width + x]);
-            dst[y * width + x] = (l + r + u + d - 4.0 * c) as f32;
+            row_out[x] = (l + r + u + d - 4.0 * c) as f32;
         }
-    }
+    });
 }
 
 /// Same kernel on CV_32F input (used after mean-frame float conversion).
 pub fn laplacian_1_f32(src: &[f32], width: usize, height: usize, dst: &mut [f32]) {
     assert_eq!(src.len(), width * height);
     assert_eq!(dst.len(), width * height);
-    for y in 0..height {
+    crate::parx::chunks_mut_enum(&mut (dst)[..], width, |y, row_out| {
+        if y >= height {
+            return;
+        }
         for x in 0..width {
             let l = if x > 0 { f64::from(src[y * width + x - 1]) } else { f64::from(src[y * width + usize::from(width > 1)]) };
             let r = if x + 1 < width { f64::from(src[y * width + x + 1]) } else { f64::from(src[y * width + width.saturating_sub(2)]) };
             let u = if y > 0 { f64::from(src[(y - 1) * width + x]) } else { f64::from(src[usize::from(height > 1) * width + x]) };
             let d = if y + 1 < height { f64::from(src[(y + 1) * width + x]) } else { f64::from(src[height.saturating_sub(2) * width + x]) };
             let c = f64::from(src[y * width + x]);
-            dst[y * width + x] = (l + r + u + d - 4.0 * c) as f32;
+            row_out[x] = (l + r + u + d - 4.0 * c) as f32;
         }
-    }
+    });
 }
 
 /// `convertScaleAbs(src, dst, alpha, 0)`: CV_8U result; absolute value, scaled,
@@ -338,7 +344,10 @@ pub fn match_template_ccorr_normed_f32(img: &[f32], w: usize, h: usize, tpl: &[f
         tpl_denum += f64::from(t) * f64::from(t);
     }
     tpl_denum = tpl_denum.sqrt();
-    for y in 0..rh {
+    crate::parx::chunks_mut_enum(&mut (result)[..], rw, |y, row_out| {
+        if y >= rh {
+            return;
+        }
         for x in 0..rw {
             let mut num = 0f64;
             let mut denum = 0f64;
@@ -355,9 +364,9 @@ pub fn match_template_ccorr_normed_f32(img: &[f32], w: usize, h: usize, tpl: &[f
             if !r.is_finite() {
                 r = 0.0;
             }
-            result[y * rw + x] = r.clamp(-1.0, 1.0);
+            row_out[x] = r.clamp(-1.0, 1.0);
         }
-    }
+    });
     result
 }
 
@@ -401,7 +410,10 @@ pub fn match_template_ccoeff_normed_f32(img: &[f32], w: usize, h: usize, tpl: &[
     }
     tnorm = tnorm.sqrt();
 
-    for y in 0..rh {
+    crate::parx::chunks_mut_enum(&mut (result)[..], rw, |y, row_out| {
+        if y >= rh {
+            return;
+        }
         for x in 0..rw {
             let isum = sat[(y + th) * sw + x + tw] - sat[y * sw + x + tw] - sat[(y + th) * sw + x] + sat[y * sw + x];
             let isq = sat2[(y + th) * sw + x + tw] - sat2[y * sw + x + tw] - sat2[(y + th) * sw + x] + sat2[y * sw + x];
@@ -422,9 +434,9 @@ pub fn match_template_ccoeff_normed_f32(img: &[f32], w: usize, h: usize, tpl: &[
             if !r.is_finite() {
                 r = 0.0;
             }
-            result[y * rw + x] = r.clamp(-1.0, 1.0);
+            row_out[x] = r.clamp(-1.0, 1.0);
         }
-    }
+    });
     result
 }
 

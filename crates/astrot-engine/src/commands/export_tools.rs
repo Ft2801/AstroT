@@ -439,10 +439,10 @@ fn exec_table(e: &mut Engine, v: &Value) -> Result<Outcome> {
             let file = v.get("file").and_then(Value::as_str).unwrap_or("");
             let path = e.resolve(file);
             let table = &e.tables[i];
-            let mut text = table.columns.iter().map(|c| csv_field(c)).collect::<Vec<_>>().join(",");
+            let mut text = crate::parx::map_collect(&table.columns[..], |c| csv_field(c)).join(",");
             for row in &table.rows {
                 text.push('\n');
-                text.push_str(&row.iter().map(|c| csv_field(c)).collect::<Vec<_>>().join(","));
+                text.push_str(&crate::parx::map_collect(&row[..], |c| csv_field(c)).join(","));
             }
             text.push('\n');
             std::fs::write(&path, text.as_bytes()).map_err(|err| Error::io(&path, err))?;
@@ -453,7 +453,7 @@ fn exec_table(e: &mut Engine, v: &Value) -> Result<Outcome> {
         }
         _ => {
             let names: Vec<Value> =
-                e.tables.iter().map(|t| json!({ "name": t.name, "columns": t.columns, "rows": t.rows.len() })).collect();
+                crate::parx::map_collect(&e.tables[..], |t| json!({ "name": t.name, "columns": t.columns, "rows": t.rows.len() }));
             Ok(Outcome { messages: Vec::new(), data: Some(json!({ "tables": names })) })
         }
     }

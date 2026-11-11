@@ -391,9 +391,9 @@ fn harmonic_fit(phi: &[f64], intensities: &[f64]) -> Option<([f64; 5], [[f64; 5]
     }
     let inverse = invert(normal)?;
     let mut coeffs = [0.0f64; 5];
-    for i in 0..5 {
-        coeffs[i] = (0..5).map(|j| inverse[i][j] * rhs[j]).sum();
-    }
+    crate::parx::each_mut_enum(&mut coeffs[..5], |i, coeffs_at| {
+        (*coeffs_at) = (0..5).map(|j| inverse[i][j] * rhs[j]).sum();
+    });
     Some((coeffs, inverse))
 }
 
@@ -412,9 +412,9 @@ fn upper_harmonic_fit(phi: &[f64], intensities: &[f64], order: f64) -> Option<([
     }
     let inverse = invert3(normal)?;
     let mut coeffs = [0.0f64; 3];
-    for i in 0..3 {
-        coeffs[i] = (0..3).map(|j| inverse[i][j] * rhs[j]).sum();
-    }
+    crate::parx::each_mut_enum(&mut coeffs[..3], |i, coeffs_at| {
+        (*coeffs_at) = (0..3).map(|j| inverse[i][j] * rhs[j]).sum();
+    });
     Some((coeffs, inverse))
 }
 
@@ -425,9 +425,9 @@ fn harmonic_value(phi: f64, c: &[f64; 5]) -> f64 {
 /// Inverse of a 5 by 5 matrix, by Gauss-Jordan elimination with partial pivoting.
 fn invert(mut a: [[f64; 5]; 5]) -> Option<[[f64; 5]; 5]> {
     let mut inv = [[0.0f64; 5]; 5];
-    for (i, row) in inv.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (inv)[..], |i, row| {
         row[i] = 1.0;
-    }
+    });
     for col in 0..5 {
         let mut pivot = col;
         for r in col + 1..5 {
@@ -464,9 +464,9 @@ fn invert(mut a: [[f64; 5]; 5]) -> Option<[[f64; 5]; 5]> {
 /// Inverse of a 3 by 3 matrix.
 fn invert3(mut a: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
     let mut inv = [[0.0f64; 3]; 3];
-    for (i, row) in inv.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (inv)[..], |i, row| {
         row[i] = 1.0;
-    }
+    });
     for col in 0..3 {
         let mut pivot = col;
         for r in col + 1..3 {
@@ -660,9 +660,9 @@ impl Isophote {
         let m = mean(&residual);
         let var_residual = residual.iter().map(|r| (r - m).powi(2)).sum::<f64>() / n;
         let mut err = [0.0f64; 5];
-        for i in 0..5 {
-            err[i] = (cov[i][i] * var_residual).max(0.0).sqrt();
-        }
+        crate::parx::each_mut_enum(&mut err[..5], |i, err_at| {
+            (*err_at) = (cov[i][i] * var_residual).max(0.0).sqrt();
+        });
         let eps = self.geometry.eps;
         let pa = self.geometry.pa;
         let grad = self.grad;
@@ -946,7 +946,7 @@ pub fn fit_image(
     if minsma == 0.0 {
         out.push(central_row(plane, geo, opts));
     }
-    out.sort_by(|a, b| a.geometry.sma.partial_cmp(&b.geometry.sma).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut out[..], |a, b| crate::parx::cmp_nan_last(a.geometry.sma, b.geometry.sma));
     out
 }
 
@@ -1040,11 +1040,11 @@ fn bspline_basis(x: f64, knots: &[f64], k: usize) -> Vec<f64> {
     let n_coef = knots.len() - k - 1;
     let largest = knots.len().saturating_sub(1);
     let mut level = vec![0.0f64; largest];
-    for i in 0..largest {
+    crate::parx::each_mut_enum(&mut level[..largest], |i, level_at| {
         if x >= knots[i] && x < knots[i + 1] {
-            level[i] = 1.0;
+            (*level_at) = 1.0;
         }
-    }
+    });
     for order in 1..=k {
         let mut next = vec![0.0f64; largest.saturating_sub(order)];
         for i in 0..next.len() {
@@ -1082,9 +1082,9 @@ fn solve_in_place(a: &mut [Vec<f64>], b: &mut [f64]) -> bool {
             b.swap(col, pivot);
         }
         let d = a[col][col];
-        for value in a[col][col..].iter_mut() {
+        crate::parx::each_mut(&mut (a[col][col..])[..], |value| {
             *value /= d;
-        }
+        });
         b[col] /= d;
         let pivot_row: Vec<f64> = a[col][col..].to_vec();
         for r in 0..n {
@@ -1093,9 +1093,9 @@ fn solve_in_place(a: &mut [Vec<f64>], b: &mut [f64]) -> bool {
             }
             let f = a[r][col];
             if f != 0.0 {
-                for (target, source) in a[r][col..].iter_mut().zip(pivot_row.iter()) {
+                crate::parx::each_mut_zip(&mut (a[r][col..])[..], &(pivot_row)[..], |target, source| {
                     *target -= f * source;
-                }
+                });
                 b[r] -= f * b[col];
             }
         }
@@ -1169,7 +1169,7 @@ pub fn build_model(rows: &[Isophote], w: usize, h: usize, high_harmonics: bool) 
     if rows.is_empty() {
         return Err(Error::param("isophote", "the fit produced no isophote".to_string()));
     }
-    let sma: Vec<f64> = rows.iter().map(|r| r.sma()).collect();
+    let sma: Vec<f64> = crate::parx::map_collect(rows, |r| r.sma());
     if sma.len() < 8 {
         return Err(Error::param("isophote", "at least eight isophotes are needed to build the model".to_string()));
     }
@@ -1280,10 +1280,10 @@ pub fn build_model(rows: &[Isophote], w: usize, h: usize, high_harmonics: bool) 
         }
     }
     let mut out = vec![0.0f32; w * h];
-    for k in 0..w * h {
+    crate::parx::each_mut_enum(&mut out[..w * h], |k, out_at| {
         let wt = if weight[k] <= 0.0 { 1.0 } else { weight[k] };
-        out[k] = (result[k] / wt) as f32;
-    }
+        (*out_at) = (result[k] / wt) as f32;
+    });
     Ok(out)
 }
 
@@ -1426,7 +1426,10 @@ fn downsample_mean(data: &[f32], w: usize, h: usize, ds: usize) -> (Vec<f32>, us
         return (data.to_vec(), w, h);
     }
     let mut out = vec![0.0f32; cw * ch];
-    for j in 0..ch {
+    crate::parx::chunks_mut_enum(&mut (out)[..], cw, |j, row_out| {
+        if j >= ch {
+            return;
+        }
         for i in 0..cw {
             let mut sum = 0.0f64;
             for dj in 0..ds {
@@ -1434,21 +1437,24 @@ fn downsample_mean(data: &[f32], w: usize, h: usize, ds: usize) -> (Vec<f32>, us
                     sum += f64::from(data[(j * ds + dj) * w + i * ds + di]);
                 }
             }
-            out[j * cw + i] = (sum / (ds * ds) as f64) as f32;
+            row_out[i] = (sum / (ds * ds) as f64) as f32;
         }
-    }
+    });
     (out, cw, ch)
 }
 
 fn upsample_nearest(small: &[f32], sw: usize, sh: usize, ds: usize, w: usize, h: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; w * h];
-    for j in 0..h {
+    crate::parx::chunks_mut_enum(&mut (out)[..], w, |j, row_out| {
+        if j >= h {
+            return;
+        }
         let sj = (j / ds).min(sh.saturating_sub(1));
         for i in 0..w {
             let si = (i / ds).min(sw.saturating_sub(1));
-            out[j * w + i] = small[sj * sw + si];
+            row_out[i] = small[sj * sw + si];
         }
-    }
+    });
     out
 }
 
@@ -1456,15 +1462,18 @@ fn wedge_mask(w: usize, h: usize, cx: f64, cy: f64, pa_deg: f64, width_deg: f64)
     let mut mask = vec![false; w * h];
     let pa = pa_deg.to_radians();
     let half = (width_deg / 2.0).to_radians();
-    for j in 0..h {
+    crate::parx::chunks_mut_enum(&mut (mask)[..], w, |j, row_out| {
+        if j >= h {
+            return;
+        }
         for i in 0..w {
             let ang = (j as f64 - cy).atan2(i as f64 - cx);
             let d = (ang - pa).sin().atan2((ang - pa).cos());
             if d.abs() <= half {
-                mask[j * w + i] = true;
+                row_out[i] = true;
             }
         }
-    }
+    });
     mask
 }
 
@@ -1622,7 +1631,7 @@ mod tests {
             }
         }
         assert!(!diffs.is_empty());
-        diffs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        diffs.sort_by(|a, b| crate::parx::cmp_nan_last(a, b));
         let median = diffs[diffs.len() / 2];
         let worst = *diffs.last().expect("a value");
         assert!(median < 0.02, "median={median}");

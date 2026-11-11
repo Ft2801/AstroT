@@ -96,16 +96,19 @@ pub(super) fn convolve_reflect(plane: &[f32], w: usize, h: usize, kernel: &[f32]
                             }
                         }
                         fft2(&mut buf, size, size);
-                        for (b, k) in buf.iter_mut().zip(kfft.iter()) {
+                        crate::parx::each_mut_zip(&mut (buf)[..], &(kfft)[..], |b, k| {
                             *b = Complex::new(b.re * k.re - b.im * k.im, b.re * k.im + b.im * k.re);
-                        }
+                        });
                         ifft2(&mut buf, size, size);
                         let mut out = vec![0.0f32; tw * th];
-                        for y in 0..th {
-                            for x in 0..tw {
-                                out[y * tw + x] = buf[(y + pad + pad) * size + (x + pad + pad)].re as f32;
+                        crate::parx::chunks_mut_enum(&mut (out)[..], tw, |y, row_out| {
+                            if y >= th {
+                                return;
                             }
-                        }
+                            for x in 0..tw {
+                                row_out[x] = buf[(y + pad + pad) * size + (x + pad + pad)].re as f32;
+                            }
+                        });
                         done.push((x0, y0, tw, th, out));
                     }
                     done
@@ -142,22 +145,25 @@ fn tv_chambolle(image: &[f32], w: usize, h: usize, weight: f64, max_iter: usize)
     let tau = 0.25f32;
     for i in 0..max_iter.max(1) {
         if i > 0 {
-            for k in 0..n {
-                d[k] = -(p0[k] + p1[k]);
-            }
+            crate::parx::each_mut_enum(&mut d[..n], |k, d_at| {
+                (*d_at) = -(p0[k] + p1[k]);
+            });
             for y in 1..h {
                 for x in 0..w {
                     d[y * w + x] += p0[(y - 1) * w + x];
                 }
             }
-            for y in 0..h {
-                for x in 1..w {
-                    d[y * w + x] += p1[y * w + x - 1];
+            crate::parx::chunks_mut_enum(&mut (d)[..], w, |y, row_out| {
+                if y >= h {
+                    return;
                 }
-            }
-            for k in 0..n {
-                out[k] = image[k] + d[k];
-            }
+                for x in 1..w {
+                    row_out[x] += p1[y * w + x - 1];
+                }
+            });
+            crate::parx::each_mut_enum(&mut out[..n], |k, out_at| {
+                (*out_at) = image[k] + d[k];
+            });
         }
         let mut energy: f64 = d.iter().map(|v| f64::from(*v) * f64::from(*v)).sum();
         for y in 0..h {
@@ -227,12 +233,15 @@ fn nl_means(image: &[f32], w: usize, h: usize, h_val: f64, patch: usize, dist: u
     let m = d + half;
     let (pw, ph) = (w + 2 * m, h + 2 * m);
     let mut padded = vec![0.0f32; pw * ph];
-    for y in 0..ph {
+    crate::parx::chunks_mut_enum(&mut (padded)[..], pw, |y, row_out| {
+        if y >= ph {
+            return;
+        }
         let sy = reflect(y as isize - m as isize, h);
         for x in 0..pw {
-            padded[y * pw + x] = image[sy * w + reflect(x as isize - m as isize, w)];
+            row_out[x] = image[sy * w + reflect(x as isize - m as isize, w)];
         }
-    }
+    });
     let h2 = (h_val * h_val).max(1e-12) as f32;
     let var2 = (2.0 * sigma * sigma) as f32;
     let area = (s * s) as f32;
@@ -262,26 +271,26 @@ fn nl_means(image: &[f32], w: usize, h: usize, h_val: f64, patch: usize, dist: u
                         for dy in -(d as isize)..=(d as isize) {
                             for dx in -(d as isize)..=(d as isize) {
                                 // Squared difference between the frame and its shifted copy.
-                                for (ri, row) in diff.chunks_mut(w).enumerate() {
+                                crate::parx::chunks_mut_enum(&mut (diff)[..], w, |ri, row| {
                                     let py = (ry0 + ri as isize + m as isize) as usize;
                                     let qy = (py as isize + dy) as usize;
-                                    for (x, v) in row.iter_mut().enumerate() {
+                                    crate::parx::each_mut_enum(&mut (row)[..], |x, v| {
                                         let a = padded[py * pw + x + m];
                                         let c = padded[qy * pw + (x as isize + m as isize + dx) as usize];
                                         *v = (a - c) * (a - c);
-                                    }
-                                }
+                                    });
+                                });
                                 // Patch sum along x then along y.
                                 for (ri, row) in diff.chunks(w).enumerate() {
                                     let dst = &mut hsum[ri * w..(ri + 1) * w];
-                                    for (x, v) in dst.iter_mut().enumerate() {
+                                    crate::parx::each_mut_enum(&mut (dst)[..], |x, v| {
                                         let mut acc = 0.0f32;
                                         for k in 0..s {
                                             let sx = reflect(x as isize + k as isize - half as isize, w);
                                             acc += row[sx];
                                         }
                                         *v = acc;
-                                    }
+                                    });
                                 }
                                 for yy in 0..rows {
                                     for x in 0..w {
@@ -321,7 +330,7 @@ fn db_filters(name: &str) -> (Vec<f64>, Vec<f64>) {
         _ => vec![0.482_962_913_144_690_25, 0.836_516_303_737_469, 0.224_143_868_041_857_35, -0.129_409_522_550_921_45],
     };
     let l = lo.len();
-    let hi: Vec<f64> = (0..l).map(|j| if j % 2 == 0 { lo[l - 1 - j] } else { -lo[l - 1 - j] }).collect();
+    let hi: Vec<f64> = crate::parx::collect_range(l, |j| if j % 2 == 0 { lo[l - 1 - j] } else { -lo[l - 1 - j] });
     (lo, hi)
 }
 
@@ -333,9 +342,9 @@ fn analyse_axis(data: &mut [f64], w: usize, h: usize, along_x: bool, lo: &[f64],
     let mut line = vec![0.0f64; len];
     let mut res = vec![0.0f64; len];
     for l in 0..lines {
-        for i in 0..len {
-            line[i] = if along_x { data[l * w + i] } else { data[i * w + l] };
-        }
+        crate::parx::each_mut_enum(&mut line[..len], |i, line_at| {
+            (*line_at) = if along_x { data[l * w + i] } else { data[i * w + l] };
+        });
         for k in 0..half {
             let (mut a, mut d) = (0.0, 0.0);
             for j in 0..lo.len() {
@@ -363,9 +372,9 @@ fn synthesise_axis(data: &mut [f64], w: usize, h: usize, along_x: bool, lo: &[f6
     let mut line = vec![0.0f64; len];
     let mut res = vec![0.0f64; len];
     for l in 0..lines {
-        for i in 0..len {
-            line[i] = if along_x { data[l * w + i] } else { data[i * w + l] };
-        }
+        crate::parx::each_mut_enum(&mut line[..len], |i, line_at| {
+            (*line_at) = if along_x { data[l * w + i] } else { data[i * w + l] };
+        });
         res.iter_mut().for_each(|v| *v = 0.0);
         for k in 0..half {
             for j in 0..lo.len() {
@@ -394,12 +403,15 @@ fn wavelet_denoise(image: &[f32], w: usize, h: usize, sigma: Option<f64>, family
     let unit = 1usize << levels;
     let (pw, ph) = (w.div_ceil(unit) * unit, h.div_ceil(unit) * unit);
     let mut data = vec![0.0f64; pw * ph];
-    for y in 0..ph {
+    crate::parx::chunks_mut_enum(&mut (data)[..], pw, |y, row_out| {
+        if y >= ph {
+            return;
+        }
         let sy = reflect(y as isize, h);
         for x in 0..pw {
-            data[y * pw + x] = f64::from(image[sy * w + reflect(x as isize, w)]);
+            row_out[x] = f64::from(image[sy * w + reflect(x as isize, w)]);
         }
-    }
+    });
     // Decompose: each level transforms the low-low corner left by the previous one.
     for level in 0..levels {
         let (cw, ch) = (pw >> level, ph >> level);
@@ -460,11 +472,14 @@ fn wavelet_denoise(image: &[f32], w: usize, h: usize, sigma: Option<f64>, family
         }
     }
     let mut out = vec![0.0f32; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            out[y * w + x] = data[y * pw + x] as f32;
+    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
+        if y >= h {
+            return;
         }
-    }
+        for x in 0..w {
+            row_out[x] = data[y * pw + x] as f32;
+        }
+    });
     out
 }
 
@@ -610,10 +625,10 @@ fn exec_classical_denoise(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let (Some(r), Some(g), Some(b)) = (r, g, b) else { return Err(Error::param("classical_denoise", "a channel is missing")) };
         let mut lab = vec![(0.0f32, 0.0f32, 0.0f32); n];
         let mut lum = vec![0.0f32; n];
-        for i in 0..n {
-            lab[i] = astrot_color::wavescale::rgb_to_lab(r[i], g[i], b[i]);
-            lum[i] = (lab[i].0 / 100.0).clamp(0.0, 1.0);
-        }
+        crate::parx::each_mut_enum2(&mut lab[..n], &mut lum[..n], |i, lab_at, lum_at| {
+            (*lab_at) = astrot_color::wavescale::rgb_to_lab(r[i], g[i], b[i]);
+            (*lum_at) = (lab_at.0 / 100.0).clamp(0.0, 1.0);
+        });
         let den = denoise_plane(&p, &lum, w, h);
         for i in 0..n {
             let (l, a, bb) = (den[i] * 100.0, lab[i].1, lab[i].2);

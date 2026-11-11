@@ -184,13 +184,16 @@ fn build_tabs() -> Tabs {
     // `scaledCoeffs`: sRGB2XYZ rows divided by the white point, in BGR input order.
     let scale_white = [1.0 / raw(D65[0]), 1.0, 1.0 / raw(D65[2])];
     let mut s = [0.0f32; 9];
-    for i in 0..3 {
-        s[i * 3] = (raw(SRGB2XYZ_D65[i * 3 + 2]) * scale_white[i]) as f32;
-        s[i * 3 + 1] = (raw(SRGB2XYZ_D65[i * 3 + 1]) * scale_white[i]) as f32;
-        s[i * 3 + 2] = (raw(SRGB2XYZ_D65[i * 3]) * scale_white[i]) as f32;
-    }
+    crate::parx::chunks_mut_enum(&mut (s)[..], 3, |i, row_out| {
+        if i >= 3 {
+            return;
+        }
+        row_out[0] = (raw(SRGB2XYZ_D65[i * 3 + 2]) * scale_white[i]) as f32;
+        row_out[1] = (raw(SRGB2XYZ_D65[i * 3 + 1]) * scale_white[i]) as f32;
+        row_out[2] = (raw(SRGB2XYZ_D65[i * 3]) * scale_white[i]) as f32;
+    });
     // The gamma only depends on the node index, so the 33 values are computed once.
-    let gamma: Vec<f32> = (0..LAB_LUT_DIM).map(|i| apply_gamma(i as f32 / (LAB_LUT_DIM - 1) as f32)).collect();
+    let gamma: Vec<f32> = crate::parx::collect_range(LAB_LUT_DIM, |i| apply_gamma(i as f32 / (LAB_LUT_DIM - 1) as f32));
     let mut nodes = vec![0i16; LAB_LUT_DIM * LAB_LUT_DIM * LAB_LUT_DIM * 3];
     for p in 0..LAB_LUT_DIM {
         for q in 0..LAB_LUT_DIM {
@@ -270,16 +273,18 @@ fn trilinear(cx: i32, cy: i32, cz: i32) -> (i16, i16, i16) {
 /// Lab's own ranges (lightness 0 to 100, the two colour axes -128 to 127).
 pub fn bgr_to_lab_32f(src: &[f32], dst: &mut [f32], n: usize) {
     assert!(src.len() >= n * 3 && dst.len() >= n * 3);
-    for i in 0..n {
-        let (b, g, r) = (src[i * 3], src[i * 3 + 1], src[i * 3 + 2]);
+    // Each triple is converted on its own: the pixels run on every core.
+    use rayon::prelude::*;
+    dst[..n * 3].par_chunks_mut(3).zip(src[..n * 3].par_chunks(3)).for_each(|(out, px)| {
+        let (b, g, r) = (px[0], px[1], px[2]);
         let cb = (b.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
         let cg = (g.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
         let cr = (r.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
         let (l, a, bb) = trilinear(cb, cg, cr);
-        dst[i * 3] = f32::from(l) * (100.0 / LAB_BASE as f32);
-        dst[i * 3 + 1] = f32::from(a).mul_add(256.0 / LAB_BASE as f32, -128.0);
-        dst[i * 3 + 2] = f32::from(bb).mul_add(256.0 / LAB_BASE as f32, -128.0);
-    }
+        out[0] = f32::from(l) * (100.0 / LAB_BASE as f32);
+        out[1] = f32::from(a).mul_add(256.0 / LAB_BASE as f32, -128.0);
+        out[2] = f32::from(bb).mul_add(256.0 / LAB_BASE as f32, -128.0);
+    });
 }
 
 /// `Lab2RGBfloat` over `n` interleaved triples: the inverse transfer function comes from the
@@ -306,8 +311,11 @@ pub fn lab_to_bgr_32f(src: &[f32], dst: &mut [f32], n: usize) {
     let ninv200 = -1.0f32 / 200.0;
     let gscale = GAMMA_TAB_SIZE as f32;
     let bulk = n - n % 8;
-    for i in 0..bulk {
-        let (li, ai, bi) = (src[i * 3], src[i * 3 + 1], src[i * 3 + 2]);
+    // The vector body covers whole eights of pixels, each converted on its own: they run on
+    // every core; the tail stays the scalar loop.
+    use rayon::prelude::*;
+    dst[..bulk * 3].par_chunks_mut(3).zip(src[..bulk * 3].par_chunks(3)).for_each(|(out, px)| {
+        let (li, ai, bi) = (px[0], px[1], px[2]);
         let (y, fy) = if li <= 8.0 {
             let y = li * inv9033;
             (y, 7.787 * y + v16_116)
@@ -316,17 +324,17 @@ pub fn lab_to_bgr_32f(src: &[f32], dst: &mut [f32], n: usize) {
             (fy * fy * fy, fy)
         };
         let mut fxz = [ai * inv500 + fy, bi * ninv200 + fy];
-        for v in fxz.iter_mut() {
+        crate::parx::each_mut(&mut (fxz)[..], |v| {
             *v = if *v <= 6.0 / 29.0 { (*v - v16_116) * inv7787 } else { *v * *v * *v };
-        }
+        });
         let (x, z) = (fxz[0], fxz[1]);
         let ro = c0 * x + (c1 * y + c2 * z);
         let go = c3 * x + (c4 * y + c5 * z);
         let bo = c6 * x + (c7 * y + c8 * z);
         for (j, v) in [ro, go, bo].iter().enumerate() {
-            dst[i * 3 + j] = spline_interpolate(v.clamp(0.0, 1.0) * gscale, &t.inv_gamma, GAMMA_TAB_SIZE);
+            out[j] = spline_interpolate(v.clamp(0.0, 1.0) * gscale, &t.inv_gamma, GAMMA_TAB_SIZE);
         }
-    }
+    });
     for i in bulk..n {
         let (li, ai, bi) = (src[i * 3], src[i * 3 + 1], src[i * 3 + 2]);
         let (y, fy) = if li <= 8.0 {
@@ -337,13 +345,13 @@ pub fn lab_to_bgr_32f(src: &[f32], dst: &mut [f32], n: usize) {
             (fy * fy * fy, fy)
         };
         let mut fxz = [ai / 500.0 + fy, fy - bi / 200.0];
-        for v in fxz.iter_mut() {
+        crate::parx::each_mut(&mut (fxz)[..], |v| {
             if *v <= 6.0 / 29.0 {
                 *v = (*v - 16.0 / 116.0) / 7.787;
             } else {
                 *v = *v * *v * *v;
             }
-        }
+        });
         let (x, z) = (fxz[0], fxz[1]);
         let ro = c0 * x + c1 * y + c2 * z;
         let go = c3 * x + c4 * y + c5 * z;

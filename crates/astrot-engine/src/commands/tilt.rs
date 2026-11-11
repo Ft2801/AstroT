@@ -94,7 +94,7 @@ fn compute_tilt_values(rx: usize, ry: usize, stars: &[astrot_register::PsfStar])
         return None;
     }
     let sorted = |v: &mut Vec<f32>| {
-        v.sort_by(f32::total_cmp);
+        crate::parx::sort_total(&mut v[..]);
         trmean_from_sorted_data_f32(TRIM, v)
     };
     let mean = sorted(&mut all);
@@ -213,9 +213,9 @@ fn exec_seqtilt(e: &mut Engine, v: &Value) -> Result<Outcome> {
         stars += found.len() as i64;
         frames += 1;
         sum.mean += v.mean;
-        for (q, s) in sum.quadrants.iter_mut().zip(v.quadrants) {
+        crate::parx::each_mut_zip(&mut (sum.quadrants)[..], &(v.quadrants)[..], |q, s| {
             *q += s;
-        }
+        });
         sum.centre += v.centre;
         sum.corner += v.corner;
     }

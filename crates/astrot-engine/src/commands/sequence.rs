@@ -221,9 +221,9 @@ fn apply_white_balance(img: &mut Image, gains: [f64; 3], log: &mut Vec<String>) 
     for (c, gain) in gains.iter().enumerate() {
         let g = *gain as f32;
         let plane = img.plane_mut(c).ok_or_else(|| Error::param("-wb", "the frame has no such channel"))?;
-        for v in plane.iter_mut() {
+        crate::parx::each_mut(&mut (plane)[..], |v| {
             *v = (*v * g).clamp(0.0, 1.0);
-        }
+        });
     }
     log.push(format!("White balance from the camera: red {:.3}, green {:.3}, blue {:.3}", gains[0], gains[1], gains[2]));
     Ok(())
@@ -1204,7 +1204,8 @@ fn parse_autostack(args: &[String]) -> Result<Value> {
 /// The beginning the names of a directory of frames have in common, cut at the last separator:
 /// the name of the sequence, as the registration and the stacking read it.
 fn common_prefix(files: &[std::path::PathBuf]) -> String {
-    let names: Vec<String> = files.iter().map(|p| p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()).collect();
+    let names: Vec<String> =
+        crate::parx::map_collect(files, |p| p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
     let Some(first) = names.first() else { return String::new() };
     let mut n = first.len();
     for other in names.iter().skip(1) {

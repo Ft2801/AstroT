@@ -67,27 +67,33 @@ fn blur(plane: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
         *v /= sum;
     }
     let mut tmp = vec![0.0_f32; plane.len()];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (tmp)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let mut acc = 0.0_f32;
             for (k, weight) in kernel.iter().enumerate() {
                 let sx = (x as isize + k as isize - radius).clamp(0, w as isize - 1) as usize;
                 acc += weight * plane[y * w + sx];
             }
-            tmp[y * w + x] = acc;
+            row_out[x] = acc;
         }
-    }
+    });
     let mut out = vec![0.0_f32; plane.len()];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let mut acc = 0.0_f32;
             for (k, weight) in kernel.iter().enumerate() {
                 let sy = (y as isize + k as isize - radius).clamp(0, h as isize - 1) as usize;
                 acc += weight * tmp[sy * w + x];
             }
-            out[y * w + x] = acc;
+            row_out[x] = acc;
         }
-    }
+    });
     out
 }
 
@@ -128,18 +134,18 @@ fn luminance(work: &[f32], w: usize, h: usize, channels: usize) -> Vec<f32> {
     match channels {
         1 => light.copy_from_slice(&work[..n]),
         3 => {
-            for i in 0..n {
-                light[i] = LUM[0] * work[i * 3] + LUM[1] * work[i * 3 + 1] + LUM[2] * work[i * 3 + 2];
-            }
+            crate::parx::each_mut_enum(&mut light[..n], |i, light_at| {
+                (*light_at) = LUM[0] * work[i * 3] + LUM[1] * work[i * 3 + 1] + LUM[2] * work[i * 3 + 2];
+            });
         }
         c => {
-            for i in 0..n {
+            crate::parx::each_mut_enum(&mut light[..n], |i, light_at| {
                 let mut acc = 0.0_f32;
                 for k in 0..c {
                     acc += work[i * c + k];
                 }
-                light[i] = acc / c as f32;
-            }
+                (*light_at) = acc / c as f32;
+            });
         }
     }
     light
@@ -153,9 +159,9 @@ pub fn compute_halo_removal(data: &[f32], w: usize, h: usize, channels: usize, p
     let n = w * h;
     // The working buffer, clamped like the dialog.
     let mut work = vec![0.0_f32; data.len()];
-    for (dst, src) in work.iter_mut().zip(data) {
+    crate::parx::each_mut_zip(&mut (work)[..], data, |dst, src| {
         *dst = src.clamp(0.0, 1.0);
-    }
+    });
     // The linearising pre-pass of the dialog.
     if p.linear {
         for v in &mut work {

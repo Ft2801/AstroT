@@ -114,6 +114,26 @@ pub fn asu_to_csv(text: &str, columns: &[(&str, &str)]) -> Option<String> {
     (rows > 0).then_some(csv)
 }
 
+/// How long the server of the reference is left aside after it failed to answer.
+pub const PRIMARY_REST: Duration = Duration::from_secs(5 * 60);
+
+/// When the server of the reference failed last: until [`PRIMARY_REST`] has passed the requests
+/// go straight to the mirrors, instead of waiting for the server once more on every frame of a
+/// sequence.
+static PRIMARY_FAILED_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Whether the server of the reference failed less than [`PRIMARY_REST`] ago.
+pub fn primary_resting() -> bool {
+    PRIMARY_FAILED_AT.lock().ok().and_then(|at| *at).is_some_and(|at| at.elapsed() < PRIMARY_REST)
+}
+
+/// Note that the server of the reference did not answer (`ok == false`) or answered.
+pub fn primary_answered(ok: bool) {
+    if let Ok(mut at) = PRIMARY_FAILED_AT.lock() {
+        *at = if ok { None } else { Some(std::time::Instant::now()) };
+    }
+}
+
 /// The mirror that answered last: the next requests of the run start from it.
 static GOOD_MIRROR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -529,9 +549,19 @@ pub fn cone_search(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Opt
         return Err("the cone search needs a finite position and a positive radius".into());
     }
     let url = cone_url(t, ra, dec, radius_deg, limit_mag, max);
-    match fetch(&url, Duration::from_secs(60)) {
+    let vizier = t.server == server::VIZIER;
+    let answer = if vizier && primary_resting() {
+        Err("the catalogue server did not answer a few minutes ago, the mirrors are asked instead".to_string())
+    } else {
+        let answer = fetch(&url, Duration::from_secs(60));
+        if vizier {
+            primary_answered(answer.is_ok());
+        }
+        answer
+    };
+    match answer {
         Ok(body) => parse_csv(&body),
-        Err(err) if t.server == server::VIZIER => {
+        Err(err) if vizier => {
             // The mirrors carry the same tables under the same names.
             let mut columns: Vec<(&str, &str)> =
                 vec![(t.ra, "ra"), (t.dec, "dec"), (t.mag, "mag"), (t.bmag, "bmag"), (t.pmra, "pmra"), (t.pmdec, "pmdec")];
@@ -755,5 +785,16 @@ mod tests {
         let csv = to_csv(table("gaia").unwrap_or(&TABLES[0]), &rows);
         assert!(csv.starts_with("# catalogue gaia\nname,ra,dec,mag,bmag,pmra,pmdec,teff\n"), "{csv}");
         assert!(csv.contains("M 42,83.800000,-5.400000,4.000,,,,"), "{csv}");
+    }
+}
+
+#[cfg(test)]
+mod primary_rest_tests {
+    #[test]
+    fn a_failed_server_rests_until_it_answers() {
+        super::primary_answered(false);
+        assert!(super::primary_resting());
+        super::primary_answered(true);
+        assert!(!super::primary_resting());
     }
 }

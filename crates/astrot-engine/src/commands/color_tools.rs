@@ -160,7 +160,7 @@ fn read_dse_mask(e: &Engine, path: &str, w: usize, h: usize) -> Result<Vec<f32>>
     if mask.width() != w || mask.height() != h {
         return Err(Error::param("mask", format!("the mask is {}x{} but the image is {w}x{h}", mask.width(), mask.height())));
     }
-    Ok(mask.plane(0).map(|pl| pl.iter().map(|v| v.clamp(0.0, 1.0)).collect()).unwrap_or_default())
+    Ok(mask.plane(0).map(|pl| crate::parx::map_collect(pl, |v| v.clamp(0.0, 1.0))).unwrap_or_default())
 }
 
 fn exec_sas_dse(e: &mut Engine, p: &Value) -> Result<Outcome> {
@@ -308,10 +308,10 @@ fn exec_selective_lum(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let (w, h) = (img.width(), img.height());
     let src: Vec<Vec<f32>> = img.planes().map(|p| p.to_vec()).collect();
     let mut mask = vec![0.0f32; w * h];
-    for i in 0..w * h {
+    crate::parx::each_mut_enum(&mut mask[..w * h], |i, mask_at| {
         let l = 0.2989 * src[0][i] + 0.5870 * src[1][i] + 0.1140 * src[2][i];
-        mask[i] = lum_band_mask(l, lo, hi, smooth, soft, invert);
-    }
+        (*mask_at) = lum_band_mask(l, lo, hi, smooth, soft, invert);
+    });
     if blur > 0.5 {
         let mut dst = vec![0.0f32; w * h];
         astrot_cv::smooth::gaussian_blur_32f(&mask, &mut dst, w, h, f64::from(blur as i32 as f32));
@@ -330,21 +330,21 @@ fn exec_selective_lum(e: &mut Engine, p: &Value) -> Result<Outcome> {
         rgb[1] = (rgb[1] + gre * m).clamp(0.0, 1.0);
         rgb[2] = (rgb[2] + blu * m).clamp(0.0, 1.0);
         if lum != 0.0 {
-            for v in rgb.iter_mut() {
+            crate::parx::each_mut(&mut (rgb)[..], |v| {
                 *v = (*v + lum * m).clamp(0.0, 1.0);
-            }
+            });
         }
         if con.abs() > 1e-4 {
-            for v in rgb.iter_mut() {
+            crate::parx::each_mut(&mut (rgb)[..], |v| {
                 *v = band_contrast(*v, m, con, lo, hi);
-            }
+            });
         }
         if chroma_mode && chroma != 0.0 {
             let y: f32 = 0.2989 * rgb[0] + 0.5870 * rgb[1] + 0.1140 * rgb[2];
             let k = 1.0 + chroma * m;
-            for v in rgb.iter_mut() {
+            crate::parx::each_mut(&mut (rgb)[..], |v| {
                 *v = (y + (*v - y) * k).clamp(0.0, 1.0);
-            }
+            });
         }
         for c in 0..3 {
             out[c][i] = rgb[c];
@@ -387,35 +387,35 @@ fn texture_clarity_stages(
         let (mut b1, mut b2) = (vec![0.0f32; n], vec![0.0f32; n]);
         astrot_cv::smooth::gaussian_blur_32f_ksize(&out, &mut b1, w, h, k1, s1);
         astrot_cv::smooth::gaussian_blur_32f_ksize(&out, &mut b2, w, h, k2, s2);
-        for i in 0..n {
-            out[i] = (out[i] + (b1[i] - b2[i]) * 2.0 * t_amt).clamp(0.0, 1.0);
-        }
+        crate::parx::each_mut_enum(&mut out[..n], |i, out_at| {
+            (*out_at) = ((*out_at) + (b1[i] - b2[i]) * 2.0 * t_amt).clamp(0.0, 1.0);
+        });
     }
     if u_amt.abs() >= 0.001 {
         let mut blur = vec![0.0f32; n];
         astrot_cv::smooth::gaussian_blur_32f(&out, &mut blur, w, h, f64::from(u_rad));
-        for i in 0..n {
-            let mut diff = out[i] - blur[i];
+        crate::parx::each_mut_enum(&mut out[..n], |i, out_at| {
+            let mut diff = (*out_at) - blur[i];
             if u_thr > 0.0 {
                 // The smallest differences are the noise: below the threshold nothing passes,
                 // and between one and two thresholds the ramp lets it through.
                 let weight = ((diff.abs() - u_thr) / u_thr.max(1e-6)).clamp(0.0, 1.0);
                 diff *= weight;
             }
-            out[i] = (out[i] + u_amt * diff).clamp(0.0, 1.0);
-        }
+            (*out_at) = ((*out_at) + u_amt * diff).clamp(0.0, 1.0);
+        });
     }
     if c_amt.abs() >= 0.001 {
         let sigma_space = c_rad * 10.0;
         let mut base = vec![0.0f32; n];
         astrot_cv::smooth::bilateral_32f(&out, &mut base, w, h, 9, 0.1, f64::from(sigma_space));
-        for i in 0..n {
+        crate::parx::each_mut_enum(&mut out[..n], |i, out_at| {
             // The mask peaks at the midtones and vanishes at the two ends, and the strength
             // of the dialog fades it towards a mask of ones that lets the clarity everywhere.
-            let full = (1.0 - 4.0 * (out[i] - 0.5) * (out[i] - 0.5)).clamp(0.0, 1.0);
+            let full = (1.0 - 4.0 * ((*out_at) - 0.5) * ((*out_at) - 0.5)).clamp(0.0, 1.0);
             let m = mask * full + (1.0 - mask);
-            out[i] = (out[i] + c_amt * (out[i] - base[i]) * m).clamp(0.0, 1.0);
-        }
+            (*out_at) = ((*out_at) + c_amt * ((*out_at) - base[i]) * m).clamp(0.0, 1.0);
+        });
     }
     out
 }
@@ -461,9 +461,9 @@ fn exec_texture_clarity(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut src: Vec<Vec<f32>> = img.planes().map(|p| p.to_vec()).collect();
     if planes >= 3 {
         let mut lum = vec![0.0f32; w * h];
-        for i in 0..w * h {
-            lum[i] = 0.2126 * src[0][i] + 0.7152 * src[1][i] + 0.0722 * src[2][i];
-        }
+        crate::parx::each_mut_enum(&mut lum[..w * h], |i, lum_at| {
+            (*lum_at) = 0.2126 * src[0][i] + 0.7152 * src[1][i] + 0.0722 * src[2][i];
+        });
         let new = texture_clarity_stages(&lum, w, h, t_amt, t_rad, u_amt, u_rad, u_thr, c_amt, c_rad, mask);
         for i in 0..w * h {
             let ratio = new[i] / (lum[i] + 1e-7);
@@ -580,14 +580,19 @@ fn fx_recombine_luma(a: &[Vec<f32>], b: &[Vec<f32>], blended: &mut [Vec<f32>], w
     if amount <= 0.001 {
         return;
     }
-    for i in 0..w * h {
+    // The ratio of every pixel comes from the blend as it is, then every plane takes it: the
+    // pixels are independent and run on every core.
+    let n = w * h;
+    let ratios: Vec<f32> = crate::parx::collect_range(n, |i| {
         let target = 0.5 * (fx_lum(a, i) + fx_lum(b, i));
-        let ratio = target / (fx_lum(blended, i) + 1e-6);
-        for plane in blended.iter_mut() {
-            let corrected = (plane[i] * ratio).clamp(0.0, 1.0);
-            plane[i] = plane[i] * (1.0 - amount) + corrected * amount;
-        }
-    }
+        target / (fx_lum(blended, i) + 1e-6)
+    });
+    crate::parx::each_mut(&mut (blended)[..], |plane| {
+        crate::parx::each_mut_enum(&mut plane[..n], |i, v| {
+            let corrected = (*v * ratios[i]).clamp(0.0, 1.0);
+            *v = *v * (1.0 - amount) + corrected * amount;
+        });
+    });
 }
 
 /// The colour of a hue at full saturation and full brightness, as `colorsys` gives it.
@@ -665,9 +670,9 @@ fn exec_fx(e: &mut Engine, p: &Value) -> Result<Outcome> {
             if opacity >= 0.001 {
                 let blurred = fx_blur(&src, w, h, blur_radius);
                 let boosted: Vec<Vec<f32>> =
-                    blurred.iter().map(|p| p.iter().map(|v| (v * glow_brightness.max(0.01)).clamp(0.0, 1.0)).collect()).collect();
+                    crate::parx::map_collect(&blurred[..], |p| p.iter().map(|v| (v * glow_brightness.max(0.01)).clamp(0.0, 1.0)).collect());
                 let mut blended: Vec<Vec<f32>> =
-                    (0..channels).map(|c| (0..w * h).map(|i| blend(src[c][i], boosted[c][i]).clamp(0.0, 1.0)).collect()).collect();
+                    crate::parx::collect_range(channels, |c| (0..w * h).map(|i| blend(src[c][i], boosted[c][i]).clamp(0.0, 1.0)).collect());
                 fx_recombine_luma(&src, &boosted, &mut blended, w, h, luma_recovery);
                 for i in 0..w * h {
                     let protect = if highlight_protect > 0.0 {
@@ -697,13 +702,14 @@ fn exec_fx(e: &mut Engine, p: &Value) -> Result<Outcome> {
             if opacity >= 0.001 {
                 let scale = (1.0 - threshold).max(1e-3);
                 let highlights: Vec<Vec<f32>> = (0..channels)
-                    .map(|c| (0..w * h).map(|i| src[c][i] * ((fx_lum(&src, i) - threshold) / scale).clamp(0.0, 1.0)).collect())
+                    .map(|c| crate::parx::collect_range(w * h, |i| src[c][i] * ((fx_lum(&src, i) - threshold) / scale).clamp(0.0, 1.0)))
                     .collect();
                 let blurred = fx_blur(&highlights, w, h, blur_radius);
                 let boosted: Vec<Vec<f32>> =
-                    blurred.iter().map(|p| p.iter().map(|v| (v * brightness.max(0.01)).clamp(0.0, 1.0)).collect()).collect();
-                let mut composite: Vec<Vec<f32>> =
-                    (0..channels).map(|c| (0..w * h).map(|i| fx_screen(src[c][i], boosted[c][i]).clamp(0.0, 1.0)).collect()).collect();
+                    crate::parx::map_collect(&blurred[..], |p| p.iter().map(|v| (v * brightness.max(0.01)).clamp(0.0, 1.0)).collect());
+                let mut composite: Vec<Vec<f32>> = crate::parx::collect_range(channels, |c| {
+                    (0..w * h).map(|i| fx_screen(src[c][i], boosted[c][i]).clamp(0.0, 1.0)).collect()
+                });
                 fx_recombine_luma(&src, &boosted, &mut composite, w, h, luma_recovery);
                 for c in 0..channels {
                     for i in 0..w * h {
@@ -921,7 +927,7 @@ fn snr_stats(plane: &[f32], w: usize, x0: usize, y0: usize, x1: usize, y1: usize
     }
     // NumPy takes the mean of the two middle order statistics in the type of the samples, so an
     // even count rounds the halving to a float; the value is what the ratio is built on.
-    samples.sort_by(f32::total_cmp);
+    crate::parx::sort_total(&mut samples[..]);
     let median = f64::from(if samples.len() % 2 == 1 {
         samples[samples.len() / 2]
     } else {
@@ -955,7 +961,8 @@ fn parse_snr_tool(args: &[String]) -> Result<Value> {
 
 /// One of the two regions, read back from the parameters.
 fn snr_rect(p: &Value, key: &str) -> SnrRect {
-    let v: Vec<i64> = p.get(key).and_then(Value::as_array).map(|a| a.iter().map(|x| x.as_i64().unwrap_or(0)).collect()).unwrap_or_default();
+    let v: Vec<i64> =
+        p.get(key).and_then(Value::as_array).map(|a| crate::parx::map_collect(&a[..], |x| x.as_i64().unwrap_or(0))).unwrap_or_default();
     SnrRect {
         x: v.first().copied().unwrap_or(0),
         y: v.get(1).copied().unwrap_or(0),
@@ -1121,10 +1128,10 @@ fn nb_raw_prior(planes: &[Vec<f32>], m: &MixingMatrix, line: usize) -> (usize, u
     }
     let pct = [100.0 * col[0] / total, 100.0 * col[1] / total, 100.0 * col[2] / total];
     let mut order = [0usize, 1, 2];
-    order.sort_by(|i, j| pct[*j].total_cmp(&pct[*i]));
+    crate::parx::sort_stable(&mut order[..], |i, j| pct[*j].total_cmp(&pct[*i]));
     let (best, second) = (order[0], order[1]);
     if pct[best] - pct[second] <= 5.0 {
-        let prior: Vec<f32> = (0..n).map(|i| 0.5 * (planes[best][i] + planes[second][i])).collect();
+        let prior: Vec<f32> = crate::parx::collect_range(n, |i| 0.5 * (planes[best][i] + planes[second][i]));
         (best, second, prior)
     } else {
         (best, second, planes[best].clone())
@@ -1189,19 +1196,19 @@ fn exec_nbextract(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut line1 = vec![0f32; n];
     let mut line2 = vec![0f32; n];
     let mut invalid = vec![false; n];
-    for i in 0..n {
+    crate::parx::each_mut_enum3(&mut invalid[..n], &mut line1[..n], &mut line2[..n], |i, invalid_at, line1_at, line2_at| {
         let (r, g, b) = (planes[0][i], planes[1][i], planes[2][i]);
         if !r.is_finite() || !g.is_finite() || !b.is_finite() {
-            invalid[i] = true;
-            line1[i] = f32::NAN;
-            line2[i] = f32::NAN;
-            continue;
+            (*invalid_at) = true;
+            (*line1_at) = f32::NAN;
+            (*line2_at) = f32::NAN;
+            return;
         }
         let l1 = pinv[0][0] * f64::from(r) + pinv[0][1] * f64::from(g) + pinv[0][2] * f64::from(b);
         let l2 = pinv[1][0] * f64::from(r) + pinv[1][1] * f64::from(g) + pinv[1][2] * f64::from(b);
-        line1[i] = l1.max(0.0) as f32;
-        line2[i] = l2.max(0.0) as f32;
-    }
+        (*line1_at) = l1.max(0.0) as f32;
+        (*line2_at) = l2.max(0.0) as f32;
+    });
 
     if mode == "regularized" {
         let (aq1, aq2) = nb_auto_q(&m);
@@ -1225,13 +1232,13 @@ fn exec_nbextract(e: &mut Engine, p: &Value) -> Result<Outcome> {
         ));
         let (_, _, raw1) = nb_raw_prior(&planes, &m, 0);
         let (_, _, raw2) = nb_raw_prior(&planes, &m, 1);
-        for i in 0..n {
+        crate::parx::each_mut_enum2(&mut line1[..n], &mut line2[..n], |i, line1_at, line2_at| {
             if invalid[i] {
-                continue;
+                return;
             }
-            line1[i] = (q1 * f64::from(line1[i]) + (1.0 - q1) * f64::from(raw1[i])).max(0.0) as f32;
-            line2[i] = (q2 * f64::from(line2[i]) + (1.0 - q2) * f64::from(raw2[i])).max(0.0) as f32;
-        }
+            (*line1_at) = (q1 * f64::from(*line1_at) + (1.0 - q1) * f64::from(raw1[i])).max(0.0) as f32;
+            (*line2_at) = (q2 * f64::from(*line2_at) + (1.0 - q2) * f64::from(raw2[i])).max(0.0) as f32;
+        });
     }
 
     let mut data = line1;
@@ -1334,8 +1341,11 @@ fn exec_image_combine(e: &mut Engine, p: &Value) -> Result<Outcome> {
         return Err(Error::param("with", "Images must have the same channels."));
     }
     // The mask the dialog reads from the first image, inverted when the dialog inverts it.
-    let mask: Option<Vec<f32>> =
-        e.mask.as_ref().filter(|m| m.len() == w * h).map(|m| if invert { m.iter().map(|v| 1.0 - v).collect() } else { m.clone() });
+    let mask: Option<Vec<f32>> = e
+        .mask
+        .as_ref()
+        .filter(|m| m.len() == w * h)
+        .map(|m| if invert { crate::parx::map_collect(&m[..], |v| 1.0 - v) } else { m.clone() });
 
     let n = w * h;
     let c = a_planes.len();
@@ -1442,14 +1452,14 @@ fn exec_add_stars(e: &mut Engine, p: &Value) -> Result<Outcome> {
     for (ch, plane) in e.image_mut()?.planes_mut().enumerate() {
         let a = &base_planes[ch];
         let b = &star_planes[ch];
-        for i in 0..n {
+        crate::parx::each_mut_enum(&mut plane[..n], |i, plane_at| {
             let sum = if screen { a[i] + b[i] - a[i] * b[i] } else { a[i] + b[i] };
             let v = ((1.0 - ratio) * a[i] + ratio * sum).clamp(0.0, 1.0);
-            plane[i] = match &mask {
+            (*plane_at) = match &mask {
                 Some(m) => (a[i] * (1.0 - m[i]) + v * m[i]).clamp(0.0, 1.0),
                 None => v,
             };
-        }
+        });
     }
     Ok(Outcome { messages: vec![format!("Add Stars: {mode} at a ratio of {ratio}")], data: Some(json!({ "mode": mode, "ratio": ratio })) })
 }

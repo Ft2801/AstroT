@@ -88,26 +88,31 @@ impl NbLayer {
         let Some([pr, pg, pb]) = out.rgb_planes_mut() else {
             return Err(Error::param("nb_integration", "The broadband frame must have three channels"));
         };
-        for i in 0..levelled.len() {
-            let m = levelled[i];
-            let [cr, cg, cb] = colorize(m, self.hue);
-            let (cr, cg, cb) = if self.saturation < 0.9999 {
-                let s = self.saturation;
-                (
-                    (cr * s + m * (1.0 - s)).clamp(0.0, 1.0),
-                    (cg * s + m * (1.0 - s)).clamp(0.0, 1.0),
-                    (cb * s + m * (1.0 - s)).clamp(0.0, 1.0),
-                )
-            } else {
-                (cr, cg, cb)
-            };
-            let cr = (cr * self.amount).clamp(0.0, 1.0);
-            let cg = (cg * self.amount).clamp(0.0, 1.0);
-            let cb = (cb * self.amount).clamp(0.0, 1.0);
-            pr[i] = screen(pr[i], cr);
-            pg[i] = screen(pg[i], cg);
-            pb[i] = screen(pb[i], cb);
-        }
+        crate::parx::each_mut_enum3(
+            &mut pr[..levelled.len()],
+            &mut pg[..levelled.len()],
+            &mut pb[..levelled.len()],
+            |i, pr_at, pg_at, pb_at| {
+                let m = levelled[i];
+                let [cr, cg, cb] = colorize(m, self.hue);
+                let (cr, cg, cb) = if self.saturation < 0.9999 {
+                    let s = self.saturation;
+                    (
+                        (cr * s + m * (1.0 - s)).clamp(0.0, 1.0),
+                        (cg * s + m * (1.0 - s)).clamp(0.0, 1.0),
+                        (cb * s + m * (1.0 - s)).clamp(0.0, 1.0),
+                    )
+                } else {
+                    (cr, cg, cb)
+                };
+                let cr = (cr * self.amount).clamp(0.0, 1.0);
+                let cg = (cg * self.amount).clamp(0.0, 1.0);
+                let cb = (cb * self.amount).clamp(0.0, 1.0);
+                (*pr_at) = screen(*pr_at, cr);
+                (*pg_at) = screen(*pg_at, cg);
+                (*pb_at) = screen(*pb_at, cb);
+            },
+        );
         Ok(())
     }
 

@@ -187,12 +187,22 @@ pub const MIN_WINDOW_HEIGHT: f32 = 350.0;
 
 /// Size available to the image inside a window (rect minus border, title bar and left strip).
 pub fn image_area_size(w: &SubWindow) -> Vec2 {
+    let [cw, ch] = view_chrome();
+    Vec2::new((w.rect[2] - cw).max(1.0), (w.rect[3] - ch).max(1.0))
+}
+
+/// Width and height of the frame around the image of an image window: the borders, the title
+/// bar, the left strip and the 2 px gaps the viewer keeps from them (`image_content`).
+pub fn view_chrome() -> [f32; 2] {
     let t = PALETTE;
     let bw = t.sub_border_width + 2.0;
-    Vec2::new((w.rect[2] - 2.0 * bw - t.sub_strip_width).max(1.0), (w.rect[3] - 2.0 * bw - t.title_bar_height).max(1.0))
+    [2.0 * bw + t.sub_strip_width + 2.0, 2.0 * bw + t.title_bar_height + 2.0]
 }
 
 /// Nearest-neighbour proxy of at most `max_side` pixels on the long side (tool previews).
+/// The stars of one revision of an image, set once the AstroSpike detection thread is done.
+pub(crate) type SpikeDetection = std::sync::Arc<std::sync::OnceLock<Vec<astrot_ops::spikes::SpikeStar>>>;
+
 pub(crate) fn proxy_image(img: &astrot_core::Image, max_side: usize) -> Option<astrot_core::Image> {
     let (w, h, c) = (img.width(), img.height(), img.channels());
     if max_side == 0 {
@@ -214,6 +224,39 @@ pub(crate) fn proxy_image(img: &astrot_core::Image, max_side: usize) -> Option<a
             }
         }
     }
+    img.with_data(ow, oh, c, data).ok()
+}
+
+/// A copy of `img` at most `max_side` px on its long side, each pixel the mean of the `step` x
+/// `step` block it stands for (the stars stay in the copy, a sample of one pixel in `step` drops
+/// most of them).
+pub(crate) fn box_proxy(img: &astrot_core::Image, max_side: usize) -> Option<astrot_core::Image> {
+    let (w, h, c) = (img.width(), img.height(), img.channels());
+    if max_side == 0 {
+        return None;
+    }
+    let step = w.max(h).div_ceil(max_side).max(1);
+    if step == 1 {
+        return Some(img.clone());
+    }
+    let (ow, oh) = (w / step, h / step);
+    if ow == 0 || oh == 0 {
+        return None;
+    }
+    let norm = 1.0 / (step * step) as f32;
+    let mut data = vec![0.0f32; ow * oh * c];
+    let planes: Vec<&[f32]> = img.planes().collect();
+    crate::parx::chunks_mut_enum(&mut data[..], ow, |row, out| {
+        let (plane, y) = (planes[row / oh], row % oh);
+        for (x, v) in out.iter_mut().enumerate() {
+            let mut sum = 0.0f32;
+            for yy in y * step..(y + 1) * step {
+                let line = &plane[yy * w + x * step..yy * w + (x + 1) * step];
+                sum += line.iter().sum::<f32>();
+            }
+            *v = sum * norm;
+        }
+    });
     img.with_data(ow, oh, c, data).ok()
 }
 
@@ -263,8 +306,8 @@ pub(crate) fn previewable(command: &str) -> bool {
 /// Commands that preview directly over the MDI image. CLAHE follows TStar's separate
 /// in-dialog preview canvas instead of temporarily replacing the main view.
 fn mdi_previewable(command: &str) -> bool {
-    // AstroSpike draws the sprite on the displayed frame, as its canvas does in the reference.
-    matches!(command, "asinh" | "ghs" | "stat_stretch" | "mtf" | "scnr" | "astrospike")
+    // AstroSpike draws on its own canvas only: the image changes on Apply, as in the reference.
+    matches!(command, "asinh" | "ghs" | "stat_stretch" | "mtf" | "scnr")
         || (crate::tstar_dialogs::layout_for(command).is_some_and(|l| l.preview) && !crate::tstar_dialogs::previews_inside(command))
 }
 
@@ -277,8 +320,12 @@ impl AstroTApp {
         for id in ids {
             // `CustomMdiSubWindow::startFadeIn` (250 ms OutQuad on show) and `animateClose`
             // (150 ms linear, then the window closes).
-            let opened = *self.opened_at.entry(id).or_insert(self.time);
-            let mut alpha = crate::anim::out_quad((self.time - opened) / 0.25) as f32;
+            // The progress advances by the frame time, capped at 1/30 s: the first frame of a
+            // window builds the texture of its image, and a slow frame must not skip the fade.
+            let dt = ui.ctx().input(|i| f64::from(i.unstable_dt)).clamp(0.0, 1.0 / 30.0);
+            let progress = self.opened_at.entry(id).or_insert(-dt);
+            *progress = (*progress + dt).min(0.25);
+            let mut alpha = crate::anim::out_quad(*progress / 0.25) as f32;
             if let Some(start) = self.closing.get(&id) {
                 let t = ((self.time - start) / 0.15) as f32;
                 if t >= 1.0 {
@@ -352,10 +399,10 @@ impl AstroTApp {
         if tr.drag_started() || tr.clicked() {
             self.state.activate(id);
         }
+        // TStar `CustomTitleBar::mouseDoubleClickEvent` emits minimizeClicked: a double click
+        // on the title shades the window (or unshades it).
         if tr.double_clicked() {
-            if let Some(win) = self.state.window_mut(id) {
-                win.maximized = !win.maximized;
-            }
+            self.state.toggle_shade(id);
         }
         if tr.dragged() && !w.maximized {
             let d = tr.drag_delta();
@@ -366,9 +413,11 @@ impl AstroTApp {
         }
         let bs = t.sub_button_size;
         // TStar title bar layout: margins (5, 0, 0, 2), widget spacing 4 px.
+        // A shaded window hides its maximize button (`setMaximizeButtonVisible(!shaded)`), and
+        // the layout moves the shade button next to the close button.
         let close_r = Rect::from_min_size(Pos2::new(title.max.x - bs, title.min.y), Vec2::splat(bs));
         let max_r = close_r.translate(Vec2::new(-bs - 4.0, 0.0));
-        let shade_r = max_r.translate(Vec2::new(-bs - 4.0, 0.0));
+        let shade_r = if w.shaded { max_r } else { max_r.translate(Vec2::new(-bs - 4.0, 0.0)) };
         let zoom_text = match w.kind {
             WindowKind::Image { .. } => Some(format!("{:.0}%", self.current_zoom(id) * 100.0)),
             _ => None,
@@ -376,7 +425,19 @@ impl AstroTApp {
         let title_clip = Rect::from_min_max(title.min, Pos2::new(shade_r.min.x - 4.0, title.max.y));
         let tp = ui.painter_at(title_clip);
         // TStar title label: Segoe UI 11 px bold (#ddd); the zoom label is 10 px (#aaa).
-        let galley = tp.layout_no_wrap(self.tr(&w.title).to_string(), FontId::proportional(11.0), t.title_text);
+        // Shaded, the title is elided to the narrow width (`CustomTitleBar::setTitle`).
+        let full_title = self.tr(&w.title).to_string();
+        let shown_title = if w.shaded {
+            crate::widgets::elide(
+                &tp,
+                &full_title,
+                FontId::proportional(11.0),
+                (crate::state::SHADED_WIDTH - (3.0 * bs + 20.0) - 16.0).max(20.0),
+            )
+        } else {
+            full_title
+        };
+        let galley = tp.layout_no_wrap(shown_title, FontId::proportional(11.0), t.title_text);
         let gw = galley.size().x;
         tp.galley(Pos2::new(title.min.x + 5.0, title.center().y - galley.size().y / 2.0), galley, t.title_text);
         if let Some(z) = zoom_text {
@@ -395,23 +456,21 @@ impl AstroTApp {
             t.btn_hover_window,
             format!("window.{id}.shade"),
         ) {
-            if let Some(win) = self.state.window_mut(id) {
-                win.shaded = !win.shaded;
-            }
+            self.state.toggle_shade(id);
         }
-        if self.window_button(
-            ui,
-            max_r,
-            if w.maximized { "win_maximize" } else { "win_restore" },
-            t.btn_hover_window,
-            format!("window.{id}.maximize"),
-        ) {
-            if let Some(win) = self.state.window_mut(id) {
-                win.maximized = !win.maximized;
-            }
+        if !w.shaded
+            && self.window_button(
+                ui,
+                max_r,
+                if w.maximized { "win_maximize" } else { "win_restore" },
+                t.btn_hover_window,
+                format!("window.{id}.maximize"),
+            )
+        {
+            self.state.toggle_maximize(id);
         }
         if self.window_button(ui, close_r, "win_close", t.btn_hover_close, format!("window.{id}.close")) {
-            self.closing.entry(id).or_insert(self.time);
+            self.request_close_window(id);
         }
         if w.shaded {
             return;
@@ -462,7 +521,8 @@ impl AstroTApp {
         // edge + corners, minimum geometry 250x350, resize against the drag-start geometry).
         // The handles are registered after the content, so they sit on top of the image and
         // the dialog widgets the way the sub-window's event filter sees the margin first.
-        if !w.maximized {
+        // TStar `updateCursor`: neither a shaded nor a maximized window resizes.
+        if !w.maximized && !w.shaded {
             const MARGIN: f32 = 8.0;
             let (l, r, tp, b) = (outer.min.x, outer.max.x, outer.min.y, outer.max.y);
             // Edges first, corners last: the corners win where they overlap the edges.
@@ -651,10 +711,53 @@ impl AstroTApp {
             p.image(tex.id(), fit.shrink(2.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         if fr.on_hover_text(crate::l10n::t("Resize the window so it matches the image at its current zoom level")).clicked() {
-            if let Some(win) = self.state.window_mut(id) {
-                win.fit = true;
-                win.pan = [0.0, 0.0];
-            }
+            self.fit_window_to_zoom(id);
+        }
+    }
+
+    /// TStar `CustomMdiSubWindow::fitWindowToCurrentImageSize`: the window takes the size of the
+    /// image at its current zoom, between the minimum window and 90 % of the workspace with the
+    /// aspect of the image kept; when the size had to be clamped, the zoom changes so the image
+    /// fills the view without bands.
+    pub(crate) fn fit_window_to_zoom(&mut self, id: u64) {
+        let Some(w) = self.state.window(id) else { return };
+        if w.maximized || w.shaded {
+            return;
+        }
+        let WindowKind::Image { doc } = w.kind else { return };
+        let Some(d) = self.session.doc(doc) else { return };
+        let (iw, ih) = (d.image.width().max(1) as f32, d.image.height().max(1) as f32);
+        let scale = self.current_zoom(id);
+        let [cw, ch] = view_chrome();
+        let (shown_w, shown_h) = ((iw * scale).floor().max(1.0), (ih * scale).floor().max(1.0));
+        let aspect = shown_w / shown_h;
+        let (min_w, min_h) = (MIN_WINDOW_WIDTH - cw, MIN_WINDOW_HEIGHT - ch);
+        let (max_w, max_h) = ((self.state.mdi_size[0] * 0.9).floor() - cw, (self.state.mdi_size[1] * 0.9).floor() - ch);
+        let (mut vw, mut vh) = (shown_w, shown_h);
+        if vw > max_w {
+            vw = max_w;
+            vh = (vw / aspect).floor();
+        }
+        if vh > max_h {
+            vh = max_h;
+            vw = (vh * aspect).floor();
+        }
+        if vw < min_w {
+            vw = min_w;
+            vh = (vw / aspect).floor();
+        }
+        if vh < min_h {
+            vh = min_h;
+            vw = (vh * aspect).floor();
+        }
+        let new_scale = (vw / iw).min(vh / ih);
+        self.user_sized.insert(id);
+        if let Some(win) = self.state.window_mut(id) {
+            win.rect[2] = vw + cw;
+            win.rect[3] = vh + ch;
+            win.zoom = if (new_scale - scale).abs() > 1e-4 { new_scale } else { scale };
+            win.fit = false;
+            win.pan = [0.0, 0.0];
         }
     }
 
@@ -859,7 +962,7 @@ impl AstroTApp {
 
     /// Preview image for `doc` from an open tool window with Preview checked. The existing
     /// stretch tools preview over the MDI image; CLAHE uses the separate canvas in its dialog.
-    pub(crate) fn preview_for(&mut self, doc: u64) -> Option<(String, astrot_core::Image)> {
+    pub(crate) fn preview_for(&mut self, doc: u64) -> Option<(String, std::sync::Arc<astrot_core::Image>)> {
         let tool = self.state.windows.iter().find_map(|w| match &w.kind {
             WindowKind::Tool { command, target: Some(t), values, preview: true } if *t == doc && mdi_previewable(command) => {
                 Some((w.id, command.clone(), values.clone()))
@@ -872,6 +975,84 @@ impl AstroTApp {
     /// Calculate/cache a tool-window preview. CLAHE processes the full source (like TStar's
     /// `ClaheDialog::updatePreview`) and waits 200 ms after the last parameter change before
     /// rerunning; the other tools retain their bounded 1024-pixel proxy preview.
+    /// The stars AstroSpike finds in `doc` (`StarDetectionThread`): detected once per revision of
+    /// the image on a thread of its own, the list is empty in the lock until the thread is done.
+    pub(crate) fn spike_detection(&mut self, doc: u64) -> Option<SpikeDetection> {
+        let d = self.session.doc(doc)?;
+        let revision = d.revision;
+        if let Some((r, found)) = self.spike_stars.get(&doc)
+            && *r == revision
+        {
+            return Some(found.clone());
+        }
+        let found = SpikeDetection::default();
+        let (image, out) = (d.image.clone(), found.clone());
+        std::thread::spawn(move || {
+            let _ = out.set(astrot_ops::spikes::detect_stars(&image));
+        });
+        self.spike_stars.insert(doc, (revision, found.clone()));
+        Some(found)
+    }
+
+    /// The preview of AstroSpike (`updateSpikePreview`): the stars of the whole frame, filtered by
+    /// the threshold and the canvas edits, laid out on the frame and drawn scaled on a copy of at
+    /// most 2048 px (`MAX_PREVIEW_DIM`); moving a slider never detects again.
+    fn spike_preview(
+        &mut self,
+        tool_id: u64,
+        doc: u64,
+        values: &serde_json::Value,
+        key: String,
+    ) -> (Option<(String, std::sync::Arc<astrot_core::Image>)>, bool) {
+        use astrot_ops::spikes::{SpikeConfig, edit_stars, filter_stars, render_spikes_scaled};
+        let Some(found) = self.spike_detection(doc) else { return (None, false) };
+        let Some(all) = found.get() else { return (self.preview_cache.get(&tool_id).cloned(), true) };
+        let Some(source) = self.session.doc(doc) else { return (None, false) };
+        let revision = source.revision;
+        let base = match self.spike_base.get(&doc) {
+            Some((rev, base)) if *rev == revision => base.clone(),
+            _ => {
+                let Some(base) = box_proxy(&source.image, 2048) else { return (None, false) };
+                let base = std::sync::Arc::new(base);
+                self.spike_base.insert(doc, (revision, base.clone()));
+                base
+            }
+        };
+        let Some(source) = self.session.doc(doc) else { return (None, false) };
+        let scale = 1.0 / source.image.width().max(source.image.height()).div_ceil(2048).max(1) as f32;
+        let number = |k: &str, default: f64| values.get(k).and_then(serde_json::Value::as_f64).unwrap_or(default) as f32;
+        let points = |k: &str| -> Vec<(f32, f32)> {
+            values
+                .get(k)
+                .and_then(serde_json::Value::as_array)
+                .map(|l| l.iter().filter_map(|p| Some((p.get(0)?.as_f64()? as f32, p.get(1)?.as_f64()? as f32))).collect())
+                .unwrap_or_default()
+        };
+        let star_size = number("star_size", 4.0);
+        let add: Vec<(f32, f32, f32)> = points("add_stars").into_iter().map(|(x, y)| (x, y, star_size)).collect();
+        let Ok(cfg) = serde_json::from_value::<SpikeConfig>(values.clone()) else { return (None, false) };
+        let stars = edit_stars(&source.image, filter_stars(all, cfg.threshold), &add, &points("erase_stars"), number("erase_radius", 20.0));
+        let mut out = (*base).clone();
+        render_spikes_scaled(&mut out, &stars, &cfg, scale);
+        let out = std::sync::Arc::new(out);
+        self.preview_cache.insert(tool_id, (key.clone(), out.clone()));
+        (Some((key, out)), false)
+    }
+
+    /// The 1024 px proxy of `doc` at its current revision, taken once per revision.
+    fn doc_proxy(&mut self, doc: u64) -> Option<std::sync::Arc<astrot_core::Image>> {
+        let source_doc = self.session.doc(doc)?;
+        let revision = source_doc.revision;
+        if let Some((rev, proxy)) = self.proxy_cache.get(&doc)
+            && *rev == revision
+        {
+            return Some(proxy.clone());
+        }
+        let proxy = std::sync::Arc::new(proxy_image(&source_doc.image, 1024)?);
+        self.proxy_cache.insert(doc, (revision, proxy.clone()));
+        Some(proxy)
+    }
+
     pub(crate) fn tool_preview_for(
         &mut self,
         tool_id: u64,
@@ -879,16 +1060,19 @@ impl AstroTApp {
         command: &str,
         values: &serde_json::Value,
         debounce: bool,
-    ) -> (Option<(String, astrot_core::Image)>, bool) {
+    ) -> (Option<(String, std::sync::Arc<astrot_core::Image>)>, bool) {
         use std::hash::{Hash, Hasher};
 
         let Some(source_doc) = self.session.doc(doc) else { return (None, false) };
         let revision = source_doc.revision;
         let uses_mask = matches!(command, "clahe" | "ghs");
+        // The fingerprint of the mask reads 4096 samples spread over it: hashing a mask of a
+        // large frame at every frame of the dialog cost more than the preview itself.
         let mut mask_hasher = std::collections::hash_map::DefaultHasher::new();
         if let Some(m) = source_doc.mask.as_ref().filter(|_| uses_mask) {
             m.len().hash(&mut mask_hasher);
-            for v in m {
+            let step = (m.len() / 4096).max(1);
+            for v in m.iter().step_by(step) {
                 v.to_bits().hash(&mut mask_hasher);
             }
         }
@@ -898,9 +1082,12 @@ impl AstroTApp {
                 return (Some((key, image.clone())), false);
             }
         }
-        // Only a preview that has to be computed again copies the frame.
+        if command == "astrospike" {
+            return self.spike_preview(tool_id, doc, values, key);
+        }
+        // Only a preview that has to be computed again reads the frame.
         let Some(source_doc) = self.session.doc(doc) else { return (None, false) };
-        let source = source_doc.image.clone();
+        let (width, height) = (source_doc.image.width(), source_doc.image.height());
         let mask = if uses_mask { source_doc.mask.clone() } else { None };
         if command == "clahe" && debounce {
             let since = match self.preview_debounce.get(&tool_id) {
@@ -917,12 +1104,14 @@ impl AstroTApp {
             self.preview_debounce.remove(&tool_id);
         }
         let (input, mask) = if command == "clahe" {
-            (source, mask)
+            let Some(source_doc) = self.session.doc(doc) else { return (None, false) };
+            (source_doc.image.clone(), mask)
         } else {
-            let Some(proxy) = proxy_image(&source, 1024) else { return (None, false) };
+            let Some(proxy) = self.doc_proxy(doc) else { return (None, false) };
+            let proxy = (*proxy).clone();
             let proxy_mask = if command == "ghs" {
                 match mask {
-                    Some(mask) => match proxy_mask(&mask, source.width(), source.height(), 1024) {
+                    Some(mask) => match proxy_mask(&mask, width, height, 1024) {
                         Some(mask) => Some(mask),
                         None => return (None, false),
                     },
@@ -947,6 +1136,7 @@ impl AstroTApp {
             return (None, false);
         }
         let Some(out) = engine.image.take() else { return (None, false) };
+        let out = std::sync::Arc::new(out);
         self.preview_cache.insert(tool_id, (key.clone(), out.clone()));
         (Some((key, out)), false)
     }
@@ -957,7 +1147,12 @@ impl AstroTApp {
         let rev = d.revision;
         let has_mask = d.mask.is_some();
         let preview = self.preview_for(doc);
-        let opt = DisplayOptions { max_width: MAX_VIEW_SIDE, max_height: MAX_VIEW_SIDE, ..self.state.display };
+        let opt = DisplayOptions {
+            max_width: MAX_VIEW_SIDE,
+            max_height: MAX_VIEW_SIDE,
+            hd: self.settings.stf_24bit,
+            ..self.state.display_of(id)
+        };
         let overlay = has_mask && !self.mask_overlay_off.contains(&id);
         let key = format!("{doc}:{rev}:{opt:?}:{}:{overlay}", preview.as_ref().map(|p| p.0.as_str()).unwrap_or(""));
         if let Some(vt) = self.textures.get(&id) {
@@ -967,7 +1162,7 @@ impl AstroTApp {
         }
         let d = self.session.doc(doc)?;
         let lut = d.preview_lut;
-        let src = preview.as_ref().map(|p| &p.1).unwrap_or(&d.image);
+        let src: &astrot_core::Image = preview.as_ref().map(|p| p.1.as_ref()).unwrap_or(&d.image);
         let mut disp = astrot_stretch::display::render(src, &opt);
         if disp.width == 0 || disp.height == 0 {
             return None;
@@ -1157,8 +1352,13 @@ impl AstroTApp {
             }
         }
         self.note_rect(&format!("window.{id}.image"), img_rect);
-        // The image a tool is working on: dimmed, with the running tool and a turning arc.
-        if let Some(job) = self.job.as_ref().filter(|j| j.job.doc == doc) {
+        // The image a tool is working on: dimmed, with the running tool and a turning arc. TStar
+        // applies in place, so a tool that finishes within a second changes the image at once and
+        // the veil only comes for the long ones.
+        if self.job.as_ref().is_some_and(|j| j.job.doc == doc) {
+            ui.ctx().request_repaint();
+        }
+        if let Some(job) = self.job.as_ref().filter(|j| j.job.doc == doc && self.time - j.started >= 1.0) {
             p.rect_filled(area, CornerRadius::ZERO, Color32::from_black_alpha(110));
             let c = area.center();
             let turn = (self.time * 4.0) as f32;
@@ -1172,7 +1372,7 @@ impl AstroTApp {
             p.text(
                 c + Vec2::new(0.0, 16.0),
                 Align2::CENTER_CENTER,
-                format!("Processing {}...", job.title),
+                crate::l10n::t_dyn(&format!("Processing {}...", job.title)).into_owned(),
                 FontId::proportional(13.0),
                 Color32::WHITE,
             );
@@ -1272,8 +1472,11 @@ impl AstroTApp {
                         });
                         if let Some(win) = self.state.window_mut(*tool) {
                             if let (Some(sp), WindowKind::Tool { values, .. }) = (sp, &mut win.kind) {
+                                // `ImageViewer::Mode_Selection` keeps the rectangle on the image
+                                // until the dialog clears the selection.
                                 if w > 0.0 && h > 0.0 {
                                     values["sp"] = serde_json::json!(sp);
+                                    values["sel_rect"] = serde_json::json!([a.x.round(), a.y.round(), w, h]);
                                 }
                             } else if let WindowKind::Tool { values, .. } = &mut win.kind {
                                 values["left"] = serde_json::json!(a.x.round() as i64);
@@ -1283,6 +1486,11 @@ impl AstroTApp {
                             }
                         }
                     }
+                }
+                None if values.get("sel_rect").and_then(serde_json::Value::as_array).is_some_and(|r| r.len() == 4) => {
+                    let r: Vec<f32> =
+                        values["sel_rect"].as_array().into_iter().flatten().map(|v| v.as_f64().unwrap_or(0.0) as f32).collect();
+                    paint(&p, Rect::from_two_pos(to_view(r[0], r[1]), to_view(r[0] + r[2], r[1] + r[3])));
                 }
                 None if n("width") > 0.0 && n("height") > 0.0 => {
                     let a = Pos2::new(n("left"), n("top"));
@@ -1304,7 +1512,7 @@ impl AstroTApp {
         if let Some((tool, exclude)) = &lasso_tool {
             let to_screen = |q: Pos2| to_view(q.x, q.y);
             let outline = |p: &egui::Painter, pts: &[Pos2], close: bool| {
-                let mut line: Vec<Pos2> = pts.iter().map(|q| to_screen(*q)).collect();
+                let mut line: Vec<Pos2> = crate::parx::map_collect(pts, |q| to_screen(*q));
                 if close && let Some(first) = line.first().copied() {
                     line.push(first);
                 }
@@ -1436,12 +1644,19 @@ impl AstroTApp {
             }
         }
         if let Some(pos) = resp.hover_pos() {
-            let scroll: f32 = ui.input(|i| {
-                i.raw.events.iter().filter_map(|e| if let egui::Event::MouseWheel { delta, .. } = e { Some(delta.y) } else { None }).sum()
+            // TStar `ImageViewer::wheelEvent`: a wheel notch zooms by 1.25, a trackpad (pixel
+            // deltas) zooms continuously by 0.8 % a pixel, between 1 % and 12000 %.
+            let factor: f32 = ui.input(|i| {
+                i.raw.events.iter().fold(1.0f32, |f, e| match e {
+                    egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, .. } if delta.y != 0.0 => {
+                        f * if delta.y > 0.0 { 1.0 + delta.y * 0.008 } else { 1.0 / (1.0 - delta.y * 0.008) }
+                    }
+                    egui::Event::MouseWheel { delta, .. } if delta.y != 0.0 => f * if delta.y > 0.0 { 1.25 } else { 1.0 / 1.25 },
+                    _ => f,
+                })
             });
-            if scroll != 0.0 {
-                let factor = if scroll > 0.0 { 1.25 } else { 1.0 / 1.25 };
-                let nz = (zoom * factor).clamp(0.01, 64.0);
+            if (factor - 1.0).abs() > 1e-9 {
+                let nz = (zoom * factor).clamp(0.01, 120.0);
                 // keep the image point under the cursor fixed
                 let img_pt = (pos - center) / zoom;
                 if let Some(w) = self.state.window_mut(id) {

@@ -235,11 +235,16 @@ impl eframe::App for AstroTWindow {
         // then `std::exit(0)`). In eframe we intercept the close request via
         // `viewport().close_requested()` and `CancelClose`, drive the same 250 ms
         // InQuad fade, then send `Close`.
+        // The questions of `closeEvent` (exit, workspace project, unsaved images) come first: the
+        // close request is cancelled and asked again of the interface, and the fade starts once
+        // every one is answered.
         let close_requested = ctx.input(|i| i.viewport().close_requested());
-        if close_requested && self.closing_since.is_none() {
+        if close_requested && self.closing_since.is_none() && !self.app.exit_confirmed() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.app.request_exit();
+        }
+        if self.app.exit_confirmed() && self.closing_since.is_none() {
             self.closing_since = Some(self.app.time);
-            self.app.session.log(astrot_ui::session::LogLevel::Info, "Exiting AstroT...");
         }
         if let Some(start) = self.closing_since {
             let elapsed = (self.app.time - start) as f32;

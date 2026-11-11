@@ -164,10 +164,10 @@ pub fn mad_sigma(band: &[f32]) -> Option<f64> {
         return Some(0.0);
     }
     let mut buf = band.to_vec();
-    buf.sort_by(f32::total_cmp);
+    crate::parx::sort_total(&mut buf[..]);
     let median = median_sorted(&buf) as f32;
-    let mut dev: Vec<f32> = band.iter().map(|&v| (v - median).abs()).collect();
-    dev.sort_by(f32::total_cmp);
+    let mut dev: Vec<f32> = crate::parx::map_collect(band, |&v| (v - median).abs());
+    crate::parx::sort_total(&mut dev[..]);
     Some(median_sorted(&dev) * MAD_TO_SIGMA)
 }
 
@@ -185,10 +185,10 @@ pub fn anscombe_forward(data: &mut [f32], scale: f64) {
     if scale <= 0.0 {
         return;
     }
-    for v in data.iter_mut() {
+    crate::parx::each_mut(&mut (data)[..], |v| {
         let x = (f64::from(*v) * scale).max(0.0);
         *v = (2.0 * (x + 0.375).sqrt()) as f32;
-    }
+    });
 }
 
 /// `anscombe_inverse`: the algebraic inverse `(y^2 / 4 - 3/8) / scale`.
@@ -196,10 +196,10 @@ pub fn anscombe_inverse(data: &mut [f32], scale: f64) {
     if scale <= 0.0 {
         return;
     }
-    for v in data.iter_mut() {
+    crate::parx::each_mut(&mut (data)[..], |v| {
         let y = f64::from(*v);
         *v = ((y * y * 0.25 - 0.375) / scale) as f32;
-    }
+    });
 }
 
 /// `threshold_plane`: soft or hard k-sigma thresholding of one plane at threshold `t`. A
@@ -209,16 +209,16 @@ pub fn threshold_plane(plane: &mut [f32], t: f32, soft: bool) {
         return;
     }
     if soft {
-        for v in plane.iter_mut() {
+        crate::parx::each_mut(&mut (plane)[..], |v| {
             let a = v.abs() - t;
             *v = if a > 0.0 { a.copysign(*v) } else { 0.0 };
-        }
+        });
     } else {
-        for v in plane.iter_mut() {
+        crate::parx::each_mut(&mut (plane)[..], |v| {
             if v.abs() <= t {
                 *v = 0.0;
             }
-        }
+        });
     }
 }
 
@@ -252,13 +252,13 @@ pub fn box_mean_sq(src: &[f32], dst: &mut [f32], tmp: &mut [f32], nl: usize, nc:
     let mut acc = vec![0.0f64; nc];
     for y0 in (0..nl).step_by(WD_BOX_BAND_ROWS) {
         let y1 = (y0 + WD_BOX_BAND_ROWS).min(nl);
-        for (x, a) in acc.iter_mut().enumerate() {
+        crate::parx::each_mut_enum(&mut (acc)[..], |x, a| {
             *a = 0.0;
             for dy in -r..=r {
                 let t = clampi(y0 as i64 + i64::from(dy), nl as i64 - 1);
                 *a += f64::from(tmp[t * nc + x]);
             }
-        }
+        });
         for (x, a) in acc.iter().enumerate() {
             dst[y0 * nc + x] = (*a * norm) as f32;
         }
@@ -281,23 +281,23 @@ pub fn box_mean_sq(src: &[f32], dst: &mut [f32], tmp: &mut [f32], nl: usize, nc:
 pub fn bishrink_plane(child: &mut [f32], parent: Option<&[f32]>, locms: &[f32], sigma_n: f64) {
     let sn2 = sigma_n * sigma_n;
     let sqrt3 = 1.732_050_807_568_877_2;
-    for (i, c) in child.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (child)[..], |i, c| {
         let y = f64::from(*c);
         let p = parent.map_or(0.0, |par| f64::from(par[i]));
         let r = (y * y + p * p).sqrt();
         if r <= 0.0 {
             *c = 0.0;
-            continue;
+            return;
         }
         let sig = (f64::from(locms[i]) - sn2).max(0.0).sqrt();
         if sig < 1e-12 {
             *c = 0.0;
-            continue;
+            return;
         }
         let t = sqrt3 * sn2 / sig;
         let fac = ((r - t) / r).max(0.0);
         *c = (y * fac) as f32;
-    }
+    });
 }
 
 /// `wavelet_denoise_planes`: shrink the detail planes of an in-memory transform, in place.

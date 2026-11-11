@@ -113,7 +113,7 @@ pub(crate) fn script_lines(text: &str) -> astrot_core::Result<Vec<(usize, String
         comments(&mut out, &mut next_raw, l.number);
         out.push((
             l.number,
-            l.words.iter().map(|w| if w.contains(' ') { format!("\"{w}\"") } else { w.clone() }).collect::<Vec<_>>().join(" "),
+            crate::parx::map_collect(&l.words[..], |w| if w.contains(' ') { format!("\"{w}\"") } else { w.clone() }).join(" "),
         ));
     }
     comments(&mut out, &mut next_raw, raw.len());

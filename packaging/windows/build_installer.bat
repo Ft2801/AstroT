@@ -36,6 +36,8 @@ set "ROOT=%~dp0..\.."
 pushd "%ROOT%" || exit /b 1
 
 set "VERSION=%~1"
+rem Without an argument the version is the one of the workspace ([workspace.package] in Cargo.toml).
+if "%VERSION%"=="" for /f "usebackq delims=" %%V in (`powershell -NoProfile -Command "((Get-Content Cargo.toml) -match '^version = ')[0] -replace '[^0-9.]',''"`) do set "VERSION=%%V"
 if "%VERSION%"=="" set "VERSION=1.0.0"
 set "TRIPLE=%~2"
 set "RELEASE=target\%TRIPLE%\dist"

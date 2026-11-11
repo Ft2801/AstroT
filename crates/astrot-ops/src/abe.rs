@@ -39,7 +39,7 @@ fn median_box(data: &[f32], w: usize, h: usize, cx: i32, cy: i32, size: i32) -> 
     if vals.is_empty() {
         return 0.0;
     }
-    vals.sort_by(|a, b| a.total_cmp(b));
+    crate::parx::sort_stable(&mut vals[..], |a, b| a.total_cmp(b));
     vals[vals.len() / 2]
 }
 
@@ -52,7 +52,8 @@ const DIMS: [(i32, i32); 8] = [(-2, -2), (0, -2), (2, -2), (-2, 0), (2, 0), (-2,
 /// in one corner of the frame cannot follow a gradient.
 fn find_dimmest_in(data: &[f32], w: usize, h: usize, cx: i32, cy: i32, patch: i32, bounds: (i32, i32, i32, i32)) -> (f32, f32) {
     let (min_x, min_y, max_x, max_y) = bounds;
-    let (mut cur_x, mut cur_y) = (cx.clamp(min_x, max_x), cy.clamp(min_y, max_y));
+    // A frame smaller than the patch leaves empty bounds: the start point is kept inside the frame.
+    let (mut cur_x, mut cur_y) = (cx.max(min_x).min(max_x.max(min_x)), cy.max(min_y).min(max_y.max(min_y)));
     let mut cur_val = median_box(data, w, h, cur_x, cur_y, patch);
     for _ in 0..20 {
         let (mut best_x, mut best_y, mut best_val, mut found) = (cur_x, cur_y, cur_val, false);
@@ -155,22 +156,25 @@ fn fit_rbf(samples: &[(f32, f32, f32)], smooth: f32) -> RbfModel {
         return RbfModel::default();
     }
     let mut a = vec![0.0_f64; n * n];
-    let b: Vec<f64> = used.iter().map(|s| f64::from(s.2)).collect();
-    for i in 0..n {
+    let b: Vec<f64> = crate::parx::map_collect(&used[..], |s| f64::from(s.2));
+    crate::parx::chunks_mut_enum(&mut (a)[..], n, |i, row_out| {
+        if i >= n {
+            return;
+        }
         for j in 0..n {
             let (dx, dy) = (used[i].0 - used[j].0, used[i].1 - used[j].1);
             let mut v = f64::from(rbf_kernel(dx * dx + dy * dy));
             if i == j {
                 v += f64::from(smooth);
             }
-            a[i * n + j] = v;
+            row_out[j] = v;
         }
-    }
+    });
     let mut w = Vec::new();
     if !solve_linear(n, &mut a, &mut w, &b) {
         return RbfModel::default();
     }
-    RbfModel { centres: used.iter().map(|s| (s.0, s.1)).collect(), weights: w.iter().map(|v| *v as f32).collect() }
+    RbfModel { centres: crate::parx::map_collect(&used[..], |s| (s.0, s.1)), weights: crate::parx::map_collect(&w[..], |v| *v as f32) }
 }
 
 /// TStar `AbeMath::evalRbf`.
@@ -305,7 +309,7 @@ fn fit_polynomial(samples: &[(f32, f32, f32)], degree: i32, dw: usize, dh: usize
     if !solve_linear(terms, &mut ata, &mut coeffs, &atb) {
         return None;
     }
-    Some(coeffs.iter().map(|v| *v as f32).collect())
+    Some(crate::parx::map_collect(&coeffs[..], |v| *v as f32))
 }
 
 /// TStar `AbeMath::evalPolynomial`: the sum of the terms, in single precision.
@@ -381,13 +385,13 @@ pub fn abe_with(data: &mut [f32], w: usize, h: usize, channels: usize, opts: &Ab
         }
     }
     let mut grey = vec![0.0_f32; dw * dh];
-    for i in 0..dw * dh {
+    crate::parx::each_mut_enum(&mut grey[..dw * dh], |i, grey_at| {
         let mut s = 0.0_f32;
         for c in 0..channels {
             s += small[i * channels + c];
         }
-        grey[i] = s / channels as f32;
-    }
+        (*grey_at) = s / channels as f32;
+    });
     let mut points = generate_samples(&grey, dw, dh, samples, patch, degree, &allowed);
     if points.is_empty() {
         points = uniform_grid(dw, dh, samples);
@@ -400,9 +404,9 @@ pub fn abe_with(data: &mut [f32], w: usize, h: usize, channels: usize, opts: &Ab
     let mut total_bg = vec![0.0_f32; w * h * channels];
     let mut bg_mins = vec![f32::MAX; channels];
     for c in 0..channels {
-        let ch: Vec<f32> = (0..dw * dh).map(|i| small[i * channels + c]).collect();
+        let ch: Vec<f32> = crate::parx::collect_range(dw * dh, |i| small[i * channels + c]);
         let mut samples_z: Vec<(f32, f32, f32)> =
-            points.iter().map(|p| (p.0, p.1, median_box(&ch, dw, dh, p.0 as i32, p.1 as i32, patch))).collect();
+            crate::parx::map_collect(&points[..], |p| (p.0, p.1, median_box(&ch, dw, dh, p.0 as i32, p.1 as i32, patch)));
         // A singular system is degraded one degree at a time rather than replaced by a constant:
         // a constant background subtracts to nothing and would silently leave the gradient in.
         let coeffs = (1..=degree.max(0)).rev().find_map(|d| fit_polynomial(&samples_z, d, dw, dh)).unwrap_or_default();
@@ -414,7 +418,7 @@ pub fn abe_with(data: &mut [f32], w: usize, h: usize, channels: usize, opts: &Ab
         }
         let model = if rbf { fit_rbf(&samples_z, smooth) } else { RbfModel::default() };
         let mut small_bg = vec![0.0_f32; dw * dh];
-        for (i, v) in small_bg.iter_mut().enumerate() {
+        crate::parx::each_mut_enum(&mut (small_bg)[..], |i, v| {
             let (ix, iy) = ((i % dw) as f32, (i / dw) as f32);
             if degree > 0 {
                 *v += eval_polynomial(ix / nx_den, iy / ny_den, &coeffs, degree);
@@ -422,7 +426,7 @@ pub fn abe_with(data: &mut [f32], w: usize, h: usize, channels: usize, opts: &Ab
             if rbf {
                 *v += eval_rbf(ix, iy, &model);
             }
-        }
+        });
         let mut ch_min = f32::MAX;
         for y in 0..h {
             let sy = y as f32 / ds as f32;
@@ -450,11 +454,11 @@ pub fn abe_with(data: &mut [f32], w: usize, h: usize, channels: usize, opts: &Ab
         return true;
     }
     let target_floor = bg_mins.iter().copied().fold(f32::MAX, f32::min);
-    for (i, v) in data.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (data)[..], |i, v| {
         let c = i % channels;
         let shift = if normalize { target_floor } else { bg_mins[c] };
         *v = (*v - total_bg[i] + shift).clamp(0.0, 1.0);
-    }
+    });
     true
 }
 

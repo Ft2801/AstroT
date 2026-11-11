@@ -32,6 +32,7 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod auto;
+use astrot_par as parx;
 
 use astrot_gsl::Matrix;
 use astrot_stats::imstats::quickmedian_f64;
@@ -125,18 +126,21 @@ pub fn luminance(p: &Planes, w: usize, h: usize) -> Vec<f32> {
         }
     };
     let rgb = p.channels() > 1;
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         let in_row = (h - y - 1) * w;
         for x in 0..w {
             let i = in_row + x;
-            out[y * w + x] = if rgb {
+            row_out[x] = if rgb {
                 let (r, g, b) = (px(0, i), px(1, i), px(2, i));
                 0.3333f32 * r + 0.3333f32 * g + 0.3333f32 * b
             } else {
                 px(0, i)
             };
         }
-    }
+    });
     out
 }
 
@@ -289,9 +293,9 @@ pub fn samples_at_positions(p: &Planes, w: usize, h: usize, positions: &[(i32, i
 pub fn update_median_samples(samples: &mut [Sample], p: &Planes, w: usize, h: usize) {
     for c in 0..p.channels().min(3) {
         let data = channel_image(p, w, h, c, None);
-        for s in samples.iter_mut() {
+        crate::parx::each_mut(&mut (samples)[..], |s| {
             s.median[c] = get_sample_median(&data, s.x, s.y, w, h);
-        }
+        });
     }
 }
 
@@ -411,11 +415,14 @@ pub fn polynomial_background(samples: &[Sample], c: usize, w: usize, h: usize, d
     }
     let coef = astrot_gsl::multifit::wlinear(&j, &wv, &yv).map_err(|e| format!("GSL multifit error: {e}"))?;
     let mut bg = vec![0f64; w * h];
-    for i in 0..h {
-        for jx in 0..w {
-            bg[jx + i * w] = poly(&coef, degree, jx as f64, i as f64);
+    crate::parx::chunks_mut_enum(&mut (bg)[..], w, |i, row_out| {
+        if i >= h {
+            return;
         }
-    }
+        for jx in 0..w {
+            row_out[jx] = poly(&coef, degree, jx as f64, i as f64);
+        }
+    });
     Ok(bg)
 }
 
@@ -432,7 +439,7 @@ pub fn rbf_background(samples: &[Sample], c: usize, w: usize, h: usize, smoothin
     let x_scaling = hs as f64 / h as f64;
     let y_scaling = ws as f64 / w as f64;
     let list: Vec<[f64; 3]> =
-        samples.iter().map(|s| [(f64::from(s.x) * x_scaling).round(), (f64::from(s.y) * y_scaling).round(), s.median[c]]).collect();
+        crate::parx::map_collect(samples, |s| [(f64::from(s.x) * x_scaling).round(), (f64::from(s.y) * y_scaling).round(), s.median[c]]);
     // A thin plate spline carries an affine part beside the kernels, with the three orthogonal
     // conditions that keep the weights off the plane: without it the surface can only bend, so a
     // gradient is not in its span and a small sample set is extrapolated into wild values.
@@ -469,7 +476,7 @@ pub fn rbf_background(samples: &[Sample], c: usize, w: usize, h: usize, smoothin
     }
     let lu = astrot_gsl::lu::decomp(kmat);
     let coef = astrot_gsl::lu::solve(&lu, &f).map_err(|e| format!("Error in RBF algorithm: {e}"))?;
-    let ixy: Vec<(i32, i32)> = list.iter().map(|l| (l[0] as i32, l[1] as i32)).collect();
+    let ixy: Vec<(i32, i32)> = crate::parx::map_collect(&list[..], |l| (l[0] as i32, l[1] as i32));
     let mut scaled = vec![0f64; ws * hs];
     {
         use rayon::prelude::*;
@@ -502,10 +509,10 @@ pub fn rbf_background(samples: &[Sample], c: usize, w: usize, h: usize, smoothin
 
 /// `remove_gradient` with `BACKGROUND_CORRECTION_SUBTRACT`.
 pub fn subtract(img: &mut [f64], bg: &[f64], mean: f64) {
-    for (v, &b) in img.iter_mut().zip(bg) {
+    crate::parx::each_mut_zip(&mut (img)[..], bg, |v, &b| {
         *v -= b;
         *v += mean;
-    }
+    });
 }
 
 /// Name of channel `c` in the log (`channel_number_to_name`, or `monochrome`).

@@ -679,18 +679,124 @@ fn exec_set32(e: &mut Engine, _: &Value) -> Result<Outcome> {
 }
 
 fn parse_requires(args: &[String]) -> Result<Value> {
-    let v = args.first().ok_or_else(|| Error::param("version", "usage: requires min_version [max_version]"))?;
-    let ok = v.split('.').all(|p| p.chars().all(|c| c.is_ascii_digit() || c.is_ascii_alphabetic() || c == '-'));
-    if !ok {
-        return Err(Error::param("version", format!("invalid version `{v}`")));
+    match args {
+        [v] => Ok(json!({ "version": v })),
+        [v, max] => Ok(json!({ "version": v, "max_version": max })),
+        _ => Err(Error::param("version", "usage: requires min_version [max_version]")),
     }
-    Ok(json!({ "version": v }))
 }
 
-fn exec_requires(_: &mut Engine, _: &Value) -> Result<Outcome> {
-    // AstroT implements the engine 1.2/1.4 script language subset it registers; the
-    // version gate is accepted so upstream scripts run unchanged.
-    Ok(Outcome::default())
+/// The script language version the engine runs: the scripts written for it name it in `requires`.
+pub(crate) const SCRIPT_VERSION: &str = "1.4.4";
+
+/// A version `x.y.z[-type#]` as `get_version_number_from_string` reads it: the text from its
+/// first digit, split on `.` and `-`; the fourth field is a patch number, or a beta / RC number
+/// when it starts with `beta` / `rc`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct ScriptVersion {
+    major: u64,
+    minor: u64,
+    micro: u64,
+    patch: u64,
+    rc: bool,
+    beta: bool,
+}
+
+fn leading_number(s: &str) -> u64 {
+    let digits: String = s.trim_start().chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().unwrap_or(0)
+}
+
+pub(crate) fn script_version(input: &str) -> ScriptVersion {
+    let mut v = ScriptVersion::default();
+    let Some(start) = input.find(|c: char| c.is_ascii_digit()) else { return v };
+    let fields: Vec<&str> = input[start..].split(['.', '-']).collect();
+    v.major = leading_number(fields[0]);
+    let Some(minor) = fields.get(1) else { return v };
+    v.minor = leading_number(minor);
+    let Some(micro) = fields.get(2) else { return v };
+    v.micro = leading_number(micro);
+    if let Some(tag) = fields.get(3) {
+        v.beta = tag.starts_with("beta");
+        v.rc = !v.beta && tag.starts_with("rc");
+        let digits: String = tag.chars().filter(char::is_ascii_digit).collect();
+        v.patch = digits.parse().unwrap_or(0);
+    }
+    v
+}
+
+/// `compare_version`: beta < rc < stable < stable with a patch, numbers first.
+pub(crate) fn compare_versions(a: ScriptVersion, b: ScriptVersion) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let numbers = (a.major, a.minor, a.micro).cmp(&(b.major, b.minor, b.micro));
+    if numbers != Ordering::Equal {
+        return numbers;
+    }
+    let rank = |v: ScriptVersion| {
+        if v.beta {
+            0
+        } else if v.rc {
+            1
+        } else {
+            2
+        }
+    };
+    rank(a).cmp(&rank(b)).then(a.patch.cmp(&b.patch))
+}
+
+fn exec_requires(_: &mut Engine, v: &Value) -> Result<Outcome> {
+    let current = script_version(SCRIPT_VERSION);
+    let required = script_version(v.get("version").and_then(Value::as_str).unwrap_or_default());
+    if compare_versions(current, required) == std::cmp::Ordering::Less {
+        let tag = if required.beta {
+            "beta"
+        } else if required.rc {
+            "RC"
+        } else {
+            ""
+        };
+        return Err(Error::param(
+            "version",
+            format!(
+                "A newer version (>= {}.{}.{}-{tag}{}) is required in order to run this script: please update your installation.",
+                required.major, required.minor, required.micro, required.patch
+            ),
+        ));
+    }
+    if let Some(max) = v.get("max_version").and_then(Value::as_str)
+        && compare_versions(current, script_version(max)) != std::cmp::Ordering::Less
+    {
+        return Err(Error::param(
+            "version",
+            "This script has been marked as obsolete for this version, please check for an update to the script.",
+        ));
+    }
+    Ok(Outcome::msg("OK! This script is compatible with this version."))
+}
+
+#[cfg(test)]
+mod requires_tests {
+    use super::*;
+
+    #[test]
+    fn versions_order_as_the_reference() {
+        let v = script_version;
+        assert_eq!(compare_versions(v("1.4.0-beta1"), v("1.4.0-rc2")), std::cmp::Ordering::Less);
+        assert_eq!(compare_versions(v("1.4.0-rc2"), v("1.4.0")), std::cmp::Ordering::Less);
+        assert_eq!(compare_versions(v("1.4.0"), v("1.4.0-1")), std::cmp::Ordering::Less);
+        assert_eq!(compare_versions(v("1.4.4"), v("1.2.0")), std::cmp::Ordering::Greater);
+        assert_eq!(compare_versions(v("v1.2"), v("1.2.0")), std::cmp::Ordering::Equal);
+    }
+
+    #[test]
+    fn requires_rejects_newer_and_obsolete_scripts() {
+        let mut e = Engine::new();
+        assert!(exec_requires(&mut e, &json!({ "version": "1.2.0" })).is_ok());
+        let err = exec_requires(&mut e, &json!({ "version": "9.0.0" })).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(err.contains("A newer version (>= 9.0.0-0)"), "{err}");
+        assert!(exec_requires(&mut e, &json!({ "version": "1.2.0", "max_version": "1.3.0" })).is_err());
+        assert!(exec_requires(&mut e, &json!({ "version": "1.2.0", "max_version": "1.5.0" })).is_ok());
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

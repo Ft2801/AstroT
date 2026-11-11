@@ -36,11 +36,16 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    // The version is the one of the workspace (`[workspace.package] version` in Cargo.toml), the
+    // single place it is written: the title bar, the About window and the installers read it too.
+    let version = env!("CARGO_PKG_VERSION");
     let mut res = winresource::WindowsResource::new();
     res.set_icon(icon)
         .set("ProductName", "AstroT")
-        .set("FileDescription", "AstroT - Professional Astrophotography Processing Suite")
-        .set("CompanyName", "Fabio Tempera (Ft2801)")
+        .set("FileDescription", &format!("AstroT v{version}"))
+        .set("ProductVersion", version)
+        .set("FileVersion", version)
+        .set("CompanyName", "Fabio Tempera")
         .set("LegalCopyright", "Copyright (C) 2026 Fabio Tempera (Ft2801), GPL-3.0-or-later")
         .set("OriginalFilename", "astrot.exe");
     if let Err(err) = res.compile() {

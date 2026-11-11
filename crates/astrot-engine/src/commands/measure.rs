@@ -36,9 +36,14 @@ use crate::{Engine, Outcome, words};
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Band {
+    // The window shows the bands in capitals.
+    #[serde(alias = "L")]
     L,
+    #[serde(alias = "R")]
     R,
+    #[serde(alias = "G")]
     G,
+    #[serde(alias = "B")]
     B,
 }
 
@@ -191,7 +196,7 @@ fn read_catalog(path: &std::path::Path, wcs: Option<&astrot_core::wcs::Wcs>) -> 
             continue;
         }
         let fields: Vec<&str> = line.split([',', ';', '\t']).map(str::trim).collect();
-        let nums: Vec<Option<f64>> = fields.iter().map(|f| f.parse::<f64>().ok()).collect();
+        let nums: Vec<Option<f64>> = crate::parx::map_collect(&fields[..], |f| f.parse::<f64>().ok());
         if n == 0 && nums.iter().any(Option::is_none) {
             // A header: the sky coordinates are announced by the names of the columns.
             let lower = line.to_ascii_lowercase();
@@ -242,10 +247,10 @@ fn rect_stats(img: &Image, r: (usize, usize, usize, usize)) -> Option<Vec<f64>> 
         if v.is_empty() {
             return None;
         }
-        v.sort_by(f64::total_cmp);
+        crate::parx::sort_total64(&mut v[..]);
         let med = v[v.len() / 2];
-        let mut dev: Vec<f64> = v.iter().map(|x| (x - med).abs()).collect();
-        dev.sort_by(f64::total_cmp);
+        let mut dev: Vec<f64> = crate::parx::map_collect(&v[..], |x| (x - med).abs());
+        crate::parx::sort_total64(&mut dev[..]);
         out.push(med);
     }
     Some(out)
@@ -256,16 +261,16 @@ fn rect_stats(img: &Image, r: (usize, usize, usize, usize)) -> Option<Vec<f64>> 
 fn sky_stats(img: &Image, bg: Option<(usize, usize, usize, usize)>) -> Vec<(f64, f64)> {
     if let Some(r) = bg {
         if let Some(m) = rect_stats(img, r) {
-            return m.iter().map(|v| (*v, *v)).collect();
+            return crate::parx::map_collect(&m[..], |v| (*v, *v));
         }
     }
     (0..img.channels())
         .map(|c| {
-            let mut v: Vec<f64> = img.plane(c).map(|p| p.iter().map(|x| f64::from(*x)).collect()).unwrap_or_default();
+            let mut v: Vec<f64> = img.plane(c).map(|p| crate::parx::map_collect(p, |x| f64::from(*x))).unwrap_or_default();
             if v.is_empty() {
                 return (0.0, 0.0);
             }
-            v.sort_by(f64::total_cmp);
+            crate::parx::sort_total64(&mut v[..]);
             let med = v[v.len() / 2];
             let mean = v.iter().sum::<f64>() / v.len() as f64;
             (med, mean)
@@ -345,22 +350,22 @@ fn exec_magnitude_measure(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 }
             })
             .collect();
-        (catalog.iter().map(|c| phot::Source { x: c.x, y: c.y, a: c.a.unwrap_or(1.0), b: c.b.unwrap_or(1.0) }).collect(), mags)
+        (crate::parx::map_collect(&catalog[..], |c| phot::Source { x: c.x, y: c.y, a: c.a.unwrap_or(1.0), b: c.b.unwrap_or(1.0) }), mags)
     };
 
     if sources.is_empty() {
         return Err(Error::param("magnitude_measure", "No star to measure, aborting."));
     }
 
-    let xs: Vec<f64> = sources.iter().map(|s| s.x).collect();
-    let ys: Vec<f64> = sources.iter().map(|s| s.y).collect();
+    let xs: Vec<f64> = crate::parx::map_collect(&sources[..], |s| s.x);
+    let ys: Vec<f64> = crate::parx::map_collect(&sources[..], |s| s.y);
     let (r_ap, r_in, r_out) = phot::per_star_radii(&sources);
 
     // The zero point, when the catalogue gives the magnitudes.
     let has_mags = mags_rgb.iter().any(|m| m.iter().any(Option::is_some));
     let zp = if has_mags && mono {
         let plane = img.plane(0).unwrap_or(&[]);
-        let mags: Vec<Option<f64>> = mags_rgb.iter().map(|m| m[1]).collect();
+        let mags: Vec<Option<f64>> = crate::parx::map_collect(&mags_rgb[..], |m| m[1]);
         Some(phot::compute_zero_points_mono(&sources, &mags, plane, w, h, p.clip))
     } else if has_mags {
         let r = img.plane(0).unwrap_or(&[]);
@@ -386,7 +391,7 @@ fn exec_magnitude_measure(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
 
     // Per-star photometry.
-    let planes: Vec<&[f32]> = (0..img.channels()).map(|c| img.plane(c).unwrap_or(&[])).collect();
+    let planes: Vec<&[f32]> = crate::parx::collect_range(img.channels(), |c| img.plane(c).unwrap_or(&[]));
     let mut stars = Vec::new();
     if mono {
         let plane = planes.first().copied().unwrap_or(&[]);
@@ -493,7 +498,7 @@ fn exec_magnitude_measure(e: &mut Engine, v: &Value) -> Result<Outcome> {
             "zp_std": zp.as_ref().and_then(|z| z.std),
             "zp_sem": zp.as_ref().and_then(|z| z.sem),
             "crowding": phot::crowding_fraction(&xs, &ys, &r_out),
-            "fwhm": phot::estimate_fwhm(&sources.iter().map(|s| s.a).collect::<Vec<_>>(), p.clip),
+            "fwhm": phot::estimate_fwhm(&crate::parx::map_collect(&sources[..], |s| s.a), p.clip),
             "object": object,
             "table": table,
         })),

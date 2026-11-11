@@ -96,7 +96,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
             }
         }
     }
-    let residuals_arcsec: Vec<f64> = residuals_pix.iter().map(|m| m * p.scale).collect();
+    let residuals_arcsec: Vec<f64> = crate::parx::map_collect(&residuals_pix[..], |m| m * p.scale);
     let bins = histogram(&residuals_arcsec, p.bins);
     let mean = if residuals_arcsec.is_empty() { 0.0 } else { residuals_arcsec.iter().sum::<f64>() / residuals_arcsec.len() as f64 };
     let arrows: Vec<Value> = grid
@@ -119,7 +119,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
             "max_micron": max_pix * p.pixel,
             "stars": residuals_arcsec.len(),
             "residuals_arcsec": residuals_arcsec,
-            "histogram": bins.iter().map(|b| json!({ "left": b.left, "right": b.right, "count": b.count })).collect::<Vec<Value>>(),
+            "histogram": crate::parx::map_collect(&bins[..], |b| json!({ "left": b.left, "right": b.right, "count": b.count })),
             "star_samples": samples,
         })),
     })

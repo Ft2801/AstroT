@@ -154,7 +154,7 @@ fn read_local(path: &std::path::Path) -> Result<Vec<Star>> {
         }
         let fields: Vec<&str> = line.split(',').map(str::trim).collect();
         let Some(cols) = header.as_ref() else {
-            header = Some(fields.iter().map(|f| f.trim_start_matches('\u{feff}').to_ascii_lowercase()).collect());
+            header = Some(crate::parx::map_collect(&fields[..], |f| f.trim_start_matches('\u{feff}').to_ascii_lowercase()));
             continue;
         };
         if fields.len() != cols.len() {

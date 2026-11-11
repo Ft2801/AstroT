@@ -106,9 +106,9 @@ fn bit_reversed(v: usize, bits: usize) -> usize {
 fn permutation(n0: usize, factors: &[usize]) -> Vec<usize> {
     let mut itab = vec![0usize; n0];
     if n0 <= 5 {
-        for (i, t) in itab.iter_mut().enumerate() {
+        crate::parx::each_mut_enum(&mut (itab)[..], |i, t| {
             *t = i;
-        }
+        });
         if n0 == 4 {
             itab[1] = 2;
             itab[2] = 1;
@@ -691,15 +691,15 @@ pub fn dft_real_2d(src: &[f32], w: usize, h: usize, dst: &mut [f32], row: &Plan,
         }
     };
     if even {
-        for (y, v) in b0.iter_mut().enumerate() {
+        crate::parx::each_mut_enum(&mut (b0)[..], |y, v| {
             *v = C { re: dst[y * w + w - 1], im: 0.0 };
-        }
+        });
         dft(&sub, &b0, &mut d0);
         pack(&d0, w - 1, dst);
     }
-    for (y, v) in b0.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (b0)[..], |y, v| {
         *v = C { re: dst[y * w], im: 0.0 };
-    }
+    });
     dft(&sub, &b0, &mut d0);
     pack(&d0, 0, dst);
     let mut x = 1;
@@ -737,15 +737,21 @@ pub fn idft_ccs_2d(data: &mut [f32], w: usize, h: usize, row: &Plan, col: &Plan)
     if even {
         expand(w - 1, &mut b, data);
         dft(&sub, &b, &mut d);
-        for y in 0..h {
-            data[y * w + w - 1] = d[y].re;
-        }
+        crate::parx::chunks_mut_enum(&mut (data)[..], w, |y, row_out| {
+            if y >= h {
+                return;
+            }
+            row_out[w - 1] = d[y].re;
+        });
     }
     expand(0, &mut b, data);
     dft(&sub, &b, &mut d);
-    for y in 0..h {
-        data[y * w] = d[y].re;
-    }
+    crate::parx::chunks_mut_enum(&mut (data)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
+        row_out[0] = d[y].re;
+    });
     let mut x = 1;
     while x + 1 < w {
         for y in 0..h {
@@ -767,7 +773,7 @@ pub fn idft_ccs_2d(data: &mut [f32], w: usize, h: usize, row: &Plan, col: &Plan)
 pub fn hanning_window(w: usize, h: usize) -> Vec<f32> {
     let coeff0 = 2.0 * std::f64::consts::PI / (w - 1) as f64;
     let coeff1 = 2.0 * std::f64::consts::PI / (h - 1) as f64;
-    let wc: Vec<f64> = (0..w).map(|c| 0.5 * (1.0 - libm::cos(coeff0 * c as f64))).collect();
+    let wc: Vec<f64> = crate::parx::collect_range(w, |c| 0.5 * (1.0 - libm::cos(coeff0 * c as f64)));
     let mut out = Vec::with_capacity(w * h);
     for i in 0..h {
         let wr = 0.5 * (1.0 - libm::cos(coeff1 * i as f64));
@@ -892,7 +898,7 @@ pub fn match_template_ccoeff_normed(img: &[f32], w: usize, h: usize, tpl: &[f32]
         out
     };
     let tmean = tpl.iter().map(|v| f64::from(*v)).sum::<f64>() / tpl.len() as f64;
-    let zero: Vec<f32> = tpl.iter().map(|v| (f64::from(*v) - tmean) as f32).collect();
+    let zero: Vec<f32> = crate::parx::map_collect(tpl, |v| (f64::from(*v) - tmean) as f32);
     let tnorm: f64 = tpl.iter().map(|v| (f64::from(*v) - tmean).powi(2)).sum();
     let (row, col) = (Plan::new(n), Plan::new(m));
     let (mut fa, mut fb) = (vec![0f32; m * n], vec![0f32; m * n]);
@@ -923,7 +929,10 @@ pub fn match_template_ccoeff_normed(img: &[f32], w: usize, h: usize, tpl: &[f32]
     }
     let area = (tw * th) as f64;
     let mut out = vec![0f32; rw * rh];
-    for y in 0..rh {
+    crate::parx::chunks_mut_enum(&mut (out)[..], rw, |y, row_out| {
+        if y >= rh {
+            return;
+        }
         for x in 0..rw {
             let box_of =
                 |t: &[f64]| t[(y + th) * (w + 1) + x + tw] - t[y * (w + 1) + x + tw] - t[(y + th) * (w + 1) + x] + t[y * (w + 1) + x];
@@ -931,7 +940,7 @@ pub fn match_template_ccoeff_normed(img: &[f32], w: usize, h: usize, tpl: &[f32]
             let var = (box_of(&sq) - s * s / area).max(0.0);
             let denom = (var * tnorm).sqrt();
             let num = f64::from(c[y * n + x]) * scale;
-            out[y * rw + x] = if num.abs() < denom {
+            row_out[x] = if num.abs() < denom {
                 (num / denom) as f32
             } else if num.abs() < denom * 1.125 {
                 if num > 0.0 { 1.0 } else { -1.0 }
@@ -939,7 +948,7 @@ pub fn match_template_ccoeff_normed(img: &[f32], w: usize, h: usize, tpl: &[f32]
                 0.0
             };
         }
-    }
+    });
     (out, rw, rh)
 }
 

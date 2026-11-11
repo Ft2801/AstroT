@@ -524,16 +524,19 @@ fn covariance_matrix(patches: &[f32], cov: &mut [f32], nb: usize, patch_n: usize
 fn product_matrix(out: &mut [f32], a: &[f32], b: &[f32], n: usize, m: usize, l: usize) {
     let mut q0 = vec![0.0f32; m];
     for i in 0..l {
-        for k in 0..m {
-            q0[k] = b[i + k * l];
-        }
-        for j in 0..n {
+        crate::parx::each_mut_enum(&mut q0[..m], |k, q0_at| {
+            (*q0_at) = b[i + k * l];
+        });
+        crate::parx::chunks_mut_enum(&mut (out)[..], l, |j, row_out| {
+            if j >= n {
+                return;
+            }
             let mut z = 0.0f32;
             for k in 0..m {
                 z += a[j * m + k] * q0[k];
             }
-            out[i + j * l] = z;
-        }
+            row_out[i] = z;
+        });
     }
 }
 
@@ -877,9 +880,9 @@ fn compute_bayes_estimate_step2(
     }
     if inverse_matrix(&mut mat.cov_mat, spc) {
         product_matrix(basic, &mat.cov_mat, noisy, spc, spc, n_sim);
-        for k in 0..spc * n_sim {
-            basic[k] = noisy[k] - diag_val * basic[k];
-        }
+        crate::parx::each_mut_enum(&mut basic[..spc * n_sim], |k, basic_at| {
+            (*basic_at) = noisy[k] - diag_val * (*basic_at);
+        });
     } else {
         *inverse_failed += 1;
     }
@@ -1130,16 +1133,16 @@ pub fn run_nl_bayes(
 pub fn generalized_anscombe_array(x: &mut [f32], mu: f32, sigma: f32, gain: f32) {
     let addterm = gain.powi(2) * 0.375 + sigma * sigma - gain * mu;
     let factor = 2.0 / gain;
-    for v in x.iter_mut() {
+    crate::parx::each_mut(&mut (x)[..], |v| {
         let y = gain * *v + addterm;
         *v = factor * y.max(0.0).sqrt();
-    }
+    });
 }
 
 /// `inverse_generalized_anscombe_array`: closed-form exact unbiased inverse
 /// (Makitalo & Foi 2012) on the full array.
 pub fn inverse_generalized_anscombe_array(x: &mut [f32], mu: f32, sigma: f32, gain: f32) {
-    for v in x.iter_mut() {
+    crate::parx::each_mut(&mut (x)[..], |v| {
         let test = v.max(1.0);
         let mut inv = 0.25 * test.powi(2) + 0.25 * 1.5f32.sqrt() * test.powi(-1) - 1.375 * test.powi(-2)
             + 0.625 * 1.5f32.sqrt() * test.powi(-3)
@@ -1152,7 +1155,7 @@ pub fn inverse_generalized_anscombe_array(x: &mut [f32], mu: f32, sigma: f32, ga
             inv = 0.0;
         }
         *v = inv;
-    }
+    });
 }
 
 /// Values returned in the reference logging path: measured sigmas before/after.
@@ -1208,8 +1211,8 @@ pub fn do_nlbayes(
         sos = 1;
     }
     // Sanitized [0,1]
-    let bgr_f: Vec<f32> = data.iter().map(|&v| v.clamp(0.0, 1.0)).collect();
-    let planes: Vec<&[f32]> = (0..size.channels).map(|c| &bgr_f[c * size.wh()..(c + 1) * size.wh()]).collect();
+    let bgr_f: Vec<f32> = crate::parx::map_collect(data, |&v| v.clamp(0.0, 1.0));
+    let planes: Vec<&[f32]> = crate::parx::collect_range(size.channels, |c| &bgr_f[c * size.wh()..(c + 1) * size.wh()]);
     let last_sigma = sos_update_noise(&planes, size.width, size.height, &noise_of_channel) as f32;
     let sigma_in = last_sigma;
     let bgr_orig = bgr_f.clone();
@@ -1223,10 +1226,10 @@ pub fn do_nlbayes(
     let mut done = 0usize;
     let mut iter = 0usize;
     while iter < sos {
-        for i in 0..np {
-            bgr_v[i] = rho * bgr_out[i] + (1.0 - rho) * bgr_orig[i];
-        }
-        let pv: Vec<&[f32]> = (0..size.channels).map(|c| &bgr_v[c * size.wh()..(c + 1) * size.wh()]).collect();
+        crate::parx::each_mut_enum(&mut bgr_v[..np], |i, bgr_v_at| {
+            (*bgr_v_at) = rho * bgr_out[i] + (1.0 - rho) * bgr_orig[i];
+        });
+        let pv: Vec<&[f32]> = crate::parx::collect_range(size.channels, |c| &bgr_v[c * size.wh()..(c + 1) * size.wh()]);
         let mut sigma = sos_update_noise(&pv, size.width, size.height, &noise_of_channel) as f32;
         if sigma > last_sigma * 1.01 {
             sos_converged = false;
@@ -1234,41 +1237,41 @@ pub fn do_nlbayes(
             break;
         }
         if do_anscombe && iter == 0 {
-            for v in bgr_v.iter_mut() {
+            crate::parx::each_mut(&mut (bgr_v)[..], |v| {
                 *v *= 65536.0;
-            }
+            });
             generalized_anscombe_array(&mut bgr_v, 0.0, 0.0, 1.0);
             let norm = 65536.0f32 * 2.0 * (11.0f32 / 8.0).sqrt();
-            for v in bgr_v.iter_mut() {
+            crate::parx::each_mut(&mut (bgr_v)[..], |v| {
                 *v /= norm;
-            }
-            let pv2: Vec<&[f32]> = (0..size.channels).map(|c| &bgr_v[c * size.wh()..(c + 1) * size.wh()]).collect();
+            });
+            let pv2: Vec<&[f32]> = crate::parx::collect_range(size.channels, |c| &bgr_v[c * size.wh()..(c + 1) * size.wh()]);
             sigma = sos_update_noise(&pv2, size.width, size.height, &noise_of_channel) as f32;
         }
         let (_basic, final_) = run_nl_bayes(&bgr_v, size, true, true, sigma, threads)?;
         bgr_out = final_;
         if do_anscombe && iter == 0 {
             let norm = 65536.0f32 * 2.0 * (11.0f32 / 8.0).sqrt();
-            for v in bgr_out.iter_mut() {
+            crate::parx::each_mut(&mut (bgr_out)[..], |v| {
                 *v *= norm;
-            }
+            });
             inverse_generalized_anscombe_array(&mut bgr_out, 0.0, 0.0, 1.0);
-            for v in bgr_out.iter_mut() {
+            crate::parx::each_mut(&mut (bgr_out)[..], |v| {
                 *v /= 65536.0;
-            }
+            });
         }
         done = iter + 1;
         if iter + 1 < sos {
-            for i in 0..np {
-                bgr_out[i] *= 1.0 / (1.0 - rho);
-                bgr_out[i] -= bgr_v[i] * (rho / (1.0 - rho));
-            }
+            crate::parx::each_mut_enum(&mut bgr_out[..np], |i, bgr_out_at| {
+                (*bgr_out_at) *= 1.0 / (1.0 - rho);
+                (*bgr_out_at) -= bgr_v[i] * (rho / (1.0 - rho));
+            });
         }
         iter += 1;
     }
-    for v in bgr_out.iter_mut() {
+    crate::parx::each_mut(&mut (bgr_out)[..], |v| {
         *v = v.clamp(0.0, 1.0);
-    }
+    });
     // DA3D final stage: the noisy image is the input, the NL-Bayes output the guide, and the
     // sigma is the one measured before the denoising started (`lastfSigma` of the reference is
     // never updated inside the SOS loop).
@@ -1281,12 +1284,12 @@ pub fn do_nlbayes(
         da3d_monochrome = report.monochrome_input;
         da3d_patches = report.patches;
     }
-    let pfinal: Vec<&[f32]> = (0..size.channels).map(|c| &bgr_out[c * size.wh()..(c + 1) * size.wh()]).collect();
+    let pfinal: Vec<&[f32]> = crate::parx::collect_range(size.channels, |c| &bgr_out[c * size.wh()..(c + 1) * size.wh()]);
     let sigma_out = sos_update_noise(&pfinal, size.width, size.height, &noise_of_channel) as f32;
     let mut out = vec![0.0f32; np];
-    for i in 0..np {
-        out[i] = (1.0 - modulation) * data[i] + modulation * bgr_out[i];
-    }
+    crate::parx::each_mut_enum(&mut out[..np], |i, out_at| {
+        (*out_at) = (1.0 - modulation) * data[i] + modulation * bgr_out[i];
+    });
     Some((out, NlbReport { sigma_in, sigma_out, sos_converged, sos_iterations_done: done, da3d_monochrome, da3d_patches }))
 }
 

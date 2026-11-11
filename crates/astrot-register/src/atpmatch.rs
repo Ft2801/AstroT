@@ -265,7 +265,7 @@ fn calc_trans_higher(nbright: usize, a: &[SStar], b: &[SStar], wa: &[i32], wb: &
         }
     }
     let matrix = || -> Vec<Vec<f64>> {
-        terms.iter().map(|&(ra, rb)| terms.iter().map(|&(ca, cb)| sums[(ra + ca) * side + rb + cb]).collect()).collect()
+        crate::parx::map_collect(&terms[..], |&(ra, rb)| terms.iter().map(|&(ca, cb)| sums[(ra + ca) * side + rb + cb]).collect())
     };
     let mut m = matrix();
     if !gauss_any(&mut m, &mut xp, order) {
@@ -363,10 +363,10 @@ fn set_triangle(a: &[SStar], s1: usize, s2: usize, s3: usize, d: &[f64], n: usiz
 /// `nbright` stars.
 fn stars_to_triangles(a: &mut [SStar], nbright: usize) -> Vec<Triangle> {
     let nbright = nbright.min(a.len());
-    a.sort_by(|p, q| cmp_f64(p.mag, q.mag));
-    for (i, s) in a.iter_mut().enumerate() {
+    crate::parx::sort_stable(&mut a[..], |p, q| cmp_f64(p.mag, q.mag));
+    crate::parx::each_mut_enum(&mut (a)[..], |i, s| {
         s.index = i as i32;
-    }
+    });
     let d = calc_distances(a, nbright);
     let mut t = Vec::with_capacity(nbright * nbright.saturating_sub(1) * nbright.saturating_sub(2) / 6);
     for i in 0..nbright.saturating_sub(2) {
@@ -382,7 +382,7 @@ fn stars_to_triangles(a: &mut [SStar], nbright: usize) -> Vec<Triangle> {
 /// `prune_triangle_array`: sort by `ba` and keep the triangles before the last one with
 /// `ba <= AT_MATCH_RATIO` (the engine keeps `i`, not `i + 1`, triangles). Returns the new count.
 fn prune_triangle_array(t: &mut [Triangle]) -> i64 {
-    t.sort_by(|p, q| cmp_f64(p.ba, q.ba));
+    crate::parx::sort_stable(&mut t[..], |p, q| cmp_f64(p.ba, q.ba));
     let mut i = t.len() as i64 - 1;
     while i >= 0 {
         if t[i as usize].ba <= AT_MATCH_RATIO {
@@ -638,7 +638,7 @@ fn iter_trans(
     let mut iters = 0;
     while iters < AT_MATCH_MAXITER {
         let mut nb = 0;
-        let a_prime: Vec<(f64, f64)> = (0..nr).map(|i| trans_coords(&a[wa[i] as usize], trans)).collect();
+        let a_prime: Vec<(f64, f64)> = crate::parx::collect_range(nr, |i| trans_coords(&a[wa[i] as usize], trans));
         let mut dist2: Vec<f64> = (0..nr)
             .map(|i| {
                 let sb = &b[wb[i] as usize];
@@ -648,7 +648,7 @@ fn iter_trans(
             })
             .collect();
         dist2_sorted = dist2.clone();
-        dist2_sorted.sort_by(|p, q| cmp_f64(*p, *q));
+        crate::parx::sort_stable(&mut dist2_sorted[..], |p, q| cmp_f64(*p, *q));
         let mut i = 0usize;
         while i < nr {
             if dist2[i] > max_dist2 {
@@ -759,11 +759,11 @@ fn at_recalc_trans(list_a: &[SStar], list_b: &[SStar], trans: &mut Trans) -> boo
 
 /// `atApplyTrans`.
 fn at_apply_trans(list: &mut [SStar], t: &Trans) {
-    for s in list.iter_mut() {
+    crate::parx::each_mut(&mut (list)[..], |s| {
         let (x, y) = trans_coords(s, t);
         s.x = x;
         s.y = y;
-    }
+    });
 }
 
 /// `double_sort_by_match_id`: sorts `a` by `match_id` and reorders `b` alike.
@@ -773,7 +773,7 @@ fn double_sort_by_match_id(a: &mut [SStar], b: &mut [SStar]) {
         b[i].index = i as i32;
     }
     a.sort_by_key(|p| p.match_id);
-    let tmp: Vec<SStar> = a.iter().map(|s| b[s.index as usize]).collect();
+    let tmp: Vec<SStar> = crate::parx::map_collect(&a[..], |s| b[s.index as usize]);
     b.copy_from_slice(&tmp);
 }
 
@@ -809,19 +809,19 @@ fn remove_repeated_elements(a: &mut Vec<SStar>, b: &mut Vec<SStar>) {
 fn at_match_lists(list_a: &[SStar], list_b: &[SStar], radius: f64) -> (Vec<SStar>, Vec<SStar>) {
     let mut a = list_to_array(list_a);
     let mut b = list_to_array(list_b);
-    for (s, l) in a.iter_mut().zip(list_a) {
+    crate::parx::each_mut_zip(&mut (a)[..], list_a, |s, l| {
         s.id = l.id;
-    }
-    for (s, l) in b.iter_mut().zip(list_b) {
+    });
+    crate::parx::each_mut_zip(&mut (b)[..], list_b, |s, l| {
         s.id = l.id;
-    }
+    });
     let mut j = Vec::new();
     let mut k = Vec::new();
     if a.is_empty() || b.is_empty() {
         return (j, k);
     }
-    a.sort_by(|p, q| cmp_f64(p.x, q.x));
-    b.sort_by(|p, q| cmp_f64(p.x, q.x));
+    crate::parx::sort_stable(&mut a[..], |p, q| cmp_f64(p.x, q.x));
+    crate::parx::sort_stable(&mut b[..], |p, q| cmp_f64(p.x, q.x));
     let limit = radius * radius;
     for sa in &a {
         let (ax, ay) = (sa.x, sa.y);

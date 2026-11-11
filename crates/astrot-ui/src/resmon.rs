@@ -38,6 +38,10 @@ pub struct ResourceMonitor {
     /// The load of the processor where `/proc/stat` does not exist (Windows, macOS).
     #[cfg(not(target_os = "linux"))]
     meter: astrot_core::host::CpuMeter,
+    /// The load of the graphics card, read on a thread of its own.
+    gpu: crate::gpu::GpuMeter,
+    /// The headless sessions (the tests) leave the card alone: no reading process is started.
+    pub gpu_off: bool,
     pub text: String,
 }
 
@@ -50,7 +54,8 @@ impl ResourceMonitor {
         }
         self.last_tick = now;
         let (cpu, ram) = self.read();
-        self.text = label(cpu, None, ram);
+        let gpu = if self.gpu_off { None } else { self.gpu.sample() };
+        self.text = label(cpu, gpu, ram);
         &self.text
     }
 }

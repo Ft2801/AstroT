@@ -166,14 +166,14 @@ pub fn disto_correct_stars(stars: &mut [(f64, f64)], disto: &DistoData) {
     if disto.dtype == DistoType::None {
         return;
     }
-    for s in stars.iter_mut() {
+    crate::parx::each_mut(&mut (stars)[..], |s| {
         let u = s.0 - disto.xref;
         let v = disto.yref - s.1; // OpenCV y-down, WCS y-up
         let x = u + eval_sip(&disto.a, u, v, disto.order);
         let y = v + eval_sip(&disto.b, u, v, disto.order);
         s.0 = x + disto.xref;
         s.1 = disto.yref - y;
-    }
+    });
 }
 
 /// `map_undistortion_D2S`: distort the incoming map destination to source (for interpolation).

@@ -218,7 +218,7 @@ fn get_median_gsl(z: &Matrix, x: i64, y: i64, radius: i64) -> f64 {
 /// star.
 fn prepare_init_matrix(z: &Matrix, bg: f64, from_peaker: bool) -> Vec<f64> {
     if from_peaker {
-        return z.data.iter().map(|v| v - bg).collect();
+        return crate::parx::map_collect(&z.data[..], |v| v - bg);
     }
     let (rows, cols) = (z.rows as i64, z.cols as i64);
     let mut out = Vec::with_capacity(z.data.len());
@@ -491,7 +491,7 @@ pub fn global_minimisation(
 ) -> (Option<PsfStar>, PsfError) {
     let (nrows, ncols) = (z.rows, z.cols);
     let p = if profile == Profile::Gaussian { 7 } else { 8 };
-    let mask: Vec<bool> = z.data.iter().map(|&v| v < sat).collect();
+    let mask: Vec<bool> = crate::parx::map_collect(&z.data[..], |&v| v < sat);
     let n = mask.iter().filter(|&&m| m).count();
     if n <= p {
         return (None, PsfError::WindowTooSmall);

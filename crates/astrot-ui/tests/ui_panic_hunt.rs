@@ -119,6 +119,9 @@ const METHODS: &[&str] = &[
 #[test]
 fn hostile_control_requests_and_input_never_panic() {
     let mut app = AstroTApp::new();
+    // The hunt never reaches the network: a random click on a download entry would fetch and
+    // launch an installer on the machine running the tests.
+    app.session.engine.online = false;
     // The menus and the control channel write files (logs, display snapshots, exports) into the
     // working directory of the session: a scratch folder, so no run leaves files in the sources.
     let scratch = std::env::temp_dir().join(format!("astrot_panic_hunt_{}", std::process::id()));
@@ -161,6 +164,9 @@ fn hostile_control_requests_and_input_never_panic() {
 #[test]
 fn tour_applies_tstar_tools_through_menus() {
     let mut app = AstroTApp::new();
+    // The hunt never reaches the network: a random click on a download entry would fetch and
+    // launch an installer on the machine running the tests.
+    app.session.engine.online = false;
     // The menus and the control channel write files (logs, display snapshots, exports) into the
     // working directory of the session: a scratch folder, so no run leaves files in the sources.
     let scratch = std::env::temp_dir().join(format!("astrot_tour_menus_{}", std::process::id()));

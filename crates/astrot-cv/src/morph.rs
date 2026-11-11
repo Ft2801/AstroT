@@ -77,7 +77,15 @@ fn neighbourhood(mask: &[u8], k: usize) -> Vec<(i64, i64)> {
 /// interleaved plane. Samples that fall outside the image are left out, as the constant border of
 /// OpenCV never wins a comparison.
 fn extremum(src: &[f32], dst: &mut [f32], width: usize, height: usize, channels: usize, offs: &[(i64, i64)], smallest: bool) {
-    for y in 0..height {
+    // Each output row only reads the source: the rows run on every core (OpenCV splits the
+    // filter over its threads the same way), and a minimum or a maximum does not depend on the
+    // order it is taken in.
+    use rayon::prelude::*;
+    let row_len = width * channels;
+    if row_len == 0 {
+        return;
+    }
+    dst.par_chunks_mut(row_len).enumerate().take(height).for_each(|(y, row)| {
         for x in 0..width {
             for c in 0..channels {
                 let mut v = if smallest { f32::INFINITY } else { f32::NEG_INFINITY };
@@ -89,10 +97,10 @@ fn extremum(src: &[f32], dst: &mut [f32], width: usize, height: usize, channels:
                     let s = src[(sy as usize * width + sx as usize) * channels + c];
                     v = if smallest { v.min(s) } else { v.max(s) };
                 }
-                dst[(y * width + x) * channels + c] = v;
+                row[x * channels + c] = v;
             }
         }
-    }
+    });
 }
 
 /// `cv::erode` and `cv::dilate`: the same neighbourhood taken as many times as `iterations` says.
@@ -141,9 +149,9 @@ pub fn morphology_ex_32f(
             morph_32f(src, &mut open, width, height, channels, ksize, iterations, true);
             morph_32f(&open, dst, width, height, channels, ksize, iterations, false);
             if op == 5 {
-                for (d, s) in dst.iter_mut().zip(src) {
+                crate::parx::each_mut_zip(&mut (dst)[..], src, |d, s| {
                     *d = s - *d;
-                }
+                });
             }
         }
         3 | 6 => {
@@ -151,9 +159,9 @@ pub fn morphology_ex_32f(
             morph_32f(src, &mut close, width, height, channels, ksize, iterations, false);
             morph_32f(&close, dst, width, height, channels, ksize, iterations, true);
             if op == 6 {
-                for (d, s) in dst.iter_mut().zip(src) {
+                crate::parx::each_mut_zip(&mut (dst)[..], src, |d, s| {
                     *d -= s;
-                }
+                });
             }
         }
         4 => {

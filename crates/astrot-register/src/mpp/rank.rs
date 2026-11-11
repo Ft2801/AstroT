@@ -71,7 +71,7 @@ fn brightness_threshold(cfg: &MppConfig) -> f64 {
 /// astrot-cv::smooth (window frames_gauss_width x frames_gauss_width, sigma 0).
 pub fn blur_mono_for_align(mono_u16: &[u16], w: usize, h: usize, cfg: &MppConfig) -> Vec<u16> {
     if cfg.bitdepth == 8 {
-        let upscaled: Vec<u16> = mono_u16.iter().map(|&v| v << 8).collect();
+        let upscaled: Vec<u16> = crate::parx::map_collect(mono_u16, |&v| v << 8);
         blur_u16_ksize(&upscaled, w, h, cfg.frames_gauss_width)
     } else {
         blur_u16_ksize(mono_u16, w, h, cfg.frames_gauss_width)
@@ -82,7 +82,7 @@ pub fn blur_mono_for_align(mono_u16: &[u16], w: usize, h: usize, cfg: &MppConfig
 /// upscaled 16-bit blur of the C++ code is reproduced exactly by upscaling
 /// first (v << 8) and then running the 16-bit fixed-point blur.
 pub fn blur_mono_for_align_8u(mono_u8: &[u8], w: usize, h: usize, cfg: &MppConfig) -> Vec<u16> {
-    let upscaled: Vec<u16> = mono_u8.iter().map(|&v| (v as u16) << 8).collect();
+    let upscaled: Vec<u16> = crate::parx::map_collect(mono_u8, |&v| (v as u16) << 8);
     blur_u16_ksize(&upscaled, w, h, cfg.frames_gauss_width)
 }
 
@@ -102,7 +102,7 @@ pub fn rank_blurred_laplacian(mono_u16: &[u16], w: usize, h: usize, cfg: &MppCon
     laplacian_1_u16_f32(&sub, sw, sh, &mut lap);
     let alpha = cfg.rank_laplacian_alpha as f32;
     if cfg.rank_float_precision {
-        let out: Vec<f32> = lap.iter().map(|&v| v.abs() * alpha).collect();
+        let out: Vec<f32> = crate::parx::map_collect(&lap[..], |&v| v.abs() * alpha);
         (RankLaplacian::F32(out), sw, sh)
     } else {
         let mut out = vec![0u8; sw * sh];

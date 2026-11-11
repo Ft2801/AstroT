@@ -85,8 +85,8 @@ pub fn style(ui: &mut Ui) {
 
 /// A `QLabel`.
 pub fn label(ui: &mut Ui, text: &str) -> Response {
-    let text = crate::l10n::t(text);
-    ui.add(egui::Label::new(egui::RichText::new(text).color(Color32::WHITE)).wrap_mode(egui::TextWrapMode::Extend))
+    let text = crate::l10n::t_dyn(text);
+    ui.add(egui::Label::new(egui::RichText::new(text.as_ref()).color(Color32::WHITE)).wrap_mode(egui::TextWrapMode::Extend))
 }
 
 /// A `QDoubleSpinBox` (or a `QSpinBox` with `decimals == 0`): the value on the field background,
@@ -242,7 +242,7 @@ pub fn check(ui: &mut Ui, value: &mut bool, text: &str) -> Response {
 pub fn button(ui: &mut Ui, text: &str, _default: bool) -> Response {
     let text = crate::l10n::t(text);
     ui.add(
-        egui::Button::new(egui::RichText::new(text).color(Color32::WHITE))
+        egui::Button::new(egui::RichText::new(crate::l10n::t(text)).color(Color32::WHITE))
             .min_size(Vec2::new(75.0, ROW_H))
             .corner_radius(CornerRadius::same(RADIUS)),
     )
@@ -258,7 +258,9 @@ pub fn combo(
 ) -> bool {
     let shown = options.iter().find(|(v, _)| v == current).map(|(_, l)| crate::l10n::t(l).to_string()).unwrap_or_else(|| current.clone());
     let mut changed = false;
-    egui::ComboBox::from_id_salt(id).width(width).selected_text(shown).show_ui(ui, |ui| {
+    // The list shows every option up to 400 px (egui stops at 200 and scrolls the rest).
+    let list_h = (options.len() as f32 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y) + 12.0).clamp(200.0, 400.0);
+    egui::ComboBox::from_id_salt(id).width(width).height(list_h).selected_text(shown).show_ui(ui, |ui| {
         for (v, l) in options {
             if ui.selectable_label(v == current, crate::l10n::t(l)).clicked() && v != current {
                 *current = v.clone();
@@ -313,6 +315,7 @@ pub fn right<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// A bold `QLabel` run: the bundled face has no bold weight, so the text is drawn twice, the second
 /// time 0.6 px to the right, as the splash does with its title.
 pub fn bold_label(ui: &mut Ui, text: &str, color: Color32) -> Response {
+    let text = crate::l10n::t(text);
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, color);
     let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(0.6, 0.0), Sense::hover());

@@ -33,9 +33,12 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 // The policy above is about production code: a test that cannot fail loudly is not a test.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable, clippy::approx_constant))]
+// The element loops run on every core through `parx`, which indexes rows by position.
+#![allow(clippy::needless_range_loop)]
 
 mod card;
 pub mod checksum;
+use astrot_par as parx;
 mod reader;
 pub mod tilecomp;
 
@@ -462,7 +465,7 @@ fn decode_samples(raw: &[u8], bitpix: i64, bscale: f64, bzero: f64) -> Result<Ve
     let phys = |v: f64| (v * bscale + bzero) as f32;
     let identity = bscale == 1.0 && bzero == 0.0;
     Ok(match bitpix {
-        8 => raw.iter().map(|&b| phys(f64::from(b))).collect(),
+        8 => crate::parx::map_collect(raw, |&b| phys(f64::from(b))),
         16 => raw.chunks_exact(2).map(|c| phys(f64::from(i16::from_be_bytes([c[0], c[1]])))).collect(),
         32 => raw.chunks_exact(4).map(|c| phys(f64::from(i32::from_be_bytes([c[0], c[1], c[2], c[3]])))).collect(),
         -32 => raw
@@ -641,14 +644,34 @@ fn hdu_header_bytes(img: &Image, format: SampleFormat, primary: bool, capacity: 
         cards.push(Card::new("PCOUNT", int(0), "number of parameters"));
         cards.push(Card::new("GCOUNT", int(1), "number of groups"));
     }
-    if let Some(z) = bzero {
-        cards.push(Card::new("BZERO", int(z), "offset data range to that of unsigned"));
-        cards.push(Card::new("BSCALE", int(1), "default scaling factor"));
-    }
+    // `bzero_handler_save` / `bscale_handler_save`: both cards on every image, the offset of the
+    // unsigned types or 0.
+    cards.push(Card::new("BZERO", CardValue::Real(bzero.map_or(0.0, |z| z as f64)), "Offset data range to that of unsigned short"));
+    cards.push(Card::new("BSCALE", CardValue::Real(1.0), "Default scaling factor"));
     let existing_history: std::collections::HashSet<&str> =
         img.meta.cards.iter().filter(|c| c.key == "HISTORY").map(|c| c.comment.as_str()).collect();
-    for c in img.meta.cards.iter().filter(|c| !is_structural(&c.key)) {
+    // The program and the date of the file are the ones of this write (`program_handler_save`,
+    // `fits_get_system_time`).
+    // `flo_handler_save` / `fhi_handler_save` on a float image without `MIPS-HI`: the lower cut
+    // becomes `MIPS-LO / 65535` and is written, the upper one is 0 and both are dropped after the
+    // lower one was written, so only `MIPS-FLO` remains.
+    let float_cuts = primary
+        && matches!(format, SampleFormat::F32 | SampleFormat::F64)
+        && img.meta.card("MIPS-HI").and_then(|c| c.value.as_f64()).unwrap_or(0.0) == 0.0;
+    for c in img.meta.cards.iter().filter(|c| {
+        !is_structural(&c.key)
+            && !(primary && matches!(c.key.as_str(), "PROGRAM" | "DATE"))
+            && !(float_cuts && matches!(c.key.as_str(), "MIPS-FLO" | "MIPS-FHI"))
+    }) {
         cards.push(c.clone());
+    }
+    if float_cuts {
+        let lo = img.meta.card("MIPS-LO").and_then(|c| c.value.as_f64()).unwrap_or(0.0);
+        cards.push(Card::new("MIPS-FLO", CardValue::Real(f64::from((lo / 65535.0) as f32)), "Lower visualization cutoff"));
+    }
+    if primary {
+        cards.push(Card::new("PROGRAM", CardValue::Str(format!("AstroT {}", env!("CARGO_PKG_VERSION"))), "Software that created this HDU"));
+        cards.push(Card::new("DATE", CardValue::Str(astrot_core::time::iso_utc_now()), "UTC date that FITS file was created"));
     }
     for h in &img.meta.history {
         if !existing_history.contains(h.as_str()) {
@@ -802,10 +825,10 @@ impl FitsSequenceWriter {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
         }
-        let mut file = std::fs::File::create(&temp).map_err(|e| Error::io(&temp, e))?;
+        let mut file = std::fs::File::create(&temp).map_err(|e| Error::io(&path, e))?;
         if let Err(err) = file.write_all(&compressed_primary_bytes()) {
             let _ = std::fs::remove_file(&temp);
-            return Err(Error::io(&temp, err));
+            return Err(Error::io(&path, err));
         }
         let mut w = Self {
             path,
@@ -852,9 +875,9 @@ impl FitsSequenceWriter {
         };
         if let Some(fs) = full_scale {
             for plane in &mut planes {
-                for v in plane.iter_mut() {
+                crate::parx::each_mut(&mut (plane)[..], |v| {
                     *v = (f64::from(*v) * fs) as f32;
-                }
+                });
             }
         }
         let meta: Vec<Card> = image.meta.cards.iter().filter(|c| !is_structural(&c.key)).cloned().collect();
@@ -885,10 +908,10 @@ impl FitsSequenceWriter {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
         }
-        let mut file = std::fs::File::create(&temp).map_err(|e| Error::io(&temp, e))?;
+        let mut file = std::fs::File::create(&temp).map_err(|e| Error::io(&path, e))?;
         if let Err(err) = file.write_all(&bytes) {
             let _ = std::fs::remove_file(&temp);
-            return Err(Error::io(&temp, err));
+            return Err(Error::io(&path, err));
         }
         Ok(Self {
             path,
@@ -1031,20 +1054,20 @@ fn write_image_streamed(path: &Path, img: &Image, format: SampleFormat) -> Resul
     let header = hdu_header_bytes(img, format, true, BLOCK * 2)?;
     let tmp = path.with_extension("astrot-tmp");
     {
-        let mut f = std::fs::File::create(&tmp).map_err(|e| Error::io(&tmp, e))?;
-        f.write_all(&header).map_err(|e| Error::io(&tmp, e))?;
+        let mut f = std::fs::File::create(&tmp).map_err(|e| Error::io(path, e))?;
+        f.write_all(&header).map_err(|e| Error::io(path, e))?;
         let mut buf = Vec::with_capacity(CHUNK * 8);
         let mut written = 0usize;
         for chunk in img.data().chunks(CHUNK) {
             buf.clear();
             encode_samples(chunk, format, &mut buf);
             written += buf.len();
-            f.write_all(&buf).map_err(|e| Error::io(&tmp, e))?;
+            f.write_all(&buf).map_err(|e| Error::io(path, e))?;
         }
         let pad = written.div_ceil(BLOCK) * BLOCK - written;
-        f.write_all(&vec![0u8; pad]).map_err(|e| Error::io(&tmp, e))?;
+        f.write_all(&vec![0u8; pad]).map_err(|e| Error::io(path, e))?;
         if let Some(profile) = &img.meta.icc_profile {
-            f.write_all(&icc_extension_bytes(profile)?).map_err(|e| Error::io(&tmp, e))?;
+            f.write_all(&icc_extension_bytes(profile)?).map_err(|e| Error::io(path, e))?;
         }
     }
     std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
@@ -1070,9 +1093,9 @@ pub fn write_image_checksum(path: impl AsRef<Path>, img: &Image, format: SampleF
     }
     let tmp = path.with_extension("astrot-tmp");
     {
-        let mut f = std::fs::File::create(&tmp).map_err(|e| Error::io(&tmp, e))?;
+        let mut f = std::fs::File::create(&tmp).map_err(|e| Error::io(path, e))?;
         // No forced flush to the disk, as cfitsio: the rename publishes the file whole.
-        f.write_all(&bytes).map_err(|e| Error::io(&tmp, e))?;
+        f.write_all(&bytes).map_err(|e| Error::io(path, e))?;
     }
     std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
 }

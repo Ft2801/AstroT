@@ -203,7 +203,7 @@ fn background_pedestal(rgb: &[f32], w: usize, h: usize) -> [f32; 3] {
         median(&vals)
     };
     for _ in 0..ITER {
-        for b in boxes.iter_mut() {
+        crate::parx::each_mut(&mut (boxes)[..], |b| {
             let (mut best, mut best_d) = (f32::MAX, (0_i64, 0_i64));
             for dy in -1..=1_i64 {
                 for dx in -1..=1_i64 {
@@ -216,7 +216,7 @@ fn background_pedestal(rgb: &[f32], w: usize, h: usize) -> [f32; 3] {
             }
             b.0 += best_d.0 * SIZE as i64;
             b.1 += best_d.1 * SIZE as i64;
-        }
+        });
     }
     let (mut darkest, mut idx) = (f32::MAX, 0usize);
     for (i, b) in boxes.iter().enumerate() {
@@ -232,9 +232,9 @@ fn background_pedestal(rgb: &[f32], w: usize, h: usize) -> [f32; 3] {
         for dx in 0..SIZE {
             let at = ((py + dy) * w + px + dx) * 3;
             if at + 2 < rgb.len() {
-                for (c, v) in vals.iter_mut().enumerate() {
+                crate::parx::each_mut_enum(&mut (vals)[..], |c, v| {
                     v.push(rgb[at + c]);
-                }
+                });
             }
         }
     }
@@ -251,11 +251,11 @@ fn background_pedestal(rgb: &[f32], w: usize, h: usize) -> [f32; 3] {
 }
 
 fn apply_pedestal(rgb: &mut [f32], ped: [f32; 3]) {
-    for p in rgb.chunks_exact_mut(3) {
+    crate::parx::chunks_exact_mut(&mut (rgb)[..], 3, |p| {
         for c in 0..3 {
             p[c] = (p[c] + ped[c]).clamp(0.0, 1.0);
         }
-    }
+    });
 }
 
 /// `normalizeRedToGreen`: the red statistics (MAD, median) are matched to the green ones.
@@ -264,9 +264,9 @@ fn normalize_red(rgb: &mut [f32]) -> (f32, f32) {
     let (med_r, med_g) = (channel_median(rgb, 0), channel_median(rgb, 1));
     let gain = if mad_r > 1e-9 { mad_g / mad_r } else { 1.0 };
     let offset = -gain * med_r + med_g;
-    for p in rgb.chunks_exact_mut(3) {
+    crate::parx::chunks_exact_mut(&mut (rgb)[..], 3, |p| {
         p[0] = (p[0] * gain + offset).clamp(0.0, 1.0);
-    }
+    });
     (gain, offset)
 }
 
@@ -379,10 +379,10 @@ fn finalize(data: &mut [f32], target: f32, boost: f32) {
     let stats = compute_stats(data, 1, 0, 1, 5.0, false);
     if stats.denominator > 1e-12 {
         let med = ((stats.median - stats.blackpoint) / stats.denominator).clamp(1e-6, 1.0 - 1e-6);
-        for v in data.iter_mut() {
+        crate::parx::each_mut(&mut (data)[..], |v| {
             let x = ((*v - stats.blackpoint) / stats.denominator).clamp(0.0, 1.0);
             *v = stretch_formula(x, med, target);
-        }
+        });
     }
     let sub = 0.7 * median(data);
     data.iter_mut().for_each(|v| *v = (*v - sub).clamp(0.0, 1.0));
@@ -407,12 +407,12 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let (mut data, recipe) = match &p.recipe {
         Some(r) => {
             apply_pedestal(&mut rgb, r.pedestal);
-            for px in rgb.chunks_exact_mut(3) {
+            crate::parx::chunks_exact_mut(&mut (rgb)[..], 3, |px| {
                 px[0] = (px[0] * r.rnorm_gain + r.rnorm_offset).clamp(0.0, 1.0);
                 for c in 0..3 {
                     px[c] = (px[c] * r.wb_a[c] + r.wb_b[c]).clamp(0.0, 1.0);
                 }
-            }
+            });
             messages.push("Continuum Subtraction: the recipe of the starry pass is applied".to_string());
             (subtract(&rgb, r.q, r.green_median), r.clone())
         }

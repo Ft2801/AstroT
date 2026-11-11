@@ -104,9 +104,18 @@ fn pass1d(src: &[f32], w: usize, h: usize, kernel: &[f32], step: usize, axis: Ax
         Axis::X => (h, w),
         Axis::Y => (w, h),
     };
+    let _ = outer;
+    // Every output sample is its own sum over the taps, in the order of the kernel: the output
+    // rows run on every core and the result is the one of the plain loops.
+    use rayon::prelude::*;
     let mut out = vec![0f32; n];
-    for o in 0..outer {
-        for i in 0..len {
+    out.par_chunks_mut(w).enumerate().for_each(|(row, line)| {
+        crate::parx::each_mut_enum(&mut (line)[..], |col, slot| {
+            // `o` runs across the pass, `i` along it.
+            let (o, i) = match axis {
+                Axis::X => (row, col),
+                Axis::Y => (col, row),
+            };
             let at = |k: usize| -> usize {
                 let off = (k as i64 - center as i64) * step as i64;
                 let idx = conv.index(i as i64 + off, len);
@@ -115,11 +124,7 @@ fn pass1d(src: &[f32], w: usize, h: usize, kernel: &[f32], step: usize, axis: Ax
                     Axis::Y => idx * w + o,
                 }
             };
-            let dst = match axis {
-                Axis::X => o * w + i,
-                Axis::Y => i * w + o,
-            };
-            out[dst] = match conv {
+            *slot = match conv {
                 Convolution::Native => {
                     let mut sum = 0f32;
                     for (k, kf) in kernel.iter().enumerate() {
@@ -135,8 +140,8 @@ fn pass1d(src: &[f32], w: usize, h: usize, kernel: &[f32], step: usize, axis: Ax
                     sum as f32
                 }
             };
-        }
-    }
+        });
+    });
     out
 }
 
@@ -181,7 +186,8 @@ pub fn gauss_kernel(sigma: f64, radius: usize) -> Vec<f32> {
         })
         .collect();
     let sum: f64 = taps.iter().sum();
-    taps.iter().map(|t| (t / sum) as f32).collect()
+
+    crate::parx::map_collect(&taps[..], |t| (t / sum) as f32)
 }
 
 /// `ImageBuffer::atrousDecompose`: `n_scales` detail planes (current minus its smoothed copy)
@@ -225,16 +231,16 @@ pub fn atrous_reconstruct(planes: &[Vec<f32>], w: usize, h: usize, rec: Reconstr
         Reconstruction::ResidualFirst => planes.get(..planes.len().saturating_sub(1)).unwrap_or(&[]),
         Reconstruction::Sequential => planes,
     } {
-        for (o, v) in out.iter_mut().zip(p.iter()) {
+        crate::parx::each_mut_zip(&mut (out)[..], &(p)[..], |o, v| {
             *o += *v;
-        }
+        });
     }
     out
 }
 
 /// `f32` has no `Ord`, so every selection passes this comparator (NaNs compare equal).
 fn f32_cmp(a: &f32, b: &f32) -> std::cmp::Ordering {
-    a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+    crate::parx::cmp_nan_last(a, b)
 }
 
 /// TStar `estimateMedian`: the middle element of every `n / 10000 + 1`-th sample, found by
@@ -425,32 +431,32 @@ pub fn wavescale_hdr(planes: &mut [&mut [f32]], w: usize, h: usize, p: &HdrParam
     };
     // A mono image is read as r = g = b, exactly as TStar's worker and the engine do.
     let (p0, p1, p2) = (&*planes[0], planes.get(1).map_or(&*planes[0], |p| &**p), planes.get(2).map_or(&*planes[0], |p| &**p));
+    // The per-pixel steps run on every core: each pixel only reads its own samples.
+    use rayon::prelude::*;
+    let converted: Vec<(f32, f32, f32)> = (0..n).into_par_iter().map(|i| to_lab(p0[i], p1[i], p2[i])).collect();
     let mut lab = (vec![0f32; n], vec![0f32; n], vec![0f32; n]);
-    for (((l, a), bb), ((&r, &g), &b)) in
-        lab.0.iter_mut().zip(lab.1.iter_mut()).zip(lab.2.iter_mut()).zip(p0.iter().zip(p1.iter()).zip(p2.iter()))
-    {
-        let (ll, la, lb) = to_lab(r, g, b);
-        *l = ll;
-        *a = la;
-        *bb = lb;
+    for (i, (ll, la, lb)) in converted.into_iter().enumerate() {
+        lab.0[i] = ll;
+        lab.1[i] = la;
+        lab.2[i] = lb;
     }
     let mut planes_w = atrous_decompose(&lab.0, w, h, p.scales, p.conv);
     let mask: Vec<f32> = lab
         .0
-        .iter()
+        .par_iter()
         .map(|&l| {
             let v = (l / 100.0).clamp(0.0, 1.0);
             if p.mask_gamma == 1.0 { v } else { glibc::powf(v, p.mask_gamma) }
         })
         .collect();
     let last = planes_w.len() - 1;
-    for (s, plane) in planes_w[..last].iter_mut().enumerate() {
+    planes_w[..last].par_iter_mut().enumerate().for_each(|(s, plane)| {
         let decay = glibc::powf(0.5, s as f32);
-        for (v, m) in plane.iter_mut().zip(mask.iter()) {
+        crate::parx::each_mut_zip(&mut (plane)[..], &(mask)[..], |v, m| {
             let factor = (1.0 + (p.compression - 1.0) * *m * decay) * 2.0;
             *v *= factor;
-        }
-    }
+        });
+    });
     let mut lr = atrous_reconstruct(&planes_w, w, h, p.rec);
     let mid = |v: &[f32]| match p.median {
         MedianRule::Subsampled => estimate_median(v),
@@ -468,14 +474,18 @@ pub fn wavescale_hdr(planes: &mut [&mut [f32]], w: usize, h: usize, p: &HdrParam
         MedianRule::Numpy => (f64::from(med0) / f64::from(med1)) as f32,
         MedianRule::Subsampled => med0 / med1,
     };
-    for v in lr.iter_mut() {
-        *v = (*v * ratio).clamp(0.0, 100.0);
-    }
-    for i in 0..n {
-        let (r, g, b) = from_lab(lr[i], lab.1[i], lab.2[i]);
-        for (c, v) in [r, g, b].iter().enumerate() {
-            planes[c][i] = glibc::powf(v.clamp(0.0, 1.0), p.dim_gamma);
-        }
+    lr.par_iter_mut().for_each(|v| *v = (*v * ratio).clamp(0.0, 100.0));
+    let back: Vec<[f32; 3]> = (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let (r, g, b) = from_lab(lr[i], lab.1[i], lab.2[i]);
+            [r, g, b].map(|v| glibc::powf(v.clamp(0.0, 1.0), p.dim_gamma))
+        })
+        .collect();
+    for (c, plane) in planes.iter_mut().enumerate().take(3) {
+        crate::parx::each_mut_zip(&mut (plane)[..], &(back)[..], |dst, px| {
+            *dst = px[c];
+        });
     }
 }
 
@@ -532,7 +542,8 @@ pub fn dse_luminance(planes: &[&[f32]], w: usize, h: usize, p: &DseParams) -> Ve
         LabPath::Native => (rgb_to_lab, lab_to_rgb),
         LabPath::Direct => (rgb_to_lab_sas, lab_to_rgb_sas),
     };
-    (0..n).map(|i| (to_lab(planes[0][i], planes[1][i], planes[2][i]).0 / 100.0).clamp(0.0, 1.0)).collect()
+
+    crate::parx::collect_range(n, |i| (to_lab(planes[0][i], planes[1][i], planes[2][i]).0 / 100.0).clamp(0.0, 1.0))
 }
 
 /// The mask a run of the dark enhancement applies: the one of the parameters when the user chose
@@ -557,28 +568,29 @@ fn darkness_mask(l: &[f32], w: usize, h: usize, gamma: f32, p: &DseParams) -> Ve
         return gauss_blur(&combined, w, h, DseParams::MASK_SIGMA);
     }
     for (i, plane) in mid.iter().enumerate() {
-        for (c, v) in combined.iter_mut().zip(plane.iter()) {
+        crate::parx::each_mut_zip(&mut (combined)[..], &(plane)[..], |c, v| {
             // `np.mean` adds the planes in order, then divides by the count.
             *c = if i == 0 { (-*v).max(0.0) } else { *c + (-*v).max(0.0) };
-        }
+        });
     }
     let count = mid.len() as f32;
-    for c in combined.iter_mut() {
+    crate::parx::each_mut(&mut (combined)[..], |c| {
         *c /= count;
-    }
+    });
     let max = combined.iter().copied().fold(0f32, f32::max);
     // `float(np.max(combined) + 1e-8)`: the sum happens in `f32`, the cast to double after it.
     let denom = (max + 1e-8f32) as f32;
-    for c in combined.iter_mut() {
+    crate::parx::each_mut(&mut (combined)[..], |c| {
         *c /= denom;
-    }
+    });
     if gamma != 1.0 {
-        for c in combined.iter_mut() {
+        crate::parx::each_mut(&mut (combined)[..], |c| {
             *c = glibc::powf(*c, gamma);
-        }
+        });
     }
     let blurred = gauss_blur(&combined, w, h, DseParams::MASK_SIGMA);
-    blurred.iter().map(|&m| (1.5 * m - 0.5 * (m * m)).clamp(0.0, 1.0)).collect()
+
+    crate::parx::map_collect(&blurred[..], |&m| (1.5 * m - 0.5 * (m * m)).clamp(0.0, 1.0))
 }
 
 /// `compute_wavescale_dse` (the engine WaveScale Dark Enhance): the negative wavelet details of the
@@ -598,50 +610,54 @@ pub fn wavescale_dse(planes: &mut [&mut [f32]], w: usize, h: usize, p: &DseParam
     };
     let mut l: Vec<f32> = if rgb {
         let mut l = vec![0f32; n];
-        for i in 0..n {
-            l[i] = to_lab(planes[0][i], planes[1][i], planes[2][i]).0;
-        }
+        crate::parx::each_mut_enum(&mut l[..n], |i, l_at| {
+            (*l_at) = to_lab(planes[0][i], planes[1][i], planes[2][i]).0;
+        });
         l
     } else {
         planes[0][..n].to_vec()
     };
     let (mut a_plane, mut b_plane) = (vec![0f32; n], vec![0f32; n]);
     if rgb {
-        for i in 0..n {
+        crate::parx::each_mut_enum2(&mut a_plane[..n], &mut b_plane[..n], |i, a_plane_at, b_plane_at| {
             let (_, a, b) = to_lab(planes[0][i], planes[1][i], planes[2][i]);
-            a_plane[i] = a;
-            b_plane[i] = b;
-        }
+            (*a_plane_at) = a;
+            (*b_plane_at) = b;
+        });
     }
     let top = if rgb { 100.0 } else { 1.0 };
     for _ in 0..p.iterations {
-        let scaled: Vec<f32> = if rgb { l.iter().map(|&v| (v / 100.0).clamp(0.0, 1.0)).collect() } else { l.clone() };
+        let scaled: Vec<f32> = if rgb { crate::parx::map_collect(&l[..], |&v| (v / 100.0).clamp(0.0, 1.0)) } else { l.clone() };
         let mask = match &p.external_mask {
             Some(m) if m.len() >= n => m[..n].to_vec(),
             _ => darkness_mask(&scaled, w, h, p.mask_gamma, p),
         };
         let mut planes_w = atrous_decompose(&l, w, h, p.scales, p.conv);
         let residual = planes_w.pop().unwrap_or_default();
-        for (i, plane) in planes_w.iter_mut().enumerate() {
+        crate::parx::each_mut_enum(&mut (planes_w)[..], |i, plane| {
             if i == 0 {
-                continue; // The highest frequency is left alone.
+                return; // The highest frequency is left alone.
             }
             let decay = glibc::powf(0.5, i as f32);
-            for (v, m) in plane.iter_mut().zip(mask.iter()) {
+            crate::parx::each_mut_zip(&mut (plane)[..], &(mask)[..], |v, m| {
                 let neg = (-*v).max(0.0);
                 *v -= neg * *m * (p.boost - 1.0) * decay;
-            }
-        }
+            });
+        });
         planes_w.push(residual);
-        l = atrous_reconstruct(&planes_w, w, h, p.rec).iter().map(|&v| v.clamp(0.0, top)).collect();
+        l = atrous_reconstruct(&planes_w, w, h, p.rec);
+        crate::parx::each_mut(&mut l[..], |v| *v = v.clamp(0.0, top));
     }
     if rgb {
-        for i in 0..n {
-            let (r, g, b) = from_lab(l[i], a_plane[i], b_plane[i]);
-            planes[0][i] = r;
-            planes[1][i] = g;
-            planes[2][i] = b;
-        }
+        // Back to RGB pixel by pixel, on every core.
+        let (p0, rest) = planes.split_at_mut(1);
+        let (p1, p2) = rest.split_at_mut(1);
+        crate::parx::each_mut_enum3(&mut p0[0][..n], &mut p1[0][..n], &mut p2[0][..n], |i, r, g, b| {
+            let (rr, gg, bb) = from_lab(l[i], a_plane[i], b_plane[i]);
+            *r = rr;
+            *g = gg;
+            *b = bb;
+        });
     } else {
         planes[0][..n].copy_from_slice(&l);
     }
@@ -654,19 +670,19 @@ pub fn wavescale_sharpen(planes: &mut [&mut [f32]], w: usize, h: usize, layers: 
     if n == 0 {
         return;
     }
-    for plane in planes.iter_mut() {
+    crate::parx::each_mut(&mut (planes)[..], |plane| {
         let mut planes_w = atrous_decompose(plane, w, h, layers, Convolution::Native);
         let last = planes_w.len() - 1;
-        for detail in planes_w[..last].iter_mut() {
-            for v in detail.iter_mut() {
+        crate::parx::each_mut(&mut (planes_w[..last])[..], |detail| {
+            crate::parx::each_mut(&mut (detail)[..], |v| {
                 *v *= amount;
-            }
-        }
+            });
+        });
         let rec = atrous_reconstruct(&planes_w, w, h, Reconstruction::Sequential);
-        for (d, v) in plane.iter_mut().zip(rec) {
+        crate::parx::each_mut_zip(&mut (plane)[..], &(rec)[..], |d, v| {
             *d = v.clamp(0.0, 1.0);
-        }
-    }
+        });
+    });
 }
 
 #[cfg(test)]

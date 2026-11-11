@@ -61,24 +61,30 @@ fn reflect101(p: i64, len: usize) -> usize {
 /// The forward difference of a channel, `g(x) = f(x + 1) - f(x)`, the border reflected.
 fn gradient_x(f: &[f32], w: usize, h: usize) -> Vec<f32> {
     let mut g = vec![0.0f32; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (g)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let next = reflect101(x as i64 + 1, w);
-            g[y * w + x] = f[y * w + next] - f[y * w + x];
+            row_out[x] = f[y * w + next] - f[y * w + x];
         }
-    }
+    });
     g
 }
 
 /// The forward difference along the rows.
 fn gradient_y(f: &[f32], w: usize, h: usize) -> Vec<f32> {
     let mut g = vec![0.0f32; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (g)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let next = reflect101(y as i64 + 1, h);
-            g[y * w + x] = f[next * w + x] - f[y * w + x];
+            row_out[x] = f[next * w + x] - f[y * w + x];
         }
-    }
+    });
     g
 }
 
@@ -86,23 +92,29 @@ fn gradient_y(f: &[f32], w: usize, h: usize) -> Vec<f32> {
 /// field the gradient came from.
 fn backward_x(g: &[f32], w: usize, h: usize) -> Vec<f32> {
     let mut d = vec![0.0f32; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (d)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let prev = reflect101(x as i64 - 1, w);
-            d[y * w + x] = g[y * w + x] - g[y * w + prev];
+            row_out[x] = g[y * w + x] - g[y * w + prev];
         }
-    }
+    });
     d
 }
 
 fn backward_y(g: &[f32], w: usize, h: usize) -> Vec<f32> {
     let mut d = vec![0.0f32; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (d)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let prev = reflect101(y as i64 - 1, h);
-            d[y * w + x] = g[y * w + x] - g[prev * w + x];
+            row_out[x] = g[y * w + x] - g[prev * w + x];
         }
-    }
+    });
     d
 }
 
@@ -110,7 +122,10 @@ fn backward_y(g: &[f32], w: usize, h: usize) -> Vec<f32> {
 /// largest value of the type, which is the border the reference uses for an erosion.
 fn erode3(mask: &[u8], w: usize, h: usize) -> Vec<u8> {
     let mut out = vec![0u8; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let mut m = 255u8;
             for dy in -1..=1i64 {
@@ -122,9 +137,9 @@ fn erode3(mask: &[u8], w: usize, h: usize) -> Vec<u8> {
                     m = m.min(mask[ny as usize * w + nx as usize]);
                 }
             }
-            out[y * w + x] = m;
+            row_out[x] = m;
         }
-    }
+    });
     out
 }
 
@@ -135,9 +150,9 @@ fn dst_transform(src: &[f32], w: usize, h: usize, invert: bool) -> Vec<f32> {
     let mut rows = vec![0.0f32; h * n];
     let mut buf = vec![Complex::default(); n];
     for j in 0..h {
-        for slot in buf.iter_mut() {
+        crate::parx::each_mut(&mut (buf)[..], |slot| {
             *slot = Complex::default();
-        }
+        });
         for i in 0..w {
             buf[1 + i].re = f64::from(src[j * w + i]);
             buf[w + 2 + i].re = -f64::from(src[j * w + (w - 1 - i)]);
@@ -155,9 +170,9 @@ fn dst_transform(src: &[f32], w: usize, h: usize, invert: bool) -> Vec<f32> {
     let mut cols = vec![0.0f32; w * n2];
     let mut buf2 = vec![Complex::default(); n2];
     for j in 0..w {
-        for slot in buf2.iter_mut() {
+        crate::parx::each_mut(&mut (buf2)[..], |slot| {
             *slot = Complex::default();
-        }
+        });
         for i in 0..h {
             let v = f64::from(rows[i * n + (j + 1)]);
             buf2[i + 1].re = v;
@@ -174,9 +189,12 @@ fn dst_transform(src: &[f32], w: usize, h: usize, invert: bool) -> Vec<f32> {
     }
     let mut out = vec![0.0f32; w * h];
     for j in 0..w {
-        for i in 0..h {
-            out[i * w + j] = cols[j * n2 + i + 1];
-        }
+        crate::parx::chunks_mut_enum(&mut (out)[..], w, |i, row_out| {
+            if i >= h {
+                return;
+            }
+            row_out[j] = cols[j * n2 + i + 1];
+        });
     }
     out
 }
@@ -184,7 +202,10 @@ fn dst_transform(src: &[f32], w: usize, h: usize, invert: bool) -> Vec<f32> {
 /// `cv::Laplacian` with `ksize = 1` on a byte plane: `f(x-1) + f(x+1) + f(y-1) + f(y+1) - 4 f`.
 fn laplacian_u8(f: &[u8], w: usize, h: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let xm = reflect101(x as i64 - 1, w);
             let xp = reflect101(x as i64 + 1, w);
@@ -192,23 +213,24 @@ fn laplacian_u8(f: &[u8], w: usize, h: usize) -> Vec<f32> {
             let yp = reflect101(y as i64 + 1, h);
             let v = f64::from(f[y * w + xm]) + f64::from(f[y * w + xp]) + f64::from(f[ym * w + x]) + f64::from(f[yp * w + x])
                 - 4.0 * f64::from(f[y * w + x]);
-            out[y * w + x] = v as f32;
+            row_out[x] = v as f32;
         }
-    }
+    });
     out
 }
 
 fn filter_cos(n: usize, len: usize) -> Vec<f32> {
     // `2 cos(pi / (len - 1) * (i + 1))`, the eigenvalues of the sine transform along an axis.
-    (0..n).map(|i| 2.0 * (std::f64::consts::PI / (len as f64 - 1.0) * (i as f64 + 1.0)).cos() as f32).collect()
+
+    crate::parx::collect_range(n, |i| 2.0 * (std::f64::consts::PI / (len as f64 - 1.0) * (i as f64 + 1.0)).cos() as f32)
 }
 
 /// Solve one channel of the Poisson equation and write the bytes of the result.
 fn poisson_channel(img: &[u8], lap_x: &[f32], lap_y: &[f32], w: usize, h: usize, filter_x: &[f32], filter_y: &[f32]) -> Vec<u8> {
     let mut lap = vec![0.0f32; w * h];
-    for i in 0..w * h {
-        lap[i] = lap_x[i] + lap_y[i];
-    }
+    crate::parx::each_mut_enum(&mut lap[..w * h], |i, lap_at| {
+        (*lap_at) = lap_x[i] + lap_y[i];
+    });
     // The border of the destination, with everything inside it zeroed.
     let mut bound = img.to_vec();
     for y in 1..h.saturating_sub(1) {
@@ -275,10 +297,13 @@ pub fn seamless_clone_normal(
             m[x] = 0;
             m[(src_h - 1) * src_w + x] = 0;
         }
-        for y in 0..src_h {
-            m[y * src_w] = 0;
-            m[y * src_w + src_w - 1] = 0;
-        }
+        crate::parx::chunks_mut_enum(&mut (m)[..], src_w, |y, row_out| {
+            if y >= src_h {
+                return;
+            }
+            row_out[0] = 0;
+            row_out[src_w - 1] = 0;
+        });
     }
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
     for y in 0..src_h {
@@ -304,13 +329,16 @@ pub fn seamless_clone_normal(
     let (l, t) = (left as usize, top as usize);
     // The destination window and the source window the mask selects.
     let mut dest = vec![0.0f32; rw * rh * 3];
-    for y in 0..rh {
+    crate::parx::chunks_mut_enum(&mut (dest)[..], rw * 3, |y, row_out| {
+        if y >= rh {
+            return;
+        }
         for x in 0..rw {
             for c in 0..3 {
-                dest[(y * rw + x) * 3 + c] = f32::from(dst[((t + y) * dst_w + l + x) * 3 + c]);
+                row_out[x * 3 + c] = f32::from(dst[((t + y) * dst_w + l + x) * 3 + c]);
             }
         }
-    }
+    });
     let mut patch = vec![0.0f32; rw * rh * 3];
     let mut mroi = vec![0u8; rw * rh];
     for y in 0..rh {
@@ -334,17 +362,17 @@ pub fn seamless_clone_normal(
     for _ in 0..3 {
         eroded = erode3(&eroded, rw, rh);
     }
-    let inside: Vec<f32> = eroded.iter().map(|v| f32::from(*v) / 255.0).collect();
-    let outside: Vec<f32> = inside.iter().map(|v| 1.0 - v).collect();
+    let inside: Vec<f32> = crate::parx::map_collect(&eroded[..], |v| f32::from(*v) / 255.0);
+    let outside: Vec<f32> = crate::parx::map_collect(&inside[..], |v| 1.0 - v);
 
     let mut out = vec![0u8; rw * rh * 3];
     for c in 0..3 {
         let mut plane_d = vec![0.0f32; rw * rh];
         let mut plane_p = vec![0.0f32; rw * rh];
-        for i in 0..rw * rh {
-            plane_d[i] = dest[i * 3 + c];
-            plane_p[i] = patch[i * 3 + c];
-        }
+        crate::parx::each_mut_enum2(&mut plane_d[..rw * rh], &mut plane_p[..rw * rh], |i, plane_d_at, plane_p_at| {
+            (*plane_d_at) = dest[i * 3 + c];
+            (*plane_p_at) = patch[i * 3 + c];
+        });
         let mut dgx = gradient_x(&plane_d, rw, rh);
         let mut dgy = gradient_y(&plane_d, rw, rh);
         let mut pgx = gradient_x(&plane_p, rw, rh);
@@ -355,11 +383,11 @@ pub fn seamless_clone_normal(
             dgx[i] *= outside[i];
             dgy[i] *= outside[i];
         }
-        let guide_x: Vec<f32> = (0..rw * rh).map(|i| dgx[i] + pgx[i]).collect();
-        let guide_y: Vec<f32> = (0..rw * rh).map(|i| dgy[i] + pgy[i]).collect();
+        let guide_x: Vec<f32> = crate::parx::collect_range(rw * rh, |i| dgx[i] + pgx[i]);
+        let guide_y: Vec<f32> = crate::parx::collect_range(rw * rh, |i| dgy[i] + pgy[i]);
         let lap_x = backward_x(&guide_x, rw, rh);
         let lap_y = backward_y(&guide_y, rw, rh);
-        let img: Vec<u8> = plane_d.iter().map(|v| *v as u8).collect();
+        let img: Vec<u8> = crate::parx::map_collect(&plane_d[..], |v| *v as u8);
         let solved = poisson_channel(&img, &lap_x, &lap_y, rw, rh, &filter_x, &filter_y);
         for i in 0..rw * rh {
             out[i * 3 + c] = solved[i];

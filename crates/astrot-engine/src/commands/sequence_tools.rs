@@ -35,6 +35,9 @@ use crate::{Engine, LiveStackState, Outcome, Selection, words};
 
 #[derive(Debug, Serialize, Deserialize)]
 struct RawParams {
+    /// The command line words; a menu entry that runs the command with no values sends none, and
+    /// the command then takes its defaults.
+    #[serde(default)]
     args: Vec<String>,
 }
 
@@ -100,7 +103,9 @@ fn parse_catsearch(args: &[String]) -> Result<Value> {
 }
 fn exec_catsearch(_e: &mut Engine, p: &Value) -> Result<Outcome> {
     let args: RawParams = serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "exec".into(), message: e.to_string() })?;
-    let needle = args.args[0].as_str();
+    // A window without its rows filled sends no words: the usage says what is missing.
+    let arg = |i: usize| args.args.get(i).ok_or_else(|| words::usage_err("catsearch name"));
+    let needle = arg(0)?.as_str();
     let Some(dir) = astrot_core::datadir::find("messier.csv").and_then(|p| p.parent().map(std::path::Path::to_path_buf)) else {
         return Err(Error::param("catsearch", "the catalogues are not installed: put the data folder next to the programme"));
     };
@@ -214,8 +219,8 @@ fn exec_conesearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
             hits.push(entry);
         }
     }
-    hits.sort_by(|a, b| a.mag.total_cmp(&b.mag));
-    gaia_hits.sort_by(|a, b| a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut hits[..], |a, b| a.mag.total_cmp(&b.mag));
+    crate::parx::sort_stable(&mut gaia_hits[..], |a, b| crate::parx::cmp_nan_last(a.3, b.3));
     let mut out = Outcome::default();
     for h in &hits {
         out.messages.push(format!(
@@ -1360,7 +1365,7 @@ fn exec_findcompstars(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut comps: Vec<(String, f64, f64, f64)> = if !gaia_stars.is_empty() {
         // Sort by angular distance from centre and take the reference's cap of companions.
         let mut sorted = gaia_stars;
-        sorted.sort_by(|a, b| {
+        crate::parx::sort_stable(&mut sorted[..], |a, b| {
             let sa = angular_sep(centre.0, centre.1, a.1, a.2);
             let sb = angular_sep(centre.0, centre.1, b.1, b.2);
             sa.total_cmp(&sb)
@@ -1369,7 +1374,9 @@ fn exec_findcompstars(e: &mut Engine, p: &Value) -> Result<Outcome> {
     } else {
         // Fallback: offline catalogue.
         let mut cands: Vec<&CatalogEntry> = CATALOG.iter().filter(|c| c.kind == "star").collect();
-        cands.sort_by(|a, b| angular_sep(centre.0, centre.1, a.ra, a.dec).total_cmp(&angular_sep(centre.0, centre.1, b.ra, b.dec)));
+        crate::parx::sort_stable(&mut cands[..], |a, b| {
+            angular_sep(centre.0, centre.1, a.ra, a.dec).total_cmp(&angular_sep(centre.0, centre.1, b.ra, b.dec))
+        });
         cands.into_iter().take(5).map(|c| (c.name.to_string(), c.ra, c.dec, c.mag as f64)).collect()
     };
     for (i, (name, s_ra, s_dec, s_mag)) in comps.iter().enumerate() {
@@ -1708,14 +1715,14 @@ fn exec_livestack(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // when the session had no image loaded yet.
     if e.image.is_some() {
         let target = e.image_mut()?;
-        for (i, v) in target.data_mut().iter_mut().enumerate() {
+        crate::parx::each_mut_enum(&mut (target.data_mut())[..], |i, v| {
             *v = (sum_copy[i] * inv) as f32;
-        }
+        });
     } else {
         let mut target = img.clone();
-        for (i, v) in target.data_mut().iter_mut().enumerate() {
+        crate::parx::each_mut_enum(&mut (target.data_mut())[..], |i, v| {
             *v = (sum_copy[i] * inv) as f32;
-        }
+        });
         e.image = Some(target);
     }
     messages.push(format!("livestack: frame {count} added to the running stack ({count} frames total)"));
@@ -1738,10 +1745,10 @@ fn live_calibrate(
             let dc = dark.channels();
             let n = w * h;
             let src = dark.data();
-            for (i, v) in img.data_mut().iter_mut().enumerate() {
+            crate::parx::each_mut_enum(&mut (img.data_mut())[..], |i, v| {
                 let ch = (i / n).min(c - 1);
                 *v -= src[ch.min(dc - 1) * n + i % n];
-            }
+            });
         } else {
             messages.push("livestack: the master dark is not the size of the frame, skipped".into());
         }
@@ -1750,16 +1757,17 @@ fn live_calibrate(
         if fits(flat) {
             let n = w * h;
             let fc = flat.channels();
-            let means: Vec<f64> =
-                (0..fc).map(|ch| flat.data()[ch * n..(ch + 1) * n].iter().map(|&v| f64::from(v)).sum::<f64>() / n as f64).collect();
+            let means: Vec<f64> = crate::parx::collect_range(fc, |ch| {
+                flat.data()[ch * n..(ch + 1) * n].iter().map(|&v| f64::from(v)).sum::<f64>() / n as f64
+            });
             let src = flat.data();
-            for (i, v) in img.data_mut().iter_mut().enumerate() {
+            crate::parx::each_mut_enum(&mut (img.data_mut())[..], |i, v| {
                 let ch = ((i / n).min(c - 1)).min(fc - 1);
                 let f = f64::from(src[ch * n + i % n]) / means[ch].max(1e-12);
                 if f > 1e-6 {
                     *v = (f64::from(*v) / f) as f32;
                 }
-            }
+            });
         } else {
             messages.push("livestack: the master flat is not the size of the frame, skipped".into());
         }
@@ -2120,7 +2128,7 @@ fn parse_setroi(args: &[String]) -> Result<Value> {
     }
     let nums: Vec<usize> =
         args.iter().map(|a| a.parse::<usize>().map_err(|_| words::usage_err("setroi x y w h"))).collect::<Result<Vec<_>, _>>()?;
-    ser(&RawParams { args: nums.iter().map(|n| n.to_string()).collect() })
+    ser(&RawParams { args: crate::parx::map_collect(&nums[..], |n| n.to_string()) })
 }
 fn exec_setroi(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let args: RawParams = serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "setroi".into(), message: e.to_string() })?;
@@ -3081,7 +3089,9 @@ fn parse_compare(args: &[String]) -> Result<Value> {
 fn exec_compare(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let args: RawParams =
         serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "compare".into(), message: e.to_string() })?;
-    let path = e.resolve(&args.args[0]);
+    // A window without its rows filled sends no words: the usage says what is missing.
+    let arg = |i: usize| args.args.get(i).ok_or_else(|| words::usage_err("compare filename"));
+    let path = e.resolve(arg(0)?);
     let other = astrot_fits::read_image(&path, astrot_fits::ReadOptions::default())
         .map_err(|err| Error::param("compare", format!("could not read {}: {err}", path.display())))?;
     let img = e.image()?;
@@ -3415,8 +3425,10 @@ fn parse_pixval(args: &[String]) -> Result<Value> {
 }
 fn exec_pixval(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let args: RawParams = serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "pixval".into(), message: e.to_string() })?;
-    let x: usize = args.args[0].parse().map_err(|_| words::usage_err("pixval x y"))?;
-    let y: usize = args.args[1].parse().map_err(|_| words::usage_err("pixval x y"))?;
+    // A window without its rows filled sends no words: the usage says what is missing.
+    let arg = |i: usize| args.args.get(i).ok_or_else(|| words::usage_err("pixval x y"));
+    let x: usize = arg(0)?.parse().map_err(|_| words::usage_err("pixval x y"))?;
+    let y: usize = arg(1)?.parse().map_err(|_| words::usage_err("pixval x y"))?;
     let img = e.image()?;
     let (w, h) = (img.width(), img.height());
     if x >= w || y >= h {
@@ -3465,7 +3477,7 @@ fn exec_normalize(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let plane0 = &img.data()[..n];
     let ref_val = if method == "median" {
         let mut sorted = plane0.to_vec();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        sorted.sort_by(|a, b| crate::parx::cmp_nan_last(a, b));
         sorted[n / 2] as f64
     } else {
         plane0.iter().map(|&v| v as f64).sum::<f64>() / n as f64
@@ -3477,7 +3489,7 @@ fn exec_normalize(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let end = start + n;
         let ch_val = if method == "median" {
             let mut sorted = data[start..end].to_vec();
-            sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            sorted.sort_by(|a, b| crate::parx::cmp_nan_last(a, b));
             sorted[n / 2] as f64
         } else {
             data[start..end].iter().map(|&v| v as f64).sum::<f64>() / n as f64
@@ -3525,7 +3537,7 @@ fn exec_fillbg(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 }
             }
         }
-        border.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        border.sort_by(|a, b| crate::parx::cmp_nan_last(a, b));
         let bg = border[border.len() / 2];
         // Subtract the background.
         for v in plane.iter_mut() {
@@ -3545,8 +3557,10 @@ fn parse_imagearith(args: &[String]) -> Result<Value> {
 fn exec_imagearith(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let args: RawParams =
         serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "imagearith".into(), message: e.to_string() })?;
-    let operand_str = &args.args[0];
-    let op_str = &args.args[1];
+    // A window without its rows filled sends no words: the usage says what is missing.
+    let arg = |i: usize| args.args.get(i).ok_or_else(|| words::usage_err("imagearith operand {add|sub|mul|div}"));
+    let operand_str = arg(0)?;
+    let op_str = arg(1)?;
     let img = e.image()?;
     let (w, h, channels) = (img.width(), img.height(), img.channels());
     let n = w * h * channels;
@@ -3600,7 +3614,9 @@ fn parse_flatcorrect(args: &[String]) -> Result<Value> {
 fn exec_flatcorrect(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let args: RawParams =
         serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "flatcorrect".into(), message: e.to_string() })?;
-    let flat_path = e.resolve(&args.args[0]);
+    // A window without its rows filled sends no words: the usage says what is missing.
+    let arg = |i: usize| args.args.get(i).ok_or_else(|| words::usage_err("flatcorrect filename"));
+    let flat_path = e.resolve(arg(0)?);
     let flat = astrot_fits::read_image(&flat_path, astrot_fits::ReadOptions::default())
         .map_err(|err| Error::param("flatcorrect", format!("could not read flat {}: {err}", flat_path.display())))?;
     let img = e.image()?;
@@ -3626,7 +3642,9 @@ fn parse_darksub(args: &[String]) -> Result<Value> {
 fn exec_darksub(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let args: RawParams =
         serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "darksub".into(), message: e.to_string() })?;
-    let dark_path = e.resolve(&args.args[0]);
+    // A window without its rows filled sends no words: the usage says what is missing.
+    let arg = |i: usize| args.args.get(i).ok_or_else(|| words::usage_err("darksub filename"));
+    let dark_path = e.resolve(arg(0)?);
     let dark = astrot_fits::read_image(&dark_path, astrot_fits::ReadOptions::default())
         .map_err(|err| Error::param("darksub", format!("could not read dark {}: {err}", dark_path.display())))?;
     let img = e.image()?;
@@ -3647,7 +3665,9 @@ fn parse_offsetsbus(args: &[String]) -> Result<Value> {
 fn exec_offsetsbus(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let args: RawParams =
         serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "offsetsub".into(), message: e.to_string() })?;
-    let offset_path = e.resolve(&args.args[0]);
+    // A window without its rows filled sends no words: the usage says what is missing.
+    let arg = |i: usize| args.args.get(i).ok_or_else(|| words::usage_err("offsetsub filename"));
+    let offset_path = e.resolve(arg(0)?);
     let offset = astrot_fits::read_image(&offset_path, astrot_fits::ReadOptions::default())
         .map_err(|err| Error::param("offsetsub", format!("could not read offset {}: {err}", offset_path.display())))?;
     let img = e.image()?;
@@ -3776,11 +3796,11 @@ fn exec_detectcr(e: &mut Engine, p: &Value) -> Result<Outcome> {
                     median_buf.push(plane0[(y + dy - radius) * w + (x + dx - radius)]);
                 }
             }
-            median_buf.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            median_buf.sort_by(|a, b| crate::parx::cmp_nan_last(a, b));
             let local_median = median_buf[median_buf.len() / 2];
             // Compute local MAD.
             let mut abs_devs: Vec<f32> = median_buf.iter().map(|v| (*v - local_median).abs()).collect();
-            abs_devs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            abs_devs.sort_by(|a, b| crate::parx::cmp_nan_last(a, b));
             let mad = abs_devs[abs_devs.len() / 2];
             let noise_est = (mad / 0.6745).max(1e-6);
             // Check each channel.
@@ -7656,29 +7676,34 @@ fn exec_bgequalize(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let args: RawParams =
         serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "bgequalize".into(), message: e.to_string() })?;
     let radius = args.args.iter().find_map(|a| a.strip_prefix("-radius=")).and_then(|v| v.parse::<u32>().ok()).unwrap_or(50) as i32;
-    let (w, h, c, data) = {
+    let (w, h, data) = {
         let img = e.image()?;
-        (img.width(), img.height(), img.channels(), img.data().to_vec())
+        (img.width(), img.height(), img.data().to_vec())
     };
     let n = w * h;
     // Compute local background using large median filter.
+    // The element of rank `len / 2` of the window in `total_cmp` order: selected instead of
+    // sorted (the same value), one row of a plane per task.
     let mut bg = vec![0.0_f32; data.len()];
-    for ch in 0..c {
-        for y in 0..h {
-            for x in 0..w {
-                let mut values = Vec::new();
-                for dy in -radius..=radius {
-                    for dx in -radius..=radius {
-                        let ny = (y as i32 + dy).clamp(0, h as i32 - 1) as usize;
-                        let nx = (x as i32 + dx).clamp(0, w as i32 - 1) as usize;
-                        values.push(data[ch * n + ny * w + nx]);
-                    }
+    let side = (2 * radius.max(0) + 1) as usize;
+    crate::parx::chunks_mut_enum(&mut bg[..], w.max(1), |row, out| {
+        let (ch, y) = (row / h.max(1), row % h.max(1));
+        let plane = &data[ch * n..(ch + 1) * n];
+        let mut values = Vec::with_capacity(side * side);
+        for (x, slot) in out.iter_mut().enumerate() {
+            values.clear();
+            for dy in -radius..=radius {
+                let ny = (y as i32 + dy).clamp(0, h as i32 - 1) as usize;
+                let line = &plane[ny * w..(ny + 1) * w];
+                for dx in -radius..=radius {
+                    values.push(line[(x as i32 + dx).clamp(0, w as i32 - 1) as usize]);
                 }
-                values.sort_by(|a, b| a.total_cmp(b));
-                bg[ch * n + y * w + x] = values[values.len() / 2];
             }
+            let mid = values.len() / 2;
+            let (_, m, _) = values.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+            *slot = *m;
         }
-    }
+    });
     // Subtract background.
     let mut output = data.clone();
     for i in 0..data.len() {
@@ -8014,7 +8039,7 @@ fn exec_autolevels(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let pct = args.args.iter().find_map(|a| a.strip_prefix("-pct=")).and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0);
     let img = e.image_mut()?;
     let mut sorted = img.data().to_vec();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    sorted.sort_by(|a, b| crate::parx::cmp_nan_last(a, b));
     if sorted.is_empty() {
         return Ok(Outcome::msg("autolevels: empty frame".to_string()));
     }
@@ -8123,7 +8148,7 @@ pub(crate) fn exec_imgstats(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     for ch in 0..c {
         let plane = img.plane(ch).ok_or_else(|| Error::Internal { op: "imgstats".into(), message: format!("channel {ch} missing") })?;
         let mut sorted = plane.to_vec();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        sorted.sort_by(|a, b| crate::parx::cmp_nan_last(a, b));
         let n = sorted.len();
         if n == 0 {
             continue;
@@ -8134,7 +8159,7 @@ pub(crate) fn exec_imgstats(e: &mut Engine, _p: &Value) -> Result<Outcome> {
         // An even count takes the mean of the two middle samples, as the reference does.
         let median = if n % 2 == 1 { f64::from(sorted[n / 2]) } else { (f64::from(sorted[n / 2 - 1]) + f64::from(sorted[n / 2])) / 2.0 };
         let mut dev: Vec<f32> = plane.iter().map(|v| (f64::from(*v) - median).abs() as f32).collect();
-        dev.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        dev.sort_by(|a, b| crate::parx::cmp_nan_last(a, b));
         let mad = f64::from(dev[n / 2]);
         let min = f64::from(sorted[0]);
         let max = f64::from(sorted[n - 1]);

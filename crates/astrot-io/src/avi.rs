@@ -327,12 +327,15 @@ impl AviReader {
             return Err(Error::format("AVI", format!("frame of {} bytes for {w}x{h} pixels", payload.len())));
         }
         let mut planes = vec![0f32; n];
-        for y in 0..h {
+        crate::parx::chunks_mut_enum(&mut (planes)[..], w, |y, row_out| {
+            if y >= h {
+                return;
+            }
             let src = if bottom_up { y } else { h - 1 - y };
             for x in 0..w {
-                planes[y * w + x] = f32::from(payload[src * w + x]) / 255.0;
+                row_out[x] = f32::from(payload[src * w + x]) / 255.0;
             }
-        }
+        });
         Image::from_planar(w, h, 1, planes)
     }
 

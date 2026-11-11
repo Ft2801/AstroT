@@ -390,12 +390,15 @@ pub(crate) struct Frame<'a> {
     pset: &'a PhotConfig,
     /// `com.magOffset`, which makes a magnitude absolute.
     mag_offset: f64,
+    /// The statistics of the plane: the threshold loop asks for them at every step, and the
+    /// plane does not change, so they are measured once.
+    stats: std::sync::OnceLock<Option<ImStats>>,
 }
 
 impl Frame<'_> {
     /// The statistics of `STATS_BASIC` on the working plane.
     fn stats(&self) -> Option<ImStats> {
-        imstats::stats_float(self.plane, self.width, self.height, STATS_BASIC, None, Depth::Float, 1)
+        *self.stats.get_or_init(|| imstats::stats_float(self.plane, self.width, self.height, STATS_BASIC, None, Depth::Float, 1))
     }
 }
 
@@ -492,9 +495,10 @@ fn cv_hough_lines(frame: &Frame<'_>, threshvalue: f32, minlen: i32) -> std::resu
     let mut lines = hough_lines_p(&binary, w, h, 1.0, std::f64::consts::PI / 540.0, minlen, minlen, POS_EPSILON);
     remove_segments_on_the_sides(&mut lines, w, h);
     // the rows of the transform are the rows of the engine memory, flip them to display coordinates.
-    let mut segments: Vec<Segment> = lines.iter().map(|v| Segment::new(v[0], h as i32 - v[1] - 1, v[2], h as i32 - v[3] - 1)).collect();
+    let mut segments: Vec<Segment> =
+        crate::parx::map_collect(&lines[..], |v| Segment::new(v[0], h as i32 - v[1] - 1, v[2], h as i32 - v[3] - 1));
     remove_duplicate_segments(&mut segments);
-    Ok(segments.iter().map(|s| Track::new(s.start(), s.end())).collect())
+    Ok(crate::parx::map_collect(&segments[..], |s| Track::new(s.start(), s.end())))
 }
 
 /// `detect_streaks(fit, layer, conf, nb_threads)`: the trails of the plane, or nothing.
@@ -663,19 +667,22 @@ fn crop_plane(plane: &[f32], w: usize, h: usize, area: (i64, i64, i64, i64)) -> 
     let (aw, ah) = (aw.max(0) as usize, ah.max(0) as usize);
     let ystart = (h as i64 - y - ah as i64).max(0) as usize;
     let mut out = vec![0.0f32; aw * ah];
-    for row in 0..ah {
+    crate::parx::chunks_mut_enum(&mut (out)[..], aw, |row, row_out| {
+        if row >= ah {
+            return;
+        }
         let src = ystart + row;
         if src >= h {
-            continue;
+            return;
         }
         for col in 0..aw {
             let sx = x as usize + col;
             if sx >= w {
                 continue;
             }
-            out[row * aw + col] = plane[src * w + sx];
+            row_out[col] = plane[src * w + sx];
         }
-    }
+    });
     (out, aw, ah)
 }
 
@@ -697,12 +704,22 @@ fn confirm_streaks(
     conf2.can_recurse = false;
     conf2.enough_segments = 1;
     conf2.min_allowed_ksigma = ksigma * 0.48;
+    // Every candidate is confirmed by a search of its own box, on its own copy of the settings:
+    // the candidates run on every core, and the results and the messages keep their order.
+    use rayon::prelude::*;
+    let found: Vec<(Option<Track>, Vec<String>)> = tracks[..*nbtracks]
+        .par_iter()
+        .map(|track| {
+            let mut conf = conf2.clone();
+            let mut notes = Vec::new();
+            let confirmed = confirm_streak(track, frame, &mut conf, &mut notes);
+            (confirmed, notes)
+        })
+        .collect();
     let mut j = 0;
-    for i in 0..*nbtracks {
-        let track = tracks[i];
-        let Some(confirmed) = confirm_streak(&track, frame, &mut conf2, messages) else {
-            continue;
-        };
+    for (confirmed, notes) in found {
+        messages.extend(notes);
+        let Some(confirmed) = confirmed else { continue };
         tracks[j] = confirmed;
         j += 1;
     }
@@ -732,7 +749,15 @@ fn confirm_streak(track: &Track, frame: &Frame<'_>, conf: &mut Detector, message
         ((middle_x - box_half_sz) as i64, (middle_y - box_half_sz) as i64, (2.0 * box_half_sz) as i64, (2.0 * box_half_sz) as i64),
     );
     let (plane, w, h) = crop_plane(frame.plane, frame.width, frame.height, surroundings);
-    let sub = Frame { plane: &plane, width: w, height: h, depth: frame.depth, pset: frame.pset, mag_offset: frame.mag_offset };
+    let sub = Frame {
+        plane: &plane,
+        width: w,
+        height: h,
+        depth: frame.depth,
+        pset: frame.pset,
+        mag_offset: frame.mag_offset,
+        stats: Default::default(),
+    };
     conf.initial_length = round_to_int(length);
     conf.min_allowed_length = 25.max(round_to_int(length * 0.65));
     let found = detect_streaks(&sub, conf, messages);
@@ -946,7 +971,7 @@ fn exec_detect_streaks(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if erased > 0.0 {
         fwhm = erased;
     }
-    let frame = Frame { plane: &plane, width, height, depth, pset: &pset, mag_offset };
+    let frame = Frame { plane: &plane, width, height, depth, pset: &pset, mag_offset, stats: Default::default() };
 
     let mut conf = Detector {
         min_allowed_length: p.length as i32 / 2,
@@ -1142,8 +1167,15 @@ mod tests {
         let img = frame_with(96, 96, &[]);
         let (plane, _) = layer_samples(&img, 0);
         let pset = pset();
-        let frame =
-            Frame { plane: &plane, width: img.width(), height: img.height(), depth: cfa::plan_depth(&img), pset: &pset, mag_offset: 0.0 };
+        let frame = Frame {
+            plane: &plane,
+            width: img.width(),
+            height: img.height(),
+            depth: cfa::plan_depth(&img),
+            pset: &pset,
+            mag_offset: 0.0,
+            stats: Default::default(),
+        };
         let mut conf = Detector { initial_length: 120, min_allowed_length: 60, ..Detector::default() };
         let mut messages = Vec::new();
         let found = detect_streaks(&frame, &mut conf, &mut messages).unwrap_or_default();
@@ -1157,7 +1189,8 @@ mod tests {
         let img = frame_with(400, 300, &[(60, 150, 340, 150, 0.9)]);
         let (plane, _) = layer_samples(&img, 0);
         let ps = pset();
-        let frame = Frame { plane: &plane, width: 400, height: 300, depth: Depth::Float, pset: &ps, mag_offset: 0.0 };
+        let frame =
+            Frame { plane: &plane, width: 400, height: 300, depth: Depth::Float, pset: &ps, mag_offset: 0.0, stats: Default::default() };
         let mut messages = Vec::new();
         let tracks = detect_streaks(&frame, &mut detector(false), &mut messages).expect("a trail");
         assert_eq!(tracks.len(), 1, "{messages:?}");
@@ -1173,7 +1206,8 @@ mod tests {
         let img = frame_with(300, 300, &[]);
         let (plane, _) = layer_samples(&img, 0);
         let ps = pset();
-        let frame = Frame { plane: &plane, width: 300, height: 300, depth: Depth::Float, pset: &ps, mag_offset: 0.0 };
+        let frame =
+            Frame { plane: &plane, width: 300, height: 300, depth: Depth::Float, pset: &ps, mag_offset: 0.0, stats: Default::default() };
         let mut messages = Vec::new();
         assert!(detect_streaks(&frame, &mut detector(false), &mut messages).is_none());
         assert!(!messages.is_empty());
@@ -1185,7 +1219,8 @@ mod tests {
         let img = Image::filled(120, 120, 1, 0.9).expect("the frame");
         let (plane, _) = layer_samples(&img, 0);
         let ps = pset();
-        let frame = Frame { plane: &plane, width: 120, height: 120, depth: Depth::Float, pset: &ps, mag_offset: 0.0 };
+        let frame =
+            Frame { plane: &plane, width: 120, height: 120, depth: Depth::Float, pset: &ps, mag_offset: 0.0, stats: Default::default() };
         assert_eq!(cv_hough_lines(&frame, 0.5, 10), Err(HoughFailure::TooManyPixels));
     }
 
@@ -1259,7 +1294,8 @@ mod tests {
         let img = frame_with(200, 200, &[]);
         let (plane, _) = layer_samples(&img, 0);
         let ps = pset();
-        let frame = Frame { plane: &plane, width: 200, height: 200, depth: Depth::Float, pset: &ps, mag_offset: 0.0 };
+        let frame =
+            Frame { plane: &plane, width: 200, height: 200, depth: Depth::Float, pset: &ps, mag_offset: 0.0, stats: Default::default() };
         let mut messages = Vec::new();
         let stats = frame.stats().expect("stats");
         let Threshold::Value(t) = compute_knoise_threshold(&frame, 0.5, &mut messages) else {
@@ -1302,7 +1338,8 @@ mod tests {
         let img = frame_with(400, 300, &[(60, 150, 340, 150, 0.9)]);
         let (plane, _) = layer_samples(&img, 0);
         let ps = PhotConfig { maxval: 1.0, gain: 1.0, ..PhotConfig::default() };
-        let frame = Frame { plane: &plane, width: 400, height: 300, depth: Depth::Float, pset: &ps, mag_offset: 12.5 };
+        let frame =
+            Frame { plane: &plane, width: 400, height: 300, depth: Depth::Float, pset: &ps, mag_offset: 12.5, stats: Default::default() };
         let track = Track::new((60, 150), (340, 150));
         let mut result = track;
         let mut messages = Vec::new();

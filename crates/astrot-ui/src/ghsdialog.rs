@@ -58,6 +58,9 @@ pub struct PanelData {
     pub above: [u64; 3],
     /// Samples of every channel.
     pub total: [u64; 3],
+    /// TStar `computeClippingStats` of the stretched frame: the shares of the samples at or
+    /// under 0 and at or over 1 after the stretch.
+    pub stretched_clip: (f64, f64),
 }
 
 /// The three switches of the widget: `logScale`, `showGrid` and `showCurve`.
@@ -121,13 +124,13 @@ pub fn histogram(image: &Image, bins: usize) -> Vec<Vec<u32>> {
     let mut out = vec![vec![0u32; bins]; channels];
     let scale = (bins - 1) as f32;
     for (channel, plane) in image.planes().enumerate() {
-        let target = &mut out[channel];
-        for value in plane {
-            if !value.is_finite() {
-                continue;
-            }
-            let index = (value.clamp(0.0, 1.0) * scale).round() as usize;
-            target[index.min(bins - 1)] = target[index.min(bins - 1)].saturating_add(1);
+        // The counts of the blocks of the plane are added together: the same histogram, on
+        // every core.
+        let counts = crate::parx::histogram(plane, bins, |value| {
+            value.is_finite().then(|| ((value.clamp(0.0, 1.0) * scale).round() as usize).min(bins - 1))
+        });
+        for (slot, c) in out[channel].iter_mut().zip(counts) {
+            *slot = u32::try_from(c).unwrap_or(u32::MAX);
         }
     }
     out
@@ -136,7 +139,8 @@ pub fn histogram(image: &Image, bins: usize) -> Vec<Vec<u32>> {
 /// The transfer curve sampled at `bins` points over the input range: the LUT `setCurve` takes.
 pub fn curve_lut(params: &GhtParams, bins: usize) -> Vec<f32> {
     let bins = bins.max(2);
-    (0..bins).map(|i| evaluate_curve(params, i as f32 / (bins - 1) as f32)).collect()
+
+    crate::parx::collect_range(bins, |i| evaluate_curve(params, i as f32 / (bins - 1) as f32))
 }
 
 /// The clipping statistics of the frame under `params`: the samples under LP, the ones over HP
@@ -158,11 +162,27 @@ pub fn clip_counts(image: &Image, params: &GhtParams) -> ([u64; 3], [u64; 3], [u
     (below, above, total)
 }
 
+/// TStar `GHSDialog::onPreviewTrigger`: the frame is stretched with the dialog values and the
+/// samples at or under 0 and at or over 1 are counted (`computeClippingStats`). A large frame is
+/// measured on a nearest-neighbour copy of at most 2048 pixels on the long side, so the line
+/// follows the sliders.
+pub fn stretched_clip(image: &Image, params: &GhtParams) -> (f64, f64) {
+    let mut copy = crate::mdi::proxy_image(image, 2048).unwrap_or_else(|| image.clone());
+    if astrot_stretch::ght::apply_unchecked(&mut copy, params).is_err() {
+        return (0.0, 0.0);
+    }
+    let low = crate::parx::count(copy.data(), |v| *v <= 0.0);
+    let high = crate::parx::count(copy.data(), |v| *v >= 1.0);
+    let n = copy.data().len().max(1) as f64;
+    (low as f64 / n, high as f64 / n)
+}
+
 /// Everything the panel holds, measured on the frame and the values of the dialog.
 pub fn measure(image: &Image, values: &Value, ghost: Vec<Vec<u32>>) -> PanelData {
     let params = params_from_values(values);
     let (below, above, total) = clip_counts(image, &params);
-    PanelData { per_channel: histogram(image, BINS), ghost, curve: curve_lut(&params, BINS), below, above, total }
+    let stretched_clip = stretched_clip(image, &params);
+    PanelData { per_channel: histogram(image, BINS), ghost, curve: curve_lut(&params, BINS), below, above, total, stretched_clip }
 }
 
 /// The cache of one dialog: the histograms are measured once per revision of the frame and the
@@ -223,6 +243,7 @@ impl PanelCache {
             self.data.below = below;
             self.data.above = above;
             self.data.total = total;
+            self.data.stretched_clip = stretched_clip(image, &params);
             self.signature = signature;
         }
         self.data.ghost.clone_from(&self.ghost);

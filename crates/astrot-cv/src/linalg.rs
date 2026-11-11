@@ -76,18 +76,21 @@ fn hypot_cv(a: f64, b: f64) -> f64 {
 pub fn jacobi(a: &mut [f64], n: usize, w: &mut [f64], mut v: Option<&mut [f64]>) {
     let eps = f64::EPSILON;
     if let Some(v) = v.as_deref_mut() {
-        for i in 0..n {
-            for j in 0..n {
-                v[i * n + j] = 0.0;
+        crate::parx::chunks_mut_enum(&mut (v)[..], n, |i, row_out| {
+            if i >= n {
+                return;
             }
-            v[i * n + i] = 1.0;
-        }
+            for j in 0..n {
+                row_out[j] = 0.0;
+            }
+            row_out[i] = 1.0;
+        });
     }
     let max_iters = n * n * 30;
     let mut ind_r = vec![0usize; n];
     let mut ind_c = vec![0usize; n];
-    for k in 0..n {
-        w[k] = a[(n + 1) * k];
+    crate::parx::each_mut_enum3(&mut w[..n], &mut ind_r[..n], &mut ind_c[..n], |k, w_at, ind_r_at, ind_c_at| {
+        (*w_at) = a[(n + 1) * k];
         if k + 1 < n {
             let mut m = k + 1;
             let mut mv = a[n * k + m].abs();
@@ -98,7 +101,7 @@ pub fn jacobi(a: &mut [f64], n: usize, w: &mut [f64], mut v: Option<&mut [f64]>)
                     m = i;
                 }
             }
-            ind_r[k] = m;
+            (*ind_r_at) = m;
         }
         if k > 0 {
             let mut m = 0;
@@ -110,9 +113,9 @@ pub fn jacobi(a: &mut [f64], n: usize, w: &mut [f64], mut v: Option<&mut [f64]>)
                     m = i;
                 }
             }
-            ind_c[k] = m;
+            (*ind_c_at) = m;
         }
-    }
+    });
     if n > 1 {
         for _ in 0..max_iters {
             // pivot (k, l)
@@ -248,11 +251,14 @@ fn svbksb(
     if b.is_none() {
         nb = m;
     }
-    for i in 0..n {
-        for j in 0..nb {
-            x[i * ldx + j] = 0.0;
+    crate::parx::chunks_mut_enum(&mut (x)[..], ldx, |i, row_out| {
+        if i >= n {
+            return;
         }
-    }
+        for j in 0..nb {
+            row_out[j] = 0.0;
+        }
+    });
     let mut threshold = 0.0f64;
     for i in 0..nm {
         threshold += w[i * incw];
@@ -277,28 +283,31 @@ fn svbksb(
                 s = u.data[ub];
             }
             s *= wi;
-            for j in 0..n {
-                x[j * ldx] += s * v.data[vb + j * vdelta1];
-            }
+            crate::parx::chunks_mut_enum(&mut (x)[..], ldx, |j, row_out| {
+                if j >= n {
+                    return;
+                }
+                row_out[0] += s * v.data[vb + j * vdelta1];
+            });
         } else {
             if let Some((bd, ldb)) = b {
-                for e in buffer.iter_mut() {
+                crate::parx::each_mut(&mut (buffer)[..], |e| {
                     *e = 0.0;
-                }
+                });
                 // MatrAXPY(m, nb, b, ldb, u, udelta1, buffer, 0)
                 for ii in 0..m {
                     let s = u.data[ub + ii * udelta1];
-                    for j in 0..nb {
-                        buffer[j] += s * bd[ii * ldb + j];
-                    }
+                    crate::parx::each_mut_enum(&mut buffer[..nb], |j, buffer_at| {
+                        (*buffer_at) += s * bd[ii * ldb + j];
+                    });
                 }
-                for e in buffer.iter_mut() {
+                crate::parx::each_mut(&mut (buffer)[..], |e| {
                     *e *= wi;
-                }
+                });
             } else {
-                for (j, e) in buffer.iter_mut().enumerate() {
+                crate::parx::each_mut_enum(&mut (buffer)[..], |j, e| {
                     *e = u.data[ub + j * udelta1] * wi;
-                }
+                });
             }
             // MatrAXPY(n, nb, buffer, 0, v, vdelta1, x, ldx)
             for ii in 0..n {
@@ -335,9 +344,12 @@ pub fn invert_eig(a: &[f64], n: usize) -> Vec<f64> {
     });
     let mut u = vec![0f64; n * n];
     for i in 0..n {
-        for j in 0..n {
-            u[j * n + i] = vt[i * n + j];
-        }
+        crate::parx::chunks_mut_enum(&mut (u)[..], n, |j, row_out| {
+            if j >= n {
+                return;
+            }
+            row_out[i] = vt[i * n + j];
+        });
     }
     let mut x = vec![0f64; n * n];
     svbksb(n, n, &w, 1, Operand { data: &u, ld: n, t: false }, Operand { data: &vt, ld: n, t: true }, None, n, &mut x, n);
@@ -435,9 +447,12 @@ pub fn det3_matx(a: &[f64; 9]) -> f64 {
 pub fn gemm33(a: &[f64; 9], b: &[f64; 9]) -> [f64; 9] {
     let mut d = [0f64; 9];
     let fused = avx512_dispatch();
-    for i in 0..3 {
+    crate::parx::chunks_mut_enum(&mut (d)[..], 3, |i, row_out| {
+        if i >= 3 {
+            return;
+        }
         for j in 0..3 {
-            d[i * 3 + j] = if fused {
+            row_out[j] = if fused {
                 let t = a[i * 3 + 2].mul_add(b[6 + j], a[i * 3].mul_add(b[j], a[i * 3 + 1] * b[3 + j]));
                 t.mul_add(1.0, 0.0)
             } else {
@@ -447,7 +462,7 @@ pub fn gemm33(a: &[f64; 9], b: &[f64; 9]) -> [f64; 9] {
                 t * 1.0 + 0.0 * 0.0
             };
         }
-    }
+    });
     d
 }
 
@@ -455,15 +470,18 @@ pub fn gemm33(a: &[f64; 9], b: &[f64; 9]) -> [f64; 9] {
 /// followed by `completeSymm`.
 pub fn mul_transposed_ata(j: &[f64], rows: usize, cols: usize) -> Vec<f64> {
     let mut a = vec![0f64; cols * cols];
-    for i in 0..cols {
+    crate::parx::chunks_mut_enum(&mut (a)[..], cols, |i, row_out| {
+        if i >= cols {
+            return;
+        }
         for c in i..cols {
             let mut s = 0.0f64;
             for k in 0..rows {
                 s += j[k * cols + i] * j[k * cols + c];
             }
-            a[i * cols + c] = s;
+            row_out[c] = s;
         }
-    }
+    });
     for i in 0..cols {
         for c in 0..i {
             a[i * cols + c] = a[c * cols + i];
@@ -519,9 +537,9 @@ pub fn gemm_atb(j: &[f64], rows: usize, cols: usize, r: &[f64]) -> Vec<f64> {
     let mut col = vec![0f64; rows];
     (0..cols)
         .map(|c| {
-            for (k, e) in col.iter_mut().enumerate() {
+            crate::parx::each_mut_enum(&mut (col)[..], |k, e| {
                 *e = j[k * cols + c];
-            }
+            });
             if rows >= HAL_GEMM_SMALL_MATRIX_THRESH {
                 openblas_dgemm_dot(&r[..rows], &col, 1.0)
             } else {

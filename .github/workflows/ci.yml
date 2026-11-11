@@ -62,7 +62,7 @@ jobs:
       - name: rustfmt
         run: cargo fmt --all -- --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
   gate:
     name: Verification gate on ${{ matrix.os }} (fmt, style, layers, assets, headers, translations, clippy, tests)
     needs: lint
@@ -142,7 +142,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libwayland-dev
       - name: Build release binaries
-        run: cargo build --release -p astrot-app -p astrot-cli --target ${{ matrix.target }}
+        run: cargo build --release --locked -p astrot-app -p astrot-cli --target ${{ matrix.target }}
       - name: Smoke run the CLI (POSIX)
         if: runner.os != 'Windows'
         run: ./target/${{ matrix.target }}/release/astrot-cli --version
@@ -172,7 +172,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libwayland-dev
       - name: Build release binaries
-        run: cargo build --release -p astrot-app -p astrot-cli
+        run: cargo build --release --locked -p astrot-app -p astrot-cli
       - name: Build the Python runtime of the AI bridges and test it
         run: python3 packaging/python/setup_python.py
       - name: Assemble the package

@@ -114,7 +114,8 @@ fn linspace(a: f64, b: f64, n: usize) -> Vec<f64> {
     if n <= 1 {
         return vec![a];
     }
-    (0..n).map(|i| a + (b - a) * i as f64 / (n - 1) as f64).collect()
+
+    crate::parx::collect_range(n, |i| a + (b - a) * i as f64 / (n - 1) as f64)
 }
 
 /// The world position of a zero based pixel of the frame, with the distortion of the solution.
@@ -169,7 +170,7 @@ pub fn compute_geometry(wcs: &Wcs, w: usize, h: usize, expand: bool) -> Option<U
         return None;
     }
     let mut sorted = shifts.clone();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut sorted[..], |a, b| crate::parx::cmp_nan_last(a, b));
     let med = if sorted.is_empty() { 0.0 } else { sorted[sorted.len() / 2] };
     Some(UnwarpGeometry {
         out_w: out_w as usize,
@@ -198,9 +199,12 @@ pub fn spline_coefficients(plane: &[f32], w: usize, h: usize) -> Vec<f64> {
             col_in[y] = rows[y * w + x];
         }
         solve_row(&col_in, &mut col_out);
-        for y in 0..h {
-            rows[y * w + x] = col_out[y];
-        }
+        crate::parx::chunks_mut_enum(&mut (rows)[..], w, |y, row_out| {
+            if y >= h {
+                return;
+            }
+            row_out[x] = col_out[y];
+        });
     }
     rows
 }

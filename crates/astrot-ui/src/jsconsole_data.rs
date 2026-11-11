@@ -53,7 +53,7 @@ pub const PROCESSES: &[ProcSpec] = &[
         cmd: r"curves",
         desc: r"Non-linear tone-curve adjustment using splines.",
         props: &[
-            Prop { name: r"points", ty: r"L", dflt: r"0,0,255,255" },
+            Prop { name: r"points", ty: r"L", dflt: r"0,0,1,1" },
             Prop { name: r"red", ty: r"B", dflt: r"true" },
             Prop { name: r"green", ty: r"B", dflt: r"true" },
             Prop { name: r"blue", ty: r"B", dflt: r"true" },
@@ -333,7 +333,7 @@ p.executeOn(view.image);",
     },
     ProcSpec {
         id: r"CBE",
-        cmd: r"@ui:CBE",
+        cmd: r"cbe",
         desc: r"Catalog Background Extraction.",
         props: &[
             Prop { name: r"survey", ty: r"S", dflt: "\"DSS2/color\"" },
@@ -729,10 +729,20 @@ Console.error('File not found');",
             (r"open(filePath)", r"Open an image file and return its JSView."),
             (r"sleep(ms)", r"Pause execution for the given number of milliseconds."),
             (r"log(message, type)", r"Log to the app console. type: 0=Info, 1=Success, 2=Warning, 3=Error."),
+            (r"undo()", r"Undo the last step of the active image; returns its label."),
+            (r"redo()", r"Redo the step undone last on the active image; returns its label."),
+            (
+                r"run(commandLine, [view])",
+                r"Run any command of the engine as typed in the console (every tool, script command and sequence command), on the view or the active one. Returns the text of the command, throws its error.",
+            ),
+            (r"commands()", r"Array of the names of every command run() accepts."),
         ],
         example: r"var view = App.activeWindow();
 if (view) {
   Console.log('Active: ' + view.title);
+  // Any tool of the engine, with its options as in the console:
+  Console.log(App.run('planet_wavelets -hf-size=8 -hf=20', view));
+  Console.log(App.commands().length + ' commands available');
 }",
     },
     ApiEntry {

@@ -44,9 +44,14 @@ use crate::{Engine, Outcome};
 /// The four 2x2 Bayer patterns, named by their cells in memory order (row 0 then row 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Bayer {
+    // The windows name the patterns in capitals.
+    #[serde(alias = "RGGB")]
     Rggb,
+    #[serde(alias = "BGGR")]
     Bggr,
+    #[serde(alias = "GBRG")]
     Gbrg,
+    #[serde(alias = "GRBG")]
     Grbg,
 }
 
@@ -93,12 +98,15 @@ impl Bayer {
         let b = self.name().as_bytes();
         let off = ry % 2;
         let mut out = [0u8; 4];
-        for i in 0..2 {
+        crate::parx::chunks_mut_enum(&mut (out)[..], 2, |i, row_out| {
+            if i >= 2 {
+                return;
+            }
             let y = (1 + off - i) % 2;
             for j in 0..2 {
-                out[i * 2 + j] = b[y * 2 + j];
+                row_out[j] = b[y * 2 + j];
             }
-        }
+        });
         std::str::from_utf8(&out).ok().and_then(Self::parse).unwrap_or(self)
     }
 
@@ -163,8 +171,10 @@ pub fn plan_plane(img: &Image, c: usize) -> Samples {
         return Samples::Floats(rows);
     }
     match img.meta.source_format {
-        Some(SampleFormat::U8) => Samples::Words(rows.iter().map(|&v| (f64::from(v) * 255.0).round().clamp(0.0, 255.0) as u16).collect()),
-        Some(SampleFormat::U16 | SampleFormat::I16) => Samples::Words(rows.iter().map(|&v| robust::word_of(v)).collect()),
+        Some(SampleFormat::U8) => {
+            Samples::Words(crate::parx::map_collect(&rows[..], |&v| (f64::from(v) * 255.0).round().clamp(0.0, 255.0) as u16))
+        }
+        Some(SampleFormat::U16 | SampleFormat::I16) => Samples::Words(crate::parx::map_collect(&rows[..], |&v| robust::word_of(v))),
         _ => Samples::Floats(rows),
     }
 }
@@ -181,7 +191,7 @@ pub fn set_plan_plane(img: &mut Image, c: usize, s: &Samples) {
         return;
     }
     let vals: Vec<f32> = match s {
-        Samples::Words(v) => v.iter().map(|&x| f32::from(x) / scale).collect(),
+        Samples::Words(v) => crate::parx::map_collect(&v[..], |&x| f32::from(x) / scale),
         Samples::Floats(v) => v.clone(),
     };
     if vals.len() != w * h {
@@ -369,8 +379,8 @@ pub fn extract_green(img: &Image, p: Bayer) -> Result<Image> {
     };
     let idx = cells(w, h);
     let s = match plan_samples(img) {
-        Samples::Words(d) => Samples::Words(idx.iter().map(|&(a, b)| ((u32::from(d[a]) + u32::from(d[b])) / 2) as u16).collect()),
-        Samples::Floats(d) => Samples::Floats(idx.iter().map(|&(a, b)| (d[a] + d[b]) * 0.5).collect()),
+        Samples::Words(d) => Samples::Words(crate::parx::map_collect(&idx[..], |&(a, b)| ((u32::from(d[a]) + u32::from(d[b])) / 2) as u16)),
+        Samples::Floats(d) => Samples::Floats(crate::parx::map_collect(&idx[..], |&(a, b)| (d[a] + d[b]) * 0.5)),
     };
     let meta = child_meta(&img.meta, 2.0, Some("G"), "Extraction: extract Green channel\n", false);
     image_from(w / 2, h / 2, s, meta)
@@ -416,8 +426,8 @@ pub fn extract_ha(img: &Image, p: Bayer, upscale: bool) -> Result<Image> {
         row += 2;
     }
     let s = match plan_samples(img) {
-        Samples::Words(d) => Samples::Words(idx.iter().map(|&i| d[i]).collect()),
-        Samples::Floats(d) => Samples::Floats(idx.iter().map(|&i| d[i]).collect()),
+        Samples::Words(d) => Samples::Words(crate::parx::map_collect(&idx[..], |&i| d[i])),
+        Samples::Floats(d) => Samples::Floats(crate::parx::map_collect(&idx[..], |&i| d[i])),
     };
     let meta = child_meta(&img.meta, if upscale { 1.0 } else { 2.0 }, Some("Ha"), "Ha channel", false);
     let ha = image_from(w / 2, h / 2, s, meta)?;
@@ -578,14 +588,14 @@ pub fn extract_ha_oiii(img: &Image, p: Bayer, resample: Resample) -> Result<(Ima
     }
     let (ha_s, oiii_s) = match samples {
         Samples::Words(d) => {
-            let ha: Vec<u16> = cells.iter().map(|&c| d[c + ha_off]).collect();
+            let ha: Vec<u16> = crate::parx::map_collect(&cells[..], |&c| d[c + ha_off]);
             let mut o = vec![0u16; rx * ry];
             for &c in &cells {
                 o[c + g1] = d[c + g1];
                 o[c + g2] = d[c + g2];
                 o[c + b] = robust::roundf_to_word(scaleb * f32::from(d[c + b]) - offsetb);
             }
-            let of: Vec<f32> = o.iter().map(|&v| f32::from(v)).collect();
+            let of: Vec<f32> = crate::parx::map_collect(&o[..], |&v| f32::from(v));
             for &c in &cells {
                 let hi = c + ha_off;
                 o[hi] = robust::roundf_to_word(interp_at(&of, hi, rx, ry));
@@ -593,7 +603,7 @@ pub fn extract_ha_oiii(img: &Image, p: Bayer, resample: Resample) -> Result<(Ima
             (Samples::Words(ha), Samples::Words(o))
         }
         Samples::Floats(d) => {
-            let ha: Vec<f32> = cells.iter().map(|&c| d[c + ha_off]).collect();
+            let ha: Vec<f32> = crate::parx::map_collect(&cells[..], |&c| d[c + ha_off]);
             let mut o = vec![0f32; rx * ry];
             for &c in &cells {
                 o[c + g1] = d[c + g1];
@@ -627,7 +637,7 @@ pub fn extract_ha_oiii(img: &Image, p: Bayer, resample: Resample) -> Result<(Ima
 /// (`process_rebayer`) frees the WCS, the sequence hook keeps the first frame's.
 pub fn merge_cfa(c: [&Image; 4], p: Bayer, free_wcs: bool) -> Result<Image> {
     let (w, h) = (c[0].width(), c[0].height());
-    let s: Vec<Samples> = c.iter().map(|i| plan_samples(i)).collect();
+    let s: Vec<Samples> = crate::parx::map_collect(&c[..], |i| plan_samples(i));
     let same_kind = s.iter().all(|x| matches!(x, Samples::Words(_))) || s.iter().all(|x| matches!(x, Samples::Floats(_)));
     let compat = c.iter().all(|i| i.width() == w && i.height() == h && i.channels() == 1) && same_kind;
     if !compat {
@@ -937,7 +947,7 @@ fn exec_seq_split_cfa(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let seq = load_cfa_sequence(e, &p.seq)?;
     let job = SeqJob {
         description: "Split CFA",
-        prefixes: (0..4).map(|k| format!("{}{k}_", p.prefix)).collect(),
+        prefixes: crate::parx::collect_range(4, |k| format!("{}{k}_", p.prefix)),
         seq_for: None,
         stop_on_error: true,
         format: seqproc::data_type_format,

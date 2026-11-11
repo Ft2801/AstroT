@@ -425,9 +425,9 @@ fn exec_wavescale(e: &mut Engine, p: &Value) -> Result<Outcome> {
         // `WavescaleHDRDialog::applyOpacityBlend`: result x opacity + original x (1 - opacity).
         if opacity < 1.0 {
             for (plane, source) in [&mut a, &mut b, &mut c].into_iter().zip(src.iter()) {
-                for (v, o) in plane.iter_mut().zip(source.iter()) {
+                crate::parx::each_mut_zip(&mut (plane)[..], &(source)[..], |v, o| {
                     *v = *v * opacity + *o * (1.0 - opacity);
-                }
+                });
             }
         }
         [a, b, c].concat()
@@ -584,11 +584,14 @@ fn exec_multiscale(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // The dialog always works on three interleaved channels (mono replicated).
     let n = w * h;
     let mut img3 = vec![0.0f32; n * 3];
-    for i in 0..n {
-        for k in 0..3 {
-            img3[i * 3 + k] = img.data()[if c == 1 { i } else { k * n + i }];
+    crate::parx::chunks_mut_enum(&mut (img3)[..], 3, |i, row_out| {
+        if i >= n {
+            return;
         }
-    }
+        for k in 0..3 {
+            row_out[k] = img.data()[if c == 1 { i } else { k * n + i }];
+        }
+    });
     // `view` is what the viewer of the dialog shows; the image gets the final reconstruction.
     let view = match p.get("view").and_then(Value::as_str).unwrap_or("final") {
         "residual" => multiscale::LayerView::Residual,
@@ -606,7 +609,7 @@ fn exec_multiscale(e: &mut Engine, p: &Value) -> Result<Outcome> {
         view,
     );
     let res = if c == 1 {
-        img.with_data(w, h, 1, (0..n).map(|i| out3[i * 3]).collect())?
+        img.with_data(w, h, 1, crate::parx::collect_range(n, |i| out3[i * 3]))?
     } else {
         let planar = Image::from_interleaved(w, h, 3, &out3)?.into_data();
         img.with_data(w, h, 3, planar)?
@@ -682,7 +685,7 @@ fn exec_nbn(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let sii = if get_i(p, "scenario", 0) == 3 { Vec::new() } else { mono_plane(e, p, "sii", &mut size)? };
         (ha, oiii, sii)
     };
-    let (w, h) = size.ok_or_else(|| Error::param("ha", "missing"))?;
+    let (w, h) = size.ok_or_else(|| Error::param("ha", "Ha: please select an image first (or load an OSC frame)."))?;
     let np = NbnParams {
         scenario: get_i(p, "scenario", 0) as i32,
         mode: get_i(p, "mode", 1) as i32,
@@ -737,7 +740,7 @@ fn exec_nbstars(e: &mut Engine, p: &Value) -> Result<Outcome> {
             _ => {}
         }
     }
-    let (w, h) = size.ok_or_else(|| Error::param("ha", "missing"))?;
+    let (w, h) = size.ok_or_else(|| Error::param("ha", "Ha: please select an image first (or load an OSC frame)."))?;
     let osc: Vec<&[f32]> = osc_img.as_ref().map(|o| o.planes().take(if o.channels() >= 3 { 3 } else { 1 }).collect()).unwrap_or_default();
     let sp = NbStarsParams {
         ratio: get_f(p, "ratio", 0.3),
@@ -746,6 +749,9 @@ fn exec_nbstars(e: &mut Engine, p: &Value) -> Result<Outcome> {
         saturation: get_f(p, "saturation", 1.0),
         apply_scnr: get_b(p, "scnr", true),
     };
+    if osc.is_empty() && (ha.is_empty() || oiii.is_empty()) {
+        return Err(Error::param("nbstars", "Load OSC, or Ha+OIII (SII optional)."));
+    }
     let rgb = narrowband::combine_nb_to_rgb_stars(&ha, &oiii, &sii, &osc, w * h, &sp);
     let img = Image::from_planar(w, h, 3, rgb.concat())?;
     e.image = Some(img);
@@ -812,7 +818,7 @@ pub(crate) fn exec_pixel_math(e: &mut Engine, p: &Value) -> Result<Outcome> {
         .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
         .unwrap_or_default();
     let refs: Vec<Image> = names.iter().map(|f| load_aux(e, f)).collect::<Result<_>>()?;
-    let ref_planes: Vec<Vec<Vec<f32>>> = refs.iter().map(|r| r.planes().map(<[f32]>::to_vec).collect()).collect();
+    let ref_planes: Vec<Vec<Vec<f32>>> = crate::parx::map_collect(&refs[..], |r| r.planes().map(<[f32]>::to_vec).collect());
     let img_refs: Vec<astrot_expr::expr_ops::ImgRef> = refs
         .iter()
         .zip(&ref_planes)
@@ -902,12 +908,16 @@ fn parse_morphology(args: &[String]) -> Result<Value> {
 
 /// Undo [`interleave`]: the interleaved buffer back into the planes of the image.
 fn deinterleave(data: &[f32], np: usize, channels: usize) -> Vec<f32> {
+    use rayon::prelude::*;
     let mut out = vec![0.0_f32; data.len()];
-    for (i, px) in data.chunks_exact(channels).enumerate() {
-        for (c, v) in px.iter().enumerate() {
-            out[c * np + i] = *v;
-        }
+    if np == 0 || channels == 0 {
+        return out;
     }
+    out.par_chunks_mut(np).enumerate().for_each(|(c, plane)| {
+        crate::parx::each_mut_enum(&mut (plane)[..], |i, v| {
+            *v = data[i * channels + c];
+        });
+    });
     out
 }
 
@@ -1032,9 +1042,9 @@ fn exec_background_neutralization(e: &mut Engine, p: &Value) -> Result<Outcome> 
         for y in y1..=y2 {
             for x in x1..=x2 {
                 let i = (y as usize) * (w as usize) + x as usize;
-                for (ch, sum) in sums.iter_mut().enumerate() {
+                crate::parx::each_mut_enum(&mut (sums)[..], |ch, sum| {
                     *sum += f64::from(planes[ch][i]);
-                }
+                });
                 count += 1;
             }
         }
@@ -1048,10 +1058,10 @@ fn exec_background_neutralization(e: &mut Engine, p: &Value) -> Result<Outcome> 
         }
         avg /= c as f32;
         let mut data = interleave(img);
-        for (i, v) in data.iter_mut().enumerate() {
+        crate::parx::each_mut_enum(&mut (data)[..], |i, v| {
             let ch = i % c;
             *v = (*v - means[ch] + avg).clamp(0.0, 1.0);
-        }
+        });
         let res = img.with_data(w as usize, h as usize, c, deinterleave(&data, (w * h) as usize, c))?;
         *img = res;
     }
@@ -1122,15 +1132,19 @@ fn exec_selective_color(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     let (w, h) = (img.width(), img.height());
     let mut data = interleave(img);
-    let mut mask = Vec::with_capacity(w * h);
-    for i in 0..w * h {
-        let hsv = astrot_cv::hsv::bgr_to_hsv_8u(
-            (data[i * 3].clamp(0.0, 1.0) * 255.0) as u8,
-            (data[i * 3 + 1].clamp(0.0, 1.0) * 255.0) as u8,
-            (data[i * 3 + 2].clamp(0.0, 1.0) * 255.0) as u8,
-        );
-        mask.push(selective_weight(hsv[0], hsv[1], hsv[2], start, l, smoothness, min_chroma, invert));
-    }
+    // Every pixel is its own: the mask and the adjustment run on every core.
+    use rayon::prelude::*;
+    let mask: Vec<f32> = data
+        .par_chunks(3)
+        .map(|px| {
+            let hsv = astrot_cv::hsv::bgr_to_hsv_8u(
+                (px[0].clamp(0.0, 1.0) * 255.0) as u8,
+                (px[1].clamp(0.0, 1.0) * 255.0) as u8,
+                (px[2].clamp(0.0, 1.0) * 255.0) as u8,
+            );
+            selective_weight(hsv[0], hsv[1], hsv[2], start, l, smoothness, min_chroma, invert)
+        })
+        .collect();
     // "Show Mask" of `SelectiveColorDialog::updatePreview`: the hue mask itself, in grey.
     if get_b(p, "show_mask", false) {
         let grey: Vec<f32> = mask.iter().flat_map(|m| [*m, *m, *m]).collect();
@@ -1140,32 +1154,30 @@ fn exec_selective_color(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     let (cyan, mag, yel, red, gre, blu, lum) = (adj[0], adj[1], adj[2], adj[3], adj[4], adj[5], adj[6]);
     let (sat, con) = (adj[7], adj[8]);
-    for (i, m) in mask.iter().enumerate() {
+    data.par_chunks_mut(3).zip(mask.par_iter()).for_each(|(px, m)| {
         let m = (m * intensity).clamp(0.0, 1.0);
         if m < 0.001 {
-            continue;
+            return;
         }
-        let mut rgb = [data[i * 3], data[i * 3 + 1], data[i * 3 + 2]];
+        let mut rgb = [px[0], px[1], px[2]];
         rgb[0] = (rgb[0] - cyan * m + red * m + lum * m).clamp(0.0, 1.0);
         rgb[1] = (rgb[1] - mag * m + gre * m + lum * m).clamp(0.0, 1.0);
         rgb[2] = (rgb[2] - yel * m + blu * m + lum * m).clamp(0.0, 1.0);
         if con.abs() > 0.001 {
             let f = 1.0 + con * m;
-            for v in rgb.iter_mut() {
+            crate::parx::each_mut(&mut (rgb)[..], |v| {
                 *v = ((*v - 0.5) * f + 0.5).clamp(0.0, 1.0);
-            }
+            });
         }
         if sat.abs() > 0.001 {
             let gray = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
             let f = 1.0 + sat * m;
-            for v in rgb.iter_mut() {
+            crate::parx::each_mut(&mut (rgb)[..], |v| {
                 *v = (gray + (*v - gray) * f).clamp(0.0, 1.0);
-            }
+            });
         }
-        data[i * 3] = rgb[0];
-        data[i * 3 + 1] = rgb[1];
-        data[i * 3 + 2] = rgb[2];
-    }
+        px.copy_from_slice(&rgb);
+    });
     let res = img.with_data(w, h, img.channels(), deinterleave(&data, w * h, img.channels()))?;
     *img = res;
     Ok(Outcome::msg(format!("Selective Color: hue {start} to {end}, {} adjustment(s)", adj.iter().filter(|v| v.abs() > 1e-6).count())))
@@ -1397,7 +1409,10 @@ fn exec_star_recomposition(e: &mut Engine, p: &Value) -> Result<Outcome> {
         };
     }
     let mut out = vec![0.0_f32; np * out_c];
-    for i in 0..np {
+    crate::parx::chunks_mut_enum(&mut (out)[..], out_c, |i, row_out| {
+        if i >= np {
+            return;
+        }
         for ch in 0..out_c {
             let sll = if base_c == 3 {
                 base[i * 3 + ch]
@@ -1413,9 +1428,9 @@ fn exec_star_recomposition(e: &mut Engine, p: &Value) -> Result<Outcome> {
             } else {
                 0.0
             };
-            out[i * out_c + ch] = (sll + str - sll * str).clamp(0.0, 1.0);
+            row_out[ch] = (sll + str - sll * str).clamp(0.0, 1.0);
         }
-    }
+    });
     let res = img.with_data(w, h, out_c, deinterleave(&out, np, out_c))?;
     *img = res;
     Ok(Outcome::msg(format!("Star Recomposition: screen blend of a star layer stretched by D {d}")))
@@ -1482,10 +1497,10 @@ fn exec_create_mask(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let planes = img.channels();
         let src: Vec<Vec<f32>> = img.planes().map(|p| p.to_vec()).collect();
         let mut mask = vec![0.0f32; w * h];
-        for i in 0..w * h {
+        crate::parx::each_mut_enum(&mut mask[..w * h], |i, mask_at| {
             let v = if planes >= 3 { 0.2126 * src[0][i] + 0.7152 * src[1][i] + 0.0722 * src[2][i] } else { src[0][i] };
-            mask[i] = mask_band(v, lo, hi, smooth, soft, invert);
-        }
+            (*mask_at) = mask_band(v, lo, hi, smooth, soft, invert);
+        });
         mask
     };
     let held = mask.iter().filter(|v| **v > 0.5).count();
@@ -1508,9 +1523,9 @@ fn mask_of(e: &mut Engine) -> Result<&mut Vec<f32>> {
 /// `invert_mask`: what the mask held it lets go, and the other way round.
 fn exec_invert_mask(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let mask = mask_of(e)?;
-    for v in mask.iter_mut() {
+    crate::parx::each_mut(&mut (mask)[..], |v| {
         *v = 1.0 - *v;
-    }
+    });
     Ok(Outcome::msg("Mask inverted"))
 }
 
@@ -1549,7 +1564,10 @@ fn fill_polygon(mask: &mut [f32], w: usize, h: usize, pts: &[[f32; 2]]) {
     if pts.len() < 3 {
         return;
     }
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (mask)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         let ys = y as f32 + 0.5;
         let mut xs: Vec<f32> = Vec::new();
         for i in 0..pts.len() {
@@ -1559,16 +1577,16 @@ fn fill_polygon(mask: &mut [f32], w: usize, h: usize, pts: &[[f32; 2]]) {
                 xs.push(x0 + (ys - y0) * (x1 - x0) / (y1 - y0));
             }
         }
-        xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        crate::parx::sort_stable(&mut xs[..], |a, b| crate::parx::cmp_nan_last(a, b));
         for pair in xs.chunks_exact(2) {
             let (xa, xb) = (pair[0], pair[1]);
             let mut x = (xa - 0.5).ceil().max(0.0) as usize;
             while (x as f32) + 0.5 < xb && x < w {
-                mask[y * w + x] = 1.0;
+                row_out[x] = 1.0;
                 x += 1;
             }
         }
-    }
+    });
 }
 
 /// Filled rotated ellipse (`cv::ellipse` with angle): interior of the implicit equation,
@@ -1659,9 +1677,9 @@ fn luma_601(planes: &[&[f32]], w: usize, h: usize) -> Vec<f32> {
     let n = w * h;
     let mut out = vec![0.0_f32; n];
     if planes.len() >= 3 {
-        for i in 0..n {
-            out[i] = 0.298_9 * planes[0][i] + 0.587_0 * planes[1][i] + 0.114_0 * planes[2][i];
-        }
+        crate::parx::each_mut_enum(&mut out[..n], |i, out_at| {
+            (*out_at) = 0.298_9 * planes[0][i] + 0.587_0 * planes[1][i] + 0.114_0 * planes[2][i];
+        });
     } else {
         out.copy_from_slice(planes[0]);
     }
@@ -1775,7 +1793,7 @@ fn color_mask(planes: &[&[f32]], w: usize, h: usize, color: &str, fuzz_deg: f32)
     }
     let ranges = hue_ranges(color);
     let mut out = vec![0.0_f32; n];
-    for i in 0..n {
+    crate::parx::each_mut_enum(&mut out[..n], |i, out_at| {
         let r = (planes[0][i].clamp(0.0, 1.0) * 255.0) as u8 as f32 / 255.0;
         let g = (planes[1][i].clamp(0.0, 1.0) * 255.0) as u8 as f32 / 255.0;
         let b = (planes[2][i].clamp(0.0, 1.0) * 255.0) as u8 as f32 / 255.0;
@@ -1790,7 +1808,7 @@ fn color_mask(planes: &[&[f32]], w: usize, h: usize, color: &str, fuzz_deg: f32)
             (vmax - vmin) / (2.0 - vmax - vmin)
         };
         if sat < 0.1 {
-            continue;
+            return;
         }
         let d = vmax - vmin;
         let hue = if (r - vmax).abs() < f32::EPSILON {
@@ -1818,8 +1836,8 @@ fn color_mask(planes: &[&[f32]], w: usize, h: usize, color: &str, fuzz_deg: f32)
             };
             best = best.max(val);
         }
-        out[i] = best.clamp(0.0, 1.0);
-    }
+        (*out_at) = best.clamp(0.0, 1.0);
+    });
     out
 }
 
@@ -1879,7 +1897,7 @@ pub fn generate_tstar_mask(img: &Image, shapes: &Value, params: &Value, tw: usiz
             let screen = flag_of(params, "screen");
             let invrange = flag_of(params, "invrange");
             final_mask = vec![0.0; tw * th];
-            for i in 0..tw * th {
+            crate::parx::each_mut_enum(&mut final_mask[..tw * th], |i, final_mask_at| {
                 let v = comp[i];
                 let mut val = if v >= lo && v <= hi {
                     1.0
@@ -1898,8 +1916,8 @@ pub fn generate_tstar_mask(img: &Image, shapes: &Value, params: &Value, tw: usiz
                 if screen {
                     val *= v;
                 }
-                final_mask[i] = base[i] * val;
-            }
+                (*final_mask_at) = base[i] * val;
+            });
             if smooth > 0 {
                 let mut blurred = vec![0.0_f32; final_mask.len()];
                 astrot_cv::smooth::gaussian_blur_32f(&final_mask, &mut blurred, tw, th, smooth as f64 / 3.0);
@@ -1917,25 +1935,25 @@ pub fn generate_tstar_mask(img: &Image, shapes: &Value, params: &Value, tw: usiz
                 comp = area_downsample(&comp, w, h, tw, th);
             }
             final_mask = vec![0.0; tw * th];
-            for i in 0..tw * th {
+            crate::parx::each_mut_enum(&mut final_mask[..tw * th], |i, final_mask_at| {
                 if base[i] > 0.0 {
-                    final_mask[i] = comp[i];
+                    (*final_mask_at) = comp[i];
                 }
-            }
+            });
         }
         "star" => {
             let comp = star_mask_at(img, tw, th);
             final_mask = vec![0.0; tw * th];
-            for i in 0..tw * th {
+            crate::parx::each_mut_enum(&mut final_mask[..tw * th], |i, final_mask_at| {
                 if base[i] > 0.0 {
-                    final_mask[i] = comp[i];
+                    (*final_mask_at) = comp[i];
                 }
-            }
+            });
         }
         other => {
             // The eight colour masks. TStar resizes the source to the preview resolution before
             // quantising to 8 bit, so downsample the channel planes first.
-            let mut p3: Vec<Vec<f32>> = (0..planes.len().min(3)).map(|c| planes[c].to_vec()).collect();
+            let mut p3: Vec<Vec<f32>> = crate::parx::collect_range(planes.len().min(3), |c| planes[c].to_vec());
             if preview && planes.len() >= 3 {
                 for plane in p3.iter_mut().take(3) {
                     *plane = area_downsample(plane, w, h, tw, th);
@@ -1944,11 +1962,11 @@ pub fn generate_tstar_mask(img: &Image, shapes: &Value, params: &Value, tw: usiz
             let refs: Vec<&[f32]> = p3.iter().map(Vec::as_slice).collect();
             let comp = color_mask(&refs, tw, th, other, get_f(params, "colorfuzz", 0.0));
             final_mask = vec![0.0; tw * th];
-            for i in 0..tw * th {
+            crate::parx::each_mut_enum(&mut final_mask[..tw * th], |i, final_mask_at| {
                 if base[i] > 0.0 {
-                    final_mask[i] = comp[i];
+                    (*final_mask_at) = comp[i];
                 }
-            }
+            });
         }
     }
 
@@ -1988,7 +2006,7 @@ fn mask_stats(plane: &[f32]) -> (f32, f32) {
         return (0.0, 0.001);
     }
     let mut sorted = plane.to_vec();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut sorted[..], |a, b| crate::parx::cmp_nan_last(a, b));
     let mut median = sorted[sorted.len() / 2];
     if median < 1e-6 {
         median = plane.iter().copied().sum::<f32>() / plane.len() as f32;
@@ -1996,8 +2014,8 @@ fn mask_stats(plane: &[f32]) -> (f32, f32) {
             median = 0.0001;
         }
     }
-    let mut dev: Vec<f32> = sorted.iter().map(|v| (v - median).abs()).collect();
-    dev.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mut dev: Vec<f32> = crate::parx::map_collect(&sorted[..], |v| (v - median).abs());
+    crate::parx::sort_stable(&mut dev[..], |a, b| crate::parx::cmp_nan_last(a, b));
     let mut mad = dev[dev.len() / 2];
     if mad < 1e-9 {
         mad = 0.001;
@@ -2238,7 +2256,10 @@ pub fn resize_bilinear(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) 
     }
     let sx = sw as f32 / dw as f32;
     let sy = sh as f32 / dh as f32;
-    for y in 0..dh {
+    crate::parx::chunks_mut_enum(&mut (out)[..], dw, |y, row_out| {
+        if y >= dh {
+            return;
+        }
         let fy = (y as f32 + 0.5) * sy - 0.5;
         let y0 = fy.floor().clamp(0.0, (sh - 1) as f32) as usize;
         let y1 = fy.ceil().clamp(0.0, (sh - 1) as f32) as usize;
@@ -2250,9 +2271,9 @@ pub fn resize_bilinear(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) 
             let tx = (fx - x0 as f32).clamp(0.0, 1.0);
             let top = src[y0 * sw + x0] + (src[y0 * sw + x1] - src[y0 * sw + x0]) * tx;
             let bot = src[y1 * sw + x0] + (src[y1 * sw + x1] - src[y1 * sw + x0]) * tx;
-            out[y * dw + x] = top + (bot - top) * ty;
+            row_out[x] = top + (bot - top) * ty;
         }
-    }
+    });
     out
 }
 
@@ -2302,7 +2323,7 @@ fn exec_mask_select(e: &mut Engine, p: &Value) -> Result<Outcome> {
             if known.is_empty() {
                 format!("unknown mask '{name}' (no saved masks)")
             } else {
-                format!("unknown mask '{name}' (saved: {})", known.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))
+                format!("unknown mask '{name}' (saved: {})", crate::parx::map_collect(&known[..], |s| s.as_str()).join(", "))
             },
         ));
     };
@@ -2360,10 +2381,10 @@ fn exec_apply_mask(e: &mut Engine, p: &Value) -> Result<Outcome> {
             if c >= planes {
                 break;
             }
-            for (i, v) in plane.iter_mut().enumerate() {
+            crate::parx::each_mut_enum(&mut (plane)[..], |i, v| {
                 let m = if invert { 1.0 - mask[i] } else { mask[i] };
                 *v *= m;
-            }
+            });
         }
     }
     Ok(Outcome::msg(format!("Mask applied{}", if invert { " the other way round" } else { "" })))
@@ -3056,7 +3077,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "star_recomposition",
             "star_recomposition star_layer [-stretch=0] [-b=0.5] [-sp=0] [-mode=ghs]",
             "AstroT Star Recomposition: a stretched star layer blended back with screen",
-            false,
+            true,
             parse_star_recomposition,
             exec_star_recomposition,
         ),
@@ -3072,7 +3093,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "star_halo_removal",
             "star_halo_removal [-level=0|1|2|3] [-linear=on|off]",
             "AstroT Star Halo Removal: the ring around every detected star dimmed towards its edge",
-            false,
+            true,
             parse_star_halo_removal,
             exec_star_halo_removal,
         ),

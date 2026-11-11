@@ -182,7 +182,19 @@ pub struct SubWindow {
     /// The view follows the pan and zoom of the other linked views (TStar LINKED strip).
     #[serde(default)]
     pub linked: bool,
+    /// Width, height and maximized state of the window before it was shaded (TStar
+    /// `m_originalWidth`, `m_originalHeight`, `m_wasMaximized`).
+    #[serde(default)]
+    pub shade_restore: Option<(f32, f32, bool)>,
+    /// The display of this view (TStar keeps the mode, the target median, the linked channels,
+    /// the channel view, the inversion and the false colour on each `ImageViewer`); the toolbar
+    /// shows the one of the active view in [`UiState::display`].
+    #[serde(default)]
+    pub display: Option<DisplayOptions>,
 }
+
+/// Width of a shaded window (TStar `1.5 * FixedUI::minShadedWidth`).
+pub const SHADED_WIDTH: f32 = 450.0;
 
 /// Whole interface state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -201,6 +213,13 @@ pub struct UiState {
     /// 175 px); Search and Stats open at 1.5 times, Script at 3 times.
     pub right_width: f32,
     pub display: DisplayOptions,
+    /// The image window whose display [`UiState::display`] holds (the last active view).
+    #[serde(default)]
+    pub display_owner: Option<u64>,
+    /// The values of the tools that remember them per view (TStar `m_ghsStates`,
+    /// `m_curvesStates`, `m_satStates`, `m_tempTintStates`), by command and document.
+    #[serde(skip)]
+    pub tool_states: std::collections::HashMap<(String, u64), Value>,
     /// True once the user picks a display mode by hand: the Settings "Default Display Stretch"
     /// then no longer overrides the current choice for newly opened images.
     #[serde(default)]
@@ -242,6 +261,8 @@ impl Default for UiState {
             right_tab: None,
             right_width: 175.0,
             display: DisplayOptions::default(),
+            display_owner: None,
+            tool_states: std::collections::HashMap::new(),
             display_mode_touched: false,
             search: String::new(),
             script_input: String::new(),
@@ -275,7 +296,101 @@ impl UiState {
             let w = self.windows.remove(i);
             self.windows.push(w);
             self.active = Some(id);
+            self.raise_tool_windows();
+            self.follow_view(id);
         }
+    }
+
+    /// TStar `subWindowActivated` for an image view: the toolbar takes the display of the view
+    /// (the one it leaves keeps its own), and the open tools turn to it.
+    fn follow_view(&mut self, id: u64) {
+        let Some(WindowKind::Image { doc }) = self.window(id).map(|w| w.kind.clone()) else { return };
+        if self.display_owner == Some(id) {
+            return;
+        }
+        if let Some(prev) = self.display_owner {
+            let shown = self.display;
+            if let Some(w) = self.window_mut(prev) {
+                w.display = Some(shown);
+            }
+        }
+        match self.window(id).and_then(|w| w.display) {
+            Some(d) => self.display = d,
+            None => {
+                let shown = self.display;
+                if let Some(w) = self.window_mut(id) {
+                    w.display = Some(shown);
+                }
+            }
+        }
+        self.display_owner = Some(id);
+        self.retarget_tools(doc);
+    }
+
+    /// The display a view is drawn with: the toolbar one for the active view, its own otherwise.
+    pub fn display_of(&self, id: u64) -> DisplayOptions {
+        if self.display_owner == Some(id) {
+            return self.display;
+        }
+        self.window(id).and_then(|w| w.display).unwrap_or(self.display)
+    }
+
+    /// The tools of the reference that follow the active view (`setViewer` / `setTarget` in
+    /// `subWindowActivated`), the four of them that keep their values per view included.
+    fn retarget_tools(&mut self, doc: u64) {
+        const FOLLOW: [&str; 24] = [
+            "abe",
+            "background_neutralization",
+            "wavescale_hdr",
+            "mtf",
+            "stat_stretch",
+            "ghs",
+            "curves",
+            "saturation",
+            "temperature_tint",
+            "asinh",
+            "scnr",
+            "pm",
+            "rar",
+            "star_stretch",
+            "star_recomposition",
+            "perfectpalette",
+            "platesolve",
+            "pcc",
+            "spcc",
+            "crop_rotate",
+            "resample",
+            "astrospike",
+            "annotate",
+            "cbe",
+        ];
+        const KEEP: [&str; 4] = ["ghs", "curves", "saturation", "temperature_tint"];
+        let mut states = std::mem::take(&mut self.tool_states);
+        for w in &mut self.windows {
+            let WindowKind::Tool { command, target, values, .. } = &mut w.kind else { continue };
+            if !FOLLOW.contains(&command.as_str()) || *target == Some(doc) {
+                continue;
+            }
+            if KEEP.contains(&command.as_str()) {
+                if let Some(old) = *target {
+                    states.insert((command.clone(), old), values.clone());
+                }
+                if let Some(saved) = states.get(&(command.clone(), doc)) {
+                    *values = saved.clone();
+                }
+            }
+            *target = Some(doc);
+        }
+        self.tool_states = states;
+    }
+
+    /// TStar `subWindowActivated` step 0.1: every tool window is raised above the image views
+    /// whenever the active window changes, so a tool never goes behind the image it works on.
+    pub fn raise_tool_windows(&mut self) {
+        let (images, tools): (Vec<SubWindow>, Vec<SubWindow>) =
+            std::mem::take(&mut self.windows).into_iter().partition(|w| matches!(w.kind, WindowKind::Image { .. }));
+        self.windows = images;
+        self.windows.extend(tools);
     }
 
     /// Document shown by the active window, or by the top-most image window.
@@ -331,13 +446,60 @@ impl UiState {
             pan: [0.0, 0.0],
             fit: true,
             linked: false,
+            shade_restore: None,
+            display: None,
         });
         self.active = Some(id);
+        self.raise_tool_windows();
+        self.follow_view(id);
         id
+    }
+
+    /// TStar `CustomMdiSubWindow::toggleShade`: a shaded window keeps only its title bar,
+    /// 450 px wide about its old centre; unshading gives back the size (or the maximized state)
+    /// it had.
+    pub fn toggle_shade(&mut self, id: u64) {
+        let Some(w) = self.window_mut(id) else { return };
+        let centre = w.rect[0] + w.rect[2] / 2.0;
+        if w.shaded {
+            w.shaded = false;
+            let (width, height, was_max) = w.shade_restore.take().unwrap_or((w.rect[2], w.rect[3], false));
+            w.rect[2] = width;
+            w.rect[3] = height;
+            w.rect[0] = centre - width / 2.0;
+            w.maximized = was_max;
+        } else {
+            w.shade_restore = Some((w.rect[2], w.rect[3], w.maximized));
+            w.shaded = true;
+            w.maximized = false;
+            w.rect[2] = SHADED_WIDTH;
+            w.rect[0] = centre - SHADED_WIDTH / 2.0;
+        }
+    }
+
+    /// The maximize button of TStar's title bar: maximizes or restores; a shaded window is
+    /// unshaded first (its button is hidden, but the action also comes from the menus).
+    pub fn toggle_maximize(&mut self, id: u64) {
+        let Some(w) = self.window_mut(id) else { return };
+        if w.shaded {
+            w.shaded = false;
+            if let Some((width, height, _)) = w.shade_restore.take() {
+                let centre = w.rect[0] + w.rect[2] / 2.0;
+                w.rect[2] = width;
+                w.rect[3] = height;
+                w.rect[0] = centre - width / 2.0;
+            }
+            w.maximized = true;
+            return;
+        }
+        w.maximized = !w.maximized;
     }
 
     pub fn close_window(&mut self, id: u64) {
         self.windows.retain(|w| w.id != id);
+        if self.display_owner == Some(id) {
+            self.display_owner = None;
+        }
         if self.active == Some(id) {
             self.active = self.windows.last().map(|w| w.id);
         }
@@ -368,5 +530,59 @@ mod tests {
         assert_eq!(back, s);
         s.close_window(a);
         assert_eq!(s.active, Some(b));
+    }
+
+    #[test]
+    fn each_view_keeps_its_display_and_the_tools_follow_the_active_one() {
+        use astrot_stretch::display::DisplayMode;
+        let mut s = UiState::default();
+        let a = s.add_window("a", WindowKind::Image { doc: 1 }, [300.0, 200.0]);
+        s.display.mode = DisplayMode::Log;
+        let b = s.add_window("b", WindowKind::Image { doc: 2 }, [300.0, 200.0]);
+        s.display.mode = DisplayMode::Linear;
+        assert_eq!(s.display_of(a).mode, DisplayMode::Log, "the view left behind keeps its display");
+        s.activate(a);
+        assert_eq!(s.display.mode, DisplayMode::Log, "the toolbar shows the display of the active view");
+        assert_eq!(s.display_of(b).mode, DisplayMode::Linear);
+        let tool = s.add_window(
+            "GHS",
+            WindowKind::Tool { command: "ghs".into(), target: Some(1), values: serde_json::json!({"d": 2.0}), preview: false },
+            [300.0, 200.0],
+        );
+        s.activate(b);
+        let target = |s: &UiState| match &s.window(tool).unwrap().kind {
+            WindowKind::Tool { target, values, .. } => (*target, values.clone()),
+            _ => unreachable!(),
+        };
+        assert_eq!(target(&s).0, Some(2), "the tool turns to the active view");
+        if let WindowKind::Tool { values, .. } = &mut s.window_mut(tool).unwrap().kind {
+            values["d"] = serde_json::json!(5.0);
+        }
+        s.activate(a);
+        assert_eq!(target(&s), (Some(1), serde_json::json!({"d": 2.0})), "GHS gives back the values of the view");
+    }
+
+    #[test]
+    fn tool_windows_stay_above_the_images() {
+        let mut s = UiState::default();
+        let a = s.add_window("a", WindowKind::Image { doc: 1 }, [300.0, 200.0]);
+        let tool = s.add_window("Tool", WindowKind::About, [300.0, 200.0]);
+        s.activate(a);
+        assert_eq!(s.active, Some(a));
+        assert_eq!(s.windows.last().map(|w| w.id), Some(tool));
+    }
+
+    #[test]
+    fn shading_keeps_the_title_bar_and_gives_back_the_size() {
+        let mut s = UiState::default();
+        let a = s.add_window("a", WindowKind::Image { doc: 1 }, [600.0, 400.0]);
+        let before = s.window(a).unwrap().rect;
+        s.toggle_shade(a);
+        let w = s.window(a).unwrap();
+        assert!(w.shaded);
+        assert_eq!(w.rect[2], SHADED_WIDTH);
+        assert!((w.rect[0] + w.rect[2] / 2.0 - (before[0] + before[2] / 2.0)).abs() < 1e-3);
+        s.toggle_shade(a);
+        assert_eq!(s.window(a).unwrap().rect, before);
     }
 }

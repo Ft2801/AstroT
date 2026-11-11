@@ -28,6 +28,8 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 // The policy above is about production code: a test that cannot fail loudly is not a test.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable))]
+// The element loops run on every core through `parx`, which indexes rows by position.
+#![allow(clippy::needless_range_loop)]
 
 pub use astrot_core::cfmt;
 pub mod convert;
@@ -35,6 +37,7 @@ pub mod filter;
 pub mod frames;
 pub mod import;
 pub mod parallel;
+use astrot_par as parx;
 pub mod seqfile;
 
 pub use frames::{Frame, Lane, StatsLevel, frame_stats};

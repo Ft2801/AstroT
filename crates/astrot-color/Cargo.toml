@@ -37,6 +37,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+astrot-par.workspace = true
 astrot-core.workspace = true
 astrot-stats.workspace = true
 astrot-filters.workspace = true

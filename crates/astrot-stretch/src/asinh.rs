@@ -31,6 +31,8 @@
 use astrot_core::{Error, Image, Result};
 use serde::{Deserialize, Serialize};
 
+use rayon::prelude::*;
+
 use crate::{ClipMode, rgbblend};
 
 /// Parameters of the `asinh` command.
@@ -103,75 +105,99 @@ fn apply_with_beta(img: &mut Image, p: &AsinhParams, asinh_beta: f32) -> Result<
     let (fr, fg, fb) = if p.human_luminance { (0.2126f32, 0.7152f32, 0.0722f32) } else { (0.3333, 0.3333, 0.3333) };
     let off = p.offset;
     let beta = p.beta;
+    // Every pixel is independent: the frame is cut into blocks run on every core, as the engine
+    // runs its loop under OpenMP.
+    const BLOCK: usize = 1 << 14;
     if img.channels() != 3 {
         for plane in img.planes_mut() {
-            for v in plane.iter_mut() {
-                let xp = max0((*v - off) / den);
-                *v = clamp01(xp * factor(xp, beta, asinh_beta));
-            }
+            plane.par_chunks_mut(BLOCK).for_each(|block| {
+                crate::parx::each_mut(&mut (block)[..], |v| {
+                    let xp = max0((*v - off) / den);
+                    *v = clamp01(xp * factor(xp, beta, asinh_beta));
+                });
+            });
         }
         return Ok(());
     }
     let Some([r, g, b]) = img.rgb_planes_mut() else { return Ok(()) };
-    let prime_k = |i: usize, r: &[f32], g: &[f32], b: &[f32]| {
-        let pr = [max0((r[i] - off) / den), max0((g[i] - off) / den), max0((b[i] - off) / den)];
+    let prime_k = |pix: [f32; 3]| {
+        let pr = [max0((pix[0] - off) / den), max0((pix[1] - off) / den), max0((pix[2] - off) / den)];
         let x = fr * pr[0] + fg * pr[1] + fb * pr[2];
         (pr, factor(x, beta, asinh_beta))
     };
-    let n = r.len();
-    match p.clip_mode {
-        ClipMode::Clip => {
-            for i in 0..n {
-                let (pr, k) = prime_k(i, r, g, b);
-                r[i] = clamp01(pr[0] * k);
-                g[i] = clamp01(pr[1] * k);
-                b[i] = clamp01(pr[2] * k);
+    let each = |f: &(dyn Fn([f32; 3]) -> [f32; 3] + Sync), r: &mut [f32], g: &mut [f32], b: &mut [f32]| {
+        r.par_chunks_mut(BLOCK).zip(g.par_chunks_mut(BLOCK)).zip(b.par_chunks_mut(BLOCK)).for_each(|((r, g), b)| {
+            for i in 0..r.len() {
+                let out = f([r[i], g[i], b[i]]);
+                r[i] = out[0];
+                g[i] = out[1];
+                b[i] = out[2];
             }
-        }
-        ClipMode::Rescale => {
+        });
+    };
+    match p.clip_mode {
+        ClipMode::Clip => each(
+            &|pix| {
+                let (pr, k) = prime_k(pix);
+                [clamp01(pr[0] * k), clamp01(pr[1] * k), clamp01(pr[2] * k)]
+            },
+            r,
+            g,
+            b,
+        ),
+        ClipMode::Rescale => each(
             // the engine behaviour (ASINH-003): the input is pre-clamped and never rescaled.
-            for i in 0..n {
-                let (pr, k) = prime_k(i, r, g, b);
+            &|pix| {
+                let (pr, k) = prime_k(pix);
                 let sf = [(pr[0] * k).max(0.0), (pr[1] * k).max(0.0), (pr[2] * k).max(0.0)];
                 let mx = sf[0].max(sf[1]).max(sf[2]);
                 let s = if mx > 1.0 { 1.0 / mx } else { 1.0 };
-                r[i] = sf[0] * s;
-                g[i] = sf[1] * s;
-                b[i] = sf[2] * s;
-            }
-        }
-        ClipMode::RgbBlend => {
-            for i in 0..n {
-                let (pr, k) = prime_k(i, r, g, b);
+                [sf[0] * s, sf[1] * s, sf[2] * s]
+            },
+            r,
+            g,
+            b,
+        ),
+        ClipMode::RgbBlend => each(
+            &|pix| {
+                let (pr, k) = prime_k(pix);
                 let sf = [clamp01(pr[0] * k), clamp01(pr[1] * k), clamp01(pr[2] * k)];
                 let tf = [
                     pr[0] * factor(pr[0], beta, asinh_beta),
                     pr[1] * factor(pr[1], beta, asinh_beta),
                     pr[2] * factor(pr[2], beta, asinh_beta),
                 ];
-                let out = rgbblend(sf, tf, [r[i], g[i], b[i]], [true; 3], 1.0);
-                r[i] = out[0];
-                g[i] = out[1];
-                b[i] = out[2];
-            }
-        }
+                rgbblend(sf, tf, pix, [true; 3], 1.0)
+            },
+            r,
+            g,
+            b,
+        ),
         ClipMode::RescaleGlobal => {
-            let mut gmax = -f32::MAX;
-            for i in 0..n {
-                let (pr, k) = prime_k(i, r, g, b);
-                for pc in pr {
-                    let sf = clamp01(pc * k);
-                    if sf > gmax {
-                        gmax = sf;
+            let gmax = r
+                .par_chunks(BLOCK)
+                .zip(g.par_chunks(BLOCK))
+                .zip(b.par_chunks(BLOCK))
+                .map(|((r, g), b)| {
+                    let mut m = -f32::MAX;
+                    for i in 0..r.len() {
+                        let (pr, k) = prime_k([r[i], g[i], b[i]]);
+                        for pc in pr {
+                            m = m.max(clamp01(pc * k));
+                        }
                     }
-                }
-            }
-            for i in 0..n {
-                let (pr, k) = prime_k(i, r, g, b);
-                r[i] = (clamp01(pr[0] * k) / gmax).max(0.0);
-                g[i] = (clamp01(pr[1] * k) / gmax).max(0.0);
-                b[i] = (clamp01(pr[2] * k) / gmax).max(0.0);
-            }
+                    m
+                })
+                .reduce(|| -f32::MAX, f32::max);
+            each(
+                &|pix| {
+                    let (pr, k) = prime_k(pix);
+                    [(clamp01(pr[0] * k) / gmax).max(0.0), (clamp01(pr[1] * k) / gmax).max(0.0), (clamp01(pr[2] * k) / gmax).max(0.0)]
+                },
+                r,
+                g,
+                b,
+            );
         }
     }
     Ok(())

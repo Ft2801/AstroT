@@ -101,9 +101,9 @@ fn linked_mtf_mono(data: &mut [f32], width: usize, height: usize) {
         return;
     };
     let p = astrot_stretch::stf::plan_params(&img, AS_SHADOWS_CLIPPING, AS_TARGET_BACKGROUND, true).first().copied().unwrap_or_default();
-    for v in data.iter_mut() {
+    crate::parx::each_mut(&mut (data)[..], |v| {
         *v = astrot_stretch::mtf::mtf(*v, p.midtones, p.shadows, p.highlights);
-    }
+    });
 }
 
 /// The same linked stretch over every channel of an image (`mask_from_* -autostretch`).
@@ -115,11 +115,11 @@ fn autostretch_channels(channels: &mut [Vec<f32>], width: usize, height: usize) 
         return;
     };
     let p = astrot_stretch::stf::plan_params(&img, AS_SHADOWS_CLIPPING, AS_TARGET_BACKGROUND, true).first().copied().unwrap_or_default();
-    for plane in channels.iter_mut() {
-        for v in plane.iter_mut() {
+    crate::parx::each_mut(&mut (channels)[..], |plane| {
+        crate::parx::each_mut(&mut (plane)[..], |v| {
             *v = astrot_stretch::mtf::mtf(*v, p.midtones, p.shadows, p.highlights);
-        }
-    }
+        });
+    });
 }
 
 /// `-bitdepth=` of the mask-creating commands: 8, 16 or 32.
@@ -718,9 +718,9 @@ pub(crate) fn blend_processed(e: &mut Engine, original: &[Vec<f32>], use_byte_de
             continue;
         }
         if integer_blend {
-            for i in 0..n {
+            crate::parx::each_mut_enum(&mut plane[..n], |i, plane_at| {
                 let oc = (orig[i] * max).round().clamp(0.0, max) as u32;
-                let fc = (plane[i] * max).round().clamp(0.0, max) as u32;
+                let fc = ((*plane_at) * max).round().clamp(0.0, max) as u32;
                 let out = match bitpix {
                     8 => {
                         let m = (values[i] * 255.0).round().clamp(0.0, 255.0) as u32;
@@ -736,13 +736,13 @@ pub(crate) fn blend_processed(e: &mut Engine, original: &[Vec<f32>], use_byte_de
                         (blended.clamp(0.0, max) + 0.5) as u32
                     }
                 };
-                plane[i] = out.min(max as u32) as f32 / max;
-            }
+                (*plane_at) = out.min(max as u32) as f32 / max;
+            });
         } else {
-            for i in 0..n {
+            crate::parx::each_mut_enum(&mut plane[..n], |i, plane_at| {
                 let alpha = values[i];
-                plane[i] = orig[i] + alpha * (plane[i] - orig[i]);
-            }
+                (*plane_at) = orig[i] + alpha * ((*plane_at) - orig[i]);
+            });
         }
     }
 }

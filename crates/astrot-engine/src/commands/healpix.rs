@@ -200,7 +200,8 @@ fn read_map(path: &Path, channel: usize) -> Result<MapFile> {
         // them, so the file is read as it stands on disk.
         let img = astrot_fits::read_image(path, astrot_fits::ReadOptions { raw_values: true, ..Default::default() })
             .map_err(|err| Error::param("healpix", format!("could not load {}: {err}", path.display())))?;
-        (0..img.width() * img.height()).map(|i| img.get(i % img.width(), i / img.width(), 0).unwrap_or(0.0)).collect()
+
+        crate::parx::collect_range(img.width() * img.height(), |i| img.get(i % img.width(), i / img.width(), 0).unwrap_or(0.0))
     };
     let nside = match word(hdu, "NSIDE").and_then(|w| w.parse::<u64>().ok()) {
         Some(n) if n > 0 => n,

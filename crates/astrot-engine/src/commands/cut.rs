@@ -541,7 +541,7 @@ fn tri_cut(img: &Image, cut: &Cut) -> Result<Profile> {
         };
         series.push(Series { label, y });
     }
-    let x: Vec<f64> = (0..walk.n).map(|i| walk.x(i)).collect();
+    let x: Vec<f64> = crate::parx::collect_range(walk.n, |i| walk.x(i));
     Ok(Profile { title: title(cut, None), xlabel: walk.xlabel(cut, scale), x, series })
 }
 
@@ -580,7 +580,7 @@ fn cfa_cut(img: &Image, cut: &Cut) -> Result<Profile> {
         };
         series.push(Series { label, y });
     }
-    let x: Vec<f64> = (0..walk.n).map(|i| walk.x(i)).collect();
+    let x: Vec<f64> = crate::parx::collect_range(walk.n, |i| walk.x(i));
     Ok(Profile { title: title(cut, None), xlabel: walk.xlabel(cut, scale), x, series })
 }
 
@@ -757,7 +757,8 @@ mod tests {
         let out = e.exec_json("profile", &layer).expect("the named layer runs");
         assert!(out.messages[0].contains("samples"), "{:?}", out.messages);
         let mut bad = v.clone();
-        bad["from"] = json!("1;2");
+        // A text with a word that is no number (the separators ',' ';' and spaces all split).
+        bad["from"] = json!("1;x");
         let err = e.exec_json("profile", &bad).expect_err("a line that is not a pair");
         assert!(format!("{err}").contains("is not a pair"), "{err}");
     }

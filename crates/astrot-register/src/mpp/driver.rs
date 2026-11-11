@@ -313,7 +313,7 @@ impl MppRun {
 
     /// mean_frame_from_run: CV_32S -> f32 (exact conversion).
     pub fn mean_frame_f32(&self) -> Vec<f32> {
-        self.mean_frame_i32.iter().map(|&v| v as f32).collect()
+        crate::parx::map_collect(&self.mean_frame_i32[..], |&v| v as f32)
     }
 
     pub fn mean_frame_dims(&self) -> (usize, usize) {
@@ -493,11 +493,11 @@ pub fn mpp_analyze(
     // Masked quality for selection.
     let mut q_rank_sel = q_rank.clone();
     if n_included < n {
-        for i in 0..n {
+        crate::parx::each_mut_enum(&mut q_rank_sel[..n], |i, q_rank_sel_at| {
             if included[i] == 0 {
-                q_rank_sel[i] = -1.0;
+                (*q_rank_sel_at) = -1.0;
             }
-        }
+        });
     }
     // seed: &[f64] flattened (dy,dx) pairs; empty = none.
     let seed_pairs: Vec<(f64, f64)> = seed.chunks_exact(2).map(|c| (c[0], c[1])).collect();
@@ -530,7 +530,7 @@ pub fn mpp_analyze(
     // f32 mean -> CV_32S (cv::convertTo rounding = cvRound).
     // f32 mean -> CV_32S: cv::convertTo rounds with cvRound (round half to
     // even). f64::round_ties_even matches bit-for-bit here.
-    let mean_i32: Vec<i32> = avg.mean_frame.iter().map(|&v| (v as f64).round_ties_even() as i32).collect();
+    let mean_i32: Vec<i32> = crate::parx::map_collect(&avg.mean_frame[..], |&v| (v as f64).round_ties_even() as i32);
     progress(1.0, Some("Analyze: placing alignment points"));
     let mean_blurred = blur_mean_frame_for_ap(&mean_i32, mw, mh, cfg);
     let aps = ap_create_grid(&mean_blurred, mw, mh, cfg);
@@ -817,7 +817,7 @@ fn build_refined_reference(
     apq_ref.stack_size = k.min(max_rows);
 
     let mut sorted_idx: Vec<usize> = (0..n).filter(|&f| run.included[f] != 0).collect();
-    sorted_idx.sort_by(|&a, &b| run.quality[b].partial_cmp(&run.quality[a]).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut sorted_idx[..], |&a, &b| crate::parx::cmp_nan_last(run.quality[b], run.quality[a]));
     for i in 0..apq_ref.stack_size.min(sorted_idx.len()) {
         included_ref[sorted_idx[i]] = 1;
     }
@@ -970,7 +970,7 @@ pub fn mpp_stack_apply(
     let offsets = run.offsets();
 
     let mut sorted_idx: Vec<usize> = (0..n).filter(|&i| run.included[i] != 0).collect();
-    sorted_idx.sort_by(|&a, &b| run.quality[b].partial_cmp(&run.quality[a]).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut sorted_idx[..], |&a, &b| crate::parx::cmp_nan_last(run.quality[b], run.quality[a]));
 
     let mut channels = num_channels_full.max(1);
     if is_cfa {

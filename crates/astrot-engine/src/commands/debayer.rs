@@ -120,12 +120,15 @@ fn flip_pattern(idx: usize, ry: usize) -> usize {
     let b = FILTER_PATTERN[idx].as_bytes();
     let off = ry % 2;
     let mut out = [0u8; 4];
-    for i in 0..2 {
+    crate::parx::chunks_mut_enum(&mut (out)[..], 2, |i, row_out| {
+        if i >= 2 {
+            return;
+        }
         let y = (1 - i + off) % 2;
         for j in 0..2 {
-            out[i * 2 + j] = b[y * 2 + j];
+            row_out[j] = b[y * 2 + j];
         }
-    }
+    });
     std::str::from_utf8(&out).ok().and_then(pattern_index).unwrap_or(idx)
 }
 
@@ -229,7 +232,7 @@ pub(crate) fn debayer_image(img: &Image, method: i64, pattern: usize, prefs: &De
         };
         let planes: [Samples; 3] = match plan_plane(img, 0) {
             Samples::Words(v) => {
-                let raw: Vec<f32> = v.iter().map(|&value| f32::from(value)).collect();
+                let raw: Vec<f32> = crate::parx::map_collect(&v[..], |&value| f32::from(value));
                 let rgb = astrot_demosaic::markesteijn::markesteijn_demosaic_passes(w, h, &raw, &cfa, prefs.xtrans_passes)
                     .map_err(|e| demosaic_error(e, cannot()))?;
                 [word_samples(img, rgb.red), word_samples(img, rgb.green), word_samples(img, rgb.blue)]
@@ -255,7 +258,7 @@ pub(crate) fn debayer_image(img: &Image, method: i64, pattern: usize, prefs: &De
                 }
                 let rgb = astrot_demosaic::markesteijn::markesteijn_demosaic_passes(w, h, &raw, &cfa, prefs.xtrans_passes)
                     .map_err(|e| demosaic_error(e, cannot()))?;
-                let back = |plane: &[f32]| -> Vec<f32> { plane.iter().map(|&value| value * invfactor + min).collect() };
+                let back = |plane: &[f32]| -> Vec<f32> { crate::parx::map_collect(plane, |&value| value * invfactor + min) };
                 [Samples::Floats(back(&rgb.red)), Samples::Floats(back(&rgb.green)), Samples::Floats(back(&rgb.blue))]
             }
         };
@@ -277,7 +280,7 @@ pub(crate) fn debayer_image(img: &Image, method: i64, pattern: usize, prefs: &De
     let cannot = || Error::param("debayer", "Cannot perform debayering");
     let planes: [Samples; 3] = match plan_plane(img, 0) {
         Samples::Words(v) => {
-            let raw: Vec<f32> = v.iter().map(|&x| f32::from(x)).collect();
+            let raw: Vec<f32> = crate::parx::map_collect(&v[..], |&x| f32::from(x));
             let out = astrot_demosaic::demosaic_plan(m, w, h, &raw, name, 65535.0).map_err(|e| demosaic_error(e, cannot()))?;
             let byte = matches!(img.meta.source_format, Some(astrot_core::SampleFormat::U8)) && !img.meta.plan_float;
             let round = |p: &[f32]| -> Vec<u16> {

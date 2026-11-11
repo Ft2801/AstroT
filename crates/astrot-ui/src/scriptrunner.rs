@@ -151,7 +151,7 @@ impl AstroTApp {
                                     ui.label(crate::l10n::t("(No scripts found)"));
                                 }
                                 for (i, (name, path)) in f.files.clone().iter().enumerate() {
-                                    let r = ui.selectable_label(f.selected == Some(i), name);
+                                    let r = ui.selectable_label(f.selected == Some(i), crate::l10n::t(name));
                                     if r.clicked() {
                                         f.selected = Some(i);
                                         f.preview = std::fs::read_to_string(path).unwrap_or_default();
@@ -240,17 +240,17 @@ impl AstroTApp {
         let (mut load, mut save, mut run) = (false, false, false);
         ui.horizontal(|ui| {
             ui.label(crate::l10n::t("Predefined:"));
-            egui::ComboBox::from_id_salt(("script_predef", id)).selected_text("(Select predefined script)").width(260.0).show_ui(
-                ui,
-                |ui| {
+            egui::ComboBox::from_id_salt(("script_predef", id))
+                .selected_text(crate::l10n::t("(Select predefined script)"))
+                .width(260.0)
+                .show_ui(ui, |ui| {
                     for (name, body) in PREDEFINED {
-                        if ui.selectable_label(false, *name).clicked() {
+                        if ui.selectable_label(false, crate::l10n::t(name)).clicked() {
                             f.text = (*body).to_string();
                             f.file = None;
                         }
                     }
-                },
-            );
+                });
             ui.add_space(8.0);
             if ui.button(crate::l10n::t("Load...")).clicked() {
                 load = true;
@@ -311,7 +311,7 @@ impl AstroTApp {
                             "warn" => Color32::from_rgb(0xff, 0xa5, 0x00),
                             _ => t.console_text,
                         };
-                        ui.label(RichText::new(line).monospace().size(11.0).color(color));
+                        ui.label(RichText::new(crate::l10n::t(line)).monospace().size(11.0).color(color));
                     }
                 });
         });

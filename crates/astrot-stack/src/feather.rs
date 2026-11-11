@@ -75,22 +75,22 @@ fn morph_rect(mask: &mut [u8], w: usize, h: usize, target: u8) {
     }
     let mut counts = vec![0u32; w];
     for row in tmp.chunks_exact(w).take(MORPH_SIZE.min(h)) {
-        for (c, &v) in counts.iter_mut().zip(row) {
+        crate::parx::each_mut_zip(&mut (counts)[..], row, |c, &v| {
             *c += u32::from(v == target);
-        }
+        });
     }
     for y in 0..h {
         if y + MORPH_SIZE < h {
             let row = &tmp[(y + MORPH_SIZE) * w..(y + MORPH_SIZE + 1) * w];
-            for (c, &v) in counts.iter_mut().zip(row) {
+            crate::parx::each_mut_zip(&mut (counts)[..], row, |c, &v| {
                 *c += u32::from(v == target);
-            }
+            });
         }
         if y > MORPH_SIZE {
             let row = &tmp[(y - MORPH_SIZE - 1) * w..(y - MORPH_SIZE) * w];
-            for (c, &v) in counts.iter_mut().zip(row) {
+            crate::parx::each_mut_zip(&mut (counts)[..], row, |c, &v| {
                 *c -= u32::from(v == target);
-            }
+            });
         }
         for (d, &c) in mask[y * w..(y + 1) * w].iter_mut().zip(&counts) {
             *d = if c > 0 { target } else { other };
@@ -141,7 +141,7 @@ fn fixed_coef(v: f32) -> i32 {
 /// loop of `VResizeLinearVec_32s8u` on the columns it covers (eight at a time).
 fn resize_linear_u8(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8> {
     let (ofs, fr, xmax) = linear_columns(sw, dw);
-    let a: Vec<(i32, i32)> = fr.iter().map(|&f| (fixed_coef(1.0 - f), fixed_coef(f))).collect();
+    let a: Vec<(i32, i32)> = crate::parx::map_collect(&fr[..], |&f| (fixed_coef(1.0 - f), fixed_coef(f)));
     let scale_y = 1.0 / (dh as f64 / sh as f64);
     let hresize = |row: usize, out: &mut [i32]| {
         let s = &src[row * sw..(row + 1) * sw];
@@ -349,9 +349,9 @@ pub fn frame_mask(
                 continue;
             }
             let dst = &mut out.data[target as usize * rx..(target as usize + 1) * rx];
-            for (d, &v) in dst.iter_mut().zip(row) {
+            crate::parx::each_mut_zip(&mut (dst)[..], row, |d, &v| {
                 *d = if v != 0.0 { if v > distf { 1.0 } else { get_ramped_value(v * invdistf) } } else { 0.0 };
-            }
+            });
         }
     }
     out

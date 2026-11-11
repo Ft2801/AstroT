@@ -166,15 +166,15 @@ fn fft_bluestein(x: &mut [Complex], inverse: bool) {
     }
     fft_radix2(&mut a, false);
     fft_radix2(&mut kernel, false);
-    for (ai, ki) in a.iter_mut().zip(kernel.iter()) {
+    crate::parx::each_mut_zip(&mut (a)[..], &(kernel)[..], |ai, ki| {
         *ai = *ai * *ki;
-    }
+    });
     fft_radix2(&mut a, true);
     let inv_m = 1.0 / m as f64;
-    for (k, xk) in x.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (x)[..], |k, xk| {
         // The transform of the convolution is not the one that divides, so it is divided here.
         *xk = chirp(k) * a[k] * inv_m;
-    }
+    });
 }
 
 /// The transform of one row of samples, `X_k` being the sum of every `x_j` turned by
@@ -200,33 +200,35 @@ pub fn ifft(x: &mut [Complex]) {
         fft_bluestein(x, true)
     }
     let n = n as f64;
-    for v in x.iter_mut() {
+    crate::parx::each_mut(&mut (x)[..], |v| {
         v.re /= n;
         v.im /= n;
-    }
+    });
 }
 
 /// The transform of a whole plane, `data[y * width + x]`: every row first, then every column,
 /// as `fftwf_plan_dft_2d` walks them.
 fn along(data: &mut [Complex], width: usize, height: usize, inverse: bool) {
-    for y in 0..height {
-        let row = &mut data[y * width..(y + 1) * width];
-        if inverse { ifft(row) } else { fft(row) }
+    // Every row is its own transform, and so is every column: the rows run on every core, the
+    // columns too once the plane is turned on its side, each transform the same as alone.
+    use rayon::prelude::*;
+    if width == 0 || height == 0 {
+        return;
     }
-    let mut col = vec![Complex::default(); height];
-    for x in 0..width {
-        for y in 0..height {
-            col[y] = data[y * width + x];
-        }
-        if inverse {
-            ifft(&mut col)
-        } else {
-            fft(&mut col)
-        }
-        for y in 0..height {
-            data[y * width + x] = col[y];
-        }
-    }
+    let one = |line: &mut [Complex]| if inverse { ifft(line) } else { fft(line) };
+    data.par_chunks_mut(width).for_each(one);
+    let mut cols = vec![Complex::default(); width * height];
+    cols.par_chunks_mut(height).enumerate().for_each(|(x, col)| {
+        crate::parx::each_mut_enum(&mut (col)[..], |y, v| {
+            *v = data[y * width + x];
+        });
+        one(col);
+    });
+    data.par_chunks_mut(width).enumerate().for_each(|(y, row)| {
+        crate::parx::each_mut_enum(&mut (row)[..], |x, v| {
+            *v = cols[x * height + y];
+        });
+    });
 }
 
 /// `fftwf_plan_dft_2d(height, width, ..., FFTW_FORWARD, ...)`: the rows and then the columns of

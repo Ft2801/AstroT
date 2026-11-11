@@ -482,7 +482,7 @@ fn dither_seed(salt: u64) -> u64 {
 
 /// The image's channels as the engine holds them.
 fn planes_of(img: &Image) -> Planes {
-    let samples: Vec<Samples> = (0..img.channels()).map(|c| cfa::plan_plane(img, c)).collect();
+    let samples: Vec<Samples> = crate::parx::collect_range(img.channels(), |c| cfa::plan_plane(img, c));
     if samples.iter().all(|s| matches!(s, Samples::Words(_))) {
         Planes::Words(samples.into_iter().map(|s| if let Samples::Words(v) = s { v } else { Vec::new() }).collect())
     } else {
@@ -491,7 +491,7 @@ fn planes_of(img: &Image) -> Planes {
                 .into_iter()
                 .map(|s| match s {
                     Samples::Floats(v) => v,
-                    Samples::Words(v) => v.iter().map(|&x| f32::from(x) / 65535.0).collect(),
+                    Samples::Words(v) => crate::parx::map_collect(&v[..], |&x| f32::from(x) / 65535.0),
                 })
                 .collect(),
         )
@@ -715,7 +715,7 @@ fn subsky_frame(img: &mut Image, o: &Opts, cfa_seq: bool, index: usize, rng: &mu
         let (w2, h2) = (w / 2, h / 2);
         let mut out: [Planes; 4] = quads.clone();
         // The four sub-channels are half the size: the hand-picked positions follow them.
-        let sub_positions: Vec<(i32, i32)> = o.positions.iter().map(|&(x, y)| (x / 2, y / 2)).collect();
+        let sub_positions: Vec<(i32, i32)> = crate::parx::map_collect(&o.positions[..], |&(x, y)| (x / 2, y / 2));
         for (k, q) in quads.iter().enumerate() {
             let samples = if sub_positions.is_empty() {
                 astrot_background::generate_samples(q, w2, h2, o.samples, o.tolerance)
@@ -851,7 +851,7 @@ impl RgradientParams {
 /// The parse of `rgradient`: the four positional numbers are read once, so the window shows them
 /// on their own rows and the line keeps its words.
 fn parse_rgradient(args: &[String]) -> Result<Value> {
-    let n: Vec<Option<f64>> = args.iter().map(|a| super::misc::strtod_prefix(a)).collect();
+    let n: Vec<Option<f64>> = crate::parx::map_collect(args, |a| super::misc::strtod_prefix(a));
     let at = |k: usize| n.get(k).copied().flatten();
     ser(&RgradientParams { words: args.to_vec(), xc: at(0), yc: at(1), dr: at(2), dalpha: at(3) })
 }
@@ -873,7 +873,7 @@ fn exec_rgradient(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     let dalpha = std::f64::consts::PI / 180.0 * da;
     let nc = img.channels();
-    let samples: Vec<Samples> = (0..nc).map(|c| cfa::plan_plane(img, c)).collect();
+    let samples: Vec<Samples> = crate::parx::collect_range(nc, |c| cfa::plan_plane(img, c));
     let was_ushort = samples.iter().all(|s| matches!(s, Samples::Words(_)));
     let inv = 1.0f32 / 65535.0;
     // fits_flip_top_to_bottom: row y of the work buffers is the engine's row h - 1 - y
@@ -881,7 +881,7 @@ fn exec_rgradient(e: &mut Engine, v: &Value) -> Result<Outcome> {
         .iter()
         .map(|s| {
             let f: Vec<f32> = match s {
-                Samples::Words(d) => d.iter().map(|&x| f32::from(x) * inv).collect(),
+                Samples::Words(d) => crate::parx::map_collect(&d[..], |&x| f32::from(x) * inv),
                 Samples::Floats(d) => d.clone(),
             };
             f.chunks_exact(w).rev().flatten().copied().collect()
@@ -911,7 +911,7 @@ fn exec_rgradient(e: &mut Engine, v: &Value) -> Result<Outcome> {
     for (c, g) in planes.iter().enumerate() {
         let flipped: Vec<f32> = g.chunks_exact(w).rev().flatten().map(|&v| v - global_min).collect();
         let out = if was_ushort {
-            Samples::Words(flipped.iter().map(|&v| astrot_stats::robust::roundf_to_word(v * 65535.0)).collect())
+            Samples::Words(crate::parx::map_collect(&flipped[..], |&v| astrot_stats::robust::roundf_to_word(v * 65535.0)))
         } else {
             Samples::Floats(flipped)
         };

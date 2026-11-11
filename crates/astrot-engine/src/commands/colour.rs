@@ -364,7 +364,7 @@ fn exec_split(e: &mut Engine, p: &Value) -> Result<Outcome> {
             .map(String::from)
             .or_else(|| img.meta.get_str("FILENAME").map(|f| f.trim_end().trim_end_matches(".fit").to_string()))
             .unwrap_or_else(|| "ch".to_string());
-        files = (0..channels).map(|c| format!("{prefix}_{}", CHANNEL_WORDS[c % CHANNEL_WORDS.len()])).collect();
+        files = crate::parx::collect_range(channels, |c| format!("{prefix}_{}", CHANNEL_WORDS[c % CHANNEL_WORDS.len()]));
     }
     if files.len() < channels {
         return Err(Error::param("split", format!("the image has {channels} channels: give {channels} file names, or none and a prefix")));

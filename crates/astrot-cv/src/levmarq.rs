@@ -48,7 +48,7 @@ pub fn lm_run(cb: &dyn LmCallback, param: &mut [f64], max_iters: i32) -> i32 {
     let mut s = norm_l2sqr(&r);
     let mut a = mul_transposed_ata(&jac, r.len(), lx);
     let mut v = gemm_atb(&jac, r.len(), lx, &r);
-    let dg: Vec<f64> = (0..lx).map(|i| a[i * lx + i]).collect();
+    let dg: Vec<f64> = crate::parx::collect_range(lx, |i| a[i * lx + i]);
     let (rlo, rhi) = (0.25, 0.75);
     let mut lambda = 1.0f64;
     let mut lc = 0.75f64;
@@ -56,9 +56,12 @@ pub fn lm_run(cb: &dyn LmCallback, param: &mut [f64], max_iters: i32) -> i32 {
     let mut rd = Vec::new();
     loop {
         let mut ap = a.clone();
-        for i in 0..lx {
-            ap[i * lx + i] += lambda * dg[i];
-        }
+        crate::parx::chunks_mut_enum(&mut (ap)[..], lx, |i, row_out| {
+            if i >= lx {
+                return;
+            }
+            row_out[i] += lambda * dg[i];
+        });
         let d = solve_eig(&ap, lx, &v);
         let xd: Vec<f64> = x.iter().zip(&d).map(|(p, q)| p - q).collect();
         if !cb.compute(&xd, &mut rd, None) {

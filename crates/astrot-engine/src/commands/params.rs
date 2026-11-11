@@ -3487,6 +3487,37 @@ pub(crate) const TABLES: &[ParamTable] = &[
         ],
     },
     ParamTable {
+        command: "planet_wavelets",
+        defaults: "-hf-size=8 -hf=10 -lf-size=12 -lf=0 -noise=3",
+        params: &[
+            f("offset", "Offset ADU:", 0.0, 65535.0, 0.0, 10.0, 0, "Pedestal added first, in 16-bit units"),
+            f("gain", "Gain:", 0.01, 100.0, 1.0, 0.01, 2, "Multiplier of the levels after the offset"),
+            f("gamma", "Gamma:", 0.05, 20.0, 1.0, 0.01, 2, "Gamma of the levels (above 1 brightens the mid tones)"),
+            b("align_rgb", "Align RGB channels", true, "Align the red and the blue channel on the green one (atmospheric dispersion)"),
+            f("prefilter", "Noise prefilter (px):", 0.0, 4.0, 0.0, 0.1, 1, "Smoothing of the noise before the sharpening (0: off)"),
+            f("wiener", "Wiener deconvolution:", 0.0, 6.0, 0.0, 0.5, 1, "Strength of the Wiener deconvolution (0: off)"),
+            f("psf", "PSF size (px):", 0.4, 5.0, 1.0, 0.05, 2, "Size of the point spread function of the deconvolution"),
+            f("hf_size", "Wavelets HF size:", 1.0, 35.0, 8.0, 1.0, 0, "Scale of the fine detail the high band raises"),
+            f(
+                "hf",
+                "Wavelets HF strength:",
+                0.0,
+                200.0,
+                10.0,
+                1.0,
+                0,
+                "Strength of the high band: about 10 is gentle, above 30 dark rims and ringing appear",
+            ),
+            f("lf_size", "Wavelets LF size:", 1.0, 25.0, 12.0, 1.0, 0, "Scale of the coarse detail the low band raises"),
+            f("lf", "Wavelets LF strength:", 0.0, 60.0, 0.0, 1.0, 0, "Strength of the low band"),
+            ichoice("noise_mode", "Reduce noise:", &[(0, "N1"), (1, "X1 adaptive smoothing"), (2, "X2")], 1),
+            f("noise", "Noise reduction:", 0.0, 20.0, 3.0, 1.0, 0, "Amount of the noise reduction after the sharpening (0: off)"),
+            f("r", "Red gain:", 0.0, 10.0, 1.0, 0.01, 3, "Gain of the red channel"),
+            f("g", "Green gain:", 0.0, 10.0, 1.0, 0.01, 3, "Gain of the green channel"),
+            f("b", "Blue gain:", 0.0, 10.0, 1.0, 0.01, 3, "Gain of the blue channel"),
+        ],
+    },
+    ParamTable {
         command: "supernovahunter",
         defaults: "-ref=reference.fit -sigma=5",
         params: &[
@@ -8177,6 +8208,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
     ParamTable { command: "clear", defaults: "", params: &[] },
     ParamTable { command: "clear_mask", defaults: "", params: &[] },
     ParamTable { command: "download_astap", defaults: "", params: &[] },
+    ParamTable { command: "burn_display", defaults: "", params: &[] },
     ParamTable { command: "download_rar", defaults: "", params: &[] },
     ParamTable { command: "models", defaults: "", params: &[] },
     ParamTable { command: "check_updates", defaults: "", params: &[] },
@@ -8202,6 +8234,81 @@ pub(crate) const TABLES: &[ParamTable] = &[
 /// The template is a list of words; a `[...]` group is written only when every `{key}` inside it
 /// has a value (a check box that is on, a text that is not empty), and `{key}` is replaced by the
 /// value of the row. A group that is only `[{key}]` over a check box writes the flag itself.
+/// Text parameters that stand for a list (the frames of a mosaic, the control points of a curve)
+/// are edited as one text field; the command expects the list its canonical defaults describe,
+/// so the text is split into it before the call. A text that does not parse as the template
+/// leaves the value alone and the command reports it.
+pub fn normalize_lists(params: &[Param], base: Option<&Value>, mut values: Value) -> Value {
+    let Some(Value::Object(base_map)) = base else { return values };
+    for p in params {
+        // The channel letters of a combo box over the three flags of the command.
+        if matches!(p.kind, ParamKind::Choice { .. })
+            && let Some(Value::Array(items)) = base_map.get(p.key)
+            && items.len() == 3
+            && items.iter().all(Value::is_boolean)
+            && let Some(letters) = values.get(p.key).and_then(Value::as_str).map(str::to_ascii_lowercase)
+            && !letters.is_empty()
+            && letters.chars().all(|c| matches!(c, 'r' | 'g' | 'b'))
+        {
+            let flags: Vec<Value> = ["r", "g", "b"].iter().map(|c| Value::Bool(letters.contains(c))).collect();
+            if let Value::Object(map) = &mut values {
+                map.insert(p.key.to_string(), Value::Array(flags));
+            }
+            continue;
+        }
+        if !matches!(p.kind, ParamKind::Text { .. }) {
+            continue;
+        }
+        let Some(text) = values.get(p.key).and_then(Value::as_str).map(str::to_string) else { continue };
+        // An empty field asks for the default of the command (an optional level, a list with
+        // nothing in it): the canonical default is the value the command reads then.
+        if text.trim().is_empty()
+            && let Some(default) = base_map.get(p.key).filter(|d| !d.is_string())
+        {
+            if let Value::Object(map) = &mut values {
+                map.insert(p.key.to_string(), default.clone());
+            }
+            continue;
+        }
+        let Some(Value::Array(items)) = base_map.get(p.key) else { continue };
+        let numbers = !items.is_empty() && items.iter().all(Value::is_number);
+        // The channel letters of a combo box over the three flags of the command (the
+        // correction brush's RGB selection).
+        let flags = !items.is_empty() && items.iter().all(Value::is_boolean);
+        // A curve is a list of points: the canonical default says so, and the dialog writes the
+        // same pairs in one text field (the raw editor's four curves).
+        let pairs =
+            !items.is_empty() && items.iter().all(|e| e.get("x").is_some_and(Value::is_number) && e.get("y").is_some_and(Value::is_number));
+        let tokens: Vec<&str> = text.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|t| !t.is_empty()).collect();
+        let list: Vec<Value> = if flags {
+            let letters = text.to_ascii_lowercase();
+            if !letters.chars().all(|c| matches!(c, 'r' | 'g' | 'b')) {
+                continue;
+            }
+            ["r", "g", "b"].iter().map(|c| serde_json::json!(letters.contains(c))).collect()
+        } else if numbers {
+            let parsed: Option<Vec<f64>> = tokens.iter().map(|t| t.parse::<f64>().ok()).collect();
+            let Some(parsed) = parsed else { continue };
+            // Whole numbers stay whole when the default list is (the corners of a crop).
+            let whole = items.iter().all(|v| v.is_i64() || v.is_u64());
+            parsed.into_iter().map(|v| if whole && v.fract() == 0.0 { serde_json::json!(v as i64) } else { serde_json::json!(v) }).collect()
+        } else if pairs {
+            let parsed: Option<Vec<f64>> = tokens.iter().map(|t| t.parse::<f64>().ok()).collect();
+            let Some(parsed) = parsed else { continue };
+            if parsed.len() % 2 != 0 {
+                continue;
+            }
+            parsed.chunks_exact(2).map(|c| serde_json::json!({ "x": c[0], "y": c[1] })).collect()
+        } else {
+            tokens.into_iter().map(|t| serde_json::json!(t)).collect()
+        };
+        if let Value::Object(map) = &mut values {
+            map.insert(p.key.to_string(), Value::Array(list));
+        }
+    }
+    values
+}
+
 pub fn row_line(command: &str) -> Option<&'static str> {
     ROW_LINES.iter().find(|(name, _)| *name == command).map(|(_, line)| *line)
 }

@@ -161,16 +161,16 @@ impl AstroTApp {
         let mut scaled = vec![0f32; pw * ph];
         if planes.len() >= 3 {
             let mut lum = vec![0f32; pw * ph];
-            let red: Vec<f32> = (0..pw * ph).map(|i| sample(0, i % pw, i / pw)).collect();
-            let green: Vec<f32> = (0..pw * ph).map(|i| sample(1, i % pw, i / pw)).collect();
-            let blue: Vec<f32> = (0..pw * ph).map(|i| sample(2, i % pw, i / pw)).collect();
+            let red: Vec<f32> = crate::parx::collect_range(pw * ph, |i| sample(0, i % pw, i / pw));
+            let green: Vec<f32> = crate::parx::collect_range(pw * ph, |i| sample(1, i % pw, i / pw));
+            let blue: Vec<f32> = crate::parx::collect_range(pw * ph, |i| sample(2, i % pw, i / pw));
             let refs: [&[f32]; 3] = [&red, &green, &blue];
             lum.copy_from_slice(&astrot_color::wavescale::dse_luminance(&refs, pw, ph, &params));
             scaled.copy_from_slice(&lum);
         } else {
-            for (i, v) in scaled.iter_mut().enumerate() {
+            crate::parx::each_mut_enum(&mut (scaled)[..], |i, v| {
                 *v = sample(0, i % pw, i / pw);
-            }
+            });
         }
         let mut note = None;
         if !mask_path.is_empty() {

@@ -103,9 +103,9 @@ pub struct SpccDatabase {
 impl SpccDatabase {
     /// The list a `spcc_list` argument names, by prefix as the reference matches it.
     pub fn list(&self, name: &str) -> Option<(&'static str, Vec<String>)> {
-        let entries = |objects: &[SpccObject]| objects.iter().map(|o| o.name.clone()).collect::<Vec<_>>();
+        let entries = |objects: &[SpccObject]| crate::parx::map_collect(objects, |o| o.name.clone());
         if name.starts_with("oscsensor") {
-            let models = self.osc_sensors.iter().map(|s| s.model.clone()).collect();
+            let models = crate::parx::map_collect(&self.osc_sensors[..], |s| s.model.clone());
             return Some(("OSC Sensors", models));
         }
         if name.starts_with("monosensor") {
@@ -220,9 +220,9 @@ fn curve_of(object: &Value, kind: Kind) -> Option<Curve> {
     for (w, v) in wavelengths.iter().zip(values) {
         pairs.push((w.as_f64()? * scale, v.as_f64()? / range));
     }
-    pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut pairs[..], |a, b| crate::parx::cmp_nan_last(a.0, b.0));
     pairs.dedup_by(|later, first| later.0 == first.0);
-    let mut curve = Curve { x: pairs.iter().map(|p| p.0).collect(), y: pairs.iter().map(|p| p.1).collect() };
+    let mut curve = Curve { x: crate::parx::map_collect(&pairs[..], |p| p.0), y: crate::parx::map_collect(&pairs[..], |p| p.1) };
     if kind == Kind::WhiteReference {
         let index = curve.x.iter().position(|&x| x >= 550.0).unwrap_or(curve.x.len().saturating_sub(1));
         let norm = curve.y[index];
@@ -337,13 +337,13 @@ pub fn load_database(dir: &Path) -> Result<SpccDatabase> {
             }
         }
     }
-    database.osc_sensors.sort_by(|a, b| a.model.cmp(&b.model));
-    database.mono_sensors.sort_by(|a, b| a.name.cmp(&b.name));
-    database.osc_filters.sort_by(|a, b| a.name.cmp(&b.name));
-    database.osc_lpf.sort_by(|a, b| a.name.cmp(&b.name));
-    database.white_references.sort_by(|a, b| a.name.cmp(&b.name));
+    crate::parx::sort_stable(&mut database.osc_sensors[..], |a, b| a.model.cmp(&b.model));
+    crate::parx::sort_stable(&mut database.mono_sensors[..], |a, b| a.name.cmp(&b.name));
+    crate::parx::sort_stable(&mut database.osc_filters[..], |a, b| a.name.cmp(&b.name));
+    crate::parx::sort_stable(&mut database.osc_lpf[..], |a, b| a.name.cmp(&b.name));
+    crate::parx::sort_stable(&mut database.white_references[..], |a, b| a.name.cmp(&b.name));
     for list in &mut database.mono_filters {
-        list.sort_by(|a, b| a.name.cmp(&b.name));
+        crate::parx::sort_stable(&mut list[..], |a, b| a.name.cmp(&b.name));
     }
     Ok(database)
 }
@@ -365,10 +365,10 @@ pub struct SpccLists {
 pub fn spcc_lists() -> Result<SpccLists> {
     let dir = database_dir()?;
     let database = load_database(&dir)?;
-    let names = |objects: &[SpccObject]| objects.iter().map(|o| o.name.clone()).collect::<Vec<_>>();
+    let names = |objects: &[SpccObject]| crate::parx::map_collect(objects, |o| o.name.clone());
     Ok(SpccLists {
         white_references: names(&database.white_references),
-        osc_sensors: database.osc_sensors.iter().map(|s| s.model.clone()).collect(),
+        osc_sensors: crate::parx::map_collect(&database.osc_sensors[..], |s| s.model.clone()),
         mono_sensors: names(&database.mono_sensors),
         mono_filters: [names(&database.mono_filters[0]), names(&database.mono_filters[1]), names(&database.mono_filters[2])],
         osc_filters: names(&database.osc_filters),

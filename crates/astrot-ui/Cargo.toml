@@ -33,6 +33,8 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+astrot-par.workspace = true
+rayon.workspace = true
 hayro = { version = "0.8", default-features = false, features = ["embed-fonts"] }
 astrot-core.workspace = true
 astrot-stats.workspace = true
@@ -51,6 +53,7 @@ base64.workspace = true
 boa_engine.workspace = true
 resvg.workspace = true
 rfd.workspace = true
+sys-locale.workspace = true
 chrono.workspace = true
 
 [lints]

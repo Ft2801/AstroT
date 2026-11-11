@@ -42,15 +42,18 @@ pub fn box_blur_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, k
 
     // Row pass: `RowSum<float, double>`, one padded row at a time. The samples it adds are the
     // doubles of the source, so the pad is built once per row and read as a double slice.
+    // The rows are independent, and so are the running sums of the columns: the rows run on
+    // every core, the columns too through a buffer turned on its side, each sum taken in the
+    // same order as alone.
+    use rayon::prelude::*;
     let pad = width + ksize - 1;
-    let mut line = vec![0.0_f64; pad];
     let mut rows = vec![0.0_f64; n];
-    for y in 0..height {
+    if width == 0 || height == 0 {
+        return;
+    }
+    rows.par_chunks_mut(width).enumerate().for_each(|(y, out)| {
         let base = y * width;
-        for (i, l) in line.iter_mut().enumerate().take(pad) {
-            *l = f64::from(src[base + replicate(i as i64 - anchor as i64, width)]);
-        }
-        let out = &mut rows[base..base + width];
+        let line: Vec<f64> = crate::parx::collect_range(pad, |i| f64::from(src[base + replicate(i as i64 - anchor as i64, width)]));
         match ksize {
             1 => out.copy_from_slice(&line[..width]),
             3 => {
@@ -75,29 +78,32 @@ pub fn box_blur_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, k
                 }
             }
         }
-    }
-
-    // Column pass: `ColumnSum<double, float>`. The running sum holds the rows of the window but
-    // the last one, which is added before the sample is written and dropped right after.
-    for x in 0..width {
+    });
+    let mut cols = vec![0.0_f32; n];
+    cols.par_chunks_mut(height).enumerate().for_each(|(x, col)| {
         let mut sum = 0.0_f64;
         for j in 0..ksize - 1 {
             sum += rows[replicate(j as i64 - anchor as i64, height) * width + x];
         }
-        for y in 0..height {
+        for (y, out) in col.iter_mut().enumerate() {
             let incoming = replicate(y as i64 + ksize as i64 - 1 - anchor as i64, height);
             let outgoing = replicate(y as i64 - anchor as i64, height);
             sum += rows[incoming * width + x];
-            dst[y * width + x] = (sum * scale) as f32;
+            *out = (sum * scale) as f32;
             sum -= rows[outgoing * width + x];
         }
-    }
+    });
+    dst[..n].par_chunks_mut(width).enumerate().for_each(|(y, row)| {
+        crate::parx::each_mut_enum(&mut (row)[..], |x, v| {
+            *v = cols[x * height + y];
+        });
+    });
 }
 
 /// The box filter of one channel of an interleaved matrix: what the colour guided filter does to
 /// each of the three planes it splits the guide into.
 pub fn box_blur_plane_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, channels: usize, channel: usize, ksize: usize) {
-    let plane: Vec<f32> = (0..width * height).map(|i| src[i * channels + channel]).collect();
+    let plane: Vec<f32> = crate::parx::collect_range(width * height, |i| src[i * channels + channel]);
     box_blur_32f(&plane, dst, width, height, ksize);
 }
 
@@ -110,7 +116,7 @@ pub fn guided_filter_mono_32f(image: &[f32], guide: &[f32], out: &mut [f32], wid
 
     let mut mean_i = vec![0.0_f32; n];
     box_blur_32f(guide, &mut mean_i, width, height, ksize);
-    let squares: Vec<f32> = guide.iter().map(|v| v * v).collect();
+    let squares: Vec<f32> = crate::parx::map_collect(guide, |v| v * v);
     let mut mean_ii = vec![0.0_f32; n];
     box_blur_32f(&squares, &mut mean_ii, width, height, ksize);
     let var_i: Vec<f32> = mean_ii.iter().zip(&mean_i).map(|(ii, i)| ii - i * i).collect();
@@ -123,18 +129,18 @@ pub fn guided_filter_mono_32f(image: &[f32], guide: &[f32], out: &mut [f32], wid
 
     let mut a = vec![0.0_f32; n];
     let mut b = vec![0.0_f32; n];
-    for i in 0..n {
+    crate::parx::each_mut_enum2(&mut a[..n], &mut b[..n], |i, a_at, b_at| {
         let cov = mean_ip[i] - mean_i[i] * mean_p[i];
         // The same scalar sum, in double: `cov_Ip / (var_I + eps)`.
-        a[i] = cov / ((f64::from(var_i[i]) + eps) as f32);
-        b[i] = mean_p[i] - a[i] * mean_i[i];
-    }
+        (*a_at) = cov / ((f64::from(var_i[i]) + eps) as f32);
+        (*b_at) = mean_p[i] - (*a_at) * mean_i[i];
+    });
     let (mut mean_a, mut mean_b) = (vec![0.0_f32; n], vec![0.0_f32; n]);
     box_blur_32f(&a, &mut mean_a, width, height, ksize);
     box_blur_32f(&b, &mut mean_b, width, height, ksize);
-    for i in 0..n {
-        out[i] = mean_a[i] * guide[i] + mean_b[i];
-    }
+    crate::parx::each_mut_enum(&mut out[..n], |i, out_at| {
+        (*out_at) = mean_a[i] * guide[i] + mean_b[i];
+    });
 }
 
 /// `guidedFilter(guide, image, r, eps)` for interleaved `CV_32FC3` data: the colour guide of the
@@ -153,7 +159,7 @@ pub fn guided_filter_color_32f(image: &[f32], guide: &[f32], out: &mut [f32], wi
     let mut var = [[plane(), plane(), plane()], [plane(), plane(), plane()], [plane(), plane(), plane()]];
     for a in 0..3 {
         for b in a..3 {
-            let products: Vec<f32> = (0..n).map(|i| guide[i * 3 + a] * guide[i * 3 + b]).collect();
+            let products: Vec<f32> = crate::parx::collect_range(n, |i| guide[i * 3 + a] * guide[i * 3 + b]);
             let mut mean_ip = vec![0.0_f32; n];
             box_blur_32f(&products, &mut mean_ip, width, height, ksize);
             for i in 0..n {
@@ -195,12 +201,12 @@ pub fn guided_filter_color_32f(image: &[f32], guide: &[f32], out: &mut [f32], wi
     inv[2][1] = i12;
 
     for c in 0..3 {
-        let p: Vec<f32> = (0..n).map(|i| image[i * 3 + c]).collect();
+        let p: Vec<f32> = crate::parx::collect_range(n, |i| image[i * 3 + c]);
         let mut mean_p = vec![0.0_f32; n];
         box_blur_32f(&p, &mut mean_p, width, height, ksize);
         let mut cov = [vec![0.0_f32; n], vec![0.0_f32; n], vec![0.0_f32; n]];
         for g in 0..3 {
-            let products: Vec<f32> = (0..n).map(|i| guide[i * 3 + g] * p[i]).collect();
+            let products: Vec<f32> = crate::parx::collect_range(n, |i| guide[i * 3 + g] * p[i]);
             let mut mean_ip = vec![0.0_f32; n];
             box_blur_32f(&products, &mut mean_ip, width, height, ksize);
             for i in 0..n {
@@ -220,9 +226,12 @@ pub fn guided_filter_color_32f(image: &[f32], guide: &[f32], out: &mut [f32], wi
         box_blur_32f(&a1, &mut m1, width, height, ksize);
         box_blur_32f(&a2, &mut m2, width, height, ksize);
         box_blur_32f(&b, &mut mb, width, height, ksize);
-        for i in 0..n {
-            out[i * 3 + c] = m0[i] * guide[i * 3] + m1[i] * guide[i * 3 + 1] + m2[i] * guide[i * 3 + 2] + mb[i];
-        }
+        crate::parx::chunks_mut_enum(&mut (out)[..], 3, |i, row_out| {
+            if i >= n {
+                return;
+            }
+            row_out[c] = m0[i] * guide[i * 3] + m1[i] * guide[i * 3 + 1] + m2[i] * guide[i * 3 + 2] + mb[i];
+        });
     }
 }
 

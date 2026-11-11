@@ -223,7 +223,10 @@ fn match_template_ccorr_normed(img: &[f32], w: usize, h: usize, tpl: &[f32], tw:
         tpl_denum += f64::from(t) * f64::from(t);
     }
     tpl_denum = tpl_denum.sqrt();
-    for y in 0..rh {
+    crate::parx::chunks_mut_enum(&mut (result)[..], rw, |y, row_out| {
+        if y >= rh {
+            return;
+        }
         for x in 0..rw {
             let mut num = 0f64;
             let mut denum = 0f64;
@@ -238,9 +241,9 @@ fn match_template_ccorr_normed(img: &[f32], w: usize, h: usize, tpl: &[f32], tw:
             }
             let mut r = num / (tpl_denum * denum.sqrt() + f64::EPSILON);
             r = r.clamp(-1.0, 1.0);
-            result[y * rw + x] = r;
+            row_out[x] = r;
         }
-    }
+    });
 }
 
 /// OpenCV `minMaxLoc` on a `CV_64F` (promoted) correlation surface.
@@ -306,11 +309,14 @@ pub fn kombat_match(
     }
     // Crop the search image.
     let mut im = vec![0f32; cw * ch];
-    for y in 0..ch {
-        for x in 0..cw {
-            im[y * cw + x] = img[(y + rect.y as usize) * w + x + rect.x as usize];
+    crate::parx::chunks_mut_enum(&mut (im)[..], cw, |y, row_out| {
+        if y >= ch {
+            return;
         }
-    }
+        for x in 0..cw {
+            row_out[x] = img[(y + rect.y as usize) * w + x + rect.x as usize];
+        }
+    });
     let rw = cw + 1 - tw;
     let rh = ch + 1 - th;
     let mut result = vec![0f64; rw * rh];
@@ -328,9 +334,9 @@ pub fn kombat_match(
 /// float values are rounded half-to-even.
 pub fn to_u8_view(data: &[f32], is_u16_source: bool) -> Vec<u8> {
     if is_u16_source {
-        data.iter().map(|&v| saturate_u16_to_u8(v.max(0.0) as u16)).collect()
+        crate::parx::map_collect(data, |&v| saturate_u16_to_u8(v.max(0.0) as u16))
     } else {
-        data.iter().map(|&v| saturate_f32_to_u8(v)).collect()
+        crate::parx::map_collect(data, |&v| saturate_f32_to_u8(v))
     }
 }
 
@@ -347,9 +353,9 @@ pub fn to_u8_view(data: &[f32], is_u16_source: bool) -> Vec<u8> {
 /// Returns `(0, 0)` when the argmax is at index 0.
 pub fn register_shift_dft(ref_sel: &[f64], cur_sel: &[f64], sq_size: usize) -> (i32, i32) {
     let n = sq_size;
-    let mut rf: Vec<Complex> = ref_sel.iter().map(|&v| Complex::new(v, 0.0)).collect();
+    let mut rf: Vec<Complex> = crate::parx::map_collect(ref_sel, |&v| Complex::new(v, 0.0));
     fft2(&mut rf, n, n);
-    let mut cur: Vec<Complex> = cur_sel.iter().map(|&v| Complex::new(v, 0.0)).collect();
+    let mut cur: Vec<Complex> = crate::parx::map_collect(cur_sel, |&v| Complex::new(v, 0.0));
     fft2(&mut cur, n, n);
     // cross-power spectrum: ref_fft * conj(cur_fft)
     let mut convol: Vec<Complex> = Vec::with_capacity(n * n);
@@ -527,13 +533,13 @@ pub fn quality_estimate_u16(data: &[u16], w: usize, h: usize) -> f64 {
         // stretch histogram
         if max > 0 {
             let mult = 60000.0 / max as f64;
-            for v in buf[..n].iter_mut() {
+            crate::parx::each_mut(&mut (buf[..n])[..], |v| {
                 let mut nv = f64::from(*v) * mult;
                 if nv > 65535.0 {
                     nv = 65535.0;
                 }
                 *v = nv as u16;
-            }
+            });
         }
         // 3x3 smoothing
         smooth16_exact(&mut buf, x_samples, y_samples);
@@ -830,13 +836,13 @@ pub fn cv_calcul_rigid_transform(stars_in: &[StarXY], stars_out: &[StarXY]) -> O
 // ----------------------------------------------------------------- KOMBAT engine plumbing
 /// 8-bit conversion used in KOMBAT for a frame read as unsigned-short data: plain clamp.
 pub fn to_u8_u16(data: &[u16]) -> Vec<u8> {
-    data.iter().map(|&v| v.min(255) as u8).collect()
+    crate::parx::map_collect(data, |&v| v.min(255) as u8)
 }
 
 /// 8-bit conversion used in KOMBAT for float data: `saturate_cast<uchar>(float)` =
 /// `cvRound` (round-half-to-even in IEEE) then clamp.
 pub fn to_u8_f32(data: &[f32]) -> Vec<u8> {
-    data.iter().map(|&v| saturate_f32_to_u8(v)).collect()
+    crate::parx::map_collect(data, |&v| saturate_f32_to_u8(v))
 }
 
 /// the engine `matchTemplate` on the u8 planes promoted to f32 (CV_32F TM_CCORR_NORMED),
@@ -862,7 +868,7 @@ pub fn kombat_find_template(
     ref_align: Option<(i32, i32)>,
     percent_moved: f64,
 ) -> Option<(i32, i32, f64)> {
-    let tpl_f: Vec<f32> = tpl_u8.iter().map(|&v| f32::from(v)).collect();
+    let tpl_f: Vec<f32> = crate::parx::map_collect(tpl_u8, |&v| f32::from(v));
     let (cw, ch, off_x, off_y) = match ref_align {
         Some((dx, dy)) if percent_moved > 0.0 => {
             let r = image_crop_params(dx, dy, tw as i32, th as i32, w as i32, h as i32, percent_moved);
@@ -875,12 +881,15 @@ pub fn kombat_find_template(
         _ => (w, h, 0, 0),
     };
     let mut im = vec![0f32; cw * ch];
-    for y in 0..ch {
+    crate::parx::chunks_mut_enum(&mut (im)[..], cw, |y, row_out| {
+        if y >= ch {
+            return;
+        }
         let src = (y + off_y) * w + off_x;
         for x in 0..cw {
-            im[y * cw + x] = img_u8[src + x] as f32;
+            row_out[x] = img_u8[src + x] as f32;
         }
-    }
+    });
     let rw = cw + 1 - tw;
     let rh = ch + 1 - th;
     let mut result = vec![0f64; rw * rh];

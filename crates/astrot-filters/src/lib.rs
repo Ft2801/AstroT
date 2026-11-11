@@ -31,9 +31,12 @@
 
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+// The element loops run on every core through `parx`, which indexes rows by position.
+#![allow(clippy::needless_range_loop)]
 
 pub mod cosmetic;
 pub mod median;
+use astrot_par as parx;
 pub mod quality;
 pub mod unpurple;
 pub mod wavelet_denoise;

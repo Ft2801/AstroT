@@ -629,6 +629,9 @@ pub struct SerHeader {
     pub telescope: String,
     /// One timestamp per frame when the trailer is present (`ser_has_timestamps`).
     pub timestamps: Vec<u64>,
+    /// What was repaired while reading the header: a capture that stopped before writing its
+    /// frame count, or a file cut short of the frames the header names.
+    pub warnings: Vec<String>,
 }
 
 /// Reader for one SER file (the engine `io/ser.c` reading side: `ser_open_file`,
@@ -662,7 +665,12 @@ impl SerReader {
         let path = path.as_ref().to_path_buf();
         let mut file = File::open(&path).map_err(|e| Error::io(&path, e))?;
         let mut hdr = [0u8; SER_HEADER_LEN];
-        file.read_exact(&mut hdr).map_err(|e| Error::io(&path, e))?;
+        if file.read_exact(&mut hdr).is_err() {
+            return Err(Error::param(
+                "SER",
+                format!("{}: reading header failed, the file is shorter than the {SER_HEADER_LEN} bytes of a SER header", path.display()),
+            ));
+        }
         if &hdr[..FILE_ID.len()] != FILE_ID {
             return Err(Error::param("SER", format!("{}: not a SER file (bad file id)", path.display())));
         }
@@ -672,7 +680,7 @@ impl SerReader {
         let width = read_le_i32(&hdr, 26) as usize;
         let height = read_le_i32(&hdr, 30) as usize;
         let bits = read_le_i32(&hdr, 34);
-        let frame_count = read_le_i32(&hdr, 38) as u32;
+        let declared = read_le_i32(&hdr, 38).max(0) as u32;
         let color = match read_le_i32(&hdr, 18) {
             0 => SerColor::Mono,
             8 => SerColor::BayerRggb,
@@ -695,9 +703,29 @@ impl SerReader {
         let bytes = depth.bytes() as u64;
         let frame_bytes = width as u64 * height as u64 * planes * bytes;
         let data_offset = SER_HEADER_LEN as u64;
+        let size = file.metadata().map_err(|e| Error::io(&path, e))?.len();
+        // `ser_recompute_frame_count`: a capture program that stopped before writing the count
+        // leaves 0, the frames the file holds are counted instead. A file cut short of the
+        // frames its header names keeps the complete ones (the reference fails on each frame
+        // past the end).
+        let whole = (size.saturating_sub(data_offset) / frame_bytes.max(1)).min(u64::from(u32::MAX)) as u32;
+        let mut warnings = Vec::new();
+        let frame_count = if declared == 0 {
+            if whole > 0 {
+                warnings.push(format!("Trying to fix broken SER file... {whole} frame(s) found in {}", path.display()));
+            }
+            whole
+        } else if declared > whole {
+            warnings.push(format!(
+                "The SER file {} is truncated: its header names {declared} frame(s), it holds {whole} complete frame(s); the others are skipped.",
+                path.display()
+            ));
+            whole
+        } else {
+            declared
+        };
         let trailer_offset = data_offset + frame_bytes * frame_count as u64;
         // Timestamp trailer (the engine reads it when present: one u64 per frame).
-        let size = file.metadata().map_err(|e| Error::io(&path, e))?.len();
         let mut timestamps = Vec::new();
         if size >= trailer_offset + frame_count as u64 * 8 {
             file.seek(SeekFrom::Start(trailer_offset)).map_err(|e| Error::io(&path, e))?;
@@ -719,6 +747,7 @@ impl SerReader {
             instrument: nul_string(&hdr[82..122]),
             telescope: nul_string(&hdr[122..162]),
             timestamps,
+            warnings,
         };
         let _ = trailer_offset;
         Ok(SerReader { path, file, header, data_offset, frame_bytes })

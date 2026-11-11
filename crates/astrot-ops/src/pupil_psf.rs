@@ -154,9 +154,9 @@ pub fn gaussian_blur(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
         *v = (-(d * d) / (2.0 * s * s)).exp();
         sum += *v;
     }
-    for v in kernel.iter_mut() {
+    crate::parx::each_mut(&mut (kernel)[..], |v| {
         *v /= sum;
-    }
+    });
     let reflect = |i: i64, n: usize| -> usize {
         let n = n as i64;
         let mut i = i;
@@ -166,27 +166,33 @@ pub fn gaussian_blur(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
         i as usize
     };
     let mut tmp = vec![0.0_f32; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (tmp)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let mut acc = 0.0_f64;
             for (i, kv) in kernel.iter().enumerate() {
                 let sx = reflect(x as i64 + i as i64 - r as i64, w);
                 acc += f64::from(src[y * w + sx]) * kv;
             }
-            tmp[y * w + x] = acc as f32;
+            row_out[x] = acc as f32;
         }
-    }
+    });
     let mut out = vec![0.0_f32; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let mut acc = 0.0_f64;
             for (i, kv) in kernel.iter().enumerate() {
                 let sy = reflect(y as i64 + i as i64 - r as i64, h);
                 acc += f64::from(tmp[sy * w + x]) * kv;
             }
-            out[y * w + x] = acc as f32;
+            row_out[x] = acc as f32;
         }
-    }
+    });
     out
 }
 
@@ -217,27 +223,27 @@ fn ifftshift2(data: &mut [Complex], w: usize, h: usize) {
 /// blurred again, and scaled for the wavelength.
 pub fn simulate_psf(pupil: &[f32], size: usize, wavelength_scale: f32, blur_sigma: f32) -> (Vec<f32>, usize, usize) {
     let sp = gaussian_blur(pupil, size, size, 0.1 * wavelength_scale);
-    let mut plane: Vec<Complex> = sp.iter().map(|v| Complex::new(f64::from(*v), 0.0)).collect();
+    let mut plane: Vec<Complex> = crate::parx::map_collect(&sp[..], |v| Complex::new(f64::from(*v), 0.0));
     ifftshift2(&mut plane, size, size);
     fft2(&mut plane, size, size);
     fftshift2(&mut plane, size, size);
-    let mut intensity: Vec<f32> = plane.iter().map(|c| (c.re * c.re + c.im * c.im) as f32).collect();
+    let mut intensity: Vec<f32> = crate::parx::map_collect(&plane[..], |c| (c.re * c.re + c.im * c.im) as f32);
     let max = intensity.iter().copied().fold(0.0_f32, f32::max) + 1e-8;
-    for v in intensity.iter_mut() {
+    crate::parx::each_mut(&mut (intensity)[..], |v| {
         *v /= max;
-    }
+    });
     let mut blurred = if blur_sigma > 0.0 { gaussian_blur(&intensity, size, size, blur_sigma) } else { intensity };
     let max = blurred.iter().copied().fold(0.0_f32, f32::max).max(1e-8);
-    for v in blurred.iter_mut() {
+    crate::parx::each_mut(&mut (blurred)[..], |v| {
         *v /= max;
-    }
+    });
     if wavelength_scale != 1.0 {
         let nw = (size as f64 * f64::from(wavelength_scale)).round_ties_even() as usize;
         if nw > 0 {
             let scaled = resize_interleaved(&blurred, size, size, 1, nw, nw, CvInterp::Linear, CvDepth::F32);
             let max = scaled.iter().copied().fold(0.0_f32, f32::max);
             let f = max + 1e-12;
-            let out: Vec<f32> = scaled.iter().map(|v| v / f).collect();
+            let out: Vec<f32> = crate::parx::map_collect(&scaled[..], |v| v / f);
             return (out, nw, nw);
         }
     }
@@ -252,14 +258,17 @@ pub fn extract_center_tile(psf: &[f32], pw: usize, ph: usize, tile: usize) -> Ve
     let y0 = c.saturating_sub(half);
     let x0 = (pw / 2).saturating_sub(half);
     let mut out = vec![0.0_f32; tile * tile];
-    for y in 0..tile {
+    crate::parx::chunks_mut_enum(&mut (out)[..], tile, |y, row_out| {
+        if y >= tile {
+            return;
+        }
         for x in 0..tile {
             let (sy, sx) = (y0 + y, x0 + x);
             if sy < ph && sx < pw {
-                out[y * tile + x] = psf[sy * pw + sx];
+                row_out[x] = psf[sy * pw + sx];
             }
         }
-    }
+    });
     out
 }
 
@@ -291,11 +300,11 @@ pub fn measure_star_color(img: &Image, x: i32, y: i32, radius: i32) -> (f32, f32
     let mut n = 0.0_f64;
     for yy in y0..y1 {
         for xx in x0..x1 {
-            for (c, slot) in acc.iter_mut().enumerate() {
+            crate::parx::each_mut_enum(&mut (acc)[..], |c, slot| {
                 if let Some(v) = img.get(xx as usize, yy as usize, c) {
                     *slot += f64::from(v);
                 }
-            }
+            });
             n += 1.0;
         }
     }
@@ -315,7 +324,7 @@ pub fn detect_stars(img: &Image, threshold: f32, flux_min: f32, size_min: f32) -
     let (w, h) = (img.width(), img.height());
     let (median, rms) = background_median_rms(&luma);
     let cut = f64::from(threshold) * rms;
-    let sub: Vec<f32> = luma.iter().map(|v| (*v as f64 - median) as f32).collect();
+    let sub: Vec<f32> = crate::parx::map_collect(&luma[..], |v| (*v as f64 - median) as f32);
     let mut seen = vec![false; w * h];
     let mut stack = Vec::new();
     let mut stars = Vec::new();
@@ -396,7 +405,8 @@ fn luma_plane(img: &Image) -> Vec<f32> {
         let r = img.plane(0).unwrap_or(&[]);
         let g = img.plane(1).unwrap_or(r);
         let b = img.plane(2).unwrap_or(r);
-        (0..n).map(|i| 0.2126 * r[i] + 0.7152 * g[i] + 0.0722 * b[i]).collect()
+
+        crate::parx::collect_range(n, |i| 0.2126 * r[i] + 0.7152 * g[i] + 0.0722 * b[i])
     } else {
         img.plane(0).map(<[f32]>::to_vec).unwrap_or_default()
     }
@@ -411,7 +421,7 @@ fn background_median_rms(values: &[f32]) -> (f64, f64) {
     if v.is_empty() {
         return (0.0, 1.0);
     }
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut v[..], |a, b| crate::parx::cmp_nan_last(a, b));
     let (mut median, mut sigma) = median_sigma(&v);
     for _ in 0..5 {
         let lo = median - 3.0 * sigma;
@@ -458,7 +468,7 @@ pub fn render(img: &Image, stars: &[SpikeStar], pupil: &PupilSpec, cfg: &SpikeCo
         let tiles = [(&psf_r, r_ratio), (&psf_g, g_ratio), (&psf_b, b_ratio)];
         for (c, (psf, ratio)) in tiles.into_iter().enumerate() {
             let t = extract_center_tile(&psf.0, psf.1, psf.1, tile);
-            let scaled: Vec<f32> = t.iter().map(|v| v * brightness * ratio * cfg.color_boost * b_scale).collect();
+            let scaled: Vec<f32> = crate::parx::map_collect(&t[..], |v| v * brightness * ratio * cfg.color_boost * b_scale);
             let z = 1.0 / s_factor.max(1e-6);
             let nw = (tile as f64 * f64::from(z)).round_ties_even() as usize;
             if nw == 0 {
@@ -469,7 +479,7 @@ pub fn render(img: &Image, stars: &[SpikeStar], pupil: &PupilSpec, cfg: &SpikeCo
             } else {
                 resize_interleaved(&scaled, tile, tile, 1, nw, nw, CvInterp::Linear, CvDepth::F32)
             };
-            let clipped: Vec<f32> = zoomed.iter().map(|v| v.clamp(0.0, 1.0)).collect();
+            let clipped: Vec<f32> = crate::parx::map_collect(&zoomed[..], |v| v.clamp(0.0, 1.0));
             let nw = nw.max(1);
             let nh = clipped.len() / nw;
             let py0 = star.y - (nh as i32 / 2);

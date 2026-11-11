@@ -29,8 +29,7 @@
 
 use astrot_cv::fops;
 use astrot_cv::phasecorr;
-use astrot_cv::smooth::gaussian_blur_32f;
-use astrot_cv::warp::{remap_linear_replicate, warp_affine_linear_replicate};
+use astrot_cv::warp::warp_affine_linear_replicate;
 use rayon::prelude::*;
 
 /// One frame in `[0, 1]`: `channels` interleaved samples per pixel, first row on top.
@@ -40,6 +39,19 @@ pub struct Frame {
     pub height: usize,
     pub channels: usize,
     pub data: Vec<f32>,
+}
+
+/// The shift of a frame on the reference and the confidence in it.
+type Shift = (f32, f32, f32);
+
+/// How the sharpness of a frame is measured.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum QualityMode {
+    /// The energy of the Laplacian of the frame binned 2 x 2 and smoothed by a box of the given
+    /// side ("noise robust"): the ranking of the reference lucky-imaging stacker.
+    Laplace(usize),
+    /// The score of the SASPro stacker: the log variance of the Laplacian and the gradient spread.
+    Saspro,
 }
 
 /// The settings of the stack.
@@ -56,18 +68,30 @@ pub struct PlanetConfig {
     pub disc_threshold: f32,
     /// Centre the disc in the frame instead of where it is on the reference.
     pub center_on_planet: bool,
+    /// The sharpness measure that ranks the frames.
+    pub quality: QualityMode,
+    /// Every alignment point stacks its own best share of the frames (local quality), instead of
+    /// the whole frame taking the frames ranked best overall.
+    pub local: bool,
+    /// The colour (0 red, 1 green, 2 blue) of the four pixels of the 2 x 2 mosaic, row by row, when
+    /// the region reader gives the samples of the sensor instead of a demosaiced frame: every
+    /// sample enters only its own colour at the place the alignment gives it, no interpolation.
+    pub cfa: Option<[usize; 4]>,
 }
 
 impl Default for PlanetConfig {
     fn default() -> Self {
         Self {
             keep_percent: 20.0,
-            ap_size: 64,
-            ap_spacing: 48,
-            ap_min_mean: 0.03,
+            ap_size: 48,
+            ap_spacing: 28,
+            ap_min_mean: 30.0 / 255.0,
             surface: false,
             disc_threshold: 0.05,
             center_on_planet: false,
+            quality: QualityMode::Laplace(6),
+            local: true,
+            cfa: None,
         }
     }
 }
@@ -82,6 +106,9 @@ pub struct Analysis {
     pub order: Vec<usize>,
     pub reference: Frame,
     pub ap_centers: Vec<(usize, usize)>,
+    /// The sharpness of every frame at every alignment point (`n` rows of one value per point),
+    /// empty when the selection is global.
+    pub local_quality: Vec<Vec<f32>>,
 }
 
 /// Mono from a frame, with the weights of the luminance.
@@ -122,7 +149,7 @@ pub fn quality_score(m: &[f32], w: usize, h: usize) -> f64 {
     let gmag: Vec<f32> = mag.iter().zip(m).filter(|(_, v)| **v > 0.05f32).map(|(g, _)| *g).collect();
     // The 75th percentile only decides whether the frame has any gradient at all.
     let mut sorted = gmag.clone();
-    sorted.sort_by(f32::total_cmp);
+    crate::parx::sort_total(&mut sorted[..]);
     let pos = 0.75 * (sorted.len() - 1) as f64;
     let (lo, frac) = (pos.floor() as usize, pos - pos.floor());
     let p75 = f64::from(sorted[lo]) + frac * f64::from(sorted[(lo + 1).min(sorted.len() - 1)] - sorted[lo]);
@@ -134,6 +161,141 @@ pub fn quality_score(m: &[f32], w: usize, h: usize) -> f64 {
     };
     let sharpness_log = (sharpness * 1e4).ln_1p();
     0.70 * sharpness_log + 0.30 * richness
+}
+
+/// The frame binned 2 x 2, smoothed by a box of side `noise` and through the 4-neighbour
+/// Laplacian, squared: the sharpness map the Laplace quality reads (`(w / 2) x (h / 2)`).
+pub fn laplace_energy(m: &[f32], w: usize, h: usize, noise: usize) -> (Vec<f32>, usize, usize) {
+    let (bw, bh) = (w / 2, h / 2);
+    if bw < 3 || bh < 3 {
+        return (Vec::new(), bw, bh);
+    }
+    let bin: Vec<f32> = crate::parx::collect_range(bw * bh, |i| {
+        let (x, y) = (2 * (i % bw), 2 * (i / bw));
+        0.25 * (m[y * w + x] + m[y * w + x + 1] + m[(y + 1) * w + x] + m[(y + 1) * w + x + 1])
+    });
+    let r = noise.max(1);
+    let smooth = if r > 1 { box_mean(&bin, bw, bh, r) } else { bin };
+    let mut out = vec![0f32; bw * bh];
+    for y in 1..bh - 1 {
+        for x in 1..bw - 1 {
+            let o = y * bw + x;
+            let l = smooth[o - 1] + smooth[o + 1] + smooth[o - bw] + smooth[o + bw] - 4.0 * smooth[o];
+            out[o] = l * l;
+        }
+    }
+    (out, bw, bh)
+}
+
+/// The mean of a `side` x `side` box around every pixel, the edges clamped (an integral image).
+fn box_mean(m: &[f32], w: usize, h: usize, side: usize) -> Vec<f32> {
+    let ii = integral(m, w, h);
+    let (lo, hi) = (side / 2, side - side / 2);
+    crate::parx::collect_range(w * h, |i| {
+        let (x, y) = (i % w, i / w);
+        let (x0, x1) = (x.saturating_sub(lo), (x + hi).min(w));
+        let (y0, y1) = (y.saturating_sub(lo), (y + hi).min(h));
+        (rect_sum(&ii, w, x0, y0, x1, y1) / ((x1 - x0) * (y1 - y0)) as f64) as f32
+    })
+}
+
+/// Summed-area table with a zero first row and column: `(w + 1) x (h + 1)` values.
+fn integral(m: &[f32], w: usize, h: usize) -> Vec<f64> {
+    let mut ii = vec![0f64; (w + 1) * (h + 1)];
+    for y in 0..h {
+        let mut row = 0f64;
+        for x in 0..w {
+            row += f64::from(m[y * w + x]);
+            ii[(y + 1) * (w + 1) + x + 1] = ii[y * (w + 1) + x + 1] + row;
+        }
+    }
+    ii
+}
+
+/// The sum of the pixels `x0..x1`, `y0..y1` from an [`integral`] table.
+fn rect_sum(ii: &[f64], w: usize, x0: usize, y0: usize, x1: usize, y1: usize) -> f64 {
+    let s = w + 1;
+    ii[y1 * s + x1] - ii[y0 * s + x1] - ii[y1 * s + x0] + ii[y0 * s + x0]
+}
+
+/// The score of a frame with the configured measure.
+fn frame_quality(f: &Frame, mode: QualityMode) -> f32 {
+    let m = to_mono(f);
+    match mode {
+        QualityMode::Laplace(noise) => {
+            let (e, bw, bh) = laplace_energy(&m, f.width, f.height, noise);
+            if e.is_empty() {
+                return 0.0;
+            }
+            // The mean over the inner pixels, scaled to the 8-bit range of the reference figures.
+            let inner = ((bw - 2) * (bh - 2)).max(1) as f64;
+            (e.iter().map(|v| f64::from(*v)).sum::<f64>() / inner * 255.0 * 255.0) as f32
+        }
+        QualityMode::Saspro => {
+            (match shrunk_for_score(f.width, f.height) {
+                Some((nw, nh)) => quality_score(&fops::resize_area(&m, f.width, f.height, nw, nh), nw, nh),
+                None => quality_score(&m, f.width, f.height),
+            }) as f32
+        }
+    }
+}
+
+/// The sharpness of a frame shifted by `(dx, dy)` at each alignment point: the Laplace energy
+/// summed over the window of the point, read where the point falls on this frame.
+#[allow(clippy::too_many_arguments)]
+fn point_quality(m: &[f32], w: usize, h: usize, noise: usize, pts: &[(usize, usize)], size: usize, dx: f64, dy: f64) -> Vec<f32> {
+    let (e, bw, bh) = laplace_energy(m, w, h, noise.max(1));
+    if e.is_empty() {
+        return vec![0.0; pts.len()];
+    }
+    let ii = integral(&e, bw, bh);
+    let half = (size / 4).max(2) as f64;
+    pts.iter()
+        .map(|&(cx, cy)| {
+            let (fx, fy) = ((cx as f64 - dx) * 0.5, (cy as f64 - dy) * 0.5);
+            let x0 = (fx - half).floor().clamp(0.0, bw as f64) as usize;
+            let x1 = (fx + half).ceil().clamp(0.0, bw as f64) as usize;
+            let y0 = (fy - half).floor().clamp(0.0, bh as f64) as usize;
+            let y1 = (fy + half).ceil().clamp(0.0, bh as f64) as usize;
+            if x1 <= x0 || y1 <= y0 {
+                return 0.0;
+            }
+            (rect_sum(&ii, bw, x0, y0, x1, y1) / ((x1 - x0) * (y1 - y0)) as f64) as f32
+        })
+        .collect()
+}
+
+/// A Gaussian blur of `sigma`, separable, the edges replicated, one row per task: the smoothing
+/// the disc search and the surface band-pass read on every frame.
+fn gaussian_blur_32f(m: &[f32], out: &mut [f32], w: usize, h: usize, sigma: f64) {
+    let r = (sigma * 3.0).ceil().max(1.0) as isize;
+    let mut k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f64 / (2.0 * sigma * sigma)).exp() as f32).collect();
+    let sum: f32 = k.iter().sum();
+    for v in &mut k {
+        *v /= sum;
+    }
+    let (wi, hi) = (w as isize, h as isize);
+    let mut tmp = vec![0f32; w * h];
+    crate::parx::chunks_mut_enum(&mut tmp[..], w, |y, row| {
+        let line = &m[y * w..(y + 1) * w];
+        for (x, o) in row.iter_mut().enumerate() {
+            let mut acc = 0f32;
+            for (j, kv) in k.iter().enumerate() {
+                acc += line[(x as isize + j as isize - r).clamp(0, wi - 1) as usize] * kv;
+            }
+            *o = acc;
+        }
+    });
+    let tmp = &tmp;
+    crate::parx::chunks_mut_enum(out, w, |y, row| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let mut acc = 0f32;
+            for (j, kv) in k.iter().enumerate() {
+                acc += tmp[(y as isize + j as isize - r).clamp(0, hi - 1) as usize * w + x] * kv;
+            }
+            *o = acc;
+        }
+    });
 }
 
 /// `(cx, cy, confidence)`: the centre of the pixels above the threshold on the smoothed frame.
@@ -174,6 +336,44 @@ pub fn shift_image(data: &[f32], w: usize, h: usize, cn: usize, dx: f64, dy: f64
     Some(out)
 }
 
+/// Catmull-Rom weights of the four samples around a fraction `t` of a pixel.
+fn cubic_weights(t: f32) -> [f32; 4] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2]
+}
+
+/// `out(x, y) = src(map_x, map_y)` with the Catmull-Rom kernel, the edges replicated: sharper than
+/// the bilinear reading, which smooths every frame it moves by a fraction of a pixel.
+/// The output is `map_x.len()` pixels, `ow` per row; the source is `w` x `h`.
+pub fn remap_cubic(src: &[f32], w: usize, h: usize, cn: usize, map_x: &[f32], map_y: &[f32], ow: usize) -> Vec<f32> {
+    let mut out = vec![0f32; map_x.len() * cn];
+    let (wi, hi) = (w as i64, h as i64);
+    crate::parx::chunks_exact_mut_enum(&mut out[..], ow.max(1) * cn, |y, row| {
+        for x in 0..ow {
+            let (sx, sy) = (map_x[y * ow + x], map_y[y * ow + x]);
+            let (fx, fy) = (sx.floor(), sy.floor());
+            let (wx, wy) = (cubic_weights(sx - fx), cubic_weights(sy - fy));
+            let (x0, y0) = (fx as i64 - 1, fy as i64 - 1);
+            for c in 0..cn {
+                let mut acc = 0f32;
+                for (j, wyj) in wy.iter().enumerate() {
+                    let yy = (y0 + j as i64).clamp(0, hi - 1) as usize;
+                    let line = &src[yy * w * cn..(yy + 1) * w * cn];
+                    let mut r = 0f32;
+                    for (i, wxi) in wx.iter().enumerate() {
+                        let xx = (x0 + i as i64).clamp(0, wi - 1) as usize;
+                        r += line[xx * cn + c] * wxi;
+                    }
+                    acc += r * wyj;
+                }
+                row[x * cn + c] = acc;
+            }
+        }
+    });
+    out
+}
+
 /// The edge image of the refinement, centred and scaled.
 fn grad_img(m: &[f32], w: usize, h: usize) -> Vec<f32> {
     let (mut gx, mut gy, mut g) = (vec![0f32; w * h], vec![0f32; w * h], vec![0f32; w * h]);
@@ -181,13 +381,13 @@ fn grad_img(m: &[f32], w: usize, h: usize) -> Vec<f32> {
     fops::sobel3(m, w, h, false, &mut gy);
     fops::magnitude(&gx, &gy, &mut g);
     let mean = fops::np_mean(&g);
-    for v in g.iter_mut() {
+    crate::parx::each_mut(&mut (g)[..], |v| {
         *v -= mean;
-    }
+    });
     let s = (f64::from(fops::np_var(&g).sqrt()) + 1e-6) as f32;
-    for v in g.iter_mut() {
+    crate::parx::each_mut(&mut (g)[..], |v| {
         *v /= s;
-    }
+    });
     g
 }
 
@@ -204,6 +404,31 @@ fn crop_of(w: usize, h: usize) -> Crop {
     let cfx = ((w as f64 * (1.0 - 0.80) * 0.5) as usize).max(8);
     let cfy = ((h as f64 * (1.0 - 0.80) * 0.5) as usize).max(8);
     Crop { x0: cfx, y0: cfy, w: w - 2 * cfx, h: h - 2 * cfy }
+}
+
+/// The box around the pixels of `m` at or above `threshold`, 24 pixels wider on every side and
+/// inside the margin of [`crop_of`]; `None` when no pixel reaches the threshold.
+fn disc_crop(m: &[f32], w: usize, h: usize, threshold: f32) -> Option<Crop> {
+    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+    for y in 0..h {
+        for x in 0..w {
+            if m[y * w + x] >= threshold {
+                x0 = x0.min(x);
+                x1 = x1.max(x);
+                y0 = y0.min(y);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    if x0 > x1 || y0 > y1 {
+        return None;
+    }
+    let outer = crop_of(w, h);
+    let left = x0.saturating_sub(24).max(outer.x0);
+    let top = y0.saturating_sub(24).max(outer.y0);
+    let right = (x1 + 25).min(outer.x0 + outer.w);
+    let bottom = (y1 + 25).min(outer.y0 + outer.h);
+    (right > left + 16 && bottom > top + 16).then_some(Crop { x0: left, y0: top, w: right - left, h: bottom - top })
 }
 
 fn cropped(g: &[f32], stride: usize, c: Crop) -> Vec<f32> {
@@ -348,11 +573,11 @@ pub fn keep_points(dx: &[f32], dy: &[f32], cf: &[f32]) -> Vec<bool> {
     if good.is_empty() {
         return keep;
     }
-    let dxg: Vec<f32> = good.iter().map(|&i| dx[i]).collect();
-    let dyg: Vec<f32> = good.iter().map(|&i| dy[i]).collect();
+    let dxg: Vec<f32> = crate::parx::map_collect(&good[..], |&i| dx[i]);
+    let dyg: Vec<f32> = crate::parx::map_collect(&good[..], |&i| dy[i]);
     let (mx, my) = (fops::np_median(&dxg), fops::np_median(&dyg));
-    let rx: Vec<f32> = dxg.iter().map(|v| (*v - mx).abs()).collect();
-    let ry: Vec<f32> = dyg.iter().map(|v| (*v - my).abs()).collect();
+    let rx: Vec<f32> = crate::parx::map_collect(&dxg[..], |v| (*v - mx).abs());
+    let ry: Vec<f32> = crate::parx::map_collect(&dyg[..], |v| (*v - my).abs());
     let madx = (f64::from(fops::np_median(&rx)) + 1e-6) as f32;
     let mady = (f64::from(fops::np_median(&ry)) + 1e-6) as f32;
     for (k, &i) in good.iter().enumerate() {
@@ -365,7 +590,8 @@ pub fn keep_points(dx: &[f32], dy: &[f32], cf: &[f32]) -> Vec<bool> {
 fn linspace(n: usize, count: usize) -> Vec<f32> {
     let stop = (n - 1) as f64;
     let step = stop / (count - 1) as f64;
-    (0..count).map(|i| if i + 1 == count { stop as f32 } else { (i as f64 * step) as f32 }).collect()
+
+    crate::parx::collect_range(count, |i| if i + 1 == count { stop as f32 } else { (i as f64 * step) as f32 })
 }
 
 /// `round(v)` of Python: half to even.
@@ -417,9 +643,9 @@ fn bandpass(m: &[f32], w: usize, h: usize) -> Vec<f32> {
     gaussian_blur_32f(m, &mut hi, w, h, 1.2);
     let mut bp: Vec<f32> = hi.iter().zip(&lo).map(|(a, b)| *a - *b).collect();
     let mean = fops::np_mean(&bp);
-    for v in bp.iter_mut() {
+    crate::parx::each_mut(&mut (bp)[..], |v| {
         *v -= mean;
-    }
+    });
     let s = (f64::from(fops::np_var(&bp).sqrt()) + 1e-6) as f32;
     let hann = |n: usize| -> Vec<f32> {
         (0..n)
@@ -597,7 +823,7 @@ fn surface_shift(
     let (cdx, cdy) = (f64::from(coarse.0), f64::from(coarse.1));
     let shifted = shift_image(&m, w, h, 1, cdx, cdy);
     let (rdx, rdy, resp) = point_shifts(ref_m, shifted.as_deref().unwrap_or(&m), w, h, pts, size);
-    let cf: Vec<f32> = resp.iter().map(|r| r.clamp(0.0, 1.0)).collect();
+    let cf: Vec<f32> = crate::parx::map_collect(&resp[..], |r| r.clamp(0.0, 1.0));
     let kp = keep_points(&rdx, &rdy, &cf);
     let pick = |v: &[f32]| -> Vec<f32> { v.iter().zip(&kp).filter(|(_, k)| **k).map(|(x, _)| *x).collect() };
     let (dres, eres, cap) = if kp.iter().any(|k| *k) {
@@ -623,32 +849,43 @@ where
         return Err("the capture holds no frames".into());
     }
     log(&format!("Measuring the quality of {n} frames"));
-    let scores: Result<Vec<f32>, String> = (0..n)
-        .into_par_iter()
-        .map(|i| {
-            let f = frame(i)?;
-            let m = to_mono(&f);
-            Ok(match shrunk_for_score(f.width, f.height) {
-                Some((nw, nh)) => quality_score(&fops::resize_area(&m, f.width, f.height, nw, nh), nw, nh),
-                None => quality_score(&m, f.width, f.height),
-            } as f32)
-        })
-        .collect();
+    let clock = std::time::Instant::now();
+    let scores: Result<Vec<f32>, String> = (0..n).into_par_iter().map(|i| Ok(frame_quality(&frame(i)?, cfg.quality))).collect();
     let mut quality = scores?;
-    let q_min = quality.iter().copied().fold(f32::INFINITY, f32::min);
-    let pedestal = (f64::from(q_min) * 0.5) as f32;
-    for q in quality.iter_mut() {
-        *q = (*q - pedestal).max(0.0);
+    if cfg.quality == QualityMode::Saspro {
+        let q_min = quality.iter().copied().fold(f32::INFINITY, f32::min);
+        let pedestal = (f64::from(q_min) * 0.5) as f32;
+        crate::parx::each_mut(&mut (quality)[..], |q| {
+            *q = (*q - pedestal).max(0.0);
+        });
     }
+    let noise = match cfg.quality {
+        QualityMode::Laplace(r) => r,
+        QualityMode::Saspro => 6,
+    };
     let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|a, b| (-quality[*a]).total_cmp(&(-quality[*b])));
+    crate::parx::sort_stable(&mut order[..], |a, b| (-quality[*a]).total_cmp(&(-quality[*b])));
     // The surface is followed from the first frame, which stays still; a disc from the best one.
     let reference_index = if cfg.surface { 0 } else { order[0] };
+    log(&format!("Quality measured in {:.1} s", clock.elapsed().as_secs_f64()));
     log(&format!("Reference: frame {}", reference_index + 1));
     let reference = frame(reference_index)?;
     let (w, h) = (reference.width, reference.height);
     let ref_m = to_mono(&reference);
-    let ap_centers = place_points(&ref_m, w, h, cfg.ap_size, cfg.ap_spacing, cfg.ap_min_mean);
+    // The surface tracking keeps the grid it was tuned on (64 pixel windows, 48 apart at least).
+    let (ap_size, ap_spacing) = if cfg.surface { (cfg.ap_size.max(64), cfg.ap_spacing.max(48)) } else { (cfg.ap_size, cfg.ap_spacing) };
+    // The minimum brightness of a point is a share of the bright end of the reference (its 99.9th
+    // percentile), as the reference stacker reads it on its automatic display range: a faint
+    // planet gets as many points as a bright one.
+    let min_mean = if cfg.surface {
+        cfg.ap_min_mean
+    } else {
+        let mut sorted: Vec<f32> = ref_m.iter().copied().filter(|v| v.is_finite()).collect();
+        crate::parx::sort_total(&mut sorted[..]);
+        let top = sorted.get(((sorted.len() as f64 * 0.999) as usize).min(sorted.len().saturating_sub(1))).copied().unwrap_or(1.0);
+        cfg.ap_min_mean * top.max(1e-6)
+    };
+    let ap_centers = place_points(&ref_m, w, h, ap_size, ap_spacing, min_mean);
     log(&format!("Alignment points: {}", ap_centers.len()));
     let rg = grad_img(&ref_m, w, h);
     let crop = crop_of(w, h);
@@ -657,21 +894,37 @@ where
         log("Following the surface against the first frame");
         let coarse = coarse_surface(n, frame)?;
         log("Aligning the frames on the alignment points");
-        let shifts: Result<Vec<(f32, f32, f32)>, String> = (0..n)
+        let shifts: Result<Vec<(Shift, Vec<f32>)>, String> = (0..n)
             .into_par_iter()
-            .map(|i| Ok(surface_shift(&frame(i)?, coarse[i], &ref_m, &rgc, crop, &ap_centers, cfg.ap_size)))
+            .map(|i| {
+                let f = frame(i)?;
+                // The tracking of the surface keeps windows of 64 pixels at least: smaller ones lock on a
+                // repeating pattern.
+                let s = surface_shift(&f, coarse[i], &ref_m, &rgc, crop, &ap_centers, cfg.ap_size.max(64));
+                let local = if cfg.local {
+                    point_quality(&to_mono(&f), w, h, noise, &ap_centers, cfg.ap_size, -f64::from(s.0), -f64::from(s.1))
+                } else {
+                    Vec::new()
+                };
+                Ok((s, local))
+            })
             .collect();
-        let shifts = shifts?;
+        let (shifts, local_quality): (Vec<Shift>, Vec<Vec<f32>>) = shifts?.into_iter().unzip();
         return Ok(Analysis {
             quality,
-            dx: shifts.iter().map(|s| s.0).collect(),
-            dy: shifts.iter().map(|s| s.1).collect(),
-            conf: shifts.iter().map(|s| s.2).collect(),
+            dx: crate::parx::map_collect(&shifts[..], |s| s.0),
+            dy: crate::parx::map_collect(&shifts[..], |s| s.1),
+            conf: crate::parx::map_collect(&shifts[..], |s| s.2),
             order,
             reference,
             ap_centers,
+            local_quality: if cfg.local { local_quality } else { Vec::new() },
         });
     }
+    // The refinement of a disc compares the box around it, not most of the frame: a planet fills
+    // a small part of the capture and the sky around it only adds work.
+    let crop = disc_crop(&ref_m, w, h, cfg.disc_threshold).unwrap_or(crop);
+    let rgc = cropped(&rg, w, crop);
     let (mut rx, mut ry, rc) = disc_center(&ref_m, w, h, cfg.disc_threshold);
     if rc <= 0.0 {
         rx = w as f64 * 0.5;
@@ -679,7 +932,8 @@ where
     }
     let ref_center = if cfg.center_on_planet { (w as f64 * 0.5, h as f64 * 0.5) } else { (rx, ry) };
     log("Aligning the frames on the disc");
-    let shifts: Result<Vec<(f32, f32, f32)>, String> = (0..n)
+    let clock = std::time::Instant::now();
+    let shifts: Result<Vec<(Shift, Vec<f32>)>, String> = (0..n)
         .into_par_iter()
         .map(|i| {
             let f = frame(i)?;
@@ -692,23 +946,29 @@ where
                 dy += dyr;
                 cf = (0.85 * cf + 0.15 * c).clamp(0.05, 1.0);
             }
-            Ok((dx as f32, dy as f32, (cf as f32).clamp(0.05, 1.0)))
+            // The point of the reference at `p` stands at `p - shift` on this frame.
+            let local = if cfg.local { point_quality(&m, w, h, noise, &ap_centers, cfg.ap_size, dx, dy) } else { Vec::new() };
+            Ok(((dx as f32, dy as f32, (cf as f32).clamp(0.05, 1.0)), local))
         })
         .collect();
-    let shifts = shifts?;
-    let mut confidences: Vec<f32> = shifts.iter().map(|s| s.2).collect();
-    confidences.sort_by(f32::total_cmp);
+    let (shifts, local_quality): (Vec<Shift>, Vec<Vec<f32>>) = shifts?.into_iter().unzip();
+    log(&format!("Frames aligned in {:.1} s", clock.elapsed().as_secs_f64()));
+    let mut confidences: Vec<f32> = crate::parx::map_collect(&shifts[..], |s| s.2);
+    crate::parx::sort_total(&mut confidences[..]);
     if confidences[confidences.len() / 2] >= 0.5 {
         log("The object fills most of the frame: a surface (Moon, Sun) stacks much sharper with the surface alignment");
     }
+    let dx: Vec<f32> = crate::parx::map_collect(&shifts[..], |s| s.0);
+    let dy: Vec<f32> = crate::parx::map_collect(&shifts[..], |s| s.1);
     Ok(Analysis {
         quality,
-        dx: shifts.iter().map(|s| s.0).collect(),
-        dy: shifts.iter().map(|s| s.1).collect(),
-        conf: shifts.iter().map(|s| s.2).collect(),
+        dx,
+        dy,
+        conf: crate::parx::map_collect(&shifts[..], |s| s.2),
         order,
         reference,
         ap_centers,
+        local_quality: if cfg.local { local_quality } else { Vec::new() },
     })
 }
 
@@ -725,6 +985,10 @@ pub fn stack<F>(
 where
     F: Fn(usize) -> Result<Frame, String> + Sync,
 {
+    if cfg.local && !a.ap_centers.is_empty() && a.local_quality.len() == n {
+        let roi = |i: usize, r: Rect| -> Result<Frame, String> { Ok(crop_frame(&frame(i)?, r)) };
+        return stack_local(n, frame, &roi, cfg, a, included, log);
+    }
     let keep_percent = cfg.keep_percent.clamp(0.1, 100.0);
     let k = (py_round(n as f64 * (keep_percent / 100.0)) as usize).max(1);
     let mut keep: Vec<usize> = a.order[..k.min(n)].to_vec();
@@ -734,10 +998,10 @@ where
             return Err("the selection rejects all the frames of the best share".into());
         }
     }
-    log(&format!("Stacking the best {} of {n} frames", keep.len()));
     let (w, h, cn) = (a.reference.width, a.reference.height, a.reference.channels);
     let ref_m = to_mono(&a.reference);
     let s = cfg.ap_size.max(16);
+    log(&format!("Stacking the best {} of {n} frames", keep.len()));
     // The warp runs in parallel over a batch and the sum follows the order of the ranking, so the
     // result does not depend on the number of threads.
     let mut acc = vec![0f32; w * h * cn];
@@ -757,41 +1021,339 @@ where
                 let probe = Frame { width: w, height: h, channels: cn, data: warped_g.to_vec() };
                 let cur_m = to_mono(&probe);
                 let (dx, dy, resp) = point_shifts(&ref_m, &cur_m, w, h, &a.ap_centers, s);
-                let cf: Vec<f32> = resp.iter().map(|r| r.clamp(0.0, 1.0)).collect();
+                let cf: Vec<f32> = crate::parx::map_collect(&resp[..], |r| r.clamp(0.0, 1.0));
                 let kp = keep_points(&dx, &dy, &cf);
                 if !kp.iter().any(|v| *v) {
                     return Ok(probe.data);
                 }
                 let idx: Vec<usize> = (0..kp.len()).filter(|&j| kp[j]).collect();
-                let pts: Vec<(usize, usize)> = idx.iter().map(|&j| a.ap_centers[j]).collect();
-                let pick = |v: &[f32]| -> Vec<f32> { idx.iter().map(|&j| v[j]).collect() };
+                let pts: Vec<(usize, usize)> = crate::parx::map_collect(&idx[..], |&j| a.ap_centers[j]);
+                let pick = |v: &[f32]| -> Vec<f32> { crate::parx::map_collect(&idx[..], |&j| v[j]) };
                 let (fx, fy) = dense_field(w, h, &pts, &pick(&dx), &pick(&dy), &pick(&cf), s as f64 * 3.0);
-                let mut map_x = vec![0f32; w * h];
-                let mut map_y = vec![0f32; w * h];
-                for y in 0..h {
-                    for x in 0..w {
-                        let o = y * w + x;
-                        map_x[o] = x as f32 - fx[o];
-                        map_y[o] = y as f32 - fy[o];
-                    }
-                }
-                let mut out = vec![0f32; w * h * cn];
-                remap_linear_replicate(&probe.data, w, h, cn, &map_x, &map_y, &mut out);
-                Ok(out)
+                // The global shift and the field of the points in one map, read once on the frame as it
+                // was captured: two interpolations in a row blur the finest detail twice.
+                let (gx, gy) = (gdx as f32, gdy as f32);
+                let map_x: Vec<f32> = crate::parx::collect_range(w * h, |o| (o % w) as f32 - fx[o] - gx);
+                let map_y: Vec<f32> = crate::parx::collect_range(w * h, |o| (o / w) as f32 - fy[o] - gy);
+                Ok(remap_cubic(&f.data, w, h, cn, &map_x, &map_y, w))
             })
             .collect();
         for (&i, img) in part.iter().zip(warped?) {
             let weight = f64::from(a.quality[i]).max(1e-6);
             let wf = weight as f32;
-            for (s, v) in acc.iter_mut().zip(&img) {
+            crate::parx::each_mut_zip(&mut (acc)[..], &(img)[..], |s, v| {
                 *s += *v * wf;
-            }
+            });
             wacc += weight;
         }
     }
     let denom = wacc.max(1e-6) as f32;
-    let data: Vec<f32> = acc.iter().map(|v| (*v / denom).clamp(0.0, 1.0)).collect();
+    let data: Vec<f32> = crate::parx::map_collect(&acc[..], |v| (*v / denom).clamp(0.0, 1.0));
     Ok((Frame { width: w, height: h, channels: cn, data }, keep.len()))
+}
+
+/// A frame moved by `(dx, dy)` (bilinear), with what each pixel received from inside the frame:
+/// the pixels the shift brings from beyond an edge get nothing, instead of the edge column or row
+/// repeated (a moon at the edge of the capture would draw a streak across the sky).
+fn shift_inside(data: &[f32], w: usize, h: usize, cn: usize, dx: f64, dy: f64) -> (Vec<f32>, Vec<f32>) {
+    let (fx, fy) = (dx.floor(), dy.floor());
+    let (ax, ay) = ((dx - fx) as f32, (dy - fy) as f32);
+    let (ix, iy) = (fx as isize, fy as isize);
+    let mut out = vec![0f32; w * h * cn];
+    let mut cover = vec![0f32; w * h];
+    crate::parx::chunks_mut_enum(&mut cover[..], w, |y, row| {
+        for (x, c) in row.iter_mut().enumerate() {
+            let mut acc = 0f32;
+            for (oy, wy) in [(0isize, 1.0 - ay), (1, ay)] {
+                for (ox, wx) in [(0isize, 1.0 - ax), (1, ax)] {
+                    let (sx, sy) = (x as isize - ix - ox, y as isize - iy - oy);
+                    if sx >= 0 && sy >= 0 && (sx as usize) < w && (sy as usize) < h {
+                        acc += wx * wy;
+                    }
+                }
+            }
+            *c = acc;
+        }
+    });
+    crate::parx::chunks_mut_enum(&mut out[..], w * cn, |y, row| {
+        for x in 0..w {
+            for (oy, wy) in [(0isize, 1.0 - ay), (1, ay)] {
+                for (ox, wx) in [(0isize, 1.0 - ax), (1, ax)] {
+                    let (sx, sy) = (x as isize - ix - ox, y as isize - iy - oy);
+                    if sx >= 0 && sy >= 0 && (sx as usize) < w && (sy as usize) < h {
+                        let s = (sy as usize * w + sx as usize) * cn;
+                        for c in 0..cn {
+                            row[x * cn + c] += data[s + c] * wx * wy;
+                        }
+                    }
+                }
+            }
+        }
+    });
+    (out, cover)
+}
+
+/// A rectangle of a frame, in pixels: `x0`, `y0` even so that a Bayer mosaic keeps its pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub x0: usize,
+    pub y0: usize,
+    pub w: usize,
+    pub h: usize,
+}
+
+/// The part `r` of a frame.
+pub fn crop_frame(f: &Frame, r: Rect) -> Frame {
+    let cn = f.channels;
+    let mut data = Vec::with_capacity(r.w * r.h * cn);
+    for y in r.y0..r.y0 + r.h {
+        data.extend_from_slice(&f.data[(y * f.width + r.x0) * cn..(y * f.width + r.x0 + r.w) * cn]);
+    }
+    Frame { width: r.w, height: r.h, channels: cn, data }
+}
+
+/// The rectangle of `w` x `h` around `(x0..x1, y0..y1)` grown by `margin`, its corner even.
+fn rect_around(x0: f64, y0: f64, x1: f64, y1: f64, margin: f64, w: usize, h: usize) -> Rect {
+    let left = (((x0 - margin).floor().max(0.0)) as usize) & !1;
+    let top = (((y0 - margin).floor().max(0.0)) as usize) & !1;
+    let right = ((x1 + margin).ceil().max(0.0) as usize).min(w).max(left + 2);
+    let bottom = ((y1 + margin).ceil().max(0.0) as usize).min(h).max(top + 2);
+    Rect { x0: left, y0: top, w: (right - left).min(w - left), h: (bottom - top).min(h - top) }
+}
+
+/// A mosaic smoothed by `[1 2 1] / 4` on both axes, the edges replicated: every output pixel
+/// mixes the four colours of the filters in the same proportion, a luminance to align on.
+fn mosaic_luminance(m: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let at = |x: isize, y: isize| m[y.clamp(0, h as isize - 1) as usize * w + x.clamp(0, w as isize - 1) as usize];
+    crate::parx::collect_range(w * h, |o| {
+        let (x, y) = ((o % w) as isize, (o / w) as isize);
+        let row = |yy: isize| at(x - 1, yy) + 2.0 * at(x, yy) + at(x + 1, yy);
+        (row(y - 1) + 2.0 * row(y) + row(y + 1)) / 16.0
+    })
+}
+
+/// The local stack (`PlanetConfig::local`): every alignment point keeps the best share of the
+/// frames at its place and blends them under a cos^2 window. Only the region the points cover
+/// is read through `frame_roi` (the fine demosaic, the field of the points, the bicubic reading);
+/// the rest of the picture, the sky and the moons, is the best share overall moved by the
+/// global shift and read through `frame`.
+pub fn stack_local<F, G>(
+    n: usize,
+    frame: &F,
+    frame_roi: &G,
+    cfg: &PlanetConfig,
+    a: &Analysis,
+    included: Option<&[bool]>,
+    log: &(dyn Fn(&str) + Sync),
+) -> Result<(Frame, usize), String>
+where
+    F: Fn(usize) -> Result<Frame, String> + Sync,
+    G: Fn(usize, Rect) -> Result<Frame, String> + Sync,
+{
+    let keep_percent = cfg.keep_percent.clamp(0.1, 100.0);
+    let k = (py_round(n as f64 * (keep_percent / 100.0)) as usize).max(1);
+    let candidates: Vec<usize> = (0..n).filter(|&i| included.is_none_or(|sel| sel[i])).collect();
+    if candidates.is_empty() {
+        return Err("the selection rejects all the frames of the best share".into());
+    }
+    let (w, h, cn) = (a.reference.width, a.reference.height, a.reference.channels);
+    let s = cfg.ap_size.max(16);
+    let napp = a.ap_centers.len();
+    let per_point = k.min(candidates.len()).max(1);
+    let mut chosen_by: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for j in 0..napp {
+        let mut ranked = candidates.clone();
+        crate::parx::sort_stable(&mut ranked[..], |x, y| a.local_quality[*y][j].total_cmp(&a.local_quality[*x][j]));
+        for &i in ranked.iter().take(per_point) {
+            chosen_by[i].push(j);
+        }
+    }
+    let global: Vec<usize> = a.order.iter().copied().filter(|&i| included.is_none_or(|sel| sel[i])).take(k).collect();
+    let mut in_global = vec![false; n];
+    for &i in &global {
+        in_global[i] = true;
+    }
+    let frames: Vec<usize> = a.order.iter().copied().filter(|&i| in_global[i] || !chosen_by[i].is_empty()).collect();
+    log(&format!("Stacking the best {} of {n} frames at each of the {napp} alignment points ({} frames in all)", per_point, frames.len()));
+    // The region of the points, in the coordinates of the reference: the windows reach `s` from
+    // every centre and fall to zero there.
+    let (mut bx0, mut by0, mut bx1, mut by1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for &(cx, cy) in &a.ap_centers {
+        bx0 = bx0.min(cx as f64);
+        by0 = by0.min(cy as f64);
+        bx1 = bx1.max(cx as f64);
+        by1 = by1.max(cy as f64);
+    }
+    let roi = rect_around(bx0, by0, bx1, by1, s as f64 + 2.0, w, h);
+    let (rw, rh) = (roi.w, roi.h);
+    let ref_m = to_mono(&a.reference);
+    let ref_roi = crop_frame(&Frame { width: w, height: h, channels: 1, data: ref_m }, roi).data;
+    let pts_roi: Vec<(usize, usize)> = a.ap_centers.iter().map(|&(x, y)| (x - roi.x0, y - roi.y0)).collect();
+    // The windows of the points on the region.
+    let windows: Vec<(Rect, Vec<f32>)> = pts_roi
+        .iter()
+        .map(|&(cx, cy)| {
+            let r = s as f64;
+            let wr = rect_around(cx as f64 - r, cy as f64 - r, cx as f64 + r, cy as f64 + r, 0.0, rw, rh);
+            let mut k = vec![0f32; wr.w * wr.h];
+            for y in 0..wr.h {
+                let ky = (std::f64::consts::FRAC_PI_2 * ((wr.y0 + y) as f64 - cy as f64) / r).cos().max(0.0);
+                for x in 0..wr.w {
+                    let kx = (std::f64::consts::FRAC_PI_2 * ((wr.x0 + x) as f64 - cx as f64) / r).cos().max(0.0);
+                    k[y * wr.w + x] = (kx * kx * ky * ky) as f32;
+                }
+            }
+            (wr, k)
+        })
+        .collect();
+    let mut roi_acc = vec![0f32; rw * rh * cn];
+    let mut roi_w = vec![0f32; rw * rh * cn];
+    let mut bg_acc = vec![0f32; w * h * cn];
+    let mut bg_n = vec![0f32; w * h];
+    // Room for the shift of a point inside its window and for the bicubic support.
+    let margin = (s / 2 + 4) as f64;
+    let batch = rayon::current_num_threads().max(1) * 4;
+    for part in frames.chunks(batch) {
+        type Done = (Option<(Vec<f32>, Vec<f32>)>, Option<Vec<Vec<f32>>>);
+        let done: Result<Vec<Done>, String> = part
+            .par_iter()
+            .map(|&i| {
+                let (gdx, gdy) = (f64::from(a.dx[i]), f64::from(a.dy[i]));
+                let bg = if in_global[i] {
+                    let f = frame(i)?;
+                    Some(shift_inside(&f.data, w, h, cn, gdx, gdy))
+                } else {
+                    None
+                };
+                if chosen_by[i].is_empty() {
+                    return Ok((bg, None));
+                }
+                // The part of the frame the region reads: the region moved back by the shift.
+                let src = rect_around(
+                    roi.x0 as f64 - gdx,
+                    roi.y0 as f64 - gdy,
+                    (roi.x0 + rw) as f64 - gdx,
+                    (roi.y0 + rh) as f64 - gdy,
+                    margin,
+                    w,
+                    h,
+                );
+                let f = frame_roi(i, src)?;
+                let (ox, oy) = ((roi.x0 as f64 - src.x0 as f64 - gdx) as f32, (roi.y0 as f64 - src.y0 as f64 - gdy) as f32);
+                // The region on the reference grid by the global shift alone, for the points.
+                let map_x: Vec<f32> = crate::parx::collect_range(rw * rh, |o| (o % rw) as f32 + ox);
+                let map_y: Vec<f32> = crate::parx::collect_range(rw * rh, |o| (o / rw) as f32 + oy);
+                // A mosaic is smoothed by the [1 2 1] kernel on both axes before the points read
+                // it: a luminance without the pattern of the colour filters.
+                let mono = if cfg.cfa.is_some() { mosaic_luminance(&f.data, f.width, f.height) } else { to_mono(&f) };
+                let probe = remap_cubic(&mono, f.width, f.height, 1, &map_x, &map_y, rw);
+                let (dx, dy, resp) = point_shifts(&ref_roi, &probe, rw, rh, &pts_roi, s);
+                let cf: Vec<f32> = crate::parx::map_collect(&resp[..], |r| r.clamp(0.0, 1.0));
+                let kp = keep_points(&dx, &dy, &cf);
+                // Every point that chose this frame reads its window with its own shift (the
+                // patch of the point moved as a whole), a point whose shift disagrees with the
+                // others with the median of the agreeing ones.
+                let good: Vec<usize> = (0..kp.len()).filter(|&j| kp[j]).collect();
+                let median = |v: &[f32]| -> f32 {
+                    let mut m: Vec<f32> = good.iter().map(|&j| v[j]).collect();
+                    if m.is_empty() {
+                        return 0.0;
+                    }
+                    m.sort_by(f32::total_cmp);
+                    m[m.len() / 2]
+                };
+                let (mdx, mdy) = (median(&dx), median(&dy));
+                let patches: Vec<Vec<f32>> = chosen_by[i]
+                    .iter()
+                    .map(|&j| {
+                        let (wr, _) = &windows[j];
+                        let (sx, sy) = if kp[j] { (dx[j], dy[j]) } else { (mdx, mdy) };
+                        if let Some(cfa) = cfg.cfa {
+                            // The sample of the sensor nearest to where the pixel falls, in its own
+                            // colour; NaN in the two colours it does not carry.
+                            let mut patch = vec![f32::NAN; wr.w * wr.h * cn];
+                            for q in 0..wr.w * wr.h {
+                                let px = ((wr.x0 + q % wr.w) as f32 + ox - sx).round();
+                                let py = ((wr.y0 + q / wr.w) as f32 + oy - sy).round();
+                                if px < 0.0 || py < 0.0 || px >= f.width as f32 || py >= f.height as f32 {
+                                    continue;
+                                }
+                                let (px, py) = (px as usize, py as usize);
+                                let c = cfa[(py % 2) * 2 + px % 2];
+                                patch[q * cn + c.min(cn - 1)] = f.data[py * f.width + px];
+                            }
+                            return patch;
+                        }
+                        let mx: Vec<f32> = (0..wr.w * wr.h).map(|o| (wr.x0 + o % wr.w) as f32 + ox - sx).collect();
+                        let my: Vec<f32> = (0..wr.w * wr.h).map(|o| (wr.y0 + o / wr.w) as f32 + oy - sy).collect();
+                        remap_cubic(&f.data, f.width, f.height, cn, &mx, &my, wr.w)
+                    })
+                    .collect();
+                Ok((bg, Some(patches)))
+            })
+            .collect();
+        for (&i, (bg, local)) in part.iter().zip(done?) {
+            if let Some((bg, cover)) = bg {
+                crate::parx::each_mut_zip(&mut bg_acc[..], &bg[..], |s, v| {
+                    *s += *v;
+                });
+                crate::parx::each_mut_zip(&mut bg_n[..], &cover[..], |s, v| {
+                    *s += *v;
+                });
+            }
+            if let Some(patches) = local {
+                for (&j, patch) in chosen_by[i].iter().zip(&patches) {
+                    let (wr, kw) = &windows[j];
+                    for y in 0..wr.h {
+                        let ry = wr.y0 + y;
+                        for x in 0..wr.w {
+                            let rx = wr.x0 + x;
+                            let kv = kw[y * wr.w + x];
+                            if kv <= 0.0 {
+                                continue;
+                            }
+                            let o = ry * rw + rx;
+                            let q = y * wr.w + x;
+                            for c in 0..cn {
+                                let v = patch[q * cn + c];
+                                if v.is_nan() {
+                                    continue;
+                                }
+                                roi_w[o * cn + c] += kv;
+                                roi_acc[o * cn + c] += v * kv;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let bg_n = &bg_n;
+    let mut data: Vec<f32> = crate::parx::collect_range(bg_acc.len(), |o| {
+        let n = bg_n[o / cn];
+        if n > 1e-6 { bg_acc[o] / n } else { 0.0 }
+    });
+    // Inside the region the points rule; where their windows fade, the picture goes over to the
+    // global share smoothly: the blend follows how much the windows cover the pixel (full from half
+    // the weight of one window over every kept frame), so no edge of the region shows in the sky.
+    let full = (per_point as f32 * 0.5).max(1e-6);
+    for y in 0..rh {
+        for x in 0..rw {
+            let o = y * rw + x;
+            let g = ((roi.y0 + y) * w + roi.x0 + x) * cn;
+            for c in 0..cn {
+                let wv = roi_w[o * cn + c];
+                if wv <= 0.0 {
+                    continue;
+                }
+                let t = (wv / full).min(1.0);
+                let t = t * t * (3.0 - 2.0 * t);
+                data[g + c] += (roi_acc[o * cn + c] / wv - data[g + c]) * t;
+            }
+        }
+    }
+    crate::parx::each_mut(&mut data[..], |v| *v = v.clamp(0.0, 1.0));
+    Ok((Frame { width: w, height: h, channels: cn, data }, per_point))
 }
 
 #[cfg(test)]

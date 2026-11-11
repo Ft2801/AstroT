@@ -31,7 +31,9 @@
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>NSHumanReadableCopyright</key>
-    <string>Copyright (C) 2026 Fabio Tempera (Ft2801). GPL-3.0-or-later.</string>
+    <string>AstroT v__VERSION__, Copyright (C) 2026 Fabio Tempera. GPL-3.0-or-later.</string>
+    <key>CFBundleGetInfoString</key>
+    <string>AstroT v__VERSION__ by Fabio Tempera</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

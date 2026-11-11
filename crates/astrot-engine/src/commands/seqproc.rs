@@ -115,8 +115,8 @@ pub(crate) fn run(e: &Engine, seq: &Sequence, job: &SeqJob, hook: &mut dyn FnMut
     }
     let mut messages = vec![format!("{}: processing...", job.description)];
     let mut written: Vec<Vec<PathBuf>> = vec![Vec::new(); job.prefixes.len()];
-    let mut fitseq_writers: Vec<Option<astrot_fits::FitsSequenceWriter>> = (0..job.prefixes.len()).map(|_| None).collect();
-    let mut ser_writers: Vec<Option<astrot_io::ser::SerWriter>> = (0..job.prefixes.len()).map(|_| None).collect();
+    let mut fitseq_writers: Vec<Option<astrot_fits::FitsSequenceWriter>> = crate::parx::collect_range(job.prefixes.len(), |_| None);
+    let mut ser_writers: Vec<Option<astrot_io::ser::SerWriter>> = crate::parx::collect_range(job.prefixes.len(), |_| None);
     let mut frame_counts = vec![0usize; job.prefixes.len()];
     let mut failed = 0usize;
     for &i in &indices {
@@ -237,7 +237,7 @@ pub(crate) fn run(e: &Engine, seq: &Sequence, job: &SeqJob, hook: &mut dyn FnMut
             messages.push(format!("Cannot create the sequence {root}.seq: at least two frames are needed."));
         }
     }
-    let files: Vec<Vec<String>> = written.iter().map(|v| v.iter().map(|p| p.display().to_string()).collect()).collect();
+    let files: Vec<Vec<String>> = crate::parx::map_collect(&written[..], |v| v.iter().map(|p| p.display().to_string()).collect());
     Ok(Outcome {
         messages,
         data: Some(json!({"processed": indices.len() - failed, "failed": failed, "files": files, "sequence": created})),

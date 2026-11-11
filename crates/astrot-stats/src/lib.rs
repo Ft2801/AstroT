@@ -39,11 +39,14 @@
 
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+// The element loops run on every core through `parx`, which indexes rows by position.
+#![allow(clippy::needless_range_loop)]
 
 use serde::{Deserialize, Serialize};
 
 pub mod glibc;
 pub mod imstats;
+use astrot_par as parx;
 pub mod robust;
 pub mod special;
 
@@ -271,14 +274,11 @@ impl Histogram {
         if nbins == 0 || !lo.is_finite() || !hi.is_finite() || hi <= lo {
             return None;
         }
-        let mut bins = vec![0u64; nbins];
         let scale = (nbins as f32 - 1.0) / (hi - lo);
-        for &v in data.iter().filter(|v| v.is_finite()) {
-            let t = ((v.clamp(lo, hi) - lo) * scale + 0.5) as usize;
-            if let Some(b) = bins.get_mut(t.min(nbins - 1)) {
-                *b += 1;
-            }
-        }
+        // The counts of the blocks are added together: the same histogram, on every core.
+        let bins = crate::parx::histogram(data, nbins, |v| {
+            v.is_finite().then(|| (((v.clamp(lo, hi) - lo) * scale + 0.5) as usize).min(nbins - 1))
+        });
         Some(Self { bins, lo, hi })
     }
 

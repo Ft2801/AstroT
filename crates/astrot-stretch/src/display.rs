@@ -82,6 +82,15 @@ pub struct DisplayOptions {
     /// Maximum output size; 0 means unlimited.
     pub max_width: usize,
     pub max_height: usize,
+    /// TStar "24-bit Autostretch (Smoother gradients)" (`display/24bit_stf`, default on): the
+    /// AutoStretch view computes every sample in floating point instead of reading the 16-bit
+    /// table, so faint gradients show no banding. The other modes always use the table.
+    #[serde(default = "yes")]
+    pub hd: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for DisplayOptions {
@@ -95,6 +104,7 @@ impl Default for DisplayOptions {
             channel_view: ChannelView::Rgb,
             max_width: 0,
             max_height: 0,
+            hd: true,
         }
     }
 }
@@ -237,9 +247,9 @@ fn equalised(plane: &[f32], ushort: bool) -> Vec<u8> {
         .reduce(
             || vec![0u64; bins],
             |mut a, b| {
-                for (x, y) in a.iter_mut().zip(&b) {
+                crate::parx::each_mut_zip(&mut (a)[..], &(b)[..], |x, y| {
                     *x += *y;
-                }
+                });
                 a
             },
         );
@@ -303,12 +313,24 @@ pub fn render(img: &Image, opt: &DisplayOptions) -> DisplayImage {
     let gray = nc == 1 && !opt.false_color;
     let luts = build_luts(img, opt);
     let lut = |c: usize| &luts[c.min(luts.len() - 1)];
+    // The 24-bit AutoStretch: the curve of each channel on the sample itself.
+    let direct: Option<Vec<crate::mtf::MtfParams>> = (opt.hd && opt.mode == DisplayMode::AutoStretch)
+        .then(|| plan_params_typed(img, DEFAULT_SHADOWS_CLIP, opt.target_median, opt.linked, is_ushort(img)));
+    let level = |c: usize, s: f32| -> u8 {
+        match &direct {
+            Some(params) => {
+                let p = &params[c.min(params.len() - 1)];
+                round_byte(mtf(s.clamp(0.0, 1.0), p.midtones, p.shadows, p.highlights) * 255.0)
+            }
+            None => lut(c)[word_of(s) as usize],
+        }
+    };
     // Rows are independent: they are rendered on every core.
     rgba.par_chunks_mut(ow * 4).enumerate().for_each(|(y, row)| {
         for x in 0..ow {
             let mut v = [0u8; 3];
             for (c, vc) in v.iter_mut().enumerate().take(nc) {
-                *vc = lut(c)[word_of(sample(c, x, y)) as usize];
+                *vc = level(c, sample(c, x, y));
                 if opt.inverted {
                     *vc = u8::MAX - *vc;
                 }
@@ -339,6 +361,173 @@ pub fn render(img: &Image, opt: &DisplayOptions) -> DisplayImage {
         });
     }
     DisplayImage { width: ow, height: oh, step, rgba }
+}
+
+/// TStar `ImageBuffer::getDisplayImage()` with its defaults (`Display_Linear`): the identity
+/// table, each sample times 255 and rounded, on the same integer downsampling as [`render`]. The
+/// dialogs that draw the image they work on (RawEditor, AstroSpike, CLAHE, Morphology, Selective
+/// Color, Star Halo Removal) show it this way, not through the stretch of the viewer.
+pub fn render_identity(img: &Image, max_width: usize, max_height: usize) -> DisplayImage {
+    let (w, h, nc) = (img.width(), img.height(), img.channels());
+    let opt = DisplayOptions { max_width, max_height, ..DisplayOptions::default() };
+    let step = step_for(img, &opt);
+    let (ow, oh) = (w / step, h / step);
+    let mut rgba = vec![255u8; ow * oh * 4];
+    if ow == 0 || oh == 0 || nc == 0 {
+        return DisplayImage { width: ow, height: oh, step, rgba };
+    }
+    let planes: Vec<&[f32]> = img.planes().collect();
+    let byte = |v: f32| if v.is_nan() { 0 } else { (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8 };
+    rgba.par_chunks_mut(ow * 4).enumerate().for_each(|(y, row)| {
+        let sy = (y * step).min(h - 1);
+        for x in 0..ow {
+            let i = sy * w + (x * step).min(w - 1);
+            let o = x * 4;
+            if nc >= 3 {
+                row[o] = byte(planes[0][i]);
+                row[o + 1] = byte(planes[1][i]);
+                row[o + 2] = byte(planes[2][i]);
+            } else {
+                let g = byte(planes[0][i]);
+                row[o..o + 3].copy_from_slice(&[g; 3]);
+            }
+        }
+    });
+    DisplayImage { width: ow, height: oh, step, rgba }
+}
+
+/// TStar `ImageBuffer::applyDisplayTransform`: the picture of `render` at full resolution and in
+/// float, the same transfer of every mode (target median, linked channels, inversion, false
+/// colour, channel view) without the 8-bit rounding, so the burnt image looks as the view did.
+pub fn burn(img: &Image, opt: &DisplayOptions) -> Image {
+    let (w, h, nc) = (img.width(), img.height(), img.channels());
+    if w == 0 || h == 0 || nc == 0 {
+        return img.clone();
+    }
+    let ushort = is_ushort(img);
+    let level = |v: f32| f32::from(word_of(if v.is_nan() { 0.0 } else { v }));
+    // One transfer per channel (or a single shared one), from a sample to [0, 1].
+    let transfer: Vec<Box<dyn Fn(f32) -> f32 + Sync>> = match opt.mode {
+        DisplayMode::AutoStretch => plan_params_typed(img, DEFAULT_SHADOWS_CLIP, opt.target_median, opt.linked, ushort)
+            .into_iter()
+            .map(|p| {
+                // The 24-bit view reads the sample itself, the table view its 16-bit level.
+                let hd = opt.hd;
+                Box::new(move |v: f32| {
+                    let s = if hd { if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) } } else { level(v) / 65535.0 };
+                    mtf(s, p.midtones, p.shadows, p.highlights).clamp(0.0, 1.0)
+                }) as Box<dyn Fn(f32) -> f32 + Sync>
+            })
+            .collect(),
+        DisplayMode::Histogram => img
+            .planes()
+            .map(|p| {
+                let lut = equalised(p, ushort);
+                Box::new(move |v: f32| f32::from(lut[level(v) as usize]) / 255.0) as Box<dyn Fn(f32) -> f32 + Sync>
+            })
+            .collect(),
+        mode => {
+            let (lo, hi) = cutoffs(img);
+            let delta = f32::from(hi) - f32::from(lo);
+            let f: Box<dyn Fn(f32) -> f32 + Sync> = match mode {
+                DisplayMode::Log => {
+                    let slope = (1.0 / (delta * 0.1).ln()).abs();
+                    Box::new(move |v: f32| {
+                        let i = level(v);
+                        if i < 10.0 { 0.0 } else { ((i / 10.0).ln() * slope).clamp(0.0, 1.0) }
+                    })
+                }
+                DisplayMode::Sqrt => {
+                    let slope = 1.0 / delta.sqrt();
+                    Box::new(move |v: f32| (level(v).sqrt() * slope).clamp(0.0, 1.0))
+                }
+                DisplayMode::ArcSinh => {
+                    let slope = 1.0 / (delta * 0.001).asinh();
+                    Box::new(move |v: f32| ((level(v) / 1000.0).asinh() * slope).clamp(0.0, 1.0))
+                }
+                _ => {
+                    let slope = 1.0 / delta;
+                    Box::new(move |v: f32| (level(v) * slope).clamp(0.0, 1.0))
+                }
+            };
+            vec![f]
+        }
+    };
+    let tf = |c: usize| &transfer[c.min(transfer.len() - 1)];
+    let planes: Vec<&[f32]> = img.planes().collect();
+    let n = w * h;
+    let colour_out = opt.false_color || nc == 3;
+    let out_c = if colour_out { 3 } else { 1 };
+    let mut out = vec![0.0f32; n * out_c];
+    let view = match opt.channel_view {
+        ChannelView::G => 1,
+        ChannelView::B => 2,
+        _ => 0,
+    };
+    // Every output pixel from the samples of its input pixel, on every core.
+    let pixel = |i: usize| -> [f32; 3] {
+        let mut v = [0.0f32; 3];
+        for (c, vc) in v.iter_mut().enumerate().take(nc.min(3)) {
+            *vc = tf(c)(planes[c][i]);
+            if opt.inverted {
+                *vc = 1.0 - *vc;
+            }
+        }
+        if opt.false_color {
+            // The hue comes from the 8-bit levels, as on screen: the false colour scale turns a
+            // level of difference into several levels of colour.
+            let q = |x: f32| f32::from(round_byte(x * 255.0)) / 255.0;
+            let hue = (1.0 - false_color_intensity(nc, q(v[0]), q(v[1]), q(v[2]))) * 300.0;
+            return hsv_to_rgb_f(hue, 1.0, 1.0);
+        }
+        if nc == 3 && opt.channel_view != ChannelView::Rgb {
+            return [v[view]; 3];
+        }
+        if nc != 3 {
+            return [v[0]; 3];
+        }
+        v
+    };
+    let values: Vec<[f32; 3]> = (0..n).into_par_iter().map(pixel).collect();
+    for (i, v) in values.iter().enumerate() {
+        out[i] = v[0];
+        if out_c == 3 {
+            out[n + i] = v[1];
+            out[2 * n + i] = v[2];
+        }
+    }
+    let mut burnt = Image::from_planar(w, h, out_c, out).unwrap_or_else(|_| img.clone());
+    burnt.meta = img.meta.clone();
+    // The display cutoffs of the linear data no longer describe the burnt pixels.
+    for key in ["MIPS-HI", "MIPS-LO", "MIPS-FHI", "MIPS-FLO"] {
+        burnt.meta.remove(key);
+    }
+    burnt
+}
+
+/// `hsvToRgb` in float (the burn keeps the colours the view truncates to bytes).
+fn hsv_to_rgb_f(h: f32, s: f32, v: f32) -> [f32; 3] {
+    if s <= 0.0 {
+        return [v; 3];
+    }
+    let mut hh = h;
+    if hh >= 360.0 {
+        hh = 0.0;
+    }
+    hh /= 60.0;
+    let i = hh as i32;
+    let ff = hh - i as f32;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - s * ff);
+    let t = v * (1.0 - s * (1.0 - ff));
+    match i {
+        0 => [v, t, p],
+        1 => [q, v, p],
+        2 => [p, v, t],
+        3 => [p, q, v],
+        4 => [t, p, v],
+        _ => [v, p, q],
+    }
 }
 
 #[cfg(test)]
@@ -414,11 +603,56 @@ mod tests {
     }
 
     #[test]
+    fn the_burn_looks_like_the_view_in_every_mode() {
+        for c in [1usize, 3] {
+            let img = ramp(40, 30, c);
+            for (mode, _) in DisplayMode::ALL {
+                for (inverted, false_color, linked, target) in
+                    [(false, false, true, 0.25), (true, false, false, 0.12), (false, true, true, 0.3)]
+                {
+                    let opt = DisplayOptions { mode, inverted, false_color, linked, target_median: target, ..Default::default() };
+                    let view = render(&img, &opt);
+                    let burnt = burn(&img, &opt);
+                    let n = 40 * 30;
+                    for i in 0..n {
+                        for k in 0..3 {
+                            let plane = if burnt.channels() == 3 { k } else { 0 };
+                            let b = (burnt.data()[plane * n + i] * 255.0).round() as i32;
+                            let v = i32::from(view.rgba[i * 4 + k]);
+                            assert!((b - v).abs() <= 1, "{mode:?} c{c} inv {inverted} fc {false_color}: pixel {i} channel {k}: {b} vs {v}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn false_color_extremes() {
         // intensity 1 -> hue 0 (red); intensity 0 -> hue 300 (magenta)
         let img = Image::from_planar(2, 1, 1, vec![1.0, 0.0]).unwrap();
         let d = render(&img, &DisplayOptions { mode: DisplayMode::Linear, false_color: true, ..Default::default() });
         assert_eq!(&d.rgba[..3], &[255, 0, 0]);
         assert_eq!(&d.rgba[4..7], &[255, 0, 255]);
+    }
+
+    #[test]
+    fn the_24_bit_autostretch_keeps_the_gradients_the_table_bands() {
+        // A faint ramp: through the 16-bit table many neighbours share a level that the direct
+        // curve tells apart.
+        let w = 4096;
+        let data: Vec<f32> = (0..w).map(|i| 0.01 + i as f32 * 1e-7).collect();
+        let img = Image::from_planar(w, 1, 1, data).unwrap();
+        let levels = |hd: bool| {
+            let d = render(&img, &DisplayOptions { hd, ..Default::default() });
+            let mut v: Vec<u8> = d.rgba.chunks_exact(4).map(|p| p[0]).collect();
+            v.dedup();
+            v.len()
+        };
+        assert!(levels(true) > levels(false), "{} levels direct, {} through the table", levels(true), levels(false));
+        // The other modes ignore the switch.
+        let a = render(&img, &DisplayOptions { mode: DisplayMode::Linear, hd: true, ..Default::default() });
+        let b = render(&img, &DisplayOptions { mode: DisplayMode::Linear, hd: false, ..Default::default() });
+        assert_eq!(a.rgba, b.rgba);
     }
 }

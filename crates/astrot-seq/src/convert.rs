@@ -307,7 +307,7 @@ pub fn link(cwd: &Path, opts: &ConvertOptions) -> Result<ConvertReport> {
     let mut report = Vec::new();
     let mut first_out = None;
     let dests: Vec<(String, PathBuf)> = files.iter().enumerate().map(|(k, _)| out_name(&plan, opts.start + k as i32)).collect();
-    let staged = stage_colliding_inputs(&files, &dests.iter().map(|(_, d)| d.clone()).collect::<Vec<_>>())?;
+    let staged = stage_colliding_inputs(&files, &crate::parx::map_collect(&dests[..], |(_, d)| d.clone()))?;
     astrot_core::live::flush(&mut messages);
     astrot_core::live::progress("Converting files", 0.0);
     // The frames are placed by parallel workers, as the conversion of the reference; the report
@@ -411,10 +411,30 @@ fn link_file(src: &Path, dest: &Path) -> Result<PathBuf> {
     let linked = symlinks_allowed() && std::os::windows::fs::symlink_file(&src_abs, dest).is_ok();
     #[cfg(not(any(unix, windows)))]
     let linked = false;
-    if !linked {
+    if !linked && rewrite_fits(&src_abs, dest).is_err() {
         std::fs::copy(&src_abs, dest).map_err(|e| Error::io(dest, e))?;
     }
     Ok(src_abs)
+}
+
+/// The frame written again where it cannot be linked (`any_to_new_fits`): the samples in their
+/// format, the header kept, the name of the original file in `FILENAME` (65 characters at most,
+/// what fits a card without a comment).
+fn rewrite_fits(src: &Path, dest: &Path) -> Result<()> {
+    if !ext_lower(&src.to_string_lossy()).is_some_and(|e| is_fits_ext(&e) && !e.ends_with(".fz")) {
+        return Err(Error::param("convert", "not a plain FITS file"));
+    }
+    let mut img = astrot_io::load_plan(src)?;
+    let fmt = match img.meta.source_format.unwrap_or(SampleFormat::F32) {
+        f @ (SampleFormat::U8 | SampleFormat::U16 | SampleFormat::F32) => f,
+        SampleFormat::I16 => SampleFormat::U16,
+        _ => SampleFormat::F32,
+    };
+    if img.meta.card("FILENAME").is_none() {
+        let name: String = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().chars().take(65).collect();
+        img.meta.set("FILENAME", astrot_core::CardValue::Str(name), "");
+    }
+    astrot_fits::write_image(dest, &img, fmt)
 }
 
 /// Per-image transformation of `convert` (the engine `-debayer`): the loaded image in, the image to
@@ -743,7 +763,7 @@ fn run_raw(
     note_symlinks(&mut messages);
     messages.push(format!("Convert: processing {} file{}...", files.len(), if files.len() == 1 { "" } else { "s" }));
     let dests: Vec<(String, PathBuf)> = files.iter().enumerate().map(|(k, _)| out_name(&plan, opts.start + k as i32)).collect();
-    let staged = stage_colliding_inputs(files, &dests.iter().map(|(_, d)| d.clone()).collect::<Vec<_>>())?;
+    let staged = stage_colliding_inputs(files, &crate::parx::map_collect(&dests[..], |(_, d)| d.clone()))?;
     // Every file is decoded and saved by its own worker, as the conversion of the reference runs
     // on all the cores; the report and the log keep the order of the files.
     {

@@ -59,9 +59,9 @@ pub fn mirror_x(img: &mut Image) {
 pub fn mirror_y(img: &mut Image) {
     let w = img.width();
     for plane in img.planes_mut() {
-        for row in plane.chunks_exact_mut(w) {
+        crate::parx::chunks_exact_mut(&mut (plane)[..], w, |row| {
             row.reverse();
-        }
+        });
     }
 }
 
@@ -326,13 +326,19 @@ pub fn bin_block(img: &Image, factor: usize) -> Result<Image> {
 /// Resampling kernels (OpenCV `resize` semantics, as used by the engine and TStar).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Interpolation {
+    // The windows name the kernels in lower case.
+    #[serde(alias = "nearest")]
     Nearest,
+    #[serde(alias = "bilinear")]
     Bilinear,
     #[default]
+    #[serde(alias = "bicubic")]
     Bicubic,
     /// Pixel-area averaging (exact for integer downscales).
+    #[serde(alias = "area")]
     Area,
     /// OpenCV Lanczos4 (8x8 taps), the engine's default for `resample` and `rotate`.
+    #[serde(alias = "lanczos4", alias = "lanczos")]
     Lanczos4,
 }
 
@@ -385,7 +391,7 @@ pub fn resample_u16(img: &Image, nw: usize, nh: usize, interp: Interpolation, cl
     }
     let (w, h, c) = (img.width(), img.height(), img.channels());
     let adu: Vec<Vec<f32>> =
-        img.planes().map(|p| p.iter().map(|&v| (f64::from(v) * 65535.0).round().clamp(0.0, 65535.0) as f32).collect()).collect();
+        img.planes().map(|p| crate::parx::map_collect(p, |&v| (f64::from(v) * 65535.0).round().clamp(0.0, 65535.0) as f32)).collect();
     let planes: Vec<&[f32]> = adu.iter().map(Vec::as_slice).collect();
     let res = cv_resize(&planes, w, h, nw, nh, interp.cv(), CvDepth::U16, clamp);
     img.with_data(nw, nh, c, res.concat().into_iter().map(|x| x / 65535.0).collect())

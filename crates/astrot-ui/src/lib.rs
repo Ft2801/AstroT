@@ -28,11 +28,15 @@
 // The policy above is about production code: a test that cannot fail loudly is not a test,
 // so the unit tests of this crate may unwrap, expect, panic and mark unreachable arms.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable, clippy::approx_constant))]
+// The element loops run on every core through `parx`, which indexes rows by position.
+#![allow(clippy::needless_range_loop)]
 
 pub mod about;
 pub mod anim;
 pub mod app;
 pub mod assets;
+#[cfg(test)]
+mod behaviour_tests;
 pub mod bgcanvas;
 mod bundles;
 pub mod control;
@@ -48,6 +52,7 @@ pub mod jsconsole_data;
 pub mod l10n;
 mod l10n_extra;
 mod l10n_manual;
+mod l10n_scan;
 pub(crate) mod l10n_tables;
 mod l10n_ui;
 pub mod linejobs;
@@ -56,6 +61,9 @@ pub mod loader;
 pub mod maskcanvas;
 pub mod mdi;
 pub mod menus;
+pub mod msgbox;
+use astrot_par as parx;
+pub mod gpu;
 pub mod pdfviewer;
 pub mod peekerpanel;
 pub mod qt;

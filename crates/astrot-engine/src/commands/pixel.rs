@@ -368,7 +368,7 @@ pub(crate) enum Op {
 
 /// `imoper_to_float`: `a = factor * (a op b)`, clipped above 1, values below -1 set to 0.
 pub(crate) fn imoper(a: &mut [f32], b: &[f32], op: Op, factor: f32) {
-    for (av, &bv) in a.iter_mut().zip(b) {
+    crate::parx::each_mut_zip(&mut (a)[..], b, |av, &bv| {
         let mut r = match op {
             Op::Add => *av + bv,
             Op::Sub => *av - bv,
@@ -391,7 +391,7 @@ pub(crate) fn imoper(a: &mut [f32], b: &[f32], op: Op, factor: f32) {
             r = 0.0;
         }
         *av = r;
-    }
+    });
 }
 
 fn exec_imoper(e: &mut Engine, p: &Value, op: Op) -> Result<Outcome> {
@@ -427,11 +427,11 @@ fn exec_addmax(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let pp: FileParams = de(p)?;
     let b = read_operand(e, &pp.file)?;
     let img = e.image_mut()?;
-    for (av, &bv) in img.data_mut().iter_mut().zip(&b) {
+    crate::parx::each_mut_zip(&mut (img.data_mut())[..], &(b)[..], |av, &bv| {
         if bv > *av {
             *av = bv;
         }
-    }
+    });
     Ok(Outcome::default())
 }
 
@@ -524,7 +524,7 @@ fn exec_log(e: &mut Engine, _p: &Value) -> Result<Outcome> {
         let norm = 65535.0f64 / 65535.0f64.ln();
         for c in 0..img.channels() {
             if let Some(plane) = img.plane_mut(c) {
-                let words: Vec<u16> = plane.iter().map(|&v| robust::word_of(v)).collect();
+                let words: Vec<u16> = crate::parx::map_collect(&plane[..], |&v| robust::word_of(v));
                 let mn = f64::from(words.iter().copied().min().unwrap_or(0));
                 let wd = f64::from(words.iter().copied().max().unwrap_or(0)) - mn;
                 for (v, w) in plane.iter_mut().zip(words) {
@@ -547,9 +547,9 @@ fn exec_log(e: &mut Engine, _p: &Value) -> Result<Outcome> {
                 }
             }
             let (min, wd) = (f64::from(mn), f64::from(mx) - f64::from(mn));
-            for v in plane.iter_mut() {
+            crate::parx::each_mut(&mut (plane)[..], |v| {
                 *v = astrot_stats::glibc::log1pf(((f64::from(*v) - min) / wd) as f32);
-            }
+            });
         }
     }
     Ok(Outcome::default())

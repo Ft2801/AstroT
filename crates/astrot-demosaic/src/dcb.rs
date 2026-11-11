@@ -252,13 +252,13 @@ fn dcb_pp(cx: &Ctx, t: &mut Tile) {
             let indx = row * CACHESIZE + col;
             let mut sums = [0.0f32; 3];
             for (k, off) in [-u - 1, -u, -u + 1, -1, 1, u - 1, u, u + 1].into_iter().enumerate() {
-                for (c, s) in sums.iter_mut().enumerate() {
+                crate::parx::each_mut_enum(&mut (sums)[..], |c, s| {
                     if k == 0 {
                         *s = t.g(indx + off, c);
                     } else {
                         *s += t.g(indx + off, c);
                     }
-                }
+                });
             }
             let [mut r1, mut g1, mut b1] = sums;
             r1 *= 0.125;
@@ -416,10 +416,13 @@ pub fn dcb_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArray,
         if x_tile == 0 || y_tile == 0 || x_tile == w_tiles - 1 || y_tile == h_tiles - 1 {
             fill_border(&cx, &mut t, 6);
         }
-        for i in 0..CS2 {
-            buffer[i * 2] = t.v[i * 3];
-            buffer[i * 2 + 1] = t.v[i * 3 + 2];
-        }
+        crate::parx::chunks_mut_enum(&mut (buffer)[..], 2, |i, row_out| {
+            if i >= CS2 {
+                return;
+            }
+            row_out[0] = t.v[i * 3];
+            row_out[1] = t.v[i * 3 + 2];
+        });
         dcb_hid(&cx, &mut t);
         for _ in 0..iterations.max(0) {
             dcb_hid2(&cx, &mut t);

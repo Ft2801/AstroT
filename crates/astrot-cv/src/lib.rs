@@ -34,6 +34,8 @@
 // The policy above is about production code: a test that cannot fail loudly is not a test,
 // so the unit tests of this crate may unwrap, expect, panic and mark unreachable arms.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable, clippy::approx_constant))]
+// The element loops run on every core through `parx`, which indexes rows by position.
+#![allow(clippy::needless_range_loop)]
 
 pub mod clahe;
 pub mod da3d;
@@ -59,3 +61,4 @@ pub mod warp;
 pub use ptsetreg::{RansacResult, estimate_affine_2d, estimate_affine_partial_2d, estimate_translation_3d, find_homography};
 pub use warp::{Border, Interpolation, warp_perspective};
 pub mod ocv;
+use astrot_par as parx;

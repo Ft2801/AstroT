@@ -263,10 +263,10 @@ pub fn estimate_u16(data: &[u16], width: usize, height: usize) -> f64 {
         // Stretch histogram
         if max > 0 {
             let mult = 60000.0 / f64::from(max);
-            for i in 0..n {
-                let v = f64::from(buf[i]) * mult;
-                buf[i] = if v > 65535.0 { 65535 } else { v as u16 };
-            }
+            crate::parx::each_mut_enum(&mut buf[..n], |i, buf_at| {
+                let v = f64::from((*buf_at)) * mult;
+                (*buf_at) = if v > 65535.0 { 65535 } else { v as u16 };
+            });
         }
         smooth_image_u16(&mut buf, xs, ys);
         let q = gradient_u16(&buf, xs, ys);

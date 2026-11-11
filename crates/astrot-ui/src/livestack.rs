@@ -126,7 +126,7 @@ impl AstroTApp {
     fn live_path_row(&mut self, ui: &mut egui::Ui, id: u64, label: &str, value: &mut String, key: &str) {
         use crate::qt;
         qt::row(ui, |ui| {
-            ui.add_sized([96.0, qt::ROW_H], egui::Label::new(label));
+            ui.add_sized([96.0, qt::ROW_H], egui::Label::new(crate::l10n::t(label)));
             let w = (ui.available_width() - 90.0).max(80.0);
             ui.add_sized([w, qt::ROW_H], egui::TextEdit::singleline(value).margin(egui::Margin::symmetric(4, 3)));
             if qt::button(ui, "Browse...", false).clicked() {
@@ -159,12 +159,16 @@ impl AstroTApp {
         });
         qt::group(ui, crate::l10n::t("Status"), |ui| {
             qt::row(ui, |ui| {
-                qt::label(ui, &format!("Frames stacked: {}", f.frames));
+                qt::label(ui, &format!("{} {}", crate::l10n::t("Frames stacked:"), f.frames));
                 ui.add_space(24.0);
-                qt::label(ui, &format!("Rejected: {}", f.rejected));
+                qt::label(ui, &format!("{} {}", crate::l10n::t("Rejected:"), f.rejected));
                 ui.add_space(24.0);
                 let state = if f.running { "Watching..." } else { "Stopped" };
-                ui.label(egui::RichText::new(state).color(if f.running { qt::HIGHLIGHT } else { egui::Color32::from_gray(150) }));
+                ui.label(egui::RichText::new(crate::l10n::t(state)).color(if f.running {
+                    qt::HIGHLIGHT
+                } else {
+                    egui::Color32::from_gray(150)
+                }));
             });
             if !f.last.is_empty() {
                 qt::label(ui, &format!("Last frame: {}", f.last));
@@ -177,7 +181,7 @@ impl AstroTApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for line in &f.log {
-                            ui.label(egui::RichText::new(line).monospace().size(11.0).color(egui::Color32::from_gray(200)));
+                            ui.label(egui::RichText::new(crate::l10n::t(line)).monospace().size(11.0).color(egui::Color32::from_gray(200)));
                         }
                     });
             });

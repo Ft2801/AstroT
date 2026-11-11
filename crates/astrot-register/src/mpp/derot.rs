@@ -91,12 +91,17 @@ impl DiscDerot {
                 border: 0.0,
             };
             let (mx, my, valid, mu) = derotate_maps(dim_x, dim_y, &p);
-            for i in 0..dim_x * dim_y {
-                dmx[i] = mx[i];
-                dmy[i] = my[i];
-                // A point that turned behind the limb has no sample at all: weight zero.
-                dmu[i] = if valid[i] { mu[i] } else { 0.0 };
-            }
+            crate::parx::each_mut_enum3(
+                &mut dmx[..dim_x * dim_y],
+                &mut dmy[..dim_x * dim_y],
+                &mut dmu[..dim_x * dim_y],
+                |i, dmx_at, dmy_at, dmu_at| {
+                    (*dmx_at) = mx[i];
+                    (*dmy_at) = my[i];
+                    // A point that turned behind the limb has no sample at all: weight zero.
+                    (*dmu_at) = if valid[i] { mu[i] } else { 0.0 };
+                },
+            );
             true
         }
     }

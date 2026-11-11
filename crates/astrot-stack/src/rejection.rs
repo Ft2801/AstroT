@@ -318,10 +318,10 @@ pub fn apply_rejection_f32(p: &RejectionParams, sc: &mut Scratch<f32>, drizzle: 
                 for _ in 0..MAX_LOOPS {
                     let m0 = medianf - 1.5 * sigma;
                     let m1 = medianf + 1.5 * sigma;
-                    for w in w_stack[..n].iter_mut() {
+                    crate::parx::each_mut(&mut (w_stack[..n])[..], |w| {
                         let lo = if m0 > *w { m0 } else { *w };
                         *w = if m1 < lo { m1 } else { lo };
-                    }
+                    });
                     let sigma0 = sigma;
                     sigma = 1.134 * sd_f32(&w_stack[..n]).0;
                     if (sigma - sigma0).abs() <= sigma0 * 0.0005 {
@@ -647,10 +647,10 @@ pub fn apply_rejection_u16(p: &RejectionParams, sc: &mut Scratch<u16>, drizzle: 
                 for _ in 0..MAX_LOOPS {
                     let m0 = roundf_to_word(median - 1.5 * sigma);
                     let m1 = roundf_to_word(median + 1.5 * sigma);
-                    for w in w_stack[..n].iter_mut() {
+                    crate::parx::each_mut(&mut (w_stack[..n])[..], |w| {
                         *w = if *w < m0 { m0 } else { *w };
                         *w = if *w > m1 { m1 } else { *w };
-                    }
+                    });
                     let sigma0 = sigma;
                     sigma = 1.134 * sd_u16(&w_stack[..n]);
                     if (sigma - sigma0).abs() <= sigma0 * 0.0005 {

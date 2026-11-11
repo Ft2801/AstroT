@@ -178,7 +178,7 @@ impl AstroTApp {
         let before = f.bundles.clone();
         qt::row(ui, |ui| {
             for (i, name) in ["Function Bundles", "View Bundles", "Workflow"].iter().enumerate() {
-                let r = ui.add(egui::Button::new(*name).selected(f.tab == i).min_size(egui::vec2(130.0, qt::ROW_H)));
+                let r = ui.add(egui::Button::new(crate::l10n::t(name)).selected(f.tab == i).min_size(egui::vec2(130.0, qt::ROW_H)));
                 if r.clicked() {
                     f.tab = i;
                 }
@@ -195,7 +195,7 @@ impl AstroTApp {
         qt::group(ui, crate::l10n::t("Apply To"), |ui| {
             qt::row(ui, |ui| {
                 ui.radio_value(&mut f.to_views, false, crate::l10n::t("Active image"));
-                let names: Vec<String> = f.views.iter().map(|v| v.name.clone()).collect();
+                let names: Vec<String> = crate::parx::map_collect(&f.views[..], |v| v.name.clone());
                 ui.add_enabled_ui(!names.is_empty(), |ui| {
                     ui.radio_value(&mut f.to_views, true, crate::l10n::t("View Bundle:"));
                     let options: Vec<(String, String)> = names.iter().enumerate().map(|(i, n)| (i.to_string(), n.clone())).collect();
@@ -214,7 +214,7 @@ impl AstroTApp {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     for line in f.log.iter().rev().take(50).rev() {
-                        ui.label(egui::RichText::new(line).monospace().size(11.0).color(egui::Color32::from_gray(200)));
+                        ui.label(egui::RichText::new(crate::l10n::t(line)).monospace().size(11.0).color(egui::Color32::from_gray(200)));
                     }
                 });
         });
@@ -242,7 +242,7 @@ impl AstroTApp {
                     ui.label(egui::RichText::new(crate::l10n::t("(none)")).color(egui::Color32::from_gray(140)));
                 }
                 for (i, n) in names.iter().enumerate() {
-                    if ui.selectable_label(selected == Some(i), n).clicked() {
+                    if ui.selectable_label(selected == Some(i), crate::l10n::t(n)).clicked() {
                         clicked = Some(i);
                     }
                 }
@@ -257,7 +257,7 @@ impl AstroTApp {
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(egui::vec2(width * 0.32, room), egui::Layout::top_down(egui::Align::Min), |ui| {
                 qt::group(ui, crate::l10n::t("Bundles"), |ui| {
-                    let names: Vec<String> = f.bundles.iter().map(|b| format!("{} ({})", b.name, b.steps.len())).collect();
+                    let names: Vec<String> = crate::parx::map_collect(&f.bundles[..], |b| format!("{} ({})", b.name, b.steps.len()));
                     if let Some(i) = Self::name_list(ui, ("bundles.list", id), &names, f.bundle, room - 110.0) {
                         f.bundle = Some(i);
                         f.step = None;
@@ -266,7 +266,7 @@ impl AstroTApp {
                     qt::row(ui, |ui| {
                         ui.add_sized(
                             [ui.available_width() - 60.0, qt::ROW_H],
-                            egui::TextEdit::singleline(&mut f.name).hint_text("New bundle name"),
+                            egui::TextEdit::singleline(&mut f.name).hint_text(crate::l10n::t("New bundle name")),
                         );
                         if ui.button(crate::l10n::t("Add")).clicked() && !f.name.trim().is_empty() {
                             f.bundles.push(FunctionBundle { name: f.name.trim().to_string(), steps: Vec::new() });
@@ -355,7 +355,7 @@ impl AstroTApp {
                         let w = ui.available_width() - 70.0;
                         ui.add_sized(
                             [w, qt::ROW_H],
-                            egui::TextEdit::singleline(&mut f.line).hint_text("Command line, e.g. asinh -beta=10"),
+                            egui::TextEdit::singleline(&mut f.line).hint_text(crate::l10n::t("Command line, e.g. asinh -beta=10")),
                         );
                         if ui.button(crate::l10n::t("Add Step")).clicked() {
                             match self.step_of_line(f.line.trim()) {
@@ -383,10 +383,10 @@ impl AstroTApp {
                             ui.scope(|ui| {
                                 egui::ComboBox::from_id_salt(("bundles.history", id))
                                     .width(w)
-                                    .selected_text("Add a step from the history of the active image")
+                                    .selected_text(crate::l10n::t("Add a step from the history of the active image"))
                                     .show_ui(ui, |ui| {
                                         for (v, l) in &options {
-                                            if ui.selectable_label(false, l).clicked() {
+                                            if ui.selectable_label(false, crate::l10n::t(l)).clicked() {
                                                 cur = v.clone();
                                             }
                                         }
@@ -408,14 +408,14 @@ impl AstroTApp {
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(egui::vec2(width * 0.32, room), egui::Layout::top_down(egui::Align::Min), |ui| {
                 qt::group(ui, crate::l10n::t("View Bundles"), |ui| {
-                    let names: Vec<String> = f.views.iter().map(|v| format!("{} ({})", v.name, v.docs.len())).collect();
+                    let names: Vec<String> = crate::parx::map_collect(&f.views[..], |v| format!("{} ({})", v.name, v.docs.len()));
                     if let Some(i) = Self::name_list(ui, ("views.list", id), &names, f.view, room - 110.0) {
                         f.view = Some(i);
                     }
                     qt::row(ui, |ui| {
                         ui.add_sized(
                             [ui.available_width() - 60.0, qt::ROW_H],
-                            egui::TextEdit::singleline(&mut f.name).hint_text("New View Bundle"),
+                            egui::TextEdit::singleline(&mut f.name).hint_text(crate::l10n::t("New View Bundle")),
                         );
                         if ui.button(crate::l10n::t("Add")).clicked() && !f.name.trim().is_empty() {
                             f.views.push(ViewBundle { name: f.name.trim().to_string(), docs: Vec::new() });
@@ -438,7 +438,7 @@ impl AstroTApp {
                         return;
                     };
                     // Every open image, ticked when it belongs to the bundle.
-                    let docs: Vec<(u64, String)> = self.session.docs.iter().map(|d| (d.id, d.title.clone())).collect();
+                    let docs: Vec<(u64, String)> = crate::parx::map_collect(&self.session.docs[..], |d| (d.id, d.title.clone()));
                     egui::Frame::NONE.fill(qt::BASE).corner_radius(4).inner_margin(4).show(ui, |ui| {
                         egui::ScrollArea::vertical().id_salt(("views.docs", id)).max_height(room - 60.0).auto_shrink([false, false]).show(
                             ui,
@@ -461,7 +461,7 @@ impl AstroTApp {
                     });
                     qt::row(ui, |ui| {
                         if ui.button(crate::l10n::t("Add All Open Images")).clicked() {
-                            f.views[vi].docs = docs.iter().map(|(d, _)| *d).collect();
+                            f.views[vi].docs = crate::parx::map_collect(&docs[..], |(d, _)| *d);
                         }
                         if ui.button(crate::l10n::t("Clear")).clicked() {
                             f.views[vi].docs.clear();
@@ -509,7 +509,10 @@ impl AstroTApp {
                                 egui::Color32::WHITE
                             };
                             ui.horizontal(|ui| {
-                                ui.add_sized([40.0, 18.0], egui::Label::new(egui::RichText::new(mark).color(color).size(11.0)));
+                                ui.add_sized(
+                                    [40.0, 18.0],
+                                    egui::Label::new(egui::RichText::new(crate::l10n::t(mark)).color(color).size(11.0)),
+                                );
                                 ui.label(egui::RichText::new(format!("{}. {}", i + 1, s.label())).color(if s.enabled {
                                     color
                                 } else {

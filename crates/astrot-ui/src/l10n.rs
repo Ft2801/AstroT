@@ -74,17 +74,33 @@ impl Lang {
     }
 }
 
-/// Resolve `System` against the process locale (`LANG`/`LC_ALL`), exactly like Qt's default
-/// translator lookup: an `it_IT.UTF-8` locale selects Italian, and so on; English otherwise.
+/// Resolve `System` as TStar's `main.cpp` does: the preferred interface languages of the system
+/// (`QLocale::system().uiLanguages()`: the display languages of Windows, the language list of
+/// macOS, `LANGUAGE` / `LC_ALL` / `LC_MESSAGES` / `LANG` elsewhere), in order, and the first one
+/// AstroT speaks wins; English when none is. TStar skips English (it has no catalogue for it), so
+/// an English system with a second language showed that one: here English counts as spoken.
+/// The answer is read once.
 fn system_lang() -> Lang {
-    let loc = std::env::var("LC_ALL").ok().filter(|s| !s.is_empty()).or_else(|| std::env::var("LANG").ok()).unwrap_or_default();
-    match &loc.to_ascii_lowercase()[..loc.len().min(2)] {
-        "it" => Lang::It,
-        "es" => Lang::Es,
-        "fr" => Lang::Fr,
-        "de" => Lang::De,
-        _ => Lang::En,
+    static FOUND: std::sync::OnceLock<Lang> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| lang_of_locales(sys_locale::get_locales()))
+}
+
+/// The first of `locales` (BCP 47 tags such as `it-IT`, or POSIX names such as `it_IT.UTF-8`)
+/// that AstroT speaks.
+fn lang_of_locales(locales: impl IntoIterator<Item = String>) -> Lang {
+    for loc in locales {
+        let code = loc.to_ascii_lowercase();
+        let lang = match code.get(..2).unwrap_or("") {
+            "it" => Lang::It,
+            "es" => Lang::Es,
+            "fr" => Lang::Fr,
+            "de" => Lang::De,
+            "en" => Lang::En,
+            _ => continue,
+        };
+        return lang;
     }
+    Lang::En
 }
 
 static CURRENT: std::sync::Mutex<Lang> = std::sync::Mutex::new(Lang::System);
@@ -98,76 +114,195 @@ pub(crate) fn set_current(lang: Lang) {
 }
 
 /// Translate into the current language. A label that ends with a colon finds its translation
-/// under the text without it, so one entry serves both forms.
+/// under the text without it, and a menu label that ends with "..." under the text without the
+/// dots, so one entry serves every form.
 pub(crate) fn t(origin: &str) -> &str {
     let lang = CURRENT.lock().map_or(Lang::System, |c| *c);
     let found = tr(lang, origin);
     if !std::ptr::eq(found, origin) {
         return found;
     }
-    let Some(stem) = origin.strip_suffix(':') else { return origin };
+    let spaced = matches!(lang, Lang::Fr) || (lang == Lang::System && system_lang() == Lang::Fr);
+    // A label written with spaces around it (a run of a rich line) keeps them around its
+    // translation.
+    let trimmed = origin.trim();
+    if trimmed.len() != origin.len() && !trimmed.is_empty() {
+        let inner = t(trimmed);
+        if std::ptr::eq(inner, trimmed) {
+            return origin;
+        }
+        let lead = &origin[..origin.len() - origin.trim_start().len()];
+        let trail = &origin[origin.trim_end().len()..];
+        return remember(format!("{lead}{inner}{trail}")).unwrap_or(origin);
+    }
+    let (stem, tail) = if let Some(stem) = origin.strip_suffix(':') {
+        (stem, if spaced { " :" } else { ":" })
+    } else if let Some(stem) = origin.strip_suffix("...") {
+        (stem, "...")
+    } else {
+        return origin;
+    };
     let translated = tr(lang, stem);
     if std::ptr::eq(translated, stem) {
         return origin;
     }
-    static WITH_COLON: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, &'static str>>> = std::sync::OnceLock::new();
-    let spaced = matches!(lang, Lang::Fr) || (lang == Lang::System && system_lang() == Lang::Fr);
-    let text = format!("{translated}{}", if spaced { " :" } else { ":" });
-    let cache = WITH_COLON.get_or_init(Default::default);
-    let Ok(mut cache) = cache.lock() else { return origin };
+    remember(format!("{translated}{tail}")).unwrap_or(origin)
+}
+
+/// A translation composed from a row (a colon, dots or spaces added), kept once for the session:
+/// the labels of the interface are a fixed set.
+fn remember(text: String) -> Option<&'static str> {
+    static SUFFIXED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, &'static str>>> = std::sync::OnceLock::new();
+    let cache = SUFFIXED.get_or_init(Default::default);
+    let mut cache = cache.lock().ok()?;
     if let Some(v) = cache.get(&text) {
-        return v;
+        return Some(v);
     }
     let leaked: &'static str = Box::leak(text.clone().into_boxed_str());
     cache.insert(text, leaked);
-    leaked
+    Some(leaked)
+}
+
+/// One message of the catalogues with `%1`, `%2`... where the values go: the literal pieces
+/// between them, and the numbers of the placeholders in order.
+struct Template {
+    pieces: Vec<&'static str>,
+    slots: Vec<usize>,
+    row: &'static (&'static str, &'static str, &'static str, &'static str, &'static str),
+}
+
+/// The catalogue messages with placeholders, by the first three bytes of their first piece.
+fn templates() -> &'static std::collections::HashMap<[u8; 3], Vec<Template>> {
+    static T: std::sync::OnceLock<std::collections::HashMap<[u8; 3], Vec<Template>>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let mut map: std::collections::HashMap<[u8; 3], Vec<Template>> = std::collections::HashMap::new();
+        for table in [TABLE, EXTRA, MANUAL_TABLE, UI_TABLE] {
+            for row in table {
+                let key = row.0;
+                let (mut pieces, mut slots, mut rest) = (Vec::new(), Vec::new(), key);
+                while let Some(at) = rest.find('%') {
+                    let digit = rest[at + 1..].chars().next().and_then(|c| c.to_digit(10));
+                    let Some(d) = digit.filter(|d| *d >= 1) else { break };
+                    pieces.push(&rest[..at]);
+                    slots.push(d as usize);
+                    rest = &rest[at + 2..];
+                }
+                if slots.is_empty() || pieces[0].len() < 3 {
+                    continue;
+                }
+                pieces.push(rest);
+                let b = pieces[0].as_bytes();
+                map.entry([b[0], b[1], b[2]]).or_default().push(Template { pieces, slots, row });
+            }
+        }
+        map
+    })
+}
+
+/// [`t`] for a text built at run time ("Star Analysis: Found 12 stars"): when the text is no row
+/// of its own, the catalogue message with placeholders it was made from is found, translated, and
+/// given the values back.
+pub(crate) fn t_dyn(text: &str) -> std::borrow::Cow<'_, str> {
+    let found = t(text);
+    if !std::ptr::eq(found, text) || text.len() < 4 {
+        return std::borrow::Cow::Borrowed(found);
+    }
+    t_dyn_in(CURRENT.lock().map_or(Lang::System, |c| *c), text)
+}
+
+/// The template search of [`t_dyn`] into `lang`.
+fn t_dyn_in(lang: Lang, text: &str) -> std::borrow::Cow<'_, str> {
+    if text.len() < 4 {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let lang = if lang == Lang::System { system_lang() } else { lang };
+    let col = lang.column();
+    if col == 0 {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let b = text.as_bytes();
+    let Some(bucket) = templates().get(&[b[0], b[1], b[2]]) else { return std::borrow::Cow::Borrowed(text) };
+    'next: for tpl in bucket {
+        let Some(mut rest) = text.strip_prefix(tpl.pieces[0]) else { continue };
+        let mut values: Vec<&str> = Vec::with_capacity(tpl.slots.len());
+        for (k, piece) in tpl.pieces[1..].iter().enumerate() {
+            let last = k + 2 == tpl.pieces.len();
+            let at = if last {
+                if piece.is_empty() {
+                    rest.len()
+                } else if rest.ends_with(piece) {
+                    rest.len() - piece.len()
+                } else {
+                    continue 'next;
+                }
+            } else if piece.is_empty() {
+                continue 'next;
+            } else {
+                match rest.find(piece) {
+                    Some(at) => at,
+                    None => continue 'next,
+                }
+            };
+            if at == 0 {
+                continue 'next;
+            }
+            values.push(&rest[..at]);
+            rest = &rest[at + piece.len()..];
+        }
+        let target = match col {
+            1 => tpl.row.1,
+            2 => tpl.row.2,
+            3 => tpl.row.3,
+            _ => tpl.row.4,
+        };
+        let mut out = target.to_string();
+        for (slot, value) in tpl.slots.iter().zip(&values).rev() {
+            out = out.replace(&format!("%{slot}"), value);
+        }
+        return std::borrow::Cow::Owned(out);
+    }
+    std::borrow::Cow::Borrowed(text)
 }
 
 /// Translate a UI label. `origin` is the English source string used in the source code; the
 /// returned string is either a table translation or the origin itself when untranslated.
+///
+/// The tables are searched in their order of precedence (the catalogue of the reference, the
+/// strings this suite adds, the guide, the interface strings) through one index built on the first
+/// call: the labels of every frame go through here.
 pub(crate) fn tr(lang: Lang, origin: &str) -> &str {
+    type Row = (&'static str, &'static str, &'static str, &'static str, &'static str);
+    static INDEX: std::sync::OnceLock<std::collections::HashMap<String, &'static Row>> = std::sync::OnceLock::new();
     let lang = if lang == Lang::System { system_lang() } else { lang };
     let col = lang.column();
     if col == 0 {
         return origin;
     }
-    let key = origin.to_ascii_lowercase();
-    // The catalogue of the reference comes first: it holds the strings the manual documents.
-    if let Ok(i) = TABLE.binary_search_by(|p| p.0.to_ascii_lowercase().cmp(&key)) {
-        return match col {
-            1 => TABLE[i].1,
-            2 => TABLE[i].2,
-            3 => TABLE[i].3,
-            _ => TABLE[i].4,
-        };
-    }
-    // Then the strings this suite adds (welcome, update, tutorial sections, the model store).
-    match EXTRA.binary_search_by(|p| p.0.to_ascii_lowercase().cmp(&key)) {
-        Ok(i) => match col {
-            1 => EXTRA[i].1,
-            2 => EXTRA[i].2,
-            3 => EXTRA[i].3,
-            _ => EXTRA[i].4,
+    let index = INDEX.get_or_init(|| {
+        let mut map = std::collections::HashMap::new();
+        for table in [TABLE, EXTRA, MANUAL_TABLE, UI_TABLE] {
+            for row in table {
+                map.entry(row.0.to_ascii_lowercase()).or_insert(row);
+            }
+        }
+        map
+    });
+    let found = if origin.bytes().any(|b| b.is_ascii_uppercase()) { index.get(&origin.to_ascii_lowercase()) } else { index.get(origin) };
+    match found {
+        Some(row) => match col {
+            1 => row.1,
+            2 => row.2,
+            3 => row.3,
+            _ => row.4,
         },
-        // Last, the guide.
-        Err(_) => match MANUAL_TABLE.binary_search_by(|p| p.0.to_ascii_lowercase().cmp(&key)) {
-            Ok(i) => match col {
-                1 => MANUAL_TABLE[i].1,
-                2 => MANUAL_TABLE[i].2,
-                3 => MANUAL_TABLE[i].3,
-                _ => MANUAL_TABLE[i].4,
-            },
-            Err(_) => match UI_TABLE.binary_search_by(|p| p.0.to_ascii_lowercase().cmp(&key)) {
-                Ok(i) => match col {
-                    1 => UI_TABLE[i].1,
-                    2 => UI_TABLE[i].2,
-                    3 => UI_TABLE[i].3,
-                    _ => UI_TABLE[i].4,
-                },
-                Err(_) => origin,
-            },
-        },
+        None => origin,
     }
+}
+
+/// Every row of every table (english, italian, spanish, french, german).
+#[cfg(test)]
+pub(crate) fn all_rows() -> impl Iterator<Item = &'static (&'static str, &'static str, &'static str, &'static str, &'static str)> {
+    TABLE.iter().chain(EXTRA.iter()).chain(MANUAL_TABLE.iter()).chain(UI_TABLE.iter())
 }
 
 #[cfg(test)]
@@ -190,6 +325,24 @@ mod tests {
                 assert!(tr(lang, text) != text || text.len() < 12 || !text.contains(' '), "not translated: {text}");
             }
         }
+    }
+
+    #[test]
+    fn the_system_language_is_the_first_preferred_one_with_a_translation() {
+        let list = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        assert_eq!(lang_of_locales(list(&["it-IT"])), Lang::It);
+        assert_eq!(lang_of_locales(list(&["en-US", "de-DE"])), Lang::En, "English is spoken too");
+        assert_eq!(lang_of_locales(list(&["ja-JP", "es-ES"])), Lang::Es);
+        assert_eq!(lang_of_locales(list(&["fr_FR.UTF-8"])), Lang::Fr);
+        assert_eq!(lang_of_locales(list(&["ja-JP"])), Lang::En);
+        assert_eq!(lang_of_locales(Vec::new()), Lang::En);
+    }
+
+    #[test]
+    fn a_message_built_at_run_time_finds_its_catalogue_template() {
+        let out = t_dyn_in(Lang::It, "Star Analysis: Found 12 stars").into_owned();
+        assert!(out.contains("12") && out != "Star Analysis: Found 12 stars", "{out}");
+        assert_eq!(t_dyn_in(Lang::It, "no such message 3"), "no such message 3");
     }
 
     #[test]

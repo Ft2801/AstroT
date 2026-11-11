@@ -136,11 +136,11 @@ impl CommandSpec {
                 ParamKind::Int { default, .. } => format!("\"{}\":i={default}", p.key),
                 ParamKind::Bool { default } => format!("\"{}\":b={default}", p.key),
                 ParamKind::Choice { options, default } => {
-                    let o: Vec<&str> = options.iter().map(|(v, _)| *v).collect();
+                    let o: Vec<&str> = crate::parx::map_collect(options, |(v, _)| *v);
                     format!("\"{}\":\"{}\"=\"{default}\"", p.key, o.join("|"))
                 }
                 ParamKind::IntChoice { options, default } => {
-                    let o: Vec<String> = options.iter().map(|(v, _)| v.to_string()).collect();
+                    let o: Vec<String> = crate::parx::map_collect(options, |(v, _)| v.to_string());
                     format!("\"{}\":i({})={default}", p.key, o.join("|"))
                 }
                 ParamKind::Text { default, .. } => format!("\"{}\":s={default:?}", p.key),

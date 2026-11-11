@@ -44,7 +44,8 @@ const QFLOOR: f64 = 0.001;
 /// from zero: with 24-bit levels the two differ, so this must stay `f32` to reproduce it.
 pub fn to_levels(values: &[f32], maxv: u32) -> Vec<u32> {
     let m = maxv as f32;
-    values.iter().map(|&v| quantise(v, m, maxv)).collect()
+
+    crate::parx::map_collect(values, |&v| quantise(v, m, maxv))
 }
 
 /// One level of [`to_levels`].
@@ -99,9 +100,9 @@ fn pairwise_sum(values: &[f64]) -> f64 {
         let body = n - n % 8;
         let mut i = 8;
         while i < body {
-            for (k, acc) in r.iter_mut().enumerate() {
+            crate::parx::each_mut_enum(&mut (r)[..], |k, acc| {
                 *acc += values[i + k];
-            }
+            });
             i += 8;
         }
         let mut res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));

@@ -70,7 +70,7 @@ fn mix(a: &[f32], wa: f32, b: &[f32], wb: f32) -> Vec<f32> {
 }
 
 fn clip01(v: &[f32]) -> Vec<f32> {
-    v.iter().map(|x| if x.is_nan() { 0.0 } else { x.clamp(0.0, 1.0) }).collect()
+    crate::parx::map_collect(v, |x| if x.is_nan() { 0.0 } else { x.clamp(0.0, 1.0) })
 }
 
 /// The three planes a palette asks for, before the final clip.
@@ -145,12 +145,12 @@ pub fn map_channels(name: &str, ch: &Channels<'_>) -> Option<(Vec<f32>, Vec<f32>
             } else if has_real_si && ch.oiii.is_some() {
                 // Tricolor: sulphur and hydrogen blended in red by the gate of the oxygen.
                 let (mut r, mut g) = (vec![0.0; n], vec![0.0; n]);
-                for i in 0..n {
+                crate::parx::each_mut_enum2(&mut r[..n], &mut g[..n], |i, r_at, g_at| {
                     let t = foraxx_gate(o[i]);
-                    r[i] = t * s[i] + (1.0 - t) * h[i];
+                    (*r_at) = t * s[i] + (1.0 - t) * h[i];
                     let t2 = foraxx_gate(h[i] * o[i]);
-                    g[i] = t2 * h[i] + (1.0 - t2) * o[i];
-                }
+                    (*g_at) = t2 * h[i] + (1.0 - t2) * o[i];
+                });
                 Some((r, g, o.clone()))
             } else {
                 Some((s, h.clone(), o.clone()))
@@ -165,14 +165,14 @@ pub fn map_channels(name: &str, ch: &Channels<'_>) -> Option<(Vec<f32>, Vec<f32>
             let mut r = vec![0.0; n];
             let mut g = vec![0.0; n];
             let mut b = vec![0.0; n];
-            for i in 0..n {
+            crate::parx::each_mut_enum3(&mut r[..n], &mut g[..n], &mut b[..n], |i, r_at, g_at, b_at| {
                 let t_o = 1.0 - plane_o[i];
                 // Sulphur goes to the oxygen voids, hydrogen to the oxygen rich zones.
-                r[i] = t_o * plane_h[i] + (1.0 - t_o) * plane_s[i];
+                (*r_at) = t_o * plane_h[i] + (1.0 - t_o) * plane_s[i];
                 let t_h = foraxx_gate(1.0 - plane_h[i]);
-                g[i] = (1.0 - t_h) * plane_h[i] + t_h * plane_o[i];
-                b[i] = t_h * plane_o[i] + (1.0 - t_h) * (0.5 * plane_o[i]);
-            }
+                (*g_at) = (1.0 - t_h) * plane_h[i] + t_h * plane_o[i];
+                (*b_at) = t_h * plane_o[i] + (1.0 - t_h) * (0.5 * plane_o[i]);
+            });
             Some((r, g, b))
         }
         _ => None,

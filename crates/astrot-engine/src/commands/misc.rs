@@ -93,25 +93,25 @@ pub(crate) fn apply_ccm(img: &mut Image, p: &CcmParams) -> Result<()> {
     if ushort {
         let norm = 65535.0f32;
         let invnorm = 1.0f32 / norm;
-        for i in 0..n {
-            let (rv, gv, bv) = (f32::from(robust::word_of(r[i])), f32::from(robust::word_of(g[i])), f32::from(robust::word_of(b[i])));
+        crate::parx::each_mut_enum3(&mut r[..n], &mut g[..n], &mut b[..n], |_i, r_at, g_at, b_at| {
+            let (rv, gv, bv) = (f32::from(robust::word_of(*r_at)), f32::from(robust::word_of(*g_at)), f32::from(robust::word_of(*b_at)));
             let ro = rv * m[0][0] + gv * m[0][1] + bv * m[0][2];
             let go = rv * m[1][0] + gv * m[1][1] + bv * m[1][2];
             let bo = rv * m[2][0] + gv * m[2][1] + bv * m[2][2];
-            r[i] = f32::from(robust::roundf_to_word(norm * glibc::powf(ro * invnorm, inv_power))) / 65535.0;
-            g[i] = f32::from(robust::roundf_to_word(norm * glibc::powf(go * invnorm, inv_power))) / 65535.0;
-            b[i] = f32::from(robust::roundf_to_word(norm * glibc::powf(bo * invnorm, inv_power))) / 65535.0;
-        }
+            (*r_at) = f32::from(robust::roundf_to_word(norm * glibc::powf(ro * invnorm, inv_power))) / 65535.0;
+            (*g_at) = f32::from(robust::roundf_to_word(norm * glibc::powf(go * invnorm, inv_power))) / 65535.0;
+            (*b_at) = f32::from(robust::roundf_to_word(norm * glibc::powf(bo * invnorm, inv_power))) / 65535.0;
+        });
     } else {
-        for i in 0..n {
-            let (rv, gv, bv) = (r[i], g[i], b[i]);
+        crate::parx::each_mut_enum3(&mut r[..n], &mut g[..n], &mut b[..n], |_i, r_at, g_at, b_at| {
+            let (rv, gv, bv) = ((*r_at), (*g_at), (*b_at));
             let ro = rv * m[0][0] + gv * m[0][1] + bv * m[0][2];
             let go = rv * m[1][0] + gv * m[1][1] + bv * m[1][2];
             let bo = rv * m[2][0] + gv * m[2][1] + bv * m[2][2];
-            r[i] = glibc::powf(ro, inv_power);
-            g[i] = glibc::powf(go, inv_power);
-            b[i] = glibc::powf(bo, inv_power);
-        }
+            (*r_at) = glibc::powf(ro, inv_power);
+            (*g_at) = glibc::powf(go, inv_power);
+            (*b_at) = glibc::powf(bo, inv_power);
+        });
     }
     Ok(())
 }
@@ -712,7 +712,7 @@ fn green_median_sigma(img: &Image, ushort: bool) -> Result<(f64, f64)> {
     let plane = img.plane(1).ok_or_else(|| Error::param("image", "satu needs an RGB image"))?;
     let fail = || Error::param("statistics", "Error: statistics computation failed.");
     if ushort {
-        let words: Vec<u16> = plane.iter().map(|&v| robust::word_of(v)).collect();
+        let words: Vec<u16> = crate::parx::map_collect(plane, |&v| robust::word_of(v));
         let (n, _mean, sigma) = robust::fn_mean_sigma_u16(&words);
         if n == 0 {
             return Err(fail());
@@ -755,10 +755,10 @@ fn apply_satu(img: &mut Image, p: &SatuParams) -> Result<bool> {
         let d = img.data_mut();
         let (rp, rest) = d.split_at_mut(n);
         let (gp, bp) = rest.split_at_mut(n);
-        for i in 0..n {
-            let mut r = f64::from(robust::word_of(rp[i])) * invnorm;
-            let mut g = f64::from(robust::word_of(gp[i])) * invnorm;
-            let mut b = f64::from(robust::word_of(bp[i])) * invnorm;
+        crate::parx::each_mut_enum3(&mut rp[..n], &mut gp[..n], &mut bp[..n], |_i, rp_at, gp_at, bp_at| {
+            let mut r = f64::from(robust::word_of(*rp_at)) * invnorm;
+            let mut g = f64::from(robust::word_of(*gp_at)) * invnorm;
+            let mut b = f64::from(robust::word_of(*bp_at)) * invnorm;
             let (h, mut s, l) = rgb_to_hsl(r, g, b);
             if l > bg {
                 let inside = if loop_range { h >= h_min || h <= h_max } else { h >= h_min && h <= h_max };
@@ -768,10 +768,10 @@ fn apply_satu(img: &mut Image, p: &SatuParams) -> Result<bool> {
                 s = s.clamp(0.0, 1.0);
                 (r, g, b) = hsl_to_rgb(h, s, l);
             }
-            rp[i] = f32::from(robust::round_to_word(r * norm)) / 65535.0;
-            gp[i] = f32::from(robust::round_to_word(g * norm)) / 65535.0;
-            bp[i] = f32::from(robust::round_to_word(b * norm)) / 65535.0;
-        }
+            (*rp_at) = f32::from(robust::round_to_word(r * norm)) / 65535.0;
+            (*gp_at) = f32::from(robust::round_to_word(g * norm)) / 65535.0;
+            (*bp_at) = f32::from(robust::round_to_word(b * norm)) / 65535.0;
+        });
         return Ok(true);
     }
     let mut bg = 0.0f32;
@@ -956,9 +956,9 @@ fn exec_linear_match(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let offset = ref_median - tgt_median * scale;
         for c in 0..img.channels() {
             if let Some(plane) = img.plane_mut(c) {
-                for v in plane.iter_mut() {
+                crate::parx::each_mut(&mut (plane)[..], |v| {
                     *v = (*v as f64 * scale + offset) as f32;
-                }
+                });
             }
         }
         img.meta.plan_float = true;
@@ -1110,7 +1110,7 @@ pub(crate) fn apply_banding(img: &mut Image, p: &BandingParams) -> Result<()> {
         for (row, rv) in rowvalue.iter_mut().enumerate() {
             let line = &plane[row * w..(row + 1) * w];
             let median = if ushort {
-                let mut l: Vec<u16> = line.iter().map(|&v| robust::word_of(v)).collect();
+                let mut l: Vec<u16> = crate::parx::map_collect(line, |&v| robust::word_of(v));
                 l.sort_unstable();
                 let reject = robust::round_to_word(background + invsigma * globalsigma);
                 let mut n = w;
@@ -1123,7 +1123,7 @@ pub(crate) fn apply_banding(img: &mut Image, p: &BandingParams) -> Result<()> {
                 sorted_median_u16(&l, n)
             } else {
                 let mut l = line.to_vec();
-                l.sort_by(f32::total_cmp);
+                crate::parx::sort_total(&mut l[..]);
                 let reject = (background + invsigma * globalsigma) as f32;
                 let mut n = w;
                 for i in (0..w).rev() {
@@ -1143,11 +1143,11 @@ pub(crate) fn apply_banding(img: &mut Image, p: &BandingParams) -> Result<()> {
         }
     }
     let coeff = p.amount as f32;
-    for x in fix.iter_mut() {
+    crate::parx::each_mut(&mut (fix)[..], |x| {
         *x = if ushort { f32::from(robust::round_to_word(f64::from(*x * coeff))) } else { *x * coeff };
-    }
+    });
     let d = work.data_mut();
-    for (a, &b) in d.iter_mut().zip(&fix) {
+    crate::parx::each_mut_zip(&mut (d)[..], &(fix)[..], |a, &b| {
         if ushort {
             let s = i64::from(robust::word_of(*a)) + b as i64;
             *a = f32::from(robust::truncate_to_word(s)) / 65535.0;
@@ -1161,7 +1161,7 @@ pub(crate) fn apply_banding(img: &mut Image, p: &BandingParams) -> Result<()> {
             }
             *a = r;
         }
-    }
+    });
     *img = if p.vertical { rotate_quarter(&work, false)? } else { work };
     Ok(())
 }

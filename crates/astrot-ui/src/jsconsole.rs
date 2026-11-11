@@ -776,7 +776,7 @@ pub(crate) fn image_stats_json(img: &astrot_core::Image) -> String {
         }
     }
     let fmt = |v: &[f64]| {
-        let parts: Vec<String> = v.iter().map(|x| if x.is_finite() { format!("{x}") } else { "0".to_string() }).collect();
+        let parts: Vec<String> = crate::parx::map_collect(v, |x| if x.is_finite() { format!("{x}") } else { "0".to_string() });
         format!("[{}]", parts.join(","))
     };
     format!(
@@ -808,7 +808,7 @@ pub(crate) fn image_histogram_json(img: &astrot_core::Image, bins: usize) -> Str
 fn json_str(json: &str, key: &str) -> Option<Vec<f64>> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
     let arr = v.get(key)?.as_array()?;
-    Some(arr.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect())
+    Some(crate::parx::map_collect(&arr[..], |x| x.as_f64().unwrap_or(0.0)))
 }
 
 fn img_medians(this: &JsValue, _a: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
@@ -1204,6 +1204,46 @@ fn app_redo(_t: &JsValue, _a: &[JsValue], _c: &mut Context) -> JsResult<JsValue>
     }
 }
 
+/// `App.run(line, [view])`: any command of the engine, typed as in the console or a script
+/// (`"planet_wavelets -hf=20"`, `"stack r_light rej w 3 3 -norm=addscale"`), on the given view or
+/// on the active one. It returns the text the command wrote and throws its error; the step goes
+/// to the history of the image like the same line typed in the console.
+fn app_run(_t: &JsValue, a: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    if with_host(|h| h.cancel.load(Ordering::SeqCst))? {
+        return Err(native_err("script cancelled"));
+    }
+    let line = a.first().map(js_to_string).unwrap_or_default();
+    if line.trim().is_empty() || line == "undefined" {
+        return Err(native_err("App.run: missing command line"));
+    }
+    let view_id = resolve_view_id(a.get(1), cx)?;
+    match with_host(|h| h.host.call(HostCall::Exec { id: view_id, cmd: line }))? {
+        HostReply::Text(t) => Ok(JsValue::from(js_string!(t.as_str()))),
+        HostReply::Error(e) => Err(native_err(&e)),
+        _ => js_undefined(),
+    }
+}
+
+/// The names of every command `App.run` accepts, sorted.
+fn command_names() -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let mut v: Vec<String> = astrot_engine::Engine::new().commands().iter().map(|c| c.name.to_string()).collect();
+        v.sort();
+        v.dedup();
+        v
+    })
+}
+
+/// `App.commands()`: the array of the command names `App.run` accepts.
+fn app_commands(_t: &JsValue, _a: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let arr = JsArray::new(cx)?;
+    for n in command_names() {
+        arr.push(JsValue::from(js_string!(n.as_str())), cx)?;
+    }
+    Ok(JsValue::from(arr))
+}
+
 fn register_app(ctx: &mut Context) -> SetupResult {
     let app = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(app_active_window), js_string!("activeWindow"), 0)
@@ -1215,6 +1255,8 @@ fn register_app(ctx: &mut Context) -> SetupResult {
         .function(NativeFunction::from_fn_ptr(app_sleep), js_string!("sleep"), 1)
         .function(NativeFunction::from_fn_ptr(app_undo), js_string!("undo"), 0)
         .function(NativeFunction::from_fn_ptr(app_redo), js_string!("redo"), 0)
+        .function(NativeFunction::from_fn_ptr(app_run), js_string!("run"), 2)
+        .function(NativeFunction::from_fn_ptr(app_commands), js_string!("commands"), 0)
         .build();
     ctx.register_global_property(js_string!("App"), app, Attribute::all())?;
     Ok(())
@@ -2407,7 +2449,7 @@ fn build_command_line(obj: &JsObject, cx: &mut Context) -> JsResult<String> {
     let mut channels: Vec<(&str, String)> = Vec::new();
     for p in spec.props {
         let v = obj.get(js_string!(p.name), cx)?;
-        let s = js_value_to_arg(&v);
+        let s = js_value_to_arg(&v, cx);
         // A document property is an identifier: zero means "no document chosen".
         if s.is_empty() || (p.ty == "q" && s == "0") {
             continue;
@@ -2422,7 +2464,31 @@ fn build_command_line(obj: &JsObject, cx: &mut Context) -> JsResult<String> {
     Ok(join_line(&parts, &positional))
 }
 
-fn js_value_to_arg(v: &JsValue) -> String {
+fn flatten_array(o: &JsObject, out: &mut Vec<String>, cx: &mut Context) {
+    let Ok(arr) = JsArray::from_object(o.clone()) else { return };
+    let n = arr.length(cx).unwrap_or(0);
+    for i in 0..n {
+        let Ok(v) = arr.get(i, cx) else { continue };
+        if let Some(inner) = v.as_object().filter(|x| x.is_array()) {
+            let inner = inner.clone();
+            flatten_array(&inner, out, cx);
+        } else if let Some(x) = js_number(&v) {
+            out.push(format!("{x}"));
+        } else if let Some(s) = v.as_string() {
+            out.push(s.to_std_string_escaped());
+        }
+    }
+}
+
+fn js_value_to_arg(v: &JsValue, cx: &mut Context) -> String {
+    // An array (the points of a curve, `[[0, 0], [1, 1]]`) is written as its numbers in a row.
+    if let Some(o) = v.as_object()
+        && o.is_array()
+    {
+        let mut out = Vec::new();
+        flatten_array(&o, &mut out, cx);
+        return out.join(",");
+    }
     if let Some(s) = v.as_string() {
         s.to_std_string_escaped()
     } else if let Some(b) = v.as_boolean() {
@@ -2468,7 +2534,7 @@ fn percent(val: &str) -> String {
 fn is_channel_prop(cmd: &str, prop: &str) -> bool {
     let lp = prop.to_ascii_lowercase();
     match cmd {
-        "ghs" | "mtf" => matches!(lp.as_str(), "red" | "green" | "blue"),
+        "ghs" | "mtf" | "curves" => matches!(lp.as_str(), "red" | "green" | "blue"),
         "extract_luminance" => matches!(lp.as_str(), "weightr" | "weightg" | "weightb"),
         "continuum_subtract" => matches!(lp.as_str(), "redfactor" | "greenfactor" | "bluefactor"),
         _ => false,
@@ -2490,6 +2556,14 @@ fn push_channel_word(cmd: &str, values: &[(&str, String)], parts: &mut Vec<Strin
             }
             if !word.is_empty() && word != "rgb" {
                 positional.push(word);
+            }
+        }
+        // TStar JSCurvesProcess: the channels the curve is applied to (all three by default).
+        "curves" => {
+            let word: String =
+                [("r", "red"), ("g", "green"), ("b", "blue")].iter().filter(|(_, n)| get(n) != "false").map(|(l, _)| *l).collect();
+            if !word.is_empty() && word != "rgb" {
+                parts.push(format!("-channels={word}"));
             }
         }
         "extract_luminance" => {
@@ -2635,9 +2709,18 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
             )),
             _ => (),
         },
-        "curves" => match lp.as_str() {
-            "points" => pos!(),
-            "red" | "green" | "blue" => (),
+        // TStar JSCurvesProcess: the control points in [0, 1], as x,y pairs.
+        "curves" => {
+            if lp == "points" {
+                parts.push(format!("-points={val}"));
+            }
+        }
+        // Catalog Background Extraction on the engine command (TStar kept it to its dialog).
+        "cbe" => match lp.as_str() {
+            "survey" => flag!("survey"),
+            "scale" => flag!("scale"),
+            "protectstars" => parts.push(format!("-protect_stars={}", if val == "true" { "on" } else { "off" })),
+            "gradientmap" => bflag!("-gradient"),
             _ => (),
         },
         // ---------- Colour ----------
@@ -3402,7 +3485,7 @@ Console.log('ok children');"#,
 
     #[test]
     fn execute_on_ui_only_process_errors_cleanly() {
-        let (_st, out) = run_code("var p = new CBE(); p.executeOn(App.activeWindow());");
+        let (_st, out) = run_code("var p = new WCSMosaic(); p.executeOn(App.activeWindow());");
         assert!(out.iter().any(|(k, t)| matches!(k, LineKind::Err) && t.contains("dialog")), "{:?}", out);
     }
 

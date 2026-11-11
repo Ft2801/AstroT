@@ -218,11 +218,11 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
             }
         })
         .collect();
-    let xs: Vec<f64> = centre_pixels.iter().map(|r| r.3[0]).collect();
-    let ys: Vec<f64> = centre_pixels.iter().map(|r| r.3[1]).collect();
-    let apertures: Vec<f64> = centre_pixels.iter().map(|r| r.4).collect();
-    let inners: Vec<f64> = centre_pixels.iter().map(|_| inner.max(0.0)).collect();
-    let outers: Vec<f64> = centre_pixels.iter().map(|_| outer).collect();
+    let xs: Vec<f64> = crate::parx::map_collect(&centre_pixels[..], |r| r.3[0]);
+    let ys: Vec<f64> = crate::parx::map_collect(&centre_pixels[..], |r| r.3[1]);
+    let apertures: Vec<f64> = crate::parx::map_collect(&centre_pixels[..], |r| r.4);
+    let inners: Vec<f64> = crate::parx::map_collect(&centre_pixels[..], |_| inner.max(0.0));
+    let outers: Vec<f64> = crate::parx::map_collect(&centre_pixels[..], |_| outer);
     let flux = astrot_ops::photometry::aperture_photometry_mono(&plane, w, h, &xs, &ys, &apertures, &inners, &outers);
     let mut table = String::from("region,ra,dec,x,y,radius,flux,mag\n");
     for (index, (name, ra, dec, pixel, aperture)) in centre_pixels.iter().enumerate() {

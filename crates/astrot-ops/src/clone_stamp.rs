@@ -29,7 +29,10 @@ pub fn circle_mask(radius: usize, feather: f64) -> (Vec<f32>, usize) {
     let mut mask = vec![0.0f32; side * side];
     let rf = r as f64;
     let inner = if feather <= 0.0 { rf } else { (rf * (1.0 - feather.clamp(0.0, 1.0))).max(0.5) };
-    for y in 0..side {
+    crate::parx::chunks_mut_enum(&mut (mask)[..], side, |y, row_out| {
+        if y >= side {
+            return;
+        }
         for x in 0..side {
             let dx = x as f64 - rf;
             let dy = y as f64 - rf;
@@ -41,9 +44,9 @@ pub fn circle_mask(radius: usize, feather: f64) -> (Vec<f32>, usize) {
             } else {
                 0.0
             };
-            mask[y * side + x] = value as f32;
+            row_out[x] = value as f32;
         }
-    }
+    });
     (mask, side)
 }
 

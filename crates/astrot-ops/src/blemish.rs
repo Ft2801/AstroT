@@ -63,7 +63,7 @@ pub fn median(values: &[f32]) -> f64 {
         return 0.0;
     }
     let mut v = values.to_vec();
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut v[..], |a, b| crate::parx::cmp_nan_last(a, b));
     let n = v.len();
     if n % 2 == 1 { f64::from(v[n / 2]) } else { 0.5 * (f64::from(v[n / 2 - 1]) + f64::from(v[n / 2])) }
 }
@@ -86,7 +86,7 @@ fn masked_row_median(sorted: &[f32], n_below: usize, fallback: f64) -> f64 {
 }
 
 fn sort_row(v: &mut [f32]) {
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut v[..], |a, b| crate::parx::cmp_nan_last(a, b));
 }
 
 fn reduce_rows(plane: &mut [f32], w: usize, h: usize, opt: &BandingOptions) {
@@ -134,11 +134,14 @@ pub fn reduce_banding_plane(plane: &mut [f32], w: usize, h: usize, opt: &Banding
                 }
             }
             reduce_rows(&mut transposed, h, w, opt);
-            for y in 0..h {
-                for x in 0..w {
-                    plane[y * w + x] = transposed[x * h + y];
+            crate::parx::chunks_mut_enum(&mut (plane)[..], w, |y, row_out| {
+                if y >= h {
+                    return;
                 }
-            }
+                for x in 0..w {
+                    row_out[x] = transposed[x * h + y];
+                }
+            });
         }
     }
 }
@@ -261,7 +264,7 @@ fn best_offsets(plane: &[f32], w: usize, h: usize, cx: f64, cy: f64, nx: f64, ny
         medians[oi] = median(&vals);
     }
     let mut idx: Vec<usize> = (0..6).collect();
-    idx.sort_by(|a, b| (medians[*a] - target).abs().partial_cmp(&(medians[*b] - target).abs()).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut idx[..], |a, b| crate::parx::cmp_nan_last((medians[*a] - target).abs(), (medians[*b] - target).abs()));
     [offs[idx[0]], offs[idx[1]], offs[idx[2]]]
 }
 
@@ -381,9 +384,9 @@ fn blast_segment(
             let col = round_half_even(t - t_lo).clamp(0, nt as i64 - 1) as usize;
             let chosen = per_column[col];
             let mut samples = [0.0f32; 3];
-            for (k, sample) in samples.iter_mut().enumerate() {
+            crate::parx::each_mut_enum(&mut (samples)[..], |k, sample| {
                 *sample = sample_bilinear_reflect101(source, w, h, jj + chosen[k] * nx, ii + chosen[k] * ny);
-            }
+            });
             let healed = median(&samples) as f32;
             let orig = source[o];
             corrected[o] = (1.0 - a) * orig + a * healed;
@@ -515,7 +518,7 @@ fn disc_median(data: &[f32], w: usize, h: usize, channels: usize, sel: &[usize],
     if vals.is_empty() {
         return 0.0;
     }
-    vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut vals[..], |a, b| crate::parx::cmp_nan_last(a, b));
     let n = vals.len();
     if n % 2 == 1 { vals[n / 2] } else { (vals[n / 2 - 1] + vals[n / 2]) * 0.5 }
 }
@@ -540,12 +543,12 @@ pub fn remove_spot(data: &mut [f32], w: usize, h: usize, channels: usize, sel: &
     }
     let (x, y, radius) = (p.x, p.y, p.radius);
     let mut centers = [(0i64, 0i64); 6];
-    for (k, slot) in centers.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (centers)[..], |k, slot| {
         let angle = (k as f64 * 60.0).to_radians();
         let dxo = (angle.cos() * (radius as f64 * 1.5)) as i64;
         let dyo = (angle.sin() * (radius as f64 * 1.5)) as i64;
         *slot = (x + dxo, y + dyo);
-    }
+    });
     let target = disc_median(data, w, h, channels, sel, x, y, radius);
     let mut order: Vec<(f64, usize)> = centers
         .iter()
@@ -555,7 +558,7 @@ pub fn remove_spot(data: &mut [f32], w: usize, h: usize, channels: usize, sel: &
             ((m - target).abs() as f64, i)
         })
         .collect();
-    order.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+    crate::parx::sort_stable(&mut order[..], |a, b| crate::parx::cmp_nan_last(a.0, b.0).then(a.1.cmp(&b.1)));
     let picked: Vec<(i64, i64)> = order.iter().take(3).map(|(_, i)| centers[*i]).collect();
     if picked.len() < 3 {
         return 0;
@@ -571,15 +574,18 @@ pub fn remove_spot(data: &mut [f32], w: usize, h: usize, channels: usize, sel: &
     let mut alpha = vec![0.0f32; ph * pw];
     let r = radius as f32;
     let feather = p.feather as f32;
-    for i in 0..ph {
+    crate::parx::chunks_mut_enum(&mut (alpha)[..], pw, |i, row_out| {
+        if i >= ph {
+            return;
+        }
         let dy = (y0 + i as i64 - y) as f32;
         for j in 0..pw {
             let dx = (x0 + j as i64 - x) as f32;
             let dist = (dx * dx + dy * dy).sqrt();
             let weight = if dist <= r { if p.feather <= 0.0 { 1.0 } else { ((r - dist) / (r * feather)).clamp(0.0, 1.0) } } else { 0.0 };
-            alpha[i * pw + j] = p.opacity as f32 * weight;
+            row_out[j] = p.opacity as f32 * weight;
         }
-    }
+    });
     let plane_len = w * h;
     let mut healed = vec![0.0f32; ph * pw];
     for &c in sel {

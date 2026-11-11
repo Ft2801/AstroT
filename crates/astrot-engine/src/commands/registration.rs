@@ -693,7 +693,7 @@ fn frame_of(src: Image) -> Result<Frame> {
             Samples::Floats(v) => planes.push(v),
             Samples::Words(v) => {
                 was_ushort = true;
-                planes.push(v.iter().map(|&x| f32::from(x) * INV_USHRT_MAX_SINGLE).collect());
+                planes.push(crate::parx::map_collect(&v[..], |&x| f32::from(x) * INV_USHRT_MAX_SINGLE));
             }
         }
     }
@@ -737,7 +737,7 @@ pub(super) fn write_frame(dest: &std::path::Path, img: &Image, ushort: bool) -> 
         let mut o = img.clone();
         for c in 0..o.channels() {
             if let Samples::Floats(v) = cfa::plan_plane(img, c) {
-                let words: Vec<u16> = v.iter().map(|&x| astrot_stats::robust::roundf_to_word(x * 65535.0)).collect();
+                let words: Vec<u16> = crate::parx::map_collect(&v[..], |&x| astrot_stats::robust::roundf_to_word(x * 65535.0));
                 o.meta.plan_float = false;
                 o.meta.source_format = Some(SampleFormat::U16);
                 cfa::set_plan_plane(&mut o, c, &Samples::Words(words));
@@ -1158,12 +1158,12 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
         };
         let _ = d;
         if let Some(dist) = r_d {
-            let mut pos: Vec<(f64, f64)> = refstars.iter().map(|st| (st.xpos, st.ypos)).collect();
+            let mut pos: Vec<(f64, f64)> = crate::parx::map_collect(&refstars[..], |st| (st.xpos, st.ypos));
             disto_correct_stars(&mut pos, dist);
-            for (st, p) in refstars.iter_mut().zip(pos) {
+            crate::parx::each_mut_zip(&mut (refstars)[..], &(pos)[..], |st, p| {
                 st.xpos = p.0;
                 st.ypos = p.1;
-            }
+            });
         }
     }
     let refstars = &refstars[..];
@@ -1254,12 +1254,12 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
                     _ => None,
                 };
                 if let Some(d) = d {
-                    let mut pos: Vec<(f64, f64)> = stars.iter().map(|st| (st.xpos, st.ypos)).collect();
+                    let mut pos: Vec<(f64, f64)> = crate::parx::map_collect(&stars[..], |st| (st.xpos, st.ypos));
                     disto_correct_stars(&mut pos, d);
-                    for (st, p) in stars.iter_mut().zip(pos) {
+                    crate::parx::each_mut_zip(&mut (stars)[..], &(pos)[..], |st, p| {
                         st.xpos = p.0;
                         st.ypos = p.1;
-                    }
+                    });
                 }
             }
             if stars.len() < ttype.min_stars() {
@@ -1318,7 +1318,7 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
                                                 let words: Vec<Vec<u16>> = fr
                                                     .planes
                                                     .iter()
-                                                    .map(|p| p.iter().map(|&v| (f64::from(v) * 65535.0).round() as u16).collect())
+                                                    .map(|p| crate::parx::map_collect(&p[..], |&v| (f64::from(v) * 65535.0).round() as u16))
                                                     .collect();
                                                 astrot_register::global::transform_to_planar(
                                                     words, w, fh, dst_w, dst_h, &hh, o.scale, interp, clamp, top_down,
@@ -1587,8 +1587,8 @@ fn amplitude_cut(stars: &[PsfStar]) -> f32 {
     if stars.is_empty() {
         return 0.0;
     }
-    let mut a: Vec<f32> = stars.iter().map(|s| s.a as f32).collect();
-    a.sort_by(f32::total_cmp);
+    let mut a: Vec<f32> = crate::parx::map_collect(stars, |s| s.a as f32);
+    crate::parx::sort_total(&mut a[..]);
     quantile_from_sorted_f32(&a, AMPLITUDE_CUT) as f32
 }
 
@@ -1619,12 +1619,12 @@ fn minidx(arr: &[f32], mask: &[bool]) -> Option<usize> {
 /// `disto_correct_stars` on a cloned star list (`DistoData` D2S of the frame).
 fn correct_star_list(stars: &[PsfStar], d: &DistoData) -> Vec<PsfStar> {
     let mut out: Vec<PsfStar> = stars.to_vec();
-    let mut pos: Vec<(f64, f64)> = out.iter().map(|st| (st.xpos, st.ypos)).collect();
+    let mut pos: Vec<(f64, f64)> = crate::parx::map_collect(&out[..], |st| (st.xpos, st.ypos));
     disto_correct_stars(&mut pos, d);
-    for (st, p) in out.iter_mut().zip(pos) {
+    crate::parx::each_mut_zip(&mut (out)[..], &(pos)[..], |st, p| {
         st.xpos = p.0;
         st.ypos = p.1;
-    }
+    });
     out
 }
 
@@ -1976,9 +1976,9 @@ fn register_two_pass(
             return Err(Error::param("register", messages.join("\n")));
         }
         // finish: (global.c:1252)
-        for (p, &inc) in seq.imgparam.iter_mut().zip(&included) {
+        crate::parx::each_mut_zip(&mut (seq.imgparam)[..], &(included)[..], |p, &inc| {
             p.incl = inc;
-        }
+        });
         seq.fix_selnum();
         messages.push(format!("Total: {failed} failed, {} registered.", seq.selnum));
         if seq.reference_image == -1 {
@@ -2149,9 +2149,9 @@ fn register_two_pass(
             dist[best_index]
         ));
     }
-    for (p, &inc) in seq.imgparam.iter_mut().zip(&included) {
+    crate::parx::each_mut_zip(&mut (seq.imgparam)[..], &(included)[..], |p, &inc| {
         p.incl = inc;
-    }
+    });
     seq.fix_selnum();
     messages.push(format!("Total: {failed} failed, {} registered.", seq.selnum));
     // register_thread_func

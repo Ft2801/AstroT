@@ -66,13 +66,16 @@ fn parse_fft(args: &[String]) -> Result<Value> {
 fn roll(v: &[f32], width: usize, height: usize, forward: bool) -> Vec<f32> {
     let (hx, hy) = (width / 2, height / 2);
     let mut out = vec![0.0f32; width * height];
-    for j in 0..height {
+    crate::parx::chunks_mut_enum(&mut (out)[..], width, |j, row_out| {
+        if j >= height {
+            return;
+        }
         for i in 0..width {
             let (x, y) =
                 if forward { ((i + hx) % width, (j + hy) % height) } else { ((i + width - hx) % width, (j + height - hy) % height) };
-            out[j * width + i] = v[y * width + x];
+            row_out[i] = v[y * width + x];
         }
-    }
+    });
     out
 }
 
@@ -115,7 +118,7 @@ fn exec_fftd(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut norm = Vec::with_capacity(channels);
     for c in 0..channels {
         let plane = img.plane(c).ok_or_else(|| Error::Internal { op: "fftd".into(), message: format!("channel {c} is missing") })?;
-        let mut data: Vec<Complex> = plane.iter().map(|&re| Complex::new(f64::from(re), 0.0)).collect();
+        let mut data: Vec<Complex> = crate::parx::map_collect(plane, |&re| Complex::new(f64::from(re), 0.0));
         fft::fft2(&mut data, width, height);
         let (modulus, phase, maxi) = spectra(&data);
         norm.push(maxi);
@@ -161,10 +164,11 @@ fn exec_ffti(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let scale = DFT_NORM.get(c).and_then(|key| modulus.meta.get_f64(key)).unwrap_or(1.0);
         norm.push(scale);
         let two_pi = std::f64::consts::TAU;
-        let mut data: Vec<Complex> =
-            (0..a.len()).map(|i| Complex::from_polar(f64::from(a[i]) * scale, f64::from(b[i]) * two_pi - std::f64::consts::PI)).collect();
+        let mut data: Vec<Complex> = crate::parx::collect_range(a.len(), |i| {
+            Complex::from_polar(f64::from(a[i]) * scale, f64::from(b[i]) * two_pi - std::f64::consts::PI)
+        });
         fft::ifft2(&mut data, width, height);
-        planes.push(data.iter().map(|s| s.re as f32).collect::<Vec<f32>>());
+        planes.push(crate::parx::map_collect(&data[..], |s| s.re as f32));
     }
     *e.image_mut()? = Image::from_planar(width, height, channels, planes.concat())?;
     Ok(Outcome {

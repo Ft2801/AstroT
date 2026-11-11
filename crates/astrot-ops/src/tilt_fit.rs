@@ -158,7 +158,7 @@ pub fn fit_tilt_paraboloid(xs: &[f64], ys: &[f64], fwhm_um: &[f64], f_number: f6
         if sd <= 0.0 {
             break;
         }
-        let next: Vec<bool> = resid.iter().map(|v| v.abs() < sigma_clip * sd).collect();
+        let next: Vec<bool> = crate::parx::map_collect(&resid[..], |v| v.abs() < sigma_clip * sd);
         // The reference stops before taking the new mask, so the solution it returns always
         // belongs to the mask it returns.
         if next.iter().filter(|m| **m).count() == before {
@@ -175,7 +175,7 @@ pub fn fit_tilt_paraboloid(xs: &[f64], ys: &[f64], fwhm_um: &[f64], f_number: f6
     let k2 = 1.0 / (f_number * f_number);
     let well_defined = c20 > 0.0 && c02 > 0.0;
     if !well_defined {
-        let plane_rows: Vec<Vec<f64>> = (0..n).map(|i| vec![xs[i], ys[i], 1.0]).collect();
+        let plane_rows: Vec<Vec<f64>> = crate::parx::collect_range(n, |i| vec![xs[i], ys[i], 1.0]);
         let kept_rows: Vec<Vec<f64>> = plane_rows.iter().zip(&mask).filter(|(_, m)| **m).map(|(r, _)| r.clone()).collect();
         let kept_vals: Vec<f64> = fwhm_um[..n].iter().zip(&mask).filter(|(_, m)| **m).map(|(v, _)| *v).collect();
         let s = least_squares_qr(&kept_rows, &kept_vals)?;
@@ -186,8 +186,8 @@ pub fn fit_tilt_paraboloid(xs: &[f64], ys: &[f64], fwhm_um: &[f64], f_number: f6
         }
         let rms = (rms_sum / kept_rows.len() as f64).sqrt();
         let mut kept_vals_sorted = kept_vals.clone();
-        kept_vals_sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let med = median(&kept_vals_sorted.iter().map(|v| *v as f32).collect::<Vec<_>>());
+        crate::parx::sort_stable(&mut kept_vals_sorted[..], |a, b| crate::parx::cmp_nan_last(a, b));
+        let med = median(&crate::parx::map_collect(&kept_vals_sorted[..], |v| *v as f32));
         return Some(TiltFit {
             p: s[0] * f_number,
             q: s[1] * f_number,
@@ -232,8 +232,8 @@ fn zoom_linear(input: &[f32], iw: usize, ih: usize, ow: usize, oh: usize) -> Vec
     if iw == 0 || ih == 0 || ow == 0 || oh == 0 {
         return out;
     }
-    let fx: Vec<f64> = (0..ow).map(|x| if ow == 1 { 0.0 } else { x as f64 * (iw as f64 - 1.0) / (ow as f64 - 1.0) }).collect();
-    let fy: Vec<f64> = (0..oh).map(|y| if oh == 1 { 0.0 } else { y as f64 * (ih as f64 - 1.0) / (oh as f64 - 1.0) }).collect();
+    let fx: Vec<f64> = crate::parx::collect_range(ow, |x| if ow == 1 { 0.0 } else { x as f64 * (iw as f64 - 1.0) / (ow as f64 - 1.0) });
+    let fy: Vec<f64> = crate::parx::collect_range(oh, |y| if oh == 1 { 0.0 } else { y as f64 * (ih as f64 - 1.0) / (oh as f64 - 1.0) });
     for (oy, y) in fy.iter().enumerate() {
         let y0 = y.floor() as usize;
         let y1 = (y0 + 1).min(ih - 1);
@@ -262,8 +262,8 @@ pub fn tilt_plane(p: f64, q: f64, r: f64, w: usize, h: usize, coarse: usize) -> 
     let ch = ch.max(1);
     let cw = cw.max(1);
     let mut grid = vec![0.0f32; cw * ch];
-    let xs: Vec<f64> = (0..cw).map(|i| if cw == 1 { 0.0 } else { i as f64 * (w as f64 - 1.0) / (cw as f64 - 1.0) }).collect();
-    let ys: Vec<f64> = (0..ch).map(|j| if ch == 1 { 0.0 } else { j as f64 * (h as f64 - 1.0) / (ch as f64 - 1.0) }).collect();
+    let xs: Vec<f64> = crate::parx::collect_range(cw, |i| if cw == 1 { 0.0 } else { i as f64 * (w as f64 - 1.0) / (cw as f64 - 1.0) });
+    let ys: Vec<f64> = crate::parx::collect_range(ch, |j| if ch == 1 { 0.0 } else { j as f64 * (h as f64 - 1.0) / (ch as f64 - 1.0) });
     for (j, y) in ys.iter().enumerate() {
         for (i, x) in xs.iter().enumerate() {
             grid[j * cw + i] = (p * x + q * y + r) as f32;
@@ -313,7 +313,7 @@ pub fn fit_2d_poly(xs: &[f64], ys: &[f64], zs: &[f64], deg: usize, sigma_clip: f
     }
     let exps = poly_exponents(deg);
     let rows: Vec<Vec<f64>> =
-        (0..n).map(|i| exps.iter().map(|(i2, j2)| xs[i].powi(*i2 as i32) * ys[i].powi(*j2 as i32)).collect()).collect();
+        crate::parx::collect_range(n, |i| exps.iter().map(|(i2, j2)| xs[i].powi(*i2 as i32) * ys[i].powi(*j2 as i32)).collect());
     let mut mask = vec![true; n];
     let mut sol: Option<Vec<f64>> = None;
     for _ in 0..max_iter {
@@ -327,7 +327,7 @@ pub fn fit_2d_poly(xs: &[f64], ys: &[f64], zs: &[f64], deg: usize, sigma_clip: f
         let kept_resid: Vec<f64> = resid.iter().zip(&mask).filter(|(_, m)| **m).map(|(v, _)| *v).collect();
         let sd = std_dev(&kept_resid);
         sol = Some(s);
-        let next: Vec<bool> = resid.iter().map(|v| v.abs() < sigma_clip * sd).collect();
+        let next: Vec<bool> = crate::parx::map_collect(&resid[..], |v| v.abs() < sigma_clip * sd);
         if next.iter().filter(|m| **m).count() == mask.iter().filter(|m| **m).count() {
             break;
         }
@@ -346,7 +346,10 @@ pub fn eval_poly_upsampled(sol: &[f64], deg: usize, w: usize, h: usize, coarse: 
     let ch = coarse.min(h).max(1);
     let cw = coarse.min(w).max(1);
     let mut grid = vec![0.0f32; cw * ch];
-    for j in 0..ch {
+    crate::parx::chunks_mut_enum(&mut (grid)[..], cw, |j, row_out| {
+        if j >= ch {
+            return;
+        }
         let y = if ch == 1 { 0.0 } else { j as f64 * (h as f64 - 1.0) / (ch as f64 - 1.0) };
         for i in 0..cw {
             let x = if cw == 1 { 0.0 } else { i as f64 * (w as f64 - 1.0) / (cw as f64 - 1.0) };
@@ -354,9 +357,9 @@ pub fn eval_poly_upsampled(sol: &[f64], deg: usize, w: usize, h: usize, coarse: 
             for (coef, (ei, ej)) in sol.iter().zip(exps.iter()) {
                 z += coef * x.powi(*ei as i32) * y.powi(*ej as i32);
             }
-            grid[j * cw + i] = z as f32;
+            row_out[i] = z as f32;
         }
-    }
+    });
     if cw == w && ch == h { grid } else { zoom_linear(&grid, cw, ch, w, h) }
 }
 
@@ -397,7 +400,8 @@ fn normalise(z: &[f32]) -> Vec<f32> {
         hi = hi.max(*v);
     }
     let span = hi - lo;
-    z.iter().map(|v| if span > 1e-9 { (*v - lo) / span } else { 0.0 }).collect()
+
+    crate::parx::map_collect(z, |v| if span > 1e-9 { (*v - lo) / span } else { 0.0 })
 }
 
 /// `analyze_focal_plane`: the three smooth surfaces of the focal plane from a star catalogue
@@ -419,9 +423,9 @@ pub fn focal_plane_surfaces(
     if n < 12 {
         return None;
     }
-    let fwhm: Vec<f64> = (0..n).map(|i| fwhm_from_moments(a[i], b[i], pixel_um)).collect();
+    let fwhm: Vec<f64> = crate::parx::collect_range(n, |i| fwhm_from_moments(a[i], b[i], pixel_um));
     let fwhm_surf = fit_and_render_surface(&xs[..n], &ys[..n], &fwhm, w, h, deg, coarse)?;
-    let ell: Vec<f64> = (0..n).map(|i| 1.0 - b[i] / a[i]).collect();
+    let ell: Vec<f64> = crate::parx::collect_range(n, |i| 1.0 - b[i] / a[i]);
     let ell_surf = fit_and_render_surface(&xs[..n], &ys[..n], &ell, w, h, deg, coarse)?;
     let s: Vec<f64> = theta[..n].iter().map(|t| (2.0 * t).sin()).collect();
     let c: Vec<f64> = theta[..n].iter().map(|t| (2.0 * t).cos()).collect();
@@ -464,12 +468,15 @@ pub fn field_curvature_mosaic(xs: &[f64], ys: &[f64], a: &[f64], b: &[f64], pixe
         return Vec::new();
     }
     // The reference measures the width of a star as twice its semimajor axis.
-    let fwhm_um: Vec<f64> = a.iter().map(|v| 2.0 * v * pixel_um).collect();
+    let fwhm_um: Vec<f64> = crate::parx::map_collect(a, |v| 2.0 * v * pixel_um);
     let _ = b;
     let cell_w = w as f64 / grid as f64;
     let cell_h = h as f64 / grid as f64;
     let mut heat = vec![f64::NAN; grid * grid];
-    for j in 0..grid {
+    crate::parx::chunks_mut_enum(&mut (heat)[..], grid, |j, row_out| {
+        if j >= grid {
+            return;
+        }
         for i in 0..grid {
             let xs_i: Vec<f32> = (0..xs.len())
                 .filter(|k| {
@@ -481,10 +488,10 @@ pub fn field_curvature_mosaic(xs: &[f64], ys: &[f64], a: &[f64], b: &[f64], pixe
                 .map(|k| fwhm_um[k] as f32)
                 .collect();
             if !xs_i.is_empty() {
-                heat[j * grid + i] = median(&xs_i);
+                row_out[i] = median(&xs_i);
             }
         }
-    }
+    });
     let present: Vec<f32> = heat.iter().filter(|v| v.is_finite()).map(|v| *v as f32).collect();
     let med_heat = if present.is_empty() { 0.0 } else { median(&present) };
     let mut map = vec![0.0f32; w * h];
@@ -504,11 +511,11 @@ pub fn field_curvature_mosaic(xs: &[f64], ys: &[f64], a: &[f64], b: &[f64], pixe
         }
     }
     // The empty cells were written as zero; the reference replaces the zeroes with the median.
-    for v in map.iter_mut() {
+    crate::parx::each_mut(&mut (map)[..], |v| {
         if *v == 0.0 {
             *v = med_heat as f32;
         }
-    }
+    });
     normalise(&map)
 }
 

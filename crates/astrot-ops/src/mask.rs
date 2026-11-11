@@ -125,8 +125,8 @@ impl Mask {
     /// Weights as physical values (`0..=max_value`), whatever the storage depth.
     pub fn values(&self) -> Vec<f32> {
         match &self.data {
-            MaskData::U8(d) => d.iter().map(|&v| f32::from(v)).collect(),
-            MaskData::U16(d) => d.iter().map(|&v| f32::from(v)).collect(),
+            MaskData::U8(d) => crate::parx::map_collect(&d[..], |&v| f32::from(v)),
+            MaskData::U16(d) => crate::parx::map_collect(&d[..], |&v| f32::from(v)),
             MaskData::F32(d) => d.clone(),
         }
     }
@@ -143,9 +143,9 @@ impl Mask {
             return None;
         }
         let data = match bitpix {
-            8 => MaskData::U8(values.iter().map(|v| roundf_to_byte(v * 255.0)).collect()),
-            16 => MaskData::U16(values.iter().map(|v| roundf_to_word(v * 65535.0)).collect()),
-            32 => MaskData::F32(values.iter().map(|v| v.clamp(0.0, 1.0)).collect()),
+            8 => MaskData::U8(crate::parx::map_collect(values, |v| roundf_to_byte(v * 255.0))),
+            16 => MaskData::U16(crate::parx::map_collect(values, |v| roundf_to_word(v * 65535.0))),
+            32 => MaskData::F32(crate::parx::map_collect(values, |v| v.clamp(0.0, 1.0))),
             _ => return None,
         };
         Some(Self { width, height, data })
@@ -159,8 +159,8 @@ impl Mask {
             return None;
         }
         let data = match bitpix {
-            8 => MaskData::U8(channel.iter().map(|c| roundf_to_byte(c * 255.0)).collect()),
-            16 => MaskData::U16(channel.iter().map(|c| roundf_to_word(c * 65535.0)).collect()),
+            8 => MaskData::U8(crate::parx::map_collect(channel, |c| roundf_to_byte(c * 255.0))),
+            16 => MaskData::U16(crate::parx::map_collect(channel, |c| roundf_to_word(c * 65535.0))),
             32 => MaskData::F32(channel.to_vec()),
             _ => return None,
         };
@@ -184,8 +184,8 @@ impl Mask {
                 }
                 let lum = |i: usize| channels[0][i] * rw + channels[1][i] * gw + channels[2][i] * bw;
                 let data = match bitpix {
-                    8 => MaskData::U8((0..n).map(|i| roundf_to_byte(lum(i) * 255.0)).collect()),
-                    16 => MaskData::U16((0..n).map(|i| roundf_to_word(lum(i) * 65535.0)).collect()),
+                    8 => MaskData::U8(crate::parx::collect_range(n, |i| roundf_to_byte(lum(i) * 255.0))),
+                    16 => MaskData::U16(crate::parx::collect_range(n, |i| roundf_to_word(lum(i) * 65535.0))),
                     32 => MaskData::F32((0..n).map(lum).collect()),
                     _ => return None,
                 };
@@ -237,7 +237,7 @@ impl Mask {
         let c = [center[0] / sum, center[1] / sum, center[2] / sum];
         let [lum_min, lum_max] = lum_range;
         let mut tmp = vec![0.0f32; n];
-        for i in 0..n {
+        crate::parx::each_mut_enum(&mut tmp[..n], |i, tmp_at| {
             let (r, g, b) = (channels[0][i], channels[1][i], channels[2][i]);
             let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
             let rgb_sum = r + g + b;
@@ -247,14 +247,14 @@ impl Mask {
             let dist = ((cr - c[0]).powi(2) + (cg - c[1]).powi(2) + (cb - c[2]).powi(2)).sqrt();
             let in_chrom = dist <= tolerance;
             let in_lum = luminance >= lum_min && luminance <= lum_max;
-            tmp[i] = if rgb_sum < 0.001 {
+            (*tmp_at) = if rgb_sum < 0.001 {
                 0.0
             } else if in_chrom && in_lum {
                 1.0
             } else {
                 0.0
             };
-        }
+        });
         if feather_radius > 0 {
             tmp = box_blur(&tmp, width, height, feather_radius);
         }
@@ -358,32 +358,38 @@ impl Mask {
             })
             .collect();
         let norm: f32 = kernel.iter().sum();
-        let kernel: Vec<f32> = kernel.iter().map(|k| k / norm).collect();
+        let kernel: Vec<f32> = crate::parx::map_collect(&kernel[..], |k| k / norm);
         let (w, h) = (self.width, self.height);
         let src = self.values();
         // Horizontal pass, then vertical pass, both with clamped borders (OpenCV default).
         let mut mid = vec![0.0f32; w * h];
-        for y in 0..h {
+        crate::parx::chunks_mut_enum(&mut (mid)[..], w, |y, row_out| {
+            if y >= h {
+                return;
+            }
             for x in 0..w {
                 let mut acc = 0.0;
                 for (k, kv) in kernel.iter().enumerate() {
                     let xs = (x as isize + k as isize - half).clamp(0, w as isize - 1) as usize;
                     acc += src[y * w + xs] * kv;
                 }
-                mid[y * w + x] = acc;
+                row_out[x] = acc;
             }
-        }
+        });
         let mut out = vec![0.0f32; w * h];
-        for y in 0..h {
+        crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
+            if y >= h {
+                return;
+            }
             for x in 0..w {
                 let mut acc = 0.0;
                 for (k, kv) in kernel.iter().enumerate() {
                     let ys = (y as isize + k as isize - half).clamp(0, h as isize - 1) as usize;
                     acc += mid[ys * w + x] * kv;
                 }
-                out[y * w + x] = acc;
+                row_out[x] = acc;
             }
-        }
+        });
         match &mut self.data {
             MaskData::U8(d) => d.iter_mut().zip(&out).for_each(|(v, o)| *v = roundf_to_byte(*o)),
             MaskData::U16(d) => d.iter_mut().zip(&out).for_each(|(v, o)| *v = roundf_to_word(*o)),
@@ -410,18 +416,18 @@ impl Mask {
             16 => (65535.0, 65535.0),
             _ => (1.0, 1.0),
         };
-        let binary: Vec<bool> = vals.iter().map(|v| *v > mid).collect();
+        let binary: Vec<bool> = crate::parx::map_collect(&vals[..], |v| *v > mid);
         let need_inside = matches!(mode, FeatherMode::Inner | FeatherMode::Edge);
         let need_outside = matches!(mode, FeatherMode::Outer | FeatherMode::Edge);
         let eff = if mode == FeatherMode::Edge { distance / 2.0 } else { distance };
         // `cv::distanceTransform` measures the distance to the nearest ZERO pixel, so the
         // "inside" map comes from the inverted binary (distance to the nearest outside pixel)
         // and the "outside" map from the binary itself (distance to the nearest inside pixel).
-        let inv: Vec<bool> = binary.iter().map(|b| !b).collect();
+        let inv: Vec<bool> = crate::parx::map_collect(&binary[..], |b| !b);
         let d_in = if need_inside { distance_field(&inv, w, h) } else { vec![0.0; w * h] };
         let d_out = if need_outside { distance_field(&binary, w, h) } else { vec![0.0; w * h] };
         let mut out = vec![0.0f32; w * h];
-        for i in 0..w * h {
+        crate::parx::each_mut_enum(&mut out[..w * h], |i, out_at| {
             let value = match mode {
                 FeatherMode::Inner => {
                     if d_in[i] >= distance {
@@ -449,8 +455,8 @@ impl Mask {
                     }
                 }
             };
-            out[i] = value * ramp;
-        }
+            (*out_at) = value * ramp;
+        });
         match &mut self.data {
             MaskData::U8(d) => d.iter_mut().zip(&out).for_each(|(v, o)| *v = roundf_to_byte(*o)),
             MaskData::U16(d) => d.iter_mut().zip(&out).for_each(|(v, o)| *v = roundf_to_word(*o)),
@@ -508,9 +514,9 @@ impl Mask {
         // "Warning: gradient magnitude is zero everywhere": the reference substitutes 1 so the
         // mask becomes all zeroes instead of dividing by zero.
         let divisor = if max_mag == 0.0 { 1.0 } else { max_mag };
-        for v in mag.iter_mut() {
+        crate::parx::each_mut(&mut (mag)[..], |v| {
             *v /= divisor;
-        }
+        });
         self.data = Self::from_normalized(w, h, self.bitpix(), &mag).map(|m| m.data).unwrap_or_else(|| self.data.clone());
         Ok(max_mag)
     }
@@ -534,26 +540,32 @@ fn box_blur(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     let mut tmp = vec![0.0f32; w * h];
     let mut out = vec![0.0f32; w * h];
     let win = (2 * r + 1) as f32;
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (tmp)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let mut acc = 0.0;
             for k in 0..=2 * r {
                 let xs = (x as isize + k as isize - r as isize).clamp(0, w as isize - 1) as usize;
                 acc += src[y * w + xs];
             }
-            tmp[y * w + x] = acc / win;
+            row_out[x] = acc / win;
         }
-    }
-    for y in 0..h {
+    });
+    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let mut acc = 0.0;
             for k in 0..=2 * r {
                 let ys = (y as isize + k as isize - r as isize).clamp(0, h as isize - 1) as usize;
                 acc += tmp[ys * w + x];
             }
-            out[y * w + x] = acc / win;
+            row_out[x] = acc / win;
         }
-    }
+    });
     out
 }
 
@@ -563,11 +575,11 @@ fn box_blur(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
 fn distance_field(mask: &[bool], w: usize, h: usize) -> Vec<f32> {
     let inf = f32::MAX;
     let mut d = vec![inf; w * h];
-    for i in 0..w * h {
+    crate::parx::each_mut_enum(&mut d[..w * h], |i, d_at| {
         if mask[i] {
-            d[i] = 0.0;
+            (*d_at) = 0.0;
         }
-    }
+    });
     let diag = std::f32::consts::SQRT_2;
     for y in 0..h {
         for x in 0..w {
@@ -627,7 +639,7 @@ fn distance_field(mask: &[bool], w: usize, h: usize) -> Vec<f32> {
 /// `mask` holds weights normalized to `[0, 1]`; `channels` are the processed planes
 /// and `original` the planes before the operation, both planar and equally sized.
 pub fn blend_with_mask(channels: &mut [Vec<f32>], original: &[Vec<f32>], mask: &[f32]) {
-    for (c, o) in channels.iter_mut().zip(original) {
+    crate::parx::each_mut_zip(&mut (channels)[..], original, |c, o| {
         for i in 0..c.len().min(o.len()).min(mask.len()) {
             let alpha = mask[i];
             if alpha == 1.0 {
@@ -635,7 +647,7 @@ pub fn blend_with_mask(channels: &mut [Vec<f32>], original: &[Vec<f32>], mask: &
             }
             c[i] = o[i] + alpha * (c[i] - o[i]);
         }
-    }
+    });
 }
 
 #[cfg(test)]

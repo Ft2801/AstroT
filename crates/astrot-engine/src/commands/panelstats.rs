@@ -126,26 +126,32 @@ fn tstar_gaussian_blur(src: &[f32], dst: &mut [f32], w: usize, h: usize, channel
         *v /= sumk;
     }
     let mut tmp = vec![0.0f32; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (tmp)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let mut val = 0.0f32;
             for (k, &kw) in kern.iter().enumerate().take(ksize) {
                 let nx = (x as i64 + k as i64 - kr as i64).clamp(0, w as i64 - 1) as usize;
                 val += src[(y * w + nx) * channels + channel] * kw;
             }
-            tmp[y * w + x] = val;
+            row_out[x] = val;
         }
-    }
-    for y in 0..h {
+    });
+    crate::parx::chunks_mut_enum(&mut (dst)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let mut val = 0.0f32;
             for (k, &kw) in kern.iter().enumerate().take(ksize) {
                 let ny = (y as i64 + k as i64 - kr as i64).clamp(0, h as i64 - 1) as usize;
                 val += tmp[ny * w + x] * kw;
             }
-            dst[y * w + x] = val;
+            row_out[x] = val;
         }
-    }
+    });
 }
 
 /// `Statistics::computeNoise` (TStar Statistics.cpp:212): per-row first-order
@@ -203,7 +209,7 @@ fn tstar_compute_noise(data: &[f32], width: usize, height: usize) -> f64 {
     if row_noises.is_empty() {
         0.0
     } else {
-        row_noises.sort_by(f64::total_cmp);
+        crate::parx::sort_total64(&mut row_noises[..]);
         let nr = row_noises.len();
         let med = if nr % 2 == 1 { row_noises[nr / 2] } else { 0.5 * (row_noises[(nr - 1) / 2] + row_noises[nr / 2]) };
         // TStar StarDetector.cpp:279 uses the literal 1/sqrt(2); parity keeps the
@@ -240,7 +246,7 @@ fn tstar_bg_median_max(plane: &[f32], w: usize, h: usize) -> (f64, f64) {
     if samp.is_empty() {
         return (0.0, 0.0);
     }
-    samp.sort_by(f64::total_cmp);
+    crate::parx::sort_total64(&mut samp[..]);
     let n = samp.len();
     let med = if n % 2 == 1 { samp[n / 2] } else { 0.5 * (samp[(n - 1) / 2] + samp[n / 2]) };
     (med, maxval)
@@ -261,13 +267,13 @@ pub fn tstar_panel_stats(e: &Engine, img: &Image) -> (PanelStats, PanelStatus) {
     if c == 1 {
         lum.copy_from_slice(img.planes().next().unwrap_or(&[]));
     } else {
-        for (i, v) in lum.iter_mut().enumerate() {
+        crate::parx::each_mut_enum(&mut (lum)[..], |i, v| {
             let mut sum = 0.0f32;
             for pl in img.planes() {
                 sum += pl[i];
             }
             *v = sum / c as f32;
-        }
+        });
     }
 
     if npix > 0 {
@@ -344,7 +350,7 @@ pub fn tstar_panel_stats(e: &Engine, img: &Image) -> (PanelStats, PanelStatus) {
     let finder = FinderParams { radius: 3, max_r: 1.5, ..Default::default() };
     let mut stars = peaker_stars_with(e, img, 0, &finder).unwrap_or_default().0;
     // Stage 11: final sort by flux descending, truncate to 4000.
-    stars.sort_by(|a, b| {
+    crate::parx::sort_stable(&mut stars[..], |a, b| {
         let fa = if a.mag < 90.0 { 10f64.powf(-0.4 * a.mag) } else { 0.0 };
         let fb = if b.mag < 90.0 { 10f64.powf(-0.4 * b.mag) } else { 0.0 };
         fb.total_cmp(&fa)
@@ -423,7 +429,7 @@ pub fn tstar_panel_stats(e: &Engine, img: &Image) -> (PanelStats, PanelStatus) {
     }
 
     let n = valid.len() as f64;
-    valid.sort_by(f64::total_cmp);
+    crate::parx::sort_total64(&mut valid[..]);
     let mid = valid.len() / 2;
     out.median_fwhm = if valid.len() % 2 == 0 { 0.5 * (valid[mid - 1] + valid[mid]) } else { valid[mid] };
     out.mean_fwhm = sum_fwhm / n;

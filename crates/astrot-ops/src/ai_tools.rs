@@ -88,7 +88,7 @@ pub fn median_mad(data: &[f32], step: usize, offset: usize) -> (f32, f32) {
     }
     let n = samples.len();
     let median = *samples.select_nth_unstable_by(n / 2, f32::total_cmp).1;
-    let mut absdevs: Vec<f32> = samples.iter().map(|v| (v - median).abs()).collect();
+    let mut absdevs: Vec<f32> = crate::parx::map_collect(&samples[..], |v| (v - median).abs());
     let mad = *absdevs.select_nth_unstable_by(n / 2, f32::total_cmp).1;
     // 1.4826 makes the MAD a consistent estimator of sigma for a normal distribution.
     (median, mad * 1.4826)
@@ -221,9 +221,9 @@ pub fn rgb_to_mono(data: &[f32]) -> Vec<f32> {
 pub fn normalize_from_16bit(data: &mut [f32]) {
     let dmax = data.iter().fold(-1e9f32, |a, v| a.max(*v));
     if dmax > 1.0 {
-        for v in data.iter_mut() {
+        crate::parx::each_mut(&mut (data)[..], |v| {
             *v *= 1.0 / 65535.0;
-        }
+        });
     }
 }
 

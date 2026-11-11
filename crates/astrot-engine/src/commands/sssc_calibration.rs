@@ -61,7 +61,7 @@ fn median(v: &mut [f64]) -> f64 {
     if v.is_empty() {
         return f64::NAN;
     }
-    v.sort_by(f64::total_cmp);
+    crate::parx::sort_total64(&mut v[..]);
     let n = v.len();
     if n % 2 == 1 { v[n / 2] } else { 0.5 * (v[n / 2 - 1] + v[n / 2]) }
 }
@@ -121,10 +121,10 @@ pub(crate) fn solve(samples: &[Sample]) -> Result<Response> {
     if n < STAGE1_MIN {
         return Err(Error::param("sssc_calibrate", format!("Too few valid calibrator stars ({n}). Need at least {STAGE1_MIN}.")));
     }
-    let meas_rg: Vec<f64> = valid.iter().map(|s| s.img_rg).collect();
-    let meas_bg: Vec<f64> = valid.iter().map(|s| s.img_bg).collect();
-    let exp_rg: Vec<f64> = valid.iter().map(|s| s.cat_rg).collect();
-    let exp_bg: Vec<f64> = valid.iter().map(|s| s.cat_bg).collect();
+    let meas_rg: Vec<f64> = crate::parx::map_collect(&valid[..], |s| s.img_rg);
+    let meas_bg: Vec<f64> = crate::parx::map_collect(&valid[..], |s| s.img_bg);
+    let exp_rg: Vec<f64> = crate::parx::map_collect(&valid[..], |s| s.cat_rg);
+    let exp_bg: Vec<f64> = crate::parx::map_collect(&valid[..], |s| s.cat_bg);
     // Stage 1: the median of measured over expected, green being the reference.
     let mut q_rg: Vec<f64> = meas_rg.iter().zip(&exp_rg).map(|(m, e)| m / e).collect();
     let mut q_bg: Vec<f64> = meas_bg.iter().zip(&exp_bg).map(|(m, e)| m / e).collect();
@@ -140,9 +140,9 @@ pub(crate) fn solve(samples: &[Sample]) -> Result<Response> {
     // Stage 2: the stars past three MADs of the Stage 1 residual are left out of the fit.
     let raw: Vec<f64> = r_rg.iter().zip(&r_bg).map(|(a, b)| a.abs() + b.abs()).collect();
     let med = median(&mut raw.clone());
-    let mad = median(&mut raw.iter().map(|v| (v - med).abs()).collect::<Vec<_>>()) * 1.4826;
+    let mad = median(&mut crate::parx::map_collect(&raw[..], |v| (v - med).abs())) * 1.4826;
     let keep: Vec<usize> = (0..n).filter(|&i| mad <= 0.0 || raw[i] < med + 3.0 * mad).collect();
-    let pick = |v: &[f64]| keep.iter().map(|&i| v[i]).collect::<Vec<f64>>();
+    let pick = |v: &[f64]| crate::parx::map_collect(&keep[..], |&i| v[i]);
     let (mrg, erg, mbg, ebg) = (pick(&meas_rg), pick(&exp_rg), pick(&meas_bg), pick(&exp_bg));
     // Slope only, through the origin.
     let slope = |m: &[f64], e: &[f64]| {
@@ -150,14 +150,14 @@ pub(crate) fn solve(samples: &[Sample]) -> Result<Response> {
         if den > 0.0 { m.iter().zip(e).map(|(a, b)| a * b).sum::<f64>() / den } else { 1.0 }
     };
     let (sr, sb) = (slope(&mrg, &erg), slope(&mbg, &ebg));
-    let apply = |c: [f64; 3], m: &[f64]| m.iter().map(|&x| poly(c, x)).collect::<Vec<f64>>();
+    let apply = |c: [f64; 3], m: &[f64]| crate::parx::map_collect(m, |&x| poly(c, x));
     let mut candidates: Vec<([f64; 3], [f64; 3], &'static str)> = vec![([0.0, sr, 0.0], [0.0, sb, 0.0], "slope-only")];
-    let lin = |m: &[f64], e: &[f64]| least_squares::<2>(&m.iter().map(|&x| [x, 1.0]).collect::<Vec<_>>(), e);
+    let lin = |m: &[f64], e: &[f64]| least_squares::<2>(&crate::parx::map_collect(m, |&x| [x, 1.0]), e);
     if let (Some([ar, br]), Some([ab, bb])) = (lin(&mrg, &erg), lin(&mbg, &ebg)) {
         candidates.push(([0.0, ar, br], [0.0, ab, bb], "affine"));
     }
     if mrg.len() >= 6 {
-        let quad = |m: &[f64], e: &[f64]| least_squares::<3>(&m.iter().map(|&x| [x * x, x, 1.0]).collect::<Vec<_>>(), e);
+        let quad = |m: &[f64], e: &[f64]| least_squares::<3>(&crate::parx::map_collect(m, |&x| [x * x, x, 1.0]), e);
         if let (Some(cr), Some(cb)) = (quad(&mrg, &erg), quad(&mbg, &ebg)) {
             // The quadratic is kept only when it stays positive over every star and is not wild.
             let positive = apply(cr, &meas_rg).iter().all(|v| *v > 0.0) && apply(cb, &meas_bg).iter().all(|v| *v > 0.0);
@@ -185,7 +185,7 @@ pub(crate) fn solve(samples: &[Sample]) -> Result<Response> {
 /// the pixel's own ratio or the Stage 1 gain, every factor between 0.25 and 4; green untouched.
 pub(crate) fn apply(planes: [&mut [f32]; 3], r: &Response) {
     let [red, green, blue] = planes;
-    let med = |p: &[f32]| median(&mut p.iter().map(|v| f64::from(*v)).collect::<Vec<_>>());
+    let med = |p: &[f32]| median(&mut crate::parx::map_collect(p, |v| f64::from(*v)));
     let (pivot_r, pivot_b) = (med(red), med(blue));
     const EPS: f64 = 1e-8;
     for i in 0..green.len() {
@@ -325,11 +325,11 @@ fn exec_sssc(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut planes: Vec<Vec<f32>> = img.planes().take(3).map(<[f32]>::to_vec).collect();
     if p.get("neutralize").and_then(Value::as_bool).unwrap_or(false) {
         // "BG Neutralize": the three backgrounds brought to their mean before the photometry.
-        let bg: Vec<f64> = planes.iter().map(|pl| astrot_ops::pcc::robust_background(pl, -2.8, 2.0)).collect();
+        let bg: Vec<f64> = crate::parx::map_collect(&planes[..], |pl| astrot_ops::pcc::robust_background(pl, -2.8, 2.0));
         let mean = bg.iter().sum::<f64>() / 3.0;
-        for (pl, b) in planes.iter_mut().zip(&bg) {
+        crate::parx::each_mut_zip(&mut (planes)[..], &(bg)[..], |pl, b| {
             pl.iter_mut().for_each(|v| *v = (f64::from(*v) - b + mean) as f32);
-        }
+        });
         messages.push("Background neutralized for the measurement".into());
     }
     let measured = super::spectral::measure_catalogue_stars(&planes, w, h, &wcs, &rows, &table, &responses, &ranges, config);

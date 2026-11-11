@@ -81,7 +81,7 @@ fn median_pixel_scale(inputs: &[MosaicInput]) -> f64 {
     if scales.is_empty() {
         return 1.0 / 3600.0;
     }
-    scales.sort_by(|a, b| a.total_cmp(b));
+    crate::parx::sort_stable(&mut scales[..], |a, b| a.total_cmp(b));
     scales[scales.len() / 2]
 }
 

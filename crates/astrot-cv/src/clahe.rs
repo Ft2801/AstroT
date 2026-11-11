@@ -71,9 +71,9 @@ fn tile_lut(src: &[u16], width: usize, x0: usize, y0: usize, tw: usize, th: usiz
         }
         let batch = clipped / hist as i32;
         let mut residual = clipped - batch * hist as i32;
-        for c in h.iter_mut() {
+        crate::parx::each_mut(&mut (h)[..], |c| {
             *c += batch;
-        }
+        });
         if residual != 0 {
             let step = (hist as i32 / residual).max(1) as usize;
             let mut i = 0usize;
@@ -143,24 +143,27 @@ pub fn clahe_16u(
         src.to_vec()
     } else {
         let mut p = vec![0u16; padded_pixels];
-        for y in 0..pad_h {
-            for x in 0..pad_w {
-                p[y * pad_w + x] = src[reflect101(y as i64, height) * width + reflect101(x as i64, width)];
+        crate::parx::chunks_mut_enum(&mut (p)[..], pad_w, |y, row_out| {
+            if y >= pad_h {
+                return;
             }
-        }
+            for x in 0..pad_w {
+                row_out[x] = src[reflect101(y as i64, height) * width + reflect101(x as i64, width)];
+            }
+        });
         p
     };
 
     let clip = if clip_limit > 0.0 { ((clip_limit * (tw * th) as f64 / hist as f64) as i32).max(1) } else { 0 };
 
+    // The tiles have a table each and every output row its own pixels: both loops run on every
+    // core, as OpenCV splits them over its threads, with the same arithmetic.
+    use rayon::prelude::*;
     let mut lut = vec![0u16; tiles_x * tiles_y * hist];
-    for ty in 0..tiles_y {
-        for tx in 0..tiles_x {
-            let (x0, y0) = (tx * tw, ty * th);
-            let off = (ty * tiles_x + tx) * hist;
-            tile_lut(&padded, pad_w, x0, y0, tw, th, clip, hist, &mut lut[off..off + hist]);
-        }
-    }
+    lut.par_chunks_mut(hist).enumerate().for_each(|(t, table)| {
+        let (tx, ty) = (t % tiles_x, t / tiles_x);
+        tile_lut(&padded, pad_w, tx * tw, ty * th, tw, th, clip, hist, table);
+    });
 
     // Interpolation weights: `x / tileWidth - 0.5` split into the tile below and the tile
     // above, with the fractional part kept as the weight of the upper one.
@@ -176,7 +179,7 @@ pub fn clahe_16u(
         x_lo[x] = t1.max(0) as usize;
         x_hi[x] = (t1 + 1).min(tiles_x as i64 - 1) as usize;
     }
-    for y in 0..height {
+    dst.par_chunks_mut(width).enumerate().for_each(|(y, out)| {
         let tyf = y as f32 * inv_th - 0.5f32;
         let t1 = cv_floor(tyf);
         let ya = tyf - t1 as f32;
@@ -191,9 +194,9 @@ pub fn clahe_16u(
             let (p21, p22) = (lut[(row2 + a1) * hist + v], lut[(row2 + a2) * hist + v]);
             let xa1 = 1.0f32 - xa[x];
             let res = (f32::from(p11) * xa1 + f32::from(p12) * xa[x]) * ya1 + (f32::from(p21) * xa1 + f32::from(p22) * xa[x]) * ya;
-            dst[y * width + x] = saturate_word(res);
+            out[x] = saturate_word(res);
         }
-    }
+    });
     Ok(())
 }
 

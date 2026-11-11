@@ -50,12 +50,12 @@ fn factors(sigma: f64) -> (f64, f64, f64, f64, [[f64; 3]; 3]) {
     m[2][0] = b3 * b1 + b2 + b1 * b1 - b2 * b2;
     m[2][1] = b1 * b2 + b3 * b2 * b2 - b1 * b3 * b3 - b3 * b3 * b3 - b3 * b2 + b3;
     m[2][2] = b3 * (b1 + b3 * b2);
-    for row in m.iter_mut() {
-        for v in row.iter_mut() {
+    crate::parx::each_mut(&mut (m)[..], |row| {
+        crate::parx::each_mut(&mut (row)[..], |v| {
             *v *= 1.0 + b2 + (b1 - b3) * b3;
             *v /= (1.0 + b1 - b2 + b3) * (1.0 - b1 - b2 - b3);
-        }
-    }
+        });
+    });
     (b1, b2, b3, bb, m)
 }
 

@@ -118,26 +118,22 @@ fn to_rgb8(img: &Image) -> (Vec<u8>, usize, usize) {
     // the engine reads the linear display LUT, which maps v to round(v * 255).
     let q = |v: f32| -> u8 { (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8 };
     let plane = w * h;
-    for y in 0..h {
-        for x in 0..w {
-            let i = y * w + x;
-            let (r, g, b) = if ch >= 3 {
-                (img.data()[i], img.data()[plane + i], img.data()[2 * plane + i])
-            } else {
-                (img.data()[i], img.data()[i], img.data()[i])
-            };
-            let o = (y * w + x) * 3;
-            out[o] = q(r);
-            out[o + 1] = q(g);
-            out[o + 2] = q(b);
-        }
-    }
+    let data = img.data();
+    crate::parx::chunks_exact_mut_enum(&mut out[..], 3, |i, o| {
+        let (r, g, b) = if ch >= 3 { (data[i], data[plane + i], data[2 * plane + i]) } else { (data[i], data[i], data[i]) };
+        o[0] = q(r);
+        o[1] = q(g);
+        o[2] = q(b);
+    });
     (out, w, h)
 }
 
 /// Rec. 709 grey of the eight-bit image, as the engine computes `grayRow[x]`.
 fn to_gray8(rgb: &[u8]) -> Vec<u8> {
-    rgb.chunks_exact(3).map(|p| (LUMA_R * p[0] as f32 + LUMA_G * p[1] as f32 + LUMA_B * p[2] as f32) as u8).collect()
+    crate::parx::collect_range(rgb.len() / 3, |i| {
+        let p = &rgb[i * 3..i * 3 + 3];
+        (LUMA_R * p[0] as f32 + LUMA_G * p[1] as f32 + LUMA_B * p[2] as f32) as u8
+    })
 }
 
 /// Separable Gaussian blur with `cv::BORDER_REFLECT_101`, matching
@@ -154,9 +150,9 @@ fn gaussian_blur_8u(src: &[u8], w: usize, h: usize, sigma: f32) -> Vec<f32> {
         *kv = (-(d * d) / (2.0 * sigma * sigma)).exp();
         sum += *kv;
     }
-    for kv in kernel.iter_mut() {
+    crate::parx::each_mut(&mut (kernel)[..], |kv| {
         *kv /= sum;
-    }
+    });
     let reflect = |v: isize, n: isize| -> isize {
         if n == 1 {
             return 0;
@@ -168,27 +164,30 @@ fn gaussian_blur_8u(src: &[u8], w: usize, h: usize, sigma: f32) -> Vec<f32> {
         v
     };
     let mut tmp = vec![0.0f32; w * h];
-    for y in 0..h as isize {
-        for x in 0..w {
+    crate::parx::chunks_mut_enum(&mut tmp[..], w, |y, row_out| {
+        for (x, out) in row_out.iter_mut().enumerate() {
             let mut acc = 0.0f32;
             for (i, kv) in kernel.iter().enumerate() {
                 let sx = reflect(x as isize + i as isize - r, w as isize) as usize;
-                acc += src[y as usize * w + sx] as f32 * kv;
+                acc += src[y * w + sx] as f32 * kv;
             }
-            tmp[y as usize * w + x] = acc;
+            *out = acc;
         }
-    }
+    });
     let mut out = vec![0.0f32; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w as isize {
             let mut acc = 0.0f32;
             for (i, kv) in kernel.iter().enumerate() {
                 let sy = reflect(y as isize + i as isize - r, h as isize) as usize;
                 acc += tmp[sy * w + x as usize] * kv;
             }
-            out[y * w + x as usize] = acc;
+            row_out[x as usize] = acc;
         }
-    }
+    });
     let _ = k;
     out
 }
@@ -209,8 +208,10 @@ pub fn detect_stars(img: &Image) -> Vec<SpikeStar> {
 
     // Background: histogram median of the blurred image.
     let mut hist = [0u32; 256];
-    for v in &blurred {
-        hist[(v.round().clamp(0.0, 255.0) as usize).min(255)] += 1;
+    for (slot, count) in
+        hist.iter_mut().zip(crate::parx::histogram(&blurred[..], 256, |v| Some((v.round().clamp(0.0, 255.0) as usize).min(255))))
+    {
+        *slot = count as u32;
     }
     let total = (w * h) as u32;
     let mut cumulative = 0u32;
@@ -236,9 +237,10 @@ pub fn detect_stars(img: &Image) -> Vec<SpikeStar> {
     let threshold = (bg + 5.0 * bg_noise).max(bg + 3.0).min(250.0) as f32;
 
     let local_r: isize = 3;
-    let mut found: Vec<SpikeStar> = Vec::new();
-    let mut y = local_r as usize;
-    while y < h - local_r as usize {
+    // Each row is scanned on its own (the skips of the scan never leave the row); the rows are
+    // joined in order, so the list is the one of the scan in order.
+    let row_stars = |y: usize| -> Vec<SpikeStar> {
+        let mut found: Vec<SpikeStar> = Vec::new();
         let mut x = local_r as usize;
         while x < w - local_r as usize {
             let pixel = bl(x, y);
@@ -337,12 +339,12 @@ pub fn detect_stars(img: &Image) -> Vec<SpikeStar> {
             let pdy: [isize; 8] =
                 [0, probe_r as isize, probe_r as isize, probe_r as isize, 0, -(probe_r as isize), -(probe_r as isize), -(probe_r as isize)];
             let mut probes = [0.0f32; 8];
-            for p in 0..8 {
+            crate::parx::each_mut_enum(&mut probes[..8], |p, probes_at| {
                 let spx = (icx as isize + pdx[p]).clamp(0, w as isize - 1) as usize;
                 let spy = (icy as isize + pdy[p]).clamp(0, h as isize - 1) as usize;
-                probes[p] = bl(spx, spy);
-            }
-            probes.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                (*probes_at) = bl(spx, spy);
+            });
+            crate::parx::sort_stable(&mut probes[..], |a, b| crate::parx::cmp_nan_last(a, b));
             let local_bg = (probes[3] + probes[4]) * 0.5;
 
             // Half-maximum scan on four axes, with sub-pixel interpolation.
@@ -405,11 +407,16 @@ pub fn detect_stars(img: &Image) -> Vec<SpikeStar> {
                 color: [avg_r.min(255.0) as u8, avg_g.min(255.0) as u8, avg_b.min(255.0) as u8],
             });
         }
-        y += 1;
-    }
+        found
+    };
+    let mut found: Vec<SpikeStar> = {
+        use rayon::prelude::*;
+        let rows: Vec<Vec<SpikeStar>> = (local_r as usize..h.saturating_sub(local_r as usize)).into_par_iter().map(row_stars).collect();
+        rows.into_iter().flatten().collect()
+    };
 
     // Brightest first, then collapse detections closer than 0.9 of the radius sum.
-    found.sort_by(|a, b| b.brightness.partial_cmp(&a.brightness).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut found[..], |a, b| crate::parx::cmp_nan_last(b.brightness, a.brightness));
     let mut merged: Vec<SpikeStar> = Vec::with_capacity(found.len());
     for s in found {
         let duplicate = merged.iter().any(|e| {
@@ -506,25 +513,76 @@ fn star_color(star: &SpikeStar, hue_shift: f32, sat: f32, alpha: f32) -> ([f32; 
 // Layer rasterisation
 // ---------------------------------------------------------------------------
 
-/// Straight-alpha RGBA layer in [0, 1].
-struct Layer {
-    w: usize,
-    h: usize,
-    px: Vec<[f32; 4]>,
+/// One drawing call of the spike layer, recorded so the rows of the layer are painted on every
+/// core: each band of rows replays the calls that reach it in drawing order, so each pixel goes
+/// through the same source-over steps as in a single pass.
+#[derive(Clone, Debug)]
+enum Prim {
+    Radial { cx: f32, cy: f32, radius: f32, rgb: [f32; 3], stops: Vec<(f32, f32)>, opacity: f32 },
+    Ray { start: (f32, f32), end: (f32, f32), half_width: f32, rgb: [f32; 3], alpha0: f32, stop_at: f32, rainbow: Option<(f32, f32)> },
+    Ring { cx: f32, cy: f32, inner: f32, mid: f32, draw_outer: f32, rgb: [f32; 3], alpha: f32 },
 }
 
-impl Layer {
-    fn new(w: usize, h: usize) -> Self {
-        Self { w, h, px: vec![[0.0; 4]; w * h] }
+impl Prim {
+    /// The call drawn `k` times larger (`QPainter::scale`).
+    fn scaled(self, k: f32) -> Self {
+        let pt = |(x, y): (f32, f32)| (x * k, y * k);
+        match self {
+            Prim::Radial { cx, cy, radius, rgb, stops, opacity } => {
+                Prim::Radial { cx: cx * k, cy: cy * k, radius: radius * k, rgb, stops, opacity }
+            }
+            Prim::Ray { start, end, half_width, rgb, alpha0, stop_at, rainbow } => {
+                Prim::Ray { start: pt(start), end: pt(end), half_width: half_width * k, rgb, alpha0, stop_at, rainbow }
+            }
+            Prim::Ring { cx, cy, inner, mid, draw_outer, rgb, alpha } => {
+                Prim::Ring { cx: cx * k, cy: cy * k, inner: inner * k, mid: mid * k, draw_outer: draw_outer * k, rgb, alpha }
+            }
+        }
+    }
+
+    /// The rows the call can touch (a pixel of margin on each side).
+    fn rows(&self) -> (f32, f32) {
+        let (a, b) = match self {
+            Prim::Radial { cy, radius, .. } => (cy - radius, cy + radius),
+            Prim::Ray { start, end, half_width, .. } => (start.1.min(end.1) - half_width - 1.0, start.1.max(end.1) + half_width + 1.0),
+            Prim::Ring { cy, draw_outer, .. } => (cy - draw_outer, cy + draw_outer),
+        };
+        (a - 1.0, b + 1.0)
+    }
+}
+
+/// Straight-alpha RGBA layer in [0, 1]: the rows `top..top + h` of a frame `w` x `full_h`.
+struct Layer<'a> {
+    w: usize,
+    top: usize,
+    h: usize,
+    full_h: usize,
+    px: &'a mut [[f32; 4]],
+}
+
+impl Layer<'_> {
+    fn draw(&mut self, prim: &Prim) {
+        match prim {
+            Prim::Radial { cx, cy, radius, rgb, stops, opacity } => self.radial(*cx, *cy, *radius, *rgb, stops, *opacity),
+            Prim::Ray { start, end, half_width, rgb, alpha0, stop_at, rainbow } => {
+                self.ray(*start, *end, *half_width, *rgb, *alpha0, *stop_at, *rainbow)
+            }
+            Prim::Ring { cx, cy, inner, mid, draw_outer, rgb, alpha } => self.ring(*cx, *cy, *inner, *mid, *draw_outer, *rgb, *alpha),
+        }
+    }
+
+    /// The frame rows of `y0..y1` inside the band.
+    fn band(&self, y0: usize, y1: usize) -> std::ops::Range<usize> {
+        y0.max(self.top)..y1.min(self.top + self.h).min(self.full_h)
     }
 
     /// Source-over one pixel with straight alpha.
     fn over(&mut self, x: usize, y: usize, rgb: [f32; 3], a: f32) {
-        if a <= 0.0 || x >= self.w || y >= self.h {
+        if a <= 0.0 || x >= self.w || y < self.top || y >= self.top + self.h {
             return;
         }
         let a = a.min(1.0);
-        let p = &mut self.px[y * self.w + x];
+        let p = &mut self.px[(y - self.top) * self.w + x];
         let out_a = a + p[3] * (1.0 - a);
         if out_a <= 0.0 {
             return;
@@ -543,8 +601,8 @@ impl Layer {
         let x0 = ((cx - radius).floor().max(0.0)) as usize;
         let x1 = ((cx + radius).ceil() as isize).clamp(0, self.w as isize) as usize;
         let y0 = ((cy - radius).floor().max(0.0)) as usize;
-        let y1 = ((cy + radius).ceil() as isize).clamp(0, self.h as isize) as usize;
-        for y in y0..y1 {
+        let y1 = ((cy + radius).ceil() as isize).clamp(0, self.full_h as isize) as usize;
+        for y in self.band(y0, y1) {
             for x in x0..x1 {
                 let dx = x as f32 + 0.5 - cx;
                 let dy = y as f32 + 0.5 - cy;
@@ -590,8 +648,8 @@ impl Layer {
         let bx0 = ((x0.min(x1) - pad).floor().max(0.0)) as usize;
         let bx1 = ((x0.max(x1) + pad).ceil() as isize).clamp(0, self.w as isize) as usize;
         let by0 = ((y0.min(y1) - pad).floor().max(0.0)) as usize;
-        let by1 = ((y0.max(y1) + pad).ceil() as isize).clamp(0, self.h as isize) as usize;
-        for y in by0..by1 {
+        let by1 = ((y0.max(y1) + pad).ceil() as isize).clamp(0, self.full_h as isize) as usize;
+        for y in self.band(by0, by1) {
             for x in bx0..bx1 {
                 let px = x as f32 + 0.5;
                 let py = y as f32 + 0.5;
@@ -618,15 +676,15 @@ impl Layer {
 
     /// Ring with a linear radial alpha profile, `drawOuter` being the outer edge.
     #[allow(clippy::too_many_arguments)]
-    fn ring(&mut self, cx: f32, cy: f32, inner: f32, mid: f32, _outer: f32, draw_outer: f32, rgb: [f32; 3], alpha: f32) {
+    fn ring(&mut self, cx: f32, cy: f32, inner: f32, mid: f32, draw_outer: f32, rgb: [f32; 3], alpha: f32) {
         if draw_outer <= 0.0 {
             return;
         }
         let x0 = ((cx - draw_outer).floor().max(0.0)) as usize;
         let x1 = ((cx + draw_outer).ceil() as isize).clamp(0, self.w as isize) as usize;
         let y0 = ((cy - draw_outer).floor().max(0.0)) as usize;
-        let y1 = ((cy + draw_outer).ceil() as isize).clamp(0, self.h as isize) as usize;
-        for y in y0..y1 {
+        let y1 = ((cy + draw_outer).ceil() as isize).clamp(0, self.full_h as isize) as usize;
+        for y in self.band(y0, y1) {
             for x in x0..x1 {
                 let dx = x as f32 + 0.5 - cx;
                 let dy = y as f32 + 0.5 - cy;
@@ -644,65 +702,64 @@ impl Layer {
             }
         }
     }
+}
 
-    /// `cv::GaussianBlur(..., Size(3, 3), 1.0, 1.0)` on the four channels.
-    fn blur3(&mut self) {
-        let (w, h) = (self.w, self.h);
-        let k = [0.27406862f32, 0.45186276, 0.27406862];
-        let mut tmp = vec![[0.0f32; 4]; w * h];
-        for y in 0..h {
-            for x in 0..w {
+/// `cv::GaussianBlur(..., Size(3, 3), 1.0, 1.0)` on the four channels of a `w` x `h` layer.
+fn blur3(px: &mut [[f32; 4]], w: usize, h: usize) {
+    let k = [0.27406862f32, 0.45186276, 0.27406862];
+    let tap = |acc: &mut [f32; 4], s: &[f32; 4], kv: f32| {
+        for c in 0..4 {
+            acc[c] += s[c] * kv;
+        }
+    };
+    let mut tmp = vec![[0.0f32; 4]; w * h];
+    {
+        let src = &*px;
+        crate::parx::chunks_mut_enum(&mut tmp[..], w, |y, row_out| {
+            for (x, out) in row_out.iter_mut().enumerate() {
                 let mut acc = [0.0f32; 4];
                 for (i, kv) in k.iter().enumerate() {
                     let sx = (x as isize + i as isize - 1).clamp(0, w as isize - 1) as usize;
-                    let source = &self.px[y * w + sx];
-                    for (a, s) in acc.iter_mut().zip(source) {
-                        *a += s * kv;
-                    }
+                    tap(&mut acc, &src[y * w + sx], *kv);
                 }
-                tmp[y * w + x] = acc;
+                *out = acc;
             }
-        }
-        for y in 0..h {
-            for x in 0..w {
-                let mut acc = [0.0f32; 4];
-                for (i, kv) in k.iter().enumerate() {
-                    let sy = (y as isize + i as isize - 1).clamp(0, h as isize - 1) as usize;
-                    let source = &tmp[sy * w + x];
-                    for (a, s) in acc.iter_mut().zip(source) {
-                        *a += s * kv;
-                    }
-                }
-                self.px[y * w + x] = acc;
-            }
-        }
-        let _ = k;
+        });
     }
-
-    /// Screen composite of the layer over eight-bit RGB, as Qt's `CompositionMode_Screen`.
-    fn screen_over(&self, rgb: &mut [u8]) {
-        for (i, p) in self.px.iter().enumerate() {
-            let a = p[3].clamp(0.0, 1.0);
-            if a <= 0.0 {
-                continue;
+    let tmp = &tmp;
+    crate::parx::chunks_mut_enum(px, w, |y, row_out| {
+        for (x, out) in row_out.iter_mut().enumerate() {
+            let mut acc = [0.0f32; 4];
+            for (i, kv) in k.iter().enumerate() {
+                let sy = (y as isize + i as isize - 1).clamp(0, h as isize - 1) as usize;
+                tap(&mut acc, &tmp[sy * w + x], *kv);
             }
-            for c in 0..3 {
-                let dst = rgb[i * 3 + c] as f32 / 255.0;
-                let src = p[c].clamp(0.0, 1.0);
-                let screen = 1.0 - (1.0 - dst) * (1.0 - src);
-                let out = dst * (1.0 - a) + screen * a;
-                rgb[i * 3 + c] = (out.clamp(0.0, 1.0) * 255.0).round() as u8;
-            }
+            *out = acc;
         }
-    }
+    });
 }
 
-/// Render the spikes of `stars` into `img`, as the engine `applyToDocument` does. Returns the
-/// number of stars actually drawn (those inside the star amount and size filters).
-pub fn render_spikes(img: &mut Image, stars: &[SpikeStar], cfg: &SpikeConfig) -> usize {
-    let (mut rgb, w, h) = to_rgb8(img);
-    let mut layer = Layer::new(w, h);
+/// Screen composite of the layer over eight-bit RGB, as Qt's `CompositionMode_Screen`.
+fn screen_over(px: &[[f32; 4]], rgb: &mut [u8]) {
+    crate::parx::chunks_exact_mut_enum(rgb, 3, |i, out| {
+        let p = &px[i];
+        let a = p[3].clamp(0.0, 1.0);
+        if a <= 0.0 {
+            return;
+        }
+        for c in 0..3 {
+            let dst = out[c] as f32 / 255.0;
+            let src = p[c].clamp(0.0, 1.0);
+            let screen = 1.0 - (1.0 - dst) * (1.0 - src);
+            let o = dst * (1.0 - a) + screen * a;
+            out[c] = (o.clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+    });
+}
 
+/// The drawing calls of the spikes of `stars` in frame pixels, and the number of stars drawn.
+fn spike_prims(stars: &[SpikeStar], cfg: &SpikeConfig) -> (Vec<Prim>, usize) {
+    let mut prims: Vec<Prim> = Vec::new();
     let limit = (stars.len() as f32 * cfg.star_amount / 100.0) as usize;
     let deg_to_rad = std::f32::consts::PI / 180.0;
     let angle_rad = cfg.angle * deg_to_rad;
@@ -723,7 +780,7 @@ pub fn render_spikes(img: &mut Image, stars: &[SpikeStar], cfg: &SpikeConfig) ->
         let core_r = star.radius * cfg.global_scale;
         if core_r >= 1.0 {
             let (c, a) = star_color(star, cfg.hue_shift, cfg.color_saturation, cfg.intensity);
-            layer.radial(sx, sy, core_r, c, &[(0.0, a), (1.0, 0.0)], 1.0);
+            prims.push(Prim::Radial { cx: sx, cy: sy, radius: core_r, rgb: c, stops: vec![(0.0, a), (1.0, 0.0)], opacity: 1.0 });
         }
 
         // Soft flare: the four-stop white sprite, drawn with `opacity`.
@@ -731,14 +788,14 @@ pub fn render_spikes(img: &mut Image, stars: &[SpikeStar], cfg: &SpikeConfig) ->
             let glow_r = (star.radius * cfg.soft_flare_size * 0.4 + star.radius * 2.0) * 1.0;
             if glow_r > 2.0 {
                 let opacity = (cfg.soft_flare_intensity * 0.8 * star.brightness).min(1.0);
-                layer.radial(
-                    sx,
-                    sy,
-                    glow_r,
-                    [1.0, 1.0, 1.0],
-                    &[(0.0, 1.0), (0.2, 100.0 / 255.0), (0.6, 15.0 / 255.0), (1.0, 0.0)],
+                prims.push(Prim::Radial {
+                    cx: sx,
+                    cy: sy,
+                    radius: glow_r,
+                    rgb: [1.0, 1.0, 1.0],
+                    stops: vec![(0.0, 1.0), (0.2, 100.0 / 255.0), (0.6, 15.0 / 255.0), (1.0, 0.0)],
                     opacity,
-                );
+                });
             }
         }
 
@@ -762,10 +819,18 @@ pub fn render_spikes(img: &mut Image, stars: &[SpikeStar], cfg: &SpikeConfig) ->
                 let start = (sx + dx * 1.5, sy + dy * 1.5);
                 let end = (sx + dx * base_len, sy + dy * base_len);
                 let base_alpha = if rainbow_str > 0.0 { color_a * 0.4 } else { color_a };
-                layer.ray(start, end, thick * 0.5, color, base_alpha, 1.0, None);
+                prims.push(Prim::Ray { start, end, half_width: thick * 0.5, rgb: color, alpha0: base_alpha, stop_at: 1.0, rainbow: None });
                 if rainbow_str > 0.0 {
                     let strength = (cfg.intensity * rainbow_str * 2.0).min(1.0);
-                    layer.ray(start, end, thick * 0.5, color, 0.0, cfg.rainbow_length, Some((strength, cfg.rainbow_frequency)));
+                    prims.push(Prim::Ray {
+                        start,
+                        end,
+                        half_width: thick * 0.5,
+                        rgb: color,
+                        alpha0: 0.0,
+                        stop_at: cfg.rainbow_length,
+                        rainbow: Some((strength, cfg.rainbow_frequency)),
+                    });
                 }
             }
         }
@@ -779,7 +844,7 @@ pub fn render_spikes(img: &mut Image, stars: &[SpikeStar], cfg: &SpikeConfig) ->
                 let (dx, dy) = (theta.cos(), theta.sin());
                 let start = (sx + dx * 2.0, sy + dy * 2.0);
                 let end = (sx + dx * sec_len, sy + dy * sec_len);
-                layer.ray(start, end, thick * 0.3, sec_color, sec_a, 1.0, None);
+                prims.push(Prim::Ray { start, end, half_width: thick * 0.3, rgb: sec_color, alpha0: sec_a, stop_at: 1.0, rainbow: None });
             }
         }
 
@@ -798,33 +863,98 @@ pub fn render_spikes(img: &mut Image, stars: &[SpikeStar], cfg: &SpikeConfig) ->
                     let outer = r_halo + rel_width * 0.5;
                     let draw_outer = outer + blur_expand;
                     let mid = (inner + outer) * 0.5;
-                    layer.ring(sx, sy, inner, mid, outer, draw_outer, halo_color, halo_a);
+                    prims.push(Prim::Ring { cx: sx, cy: sy, inner, mid, draw_outer, rgb: halo_color, alpha: halo_a });
                 }
             }
         }
     }
+    (prims, drawn)
+}
 
-    layer.blur3();
-    layer.screen_over(&mut rgb);
+/// The rows of the layer one band of the parallel painting takes.
+const BAND: usize = 16;
+
+/// Paint `prims` on a `w` x `h` layer, blur it and screen it over `rgb`. Only the rows the calls
+/// reach (two rows of margin, the blur spreads the layer by one) are held: the other rows of the
+/// layer are empty and leave `rgb` as it is.
+fn paint(prims: &[Prim], rgb: &mut [u8], w: usize, h: usize) {
+    use rayon::prelude::*;
+    if prims.is_empty() || w == 0 || h == 0 {
+        return;
+    }
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    for p in prims {
+        let (a, b) = p.rows();
+        lo = lo.min(a);
+        hi = hi.max(b);
+    }
+    let top = (lo.floor() - 2.0).max(0.0).min(h as f32) as usize;
+    let bottom = ((hi.ceil() + 2.0).max(0.0) as usize).min(h);
+    if top >= bottom {
+        return;
+    }
+    let rows = bottom - top;
+    let mut px = vec![[0.0f32; 4]; w * rows];
+    px.par_chunks_mut(w * BAND).enumerate().for_each(|(b, chunk)| {
+        let band_top = top + b * BAND;
+        let band_rows = chunk.len() / w;
+        let mut layer = Layer { w, top: band_top, h: band_rows, full_h: h, px: chunk };
+        let (y0, y1) = (band_top as f32, (band_top + band_rows) as f32);
+        for prim in prims {
+            let (a, b) = prim.rows();
+            if b >= y0 && a <= y1 {
+                layer.draw(prim);
+            }
+        }
+    });
+    // The rows next to the slice are empty in the whole layer: the slice is blurred with a zero
+    // row on each side it does not share with the frame, the frame edges clamp as before.
+    let pad_top = usize::from(top > 0);
+    let pad_bottom = usize::from(bottom < h);
+    if pad_top + pad_bottom > 0 {
+        let mut padded = vec![[0.0f32; 4]; w * (rows + pad_top + pad_bottom)];
+        padded[pad_top * w..(pad_top + rows) * w].copy_from_slice(&px);
+        blur3(&mut padded, w, rows + pad_top + pad_bottom);
+        px.copy_from_slice(&padded[pad_top * w..(pad_top + rows) * w]);
+    } else {
+        blur3(&mut px, w, rows);
+    }
+    screen_over(&px, &mut rgb[top * w * 3..bottom * w * 3]);
+}
+
+/// Render the spikes of `stars` into `img`, as the engine `applyToDocument` does. Returns the
+/// number of stars actually drawn (those inside the star amount and size filters).
+pub fn render_spikes(img: &mut Image, stars: &[SpikeStar], cfg: &SpikeConfig) -> usize {
+    render_spikes_scaled(img, stars, cfg, 1.0)
+}
+
+/// [`render_spikes`] of the stars of a frame on a copy of it `scale` times its size: the spikes
+/// are laid out on the frame and the whole drawing is scaled, as the canvas of the dialog paints
+/// its preview (`QPainter::scale` on the layer, lengths, widths and rings included).
+pub fn render_spikes_scaled(img: &mut Image, stars: &[SpikeStar], cfg: &SpikeConfig, scale: f32) -> usize {
+    let (prims, drawn) = spike_prims(stars, cfg);
+    let prims: Vec<Prim> = if scale == 1.0 { prims } else { prims.into_iter().map(|p| p.scaled(scale)).collect() };
+    let (mut rgb, w, h) = to_rgb8(img);
+    paint(&prims, &mut rgb, w, h);
 
     // Write the eight-bit result back as float, as the engine does.
     let ch = img.channels();
     let plane = w * h;
-    for y in 0..h {
-        for x in 0..w {
-            let o = (y * w + x) * 3;
-            let r = rgb[o] as f32 / 255.0;
-            let g = rgb[o + 1] as f32 / 255.0;
-            let b = rgb[o + 2] as f32 / 255.0;
-            let i = y * w + x;
-            if ch >= 3 {
-                img.data_mut()[i] = r;
-                img.data_mut()[plane + i] = g;
-                img.data_mut()[2 * plane + i] = b;
-            } else if ch == 1 {
-                img.data_mut()[i] = LUMA_R * r + LUMA_G * g + LUMA_B * b;
-            }
-        }
+    let rgb = &rgb;
+    let data = img.data_mut();
+    if ch >= 3 {
+        let (r_plane, rest) = data.split_at_mut(plane);
+        let (g_plane, b_plane) = rest.split_at_mut(plane);
+        crate::parx::each_mut_enum3(r_plane, g_plane, &mut b_plane[..plane], |i, r, g, b| {
+            *r = rgb[i * 3] as f32 / 255.0;
+            *g = rgb[i * 3 + 1] as f32 / 255.0;
+            *b = rgb[i * 3 + 2] as f32 / 255.0;
+        });
+    } else if ch == 1 {
+        crate::parx::each_mut_enum(&mut data[..plane], |i, v| {
+            let (r, g, b) = (rgb[i * 3] as f32 / 255.0, rgb[i * 3 + 1] as f32 / 255.0, rgb[i * 3 + 2] as f32 / 255.0);
+            *v = LUMA_R * r + LUMA_G * g + LUMA_B * b;
+        });
     }
     drawn
 }
@@ -842,7 +972,23 @@ pub fn apply_with_edits(
     erase: &[(f32, f32)],
     erase_radius: f32,
 ) -> Result<usize> {
-    let mut stars = filter_stars(&detect_stars(img), cfg.threshold);
+    let stars = edit_stars(img, filter_stars(&detect_stars(img), cfg.threshold), add, erase, erase_radius);
+    if stars.is_empty() {
+        return Ok(0);
+    }
+    Ok(render_spikes(img, &stars, cfg))
+}
+
+/// The stars the dialog draws: the detected ones `stars` minus those inside `erase_radius` of an
+/// eraser point, plus the ones placed by hand in `add`, each taking the colour and the brightness
+/// of the pixel of `img` under the click.
+pub fn edit_stars(
+    img: &Image,
+    mut stars: Vec<SpikeStar>,
+    add: &[(f32, f32, f32)],
+    erase: &[(f32, f32)],
+    erase_radius: f32,
+) -> Vec<SpikeStar> {
     if !erase.is_empty() {
         let r = erase_radius.max(0.0);
         stars.retain(|s| !erase.iter().any(|&(x, y)| ((s.x - x).powi(2) + (s.y - y).powi(2)).sqrt() <= r));
@@ -868,10 +1014,7 @@ pub fn apply_with_edits(
             color: [(r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8],
         });
     }
-    if stars.is_empty() {
-        return Ok(0);
-    }
-    Ok(render_spikes(img, &stars, cfg))
+    stars
 }
 
 /// Detect, filter and render in one call, the way the dialog applies its result.

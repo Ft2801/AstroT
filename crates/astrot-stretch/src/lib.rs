@@ -39,12 +39,15 @@
 // `x.min(1.0).max(0.0)` is kept instead of `clamp` on purpose: it reproduces C
 // `fmaxf(0, fminf(x, 1))` NaN semantics (NaN -> 1), which `f32::clamp` does not.
 #![allow(clippy::manual_clamp)]
+// The element loops run on every core through `parx`, which indexes rows by position.
+#![allow(clippy::needless_range_loop)]
 
 pub mod asinh;
 pub mod display;
 pub mod ghs_dialog;
 pub mod ght;
 pub mod mtf;
+use astrot_par as parx;
 pub mod statistical;
 pub mod stf;
 

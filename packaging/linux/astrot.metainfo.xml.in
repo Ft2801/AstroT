@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream entry of AstroT: what software centres show in their list of installed
+     applications. __VERSION__ and __DATE__ are filled in by package_linux.sh from the version of
+     the workspace ([workspace.package] in Cargo.toml). -->
+<component type="desktop-application">
+  <id>io.github.ft2801.astrot</id>
+  <name>AstroT</name>
+  <summary>Professional astrophotography processing suite</summary>
+  <developer id="io.github.ft2801">
+    <name>Fabio Tempera</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <launchable type="desktop-id">astrot.desktop</launchable>
+  <url type="homepage">https://github.com/Ft2801/AstroT</url>
+  <description>
+    <p>AstroT calibrates, registers, stacks and processes astronomical images: deep-sky and
+    planetary stacking, colour calibration, stretching, star removal and scripting.</p>
+  </description>
+  <releases>
+    <release version="__VERSION__" date="__DATE__"/>
+  </releases>
+</component>

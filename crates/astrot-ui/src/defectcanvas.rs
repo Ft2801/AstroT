@@ -162,7 +162,11 @@ impl crate::app::AstroTApp {
         ui.horizontal(|ui| {
             for (i, s) in slots.iter().enumerate() {
                 let set = entry.points.get(i).copied().flatten().is_some();
-                let label = if s.optional { format!("{} (optional)", s.label) } else { s.label.to_string() };
+                let label = if s.optional {
+                    format!("{} {}", crate::l10n::t(s.label), crate::l10n::t("(optional)"))
+                } else {
+                    crate::l10n::t(s.label).to_string()
+                };
                 let text = if set { RichText::new(format!("{label} *")) } else { RichText::new(label) };
                 if ui.add(egui::Button::new(text).selected(entry.active == i)).clicked() {
                     entry.active = i;
@@ -267,7 +271,7 @@ impl crate::app::AstroTApp {
         }
 
         // Publish the points in image pixels, on the parameters of the command.
-        let list: Vec<String> = entry.points.iter().map(|p| p.map(pair_text).unwrap_or_default()).collect();
+        let list: Vec<String> = crate::parx::map_collect(&entry.points[..], |p| p.map(pair_text).unwrap_or_default());
         if changed || entry.published.as_ref() != Some(&list) {
             entry.published = Some(list.clone());
             for (i, s) in slots.iter().enumerate() {
@@ -291,14 +295,14 @@ impl crate::app::AstroTApp {
             .iter()
             .enumerate()
             .filter(|(i, s)| !s.optional && entry.points.get(*i).copied().flatten().is_none())
-            .map(|(_, s)| s.label)
+            .map(|(_, s)| crate::l10n::t(s.label))
             .collect();
         let hint = if missing.is_empty() {
             "Click writes the active point, drag moves it, right click clears it."
         } else {
             "Points still missing: they have to be written before the tool can run."
         };
-        ui.label(RichText::new(hint).small());
+        ui.label(RichText::new(crate::l10n::t(hint)).small());
         if !missing.is_empty() {
             ui.label(RichText::new(missing.join(", ")).small().color(Color32::from_rgb(0xff, 0xb0, 0x40)));
         }

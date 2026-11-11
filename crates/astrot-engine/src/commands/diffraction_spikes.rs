@@ -202,9 +202,9 @@ fn exec_star_spikes(e: &mut Engine, v: &Value) -> Result<Outcome> {
             "boost": p.boost,
             "blur": p.blur,
             "threshold": p.threshold,
-            "star_list": stars.iter().map(|s| json!({
+            "star_list": crate::parx::map_collect(&stars[..], |s| json!({
                 "x": s.x, "y": s.y, "flux": s.flux, "a": s.a, "b": s.b,
-            })).collect::<Vec<_>>(),
+            })),
         })),
     })
 }

@@ -483,9 +483,9 @@ fn blurred_luma(img: &Image, radius: usize) -> Vec<f32> {
     let np = w * h;
     let d = img.data();
     let mut luma = vec![0.0f32; np];
-    for i in 0..np {
-        luma[i] = if ch >= 3 { get_luma(d[i], d[np + i], d[2 * np + i]) } else { d[i] };
-    }
+    crate::parx::each_mut_enum(&mut luma[..np], |i, luma_at| {
+        (*luma_at) = if ch >= 3 { get_luma(d[i], d[np + i], d[2 * np + i]) } else { d[i] };
+    });
     let mut temp = vec![0.0f32; np];
     for _ in 0..3 {
         box_blur_h(&luma, &mut temp, w, h, radius);

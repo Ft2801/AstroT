@@ -36,7 +36,7 @@ use crate::{Engine, Outcome};
 fn luminance(img: &Image) -> (Vec<f32>, usize, usize) {
     let (w, h, c) = (img.width(), img.height(), img.channels());
     let mut out = vec![0.0f32; w * h];
-    for (i, value) in out.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (out)[..], |i, value| {
         *value = if c >= 3 {
             0.2126 * img.get(i % w, i / w, 0).unwrap_or(0.0)
                 + 0.7152 * img.get(i % w, i / w, 1).unwrap_or(0.0)
@@ -44,7 +44,7 @@ fn luminance(img: &Image) -> (Vec<f32>, usize, usize) {
         } else {
             img.get(i % w, i / w, 0).unwrap_or(0.0)
         };
-    }
+    });
     (out, w, h)
 }
 
@@ -53,7 +53,7 @@ fn median(values: &mut [f32]) -> f32 {
     if values.is_empty() {
         return 0.0;
     }
-    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut values[..], |a, b| crate::parx::cmp_nan_last(a, b));
     let n = values.len();
     if n % 2 == 1 { values[n / 2] } else { 0.5 * (values[n / 2 - 1] + values[n / 2]) }
 }
@@ -103,7 +103,10 @@ fn patch(plane: &[f32], w: usize, h: usize, star: &astrot_ops::stars::HqStar, si
     }
     // The patch is shifted by the fractional part with a bilinear interpolation of the samples.
     let mut shifted = vec![0.0f32; size * size];
-    for row in 0..size {
+    crate::parx::chunks_mut_enum(&mut (shifted)[..], size, |row, row_out| {
+        if row >= size {
+            return;
+        }
         for column in 0..size {
             let x = column as f64 - fx;
             let y = row as f64 - fy;
@@ -115,9 +118,9 @@ fn patch(plane: &[f32], w: usize, h: usize, star: &astrot_ops::stars::HqStar, si
             };
             let top = sample(x0, y0) * (1.0 - tx) + sample(x0 + 1, y0) * tx;
             let bottom = sample(x0, y0 + 1) * (1.0 - tx) + sample(x0 + 1, y0 + 1) * tx;
-            shifted[row * size + column] = top * (1.0 - ty) + bottom * ty;
+            row_out[column] = top * (1.0 - ty) + bottom * ty;
         }
-    }
+    });
     Some(shifted)
 }
 
@@ -150,7 +153,7 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let size = if requested == 0 { (2.0 * (3.0 * f64::from(sigma)).ceil() + 1.0).clamp(9.0, 33.0) as usize } else { requested | 1 };
     // Brightest first, as the viewer lists them.
     let mut order: Vec<usize> = (0..stars.len()).collect();
-    order.sort_by(|&a, &b| stars[b].brightness.partial_cmp(&stars[a].brightness).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut order[..], |&a, &b| crate::parx::cmp_nan_last(stars[b].brightness, stars[a].brightness));
     let mut patches: Vec<Vec<f32>> = Vec::new();
     for index in order {
         if patches.len() >= max_stars {
@@ -194,8 +197,7 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let out = e.resolve(p.get("out").and_then(Value::as_str).unwrap_or("psf.fit"));
     astrot_io::save(&out, &psf, &astrot_io::SaveOptions { format: Some(astrot_io::FileFormat::Fits), ..Default::default() })?;
     // The brightest sample sits on the middle of the patch, which is what a centred PSF means.
-    let peak_index =
-        combined.iter().enumerate().max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal)).map(|(i, _)| i).unwrap_or(0);
+    let peak_index = combined.iter().enumerate().max_by(|a, b| crate::parx::cmp_nan_last(a.1, b.1)).map(|(i, _)| i).unwrap_or(0);
     let peak_at_center = peak_index == (size / 2) * size + size / 2;
     let mut outcome = Outcome::msg(format!(
         "psf_viewer: {} stars combined out of {} detected, patch {size}x{size}, median FWHM {fwhm:.2} px, FWHM of the combination {fwhm_psf:.2} px, written to {}",

@@ -100,22 +100,25 @@ pub fn derotate_maps(width: usize, height: usize, p: &DerotateParams) -> (Vec<f3
     // Limb weight: the cosine of the angle between the surface normal of the sphere and the
     // line of sight, which for an orthographic projection is `sqrt(1 - rho^2 / R^2)`.
     let mut mu = vec![0.0f32; n];
-    for y in 0..height {
+    crate::parx::chunks_mut_enum(&mut (mu)[..], width, |y, row_out| {
+        if y >= height {
+            return;
+        }
         for x in 0..width {
             let dx = (x as f32 - p.cx) / p.r;
             let dy = (y as f32 - p.cy) / p.r;
             let rr2 = dx * dx + dy * dy;
             if vis[y * width + x] {
-                mu[y * width + x] = (1.0 - rr2).max(0.0).sqrt();
+                row_out[x] = (1.0 - rr2).max(0.0).sqrt();
             }
         }
-    }
+    });
     let mut map_x = vec![0.0f32; n];
     let mut map_y = vec![0.0f32; n];
     let mut valid = vec![false; n];
-    for i in 0..n {
+    crate::parx::each_mut_enum3(&mut map_x[..n], &mut map_y[..n], &mut valid[..n], |i, map_x_at, map_y_at, valid_at| {
         if !vis[i] {
-            continue;
+            return;
         }
         let lon2 = lon[i] + p.dlon;
         let clat = lat[i].cos();
@@ -128,10 +131,10 @@ pub fn derotate_maps(width: usize, height: usize, p: &DerotateParams) -> (Vec<f3
         let zc = sphi * yb + cphi * zb;
         let x = ca * xc + sa * yc;
         let y = -sa * xc + ca * yc;
-        map_x[i] = x * p.r + p.cx;
-        map_y[i] = y * p.r + p.cy;
-        valid[i] = zc >= 0.0;
-    }
+        (*map_x_at) = x * p.r + p.cx;
+        (*map_y_at) = y * p.r + p.cy;
+        (*valid_at) = zc >= 0.0;
+    });
     (map_x, map_y, valid, mu)
 }
 
@@ -142,11 +145,11 @@ pub fn derotate_lonshift(src: &[f32], width: usize, height: usize, p: &DerotateP
     let (map_x, map_y, valid, _mu) = derotate_maps(width, height, p);
     let mut out = vec![0.0f32; n];
     remap(src, width, height, 1, &mut out, width, height, &map_x, &map_y, Interpolation::Cubic, Border::Constant(f64::from(p.border)));
-    for i in 0..n {
+    crate::parx::each_mut_enum(&mut out[..n], |i, out_at| {
         if !valid[i] {
-            out[i] = p.border;
+            (*out_at) = p.border;
         }
-    }
+    });
     out
 }
 

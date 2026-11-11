@@ -75,14 +75,14 @@ pub fn stack_compute_selection_taper(qualities: &[Vec<f64>], aps: &MppAps, num_f
     let stride = if pairs.len() > MAX_PAIRS { pairs.len() / MAX_PAIRS + 1 } else { 1 };
 
     let nf = num_frames;
-    let mut rank_of: Vec<Option<Vec<i32>>> = (0..aps.records.len()).map(|_| None).collect();
+    let mut rank_of: Vec<Option<Vec<i32>>> = crate::parx::collect_range(aps.records.len(), |_| None);
     let ranks = |a: usize, rank_of: &mut Vec<Option<Vec<i32>>>| -> Vec<i32> {
         match &rank_of[a] {
             Some(r) => r.clone(),
             None => {
                 let q = &qualities[a];
                 let mut order: Vec<usize> = (0..nf).collect();
-                order.sort_by(|&x, &y| q[y].partial_cmp(&q[x]).unwrap_or(std::cmp::Ordering::Equal).then(x.cmp(&y)));
+                crate::parx::sort_stable(&mut order[..], |&x, &y| crate::parx::cmp_nan_last(q[y], q[x]).then(x.cmp(&y)));
                 let mut ro = vec![0i32; nf];
                 for (r, &o) in order.iter().enumerate() {
                     ro[o] = r as i32;
@@ -448,10 +448,10 @@ pub fn ap_compute_frame_qualities_streamed<P: Sync + Fn(usize) -> Option<Vec<u16
     // Selection harmonisation on weak-structure APs.
     let mut rank_q: Vec<Vec<f64>> = out.qualities.clone();
     {
-        let sv: Vec<f64> = aps.records.iter().map(|r| r.structure).collect();
+        let sv: Vec<f64> = crate::parx::map_collect(&aps.records[..], |r| r.structure);
         let mut tmp = sv.clone();
         let m_idx = tmp.len() / 2;
-        tmp.select_nth_unstable_by(m_idx, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        tmp.select_nth_unstable_by(m_idx, |a, b| crate::parx::cmp_nan_last(a, b));
         let med = tmp[m_idx];
         let thr = (cfg.step_size() * 5) / 2;
         let mut any = false;
@@ -476,9 +476,9 @@ pub fn ap_compute_frame_qualities_streamed<P: Sync + Fn(usize) -> Option<Vec<u16
                 if wsum <= 0.0 {
                     continue;
                 }
-                for c in cons.iter_mut() {
+                crate::parx::each_mut(&mut (cons)[..], |c| {
                     *c /= wsum;
-                }
+                });
                 let (mut sx, mut sy, mut sxx, mut syy, mut sxy, mut cnt) = (0.0, 0.0, 0.0, 0.0, 0.0, 0usize);
                 for f in 0..n {
                     if !is_included(f) {
@@ -526,7 +526,7 @@ pub fn ap_compute_frame_qualities_streamed<P: Sync + Fn(usize) -> Option<Vec<u16
         // std::partial_sort equivalent: only the first `selected` entries matter.
         let mut indices: Vec<usize> = (0..n).collect();
         let q = &rank_q[a];
-        indices.sort_by(|&x, &y| q[y].partial_cmp(&q[x]).unwrap_or(std::cmp::Ordering::Equal).then(x.cmp(&y)));
+        crate::parx::sort_stable(&mut indices[..], |&x, &y| crate::parx::cmp_nan_last(q[y], q[x]).then(x.cmp(&y)));
         out.best_frame_indices[a] = indices[..selected.min(n)].to_vec();
         for (i, &idx) in out.best_frame_indices[a].iter().enumerate() {
             let w = stack_selection_weight(i as i32, out.stack_size as i32, out.taper);
@@ -655,11 +655,14 @@ pub fn stack_prepare_for_blending(
         let wx = stack_one_dim_weight(px_lo, px_hi, xc, extend_x_low, extend_x_high);
         let (hh, ww) = (wy.len(), wx.len());
         let mut wyx = vec![0f32; hh * ww];
-        for y in 0..hh {
-            for x in 0..ww {
-                wyx[y * ww + x] = wy[y] * wx[x];
+        crate::parx::chunks_mut_enum(&mut (wyx)[..], ww, |y, row_out| {
+            if y >= hh {
+                return;
             }
-        }
+            for x in 0..ww {
+                row_out[x] = wy[y] * wx[x];
+            }
+        });
         s.weights_yx.push(wyx);
         s.weights_w.push(ww);
         s.stacking_buffers.push(vec![0.0f32; hh * ww * num_layers]);
@@ -682,7 +685,7 @@ pub fn stack_prepare_for_blending(
     }
     s.averaged_background = vec![0.0f32; s.dim_y * s.dim_x * num_layers];
     let blend_t = cfg.stack_frames_background_blend_threshold as f32;
-    let needed: Vec<bool> = sum_weights.iter().map(|&w| w < blend_t * stack_size_f.abs()).collect();
+    let needed: Vec<bool> = crate::parx::map_collect(&sum_weights[..], |&w| w < blend_t * stack_size_f.abs());
     let points_where_used = needed.iter().filter(|&&b| b).count();
     let total_scaled = (s.dim_y_scaled * s.dim_x_scaled) as f64;
     if points_where_used as f64 / total_scaled < cfg.stack_frames_background_fraction {
@@ -878,11 +881,14 @@ fn shift_fix_ref_boxes_impl(mean_frame_f32: &[f32], width: usize, ap: &super::ap
     let nw = w.div_ceil(2);
     let nh = h.div_ceil(2);
     let mut first = vec![0f32; nw * nh];
-    for y in 0..nh {
-        for x in 0..nw {
-            first[y * nw + x] = second[(y * 2) * w + x * 2];
+    crate::parx::chunks_mut_enum(&mut (first)[..], nw, |y, row_out| {
+        if y >= nh {
+            return;
         }
-    }
+        for x in 0..nw {
+            row_out[x] = second[(y * 2) * w + x * 2];
+        }
+    });
     super::shift::ApRefBoxes { second_phase: second, sp_w: w, sp_h: h, first_phase: first, fp_w: nw, fp_h: nh }
 }
 
@@ -991,7 +997,7 @@ pub fn stack_apply_shifts_streamed<P: Fn(usize) -> Option<Vec<u16>>>(
         }
         let med = |v: &mut Vec<f64>| {
             let h = v.len() / 2;
-            v.select_nth_unstable_by(h, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            v.select_nth_unstable_by(h, |a, b| crate::parx::cmp_nan_last(a, b));
             v[h]
         };
         *sy = med(&mut ys);
@@ -1003,7 +1009,7 @@ pub fn stack_apply_shifts_streamed<P: Fn(usize) -> Option<Vec<u16>>>(
 
     let median_brightness = if cfg.frames_normalization {
         let mut sorted_b = frame_brightness.to_vec();
-        sorted_b.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        crate::parx::sort_stable(&mut sorted_b[..], |a, b| crate::parx::cmp_nan_last(a, b));
         let nn = sorted_b.len();
         if nn == 0 {
             0.0
@@ -1025,9 +1031,10 @@ pub fn stack_apply_shifts_streamed<P: Fn(usize) -> Option<Vec<u16>>>(
         // u16 → f32 with optional brightness equalisation.
         let frame_f32: Vec<f32> = if cfg.frames_normalization && f < frame_brightness.len() {
             let sc = (median_brightness / (frame_brightness[f] + 1e-7)) as f32;
-            frame_raw.iter().map(|&v| f32::from(v) * sc).collect()
+
+            crate::parx::map_collect(&frame_raw[..], |&v| f32::from(v) * sc)
         } else {
-            frame_raw.iter().map(|&v| f32::from(v)).collect()
+            crate::parx::map_collect(&frame_raw[..], |&v| f32::from(v))
         };
         let (fw_s, fh_s) = if s_scale != 1.0 {
             ((frame_w as f64 * s_scale).round() as usize, (frame_h as f64 * s_scale).round() as usize)
@@ -1173,23 +1180,23 @@ pub fn dc_gray_planes(buf: &[f32], w: usize, h: usize, c: usize) -> Vec<f32> {
         g.copy_from_slice(buf);
         return g;
     }
-    for i in 0..w * h {
+    crate::parx::each_mut_enum(&mut g[..w * h], |i, g_at| {
         let mut s = 0.0f32;
         for ch in 0..c {
             s += buf[i * c + ch];
         }
-        g[i] = s / c as f32;
-    }
+        (*g_at) = s / c as f32;
+    });
     g
 }
 
 pub fn dc_signal_ramp_f32(gray: &[f32], lo: f64) -> Vec<f32> {
-    gray.iter().map(|&v| ((f64::from(v) - lo) / lo).clamp(0.0, 1.0) as f32).collect()
+    crate::parx::map_collect(gray, |&v| ((f64::from(v) - lo) / lo).clamp(0.0, 1.0) as f32)
 }
 
 fn dc_band_masks(gray: &[f32], lo: f64) -> (Vec<f32>, Vec<f32>) {
-    let hi: Vec<f32> = gray.iter().map(|&v| ((f64::from(v) / (3.0 * lo)) - 1.0).clamp(0.0, 1.0) as f32).collect();
-    let rise: Vec<f32> = gray.iter().map(|&v| ((f64::from(v) * 2.0 / lo) - 2.0).clamp(0.0, 1.0) as f32).collect();
+    let hi: Vec<f32> = crate::parx::map_collect(gray, |&v| ((f64::from(v) / (3.0 * lo)) - 1.0).clamp(0.0, 1.0) as f32);
+    let rise: Vec<f32> = crate::parx::map_collect(gray, |&v| ((f64::from(v) * 2.0 / lo) - 2.0).clamp(0.0, 1.0) as f32);
     let midv: Vec<f32> = rise.iter().zip(hi.iter()).map(|(&r, &h)| r * (1.0 - h)).collect();
     (midv, hi)
 }
@@ -1250,14 +1257,14 @@ fn dc_solve_graph(nbrs: &mut [Vec<DcEdge>], m: usize, c: usize) -> Vec<[f64; 3]>
             }
             let midpoint = |v: &mut Vec<f64>| {
                 let h = v.len() / 2;
-                v.select_nth_unstable_by(h, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                v.select_nth_unstable_by(h, |a, b| crate::parx::cmp_nan_last(a, b));
                 v[h]
             };
             let mut vcopy = vals.clone();
             med[ch] = midpoint(&mut vcopy);
-            for v in vals.iter_mut() {
+            crate::parx::each_mut(&mut (vals)[..], |v| {
                 *v = (*v - med[ch]).abs();
-            }
+            });
             mad[ch] = midpoint(&mut vals);
         }
         if !local_enough {
@@ -1280,11 +1287,11 @@ fn dc_solve_graph(nbrs: &mut [Vec<DcEdge>], m: usize, c: usize) -> Vec<[f64; 3]>
             break;
         }
         for a in 0..m {
-            for e in nbrs[a].iter_mut() {
+            crate::parx::each_mut(&mut (nbrs[a])[..], |e| {
                 if flagged[a] || flagged[e.b] {
                     e.d = [0.0; 3];
                 }
-            }
+            });
         }
         gauss_seidel(nbrs, &mut delta);
     }
@@ -1383,24 +1390,30 @@ pub fn stack_solve_ap_dc_offsets(state: &StackState, cfg: &MppConfig) -> ApDcOff
             // Band-weighted measurement with gradient regression.
             let va: Vec<f32> = {
                 let mut v = vec![0f32; hh * ww * c_ch];
-                for y in 0..hh {
+                crate::parx::chunks_mut_enum(&mut (v)[..], ww * c_ch, |y, row_out| {
+                    if y >= hh {
+                        return;
+                    }
                     for x in 0..ww {
                         for ch in 0..c_ch {
-                            v[(y * ww + x) * c_ch + ch] = state.stacking_buffers[a][((iy0a + y) * wa + ix0a + x) * c_ch + ch] / ca as f32;
+                            row_out[x * c_ch + ch] = state.stacking_buffers[a][((iy0a + y) * wa + ix0a + x) * c_ch + ch] / ca as f32;
                         }
                     }
-                }
+                });
                 v
             };
             let vb: Vec<f32> = {
                 let mut v = vec![0f32; hh * ww * c_ch];
-                for y in 0..hh {
+                crate::parx::chunks_mut_enum(&mut (v)[..], ww * c_ch, |y, row_out| {
+                    if y >= hh {
+                        return;
+                    }
                     for x in 0..ww {
                         for ch in 0..c_ch {
-                            v[(y * ww + x) * c_ch + ch] = state.stacking_buffers[b][((iy0b + y) * wb + ix0b + x) * c_ch + ch] / cb as f32;
+                            row_out[x * c_ch + ch] = state.stacking_buffers[b][((iy0b + y) * wb + ix0b + x) * c_ch + ch] / cb as f32;
                         }
                     }
-                }
+                });
                 v
             };
             let ga = dc_gray_planes(&va, ww, hh, c_ch);
@@ -1599,19 +1612,19 @@ pub fn stack_merge_alignment_point_buffers(
                     }
                 }
             }
-            for i in 0..corr.len() {
-                buf[i] += corr[i];
-            }
+            crate::parx::each_mut_enum(&mut buf[..corr.len()], |i, buf_at| {
+                (*buf_at) += corr[i];
+            });
         }
     }
 
     // Background blend with the smoothstep-then-brightness-aware boost.
     if state.number_stacking_holes > 0 {
         let denom = (cfg.stack_frames_background_blend_threshold * state.stack_size as f64) as f32;
-        let mut fg: Vec<f32> = state.sum_single_frame_weights.iter().map(|&w| (w / denom).clamp(0.0, 1.0)).collect();
+        let mut fg: Vec<f32> = crate::parx::map_collect(&state.sum_single_frame_weights[..], |&w| (w / denom).clamp(0.0, 1.0));
         let lo = dc_signal_floor(cfg);
         if lo > 0.0 {
-            let cov: Vec<f32> = state.sum_single_frame_weights.iter().map(|&w| (w * 10.0 / denom).clamp(0.0, 1.0)).collect();
+            let cov: Vec<f32> = crate::parx::map_collect(&state.sum_single_frame_weights[..], |&w| (w * 10.0 / denom).clamp(0.0, 1.0));
             let g = dc_gray_planes(&buf, state.dim_x_scaled, state.dim_y_scaled, c_ch);
             let s = dc_signal_ramp_f32(&g, lo);
             for i in 0..fg.len() {
@@ -1638,23 +1651,26 @@ pub fn stack_merge_alignment_point_buffers(
     let trim_x_hi = sw_dim.1.saturating_sub(border.x_high.max(0) as usize);
     let (ow, oh) = (trim_x_hi.saturating_sub(trim_x_lo), trim_y_hi.saturating_sub(trim_y_lo));
     let mut trimmed = vec![0f32; oh * ow * c_ch];
-    for y in 0..oh {
+    crate::parx::chunks_mut_enum(&mut (trimmed)[..], ow * c_ch, |y, row_out| {
+        if y >= oh {
+            return;
+        }
         let sy = trim_y_lo + y;
         for x in 0..ow {
             let sx = trim_x_lo + x;
             for ch in 0..c_ch {
-                trimmed[(y * ow + x) * c_ch + ch] = buf[(sy * state.dim_x_scaled + sx) * c_ch + ch];
+                row_out[x * c_ch + ch] = buf[(sy * state.dim_x_scaled + sx) * c_ch + ch];
             }
         }
-    }
+    });
 
     // Normalise to [0,1] then to u16 - skimage img_as_uint (floor(x·65535 + 0.5)).
     let in_max = if cfg.bitdepth == 8 { 255.0 } else { 65535.0 };
     let mut out = vec![0u16; oh * ow * c_ch];
-    for (o, &v) in out.iter_mut().zip(trimmed.iter()) {
+    crate::parx::each_mut_zip(&mut (out)[..], &(trimmed)[..], |o, &v| {
         let nv = (f64::from(v) / in_max).clamp(0.0, 1.0);
         let val = (nv * 65535.0 + 0.5).floor();
         *o = val.clamp(0.0, 65535.0) as u16;
-    }
+    });
     (out, ow, oh, c_ch)
 }

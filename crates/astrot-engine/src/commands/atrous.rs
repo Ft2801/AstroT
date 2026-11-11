@@ -242,7 +242,7 @@ fn denoise_params_of(p: &AtrousParams) -> DenoiseParams {
 fn atrous_image(img: &mut Image, layers: usize, kind: i32, p: &AtrousParams) -> Result<()> {
     let (w, h) = (img.width(), img.height());
     let dp = denoise_params_of(p);
-    let coef: Vec<f32> = p.coef.iter().map(|&c| c as f32).collect();
+    let coef: Vec<f32> = crate::parx::map_collect(&p.coef[..], |&c| c as f32);
     for c in 0..img.channels().min(3) {
         let (mut data, ushort) = match cfa::plan_plane(img, c) {
             Samples::Words(v) => (v.into_iter().map(f32::from).collect::<Vec<f32>>(), true),

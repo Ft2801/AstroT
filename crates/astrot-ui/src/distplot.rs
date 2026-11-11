@@ -52,7 +52,7 @@ impl Panel {
     /// The panel of a set of points, with the fit of the first of them, as the command takes it.
     fn from_points(title: &str, colour: Color32, points: &[CalibrationPoint]) -> Self {
         let (slope, intercept) = points.first().map(|p| (p.slope, p.intercept)).unwrap_or((0.0, 0.0));
-        Self { title: title.to_string(), points: points.iter().map(|p| (p.cat, p.img)).collect(), slope, intercept, colour }
+        Self { title: title.to_string(), points: crate::parx::map_collect(points, |p| (p.cat, p.img)), slope, intercept, colour }
     }
 
     /// The bounds of the panel: the points and, when it falls inside the picture, the fit, with
@@ -119,7 +119,7 @@ pub fn layout(rect: Rect, panel: &Panel) -> Paint {
     let map = |x: f64, y: f64| {
         Pos2::new(plot.left() + ((x - min_x) / span_x) as f32 * plot.width(), plot.bottom() - ((y - min_y) / span_y) as f32 * plot.height())
     };
-    paint.dots = panel.points.iter().map(|(x, y)| map(*x, *y)).collect();
+    paint.dots = crate::parx::map_collect(&panel.points[..], |(x, y)| map(*x, *y));
     if !panel.points.is_empty() {
         let y_at = |x: f64| panel.slope * x + panel.intercept;
         paint.fit = Some((map(min_x, y_at(min_x)), map(max_x, y_at(max_x))));
@@ -156,7 +156,7 @@ pub fn plot(ui: &mut egui::Ui, rect: Rect, distribution: &Distribution) {
         painter.text(
             Pos2::new(cell.center().x, cell.bottom() - 10.0),
             egui::Align2::CENTER_BOTTOM,
-            "Expected (Catalog)",
+            crate::l10n::t("Expected (Catalog)"),
             font.clone(),
             Color32::BLACK,
         );

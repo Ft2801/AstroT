@@ -41,35 +41,41 @@ pub fn gaussian_blur(src: &[f32], w: usize, h: usize, ch: usize, sigma: f32) -> 
         *k = glibc::expf(-0.5f32 * x * x / (sigma * sigma));
         ksum += *k;
     }
-    for k in kernel.iter_mut() {
+    crate::parx::each_mut(&mut (kernel)[..], |k| {
         *k /= ksum;
-    }
+    });
+    // Every output row is its own sum in the order of the kernel: the rows run on every core
+    // (the reference runs them under OpenMP) and the result is the one of the plain loops.
+    use rayon::prelude::*;
+    let row_len = w * ch;
     let mut temp = vec![0.0f32; w * h * ch];
-    for y in 0..h {
+    if row_len == 0 {
+        return temp;
+    }
+    temp.par_chunks_mut(row_len).enumerate().for_each(|(y, row)| {
+        let line = &src[y * row_len..(y + 1) * row_len];
         for x in 0..w {
             for c in 0..ch {
                 let mut val = 0.0f32;
                 for k in -half..=half {
                     let sx = (x as i64 + k).clamp(0, w as i64 - 1) as usize;
-                    val += src[(y * w + sx) * ch + c] * kernel[(k + half) as usize];
+                    val += line[sx * ch + c] * kernel[(k + half) as usize];
                 }
-                temp[(y * w + x) * ch + c] = val;
+                row[x * ch + c] = val;
             }
         }
-    }
+    });
     let mut dst = vec![0.0f32; w * h * ch];
-    for y in 0..h {
-        for x in 0..w {
-            for c in 0..ch {
-                let mut val = 0.0f32;
-                for k in -half..=half {
-                    let sy = (y as i64 + k).clamp(0, h as i64 - 1) as usize;
-                    val += temp[(sy * w + x) * ch + c] * kernel[(k + half) as usize];
-                }
-                dst[(y * w + x) * ch + c] = val;
+    dst.par_chunks_mut(row_len).enumerate().for_each(|(y, row)| {
+        crate::parx::each_mut_enum(&mut (row)[..], |i, out| {
+            let mut val = 0.0f32;
+            for k in -half..=half {
+                let sy = (y as i64 + k).clamp(0, h as i64 - 1) as usize;
+                val += temp[sy * row_len + i] * kernel[(k + half) as usize];
             }
-        }
-    }
+            *out = val;
+        });
+    });
     dst
 }
 
@@ -80,7 +86,10 @@ pub fn decompose(img: &[f32], w: usize, h: usize, ch: usize, layers: usize, base
     for k in 0..layers {
         let sigma = base_sigma * glibc::powf(2.0, k as f32);
         let blurred = gaussian_blur(&current, w, h, ch, sigma);
-        let detail: Vec<f32> = current.iter().zip(&blurred).map(|(a, b)| a - b).collect();
+        let detail: Vec<f32> = {
+            use rayon::prelude::*;
+            current.par_iter().zip(blurred.par_iter()).map(|(a, b)| a - b).collect()
+        };
         details.push(detail);
         current = blurred;
     }
@@ -91,9 +100,9 @@ pub fn decompose(img: &[f32], w: usize, h: usize, ch: usize, layers: usize, base
 pub fn reconstruct(details: &[Vec<f32>], residual: &[f32]) -> Vec<f32> {
     let mut out = residual.to_vec();
     for d in details {
-        for (o, v) in out.iter_mut().zip(d) {
+        crate::parx::each_mut_zip(&mut (out)[..], &(d)[..], |o, v| {
             *o += v;
-        }
+        });
     }
     out
 }
@@ -103,7 +112,7 @@ pub fn soft_threshold(data: &mut [f32], t: f32) {
     if t <= 0.0 {
         return;
     }
-    for v in data.iter_mut() {
+    crate::parx::each_mut(&mut (data)[..], |v| {
         let a = v.abs();
         let sign = if *v > 0.0 {
             1.0
@@ -114,11 +123,11 @@ pub fn soft_threshold(data: &mut [f32], t: f32) {
         };
         let d = a - t;
         *v = sign * if 0.0 < d { d } else { 0.0 };
-    }
+    });
 }
 
 fn nth(v: &mut [f32], k: usize) -> f32 {
-    let (_, x, _) = v.select_nth_unstable_by(k, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let (_, x, _) = v.select_nth_unstable_by(k, |a, b| crate::parx::cmp_nan_last(a, b));
     *x
 }
 
@@ -140,7 +149,7 @@ pub fn robust_sigma(data: &[f32]) -> f32 {
     }
     let n = samples.len();
     let med = nth(&mut samples, n / 2);
-    let mut absdev: Vec<f32> = samples.iter().map(|v| (v - med).abs()).collect();
+    let mut absdev: Vec<f32> = crate::parx::map_collect(&samples[..], |v| (v - med).abs());
     let mad = nth(&mut absdev, n / 2);
     if mad <= 0.0 {
         let (mut sum, mut sum2) = (0.0f64, 0.0f64);
@@ -181,9 +190,9 @@ pub fn apply_layer_ops(layer: &mut [f32], cfg: &LayerCfg, sigma: f32, layer_inde
     }
     let gain = |layer: &mut [f32]| {
         if (cfg.bias_gain - 1.0).abs() > 1e-6 {
-            for v in layer.iter_mut() {
+            crate::parx::each_mut(&mut (layer)[..], |v| {
                 *v *= cfg.bias_gain;
-            }
+            });
         }
     };
     if mode == 1 {
@@ -198,9 +207,9 @@ pub fn apply_layer_ops(layer: &mut [f32], cfg: &LayerCfg, sigma: f32, layer_inde
             let mut den = layer.to_vec();
             soft_threshold(&mut den, t_dn);
             let blend = cfg.denoise;
-            for (v, d) in layer.iter_mut().zip(&den) {
+            crate::parx::each_mut_zip(&mut (layer)[..], &(den)[..], |v, d| {
                 *v = (1.0 - blend) * *v + blend * d;
-            }
+            });
         }
     }
     if cfg.thr > 0.0 {
@@ -209,9 +218,9 @@ pub fn apply_layer_ops(layer: &mut [f32], cfg: &LayerCfg, sigma: f32, layer_inde
             let mut th = layer.to_vec();
             soft_threshold(&mut th, t);
             let amt = cfg.amount;
-            for (v, d) in layer.iter_mut().zip(&th) {
+            crate::parx::each_mut_zip(&mut (layer)[..], &(th)[..], |v, d| {
                 *v = (1.0 - amt) * *v + amt * d;
-            }
+            });
         }
     }
     gain(layer);
@@ -259,12 +268,14 @@ pub fn dialog_view(
     view: LayerView,
 ) -> Vec<f32> {
     let (details, residual) = decompose(img3, w, h, 3, layers, base_sigma);
-    let noise: Vec<f32> = details.iter().map(|d| robust_sigma(d)).collect();
+    use rayon::prelude::*;
+    let noise: Vec<f32> = details.par_iter().map(|d| robust_sigma(d)).collect();
     let mut tuned = details;
-    for (i, layer) in tuned.iter_mut().enumerate() {
+    // The layers are independent of each other: each one is tuned on its own core.
+    tuned.par_iter_mut().enumerate().for_each(|(i, layer)| {
         let cfg = cfgs.get(i).copied().unwrap_or_default();
         apply_layer_ops(layer, &cfg, noise[i], i, mode);
-    }
+    });
     match view {
         LayerView::Residual => residual.into_iter().map(|v| v.clamp(0.0, 1.0)).collect(),
         LayerView::Detail(i) if i < tuned.len() => tuned[i].iter().map(|v| (0.5 + v * 4.0).clamp(0.0, 1.0)).collect(),
@@ -280,10 +291,10 @@ pub fn dialog_view(
 /// reconstructed without clamping, on the image's own channels.
 pub fn js_apply(img: &[f32], w: usize, h: usize, ch: usize, layers: usize, amount: f32) -> Vec<f32> {
     let (mut details, residual) = decompose(img, w, h, ch, layers, 1.0);
-    for d in details.iter_mut() {
-        for v in d.iter_mut() {
+    crate::parx::each_mut(&mut (details)[..], |d| {
+        crate::parx::each_mut(&mut (d)[..], |v| {
             *v *= amount;
-        }
-    }
+        });
+    });
     reconstruct(&details, &residual)
 }

@@ -568,15 +568,23 @@ fn apply_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
         }
         let c = setup(p.b, p.d, p.lp, p.sp, p.hp, p.stretch);
         let Some([red, green, blue]) = img.rgb_planes_mut() else { return Err(Error::param("image", "RGB planes are unavailable")) };
-        for index in 0..red.len() {
-            let (hue, saturation, lightness) = rgb_to_hsl_plan(red[index], green[index], blue[index]);
-            let saturation = saturation.max(0.0).min(1.0);
-            // `apply_linked_ght_to_fbuf_indep` special-cases zero saturation before GHTp.
-            let stretched_saturation = if saturation == 0.0 { 0.0 } else { transform(saturation, &c, &p) };
-            let (r, g, b) = hsl_to_rgb_plan(hue, stretched_saturation, lightness);
-            red[index] = r;
-            green[index] = g;
-            blue[index] = b;
+        {
+            // Every pixel is its own: the blocks run on every core with the same body.
+            use rayon::prelude::*;
+            red.par_chunks_mut(1 << 14).zip(green.par_chunks_mut(1 << 14)).zip(blue.par_chunks_mut(1 << 14)).for_each(
+                |((red, green), blue)| {
+                    for index in 0..red.len() {
+                        let (hue, saturation, lightness) = rgb_to_hsl_plan(red[index], green[index], blue[index]);
+                        let saturation = saturation.max(0.0).min(1.0);
+                        // `apply_linked_ght_to_fbuf_indep` special-cases zero saturation before GHTp.
+                        let stretched_saturation = if saturation == 0.0 { 0.0 } else { transform(saturation, &c, &p) };
+                        let (r, g, b) = hsl_to_rgb_plan(hue, stretched_saturation, lightness);
+                        red[index] = r;
+                        green[index] = g;
+                        blue[index] = b;
+                    }
+                },
+            );
         }
         return Ok(());
     }
@@ -589,9 +597,12 @@ fn apply_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
     if !lum {
         for (ch, plane) in img.planes_mut().enumerate() {
             let active = p.channels.get(ch);
-            for v in plane.iter_mut() {
-                let x = v.clamp(0.0, 1.0);
-                *v = if active { eval(x, &c, &p) } else { x };
+            {
+                use rayon::prelude::*;
+                plane.par_iter_mut().for_each(|v| {
+                    let x = v.clamp(0.0, 1.0);
+                    *v = if active { eval(x, &c, &p) } else { x };
+                });
             }
         }
         return Ok(());
@@ -613,44 +624,62 @@ fn apply_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
     };
     match p.clip {
         ClipMode::Clip => {
-            for i in 0..n {
-                let f = [r[i].clamp(0.0, 1.0), g[i].clamp(0.0, 1.0), b[i].clamp(0.0, 1.0)];
-                let s = stretch_factor(f);
-                let o = [(f[0] * s).clamp(0.0, 1.0), (f[1] * s).clamp(0.0, 1.0), (f[2] * s).clamp(0.0, 1.0)];
-                r[i] = if mask[0] { o[0] } else { f[0] };
-                g[i] = if mask[1] { o[1] } else { f[1] };
-                b[i] = if mask[2] { o[2] } else { f[2] };
+            {
+                // Every pixel is its own: the blocks run on every core with the same body.
+                use rayon::prelude::*;
+                r.par_chunks_mut(1 << 14).zip(g.par_chunks_mut(1 << 14)).zip(b.par_chunks_mut(1 << 14)).for_each(|((r, g), b)| {
+                    for i in 0..r.len() {
+                        let f = [r[i].clamp(0.0, 1.0), g[i].clamp(0.0, 1.0), b[i].clamp(0.0, 1.0)];
+                        let s = stretch_factor(f);
+                        let o = [(f[0] * s).clamp(0.0, 1.0), (f[1] * s).clamp(0.0, 1.0), (f[2] * s).clamp(0.0, 1.0)];
+                        r[i] = if mask[0] { o[0] } else { f[0] };
+                        g[i] = if mask[1] { o[1] } else { f[1] };
+                        b[i] = if mask[2] { o[2] } else { f[2] };
+                    }
+                });
             }
         }
         ClipMode::RgbBlend => {
-            for i in 0..n {
-                let f = [r[i].clamp(0.0, 1.0), g[i].clamp(0.0, 1.0), b[i].clamp(0.0, 1.0)];
-                let s = stretch_factor(f);
-                let sf = [f[0] * s, f[1] * s, f[2] * s];
-                let tf = [
-                    if mask[0] { eval(f[0], &c, &p) } else { 0.0 },
-                    if mask[1] { eval(f[1], &c, &p) } else { 0.0 },
-                    if mask[2] { eval(f[2], &c, &p) } else { 0.0 },
-                ];
-                let o = rgbblend(sf, tf, sf, mask, 1.0);
-                r[i] = if mask[0] { o[0] } else { f[0] };
-                g[i] = if mask[1] { o[1] } else { f[1] };
-                b[i] = if mask[2] { o[2] } else { f[2] };
+            {
+                // Every pixel is its own: the blocks run on every core with the same body.
+                use rayon::prelude::*;
+                r.par_chunks_mut(1 << 14).zip(g.par_chunks_mut(1 << 14)).zip(b.par_chunks_mut(1 << 14)).for_each(|((r, g), b)| {
+                    for i in 0..r.len() {
+                        let f = [r[i].clamp(0.0, 1.0), g[i].clamp(0.0, 1.0), b[i].clamp(0.0, 1.0)];
+                        let s = stretch_factor(f);
+                        let sf = [f[0] * s, f[1] * s, f[2] * s];
+                        let tf = [
+                            if mask[0] { eval(f[0], &c, &p) } else { 0.0 },
+                            if mask[1] { eval(f[1], &c, &p) } else { 0.0 },
+                            if mask[2] { eval(f[2], &c, &p) } else { 0.0 },
+                        ];
+                        let o = rgbblend(sf, tf, sf, mask, 1.0);
+                        r[i] = if mask[0] { o[0] } else { f[0] };
+                        g[i] = if mask[1] { o[1] } else { f[1] };
+                        b[i] = if mask[2] { o[2] } else { f[2] };
+                    }
+                });
             }
         }
         ClipMode::Rescale => {
-            for i in 0..n {
-                let f = [r[i].clamp(0.0, 1.0), g[i].clamp(0.0, 1.0), b[i].clamp(0.0, 1.0)];
-                let s = stretch_factor(f);
-                let mut o = [f[0] * s, f[1] * s, f[2] * s];
-                let mx = o[0].max(o[1]).max(o[2]);
-                if mx > 1.0 {
-                    let inv = 1.0 / mx;
-                    o = [o[0] * inv, o[1] * inv, o[2] * inv];
-                }
-                r[i] = if mask[0] { o[0] } else { f[0] };
-                g[i] = if mask[1] { o[1] } else { f[1] };
-                b[i] = if mask[2] { o[2] } else { f[2] };
+            {
+                // Every pixel is its own: the blocks run on every core with the same body.
+                use rayon::prelude::*;
+                r.par_chunks_mut(1 << 14).zip(g.par_chunks_mut(1 << 14)).zip(b.par_chunks_mut(1 << 14)).for_each(|((r, g), b)| {
+                    for i in 0..r.len() {
+                        let f = [r[i].clamp(0.0, 1.0), g[i].clamp(0.0, 1.0), b[i].clamp(0.0, 1.0)];
+                        let s = stretch_factor(f);
+                        let mut o = [f[0] * s, f[1] * s, f[2] * s];
+                        let mx = o[0].max(o[1]).max(o[2]);
+                        if mx > 1.0 {
+                            let inv = 1.0 / mx;
+                            o = [o[0] * inv, o[1] * inv, o[2] * inv];
+                        }
+                        r[i] = if mask[0] { o[0] } else { f[0] };
+                        g[i] = if mask[1] { o[1] } else { f[1] };
+                        b[i] = if mask[2] { o[2] } else { f[2] };
+                    }
+                });
             }
         }
         ClipMode::RescaleGlobal => {
@@ -661,12 +690,18 @@ fn apply_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
                 gmax = gmax.max((f[0] * s).max(f[1] * s).max(f[2] * s));
             }
             // Second pass: `sf = f * stretch_factor; sf /= globalmax` (two roundings).
-            for i in 0..n {
-                let f = [r[i].max(0.0), g[i].max(0.0), b[i].max(0.0)];
-                let s = stretch_factor(f);
-                r[i] = if mask[0] { (f[0] * s) / gmax } else { f[0] };
-                g[i] = if mask[1] { (f[1] * s) / gmax } else { f[1] };
-                b[i] = if mask[2] { (f[2] * s) / gmax } else { f[2] };
+            {
+                // Every pixel is its own: the blocks run on every core with the same body.
+                use rayon::prelude::*;
+                r.par_chunks_mut(1 << 14).zip(g.par_chunks_mut(1 << 14)).zip(b.par_chunks_mut(1 << 14)).for_each(|((r, g), b)| {
+                    for i in 0..r.len() {
+                        let f = [r[i].max(0.0), g[i].max(0.0), b[i].max(0.0)];
+                        let s = stretch_factor(f);
+                        r[i] = if mask[0] { (f[0] * s) / gmax } else { f[0] };
+                        g[i] = if mask[1] { (f[1] * s) / gmax } else { f[1] };
+                        b[i] = if mask[2] { (f[2] * s) / gmax } else { f[2] };
+                    }
+                });
             }
         }
     }
@@ -710,18 +745,27 @@ fn apply_u16_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
             return Err(Error::param("channels", "saturation stretch requires that all channels must be selected"));
         }
         let Some([red, green, blue]) = img.rgb_planes_mut() else { return Err(Error::param("image", "RGB planes are unavailable")) };
-        for index in 0..red.len() {
-            let rgb = [word_of(red[index]), word_of(green[index]), word_of(blue[index])];
-            let rgb = rgb.map(|word| f32::from(word) / 65535.0);
-            let (hue, saturation, lightness) = rgb_to_hsl_plan(rgb[0], rgb[1], rgb[2]);
-            let hue = roundf_to_word(hue * 65535.0);
-            let saturation = roundf_to_word(saturation * 65535.0);
-            let lightness = roundf_to_word(lightness * 65535.0);
-            let saturation = lut[usize::from(saturation)];
-            let (r, g, b) = hsl_to_rgb_plan(f32::from(hue) / 65535.0, f32::from(saturation) / 65535.0, f32::from(lightness) / 65535.0);
-            red[index] = out(roundf_to_word(65535.0 * r));
-            green[index] = out(roundf_to_word(65535.0 * g));
-            blue[index] = out(roundf_to_word(65535.0 * b));
+        {
+            // Every pixel is its own: the blocks run on every core with the same body.
+            use rayon::prelude::*;
+            red.par_chunks_mut(1 << 14).zip(green.par_chunks_mut(1 << 14)).zip(blue.par_chunks_mut(1 << 14)).for_each(
+                |((red, green), blue)| {
+                    for index in 0..red.len() {
+                        let rgb = [word_of(red[index]), word_of(green[index]), word_of(blue[index])];
+                        let rgb = rgb.map(|word| f32::from(word) / 65535.0);
+                        let (hue, saturation, lightness) = rgb_to_hsl_plan(rgb[0], rgb[1], rgb[2]);
+                        let hue = roundf_to_word(hue * 65535.0);
+                        let saturation = roundf_to_word(saturation * 65535.0);
+                        let lightness = roundf_to_word(lightness * 65535.0);
+                        let saturation = lut[usize::from(saturation)];
+                        let (r, g, b) =
+                            hsl_to_rgb_plan(f32::from(hue) / 65535.0, f32::from(saturation) / 65535.0, f32::from(lightness) / 65535.0);
+                        red[index] = out(roundf_to_word(65535.0 * r));
+                        green[index] = out(roundf_to_word(65535.0 * g));
+                        blue[index] = out(roundf_to_word(65535.0 * b));
+                    }
+                },
+            );
         }
         return Ok(());
     }
@@ -729,8 +773,11 @@ fn apply_u16_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
     if !lum {
         for (ch, plane) in img.planes_mut().enumerate() {
             if p.channels.get(ch) {
-                for v in plane.iter_mut() {
-                    *v = out(lut[usize::from(word_of(*v))]);
+                {
+                    use rayon::prelude::*;
+                    plane.par_iter_mut().for_each(|v| {
+                        *v = out(lut[usize::from(word_of(*v))]);
+                    });
                 }
             }
         }
@@ -772,37 +819,43 @@ fn apply_u16_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
         }
         return Ok(());
     }
-    for i in 0..n {
-        let wv = words(i, r, g, b);
-        let mut f = [f32::from(wv[0]) * invnorm, f32::from(wv[1]) * invnorm, f32::from(wv[2]) * invnorm];
-        if clip == ClipMode::RgbBlend {
-            f = [f[0].clamp(0.0, 1.0), f[1].clamp(0.0, 1.0), f[2].clamp(0.0, 1.0)];
-        }
-        let fbar = roundf_to_word(65535.0 * (mf[0] * w[0] * f[0] + mf[1] * w[1] * f[1] + mf[2] * w[2] * f[2]));
-        let sfbar = lut[usize::from(fbar)];
-        let s = if fbar == 0 { 0.0 } else { f32::from(sfbar) / f32::from(fbar) };
-        let mut sf = [f[0] * s, f[1] * s, f[2] * s];
-        let o: [u16; 3] = match clip {
-            ClipMode::Clip => std::array::from_fn(|ch| if mask[ch] { roundf_to_word(65535.0 * sf[ch]) } else { wv[ch] }),
-            ClipMode::RgbBlend => {
-                let tf: [f32; 3] = std::array::from_fn(|ch| {
-                    if mask[ch] { invnorm * f32::from(lut[usize::from(roundf_to_word(65535.0 * f[ch]))]) } else { 0.0 }
-                });
-                let blended = rgbblend(sf, tf, sf, mask, 1.0);
-                std::array::from_fn(|ch| roundf_to_word(65535.0 * if mask[ch] { blended[ch] } else { f[ch] }))
-            }
-            _ => {
-                let mx = sf[0].max(sf[1]).max(sf[2]);
-                let inv = 1.0 / mx;
-                if mx > 1.0 {
-                    sf = [sf[0] * inv, sf[1] * inv, sf[2] * inv];
+    {
+        // Every pixel is its own: the blocks run on every core with the same body.
+        use rayon::prelude::*;
+        r.par_chunks_mut(1 << 14).zip(g.par_chunks_mut(1 << 14)).zip(b.par_chunks_mut(1 << 14)).for_each(|((r, g), b)| {
+            for i in 0..r.len() {
+                let wv = words(i, r, g, b);
+                let mut f = [f32::from(wv[0]) * invnorm, f32::from(wv[1]) * invnorm, f32::from(wv[2]) * invnorm];
+                if clip == ClipMode::RgbBlend {
+                    f = [f[0].clamp(0.0, 1.0), f[1].clamp(0.0, 1.0), f[2].clamp(0.0, 1.0)];
                 }
-                std::array::from_fn(|ch| if mask[ch] { roundf_to_word(65535.0 * sf[ch]) } else { wv[ch] })
+                let fbar = roundf_to_word(65535.0 * (mf[0] * w[0] * f[0] + mf[1] * w[1] * f[1] + mf[2] * w[2] * f[2]));
+                let sfbar = lut[usize::from(fbar)];
+                let s = if fbar == 0 { 0.0 } else { f32::from(sfbar) / f32::from(fbar) };
+                let mut sf = [f[0] * s, f[1] * s, f[2] * s];
+                let o: [u16; 3] = match clip {
+                    ClipMode::Clip => std::array::from_fn(|ch| if mask[ch] { roundf_to_word(65535.0 * sf[ch]) } else { wv[ch] }),
+                    ClipMode::RgbBlend => {
+                        let tf: [f32; 3] = std::array::from_fn(|ch| {
+                            if mask[ch] { invnorm * f32::from(lut[usize::from(roundf_to_word(65535.0 * f[ch]))]) } else { 0.0 }
+                        });
+                        let blended = rgbblend(sf, tf, sf, mask, 1.0);
+                        std::array::from_fn(|ch| roundf_to_word(65535.0 * if mask[ch] { blended[ch] } else { f[ch] }))
+                    }
+                    _ => {
+                        let mx = sf[0].max(sf[1]).max(sf[2]);
+                        let inv = 1.0 / mx;
+                        if mx > 1.0 {
+                            sf = [sf[0] * inv, sf[1] * inv, sf[2] * inv];
+                        }
+                        std::array::from_fn(|ch| if mask[ch] { roundf_to_word(65535.0 * sf[ch]) } else { wv[ch] })
+                    }
+                };
+                r[i] = out(o[0]);
+                g[i] = out(o[1]);
+                b[i] = out(o[2]);
             }
-        };
-        r[i] = out(o[0]);
-        g[i] = out(o[1]);
-        b[i] = out(o[2]);
+        });
     }
     Ok(())
 }

@@ -314,7 +314,7 @@ pub fn cone_search(entries: &[Entry], ra: f64, dec: f64, radius_deg: f64) -> Vec
         .map(|e| (separation(ra, dec, e.ra, e.dec), e.clone()))
         .filter(|(d, _)| *d <= radius_deg)
         .collect();
-    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    crate::parx::sort_stable(&mut out[..], |a, b| a.0.total_cmp(&b.0));
     out
 }
 

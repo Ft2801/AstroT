@@ -107,6 +107,21 @@ pub struct Headless {
     events: Vec<egui::Event>,
     last_primitives: Vec<ClippedPrimitive>,
     last_ppp: f32,
+    /// Every text the last frame painted (labels, buttons, menus, tooltips), in paint order.
+    last_texts: Vec<String>,
+}
+
+/// The texts of `shape` and of the shapes it groups.
+fn shape_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+    match shape {
+        egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+        egui::Shape::Vec(v) => {
+            for s in v {
+                shape_texts(s, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 impl std::fmt::Debug for Headless {
@@ -131,7 +146,13 @@ impl Headless {
             events: Vec::new(),
             last_primitives: Vec::new(),
             last_ppp: pixels_per_point,
+            last_texts: Vec::new(),
         }
+    }
+
+    /// The texts the last frame painted.
+    pub fn texts(&self) -> &[String] {
+        &self.last_texts
     }
 
     /// Queue input events for the next frame.
@@ -168,6 +189,10 @@ impl Headless {
             }
         }
         self.last_ppp = out.pixels_per_point;
+        self.last_texts.clear();
+        for clipped in &out.shapes {
+            shape_texts(&clipped.shape, &mut self.last_texts);
+        }
         self.last_primitives = self.ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
         for id in std::mem::take(&mut out.textures_delta.free) {
             self.textures.remove(&id);
@@ -178,7 +203,7 @@ impl Headless {
         let egui::ImageData::Color(img) = &delta.image;
         let [w, h] = img.size;
         let nearest = delta.options.magnification == TextureFilter::Nearest;
-        let px: Vec<[f32; 4]> = img.pixels.iter().map(|c| to_f(*c)).collect();
+        let px: Vec<[f32; 4]> = crate::parx::map_collect(&img.pixels[..], |c| to_f(*c));
         match delta.pos {
             None => {
                 self.textures.insert(id, Tex { w, h, px, nearest });
@@ -1106,11 +1131,11 @@ fn sample(t: &Tex, u: f32, v: f32) -> [f32; 4] {
     let p01 = t.px[yb * t.w + xa];
     let p11 = t.px[yb * t.w + xb];
     let mut out = [0.0f32; 4];
-    for k in 0..4 {
+    crate::parx::each_mut_enum(&mut out[..4], |k, out_at| {
         let top = p00[k] + (p10[k] - p00[k]) * ax;
         let bot = p01[k] + (p11[k] - p01[k]) * ax;
-        out[k] = top + (bot - top) * ay;
-    }
+        (*out_at) = top + (bot - top) * ay;
+    });
     out
 }
 
@@ -1125,7 +1150,7 @@ fn is_top_left(a: (f32, f32), b: (f32, f32)) -> bool {
 }
 
 fn raster_triangle(fb: &mut [[f32; 4]], w: usize, clip: (usize, usize, usize, usize), v: [&egui::epaint::Vertex; 3], ppp: f32, tex: &Tex) {
-    let p: Vec<(f32, f32)> = v.iter().map(|x| (x.pos.x * ppp, x.pos.y * ppp)).collect();
+    let p: Vec<(f32, f32)> = crate::parx::map_collect(&v[..], |x| (x.pos.x * ppp, x.pos.y * ppp));
     let (mut p0, mut p1, mut p2) = (p[0], p[1], p[2]);
     let (mut v0, mut v1, mut v2) = (v[0], v[1], v[2]);
     let mut area = edge(p0, p1, p2);
@@ -1167,14 +1192,14 @@ fn raster_triangle(fb: &mut [[f32; 4]], w: usize, clip: (usize, usize, usize, us
             let vv = b0 * v0.uv.y + b1 * v1.uv.y + b2 * v2.uv.y;
             let t = sample(tex, u, vv);
             let mut src = [0.0f32; 4];
-            for k in 0..4 {
-                src[k] = (b0 * c0[k] + b1 * c1[k] + b2 * c2[k]) * t[k];
-            }
+            crate::parx::each_mut_enum(&mut src[..4], |k, src_at| {
+                (*src_at) = (b0 * c0[k] + b1 * c1[k] + b2 * c2[k]) * t[k];
+            });
             let d = &mut fb[y * w + x];
             let ia = 1.0 - src[3];
-            for k in 0..4 {
-                d[k] = src[k] + d[k] * ia;
-            }
+            crate::parx::each_mut_enum(&mut d[..4], |k, d_at| {
+                (*d_at) = src[k] + (*d_at) * ia;
+            });
         }
     }
 }

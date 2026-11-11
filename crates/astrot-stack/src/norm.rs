@@ -103,9 +103,9 @@ pub fn compute_normalization(
         }
     }
     // compute_factors_from_estimators
-    let offset0: Vec<f64> = (0..layers).map(|l| c.offset[l][ref_idx]).collect();
-    let mul0: Vec<f64> = (0..layers).map(|l| c.mul[l][ref_idx]).collect();
-    let scale0: Vec<f64> = (0..layers).map(|l| c.scale[l][ref_idx]).collect();
+    let offset0: Vec<f64> = crate::parx::collect_range(layers, |l| c.offset[l][ref_idx]);
+    let mul0: Vec<f64> = crate::parx::collect_range(layers, |l| c.mul[l][ref_idx]);
+    let scale0: Vec<f64> = crate::parx::collect_range(layers, |l| c.scale[l][ref_idx]);
     let reg = reglayer.unwrap_or(1);
     for layer in 0..layers {
         let reflayer = if equalize_rgb { reg.min(layers - 1) } else { layer };

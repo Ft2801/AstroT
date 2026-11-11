@@ -71,14 +71,14 @@ pub fn lmmse_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArra
     let qi = |k: usize, i: isize| k * plane + u(i);
 
     let mut gamtab = Lut::new(vec![0.0f32; 65536]);
-    for (i, g) in gamtab.data.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (gamtab.data)[..], |i, g| {
         let x = i as f32 / 65535.0;
         *g = if apply_gamma {
             if x <= 0.001_867 { x * 17.0 } else { 1.044_445 * xexpf(xlogf(x) / 2.4) - 0.044_445 }
         } else {
             i as f32 / 65535.0
         };
-    }
+    });
 
     for rrr in BA..rr1 - BA {
         let row = rrr - BA;
@@ -153,17 +153,17 @@ pub fn lmmse_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArra
             let a = |k: usize, d: isize| q[qi(k, p + d)];
             let est = |filtered: usize, diff: usize, s: isize| -> (f32, f32) {
                 let mut pv = [0.0f32; 9];
-                for (k, v) in pv.iter_mut().enumerate() {
+                crate::parx::each_mut_enum(&mut (pv)[..], |k, v| {
                     *v = a(filtered, (k as isize - 4) * s);
-                }
+                });
                 let mu = (pv[0] + pv[1] + pv[2] + pv[3] + pv[4] + pv[5] + pv[6] + pv[7] + pv[8]) / 9.0;
                 let mut vx = 1e-7;
                 for v in pv {
                     vx += sqr(v - mu);
                 }
-                for (k, v) in pv.iter_mut().enumerate() {
+                crate::parx::each_mut_enum(&mut (pv)[..], |k, v| {
                     *v -= a(diff, (k as isize - 4) * s);
-                }
+                });
                 let mut vn = 1e-7;
                 for v in pv {
                     vn += sqr(v);
@@ -280,14 +280,14 @@ pub fn lmmse_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArra
     }
 
     // Inverse gamma (no clipping: the end segments are extrapolated).
-    for (i, g) in gamtab.data.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (gamtab.data)[..], |i, g| {
         let x = i as f32 / 65535.0;
         *g = if apply_gamma {
             65535.0 * (if x <= 0.031_746 { x / 17.0 } else { xexpf(xlogf((x + 0.044_445) / 1.044_445) * 2.4) })
         } else {
             i as f32
         };
-    }
+    });
     if apply_gamma {
         // `gamtab.setClip(0)`
         gamtab.clip_below = false;

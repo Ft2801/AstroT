@@ -80,9 +80,9 @@ fn gaussian_blur(src: &[f32], w: usize, h: usize, sigma: f64) -> Vec<f32> {
         *kv = (-(d * d) / (2.0 * sigma * sigma)).exp();
         sum += *kv;
     }
-    for kv in kernel.iter_mut() {
+    crate::parx::each_mut(&mut (kernel)[..], |kv| {
         *kv /= sum;
-    }
+    });
     let reflect = |v: isize, n: isize| -> usize {
         if n == 1 {
             return 0;
@@ -94,27 +94,33 @@ fn gaussian_blur(src: &[f32], w: usize, h: usize, sigma: f64) -> Vec<f32> {
         v as usize
     };
     let mut tmp = vec![0.0f32; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (tmp)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let mut acc = 0.0f64;
             for (i, kv) in kernel.iter().enumerate() {
                 let sx = reflect(x as isize + i as isize - r as isize, w as isize);
                 acc += src[y * w + sx] as f64 * kv;
             }
-            tmp[y * w + x] = acc as f32;
+            row_out[x] = acc as f32;
         }
-    }
+    });
     let mut out = vec![0.0f32; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let mut acc = 0.0f64;
             for (i, kv) in kernel.iter().enumerate() {
                 let sy = reflect(y as isize + i as isize - r as isize, h as isize);
                 acc += tmp[sy * w + x] as f64 * kv;
             }
-            out[y * w + x] = acc as f32;
+            row_out[x] = acc as f32;
         }
-    }
+    });
     out
 }
 
@@ -122,7 +128,7 @@ fn gaussian_blur(src: &[f32], w: usize, h: usize, sigma: f64) -> Vec<f32> {
 /// `cv::sort` plus the `r1D.cols / 2` index of TStar.
 fn sorted_median(values: &[f32]) -> f32 {
     let mut v = values.to_vec();
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut v[..], |a, b| crate::parx::cmp_nan_last(a, b));
     v[v.len() / 2]
 }
 
@@ -133,19 +139,22 @@ fn ellipse_kernel(ksize: usize) -> Vec<bool> {
     let r = ksize / 2;
     let inv_r2 = if r > 0 { 1.0 / (r as f64 * r as f64) } else { 0.0 };
     let mut kernel = vec![false; ksize * ksize];
-    for y in 0..ksize {
+    crate::parx::chunks_mut_enum(&mut (kernel)[..], ksize, |y, row_out| {
+        if y >= ksize {
+            return;
+        }
         let dy = y as isize - r as isize;
         if dy.unsigned_abs() > r {
-            continue;
+            return;
         }
         let dy2 = (dy * dy) as f64;
         let dx = ((r as f64) * (((r * r) as f64 - dy2) * inv_r2).sqrt()).round_ties_even() as usize;
         let x0 = r.saturating_sub(dx);
         let x1 = (r + dx).min(ksize - 1);
         for x in x0..=x1 {
-            kernel[y * ksize + x] = true;
+            row_out[x] = true;
         }
-    }
+    });
     kernel
 }
 
@@ -155,7 +164,10 @@ fn erode_ellipse(mask: &[u8], w: usize, h: usize, ksize: usize) -> Vec<u8> {
     let r = ksize / 2;
     let kernel = ellipse_kernel(ksize);
     let mut out = vec![0u8; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let mut v = 255u8;
             for ky in 0..ksize {
@@ -172,9 +184,9 @@ fn erode_ellipse(mask: &[u8], w: usize, h: usize, ksize: usize) -> Vec<u8> {
                     v = v.min(mask[sy as usize * w + sx as usize]);
                 }
             }
-            out[y * w + x] = v;
+            row_out[x] = v;
         }
-    }
+    });
     out
 }
 
@@ -219,9 +231,9 @@ fn least_squares(a: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>> {
         if vnorm < 1e-14 {
             continue;
         }
-        for x in v.iter_mut() {
+        crate::parx::each_mut(&mut (v)[..], |x| {
             *x /= vnorm;
-        }
+        });
         // Apply the reflector to every remaining column and to the right-hand side.
         for col in k..cols {
             let dot: f64 = (k..rows).map(|i| v[i] * m[i][col]).sum();
@@ -256,7 +268,7 @@ fn fit_polynomial_background(src: &[f32], mask: &[u8], w: usize, h: usize) -> Re
     let sw = ((w as f64 * scale).round_ties_even() as usize).max(1);
     let sh = ((h as f64 * scale).round_ties_even() as usize).max(1);
     let small_src = if sw == w && sh == h { src.to_vec() } else { resize_interleaved(src, w, h, 1, sw, sh, CvInterp::Area, CvDepth::F32) };
-    let mask_f: Vec<f32> = mask.iter().map(|&m| m as f32).collect();
+    let mask_f: Vec<f32> = crate::parx::map_collect(mask, |&m| m as f32);
     let small_mask =
         if sw == w && sh == h { mask_f.clone() } else { resize_interleaved(&mask_f, w, h, 1, sw, sh, CvInterp::Nearest, CvDepth::F32) };
 
@@ -307,7 +319,10 @@ fn fit_polynomial_background(src: &[f32], mask: &[u8], w: usize, h: usize) -> Re
     let full_x = 2.0f32 / (w as f32 - 1.0).max(1.0);
     let full_y = 2.0f32 / (h as f32 - 1.0).max(1.0);
     let mut out = vec![0.0f32; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         let py = y as f32 * full_y - 1.0;
         let py2 = py * py;
         for x in 0..w {
@@ -319,9 +334,9 @@ fn fit_polynomial_background(src: &[f32], mask: &[u8], w: usize, h: usize) -> Re
                 + coeffs[3] * px2 as f64
                 + coeffs[4] * py2 as f64
                 + coeffs[5] * (px * py) as f64;
-            out[y * w + x] = val as f32;
+            row_out[x] = val as f32;
         }
-    }
+    });
     Ok(out)
 }
 
@@ -359,28 +374,28 @@ pub fn compute_gradient_map_with(target: &Image, reference: Option<&Image>, sigm
                 let ref_chan = channel(r, rc);
                 let blurred = gaussian_blur(&ref_chan, w, h, sigma.max(0.1));
                 let median = sorted_median(&blurred);
-                let dev: Vec<f32> = blurred.iter().map(|v| (v - median).abs()).collect();
+                let dev: Vec<f32> = crate::parx::map_collect(&blurred[..], |v| (v - median).abs());
                 let mad = sorted_median(&dev);
                 let sigma = mad * 1.4826;
                 let thresh = median + sigma;
                 // THRESH_BINARY_INV: 255 where the blurred reference is at or below the
                 // threshold (sky), 0 elsewhere.
-                let sky: Vec<u8> = blurred.iter().map(|&v| if v > thresh { 0 } else { 255 }).collect();
+                let sky: Vec<u8> = crate::parx::map_collect(&blurred[..], |&v| if v > thresh { 0 } else { 255 });
                 let sky = erode_ellipse(&sky, w, h, 15);
                 let mut g = fit_polynomial_background(&tgt, &sky, w, h)?;
                 let sky_mean = masked_mean(&g, Some(&sky));
-                for v in g.iter_mut() {
+                crate::parx::each_mut(&mut (g)[..], |v| {
                     *v -= sky_mean;
-                }
+                });
                 g
             }
             None => {
                 let ones = vec![255u8; w * h];
                 let mut g = fit_polynomial_background(&tgt, &ones, w, h)?;
                 let mean = masked_mean(&g, None);
-                for v in g.iter_mut() {
+                crate::parx::each_mut(&mut (g)[..], |v| {
                     *v -= mean;
-                }
+                });
                 g
             }
         };
@@ -433,7 +448,7 @@ pub fn align_reference_to_target(
     }
     let (step_x, step_y) = (tw as f64 / w as f64, th as f64 / h as f64);
     let (rw, rh, rc) = (reference.width(), reference.height(), reference.channels());
-    let planes: Vec<Vec<f32>> = (0..rc).map(|c| channel(reference, c)).collect();
+    let planes: Vec<Vec<f32>> = crate::parx::collect_range(rc, |c| channel(reference, c));
     let mut data = vec![0.0f32; w * h * rc];
     for y in 0..h {
         let ty = y as f64 * step_y;
@@ -485,7 +500,7 @@ pub fn align_reference_to_target(
 /// crops nothing, and the preview of a padded cutout passes 2.0.
 pub fn reference_align(reference: &Image, flip_h: bool, flip_v: bool, rotate_deg: f64, padding: f64) -> Result<Image> {
     let (w, h, c) = (reference.width(), reference.height(), reference.channels());
-    let planes: Vec<Vec<f32>> = (0..c).map(|ch| channel(reference, ch)).collect();
+    let planes: Vec<Vec<f32>> = crate::parx::collect_range(c, |ch| channel(reference, ch));
     let mut flipped = vec![0.0f32; w * h * c];
     for (ch, plane) in planes.iter().enumerate() {
         for y in 0..h {

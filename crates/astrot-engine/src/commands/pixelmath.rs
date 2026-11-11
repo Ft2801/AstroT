@@ -435,7 +435,7 @@ fn exec_pm(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let stats_vars: Vec<(String, &Image)> = var_names.iter().cloned().zip(operands.iter().map(|o| &o.image)).collect();
     let exprs: Vec<String> =
         (0..channels).map(|c| image_functions(&renamed, c, e.image.as_ref(), &stats_vars, threads)).collect::<Result<_>>()?;
-    let used: Vec<bool> = var_names.iter().map(|n| exprs.iter().any(|x| x.contains(n.as_str()))).collect();
+    let used: Vec<bool> = crate::parx::map_collect(&var_names[..], |n| exprs.iter().any(|x| x.contains(n.as_str())));
     let mut lookup: Vec<&str> = var_names.iter().map(String::as_str).collect();
     if has_gfit {
         lookup.push(T_CURRENT);

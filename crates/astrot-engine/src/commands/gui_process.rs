@@ -116,15 +116,15 @@ pub(crate) fn remove_pedestal_impl(e: &mut Engine, pct: f64) -> Result<Outcome> 
     for c in 0..img.channels() {
         let plane = img.plane_mut(c).ok_or_else(|| Error::Internal { op: "pedestal".into(), message: format!("channel {c} missing") })?;
         let mut sorted: Vec<f32> = plane.to_vec();
-        sorted.sort_by(f32::total_cmp);
+        crate::parx::sort_total(&mut sorted[..]);
         let idx = ((sorted.len() - 1) as f64 * (pct / 100.0)).round().clamp(0.0, (sorted.len() - 1) as f64) as usize;
         let level = sorted[idx];
-        for v in plane.iter_mut() {
+        crate::parx::each_mut(&mut (plane)[..], |v| {
             *v = (*v - level).max(0.0);
-        }
+        });
         removed.push(level);
     }
-    let txt: Vec<String> = removed.iter().map(|v| format!("{v:.5}")).collect();
+    let txt: Vec<String> = crate::parx::map_collect(&removed[..], |v| format!("{v:.5}"));
     Ok(Outcome::msg(format!("pedestal removed per channel (percentile {pct:.2}%): {}", txt.join(", "))))
 }
 
@@ -262,7 +262,7 @@ fn exec_perfectpalette(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let plane = img
             .plane(channel.min(img.channels() - 1))
             .ok_or_else(|| Error::Internal { op: "perfectpalette".into(), message: format!("channel {channel} missing") })?;
-        let mut v: Vec<f32> = plane.iter().map(|&x| x * factor as f32).collect();
+        let mut v: Vec<f32> = crate::parx::map_collect(plane, |&x| x * factor as f32);
         if pp.stretch {
             astrot_color::palette::statistical_stretch(&mut v, target_pix);
         }
@@ -298,7 +298,7 @@ fn exec_perfectpalette(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let d = (img.width(), img.height());
         let n = img.pixel_count();
         let lum: Vec<f32> = match img.channels() {
-            3 => (0..n).map(|i| 0.2126 * img.data()[i] + 0.7152 * img.data()[n + i] + 0.0722 * img.data()[2 * n + i]).collect(),
+            3 => crate::parx::collect_range(n, |i| 0.2126 * img.data()[i] + 0.7152 * img.data()[n + i] + 0.0722 * img.data()[2 * n + i]),
             _ => img.data().to_vec(),
         };
         let (mut ha_v, mut o_v, mut s_v) = (lum.clone(), lum.clone(), lum.clone());
@@ -373,7 +373,7 @@ fn exec_narrowbandnorm(e: &mut Engine, p: &Value) -> Result<Outcome> {
     for c in 0..nch {
         let mut sorted: Vec<f32> =
             img.plane(c).ok_or_else(|| Error::Internal { op: "narrowbandnorm".into(), message: format!("channel {c} missing") })?.to_vec();
-        sorted.sort_by(f32::total_cmp);
+        crate::parx::sort_total(&mut sorted[..]);
         medians.push(sorted[sorted.len() / 2]);
     }
     let target = medians.iter().copied().fold(0.0f32, f32::max).max(1e-6);
@@ -382,9 +382,9 @@ fn exec_narrowbandnorm(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let factor = target / m.max(1e-6);
         let plane =
             img.plane_mut(c).ok_or_else(|| Error::Internal { op: "narrowbandnorm".into(), message: format!("channel {c} missing") })?;
-        for v in plane.iter_mut() {
+        crate::parx::each_mut(&mut (plane)[..], |v| {
             *v *= 1.0 + (factor - 1.0) * strength;
-        }
+        });
     }
     Ok(Outcome::msg(format!("narrowbandnorm: strength={:.3}, channel medians normalized to {:.4}", strength, target)))
 }

@@ -186,6 +186,10 @@ pub struct Document {
     pub history: Vec<String>,
     /// Bumped on every pixel change (texture cache key).
     pub revision: u64,
+    /// The revision the file on disk holds (TStar `ImageViewer::isModified` is false there): set
+    /// when the image is opened or saved, and carried along by the changes that only touch the
+    /// display (a preview table).
+    pub clean_revision: u64,
     /// JS `view.setPreviewLUT`: per-window 256-entry display LUT applied after the
     /// display stretch (TStar `ImageViewer::setPreviewLUT`). Display-only: never
     /// undoable, never written to files, cleared by `clearPreviewLUT` or an image reload.
@@ -280,6 +284,7 @@ impl Session {
             redo: Vec::new(),
             history: Vec::new(),
             revision: 1,
+            clean_revision: 1,
             preview_lut: None,
         });
         id
@@ -458,7 +463,11 @@ impl Session {
     pub fn set_preview_lut(&mut self, doc: u64, lut: Option<[[u8; 256]; 3]>) -> Result<()> {
         let d = self.doc_mut(doc)?;
         d.preview_lut = lut;
+        let clean = d.revision == d.clean_revision;
         d.revision = d.revision.wrapping_add(1);
+        if clean {
+            d.clean_revision = d.revision;
+        }
         Ok(())
     }
 
@@ -546,6 +555,12 @@ impl Session {
         Ok((d, out))
     }
 
+    /// Whether a command line runs on the image `doc`: the commands that need one, and Pixel Math
+    /// when an image is active (it also runs on files alone, as in Siril, when none is).
+    fn works_on_image(&self, canon: &str, doc: Option<u64>) -> bool {
+        self.engine.find(canon).is_some_and(|s| s.needs_image) || (doc.is_some() && canon == "pm")
+    }
+
     /// The first half of [`Session::exec_line`] for a worker thread: `load` and the saves work on
     /// the documents here, every other command is prepared for [`LineWork::run`].
     pub fn begin_line(&mut self, doc: Option<u64>, line: &str) -> Result<LineStart> {
@@ -560,11 +575,8 @@ impl Session {
             }
             return Ok(LineStart::Done(d, out));
         }
-        let apply = if self.engine.find(&canon).map(|s| s.needs_image).unwrap_or(false) {
-            Some(self.prepare_apply(doc.ok_or(Error::NoImage)?, &canon, &params)?)
-        } else {
-            None
-        };
+        let apply =
+            if self.works_on_image(&canon, doc) { Some(self.prepare_apply(doc.ok_or(Error::NoImage)?, &canon, &params)?) } else { None };
         Ok(LineStart::Work(LineWork { doc, canon, params, apply, note }))
     }
 
@@ -600,8 +612,7 @@ impl Session {
                 Ok((doc, r?))
             }
             _ => {
-                let needs = self.engine.find(&canon).map(|s| s.needs_image).unwrap_or(false);
-                if needs {
+                if self.works_on_image(&canon, doc) {
                     let d = doc.ok_or(Error::NoImage)?;
                     Ok((doc, self.apply(d, &canon, &params)?))
                 } else {
@@ -704,9 +715,16 @@ impl Session {
         if let Ok(d) = self.doc_mut(doc) {
             d.path = Some(full.clone());
             d.title = title_of(&full);
+            d.clean_revision = d.revision;
         }
         self.log(LogLevel::Success, format!("Saved {}", full.display()));
         Ok(())
+    }
+
+    /// TStar `ImageViewer::isModified`: the pixels differ from the file they came from (or the
+    /// image of a tool was changed and never saved).
+    pub fn is_modified(&self, doc: u64) -> bool {
+        self.doc(doc).is_some_and(|d| d.revision != d.clean_revision)
     }
 
     pub fn close(&mut self, doc: u64) {

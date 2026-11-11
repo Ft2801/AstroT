@@ -46,8 +46,8 @@ pub const DEFAULT_POINTS: [(f64, f64); 7] =
 /// abscissae are nudged forward, as the tool does before handing the points to scipy.
 pub fn pchip_lut(points: &[(f64, f64)], n: usize) -> Vec<f32> {
     let n = n.max(2);
-    let mut xs: Vec<f64> = points.iter().map(|p| p.0).collect();
-    let ys: Vec<f64> = points.iter().map(|p| p.1).collect();
+    let mut xs: Vec<f64> = crate::parx::map_collect(points, |p| p.0);
+    let ys: Vec<f64> = crate::parx::map_collect(points, |p| p.1);
     if xs.len() < 2 {
         // A single point is a constant curve (scipy refuses it; the tool would raise).
         let v = ys.first().copied().unwrap_or(1.0);
@@ -59,7 +59,7 @@ pub fn pchip_lut(points: &[(f64, f64)], n: usize) -> Vec<f32> {
         }
     }
     let h: Vec<f64> = xs.windows(2).map(|w| w[1] - w[0]).collect();
-    let delta: Vec<f64> = (0..h.len()).map(|k| (ys[k + 1] - ys[k]) / h[k]).collect();
+    let delta: Vec<f64> = crate::parx::collect_range(h.len(), |k| (ys[k + 1] - ys[k]) / h[k]);
     let m = xs.len();
     let mut d = vec![0.0f64; m];
     // Interior nodes: weighted harmonic mean, zero where the secants do not agree in sign.
@@ -239,12 +239,12 @@ pub fn chrominance_nr(planes: &mut [&mut [f32]], w: usize, h: usize, sigma: f32)
     let mut y = vec![0.0f32; n];
     let mut cb = vec![0.0f32; n];
     let mut cr = vec![0.0f32; n];
-    for i in 0..n {
+    crate::parx::each_mut_enum3(&mut y[..n], &mut cb[..n], &mut cr[..n], |i, y_at, cb_at, cr_at| {
         let (r, g, b) = (planes[0][i], planes[1][i], planes[2][i]);
-        y[i] = 0.299 * r + 0.587 * g + 0.114 * b;
-        cb[i] = -0.168_75 * r - 0.331_26 * g + 0.5 * b + 0.5;
-        cr[i] = 0.5 * r - 0.418_69 * g - 0.081_31 * b + 0.5;
-    }
+        (*y_at) = 0.299 * r + 0.587 * g + 0.114 * b;
+        (*cb_at) = -0.168_75 * r - 0.331_26 * g + 0.5 * b + 0.5;
+        (*cr_at) = 0.5 * r - 0.418_69 * g - 0.081_31 * b + 0.5;
+    });
     let cb = crate::wavescale::gauss_blur(&cb, w, h, f64::from(sigma));
     let cr = crate::wavescale::gauss_blur(&cr, w, h, f64::from(sigma));
     for i in 0..n {

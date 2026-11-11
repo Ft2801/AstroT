@@ -130,7 +130,7 @@ pub fn median(values: &mut [f64]) -> f64 {
     if values.is_empty() {
         return 0.0;
     }
-    values.sort_by(|a, b| a.total_cmp(b));
+    crate::parx::sort_stable(&mut values[..], |a, b| a.total_cmp(b));
     let n = values.len();
     if n % 2 == 1 { values[n / 2] } else { 0.5 * (values[n / 2 - 1] + values[n / 2]) }
 }
@@ -147,7 +147,7 @@ pub fn hampel_mean(values: &mut [f64]) -> f64 {
     let n = values.len();
     let mut sorted = values.to_vec();
     let med = median(&mut sorted);
-    let mut dev: Vec<f64> = values.iter().map(|v| (v - med).abs()).collect();
+    let mut dev: Vec<f64> = crate::parx::map_collect(&values[..], |v| (v - med).abs());
     let mad = median(&mut dev);
     let scale = mad / 0.6745;
     if scale < 1e-10 {
@@ -271,9 +271,9 @@ pub fn repeated_median_fit(x: &[f64], y: &[f64]) -> Option<(f64, f64, f64)> {
         point_medians.push(if slopes.is_empty() { 0.0 } else { median(&mut slopes) });
     }
     let slope = median(&mut point_medians.clone());
-    let mut intercepts: Vec<f64> = (0..n).map(|i| y[i] - slope * x[i]).collect();
+    let mut intercepts: Vec<f64> = crate::parx::collect_range(n, |i| y[i] - slope * x[i]);
     let intercept = median(&mut intercepts);
-    let mut residuals: Vec<f64> = (0..n).map(|i| (y[i] - (intercept + slope * x[i])).abs()).collect();
+    let mut residuals: Vec<f64> = crate::parx::collect_range(n, |i| (y[i] - (intercept + slope * x[i])).abs());
     let sum_sq: f64 = residuals.iter().map(|r| r * r).sum();
     let mad = median(&mut residuals);
     let mad_sigma = mad * 1.4826;
@@ -296,8 +296,8 @@ pub fn robust_mean(values: &[f32]) -> f64 {
     if values.is_empty() {
         return 0.0;
     }
-    let mut sorted: Vec<f64> = values.iter().map(|v| *v as f64).collect();
-    sorted.sort_by(|a, b| a.total_cmp(b));
+    let mut sorted: Vec<f64> = crate::parx::map_collect(values, |v| *v as f64);
+    crate::parx::sort_stable(&mut sorted[..], |a, b| a.total_cmp(b));
     let n = sorted.len();
     let med = median(&mut sorted.clone());
     let mut diffs = Vec::with_capacity(n * (n - 1) / 2);
@@ -428,9 +428,9 @@ pub fn apply(planes: [&mut [f32]; 3], k: [f32; 3], bg: [f32; 3]) {
     let bg_mean = (bg[0] + bg[1] + bg[2]) / 3.0;
     for (c, plane) in planes.into_iter().enumerate() {
         let offset = -bg[c] * k[c] + bg_mean;
-        for v in plane.iter_mut() {
+        crate::parx::each_mut(&mut (plane)[..], |v| {
             *v = *v * k[c] + offset;
-        }
+        });
     }
 }
 
@@ -439,7 +439,7 @@ pub fn apply(planes: [&mut [f32]; 3], k: [f32; 3], bg: [f32; 3]) {
 pub fn robust_background(plane: &[f32], t0: f64, t1: f64) -> f64 {
     let mut values: Vec<f64> = plane.iter().map(|v| *v as f64).filter(|v| v.is_finite()).collect();
     let med = median(&mut values.clone());
-    let mut dev: Vec<f64> = values.iter().map(|v| (v - med).abs()).collect();
+    let mut dev: Vec<f64> = crate::parx::map_collect(&values[..], |v| (v - med).abs());
     let sigma = 1.4826 * median(&mut dev);
     let (lo, hi) = (med + t0 * sigma, med + t1 * sigma);
     let mut inside: Vec<f64> = values.drain(..).filter(|v| *v >= lo && *v <= hi).collect();

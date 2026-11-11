@@ -216,9 +216,9 @@ impl XpSampled {
     /// A spectrum from 343 values, panic free: extra values are ignored, missing ones are zero.
     pub fn from_values(values: &[f64]) -> Self {
         let mut y = vec![0.0; XP_LEN];
-        for (slot, value) in y.iter_mut().zip(values) {
+        crate::parx::each_mut_zip(&mut (y)[..], values, |slot, value| {
             *slot = *value;
-        }
+        });
         Self { y }
     }
 
@@ -229,17 +229,17 @@ impl XpSampled {
         let first = x[0];
         let last = x[x.len() - 1];
         let mut out = Self::zeros();
-        for (slot, wavelength) in out.y.iter_mut().zip(XP_WL.iter()) {
+        crate::parx::each_mut_zip(&mut (out.y)[..], &(XP_WL)[..], |slot, wavelength| {
             *slot = if *wavelength < first || *wavelength > last { 0.0 } else { spline.eval(*wavelength).max(0.0) };
-        }
+        });
         Ok(out)
     }
 
     /// `multiply_xpsampled`.
     pub fn multiply(&mut self, other: &XpSampled) {
-        for (a, b) in self.y.iter_mut().zip(&other.y) {
+        crate::parx::each_mut_zip(&mut (self.y)[..], &(other.y)[..], |a, b| {
             *a *= *b;
-        }
+        });
     }
 
     /// `multiply_xpsampled_scalar`.
@@ -259,18 +259,18 @@ impl XpSampled {
     /// `xpsampled_wl_weighted_sum`: the integral of wavelength times the spectrum.
     pub fn weighted_sum(&self) -> f64 {
         let mut weighted = self.clone();
-        for (value, wavelength) in weighted.y.iter_mut().zip(XP_WL.iter()) {
+        crate::parx::each_mut_zip(&mut (weighted.y)[..], &(XP_WL)[..], |value, wavelength| {
             *value *= *wavelength;
-        }
+        });
         weighted.integrate(XP_MIN_WL, XP_MAX_WL)
     }
 
     /// `flux_to_relcount`: flux per unit wavelength to relative photon counts, normalised at the
     /// reference sample (index 82, 500 nm).
     pub fn flux_to_relcount(&mut self) {
-        for (value, wavelength) in self.y.iter_mut().zip(XP_WL.iter()) {
+        crate::parx::each_mut_zip(&mut (self.y)[..], &(XP_WL)[..], |value, wavelength| {
             *value *= *wavelength;
-        }
+        });
         let norm = self.y[RELCOUNT_INDEX];
         if norm != 0.0 {
             for value in &mut self.y {
@@ -327,7 +327,7 @@ pub struct XyY {
 pub fn xpsampled_to_xyy(spectrum: &XpSampled, min_wl: f64, max_wl: f64) -> XyY {
     // Integrals of the three products, as the reference does with a second Akima spline.
     let mut integral = [0.0f64; 3];
-    for (component, slot) in integral.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (integral)[..], |component, slot| {
         let products: Vec<f64> = (0..XP_LEN)
             .map(|i| {
                 let cie = match component {
@@ -339,7 +339,7 @@ pub fn xpsampled_to_xyy(spectrum: &XpSampled, min_wl: f64, max_wl: f64) -> XyY {
             })
             .collect();
         *slot = XpSampled::from_values(&products).integrate(min_wl, max_wl);
-    }
+    });
     let sum = integral[0] + integral[1] + integral[2];
     XyY { x: if sum != 0.0 { integral[0] / sum } else { 0.0 }, y: if sum != 0.0 { integral[1] / sum } else { 0.0 }, big_y: integral[1] }
 }
@@ -392,9 +392,9 @@ pub fn default_airmass() -> f64 {
 /// maximum.
 pub fn atmosphere_spectrum(height_m: f64, pressure_hpa: f64, airmass: f64) -> XpSampled {
     let mut out = XpSampled::zeros();
-    for (sample, wavelength) in out.y.iter_mut().zip(XP_WL.iter()) {
+    crate::parx::each_mut_zip(&mut (out.y)[..], &(XP_WL)[..], |sample, wavelength| {
         *sample = transmittance(*wavelength, height_m, pressure_hpa, airmass);
-    }
+    });
     let max = out.y.iter().copied().fold(f64::MIN, f64::max);
     if max > 0.0 {
         out.scale(1.0 / max);

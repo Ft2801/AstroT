@@ -158,7 +158,7 @@ fn projection_half_angle_set(kernel_size: usize) -> Vec<ProjectionAngle> {
             angles.push(ProjectionAngle { angle: f64::from(y).atan2(f64::from(x)), x, y });
         }
     }
-    angles.sort_by(|a, b| b.angle.total_cmp(&a.angle));
+    crate::parx::sort_stable(&mut angles[..], |a, b| b.angle.total_cmp(&a.angle));
     angles
 }
 
@@ -325,9 +325,9 @@ pub fn compute_autocorrelation(data: &[f32], window_radius: usize) -> Vec<f32> {
         out[window_radius - i] = res;
         out[window_radius + i] = res;
     }
-    for value in out.iter_mut() {
+    crate::parx::each_mut(&mut (out)[..], |value| {
         *value /= used as f32;
-    }
+    });
     out
 }
 
@@ -379,18 +379,18 @@ pub fn conjugate_gradient(b: &[f32], filter: &[f32]) -> Vec<f32> {
             break;
         }
         let alpha = rr_old / app;
-        for i in 0..n {
-            x[i] += alpha * direction[i];
-            residual[i] -= alpha * work[i];
-        }
+        crate::parx::each_mut_enum2(&mut x[..n], &mut residual[..n], |i, x_at, residual_at| {
+            (*x_at) += alpha * direction[i];
+            (*residual_at) -= alpha * work[i];
+        });
         let rr_new: f32 = residual.iter().map(|r| r * r).sum();
         if rr_new.sqrt() < 1e-10 || rr_old == 0.0 {
             break;
         }
         let beta = rr_new / rr_old;
-        for i in 0..n {
-            direction[i] = residual[i] + beta * direction[i];
-        }
+        crate::parx::each_mut_enum(&mut direction[..n], |i, direction_at| {
+            (*direction_at) = residual[i] + beta * (*direction_at);
+        });
     }
     x
 }
@@ -422,9 +422,9 @@ pub fn compute_projections_autocorrelation(grey: &Img, angles: &[ProjectionAngle
             *value = (1.0 / distance.powf(compensation_factor)) as f32;
             sum += f64::from(*value);
         }
-        for value in compensation_filter.iter_mut() {
+        crate::parx::each_mut(&mut (compensation_filter)[..], |value| {
             *value = (f64::from(*value) / sum) as f32;
-        }
+        });
     }
     for j in 0..projections.height {
         let mut line: Vec<f32> = (0..projections.width).map(|i| projections.at(i, j, 0)).filter(|v| !v.is_nan()).collect();
@@ -432,14 +432,14 @@ pub fn compute_projections_autocorrelation(grey: &Img, angles: &[ProjectionAngle
             continue;
         }
         let mean: f32 = line.iter().sum::<f32>() / line.len() as f32;
-        for value in line.iter_mut() {
+        crate::parx::each_mut(&mut (line)[..], |value| {
             *value -= mean;
-        }
+        });
         let norm: f32 = line.iter().map(|v| v * v).sum::<f32>().sqrt();
         if norm > 0.0 {
-            for value in line.iter_mut() {
+            crate::parx::each_mut(&mut (line)[..], |value| {
                 *value /= norm;
-            }
+            });
         }
         let mut autocorrelation = compute_autocorrelation(&line, ps_size);
         if compensation_factor > 0.0 {
@@ -463,11 +463,11 @@ pub fn circular_median_filter(image: &mut Img, size: usize) {
     let mut window = vec![0.0f32; size];
     for y in 0..image.height {
         for x in 0..image.width {
-            for (s, value) in window.iter_mut().enumerate() {
+            crate::parx::each_mut_enum(&mut (window)[..], |s, value| {
                 let yy = (y + s + image.height - size / 2) % image.height;
                 *value = copy.at(x, yy, 0);
-            }
-            window.sort_by(|a, b| a.total_cmp(b));
+            });
+            crate::parx::sort_stable(&mut window[..], |a, b| a.total_cmp(b));
             let median = if size % 2 == 1 { window[size / 2] } else { (window[size / 2 - 1] + window[size / 2]) / 2.0 };
             image.set(x, y, 0, median);
         }
@@ -509,7 +509,7 @@ pub fn initial_support_estimation(ac_projections: &Img) -> Vec<i32> {
     let (width, height) = (ac_projections.width, ac_projections.height);
     let max_slope = 20.0 / 700.0;
     let mut support = vec![0i32; height];
-    for (j, slot) in support.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (support)[..], |j, slot| {
         let mut best = f32::INFINITY;
         let mut best_index = width as i32 / 2;
         for offset in 0..width / 2 {
@@ -520,7 +520,7 @@ pub fn initial_support_estimation(ac_projections: &Img) -> Vec<i32> {
             }
         }
         *slot = best_index;
-    }
+    });
     let mut current: Vec<f64> = vec![width as f64 / 2.0; height];
     for j in 0..height {
         if f64::from(support[j]) < current[j] {
@@ -534,9 +534,9 @@ pub fn initial_support_estimation(ac_projections: &Img) -> Vec<i32> {
             }
         }
     }
-    for (value, minimum) in support.iter_mut().zip(&current) {
+    crate::parx::each_mut_zip(&mut (support)[..], &(current)[..], |value, minimum| {
         *value = minimum.ceil() as i32;
-    }
+    });
     support
 }
 
@@ -547,14 +547,15 @@ pub fn reconstruct_power_spectrum(ac_projections: &Img, angles: &[ProjectionAngl
     let width = ps_size * 2 + 1;
     let mut power_spectrum = Img::new(width, width, 1);
     for (j, direction) in angles.iter().enumerate() {
-        let mut row: Vec<Complex> = (0..ac_projections.width).map(|x| Complex::new(f64::from(ac_projections.at(x, j, 0)), 0.0)).collect();
+        let mut row: Vec<Complex> =
+            crate::parx::collect_range(ac_projections.width, |x| Complex::new(f64::from(ac_projections.at(x, j, 0)), 0.0));
         fft::fft(&mut row);
-        let mut slice: Vec<f32> = row.iter().map(|c| c.norm() as f32).collect();
+        let mut slice: Vec<f32> = crate::parx::map_collect(&row[..], |c| c.norm() as f32);
         let normalizer = slice[0];
         if normalizer != 0.0 {
-            for value in slice.iter_mut() {
+            crate::parx::each_mut(&mut (slice)[..], |value| {
                 *value /= normalizer;
-            }
+            });
         }
         // fftshift
         slice = shift_forward(&slice, ac_projections.width);
@@ -614,19 +615,19 @@ pub fn single_phase_retrieval(magnitude: &Img, kernel_size: usize, iterations: u
         })
         .collect();
     fft::ifft2(&mut spectrum, w, h);
-    let mut g: Vec<f64> = spectrum.iter().map(|c| c.re).collect();
+    let mut g: Vec<f64> = crate::parx::map_collect(&spectrum[..], |c| c.re);
     let mut g2 = g.clone();
     for m in 0..iterations {
         let step = m as f64 / 7.0;
         let beta = beta_start + (1.0 - beta_start) * (1.0 - (-step.powi(3)).exp());
-        let mut transformed: Vec<Complex> = g.iter().map(|&v| Complex::new(v, 0.0)).collect();
+        let mut transformed: Vec<Complex> = crate::parx::map_collect(&g[..], |&v| Complex::new(v, 0.0));
         fft::fft2(&mut transformed, w, h);
-        for (i, value) in transformed.iter_mut().enumerate() {
+        crate::parx::each_mut_enum(&mut (transformed)[..], |i, value| {
             let magnitude_i = f64::from(magnitude.data[i]);
             let module = alpha * magnitude_i + (1.0 - alpha) * value.norm();
             let phase = value.arg();
             *value = Complex::new(module * phase.cos(), module * phase.sin());
-        }
+        });
         fft::ifft2(&mut transformed, w, h);
         for (i, value) in transformed.iter().enumerate() {
             g2[i] = value.re;
@@ -648,11 +649,11 @@ pub fn single_phase_retrieval(magnitude: &Img, kernel_size: usize, iterations: u
         }
     }
     normalize_plane(&mut kernel);
-    for value in kernel.data.iter_mut() {
+    crate::parx::each_mut(&mut (kernel.data)[..], |value| {
         if *value < 1.0 / 255.0 {
             *value = 0.0;
         }
-    }
+    });
     normalize_plane(&mut kernel);
     kernel
 }
@@ -661,9 +662,9 @@ pub fn single_phase_retrieval(magnitude: &Img, kernel_size: usize, iterations: u
 fn normalize_plane(image: &mut Img) {
     let sum = image.sum();
     if sum != 0.0 {
-        for value in image.data.iter_mut() {
+        crate::parx::each_mut(&mut (image.data)[..], |value| {
             *value /= sum;
-        }
+        });
     }
 }
 
@@ -756,19 +757,19 @@ pub fn sb_deconvolve_plane(
 ) -> Vec<f32> {
     let kernel_image = Img { width: kernel_size, height: kernel_size, depth: 1, data: kernel.to_vec() };
     let kernel_sum: f32 = kernel.iter().sum();
-    let mut estimate: Vec<f64> = image.iter().map(|&v| f64::from(v)).collect();
+    let mut estimate: Vec<f64> = crate::parx::map_collect(image, |&v| f64::from(v));
     if kernel_sum == 0.0 {
         return image.to_vec();
     }
     // `K_otf.padcirc(K); K_otf.map(K_otf * K.d / K.sum()); K_otf.fft(K_otf);`
     let mut plane = Img::new(width, height, 1);
     plane.padcirc(&kernel_image);
-    for value in plane.data.iter_mut() {
+    crate::parx::each_mut(&mut (plane.data)[..], |value| {
         *value /= kernel_sum;
-    }
-    let mut transfer: Vec<Complex> = plane.data.iter().map(|&v| Complex::new(f64::from(v), 0.0)).collect();
+    });
+    let mut transfer: Vec<Complex> = crate::parx::map_collect(&plane.data[..], |&v| Complex::new(f64::from(v), 0.0));
     fft::fft2(&mut transfer, width, height);
-    let mut observed: Vec<Complex> = estimate.iter().map(|&v| Complex::new(v, 0.0)).collect();
+    let mut observed: Vec<Complex> = crate::parx::map_collect(&estimate[..], |&v| Complex::new(v, 0.0));
     fft::fft2(&mut observed, width, height);
     let mut dx = Img::new(3, 3, 1);
     dx.set(1, 1, 0, -1.0);
@@ -779,7 +780,7 @@ pub fn sb_deconvolve_plane(
     let dx_otf = psf2otf(&dx, width, height).data;
     let dy_otf = psf2otf(&dy, width, height).data;
     let kf: Vec<Complex> = transfer.iter().zip(&observed).map(|(k, f)| k.conj() * *f).collect();
-    let ksq: Vec<f64> = transfer.iter().map(|k| k.norm_sq()).collect();
+    let ksq: Vec<f64> = crate::parx::map_collect(&transfer[..], |k| k.norm_sq());
     let dxdysq: Vec<f64> = dx_otf.iter().zip(&dy_otf).map(|(a, b)| a.norm_sq() + b.norm_sq()).collect();
     let mut beta = beta_0;
     let mut work: Vec<f64> = vec![0.0f64; width * height];
@@ -791,41 +792,45 @@ pub fn sb_deconvolve_plane(
             let gradient_y = forward_difference_y(&estimate, width, height);
             let mut wx = vec![0.0f64; width * height];
             let mut wy = vec![0.0f64; width * height];
-            for i in 0..width * height {
+            crate::parx::each_mut_enum2(&mut wx[..width * height], &mut wy[..width * height], |i, wx_at, wy_at| {
                 let magnitude = gradient_x[i].hypot(gradient_y[i]);
                 let shrink = 1.0 - 1.0 / (beta * magnitude).max(1.0);
-                wx[i] = gradient_x[i] * shrink;
-                wy[i] = gradient_y[i] * shrink;
-            }
+                (*wx_at) = gradient_x[i] * shrink;
+                (*wy_at) = gradient_y[i] * shrink;
+            });
             let adjoint = divergence_backward(&wx, &wy, width, height);
-            for (value, &a) in work.iter_mut().zip(&adjoint) {
+            crate::parx::each_mut_zip(&mut (work)[..], &(adjoint)[..], |value, &a| {
                 *value = -a;
-            }
-            let mut spectrum: Vec<Complex> = work.iter().map(|&v| Complex::new(v, 0.0)).collect();
+            });
+            let mut spectrum: Vec<Complex> = crate::parx::map_collect(&work[..], |&v| Complex::new(v, 0.0));
             fft::fft2(&mut spectrum, width, height);
-            for i in 0..width * height {
-                let numerator = kf[i] + spectrum[i] * gamma;
+            crate::parx::each_mut_enum(&mut spectrum[..width * height], |i, spectrum_at| {
+                let numerator = kf[i] + (*spectrum_at) * gamma;
                 let d = denom[i];
-                spectrum[i] = Complex::new(numerator.re / d, numerator.im / d);
-            }
+                (*spectrum_at) = Complex::new(numerator.re / d, numerator.im / d);
+            });
             fft::ifft2(&mut spectrum, width, height);
-            for (value, sample) in estimate.iter_mut().zip(&spectrum) {
+            crate::parx::each_mut_zip(&mut (estimate)[..], &(spectrum)[..], |value, sample| {
                 *value = sample.re;
-            }
+            });
         }
         beta *= beta_factor;
     }
-    estimate.iter().map(|&v| v as f32).collect()
+
+    crate::parx::map_collect(&estimate[..], |&v| v as f32)
 }
 
 /// The forward difference along the rows, the `gradient_x` of the crate's Bregman solver.
 fn forward_difference_x(image: &[f64], width: usize, height: usize) -> Vec<f64> {
     let mut out = vec![0.0f64; width * height];
-    for y in 0..height {
-        for x in 0..width.saturating_sub(1) {
-            out[y * width + x] = image[y * width + x + 1] - image[y * width + x];
+    crate::parx::chunks_mut_enum(&mut (out)[..], width, |y, row_out| {
+        if y >= height {
+            return;
         }
-    }
+        for x in 0..width.saturating_sub(1) {
+            row_out[x] = image[y * width + x + 1] - image[y * width + x];
+        }
+    });
     out
 }
 
@@ -846,7 +851,10 @@ fn divergence_backward(gx: &[f64], gy: &[f64], width: usize, height: usize) -> V
     if width < 2 || height < 2 {
         return out;
     }
-    for y in 0..height {
+    crate::parx::chunks_mut_enum(&mut (out)[..], width, |y, row_out| {
+        if y >= height {
+            return;
+        }
         for x in 0..width {
             let mut value = 0.0;
             if x > 0 {
@@ -861,12 +869,12 @@ fn divergence_backward(gx: &[f64], gy: &[f64], width: usize, height: usize) -> V
             if y + 1 < height {
                 value += gy[(y + 1) * width + x];
             }
-            out[y * width + x] = value;
+            row_out[x] = value;
         }
-    }
-    for value in out.iter_mut() {
+    });
+    crate::parx::each_mut(&mut (out)[..], |value| {
         *value = -*value;
-    }
+    });
     out
 }
 
@@ -917,20 +925,20 @@ pub fn evaluate_kernel(kernel: &Img, blurred_patch: &Img, deconvolution_weight: 
 /// that scores best, and its mirror, is kept.
 pub fn phase_retrieval(blurred_patch: &Img, power_spectrum: &Img, kernel_size: usize, opts: &BlindSiOptions) -> Img {
     let mut magnitude = Img::new(power_spectrum.width, power_spectrum.height, 1);
-    for (m, p) in magnitude.data.iter_mut().zip(power_spectrum.data.iter()) {
+    crate::parx::each_mut_zip(&mut (magnitude.data)[..], &(power_spectrum.data)[..], |m, p| {
         *m = p.max(0.0).sqrt();
-    }
+    });
     // magnitude.ifftshift(): each row of a square plane, then each column.
     let mut unshifted = Img::new(magnitude.width, magnitude.height, 1);
     {
         let mut rows = Vec::with_capacity(magnitude.height);
         for y in 0..magnitude.height {
-            let row: Vec<f32> = (0..magnitude.width).map(|x| magnitude.at(x, y, 0)).collect();
+            let row: Vec<f32> = crate::parx::collect_range(magnitude.width, |x| magnitude.at(x, y, 0));
             rows.push(shift_backward(&row, magnitude.width));
         }
         let mut columns = vec![vec![0.0f32; magnitude.height]; magnitude.width];
         for x in 0..magnitude.width {
-            let column: Vec<f32> = (0..magnitude.height).map(|y| rows[y][x]).collect();
+            let column: Vec<f32> = crate::parx::collect_range(magnitude.height, |y| rows[y][x]);
             columns[x].copy_from_slice(&shift_backward(&column, magnitude.height));
         }
         for (x, column) in columns.iter().enumerate() {
@@ -971,12 +979,12 @@ pub fn reestimate_kernel_support(kernel: &Img, angles: &[ProjectionAngle], ac_ra
     let transposed = transpose(&projections);
     let mut support = vec![0i32; angles.len()];
     let threshold = 5e-2f32;
-    for (j, slot) in support.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (support)[..], |j, slot| {
         let mut projection = vec![0.0f32; transposed.height];
-        for (i, value) in projection.iter_mut().enumerate() {
+        crate::parx::each_mut_enum(&mut (projection)[..], |i, value| {
             let sample = transposed.at(j, i, 0);
             *value = if sample.is_nan() { 0.0 } else { sample };
-        }
+        });
         let autocorrelation = compute_autocorrelation_small_support(&projection, ac_radius);
         let max = autocorrelation.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let mut cursor = autocorrelation.len() - 1;
@@ -985,7 +993,7 @@ pub fn reestimate_kernel_support(kernel: &Img, angles: &[ProjectionAngle], ac_ra
         }
         cursor += 1;
         *slot = (cursor as i64 - (autocorrelation.len() / 2) as i64) as i32;
-    }
+    });
     support
 }
 

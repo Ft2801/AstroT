@@ -174,7 +174,7 @@ pub(crate) fn auto_detect_image(img: &mut Image, sig: [f64; 2], amount: f64, is_
                 cfa::set_plan_plane(img, c, &Samples::Floats(v));
             }
             Samples::Words(mut v) => {
-                let temp: Vec<f32> = v.iter().map(|&x| f32::from(x)).collect();
+                let temp: Vec<f32> = crate::parx::map_collect(&v[..], |&x| f32::from(x));
                 let det = cosmetic::auto_detect(&temp, w, h, bkg, avg_dev, sig, amount, is_cfa, false);
                 cosmetic::apply_detection_u16(&mut v, &det);
                 cold += det.cold;
@@ -537,7 +537,7 @@ fn exec_unpurple(e: &mut Engine, v: &Value) -> Result<Outcome> {
             messages.push(format!("Creating binary star mask for {} stars...", stars.len()));
         }
         let ms: Vec<unpurple::MaskStar> =
-            stars.iter().map(|s| unpurple::MaskStar { xpos: s.xpos, ypos: s.ypos, fwhmx: s.fwhmx, fwhmy: s.fwhmy }).collect();
+            crate::parx::map_collect(&stars[..], |s| unpurple::MaskStar { xpos: s.xpos, ypos: s.ypos, fwhmx: s.fwhmx, fwhmy: s.fwhmy });
         Some(unpurple::binary_star_mask(&ms, w, h, p.thresh))
     } else {
         None
@@ -653,7 +653,7 @@ pub(crate) fn parse_wrecons(args: &[String]) -> Result<Value> {
 
 pub(crate) fn exec_wrecons(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: WreconsParams = de(v)?;
-    let coef: Vec<f32> = p.coef.iter().map(|&c| c as f32).collect();
+    let coef: Vec<f32> = crate::parx::map_collect(&p.coef[..], |&c| c as f32);
     let img = e.image()?;
     let (w, h, nchan) = (img.width(), img.height(), img.channels().min(3));
     let mut messages = Vec::new();
@@ -975,9 +975,9 @@ pub(crate) fn clahe_image(img: &mut Image, clip: f64, size: usize, js: bool) -> 
                     // `convertTo(CV_16U, USHRT_MAX_DOUBLE)` before, `convertTo(CV_32F,
                     // 1 / USHRT_MAX_DOUBLE)` after: the filter always runs on integers.
                     let words: Vec<u16> = if js {
-                        v.iter().map(|&x| to_word_truncated(x)).collect()
+                        crate::parx::map_collect(&v[..], |&x| to_word_truncated(x))
                     } else {
-                        v.iter().map(|&x| to_word_scaled(x, 65535.0)).collect()
+                        crate::parx::map_collect(&v[..], |&x| to_word_scaled(x, 65535.0))
                     };
                     let mut o = vec![0_u16; words.len()];
                     astrot_cv::clahe::clahe_16u(&words, &mut o, w, h, clip, size, size, 65536)
@@ -985,9 +985,9 @@ pub(crate) fn clahe_image(img: &mut Image, clip: f64, size: usize, js: bool) -> 
                     // Back to floats: `convertTo(CV_32F, 1 / USHRT_MAX_DOUBLE)` for the engine, a
                     // plain division by 65535 for TStar scripting process.
                     Samples::Floats(if js {
-                        o.iter().map(|&x| f32::from(x) / 65535.0).collect()
+                        crate::parx::map_collect(&o[..], |&x| f32::from(x) / 65535.0)
                     } else {
-                        o.iter().map(|&x| f32::from(x) * (1.0 / 65535.0)).collect()
+                        crate::parx::map_collect(&o[..], |&x| f32::from(x) * (1.0 / 65535.0))
                     })
                 }
             };
@@ -997,32 +997,31 @@ pub(crate) fn clahe_image(img: &mut Image, clip: f64, size: usize, js: bool) -> 
     }
     // Colour: the three planes go to Lab, the lightness is scaled to the sixteen-bit range OpenCV
     // needs (100 becomes 65535), equalised, and put back before the inverse conversion.
-    let planes: Vec<Vec<f32>> = (0..3).map(|c| plane_floats(img, c)).collect();
+    use rayon::prelude::*;
+    let planes: Vec<Vec<f32>> = crate::parx::collect_range(3, |c| plane_floats(img, c));
     let mut bgr = vec![0.0_f32; w * h * 3];
-    for i in 0..w * h {
-        bgr[i * 3] = planes[2][i];
-        bgr[i * 3 + 1] = planes[1][i];
-        bgr[i * 3 + 2] = planes[0][i];
-    }
+    bgr.par_chunks_mut(3).enumerate().for_each(|(i, px)| {
+        px[0] = planes[2][i];
+        px[1] = planes[1][i];
+        px[2] = planes[0][i];
+    });
     let mut lab = vec![0.0_f32; w * h * 3];
     astrot_cv::lab::bgr_to_lab_32f(&bgr, &mut lab, w * h);
-    let light: Vec<u16> = (0..w * h).map(|i| to_word_scaled(lab[i * 3], 65535.0 / 100.0)).collect();
+    let light: Vec<u16> = lab.par_chunks(3).map(|px| to_word_scaled(px[0], 65535.0 / 100.0)).collect();
     let mut equalised = vec![0_u16; w * h];
     astrot_cv::clahe::clahe_16u(&light, &mut equalised, w, h, clip, size, size, 65536)
         .map_err(|reason| Error::param("tileSize", reason))?;
-    for i in 0..w * h {
-        lab[i * 3] = f32::from(equalised[i]) * (100.0 / 65535.0);
-    }
+    lab.par_chunks_mut(3).zip(equalised.par_iter()).for_each(|(px, e)| px[0] = f32::from(*e) * (100.0 / 65535.0));
     let mut out = vec![0.0_f32; w * h * 3];
     astrot_cv::lab::lab_to_bgr_32f(&lab, &mut out, w * h);
     for c in 0..3 {
-        let plane: Vec<f32> = (0..w * h).map(|i| out[i * 3 + (2 - c)]).collect();
+        let plane: Vec<f32> = out.par_chunks(3).map(|px| px[2 - c]).collect();
         let samples = if floats {
             Samples::Floats(plane)
         } else {
             // `convertTo(CV_16UC3, USHRT_MAX_DOUBLE)`, or a plain conversion for eight-bit data.
             let scale = if eight { 255.0 } else { 65535.0 };
-            Samples::Words(plane.iter().map(|&v| to_word_scaled(v, scale)).collect())
+            Samples::Words(crate::parx::map_collect(&plane[..], |&v| to_word_scaled(v, scale)))
         };
         cfa::set_plan_plane(img, c, &samples);
     }
@@ -1067,7 +1066,7 @@ fn plane_floats(img: &Image, c: usize) -> Vec<f32> {
     let inv = if img.meta.source_format == Some(SampleFormat::U8) { 1.0f32 / 255.0 } else { robust::INV_USHRT_MAX_SINGLE };
     match cfa::plan_plane(img, c) {
         Samples::Floats(v) => v,
-        Samples::Words(v) => v.iter().map(|&w| f32::from(w) * inv).collect(),
+        Samples::Words(v) => crate::parx::map_collect(&v[..], |&w| f32::from(w) * inv),
     }
 }
 
@@ -1158,13 +1157,13 @@ fn epf_settings(channels: usize, floats: bool, p: &EpfParams) -> (i64, f64) {
 /// `image_to_Mat`, which is the BGR of OpenCV, not the plane order of the image.
 fn interleaved_floats(img: &Image) -> Vec<f32> {
     let (w, h, cn) = (img.width(), img.height(), img.channels());
-    let planes: Vec<Vec<f32>> = (0..cn).map(|c| plane_floats(img, c)).collect();
+    let planes: Vec<Vec<f32>> = crate::parx::collect_range(cn, |c| plane_floats(img, c));
     let mut out = vec![0.0_f32; w * h * cn];
-    for (i, px) in out.chunks_exact_mut(cn).enumerate() {
-        for (c, v) in px.iter_mut().enumerate() {
+    crate::parx::chunks_exact_mut_enum(&mut (out)[..], cn, |i, px| {
+        crate::parx::each_mut_enum(&mut (px)[..], |c, v| {
             *v = planes[if cn == 3 { 2 - c } else { c }][i];
-        }
-    }
+        });
+    });
     out
 }
 
@@ -1193,8 +1192,8 @@ pub(super) fn bilateral_filter_interleaved(
         }
     }
     let c2 = 2.0 * sigma_col * sigma_col;
-    // for each pixel
-    for y in 0..h {
+    // for each pixel: every output row only reads the source, so the rows run on every core
+    crate::parx::chunks_mut_enum(&mut dst[..w * h * cn], w * cn, |y, row| {
         for x in 0..w {
             for c in 0..cn {
                 let idx = (y * w + x) * cn + c;
@@ -1214,10 +1213,10 @@ pub(super) fn bilateral_filter_interleaved(
                         wsum += w;
                     }
                 }
-                dst[idx] = (sum / wsum.max(1e-12)) as f32;
+                row[x * cn + c] = (sum / wsum.max(1e-12)) as f32;
             }
         }
-    }
+    });
 }
 
 /// `epf` itself. The filter runs on floats in [0,1] whatever the image is made of, exactly like/// `epf` itself. The filter runs on floats in [0,1] whatever the image is made of, exactly like
@@ -1237,11 +1236,11 @@ fn epf_image(img: &mut Image, guide: Option<&Image>, p: &EpfParams) -> Result<()
                 // `cvtColor(guide, guide, COLOR_GRAY2BGR)`: the grey guide becomes three planes.
                 let grey = plane_floats(g, 0);
                 let mut out = vec![0.0_f32; w * h * 3];
-                for (i, px) in out.chunks_exact_mut(3).enumerate() {
+                crate::parx::chunks_exact_mut_enum(&mut (out)[..], 3, |i, px| {
                     px[0] = grey[i];
                     px[1] = grey[i];
                     px[2] = grey[i];
-                }
+                });
                 out
             } else {
                 return Err(Error::param("guideimage", "Error: guide image could not be used"));
@@ -1274,19 +1273,19 @@ fn epf_image(img: &mut Image, guide: Option<&Image>, p: &EpfParams) -> Result<()
     }
     if p.modulation < 1.0 - f64::EPSILON {
         let (m, rem) = (p.modulation as f32, (1.0 - p.modulation) as f32);
-        for (o, s) in out.iter_mut().zip(&image_data) {
+        crate::parx::each_mut_zip(&mut (out)[..], &(image_data)[..], |o, s| {
             *o = m * *o + rem * s;
-        }
+        });
     }
     let eight = img.meta.source_format == Some(SampleFormat::U8);
     let scale = if eight { 255.0 } else { 65535.0 };
     for c in 0..channels {
-        let plane: Vec<f32> = (0..w * h).map(|i| out[i * channels + if channels == 3 { 2 - c } else { c }]).collect();
+        let plane: Vec<f32> = crate::parx::collect_range(w * h, |i| out[i * channels + if channels == 3 { 2 - c } else { c }]);
         let samples = if floats {
             Samples::Floats(plane)
         } else {
             // `float_buffer_to_ushort`: back to the words the image was made of.
-            Samples::Words(plane.iter().map(|&v| to_word_plan(v, scale)).collect())
+            Samples::Words(crate::parx::map_collect(&plane[..], |&v| to_word_plan(v, scale)))
         };
         cfa::set_plan_plane(img, c, &samples);
     }
@@ -1563,13 +1562,16 @@ fn make_gaussian(psf: &mut [f32], size: usize, fwhm: f64, lum: f64, xoff: f64, y
     let a = cos * cos / tssx + sin * sin / tssy;
     let b = (2.0 * rad).sin() / (2.0 * tssx) - (2.0 * rad).sin() / (2.0 * tssy);
     let c = sin * sin / tssx + cos * cos / tssy;
-    for y in 0..size {
+    crate::parx::chunks_mut_enum(&mut (psf)[..], size, |y, row_out| {
+        if y >= size {
+            return;
+        }
         for x in 0..size {
             let xf = x as f64 - half as f64 - xoff + 0.5;
             let yf = y as f64 - half as f64 - yoff - 0.5;
-            psf[y * size + x] = (lum * (-(a * xf * xf + 2.0 * b * xf * yf + c * yf * yf)).exp()) as f32;
+            row_out[x] = (lum * (-(a * xf * xf + 2.0 * b * xf * yf + c * yf * yf)).exp()) as f32;
         }
-    }
+    });
 }
 
 /// `makemoffat`: the same ellipse, with the wings of a Moffat of the given beta. the engine takes
@@ -1585,13 +1587,16 @@ fn make_moffat(psf: &mut [f32], size: usize, fwhm: f64, lum: f64, xoff: f64, yof
     let a = (cos / alphax).powi(2) + (sin / alphay).powi(2);
     let b = (sin / alphax).powi(2) + (cos / alphay).powi(2);
     let c = 2.0 * sin * cos * (1.0 / (alphax * alphax) - 1.0 / (alphay * alphay));
-    for y in 0..size {
+    crate::parx::chunks_mut_enum(&mut (psf)[..], size, |y, row_out| {
+        if y >= size {
+            return;
+        }
         for x in 0..size {
             let xf = x as f64 - half as f64 - xoff + 0.5;
             let yf = y as f64 - half as f64 - yoff - 0.5;
-            psf[y * size + x] = (lum * (1.0 + a * xf * xf + b * yf * yf + c * xf * yf).powf(-beta)) as f32;
+            row_out[x] = (lum * (1.0 + a * xf * xf + b * yf * yf + c * xf * yf).powf(-beta)) as f32;
         }
-    }
+    });
 }
 
 /// `makedisc`: a disc of the given width, one inside, nothing outside, and on the ring between
@@ -1605,12 +1610,15 @@ fn make_disc(psf: &mut [f32], size: usize, width: f64) {
     let radiussq = radius * radius;
     let soldradsq = (radius - 0.5).powi(2);
     let zeroradsq = (radius + 0.5).powi(2);
-    for y in 0..size {
+    crate::parx::chunks_mut_enum(&mut (psf)[..], size, |y, row_out| {
+        if y >= size {
+            return;
+        }
         for x in 0..size {
             let xf = x as f64 - half as f64;
             let yf = y as f64 - half as f64;
             let pixradsq = xf * xf + yf * yf;
-            psf[y * size + x] = if pixradsq < soldradsq {
+            row_out[x] = if pixradsq < soldradsq {
                 1.0
             } else if pixradsq > zeroradsq {
                 0.0
@@ -1635,7 +1643,7 @@ fn make_disc(psf: &mut [f32], size: usize, width: f64) {
                 count as f32 / ITER as f32
             };
         }
-    }
+    });
 }
 
 /// Bessel `J1`, the rational approximations of Hart (the ones the engine's library `j1` uses for
@@ -1678,12 +1686,15 @@ fn make_airy(psf: &mut [f32], size: usize, wl: f64, dia: f64, fl: f64, pixelsize
     let obstruction = obstruct / 100.0;
     let obscorr = if obstruction > 0.0 { 1.0 / (1.0 - obstruction * obstruction).powi(2) } else { 1.0 };
     let constant = (2.0 * std::f64::consts::PI * (aperture / 2.0) / wavelength) * (1.0 / focal);
-    for y in 0..size {
+    crate::parx::chunks_mut_enum(&mut (psf)[..], size, |y, row_out| {
+        if y >= size {
+            return;
+        }
         for x in 0..size {
             let xf = (x as f64 - half as f64) * pixel;
             let yf = (y as f64 - half as f64) * pixel;
             let q = constant * (xf * xf + yf * yf).sqrt();
-            psf[y * size + x] = if q == 0.0 {
+            row_out[x] = if q == 0.0 {
                 1.0
             } else if obstruction == 0.0 {
                 let v = 2.0 * bessel_j1(q) / q;
@@ -1693,7 +1704,7 @@ fn make_airy(psf: &mut [f32], size: usize, wl: f64, dia: f64, fl: f64, pixelsize
                 (obscorr * v * v) as f32
             };
         }
-    }
+    });
 }
 
 /// The size of the kernel: the one of the line, or the engine's fifteen, never smaller than four
@@ -2144,13 +2155,13 @@ pub(super) fn load_kernel_cmd(e: &mut Engine, file: &str) -> Result<Outcome> {
             "The selected PSF is RGB but the loaded image is monochrome. The PSF will be converted to monochrome (luminance).".to_string(),
         );
         let mut mono = vec![0f32; size * size];
-        for i in 0..size * size {
+        crate::parx::each_mut_enum(&mut mono[..size * size], |i, mono_at| {
             let mut v = 0.0;
             for c in 0..channels {
                 v += data[i + c * size * size];
             }
-            mono[i] = v / channels as f32;
-        }
+            (*mono_at) = v / channels as f32;
+        });
         data = mono;
         1
     } else {
@@ -2316,9 +2327,9 @@ fn exec_unclipstars(e: &mut Engine, _v: &Value) -> Result<Outcome> {
         let scale = 1.0 / over;
         let img = e.image_mut()?;
         for plane in img.planes_mut() {
-            for v in plane.iter_mut() {
+            crate::parx::each_mut(&mut (plane)[..], |v| {
                 *v *= scale;
-            }
+            });
         }
         messages.push("Remapping output to floating point range 0.0 to 1.0".to_string());
     }
@@ -2432,11 +2443,11 @@ fn exec_synthstar(e: &mut Engine, _v: &Value) -> Result<Outcome> {
         }
     }
     let bufmax = buf.iter().flat_map(|p| p.iter().copied()).fold(1.0f32, |m, v| if v > m { v } else { m });
-    for plane in buf.iter_mut() {
-        for v in plane.iter_mut() {
+    crate::parx::each_mut(&mut (buf)[..], |plane| {
+        crate::parx::each_mut(&mut (plane)[..], |v| {
             *v /= bufmax;
-        }
-    }
+        });
+    });
 
     // Hue and saturation of the original, and the luminance the models are added into.
     let mut hue: Option<(Vec<f32>, Vec<f32>)> = None;
@@ -2444,11 +2455,11 @@ fn exec_synthstar(e: &mut Engine, _v: &Value) -> Result<Outcome> {
     if channels == 3 {
         let mut h0 = vec![0f32; npixels];
         let mut s0 = vec![0f32; npixels];
-        for i in 0..npixels {
+        crate::parx::each_mut_enum2(&mut h0[..npixels], &mut s0[..npixels], |i, h0_at, s0_at| {
             let (hu, sa, _) = super::misc::rgb_to_hsl_float_sat(buf[0][i], buf[1][i], buf[2][i], 0.0).unwrap_or((0.0, 0.0, 0.0));
-            h0[i] = hu;
-            s0[i] = sa;
-        }
+            (*h0_at) = hu;
+            (*s0_at) = sa;
+        });
         hue = Some((vec![0f32; npixels], h0));
         sat = Some((vec![0f32; npixels], s0));
     }
@@ -2485,9 +2496,9 @@ fn exec_synthstar(e: &mut Engine, _v: &Value) -> Result<Outcome> {
     if channels == 3 {
         // The luminance is brought back under one before the colour is put on it again.
         let lmax = lsynth.iter().copied().fold(1.0f32, |m, v| if v > m { v } else { m });
-        for v in lsynth.iter_mut() {
+        crate::parx::each_mut(&mut (lsynth)[..], |v| {
             *v /= lmax;
-        }
+        });
         let (Some((hs, _)), Some((ss, _))) = (hue.as_ref(), sat.as_ref()) else {
             return Err(Error::unsupported("synthstar", "the image is not a colour one"));
         };
@@ -2497,11 +2508,11 @@ fn exec_synthstar(e: &mut Engine, _v: &Value) -> Result<Outcome> {
             let Some(plane) = img.plane_mut(c) else {
                 continue;
             };
-            for i in 0..npixels {
+            crate::parx::each_mut_enum(&mut plane[..npixels], |i, plane_at| {
                 let (r, g, b) = super::misc::hsl_to_rgb_float_sat(hs[i], ss[i], lsynth[i]);
                 let v = [r, g, b][c];
-                plane[i] = if v.is_nan() || v.is_infinite() || v < 0.0 { 0.0 } else { v };
-            }
+                (*plane_at) = if v.is_nan() || v.is_infinite() || v < 0.0 { 0.0 } else { v };
+            });
         }
     } else {
         let Some(plane) = e.image_mut()?.plane_mut(0) else {
@@ -2609,7 +2620,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "extract NbPlans",
             "Save the NbPlans planes of the B3-spline wavelet transform as layer00 to layerNN",
             true,
-            false,
+            true,
             parse_extract,
             exec_extract,
         ),
@@ -2645,7 +2656,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "find_hot filename cold_sigma hot_sigma",
             "Write the list of cold and hot pixels of a mono master dark to filename.lst",
             true,
-            false,
+            true,
             parse_find_hot,
             exec_find_hot,
         ),

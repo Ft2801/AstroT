@@ -69,7 +69,7 @@ fn median_fwhm(img: &Image) -> Option<f64> {
     if widths.is_empty() {
         return None;
     }
-    widths.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut widths[..], |a, b| crate::parx::cmp_nan_last(a, b));
     Some(widths[widths.len() / 2])
 }
 
@@ -152,7 +152,7 @@ fn combine_pixels(values: &mut [f32], how: Combine) -> f32 {
     match how {
         Combine::Mean => values.iter().sum::<f32>() / values.len().max(1) as f32,
         Combine::Median => {
-            values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            crate::parx::sort_stable(&mut values[..], |a, b| crate::parx::cmp_nan_last(a, b));
             let n = values.len();
             if n % 2 == 1 { values[n / 2] } else { 0.5 * (values[n / 2 - 1] + values[n / 2]) }
         }
@@ -224,9 +224,9 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
         // accumulator holds a running sum (mean) or the whole sample list (median) per pixel.
         if combine == Combine::Mean {
             let n = used as f32;
-            for (a, v) in slot.iter_mut().zip(&data) {
+            crate::parx::each_mut_zip(&mut (slot)[..], &(data)[..], |a, v| {
                 *a = (*a * n + v) / (n + 1.0);
-            }
+            });
         } else {
             slot.extend_from_slice(&data);
         }

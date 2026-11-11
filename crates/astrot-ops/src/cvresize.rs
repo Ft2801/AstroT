@@ -110,9 +110,9 @@ pub fn interpolate_lanczos4(x: f32) -> [f32; 8] {
         sum += *c;
     }
     let inv = 1.0f32 / sum;
-    for c in coeffs.iter_mut() {
+    crate::parx::each_mut(&mut (coeffs)[..], |c| {
         *c *= inv;
-    }
+    });
     coeffs
 }
 
@@ -166,16 +166,19 @@ fn resize_nn(m: &Mat, nw: usize, nh: usize, inv_scale_x: f64, inv_scale_y: f64) 
     let (ifx, ify) = (1.0 / inv_scale_x, 1.0 / inv_scale_y);
     let cn = m.cn;
     let mut out = vec![0f32; nw * nh * cn];
-    let xofs: Vec<usize> = (0..nw).map(|x| (cv_floor_f64(x as f64 * ifx).max(0) as usize).min(m.w - 1)).collect();
-    for y in 0..nh {
+    let xofs: Vec<usize> = crate::parx::collect_range(nw, |x| (cv_floor_f64(x as f64 * ifx).max(0) as usize).min(m.w - 1));
+    crate::parx::chunks_mut_enum(&mut (out)[..], nw * cn, |y, row_out| {
+        if y >= nh {
+            return;
+        }
         let sy = (cv_floor_f64(y as f64 * ify).max(0) as usize).min(m.h - 1);
         let row = m.row(sy);
         for (x, &sx) in xofs.iter().enumerate() {
             for c in 0..cn {
-                out[(y * nw + x) * cn + c] = row[sx * cn + c];
+                row_out[x * cn + c] = row[sx * cn + c];
             }
         }
-    }
+    });
     out
 }
 
@@ -495,7 +498,10 @@ fn resize_generic(
         }
         d
     };
-    let hrows: Vec<Vec<f32>> = (0..m.h).map(|y| hresize(m.row(y))).collect();
+    // OpenCV runs both passes over row ranges on its threads; every row is its own sum, so the
+    // rows run on every core here too and give the same samples.
+    use rayon::prelude::*;
+    let hrows: Vec<Vec<f32>> = (0..m.h).into_par_iter().map(|y| hresize(m.row(y))).collect();
     let clip = |x: i32, a: i32, b: i32| -> usize { (if x >= a { if x < b { x } else { b - 1 } } else { a }) as usize };
     // Vertical pass: number of leading samples handled by the vector kernel with the
     // right-nested chain (the rest is the scalar loop, left to right).
@@ -505,11 +511,13 @@ fn resize_generic(
         _ => 0,
     };
     let mut out = vec![0f32; width * nh];
-    for dy in 0..nh {
+    if width == 0 {
+        return out;
+    }
+    out.par_chunks_mut(width).enumerate().for_each(|(dy, d)| {
         let sy0 = yofs[dy];
         let b = &beta[dy * ksize..(dy + 1) * ksize];
-        let rows: Vec<&[f32]> = (0..ksize).map(|k| hrows[clip(sy0 - ksize2 + 1 + k as i32, 0, m.h as i32)].as_slice()).collect();
-        let d = &mut out[dy * width..(dy + 1) * width];
+        let rows: Vec<&[f32]> = crate::parx::collect_range(ksize, |k| hrows[clip(sy0 - ksize2 + 1 + k as i32, 0, m.h as i32)].as_slice());
         for x in 0..width {
             let v = if x < nested_end {
                 let mut acc = rows[ksize - 1][x] * b[ksize - 1];
@@ -527,7 +535,7 @@ fn resize_generic(
             };
             d[x] = if depth == CvDepth::U16 { sat_u16(v) } else { v };
         }
-    }
+    });
     out
 }
 
@@ -548,11 +556,14 @@ pub fn cv_resize(
     let cn = planes.len();
     // the engine planar R, G, B -> interleaved B, G, R.
     let order: Vec<usize> = if cn == 3 { vec![2, 1, 0] } else { (0..cn).collect() };
+    use rayon::prelude::*;
     let mut inter = vec![0f32; w * h * cn];
-    for p in 0..w * h {
-        for (k, &c) in order.iter().enumerate() {
-            inter[p * cn + k] = planes[c][p];
-        }
+    if cn > 0 {
+        inter.par_chunks_mut(cn).enumerate().for_each(|(p, px)| {
+            for (k, &c) in order.iter().enumerate() {
+                px[k] = planes[c][p];
+            }
+        });
     }
     let mut out = resize_interleaved(&inter, w, h, cn, nw, nh, interp, depth);
     if clamp && matches!(interp, CvInterp::Cubic | CvInterp::Lanczos4) {
@@ -560,11 +571,12 @@ pub fn cv_resize(
         dering_interleaved(&mut out, &guide, nw, nh, cn, depth);
     }
     let mut res = vec![vec![0f32; nw * nh]; cn];
-    for p in 0..nw * nh {
-        for (k, &c) in order.iter().enumerate() {
-            res[c][p] = out[p * cn + k];
-        }
-    }
+    res.par_iter_mut().enumerate().for_each(|(c, plane)| {
+        let k = order.iter().position(|&o| o == c).unwrap_or(c);
+        crate::parx::each_mut_enum(&mut (plane)[..], |p, v| {
+            *v = out[p * cn + k];
+        });
+    });
     res
 }
 

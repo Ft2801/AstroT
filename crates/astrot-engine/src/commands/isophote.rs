@@ -247,7 +247,7 @@ fn exec_isophote(e: &mut Engine, v: &Value) -> Result<Outcome> {
             "isophotes": n,
             "sma_min": first,
             "sma_max": last,
-            "rows": result.rows.iter().map(|r| json!({
+            "rows": crate::parx::map_collect(&result.rows[..], |r| json!({
                 "sma": r.sma(),
                 "intens": r.intens,
                 "eps": r.geometry.eps,
@@ -261,7 +261,7 @@ fn exec_isophote(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 "b4": r.b4,
                 "n_data": r.n_data,
                 "stop_code": r.stop_code,
-            })).collect::<Vec<_>>(),
+            })),
             "model": p.model,
             "residual": p.residual,
             "table": p.table,

@@ -54,11 +54,14 @@ pub fn shift_prepare_ref_boxes(mean_frame_f32: &[f32], width: usize, aps: &MppAp
             let nw = w.div_ceil(2);
             let nh = h.div_ceil(2);
             let mut first = vec![0f32; nw * nh];
-            for y in 0..nh {
-                for x in 0..nw {
-                    first[y * nw + x] = second[(y * 2) * w + x * 2];
+            crate::parx::chunks_mut_enum(&mut (first)[..], nw, |y, row_out| {
+                if y >= nh {
+                    return;
                 }
-            }
+                for x in 0..nw {
+                    row_out[x] = second[(y * 2) * w + x * 2];
+                }
+            });
             ApRefBoxes { second_phase: second, sp_w: w, sp_h: h, first_phase: first, fp_w: nw, fp_h: nh }
         })
         .collect()
@@ -73,7 +76,7 @@ pub struct FrameOffset {
 }
 
 pub fn shift_frame_offsets(global_shifts: &[(f64, f64)], intersection: [i32; 4]) -> Vec<FrameOffset> {
-    global_shifts.iter().map(|s| FrameOffset { dy: f64::from(intersection[0]) - s.0, dx: f64::from(intersection[2]) - s.1 }).collect()
+    crate::parx::map_collect(global_shifts, |s| FrameOffset { dy: f64::from(intersection[0]) - s.0, dx: f64::from(intersection[2]) - s.1 })
 }
 
 /// `mpp_shifts_t`: per-AP per-frame shifts plus success flags.
@@ -117,7 +120,7 @@ pub fn shift_compute_all<G: Sync + Fn(usize) -> Option<Vec<u16>>>(
     let sw = cfg.alignment_points_search_width;
     let subpix = cfg.alignment_points_local_search_subpixel;
 
-    let frames: Vec<Vec<u16>> = (0..n).map(|f| frame_provider(f).unwrap_or_else(|| vec![0u16; frame_w * frame_h])).collect();
+    let frames: Vec<Vec<u16>> = crate::parx::collect_range(n, |f| frame_provider(f).unwrap_or_else(|| vec![0u16; frame_w * frame_h]));
 
     for f in 0..n {
         let dy_full = offsets[f].dy;
@@ -316,7 +319,7 @@ pub fn shift_field_smooth(shifts: &mut MppShifts, aps: &MppAps, cfg: &MppConfig,
                         break;
                     }
                     let h = absr.len() / 2;
-                    absr.select_nth_unstable_by(h, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    absr.select_nth_unstable_by(h, |a, b| crate::parx::cmp_nan_last(a, b));
                     let s = 1.4826 * absr[h];
                     if s < 1e-3 {
                         break;

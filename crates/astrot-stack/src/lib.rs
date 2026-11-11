@@ -33,6 +33,7 @@
 pub mod dates;
 pub mod feather;
 pub mod norm;
+use astrot_par as parx;
 pub mod rejection;
 
 use astrot_core::{CardValue, Error, Image, Result, SampleFormat};
@@ -487,7 +488,7 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
             (seq.rx, seq.ry)
         }
     };
-    let sizes: Vec<(usize, usize)> = indices.iter().map(|&i| size_of(i)).collect();
+    let sizes: Vec<(usize, usize)> = crate::parx::map_collect(&indices[..], |&i| size_of(i));
     let reg = reglayer.and_then(|l| seq.regparam.get(l).cloned().flatten());
     // `translation_from_H`: dx = h02, dy = -h12.
     let tr = |r: &[RegParam], i: usize| -> (f64, f64) {
@@ -790,7 +791,7 @@ fn result_metadata(img: &mut Image, ref_frame: &Frame, infos: &[FrameInfo], stac
         .collect();
     if !dated.is_empty() {
         let mut sorted: Vec<&(f64, f64, &str)> = dated.iter().collect();
-        sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        crate::parx::sort_stable(&mut sorted[..], |a, b| a.0.total_cmp(&b.0));
         if let (Some(first), Some(last)) = (sorted.first(), sorted.last()) {
             meta.set("EXPSTART", CardValue::Real(first.0), "[JD] Exposure start time (standard Julian date)");
             if let Some(end) = dates::parse_fits_date(last.2).map(|d| dates::add_seconds(&d, last.1)) {
@@ -923,7 +924,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
     let infos: Vec<FrameInfo> = frames.iter().map(frame_info).collect();
     let stackcnt_sum: u32 = infos.iter().map(|i| i.stackcnt).sum();
     let livetime: f64 = infos.iter().map(|i| i.livetime).sum();
-    let stackcnt_w: Vec<f64> = infos.iter().map(|i| f64::from(i.stackcnt)).collect();
+    let stackcnt_w: Vec<f64> = crate::parx::map_collect(&infos[..], |i| f64::from(i.stackcnt));
     let weights = if is_mean { compute_weights(seq, &p.indices, p.weighting, coeffs, p.reglayer, &stackcnt_w)? } else { None };
     let params = RejectionParams::new(if is_mean { p.rejection } else { Rejection::None }, cfg.sig, n);
     let elem = if p.lane == Lane::F32 { 4 } else { 2 };
@@ -978,8 +979,10 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
     // The blocks of the log, rows from the bottom of the file; with no memory limit known, the
     // budget of a block.
     let channel_blocks: Vec<Vec<(usize, usize)>> = match block_plan(cfg, p, seq.is_drizzle) {
-        Some(plan) => plan.layouts.iter().map(|l| l.iter().rev().map(|&(start, height)| (h - start - height, height)).collect()).collect(),
-        None => (0..layers).map(|_| (0..h).step_by(block_h).map(|y| (y, block_h.min(h - y))).collect()).collect(),
+        Some(plan) => {
+            crate::parx::map_collect(&plan.layouts[..], |l| l.iter().rev().map(|&(start, height)| (h - start - height, height)).collect())
+        }
+        None => crate::parx::collect_range(layers, |_| (0..h).step_by(block_h).map(|y| (y, block_h.min(h - y))).collect()),
     };
     let next_block = |c: usize, k: usize| -> Option<(usize, usize, usize)> {
         if let Some(&(y, height)) = channel_blocks[c].get(k + 1) {
@@ -1171,9 +1174,9 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                                         for x in 0..w {
                                             if plain_rows {
                                                 if word_tables.is_empty() {
-                                                    for (s, row) in sc.stack[..n].iter_mut().zip(&rows) {
+                                                    crate::parx::each_mut_zip(&mut (sc.stack[..n])[..], &(rows)[..], |s, row| {
                                                         *s = row[x];
-                                                    }
+                                                    });
                                                 } else {
                                                     for ((s, row), t) in sc.stack[..n].iter_mut().zip(&rows).zip(&word_tables) {
                                                         *s = t[row[x] as usize];
@@ -1299,7 +1302,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
     let mut maps = Vec::new();
     if want_maps {
         let inv = 1.0f32 / n as f32;
-        let to_img = |m: &[u16]| Image::from_planar(w, h, layers, m.iter().map(|&v| f32::from(v) * inv).collect());
+        let to_img = |m: &[u16]| Image::from_planar(w, h, layers, crate::parx::map_collect(m, |&v| f32::from(v) * inv));
         if cfg.rejmaps == RejMaps::Merged {
             maps.push(("_low+high_rejmap".to_string(), to_img(&map_low)?, true));
         } else {
@@ -1488,14 +1491,17 @@ fn compute_masks(seq: &Sequence, cfg: &StackConfig, p: &Plan, log: &mut Vec<Stri
         let mut frame = Frame::open_sequence(seq, i)?;
         let plane = frame.read_rows_f32(layer, 0, fh)?;
         let mut mask = vec![0u8; rx * ry];
-        for y in 0..ry {
+        crate::parx::chunks_mut_enum(&mut (mask)[..], rx, |y, row_out| {
+            if y >= ry {
+                return;
+            }
             let src = &plane[(y / p.scale) * fw..(y / p.scale + 1) * fw];
             for x in 0..rx {
                 if src[x / p.scale] != 0.0 {
-                    mask[y * rx + x] = 255;
+                    row_out[x] = 255;
                 }
             }
-        }
+        });
         drop(plane);
         let stored = feather::downscale_blend_mask(&mut mask, rx, ry, size.0, size.1);
         if let Some(c) = file.as_deref() {
@@ -1541,7 +1547,8 @@ fn compute_masks(seq: &Sequence, cfg: &StackConfig, p: &Plan, log: &mut Vec<Stri
             // shift of the reference is that one less the difference of the heights.
             let shifty = i64::from(p.shifts[f].1) - (canvas_h as i64 - ry as i64);
             let (stored, size) = &stored_all[f];
-            layouts.iter().map(|l| feather::frame_mask(stored, *size, (rx, ry), canvas_h, l, shifty, cfg.feather)).collect()
+
+            crate::parx::map_collect(&layouts[..], |l| feather::frame_mask(stored, *size, (rx, ry), canvas_h, l, shifty, cfg.feather))
         })
         .collect();
     Ok(MaskSet { layout_of, frames })
@@ -1561,9 +1568,9 @@ fn norm_to_0_1_range(data: &mut [f32]) {
             maxi = v;
         }
     }
-    for v in data.iter_mut() {
+    crate::parx::each_mut(&mut (data)[..], |v| {
         *v = if *v == 0.0 { 0.0 } else { (*v - mini) / (maxi - mini) };
-    }
+    });
 }
 
 fn read_frame_f32(f: &mut Frame, layers: usize) -> Result<Vec<f32>> {
@@ -1689,7 +1696,7 @@ fn stack_sum(seq: &Sequence, p: &Plan) -> Result<MethodResult> {
             return Err(Error::param("sum", "sum stacking produced an empty image"));
         }
         let ratio = 1.0 / fmax;
-        (fsum.iter().map(|&v| (v * ratio) as f32).collect::<Vec<f32>>(), SampleFormat::F32)
+        (crate::parx::map_collect(&fsum[..], |&v| (v * ratio) as f32), SampleFormat::F32)
     } else {
         let max = isum.iter().copied().max().unwrap_or(0);
         if max == 0 {
@@ -1697,7 +1704,7 @@ fn stack_sum(seq: &Sequence, p: &Plan) -> Result<MethodResult> {
         }
         if p.use32 {
             let ratio = 1.0 / max as f64;
-            (isum.iter().map(|&v| (v as f64 * ratio) as f32).collect(), SampleFormat::F32)
+            (crate::parx::map_collect(&isum[..], |&v| (v as f64 * ratio) as f32), SampleFormat::F32)
         } else {
             let ratio = if max > 65535 { 65535.0 / max as f64 } else { 1.0 };
             (
@@ -1764,7 +1771,7 @@ fn stack_minmax(seq: &Sequence, p: &Plan, ismax: bool) -> Result<MethodResult> {
     } else {
         let fmt = if seq.bitpix == 8 { SampleFormat::U8 } else { SampleFormat::U16 };
         let scale = if seq.bitpix == 8 { 1.0 / 255.0 } else { 1.0 / 65535.0 };
-        (fw.iter().map(|&v| f32::from(v) * scale as f32).collect(), fmt)
+        (crate::parx::map_collect(&fw[..], |&v| f32::from(v) * scale as f32), fmt)
     };
     let mut img = Image::from_planar(w, h, layers, data)?;
     img.meta.source_format = Some(format);

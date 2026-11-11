@@ -520,7 +520,7 @@ pub fn write_image(path: impl AsRef<Path>, img: &Image, format: SampleFormat, op
     let path = path.as_ref();
     let bytes = write_image_bytes(img, format, opts)?;
     let tmp = path.with_extension("astrot-tmp");
-    std::fs::write(&tmp, &bytes).map_err(|e| Error::io(&tmp, e))?;
+    std::fs::write(&tmp, &bytes).map_err(|e| Error::io(path, e))?;
     std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
 }
 

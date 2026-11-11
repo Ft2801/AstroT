@@ -106,9 +106,9 @@ pub(super) fn measure_image_fwhm_stars(e: &Engine, img: &Image, layer: usize) ->
     if res.stars.is_empty() {
         return Ok((0.0, 0));
     }
-    let mut fwhms: Vec<f32> = res.stars.iter().map(|s| s.fwhmx as f32).collect();
+    let mut fwhms: Vec<f32> = crate::parx::map_collect(&res.stars[..], |s| s.fwhmx as f32);
     let nb_stars = fwhms.len();
-    fwhms.sort_by(|a, b| a.total_cmp(b));
+    crate::parx::sort_stable(&mut fwhms[..], |a, b| a.total_cmp(b));
     Ok((astrot_stats::robust::trmean_from_sorted_data_f32(0.15, &fwhms), nb_stars))
 }
 
@@ -196,7 +196,8 @@ pub(crate) fn image_from_layer(img: &Image, data: &[f32], ushort: bool) -> Resul
     let values: Vec<f32> = if ushort {
         meta.plan_float = false;
         let k = if cfa::plan_depth(img) == Depth::Byte { 255.0 } else { 65535.0 };
-        data.iter().map(|&x| x / k).collect()
+
+        crate::parx::map_collect(data, |&x| x / k)
     } else {
         meta.plan_float = true;
         data.to_vec()
@@ -272,9 +273,9 @@ fn fwhm_arcsec_all(img: &Image, stars: &mut [astrot_register::PsfStar]) {
     };
     let bx = binning(&["XBINNING", "BINX"]);
     let by = binning(&["YBINNING", "BINY"]);
-    for s in stars.iter_mut() {
+    crate::parx::each_mut(&mut (stars)[..], |s| {
         astrot_register::starfinder::fwhm_to_arcsec(s, focal, psx, psy, bx, by);
-    }
+    });
 }
 
 /// `findstar_worker` on frame `img` (already in the type the worker reads), layer `layer`,
@@ -393,18 +394,16 @@ pub(crate) fn detect_frame_equatorial(
     let fwhm = stars.iter().map(|s| s.fwhmx).sum::<f64>() / stars.len() as f64;
     fwhm_arcsec_all(img, &mut stars);
     if starfile.is_some() {
-        for s in stars.iter_mut() {
-            match eq.and_then(|q| equatorial_of(q, s.xpos, s.ypos)) {
-                Some((ra, dec)) => {
-                    s.ra = ra;
-                    s.dec = dec;
-                }
-                None => {
-                    s.ra = 9.99e9;
-                    s.dec = 9.99e9;
-                }
+        crate::parx::each_mut(&mut (stars)[..], |s| match eq.and_then(|q| equatorial_of(q, s.xpos, s.ypos)) {
+            Some((ra, dec)) => {
+                s.ra = ra;
+                s.dec = dec;
             }
-        }
+            None => {
+                s.ra = 9.99e9;
+                s.dec = 9.99e9;
+            }
+        });
     }
     let prof = if sf.profile == Profile::Gaussian { "Gaussian" } else { "Moffat" };
     messages.push(format!("Found {} {prof} profile stars in image, channel #{layer} (FWHM {fwhm:.6})", stars.len()));
@@ -739,8 +738,8 @@ fn exec_star_stats(e: &mut Engine, v: &Value) -> Result<Outcome> {
         img.plane(0).map(<[f32]>::to_vec).unwrap_or_default()
     };
     let stars = astrot_ops::extract_stars(&mono, w, h, p.sigma as f32, p.minarea as usize);
-    let mut hfr: Vec<f32> = stars.iter().map(|s| s.hfr).collect();
-    hfr.sort_by(f32::total_cmp);
+    let mut hfr: Vec<f32> = crate::parx::map_collect(&stars[..], |s| s.hfr);
+    crate::parx::sort_total(&mut hfr[..]);
     let median_hfr = hfr.get(hfr.len() / 2).copied().unwrap_or(0.0);
     let mut message = format!("Star Analysis: Found {} stars", stars.len());
     if !stars.is_empty() {

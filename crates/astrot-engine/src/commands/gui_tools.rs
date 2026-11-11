@@ -53,7 +53,7 @@ fn channel_medians(img: &astrot_core::Image) -> Vec<f32> {
     img.planes()
         .map(|plane| {
             let mut sorted: Vec<f32> = plane.to_vec();
-            sorted.sort_by(f32::total_cmp);
+            crate::parx::sort_total(&mut sorted[..]);
             median_of_sorted(&sorted)
         })
         .collect()
@@ -275,6 +275,10 @@ fn exec_nbtorgb(e: &mut Engine, p: &Value) -> Result<Outcome> {
             }
         }
     }
+    // `NBtoRGBStarsDialog::onPreviewCombine`: an OSC frame, or Ha and OIII.
+    if osc.is_empty() && (ha_plane.is_empty() || oiii_plane.is_empty()) {
+        return Err(Error::param("nbtorgb", "Load OSC, or Ha+OIII (SII optional)."));
+    }
     let [r, g, b] = astrot_color::narrowband::combine_nb_to_rgb_stars(ha_plane, oiii_plane, sii_plane, osc, npix, &params);
     let data: Vec<f32> = [r, g, b].concat();
     e.image = Some(astrot_core::Image::from_planar(w, h, 3, data)?);
@@ -313,14 +317,14 @@ pub(crate) fn exec_removestars(e: &mut Engine, p: &Value) -> Result<Outcome> {
         })
         .collect();
     let mut sorted = lum.clone();
-    sorted.sort_by(f32::total_cmp);
+    crate::parx::sort_total(&mut sorted[..]);
     let median = sorted[n / 2];
-    let mad = sorted.iter().map(|v| (v - median).abs()).collect::<Vec<_>>();
+    let mad = crate::parx::map_collect(&sorted[..], |v| (v - median).abs());
     let mut mad_sorted = mad;
-    mad_sorted.sort_by(f32::total_cmp);
+    crate::parx::sort_total(&mut mad_sorted[..]);
     let sigma = 1.4826 * mad_sorted[n / 2];
     let thresh = median + 5.0 * sigma.max(1e-4);
-    let mut mask: Vec<f32> = lum.iter().map(|&v| if v > thresh { 1.0 } else { 0.0 }).collect();
+    let mut mask: Vec<f32> = crate::parx::map_collect(&lum[..], |&v| if v > thresh { 1.0 } else { 0.0 });
     // grow the mask by a max filter of `radius`, then feather it with a Gaussian of half radius
     let rxf = radius.clamp(1.0, 32.0) as i32;
     let mut grown = vec![0.0f32; w * h];
@@ -394,9 +398,9 @@ fn exec_sfcc(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let gain = target / m.max(1e-6);
         let applied = 1.0 + (gain - 1.0) * strength;
         let plane = image_mut.plane_mut(c).ok_or_else(|| Error::Internal { op: "sfcc".into(), message: format!("channel {c} missing") })?;
-        for v in plane.iter_mut() {
+        crate::parx::each_mut(&mut (plane)[..], |v| {
             *v *= applied;
-        }
+        });
     }
     Ok(Outcome::msg(format!("sfcc: per-channel medians balanced to {:.4} (strength {:.3})", target, strength)))
 }
@@ -528,7 +532,7 @@ fn exec_magtool(e: &mut Engine, p: &Value) -> Result<Outcome> {
         })
         .collect();
     let mut sorted = lum.clone();
-    sorted.sort_by(f32::total_cmp);
+    crate::parx::sort_total(&mut sorted[..]);
     let bkg = sorted[n / 2];
     let mut flux = 0.0f64;
     let mut count = 0usize;
@@ -683,6 +687,75 @@ fn exec_planetproj(e: &mut Engine, p: &Value) -> Result<Outcome> {
     Ok(Outcome::msg(format!("planetproj: equirectangular unwrap {}x{} (centre {:.1},{:.1}, radius {:.1})", out_w, out_h, cx, cy, radius)))
 }
 
+// ------------------------------------------------------------------ planetary wavelets
+/// `planet_wavelets`: levels, colour alignment, noise prefilter, Wiener deconvolution, the two
+/// wavelet bands, smoothing and colour balance of a planetary stack in one pass.
+fn parse_planet_wavelets(args: &[String]) -> Result<Value> {
+    let d = astrot_ops::planet_wavelets::PlanetWavelets::default();
+    let mut v = json!({
+        "offset": d.offset, "gain": d.gain, "gamma": d.gamma, "align_rgb": d.align_rgb,
+        "prefilter": d.prefilter, "wiener": d.wiener, "psf": d.psf,
+        "hf_size": d.hf_size, "hf": d.hf_strength, "lf_size": d.lf_size, "lf": d.lf_strength,
+        "noise_mode": 1, "noise": d.noise, "r": d.rgb[0], "g": d.rgb[1], "b": d.rgb[2],
+    });
+    for a in args {
+        if a == "-noalign" {
+            v["align_rgb"] = json!(false);
+            continue;
+        }
+        let Some((key, value)) = a.strip_prefix('-').and_then(|s| s.split_once('=')) else {
+            return Err(Error::param("planet_wavelets", format!("Unknown parameter {a}, aborting.")));
+        };
+        if key == "noise-mode" {
+            v["noise_mode"] = json!(match value.to_ascii_lowercase().as_str() {
+                "n1" => 0,
+                "x1" => 1,
+                "x2" => 2,
+                _ => return Err(Error::param("planet_wavelets", format!("Unknown argument to {a}, aborting."))),
+            });
+            continue;
+        }
+        let key = match key {
+            "offset" | "gain" | "gamma" | "prefilter" | "wiener" | "psf" | "noise" | "r" | "g" | "b" | "hf" | "lf" => key,
+            "hf-size" => "hf_size",
+            "lf-size" => "lf_size",
+            _ => return Err(Error::param("planet_wavelets", format!("Unknown parameter {a}, aborting."))),
+        };
+        v[key] = json!(words::num(value, key)?);
+    }
+    Ok(v)
+}
+
+fn exec_planet_wavelets(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let d = astrot_ops::planet_wavelets::PlanetWavelets::default();
+    let num = |k: &str, def: f64| p.get(k).and_then(Value::as_f64).unwrap_or(def);
+    let s = astrot_ops::planet_wavelets::PlanetWavelets {
+        offset: num("offset", d.offset).clamp(0.0, 65535.0),
+        gain: num("gain", d.gain).clamp(0.01, 100.0),
+        gamma: num("gamma", d.gamma).clamp(0.05, 20.0),
+        align_rgb: p.get("align_rgb").and_then(Value::as_bool).unwrap_or(d.align_rgb),
+        prefilter: num("prefilter", d.prefilter).clamp(0.0, 4.0),
+        wiener: num("wiener", d.wiener).clamp(0.0, 6.0),
+        psf: num("psf", d.psf).clamp(0.4, 5.0),
+        hf_size: num("hf_size", d.hf_size).clamp(1.0, 64.0),
+        hf_strength: num("hf", d.hf_strength).clamp(0.0, 500.0),
+        lf_size: num("lf_size", d.lf_size).clamp(1.0, 128.0),
+        lf_strength: num("lf", d.lf_strength).clamp(0.0, 500.0),
+        noise_mode: match p.get("noise_mode").and_then(Value::as_i64).unwrap_or(1) {
+            0 => astrot_ops::planet_wavelets::NoiseMode::N1,
+            2 => astrot_ops::planet_wavelets::NoiseMode::X2,
+            _ => astrot_ops::planet_wavelets::NoiseMode::X1,
+        },
+        noise: num("noise", d.noise).clamp(0.0, 20.0),
+        rgb: [num("r", 1.0).clamp(0.0, 10.0), num("g", 1.0).clamp(0.0, 10.0), num("b", 1.0).clamp(0.0, 10.0)],
+    };
+    astrot_ops::planet_wavelets::apply(e.image_mut()?, &s)?;
+    Ok(Outcome::msg(format!(
+        "Planetary Wavelets: high band {} / {}, low band {} / {}, noise reduction {}",
+        s.hf_size, s.hf_strength, s.lf_size, s.lf_strength, s.noise
+    )))
+}
+
 // ------------------------------------------------------------------ supernova hunter
 /// `Blink-like transient search: subtract the reference image from the current one, mark the
 /// pixels where the difference exceeds `sigma` robust sigmas, and report candidate positions.`
@@ -728,11 +801,11 @@ fn exec_supernovahunter(e: &mut Engine, p: &Value) -> Result<Outcome> {
         })
         .collect();
     let mut sorted = diff.clone();
-    sorted.sort_by(f32::total_cmp);
+    crate::parx::sort_total(&mut sorted[..]);
     let median = sorted[n / 2];
-    let mad: Vec<f32> = sorted.iter().map(|v| (v - median).abs()).collect();
+    let mad: Vec<f32> = crate::parx::map_collect(&sorted[..], |v| (v - median).abs());
     let mut mad_sorted = mad;
-    mad_sorted.sort_by(f32::total_cmp);
+    crate::parx::sort_total(&mut mad_sorted[..]);
     let robust = 1.4826 * mad_sorted[n / 2];
     let threshold = median + (sigma as f32) * robust.max(1e-5);
     let mut hits: Vec<(usize, usize, f32)> = Vec::new();
@@ -744,7 +817,7 @@ fn exec_supernovahunter(e: &mut Engine, p: &Value) -> Result<Outcome> {
             }
         }
     }
-    hits.sort_by(|a, b| b.2.total_cmp(&a.2));
+    crate::parx::sort_stable(&mut hits[..], |a, b| b.2.total_cmp(&a.2));
     hits.truncate(50);
     let mut out = Outcome::default();
     if hits.is_empty() {
@@ -756,7 +829,7 @@ fn exec_supernovahunter(e: &mut Engine, p: &Value) -> Result<Outcome> {
         out.messages.push(format!("supernovahunter: {} transient candidate(s) above {:.5}", hits.len(), threshold));
     }
     out.data = Some(
-        json!({ "threshold": threshold, "candidates": hits.iter().map(|&(x, y, v)| json!({"x": x, "y": y, "delta": v})).collect::<Vec<_>>() }),
+        json!({ "threshold": threshold, "candidates": crate::parx::map_collect(&hits[..], |&(x, y, v)| json!({"x": x, "y": y, "delta": v})) }),
     );
     Ok(out)
 }
@@ -794,11 +867,11 @@ fn exec_exodetector(e: &mut Engine, p: &Value) -> Result<Outcome> {
         })
         .collect();
     let mut sorted = lum.clone();
-    sorted.sort_by(f32::total_cmp);
+    crate::parx::sort_total(&mut sorted[..]);
     let median = sorted[n / 2];
-    let mad: Vec<f32> = sorted.iter().map(|v| (v - median).abs()).collect();
+    let mad: Vec<f32> = crate::parx::map_collect(&sorted[..], |v| (v - median).abs());
     let mut mad_sorted = mad;
-    mad_sorted.sort_by(f32::total_cmp);
+    crate::parx::sort_total(&mut mad_sorted[..]);
     let robust = 1.4826 * mad_sorted[n / 2];
     let lo = median - diff.clamp(0.0, 1.0);
     let mut candidates = 0usize;
@@ -1108,7 +1181,7 @@ fn exec_ninalightcurve(e: &mut Engine, p: &Value) -> Result<Outcome> {
             }
         }
     }
-    bkg_samples.sort_by(f32::total_cmp);
+    crate::parx::sort_total(&mut bkg_samples[..]);
     let bkg = if bkg_samples.is_empty() { 0.0 } else { f64::from(bkg_samples[bkg_samples.len() / 2]) };
     let ap_area = std::f64::consts::PI * ap_r * ap_r;
     let net = flux - bkg * ap_area;
@@ -1272,7 +1345,7 @@ fn centroid_of(plane: &[f32], w: usize, h: usize) -> (f64, f64) {
     let mut sx = 0.0f64;
     let mut sy = 0.0f64;
     let mut sorted = plane.to_vec();
-    sorted.sort_by(f32::total_cmp);
+    crate::parx::sort_total(&mut sorted[..]);
     let median = sorted[sorted.len() / 2];
     for y in 0..h {
         for x in 0..w {
@@ -1303,11 +1376,14 @@ fn exec_align(e: &mut Engine, p: &Value, command: &str) -> Result<Outcome> {
     for c in 0..img.channels() {
         let plane = img.plane(c).ok_or_else(|| Error::Internal { op: command.into(), message: format!("channel {c} missing") })?;
         let dst = &mut data[c * w * h..(c + 1) * w * h];
-        for y in 0..h {
-            for x in 0..w {
-                dst[y * w + x] = bilinear_sample(plane, w, h, x as f64 - dx, y as f64 - dy);
+        crate::parx::chunks_mut_enum(&mut (dst)[..], w, |y, row_out| {
+            if y >= h {
+                return;
             }
-        }
+            for x in 0..w {
+                row_out[x] = bilinear_sample(plane, w, h, x as f64 - dx, y as f64 - dy);
+            }
+        });
     }
     write_planes_back(e.image_mut()?, &data);
     Ok(Outcome::msg(format!(
@@ -1346,7 +1422,7 @@ pub(crate) fn exec_cosmeticcorr(e: &mut Engine, p: &Value) -> Result<Outcome> {
     for ch in 0..c {
         let plane = img.plane(ch).ok_or_else(|| Error::Internal { op: "cosme".into(), message: format!("channel {ch} missing") })?.to_vec();
         let mut sorted = plane.clone();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        crate::parx::sort_stable(&mut sorted[..], |a, b| crate::parx::cmp_nan_last(a, b));
         if sorted.is_empty() {
             continue;
         }
@@ -1694,7 +1770,7 @@ pub(crate) fn exec_backgroundextr(e: &mut Engine, p: &Value) -> Result<Outcome> 
             // constant cannot model has to survive in full, and half of it lives below the median.
             "const" | "constant" => {
                 let mut sorted: Vec<f32> = plane.to_vec();
-                sorted.sort_by(f32::total_cmp);
+                crate::parx::sort_total(&mut sorted[..]);
                 let bg_level = sorted[sorted.len() / 2];
                 for i in 0..n {
                     out[c * n + i] = plane[i] - bg_level;
@@ -1925,9 +2001,9 @@ fn exec_linearmatch(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let scale = if std_src > 1e-9 { std_ref / std_src } else { 1.0 };
         let offset = mean_ref - mean_src * scale;
         let dst = img.plane_mut(c).ok_or_else(|| Error::Internal { op: "linearmatch".into(), message: format!("channel {c} missing") })?;
-        for v in dst.iter_mut() {
+        crate::parx::each_mut(&mut (dst)[..], |v| {
             *v = (*v as f64 * scale + offset) as f32;
-        }
+        });
         messages.push(format!("channel {c}: scale={scale:.4} offset={offset:.4}"));
     }
     Ok(Outcome {
@@ -1975,7 +2051,7 @@ pub(crate) fn exec_background(e: &mut Engine, p: &Value) -> Result<Outcome> {
         } else {
             // polynomial: mean of the grid samples of the frame
             let mut sorted = plane.to_vec();
-            sorted.sort_by(f32::total_cmp);
+            crate::parx::sort_total(&mut sorted[..]);
             let level = sorted[sorted.len() / 2];
             let step = radius.max(8);
             let mut fas: Vec<f64> = Vec::new();
@@ -2132,8 +2208,9 @@ fn exec_whitebalance_star(e: &mut Engine, threshold: f64, radius: usize, matrix:
     let detected = super::stars::detect_frame_sigma(e, &work, 0, 2000, None, Some(threshold))?;
     // The finder reports the positions in the FITS order, rows counted from the bottom of the
     // frame; the samples are read from the image, whose rows run the other way.
-    let centers: Vec<(f64, f64)> =
-        detected.stars.iter().map(|s| if s.xpos != 0.0 || s.ypos != 0.0 { (s.xpos, h as f64 - s.ypos) } else { (s.x0, s.y0) }).collect();
+    let centers: Vec<(f64, f64)> = crate::parx::map_collect(&detected.stars[..], |s| {
+        if s.xpos != 0.0 || s.ypos != 0.0 { (s.xpos, h as f64 - s.ypos) } else { (s.x0, s.y0) }
+    });
     if centers.is_empty() {
         return Err(Error::param("whitebalance", "No sources detected for Star-Based White Balance."));
     }
@@ -2144,7 +2221,7 @@ fn exec_whitebalance_star(e: &mut Engine, threshold: f64, radius: usize, matrix:
     if samples.is_empty() {
         return Err(Error::param("whitebalance", "No valid stellar samples available for white balance."));
     }
-    let values: Vec<[f32; 3]> = samples.iter().map(|(_, s)| *s).collect();
+    let values: Vec<[f32; 3]> = crate::parx::map_collect(&samples[..], |(_, s)| *s);
     let Some(gains) = ops::star_white_balance_gains(&values, 0.95, 0.005) else {
         return Err(Error::param("whitebalance", "No valid stellar samples available for white balance."));
     };
@@ -2160,7 +2237,7 @@ fn exec_whitebalance_star(e: &mut Engine, threshold: f64, radius: usize, matrix:
             let planes: Vec<&[f32]> = work.planes().collect();
             ops::circular_median_samples(&planes, w, h, &centers, radius)
         };
-        let after: Vec<[f32; 3]> = samples_after.iter().map(|(_, s)| *s).collect();
+        let after: Vec<[f32; 3]> = crate::parx::map_collect(&samples_after[..], |(_, s)| *s);
         let mut planes: Vec<&mut [f32]> = work.planes_mut().collect();
         matrix_applied = ops::color_matrix_white_balance(&mut planes, w, h, &after, ops::LOCUS_TARGET_SLOPE, matrix).is_some();
     }
@@ -2229,7 +2306,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "export through the verified FITS writer",
             &[Toolkit],
             true,
-            false,
+            true,
             parse_exportfits,
             exec_exportfits,
         ),
@@ -2319,7 +2396,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Magnitude Tool: aperture photometry of the selected position",
             &[Toolkit],
             true,
-            false,
+            true,
             parse_magtool,
             exec_magtool,
         ),
@@ -2354,6 +2431,16 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             exec_planetproj,
         ),
         s(
+            "planet_wavelets",
+            "planet_wavelets [-offset=adu] [-gain=f] [-gamma=f] [-noalign] [-prefilter=px] [-wiener=0..6] [-psf=px] [-hf-size=n] [-hf=n] [-lf-size=n] [-lf=n] [-noise-mode=n1|x1|x2] [-noise=n] [-r=f] [-g=f] [-b=f]",
+            "Planetary Wavelets: levels, colour alignment, Wiener deconvolution, high and low wavelet bands and smoothing of a planetary stack",
+            &[Toolkit],
+            true,
+            true,
+            parse_planet_wavelets,
+            exec_planet_wavelets,
+        ),
+        s(
             "supernovahunter",
             "supernovahunter -ref=file.fit [-sigma=f]",
             "Supernova Hunter: subtract the reference and report outliers above sigma",
@@ -2380,7 +2467,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Pipeline Show Tilt: FWHM in the four frame quadrants and at the centre through the starfinder engine",
             &[Engine],
             true,
-            false,
+            true,
             parse_showtilt,
             exec_showtilt,
         ),
@@ -2390,7 +2477,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Pipeline Image Information: geometry and full pixel statistics of the loaded image",
             &[Engine],
             true,
-            false,
+            true,
             parse_imageinfo,
             exec_imageinfo,
         ),
@@ -2400,7 +2487,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Pipeline Dynamic PSF: sigma and FWHM of the brightest compact source in the view",
             &[Engine],
             true,
-            false,
+            true,
             parse_dynpsf,
             exec_dynpsf,
         ),
@@ -2430,7 +2517,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Pipeline Comparison Stars: ranked list of the brightest stable compact sources",
             &[Engine],
             true,
-            false,
+            true,
             parse_compstars,
             exec_compstars,
         ),
@@ -2440,7 +2527,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Pipeline Pick Star: nearest compact source to the selected coordinates with its PSF report",
             &[Engine],
             true,
-            false,
+            true,
             parse_pickstar,
             exec_pickstar,
         ),

@@ -493,11 +493,11 @@ fn exec_batch_rename(e: &mut Engine, v: &Value) -> Result<Outcome> {
         if let Some(parent) = new.parent() {
             if let Err(err) = std::fs::create_dir_all(parent) {
                 failures += 1;
-                for row in rows.iter_mut() {
+                crate::parx::each_mut(&mut (rows)[..], |row| {
                     if row["from"] == old.display().to_string() {
                         row["status"] = json!(format!("ERROR: {err}"));
                     }
-                }
+                });
                 continue;
             }
         }
@@ -509,11 +509,11 @@ fn exec_batch_rename(e: &mut Engine, v: &Value) -> Result<Outcome> {
                     Ok(()) => renamed += 1,
                     Err(err) => {
                         failures += 1;
-                        for row in rows.iter_mut() {
+                        crate::parx::each_mut(&mut (rows)[..], |row| {
                             if row["from"] == old.display().to_string() {
                                 row["status"] = json!(format!("ERROR: {err}"));
                             }
-                        }
+                        });
                     }
                 }
             }

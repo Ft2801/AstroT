@@ -141,7 +141,7 @@ fn exec_banding(e: &mut Engine, v: &Value) -> Result<Outcome> {
             p.amount,
             if axis == BandingAxis::Horizontal { "rows" } else { "columns" }
         )],
-        data: Some(json!({ "channels": sel.iter().map(|c| c + 1).collect::<Vec<_>>(), "amount": p.amount, "axis": p.axis })),
+        data: Some(json!({ "channels": crate::parx::map_collect(&sel[..], |c| c + 1), "amount": p.amount, "axis": p.axis })),
     })
 }
 
@@ -228,7 +228,7 @@ fn exec_line(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     Ok(Outcome {
         messages: vec![format!("Linear defect healed on {} channel(s), {touched} pixel(s)", sel.len())],
-        data: Some(json!({ "channels": sel.iter().map(|c| c + 1).collect::<Vec<_>>(), "pixels": touched })),
+        data: Some(json!({ "channels": crate::parx::map_collect(&sel[..], |c| c + 1), "pixels": touched })),
     })
 }
 
@@ -341,7 +341,7 @@ fn exec_clone(e: &mut Engine, v: &Value) -> Result<Outcome> {
             "Clone dab at ({tx:.0}, {ty:.0}) from ({sx:.0}, {sy:.0}), radius {} pixel(s), {touched} pixel(s)",
             p.radius
         )],
-        data: Some(json!({ "channels": sel.iter().map(|c| c + 1).collect::<Vec<_>>(), "pixels": touched })),
+        data: Some(json!({ "channels": crate::parx::map_collect(&sel[..], |c| c + 1), "pixels": touched })),
     })
 }
 
@@ -405,7 +405,7 @@ fn exec_spot(e: &mut Engine, v: &Value) -> Result<Outcome> {
             "Blemish at ({}, {}) healed with radius {} pixel(s), feather {:.2}, opacity {:.2}, {touched} pixel(s)",
             p.x, p.y, p.radius, p.feather, p.opacity
         )],
-        data: Some(json!({ "channels": sel.iter().map(|c| c + 1).collect::<Vec<_>>(), "pixels": touched, "radius": p.radius })),
+        data: Some(json!({ "channels": crate::parx::map_collect(&sel[..], |c| c + 1), "pixels": touched, "radius": p.radius })),
     })
 }
 

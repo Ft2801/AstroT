@@ -282,13 +282,6 @@ mod tests {
     fn parse_rejects_positionals() {
         assert!(parse_download_models(&["nowhere".into()]).is_err());
         assert!(parse_download_models(&["-dest=/tmp/m".into()]).is_ok());
-        assert!(parse_download_astap(&["x".into()]).is_err());
         assert!(parse_download_rar(&["x".into()]).is_err());
-    }
-
-    #[test]
-    fn platform_installer_name_exists() {
-        let n = astap_installer_name();
-        assert!(n.starts_with("d50_star_database."));
     }
 }

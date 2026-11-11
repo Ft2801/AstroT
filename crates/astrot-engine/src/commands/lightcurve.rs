@@ -288,7 +288,7 @@ fn build_light_curve(
         return Err(Error::message("There are not enough valid stars to make a photometric analysis."));
     }
     let needed = astrot_stats::robust::round_to_int(nb_images as f64 * 4.0 / 5.0);
-    let validated: Vec<bool> = ref_counts.iter().map(|&c| c as i64 >= i64::from(needed)).collect();
+    let validated: Vec<bool> = crate::parx::map_collect(&ref_counts[..], |&c| c as i64 >= i64::from(needed));
     let nb_ref_stars = validated.iter().filter(|&&v| v).count();
     if nb_ref_stars == 0 {
         return Err(Error::message(
@@ -343,7 +343,7 @@ fn build_light_curve(
     let nb_valid = points.len();
 
     if !force_radius && nb_valid > 0 {
-        let mut errs: Vec<f64> = points.iter().map(|p| p.err).collect();
+        let mut errs: Vec<f64> = crate::parx::map_collect(&points[..], |p| p.err);
         let (mut smallest, mut largest) = (f64::MAX, f64::MIN);
         for &e in &errs {
             smallest = smallest.min(e);
@@ -382,7 +382,7 @@ fn build_light_curve(
     ));
     let subtitle = metadata.map(LcMetadata::subtitle).unwrap_or_default();
     // Ascending dates, as `plot_sort_x` leaves them.
-    points.sort_by(|a, b| a.date.total_cmp(&b.date));
+    crate::parx::sort_stable(&mut points[..], |a, b| a.date.total_cmp(&b.date));
     Ok(LightCurve { points, julian0, subtitle })
 }
 

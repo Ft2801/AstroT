@@ -154,15 +154,15 @@ pub fn aperture_photometry_mono(
 ) -> Vec<f64> {
     let n = xs.len().min(ys.len());
     let mut flux = vec![0.0; n];
-    for i in 0..n {
+    crate::parx::each_mut_enum(&mut flux[..n], |i, flux_at| {
         let (ap, inner, outer) = (r_ap[i], r_in[i], r_out[i]);
         let ap_area = std::f64::consts::PI * ap * ap;
         let ann_area = std::f64::consts::PI * (outer * outer - inner * inner);
         let f_ap = sum_circle(plane, w, h, xs[i], ys[i], ap);
         let bkg = sum_circann(plane, w, h, xs[i], ys[i], inner, outer);
         let bkg_per_pix = bkg / ann_area.max(1e-8);
-        flux[i] = f_ap - bkg_per_pix * ap_area;
-    }
+        (*flux_at) = f_ap - bkg_per_pix * ap_area;
+    });
     flux
 }
 
@@ -194,7 +194,7 @@ fn median(values: &[f64]) -> f64 {
         return f64::NAN;
     }
     let mut v = values.to_vec();
-    v.sort_by(f64::total_cmp);
+    crate::parx::sort_total64(&mut v[..]);
     let n = v.len();
     if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) * 0.5 }
 }
@@ -210,7 +210,7 @@ fn std_dev(values: &[f64]) -> f64 {
 
 /// `_sigma_clip`: the surviving values and the mask of the input they come from.
 pub fn sigma_clip(values: &[f64], sigma: f64, iters: usize) -> (Vec<f64>, Vec<bool>) {
-    let finite: Vec<bool> = values.iter().map(|v| v.is_finite()).collect();
+    let finite: Vec<bool> = crate::parx::map_collect(values, |v| v.is_finite());
     let v: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
     let mut keep_finite = vec![true; v.len()];
     if v.len() >= 3 {
@@ -222,7 +222,7 @@ pub fn sigma_clip(values: &[f64], sigma: f64, iters: usize) -> (Vec<f64>, Vec<bo
             if !sd.is_finite() || sd <= 0.0 {
                 break;
             }
-            let keep: Vec<bool> = cur.iter().map(|x| (x - med).abs() <= sigma * sd).collect();
+            let keep: Vec<bool> = crate::parx::map_collect(&cur[..], |x| (x - med).abs() <= sigma * sd);
             if keep.iter().all(|k| *k) {
                 break;
             }

@@ -127,6 +127,27 @@ pub fn builtin(name: &str) -> Option<Profile> {
 }
 
 /// The grey profiles of the reference: `graysrgb`, `grayrec2020` and `graylinear`.
+/// Whether two RGB profiles describe the same colour space: a grid of 125 colours goes through
+/// the transform from one to the other and comes back within a thousandth. This compares the
+/// colorimetry (primaries, white point, tone curves), whatever the names, versions or tags of the
+/// profiles: two sRGB profiles written by different programs are the same space.
+pub fn same_space(a: &Profile, b: &Profile) -> bool {
+    let levels = [0.0f32, 0.05, 0.25, 0.6, 1.0];
+    let mut data = Vec::with_capacity(125 * 3);
+    for r in levels {
+        for g in levels {
+            for bl in levels {
+                data.extend_from_slice(&[r, g, bl]);
+            }
+        }
+    }
+    let original = data.clone();
+    if convert_rgb(&mut data, a, b, Intent::RelativeColorimetric).is_err() {
+        return false;
+    }
+    data.iter().zip(&original).all(|(x, y)| (x - y).abs() < 1e-3)
+}
+
 pub fn builtin_gray(name: &str) -> Option<Profile> {
     let lower = name.to_ascii_lowercase();
     let curve = if lower.starts_with("graylinear") {
@@ -153,9 +174,9 @@ pub fn convert(data: &mut [f32], channels: usize, source: &Profile, target: &Pro
             .map_err(|e| format!("the colour transform could not be created: {e}"))?;
         let mut values: Vec<f32> = data.to_vec();
         transform.transform_in_place(&mut values);
-        for (dst, v) in data.iter_mut().zip(values.iter()) {
+        crate::parx::each_mut_zip(&mut (data)[..], &(values)[..], |dst, v| {
             *dst = v.clamp(0.0, 1.0);
-        }
+        });
         return Ok(());
     }
     Err(format!("a {channels} channel image cannot be converted"))
@@ -195,13 +216,37 @@ pub fn convert_rgb(data: &mut [f32], source: &Profile, target: &Profile, renderi
     // The planar planes of the image go through the transform one pixel at a time: the pixels
     // are gathered in triples first, converted, and put back.
     let pixels = data.len() / 3;
-    let mut triples: Vec<[f32; 3]> = (0..pixels).map(|i| [data[i], data[pixels + i], data[2 * pixels + i]]).collect();
-    transform.transform_in_place(&mut triples);
-    for (i, t) in triples.iter().enumerate() {
-        data[i] = t[0].clamp(0.0, 1.0);
-        data[pixels + i] = t[1].clamp(0.0, 1.0);
-        data[2 * pixels + i] = t[2].clamp(0.0, 1.0);
+    let mut triples: Vec<[f32; 3]> = crate::parx::collect_range(pixels, |i| [data[i], data[pixels + i], data[2 * pixels + i]]);
+    // A transform of the library is used by one thread at a time: a large frame is cut into a
+    // block per core, each converted by a transform of its own built from the same two profiles
+    // (the result of a pixel does not depend on the transform that converts it).
+    let (src_bytes, dst_bytes) = (to_bytes(source), to_bytes(target));
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    if pixels < (1 << 16) || threads < 2 || src_bytes.is_none() || dst_bytes.is_none() {
+        transform.transform_in_place(&mut triples);
+    } else {
+        use rayon::prelude::*;
+        let (src_bytes, dst_bytes) = (src_bytes.unwrap_or_default(), dst_bytes.unwrap_or_default());
+        let failed = std::sync::atomic::AtomicBool::new(false);
+        triples.par_chunks_mut(pixels.div_ceil(threads)).for_each(|block| {
+            let made = Profile::new_icc(&src_bytes).and_then(|s| {
+                let t = Profile::new_icc(&dst_bytes)?;
+                Transform::<[f32; 3], [f32; 3]>::new(&s, PixelFormat::RGB_FLT, &t, PixelFormat::RGB_FLT, rendering)
+            });
+            match made {
+                Ok(tr) => tr.transform_in_place(block),
+                Err(_) => failed.store(true, std::sync::atomic::Ordering::Relaxed),
+            }
+        });
+        if failed.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("the colour transform could not be created".to_string());
+        }
     }
+    let (r, rest) = data.split_at_mut(pixels);
+    let (g, b) = rest.split_at_mut(pixels);
+    crate::parx::each_mut_enum(&mut r[..], |i, v| *v = triples[i][0].clamp(0.0, 1.0));
+    crate::parx::each_mut_enum(&mut g[..pixels], |i, v| *v = triples[i][1].clamp(0.0, 1.0));
+    crate::parx::each_mut_enum(&mut b[..pixels], |i, v| *v = triples[i][2].clamp(0.0, 1.0));
     Ok(())
 }
 
@@ -224,7 +269,7 @@ pub fn proof(
             Transform::new_proofing(source, PixelFormat::RGB_FLT, source, PixelFormat::RGB_FLT, proof, intent, proof_intent, flags)
                 .map_err(|e| format!("the proofing transform could not be created: {e}"))?;
         let pixels = data.len() / 3;
-        let mut triples: Vec<[f32; 3]> = (0..pixels).map(|i| [data[i], data[pixels + i], data[2 * pixels + i]]).collect();
+        let mut triples: Vec<[f32; 3]> = crate::parx::collect_range(pixels, |i| [data[i], data[pixels + i], data[2 * pixels + i]]);
         transform.transform_in_place(&mut triples);
         for (i, t) in triples.iter().enumerate() {
             data[i] = t[0].clamp(0.0, 1.0);
@@ -239,9 +284,9 @@ pub fn proof(
                 .map_err(|e| format!("the proofing transform could not be created: {e}"))?;
         let mut values: Vec<f32> = data.to_vec();
         transform.transform_in_place(&mut values);
-        for (dst, v) in data.iter_mut().zip(values.iter()) {
+        crate::parx::each_mut_zip(&mut (data)[..], &(values)[..], |dst, v| {
             *dst = v.clamp(0.0, 1.0);
-        }
+        });
         return Ok(());
     }
     Err(format!("a {channels} channel image cannot be proofed"))
@@ -324,5 +369,20 @@ mod tests {
         assert_eq!(intent("saturation"), Some(Intent::Saturation));
         assert_eq!(intent("absolute"), Some(Intent::AbsoluteColorimetric));
         assert_eq!(intent("sideways"), None);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod same_space_tests {
+    use super::*;
+
+    #[test]
+    fn equal_spaces_are_recognised_whatever_their_bytes() {
+        let a = builtin("sRGB").unwrap();
+        let b = from_bytes(&to_bytes(&builtin("sRGB").unwrap()).unwrap()).unwrap();
+        assert!(same_space(&a, &b));
+        assert!(!same_space(&a, &builtin("AdobeRGB").unwrap()));
+        assert!(!same_space(&a, &builtin("sRGBLinear").unwrap()));
     }
 }

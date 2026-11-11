@@ -86,9 +86,9 @@ impl Img {
 
     /// `img_t::set_value`.
     pub fn set_value(&mut self, value: f32) {
-        for v in self.data.iter_mut() {
+        crate::parx::each_mut(&mut (self.data)[..], |v| {
             *v = value;
-        }
+        });
     }
 
     /// `img_t::max`.
@@ -186,7 +186,7 @@ fn forward(img: &Img) -> CImg {
     let mut out = CImg::new(img.width, img.height, img.depth);
     let n = img.width * img.height;
     for l in 0..img.depth {
-        let mut plane: Vec<Complex> = (0..n).map(|i| Complex::new(f64::from(img.data[i * img.depth + l]), 0.0)).collect();
+        let mut plane: Vec<Complex> = crate::parx::collect_range(n, |i| Complex::new(f64::from(img.data[i * img.depth + l]), 0.0));
         fft::fft2(&mut plane, img.width, img.height);
         for (i, v) in plane.into_iter().enumerate() {
             out.data[i * img.depth + l] = v;
@@ -201,7 +201,7 @@ fn backward(freq: &CImg) -> CImg {
     let mut out = freq.clone();
     let n = freq.width * freq.height;
     for l in 0..freq.depth {
-        let mut plane: Vec<Complex> = (0..n).map(|i| freq.data[i * freq.depth + l]).collect();
+        let mut plane: Vec<Complex> = crate::parx::collect_range(n, |i| freq.data[i * freq.depth + l]);
         fft::ifft2(&mut plane, freq.width, freq.height);
         for (i, v) in plane.into_iter().enumerate() {
             out.data[i * freq.depth + l] = v;
@@ -214,9 +214,9 @@ fn backward(freq: &CImg) -> CImg {
 fn backward_real(freq: &CImg) -> Img {
     let done = backward(freq);
     let mut out = Img::new(done.width, done.height, done.depth);
-    for (dst, src) in out.data.iter_mut().zip(&done.data) {
+    crate::parx::each_mut_zip(&mut (out.data)[..], &(done.data)[..], |dst, src| {
         *dst = src.re as f32;
-    }
+    });
     out
 }
 
@@ -376,9 +376,9 @@ fn remove_isolated_cc(kernel: &mut Img) {
     if sum == 0.0 {
         return;
     }
-    for v in kernel.data.iter_mut() {
+    crate::parx::each_mut(&mut (kernel.data)[..], |v| {
         *v /= sum;
-    }
+    });
     let labels = label_components(kernel);
     let mut component_sum: std::collections::HashMap<usize, f32> = std::collections::HashMap::new();
     for (i, &label) in labels.iter().enumerate() {
@@ -412,18 +412,19 @@ pub fn gauss_blur(input: &[f32], width: usize, height: usize, sigma: f32) -> Vec
             sum += v;
         }
     }
-    for v in kernel.iter_mut() {
+    crate::parx::each_mut(&mut (kernel)[..], |v| {
         *v /= sum;
-    }
-    let mut signal: Vec<Complex> = input.iter().map(|&v| Complex::new(f64::from(v), 0.0)).collect();
-    let mut kernel_freq: Vec<Complex> = kernel.iter().map(|&v| Complex::new(v, 0.0)).collect();
+    });
+    let mut signal: Vec<Complex> = crate::parx::map_collect(input, |&v| Complex::new(f64::from(v), 0.0));
+    let mut kernel_freq: Vec<Complex> = crate::parx::map_collect(&kernel[..], |&v| Complex::new(v, 0.0));
     fft::fft2(&mut signal, width, height);
     fft::fft2(&mut kernel_freq, width, height);
-    for (s, k) in signal.iter_mut().zip(kernel_freq.iter()) {
+    crate::parx::each_mut_zip(&mut (signal)[..], &(kernel_freq)[..], |s, k| {
         *s = *s * *k;
-    }
+    });
     fft::ifft2(&mut signal, width, height);
-    signal.iter().map(|v| v.re as f32).collect()
+
+    crate::parx::map_collect(&signal[..], |v| v.re as f32)
 }
 
 /// `bilinear` of `core/arithm.c`: the sample of a plane at a fractional position, clamped to
@@ -448,15 +449,18 @@ fn bilinear(input: &[f32], width: usize, height: usize, i_in: f32, j_in: f32) ->
 pub fn shrink(input: &[f32], out_w: usize, out_h: usize, in_w: usize, in_h: usize, scale: f32, sigma: f32) -> Vec<f32> {
     if scale == -2.0 {
         let mut out = vec![0.0f32; out_w * out_h];
-        for j in 0..out_h {
+        crate::parx::chunks_mut_enum(&mut (out)[..], out_w, |j, row_out| {
+            if j >= out_h {
+                return;
+            }
             for i in 0..out_w {
                 let g = input[(2 * j) * in_w + 2 * i]
                     + input[(2 * j) * in_w + 2 * i + 1]
                     + input[(2 * j + 1) * in_w + 2 * i]
                     + input[(2 * j + 1) * in_w + 2 * i + 1];
-                out[j * out_w + i] = g * 0.25;
+                row_out[i] = g * 0.25;
             }
-        }
+        });
         return out;
     }
     let xf = in_w as f32 / out_w as f32;
@@ -464,24 +468,27 @@ pub fn shrink(input: &[f32], out_w: usize, out_h: usize, in_w: usize, in_h: usiz
     let blur_size = sigma * ((xf * yf - 1.0) / 3.0).sqrt();
     let gaussian = if out_w < in_w || out_h < in_h { gauss_blur(input, in_w, in_h, blur_size) } else { input.to_vec() };
     let mut out = vec![0.0f32; out_w * out_h];
-    for j in 0..out_h {
-        for i in 0..out_w {
-            out[j * out_w + i] = bilinear(&gaussian, in_w, in_h, xf * i as f32, yf * j as f32);
+    crate::parx::chunks_mut_enum(&mut (out)[..], out_w, |j, row_out| {
+        if j >= out_h {
+            return;
         }
-    }
+        for i in 0..out_w {
+            row_out[i] = bilinear(&gaussian, in_w, in_h, xf * i as f32, yf * j as f32);
+        }
+    });
     out
 }
 
 /// `cubic` of `core/arithm.c`, the bicubic interpolation kernel the magnification uses.
 fn cubic(p: [[f32; 4]; 4], x: f32, y: f32) -> f32 {
     let mut v = [0.0f32; 4];
-    for (row, value) in v.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (v)[..], |row, value| {
         let p0 = p[row][0];
         let p1 = p[row][1];
         let p2 = p[row][2];
         let p3 = p[row][3];
         *value = p1 + 0.5 * y * (p2 - p0 + y * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + y * (3.0 * (p1 - p2) + p3 - p0)));
-    }
+    });
     v[1] + 0.5 * x * (v[2] - v[0] + x * (2.0 * v[0] - 5.0 * v[1] + 4.0 * v[2] - v[3] + x * (3.0 * (v[1] - v[2]) + v[3] - v[0])))
 }
 
@@ -492,28 +499,31 @@ pub fn magnify(output: &mut [f32], input: &[f32], out_w: usize, out_h: usize, in
         let j = j.clamp(0, in_h as i64 - 1) as usize;
         input[j * in_w + i]
     };
-    for j in 0..out_h {
+    crate::parx::chunks_mut_enum(&mut (output)[..], out_w, |j, row_out| {
+        if j >= out_h {
+            return;
+        }
         for i in 0..out_w {
             let x = i as f32 / factor - 1.0;
             let y = j as f32 / factor - 1.0;
             let ix = x.floor() as i64;
             let iy = y.floor() as i64;
             let mut block = [[0.0f32; 4]; 4];
-            for (jj, row) in block.iter_mut().enumerate() {
-                for (ii, value) in row.iter_mut().enumerate() {
+            crate::parx::each_mut_enum(&mut (block)[..], |jj, row| {
+                crate::parx::each_mut_enum(&mut (row)[..], |ii, value| {
                     *value = sample(ix + ii as i64, iy + jj as i64);
-                }
-            }
-            output[j * out_w + i] = cubic(block, x - ix as f32, y - iy as f32);
+                });
+            });
+            row_out[i] = cubic(block, x - ix as f32, y - iy as f32);
         }
-    }
+    });
 }
 
 /// `utils::blur`: the Gaussian of [`gauss_blur`] on a plane.
 fn blur(input: &Img, sigma: f32) -> Img {
     let mut out = Img::new(input.width, input.height, input.depth);
     for l in 0..input.depth {
-        let plane: Vec<f32> = (0..input.width * input.height).map(|i| input.data[i * input.depth + l]).collect();
+        let plane: Vec<f32> = crate::parx::collect_range(input.width * input.height, |i| input.data[i * input.depth + l]);
         let blurred = gauss_blur(&plane, input.width, input.height, sigma);
         for (i, v) in blurred.into_iter().enumerate() {
             out.data[i * input.depth + l] = v;
@@ -526,7 +536,7 @@ fn blur(input: &Img, sigma: f32) -> Img {
 fn upsample(input: &Img, factor: f32, target_w: usize, target_h: usize) -> Img {
     let mut out = Img::new(target_w, target_h, input.depth);
     for l in 0..input.depth {
-        let plane: Vec<f32> = (0..input.width * input.height).map(|i| input.data[i * input.depth + l]).collect();
+        let plane: Vec<f32> = crate::parx::collect_range(input.width * input.height, |i| input.data[i * input.depth + l]);
         let mut magnified = vec![0.0f32; target_w * target_h];
         magnify(&mut magnified, &plane, target_w, target_h, input.width, input.height, factor);
         for (i, v) in magnified.into_iter().enumerate() {
@@ -545,7 +555,7 @@ fn gaussian_downsample(input: &Img, factor: f32, sigma: f32) -> Img {
     let out_h = (input.height as f32 / factor).ceil() as usize;
     let mut out = Img::new(out_w, out_h, input.depth);
     for l in 0..input.depth {
-        let plane: Vec<f32> = (0..input.width * input.height).map(|i| input.data[i * input.depth + l]).collect();
+        let plane: Vec<f32> = crate::parx::collect_range(input.width * input.height, |i| input.data[i * input.depth + l]);
         let shrunk = shrink(&plane, out_w, out_h, input.width, input.height, factor, sigma);
         for (i, v) in shrunk.into_iter().enumerate() {
             out.data[i * input.depth + l] = v;
@@ -725,16 +735,16 @@ impl FourierKernelEstimator {
     /// The tail both kernel estimators share: positivity, the threshold, the components, the
     /// centring and the normalisation.
     fn finish(&self, k: &mut Img, opts: &BlindL0Options) {
-        for v in k.data.iter_mut() {
+        crate::parx::each_mut(&mut (k.data)[..], |v| {
             *v = v.max(0.0);
-        }
+        });
         if opts.kernel_threshold_max > 0.0 {
             let threshold = k.max() * opts.kernel_threshold_max;
-            for v in k.data.iter_mut() {
+            crate::parx::each_mut(&mut (k.data)[..], |v| {
                 if *v < threshold {
                     *v = 0.0;
                 }
-            }
+            });
         }
         if opts.remove_isolated {
             remove_isolated_cc(k);
@@ -742,9 +752,9 @@ impl FourierKernelEstimator {
         center_kernel(k);
         let sum = k.sum();
         if sum > 0.0 {
-            for v in k.data.iter_mut() {
+            crate::parx::each_mut(&mut (k.data)[..], |v| {
                 *v /= sum;
-            }
+            });
         }
     }
 }
@@ -808,18 +818,18 @@ impl IterativeFourierKernelEstimator {
                     k.set(x, y, 0, otf.at(left + x, top + y, 0));
                 }
             }
-            for v in k.data.iter_mut() {
+            crate::parx::each_mut(&mut (k.data)[..], |v| {
                 *v = (v.max(0.0) - (opts.k_l1 / gamma as f32)).max(0.0);
-            }
+            });
             gamma *= 2.0;
         }
         if opts.kernel_threshold_max > 0.0 {
             let threshold = k.max() * opts.kernel_threshold_max;
-            for v in k.data.iter_mut() {
+            crate::parx::each_mut(&mut (k.data)[..], |v| {
                 if *v < threshold {
                     *v = 0.0;
                 }
-            }
+            });
         }
         if opts.remove_isolated {
             remove_isolated_cc(k);
@@ -827,9 +837,9 @@ impl IterativeFourierKernelEstimator {
         center_kernel(k);
         let sum = k.sum();
         if sum > 1e-6 {
-            for v in k.data.iter_mut() {
+            crate::parx::each_mut(&mut (k.data)[..], |v| {
                 *v /= sum;
-            }
+            });
         } else {
             // The reference resets a kernel that lost every sample to a delta in its centre.
             k.set_value(0.0);
@@ -843,7 +853,10 @@ impl IterativeFourierKernelEstimator {
 pub(crate) fn edgetaper(input: &Img, kernel: &Img) -> Img {
     let (w, h) = (input.width, input.height);
     let mut weights = vec![0.0f32; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (weights)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let wy = if y < kernel.height {
                 (std::f64::consts::PI * y as f64 / (kernel.height as f64 * 2.0 - 1.0)).sin().powi(2) as f32
@@ -859,9 +872,9 @@ pub(crate) fn edgetaper(input: &Img, kernel: &Img) -> Img {
             } else {
                 1.0
             };
-            weights[y * w + x] = wx * wy;
+            row_out[x] = wx * wy;
         }
-    }
+    });
     let kernel_ft = psf2otf(kernel, w, h);
     let mut out = input.clone();
     let fourier_out = forward(&out);
@@ -911,17 +924,17 @@ fn preprocess_image(input: &Img, kernel_size: usize) -> Result<(Img, Vec<String>
         v.data[i] = sum / input.depth as f32;
     }
     let min = v.min();
-    for value in v.data.iter_mut() {
+    crate::parx::each_mut(&mut (v.data)[..], |value| {
         *value -= min;
-    }
+    });
     let max = v.max();
     if max == 0.0 {
         messages.push("Error: zero input maximum".to_string());
         return Ok((v, messages));
     }
-    for value in v.data.iter_mut() {
+    crate::parx::each_mut(&mut (v.data)[..], |value| {
         *value /= max;
-    }
+    });
     let copy = v.clone();
     let new_w = optimal_size_down(v.width);
     let new_h = optimal_size_down(v.height);

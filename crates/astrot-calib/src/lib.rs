@@ -29,6 +29,7 @@
 // Index loops mirror the engine's C loops one to one.
 #![allow(clippy::needless_range_loop)]
 
+use astrot_par as parx;
 pub mod sensor_fixes;
 pub mod xtrans;
 
@@ -240,7 +241,7 @@ fn find_deviant_pixels(m: &Master, sig: [f64; 2]) -> (Vec<Deviant>, usize, usize
     }
     let plane = &m.data[..m.width * m.height];
     let (n, sigma, median) = if m.words {
-        let words: Vec<u16> = plane.iter().map(|&v| v as u16).collect();
+        let words: Vec<u16> = crate::parx::map_collect(plane, |&v| v as u16);
         let (n, _mean, sigma) = robust::fn_mean_sigma_u16(&words);
         let mut good: Vec<u16> = words.into_iter().filter(|&v| v != 0).collect();
         (n, sigma, robust::histogram_median_u16(&mut good))
@@ -417,7 +418,7 @@ fn noise_of_calibrated(raw: &[f32], dark: &[f32], k: f32, rx: usize, ry: usize, 
     let size = 512i64;
     let ax = (rx as i64 - size) / 2;
     let ay = (ry as i64 - size) / 2;
-    let mut dk: Vec<f32> = dark.iter().map(|v| v * k).collect();
+    let mut dk: Vec<f32> = crate::parx::map_collect(dark, |v| v * k);
     let mut tmp = raw.to_vec();
     imoper(&mut tmp, &dk, Oper::Sub, 1.0);
     dk.clear();
@@ -466,10 +467,10 @@ fn golden_section_search(raw: &[f32], dark: &[f32], rx: usize, ry: usize, c: usi
 
 /// `imoper_to_ushort`, subtraction: the master in words, or in floats brought to words.
 fn words_sub(a: &mut [u16], b: &Master, norm: f32) {
-    for (v, &m) in a.iter_mut().zip(&b.data) {
+    crate::parx::each_mut_zip(&mut (a)[..], &(b.data)[..], |v, &m| {
         let bval = if b.words { m as i64 } else { i64::from(roundf_to_int(m * norm)) };
         *v = robust::truncate_to_word(i64::from(*v) - bval);
-    }
+    });
 }
 
 /// `roundf_to_int`.
@@ -479,15 +480,15 @@ fn roundf_to_int(f: f32) -> i32 {
 
 /// `imoper_to_ushort`, division by the flat with its normalisation.
 fn words_div(a: &mut [u16], b: &Master, norm: f32, factor: f32) {
-    for (v, &m) in a.iter_mut().zip(&b.data) {
+    crate::parx::each_mut_zip(&mut (a)[..], &(b.data)[..], |v, &m| {
         if m == 0.0 {
             *v = 0;
-            continue;
+            return;
         }
         let aval = f32::from(*v);
         let bval = if b.words { m } else { m * norm };
         *v = robust::roundf_to_word(if factor != 1.0 { factor * (aval / bval) } else { aval / bval });
-    }
+    });
 }
 
 /// `soper` of a master by the factor of the dark optimisation: the words stay words.
@@ -655,9 +656,9 @@ fn calibrate_words(
     if let Some(level) = p.bias_level {
         // `soper_ushort_to_ushort`: through the normalized value.
         let inv = 1.0 / norm;
-        for v in a.iter_mut() {
+        crate::parx::each_mut(&mut (a)[..], |v| {
             *v = robust::roundf_to_word((f32::from(*v) * inv - level) * 65535.0);
-        }
+        });
     } else if let Some(b) = &p.bias {
         check_dims(b, w, h, c, "bias")?;
         words_sub(a, b, norm);
@@ -862,12 +863,12 @@ pub fn calibrate_frame_cfa(
         return Err(Error::param("calibrate", "Image operations can only be kept 16 bits if first input images are 16 bits. Aborting."));
     }
     if let Some(norm) = p.words_norm {
-        let mut words: Vec<u16> = data.iter().map(|&v| (f64::from(v) * f64::from(norm)).round() as u16).collect();
+        let mut words: Vec<u16> = crate::parx::map_collect(&data[..], |&v| (f64::from(v) * f64::from(norm)).round() as u16);
         calibrate_words(p, &mut words, w, h, c, exposure, index, norm, &mut hist, &mut log)?;
         // The frame goes on as a 16-bit image, whatever the input was.
-        for (v, &word) in data.iter_mut().zip(&words) {
+        crate::parx::each_mut_zip(&mut (data)[..], &(words)[..], |v, &word| {
             *v = f32::from(word) * robust::INV_USHRT_MAX_SINGLE;
-        }
+        });
     }
     if p.words_norm.is_none() && p.cfg.opt != DarkOpt::None {
         if let Some(d) = &p.dark {
@@ -893,7 +894,7 @@ pub fn calibrate_frame_cfa(
             if k0 < 0.0 {
                 return Err(Error::param("dark", format!("Dark optimization of image {index} failed")));
             }
-            let dk: Vec<f32> = d.data.iter().map(|v| v * k0).collect();
+            let dk: Vec<f32> = crate::parx::map_collect(&d.data[..], |v| v * k0);
             imoper(data, &dk, Oper::Sub, 1.0);
             log.push(format!("Dark optimization of image {index}: k0={k0:.3}"));
             // the engine appends to its per-image copy of the history list with g_slist_append on a
@@ -907,9 +908,9 @@ pub fn calibrate_frame_cfa(
     if p.words_norm.is_some() {
         // done on the words
     } else if let Some(level) = p.bias_level {
-        for v in data.iter_mut() {
+        crate::parx::each_mut(&mut (data)[..], |v| {
             *v -= level;
-        }
+        });
     } else if let Some(b) = &p.bias {
         check_dims(b, w, h, c, "bias")?;
         imoper(data, &b.data, Oper::Sub, 1.0);
@@ -1103,8 +1104,17 @@ pub fn calibrate_sequence_with(seq: &mut Sequence, cfg: &CalibConfig, post: &Pos
             format!("{out_name}{filenum:0width$}.{}", cfg.ext, width = seq.fixed as usize)
         };
         let dest = seq.dir.join(&fname);
-        astrot_fits::write_image(&dest, &img, if cfg.force_16bit { SampleFormat::U16 } else { SampleFormat::F32 })?;
-        log.push(format!("Saving FITS: file {fname}, {} layer(s), {}x{} pixels, 32 bits", dims.2, dims.0, dims.1));
+        // `save_opened_fits`: the calibrated frame keeps the `bitpix` of the light in integer
+        // mode, so eight-bit lights give eight-bit frames.
+        let (format, bits) = if !cfg.force_16bit {
+            (SampleFormat::F32, 32)
+        } else if seq.bitpix == 8 && dims.2 == seq.nb_layers.max(1) as usize {
+            (SampleFormat::U8, 8)
+        } else {
+            (SampleFormat::U16, 16)
+        };
+        astrot_fits::write_image(&dest, &img, format)?;
+        log.push(format!("Saving FITS: file {fname}, {} layer(s), {}x{} pixels, {bits} bits", dims.2, dims.0, dims.1));
         done(&mut log);
         Ok(CalibratedFrame { image: None, filenum, dims, dest: Some(dest), log })
     });

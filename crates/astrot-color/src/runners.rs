@@ -35,13 +35,13 @@ pub fn star_stretch(planes: &mut [&mut [f32]], amount: f32, color_boost: f32, sc
     if amount > 0.0 && amount.abs() >= 1e-5 {
         let factor = 3.0f64.powf(amount as f64);
         let denom_factor = factor - 1.0;
-        for p in planes.iter_mut() {
-            for v in p.iter_mut() {
+        crate::parx::each_mut(&mut (planes)[..], |p| {
+            crate::parx::each_mut(&mut (p)[..], |v| {
                 let x = clamp01(*v) as f64;
                 let val = (factor * x) / (denom_factor * x + 1.0);
                 *v = 0.0f64.max(1.0f64.min(val)) as f32;
-            }
-        }
+            });
+        });
     }
     if c == 3 && (color_boost - 1.0).abs() > 1e-4 {
         let (rp, rest) = planes.split_at_mut(1);
@@ -59,12 +59,12 @@ pub fn star_stretch(planes: &mut [&mut [f32]], amount: f32, color_boost: f32, sc
         let (rp, rest) = planes.split_at_mut(1);
         let (gp, bp) = rest.split_at_mut(1);
         let (rp, gp, bp) = (&*rp[0], &mut *gp[0], &*bp[0]);
-        for i in 0..rp.len() {
+        crate::parx::each_mut_enum(&mut gp[..rp.len()], |i, gp_at| {
             let limit = 0.5 * (rp[i] + bp[i]);
-            if gp[i] > limit {
-                gp[i] = limit;
+            if (*gp_at) > limit {
+                (*gp_at) = limit;
             }
-        }
+        });
     }
 }
 
@@ -148,7 +148,7 @@ pub fn image_blend(base: &[&[f32]], top: &[&[f32]], n: usize, p: &BlendParams) -
             mask = 0.0;
         }
         let alpha = mask * p.opacity;
-        for (ch, o) in out.iter_mut().enumerate() {
+        crate::parx::each_mut_enum(&mut (out)[..], |ch, o| {
             let b_val = if bc == 3 { base[ch][i] } else { base[0][i] };
             let t_val = if tc == 3 { top[ch][i] } else { top[0][i] };
             let apply = !(bc == 3 && tc == 1 && p.target_channel != 3 && p.target_channel != ch as i32);
@@ -158,7 +158,7 @@ pub fn image_blend(base: &[&[f32]], top: &[&[f32]], n: usize, p: &BlendParams) -
             } else {
                 b_val
             };
-        }
+        });
     }
     out
 }

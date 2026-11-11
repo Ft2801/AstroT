@@ -114,7 +114,7 @@ fn median_circle(img: &Image, cx: i64, cy: i64, radius: i64, channels: &[usize])
         return 0.0;
     }
     let n = vals.len();
-    vals.select_nth_unstable_by(n / 2, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    vals.select_nth_unstable_by(n / 2, |a, b| crate::parx::cmp_nan_last(a, b));
     vals[n / 2]
 }
 
@@ -136,7 +136,7 @@ fn remove_standard(img: &mut Image, p: &HealParams, channels: &[usize]) {
     let tgt = median_circle(img, x, y, radius, channels);
     let mut diffs: Vec<(f32, usize)> =
         centers.iter().enumerate().map(|(i, c)| ((median_circle(img, c.0, c.1, radius, channels) - tgt).abs(), i)).collect();
-    diffs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut diffs[..], |a, b| crate::parx::cmp_nan_last(a, b));
     let sel: Vec<(i64, i64)> = diffs.iter().take(3).map(|(_, i)| centers[*i]).collect();
     let src = img.data().to_vec();
     let d = img.data_mut();
@@ -174,7 +174,7 @@ fn remove_standard(img: &mut Image, p: &HealParams, channels: &[usize]) {
                     orig
                 } else {
                     let n = samples.len();
-                    samples.select_nth_unstable_by(n / 2, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    samples.select_nth_unstable_by(n / 2, |a, b| crate::parx::cmp_nan_last(a, b));
                     samples[n / 2]
                 };
                 let idx = i * w + j;

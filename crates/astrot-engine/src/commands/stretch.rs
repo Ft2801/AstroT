@@ -199,6 +199,118 @@ fn exec_display_stretch(e: &mut Engine, p: &Value) -> Result<Outcome> {
     })
 }
 
+/// Canonical parameters of `burn_display`: the state of the view that is burnt.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct BurnDisplayCmd {
+    mode: String,
+    target: f64,
+    linked: bool,
+    inverted: bool,
+    false_color: bool,
+    channel: String,
+    /// `-table`: the AutoStretch through the 16-bit table, as the view with the 24-bit
+    /// AutoStretch preference off (the default reads every sample in floating point).
+    #[serde(default)]
+    table: bool,
+}
+
+const BURN_USAGE: &str = "burn_display [-mode=linear|autostretch|histogram|arcsinh|sqrt|log] [-target=] [-linked] [-inverted] [-falsecolor] [-channel=rgb|r|g|b] [-table]";
+
+fn burn_mode(name: &str) -> Option<astrot_stretch::display::DisplayMode> {
+    use astrot_stretch::display::DisplayMode as M;
+    Some(match name {
+        "linear" => M::Linear,
+        "autostretch" => M::AutoStretch,
+        "histogram" => M::Histogram,
+        "arcsinh" | "asinh" => M::ArcSinh,
+        "sqrt" => M::Sqrt,
+        "log" => M::Log,
+        _ => return None,
+    })
+}
+
+fn parse_burn_display(args: &[String]) -> Result<Value> {
+    if !words::positionals(args).is_empty() {
+        return Err(words::usage_err(BURN_USAGE));
+    }
+    let mode = words::opt(args, "mode").unwrap_or("autostretch").to_ascii_lowercase();
+    if burn_mode(&mode).is_none() {
+        return Err(Error::param("mode", format!("{mode} is not a display mode")));
+    }
+    let target = match words::opt(args, "target") {
+        Some(v) => words::num(v, "target")?,
+        None => 0.25,
+    };
+    if !(target > 0.0 && target < 1.0) {
+        return Err(Error::param("target", "must be in (0, 1)"));
+    }
+    let channel = words::opt(args, "channel").unwrap_or("rgb").to_ascii_lowercase();
+    if !matches!(channel.as_str(), "rgb" | "r" | "g" | "b") {
+        return Err(Error::param("channel", format!("{channel} is not rgb, r, g or b")));
+    }
+    for a in args {
+        let known = ["-linked", "-inverted", "-falsecolor", "-table"].contains(&a.as_str())
+            || a.starts_with("-mode=")
+            || a.starts_with("-target=")
+            || a.starts_with("-channel=");
+        if !known {
+            return Err(words::usage_err(BURN_USAGE));
+        }
+    }
+    ser(&BurnDisplayCmd {
+        mode,
+        target,
+        linked: words::flag(args, "linked"),
+        inverted: words::flag(args, "inverted"),
+        false_color: words::flag(args, "falsecolor"),
+        channel,
+        table: words::flag(args, "table"),
+    })
+}
+
+/// TStar `MainWindow::onBurnDisplay`: the view (mode, target median, linked channels, inversion,
+/// false colour, channel) becomes the pixels, in float, so the image looks as it did on screen.
+fn exec_burn_display(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    use astrot_stretch::display::{ChannelView, DisplayOptions};
+    let c: BurnDisplayCmd = de(p)?;
+    let mode = burn_mode(&c.mode).ok_or_else(|| Error::param("mode", "unknown display mode"))?;
+    let channel_view = match c.channel.as_str() {
+        "r" => ChannelView::R,
+        "g" => ChannelView::G,
+        "b" => ChannelView::B,
+        _ => ChannelView::Rgb,
+    };
+    let opt = DisplayOptions {
+        mode,
+        linked: c.linked,
+        target_median: c.target as f32,
+        inverted: c.inverted,
+        false_color: c.false_color,
+        channel_view,
+        max_width: 0,
+        max_height: 0,
+        hd: !c.table,
+    };
+    let img = e.image_mut()?;
+    *img = astrot_stretch::display::burn(img, &opt);
+    let mut extra = String::new();
+    if c.inverted {
+        extra.push_str(" + Inverted");
+    }
+    if c.false_color {
+        extra.push_str(" + FalseColor");
+    }
+    let label = match mode {
+        astrot_stretch::display::DisplayMode::AutoStretch => "AutoStretch",
+        astrot_stretch::display::DisplayMode::ArcSinh => "ArcSinh",
+        astrot_stretch::display::DisplayMode::Sqrt => "Sqrt",
+        astrot_stretch::display::DisplayMode::Log => "Log",
+        astrot_stretch::display::DisplayMode::Histogram => "Histogram",
+        astrot_stretch::display::DisplayMode::Linear => "Linear",
+    };
+    Ok(Outcome { messages: vec![format!("Display burned to buffer ({label}{extra})")], data: Some(ser(&c)?) })
+}
+
 fn parse_asinh(args: &[String]) -> Result<Value> {
     let human = words::flag(args, "human");
     let clip_mode = match words::opt(args, "clipmode") {
@@ -389,10 +501,10 @@ fn exec_tstar_ghs(e: &mut Engine, value: &Value) -> Result<Outcome> {
         for channel in 0..img.channels() {
             let plane = img.plane_mut(channel).ok_or_else(|| Error::param("ghs", "image channel is unavailable"))?;
             let base = channel * pixels;
-            for (index, value) in plane.iter_mut().enumerate() {
+            crate::parx::each_mut_enum(&mut (plane)[..], |index, value| {
                 let alpha = mask[index];
                 *value = *value * alpha + original[base + index] * (1.0 - alpha);
-            }
+            });
         }
     }
     let msg = format!("AstroT GHS {:?}: D {:.4} B {} LP {} SP {} HP {} BP {}", g.stretch, g.d, g.b, g.lp, g.sp, g.hp, g.bp);
@@ -683,6 +795,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             parse_display_stretch,
             exec_display_stretch,
         ),
+        s("burn_display", &[], BURN_USAGE, "Burn the display view into the pixels", &[Application], parse_burn_display, exec_burn_display),
         s(
             "asinh",
             &["arcsinh", "asinhstretch", "arcsinhstretch"],

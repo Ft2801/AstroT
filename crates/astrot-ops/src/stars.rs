@@ -58,27 +58,33 @@ fn gaussian_blur(src: &[f32], w: usize, h: usize, channels: usize, channel: usiz
         *tap /= sum;
     }
     let mut tmp = vec![0.0_f32; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (tmp)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let mut val = 0.0_f32;
             for (k, tap) in kern.iter().enumerate() {
                 let nx = (x + k).saturating_sub(kr).min(w - 1);
                 val += src[(y * w + nx) * channels + channel] * *tap;
             }
-            tmp[y * w + x] = val;
+            row_out[x] = val;
         }
-    }
+    });
     let mut dst = vec![0.0_f32; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (dst)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             let mut val = 0.0_f32;
             for (k, tap) in kern.iter().enumerate() {
                 let ny = (y + k).saturating_sub(kr).min(h - 1);
                 val += tmp[ny * w + x] * *tap;
             }
-            dst[y * w + x] = val;
+            row_out[x] = val;
         }
-    }
+    });
     dst
 }
 
@@ -305,7 +311,7 @@ pub fn detect_stars_hq(data: &[f32], w: usize, h: usize, channels: usize, channe
 
     // Brightest first, then the stars that fall inside one another are dropped: the first of
     // a group is the one that stays.
-    stars.sort_by(|a, b| b.brightness.total_cmp(&a.brightness));
+    crate::parx::sort_stable(&mut stars[..], |a, b| b.brightness.total_cmp(&a.brightness));
     let mut merged: Vec<HqStar> = Vec::with_capacity(stars.len());
     for s in stars {
         let duplicate = merged.iter().any(|e| {

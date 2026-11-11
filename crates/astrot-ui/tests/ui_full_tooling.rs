@@ -112,6 +112,10 @@ fn every_menu_entry_runs_and_representative_tools_apply() {
         if let Action::Missing = item.action {
             continue;
         }
+        // The download entries (models, star catalogues) are never run by the tests.
+        if matches!(item.action, Action::Tool(c) | Action::Run(c) if c.starts_with("download_")) {
+            continue;
+        }
         app.session.engine.online = false;
         let r = app.invoke_menu(item);
         let _ = r; // engine errors are fine; panics are not
@@ -141,7 +145,7 @@ fn every_menu_entry_runs_and_representative_tools_apply() {
         ("Process/Stretch Tools/Auto Stretch", "stat_stretch"),
         ("Process/Stretch Tools/Wavelets Processing", "wavelets"),
         ("Process/Stretch Tools/Star Stretch", "star_stretch"),
-        ("Process/Utilities/Unsharp Mask", "unsharp"),
+        ("Process/More Utilities/Filters and Enhancement/Unsharp Mask", "unsharp"),
         ("Process/Color Management/Background Neutralization", "background_neutralization"),
         ("Process/Color Management/Saturation", "saturation"),
     ] {

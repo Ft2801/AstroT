@@ -233,7 +233,7 @@ fn exec_rgbalign(e: &mut Engine, v: &Value) -> Result<Outcome> {
         }
         Method::Psf => {
             let sel = selection.ok_or_else(|| Error::param("rgbalign", "no selection"))?;
-            let all: Vec<Vec<PsfStar>> = (0..3).map(|c| channel_stars(e, &planes[c], width, height)).collect();
+            let all: Vec<Vec<PsfStar>> = crate::parx::collect_range(3, |c| channel_stars(e, &planes[c], width, height));
             let reference = star_in_selection(&all[0], sel)
                 .ok_or_else(|| Error::param("rgbalign", "No star was found in the selection of the red channel."))?;
             let (rx, ry) = (reference.xpos, reference.ypos);

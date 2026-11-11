@@ -115,7 +115,7 @@ impl AstroTApp {
             if ui.button(crate::l10n::t("< Prev")).clicked() && page > 0 {
                 page -= 1;
             }
-            ui.label(RichText::new(format!("Page {} of {count}", page + 1)).color(t.console_text));
+            ui.label(RichText::new(crate::l10n::t_dyn(&format!("Page {} of {count}", page + 1)).into_owned()).color(t.console_text));
             if ui.button(crate::l10n::t("Next >")).clicked() && page + 1 < count {
                 page += 1;
             }

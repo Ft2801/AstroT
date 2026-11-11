@@ -35,7 +35,7 @@ fn clamp01(v: f32) -> f32 {
 }
 
 fn nth(v: &mut [f32], k: usize) -> f32 {
-    let (_, x, _) = v.select_nth_unstable_by(k, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let (_, x, _) = v.select_nth_unstable_by(k, |a, b| crate::parx::cmp_nan_last(a, b));
     *x
 }
 
@@ -102,14 +102,14 @@ pub fn normalize_channel(ch: &mut [f32], blackpoint: f32, mode: i32) {
         if denom < 1e-9 {
             denom = 1e-9;
         }
-        for v in ch.iter_mut() {
+        crate::parx::each_mut(&mut (ch)[..], |v| {
             *v = clamp01((*v - m) / denom);
-        }
+        });
     } else {
-        for v in ch.iter_mut() {
+        crate::parx::each_mut(&mut (ch)[..], |v| {
             let d = *v - m;
             *v = if 0.0 < d { d } else { 0.0 };
-        }
+        });
         let mut mx = ch[0];
         for &v in ch.iter() {
             if mx < v {
@@ -117,9 +117,9 @@ pub fn normalize_channel(ch: &mut [f32], blackpoint: f32, mode: i32) {
             }
         }
         if mx > 1e-9 {
-            for v in ch.iter_mut() {
+            crate::parx::each_mut(&mut (ch)[..], |v| {
                 *v /= mx;
-            }
+            });
         }
     }
 }
@@ -153,9 +153,9 @@ pub fn normalize_narrowband(ha_in: &[f32], oiii_in: &[f32], sii_in: &[f32], n: u
         }
     }
     let scale = |ch: &mut Vec<f32>, f: f32| {
-        for v in ch.iter_mut() {
+        crate::parx::each_mut(&mut (ch)[..], |v| {
             *v = clamp01(*v * f);
-        }
+        });
     };
     if is_hoo {
         if !oiii.is_empty() && (p.oiiiboost - 1.0).abs() > 1e-6 {
@@ -171,12 +171,12 @@ pub fn normalize_narrowband(ha_in: &[f32], oiii_in: &[f32], sii_in: &[f32], n: u
     }
     if (p.hlrecover - 1.0).abs() > 1e-6 {
         for ch in [&mut ha, &mut oiii, &mut sii] {
-            for v in ch.iter_mut() {
+            crate::parx::each_mut(&mut (ch)[..], |v| {
                 if *v > 0.5 {
                     let excess = *v - 0.5;
                     *v = clamp01(0.5 + excess * p.hlrecover);
                 }
-            }
+            });
         }
     }
     if (p.hlreduct - 1.0).abs() > 1e-6 {
@@ -193,19 +193,19 @@ pub fn normalize_narrowband(ha_in: &[f32], oiii_in: &[f32], sii_in: &[f32], n: u
     let mut g = vec![0.0f32; n];
     let mut b = vec![0.0f32; n];
     let at = |c: &Vec<f32>, i: usize| if c.is_empty() { 0.0 } else { c[i] };
-    for i in 0..n {
+    crate::parx::each_mut_enum3(&mut r[..n], &mut g[..n], &mut b[..n], |i, r_at, g_at, b_at| {
         let ha_v = at(&ha, i);
         let o_v = at(&oiii, i);
         if is_hoo {
             let hab = p.hablend;
-            r[i] = ha_v;
+            (*r_at) = ha_v;
             let gv = match p.blendmode {
                 0 => 1.0 - (1.0 - o_v) * (1.0 - ha_v * hab),
                 1 | 2 => clamp01(o_v + ha_v * hab),
                 _ => hab * ha_v + (1.0 - hab) * o_v,
             };
-            g[i] = clamp01(gv);
-            b[i] = clamp01(o_v);
+            (*g_at) = clamp01(gv);
+            (*b_at) = clamp01(o_v);
         } else {
             let s_v = at(&sii, i);
             let (rv, gv, bv) = match p.scenario {
@@ -213,11 +213,11 @@ pub fn normalize_narrowband(ha_in: &[f32], oiii_in: &[f32], sii_in: &[f32], n: u
                 1 => (ha_v, s_v, o_v),
                 _ => (ha_v, o_v, s_v),
             };
-            r[i] = clamp01(rv);
-            g[i] = clamp01(gv);
-            b[i] = clamp01(bv);
+            (*r_at) = clamp01(rv);
+            (*g_at) = clamp01(gv);
+            (*b_at) = clamp01(bv);
         }
-    }
+    });
     if p.mode == 1 && p.lightness > 0 {
         let lum_src: Option<&Vec<f32>> = match p.lightness {
             2 => Some(&ha),
@@ -226,16 +226,16 @@ pub fn normalize_narrowband(ha_in: &[f32], oiii_in: &[f32], sii_in: &[f32], n: u
             _ => None,
         };
         if p.lightness == 1 || lum_src.is_some_and(|v| !v.is_empty()) {
-            for i in 0..n {
-                let orig_l = if p.lightness == 1 { rec709(r[i], g[i], b[i]) } else { lum_src.map_or(0.0, |v| v[i]) };
-                let cur_l = rec709(r[i], g[i], b[i]);
+            crate::parx::each_mut_enum3(&mut r[..n], &mut g[..n], &mut b[..n], |i, r_at, g_at, b_at| {
+                let orig_l = if p.lightness == 1 { rec709(*r_at, *g_at, *b_at) } else { lum_src.map_or(0.0, |v| v[i]) };
+                let cur_l = rec709(*r_at, *g_at, *b_at);
                 if cur_l > 1e-9 {
                     let ratio = orig_l / cur_l;
-                    r[i] = clamp01(r[i] * ratio);
-                    g[i] = clamp01(g[i] * ratio);
-                    b[i] = clamp01(b[i] * ratio);
+                    (*r_at) = clamp01((*r_at) * ratio);
+                    (*g_at) = clamp01((*g_at) * ratio);
+                    (*b_at) = clamp01((*b_at) * ratio);
                 }
-            }
+            });
         }
     }
     if p.scnr && !is_hoo {
@@ -282,31 +282,31 @@ pub fn combine_nb_to_rgb_stars(ha: &[f32], oiii: &[f32], sii: &[f32], osc: &[&[f
     let mut b = vec![0.0f32; n];
     let ratio = p.ratio;
     if !osc.is_empty() {
-        for i in 0..n {
+        crate::parx::each_mut_enum3(&mut r[..n], &mut g[..n], &mut b[..n], |i, r_at, g_at, b_at| {
             let (osc_r, osc_g, osc_b) = if osc.len() >= 3 { (osc[0][i], osc[1][i], osc[2][i]) } else { (osc[0][i], osc[0][i], osc[0][i]) };
             let ha_v = if ha.is_empty() { osc_r } else { ha[i] };
             let o_v = if oiii.is_empty() { osc_b } else { oiii[i] };
             let s_v = if sii.is_empty() { osc_r } else { sii[i] };
-            r[i] = clamp01(0.5 * osc_r + 0.5 * s_v);
-            g[i] = clamp01(ratio * ha_v + (1.0 - ratio) * osc_g);
-            b[i] = o_v;
-        }
+            (*r_at) = clamp01(0.5 * osc_r + 0.5 * s_v);
+            (*g_at) = clamp01(ratio * ha_v + (1.0 - ratio) * osc_g);
+            (*b_at) = o_v;
+        });
     } else {
         let s_ref = if sii.is_empty() { ha } else { sii };
-        for i in 0..n {
+        crate::parx::each_mut_enum3(&mut r[..n], &mut g[..n], &mut b[..n], |i, r_at, g_at, b_at| {
             let (ha_v, o_v, s_v) = (ha[i], oiii[i], s_ref[i]);
-            r[i] = clamp01(0.5 * ha_v + 0.5 * s_v);
-            g[i] = clamp01(ratio * ha_v + (1.0 - ratio) * o_v);
-            b[i] = o_v;
-        }
+            (*r_at) = clamp01(0.5 * ha_v + 0.5 * s_v);
+            (*g_at) = clamp01(ratio * ha_v + (1.0 - ratio) * o_v);
+            (*b_at) = o_v;
+        });
     }
     if p.star_stretch {
         let t = glibc::powf(3.0, p.stretch_factor);
         let tm1 = t - 1.0;
         for plane in [&mut r, &mut g, &mut b] {
-            for x in plane.iter_mut() {
+            crate::parx::each_mut(&mut (plane)[..], |x| {
                 *x = clamp01((t * *x) / (tm1 * *x + 1.0));
-            }
+            });
         }
     }
     if p.apply_scnr {
@@ -322,9 +322,9 @@ pub fn combine_nb_to_rgb_stars(ha: &[f32], oiii: &[f32], sii: &[f32], osc: &[&[f
 /// continuum reads `cont[i % 3][i / 3]` as TStar does.
 pub fn continuum_subtract_simple(planes: &mut [&mut [f32]], cont: &[&[f32]], factors: [f32; 3]) {
     let c = planes.len();
-    for (ci, p) in planes.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (planes)[..], |ci, p| {
         let factor = if c == 3 { factors[ci] } else { factors[0] };
-        for (px, v) in p.iter_mut().enumerate() {
+        crate::parx::each_mut_enum(&mut (p)[..], |px, v| {
             let cv = if cont.len() == 3 {
                 let i = px * c + ci;
                 cont[i % 3][i / 3]
@@ -332,6 +332,6 @@ pub fn continuum_subtract_simple(planes: &mut [&mut [f32]], cont: &[&[f32]], fac
                 cont[0][px]
             };
             *v = clamp01(*v - cv * factor);
-        }
-    }
+        });
+    });
 }

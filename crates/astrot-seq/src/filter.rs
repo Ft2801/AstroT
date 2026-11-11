@@ -247,7 +247,7 @@ impl Criterion {
         match self.filters.as_slice() {
             [] => "filter all".into(),
             [(k, p)] => one(*k, *p),
-            many => many.iter().map(|&(k, p)| one(k, p)).collect::<Vec<_>>().join(", "),
+            many => crate::parx::map_collect(many, |&(k, p)| one(k, p)).join(", "),
         }
     }
 }

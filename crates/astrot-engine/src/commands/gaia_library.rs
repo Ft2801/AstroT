@@ -143,7 +143,7 @@ pub(crate) fn local_cone(
     if rows.is_empty() {
         return Err("the local Gaia library has no star in this field; download this region first".into());
     }
-    rows.sort_by(|a, b| a.mag.unwrap_or(99.0).total_cmp(&b.mag.unwrap_or(99.0)));
+    crate::parx::sort_stable(&mut rows[..], |a, b| a.mag.unwrap_or(99.0).total_cmp(&b.mag.unwrap_or(99.0)));
     rows.truncate(max.max(1));
     Ok(rows)
 }

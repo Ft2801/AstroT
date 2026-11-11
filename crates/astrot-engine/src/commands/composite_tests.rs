@@ -81,9 +81,9 @@ fn blurred_star(size: usize, sigma: f64, amplitude: f32) -> Vec<f32> {
 /// total than a star of a few pixels, would decide the moment and hide a change of the star.
 fn width(v: &[f32], size: usize) -> f64 {
     let mut levels: Vec<f32> = v.to_vec();
-    levels.sort_by(f32::total_cmp);
+    crate::parx::sort_total(&mut levels[..]);
     let floor = levels[levels.len() / 2];
-    let excess: Vec<f64> = v.iter().map(|x| f64::from((x - floor).max(0.0))).collect();
+    let excess: Vec<f64> = crate::parx::map_collect(v, |x| f64::from((x - floor).max(0.0)));
     let total: f64 = excess.iter().sum();
     if total <= 0.0 {
         return 0.0;

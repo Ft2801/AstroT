@@ -128,7 +128,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
             }
         }
     }
-    rows.sort_by(|a, b| a.1.mag.unwrap_or(99.0).total_cmp(&b.1.mag.unwrap_or(99.0)));
+    crate::parx::sort_stable(&mut rows[..], |a, b| a.1.mag.unwrap_or(99.0).total_cmp(&b.1.mag.unwrap_or(99.0)));
     let size = p.size as f64;
     let scale = (size / 2.0) / (p.fov.to_radians() / 2.0).tan();
     let mut svg = String::new();

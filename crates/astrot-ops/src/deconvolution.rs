@@ -129,11 +129,11 @@ fn kernel_spectrum(kernel: &[f64], size: usize, width: usize, height: usize) -> 
 /// Circular convolution of a real plane with a transfer function, with the normalisation of
 /// `img_t::ifft` (the inverse transform divides by the sample count).
 fn circular_convolve(image: &[f64], transfer: &[Complex], width: usize, height: usize) -> Vec<f64> {
-    let mut spectrum: Vec<Complex> = image.iter().map(|&v| Complex::new(v, 0.0)).collect();
+    let mut spectrum: Vec<Complex> = crate::parx::map_collect(image, |&v| Complex::new(v, 0.0));
     fft::fft2(&mut spectrum, width, height);
-    for (sample, &filter) in spectrum.iter_mut().zip(transfer) {
+    crate::parx::each_mut_zip(&mut (spectrum)[..], transfer, |sample, &filter| {
         *sample = *sample * filter;
-    }
+    });
     fft::ifft2(&mut spectrum, width, height);
     spectrum.into_iter().map(|v| v.re).collect()
 }
@@ -157,13 +157,16 @@ fn reflected_padding(image: &[f64], width: usize, height: usize, pad_x: usize, p
     let padded_width = width + 2 * pad_x;
     let padded_height = height + 2 * pad_y;
     let mut padded = vec![0.0; padded_width * padded_height];
-    for y in 0..padded_height {
+    crate::parx::chunks_mut_enum(&mut (padded)[..], padded_width, |y, row_out| {
+        if y >= padded_height {
+            return;
+        }
         let source_y = mirror(y as isize - pad_y as isize, height);
         for x in 0..padded_width {
             let source_x = mirror(x as isize - pad_x as isize, width);
-            padded[y * padded_width + x] = image[source_y * width + source_x];
+            row_out[x] = image[source_y * width + source_x];
         }
-    }
+    });
     padded
 }
 
@@ -370,13 +373,16 @@ fn process_in_slices(
                     index as usize
                 }
             };
-            for y in 0..tile_height {
+            crate::parx::chunks_mut_enum(&mut (tile)[..], tile_width, |y, row_out| {
+                if y >= tile_height {
+                    return;
+                }
                 let source_y = mirror((start_y + y) as isize - pad_top as isize, height);
                 for x in 0..tile_width {
                     let source_x = mirror((start_x + x) as isize - pad_left as isize, width);
-                    tile[y * tile_width + x] = image[source_y * width + source_x];
+                    row_out[x] = image[source_y * width + source_x];
                 }
-            }
+            });
             process(&mut tile, tile_width, tile_height);
             for y in 0..actual_height {
                 let source = (y + pad_top) * tile_width + pad_left;
@@ -396,11 +402,14 @@ fn process_in_slices(
 
 fn gradient_x(u: &[f64], w: usize, h: usize) -> Vec<f64> {
     let mut out = vec![0.0; w * h];
-    for y in 0..h {
-        for x in 0..w.saturating_sub(1) {
-            out[y * w + x] = u[y * w + x + 1] - u[y * w + x];
+    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
+        if y >= h {
+            return;
         }
-    }
+        for x in 0..w.saturating_sub(1) {
+            row_out[x] = u[y * w + x + 1] - u[y * w + x];
+        }
+    });
     out
 }
 
@@ -416,11 +425,14 @@ fn gradient_y(u: &[f64], w: usize, h: usize) -> Vec<f64> {
 
 fn gradient_xx(u: &[f64], w: usize, h: usize) -> Vec<f64> {
     let mut out = vec![0.0; w * h];
-    for y in 0..h {
-        for x in 1..w.saturating_sub(1) {
-            out[y * w + x] = u[y * w + x + 1] - 2.0 * u[y * w + x] + u[y * w + x - 1];
+    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
+        if y >= h {
+            return;
         }
-    }
+        for x in 1..w.saturating_sub(1) {
+            row_out[x] = u[y * w + x + 1] - 2.0 * u[y * w + x] + u[y * w + x - 1];
+        }
+    });
     out
 }
 
@@ -483,7 +495,10 @@ fn sanitize(values: &mut [f64]) {
 fn convolve_same(image: &[f64], width: usize, height: usize, kernel: &[f64], kernel_size: usize) -> Vec<f64> {
     let centre = (kernel_size - 1) / 2;
     let mut out = vec![0.0; width * height];
-    for y in 0..height {
+    crate::parx::chunks_mut_enum(&mut (out)[..], width, |y, row_out| {
+        if y >= height {
+            return;
+        }
         for x in 0..width {
             let mut value = 0.0;
             for m in 0..kernel_size {
@@ -499,9 +514,9 @@ fn convolve_same(image: &[f64], width: usize, height: usize, kernel: &[f64], ker
                     value += image[row as usize * width + column as usize] * kernel[n * kernel_size + m];
                 }
             }
-            out[y * width + x] = value;
+            row_out[x] = value;
         }
-    }
+    });
     out
 }
 
@@ -535,7 +550,8 @@ fn weight_fft(estimate: &[f64], w: usize, h: usize, regtype: RegType) -> Vec<f64
         let gxx = gradient_xx(estimate, w, h);
         let gxy = gradient_xy(estimate, w, h);
         let gyy = gradient_yy(estimate, w, h);
-        let mut weight: Vec<f64> = (0..w * h).map(|i| (gxx[i] * gxx[i] + 2.0 * gxy[i] * gxy[i] + gyy[i] * gyy[i]).sqrt()).collect();
+        let mut weight: Vec<f64> =
+            crate::parx::collect_range(w * h, |i| (gxx[i] * gxx[i] + 2.0 * gxy[i] * gxy[i] + gyy[i] * gyy[i]).sqrt());
         sanitize(&mut weight);
         weight
     } else {
@@ -571,15 +587,16 @@ fn weight_naive(estimate: &[f64], w: usize, h: usize, regtype: RegType) -> (Vec<
 /// The update shared by both forms: `est + dt (-1 + reallambda w + ratio)` for the additive
 /// forms, `ratio est / (1 - reallambda w)` for the multiplicative ones.
 fn update_estimate(estimate: &mut [f64], ratio: &[f64], weight: &[f64], regtype: RegType, reallambda: f64, stepsize: f64) {
-    for i in 0..estimate.len() {
-        let x = estimate[i];
-        estimate[i] = match regtype {
+    // Every sample is updated from its own values: the samples run on every core.
+    crate::parx::each_mut_enum(estimate, |i, est| {
+        let x = *est;
+        *est = match regtype {
             RegType::NoneMult => ratio[i] * x,
             RegType::FhMult | RegType::TvMult => ratio[i] * x * (1.0 / (1.0 - reallambda * weight[i])),
             RegType::NoneGrad => x + stepsize * (-1.0 + ratio[i]),
             RegType::FhGrad | RegType::TvGrad => x + stepsize * (-1.0 + reallambda * weight[i] + ratio[i]),
         };
-    }
+    });
 }
 
 fn stopping_value(estimate: &[f64], reference: &[f64], len: usize) -> f64 {
@@ -612,16 +629,16 @@ fn rl_fft_tile(
         let weight = weight_fft(&estimate, w, h, options.regtype);
         let mut ratio = circular_convolve(&estimate, &transfer, w, h);
         sanitize(&mut ratio);
-        for (r, &f) in ratio.iter_mut().zip(observed) {
+        crate::parx::each_mut_zip(&mut (ratio)[..], observed, |r, &f| {
             *r = f / *r;
-        }
-        let mut spectrum: Vec<Complex> = ratio.iter().map(|&v| Complex::new(v, 0.0)).collect();
+        });
+        let mut spectrum: Vec<Complex> = crate::parx::map_collect(&ratio[..], |&v| Complex::new(v, 0.0));
         fft::fft2(&mut spectrum, w, h);
-        for (sample, &filter) in spectrum.iter_mut().zip(&flipped_transfer) {
+        crate::parx::each_mut_zip(&mut (spectrum)[..], &(flipped_transfer)[..], |sample, &filter| {
             *sample = *sample * filter;
-        }
+        });
         fft::ifft2(&mut spectrum, w, h);
-        let ratio: Vec<f64> = spectrum.iter().map(|v| v.re).collect();
+        let ratio: Vec<f64> = crate::parx::map_collect(&spectrum[..], |v| v.re);
         let reference = estimate.clone();
         update_estimate(&mut estimate, &ratio, &weight, options.regtype, reallambda, options.stepsize);
         if let Some(stop) = options.stop {
@@ -657,9 +674,9 @@ fn rl_naive_tile(
     for iteration in 0..options.max_iter {
         let (weight, reference) = weight_naive(&estimate, w, h, options.regtype);
         let mut ratio = convolve_same(&estimate, w, h, kernel, kernel_size);
-        for (r, &sample) in ratio.iter_mut().zip(&estimate) {
+        crate::parx::each_mut_zip(&mut ratio[..], &estimate[..], |r, &sample| {
             *r = (sample / *r).max(1.0e-9);
-        }
+        });
         ratio = convolve_same(&ratio, w, h, &flipped, kernel_size);
         update_estimate(&mut estimate, &ratio, &weight, options.regtype, reallambda, options.stepsize);
         if let Some(stop) = options.stop {
@@ -686,7 +703,7 @@ fn sb_tile(image: &mut [f64], observed: &[f64], kernel: &[f64], kernel_size: usi
     let max_beta = 256.0;
 
     let transfer = kernel_spectrum(kernel, kernel_size, w, h);
-    let mut observed_spectrum: Vec<Complex> = observed.iter().map(|&v| Complex::new(v, 0.0)).collect();
+    let mut observed_spectrum: Vec<Complex> = crate::parx::map_collect(observed, |&v| Complex::new(v, 0.0));
     fft::fft2(&mut observed_spectrum, w, h);
     // The 3x3 forward differences of `sb_deconvolve`: `dx(1, 1) = -1`, `dx(2, 1) = 1` and
     // `dy(1, 1) = -1`, `dy(1, 2) = 1`, padded circularly and transformed.
@@ -701,7 +718,7 @@ fn sb_tile(image: &mut [f64], observed: &[f64], kernel: &[f64], kernel_size: usi
     dx.clear();
     dy.clear();
     let kf: Vec<Complex> = transfer.iter().zip(&observed_spectrum).map(|(&k, &f)| k.conj() * f).collect();
-    let ksq: Vec<f64> = transfer.iter().map(|k| k.norm_sq()).collect();
+    let ksq: Vec<f64> = crate::parx::map_collect(&transfer[..], |k| k.norm_sq());
     let dxdysq: Vec<f64> = dx_spectrum.iter().zip(&dy_spectrum).map(|(a, b)| a.norm_sq() + b.norm_sq()).collect();
 
     let mut estimate = observed.to_vec();
@@ -714,27 +731,27 @@ fn sb_tile(image: &mut [f64], observed: &[f64], kernel: &[f64], kernel_size: usi
         for _ in 0..iters {
             let gx = gradient_x(&estimate, w, h);
             let gy = gradient_y(&estimate, w, h);
-            for i in 0..w * h {
+            crate::parx::each_mut_enum2(&mut wx[..w * h], &mut wy[..w * h], |i, wx_at, wy_at| {
                 let magnitude = gx[i].hypot(gy[i]);
                 let factor = 1.0 - 1.0 / (beta * magnitude).max(1.0);
-                wx[i] = gx[i] * factor;
-                wy[i] = gy[i] * factor;
-            }
+                (*wx_at) = gx[i] * factor;
+                (*wy_at) = gy[i] * factor;
+            });
             let adjoint = divergence(&wx, &wy, w, h);
-            for (value, &a) in work.iter_mut().zip(&adjoint) {
+            crate::parx::each_mut_zip(&mut (work)[..], &(adjoint)[..], |value, &a| {
                 *value = -a;
-            }
-            let mut spectrum: Vec<Complex> = work.iter().map(|&v| Complex::new(v, 0.0)).collect();
+            });
+            let mut spectrum: Vec<Complex> = crate::parx::map_collect(&work[..], |&v| Complex::new(v, 0.0));
             fft::fft2(&mut spectrum, w, h);
-            for i in 0..w * h {
-                let numerator = kf[i] + spectrum[i] * gamma;
+            crate::parx::each_mut_enum(&mut spectrum[..w * h], |i, spectrum_at| {
+                let numerator = kf[i] + (*spectrum_at) * gamma;
                 let d = denom[i];
-                spectrum[i] = Complex::new(numerator.re / d, numerator.im / d);
-            }
+                (*spectrum_at) = Complex::new(numerator.re / d, numerator.im / d);
+            });
             fft::ifft2(&mut spectrum, w, h);
-            for (value, sample) in estimate.iter_mut().zip(&spectrum) {
+            crate::parx::each_mut_zip(&mut (estimate)[..], &(spectrum)[..], |value, sample| {
                 *value = sample.re;
-            }
+            });
         }
         beta *= beta_factor;
     }
@@ -755,13 +772,13 @@ fn wiener_tile(image: &[f64], width: usize, height: usize, kernel: &[f64], kerne
             *sample = weight * *sample + (1.0 - weight) * blurred;
         }
     }
-    let mut spectrum: Vec<Complex> = tapered.iter().map(|&v| Complex::new(v, 0.0)).collect();
+    let mut spectrum: Vec<Complex> = crate::parx::map_collect(&tapered[..], |&v| Complex::new(v, 0.0));
     fft::fft2(&mut spectrum, width, height);
-    for (sample, &filter) in spectrum.iter_mut().zip(&transfer) {
+    crate::parx::each_mut_zip(&mut (spectrum)[..], &(transfer)[..], |sample, &filter| {
         let denom = (filter.norm_sq() + sigma).max(1.0e-9);
         *sample =
             Complex::new((sample.re * filter.re + sample.im * filter.im) / denom, (sample.im * filter.re - sample.re * filter.im) / denom);
-    }
+    });
     fft::ifft2(&mut spectrum, width, height);
     spectrum.into_iter().map(|v| v.re).collect()
 }
@@ -778,7 +795,7 @@ fn normalized_kernel(kernel: &[f32]) -> Result<Vec<f64>> {
     if !sum.is_finite() || sum == 0.0 {
         return Err(Error::param("PSF", "kernel sum must be finite and non-zero"));
     }
-    Ok(kernel.iter().map(|&v| f64::from(v) / sum).collect())
+    Ok(crate::parx::map_collect(kernel, |&v| f64::from(v) / sum))
 }
 
 fn check_dimensions(image: &[f32], width: usize, height: usize, kernel: &[f32], kernel_size: usize) -> Result<()> {
@@ -813,7 +830,7 @@ fn driver(
     let normalized = normalized_kernel(kernel)?;
     let maximum = image.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let scale_input = maximum != 1.0 && maximum != 0.0;
-    let source: Vec<f64> = image.iter().map(|&v| f64::from(if scale_input { v / maximum } else { v })).collect();
+    let source: Vec<f64> = crate::parx::map_collect(image, |&v| f64::from(if scale_input { v / maximum } else { v }));
     let padded_width = width.checked_add(2 * pad).ok_or_else(|| Error::param("image", "padded width overflows"))?;
     let padded_height = height.checked_add(2 * pad).ok_or_else(|| Error::param("image", "padded height overflows"))?;
     let padded = reflected_padding(&source, width, height, pad, pad);
@@ -878,7 +895,10 @@ fn convolve_reflected(image: &[f64], width: usize, height: usize, kernel: &[f64]
         i.clamp(0, n - 1) as usize
     };
     let mut out = vec![0.0f64; width * height];
-    for y in 0..height {
+    crate::parx::chunks_mut_enum(&mut (out)[..], width, |y, row_out| {
+        if y >= height {
+            return;
+        }
         for x in 0..width {
             let mut acc = 0.0f64;
             for ky in 0..kernel_size {
@@ -888,9 +908,9 @@ fn convolve_reflected(image: &[f64], width: usize, height: usize, kernel: &[f64]
                     acc += kernel[ky * kernel_size + kx] * image[sy * width + sx];
                 }
             }
-            out[y * width + x] = acc;
+            row_out[x] = acc;
         }
-    }
+    });
     out
 }
 

@@ -34,7 +34,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
-VERSION="${1:-1.0.0}"
+# Without an argument the version is the one of the workspace ([workspace.package] in Cargo.toml).
+WORKSPACE_VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
+VERSION="${1:-${WORKSPACE_VERSION:-1.0.0}}"
 ARCH="${2:-$(uname -m)}"
 TRIPLE="${3:-}"
 case "$ARCH" in
@@ -87,6 +89,10 @@ for size in 16 24 32 48 64 128 256 512; do
     install -Dm644 "packaging/assets/astrot-${size}.png" "${APPDIR}/${PREFIX}/share/icons/hicolor/${size}x${size}/apps/astrot.png"
 done
 install -Dm644 packaging/linux/astrot.desktop "${APPDIR}/${PREFIX}/share/applications/astrot.desktop"
+# The AppStream entry software centres read: the name, the developer and the version.
+mkdir -p "${APPDIR}/${PREFIX}/share/metainfo"
+sed -e "s/__VERSION__/${VERSION}/g" -e "s/__DATE__/$(date -u +%Y-%m-%d)/g" packaging/linux/astrot.metainfo.xml.in \
+    > "${APPDIR}/${PREFIX}/share/metainfo/io.github.ft2801.astrot.metainfo.xml"
 install -Dm644 packaging/assets/astrot-512.png "${APPDIR}/${APP_NAME}.png"
 install -Dm755 packaging/linux/AppRun "${APPDIR}/AppRun"
 cp packaging/linux/astrot.desktop "${APPDIR}/${APP_ID}.desktop"
@@ -119,7 +125,7 @@ Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_KB}
 Depends: libc6 (>= ${GLIBC}), libgcc-s1 | libgcc1, libxkbcommon0, libwayland-client0, libgl1
-Maintainer: Fabio Tempera (Ft2801) <ft2801@users.noreply.github.com>
+Maintainer: Fabio Tempera <ft2801@users.noreply.github.com>
 Homepage: https://github.com/Ft2801/AstroT
 Description: professional astrophotography processing suite
  AstroT calibrates, registers, stacks and processes astronomical images: FITS, XISF, TIFF, SER and

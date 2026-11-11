@@ -249,9 +249,9 @@ fn estimate_noise(im: &mut HdrImage, ch: usize, rx: usize, ry: usize) {
             continue;
         }
         let med = quickmedian_f32(&mut d[..n]) as f32;
-        for v in d[..n].iter_mut() {
+        crate::parx::each_mut(&mut (d[..n])[..], |v| {
             *v = (*v - med).abs();
-        }
+        });
         // the 3x3 high-pass keeps 8/9 of the variance of white noise
         let mad = 1.4826 * quickmedian_f32(&mut d[..n]);
         blocks.push(((sum / n as f64) as f32, (mad * mad * 9.0 / 8.0) as f32));
@@ -262,7 +262,7 @@ fn estimate_noise(im: &mut HdrImage, ch: usize, rx: usize, ry: usize) {
         return;
     }
     let mut sorted = valid;
-    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    crate::parx::sort_stable(&mut sorted[..], |a, b| a.0.total_cmp(&b.0));
 
     let gsize = (sorted.len() / 256).max(32);
     let mut ng = sorted.len() / gsize;
@@ -273,8 +273,8 @@ fn estimate_noise(im: &mut HdrImage, ch: usize, rx: usize, ry: usize) {
     let mut v = Vec::with_capacity(ng);
     for g in 0..ng {
         let group = &sorted[g * gsize..((g + 1) * gsize).min(sorted.len())];
-        let mut vars: Vec<f32> = group.iter().map(|b| b.1).collect();
-        vars.sort_by(f32::total_cmp);
+        let mut vars: Vec<f32> = crate::parx::map_collect(group, |b| b.1);
+        crate::parx::sort_total(&mut vars[..]);
         // lower quartile: blocks with real structure only inflate the variance
         v.push(f64::from(vars[vars.len() / 4]));
         u.push((f64::from(group[group.len() / 2].0) - im.bg[ch]).max(0.0));
@@ -315,9 +315,12 @@ fn dilate_mask(mask: &mut [u8], rx: usize, ry: usize, r: usize) {
     for x in 0..rx {
         let get = |i: usize| tmp[i * rx + x];
         dilate_line(&get, &mut out, ry, r);
-        for y in 0..ry {
-            mask[y * rx + x] = out[y];
-        }
+        crate::parx::chunks_mut_enum(&mut (mask)[..], rx, |y, row_out| {
+            if y >= ry {
+                return;
+            }
+            row_out[x] = out[y];
+        });
     }
 }
 
@@ -373,14 +376,14 @@ fn box_blur(f: &mut [f32], rx: usize, ry: usize, r: usize) {
 fn feather_mask(mask: &mut [u8], rx: usize, ry: usize, r: usize) -> Vec<f32> {
     let mut grown = mask.to_vec();
     dilate_mask(&mut grown, rx, ry, r);
-    let mut h: Vec<f32> = grown.iter().map(|&m| if m != 0 { 1.0 } else { 0.0 }).collect();
+    let mut h: Vec<f32> = crate::parx::map_collect(&grown[..], |&m| if m != 0 { 1.0 } else { 0.0 });
     let r1 = r.div_ceil(2);
     let r2 = r / 2;
     box_blur(&mut h, rx, ry, r1);
     box_blur(&mut h, rx, ry, r2);
-    for v in h.iter_mut() {
+    crate::parx::each_mut(&mut (h)[..], |v| {
         *v = 1.0 - *v;
-    }
+    });
     h
 }
 
@@ -438,16 +441,16 @@ fn fit_pair(l: &HdrImage, s: &HdrImage, excl: &[u8], nch: usize, npix: usize, c0
         c = quickmedian_f32(&mut ratios);
     }
     for (ch, slot) in d.iter_mut().enumerate().take(nch) {
-        let w: Vec<f32> = (0..n).map(|i| ys[i] - (c as f32) * xs[i]).collect();
+        let w: Vec<f32> = crate::parx::collect_range(n, |i| ys[i] - (c as f32) * xs[i]);
         *slot = f64::from(channel_median(&w, &chan, n, ch as u8));
     }
 
     let mut w = vec![0.0f32; n];
     for it in 0..50 {
         let mut scale = [0.0f64; 3];
-        for i in 0..n {
-            w[i] = (f64::from(ys[i]) - (c * f64::from(xs[i]) + d[usize::from(chan[i])])).abs() as f32;
-        }
+        crate::parx::each_mut_enum(&mut w[..n], |i, w_at| {
+            (*w_at) = (f64::from(ys[i]) - (c * f64::from(xs[i]) + d[usize::from(chan[i])])).abs() as f32;
+        });
         for (ch, slot) in scale.iter_mut().enumerate().take(nch) {
             *slot = 1.4826 * f64::from(channel_median(&w, &chan, n, ch as u8));
             if *slot <= 0.0 {
@@ -548,10 +551,10 @@ fn sensitivity_factors(images: &[Image], messages: &mut Vec<String>) -> (bool, V
         if gains_differ {
             messages.push("Images taken with different gains: using their e-/ADU values".into());
         }
-        return (true, (0..images.len()).map(|i| 1.0 / cvf(i).unwrap_or(1.0)).collect());
+        return (true, crate::parx::collect_range(images.len(), |i| 1.0 / cvf(i).unwrap_or(1.0)));
     }
     if !gains_differ {
-        return (true, (0..images.len()).map(|i| if all_iso { iso(i).unwrap_or(1.0) } else { 1.0 }).collect());
+        return (true, crate::parx::collect_range(images.len(), |i| if all_iso { iso(i).unwrap_or(1.0) } else { 1.0 }));
     }
     messages.push(
         "Images taken with different gains and without usable e-/ADU values: images are ordered by signal level \
@@ -594,7 +597,7 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
         if exposure <= 0.0 {
             known = false;
         }
-        let planes: Vec<Vec<f32>> = (0..nch).map(|c| img.plane(c).unwrap_or(&[]).to_vec()).collect();
+        let planes: Vec<Vec<f32>> = crate::parx::collect_range(nch, |c| img.plane(c).unwrap_or(&[]).to_vec());
         let mut im = HdrImage {
             name: Path::new(&p.files[i]).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
             planes,
@@ -621,12 +624,12 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
     } else {
         let (ok, factor) = sensitivity_factors(&images, &mut messages);
         known = ok;
-        for (i, im) in ims.iter_mut().enumerate() {
+        crate::parx::each_mut_enum(&mut (ims)[..], |i, im| {
             im.eff = if known { im.exposure * factor[i] } else { 0.0 };
-        }
+        });
     }
     // `cmp_hdr_img`: decreasing eff, ties by decreasing signal.
-    ims.sort_by(|a, b| b.eff.total_cmp(&a.eff).then(b.signal.total_cmp(&a.signal)));
+    crate::parx::sort_stable(&mut ims[..], |a, b| b.eff.total_cmp(&a.eff).then(b.signal.total_cmp(&a.signal)));
 
     for (i, im) in ims.iter_mut().enumerate() {
         let mut noise = 0.0f64;
@@ -653,7 +656,8 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
 
     // the shortest exposure is the last resort and is never masked
     for i in 0..ims.len() - 1 {
-        ims[i].mask = (0..npix).map(|px| u8::from((0..nch).any(|ch| f64::from(ims[i].planes[ch][px]) >= ims[i].sat[ch]))).collect();
+        ims[i].mask =
+            crate::parx::collect_range(npix, |px| u8::from((0..nch).any(|ch| f64::from(ims[i].planes[ch][px]) >= ims[i].sat[ch])));
     }
 
     ims[0].a = 1.0;
@@ -796,9 +800,9 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
         return Err(Error::param("hdr", "HDR composition: empty result"));
     }
     let norm = 1.0 / maxv;
-    for v in out.iter_mut() {
+    crate::parx::each_mut(&mut (out)[..], |v| {
         *v = (*v * norm).max(0.0);
-    }
+    });
 
     let mut composed = Image::from_planar(rx, ry, nch, out)?;
     let mut tags = Vec::new();

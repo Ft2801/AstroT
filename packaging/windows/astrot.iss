@@ -32,11 +32,22 @@
 ; page reads `packaging\generated\LICENSE.txt` and the page before the installation shows the
 ; changelog.
 
+; The version comes from `[workspace.package] version` in Cargo.toml: build_installer.bat reads it
+; there and passes it as /DAppVersion. The publisher is the author shown by Installed apps.
+#define AppName "AstroT"
+#ifndef AppVersion
+  #define AppVersion "1.0.0"
+#endif
+#define AppPublisher "Fabio Tempera"
+#define AppURL "https://github.com/Ft2801/AstroT"
+#define AppExeName "astrot.exe"
+#define AppIdValue "{{6B8F2C41-3D7E-4A95-9C1B-2E7F5A9D4C83}"
+
 [Setup]
 AppId={#AppIdValue}
 AppName={#AppName}
 AppVersion={#AppVersion}
-AppVerName={#AppName} {#AppVersion}
+AppVerName={#AppName} v{#AppVersion}
 AppPublisher={#AppPublisher}
 AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}/issues
@@ -61,7 +72,7 @@ WizardImageFile=..\assets\WizardImage.bmp
 WizardSmallImageFile=..\assets\WizardSmallImage.bmp
 WizardImageStretch=no
 UninstallDisplayIcon={app}\bin\{#AppExeName}
-UninstallDisplayName={#AppName} {#AppVersion}
+UninstallDisplayName={#AppName} v{#AppVersion}
 Compression=lzma2/normal
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible

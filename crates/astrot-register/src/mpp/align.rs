@@ -235,11 +235,11 @@ static SUB_PIXEL_SOLVE: [[f64; 9]; 6] = [
 /// `sub_pixel_solve`: quadratic-surface fit over a 3x3 correlation window.
 fn sub_pixel_solve(vals: &[f32; 9]) -> Option<(f64, f64)> {
     let mut coeffs = [0.0f64; 6];
-    for i in 0..6 {
+    crate::parx::each_mut_enum(&mut coeffs[..6], |i, coeffs_at| {
         for j in 0..9 {
-            coeffs[i] += SUB_PIXEL_SOLVE[i][j] * f64::from(vals[j]);
+            (*coeffs_at) += SUB_PIXEL_SOLVE[i][j] * f64::from(vals[j]);
         }
-    }
+    });
     let (a_f, b_f, c_f, d_f, e_f) = (coeffs[0], coeffs[1], coeffs[2], coeffs[3], coeffs[4]);
     let denom_y = c_f * c_f - 4.0 * a_f * b_f;
     if denom_y.abs() > 1e-10 && a_f.abs() > 1e-10 {
@@ -260,12 +260,15 @@ fn slice_u16_as_f32(src: &[u16], src_w: usize, y_lo: usize, y_hi: usize, x_lo: u
     let w = x_hi - x_lo;
     let h = y_hi - y_lo;
     let mut out = vec![0f32; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         let src_off = (y_lo + y) * src_w + x_lo;
         for x in 0..w {
-            out[y * w + x] = f32::from(src[src_off + x]);
+            row_out[x] = f32::from(src[src_off + x]);
         }
-    }
+    });
     (out, w, h)
 }
 
@@ -366,7 +369,7 @@ pub fn multilevel_correlation(
     let (fwin_strided, fsw, fsh) = stride_subsample_u16(&fwin_u16, fw, fh, 2);
     let mut fwin_blurred = vec![0u16; fwin_strided.len()];
     astrot_cv::smooth::gaussian_blur_16u_ksize(&fwin_strided, &mut fwin_blurred, fsw, fsh, gauss_width.max(1) as usize, 0.0);
-    let fwin_f32: Vec<f32> = fwin_blurred.iter().map(|&v| f32::from(v)).collect();
+    let fwin_f32: Vec<f32> = crate::parx::map_collect(&fwin_blurred[..], |&v| f32::from(v));
 
     if fsw < ref_fp_w || fsh < ref_fp_h {
         return result;
@@ -384,9 +387,9 @@ pub fn multilevel_correlation(
     let max1 = if let Some(wm) = weight_matrix_first_phase {
         // ccr1 should have size (2·sw1+1)² matching the weight matrix.
         let mut weighted = ccr1.clone();
-        for (wv, &m) in weighted.iter_mut().zip(wm.iter()) {
+        crate::parx::each_mut_zip(&mut (weighted)[..], wm, |wv, &m| {
             *wv *= m;
-        }
+        });
         let (_, _, _, imax) = astrot_cv::ocv::min_max_loc(&weighted);
         imax
     } else {
@@ -440,11 +443,14 @@ pub fn multilevel_correlation(
 
     if subpixel_solve && max2_x > 0 && max2_x < c2_w - 1 && max2_y > 0 && max2_y < c2_h - 1 {
         let mut vals = [0f32; 9];
-        for j in 0..3 {
-            for i in 0..3 {
-                vals[j * 3 + i] = ccr2[(max2_y - 1 + j) * c2_w + (max2_x - 1 + i)];
+        crate::parx::chunks_mut_enum(&mut (vals)[..], 3, |j, row_out| {
+            if j >= 3 {
+                return;
             }
-        }
+            for i in 0..3 {
+                row_out[i] = ccr2[(max2_y - 1 + j) * c2_w + (max2_x - 1 + i)];
+            }
+        });
         if let Some((yc, xc)) = sub_pixel_solve(&vals) {
             if yc.abs() <= 1.0 && xc.abs() <= 1.0 {
                 y_total -= yc;
@@ -576,7 +582,7 @@ pub fn align_global_from_provider<P: Fn(usize) -> Option<Vec<u16>>>(
     }
 
     let (best_f32, _, _) = {
-        let v: Vec<f32> = best_blurred.iter().map(|&x| f32::from(x)).collect();
+        let v: Vec<f32> = crate::parx::map_collect(&best_blurred[..], |&x| f32::from(x));
         (v, frame_w, frame_h)
     };
     let (ref_window, rw, rh) = slice_f32(&best_f32, frame_w, py_lo as usize, py_hi as usize, px_lo as usize, px_hi as usize);
@@ -588,11 +594,14 @@ pub fn align_global_from_provider<P: Fn(usize) -> Option<Vec<u16>>>(
             let nr = rh.div_ceil(2);
             let nc = rw.div_ceil(2);
             let mut r = vec![0f32; nr * nc];
-            for y in 0..nr {
-                for x in 0..nc {
-                    r[y * nc + x] = ref_window[(y * 2) * rw + x * 2];
+            crate::parx::chunks_mut_enum(&mut (r)[..], nc, |y, row_out| {
+                if y >= nr {
+                    return;
                 }
-            }
+                for x in 0..nc {
+                    row_out[x] = ref_window[(y * 2) * rw + x * 2];
+                }
+            });
             (r, nc, nr)
         } else {
             (ref_window.clone(), rw, rh)
@@ -751,7 +760,7 @@ pub fn align_find_best_frames(quality: &[f64], number_frames: usize, region_size
         let mut in_window: Vec<usize> = (start..start + region_size).collect();
         // partial_sort descending by quality, take number_frames - matches
         // std::partial_sort semantics with the strict-greater comparator.
-        in_window.sort_by(|a, b| quality[*b].partial_cmp(&quality[*a]).unwrap_or(std::cmp::Ordering::Equal));
+        crate::parx::sort_stable(&mut in_window[..], |a, b| crate::parx::cmp_nan_last(quality[*b], quality[*a]));
         in_window.truncate(number_frames);
         let s: f64 = in_window.iter().map(|&i| quality[i]).sum();
         if s > best_rank_sum {
@@ -827,7 +836,7 @@ pub fn align_average_frame_streamed<P: Fn(usize) -> Option<Vec<u16>>>(
         align_find_best_frames(quality, n_target, window)
     } else {
         let mut idx: Vec<usize> = (0..n).collect();
-        idx.sort_by(|a, b| quality[*b].partial_cmp(&quality[*a]).unwrap_or(std::cmp::Ordering::Equal));
+        crate::parx::sort_stable(&mut idx[..], |a, b| crate::parx::cmp_nan_last(quality[*b], quality[*a]));
         idx.truncate(n_target);
         idx
     };
@@ -842,19 +851,22 @@ pub fn align_average_frame_streamed<P: Fn(usize) -> Option<Vec<u16>>>(
         let Some(frame) = provider(idx) else {
             continue;
         };
-        for y in 0..oh {
+        crate::parx::chunks_mut_enum(&mut (accum)[..], ow, |y, row_out| {
+            if y >= oh {
+                return;
+            }
             let src_y = (y as i32 + int_y_lo - sy) as usize;
             if src_y >= frame_h {
-                continue;
+                return;
             }
             for x in 0..ow {
                 let src_x = (x as i32 + int_x_lo - sx) as usize;
                 if src_x >= frame_w {
                     continue;
                 }
-                accum[y * ow + x] += f64::from(frame[src_y * frame_w + src_x]);
+                row_out[x] += f64::from(frame[src_y * frame_w + src_x]);
             }
-        }
+        });
     }
 
     let scale = (if cfg.bitdepth == 8 { 256.0 } else { 1.0 }) / indices.len() as f64;
@@ -862,7 +874,7 @@ pub fn align_average_frame_streamed<P: Fn(usize) -> Option<Vec<u16>>>(
     let trunc_to_i32 = |v: f64| v as i32;
     out.width = ow;
     out.height = oh;
-    out.mean_frame = accum.iter().map(|&v| trunc_to_i32(v * scale) as f32).collect();
+    out.mean_frame = crate::parx::map_collect(&accum[..], |&v| trunc_to_i32(v * scale) as f32);
     out
 }
 

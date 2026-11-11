@@ -151,7 +151,7 @@ fn parse_curve_points(text: &str) -> Result<Vec<(f64, f64)>> {
     if parsed.len() < 2 {
         return Err(Error::param("curve", "The curve needs at least two points, aborting."));
     }
-    parsed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    crate::parx::sort_stable(&mut parsed[..], |a, b| a.0.total_cmp(&b.0));
     Ok(parsed)
 }
 

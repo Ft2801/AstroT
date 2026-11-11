@@ -75,9 +75,9 @@ fn solve_linear(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
         for row in col + 1..n {
             let f = a[row][col] / a[col][col];
             let pivot_row = a[col].clone();
-            for (dst, src) in a[row][col..].iter_mut().zip(&pivot_row[col..]) {
+            crate::parx::each_mut_zip(&mut (a[row][col..])[..], &(pivot_row[col..])[..], |dst, src| {
                 *dst -= f * src;
-            }
+            });
             b[row] -= f * b[col];
         }
     }
@@ -112,7 +112,7 @@ fn grid(plane: &[f32], w: usize, h: usize, side: usize) -> Vec<Cell> {
             if v.len() < 4 {
                 continue;
             }
-            v.sort_by(f32::total_cmp);
+            crate::parx::sort_total(&mut v[..]);
             let dark = &v[..(v.len() / 2).max(1)];
             let value = f64::from(dark[dark.len() / 2]);
             let cx = (x0 + x1) as f64 / 2.0;
@@ -137,7 +137,7 @@ fn fit_cells(cells: &[Cell], degree: u8) -> Option<Vec<f64>> {
         let mut ata = vec![vec![0.0; n]; n];
         let mut atb = vec![0.0; n];
         for (cell, _) in cells.iter().zip(&keep).filter(|(_, k)| **k) {
-            let basis: Vec<f64> = t.iter().map(|&(i, j)| cell.x.powi(i) * cell.y.powi(j)).collect();
+            let basis: Vec<f64> = crate::parx::map_collect(&t[..], |&(i, j)| cell.x.powi(i) * cell.y.powi(j));
             for r in 0..n {
                 for c in 0..n {
                     ata[r][c] += basis[r] * basis[c];
@@ -146,13 +146,13 @@ fn fit_cells(cells: &[Cell], degree: u8) -> Option<Vec<f64>> {
             }
         }
         let c = solve_linear(ata, atb)?;
-        let residual: Vec<f64> = cells.iter().map(|cell| cell.value - evaluate(&t, &c, cell.x, cell.y)).collect();
+        let residual: Vec<f64> = crate::parx::map_collect(cells, |cell| cell.value - evaluate(&t, &c, cell.x, cell.y));
         let used: Vec<f64> = residual.iter().zip(&keep).filter(|(_, k)| **k).map(|(r, _)| *r).collect();
         let mean = used.iter().sum::<f64>() / used.len().max(1) as f64;
         let sigma = (used.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / used.len().max(1) as f64).sqrt();
-        for (k, r) in keep.iter_mut().zip(&residual) {
+        crate::parx::each_mut_zip(&mut (keep)[..], &(residual)[..], |k, r| {
             *k = (r - mean).abs() <= 2.0 * sigma.max(1e-9);
-        }
+        });
         coeff = Some(c);
         if keep.iter().filter(|k| **k).count() < t.len() + 2 {
             break;
@@ -172,13 +172,16 @@ fn surface(plane: &[f32], w: usize, h: usize, degree: u8) -> Option<Vec<f32>> {
     let coeff = fit_cells(&cells, degree)?;
     let t = terms(degree);
     let mut out = vec![0.0f32; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         let ny = (y as f64 + 0.5) / h as f64 * 2.0 - 1.0;
         for x in 0..w {
             let nx = (x as f64 + 0.5) / w as f64 * 2.0 - 1.0;
-            out[y * w + x] = evaluate(&t, &coeff, nx, ny) as f32;
+            row_out[x] = evaluate(&t, &coeff, nx, ny) as f32;
         }
-    }
+    });
     Some(out)
 }
 
@@ -196,12 +199,12 @@ pub fn remove_background(planes: &mut [&mut [f32]; 3], w: usize, h: usize, metho
             None => return false,
         }
     }
-    for (p, m) in planes.iter_mut().zip(&models) {
+    crate::parx::each_mut_zip(&mut (planes)[..], &(models)[..], |p, m| {
         let level = m.iter().map(|v| f64::from(*v)).sum::<f64>() / m.len().max(1) as f64;
-        for (v, s) in p.iter_mut().zip(m) {
+        crate::parx::each_mut_zip(&mut (p)[..], &(m)[..], |v, s| {
             *v -= *s - level as f32;
-        }
-    }
+        });
+    });
     true
 }
 
@@ -229,12 +232,12 @@ pub fn fit_matrix(samples: &[Sample], wrg: f64, wbg: f64) -> Option<[[f64; 3]; 3
                 }
             }
             let p = solve_linear(ata, atb)?;
-            let res: Vec<f64> = samples.iter().map(|s| pick(s) - (p[0] * s.img_rg + p[1] * s.img_bg + p[2])).collect();
+            let res: Vec<f64> = crate::parx::map_collect(samples, |s| pick(s) - (p[0] * s.img_rg + p[1] * s.img_bg + p[2]));
             let used: Vec<f64> = res.iter().zip(&keep).filter(|(_, k)| **k).map(|(r, _)| *r).collect();
             let sigma = (used.iter().map(|r| r * r).sum::<f64>() / used.len().max(1) as f64).sqrt();
-            for (k, r) in keep.iter_mut().zip(&res) {
+            crate::parx::each_mut_zip(&mut (keep)[..], &(res)[..], |k, r| {
                 *k = r.abs() <= 2.5 * sigma.max(1e-9);
-            }
+            });
             best = Some([p[0], p[1], p[2]]);
             if keep.iter().filter(|k| **k).count() < 6 {
                 break;

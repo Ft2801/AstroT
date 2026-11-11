@@ -130,7 +130,7 @@ fn exec_unwarp(e: &mut Engine, v: &Value) -> Result<Outcome> {
     // The header of the reference: the old world coordinate system goes away, the linear one
     // takes its place with the reference pixel moved by the canvas, and the size is written.
     let mut meta = img.meta.clone();
-    let keys: Vec<String> = meta.cards.iter().map(|c| c.key.clone()).collect();
+    let keys: Vec<String> = crate::parx::map_collect(&meta.cards[..], |c| c.key.clone());
     for key in keys {
         if is_old_wcs_key(&key) {
             meta.remove(&key);

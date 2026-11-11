@@ -142,7 +142,7 @@ fn ransac_run<K: Kernel>(
         }
         if let Some(model) = cb.run_kernel(&ms1, &ms2) {
             cb.compute_error(m1, m2, &model, &mut err);
-            let mask: Vec<u8> = err.iter().map(|&e| u8::from(e <= t)).collect();
+            let mask: Vec<u8> = crate::parx::map_collect(&err[..], |&e| u8::from(e <= t));
             let good = mask.iter().filter(|&&f| f != 0).count();
             if good > max_good.max(model_points - 1) {
                 max_good = good;
@@ -230,11 +230,14 @@ impl Kernel for HomographyKernel {
             let by = (f64::from(big[i][1]) - cby) * sby;
             let lx = [bx, by, 1.0, 0.0, 0.0, 0.0, -x * bx, -x * by, -x];
             let ly = [0.0, 0.0, 0.0, bx, by, 1.0, -y * bx, -y * by, -y];
-            for j in 0..9 {
-                for k in j..9 {
-                    ltl[j * 9 + k] += lx[j] * lx[k] + ly[j] * ly[k];
+            crate::parx::chunks_mut_enum(&mut (ltl)[..], 9, |j, row_out| {
+                if j >= 9 {
+                    return;
                 }
-            }
+                for k in j..9 {
+                    row_out[k] += lx[j] * lx[k] + ly[j] * ly[k];
+                }
+            });
         }
         for j in 0..9 {
             for k in 0..j {
@@ -260,7 +263,7 @@ impl Kernel for HomographyKernel {
         if (scale - 1.0).abs() < f64::EPSILON {
             return Some(h0.to_vec());
         }
-        Some(h0.iter().map(|h| h * scale + 0.0).collect())
+        Some(crate::parx::map_collect(&h0[..], |h| h * scale + 0.0))
     }
 
     fn compute_error(&self, big: &[P2], small: &[P2], model: &[f64], err: &mut Vec<f32>) {
@@ -520,7 +523,7 @@ impl Kernel for Translation3DKernel {
             }
         }
         let q = f64::from(1.0f32 / 4.0);
-        Some(t.iter().map(|v| v * q).collect())
+        Some(crate::parx::map_collect(&t[..], |v| v * q))
     }
 
     fn compute_error(&self, from: &[P3], to: &[P3], f: &[f64], err: &mut Vec<f32>) {

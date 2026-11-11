@@ -34,6 +34,8 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+astrot-par.workspace = true
+rayon.workspace = true
 astrot-core.workspace = true
 astrot-fits.workspace = true
 astrot-xisf.workspace = true
@@ -45,6 +47,12 @@ jpeg-encoder = "0.6"
 rawloader = "0.37.2"
 webp = "0.3"
 jxl-encoder = "0.1"
+# The SIMD crates the JPEG XL encoder pulls in (through its butteraugli quality loop) are held at
+# the release that builds on every target: the later 0.9 releases break the ARM builds (Apple
+# Silicon, Linux aarch64), and an exact requirement keeps `cargo update` from moving to them.
+archmage = "=0.9.15"
+archmage-macros = "=0.9.15"
+magetypes = "=0.9.15"
 zune-jpeg = "0.5"
 
 [dev-dependencies]

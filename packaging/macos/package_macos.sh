@@ -35,7 +35,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
-VERSION="${1:-1.0.0}"
+# Without an argument the version is the one of the workspace ([workspace.package] in Cargo.toml).
+WORKSPACE_VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
+VERSION="${1:-${WORKSPACE_VERSION:-1.0.0}}"
 shift || true
 TRIPLES=("$@")
 

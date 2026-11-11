@@ -7916,7 +7916,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("Noise Estimate: %1", "Stima Rumore: %1", "Estimación de ruido: %1", "Estimation de bruit : %1", "Rauschabschätzung: %1"),
     ("Noise Estimate: N/A", "Stima Rumore: N/A", "Estimación de ruido: N/D", "Estimation de bruit : N/A", "Rauschabschätzung: N/V"),
     ("Noise/Signal (λ):", "Rumore/Segnale (λ):", "Ruido/Señal (λ):", "Bruit/Signal (λ) :", "Rauschen/Signal (λ):"),
-    ("NoiseX)...", "NoiseX)...", "NoiseX)...", "NoiseX)...", "NoiseX)..."),
     ("Non-linear (Mode=1)", "Non lineare (Modo=1)", "No lineal (Modo=1)", "Non linéaire (Mode=1)", "Nichtlinear (Modus=1)"),
     (
         "Non-linear stretch preserving star colors",
@@ -9398,8 +9397,8 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("RBF Smooth:", "Levigatura RBF:", "Suavizado RBF:", "Lissage RBF :", "RBF Glättung:"),
     ("RBF)", "RBF)", "RBF)", "RBF)", "RBF)"),
-    ("RC-Astro (BlurX", "RC-Astro (BlurX", "RC-Astro (BlurX", "RC-Astro (BlurX", "RC-Astro (BlurX"),
     ("RC-Astro Executable:", "Eseguibile RC-Astro:", "Ejecutable RC-Astro:", "Executable RC-Astro:", "RC-Astro-Programm:"),
+    ("RC-Astro...", "RC-Astro...", "RC-Astro...", "RC-Astro...", "RC-Astro..."),
     (
         "Read Preference Variable (get)",
         "Read Preference Variable (get)",
@@ -13531,4 +13530,4 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of translated labels (informational; asserted by a test).
 #[allow(dead_code)]
-pub(crate) const TABLE_LEN: usize = 3374;
+pub(crate) const TABLE_LEN: usize = 3373;

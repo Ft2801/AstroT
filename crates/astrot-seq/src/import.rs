@@ -110,6 +110,7 @@ fn import_ser(cwd: &Path, src: &Path, opts: &ImportOptions, messages: &mut Vec<S
     let planes = header.color.planes() as i32;
     let depth = header.depth;
     let frames = header.frame_count as usize;
+    messages.extend(header.warnings.iter().cloned());
     if frames == 0 {
         return Err(Error::param("import", format!("{}: the SER file holds no frame", src.display())));
     }

@@ -697,7 +697,7 @@ impl Sequence {
             }
             if let Some(Some(regs)) = self.regparam.get(layer) {
                 for r in regs {
-                    let h: Vec<String> = r.h.iter().map(|v| fmt_g(*v)).collect();
+                    let h: Vec<String> = crate::parx::map_collect(&r.h[..], |v| fmt_g(*v));
                     let _ = writeln!(
                         o,
                         "R{} {} {} {} {} {} {} H {}",

@@ -105,9 +105,9 @@ fn read_dat(text: &str) -> Result<(Vec<f64>, Vec<Curve>)> {
             values.push(v);
         }
         xs.push(values[0]);
-        for (c, v) in curves.iter_mut().zip(values[1..].iter()) {
+        crate::parx::each_mut_zip(&mut (curves)[..], &(values[1..])[..], |c, v| {
             c.y.push(*v);
-        }
+        });
     }
     if xs.is_empty() {
         return Err(Error::param("plot", "the file has no sample"));
@@ -211,11 +211,11 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let (data, xlabel): (Vec<f64>, String) = match series.as_str() {
             "row" => {
                 let y = h / 2;
-                ((0..w).map(|x| f64::from(plane[y * w + x])).collect(), format!("x, row {y}"))
+                (crate::parx::collect_range(w, |x| f64::from(plane[y * w + x])), format!("x, row {y}"))
             }
             "col" | "column" => {
                 let x = w / 2;
-                ((0..h).map(|y| f64::from(plane[y * w + x])).collect(), format!("y, column {x}"))
+                (crate::parx::collect_range(h, |y| f64::from(plane[y * w + x])), format!("y, column {x}"))
             }
             "mean" => {
                 let mut out = Vec::with_capacity(w);
@@ -228,7 +228,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
             other => return Err(Error::param("plot", format!("-series={other}, it is one of row, col, mean, or use -dat=file.dat"))),
         };
         let title = p.title.clone().unwrap_or_else(|| format!("{} of the image", series));
-        let xs: Vec<f64> = (0..data.len()).map(|i| i as f64).collect();
+        let xs: Vec<f64> = crate::parx::collect_range(data.len(), |i| i as f64);
         (xs, vec![Curve { label: series, y: data }], title, xlabel)
     };
     let svg = svg_of(&xs, &curves, &title, &xlabel, p.width, p.height);

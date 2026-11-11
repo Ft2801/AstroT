@@ -399,9 +399,12 @@ pub fn gzip_shuffle(input: &[u8], esize: usize) -> Vec<u8> {
     let n = input.len() / esize;
     let mut out = vec![0u8; input.len()];
     for j in 0..n {
-        for i in 0..esize {
-            out[i * n + j] = input[j * esize + i];
-        }
+        crate::parx::chunks_mut_enum(&mut (out)[..], n, |i, row_out| {
+            if i >= esize {
+                return;
+            }
+            row_out[j] = input[j * esize + i];
+        });
     }
     // Trailing partial element (when the tile row is not a multiple of esize,
     // which never happens for whole tiles of scalar samples, kept for safety).
@@ -806,7 +809,7 @@ pub fn quantize_f32_dither(
         (f64::from(minval) + f64::from(maxval)) / 2.0
     };
     let idata: Vec<i32> = if !dithering {
-        fdata.iter().map(|&v| nint((f64::from(v) - zeropt) / delta)).collect()
+        crate::parx::map_collect(fdata, |&v| nint((f64::from(v) - zeropt) / delta))
     } else {
         let rand = fits_rand_value();
         let mut iseed = ((irow - 1) % N_RANDOM as u64) as usize;
@@ -1229,7 +1232,7 @@ pub fn read_zimage(bytes: &[u8], hdu: &Hdu) -> Result<DecodedImage> {
         // produced (ZTILE3 is forced to 1 by both writers and this reader).
         let bpp = (zbitpix.abs() / 8).max(1) as usize;
         let samples: Vec<f32> = match zbitpix {
-            8 => tile_bytes.iter().map(|&b| f32::from(b)).collect(),
+            8 => crate::parx::map_collect(&tile_bytes[..], |&b| f32::from(b)),
             16 => tile_bytes.chunks_exact(2).map(|k| f32::from(i16::from_be_bytes([k[0], k[1]]))).collect(),
             32 => tile_bytes.chunks_exact(4).map(|k| i32::from_be_bytes([k[0], k[1], k[2], k[3]]) as f32).collect(),
             64 => tile_bytes
@@ -1367,9 +1370,9 @@ pub fn write_zimage_image(
     };
     if let Some(fs) = full_scale {
         for plane in &mut planes {
-            for v in plane.iter_mut() {
+            crate::parx::each_mut(&mut (plane)[..], |v| {
                 *v = (f64::from(*v) * fs) as f32;
-            }
+            });
         }
     }
     let meta: Vec<Card> = img.meta.cards.iter().filter(|c| !crate::is_structural(&c.key)).cloned().collect();
@@ -1463,7 +1466,7 @@ pub fn write_zimage_extension(
             if let Some(q) = quantize_f32_dither(&tile_f, sx, sy, plan.qlevel, tile as u64 + 1, dither_seed, plan.dither) {
                 let comp = match ctype {
                     CompressType::Rice1 => {
-                        let ints: Vec<u32> = q.idata.iter().map(|&v| v as u32).collect();
+                        let ints: Vec<u32> = crate::parx::map_collect(&q.idata[..], |&v| v as u32);
                         rice_compress(&ints, 4, DEFAULT_NBLOCK)
                     }
                     CompressType::GZip1 | CompressType::GZip2 => {

@@ -89,7 +89,7 @@ fn redux_sum(x: &[f64]) -> f64 {
 
 /// `squaredNorm()` of a real vector.
 fn squared_norm(x: &[f64]) -> f64 {
-    let sq: Vec<f64> = x.iter().map(|v| v * v).collect();
+    let sq: Vec<f64> = crate::parx::map_collect(x, |v| v * v);
     redux_sum(&sq)
 }
 
@@ -290,9 +290,9 @@ fn tridiagonalize(m: &mut ColMajor, hcoeffs: &mut [f64]) {
         symv_lower(m, i + 1, rem, &v, h, &mut hc, i);
         // hCoeffs.tail += (h * -0.5 * hCoeffs.tail.dot(v)) * v
         let s = h * -0.5 * dot(&hc, &v);
-        for k in 0..rem {
-            hc[k] += s * v[k];
-        }
+        crate::parx::each_mut_enum(&mut hc[..rem], |k, hc_at| {
+            (*hc_at) += s * v[k];
+        });
         // rankUpdate(v, hc, -1): column c of the lower corner += (-v_c) * hc + (-hc_c) * v.
         for c in 0..rem {
             let s1 = -v[c];
@@ -335,14 +335,14 @@ fn extract_q(m: &mut ColMajor, hcoeffs: &[f64]) {
                     0.0 + 1.0 * gemv_row(&col, &ess)
                 })
                 .collect();
-            for (c, t) in tmp.iter_mut().enumerate() {
+            crate::parx::each_mut_enum(&mut (tmp)[..], |c, t| {
                 *t += m.at(top, top + c);
-            }
+            });
             for (c, t) in tmp.iter().enumerate() {
                 let v = m.at(top, top + c) - tau * t;
                 m.set(top, top + c, v);
             }
-            let te: Vec<f64> = ess.iter().map(|e| tau * e).collect();
+            let te: Vec<f64> = crate::parx::map_collect(&ess[..], |e| tau * e);
             for (c, t) in tmp.iter().enumerate() {
                 for (r, e) in te.iter().enumerate() {
                     let v = m.at(top + 1 + r, top + c) - t * e;
@@ -474,7 +474,7 @@ pub fn eigen_symmetric(src: &[f64], n: usize) -> Option<(Vec<f64>, Vec<f64>)> {
     }
     let mut hcoeffs = vec![0.0f64; n - 1];
     tridiagonalize(&mut m, &mut hcoeffs);
-    let mut diag: Vec<f64> = (0..n).map(|d| m.at(d, d)).collect();
+    let mut diag: Vec<f64> = crate::parx::collect_range(n, |d| m.at(d, d));
     let mut sub: Vec<f64> = (0..n - 1).map(|d| m.at(d + 1, d)).collect();
     extract_q(&mut m, &hcoeffs);
 
@@ -533,10 +533,13 @@ pub fn eigen_symmetric(src: &[f64], n: usize) -> Option<(Vec<f64>, Vec<f64>)> {
     let evals: Vec<f64> = diag.iter().rev().map(|v| v * scale).collect();
     // evects = eigenvectors().rowwise().reverse().transpose(): row i is column n - 1 - i.
     let mut evects = vec![0.0f64; n * n];
-    for i in 0..n {
-        for j in 0..n {
-            evects[i * n + j] = m.at(j, n - 1 - i);
+    crate::parx::chunks_mut_enum(&mut (evects)[..], n, |i, row_out| {
+        if i >= n {
+            return;
         }
-    }
+        for j in 0..n {
+            row_out[j] = m.at(j, n - 1 - i);
+        }
+    });
     Some((evals, evects))
 }

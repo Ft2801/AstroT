@@ -92,12 +92,12 @@ pub fn unpurple_f32(r: &[f32], g: &[f32], b: &mut [f32], mask: Option<&[bool]>, 
         return;
     }
     let n = r.len().min(g.len()).min(b.len());
-    for i in 0..n {
+    crate::parx::each_mut_enum(&mut b[..n], |i, b_at| {
         let m = mask.map(|m| m.get(i).copied().unwrap_or(false));
-        if let Some(nb) = modify(r[i], g[i], b[i], m, mod_b, thresh) {
-            b[i] = nb;
+        if let Some(nb) = modify(r[i], g[i], *b_at, m, mod_b, thresh) {
+            (*b_at) = nb;
         }
-    }
+    });
 }
 
 /// `unpurple` on 16-bit planes (`DATA_USHORT`).
@@ -106,15 +106,15 @@ pub fn unpurple_u16(r: &[u16], g: &[u16], b: &mut [u16], mask: Option<&[bool]>, 
         return;
     }
     let n = r.len().min(g.len()).min(b.len());
-    for i in 0..n {
+    crate::parx::each_mut_enum(&mut b[..n], |i, b_at| {
         let red = f32::from(r[i]) * INV_USHRT_MAX_SINGLE;
         let green = f32::from(g[i]) * INV_USHRT_MAX_SINGLE;
-        let blue = f32::from(b[i]) * INV_USHRT_MAX_SINGLE;
+        let blue = f32::from(*b_at) * INV_USHRT_MAX_SINGLE;
         let m = mask.map(|m| m.get(i).copied().unwrap_or(false));
         if let Some(nb) = modify(red, green, blue, m, mod_b, thresh) {
-            b[i] = c_float_to_word(nb * 65535.0);
+            (*b_at) = c_float_to_word(nb * 65535.0);
         }
-    }
+    });
 }
 
 /// Star used by [`binary_star_mask`]: position as the engine's `psf_star` (`ypos` from the top of

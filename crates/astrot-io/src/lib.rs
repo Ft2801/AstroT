@@ -33,6 +33,8 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 // The policy above is about production code: a test that cannot fail loudly is not a test.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable, clippy::approx_constant))]
+// The element loops run on every core through `parx`, which indexes rows by position.
+#![allow(clippy::needless_range_loop)]
 
 pub mod avi;
 mod exif;
@@ -49,6 +51,7 @@ use astrot_core::{Error, Image, Result, SampleFormat};
 
 pub use astrot_xisf::{Codec as XisfCodec, WriteOptions as XisfOptions};
 
+use astrot_par as parx;
 pub mod zipread;
 
 /// Supported container formats.
@@ -277,11 +280,11 @@ fn read_tiff(path: &Path) -> Result<Image> {
         other => return Err(Error::unsupported("read TIFF", format!("colour type {other:?}"))),
     };
     let (vals, fmt): (Vec<f32>, SampleFormat) = match dec.read_image().map_err(tiff_err)? {
-        DecodingResult::U8(v) => (v.iter().map(|&x| f32::from(x) / 255.0).collect(), SampleFormat::U8),
-        DecodingResult::U16(v) => (v.iter().map(|&x| f32::from(x) / 65535.0).collect(), SampleFormat::U16),
-        DecodingResult::U32(v) => (v.iter().map(|&x| (f64::from(x) / 4_294_967_295.0) as f32).collect(), SampleFormat::U32),
+        DecodingResult::U8(v) => (crate::parx::map_collect(&v[..], |&x| f32::from(x) / 255.0), SampleFormat::U8),
+        DecodingResult::U16(v) => (crate::parx::map_collect(&v[..], |&x| f32::from(x) / 65535.0), SampleFormat::U16),
+        DecodingResult::U32(v) => (crate::parx::map_collect(&v[..], |&x| (f64::from(x) / 4_294_967_295.0) as f32), SampleFormat::U32),
         DecodingResult::F32(v) => (v, SampleFormat::F32),
-        DecodingResult::F64(v) => (v.iter().map(|&x| x as f32).collect(), SampleFormat::F64),
+        DecodingResult::F64(v) => (crate::parx::map_collect(&v[..], |&x| x as f32), SampleFormat::F64),
         _ => return Err(Error::unsupported("read TIFF", "sample type")),
     };
     // The profile travels with the file and is not converted (ICC-001): tag 34675 holds the
@@ -325,7 +328,7 @@ fn write_tiff(path: &Path, img: &Image, opts: &SaveOptions) -> Result<()> {
         return Err(Error::unsupported("write TIFF", "only 1 or 3 channels"));
     }
     let tmp = path.with_extension("astrot-tmp");
-    let f = File::create(&tmp).map_err(|e| Error::io(&tmp, e))?;
+    let f = File::create(&tmp).map_err(|e| Error::io(path, e))?;
     let mut enc = TiffEncoder::new(BufWriter::new(f)).map_err(tiff_err)?;
     if opts.tiff_deflate {
         enc = enc.with_compression(Compression::Deflate(DeflateLevel::Balanced));
@@ -339,7 +342,7 @@ fn write_tiff(path: &Path, img: &Image, opts: &SaveOptions) -> Result<()> {
     let profile = img.meta.icc_profile.as_deref().filter(|bytes| !bytes.is_empty());
     match opts.sample {
         SampleFormat::U8 => {
-            let d: Vec<u8> = inter.iter().map(|&v| q(v, 255.0) as u8).collect();
+            let d: Vec<u8> = crate::parx::map_collect(&inter[..], |&v| q(v, 255.0) as u8);
             if rgb {
                 tiff_put::<_, colortype::RGB8>(&mut enc, w, h, &d, desc, profile)
             } else {
@@ -347,7 +350,7 @@ fn write_tiff(path: &Path, img: &Image, opts: &SaveOptions) -> Result<()> {
             }
         }
         SampleFormat::U16 | SampleFormat::I16 => {
-            let d: Vec<u16> = inter.iter().map(|&v| q(v, 65535.0) as u16).collect();
+            let d: Vec<u16> = crate::parx::map_collect(&inter[..], |&v| q(v, 65535.0) as u16);
             if rgb {
                 tiff_put::<_, colortype::RGB16>(&mut enc, w, h, &d, desc, profile)
             } else {
@@ -357,7 +360,7 @@ fn write_tiff(path: &Path, img: &Image, opts: &SaveOptions) -> Result<()> {
         // TStar `SimpleTiffWriter::Format_uint32` (32-bit Integer save choice).
         SampleFormat::U32 | SampleFormat::I32 => {
             let q32 = |v: f32| if v.is_nan() { 0 } else { (f64::from(v) * 4_294_967_295.0).round().clamp(0.0, 4_294_967_295.0) as u32 };
-            let d: Vec<u32> = inter.iter().map(|&v| q32(v)).collect();
+            let d: Vec<u32> = crate::parx::map_collect(&inter[..], |&v| q32(v));
             if rgb {
                 tiff_put::<_, colortype::RGB32>(&mut enc, w, h, &d, desc, profile)
             } else {
@@ -389,7 +392,7 @@ pub fn write_tiff_words(path: &Path, width: usize, height: usize, channels: usiz
         return Err(Error::unsupported("write TIFF", "sample count does not match the dimensions"));
     }
     let tmp = path.with_extension("astrot-tmp");
-    let f = File::create(&tmp).map_err(|e| Error::io(&tmp, e))?;
+    let f = File::create(&tmp).map_err(|e| Error::io(path, e))?;
     let mut enc = TiffEncoder::new(BufWriter::new(f)).map_err(tiff_err)?;
     let (w, h) = (width as u32, height as u32);
     let r = if channels == 3 {
@@ -431,6 +434,8 @@ fn read_png(path: &Path) -> Result<Image> {
     let mut dec = png::Decoder::new(BufReader::new(f));
     dec.set_transformations(png::Transformations::EXPAND);
     let mut reader = dec.read_info().map_err(|e| Error::format("PNG", e.to_string()))?;
+    // The `iCCP` chunk: the profile of the picture, kept with the samples.
+    let icc = reader.info().icc_profile.as_ref().map(|p| p.to_vec()).filter(|p| p.len() >= 128);
     let mut buf = vec![0u8; reader.output_buffer_size()];
     let info = reader.next_frame(&mut buf).map_err(|e| Error::format("PNG", e.to_string()))?;
     let spp = info.color_type.samples();
@@ -454,6 +459,7 @@ fn read_png(path: &Path) -> Result<Image> {
     let mut img = Image::from_planar(w, h, keep, inter.data()[..np * keep].to_vec())?;
     img.meta.source_format = Some(fmt);
     img.meta.display_top_down = true;
+    img.meta.icc_profile = icc;
     Ok(img)
 }
 
@@ -530,18 +536,21 @@ fn write_png(path: &Path, img: &Image, sample: SampleFormat) -> Result<()> {
         _ => return Err(Error::unsupported("write PNG", "only 1 or 3 channels")),
     };
     let tmp = path.with_extension("astrot-tmp");
-    let f = File::create(&tmp).map_err(|e| Error::io(&tmp, e))?;
-    let mut enc = png::Encoder::new(BufWriter::new(f), img.width() as u32, img.height() as u32);
-    enc.set_color(ct);
+    let f = File::create(&tmp).map_err(|e| Error::io(path, e))?;
     let sixteen = matches!(sample, SampleFormat::U16 | SampleFormat::I16);
-    enc.set_depth(if sixteen { png::BitDepth::Sixteen } else { png::BitDepth::Eight });
+    // The profile of the frame goes into an `iCCP` chunk, so the file keeps its colour.
+    let mut info = png::Info::with_size(img.width() as u32, img.height() as u32);
+    info.color_type = ct;
+    info.bit_depth = if sixteen { png::BitDepth::Sixteen } else { png::BitDepth::Eight };
+    info.icc_profile = img.meta.icc_profile.as_deref().filter(|p| p.len() >= 128).map(|p| std::borrow::Cow::Owned(p.to_vec()));
+    let enc = png::Encoder::with_info(BufWriter::new(f), info).map_err(|e| Error::format("PNG", e.to_string()))?;
     let mut w = enc.write_header().map_err(|e| Error::format("PNG", e.to_string()))?;
     let inter = img.to_interleaved();
     let q = |v: f32, m: f32| if v.is_nan() { 0.0 } else { (v * m).round().clamp(0.0, m) };
     let bytes: Vec<u8> = if sixteen {
         inter.iter().flat_map(|&v| (q(v, 65535.0) as u16).to_be_bytes()).collect()
     } else {
-        inter.iter().map(|&v| q(v, 255.0) as u8).collect()
+        crate::parx::map_collect(&inter[..], |&v| q(v, 255.0) as u8)
     };
     w.write_image_data(&bytes).map_err(|e| Error::format("PNG", e.to_string()))?;
     w.finish().map_err(|e| Error::format("PNG", e.to_string()))?;
@@ -552,6 +561,21 @@ fn write_png(path: &Path, img: &Image, sample: SampleFormat) -> Result<()> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// A PNG keeps the profile of the frame in its `iCCP` chunk and gives it back.
+    #[test]
+    fn an_icc_profile_survives_a_png_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("astrot-io-png-icc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let profile = astrot_color::icc::builtin("sRGB").and_then(|p| astrot_color::icc::to_bytes(&p)).expect("the built-in sRGB profile");
+        let mut img = Image::from_planar(4, 3, 3, (0..36).map(|i| i as f32 / 40.0).collect()).unwrap();
+        img.meta.icc_profile = Some(profile.clone());
+        let path = dir.join("icc.png");
+        save(&path, &img, &SaveOptions { sample: SampleFormat::U8, ..Default::default() }).unwrap();
+        let back = load(&path).unwrap();
+        assert_eq!(back.meta.icc_profile.as_deref(), Some(profile.as_slice()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// ICC-001: a TIFF carries the profile of the frame and gives it back, with the samples
     /// untouched. The profile is a real sRGB one built by the colour engine.

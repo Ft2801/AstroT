@@ -85,6 +85,21 @@ pub(crate) fn min3(a: f32, b: f32, c: f32) -> f32 {
     m
 }
 
+/// The per-pixel loop of the operations of this file, run on every core: each pixel is computed
+/// from its own samples, so the result is the one of the loop over the pixels in order.
+fn par_rgb(rp: &mut [f32], gp: &mut [f32], bp: &mut [f32], f: impl Fn([f32; 3]) -> [f32; 3] + Sync + Send) {
+    use rayon::prelude::*;
+    const BLOCK: usize = 1 << 14;
+    rp.par_chunks_mut(BLOCK).zip(gp.par_chunks_mut(BLOCK)).zip(bp.par_chunks_mut(BLOCK)).for_each(|((r, g), b)| {
+        for i in 0..r.len() {
+            let out = f([r[i], g[i], b[i]]);
+            r[i] = out[0];
+            g[i] = out[1];
+            b[i] = out[2];
+        }
+    });
+}
+
 /// `ImageBuffer::applyMagentaCorrection(mod_b, threshold, false)`: in pixels whose HSV hue
 /// is in [0.40, 0.99] and whose Rec.601 luminance exceeds `threshold`, blue moves toward
 /// green: `b * mod_b + g * (1 - mod_b)`, clamped to [0, 1]. Needs 3 channels.
@@ -94,18 +109,18 @@ pub fn magenta_correction(planes: &mut [&mut [f32]], mod_b: f32, threshold: f32)
     }
     let (rp, rest) = planes.split_at_mut(1);
     let (gp, bp) = rest.split_at_mut(1);
-    let (rp, gp, bp) = (&*rp[0], &*gp[0], &mut *bp[0]);
-    for i in 0..rp.len() {
-        let (r, g, b) = (rp[i], gp[i], bp[i]);
+    let (rp, gp, bp) = (&mut *rp[0], &mut *gp[0], &mut *bp[0]);
+    par_rgb(rp, gp, bp, |[r, g, b]| {
         let (h, _, _) = rgb_to_hsv(r, g, b);
         if (0.40..=0.99).contains(&h) {
             let luminance = 0.299f32 * r + 0.587f32 * g + 0.114f32 * b;
             if luminance > threshold {
                 let b_new = b * mod_b + g * (1.0 - mod_b);
-                bp[i] = clamp_minmax(b_new, 0.0, 1.0);
+                return [r, g, clamp_minmax(b_new, 0.0, 1.0)];
             }
         }
-    }
+        [r, g, b]
+    });
 }
 
 /// `ImageBuffer::SaturationParams`.
@@ -136,8 +151,7 @@ pub fn saturation(planes: &mut [&mut [f32]], p: &SaturationParams) {
     let (rp, rest) = planes.split_at_mut(1);
     let (gp, bp) = rest.split_at_mut(1);
     let (rp, gp, bp) = (&mut *rp[0], &mut *gp[0], &mut *bp[0]);
-    for i in 0..rp.len() {
-        let (r0, g0, b0) = (rp[i], gp[i], bp[i]);
+    par_rgb(rp, gp, bp, |[r0, g0, b0]| {
         let lum = (r0 + g0 + b0) / 3.0;
         let mut cr = r0 - lum;
         let mut cg = g0 - lum;
@@ -176,10 +190,8 @@ pub fn saturation(planes: &mut [&mut [f32]], p: &SaturationParams) {
         cb *= boost;
         let mo = max3(r0, g0, b0);
         let max_orig = if mo < 1.0 { 1.0 } else { mo };
-        rp[i] = clamp_minmax(lum + cr, 0.0, max_orig);
-        gp[i] = clamp_minmax(lum + cg, 0.0, max_orig);
-        bp[i] = clamp_minmax(lum + cb, 0.0, max_orig);
-    }
+        [clamp_minmax(lum + cr, 0.0, max_orig), clamp_minmax(lum + cg, 0.0, max_orig), clamp_minmax(lum + cb, 0.0, max_orig)]
+    });
 }
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
@@ -197,23 +209,17 @@ pub fn white_balance(planes: &mut [&mut [f32]], r: f32, g: f32, b: f32, luma_pro
     let (rp, rest) = planes.split_at_mut(1);
     let (gp, bp) = rest.split_at_mut(1);
     let (rp, gp, bp) = (&mut *rp[0], &mut *gp[0], &mut *bp[0]);
-    for i in 0..rp.len() {
+    par_rgb(rp, gp, bp, |[rr, gg, bb]| {
         if !luma_protected {
-            rp[i] *= r;
-            gp[i] *= g;
-            bp[i] *= b;
-            continue;
+            return [rr * r, gg * g, bb * b];
         }
-        let (rr, gg, bb) = (rp[i], gp[i], bp[i]);
         let l = 0.2126f32 * rr + 0.7152f32 * gg + 0.0722f32 * bb;
         let w = smoothstep(0.00, 0.50, l) * (1.0 - smoothstep(0.50, 1.00, l));
         let er = 1.0 + (r - 1.0) * w;
         let eg = 1.0 + (g - 1.0) * w;
         let eb = 1.0 + (b - 1.0) * w;
-        rp[i] = rr * er;
-        gp[i] = gg * eg;
-        bp[i] = bb * eb;
-    }
+        [rr * er, gg * eg, bb * eb]
+    });
 }
 
 /// `TemperatureTintDialog::computeGain`: slider positions in [-100, 100].
@@ -272,9 +278,9 @@ pub fn spline_fit(points: &[(f64, f64)]) -> SplineData {
         return SplineData::default();
     }
     let mut pts = points.to_vec();
-    pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    let x: Vec<f64> = pts.iter().map(|p| p.0).collect();
-    let y: Vec<f64> = pts.iter().map(|p| p.1).collect();
+    crate::parx::sort_stable(&mut pts[..], |a, b| crate::parx::cmp_nan_last(a.0, b.0));
+    let x: Vec<f64> = crate::parx::map_collect(&pts[..], |p| p.0);
+    let y: Vec<f64> = crate::parx::map_collect(&pts[..], |p| p.1);
     let mut b = vec![0.0; n];
     let mut c = vec![0.0; n];
     let mut d = vec![0.0; n];
@@ -310,15 +316,15 @@ pub fn akima_fit(points: &[(f64, f64)]) -> SplineData {
         return SplineData::default();
     }
     let mut pts = points.to_vec();
-    pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    crate::parx::sort_stable(&mut pts[..], |a, b| crate::parx::cmp_nan_last(a.0, b.0));
     // Collapsing equal abscissae keeps `h > 0`, which the secants need.
     pts.dedup_by(|a, b| (a.0 - b.0).abs() < f64::EPSILON);
     let n = pts.len();
     if n < 2 {
         return SplineData::default();
     }
-    let x: Vec<f64> = pts.iter().map(|p| p.0).collect();
-    let y: Vec<f64> = pts.iter().map(|p| p.1).collect();
+    let x: Vec<f64> = crate::parx::map_collect(&pts[..], |p| p.0);
+    let y: Vec<f64> = crate::parx::map_collect(&pts[..], |p| p.1);
     let h: Vec<f64> = (0..n - 1).map(|i| x[i + 1] - x[i]).collect();
     let sec: Vec<f64> = (0..n - 1).map(|i| (y[i + 1] - y[i]) / h[i]).collect();
     // Two knots are one segment: there is no neighbour to estimate a slope from, so the curve
@@ -346,12 +352,12 @@ pub fn akima_fit(points: &[(f64, f64)]) -> SplineData {
         }
     };
     let mut m = vec![0.0; n];
-    for (i, mi) in m.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (m)[..], |i, mi| {
         let i = i as isize;
         let (dl, dr) = (d(i - 1), d(i));
         let (wl, wr) = ((d(i + 1) - dr).abs(), (dl - d(i - 2)).abs());
         *mi = if wl + wr > 0.0 { (wl * dl + wr * dr) / (wl + wr) } else { (dl + dr) * 0.5 };
-    }
+    });
     let mut b = vec![0.0; n - 1];
     let mut c = vec![0.0; n - 1];
     let mut dd = vec![0.0; n - 1];
@@ -395,7 +401,7 @@ pub fn apply_spline(planes: &mut [&mut [f32]], s: &SplineData, channels: [bool; 
         return;
     }
     let ch = planes.len();
-    for (c, p) in planes.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut (planes)[..], |c, p| {
         let apply = if ch == 3 {
             channels[c]
         } else if ch == 1 {
@@ -406,12 +412,15 @@ pub fn apply_spline(planes: &mut [&mut [f32]], s: &SplineData, channels: [bool; 
             true
         };
         if !apply {
-            continue;
+            return;
         }
-        for v in p.iter_mut() {
-            *v = spline_eval(*v as f64, s) as f32;
-        }
-    }
+        use rayon::prelude::*;
+        p.par_chunks_mut(1 << 14).for_each(|block| {
+            crate::parx::each_mut(&mut (block)[..], |v| {
+                *v = spline_eval(*v as f64, s) as f32;
+            });
+        });
+    });
 }
 
 /// TStar `ChannelOps::computeDebayerScore`: the mean inter-channel gradient difference
@@ -469,12 +478,12 @@ pub fn detect_pattern(width: usize, height: usize, raw: &[f32]) -> &'static str 
 pub fn detect_starmask_simple(planes: &[&mut [f32]], thr: f32) -> Vec<u8> {
     let n = planes[0].len();
     let mut mask = vec![0u8; n];
-    for i in 0..n {
+    crate::parx::each_mut_enum(&mut mask[..n], |i, mask_at| {
         let l = 0.299 * planes[0][i] + 0.587 * planes[1][i] + 0.114 * planes[2][i];
         if l > thr {
-            mask[i] = 1;
+            (*mask_at) = 1;
         }
-    }
+    });
     mask
 }
 /// `ImageBuffer::applyMagentaCorrection` with `withStarMask` set: the same hue window moves the
@@ -487,17 +496,17 @@ pub fn magenta_correction_star_mask(planes: &mut [&mut [f32]], mod_b: f32, mask:
     let (rp, rest) = planes.split_at_mut(1);
     let (gp, bp) = rest.split_at_mut(1);
     let (rp, gp, bp) = (&*rp[0], &*gp[0], &mut *bp[0]);
-    for i in 0..rp.len().min(mask.len()) {
+    crate::parx::each_mut_enum(&mut bp[..rp.len().min(mask.len())], |i, bp_at| {
         if mask[i] <= 0.01 {
-            continue;
+            return;
         }
-        let (r, g, b) = (rp[i], gp[i], bp[i]);
+        let (r, g, b) = (rp[i], gp[i], (*bp_at));
         let (h, _, _) = rgb_to_hsv(r, g, b);
         if (0.40..=0.99).contains(&h) {
             let b_new = b * mod_b + g * (1.0 - mod_b);
-            bp[i] = b_new.clamp(0.0, 1.0);
+            (*bp_at) = b_new.clamp(0.0, 1.0);
         }
-    }
+    });
 }
 
 #[cfg(test)]

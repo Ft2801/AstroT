@@ -82,9 +82,9 @@ fn gemv_trans(j: &[f64], n: usize, p: usize, f: &[f64], g: &mut [f64]) {
         let temp = 1.0 * fr;
         if temp != 0.0 {
             let row = &j[r * p..(r + 1) * p];
-            for i in 0..p {
-                g[i] += temp * row[i];
-            }
+            crate::parx::each_mut_enum(&mut g[..p], |i, g_at| {
+                (*g_at) += temp * row[i];
+            });
         }
     }
 }
@@ -95,14 +95,14 @@ fn gemv_notrans(alpha: f64, j: &[f64], n: usize, p: usize, x: &[f64], y: &mut [f
     if alpha == 0.0 {
         return;
     }
-    for i in 0..n {
+    crate::parx::each_mut_enum(&mut y[..n], |i, y_at| {
         let mut temp = 0.0f64;
         let row = &j[i * p..(i + 1) * p];
         for k in 0..p {
             temp += x[k] * row[k];
         }
-        y[i] += alpha * temp;
-    }
+        (*y_at) += alpha * temp;
+    });
 }
 
 // ------------------------------------------------------------------------- linalg
@@ -169,7 +169,7 @@ fn householder_hm(tau: f64, a: &mut [f64], cols: usize, row0: usize, m: usize, v
 /// the permutation (`perm[j]` = original column of column `j`).
 fn qrpt_decomp(a: &mut [f64], m: usize, n: usize) -> (Vec<f64>, Vec<usize>) {
     let mut perm: Vec<usize> = (0..n).collect();
-    let mut norm: Vec<f64> = (0..n).map(|i| col_nrm2(a, n, 0, m, i)).collect();
+    let mut norm: Vec<f64> = crate::parx::collect_range(n, |i| col_nrm2(a, n, 0, m, i));
     let kmin = m.min(n);
     let mut tau = vec![0.0f64; kmin];
     for i in 0..kmin {
@@ -427,9 +427,9 @@ impl<P: Problem> Trust<'_, P> {
         qr_qtvec(&self.qr, n, p, &self.tau, &mut self.qtf);
         let mut work = vec![0.0f64; n];
         qrsolv(&mut self.qr, p, &self.perm, sqrt_mu, &self.diag, &self.qtf, &mut self.t, &mut self.vel, &mut work);
-        for v in self.vel.iter_mut() {
+        crate::parx::each_mut(&mut (self.vel)[..], |v| {
             *v *= -1.0;
-        }
+        });
         for i in 0..p {
             self.dx[i] = 1.0 * self.vel[i] + 0.5 * 0.0;
         }

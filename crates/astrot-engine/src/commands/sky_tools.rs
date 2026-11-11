@@ -120,7 +120,9 @@ fn exec_image(e: &mut Engine, v: &Value) -> Result<Outcome> {
             }
         }
     }
-    rows.sort_by(|a, b| a.1.mag.unwrap_or(99.0).total_cmp(&b.1.mag.unwrap_or(99.0)).then_with(|| a.1.name.cmp(&b.1.name)));
+    crate::parx::sort_stable(&mut rows[..], |a, b| {
+        a.1.mag.unwrap_or(99.0).total_cmp(&b.1.mag.unwrap_or(99.0)).then_with(|| a.1.name.cmp(&b.1.name))
+    });
     rows.truncate(p.max);
     let mut out = Outcome::default();
     out.messages.extend(notes);
@@ -254,7 +256,7 @@ fn exec_sky(e: &mut Engine, v: &Value) -> Result<Outcome> {
             }
         }
     }
-    rows.sort_by(|a, b| b.2.total_cmp(&a.2));
+    crate::parx::sort_stable(&mut rows[..], |a, b| b.2.total_cmp(&a.2));
     rows.truncate(p.max);
     let mut out = Outcome::default();
     out.messages.extend(notes);

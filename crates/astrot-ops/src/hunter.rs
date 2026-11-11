@@ -39,7 +39,7 @@ pub struct Anomaly {
 
 fn median_f32(values: &[f32]) -> f32 {
     let mut v = values.to_vec();
-    v.sort_by(f32::total_cmp);
+    crate::parx::sort_total(&mut v[..]);
     let n = v.len();
     if n == 0 {
         return 0.0;
@@ -64,10 +64,10 @@ fn robust_sigma_lower_half_fast(x: &[f32]) -> f32 {
     let med = median_f32(&s);
     let lo: Vec<f32> = s.iter().copied().filter(|&v| v <= med).collect();
     let mad = if lo.len() < 16 {
-        median_f32(&s.iter().map(|&v| (v - med).abs()).collect::<Vec<_>>())
+        median_f32(&crate::parx::map_collect(&s[..], |&v| (v - med).abs()))
     } else {
         let med_lo = median_f32(&lo);
-        median_f32(&lo.iter().map(|&v| (v - med_lo).abs()).collect::<Vec<_>>())
+        median_f32(&crate::parx::map_collect(&lo[..], |&v| (v - med_lo).abs()))
     };
     1.4826 * mad
 }
@@ -150,7 +150,7 @@ pub fn cosmetic_correction(img: &mut Image, hot_sigma: f32, cold_sigma: f32, pro
             for x in 0..w {
                 let (xi, yi) = (x as i32, y as i32);
                 let mut five = [at(xi, yi - 1), at(xi, yi + 1), at(xi - 1, yi), at(xi + 1, yi), at(xi, yi)];
-                five.sort_by(f32::total_cmp);
+                crate::parx::sort_total(&mut five[..]);
                 let m5 = five[2];
                 m5_map[y * w + x] = m5;
                 let center = p[y * w + x];
@@ -327,15 +327,18 @@ fn resize_lanczos4(plane: &[f32], w: usize, h: usize, dw: usize, dh: usize) -> V
     let cx: Vec<(usize, Vec<(usize, f32)>)> = coeffs(w, dw);
     let cy: Vec<(usize, Vec<(usize, f32)>)> = coeffs(h, dh);
     let mut tmp = vec![0.0f32; h * dw];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (tmp)[..], dw, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for (x, taps) in &cx {
             let mut v = 0.0;
             for (sx, wgt) in taps {
                 v += plane[y * w + sx] * wgt;
             }
-            tmp[y * dw + x] = v;
+            row_out[*x] = v;
         }
-    }
+    });
     let mut out = vec![0.0f32; dw * dh];
     for (y, taps) in &cy {
         for x in 0..dw {
@@ -462,7 +465,7 @@ fn generate_sample_points(small: &[Vec<f32>], w: usize, h: usize, num_points: us
     let ch = small.len();
     // _to_luminance: mean of the three channels with the Rec.601 weights of the reference
     let lum: Vec<f32> = if ch >= 3 {
-        (0..np).map(|i| 0.2989 * small[0][i] + 0.5870 * small[1][i] + 0.1140 * small[2][i]).collect()
+        crate::parx::collect_range(np, |i| 0.2989 * small[0][i] + 0.5870 * small[1][i] + 0.1140 * small[2][i])
     } else {
         small[0].clone()
     };
@@ -478,7 +481,8 @@ fn generate_sample_points(small: &[Vec<f32>], w: usize, h: usize, num_points: us
     // borders: five points on each edge through the descent
     let step = |lo: i32, hi: i32| -> Vec<i32> {
         // np.linspace(lo, hi, 5, dtype=int): cast happens per value
-        (0..5).map(|i| (lo as f32 + (hi - lo) as f32 * i as f32 / 4.0) as i32).collect()
+
+        crate::parx::collect_range(5, |i| (lo as f32 + (hi - lo) as f32 * i as f32 / 4.0) as i32)
     };
     for x in step(border, w as i32 - border - 1) {
         pts.push(gradient_descent_to_dim_spot(&lum, w, h, x, border, patch));
@@ -540,11 +544,11 @@ fn poly_gradient_removal(planes: &[Vec<f32>], w: usize, h: usize, downsample: i3
     let mut meds = Vec::with_capacity(ch);
     for p in planes.iter().take(ch) {
         let mn = p.iter().copied().fold(f32::INFINITY, f32::min);
-        let mut q: Vec<f32> = p.iter().map(|v| v - mn).collect();
+        let mut q: Vec<f32> = crate::parx::map_collect(&p[..], |v| v - mn);
         let med = median_f32(&q);
-        for v in q.iter_mut() {
+        crate::parx::each_mut(&mut (q)[..], |v| {
             *v = mtf_final(*v, med, 0.25);
-        }
+        });
         stretched.push(q);
         mins.push(mn);
         meds.push(med);
@@ -564,7 +568,7 @@ fn poly_gradient_removal(planes: &[Vec<f32>], w: usize, h: usize, downsample: i3
     // sample points + per-channel patch medians + polynomial fit on the small image
     let mut rng = SeededRng(0x5EED_u64);
     let pts = generate_sample_points(&small, dw, dh, num_samples, 15, &mut rng);
-    let rows: Vec<Vec<f64>> = pts.iter().map(|p| poly_terms_deg2(p.0 as f32, p.1 as f32).map(|v| v as f64).to_vec()).collect();
+    let rows: Vec<Vec<f64>> = crate::parx::map_collect(&pts[..], |p| poly_terms_deg2(p.0 as f32, p.1 as f32).map(|v| v as f64).to_vec());
     let half = 7i32;
     let mut out: Vec<Vec<f32>> = Vec::with_capacity(ch);
     for c in 0..ch {
@@ -584,45 +588,48 @@ fn poly_gradient_removal(planes: &[Vec<f32>], w: usize, h: usize, downsample: i3
             .collect();
         let coeffs = least_squares_qr(&rows, &z);
         let mut bg_small = vec![0.0f32; dw * dh];
-        for y in 0..dh {
+        crate::parx::chunks_mut_enum(&mut (bg_small)[..], dw, |y, row_out| {
+            if y >= dh {
+                return;
+            }
             for x in 0..dw {
                 let t = poly_terms_deg2(x as f32, y as f32);
-                bg_small[y * dw + x] = (0..6).map(|k| t[k] as f64 * coeffs[k]).sum::<f64>() as f32;
+                row_out[x] = (0..6).map(|k| t[k] as f64 * coeffs[k]).sum::<f64>() as f32;
             }
-        }
+        });
         // upscale to the full size with INTER_LANCZOS4 and subtract
         let bg = resize_lanczos4(&bg_small, dw, dh, w, h);
-        let mut after: Vec<f32> = (0..np).map(|i| stretched[c][i] - bg[i]).collect();
+        let mut after: Vec<f32> = crate::parx::collect_range(np, |i| stretched[c][i] - bg[i]);
         // re-normalize the median to the stretched median (global, as np.median on 3ch too
         // in the reference; per channel here keeps the same behaviour on RGB: the reference
         // computes np.median(after_poly) over the WHOLE array and shifts)
         let orig_median = median_f32(&stretched[c]);
         let cmed = median_f32(&after);
         let diff = orig_median - cmed;
-        for v in after.iter_mut() {
+        crate::parx::each_mut(&mut (after)[..], |v| {
             *v = (*v + diff).clamp(0.0, 1.0);
-        }
+        });
         // unstretch_image: per-channel inverse formula, plus the original min
         let med_stretched = median_f32(&after);
         let orig_med = meds[c];
         let orig_min = mins[c];
         let mut done = after.clone();
         if med_stretched != 0.0 && orig_med != 0.0 {
-            for v in done.iter_mut() {
+            crate::parx::each_mut(&mut (done)[..], |v| {
                 let numerator = (med_stretched - 1.0) * orig_med * *v;
                 let mut denominator = med_stretched * (orig_med + *v - 1.0) - orig_med * *v;
                 if denominator == 0.0 {
                     denominator = 1e-6;
                 }
                 *v = numerator / denominator;
-            }
-            for v in done.iter_mut() {
+            });
+            crate::parx::each_mut(&mut (done)[..], |v| {
                 *v += orig_min;
-            }
+            });
         }
-        for v in done.iter_mut() {
+        crate::parx::each_mut(&mut (done)[..], |v| {
             *v = v.clamp(0.0, 1.0);
-        }
+        });
         out.push(done);
     }
     // mono reference note: the channel was replicated to 3 and averaged back (identity)
@@ -656,9 +663,9 @@ fn neutralize_rgb(planes: &mut [Vec<f32>], w: usize, h: usize) {
         if denominator.abs() < 1e-8 {
             denominator = 1e-8;
         }
-        for v in planes[c].iter_mut() {
+        crate::parx::each_mut(&mut (planes[c])[..], |v| {
             *v = ((*v - diff) / denominator).clamp(0.0, 1.0);
-        }
+        });
     }
 }
 
@@ -666,7 +673,7 @@ fn neutralize_rgb(planes: &mut [Vec<f32>], w: usize, h: usize) {
 /// then the engine MTF stretch at target median 0.25.
 pub fn hunter_preprocess(img: &Image) -> Vec<Vec<f32>> {
     let (w, h, ch) = (img.width(), img.height(), img.channels());
-    let mut planes: Vec<Vec<f32>> = (0..ch).map(|c| plane_of(img, c)).collect();
+    let mut planes: Vec<Vec<f32>> = crate::parx::collect_range(ch, |c| plane_of(img, c));
     neutralize_rgb(&mut planes, w, h);
     let abe = poly_gradient_removal(&planes, w, h, 4, 100);
     // the hunter stretches with imageops.stretch (mono replicated to 3 channels)
@@ -698,7 +705,11 @@ fn stretch_color_unlinked_planes(planes: &[Vec<f32>]) -> Vec<Vec<f32>> {
 /// Reference grayscale (`to_grayscale`): the mean of the three channels.
 fn to_grayscale(planes: &[Vec<f32>]) -> Vec<f32> {
     let np = planes[0].len();
-    if planes.len() >= 3 { (0..np).map(|i| (planes[0][i] + planes[1][i] + planes[2][i]) / 3.0).collect() } else { planes[0].clone() }
+    if planes.len() >= 3 {
+        crate::parx::collect_range(np, |i| (planes[0][i] + planes[1][i] + planes[2][i]) / 3.0)
+    } else {
+        planes[0].clone()
+    }
 }
 
 /// `detectAnomaliesConnected`: threshold mask, 5% border suppression, 8-way connected
@@ -706,14 +717,17 @@ fn to_grayscale(planes: &[Vec<f32>]) -> Vec<f32> {
 pub fn detect_anomalies(diff: &[f32], w: usize, h: usize, threshold: f32) -> Vec<Anomaly> {
     let (bx, by) = ((0.05 * w as f32) as usize, (0.05 * h as f32) as usize);
     let mut mask = vec![false; w * h];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut (mask)[..], w, |y, row_out| {
+        if y >= h {
+            return;
+        }
         for x in 0..w {
             if x < bx || x >= w - bx || y < by || y >= h - by {
                 continue;
             }
-            mask[y * w + x] = diff[y * w + x] > threshold;
+            row_out[x] = diff[y * w + x] > threshold;
         }
-    }
+    });
     // iterative 8-way label propagation onto a f32 label image (two-pass union-find)
     let mut labels = vec![0usize; w * h];
     let mut next_label = 1usize;

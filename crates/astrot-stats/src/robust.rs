@@ -464,9 +464,12 @@ pub fn find_min_max_percentile(data: &[f32], min_prct: f32, max_prct: f32) -> Op
     if size == 0 {
         return None;
     }
-    let mut min_val = data[0];
-    let mut max_val = data[0];
-    for &v in &data[1..] {
+    // The extremes start on the first number: a NaN in front would stay the minimum and the
+    // maximum (every comparison with it is false) and the range would be NaN.
+    let first = data.iter().position(|v| !v.is_nan())?;
+    let mut min_val = data[first];
+    let mut max_val = data[first];
+    for &v in &data[first + 1..] {
         min_val = if v < min_val { v } else { min_val };
         max_val = if max_val < v { v } else { max_val };
     }

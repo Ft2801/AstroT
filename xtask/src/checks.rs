@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 /// layer, except crates of the same layer listed in `SAME_LAYER_OK`.
 pub const LAYERS: &[(&str, u8)] = &[
     ("astrot-core", 0),
+    ("astrot-par", 0),
     ("astrot-stats", 0),
     ("astrot-fits", 1),
     ("astrot-xisf", 1),
@@ -64,6 +65,8 @@ pub const LAYERS: &[(&str, u8)] = &[
 
 /// Same-layer dependencies that are allowed (processing crates reusing each other's kernels).
 const SAME_LAYER_OK: &[(&str, &str)] = &[
+    // The loops on every core are shared by every compute crate, the statistics included.
+    ("astrot-stats", "astrot-par"),
     ("astrot-calib", "astrot-ops"),
     ("astrot-register", "astrot-ops"),
     ("astrot-stack", "astrot-ops"),

@@ -90,7 +90,7 @@ impl ColorSpaceMode {
 
 /// Value `std::nth_element` leaves at position `k` (the k-th smallest).
 fn nth(v: &mut [f32], k: usize) -> f32 {
-    let (_, x, _) = v.select_nth_unstable_by(k, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let (_, x, _) = v.select_nth_unstable_by(k, |a, b| crate::parx::cmp_nan_last(a, b));
     *x
 }
 
@@ -112,7 +112,7 @@ pub fn estimate_noise_sigma(planes: &[&[f32]], w: usize, h: usize) -> Vec<f32> {
         }
         let n = sub.len();
         let med = nth(&mut sub, n / 2);
-        let mut dev: Vec<f32> = sub.iter().map(|v| (v - med).abs()).collect();
+        let mut dev: Vec<f32> = crate::parx::map_collect(&sub[..], |v| (v - med).abs());
         let mad = nth(&mut dev, n / 2);
         let mut sigma = 1.4826f32 * mad;
         if sigma < 1e-12 {
@@ -161,13 +161,13 @@ pub fn compute_luminance(
                 sum_w += weights[i];
             }
             if sum_w > 0.0 {
-                for wv in weights.iter_mut() {
+                crate::parx::each_mut(&mut (weights)[..], |wv| {
                     *wv /= sum_w;
-                }
+                });
             } else {
-                for wv in weights.iter_mut() {
+                crate::parx::each_mut(&mut (weights)[..], |wv| {
                     *wv = 1.0 / c as f32;
-                }
+                });
             }
         }
         _ => {
@@ -251,18 +251,18 @@ pub fn recombine_luminance(planes: &mut [&mut [f32]], lum: &[f32], mode: ColorSp
     let (rp, rest) = planes.split_at_mut(1);
     let (gp, rest) = rest.split_at_mut(1);
     let (rp, gp, bp) = (&mut *rp[0], &mut *gp[0], &mut *rest[0]);
-    for i in 0..lum.len() {
-        let (r, g, b) = (rp[i], gp[i], bp[i]);
+    crate::parx::each_mut_enum3(&mut rp[..lum.len()], &mut gp[..lum.len()], &mut bp[..lum.len()], |i, rp_at, gp_at, bp_at| {
+        let (r, g, b) = ((*rp_at), (*gp_at), (*bp_at));
         let new_l = lum[i] / lum_max;
         let (nr, ng, nb) = match mode {
             ColorSpaceMode::Hsl => hsl_replace(r, g, b, new_l, blend),
             ColorSpaceMode::Hsv => hsv_replace(r, g, b, new_l, blend),
             ColorSpaceMode::CieLab => lab_replace(r, g, b, new_l, blend),
         };
-        rp[i] = std_clamp01(nr);
-        gp[i] = std_clamp01(ng);
-        bp[i] = std_clamp01(nb);
-    }
+        (*rp_at) = std_clamp01(nr);
+        (*gp_at) = std_clamp01(ng);
+        (*bp_at) = std_clamp01(nb);
+    });
     true
 }
 
@@ -471,18 +471,18 @@ pub fn curve_chroma(planes: &mut [&mut [f32]], s: &SplineData, blend: f32) -> bo
 
 /// `ChannelOps::removePedestal`: subtracts each channel's minimum, flooring at 0.
 pub fn remove_pedestal(planes: &mut [&mut [f32]]) {
-    for p in planes.iter_mut() {
+    crate::parx::each_mut(&mut (planes)[..], |p| {
         let mut mn = f32::MAX;
         for &v in p.iter() {
             if v < mn {
                 mn = v;
             }
         }
-        for v in p.iter_mut() {
+        crate::parx::each_mut(&mut (p)[..], |v| {
             let d = *v - mn;
             *v = if 0.0 < d { d } else { 0.0 };
-        }
-    }
+        });
+    });
 }
 
 /// `std::clamp` used by callers with the C++ semantics.

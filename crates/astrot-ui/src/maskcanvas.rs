@@ -85,10 +85,10 @@ impl Shape {
     fn translate(&mut self, dx: f32, dy: f32) {
         match self {
             Self::Polygon { points } => {
-                for p in points.iter_mut() {
+                crate::parx::each_mut(&mut (points)[..], |p| {
                     p[0] += dx;
                     p[1] += dy;
-                }
+                });
             }
             Self::Ellipse { cx, cy, .. } => {
                 *cx += dx;
@@ -164,7 +164,7 @@ impl CanvasEntry {
                 .map(|sh| match sh {
                     Shape::Polygon { points } => serde_json::json!({
                         "kind": "polygon",
-                        "points": points.iter().map(|p| [p[0] * sx, p[1] * sy]).collect::<Vec<_>>(),
+                        "points": crate::parx::map_collect(&points[..], |p| [p[0] * sx, p[1] * sy]),
                     }),
                     Shape::Ellipse { cx, cy, rx, ry, rot } => serde_json::json!({
                         "kind": "ellipse",
@@ -246,9 +246,9 @@ impl crate::app::AstroTApp {
             let r = it.next()?;
             let g = it.next()?;
             let b = it.next()?;
-            for i in 0..n {
-                mask[i] = (0.2126 * r[i] + 0.7152 * g[i] + 0.0722 * b[i]).clamp(0.0, 1.0);
-            }
+            crate::parx::each_mut_enum(&mut mask[..n], |i, mask_at| {
+                (*mask_at) = (0.2126 * r[i] + 0.7152 * g[i] + 0.0722 * b[i]).clamp(0.0, 1.0);
+            });
         } else {
             let mut it = d.image.planes();
             let r = it.next()?;
@@ -304,7 +304,7 @@ impl crate::app::AstroTApp {
                     .show(ui, |ui| {
                         ui.set_min_width(230.0);
                         for (display, _key, _is_view) in &rows {
-                            let r = ui.selectable_label(sel == *display, display);
+                            let r = ui.selectable_label(sel == *display, crate::l10n::t(display));
                             self.note_rect(&format!("window.{id}.applymask.row.{display}"), r.rect);
                             if r.clicked() {
                                 values["sel"] = Value::String(display.clone());
@@ -412,7 +412,7 @@ impl crate::app::AstroTApp {
                 ("Select Entire Image", Mode::Select),
                 ("Move/Select", Mode::Move),
             ] {
-                if ui.add(egui::Button::new(label).selected(entry.mode == m)).clicked() {
+                if ui.add(egui::Button::new(crate::l10n::t(label)).selected(entry.mode == m)).clicked() {
                     entry.mode = m;
                     if m == Mode::Select {
                         // setMode("select") auto-selects the full image in the reference.
@@ -467,7 +467,7 @@ impl crate::app::AstroTApp {
             let stroke = if selected { STROKE_SELECTED } else { STROKE_SOLID };
             match sh {
                 Shape::Polygon { points } => {
-                    let pts: Vec<Pos2> = points.iter().map(|p| to_screen(*p)).collect();
+                    let pts: Vec<Pos2> = crate::parx::map_collect(&points[..], |p| to_screen(*p));
                     if pts.len() > 2 {
                         painter.add(egui::Shape::convex_polygon(pts.clone(), FILL_GREEN, Stroke::NONE));
                     }
@@ -514,7 +514,7 @@ impl crate::app::AstroTApp {
         }
         // Dashed in-mode colour previews while drawing (TStar draws DashLine paths).
         if !entry.freehand.is_empty() {
-            let pts: Vec<Pos2> = entry.freehand.iter().map(|p| to_screen(*p)).collect();
+            let pts: Vec<Pos2> = crate::parx::map_collect(&entry.freehand[..], |p| to_screen(*p));
             painter.add(egui::Shape::line(pts, STROKE_DASH_RED));
         }
         if let Some((a, b)) = entry.ellipse_drag {

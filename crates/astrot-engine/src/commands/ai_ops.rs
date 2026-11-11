@@ -308,9 +308,9 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let dmax = working.iter().fold(0.0f32, |a, v| a.max(*v));
         let scale = if dmax > 1.0 {
             messages.push(format!("Image peak {} > 1.0. Scaling down to preserve highlights...", fmt_g(dmax as f64)));
-            for v in working.iter_mut() {
+            crate::parx::each_mut(&mut (working)[..], |v| {
                 *v /= dmax;
-            }
+            });
             dmax
         } else {
             1.0
@@ -329,7 +329,7 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
 
     // StarNet++ only reads three-channel TIFF files.
     let export = if oc == 1 { ai_tools::mono_to_rgb(&working) } else { working };
-    let export_words: Vec<u16> = export.iter().map(|v| ai_tools::word16(*v)).collect();
+    let export_words: Vec<u16> = crate::parx::map_collect(&export[..], |v| ai_tools::word16(*v));
     messages.push("Saving temporary input TIFF (16-bit)...".into());
     astrot_io::write_tiff_words(&input_file, pad_w, pad_h, 3, &export_words)?;
 
@@ -383,9 +383,9 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
         ai_tools::invert_mtf(&mut out, out_c, &mtf);
         if global_scale > 1.0 {
             messages.push(format!("Restoring global scale factor ({})...", fmt_g(global_scale as f64)));
-            for v in out.iter_mut() {
+            crate::parx::each_mut(&mut (out)[..], |v| {
                 *v *= global_scale;
-            }
+            });
         }
     }
     if did_pad {
@@ -839,14 +839,14 @@ fn astap_luminance(img: &astrot_core::Image) -> (usize, usize, Vec<f32>) {
     let samples = c.min(3);
     let n = w * h;
     let mut mono = vec![0f32; n];
-    for i in 0..n {
+    crate::parx::each_mut_enum(&mut mono[..n], |i, mono_at| {
         let mut v = 0f32;
         for plane in planes.iter().take(samples) {
             v += plane[i];
         }
         v /= samples as f32;
-        mono[i] = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
-    }
+        (*mono_at) = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+    });
     let mut min_v = f32::INFINITY;
     let mut max_v = f32::NEG_INFINITY;
     for v in &mono {

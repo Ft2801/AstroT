@@ -255,7 +255,7 @@ impl crate::app::AstroTApp {
             changed = true;
         }
         let hint = if entry.points.is_empty() { empty_hint } else { "Click adds a sample, drag moves it, right click removes it." };
-        ui.label(RichText::new(hint).small());
+        ui.label(RichText::new(crate::l10n::t(hint)).small());
         changed
     }
 

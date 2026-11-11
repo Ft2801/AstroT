@@ -267,8 +267,8 @@ pub fn scnr_channel(img: &mut Image, p: &ScnrParams, ushort: bool) -> Result<()>
     let other = [0usize, 1, 2].into_iter().filter(|c| *c != target).collect::<Vec<_>>();
     let (o1, o2) = (other[0], other[1]);
     let Some([rp, gp, bp]) = img.rgb_planes_mut() else { return Ok(()) };
-    for i in 0..rp.len() {
-        let mut px = [input(rp[i]), input(gp[i]), input(bp[i])];
+    crate::par::map_rgb(rp, gp, bp, |_, pix| {
+        let mut px = [input(pix[0]), input(pix[1]), input(pix[2])];
         let original = px;
         if invert {
             px = [1.0 - px[0], 1.0 - px[1], 1.0 - px[2]];
@@ -319,10 +319,8 @@ pub fn scnr_channel(img: &mut Image, p: &ScnrParams, ushort: bool) -> Result<()>
             let (x, y, z) = lab_to_xyz(l, aa, bb);
             (r, g, bl) = xyz_to_linrgb(x, y, z);
         }
-        rp[i] = output(r);
-        gp[i] = output(g);
-        bp[i] = output(bl);
-    }
+        [output(r), output(g), output(bl)]
+    });
     Ok(())
 }
 

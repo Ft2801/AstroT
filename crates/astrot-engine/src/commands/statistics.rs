@@ -566,7 +566,7 @@ fn seqstat_line(option: SeqStatOption, i: usize, layer: usize, s: &ImStats) -> S
     if option == SeqStatOption::Full {
         f.extend([s.location, s.scale]);
     }
-    let vals: Vec<String> = f.iter().map(|v| fmt_e(*v, 6)).collect();
+    let vals: Vec<String> = crate::parx::map_collect(&f[..], |v| fmt_e(*v, 6));
     format!("{}\t{}\t{}\n", i + 1, layer, vals.join("\t"))
 }
 

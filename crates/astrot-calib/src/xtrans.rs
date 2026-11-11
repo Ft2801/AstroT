@@ -189,7 +189,7 @@ where
                 }
                 pixel @ b'0'..=b'3' => {
                     let auto_focus_kind = (pixel - b'0') as usize;
-                    for (index, kind) in kinds.iter_mut().enumerate() {
+                    crate::parx::each_mut_enum(&mut (kinds)[..], |index, kind| {
                         if index == auto_focus_kind {
                             kind.autofocus_count += 1;
                             kind.autofocus_sum += value;
@@ -197,7 +197,7 @@ where
                             kind.other_count += 1;
                             kind.other_sum += value;
                         }
-                    }
+                    });
                 }
                 _ => {}
             }

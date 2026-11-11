@@ -215,10 +215,10 @@ pub fn solve(samples: &[Sample], wrg: f64, wbg: f64) -> Result<Solution, SpccErr
     if samples.len() < 3 {
         return Err(SpccError::NotEnoughStars);
     }
-    let cat_rg: Vec<f64> = samples.iter().map(|s| s.cat_rg).collect();
-    let img_rg: Vec<f64> = samples.iter().map(|s| s.img_rg).collect();
-    let cat_bg: Vec<f64> = samples.iter().map(|s| s.cat_bg).collect();
-    let img_bg: Vec<f64> = samples.iter().map(|s| s.img_bg).collect();
+    let cat_rg: Vec<f64> = crate::parx::map_collect(samples, |s| s.cat_rg);
+    let img_rg: Vec<f64> = crate::parx::map_collect(samples, |s| s.img_rg);
+    let cat_bg: Vec<f64> = crate::parx::map_collect(samples, |s| s.cat_bg);
+    let img_bg: Vec<f64> = crate::parx::map_collect(samples, |s| s.img_bg);
     let (slope_rg, intercept_rg, sigma_rg) = crate::pcc::repeated_median_fit(&cat_rg, &img_rg).ok_or(SpccError::Fit)?;
     let (slope_bg, intercept_bg, sigma_bg) = crate::pcc::repeated_median_fit(&cat_bg, &img_bg).ok_or(SpccError::Fit)?;
     let k = white_balance_coefficients(intercept_rg, slope_rg, intercept_bg, slope_bg, wrg, wbg);

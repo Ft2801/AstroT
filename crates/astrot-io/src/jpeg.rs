@@ -74,12 +74,22 @@ pub fn decode_rgb_bytes(origin: &Path, data: &[u8]) -> Result<(Vec<u8>, usize, u
     Ok((px[..n].to_vec(), w, h))
 }
 
-/// Load a JPEG memory buffer, tagging errors with the origin path.
+/// Load a JPEG memory buffer, tagging errors with the origin path. The ICC profile of its APP2
+/// segments comes with the samples, so the colour of the picture is known (TStar read the
+/// pixels through OpenCV and lost it).
 pub fn read_jpeg_bytes(origin: &Path, data: &[u8]) -> Result<Image> {
     let (px, w, h) = decode_rgb_bytes(origin, data)?;
-    let samples: Vec<f32> = px.iter().map(|&v| f32::from(v) / 255.0).collect();
-    let img = Image::from_interleaved(w, h, 3, &samples)?;
+    let samples: Vec<f32> = crate::parx::map_collect(&px[..], |&v| f32::from(v) / 255.0);
+    let mut img = Image::from_interleaved(w, h, 3, &samples)?;
+    img.meta.icc_profile = icc_of(data);
     Ok(img)
+}
+
+/// The ICC profile carried by the APP2 `ICC_PROFILE` segments of a JPEG, joined in their order.
+pub fn icc_of(data: &[u8]) -> Option<Vec<u8>> {
+    let mut probe = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(data));
+    probe.decode_headers().ok()?;
+    probe.icc_profile().filter(|p| p.len() >= 128)
 }
 
 #[cfg(test)]
