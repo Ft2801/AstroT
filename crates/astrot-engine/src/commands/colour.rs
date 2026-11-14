@@ -74,6 +74,11 @@ fn scnr_params(args: &[String]) -> Result<ScnrParams> {
     if positional.len() > 2 {
         return Err(words::usage_err(SCNR_USAGE));
     }
+    // Siril's `rmgreen type amount`: the amount weighs the two mask types only; the neutral
+    // types always take the whole correction.
+    if !positional.is_empty() && !matches!(p.method, ScnrType::MaximumMask | ScnrType::AdditiveMask) {
+        p.amount = 1.0;
+    }
     if !p.amount.is_finite() || !(0.0..=1.0).contains(&p.amount) {
         return Err(Error::param("amount", "must be in [0, 1]"));
     }

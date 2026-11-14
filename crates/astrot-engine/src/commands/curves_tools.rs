@@ -66,6 +66,7 @@ fn exec_magenta(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let amount = get_f(p, "amount", 0.5) as f32;
     let threshold = get_f(p, "threshold", 0.1) as f32;
     let use_mask = get_b(p, "starmask");
+    let (finder, threads) = (e.starfinder, e.max_threads());
     let img = e.image_mut()?;
     // TStar MagentaCorrectionDialog has no channel test: a mono frame has no magenta cast to
     // remove, so the operation leaves it as it is and says so.
@@ -73,10 +74,10 @@ fn exec_magenta(e: &mut Engine, p: &Value) -> Result<Outcome> {
         return Ok(Outcome::msg("Magenta correction: the frame has a single channel, so there is no cast to correct"));
     }
     if use_mask {
-        // Star-mask mode: the stars of the high quality detector, as the dialog does, and no
-        // luminance threshold (the reference consults it only without a mask).
+        // Star-mask mode: the stars of Siril's findstar, and no luminance threshold (the
+        // reference consults it only without a mask).
         let (w, h) = (img.width(), img.height());
-        let stars = astrot_ops::detect_stars_hq(&img.to_interleaved(), w, h, img.channels(), -1);
+        let stars = super::stars::findstar_hq(img, None, &finder, threads);
         let mask = astrot_ops::star_mask_hq(&stars, w, h, w, h);
         color_math::magenta_correction_star_mask(&mut planes(img), amount, &mask);
         Ok(Outcome::msg(format!("Magenta correction: amount {amount} (star-mask, {} stars)", stars.len())))
@@ -371,8 +372,8 @@ fn parse_curves(args: &[String]) -> Result<Value> {
 fn exec_curves(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let nums: Vec<f64> =
         p.get("points").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-    // JSCurvesProcess stores each coordinate through a float.
-    let pts: Vec<(f64, f64)> = nums.chunks_exact(2).map(|c| (c[0] as f32 as f64, c[1] as f32 as f64)).collect();
+    // The points of TStar's Curves window are doubles (`SplinePoint`), as typed or dragged.
+    let pts: Vec<(f64, f64)> = nums.chunks_exact(2).map(|c| (c[0], c[1])).collect();
     if pts.len() < 2 {
         return Err(Error::param("points", "need at least 2 control points"));
     }

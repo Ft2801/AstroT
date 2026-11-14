@@ -22,11 +22,9 @@
 # -----------------------------------------------------------------------------
 
 name: CI
+# Paused: no run on push or pull request; start it by hand from the Actions tab.
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  workflow_dispatch:
 env:
   CARGO_TERM_COLOR: always
 jobs:

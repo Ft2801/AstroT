@@ -353,6 +353,9 @@ fn main() -> ExitCode {
     // Last-resort guard: report escaped panics clearly; dispatch and file
     // import/export are additionally wrapped in catch_unwind, so user data is kept.
     std::panic::set_hook(Box::new(|info| eprintln!("astrot-cli: internal error, please report: {info}")));
+    // A log file only when a warning, an error or a panic is written.
+    astrot_core::logger::init(astrot_core::logger::Config::cli(env!("CARGO_PKG_VERSION")));
+    astrot_core::logger::install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The console of the reference: every line is printed while the commands run.
     astrot_core::live::install(|kind, line| match kind {
@@ -360,11 +363,14 @@ fn main() -> ExitCode {
         astrot_core::live::Kind::Progress => println!("progress: {line}"),
         astrot_core::live::Kind::Raw => println!("{line}"),
     });
-    match run(&args) {
+    let code = match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");
+            astrot_core::logger::error("CLI", &format!("{}: {e}", args.join(" ")));
             ExitCode::FAILURE
         }
-    }
+    };
+    astrot_core::logger::shutdown();
+    code
 }

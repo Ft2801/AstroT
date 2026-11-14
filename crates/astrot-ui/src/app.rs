@@ -438,14 +438,8 @@ pub struct AstroTApp {
     /// Image document whose `tilt` command produced the current sensor-tilt overlay.
     pub(crate) tilt_overlay_doc: Option<u64>,
     pub(crate) tilt_overlay: Option<TiltOverlay>,
-    /// Currently selected entry of the Script Browser (an absolute script path).
-    pub(crate) script_sel: Option<String>,
-    /// Script files of the Script Browser cache: `(absolute display path, runnable)`.
-    pub(crate) script_files: Vec<(String, bool)>,
     /// Filter of the FITS Header panel (TStar HeaderViewerDialog "Filter keys...").
     pub(crate) header_filter: String,
-    /// The directory whose scan fills `script_files` (`None` until the first refresh).
-    pub(crate) script_cache_dir: Option<String>,
     /// Script console runtime: TStar JavaScript script console
     /// (`ScriptConsoleWidget` port, running scripts on a worker thread).
     pub(crate) js_rt: crate::jsconsole::ScriptRuntime,
@@ -453,6 +447,8 @@ pub struct AstroTApp {
     pub(crate) js_dialog: Option<crate::jsconsole::JsDialogState>,
     /// Cached `.js` file list of the scripts directory (`dir`, `names`).
     pub(crate) js_scripts_dir_cache: Option<(std::path::PathBuf, Vec<String>)>,
+    /// The search field of the API Reference page.
+    pub(crate) js_api_filter: String,
     /// Mirror of `js_rt.state` used to emit the finish banner exactly once.
     js_last_state: crate::jsconsole::ScriptState,
     /// Transient status-bar text (e.g. "Loaded: name.js"); cleared by Clear.
@@ -578,14 +574,12 @@ impl AstroTApp {
             star_overlays: Vec::new(),
             tilt_overlay_doc: None,
             tilt_overlay: None,
-            script_sel: None,
-            script_files: Vec::new(),
             header_filter: String::new(),
             resize_drag: None,
-            script_cache_dir: None,
             js_rt: crate::jsconsole::ScriptRuntime::new(),
             js_dialog: None,
             js_scripts_dir_cache: None,
+            js_api_filter: String::new(),
             js_last_state: crate::jsconsole::ScriptState::Ready,
             js_status_notice: None,
             resmon: crate::resmon::ResourceMonitor::default(),
@@ -1980,37 +1974,18 @@ impl AstroTApp {
 
     /// Console page: toolbar (Scripts combo + refresh + Templates combo, Open,
     /// Save, Clear, Stop, Run), the code editor with JS syntax highlighting,
-    /// the output log, and the status bar.  The SSF command line and the
-    /// Script Browser list live under the console, on the same page.
+    /// the output log, and the status bar. The .ssf/.tss scripts keep their own
+    /// Script Browser window (Process menu), as in TStar.
     fn js_console_tab(&mut self, ui: &mut egui::Ui) {
         let t = PALETTE;
         self.js_toolbar(ui);
-        // Splitter editor (top) / output log (bottom): the C++ splitter sizes
-        // {200, 100} become ~2:1 of the available height (minus SSF section).
+        // One editable editor over the output log, as `ScriptConsoleWidget`'s splitter
+        // ({200, 100}): two thirds for the code, the rest for the log and the status bar.
         let total = ui.available_height();
-        let editor_h = (total * 0.38).max(70.0);
+        let editor_h = (total * 0.62).max(70.0);
         self.js_editor_view(ui, editor_h);
         self.js_output_view(ui);
         self.js_status_bar(ui, &t);
-        ui.separator();
-        ui.label(egui::RichText::new(self.tr("Command line (SSF/TSS syntax), runs on the active image:")).size(10.0).color(t.status_text));
-        let r = ui.add(
-            egui::TextEdit::singleline(&mut self.state.script_input)
-                .hint_text(crate::l10n::t("e.g. asinh -human 20"))
-                .desired_width(f32::INFINITY),
-        );
-        self.note_rect("script.input", r.rect);
-        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        ui.horizontal(|ui| {
-            if (ui.button(self.tr("Run")).clicked() || enter) && !self.state.script_input.trim().is_empty() {
-                let line = std::mem::take(&mut self.state.script_input);
-                self.pending.push(Pending::ExecLine(line));
-            }
-            if ui.button(self.tr("Run Script...")).clicked() {
-                self.pending.push(Pending::Ui(UiAction::RunScript));
-            }
-        });
-        self.script_browser(ui, &t);
     }
 
     /// Toolbar of the console: exact `ScriptConsoleWidget::setupToolbar` layout -
@@ -2158,7 +2133,8 @@ impl AstroTApp {
     /// Output log pane (#1a1a1a): the welcome message until the first output
     /// line arrives, else the runtime's rows (console levels + status).
     fn js_output_view(&mut self, ui: &mut egui::Ui) {
-        let h = (ui.available_height() * 0.30).clamp(48.0, 140.0);
+        // The log fills what the editor leaves, above the status bar.
+        let h = (ui.available_height() - 30.0).max(48.0);
         let frame = egui::Frame::new().fill(egui::Color32::from_rgb(0x1a, 0x1a, 0x1a)).inner_margin(egui::Margin::symmetric(4, 2));
         let lines: Vec<(crate::jsconsole::LineKind, String)> = self.js_rt.output.lock().map(|o| o.clone()).unwrap_or_default();
         frame.show(ui, |ui| {
@@ -2223,69 +2199,243 @@ impl AstroTApp {
         });
     }
 
-    /// API Reference page: header + expandable tree of `API_ENTRIES` in the same
-    /// order the C++ widget lists them; double-clicking an example appends it
-    /// to the editor.
+    /// API Reference page: a search field over four sections (quick start, the global objects,
+    /// the processes of TStar's scripting API with their typed properties, and every tool of the
+    /// engine with its parameters). Double-clicking an example appends it to the editor.
     fn js_api_reference_tab(&mut self, ui: &mut egui::Ui) {
+        let heading = egui::Color32::from_rgb(0x56, 0x9c, 0xd6);
+        let name_c = egui::Color32::from_rgb(0x4e, 0xc9, 0xb0);
+        let sub_c = egui::Color32::from_rgb(0xce, 0x91, 0x78);
+        let prop_c = egui::Color32::from_rgb(0x9c, 0xdc, 0xfe);
+        let method_c = egui::Color32::from_rgb(0xdc, 0xdc, 0xaa);
+        let note_c = egui::Color32::from_gray(0x88);
         egui::Frame::new().fill(egui::Color32::from_rgb(0x25, 0x25, 0x25)).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(self.tr("AstroT Scripting API Reference"))
-                    .size(11.0)
-                    .strong()
-                    .color(egui::Color32::from_rgb(0x56, 0x9c, 0xd6)),
-            );
+            ui.label(egui::RichText::new(self.tr("AstroT Scripting API Reference")).size(11.0).strong().color(heading));
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(self.tr("Search:")).size(10.0));
+                let r = ui.add(egui::TextEdit::singleline(&mut self.js_api_filter).desired_width(ui.available_width() - 8.0));
+                self.note_rect("js.api.search", r.rect);
+            });
         });
+        let filter = self.js_api_filter.trim().to_ascii_lowercase();
+        let hit = |texts: &[&str]| filter.is_empty() || texts.iter().any(|t| t.to_ascii_lowercase().contains(&filter));
         let mut inserted: Option<String> = None;
-        egui::ScrollArea::vertical().id_salt("js.api.tree").auto_shrink([false, false]).show(ui, |ui| {
-            for entry in crate::jsconsole_data::API_ENTRIES {
-                let tag = match entry.ty {
-                    "process" => "[Process] ",
-                    "class" => "[Class] ",
-                    _ => "[Global] ",
-                };
-                egui::CollapsingHeader::new(
-                    egui::RichText::new(format!("{}{}", tag, entry.name))
-                        .size(11.0)
-                        .strong()
-                        .color(egui::Color32::from_rgb(0x4e, 0xc9, 0xb0)),
-                )
-                .id_salt(format!("js.api.{}", entry.name))
-                .show(ui, |ui| {
-                    if !entry.desc.is_empty() {
-                        ui.label(egui::RichText::new(entry.desc).size(10.0).italics().color(egui::Color32::from_gray(0x88)));
-                    }
-                    if !entry.props.is_empty() {
+        let example = |ui: &mut egui::Ui, code: &str, inserted: &mut Option<String>, label: &str| {
+            let ex = ui.label(egui::RichText::new(label).size(10.0).italics().color(egui::Color32::from_rgb(0x6a, 0x99, 0x55)));
+            if ex.double_clicked() {
+                *inserted = Some(code.to_string());
+            }
+            ui.label(egui::RichText::new(code).size(9.0).monospace().color(egui::Color32::from_gray(0x9a)));
+        };
+        let ex_label = self.tr("Example (double-click to insert)").to_string();
+        // The footer hint below the tree keeps its line, so the panel's tab bar stays visible.
+        let tree_h = (ui.available_height() - 22.0).max(40.0);
+        egui::ScrollArea::vertical().id_salt("js.api.tree").auto_shrink([false, false]).max_height(tree_h).show(ui, |ui| {
+            // 1. Quick start.
+            if filter.is_empty() {
+                egui::CollapsingHeader::new(egui::RichText::new(self.tr("Quick start")).size(11.0).strong().color(heading))
+                    .id_salt("js.api.quick")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        for line in crate::jsconsole_data::QUICK_START {
+                            ui.label(egui::RichText::new(crate::l10n::t(line)).size(10.0).color(egui::Color32::from_gray(0xc8)));
+                            ui.add_space(2.0);
+                        }
+                        example(ui, crate::jsconsole_data::QUICK_START_EXAMPLE, &mut inserted, &ex_label);
+                    });
+            }
+            // 2. Global objects and 3. the processes of TStar's API.
+            for (section, processes) in [("Global objects", false), ("Processes (TStar scripting API)", true)] {
+                let entries: Vec<&crate::jsconsole_data::ApiEntry> = crate::jsconsole_data::API_ENTRIES
+                    .iter()
+                    .filter(|e| (e.ty == "process") == processes)
+                    .filter(|e| hit(&[e.name, e.desc]) || e.methods.iter().any(|(m, d)| hit(&[m, d])))
+                    .collect();
+                if entries.is_empty() {
+                    continue;
+                }
+                // A search opens what it finds (its own open state, so the plain view keeps its own).
+                let searching = !filter.is_empty();
+                let few = entries.len() <= 4;
+                egui::CollapsingHeader::new(egui::RichText::new(self.tr(section)).size(11.0).strong().color(heading))
+                    .id_salt(("js.api.section", section, searching))
+                    .default_open(searching)
+                    .show(ui, |ui| {
+                        for entry in entries {
+                            egui::CollapsingHeader::new(egui::RichText::new(entry.name).size(11.0).strong().color(name_c))
+                                .id_salt(("js.api.entry", entry.name, searching))
+                                .default_open(searching && few)
+                                .show(ui, |ui| {
+                                    if !entry.desc.is_empty() {
+                                        ui.label(egui::RichText::new(crate::l10n::t(entry.desc)).size(10.0).italics().color(note_c));
+                                    }
+                                    let spec = crate::jsconsole_data::PROCESSES.iter().find(|p| p.id == entry.name);
+                                    match spec {
+                                        Some(spec) => {
+                                            ui.label(egui::RichText::new(self.tr("Properties")).size(10.0).strong().color(sub_c));
+                                            egui::Grid::new(("js.api.props", entry.name))
+                                                .num_columns(4)
+                                                .spacing([10.0, 2.0])
+                                                .striped(true)
+                                                .show(ui, |ui| {
+                                                    for h in ["Property", "Type", "Default", "Description"] {
+                                                        ui.label(egui::RichText::new(self.tr(h)).size(9.0).strong());
+                                                    }
+                                                    ui.end_row();
+                                                    for prop in spec.props {
+                                                        ui.label(egui::RichText::new(prop.name).size(10.0).monospace().color(prop_c));
+                                                        ui.label(
+                                                            egui::RichText::new(self.tr(crate::jsconsole_data::type_name(prop.ty)))
+                                                                .size(9.0),
+                                                        );
+                                                        ui.label(egui::RichText::new(prop.dflt.trim_matches('"')).size(9.0).monospace());
+                                                        let key = format!("{}.{}", spec.id, prop.name);
+                                                        let desc = entry
+                                                            .props
+                                                            .iter()
+                                                            .find(|(n, _)| *n == prop.name)
+                                                            .map(|(_, d)| crate::l10n::t(d).to_string());
+                                                        let note = crate::jsconsole_data::PROPERTY_NOTES
+                                                            .iter()
+                                                            .find(|(k, _)| *k == key)
+                                                            .map(|(_, n)| crate::l10n::t(n).to_string());
+                                                        // The Default column holds the real value: the
+                                                        // default written in the sentence goes.
+                                                        let desc = desc.map(|d| crate::jsconsole_data::without_default(&d));
+                                                        let text = match (desc, note) {
+                                                            (Some(d), Some(n)) => format!("{d} {n}"),
+                                                            (Some(d), None) => d,
+                                                            (None, Some(n)) => n,
+                                                            (None, None) => String::new(),
+                                                        };
+                                                        ui.add(egui::Label::new(egui::RichText::new(text).size(9.0).color(note_c)).wrap());
+                                                        ui.end_row();
+                                                    }
+                                                });
+                                            if !spec.cmd.starts_with('@') {
+                                                ui.label(
+                                                    egui::RichText::new(format!("{} {}", self.tr("Runs the tool:"), spec.cmd))
+                                                        .size(9.0)
+                                                        .monospace()
+                                                        .color(note_c),
+                                                );
+                                                // What that tool does, from its own reference.
+                                                let tool = spec.cmd.split_whitespace().next().unwrap_or("");
+                                                if let Some(c) = self.session.engine.find(tool) {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(crate::l10n::t(c.summary)).size(9.0).color(egui::Color32::from_gray(0xb0)),
+                                                        )
+                                                        .wrap(),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        None => {
+                                            if !entry.props.is_empty() {
+                                                ui.label(egui::RichText::new(self.tr("Properties")).size(10.0).strong().color(sub_c));
+                                                for (name, desc) in entry.props {
+                                                    ui.label(
+                                                        egui::RichText::new(format!("{name}: {}", crate::l10n::t(desc)))
+                                                            .size(10.0)
+                                                            .color(prop_c),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if !entry.methods.is_empty() {
+                                        ui.label(egui::RichText::new(self.tr("Methods")).size(10.0).strong().color(sub_c));
+                                        for (name, desc) in entry.methods {
+                                            ui.label(egui::RichText::new(*name).size(10.0).monospace().color(method_c));
+                                            if !desc.is_empty() {
+                                                ui.label(egui::RichText::new(crate::l10n::t(desc)).size(9.0).color(note_c));
+                                            }
+                                        }
+                                    }
+                                    if !entry.example.is_empty() {
+                                        example(ui, entry.example, &mut inserted, &ex_label);
+                                    }
+                                });
+                        }
+                    });
+            }
+            // 4. Every tool of the engine.
+            let tools: Vec<&astrot_engine::CommandSpec> = {
+                let mut v: Vec<&astrot_engine::CommandSpec> = self
+                    .session
+                    .engine
+                    .commands()
+                    .iter()
+                    .filter(|c| hit(&[c.name, c.summary]) || c.params.iter().any(|p| hit(&[p.key, p.label])))
+                    .collect();
+                v.sort_by_key(|c| c.name);
+                v
+            };
+            if !tools.is_empty() {
+                let title = format!("{} ({})", self.tr("Tools: every tool with every parameter"), tools.len());
+                let searching = !filter.is_empty();
+                let few = tools.len() <= 4;
+                egui::CollapsingHeader::new(egui::RichText::new(title).size(11.0).strong().color(heading))
+                    .id_salt(("js.api.tools", searching))
+                    .default_open(searching && tools.len() <= 40)
+                    .show(ui, |ui| {
                         ui.label(
-                            egui::RichText::new(self.tr("Properties")).size(10.0).strong().color(egui::Color32::from_rgb(0xce, 0x91, 0x78)),
+                            egui::RichText::new(
+                                self.tr("Use them with new Tool(name) or Tools.run(name, values, view); the keys are those below."),
+                            )
+                            .size(9.0)
+                            .color(note_c),
                         );
-                        for (name, desc) in entry.props {
-                            let line = if desc.is_empty() { (*name).to_string() } else { format!("{}  \u{2014}  {}", name, desc) };
-                            ui.label(egui::RichText::new(line).size(10.0).color(egui::Color32::from_rgb(0x9c, 0xdc, 0xfe)));
+                        for spec in tools {
+                            egui::CollapsingHeader::new(egui::RichText::new(spec.name).size(10.0).strong().monospace().color(name_c))
+                                .id_salt(("js.api.tool", spec.name, searching))
+                                .default_open(searching && few)
+                                .show(ui, |ui| {
+                                    ui.label(egui::RichText::new(crate::l10n::t(spec.summary)).size(10.0).italics().color(note_c));
+                                    ui.label(
+                                        egui::RichText::new(format!("{} {}", self.tr("Command:"), spec.usage))
+                                            .size(9.0)
+                                            .monospace()
+                                            .color(egui::Color32::from_gray(0x9a)),
+                                    );
+                                    let params: Vec<&astrot_engine::Param> =
+                                        spec.params.iter().filter(|p| !matches!(p.kind, astrot_engine::ParamKind::Info { .. })).collect();
+                                    if params.is_empty() {
+                                        ui.label(egui::RichText::new(self.tr("No parameters.")).size(9.0).color(note_c));
+                                    } else {
+                                        egui::Grid::new(("js.api.tool.grid", spec.name))
+                                            .num_columns(5)
+                                            .spacing([10.0, 2.0])
+                                            .striped(true)
+                                            .show(ui, |ui| {
+                                                for h in ["Key", "Type", "Range or options", "Default", "Description"] {
+                                                    ui.label(egui::RichText::new(self.tr(h)).size(9.0).strong());
+                                                }
+                                                ui.end_row();
+                                                for p in &params {
+                                                    let (ty, range, default) = crate::jsconsole_data::param_cells(p);
+                                                    ui.label(egui::RichText::new(p.key).size(10.0).monospace().color(prop_c));
+                                                    ui.label(egui::RichText::new(self.tr(ty)).size(9.0));
+                                                    ui.label(egui::RichText::new(range).size(9.0).monospace());
+                                                    ui.label(egui::RichText::new(default).size(9.0).monospace());
+                                                    // The row of the window and what it does.
+                                                    let label = crate::l10n::t(p.label.trim().trim_end_matches(':')).to_string();
+                                                    let tip = crate::l10n::t(p.tooltip).to_string();
+                                                    let text = match (label.is_empty(), tip.is_empty()) {
+                                                        (false, false) => format!("{label}: {tip}"),
+                                                        (false, true) => label,
+                                                        (true, _) => tip,
+                                                    };
+                                                    ui.add(egui::Label::new(egui::RichText::new(text).size(9.0).color(note_c)).wrap());
+                                                    ui.end_row();
+                                                }
+                                            });
+                                    }
+                                    example(ui, &crate::jsconsole_data::tool_example(spec), &mut inserted, &ex_label);
+                                });
                         }
-                    }
-                    if !entry.methods.is_empty() {
-                        ui.label(
-                            egui::RichText::new(self.tr("Methods")).size(10.0).strong().color(egui::Color32::from_rgb(0xce, 0x91, 0x78)),
-                        );
-                        for (name, desc) in entry.methods {
-                            let line = if desc.is_empty() { (*name).to_string() } else { format!("{}  \u{2014}  {}", name, desc) };
-                            ui.label(egui::RichText::new(line).size(10.0).color(egui::Color32::from_rgb(0xdc, 0xdc, 0xaa)));
-                        }
-                    }
-                    if !entry.example.is_empty() {
-                        let ex = ui.label(
-                            egui::RichText::new(self.tr("Example (double-click to insert)"))
-                                .size(10.0)
-                                .italics()
-                                .color(egui::Color32::from_rgb(0x6a, 0x99, 0x55)),
-                        );
-                        if ex.double_clicked() {
-                            inserted = Some(entry.example.to_string());
-                        }
-                        let preview = entry.example.replace('\n', "  \u{21B5}  ");
-                        ui.label(egui::RichText::new(preview).size(9.0).color(egui::Color32::from_gray(0x80)));
-                    }
-                });
+                    });
             }
         });
         if let Some(code) = inserted {
@@ -2296,11 +2446,7 @@ impl AstroTApp {
             self.state.script_panel_tab = crate::state::ScriptPanelTab::Console;
         }
         egui::Frame::new().fill(egui::Color32::from_rgb(0x25, 0x25, 0x25)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(self.tr("Double-click an example to insert it into the editor."))
-                    .size(9.0)
-                    .color(egui::Color32::from_gray(0x88)),
-            );
+            ui.label(egui::RichText::new(self.tr("Double-click an example to insert it into the editor.")).size(9.0).color(note_c));
         });
     }
 
@@ -2327,38 +2473,47 @@ impl AstroTApp {
     /// console). The scan is cached until the refresh button clears it.
     fn js_script_files(&mut self) -> Vec<String> {
         if self.js_scripts_dir_cache.is_none() {
-            let dir = choose_script_dir(self.session.engine.cwd.as_path(), self.settings.scripts_dir.as_str());
-            let mut names: Vec<String> = std::fs::read_dir(&dir)
+            let dir = js_scripts_dir(self.session.engine.cwd.as_path(), self.settings.scripts_dir.as_str());
+            let mut names: Vec<String> = dir
+                .as_ref()
+                .and_then(|d| std::fs::read_dir(d).ok())
                 .map(|rd| {
                     rd.filter_map(|e| e.ok())
                         .map(|e| e.path())
-                        .filter(|p| p.extension().map(|x| x == "js").unwrap_or(false))
+                        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("js")))
                         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
                         .collect()
                 })
                 .unwrap_or_default();
+            names.extend(crate::jsconsole_data::EXAMPLE_SCRIPTS.iter().map(|(n, _)| n.to_string()));
             names.sort();
+            names.dedup();
+            let dir = dir.unwrap_or_else(|| self.session.engine.cwd.clone());
             self.js_scripts_dir_cache = Some((dir, names));
         }
         self.js_scripts_dir_cache.as_ref().map(|(_, v)| v.clone()).unwrap_or_default()
     }
 
-    /// Scripts combo handler (`onScriptSelected`): load one .js file from the
-    /// scripts directory into the editor and show its name in the status bar.
+    /// Scripts combo handler (`onScriptSelected`): load one script into the editor, the file of
+    /// the JS-Scripts folder when there is one, the built-in example otherwise.
     fn js_load_named_script(&mut self, name: &str) {
-        let dir = self.js_scripts_dir_cache.as_ref().map(|(d, _)| d.clone());
-        if let Some(dir) = dir {
-            let path = dir.join(name);
-            match std::fs::read_to_string(&path) {
-                Ok(text) => {
-                    self.state.js_editor = text;
-                    self.state.js_status_file = Some(name.to_string());
-                    self.js_push(crate::jsconsole::LineKind::Status, format!("Loaded script: {}", path.display()));
-                }
-                Err(e) => {
-                    self.js_push(crate::jsconsole::LineKind::Err, format!("Failed to open script: {}\n{}", path.display(), e));
-                }
+        let path = self.js_scripts_dir_cache.as_ref().map(|(d, _)| d.join(name));
+        let text = match path.as_ref().filter(|p| p.is_file()) {
+            Some(p) => std::fs::read_to_string(p).map(|t| (t, p.display().to_string())).map_err(|e| format!("{}
+{e}", p.display())),
+            None => crate::jsconsole_data::EXAMPLE_SCRIPTS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(n, t)| (t.to_string(), format!("example {n}")))
+                .ok_or_else(|| format!("{name}: not found")),
+        };
+        match text {
+            Ok((text, from)) => {
+                self.state.js_editor = text;
+                self.state.js_status_file = Some(name.to_string());
+                self.js_push(crate::jsconsole::LineKind::Status, format!("Loaded script: {from}"));
             }
+            Err(e) => self.js_push(crate::jsconsole::LineKind::Err, format!("Failed to open script: {e}")),
         }
     }
 
@@ -2405,101 +2560,6 @@ impl AstroTApp {
         }
         for path in chosen {
             self.browse_chosen(mode, path, None);
-        }
-    }
-
-    /// TStar Script Browser: lists the script files of the Scripts directory, previews the
-    /// selected one and runs the runnable (SSF/TSS text) scripts on the active image. TStar
-    /// JavaScript (.js) files are listed in gray because TStar JavaScript engine is not part
-    /// of this application: only text scripts run from here.
-    fn script_browser(&mut self, ui: &mut egui::Ui, t: &crate::theme::Tokens) {
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new(self.tr("Script Browser")).strong());
-        let dir = choose_script_dir(self.session.engine.cwd.as_path(), self.settings.scripts_dir.as_str());
-        let dir_key = dir.display().to_string();
-        if self.script_cache_dir.as_deref() != Some(dir_key.as_str()) {
-            self.script_files = scan_script_dir(&dir);
-            self.script_cache_dir = Some(dir_key);
-            self.script_sel = None;
-        }
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(self.tr("Scripts Directory:")).color(t.status_text));
-            let dl = ui
-                .label(egui::RichText::new(dir.display().to_string()).color(t.console_text).font(FontId::monospace(11.0)))
-                .on_hover_text(crate::l10n::t("Scanned in order: the Settings extra scripts directory, then [cwd]/scripts, [cwd]/AstroT, [cwd]/JS-Scripts; otherwise the working directory itself."));
-            self.note_rect("script.dir", dl.rect);
-            let rr = ui.button(self.tr("Refresh")).on_hover_text(crate::l10n::t("Scan the scripts directory again."));
-            self.note_rect("script.refresh", rr.rect);
-            if rr.clicked() {
-                self.script_cache_dir = None;
-            }
-        });
-        let files = self.script_files.clone();
-        let mut picked: Option<String> = None;
-        let scroll = egui::ScrollArea::vertical().id_salt("script.files").max_height(100.0).auto_shrink([false, false]).show(ui, |ui| {
-            if files.is_empty() {
-                ui.label(egui::RichText::new(crate::l10n::t("(no .ssf/.tss/.js scripts found)")).color(t.status_text).italics());
-            }
-            for (path, runnable) in &files {
-                let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.clone());
-                let selected = self.script_sel.as_deref() == Some(path.as_str());
-                let rich = if *runnable {
-                    egui::RichText::new(name).font(FontId::monospace(11.0)).color(t.console_text)
-                } else {
-                    egui::RichText::new(name).font(FontId::monospace(11.0)).color(t.status_text)
-                };
-                let resp = ui.selectable_label(selected, rich);
-                let resp = if *runnable {
-                    resp.on_hover_text(crate::l10n::t(path))
-                } else {
-                    resp.on_hover_text(crate::l10n::t(
-                        "JavaScript files run in the Console: open the file there, or keep the script as .ssf / .tss to run it from here.",
-                    ))
-                };
-                if resp.clicked() {
-                    picked = Some(path.clone());
-                }
-            }
-        });
-        self.note_rect("script.list", scroll.inner_rect);
-        if let Some(p) = picked {
-            self.script_sel = Some(p);
-        }
-        // Preview of the selected script (first lines, like TStar preview pane).
-        let mut run_now = false;
-        if let Some(sel) = self.script_sel.clone() {
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new(self.tr("Preview:")).strong().size(11.0).color(t.status_text));
-            let preview = std::fs::read_to_string(&sel)
-                .map(|text| text.lines().take(14).collect::<Vec<_>>().join("\n"))
-                .unwrap_or_else(|_| "(unreadable file)".to_string());
-            let pv = egui::ScrollArea::vertical().id_salt("script.preview").max_height(140.0).auto_shrink([false, false]).show(ui, |ui| {
-                ui.label(egui::RichText::new(preview).font(FontId::monospace(10.5)).color(t.console_text));
-            });
-            self.note_rect("script.preview", pv.inner_rect);
-            let runnable = self.script_files.iter().any(|(p, r)| p == &sel && *r);
-            let btn = egui::Button::new(self.tr("Run Selected"));
-            let resp = ui.add_enabled(runnable, btn).on_disabled_hover_text(
-                "JavaScript files run in the Console: open the file there, or keep the script as .ssf / .tss to run it from here.",
-            );
-            self.note_rect("script.run_selected", resp.rect);
-            if resp.clicked() {
-                run_now = true;
-            }
-            if self.state.active_doc().is_none() {
-                ui.label(
-                    egui::RichText::new(crate::l10n::t("No active image: the script still runs, but image commands will fail."))
-                        .color(t.log_warning)
-                        .small(),
-                );
-            }
-        } else {
-            ui.label(egui::RichText::new(self.tr("Select a script to preview it.")).color(t.status_text).italics());
-        }
-        if run_now {
-            if let Some(sel) = self.script_sel.clone() {
-                self.pending.push(Pending::RunScriptFile(sel));
-            }
         }
     }
 
@@ -3030,6 +3090,17 @@ impl AstroTApp {
                     }
                     Err(e) => Err(format!("Minigame: could not open the system browser: {e}")),
                 }
+            }
+            UiAction::OpenLogFolder => {
+                let dir = astrot_core::logger::log_dir().ok_or_else(|| "The data folder of the user is unknown (no home directory)".to_string())?;
+                std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                #[cfg(target_os = "windows")]
+                let spawned = std::process::Command::new("explorer").arg(&dir).spawn();
+                #[cfg(target_os = "macos")]
+                let spawned = std::process::Command::new("open").arg(&dir).spawn();
+                #[cfg(all(unix, not(target_os = "macos")))]
+                let spawned = std::process::Command::new("xdg-open").arg(&dir).spawn();
+                spawned.map(|_| ()).map_err(|e| format!("Could not open the log folder {}: {e}", dir.display()))
             }
             UiAction::CheckForUpdates => {
                 self.start_update_check(true);
@@ -3667,6 +3738,14 @@ impl AstroTApp {
         // Finish banner, exactly once per run (`onScriptFinished`): keep the status
         // lines in the output log even when the panel is hidden.
         if self.js_last_state == crate::jsconsole::ScriptState::Running && !self.js_rt.is_running() {
+            // The previews a script put on the views end with it: every view goes back to its own
+            // display stretch (TStar kept the last table until the image was replaced).
+            let docs: Vec<u64> =
+                self.session.docs.iter().filter(|d| d.preview_tables.is_some() || d.preview_lut.is_some()).map(|d| d.id).collect();
+            for d in docs {
+                let _ = self.session.set_preview_tables(d, None);
+                let _ = self.session.set_preview_lut(d, None);
+            }
             let (kind, msg) = match self.js_rt.state {
                 crate::jsconsole::ScriptState::Completed => {
                     (Some(crate::jsconsole::LineKind::Info), format!("Script finished successfully. [{}]", crate::jsconsole::hms_now()))
@@ -3923,8 +4002,57 @@ impl AstroTApp {
                     None => respond(R::Error("no image".into())),
                 }
             }
+            C::ExecValues { id, cmd, json } => {
+                let reply = (|| -> Result<String, String> {
+                    let spec = self.session.engine.find(&cmd).ok_or_else(|| format!("Tool: unknown tool `{cmd}`"))?;
+                    let (canon, needs) = (spec.name.to_string(), spec.needs_image);
+                    let values: serde_json::Value = serde_json::from_str(&json).map_err(|e| format!("{canon}: invalid values: {e}"))?;
+                    let values = self.resolve_views(&canon, values)?;
+                    let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                    // The way the Apply button of the window runs the tool: on the image when there
+                    // is one (a download never touches it), on the session otherwise.
+                    let start = self.session.log.len();
+                    match did.filter(|_| !canon.starts_with("download_")) {
+                        Some(d) => self.run_on_doc(d, &canon, &values)?,
+                        None if needs => return Err("Please select an image first.".into()),
+                        None => {
+                            let out = self.session.engine.exec_json(&canon, &values).map_err(|e| e.to_string())?;
+                            for m in out.messages {
+                                self.session.log(LogLevel::Info, m);
+                            }
+                        }
+                    }
+                    Ok(self.session.log[start.min(self.session.log.len())..].iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n"))
+                })();
+                respond(match reply {
+                    Ok(t) => R::Text(t),
+                    Err(e) => R::Error(e),
+                });
+            }
+            C::Menu { path } => {
+                respond(match crate::menus::find(&path) {
+                    Some(item) => match self.invoke_menu(item) {
+                        Ok(()) => R::Text(item.path.to_string()),
+                        Err(e) => R::Error(e),
+                    },
+                    None => R::Error(format!("App.menu: no menu entry `{path}` (see App.menus())")),
+                });
+            }
+            C::SetPreviewTables { id, luts } => {
+                let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                match did {
+                    Some(d) => respond(match self.session.set_preview_tables(d, Some(luts)) {
+                        Ok(()) => R::Unit,
+                        Err(e) => R::Error(e.to_string()),
+                    }),
+                    None => respond(R::Error("no image".into())),
+                }
+            }
             C::ClearPreviewLut { id } => {
                 let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
+                if let Some(d) = did {
+                    let _ = self.session.set_preview_tables(d, None);
+                }
                 match did {
                     Some(d) => respond(match self.session.set_preview_lut(d, None) {
                         Ok(()) => {
@@ -3951,6 +4079,12 @@ impl AstroTApp {
                 }
                 None => respond(R::Json("{\"events\":[],\"closed\":0}".into())),
             },
+            C::DialogUpdate { json } => {
+                if let Some(d) = self.js_dialog.as_mut() {
+                    d.update(&json);
+                }
+                respond(R::Unit);
+            }
             C::DialogClose { result } => {
                 if let Some(d) = self.js_dialog.as_mut() {
                     if d.closed.is_none() {
@@ -4133,6 +4267,27 @@ fn sample_display_pixel(image: &crate::snapshot::Rgba, u: f32, v: f32) -> [u8; 4
     out
 }
 
+/// The JS-Scripts folder of the Scripts combo, searched as TStar does (`ScriptConsoleWidget::
+/// populateScriptsCombo`): the Settings scripts directory when it holds .js files, then
+/// JS-Scripts beside the program, one and two levels up (development tree), and in the working
+/// directory.
+fn js_scripts_dir(cwd: &std::path::Path, settings_dir: &str) -> Option<std::path::PathBuf> {
+    let has_js = |d: &std::path::Path| {
+        std::fs::read_dir(d).is_ok_and(|rd| rd.filter_map(|e| e.ok()).any(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("js"))))
+    };
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if !settings_dir.trim().is_empty() {
+        candidates.push(std::path::PathBuf::from(settings_dir.trim()));
+    }
+    if let Some(exe_dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf)) {
+        candidates.push(exe_dir.join("JS-Scripts"));
+        candidates.push(exe_dir.join("../JS-Scripts"));
+        candidates.push(exe_dir.join("../../JS-Scripts"));
+    }
+    candidates.push(cwd.join("JS-Scripts"));
+    candidates.into_iter().find(|d| d.is_dir() && has_js(d))
+}
+
 /// Directory scanned by the Script Browser. The user-configured extra scripts directory (the
 /// Settings "Extra scripts directory", the engine user script folders) wins; then TStar script
 /// folder list: `[cwd]/scripts`, `[cwd]/TStar`, `[cwd]/JS-Scripts`, else the working directory.
@@ -4148,28 +4303,6 @@ pub(crate) fn choose_script_dir(cwd: &std::path::Path, extra: &str) -> std::path
         }
     }
     cwd.to_path_buf()
-}
-
-/// List the script files of a directory as `(display path, runnable)`: `.ssf` and `.tss` text
-/// scripts run in the console; `.js` TStar JavaScript files are listed but not runnable.
-fn scan_script_dir(dir: &std::path::Path) -> Vec<(String, bool)> {
-    let mut out: Vec<(String, bool)> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for entry in rd.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            match ext.as_str() {
-                "ssf" | "tss" => out.push((path.display().to_string(), true)),
-                "js" => out.push((path.display().to_string(), false)),
-                _ => {}
-            }
-        }
-    }
-    out.sort();
-    out
 }
 
 /// The three verbatim TStar minigame files bundled inside the binary
@@ -4985,19 +5118,9 @@ mod tests {
     }
 
     #[test]
-    fn script_scan_marks_javascript_as_listed_but_not_runnable() {
+    fn script_dir_prefers_the_settings_directory() {
         let dir = std::env::temp_dir().join(format!("astrot_script_scan_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("b_second.ssf"), "mtf 0.5 0.5 0.5\n").unwrap();
-        std::fs::write(dir.join("a_first.tss"), "asinh 20\n").unwrap();
-        std::fs::write(dir.join("z_engine.js"), "console.log('astrot');\n").unwrap();
-        std::fs::write(dir.join("readme.txt"), "not a script\n").unwrap();
-        let files = scan_script_dir(&dir);
-        assert_eq!(
-            files.iter().map(|(p, r)| (std::path::Path::new(p).file_name().unwrap().to_string_lossy().to_string(), *r)).collect::<Vec<_>>(),
-            vec![("a_first.tss".to_string(), true), ("b_second.ssf".to_string(), true), ("z_engine.js".to_string(), false),],
-            "sorted, .ssf/.tss runnable, .js listed but disabled, other files ignored"
-        );
         assert_eq!(choose_script_dir(&dir, ""), dir, "a plain directory falls back to itself");
         let user_dir = std::env::temp_dir().join(format!("astrot_script_user_{}", std::process::id()));
         std::fs::create_dir_all(&user_dir).unwrap();

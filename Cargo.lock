@@ -233,6 +233,7 @@ dependencies = [
 name = "astrot-core"
 version = "1.0.0"
 dependencies = [
+ "chrono",
  "serde",
  "sysinfo",
  "thiserror 2.0.21",

@@ -24,7 +24,6 @@
 // -----------------------------------------------------------------------------
 
 use astrot_core::{Error, Result};
-use astrot_ops::stars::detect_stars_hq;
 use astrot_ops::tilt_fit::{TiltFit, field_curvature_mosaic, fit_tilt_paraboloid, focal_plane_surfaces, tilt_plane};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -278,8 +277,8 @@ fn exec_tilt(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let f_number = p.focal / p.aperture;
 
     let (xs, ys, fwhm_um): (Vec<f64>, Vec<f64>, Vec<f64>) = if p.catalog.is_empty() {
-        let data = img.data().to_vec();
-        let stars = detect_stars_hq(&data, w, h, img.channels(), -1);
+        // The stars of Siril's findstar.
+        let stars = super::stars::findstar_hq(&img, None, &e.starfinder, e.max_threads());
         let limited: Vec<_> = stars.iter().take(p.stars).collect();
         let xs = crate::parx::map_collect(&limited[..], |s| f64::from(s.x));
         let ys = crate::parx::map_collect(&limited[..], |s| f64::from(s.y));

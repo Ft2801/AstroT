@@ -284,6 +284,9 @@ fn main() -> eframe::Result {
     // Last-resort guard: report escaped panics clearly; dispatch and file
     // import/export are additionally wrapped in catch_unwind, so user data is kept.
     std::panic::set_hook(Box::new(|info| eprintln!("astrot: internal error, please report: {info}")));
+    // The session log (one file per run in the data folder), with every panic written to it.
+    astrot_core::logger::init(astrot_core::logger::Config::app(env!("CARGO_PKG_VERSION")));
+    astrot_core::logger::install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut port: Option<u16> = None;
     let mut files = Vec::new();
@@ -316,6 +319,12 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             astrot_ui::assets::install_fonts(&cc.egui_ctx);
             let mut app = AstroTApp::new();
+            if let Some(prev) = astrot_core::logger::previous_session_crashed() {
+                app.session.log(
+                    astrot_ui::session::LogLevel::Warning,
+                    format!("The previous session ended unexpectedly; its log is {}", prev.display()),
+                );
+            }
             // The window of the desktop shows the file dialogs of the system, as TStar does.
             app.native_dialogs = true;
             // The tools run on a worker thread, so the window keeps answering while they work.
@@ -334,8 +343,11 @@ fn main() -> eframe::Result {
         }),
     );
     if let Err(err) = &result {
+        astrot_core::logger::critical("Startup", &format!("The window could not be created: {err}"));
         report_startup_failure(&err.to_string());
     }
+    astrot_core::logger::info("Logger", "Application closed");
+    astrot_core::logger::shutdown();
     result
 }
 

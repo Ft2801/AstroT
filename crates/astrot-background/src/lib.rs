@@ -229,14 +229,40 @@ pub fn generate_samples(p: &Planes, w: usize, h: usize, nb_per_line: usize, tole
         return Err("removing the gradient on negative images is not supported");
     }
     let size = SAMPLE_SIZE as i32;
-    let (nx, ny) = (w as i32, h as i32);
-    // A small frame cannot hold the requested boxes side by side: the boxes then sit on top of
-    // each other instead of the grid running backwards out of the frame, and the boxes that still
-    // do not fit are dropped by `get_sample`. A negative spacing laid the whole grid outside the
-    // frame and reported that no sample had matched.
+    let nx = w as i32;
     let nbl = nb_per_line as i32;
     let boxes_width = nbl * size + 2;
-    let spacing = if nbl > 1 { ((nx - boxes_width) as f32 / (nbl - 1) as f32).max(0.0) } else { 0.0 };
+    // Siril's spacing, negative when the boxes overlap on a narrow frame. Only when that grid
+    // leaves no box inside the frame is the spacing floored at zero (the boxes then sit side by
+    // side), so a frame Siril can sample is sampled exactly as Siril does.
+    let siril_spacing = if nbl > 1 { (nx - boxes_width) as f32 / (nbl - 1) as f32 } else { 0.0 };
+    let (mut list, mad) = match grid_samples(&image, w, h, nbl, siril_spacing, median)? {
+        (l, m) if !l.is_empty() => (l, m),
+        _ => grid_samples(&image, w, h, nbl, siril_spacing.max(0.0), median)?,
+    };
+    let mad0 = histogram_median_f32(&mad);
+    let threshold = f64::from(median) + mad0 * tolerance;
+    // Siril drops a sample whose median reaches the threshold (`>=`). On a perfectly flat frame
+    // every median is the threshold and Siril keeps none; AstroT then keeps the ones that do not
+    // exceed it, so a flat frame has a background (zero) instead of an error.
+    let kept: Vec<Sample> =
+        list.iter().filter(|s| !(s.median[0] <= 0.0 || (tolerance > 0.0 && s.median[0] >= threshold))).cloned().collect();
+    list = if kept.is_empty() {
+        list.into_iter().filter(|s| !(s.median[0] <= 0.0 || (tolerance > 0.0 && s.median[0] > threshold))).collect()
+    } else {
+        kept
+    };
+    if list.is_empty() {
+        return Err("none of the samples matched the thresholds");
+    }
+    Ok(list)
+}
+
+/// The boxes of Siril's grid with the given spacing: the samples inside the frame and their
+/// distances to the median of the luminance.
+fn grid_samples(image: &[f32], w: usize, h: usize, nbl: i32, spacing: f32, median: f32) -> Result<(Vec<Sample>, Vec<f32>), &'static str> {
+    let size = SAMPLE_SIZE as i32;
+    let ny = h as i32;
     let radius = size / 2;
     let mut nb_per_column = 1i32;
     while nb_per_column * size + round_to_int(f64::from((nb_per_column - 1) as f32 * spacing)) < ny - 2 {
@@ -256,19 +282,13 @@ pub fn generate_samples(p: &Planes, w: usize, h: usize, nb_per_line: usize, tole
         for j in 0..nb_per_column {
             let x = round_to_int(f64::from(i as f32 * step)) + radius + 1;
             let y = y_offset + round_to_int(f64::from(j as f32 * step)) + radius;
-            if let Some(s) = get_sample(&image, x, y, w, h) {
+            if let Some(s) = get_sample(image, x, y, w, h) {
                 mad.push((s.median[0] - f64::from(median)).abs() as f32);
                 list.push(s);
             }
         }
     }
-    let mad0 = histogram_median_f32(&mad);
-    let threshold = f64::from(median) + mad0 * tolerance;
-    list.retain(|s| !(s.median[0] <= 0.0 || (tolerance > 0.0 && s.median[0] > threshold)));
-    if list.is_empty() {
-        return Err("none of the samples matched the thresholds");
-    }
-    Ok(list)
+    Ok((list, mad))
 }
 
 /// Samples at explicit positions: the box medians of the luminance around every `(x, y)` where a

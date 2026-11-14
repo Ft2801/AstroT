@@ -216,130 +216,293 @@ fn parse(args: &[String]) -> Result<Value> {
         return Err(words::usage_err(USAGE));
     }
     let mode = p.get("mode").and_then(Value::as_str).unwrap_or("simple");
-    if !matches!(mode, "simple" | "ic" | "freq") {
+    if !matches!(mode, "simple" | "ic" | "freq" | "icfreq") {
         return Err(words::usage_err(USAGE));
     }
     Ok(p)
 }
 
-const USAGE: &str = "rcastro -product=bxt|sxt|nxt [-engine=auto|gpu|cpu|gpuN] [bxt: -correct_only -sharpen_stars=v -adjust_star_halos=v -manual_nsr -nonstellar_psf=v -sharpen_nonstellar=v -lp] [sxt: -nostars -unscreen -overlap=v] [nxt: -mode=simple|ic|freq -denoise=v -denoise_intensity=v -denoise_color=v -high_freq=v -low_freq=v -intensity_high_freq=v -intensity_low_freq=v -color_high_freq=v -color_low_freq=v -frequency_scale=v -iterations=v] [-ml_version=v] [-nooverwrite] | rcastro -probe | -list_devices | -download_models | -upgrade | -status -product=... | -email=e -key=k -product=...";
+const USAGE: &str = "rcastro -product=bxt|sxt|nxt [-engine=auto|gpu|cpu|gpuN] [bxt: -correct_only -sharpen_stars=v -adjust_star_halos=v -manual_nsr -nonstellar_psf=v -sharpen_nonstellar=v -lp] [sxt: -nostars -unscreen -overlap=v] [nxt: -mode=simple|ic|freq|icfreq -denoise=v -denoise_intensity=v -denoise_color=v -high_freq=v -low_freq=v -intensity_high_freq=v -intensity_low_freq=v -color_high_freq=v -color_low_freq=v -frequency_scale=v -iterations=v] [-ml_version=v] [-nooverwrite] | rcastro -probe | -list_devices | -download_models | -upgrade | -status -product=... | -email=e -key=k -product=...";
 
 // ----------------------------------------------------------------- argument building
 
-/// the engine `_BXTPanel.build_args`, with the same pins: `--correct-only` emits the single flag,
-/// lunar/planetary mode skips the star sliders and always passes a manual nonstellar PSF
-/// (2.0 when the slider was left at 0), and the exact flag names depend on the probed CLI
-/// generation (`uses_nonstellar_psf_flag`).
-fn bxt_args(p: &Value, uses_psf_flags: bool) -> Vec<String> {
-    let no_auto = if uses_psf_flags { "--no-auto-nonstellar-psf" } else { "--no-auto-nonstellar-radius" };
-    let nsr_flag = if uses_psf_flags { "--nonstellar-diameter" } else { "--nonstellar-radius" };
-    let b = |k| p.get(k).and_then(Value::as_bool).unwrap_or(false);
-    let f = |k, d| p.get(k).and_then(Value::as_f64).unwrap_or(d);
-    let mut args: Vec<String> = Vec::new();
-    let lp = b("lp");
-    if b("correct_only") {
-        args.push("--correct-only".into());
-    } else if !lp {
-        let ss = f("sharpen_stars", 0.0);
-        if ss > 0.0 {
-            args.push("--sharpen-stars".into());
-            args.push(format!("{ss:.2}"));
-        }
-        let ash = f("adjust_star_halos", 0.0);
-        if ash.abs() > 0.0 {
-            args.push("--adjust-star-halos".into());
-            args.push(format!("{ash:.2}"));
-        }
-        if !p.get("auto_nsr").and_then(Value::as_bool).unwrap_or(true) {
-            // `--no-auto-nonstellar-psf --nonstellar-diameter <v>` (the engine emits the diameter
-            // flag between the auto-kill switch and the value).
-            args.push(no_auto.into());
-            args.push(nsr_flag.to_string());
-            args.push(format!("{:.1}", f("nonstellar_psf", 0.0)));
-        }
-    } else {
-        let mut nsr = f("nonstellar_psf", 0.0);
-        if nsr <= 0.0 {
-            nsr = 2.0;
-        }
-        args.push(nsr_flag.to_string());
-        args.insert(args.len() - 1, no_auto.into());
-        args.push(format!("{nsr:.1}"));
-    }
-    if !b("correct_only") {
-        let sn = f("sharpen_nonstellar", 0.0);
-        if sn > 0.0 {
-            args.push("--sharpen-nonstellar".into());
-            args.push(format!("{sn:.2}"));
-        }
-    }
-    if let Some(v) = p.get("ml_version").and_then(Value::as_str) {
-        args.push("--ml-version".into());
-        args.push(v.to_string());
-    }
-    if lp {
-        args.push("--lp".into());
-    }
-    args
-}
+/// The built-in parameter schemas of Siril's RC-Astro scripts (`DEFAULT_SCHEMA` of
+/// `BlurXTerminator.py`, `StarXTerminator.py`, `NoiseXTerminator.py`, schemaVersion 4): used only
+/// when the CLI cannot describe itself with `<product> --json`.
+const BXT_SCHEMA: &str = r#"{"schemaVersion":4,"key":"bxt","name":"RC-Astro BlurXTerminator","mlVersion":4,"parameters":[{"label":"Tile Overlap","name":"overlap","flag":"--overlap","description":"Fractional overlap between adjacent tiles","type":"float","precision":2,"default":0.2,"min":0.0,"max":0.5},{"label":"Sharpen Stars","name":"ss","flag":"--ss","description":"Amount of stellar sharpening","type":"float","precision":2,"default":0.5,"min":0.0,"max":0.7},{"label":"Adjust Star Halos","name":"ash","flag":"--ash","description":"Reduce or enlarge star halos","type":"float","precision":2,"default":0.0,"min":-0.5,"max":0.5},{"label":"PSF Diameter","name":"nsd","flag":"--nsd","description":"Manual nonstellar PSF diameter (must be 0.0 when auto-nonstellar-psf is true)","type":"float","precision":1,"default":0.0,"min":0.0,"max":8.0,"disabledIf":"ansp","disabledValue":0.0,"unit":"pixels"},{"label":"Automatic PSF","name":"ansp","flag":"--ansp","description":"Estimate the nonstellar PSF automatically from stars in the image","type":"bool","default":true},{"label":"Sharpen Nonstellar","name":"sn","flag":"--sn","description":"Amount of nonstellar sharpening","type":"float","precision":2,"default":0.5,"min":0.0,"max":1.0}],"groups":[{"name":"stellarGroup","label":"Stellar Adjustments","params":["ss","ash"]},{"name":"nonstellarGroup","label":"Nonstellar Adjustments","params":["ansp","nsd","sn"]},{"name":"optionsGroup","label":"Options","params":[],"modes":["correctOnlyMode"]},{"name":"engineGroup","label":"Engine","params":["overlap"]}],"modes":[{"flag":"--correct-only","name":"correctOnlyMode","label":"Correct Only","description":"Correct PSF aberrations without sharpening","pins":{"ansp":true,"ash":0.0,"nsd":0.0,"sn":0.0,"ss":0.0}}]}"#;
+const SXT_SCHEMA: &str = r#"{"schemaVersion":4,"key":"sxt","name":"RC-Astro StarXTerminator","mlVersion":11,"parameters":[{"label":"Tile Overlap","name":"overlap","flag":"--overlap","description":"Fractional overlap between adjacent tiles","type":"float","precision":2,"default":0.2,"min":0.0,"max":0.5},{"label":"Output Difference","name":"difference","flag":"--difference","description":"Also write the difference image (original minus starless) beside the starless output","type":"bool","default":false},{"label":"Unscreen","name":"unscreen","flag":"--unscreen","description":"Unscreen the difference image; requires Output Difference","type":"bool","default":false,"disabledIf":"!difference","disabledValue":false}],"groups":[{"name":"optionsGroup","label":"Options","params":["difference","unscreen"]},{"name":"engineGroup","label":"Engine","params":["overlap"]}]}"#;
+const NXT_SCHEMA: &str = r#"{"schemaVersion":4,"key":"nxt","name":"RC-Astro NoiseXTerminator","mlVersion":3,"parameters":[{"label":"Tile Overlap","name":"overlap","flag":"--overlap","description":"Fractional overlap between adjacent tiles","type":"float","precision":2,"default":0.2,"min":0.0,"max":0.5},{"label":"Denoise","name":"dn","flag":"--dn","description":"Denoise strength","type":"float","precision":2,"default":0.0,"min":0.0,"max":1.0,"visibleIf":"!csep && !fsep"},{"label":"Color Separation","name":"csep","guiOnly":true,"description":"Process luminance and color independently","type":"bool","default":false},{"label":"Denoise Intensity","name":"di","flag":"--di","description":"Intensity denoise strength","type":"float","precision":2,"default":0.0,"min":0.0,"max":1.0,"visibleIf":"csep && !fsep"},{"label":"Denoise Color","name":"dc","flag":"--dc","description":"Chrominance denoise strength","type":"float","precision":2,"default":0.0,"min":0.0,"max":1.0,"visibleIf":"csep && !fsep"},{"label":"Frequency Separation","name":"fsep","guiOnly":true,"description":"Apply denoising in a frequency-separated manner","type":"bool","default":false},{"label":"Denoise High Frequency","name":"dhf","flag":"--dhf","description":"High-frequency (small scale) denoise strength","type":"float","precision":2,"default":0.0,"min":0.0,"max":1.0,"visibleIf":"!csep && fsep"},{"label":"Denoise Low Frequency","name":"dlf","flag":"--dlf","description":"Low-frequency (large scale) denoise strength","type":"float","precision":2,"default":0.0,"min":0.0,"max":1.0,"visibleIf":"!csep && fsep"},{"label":"Denoise Intensity High Frequency","name":"dihf","flag":"--dihf","description":"High-frequency (small scale) intensity denoise strength","type":"float","precision":2,"default":0.0,"min":0.0,"max":1.0,"visibleIf":"csep && fsep"},{"label":"Denoise Intensity Low Frequency","name":"dilf","flag":"--dilf","description":"Low-frequency (large scale) intensity denoise strength","type":"float","precision":2,"default":0.0,"min":0.0,"max":1.0,"visibleIf":"csep && fsep"},{"label":"Denoise Color High Frequency","name":"dchf","flag":"--dchf","description":"High-frequency (small scale) color denoise strength","type":"float","precision":2,"default":0.0,"min":0.0,"max":1.0,"visibleIf":"csep && fsep"},{"label":"Denoise Color Low Frequency","name":"dclf","flag":"--dclf","description":"Low-frequency (large scale) color denoise strength","type":"float","precision":2,"default":0.0,"min":0.0,"max":1.0,"visibleIf":"csep && fsep"},{"label":"Frequency Scale","name":"fs","flag":"--fs","description":"Pixel scale of the low/high frequency transition band","type":"float","precision":1,"default":5.0,"min":1.0,"max":100.0,"logarithmic":true,"visibleIf":"fsep","unit":"pixels"},{"label":"Iterations","name":"it","flag":"--it","description":"Number of denoising iterations to perform","type":"int","default":2,"min":1,"max":5}],"groups":[{"name":"optionsGroup","label":"Options","params":["csep","fsep"]},{"name":"denoiseGroup","label":"Denoise","params":["dn","di","dc","dhf","dlf","dihf","dilf","dchf","dclf","fs"]},{"name":"engineGroup","label":"Engine","params":["it","overlap"]}]}"#;
 
-/// the engine `_SXTPanel.build_args`: only the non-default overlap goes to the CLI; the
-/// stars-only and unscreen outputs are derived from (original, starless) by AstroT itself,
-/// the same way the engine 2.x does (`_compute_stars`) since the CLI renamed its outputs.
-fn sxt_args(p: &Value) -> Vec<String> {
-    let mut args = Vec::new();
-    let overlap = p.get("overlap").and_then(Value::as_f64).unwrap_or(0.2);
-    if (overlap - 0.2).abs() > 0.005 {
-        args.push("--overlap".into());
-        args.push(format!("{overlap:.2}"));
-    }
-    args
-}
-
-/// the engine `_NXTPanel.build_args`: the active mode's sliders (values above zero only), the
-/// frequency scale when it differs from 5.0 and the iterations when they differ from 2.0.
-fn nxt_args(p: &Value) -> Vec<String> {
-    let f = |k| p.get(k).and_then(Value::as_f64).unwrap_or(0.0);
-    let mut args: Vec<String> = Vec::new();
-    let mut push = |flag: &str, v: f64| {
-        if v > 0.0 {
-            args.push(flag.to_string());
-            args.push(format!("{v:.2}"));
-        }
+/// The built-in schema of `product`.
+fn builtin_schema(product: &str) -> Value {
+    let text = match product {
+        "bxt" => BXT_SCHEMA,
+        "sxt" => SXT_SCHEMA,
+        _ => NXT_SCHEMA,
     };
-    match p.get("mode").and_then(Value::as_str).unwrap_or("simple") {
-        "ic" => {
-            push("--denoise-intensity", f("denoise_intensity"));
-            push("--denoise-color", f("denoise_color"));
+    serde_json::from_str::<Value>(text).unwrap_or_else(|_| json!({}))
+}
+
+/// The schema of `product`: the one the CLI describes for the chosen model (`<product> --host
+/// --ml-version N --json`, Siril's `fetch_schema`), or the built-in one.
+fn product_schema(e: &Engine, exe: &str, product: &str, ml_version: &str, messages: &mut Vec<String>) -> Value {
+    let mut args = vec![product.to_string()];
+    args.extend(host_args(e));
+    args.extend(["--ml-version".to_string(), ml_version.to_string(), "--json".to_string()]);
+    let live = spawn_capture(exe, &args, Path::new("."), PROBE_TIMEOUT).ok().and_then(|(_, lines)| {
+        let text = lines.join("\n");
+        let i = text.find('{')?;
+        let v: Value = serde_json::from_str(&text[i..]).ok()?;
+        (v.get("key").and_then(Value::as_str) == Some(product) || v.get("parameters").is_some()).then_some(v)
+    });
+    match live {
+        Some(v) => v,
+        None => {
+            messages.push(format!("Could not read the {product} parameter schema; using built-in defaults."));
+            builtin_schema(product)
         }
-        "freq" => {
-            push("--denoise-high-freq", f("high_freq"));
-            push("--denoise-low-freq", f("low_freq"));
-            push("--denoise-intensity-high-freq", f("intensity_high_freq"));
-            push("--denoise-intensity-low-freq", f("intensity_low_freq"));
-            push("--denoise-color-high-freq", f("color_high_freq"));
-            push("--denoise-color-low-freq", f("color_low_freq"));
-            let fs = p.get("frequency_scale").and_then(Value::as_f64).unwrap_or(5.0);
-            if (fs - 5.0).abs() > 0.05 {
-                args.push("--frequency-scale".into());
-                args.push(format!("{fs:.1}"));
+    }
+}
+
+/// Siril's `format_ml_version`: a whole number as an integer, a fractional one with its decimal;
+/// anything else is `0` (the latest model).
+fn format_ml_version(v: Option<&str>) -> String {
+    match v.and_then(|s| s.trim().parse::<f64>().ok()) {
+        Some(f) if f == f.trunc() => format!("{}", f as i64),
+        Some(f) => format!("{f}"),
+        None => "0".into(),
+    }
+}
+
+/// Siril's `truthy`: a boolean by its state, anything else true when it is a non-zero number.
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Value::String(s) => s.trim().parse::<f64>().map(|f| f != 0.0).unwrap_or(!s.is_empty()),
+        Value::Null => false,
+        _ => true,
+    }
+}
+
+/// The recursive descent of Siril's `eval_condition`.
+struct Cond<'a> {
+    tokens: &'a [String],
+    pos: usize,
+    state: &'a std::collections::HashMap<String, bool>,
+}
+
+impl Cond<'_> {
+    fn peek(&self) -> Option<&str> {
+        self.tokens.get(self.pos).map(String::as_str)
+    }
+    fn or(&mut self) -> Option<bool> {
+        let mut v = self.and()?;
+        while self.peek() == Some("||") {
+            self.pos += 1;
+            let r = self.and()?;
+            v = v || r;
+        }
+        Some(v)
+    }
+    fn and(&mut self) -> Option<bool> {
+        let mut v = self.not()?;
+        while self.peek() == Some("&&") {
+            self.pos += 1;
+            let r = self.not()?;
+            v = v && r;
+        }
+        Some(v)
+    }
+    fn not(&mut self) -> Option<bool> {
+        if self.peek() == Some("!") {
+            self.pos += 1;
+            return self.not().map(|v| !v);
+        }
+        self.atom()
+    }
+    fn atom(&mut self) -> Option<bool> {
+        let tok = self.peek()?.to_string();
+        self.pos += 1;
+        match tok.as_str() {
+            "(" => {
+                // A missing closing parenthesis is tolerated, as in the script.
+                let v = self.or()?;
+                if self.peek() == Some(")") {
+                    self.pos += 1;
+                }
+                Some(v)
+            }
+            ")" | "&&" | "||" => None,
+            name => Some(self.state.get(name).copied().unwrap_or(false)),
+        }
+    }
+}
+
+/// Siril's `eval_condition`: identifiers combined with `!`, `&&`, `||` and parentheses; an unknown
+/// identifier is false, an empty expression true, a malformed one false.
+fn eval_condition(expr: &str, state: &std::collections::HashMap<String, bool>) -> bool {
+    if expr.trim().is_empty() {
+        return true;
+    }
+    let chars: Vec<char> = expr.chars().collect();
+    let mut tokens: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '&' && chars.get(i + 1) == Some(&'&') {
+            tokens.push("&&".into());
+            i += 2;
+        } else if c == '|' && chars.get(i + 1) == Some(&'|') {
+            tokens.push("||".into());
+            i += 2;
+        } else if matches!(c, '!' | '(' | ')') {
+            tokens.push(c.to_string());
+            i += 1;
+        } else if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            tokens.push(chars[start..i].iter().collect());
+        } else {
+            i += 1;
+        }
+    }
+    let mut c = Cond { tokens: &tokens, pos: 0, state };
+    match c.or() {
+        Some(v) if c.pos == tokens.len() => v,
+        _ => false,
+    }
+}
+
+/// Siril's `_format_param_arg`: one parameter as CLI tokens with its verbatim flag.
+fn format_param_arg(p: &Value, value: &Value) -> Vec<String> {
+    let flag = p.get("flag").and_then(Value::as_str).unwrap_or_default().to_string();
+    match p.get("type").and_then(Value::as_str).unwrap_or("float") {
+        "bool" => {
+            if truthy(value) {
+                vec![flag]
+            } else {
+                vec![format!("{flag}=false")]
             }
         }
-        _ => push("--denoise", f("denoise")),
+        "int" => vec![flag, format!("{}", value.as_f64().unwrap_or(0.0).round() as i64)],
+        "enum" => vec![flag, value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string())],
+        _ => {
+            let precision = p.get("precision").and_then(Value::as_u64).unwrap_or(2) as usize;
+            vec![flag, format!("{:.*}", precision, value.as_f64().unwrap_or(0.0))]
+        }
     }
-    let it = p.get("iterations").and_then(Value::as_f64).unwrap_or(2.0);
-    if (it - 2.0).abs() > 0.05 {
-        args.push("--iterations".into());
-        args.push(format!("{it:.1}"));
+}
+
+/// Siril's `build_command_args`: an engaged mode emits its flag and pins its parameters; a
+/// parameter without a flag (window-only), disabled by `disabledIf` or hidden by `visibleIf` is
+/// left out, every other one is written with its current value (its default when unset).
+fn build_command_args(values: &serde_json::Map<String, Value>, schema: &Value, mode: Option<&str>) -> Vec<String> {
+    let params: Vec<&Value> = schema.get("parameters").and_then(Value::as_array).map(|a| a.iter().collect()).unwrap_or_default();
+    let modes: Vec<&Value> = schema.get("modes").and_then(Value::as_array).map(|a| a.iter().collect()).unwrap_or_default();
+    let mut effective = values.clone();
+    let mut pinned: Vec<String> = Vec::new();
+    let mut args = Vec::new();
+    if let Some(m) = mode.and_then(|name| modes.iter().find(|m| m.get("name").and_then(Value::as_str) == Some(name))) {
+        if let Some(pins) = m.get("pins").and_then(Value::as_object) {
+            for (k, v) in pins {
+                effective.insert(k.clone(), v.clone());
+                pinned.push(k.clone());
+            }
+        }
+        if let Some(flag) = m.get("flag").and_then(Value::as_str) {
+            args.push(flag.to_string());
+        }
     }
-    if let Some(v) = p.get("ml_version").and_then(Value::as_str) {
-        args.push("--ml-version".into());
-        args.push(v.to_string());
+    let value_of = |p: &Value| -> Value {
+        let name = p.get("name").and_then(Value::as_str).unwrap_or_default();
+        effective.get(name).cloned().unwrap_or_else(|| p.get("default").cloned().unwrap_or(Value::Null))
+    };
+    let state: std::collections::HashMap<String, bool> =
+        params.iter().map(|p| (p.get("name").and_then(Value::as_str).unwrap_or_default().to_string(), truthy(&value_of(p)))).collect();
+    for p in &params {
+        let name = p.get("name").and_then(Value::as_str).unwrap_or_default();
+        if pinned.iter().any(|x| x == name) {
+            continue;
+        }
+        if p.get("flag").and_then(Value::as_str).is_none_or(str::is_empty) || p.get("guiOnly").is_some_and(truthy) {
+            continue;
+        }
+        if let Some(c) = p.get("disabledIf").and_then(Value::as_str)
+            && eval_condition(c, &state)
+        {
+            continue;
+        }
+        if let Some(c) = p.get("visibleIf").and_then(Value::as_str)
+            && !eval_condition(c, &state)
+        {
+            continue;
+        }
+        args.extend(format_param_arg(p, &value_of(p)));
     }
     args
 }
 
-// ----------------------------------------------------------------- management sub-actions
+/// The values of the AstroT window under the parameter names of the schema, and the mode it
+/// engages: BXT's sliders, SXT's overlap (the stars image is derived here, so the CLI returns the
+/// starless one), NXT's denoise bands with the separations the mode selects.
+fn schema_values(product: &str, p: &Value) -> (serde_json::Map<String, Value>, Option<&'static str>) {
+    let f = |k: &str, d: f64| json!(p.get(k).and_then(Value::as_f64).unwrap_or(d));
+    let b = |k: &str, d: bool| p.get(k).and_then(Value::as_bool).unwrap_or(d);
+    let mut v = serde_json::Map::new();
+    let mut mode = None;
+    match product {
+        "bxt" => {
+            v.insert("overlap".into(), f("overlap", 0.2));
+            v.insert("ss".into(), f("sharpen_stars", 0.5));
+            v.insert("ash".into(), f("adjust_star_halos", 0.0));
+            v.insert("ansp".into(), json!(b("auto_nsr", true)));
+            v.insert("nsd".into(), f("nonstellar_psf", 0.0));
+            v.insert("sn".into(), f("sharpen_nonstellar", 0.5));
+            if b("correct_only", false) {
+                mode = Some("correctOnlyMode");
+            }
+        }
+        "sxt" => {
+            v.insert("overlap".into(), f("overlap", 0.2));
+            v.insert("difference".into(), json!(false));
+            v.insert("unscreen".into(), json!(false));
+        }
+        _ => {
+            let m = p.get("mode").and_then(Value::as_str).unwrap_or("simple");
+            v.insert("overlap".into(), f("overlap", 0.2));
+            v.insert("csep".into(), json!(matches!(m, "ic" | "icfreq")));
+            v.insert("fsep".into(), json!(matches!(m, "freq" | "icfreq")));
+            for (k, src) in [
+                ("dn", "denoise"),
+                ("di", "denoise_intensity"),
+                ("dc", "denoise_color"),
+                ("dhf", "high_freq"),
+                ("dlf", "low_freq"),
+                ("dihf", "intensity_high_freq"),
+                ("dilf", "intensity_low_freq"),
+                ("dchf", "color_high_freq"),
+                ("dclf", "color_low_freq"),
+            ] {
+                v.insert(k.into(), f(src, 0.0));
+            }
+            v.insert("fs".into(), f("frequency_scale", 5.0));
+            v.insert("it".into(), f("iterations", 2.0));
+        }
+    }
+    (v, mode)
+}
+
+/// The lunar / planetary mode of BXT when the schema of the CLI offers one.
+fn lp_mode(schema: &Value) -> Option<String> {
+    schema.get("modes").and_then(Value::as_array)?.iter().find_map(|m| {
+        let name = m.get("name").and_then(Value::as_str)?;
+        let low = format!("{name} {}", m.get("label").and_then(Value::as_str).unwrap_or_default()).to_ascii_lowercase();
+        (low.contains("lunar") || low.contains("planet")).then(|| name.to_string())
+    })
+}
 
 /// The imageless calls of the engine dialog: probe (`--help` + `--json` like
 /// `_probe_version`), `--device` list, models download, `update --install`, license
@@ -538,49 +701,38 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let input = stage_input(&dir, src_img)?;
     let output = dir.0.join(format!("input-{product}.tif"));
 
-    // The panel arguments, then the device, the 32-bit depth and the host tag, in exactly the
-    // order the engine appends them (output naming `input-<product>.tif` comes from the CLI).
-    let uses_psf_flags = pref_bool(e, "rcastro.uses_nonstellar_psf_flag", true);
-    let mut panel_args = match product {
-        "bxt" => bxt_args(p, uses_psf_flags),
-        "sxt" => sxt_args(p),
-        _ => nxt_args(p),
-    };
-    // The ML version flags would be rejected by a CLI older than 0.9.8 (the ml support bit of
-    // the probe); the panel hides them in that case, the command drops them.
-    if !pref_bool(e, "rcastro.supports_ml_version", true) {
-        let mut kept = Vec::with_capacity(panel_args.len());
-        let mut skip = false;
-        for a in panel_args {
-            if a == "--ml-version" {
-                skip = true;
-                continue;
-            }
-            if skip {
-                skip = false;
-                continue;
-            }
-            kept.push(a);
+    // Siril's `run_bxt` / `run_sxt` / `run_nxt`: the product, the host tag, the output, the model,
+    // the device and the depth, the options built from the schema, then the input.
+    let ml = format_ml_version(p.get("ml_version").and_then(Value::as_str));
+    let schema = product_schema(e, &exe, product, &ml, &mut messages);
+    let (values, mode) = schema_values(product, p);
+    let lp = if product == "bxt" && p.get("lp").and_then(Value::as_bool).unwrap_or(false) {
+        match lp_mode(&schema) {
+            Some(m) => Some(m),
+            None => return Err(Error::param("rcastro", "this rc-astro has no lunar / planetary mode for BlurXTerminator")),
         }
-        panel_args = kept;
-    }
-
-    let mut args = vec!["--no-banner".into(), product.to_string(), input.to_string_lossy().into_owned()];
-    args.extend(panel_args);
+    } else {
+        None
+    };
+    let panel_args = build_command_args(&values, &schema, lp.as_deref().or(mode));
     let device_flag = if pref_bool(e, "rcastro.uses_device_flag", true) { "--device" } else { "--engine" };
-    args.push(device_flag.to_string());
-    args.push(engine_name.clone());
-    args.push("--depth".into());
-    args.push("32F".into());
+    let mut args = vec![product.to_string()];
+    args.extend(host_args(e));
+    args.extend(["--no-banner".to_string(), "-o".to_string(), output.to_string_lossy().into_owned()]);
     if p.get("overwrite").and_then(Value::as_bool).unwrap_or(true) {
         args.push("--overwrite".into());
     }
+    if pref_bool(e, "rcastro.supports_ml_version", true) {
+        args.extend(["--ml-version".to_string(), ml.clone()]);
+    }
+    args.extend([device_flag.to_string(), engine_name.clone(), "--depth".to_string(), "32F".to_string()]);
+    args.extend(panel_args);
+    args.push(input.to_string_lossy().into_owned());
     if engine_name != "cpu" && pref_bool(e, "rcastro.high_perf_gpu", true) {
         // the engine `_prefer_high_perf_gpu` is a Windows registry write: on other platforms it is
         // a documented no-op, kept as nothing here too.
         messages.push("High-performance GPU preference honoured by the OS where supported.".into());
     }
-    args.extend(host_args(e));
 
     messages.push(format!("Running {label}..."));
     messages.push(format!("Command: {}", args.join(" ")));
@@ -683,83 +835,50 @@ mod tests {
         assert!(parse(&["extra.tif".into()]).is_err());
     }
 
+    /// The options of every product and mode are the ones Siril's RC-Astro scripts build from
+    /// the same values (`build_command_args`, run on the built-in schemas to make this table).
     #[test]
-    fn bxt_correct_only_emits_single_flag() {
-        let p = json!({ "product": "bxt", "correct_only": true, "sharpen_stars": 0.5, "ml_version": null });
-        let args = bxt_args(&p, true);
-        assert_eq!(args, vec!["--correct-only".to_string()]);
+    fn the_options_are_the_ones_of_the_siril_scripts() {
+        let (values, mode) = schema_values("bxt", &json!({ "product": "bxt" }));
+        assert_eq!(build_command_args(&values, &builtin_schema("bxt"), mode), vec!["--overlap", "0.20", "--ss", "0.50", "--ash", "0.00", "--ansp", "--sn", "0.50"], "bxt_default");
+        let (values, mode) = schema_values("bxt", &json!({ "product": "bxt", "overlap": 0.25, "sharpen_stars": 0.45, "adjust_star_halos": -0.2, "auto_nsr": false, "nonstellar_psf": 2.5, "sharpen_nonstellar": 0.3 }));
+        assert_eq!(build_command_args(&values, &builtin_schema("bxt"), mode), vec!["--overlap", "0.25", "--ss", "0.45", "--ash", "-0.20", "--nsd", "2.5", "--ansp=false", "--sn", "0.30"], "bxt_manual_psf");
+        let (values, mode) = schema_values("bxt", &json!({ "product": "bxt", "correct_only": true, "adjust_star_halos": 0.1, "auto_nsr": false, "nonstellar_psf": 3.0 }));
+        assert_eq!(build_command_args(&values, &builtin_schema("bxt"), mode), vec!["--correct-only", "--overlap", "0.20"], "bxt_correct_only");
+        let (values, mode) = schema_values("sxt", &json!({ "product": "sxt" }));
+        assert_eq!(build_command_args(&values, &builtin_schema("sxt"), mode), vec!["--overlap", "0.20", "--difference=false"], "sxt_default");
+        let (values, mode) = schema_values("nxt", &json!({ "mode": "simple", "denoise": 0.7, "iterations": 2.0 }));
+        assert_eq!(build_command_args(&values, &builtin_schema("nxt"), mode), vec!["--overlap", "0.20", "--dn", "0.70", "--it", "2"], "nxt_simple");
+        let (values, mode) = schema_values("nxt", &json!({ "mode": "ic", "denoise_intensity": 0.7, "denoise_color": 0.3, "iterations": 2.0 }));
+        assert_eq!(build_command_args(&values, &builtin_schema("nxt"), mode), vec!["--overlap", "0.20", "--di", "0.70", "--dc", "0.30", "--it", "2"], "nxt_ic");
+        let (values, mode) = schema_values("nxt", &json!({ "mode": "freq", "high_freq": 0.1, "low_freq": 0.2, "frequency_scale": 12.0, "iterations": 3.0 }));
+        assert_eq!(build_command_args(&values, &builtin_schema("nxt"), mode), vec!["--overlap", "0.20", "--dhf", "0.10", "--dlf", "0.20", "--fs", "12.0", "--it", "3"], "nxt_freq");
+        let (values, mode) = schema_values("nxt", &json!({ "mode": "icfreq", "intensity_high_freq": 0.3, "intensity_low_freq": 0.4, "color_high_freq": 0.5, "color_low_freq": 0.6, "frequency_scale": 8.0 }));
+        assert_eq!(build_command_args(&values, &builtin_schema("nxt"), mode), vec!["--overlap", "0.20", "--dihf", "0.30", "--dilf", "0.40", "--dchf", "0.50", "--dclf", "0.60", "--fs", "8.0", "--it", "2"], "nxt_icfreq");
+    }
+
+    /// The conditions of the schema read as Siril's `eval_condition` reads them.
+    #[test]
+    fn conditions_read_as_in_the_siril_scripts() {
+        let state: std::collections::HashMap<String, bool> = [("a".to_string(), true), ("b".to_string(), false)].into_iter().collect();
+        assert_eq!(eval_condition("a", &state), true, "a");
+        assert_eq!(eval_condition("!a", &state), false, "!a");
+        assert_eq!(eval_condition("a && b", &state), false, "a && b");
+        assert_eq!(eval_condition("a || b", &state), true, "a || b");
+        assert_eq!(eval_condition("!(a && b)", &state), true, "!(a && b)");
+        assert_eq!(eval_condition("(a", &state), true, "(a");
+        assert_eq!(eval_condition("c", &state), false, "c");
+        assert_eq!(eval_condition("", &state), true, "");
+        assert_eq!(eval_condition("a && !b || b", &state), true, "a && !b || b");
     }
 
     #[test]
-    fn bxt_sliders_and_psf_flags_match_the_reference() {
-        let p = json!({ "product": "bxt", "sharpen_stars": 0.45, "adjust_star_halos": -0.2, "auto_nsr": false, "nonstellar_psf": 2.5, "sharpen_nonstellar": 0.3, "ml_version": "5", "correct_only": false, "lp": false });
-        let args = bxt_args(&p, true);
-        assert_eq!(
-            args,
-            vec![
-                "--sharpen-stars",
-                "0.45",
-                "--adjust-star-halos",
-                "-0.20",
-                "--no-auto-nonstellar-psf",
-                "--nonstellar-diameter",
-                "2.5",
-                "--sharpen-nonstellar",
-                "0.30",
-                "--ml-version",
-                "5"
-            ]
-            .into_iter()
-            .map(String::from)
-            .collect::<Vec<_>>()
-        );
-        // The older CLI keeps the radius flags.
-        let args = bxt_args(&p, false);
-        assert!(args.windows(2).any(|w| w[0] == "--no-auto-nonstellar-radius"));
-        assert!(args.windows(2).any(|w| w[0] == "--nonstellar-radius"));
-    }
-
-    #[test]
-    fn bxt_lp_mode_pins_stars_and_forces_manual_psf() {
-        let p =
-            json!({ "product": "bxt", "lp": true, "sharpen_stars": 0.4, "auto_nsr": true, "nonstellar_psf": 0.0, "correct_only": false });
-        let args = bxt_args(&p, true);
-        assert!(!args.iter().any(|a| a == "--sharpen-stars"));
-        assert!(args.windows(2).any(|w| w[0] == "--nonstellar-diameter" && w[1] == "2.0"));
-        assert_eq!(args.last().unwrap(), "--lp");
-    }
-
-    #[test]
-    fn sxt_overlap_only_when_non_default() {
-        assert!(sxt_args(&json!({"overlap": 0.2})).is_empty());
-        assert_eq!(sxt_args(&json!({"overlap": 0.35})), vec!["--overlap".to_string(), "0.35".to_string()]);
-    }
-
-    #[test]
-    fn nxt_freq_mode_reaches_all_six_bands() {
-        let p = json!({ "mode": "freq", "high_freq": 0.1, "low_freq": 0.2, "intensity_high_freq": 0.3, "intensity_low_freq": 0.4, "color_high_freq": 0.5, "color_low_freq": 0.6, "frequency_scale": 12.0, "iterations": 3.0 });
-        let args = nxt_args(&p);
-        for flag in [
-            "--denoise-high-freq",
-            "--denoise-low-freq",
-            "--denoise-intensity-high-freq",
-            "--denoise-intensity-low-freq",
-            "--denoise-color-high-freq",
-            "--denoise-color-low-freq",
-            "--frequency-scale",
-            "--iterations",
-        ] {
-            assert!(args.iter().any(|a| a == flag), "missing {flag}");
-        }
-    }
-
-    #[test]
-    fn nxt_simple_and_ic_modes() {
-        let args = nxt_args(&json!({ "mode": "simple", "denoise": 0.7, "iterations": 2.0 }));
-        assert_eq!(args, vec!["--denoise".to_string(), "0.70".to_string()]);
-        let args =
-            nxt_args(&json!({ "mode": "ic", "denoise_intensity": 0.7, "denoise_color": 0.3, "iterations": 2.0, "frequency_scale": 5.0 }));
-        assert_eq!(args, vec!["--denoise-intensity".to_string(), "0.70".to_string(), "--denoise-color".to_string(), "0.30".to_string()]);
+    fn ml_versions_are_written_as_rc_astro_reads_them() {
+        assert_eq!(format_ml_version(Some("3")), "3");
+        assert_eq!(format_ml_version(Some("3.0")), "3");
+        assert_eq!(format_ml_version(Some("3.1")), "3.1");
+        assert_eq!(format_ml_version(None), "0");
+        assert_eq!(format_ml_version(Some("latest")), "0");
     }
 
     #[test]

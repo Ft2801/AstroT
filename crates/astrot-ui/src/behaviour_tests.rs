@@ -267,3 +267,335 @@ fn every_process_of_the_javascript_console_runs_with_its_defaults() {
     }
     assert!(failures.is_empty(), "{} processes:\n{}", failures.len(), failures.join("\n"));
 }
+
+/// The widgets of an open scripted dialog, depth first: (kind, id, text).
+fn dialog_widgets(app: &AstroTApp) -> Vec<(String, i64, String)> {
+    fn walk(w: &serde_json::Value, out: &mut Vec<(String, i64, String)>) {
+        let k = w.get("k").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+        let id = w.get("wid").and_then(serde_json::Value::as_i64).unwrap_or(0);
+        let t = w.get("text").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+        out.push((k, id, t));
+        for c in w.get("children").and_then(|c| c.as_array()).into_iter().flatten() {
+            walk(c, out);
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(r) = app.js_dialog.as_ref().and_then(|d| d.root.as_ref()) {
+        walk(r, &mut out);
+    }
+    out
+}
+
+fn press(h: &mut Headless, app: &mut AstroTApp, event: (i64, &str, f64)) {
+    if let Some(d) = app.js_dialog.as_mut() {
+        d.events.push((event.0, event.1.to_string(), event.2));
+    }
+    // The handlers run on the worker: frames until it took the events and the window got the
+    // tree back (the preview of a release computes 65536-entry tables in JavaScript).
+    let t0 = std::time::Instant::now();
+    while t0.elapsed().as_secs() < 30 {
+        h.frame(app);
+        let pending = app.js_dialog.as_ref().is_some_and(|d| !d.events.is_empty());
+        if !pending && t0.elapsed().as_millis() > 300 {
+            break;
+        }
+    }
+    frames(h, app, 0.5);
+}
+
+#[test]
+fn the_tstar_histogram_script_runs_as_in_tstar() {
+    // TStar's own JS-Scripts/MTF_HistogramTool.js: live histogram and clipping labels, the
+    // preview tables of setPreviewLUT, the slider release, and OK applying the stretch.
+    let mut app = app();
+    let mut h = Headless::new(1200.0, 900.0, 1.0);
+    let doc = ramp_doc(&mut app);
+    frames(&mut h, &mut app, 0.2);
+    let before = pixels(&app, doc).0;
+    app.js_rt.start(include_str!("../../../JS-Scripts/MTF_HistogramTool.js").to_string());
+    let t0 = std::time::Instant::now();
+    while t0.elapsed().as_secs() < 60 {
+        h.frame(&mut app);
+        if app.js_dialog.as_ref().is_some_and(|d| d.root.is_some()) || !app.js_rt.is_running() {
+            break;
+        }
+    }
+    eprintln!("dialog open after {:.1} s", t0.elapsed().as_secs_f64());
+    frames(&mut h, &mut app, 0.3);
+    let widgets = dialog_widgets(&app);
+    assert!(!widgets.is_empty(), "the dialog is open: {:?}", app.js_rt.output.lock().map(|o| o.clone()).unwrap_or_default());
+    assert!(app.session.doc(doc).unwrap().preview_tables.is_some(), "the preview tables of setPreviewLUT are on the view");
+    let sliders: Vec<i64> = widgets.iter().filter(|w| w.0 == "slider").map(|w| w.1).collect();
+    let spins: Vec<i64> = widgets.iter().filter(|w| w.0 == "spinbox").map(|w| w.1).collect();
+    assert_eq!((sliders.len(), spins.len()), (3, 3), "{widgets:?}");
+    let low_label = |app: &AstroTApp| dialog_widgets(app).into_iter().find(|w| w.2.starts_with("Low:")).map(|w| w.2).unwrap_or_default();
+    let low_before = low_label(&app);
+    let rev_before = app.session.doc(doc).unwrap().revision;
+    // Shadows to 0.05: the handler moves the spin box and clips the dark end.
+    press(&mut h, &mut app, (sliders[0], "valueChanged", 500.0));
+    let spin = app.js_dialog.as_ref().and_then(|d| d.values.get(&spins[0]).copied()).unwrap_or(-1.0);
+    assert!((spin - 0.05).abs() < 1e-9, "the spin box follows the slider: {spin}");
+    assert_ne!(low_label(&app), low_before, "the clipping label is live");
+    // Release: the preview is drawn again with the new tables.
+    press(&mut h, &mut app, (sliders[0], "sliderReleased", 500.0));
+    assert!(app.session.doc(doc).unwrap().revision > rev_before, "the preview follows the release");
+    assert_eq!(pixels(&app, doc).0, before, "nothing reaches the pixels before Apply");
+    // OK: the stretch is applied and the dialog closes.
+    let ok = widgets.iter().find(|w| w.0 == "button" && w.2 == "OK").map(|w| w.1).unwrap();
+    press(&mut h, &mut app, (ok, "clicked", 1.0));
+    let t1 = std::time::Instant::now();
+    while t1.elapsed().as_secs() < 60 && app.js_rt.is_running() {
+        h.frame(&mut app);
+    }
+    assert!(app.js_dialog.is_none(), "OK closes the dialog");
+    assert_ne!(pixels(&app, doc).0, before, "OK applies the stretch");
+    assert!(app.session.doc(doc).unwrap().preview_tables.is_none(), "the preview tables are gone");
+}
+
+/// The output of one example script of the Scripts combo, run to its end on `app`.
+fn run_example(h: &mut Headless, app: &mut AstroTApp, name: &str) -> Vec<String> {
+    let src = crate::jsconsole_data::EXAMPLE_SCRIPTS.iter().find(|(n, _)| *n == name).map(|(_, t)| *t).unwrap();
+    app.js_rt.start(src.to_string());
+    let t0 = std::time::Instant::now();
+    while t0.elapsed().as_secs() < 120 && app.js_rt.is_running() {
+        h.frame(app);
+    }
+    h.frame(app);
+    let out: Vec<String> = app.js_rt.output.lock().map(|o| o.iter().map(|(_, t)| t.clone()).collect()).unwrap_or_default();
+    assert!(!out.iter().any(|l| l.contains("Error")), "{name}: {out:#?}");
+    out
+}
+
+#[test]
+fn every_example_script_runs_and_does_what_it_says() {
+    let mut h = Headless::new(1200.0, 800.0, 1.0);
+    let fresh = app;
+    let names: Vec<&str> = crate::jsconsole_data::EXAMPLE_SCRIPTS.iter().map(|(n, _)| *n).collect();
+    assert_eq!(names.len(), 8, "{names:?}");
+
+    // Workflows on a colour image: each step lands in the pixels.
+    for name in ["Auto_Stretch_Workflow.js", "Background_And_Color.js"] {
+        let mut app = fresh();
+        let doc = ramp_doc(&mut app);
+        let before = pixels(&app, doc).0;
+        let out = run_example(&mut h, &mut app, name);
+        assert_ne!(pixels(&app, doc).0, before, "{name} changes the image: {out:#?}");
+        assert!(out.iter().any(|l| l.starts_with("Median")), "{name}: {out:#?}");
+    }
+
+    // Read-only report: statistics of every channel, the image untouched.
+    let mut app = fresh();
+    let doc = ramp_doc(&mut app);
+    let before = pixels(&app, doc);
+    let out = run_example(&mut h, &mut app, "Image_Report.js");
+    assert_eq!(pixels(&app, doc), before, "the report changes nothing");
+    assert_eq!(out.iter().filter(|l| l.contains(": min ")).count(), 3, "{out:#?}");
+    assert_eq!(out.iter().filter(|l| l.trim_start().starts_with("Peak ")).count(), 3, "{out:#?}");
+
+    // Tools explorer: tools listed with their parameters, menu entries counted.
+    let out = run_example(&mut h, &mut app, "Tools_Explorer.js");
+    assert!(out.iter().any(|l| l.contains("tools listed")) && out.iter().any(|l| l.contains("menu entries")), "{out:#?}");
+
+    // A standalone copy processed and saved beside the file; the window keeps its pixels.
+    let dir = std::env::temp_dir().join(format!("astrot_examples_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = fresh();
+    let data: Vec<f32> = (0..64 * 48 * 3).map(|i| ((i * 37) % 1000) as f32 / 4000.0).collect();
+    let doc = app.session.add_image("copy.fit", astrot_core::Image::from_planar(64, 48, 3, data).unwrap(), Some(dir.join("copy.fit")));
+    app.show_doc(doc);
+    let before = pixels(&app, doc);
+    let out = run_example(&mut h, &mut app, "Process_Copy_And_Save.js");
+    assert_eq!(pixels(&app, doc), before, "the window is not touched: {out:#?}");
+    let saved = dir.join("copy_web.tif");
+    assert!(saved.is_file(), "{out:#?}");
+    let back = astrot_io::load(&saved).unwrap();
+    assert_eq!((back.width(), back.height(), back.channels()), (64, 48, 3));
+    assert!(app.session.docs.iter().any(|d| d.title.contains("copy_web")), "the result opens in a window");
+    std::fs::remove_dir_all(&dir).ok();
+
+    // Narrowband: three mono windows found by title, combined into a new colour window.
+    let mut app = fresh();
+    for (i, t) in ["Ha.fit", "OIII.fit", "SII.fit"].iter().enumerate() {
+        let data: Vec<f32> = (0..64 * 48).map(|k| ((k * (i + 3)) % 500) as f32 / 1000.0).collect();
+        let d = app.session.add_image(*t, astrot_core::Image::from_planar(64, 48, 1, data).unwrap(), None);
+        app.show_doc(d);
+    }
+    let n = app.session.docs.len();
+    let out = run_example(&mut h, &mut app, "Narrowband_Combine.js");
+    assert!(out.iter().any(|l| l.starts_with("Combining SHO")), "{out:#?}");
+    assert_eq!(app.session.docs.len(), n + 1, "one new window: {out:#?}");
+    assert_eq!(app.session.docs.last().unwrap().image.channels(), 3);
+
+    // Interactive arcsinh: the slider previews on the display only, Apply stretches.
+    let mut app = fresh();
+    let doc = ramp_doc(&mut app);
+    let before = pixels(&app, doc).0;
+    let src = crate::jsconsole_data::EXAMPLE_SCRIPTS.iter().find(|(n, _)| *n == "Interactive_Arcsinh_Preview.js").unwrap().1;
+    app.js_rt.start(src.to_string());
+    let t0 = std::time::Instant::now();
+    while t0.elapsed().as_secs() < 60 && !app.js_dialog.as_ref().is_some_and(|d| d.root.is_some()) && app.js_rt.is_running() {
+        h.frame(&mut app);
+    }
+    frames(&mut h, &mut app, 0.3);
+    let widgets = dialog_widgets(&app);
+    let slider = widgets.iter().find(|w| w.0 == "slider").map(|w| w.1).expect("the dialog is open");
+    press(&mut h, &mut app, (slider, "valueChanged", 200.0));
+    assert!(app.session.doc(doc).unwrap().preview_tables.is_some(), "the slider previews");
+    assert_eq!(pixels(&app, doc).0, before, "the preview leaves the data alone");
+    let apply = widgets.iter().find(|w| w.0 == "button" && w.2 == "Apply").map(|w| w.1).unwrap();
+    press(&mut h, &mut app, (apply, "clicked", 1.0));
+    let t1 = std::time::Instant::now();
+    while t1.elapsed().as_secs() < 60 && app.js_rt.is_running() {
+        h.frame(&mut app);
+    }
+    assert_ne!(pixels(&app, doc).0, before, "Apply stretches");
+    assert!(app.session.doc(doc).unwrap().preview_tables.is_none(), "the preview is cleared");
+}
+
+#[test]
+fn a_script_invokes_any_menu_entry() {
+    let mut app = app();
+    let mut h = Headless::new(1200.0, 800.0, 1.0);
+    ramp_doc(&mut app);
+    let n = app.state.windows.len();
+    let out = run_js(
+        &mut h,
+        &mut app,
+        "Console.log(App.menus().length > 100); Console.log(App.menu('Process/Stretch Tools/Auto Stretch'));          try { App.menu('No/Such/Entry'); } catch (e) { Console.log('refused'); }",
+    );
+    assert_eq!(out[..3], ["true", "Process/Stretch Tools/Auto Stretch", "refused"], "{out:?}");
+    assert_eq!(app.state.windows.len(), n + 1, "the tool window opened");
+}
+
+#[test]
+fn every_widget_has_tstars_set_methods() {
+    let mut app = app();
+    let mut h = Headless::new(800.0, 600.0, 1.0);
+    let out = run_js(
+        &mut h,
+        &mut app,
+        "var l = new Label('a'); l.setText('b'); l.setAlignment(4); l.setToolTip('t'); l.setEnabled(false);\n\
+         var s = new Slider(); s.setMin(1); s.setMax(9); s.setValue(5); s.setOnSliderReleased(function(){});\n\
+         var p = new SpinBox(); p.setPrecision(3); p.setSuffix(' px'); var c = new CheckBox('x'); c.setChecked(true);\n\
+         var b = new PushButton('go'); b.setCheckable(true); var d = new Dialog(); d.setDialogWidth(500); d.setWindowTitle('T');\n\
+         var h2 = new ScriptHistogram(); h2.setMinHeightHint(90); h2.setShowCurve(false); var z = new HorizontalSizer(); z.setSpacing(3);\n\
+         Console.log([l.text, l.alignment, l.toolTip, l.enabled, s.min, s.max, s.value, typeof s.onSliderReleased, p.precision, p.suffix, c.checked, b.checkable, d.width, d.windowTitle, h2.minHeight, h2.showCurve, z.spacing].join('|'));",
+    );
+    assert!(out.iter().any(|l| l == "b|4|t|false|1|9|5|function|3| px|true|true|500|T|90|false|3"), "{out:?}");
+}
+
+#[test]
+fn every_tool_of_the_engine_runs_from_javascript_with_its_parameters() {
+    let mut app = app();
+    let mut h = Headless::new(1200.0, 800.0, 1.0);
+    let doc = ramp_doc(&mut app);
+    // A grey image to recombine as luminance: a parameter that takes an image.
+    let lum = astrot_core::Image::from_planar(64, 48, 1, vec![0.3; 64 * 48]).unwrap();
+    let lum_doc = app.session.add_image("lum.fit", lum, None);
+    frames(&mut h, &mut app, 0.2);
+    app.state.active = app.state.image_window_of(doc);
+    let before = pixels(&app, doc).0;
+    let src = format!(
+        "var n = Tools.list(); Console.log('tools ' + n.length + ' ' + (n.indexOf('planet_wavelets') >= 0));\n\
+         var hf = Tools.params('planet_wavelets').filter(function (p) {{ return p.key === 'hf'; }})[0];\n\
+         Console.log('hf ' + hf.type + ' ' + hf.min + ' ' + hf.max + ' ' + hf.default);\n\
+         var t = new Tool('planet_wavelets'); t.hf = 20; t.noise = 0; var main = App.windows().filter(function (v) {{ return v.id === {doc}; }})[0];\n\
+         t.executeOn(main); Console.log('wavelets done');\n\
+         Tools.run('asinh', {{ beta: 30 }}, main); Console.log('asinh done');\n\
+         var rl = Tools.create('recombine_luminance'); rl.file = App.windows().filter(function (v) {{ return v.id === {lum_doc}; }})[0]; rl.executeOn(main); Console.log('luminance done');\n\
+         try {{ new Tool('no_such_tool'); }} catch (e) {{ Console.log('unknown refused'); }}"
+    );
+    let out = run_js(&mut h, &mut app, &src);
+    let count: usize = out.iter().find_map(|l| l.strip_prefix("tools ")?.split(' ').next()?.parse().ok()).unwrap_or(0);
+    assert!(count > 400, "{out:?}");
+    assert!(out.iter().any(|l| l.starts_with("hf number 0 200 10")), "{out:?}");
+    for done in ["wavelets done", "asinh done", "luminance done", "unknown refused"] {
+        assert!(out.iter().any(|l| l == done), "{done}: {out:?}");
+    }
+    assert_ne!(pixels(&app, doc).0, before);
+    assert_eq!(app.session.doc(doc).unwrap().undo.len(), 3, "each tool is one step of the history");
+}
+
+/// Every text of the Script section: the quick start, the entries, the notes, the headings, and
+/// the summaries, labels and tool tips of the tools.
+fn script_section_texts() -> Vec<(String, &'static str)> {
+    let mut out: Vec<(String, &'static str)> = Vec::new();
+    for s in crate::jsconsole_data::QUICK_START {
+        out.push(("quick".into(), s));
+    }
+    for e in crate::jsconsole_data::API_ENTRIES {
+        out.push((format!("entry {}", e.name), e.desc));
+        for (n, d) in e.methods.iter().chain(e.props.iter()) {
+            out.push((format!("{} {}", e.name, n), d));
+        }
+    }
+    for (k, n) in crate::jsconsole_data::PROPERTY_NOTES {
+        out.push((format!("note {k}"), n));
+    }
+    for h in [
+        "AstroT Scripting API Reference",
+        "Search:",
+        "Quick start",
+        "Global objects",
+        "Processes (TStar scripting API)",
+        "Properties",
+        "Methods",
+        "Property",
+        "Type",
+        "Default",
+        "Description",
+        "Runs the tool:",
+        "Tools: every tool with every parameter",
+        "Use them with new Tool(name) or Tools.run(name, values, view); the keys are those below.",
+        "Command:",
+        "No parameters.",
+        "Key",
+        "Range or options",
+        "Example (double-click to insert)",
+        "Double-click an example to insert it into the editor.",
+        "number",
+        "integer",
+        "boolean",
+        "image",
+        "list",
+        "text",
+        "choice",
+        "file",
+    ] {
+        out.push(("heading".into(), h));
+    }
+    let e = astrot_engine::Engine::new();
+    for c in e.commands() {
+        out.push((format!("tool {}", c.name), c.summary));
+        for p in c.params {
+            out.push((format!("tool {} label", c.name), p.label.trim().trim_end_matches(':')));
+            out.push((format!("tool {} tip", c.name), p.tooltip));
+        }
+    }
+    out.retain(|(_, s)| !s.trim().is_empty());
+    out
+}
+
+#[test]
+#[ignore = "report"]
+fn report_untranslated_script_texts() {
+    let texts = script_section_texts();
+    let mut missing: Vec<String> = Vec::new();
+    for (k, s) in &texts {
+        if crate::l10n::tr(crate::l10n::Lang::It, s) == *s {
+            missing.push(format!("{k}\t{s}"));
+        }
+    }
+    missing.sort();
+    missing.dedup();
+    let groups = ["quick", "entry", "note", "heading", "tool"];
+    for g in groups {
+        println!(
+            "{g}: {}",
+            missing.iter().filter(|m| m.starts_with(g) || (g == "entry" && !groups.iter().any(|x| m.starts_with(x)))).count()
+        );
+    }
+    let unique: std::collections::BTreeSet<&str> = missing.iter().map(|m| m.split('\t').nth(1).unwrap_or("")).collect();
+    println!("unique texts without Italian: {} of {}", unique.len(), texts.len());
+    std::fs::write(std::env::temp_dir().join("astrot_script_untranslated.txt"), unique.into_iter().collect::<Vec<_>>().join("\n")).ok();
+}

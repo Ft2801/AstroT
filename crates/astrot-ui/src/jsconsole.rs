@@ -129,6 +129,15 @@ pub enum HostCall {
     SetPreviewLut { id: i64, luts: [[u8; 256]; 3] },
     /// `view.clearPreviewLUT()`.
     ClearPreviewLut { id: i64 },
+    /// TStar `view.setPreviewLUT([r, g, b])`: float tables over the data levels.
+    SetPreviewTables { id: i64, luts: Vec<Vec<f32>> },
+    /// `App.menu(path)`: invoke one entry of the menus (`"Process/Stretch Tools/Curves
+    /// Transformation"`, or its label alone) as a click does: a tool window opens, a command
+    /// runs on the active image.
+    Menu { path: String },
+    /// `tool.executeOn(view)`: a command with the values of its window (`json`, an object keyed
+    /// like the rows of the window), run the way the Apply button of the window runs it.
+    ExecValues { id: i64, cmd: String, json: String },
     /// `Dialog.execute()`: hand the serialised widget tree to the UI and start
     /// the run (the worker then polls with [`HostCall::DialogPoll`]).
     DialogRun { json: String },
@@ -137,6 +146,9 @@ pub enum HostCall {
     DialogPoll {},
     /// `Dialog.ok()` / `Dialog.cancel()` from inside a JS event handler.
     DialogClose { result: i32 },
+    /// The widget tree again after the handlers of a batch of events ran: the labels, values,
+    /// items and histograms they changed reach the open window (TStar's widgets are live).
+    DialogUpdate { json: String },
 }
 
 /// What the UI sends back for one [`HostCall`].
@@ -308,6 +320,12 @@ impl ScriptRuntime {
         self.state = ScriptState::Running;
         let spawned = std::thread::Builder::new().name("astro-script-console".into()).spawn(move || {
             let push: LogFn = Arc::new(move |k: LineKind, t: String| {
+                let level = match k {
+                    LineKind::Err => astrot_core::logger::Level::Error,
+                    LineKind::Warn => astrot_core::logger::Level::Warning,
+                    _ => astrot_core::logger::Level::Info,
+                };
+                astrot_core::logger::log(level, "Script", &t);
                 out.lock().unwrap_or_else(|e| e.into_inner()).push((k, t));
             });
             eval_script(&src, host, cancel, push)
@@ -351,6 +369,54 @@ impl Drop for ScriptRuntime {
     }
 }
 
+/// TStar's widgets (`JSUI.h`) offer every property also as a `set...` method (`label.setText(t)`,
+/// `slider.setOnValueChanged(f)`, `dialog.setDialogWidth(w)`): the constructors and the factory
+/// are wrapped so each widget carries those methods, which write the property the window reads.
+const WIDGET_SETTERS: &str = r#"
+(function () {
+  var common = ['enabled', 'visible', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight', 'toolTip'];
+  var own = {
+    Dialog: ['windowTitle'],
+    VerticalSizer: ['spacing', 'margin'],
+    HorizontalSizer: ['spacing', 'margin'],
+    Label: ['text', 'wordWrap', 'alignment'],
+    PushButton: ['text', 'checkable', 'checked', 'onClick'],
+    Slider: ['min', 'max', 'value', 'step', 'onValueChanged', 'onSliderPressed', 'onSliderReleased'],
+    SpinBox: ['min', 'max', 'value', 'step', 'precision', 'suffix', 'onValueChanged'],
+    CheckBox: ['text', 'checked', 'onToggled'],
+    ComboBox: ['selectedIndex', 'onIndexChanged'],
+    ScriptHistogram: ['logScale', 'showGrid', 'showCurve']
+  };
+  // Methods whose name is not set + the property.
+  var renamed = {
+    Dialog: { setDialogWidth: 'width', setDialogHeight: 'height' },
+    ScriptHistogram: { setMinHeightHint: 'minHeight' }
+  };
+  function cap(n) { return n.charAt(0).toUpperCase() + n.slice(1); }
+  function setter(prop) { return function (v) { this[prop] = v; }; }
+  function equip(cls, o) {
+    var names = common.concat(own[cls] || []);
+    for (var i = 0; i < names.length; i++) {
+      var m = 'set' + cap(names[i]);
+      if (typeof o[m] !== 'function') { o[m] = setter(names[i]); }
+    }
+    var r = renamed[cls] || {};
+    for (var k in r) { if (typeof o[k] !== 'function') { o[k] = setter(r[k]); } }
+    return o;
+  }
+  Object.keys(own).forEach(function (cls) {
+    var C = globalThis[cls];
+    if (typeof C !== 'function') { return; }
+    var W = function () { return equip(cls, Reflect.construct(C, Array.prototype.slice.call(arguments))); };
+    globalThis[cls] = W;
+    var f = __factory['create' + cls];
+    if (typeof f === 'function') {
+      __factory['create' + cls] = function () { return equip(cls, f.apply(__factory, arguments)); };
+    }
+  });
+})();
+"#;
+
 /// Evaluate a script synchronously on the calling (worker) thread; all of the
 /// JS-visible API is registered immediately before `eval`.
 fn eval_script(code: &str, host: JsHost, cancel: Arc<AtomicBool>, push: LogFn) -> ScriptState {
@@ -363,6 +429,14 @@ fn eval_script(code: &str, host: JsHost, cancel: Arc<AtomicBool>, push: LogFn) -
     }
     // Lowercase alias, mirroring the `console.*` helpers QJSEngine scripts use.
     let _ = ctx.eval(Source::from_bytes(b"var console = Console;"));
+    if let Err(e) = ctx.eval(Source::from_bytes(TOOLS_PRELUDE.as_bytes())) {
+        push(LineKind::Err, format!("Error: engine setup failed: {e}"));
+        return ScriptState::Failed;
+    }
+    if let Err(e) = ctx.eval(Source::from_bytes(WIDGET_SETTERS.as_bytes())) {
+        push(LineKind::Err, format!("Error: engine setup failed: {e}"));
+        return ScriptState::Failed;
+    }
     SCRIPT_HOST.with(|s| *s.borrow_mut() = Some(ScriptHostShared { host, log: push.clone(), cancel: cancel.clone() }));
     let result = ctx.eval(Source::from_bytes(code.as_bytes()));
     SCRIPT_HOST.with(|s| *s.borrow_mut() = None);
@@ -538,8 +612,40 @@ fn js_lut_array(v: Option<&JsValue>, cx: &mut Context) -> JsResult<[u8; 256]> {
     Ok(out)
 }
 
+/// The numbers of one JS array.
+fn js_f32_array(o: &JsObject, cx: &mut Context) -> JsResult<Vec<f32>> {
+    let n = o.get(js_string!("length"), cx).ok().and_then(|v| js_number(&v)).unwrap_or(0.0) as usize;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let v = o.get(u32::try_from(i).unwrap_or(u32::MAX), cx)?;
+        out.push(js_number(&v).unwrap_or(0.0) as f32);
+    }
+    Ok(out)
+}
+
+/// `view.setPreviewLUT(luts)`: TStar's form, one argument holding a table per channel
+/// (`[lutR, lutG, lutB]`, values in [0, 1], 65536 entries over the data levels), in place of the
+/// display stretch; or three 256-entry tables applied after the stretch (the earlier form).
 fn view_set_preview_lut(this: &JsValue, a: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let id = receiver_view_id(this, cx)?;
+    let nested = a.first().and_then(|v| v.as_object()).and_then(|o| o.get(0u32, cx).ok()).is_some_and(|f| f.as_object().is_some());
+    if nested {
+        let outer = a.first().and_then(|v| v.as_object()).ok_or_else(|| native_err("setPreviewLUT: expected an array of tables"))?;
+        let n = outer.get(js_string!("length"), cx).ok().and_then(|v| js_number(&v)).unwrap_or(0.0) as usize;
+        let mut luts = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = outer.get(u32::try_from(i).unwrap_or(u32::MAX), cx)?;
+            let t = t.as_object().ok_or_else(|| native_err("setPreviewLUT: every table must be an array"))?;
+            luts.push(js_f32_array(&t, cx)?);
+        }
+        if luts.is_empty() || luts.iter().any(Vec::is_empty) {
+            return Err(native_err("setPreviewLUT: empty table"));
+        }
+        return match with_host(|h| h.host.call(HostCall::SetPreviewTables { id, luts }))? {
+            HostReply::Error(e) => Err(native_err(&e)),
+            _ => js_undefined(),
+        };
+    }
     let luts = [js_lut_array(a.first(), cx)?, js_lut_array(a.get(1), cx)?, js_lut_array(a.get(2), cx)?];
     match with_host(|h| h.host.call(HostCall::SetPreviewLut { id, luts }))? {
         HostReply::Error(e) => Err(native_err(&e)),
@@ -587,6 +693,24 @@ fn detached_insert(image: astrot_core::Image, path: Option<String>, valid: bool)
         m.borrow_mut().insert(id, DetachedImage { image, path, valid });
     });
     id
+}
+
+/// Run one engine command on a standalone image (`new Image()`), on the worker: the buffer goes
+/// into an engine of its own and comes back processed, as TStar's processes do on a `JSImage`
+/// with no window. Returns the text of the command.
+fn exec_detached(id: i64, run: impl FnOnce(&mut astrot_engine::Engine) -> astrot_core::Result<astrot_engine::Outcome>) -> JsResult<String> {
+    let image = detached_read(id, |d| (d.valid, d.image.clone()))?;
+    if !image.0 {
+        return Err(native_err("the image is empty: load() or setBuffer() it first"));
+    }
+    let mut engine = astrot_engine::Engine::new();
+    engine.image = Some(image.1);
+    let out = astrot_core::catch_panic("script", || run(&mut engine)).map_err(|e| native_err(&e.to_string()))?;
+    if let Some(img) = engine.image.take() {
+        detached_write(id, |d| d.image = img)?;
+    }
+    Ok(out.messages.join("
+"))
 }
 
 fn detached_read<R>(id: i64, f: impl FnOnce(&DetachedImage) -> R) -> JsResult<R> {
@@ -1217,12 +1341,207 @@ fn app_run(_t: &JsValue, a: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
         return Err(native_err("App.run: missing command line"));
     }
     let view_id = resolve_view_id(a.get(1), cx)?;
+    if view_id >= DETACHED_BASE {
+        let text = exec_detached(view_id, |e| e.exec_line(&line))?;
+        return Ok(JsValue::from(js_string!(text.as_str())));
+    }
     match with_host(|h| h.host.call(HostCall::Exec { id: view_id, cmd: line }))? {
         HostReply::Text(t) => Ok(JsValue::from(js_string!(t.as_str()))),
         HostReply::Error(e) => Err(native_err(&e)),
         _ => js_undefined(),
     }
 }
+
+/// One parameter of a tool as scripts see it (`Tools.params(name)`).
+fn param_meta(p: &astrot_engine::Param) -> serde_json::Value {
+    use astrot_engine::ParamKind as K;
+    use serde_json::json;
+    let label = p.label.trim().trim_end_matches(':');
+    let mut m = json!({ "key": p.key, "label": label, "tooltip": p.tooltip });
+    let o = m.as_object_mut().expect("object");
+    match p.kind {
+        K::Float { min, max, default, step, decimals } => {
+            o.insert("type".into(), json!("number"));
+            o.insert("min".into(), json!(min));
+            o.insert("max".into(), json!(max));
+            o.insert("default".into(), json!(default));
+            o.insert("step".into(), json!(step));
+            o.insert("decimals".into(), json!(decimals));
+        }
+        K::Int { min, max, default } => {
+            o.insert("type".into(), json!("integer"));
+            o.insert("min".into(), json!(min));
+            o.insert("max".into(), json!(max));
+            o.insert("default".into(), json!(default));
+        }
+        K::Bool { default } => {
+            o.insert("type".into(), json!("boolean"));
+            o.insert("default".into(), json!(default));
+        }
+        K::Choice { options, default } => {
+            o.insert("type".into(), json!("choice"));
+            o.insert("default".into(), json!(default));
+            o.insert("options".into(), json!(options.iter().map(|(v, l)| json!({ "value": v, "label": l })).collect::<Vec<_>>()));
+        }
+        K::IntChoice { options, default } => {
+            o.insert("type".into(), json!("choice"));
+            o.insert("default".into(), json!(default));
+            o.insert("options".into(), json!(options.iter().map(|(v, l)| json!({ "value": v, "label": l })).collect::<Vec<_>>()));
+        }
+        K::Text { default, multiline } => {
+            o.insert("type".into(), json!(if multiline { "text (multi-line)" } else { "text" }));
+            o.insert("default".into(), json!(default));
+        }
+        K::View { optional } => {
+            o.insert("type".into(), json!("image"));
+            o.insert("optional".into(), json!(optional));
+        }
+        K::Path { optional } => {
+            o.insert("type".into(), json!("file"));
+            o.insert("optional".into(), json!(optional));
+        }
+        K::Info { .. } => {
+            o.insert("type".into(), json!("info"));
+        }
+    }
+    m
+}
+
+/// Every tool of the engine for `Tool` / `Tools`: its summary, its usage line, the values its
+/// window opens on (the defaults of the command with every row at its own default) and its rows.
+fn tool_catalogue() -> &'static std::collections::BTreeMap<String, String> {
+    static CAT: std::sync::OnceLock<std::collections::BTreeMap<String, String>> = std::sync::OnceLock::new();
+    CAT.get_or_init(|| {
+        use astrot_engine::ParamKind as K;
+        let e = astrot_engine::Engine::new();
+        let mut out = std::collections::BTreeMap::new();
+        for spec in e.commands() {
+            let mut defaults = e.dialog_defaults(spec.name).unwrap_or_else(|| serde_json::json!({}));
+            if let serde_json::Value::Object(map) = &mut defaults {
+                for p in spec.params {
+                    let v = match p.kind {
+                        K::Float { default, .. } => serde_json::json!(crate::jsconsole_data::clean_f64(default)),
+                        K::Int { default, .. } => serde_json::json!(default),
+                        K::Bool { default } => serde_json::json!(default),
+                        K::Choice { default, .. } => serde_json::json!(default),
+                        K::IntChoice { default, .. } => serde_json::json!(default),
+                        K::Text { default, .. } => serde_json::json!(default),
+                        K::View { .. } => serde_json::Value::Null,
+                        K::Path { .. } => serde_json::json!(""),
+                        K::Info { .. } => continue,
+                    };
+                    map.insert(p.key.to_string(), v);
+                }
+            }
+            let mut meta = serde_json::json!({
+                "name": spec.name,
+                "summary": spec.summary,
+                "usage": spec.usage,
+                "needsImage": spec.needs_image,
+                "defaults": defaults,
+                "params": spec.params.iter().filter(|p| !matches!(p.kind, K::Info { .. })).map(param_meta).collect::<Vec<_>>(),
+            });
+            crate::jsconsole_data::clean_json_numbers(&mut meta);
+            out.insert(spec.name.to_string(), meta.to_string());
+            for a in spec.aliases {
+                out.entry((*a).to_string()).or_insert_with(|| meta.to_string());
+            }
+        }
+        out
+    })
+}
+
+/// `__tools_list()`: the JSON array of the tool names.
+fn tools_list(_t: &JsValue, _a: &[JsValue], _c: &mut Context) -> JsResult<JsValue> {
+    let names: Vec<&String> = tool_catalogue().keys().collect();
+    Ok(JsValue::from(js_string!(serde_json::to_string(&names).unwrap_or_default().as_str())))
+}
+
+/// `__tools_meta(name)`: the JSON of one tool, or an error naming the unknown tool.
+fn tools_meta(_t: &JsValue, a: &[JsValue], _c: &mut Context) -> JsResult<JsValue> {
+    let name = a.first().map(js_to_string).unwrap_or_default();
+    match tool_catalogue().get(name.trim()) {
+        Some(m) => Ok(JsValue::from(js_string!(m.as_str()))),
+        None => Err(native_err(&format!("Tool: unknown tool `{name}` (Tools.list() names them)"))),
+    }
+}
+
+/// `__tools_exec(name, json, viewId)`: run the tool with those values on the view (0: active).
+fn tools_exec(_t: &JsValue, a: &[JsValue], _c: &mut Context) -> JsResult<JsValue> {
+    if with_host(|h| h.cancel.load(Ordering::SeqCst))? {
+        return Err(native_err("script cancelled"));
+    }
+    let cmd = a.first().map(js_to_string).unwrap_or_default();
+    let json = a.get(1).map(js_to_string).unwrap_or_else(|| "{}".into());
+    let id = a.get(2).and_then(js_number).unwrap_or(0.0) as i64;
+    if id >= DETACHED_BASE {
+        let values: serde_json::Value = serde_json::from_str(&json).map_err(|e| native_err(&format!("{cmd}: invalid values: {e}")))?;
+        let text = exec_detached(id, |e| e.exec_json(&cmd, &values))?;
+        return Ok(JsValue::from(js_string!(text.as_str())));
+    }
+    match with_host(|h| h.host.call(HostCall::ExecValues { id, cmd, json }))? {
+        HostReply::Text(t) => Ok(JsValue::from(js_string!(t.as_str()))),
+        HostReply::Error(e) => Err(native_err(&e)),
+        _ => js_undefined(),
+    }
+}
+
+/// `Tool` and `Tools`: every tool of the engine as an object whose properties are the rows of
+/// its window (`tool.hf = 20`), `executeOn(view)` running it as the Apply button does.
+const TOOLS_PRELUDE: &str = r#"
+(function () {
+  function viewId(v) {
+    if (v === undefined || v === null) { return 0; }
+    if (typeof v === 'number') { return v; }
+    if (typeof v.__imgId === 'number') { return v.__imgId; }
+    if (typeof v.__viewId === 'number') { return v.__viewId; }
+    if (typeof v.id === 'number') { return v.id; }
+    return 0;
+  }
+  function Tool(name) {
+    var meta = JSON.parse(__tools_meta(name));
+    var self = (this instanceof Tool) ? this : Object.create(Tool.prototype);
+    Object.defineProperty(self, '__tool', { value: meta.name, enumerable: false });
+    Object.defineProperty(self, '__meta', { value: meta, enumerable: false });
+    for (var k in meta.defaults) { self[k] = meta.defaults[k]; }
+    return self;
+  }
+  Tool.prototype.name = function () { return this.__tool; };
+  Tool.prototype.info = function () { return this.__meta; };
+  Tool.prototype.parameters = function () {
+    var out = {};
+    for (var k in this) {
+      if (Object.prototype.hasOwnProperty.call(this, k) && typeof this[k] !== 'function') { out[k] = this[k]; }
+    }
+    return out;
+  };
+  Tool.prototype.executeOn = function (view) {
+    var values = this.parameters();
+    var params = this.__meta.params;
+    // A row that takes an image accepts a view, an image of a view, or its id.
+    for (var i = 0; i < params.length; i++) {
+      var p = params[i];
+      if (p.type === 'image' && values[p.key] !== null && typeof values[p.key] === 'object') {
+        values[p.key] = viewId(values[p.key]);
+      }
+    }
+    return __tools_exec(this.__tool, JSON.stringify(values), viewId(view));
+  };
+  globalThis.Tool = Tool;
+  globalThis.Tools = {
+    list: function () { return JSON.parse(__tools_list()); },
+    info: function (name) { return JSON.parse(__tools_meta(name)); },
+    params: function (name) { return JSON.parse(__tools_meta(name)).params; },
+    defaults: function (name) { return JSON.parse(__tools_meta(name)).defaults; },
+    create: function (name) { return new Tool(name); },
+    run: function (name, values, view) {
+      var t = new Tool(name);
+      if (values) { for (var k in values) { t[k] = values[k]; } }
+      return t.executeOn(view);
+    }
+  };
+})();
+"#;
 
 /// The names of every command `App.run` accepts, sorted.
 fn command_names() -> &'static [String] {
@@ -1233,6 +1552,33 @@ fn command_names() -> &'static [String] {
         v.dedup();
         v
     })
+}
+
+/// The file a composition reports (`Saving image: <path>`).
+fn composed_file(text: &str) -> Option<String> {
+    text.lines().rev().find_map(|l| l.split_once("saving image: ").or_else(|| l.split_once("Saving image: ")).map(|(_, p)| p.trim().to_string()))
+}
+
+/// `App.menu(path)`: one entry of the menus, as a click on it. Reply `Text` (the full path).
+fn app_menu(_t: &JsValue, a: &[JsValue], _cx: &mut Context) -> JsResult<JsValue> {
+    let path = a.first().map(js_to_string).unwrap_or_default();
+    if path.trim().is_empty() || path == "undefined" {
+        return Err(native_err("App.menu: missing menu path"));
+    }
+    match with_host(|h| h.host.call(HostCall::Menu { path }))? {
+        HostReply::Text(t) => Ok(JsValue::from(js_string!(t.as_str()))),
+        HostReply::Error(e) => Err(native_err(&e)),
+        _ => js_undefined(),
+    }
+}
+
+/// `App.menus()`: the full paths of every menu entry `App.menu` accepts.
+fn app_menus(_t: &JsValue, _a: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let arr = JsArray::new(cx)?;
+    for m in crate::menus::MENU.iter().filter(|m| m.action != crate::menus::Action::Missing) {
+        arr.push(JsValue::from(js_string!(m.path)), cx)?;
+    }
+    Ok(JsValue::from(arr))
 }
 
 /// `App.commands()`: the array of the command names `App.run` accepts.
@@ -1257,8 +1603,18 @@ fn register_app(ctx: &mut Context) -> SetupResult {
         .function(NativeFunction::from_fn_ptr(app_redo), js_string!("redo"), 0)
         .function(NativeFunction::from_fn_ptr(app_run), js_string!("run"), 2)
         .function(NativeFunction::from_fn_ptr(app_commands), js_string!("commands"), 0)
+        .function(NativeFunction::from_fn_ptr(app_menu), js_string!("menu"), 1)
+        .function(NativeFunction::from_fn_ptr(app_menus), js_string!("menus"), 0)
         .build();
     ctx.register_global_property(js_string!("App"), app, Attribute::all())?;
+    for (name, f) in [
+        ("__tools_list", tools_list as fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>),
+        ("__tools_meta", tools_meta),
+        ("__tools_exec", tools_exec),
+    ] {
+        let func = NativeFunction::from_fn_ptr(f).to_js_function(ctx.realm());
+        ctx.register_global_property(js_string!(name), func, Attribute::all())?;
+    }
     Ok(())
 }
 
@@ -1762,6 +2118,28 @@ fn serialize_widget(node: &JsValue, cx: &mut Context) -> JsResult<serde_json::Va
         }
         _ => json!({"k": "label", "wid": wid, "text": "[widget]"}),
     };
+    // The properties every TStar control has (`JSUIControl`): sent when the script set them.
+    let mut j = j;
+    if let Some(m) = j.as_object_mut() {
+        for key in ["enabled", "visible"] {
+            if let Some(b) = o.get(js_string!(key), cx).ok().and_then(|v| v.as_boolean()) {
+                m.insert(key.into(), json!(b));
+            }
+        }
+        for key in ["minWidth", "maxWidth", "maxHeight", "alignment"] {
+            if let Some(n) = o.get(js_string!(key), cx).ok().and_then(|v| js_number(&v)) {
+                m.insert(key.into(), json!(n));
+            }
+        }
+        if !m.contains_key("minHeight")
+            && let Some(n) = o.get(js_string!("minHeight"), cx).ok().and_then(|v| js_number(&v))
+        {
+            m.insert("minHeight".into(), json!(n));
+        }
+        if let Some(t) = o.get(js_string!("toolTip"), cx).ok().and_then(|v| v.as_string().map(|s| s.to_std_string_escaped())) {
+            m.insert("toolTip".into(), json!(t));
+        }
+    }
     Ok(j)
 }
 
@@ -1784,6 +2162,8 @@ fn dispatch_widget_event(id: i64, ty: &str, v: f64, cx: &mut Context) -> JsResul
             let _ = obj.create_data_property(js_string!("selectedIndex"), JsValue::from(v), cx);
             (Some("selectedIndex"), "onIndexChanged")
         }
+        "sliderPressed" => (None, "onSliderPressed"),
+        "sliderReleased" => (None, "onSliderReleased"),
         _ => (None, ""),
     };
     let _ = prop;
@@ -1792,7 +2172,7 @@ fn dispatch_widget_event(id: i64, ty: &str, v: f64, cx: &mut Context) -> JsResul
         if f.is_callable() {
             let recv = JsValue::from(obj.clone());
             match ty {
-                "clicked" => f.call(&recv, &[], cx)?,
+                "clicked" | "sliderPressed" | "sliderReleased" => f.call(&recv, &[], cx)?,
                 _ => f.call(&recv, &[JsValue::from(v)], cx)?,
             };
         }
@@ -1829,16 +2209,27 @@ fn dialog_execute(this: &JsValue, _a: &[JsValue], cx: &mut Context) -> JsResult<
             _ => continue,
         };
         let v: serde_json::Value = serde_json::from_str(&json).map_err(|_| native_err("dialog protocol"))?;
+        let mut handled = false;
         if let Some(events) = v.get("events").and_then(|e| e.as_array()) {
             for e in events {
                 let id = e.get("id").and_then(serde_json::Value::as_i64).unwrap_or(0);
                 let t = e.get("t").and_then(serde_json::Value::as_str).unwrap_or("");
                 let val = e.get("v").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
                 dispatch_widget_event(id, t, val, cx)?;
+                handled = true;
             }
         }
         if let Some(closed) = v.get("closed").and_then(serde_json::Value::as_i64) {
             return Ok(JsValue::from(closed as f64));
+        }
+        if handled {
+            let root = o.get(js_string!("__root"), cx).unwrap_or(JsValue::null());
+            if root.as_object().is_some() {
+                let tree = serialize_widget(&root, cx)?;
+                let title = o.get(js_string!("windowTitle"), cx).ok().map(|v| js_to_string(&v)).unwrap_or_default();
+                let json = serde_json::json!({"title": title, "root": tree}).to_string();
+                let _ = with_host(|h| h.host.call(HostCall::DialogUpdate { json }));
+            }
         }
     }
 }
@@ -1876,6 +2267,18 @@ impl JsDialogState {
         };
         seed_widget_values(st.root.as_ref(), &mut st.values);
         st
+    }
+
+    /// [`HostCall::DialogUpdate`]: the tree the handlers left; the values the script set win.
+    pub fn update(&mut self, json: &str) {
+        let v: serde_json::Value = serde_json::from_str(json).unwrap_or(serde_json::Value::Null);
+        if let Some(root) = v.get("root") {
+            self.root = Some(root.clone());
+            seed_widget_values(self.root.as_ref(), &mut self.values);
+        }
+        if let Some(t) = v.get("title").and_then(serde_json::Value::as_str).filter(|t| !t.is_empty()) {
+            self.title = t.to_string();
+        }
     }
 
     /// Poll reply: drain events + closed marker.
@@ -1930,6 +2333,43 @@ fn draw_widget_node(
     events: &mut Vec<(i64, String, f64)>,
     values: &mut std::collections::HashMap<i64, f64>,
 ) {
+    // `JSUIControl`: a hidden control takes no room, a disabled one is drawn greyed, the size
+    // limits and the tool tip apply to whatever the control draws.
+    if w.get("visible").and_then(serde_json::Value::as_bool) == Some(false) {
+        return;
+    }
+    let enabled = w.get("enabled").and_then(serde_json::Value::as_bool).unwrap_or(true);
+    let tip = w.get("toolTip").and_then(serde_json::Value::as_str).filter(|t| !t.is_empty()).map(str::to_string);
+    let num = |k: &str| w.get(k).and_then(serde_json::Value::as_f64).filter(|v| *v > 0.0).map(|v| v as f32);
+    let (min_w, max_w, max_h) = (num("minWidth"), num("maxWidth"), num("maxHeight"));
+    let r = ui
+        .add_enabled_ui(enabled, |ui| {
+            ui.scope(|ui| {
+                if let Some(x) = min_w {
+                    ui.set_min_width(x);
+                }
+                if let Some(x) = max_w {
+                    ui.set_max_width(x);
+                }
+                if let Some(x) = max_h {
+                    ui.set_max_height(x);
+                }
+                draw_widget_inner(ui, w, events, values);
+            })
+            .response
+        })
+        .inner;
+    if let Some(t) = tip {
+        r.on_hover_text(t);
+    }
+}
+
+fn draw_widget_inner(
+    ui: &mut egui::Ui,
+    w: &serde_json::Value,
+    events: &mut Vec<(i64, String, f64)>,
+    values: &mut std::collections::HashMap<i64, f64>,
+) {
     let getn = |key: &str, d: &serde_json::Value, def: f64| d.get(key).and_then(serde_json::Value::as_f64).unwrap_or(def);
     let wid = getn("wid", w, 0.0) as i64;
     let margin = getn("margin", w, 0.0) as f32;
@@ -1975,10 +2415,16 @@ fn draw_widget_node(
                 .replace("</i>", "")
                 .replace("<br>", "\n")
                 .replace("<br/>", "\n");
-            if w.get("wordWrap").and_then(serde_json::Value::as_bool).unwrap_or(false) {
-                ui.label(clean);
+            let wrap = w.get("wordWrap").and_then(serde_json::Value::as_bool).unwrap_or(false);
+            let label = if wrap { egui::Label::new(clean).wrap() } else { egui::Label::new(clean).extend() };
+            // Qt::Alignment flags: AlignRight 0x2, AlignHCenter 0x4.
+            let align = w.get("alignment").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as i64;
+            if align & 0x4 != 0 {
+                ui.vertical_centered(|ui| ui.add(label));
+            } else if align & 0x2 != 0 {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.add(label));
             } else {
-                ui.label(egui::RichText::new(clean));
+                ui.add(label);
             }
         }
         "button" => {
@@ -2001,9 +2447,16 @@ fn draw_widget_node(
                 getn("max", w, 100.0),
                 getn("step", w, 1.0).max(1.0),
             );
-            if crate::widgets::step_slider(ui, &mut v, min..=max, step, true).1 {
+            let (r, changed) = crate::widgets::step_slider(ui, &mut v, min..=max, step, true);
+            if r.drag_started() {
+                events.push((wid, "sliderPressed".into(), v));
+            }
+            if changed {
                 values.insert(wid, v);
                 events.push((wid, "valueChanged".into(), v));
+            }
+            if r.drag_stopped() {
+                events.push((wid, "sliderReleased".into(), v));
             }
         }
         "spinbox" => {
@@ -2371,19 +2824,59 @@ fn proc_execute_on(this: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResu
     }
     let obj = this.as_object().ok_or_else(|| native_err("executeOn called on non-object"))?;
     let view_id = resolve_view_id(args.first(), cx)?;
-    let line = build_command_line(&obj, cx)?;
-    match with_host(|h| h.host.call(HostCall::Exec { id: view_id, cmd: line }))? {
-        HostReply::Text(t) => Ok(JsValue::from(js_string!(t.as_str()))),
-        HostReply::Error(e) => Err(native_err(&e)),
-        _ => js_undefined(),
+    let mut line = build_command_line(&obj, cx)?;
+    if line.starts_with("rgbcomp ") {
+        // The composition is written to a temporary file that opens as a new window.
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let dir = std::env::temp_dir().join("astrot-views");
+        std::fs::create_dir_all(&dir).map_err(|e| native_err(&e.to_string()))?;
+        let out = dir.join(format!("RGB_Combination_{}.fit", N.fetch_add(1, Ordering::SeqCst)));
+        line.push_str(&format!(" \"-out={}\"", out.to_string_lossy()));
     }
+    if view_id >= DETACHED_BASE {
+        let text = exec_detached(view_id, |e| e.exec_line(&line))?;
+        return Ok(JsValue::from(js_string!(text.as_str())));
+    }
+    let mut text = match with_host(|h| h.host.call(HostCall::Exec { id: view_id, cmd: line }))? {
+        HostReply::Text(t) => t,
+        HostReply::Error(e) => return Err(native_err(&e)),
+        _ => String::new(),
+    };
+    // TStar `JSChannelCombinationProcess`: the composition opens as a new window, and a
+    // luminance image is recombined into it in HSL at full blend.
+    let tag = obj.get(js_string!("__proc"), cx)?.as_string().map(|s| s.to_std_string_escaped()).unwrap_or_default();
+    if tag == "ChannelCombination" {
+        let file = composed_file(&text).ok_or_else(|| native_err("ChannelCombination: the composition wrote no file"))?;
+        let new_id = match with_host(|h| h.host.call(HostCall::Open { path: file }))? {
+            HostReply::ViewId(id) if id > 0 => id,
+            HostReply::Error(e) => return Err(native_err(&e)),
+            _ => return Err(native_err("ChannelCombination: the composition could not be opened")),
+        };
+        let lum_v = obj.get(js_string!("lum"), cx)?;
+        let lum = js_value_to_arg(&lum_v, cx).trim().trim_matches('"').to_string();
+        if !lum.trim().is_empty() && lum != "undefined" && lum != "0" {
+            let lum = image_arg_to_file(&lum_v, &lum, cx)?;
+            let line = format!("recombine_luminance \"{}\" -colorspace=hsl -blend=1", lum.replace('"', ""));
+            match with_host(|h| h.host.call(HostCall::Exec { id: new_id, cmd: line }))? {
+                HostReply::Text(t) => {
+                    text.push('\n');
+                    text.push_str(&t);
+                }
+                HostReply::Error(e) => return Err(native_err(&e)),
+                _ => {}
+            }
+        }
+    }
+    Ok(JsValue::from(js_string!(text.as_str())))
 }
 
 /// Find the view id from a target (view object or image object) or fall back
 /// to the active view.
 fn resolve_view_id(target: Option<&JsValue>, cx: &mut Context) -> JsResult<i64> {
+    // A standalone `new Image()` answers with its own id (from `DETACHED_BASE` up): the
+    // callers run the command on that buffer instead of a window.
     let check = |o: &JsObject, cx: &mut Context| -> JsResult<Option<i64>> {
-        for key in ["__viewId", "id"] {
+        for key in ["__imgId", "__viewId", "id"] {
             let v = o.get(js_string!(key), cx)?;
             if let Some(n) = js_number(&v) {
                 return Ok(Some(n as i64));
@@ -2454,6 +2947,9 @@ fn build_command_line(obj: &JsObject, cx: &mut Context) -> JsResult<String> {
         if s.is_empty() || (p.ty == "q" && s == "0") {
             continue;
         }
+        // A second image (a window, its id or title, a standalone image) reaches the command as
+        // a file, the form the commands read.
+        let s = if is_image_prop(spec.cmd, p.ty, p.name) { image_arg_to_file(&v, &s, cx)? } else { s };
         if is_channel_prop(spec.cmd, p.name) {
             channels.push((p.name, s));
             continue;
@@ -2462,6 +2958,55 @@ fn build_command_line(obj: &JsObject, cx: &mut Context) -> JsResult<String> {
     }
     push_channel_word(spec.cmd, &channels, &mut parts, &mut positional);
     Ok(join_line(&parts, &positional))
+}
+
+/// The properties of a process that name another image: the view-typed ones (`q`) and the
+/// channels of ChannelCombination.
+fn is_image_prop(cmd: &str, ty: &str, name: &str) -> bool {
+    ty == "q" || (cmd == "rgbcomp" && matches!(name, "red" | "green" | "blue" | "lum"))
+}
+
+/// One image argument of a process as a file the engine loads: a window (its object, image, id
+/// or title, with or without the extension) or a standalone `new Image()` is written to a
+/// temporary FITS; any other text is taken as a path, as typed.
+fn image_arg_to_file(v: &JsValue, text: &str, cx: &mut Context) -> JsResult<String> {
+    let id = if v.is_object() {
+        resolve_view_id(Some(v), cx)?
+    } else if let Some(n) = js_number(v) {
+        n as i64
+    } else if let Ok(n) = text.trim().parse::<i64>() {
+        n
+    } else {
+        let views = with_host(|h| h.host.list_views()).unwrap_or_default();
+        let t = text.trim();
+        let stem = |s: &str| std::path::Path::new(s).file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+        match views.iter().find(|w| w.title == t).or_else(|| views.iter().find(|w| stem(&w.title) == t || w.title == stem(t))) {
+            Some(w) => w.id,
+            None => return Ok(text.to_string()),
+        }
+    };
+    let image = if id >= DETACHED_BASE {
+        detached_read(id, |d| d.image.clone())?
+    } else {
+        // No window behind the console (a line checked off-screen): the text as written.
+        if with_host(|h| h.host.list_views()).is_err() {
+            return Ok(text.to_string());
+        }
+        match with_host(|h| h.host.call(HostCall::Pixels { id }))? {
+            HostReply::Pixels(w, h, c, data, _) => {
+                astrot_core::Image::from_planar(w as usize, h as usize, c as usize, data).map_err(|e| native_err(&e.to_string()))?
+            }
+            HostReply::Error(e) => return Err(native_err(&e)),
+            _ => return Err(native_err(&format!("no open image with id {id}"))),
+        }
+    };
+    let dir = std::env::temp_dir().join("astrot-views");
+    std::fs::create_dir_all(&dir).map_err(|e| native_err(&e.to_string()))?;
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let path = dir.join(format!("js-{}-{id}-{}.fit", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::F32, ..Default::default() };
+    astrot_io::save(&path, &image, &opts).map_err(|e| native_err(&e.to_string()))?;
+    Ok(path.to_string_lossy().to_string())
 }
 
 fn flatten_array(o: &JsObject, out: &mut Vec<String>, cx: &mut Context) {
@@ -2535,6 +3080,8 @@ fn is_channel_prop(cmd: &str, prop: &str) -> bool {
     let lp = prop.to_ascii_lowercase();
     match cmd {
         "ghs" | "mtf" | "curves" => matches!(lp.as_str(), "red" | "green" | "blue"),
+        "stat_stretch" => true,
+        "spcc" => matches!(lp.as_str(), "rungradient" | "gradientmethod"),
         "extract_luminance" => matches!(lp.as_str(), "weightr" | "weightg" | "weightb"),
         "continuum_subtract" => matches!(lp.as_str(), "redfactor" | "greenfactor" | "bluefactor"),
         _ => false,
@@ -2556,6 +3103,59 @@ fn push_channel_word(cmd: &str, values: &[(&str, String)], parts: &mut Vec<Strin
             }
             if !word.is_empty() && word != "rgb" {
                 positional.push(word);
+            }
+        }
+        // TStar `JSStretchProcess`: the curves and the HDR compression need their switch and an
+        // amount above zero (`performTrueStretch`), the high-range values their switch.
+        "stat_stretch" => {
+            let num = |n: &str| get(n).parse::<f64>().unwrap_or(0.0);
+            let on = |n: &str| get(n) == "true";
+            if !get("targetMedian").is_empty() {
+                parts.push(format!("-target={}", get("targetMedian")));
+            }
+            if get("linked") == "false" {
+                parts.push("-unlinked".into());
+            }
+            if on("normalize") {
+                parts.push("-normalize".into());
+            }
+            if on("applyCurves") && num("curvesBoost") > 0.0 {
+                parts.push(format!("-curves={}", get("curvesBoost")));
+            }
+            if !get("blackpointSigma").is_empty() {
+                parts.push(format!("-bpsigma={}", get("blackpointSigma")));
+            }
+            if on("noBlackClip") {
+                parts.push("-noblackclip".into());
+            }
+            if on("hdrCompress") && num("hdrAmount") > 0.0 {
+                parts.push(format!("-hdr={}", get("hdrAmount")));
+                if !get("hdrKnee").is_empty() {
+                    parts.push(format!("-knee={}", get("hdrKnee")));
+                }
+            }
+            if on("lumaOnly") {
+                parts.push("-luma".into());
+                parts.push(format!("-lumamode={}", num("lumaMode").clamp(0.0, 2.0) as u8));
+            }
+            if on("highRange") {
+                parts.push("-highrange".into());
+                for (prop, flag) in [
+                    ("hrPedestal", "hrpedestal"),
+                    ("hrSoftCeilPct", "hrsoftceil"),
+                    ("hrHardCeilPct", "hrhardceil"),
+                    ("hrSoftclipThreshold", "hrsoftclip"),
+                ] {
+                    if !get(prop).is_empty() {
+                        parts.push(format!("-{flag}={}", get(prop)));
+                    }
+                }
+            }
+        }
+        // TStar SPCC: the gradient surface runs only with its switch, of the chosen degree.
+        "spcc" => {
+            if get("runGradient") == "true" {
+                parts.push(format!("-gradient={}", get("gradientMethod").to_ascii_lowercase()));
             }
         }
         // TStar JSCurvesProcess: the channels the curve is applied to (all three by default).
@@ -2653,14 +3253,15 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
             "LP" => flag!("LP"),
             "HP" => flag!("HP"),
             "BP" => flag!("BP"),
-            // The three combos of the GHS dialog, by the index of their items.
+            // `ImageBuffer::GHSMode`: generalized hyperbolic, its inverse, linear, arcsinh, its
+            // inverse.
             "mode" => parts.push(format!(
                 "-mode={}",
                 match val {
-                    "0" => "ghs",
                     "1" => "invghs",
-                    "2" => "arcsinh",
-                    "3" => "invarcsinh",
+                    "2" => "linear",
+                    "3" => "arcsinh",
+                    "4" => "invarcsinh",
                     _ => "ghs",
                 }
             )),
@@ -2684,8 +3285,8 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
                     _ => "clip",
                 }
             )),
-            "inverse" => bflag!("-inverse"),
-            "applyLog" => bflag!("-applylog"),
+            // `GHSParams::inverse` and `applyLog` are carried but not read by `applyGHS`.
+            "inverse" | "applyLog" => (),
             _ => (),
         },
         "mtf" => match lp.as_str() {
@@ -2730,7 +3331,8 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
             "huecenter" => flag!("huecenter"),
             "huewidth" => flag!("huewidth"),
             "huesmooth" => flag!("huesmooth"),
-            "protect" => bflag!("-protect"),
+            // `JSSaturationProcess::executeOn` does not read `protect`.
+            "protect" => (),
             _ => (),
         },
         "temperature_tint" => match lp.as_str() {
@@ -2742,12 +3344,12 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
         "magenta_correction" => match lp.as_str() {
             "amount" => flag!("amount"),
             "threshold" => flag!("threshold"),
-            "withstarmask" => bflag!("-withstarmask"),
+            "withstarmask" => bflag!("-starmask"),
             _ => (),
         },
         "star_stretch" => match lp.as_str() {
             "stretchamount" => flag!("amount"),
-            "colorboost" => flag!("colorboost"),
+            "colorboost" => flag!("boost"),
             "scnr" => bflag!("-scnr"),
             _ => (),
         },
@@ -2762,6 +3364,8 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
             "red" => pos!(),
             "green" => pos!(),
             "blue" => pos!(),
+            // The luminance is recombined by a second command (`proc_execute_on`).
+            "lum" => (),
             _ => (),
         },
         // ---------- Background ----------
@@ -2770,16 +3374,14 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
             "samples" => flag!("samples"),
             "down" => flag!("down"),
             "patch" => flag!("patch"),
-            "rbf" => bflag!("-rbf"),
+            "rbf" => parts.push(format!("-rbf={}", u8::from(val == "true"))),
             "smooth" => flag!("smooth"),
-            "normalize" => bflag!("-normalize"),
+            "normalize" => parts.push(format!("-normalize={}", u8::from(val == "true"))),
             _ => (),
         },
-        "pcc" => {
-            if lp.as_str() == "neutralizebackground" {
-                bflag!("-neutralize");
-            }
-        }
+        // `JSPCCProcess::executeOn` always neutralises against the mean background and does not
+        // read `neutralizeBackground`.
+        "pcc" => {}
         "background_neutralization" => match lp.as_str() {
             "left" => flag!("left"),
             "top" => flag!("top"),
@@ -2792,7 +3394,9 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
             "pattern" => flag!("pattern"),
             // JSDebayerProcess: 0=Bilinear, 1=VNG, 2=AHD (the reference has no PPG kernel).
             "method" => {
-                if let Some(name) = ["bilinear", "vng", "ahd"].get(val.parse::<usize>().unwrap_or(0)) {
+                // `JSDebayerProcess`: bilinear, VNG, AHD, PPG (PPG is not in the engine: the
+                // command reports the method it does not know instead of falling back silently).
+                if let Some(name) = ["bilinear", "vng", "ahd", "ppg"].get(val.parse::<usize>().unwrap_or(0)) {
                     parts.push(format!("-method={name}"));
                 }
             }
@@ -2800,7 +3404,8 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
         },
         "binning" => match lp.as_str() {
             "factor" => pos!(),
-            "method" => flag!("method"),
+            // `ImageBuffer::bin(factor)`: the method is carried, not read.
+            "method" => (),
             _ => (),
         },
         "crop_rotate" => match lp.as_str() {
@@ -2817,16 +3422,20 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
             // UpscaleDialog: Nearest, Bilinear, Bicubic, Lanczos4.
             "method" => parts.push(format!(
                 "-interp={}",
+                // `ImageBuffer::InterpolationMethod`: Nearest, Linear, Cubic, Lanczos (the engine
+                // reads the first two letters, so "bicubic" would be taken for bilinear).
                 match val {
                     "0" => "nearest",
-                    "1" => "bilinear",
-                    "2" => "bicubic",
+                    "1" => "linear",
+                    "2" => "cubic",
                     _ => "lanczos4",
                 }
             )),
             _ => (),
         },
         "align_channels" => {
+            // `JSAlignChannelsProcess::executeOn` registers on stars and reads neither `method`
+            // nor `upscale`.
             if lp.as_str() == "referencechannel" {
                 flag!("ref");
             }
@@ -2840,13 +3449,16 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
             _ => (),
         },
         "morphology" => match lp.as_str() {
-            // MorphologyDialog: Erosion, Dilation, Opening, Closing.
+            // `JSMorphologyProcess`: erode, dilate, open, close, gradient, top hat, black hat.
             "operation" => parts.push(format!(
                 "-op={}",
                 match val {
                     "0" => "erode",
                     "1" => "dilate",
                     "2" => "open",
+                    "4" => "gradient",
+                    "5" => "tophat",
+                    "6" => "blackhat",
                     _ => "close",
                 }
             )),
@@ -2869,11 +3481,19 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
                     parts.push(format!("-oscfilter=\"{val}\""));
                 }
             }
-            "lpfilter" => {
+            "lpfilter" | "lpfilter1" => {
                 if val != "(None)" {
                     parts.push(format!("-osclpf=\"{val}\""));
                 }
             }
+            // TStar SPCCDialog: the filters of a mono camera, one per channel.
+            "rfilter" | "gfilter" | "bfilter" => {
+                if val != "(None)" {
+                    parts.push(format!("-{lp}=\"{val}\""));
+                }
+            }
+            "bgmethod" => parts.push(format!("-bgmethod={}", val.to_ascii_lowercase())),
+            "usefullmatrix" => bflag!("-matrix"),
             _ => (),
         },
         // ---------- AI ----------
@@ -2891,10 +3511,19 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
         },
         "starnet" => match lp.as_str() {
             "stride" => flag!("stride"),
-            "islinear" => bflag!("-linear"),
+            // A linear frame is stretched first (the default); `-nostretch` when it is not.
+            "islinear" => {
+                if val == "false" {
+                    parts.push("-nostretch".into());
+                }
+            }
             "generatemask" => bflag!("-mask"),
-            "upsample" => bflag!("-upsample"),
-            "usegpu" => bflag!("-gpu"),
+            "upsample" => flag!("upsample"),
+            "usegpu" => {
+                if val == "false" {
+                    parts.push("-cpu".into());
+                }
+            }
             _ => (),
         },
         "cosmic_clarity" => match lp.as_str() {
@@ -2910,7 +3539,7 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
             )),
             // Sharpen mode: Both, Stellar Only, Non-Stellar Only.
             "sharpenmode" => parts.push(format!(
-                "-sharpenmode={}",
+                "\"-sharpenmode={}\"",
                 match val {
                     "0" => "Both",
                     "1" => "Stellar Only",
@@ -2943,11 +3572,19 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
             _ => (),
         },
         "rar" => match lp.as_str() {
-            "strength" => flag!("strength"),
+            // `RARParams` has no strength: TStar's executeOn does not read it.
+            "strength" => (),
             "modelpath" => flag!("model"),
-            "patchsize" => flag!("patchsize"),
+            "patchsize" => flag!("patch"),
             "overlap" => flag!("overlap"),
-            "provider" => flag!("provider"),
+            "provider" => parts.push(format!(
+                "-provider={}",
+                match val {
+                    "1" => "CUDA",
+                    "2" => "DirectML",
+                    _ => "CPU",
+                }
+            )),
             _ => (),
         },
         // ---------- Narrowband ----------
@@ -2975,7 +3612,7 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
             "oiiipath" => flag!("oiii"),
             "siipath" => flag!("sii"),
             "ratio" => flag!("ratio"),
-            "stretch" => flag!("stretch"),
+            "stretch" => flag!("factor"),
             "saturation" => flag!("saturation"),
             _ => (),
         },
@@ -2984,7 +3621,11 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
             "rahint" => flag!("ra"),
             "dechint" => flag!("dec"),
             "radius" => flag!("radius"),
-            "pixelscale" => flag!("platescale"),
+            "pixelscale" => {
+                if val.parse::<f64>().unwrap_or(0.0) > 0.0 {
+                    flag!("pixelscale");
+                }
+            }
             _ => (),
         },
         // ---------- Utilities ----------
@@ -3028,11 +3669,8 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
             "threshold" => flag!("threshold"),
             _ => (),
         },
-        "star_analysis" => {
-            if lp.as_str() == "threshold" {
-                flag!("threshold");
-            }
-        }
+        // `JSStarAnalysisProcess::executeOn` detects on the luminance and does not read `threshold`.
+        "star_analysis" => {}
         "multiscale_decomp" => match lp.as_str() {
             "layers" => flag!("layers"),
             "detailamount" => flag!("detail"),
@@ -3072,7 +3710,7 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
             _ => (),
         },
         "aberration_inspector" => match lp.as_str() {
-            "gridsize" => flag!("size"),
+            "gridsize" => flag!("grid"),
             "cropsize" => flag!("crop"),
             _ => (),
         },
@@ -3121,6 +3759,13 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
             "blend" => flag!("blend"),
             _ => (),
         },
+        "selective_color" => {
+            if lp == "invert" {
+                bflag!("-invert");
+            } else {
+                flag!(lp.as_str());
+            }
+        }
         _ => flag!(lp.as_str()),
     }
 }
@@ -3762,5 +4407,130 @@ mod ui_tests {
         let job = js_highlight_job(src, 10.0);
         let joined: String = job.sections.iter().map(|s| job.text[s.byte_range.start.0..s.byte_range.end.0].to_string()).collect();
         assert_eq!(joined, src);
+    }
+}
+
+#[cfg(test)]
+mod property_reach_tests {
+    use super::*;
+
+    /// The line a process object builds, after `edit` changed one property.
+    fn line_with(id: &str, edit: Option<(&str, JsValue)>) -> Result<String, String> {
+        let mut cx = Context::default();
+        register_process_classes(&mut cx).map_err(|e| e.to_string())?;
+        let obj = cx.eval(Source::from_bytes(format!("new {id}()").as_bytes())).map_err(|e| e.to_string())?;
+        let obj = obj.as_object().ok_or("no object")?.clone();
+        if let Some((k, v)) = edit {
+            obj.set(js_string!(k), v, false, &mut cx).map_err(|e| e.to_string())?;
+        }
+        build_command_line(&obj, &mut cx).map_err(|e| e.to_string())
+    }
+
+    /// Every property of every process class reaches the command line it runs: a property the
+    /// line ignores would do nothing in a script.
+    /// The properties that leave the command as it was, and why.
+    const QUIET: &[&str] = &[
+        // TStar's executeOn carries them without reading them.
+        "Saturation.protect",
+        "GHS.inverse",
+        "GHS.applyLog",
+        "RAR.strength",
+        "PCC.neutralizeBackground",
+        "Binning.method",
+        "StarAnalysis.threshold",
+        "Stretch.hrSoftclipRolloff",
+        // They act with their switch only (`performTrueStretch`), which the probe leaves off.
+        "Stretch.applyCurves",
+        "Stretch.curvesBoost",
+        "Stretch.hdrCompress",
+        "Stretch.hdrAmount",
+        "Stretch.hdrKnee",
+        "Stretch.lumaMode",
+        "Stretch.hrPedestal",
+        "Stretch.hrSoftCeilPct",
+        "Stretch.hrHardCeilPct",
+        "Stretch.hrSoftclipThreshold",
+        // SPCC: the stars come from the catalogue and the calibration is always linear; the
+        // engine has one light-pollution filter; the degree acts with its switch.
+        "SPCC.lpFilter2",
+        "SPCC.sepThreshold",
+        "SPCC.maxStars",
+        "SPCC.gaiaFallback",
+        "SPCC.linearMode",
+        "SPCC.gradientMethod",
+        // TStar's AlignChannels registers on stars without reading these two.
+        "AlignChannels.method",
+        "AlignChannels.upscale",
+        // Recombined by a second command after the composition.
+        "ChannelCombination.lum",
+        // The super-resolution factor belongs to the super-resolution mode.
+        "CosmicClarity.scaleFactor",
+        // The probe value is outside the range of the property (the command says so).
+        "Curves.points",
+        "GHS.LP",
+        "PixelMath.expression",
+        "ArcsinhStretch.stretchFactor",
+        "Binning.factor",
+        // Whole kelvin and tint steps: the probe moves less than one.
+        "TemperatureTint.temperature",
+        "TemperatureTint.tint",
+    ];
+
+    #[test]
+    fn every_process_property_reaches_its_command() {
+        let mut silent = Vec::new();
+        let engine = astrot_engine::Engine::new();
+        // What the command reads from a line: its canonical parameters (an option the parser does
+        // not know leaves them as they are).
+        let parsed = |line: &str| -> String {
+            let words = astrot_engine::words::split(line).unwrap_or_default();
+            match words.split_first() {
+                Some((n, a)) => match engine.parse_words(n, a) {
+                    Ok((_, v)) => v.to_string(),
+                    Err(e) => format!("parse error: {e}"),
+                },
+                None => String::new(),
+            }
+        };
+        for spec in PROCESSES {
+            if spec.cmd.is_empty() || spec.cmd.starts_with('@') {
+                continue;
+            }
+            let Ok(base_line) = line_with(spec.id, None) else { continue };
+            let base = parsed(&base_line);
+            for p in spec.props {
+                let changed: JsValue = match p.ty {
+                    "B" => JsValue::from(p.dflt != "true"),
+                    "I" => {
+                        let d = p.dflt.parse::<f64>().unwrap_or(0.0);
+                        JsValue::from(if d >= 2.0 { d - 1.0 } else { d + 1.0 })
+                    }
+                    "D" => {
+                        let d = p.dflt.parse::<f64>().unwrap_or(0.0);
+                        JsValue::from(if d > 0.0 && d <= 1.0 {
+                            d * 0.5
+                        } else if d > 1.0 {
+                            d - 0.5
+                        } else {
+                            d + 0.25
+                        })
+                    }
+                    "q" => JsValue::from(7),
+                    _ => JsValue::from(js_string!("probe_value")),
+                };
+                let base_error = base.starts_with("parse error");
+                match line_with(spec.id, Some((p.name, changed))).map(|l| (parsed(&l), l)) {
+                    // A line that needs a file or an image to parse: the text has to change.
+                    Ok((_, l)) if base_error && l == base_line => silent.push(format!("{}.{} ({}): {l}", spec.id, p.name, spec.cmd)),
+                    Ok(_) if base_error => {}
+                    Ok((v, l)) if v == base => silent.push(format!("{}.{} ({}): {l}", spec.id, p.name, spec.cmd)),
+                    Ok((v, l)) if v.starts_with("parse error") => silent.push(format!("{}.{} ({}): {l} -> {v}", spec.id, p.name, spec.cmd)),
+                    Err(e) => silent.push(format!("{}.{} error {e}", spec.id, p.name)),
+                    _ => {}
+                }
+            }
+        }
+        let unexpected: Vec<&String> = silent.iter().filter(|l| !QUIET.iter().any(|q| l.starts_with(&format!("{q} ")))).collect();
+        assert!(unexpected.is_empty(), "process properties that do not reach their command:\n{unexpected:#?}");
     }
 }

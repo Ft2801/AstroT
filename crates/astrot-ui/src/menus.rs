@@ -85,6 +85,8 @@ pub enum UiAction {
     Help,
     /// The update window of the reference (`UpdateDialog`).
     CheckForUpdates,
+    /// The folder of the session logs, in the file manager of the system.
+    OpenLogFolder,
     /// The first window of a new user (`WelcomeDialog`).
     WelcomeScreen,
     // TStar dialogs not yet fully wired as engine commands: they open a tool window or a
@@ -356,6 +358,7 @@ pub const MENU: &[MenuItem] = &[
     m("Help/Help & Tutorial", Action::Ui(UiAction::Help)),
     m("Help/Welcome to AstroT", Action::Ui(UiAction::WelcomeScreen)),
     m("Help/Check for Updates...", Action::Ui(UiAction::CheckForUpdates)),
+    m("Help/Open Log Folder", Action::Ui(UiAction::OpenLogFolder)),
     m("Help/About AstroT", Action::Ui(UiAction::About)),
     m("Image/Geometry/Resize Canvas...", Tool("resizecanvas")),
     sep("Process/AI Processing/RC-Astro...", Tool("rcastro")),

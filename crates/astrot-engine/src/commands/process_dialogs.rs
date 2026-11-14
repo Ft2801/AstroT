@@ -1030,42 +1030,59 @@ fn exec_background_neutralization(e: &mut Engine, p: &Value) -> Result<Outcome> 
             if pedestal { ", pedestal removed" } else { "" }
         )));
     }
+    // TStar `BackgroundNeutralizationDialog::neutralizeBackground`: the finite samples of the
+    // rectangle give a median per channel (RawTherapee percentile) and a mean in double; each
+    // channel moves by its mean minus the average of the three medians, clamped to [0, 1].
     let img = e.image_mut()?;
-    let (w, h, c) = (img.width() as i64, img.height() as i64, img.channels());
-    let (x1, y1) = (left.max(0), top.max(0));
-    // `QRect::intersected`: a rectangle with no area leaves nothing to walk.
-    let (x2, y2) = ((left + rw - 1).min(w - 1), (top + rh - 1).min(h - 1));
-    let mut sums = vec![0.0_f64; c];
-    let mut count = 0_i64;
-    let planes: Vec<&[f32]> = img.planes().collect();
-    if rw > 0 && rh > 0 {
-        for y in y1..=y2 {
-            for x in x1..=x2 {
-                let i = (y as usize) * (w as usize) + x as usize;
-                crate::parx::each_mut_enum(&mut (sums)[..], |ch, sum| {
-                    *sum += f64::from(planes[ch][i]);
-                });
-                count += 1;
+    let (w, h) = (img.width() as i64, img.height() as i64);
+    if img.channels() != 3 {
+        return Err(Error::param("background_neutralization", "the image must be RGB"));
+    }
+    let x0 = left.clamp(0, w - 1);
+    let y0 = top.clamp(0, h - 1);
+    let x1 = (left + rw).clamp(0, w);
+    let y1 = (top + rh).clamp(0, h);
+    let mut samples: [Vec<f32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    {
+        let planes: Vec<&[f32]> = img.planes().take(3).collect();
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = (y * w + x) as usize;
+                for (ch, s) in samples.iter_mut().enumerate() {
+                    let v = planes[ch][i];
+                    if v.is_finite() {
+                        s.push(v);
+                    }
+                }
             }
         }
     }
-    if count > 0 {
-        let mut means = vec![0.0_f32; c];
-        let mut avg = 0.0_f32;
-        for (ch, mean) in means.iter_mut().enumerate() {
-            *mean = (sums[ch] / count as f64) as f32;
-            avg += *mean;
-        }
-        avg /= c as f32;
-        let mut data = interleave(img);
-        crate::parx::each_mut_enum(&mut (data)[..], |i, v| {
-            let ch = i % c;
-            *v = (*v - means[ch] + avg).clamp(0.0, 1.0);
-        });
-        let res = img.with_data(w as usize, h as usize, c, deinterleave(&data, (w * h) as usize, c))?;
-        *img = res;
+    if samples.iter().any(Vec::is_empty) {
+        return Ok(Outcome::msg("Background Neutralization: the rectangle holds no sample, nothing changed"));
     }
-    Ok(Outcome::msg(format!("Background Neutralization: mean of {count} samples of {rw}x{rh} at {left},{top}")))
+    let mut medians = [0.0_f64; 3];
+    let mut avg_med = 0.0_f64;
+    for (m, s) in medians.iter_mut().zip(&samples) {
+        *m = f64::from(astrot_stats::robust::find_min_max_percentile(s, 0.5, 0.5).map_or(0.0, |r| r.0));
+        avg_med += *m;
+    }
+    avg_med /= 3.0;
+    let mut offsets = [0.0_f32; 3];
+    for (o, s) in offsets.iter_mut().zip(&samples) {
+        // `std::accumulate` in double, in the order of the rectangle.
+        let mean = s.iter().fold(0.0_f64, |acc, &v| acc + f64::from(v)) / s.len() as f64;
+        let off = mean - avg_med;
+        *o = if off.is_finite() { off as f32 } else { 0.0 };
+    }
+    let count = samples[0].len();
+    for (ch, plane) in img.planes_mut().take(3).enumerate() {
+        let off = offsets[ch];
+        crate::parx::each_mut(&mut plane[..], |v| *v = (*v - off).clamp(0.0, 1.0));
+    }
+    Ok(Outcome::msg(format!(
+        "Background Neutralization: {count} samples of {rw}x{rh} at {left},{top}, offsets {:.6} {:.6} {:.6}",
+        offsets[0], offsets[1], offsets[2]
+    )))
 }
 
 // ---- selective_color ---------------------------------------------------------------------
@@ -1091,24 +1108,25 @@ fn parse_selective_color(args: &[String]) -> Result<Value> {
 }
 
 #[allow(clippy::too_many_arguments)]
-/// The weight of one pixel: one inside the hue range, a ramp of `smoothness` degrees either side
-/// of it, and nothing at all where the pixel is too grey to have a hue.
-fn selective_weight(h: u8, s: u8, v: u8, start: f64, l: f32, smoothness: f64, min_chroma: f64, invert: bool) -> f32 {
+/// The weight of one pixel (TStar `SelectiveColorDialog::computeHueMask`, in float as there): one
+/// inside the hue range, a ramp of `smooth` degrees either side of it, and nothing where the
+/// pixel is too grey to have a hue.
+fn selective_weight(h: u8, s: u8, v: u8, start: f32, l: f32, smooth: f32, min_chroma: f32, invert: bool) -> f32 {
     let (h, s, v) = (f32::from(h) * 2.0, f32::from(s) / 255.0, f32::from(v) / 255.0);
-    if f64::from(s * v) < min_chroma {
+    if s * v < min_chroma {
         return if invert { 1.0 } else { 0.0 };
     }
-    let fwd = ((f64::from(h) - start + 360.0) % 360.0) as f32;
+    let fwd = (h - start + 360.0) % 360.0;
     let mut weight = 0.0_f32;
     if fwd <= l {
         weight = 1.0;
-    } else if smoothness > 0.0 {
-        if f64::from(fwd) < f64::from(l) + smoothness {
-            weight = (1.0 - f64::from(fwd - l) / smoothness) as f32;
+    } else if smooth > 0.0 {
+        if fwd < l + smooth {
+            weight = 1.0 - (fwd - l) / smooth;
         }
-        let bwd = ((start - f64::from(h) + 360.0) % 360.0) as f32;
-        if f64::from(bwd) < smoothness {
-            weight = weight.max(1.0 - (f64::from(bwd) / smoothness) as f32);
+        let bwd = (start - h + 360.0) % 360.0;
+        if bwd < smooth {
+            weight = weight.max(1.0 - bwd / smooth);
         }
     }
     let weight = weight.clamp(0.0, 1.0);
@@ -1116,14 +1134,16 @@ fn selective_weight(h: u8, s: u8, v: u8, start: f64, l: f32, smoothness: f64, mi
 }
 
 fn exec_selective_color(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let (start, end) = (get_f(p, "huestart", 0.0) as f64, get_f(p, "hueend", 360.0) as f64);
-    let (smoothness, min_chroma) = (get_f(p, "smoothness", 0.0) as f64, get_f(p, "minchroma", 0.0) as f64);
+    // The spin boxes of the window, read as floats.
+    let (start, end) = (get_f(p, "huestart", 0.0), get_f(p, "hueend", 360.0));
+    let (smoothness, min_chroma) = (get_f(p, "smoothness", 10.0), get_f(p, "minchroma", 0.05));
     let (intensity, invert) = (get_f(p, "intensity", 1.0), get_b(p, "invert", false));
-    let mut l = ((end - start + 360.0) % 360.0) as f32;
+    let mut l = (end - start + 360.0) % 360.0;
     if l <= 0.0 {
         l = 360.0;
     }
-    let adj: Vec<f32> = SELECTIVE_KEYS.iter().map(|k| (p.get(k).and_then(Value::as_f64).unwrap_or(0.0) / 100.0) as f32).collect();
+    // The sliders are whole numbers, divided by 100 in float.
+    let adj: Vec<f32> = SELECTIVE_KEYS.iter().map(|k| p.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32 / 100.0).collect();
     let img = e.image_mut()?;
     // TStar builds a uniform full-weight mask when the frame has fewer than three channels; with
     // no hue to measure here, the honest result is the frame left as it is.
@@ -1160,9 +1180,18 @@ fn exec_selective_color(e: &mut Engine, p: &Value) -> Result<Outcome> {
             return;
         }
         let mut rgb = [px[0], px[1], px[2]];
-        rgb[0] = (rgb[0] - cyan * m + red * m + lum * m).clamp(0.0, 1.0);
-        rgb[1] = (rgb[1] - mag * m + gre * m + lum * m).clamp(0.0, 1.0);
-        rgb[2] = (rgb[2] - yel * m + blu * m + lum * m).clamp(0.0, 1.0);
+        // Each step clamps, in the order of `applyAdjustments`: CMY, RGB, then luminance.
+        rgb[0] = (rgb[0] - cyan * m).clamp(0.0, 1.0);
+        rgb[1] = (rgb[1] - mag * m).clamp(0.0, 1.0);
+        rgb[2] = (rgb[2] - yel * m).clamp(0.0, 1.0);
+        rgb[0] = (rgb[0] + red * m).clamp(0.0, 1.0);
+        rgb[1] = (rgb[1] + gre * m).clamp(0.0, 1.0);
+        rgb[2] = (rgb[2] + blu * m).clamp(0.0, 1.0);
+        if lum.abs() > 0.001 {
+            for v in &mut rgb {
+                *v = (*v + lum * m).clamp(0.0, 1.0);
+            }
+        }
         if con.abs() > 0.001 {
             let f = 1.0 + con * m;
             crate::parx::each_mut(&mut (rgb)[..], |v| {
@@ -1278,6 +1307,16 @@ pub(crate) fn exec_abe(e: &mut Engine, p: &Value) -> Result<Outcome> {
 // ---- star_halo_removal -------------------------------------------------------------------
 
 fn parse_star_halo_removal(args: &[String]) -> Result<Value> {
+    // The scripting form (TStar `JSStarHaloRemovalProcess`): a ring around every detected star
+    // dimmed towards its inner edge.
+    if ["radius", "strength", "threshold"].iter().any(|k| words::opt(args, k).is_some()) {
+        let num = |k: &str, d: f64| words::opt(args, k).map(|v| words::num(v, k)).transpose().map(|v| v.unwrap_or(d));
+        let (radius, strength, threshold) = (num("radius", 50.0)?, num("strength", 1.0)?, num("threshold", 3.0)?);
+        if !(radius > 0.0 && radius.is_finite()) || !(0.0..=1.0).contains(&strength) {
+            return Err(Error::param("radius", "the radius must be above zero and the strength in [0, 1]"));
+        }
+        return Ok(json!({ "script": true, "radius": radius, "strength": strength, "threshold": threshold }));
+    }
     let level = match words::opt(args, "level").unwrap_or("0").to_ascii_lowercase().as_str() {
         "extralow" | "extra_low" | "extra-low" | "0" => 0,
         "low" | "1" => 1,
@@ -1295,6 +1334,9 @@ fn parse_star_halo_removal(args: &[String]) -> Result<Value> {
 /// The star halo removal of the reference dialog: the unsharp mask suppression of
 /// `astrot_ops::halos`, with the four reduction levels and the linear input switch.
 fn exec_star_halo_removal(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    if p.get("script").and_then(Value::as_bool) == Some(true) {
+        return exec_star_halo_script(e, p);
+    }
     let level = get_f(p, "level", 0.0).clamp(0.0, 3.0) as u8;
     let linear = p.get("linear").and_then(Value::as_bool).unwrap_or(false);
     let params = astrot_ops::halos::HaloParams { level, linear };
@@ -1303,6 +1345,54 @@ fn exec_star_halo_removal(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let name = ["Extra Low", "Low", "Medium", "High"][level as usize];
     Ok(Outcome::msg(format!("Star Halo Removal: level {name}, {} data", if linear { "linear" } else { "stretched" })))
 }
+/// TStar `JSStarHaloRemovalProcess::executeOn`: the stars of `detectStarsHQ(threshold)` (the
+/// value reaches the detector as its channel, as in the reference), then for each star in turn the
+/// pixels between twice its radius and `radius * radius_factor / 10` are multiplied by
+/// `1 - strength * (1 - t)`, `t` running from 0 at the inner edge to 1 at the outer one.
+fn exec_star_halo_script(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let radius = get_f(p, "radius", 50.0);
+    let strength = get_f(p, "strength", 1.0);
+    let threshold = get_f(p, "threshold", 3.0);
+    let (finder, threads) = (e.starfinder, e.max_threads());
+    let img = e.image_mut()?;
+    let (w, h) = (img.width(), img.height());
+    // The stars of Siril's findstar on the channel `threshold` names, as the script reads it.
+    let layer = (threshold >= 0.0).then_some(threshold as usize);
+    let stars = super::stars::findstar_hq(img, layer, &finder, threads);
+    let mut touched = 0usize;
+    for star in &stars {
+        let r = star.radius * radius * 0.1;
+        if r < 1.0 {
+            continue;
+        }
+        touched += 1;
+        let (ix, iy, rad) = (star.x as i64, star.y as i64, r as i64);
+        let inner = star.radius * 2.0;
+        // The rows of one ring are independent: they run on every core; the stars stay in order,
+        // as their factors pile up where the rings overlap.
+        let rows: Vec<i64> = ((iy - rad).max(0)..(iy + rad).min(h as i64)).collect();
+        for plane in img.planes_mut() {
+            crate::parx::chunks_mut_enum(&mut plane[..], w, |y, row| {
+                let y = y as i64;
+                if y < rows.first().copied().unwrap_or(0) || y > rows.last().copied().unwrap_or(-1) {
+                    return;
+                }
+                for x in (ix - rad).max(0)..(ix + rad).min(w as i64) {
+                    let dist = ((x as f32 - star.x).powi(2) + (y as f32 - star.y).powi(2)).sqrt();
+                    if dist < r && dist > inner {
+                        let factor = 1.0 - strength * (1.0 - (dist - inner) / (r - inner));
+                        row[x as usize] *= factor.clamp(0.0, 1.0);
+                    }
+                }
+            });
+        }
+    }
+    Ok(Outcome::msg(format!(
+        "Star Halo Removal (script): {} star(s) detected, {touched} ring(s) dimmed, radius factor {radius}, strength {strength}",
+        stars.len()
+    )))
+}
+
 // ---- star_recomposition ------------------------------------------------------------------
 
 fn parse_star_recomposition(args: &[String]) -> Result<Value> {
@@ -1381,33 +1471,12 @@ fn exec_star_recomposition(e: &mut Engine, p: &Value) -> Result<Outcome> {
         },
         channels: astrot_stretch::ChannelMask::default(),
     };
-    let coeffs = astrot_stretch::ght::setup(g.b, g.d, g.lp, g.sp, g.hp, g.stretch);
     let base = img.to_interleaved();
-    // `applyGHS` with a colour method or a blending of its own: the star layer goes through the
-    // GHT of the engine; the independent, clipped stretch keeps the per-sample path below.
-    let mut stars = if d != 0.0
-        && star_c == 3
-        && (g.colour != astrot_stretch::ght::ColourModel::Independent || g.clip != astrot_stretch::ClipMode::Clip)
-    {
-        let mut l = layer.clone();
-        astrot_stretch::ght::apply(&mut l, &g)?;
-        l.to_interleaved()
-    } else {
-        layer.to_interleaved()
-    };
-    let shaped = g.colour != astrot_stretch::ght::ColourModel::Independent || g.clip != astrot_stretch::ClipMode::Clip;
-    for v in &mut stars {
-        let x = v.clamp(0.0, 1.0);
-        *v = if d == 0.0 || (shaped && star_c == 3) {
-            // Both the setup and the evaluation are short-circuited at `D == 0`: the curve is
-            // the identity, and a black sample is never run through it in the first place.
-            x
-        } else if x == 0.0 {
-            0.0
-        } else {
-            astrot_stretch::ght::eval(x, &coeffs, &g)
-        };
-    }
+    // TStar `StarRecompositionRunner::run`: the star layer goes through `ImageBuffer::applyGHS`
+    // (the GHS window of TStar) before the screen blend.
+    let mut stretched = layer.clone();
+    astrot_stretch::ghs_dialog::apply(&mut stretched, &g)?;
+    let stars = stretched.to_interleaved();
     let mut out = vec![0.0_f32; np * out_c];
     crate::parx::chunks_mut_enum(&mut (out)[..], out_c, |i, row_out| {
         if i >= np {
@@ -1843,11 +1912,13 @@ fn color_mask(planes: &[&[f32]], w: usize, h: usize, color: &str, fuzz_deg: f32)
 
 /// Star mask at the requested size (`detectStarsHQ` + `generateHQStarMask`).
 fn star_mask_at(img: &Image, tw: usize, th: usize) -> Vec<f32> {
-    let (w, h, c) = (img.width(), img.height(), img.channels());
+    let (w, h) = (img.width(), img.height());
     if w == 0 || h == 0 {
         return vec![];
     }
-    let stars = astrot_ops::detect_stars_hq(&img.to_interleaved(), w, h, c, -1);
+    // The stars of Siril's findstar, with its default settings.
+    let threads = std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(1);
+    let stars = super::stars::findstar_hq(img, None, &astrot_register::FinderParams::default(), threads);
     astrot_ops::star_mask_hq(&stars, w, h, tw, th)
 }
 
@@ -3091,7 +3162,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         ),
         s(
             "star_halo_removal",
-            "star_halo_removal [-level=0|1|2|3] [-linear=on|off]",
+            "star_halo_removal [-level=0|1|2|3] [-linear=on|off] | -radius=50 -strength=1 -threshold=3",
             "AstroT Star Halo Removal: the ring around every detected star dimmed towards its edge",
             true,
             parse_star_halo_removal,
@@ -3368,7 +3439,7 @@ mod tests {
     #[test]
     fn background_neutralization_finds_its_sample_and_reads_its_medians() {
         for (extra, expected) in
-            [("", "mean of 400 samples of 20x20"), ("-mode=pivot", "median of 20x20"), ("-pedestal", "median of 20x20")]
+            [("", "400 samples of 20x20"), ("-mode=pivot", "median of 20x20"), ("-pedestal", "median of 20x20")]
         {
             let mut e = crate::Engine::new();
             e.image = Some(cast_image());
@@ -3380,11 +3451,11 @@ mod tests {
             let (mr, mg, mb) = (channel_median(img, 0), channel_median(img, 1), channel_median(img, 2));
             assert!((mr - mg).abs() < 0.02 && (mg - mb).abs() < 0.02, "{extra}: the cast is gone {mr} {mg} {mb}");
         }
-        // The mean path is the one of the scripting process and keeps its own message.
+        // The default path is TStar's window: the medians and the means of the rectangle.
         let mut e = crate::Engine::new();
         e.image = Some(cast_image());
         let out = e.exec_line("background_neutralization -left=8 -top=8 -width=16 -height=16").expect("the mean path");
-        assert!(out.messages.join("\n").contains("mean of 256 samples"), "{:?}", out.messages);
+        assert!(out.messages.join("\n").contains("256 samples of 16x16"), "{:?}", out.messages);
         // An unknown sample or mode is refused.
         assert!(parse_background_neutralization(&["-sample=geometric".to_string()]).is_err());
         assert!(parse_background_neutralization(&["-mode=divide".to_string()]).is_err());

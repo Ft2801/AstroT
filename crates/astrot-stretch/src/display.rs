@@ -298,6 +298,12 @@ fn build_luts(img: &Image, opt: &DisplayOptions) -> Vec<Vec<u8>> {
 
 /// Render the display picture of `img`: the views of the engine (`remap`), on TStar's viewer options.
 pub fn render(img: &Image, opt: &DisplayOptions) -> DisplayImage {
+    render_with_tables(img, opt, None)
+}
+
+/// [`render`] with the tables of a script in place of the stretch of the view (TStar
+/// `getDisplayImage(..., overrideLUT, ...)`): one table per channel, indexed by 16-bit level.
+pub fn render_with_tables(img: &Image, opt: &DisplayOptions, tables: Option<&[Vec<u8>]>) -> DisplayImage {
     let (w, h, nc) = (img.width(), img.height(), img.channels());
     let step = step_for(img, opt);
     let (ow, oh) = (w / step, h / step);
@@ -311,10 +317,14 @@ pub fn render(img: &Image, opt: &DisplayOptions) -> DisplayImage {
         planes.get(c).map(|p| p[sy * w + sx]).unwrap_or(0.0)
     };
     let gray = nc == 1 && !opt.false_color;
-    let luts = build_luts(img, opt);
+    let luts = match tables {
+        Some(t) if !t.is_empty() && t.iter().all(|x| x.len() == 65536) => t.to_vec(),
+        _ => build_luts(img, opt),
+    };
     let lut = |c: usize| &luts[c.min(luts.len() - 1)];
-    // The 24-bit AutoStretch: the curve of each channel on the sample itself.
-    let direct: Option<Vec<crate::mtf::MtfParams>> = (opt.hd && opt.mode == DisplayMode::AutoStretch)
+    // The 24-bit AutoStretch: the curve of each channel on the sample itself (TStar takes it
+    // only when no table of a script replaces the stretch).
+    let direct: Option<Vec<crate::mtf::MtfParams>> = (tables.is_none() && opt.hd && opt.mode == DisplayMode::AutoStretch)
         .then(|| plan_params_typed(img, DEFAULT_SHADOWS_CLIP, opt.target_median, opt.linked, is_ushort(img)));
     let level = |c: usize, s: f32| -> u8 {
         match &direct {

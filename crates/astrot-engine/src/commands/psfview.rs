@@ -141,9 +141,8 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let max_stars = p.get("stars").and_then(Value::as_u64).unwrap_or(60).max(1) as usize;
     let requested = p.get("size").and_then(Value::as_u64).unwrap_or(0) as usize;
     let (plane, w, h) = luminance(e.image()?);
-    let interleaved = e.image()?.to_interleaved();
-    let channels = e.image()?.channels();
-    let stars = astrot_ops::detect_stars_hq(&interleaved, w, h, channels, -1);
+    // The stars of Siril's findstar.
+    let stars = super::stars::findstar_hq(e.image()?, None, &e.starfinder, e.max_threads());
     if stars.is_empty() {
         return Err(Error::param("psf_viewer", "no star was found in the frame"));
     }

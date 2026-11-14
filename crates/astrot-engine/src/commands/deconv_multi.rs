@@ -62,9 +62,9 @@ fn gaussian_kernel(sigma: f64) -> (Vec<f32>, usize) {
 
 /// The median FWHM of the stars of a frame, in pixels, or `None` when the frame holds no star.
 fn median_fwhm(img: &Image) -> Option<f64> {
-    let (w, h, c) = (img.width(), img.height(), img.channels());
-    let data = img.to_interleaved();
-    let stars = astrot_ops::detect_stars_hq(&data, w, h, c, 1);
+    // The stars of Siril's findstar, with its default settings.
+    let threads = std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(1);
+    let stars = super::stars::findstar_hq(img, None, &astrot_register::FinderParams::default(), threads);
     let mut widths: Vec<f64> = stars.iter().map(|s| f64::from(s.radius) * 2.0).filter(|v| *v > 0.5).collect();
     if widths.is_empty() {
         return None;

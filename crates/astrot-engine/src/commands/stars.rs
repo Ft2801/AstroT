@@ -252,6 +252,55 @@ pub(crate) fn peaker_stars_with(
     Ok((res.stars, messages))
 }
 
+/// The stars of Siril's `findstar` (the `peaker` of [`peaker_stars_with`]) in the form the tools
+/// that draw masks, halos or spikes read: the centre in the rows of the planes, the half width at
+/// half maximum, the amplitude above the background, and the colour of the pixel at the centre.
+/// `layer` is the channel searched (`None`: green on a colour frame, the frame itself in mono).
+pub(crate) fn findstar_hq(img: &Image, layer: Option<usize>, finder: &FinderParams, threads: usize) -> Vec<astrot_ops::HqStar> {
+    let (w, h, c) = (img.width(), img.height(), img.channels());
+    if w == 0 || h == 0 || c == 0 {
+        return Vec::new();
+    }
+    let layer = layer.unwrap_or(if c >= 3 { 1 } else { 0 }).min(c - 1);
+    let (data, ushort) = layer_samples(img, layer);
+    let Ok((Some(st), _)) = image_statistics(img, layer as i32, None, STATS_BASIC, threads.max(1)) else {
+        return Vec::new();
+    };
+    let lay = Layer {
+        data: &data,
+        width: w,
+        height: h,
+        mono: c == 1,
+        ushort,
+        byte: cfa::plan_depth(img) == Depth::Byte,
+        median: st.median,
+        bgnoise: st.bgnoise,
+        max: st.max,
+        norm_value: st.norm_value,
+    };
+    let planes: Vec<&[f32]> = img.planes().collect();
+    astrot_register::find_stars(&lay, layer, finder, None)
+        .stars
+        .iter()
+        .map(|s| {
+            // findstar gives the FITS position (pixel centres at +0.5, rows from the bottom of
+            // the frame); the planes count from the top, from the pixel centre.
+            let (x, y) = ((s.xpos - 0.5) as f32, (h as f64 - s.ypos - 0.5) as f32);
+            let (px, py) = ((x.round().max(0.0) as usize).min(w - 1), (y.round().max(0.0) as usize).min(h - 1));
+            let at = |ch: usize| planes[ch.min(c - 1)][py * w + px];
+            astrot_ops::HqStar {
+                x,
+                y,
+                brightness: s.a as f32,
+                radius: ((s.fwhmx + s.fwhmy) / 4.0) as f32,
+                r: at(0),
+                g: at(1),
+                b: at(2),
+            }
+        })
+        .collect()
+}
+
 /// Stars of one sequence frame as the engine's `findstar_worker` returns them for registration, with
 /// the log lines it prints and the statistics it caches in the sequence.
 pub(crate) struct FrameStars {
@@ -663,9 +712,10 @@ fn parse_star_analysis(args: &[String]) -> Result<Value> {
 fn exec_star_analysis(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: StarAnalysisParams = de(v)?;
     let img = e.image()?;
-    let (w, h, c) = (img.width(), img.height(), img.channels());
+    let c = img.channels();
     let target = if p.channel < 0 { if c >= 3 { 1 } else { 0 } } else { (p.channel as usize).min(c - 1) };
-    let stars = astrot_ops::detect_stars_hq(&img.to_interleaved(), w, h, c, p.channel);
+    // The stars of Siril's findstar on the chosen channel.
+    let stars = findstar_hq(img, (p.channel >= 0).then_some(target), &e.starfinder, e.max_threads());
     let mut messages = vec![format!("Star Analysis: {} stars detected on channel #{}", stars.len(), target)];
     if p.list {
         for (i, s) in stars.iter().enumerate() {
@@ -768,8 +818,8 @@ const fn three() -> f64 {
     3.0
 }
 
-/// TStar `AberrationInspector`: `[-grid=] [-crop=]`, an analysis of the stars of a grid of
-/// square regions, one line per region with how many were found and their mean FWHM.
+/// TStar `AberrationInspector`: `[-grid=] [-crop=]`, the grid of square regions the inspector
+/// shows side by side (corners, edges and centre), one line per region with its place and size.
 fn parse_aberration(args: &[String]) -> Result<Value> {
     let num = |name: &str, default: f64| -> Result<f64> {
         match words::opt(args, name) {
@@ -783,7 +833,7 @@ fn parse_aberration(args: &[String]) -> Result<Value> {
 fn exec_aberration(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: AberrationParams = de(v)?;
     let img = e.image()?;
-    let (w, h, c) = (img.width(), img.height(), img.channels());
+    let (w, h) = (img.width(), img.height());
     let grid = (p.grid as i64).clamp(1, 5) as usize;
     // `std::clamp(m_cropSize, 32, min(w, h) / 2)`: the high bound wins when it is the lower one,
     // which happens on an image smaller than 64 pixels on its short side.
@@ -795,7 +845,6 @@ fn exec_aberration(e: &mut Engine, v: &Value) -> Result<Outcome> {
     } else {
         p.crop
     }) as usize;
-    let data = img.to_interleaved();
     let names = ["TL", "TC", "TR", "ML", "MC", "MR", "BL", "BC", "BR"];
     let mut messages = vec![format!("Aberration Inspector: {grid}x{grid} regions of {crop} px")];
     let mut regions = Vec::new();
@@ -804,19 +853,11 @@ fn exec_aberration(e: &mut Engine, v: &Value) -> Result<Outcome> {
             let (cx, cy) = (w * (2 * gx + 1) / (2 * grid), h * (2 * gy + 1) / (2 * grid));
             let (x0, y0) = (cx.saturating_sub(crop / 2), cy.saturating_sub(crop / 2));
             let (rw, rh) = (crop.min(w - x0), crop.min(h - y0));
-            let mut region = vec![0.0_f32; rw * rh * c];
-            for y in 0..rh {
-                for x in 0..rw {
-                    let (src, dst) = (((y0 + y) * w + x0 + x) * c, (y * rw + x) * c);
-                    region[dst..dst + c].copy_from_slice(&data[src..src + c]);
-                }
-            }
-            let stars = astrot_ops::detect_stars_hq(&region, rw, rh, c, -1);
-            let total: f64 = stars.iter().map(|s| f64::from(s.radius) * 2.0).sum();
-            let fwhm = if stars.is_empty() { 0.0 } else { total / stars.len() as f64 };
-            regions.push(json!({"region": format!("{gx},{gy}"), "stars": stars.len(), "fwhm": fwhm}));
+            // The inspector shows the crops side by side (the window draws them): no star is
+            // measured, the regions are what it reports.
             let label = if grid == 3 { names[gy * 3 + gx].to_string() } else { format!("({gx},{gy})") };
-            messages.push(format!("region {label}: stars = {}, avg FWHM = {fwhm} px", stars.len()));
+            regions.push(json!({"region": label, "x": x0, "y": y0, "width": rw, "height": rh}));
+            messages.push(format!("region {label}: {rw}x{rh} at {x0},{y0}"));
         }
     }
     Ok(Outcome { messages, data: Some(json!({ "regions": regions })) })
@@ -2077,7 +2118,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             name: "aberration_inspector",
             aliases: &[],
             usage: "aberration_inspector [-grid=3] [-crop=64]",
-            summary: "AstroT Aberration Inspector: stars and mean FWHM over a grid of regions",
+            summary: "AstroT Aberration Inspector: the grid of regions shown side by side, corners, edges and centre",
             origins: &[Application],
             needs_image: true,
             records_history: false,
@@ -2850,5 +2891,139 @@ mod psf_tests {
         assert_eq!(e.photometry.reference_mag, 11.0);
         assert_eq!(e.photometry.reference_star, 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod findstar_hq_tests {
+    /// The adapter puts each star where it is in the planes: a star drawn at a known row and
+    /// column comes back there, with its colour and a width near the one drawn.
+    #[test]
+    fn a_star_comes_back_where_it_was_drawn() {
+        let (w, h) = (96usize, 64usize);
+        let mut planes = vec![vec![0.05_f32; w * h]; 3];
+        let (cx, cy, sigma) = (30.0_f32, 18.0_f32, 1.6_f32);
+        for y in 0..h {
+            for x in 0..w {
+                let d2 = (x as f32 - cx).powi(2) + (y as f32 - cy).powi(2);
+                let v = 0.7 * (-d2 / (2.0 * sigma * sigma)).exp();
+                for (k, p) in planes.iter_mut().enumerate() {
+                    p[y * w + x] += v * [1.0, 0.8, 0.6][k];
+                }
+            }
+        }
+        let data: Vec<f32> = planes.concat();
+        let img = astrot_core::Image::from_planar(w, h, 3, data).expect("image");
+        let stars = super::findstar_hq(&img, None, &astrot_register::FinderParams::default(), 2);
+        assert_eq!(stars.len(), 1, "{stars:?}");
+        let s = stars[0];
+        assert!((s.x - cx).abs() < 0.3 && (s.y - cy).abs() < 0.3, "centre {} {}", s.x, s.y);
+        // The half width at half maximum of the Gaussian drawn: 1.1774 sigma.
+        assert!((s.radius - 1.1774 * sigma).abs() < 0.4, "radius {}", s.radius);
+        assert!(s.r > s.g && s.g > s.b, "colour {} {} {}", s.r, s.g, s.b);
+    }
+}
+
+#[cfg(test)]
+mod mask_from_stars_tests {
+    /// The discs of the star mask are drawn on the stars (they were drawn at the centre of each
+    /// fitting box, in the bottom-left corner of the frame).
+    #[test]
+    fn mask_from_stars_lands_on_the_stars() {
+        let (w, h) = (160usize, 120usize);
+        let mut d = vec![0.05_f32; w * h];
+        for (cx, cy) in [(40.0_f32, 30.0_f32), (120.0, 90.0)] {
+            for y in 0..h {
+                for x in 0..w {
+                    let r2 = (x as f32 - cx).powi(2) + (y as f32 - cy).powi(2);
+                    d[y * w + x] += 0.7 * (-r2 / (2.0 * 1.8 * 1.8)).exp();
+                }
+            }
+        }
+        let mut e = crate::Engine::new();
+        e.image = Some(astrot_core::Image::from_planar(w, h, 1, d).expect("image"));
+        e.exec_line("mask_from_stars 0 -r=2").expect("mask");
+        let m = e.mask.clone().expect("mask");
+        assert!(m[30 * w + 40] > 0.5 && m[90 * w + 120] > 0.5, "the mask misses the stars");
+        assert!(m[10 * w + 10] < 0.5 && m[(h - 11) * w + 10] < 0.5, "a disc off the stars");
+    }
+}
+
+#[cfg(test)]
+mod findstar_tools_tests {
+    /// A colour field with six Gaussian stars at known places on a flat sky.
+    fn field() -> (astrot_core::Image, Vec<(f32, f32)>) {
+        let (w, h) = (200usize, 150usize);
+        let stars = vec![(30.0, 25.0), (150.0, 30.0), (100.0, 75.0), (40.0, 120.0), (170.0, 110.0), (75.0, 60.0)];
+        let mut planes = vec![vec![0.08_f32; w * h]; 3];
+        for &(cx, cy) in &stars {
+            for y in 0..h {
+                for x in 0..w {
+                    let r2 = (x as f32 - cx).powi(2) + (y as f32 - cy).powi(2);
+                    let v = 0.6 * (-r2 / (2.0 * 1.7 * 1.7)).exp();
+                    // Magenta stars (red and blue above green), for the magenta star mask.
+                    planes[0][y * w + x] += v;
+                    planes[1][y * w + x] += v * 0.5;
+                    planes[2][y * w + x] += v * 0.9;
+                }
+            }
+        }
+        (astrot_core::Image::from_planar(w, h, 3, planes.concat()).expect("image"), stars)
+    }
+
+    fn engine() -> crate::Engine {
+        let mut e = crate::Engine::new();
+        e.image = Some(field().0);
+        e
+    }
+
+    #[test]
+    fn star_analysis_finds_every_star_where_it_is() {
+        let (img, drawn) = field();
+        let found = super::findstar_hq(&img, None, &astrot_register::FinderParams::default(), 2);
+        assert_eq!(found.len(), drawn.len(), "{found:?}");
+        for (x, y) in drawn {
+            assert!(found.iter().any(|s| (s.x - x).abs() < 0.5 && (s.y - y).abs() < 0.5), "missing star at {x},{y}");
+        }
+        let out = engine().exec_line("star_analysis").expect("analysis");
+        assert!(out.messages[0].contains("6 stars detected"), "{:?}", out.messages);
+    }
+
+    #[test]
+    fn the_magenta_star_mask_works_on_the_stars_only() {
+        let mut e = engine();
+        let before = e.image.clone().expect("image");
+        e.exec_line("magenta_correction -amount=0.2 -starmask").expect("magenta");
+        let after = e.image.as_ref().expect("image");
+        let w = before.width();
+        let blue = |img: &astrot_core::Image, x: usize, y: usize| img.plane(2).expect("blue")[y * w + x];
+        assert!(blue(after, 100, 75) < blue(&before, 100, 75), "the blue of a star is pulled toward green");
+        assert_eq!(blue(after, 10, 140), blue(&before, 10, 140), "the sky is left alone");
+    }
+
+    #[test]
+    fn the_star_halo_script_dims_around_the_stars_only() {
+        let mut e = engine();
+        let before = e.image.clone().expect("image");
+        e.exec_line("star_halo_removal -radius=50 -strength=1 -threshold=1").expect("halo");
+        let after = e.image.as_ref().expect("image");
+        let w = before.width();
+        let changed = |x: usize, y: usize| (0..3).any(|c| after.plane(c).expect("p")[y * w + x] != before.plane(c).expect("p")[y * w + x]);
+        assert!((95..106).any(|x| changed(x, 75)), "the ring around a star is dimmed");
+        assert!(!changed(10, 140), "the sky far from the stars is left alone");
+    }
+
+    #[test]
+    fn the_psf_viewer_and_the_star_list_see_the_stars() {
+        let dir = std::env::temp_dir().join(format!("astrot_findstar_tools_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut e = engine();
+        e.cwd = dir.clone();
+        e.exec_line("psf_viewer -stars=6 -out=psf.fit").expect("psf");
+        assert!(dir.join("psf.fit").is_file());
+        e.exec_line("starlist -out=stars.csv").expect("starlist");
+        let csv = std::fs::read_to_string(dir.join("stars.csv")).expect("csv");
+        assert!(csv.lines().count() >= 6, "{csv}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

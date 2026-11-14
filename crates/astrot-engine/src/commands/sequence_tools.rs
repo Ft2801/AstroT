@@ -2896,7 +2896,9 @@ fn exec_starlist(e: &mut Engine, p: &Value) -> Result<Outcome> {
     } else {
         img.data().to_vec()
     };
-    let stars = astrot_ops::detect_stars_hq(&plane0, w, h, 1, -1);
+    // The stars of Siril's findstar on the luminance.
+    let lum = astrot_core::Image::from_planar(w, h, 1, plane0.clone())?;
+    let stars = super::stars::findstar_hq(&lum, Some(0), &e.starfinder, e.max_threads());
     // Filter by threshold (sigma above background).
     let mean: f64 = plane0.iter().map(|&v| v as f64).sum::<f64>() / plane0.len() as f64;
     let std_dev = (plane0.iter().map(|&v| (v as f64 - mean).powi(2)).sum::<f64>() / plane0.len() as f64).sqrt();

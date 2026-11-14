@@ -424,9 +424,11 @@ fn setup_tstar_curve(b_in: f32, d: f32, lp: f32, sp: f32, hp: f32, stretch: Stre
     c
 }
 
+/// glibc `log1pf`, as every other float function of the stretch (the system `log1pf` of Windows
+/// rounds differently).
 #[inline]
 fn log1p_f32(value: f32) -> f32 {
-    value.ln_1p()
+    astrot_stats::glibc::log1pf(value)
 }
 
 #[inline]

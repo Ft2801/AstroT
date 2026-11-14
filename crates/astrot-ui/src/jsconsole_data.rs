@@ -47,6 +47,37 @@ pub struct ApiEntry {
     pub example: &'static str,
 }
 
+/// What a property of a process does beyond its value: the properties TStar carries without
+/// reading them, and those that act only together with another one.
+pub const PROPERTY_NOTES: &[(&str, &str)] = &[
+    ("Saturation.protect", "Kept for TStar scripts: the process does not read it."),
+    ("GHS.inverse", "Kept for TStar scripts: the process does not read it (use mode 1 for the inverse stretch)."),
+    ("GHS.applyLog", "Kept for TStar scripts: the process does not read it."),
+    ("RAR.strength", "Kept for TStar scripts: the process does not read it."),
+    ("PCC.neutralizeBackground", "Kept for TStar scripts: the background is always neutralised against its mean."),
+    ("Binning.method", "Kept for TStar scripts: binning always averages."),
+    ("StarAnalysis.threshold", "Kept for TStar scripts: the detection works on the luminance."),
+    ("Stretch.hrSoftclipRolloff", "Kept for TStar scripts: the high-range rescale does not read it."),
+    ("Stretch.curvesBoost", "Used when applyCurves is true."),
+    ("Stretch.hdrAmount", "Used when hdrCompress is true."),
+    ("Stretch.hdrKnee", "Used when hdrCompress is true."),
+    ("Stretch.lumaMode", "Used when lumaOnly is true: 0 Rec.709, 1 Rec.601, 2 Rec.2020."),
+    ("Stretch.hrPedestal", "Used when highRange is true."),
+    ("Stretch.hrSoftCeilPct", "Used when highRange is true."),
+    ("Stretch.hrHardCeilPct", "Used when highRange is true."),
+    ("Stretch.hrSoftclipThreshold", "Used when highRange is true."),
+    ("SPCC.lpFilter2", "Kept for TStar scripts: one light-pollution filter (lpFilter1) is applied."),
+    ("SPCC.sepThreshold", "Kept for TStar scripts: the stars come from the catalogue."),
+    ("SPCC.maxStars", "Kept for TStar scripts: the stars come from the catalogue."),
+    ("SPCC.gaiaFallback", "Kept for TStar scripts: the catalogue is chosen by the engine."),
+    ("SPCC.linearMode", "Kept for TStar scripts: the calibration is always linear."),
+    ("SPCC.gradientMethod", "Used when runGradient is true: poly2 or poly3."),
+    ("AlignChannels.method", "Kept for TStar scripts: the channels are registered on stars."),
+    ("AlignChannels.upscale", "Kept for TStar scripts: the process does not read it."),
+    ("ChannelCombination.lum", "A luminance file recombined in HSL at full blend after the composition."),
+    ("CosmicClarity.scaleFactor", "Used in the super-resolution mode (mode 3)."),
+];
+
 pub const PROCESSES: &[ProcSpec] = &[
     ProcSpec {
         id: r"Curves",
@@ -227,8 +258,8 @@ view.refresh();",
         desc: r"AI-powered background extraction and advanced noise reduction.",
         props: &[
             Prop { name: r"isDenoise", ty: r"B", dflt: r"false" },
-            Prop { name: r"strength", ty: r"D", dflt: r"0" },
-            Prop { name: r"smoothing", ty: r"D", dflt: r"0" },
+            Prop { name: r"strength", ty: r"D", dflt: r"0.5" },
+            Prop { name: r"smoothing", ty: r"D", dflt: r"1" },
             Prop { name: r"aiVersion", ty: r"S", dflt: "\"Latest (auto)\"" },
             Prop { name: r"useGpu", ty: r"B", dflt: r"true" },
         ],
@@ -258,13 +289,13 @@ sn.executeOn(view.image);",
         props: &[
             Prop { name: r"mode", ty: r"I", dflt: r"0" },
             Prop { name: r"sharpenMode", ty: r"I", dflt: r"0" },
-            Prop { name: r"stellarAmount", ty: r"D", dflt: r"0" },
-            Prop { name: r"nonStellarAmount", ty: r"D", dflt: r"0" },
-            Prop { name: r"nonStellarPSF", ty: r"D", dflt: r"0" },
+            Prop { name: r"stellarAmount", ty: r"D", dflt: r"0.5" },
+            Prop { name: r"nonStellarAmount", ty: r"D", dflt: r"0.5" },
+            Prop { name: r"nonStellarPSF", ty: r"D", dflt: r"1" },
             Prop { name: r"separateChannelsSharpen", ty: r"B", dflt: r"false" },
-            Prop { name: r"autoPSF", ty: r"B", dflt: r"false" },
-            Prop { name: r"denoiseLum", ty: r"D", dflt: r"0" },
-            Prop { name: r"denoiseColor", ty: r"D", dflt: r"0" },
+            Prop { name: r"autoPSF", ty: r"B", dflt: r"true" },
+            Prop { name: r"denoiseLum", ty: r"D", dflt: r"0.5" },
+            Prop { name: r"denoiseColor", ty: r"D", dflt: r"0.5" },
             Prop { name: r"denoiseMode", ty: r"I", dflt: r"0" },
             Prop { name: r"separateChannelsDenoise", ty: r"B", dflt: r"false" },
             Prop { name: r"scaleFactor", ty: r"I", dflt: r"1" },
@@ -281,8 +312,8 @@ cc.executeOn(view.image);",
         props: &[
             Prop { name: r"strength", ty: r"D", dflt: r"1.0" },
             Prop { name: r"modelPath", ty: r"S", dflt: "\"\"" },
-            Prop { name: r"patchSize", ty: r"I", dflt: r"0" },
-            Prop { name: r"overlap", ty: r"I", dflt: r"0" },
+            Prop { name: r"patchSize", ty: r"I", dflt: r"512" },
+            Prop { name: r"overlap", ty: r"I", dflt: r"32" },
             Prop { name: r"provider", ty: r"I", dflt: r"0" },
         ],
         example: r"var rar = new RAR();
@@ -297,6 +328,7 @@ rar.executeOn(view.image);",
             Prop { name: r"red", ty: r"S", dflt: "\"\"" },
             Prop { name: r"green", ty: r"S", dflt: "\"\"" },
             Prop { name: r"blue", ty: r"S", dflt: "\"\"" },
+            Prop { name: r"lum", ty: r"S", dflt: "\"\"" },
         ],
         example: r"var cc = new ChannelCombination();
 cc.red = 'Image01';
@@ -336,13 +368,14 @@ p.executeOn(view.image);",
         cmd: r"cbe",
         desc: r"Catalog Background Extraction.",
         props: &[
-            Prop { name: r"survey", ty: r"S", dflt: "\"DSS2/color\"" },
-            Prop { name: r"scale", ty: r"I", dflt: r"1" },
+            Prop { name: r"survey", ty: r"S", dflt: "\"CDS/P/DSS2/color\"" },
+            Prop { name: r"scale", ty: r"I", dflt: r"128" },
             Prop { name: r"protectStars", ty: r"B", dflt: r"true" },
             Prop { name: r"gradientMap", ty: r"B", dflt: r"false" },
         ],
         example: r"var p = new CBE();
-p.survey = 'DSS2/color';
+p.survey = 'CDS/P/DSS2/color';
+p.scale = 128;
 p.executeOn(view.image);",
     },
     ProcSpec {
@@ -351,7 +384,6 @@ p.executeOn(view.image);",
         desc: r"Photometric Color Calibration using plate-solved star data.",
         props: &[Prop { name: r"neutralizeBackground", ty: r"B", dflt: r"true" }],
         example: r"var p = new PCC();
-p.whiteReference = 1;
 p.executeOn(view.image);
 view.refresh();",
     },
@@ -364,6 +396,19 @@ view.refresh();",
             Prop { name: r"sensor", ty: r"S", dflt: "\"(None)\"" },
             Prop { name: r"filter", ty: r"S", dflt: "\"(None)\"" },
             Prop { name: r"lpFilter", ty: r"S", dflt: "\"(None)\"" },
+            Prop { name: r"rFilter", ty: r"S", dflt: "\"(None)\"" },
+            Prop { name: r"gFilter", ty: r"S", dflt: "\"(None)\"" },
+            Prop { name: r"bFilter", ty: r"S", dflt: "\"(None)\"" },
+            Prop { name: r"lpFilter1", ty: r"S", dflt: "\"(None)\"" },
+            Prop { name: r"lpFilter2", ty: r"S", dflt: "\"(None)\"" },
+            Prop { name: r"bgMethod", ty: r"S", dflt: "\"Simple\"" },
+            Prop { name: r"sepThreshold", ty: r"D", dflt: r"5" },
+            Prop { name: r"maxStars", ty: r"I", dflt: r"300" },
+            Prop { name: r"gaiaFallback", ty: r"B", dflt: r"true" },
+            Prop { name: r"useFullMatrix", ty: r"B", dflt: r"true" },
+            Prop { name: r"linearMode", ty: r"B", dflt: r"true" },
+            Prop { name: r"runGradient", ty: r"B", dflt: r"false" },
+            Prop { name: r"gradientMethod", ty: r"S", dflt: "\"poly3\"" },
         ],
         example: r"var p = new SPCC();
 p.whiteRef = 'G2V';
@@ -377,8 +422,8 @@ p.executeOn(view.image);",
         props: &[
             Prop { name: r"left", ty: r"I", dflt: r"0" },
             Prop { name: r"top", ty: r"I", dflt: r"0" },
-            Prop { name: r"width", ty: r"I", dflt: r"0" },
-            Prop { name: r"height", ty: r"I", dflt: r"0" },
+            Prop { name: r"width", ty: r"I", dflt: r"100" },
+            Prop { name: r"height", ty: r"I", dflt: r"100" },
         ],
         example: r"var p = new BackgroundNeutralization();
 p.left = 0; p.top = 0;
@@ -391,10 +436,10 @@ p.executeOn(view.image);",
         desc: r"Hue-targeted colour adjustment.",
         props: &[
             Prop { name: r"hueStart", ty: r"D", dflt: r"0" },
-            Prop { name: r"hueEnd", ty: r"D", dflt: r"0" },
-            Prop { name: r"smoothness", ty: r"D", dflt: r"0" },
+            Prop { name: r"hueEnd", ty: r"D", dflt: r"30" },
+            Prop { name: r"smoothness", ty: r"D", dflt: r"1" },
             Prop { name: r"minChroma", ty: r"D", dflt: r"0" },
-            Prop { name: r"intensity", ty: r"D", dflt: r"0" },
+            Prop { name: r"intensity", ty: r"D", dflt: r"1" },
             Prop { name: r"invert", ty: r"B", dflt: r"false" },
             Prop { name: r"cyan", ty: r"I", dflt: r"0" },
             Prop { name: r"magenta", ty: r"I", dflt: r"0" },
@@ -415,7 +460,11 @@ p.executeOn(view.image);",
         id: r"AlignChannels",
         cmd: r"align_channels",
         desc: r"Align R/G/B channels to correct chromatic shift.",
-        props: &[Prop { name: r"referenceChannel", ty: r"I", dflt: r"1" }],
+        props: &[
+            Prop { name: r"referenceChannel", ty: r"I", dflt: r"1" },
+            Prop { name: r"method", ty: r"I", dflt: r"0" },
+            Prop { name: r"upscale", ty: r"B", dflt: r"false" },
+        ],
         example: r"var p = new AlignChannels();
 p.method = 0; p.referenceChannel = 1;
 p.executeOn(view.image);
@@ -462,9 +511,9 @@ p.executeOn(view.image);",
         desc: r"Extract the luminance channel from an RGB image.",
         props: &[
             Prop { name: r"method", ty: r"I", dflt: r"0" },
-            Prop { name: r"weightR", ty: r"D", dflt: r"0" },
-            Prop { name: r"weightG", ty: r"D", dflt: r"0" },
-            Prop { name: r"weightB", ty: r"D", dflt: r"0" },
+            Prop { name: r"weightR", ty: r"D", dflt: r"0.2126" },
+            Prop { name: r"weightG", ty: r"D", dflt: r"0.7152" },
+            Prop { name: r"weightB", ty: r"D", dflt: r"0.0722" },
         ],
         example: r"var p = new ExtractLuminance();
 p.method = 0;
@@ -491,9 +540,9 @@ p.executeOn(view.image);",
             Prop { name: r"haPath", ty: r"S", dflt: "\"\"" },
             Prop { name: r"oiiiPath", ty: r"S", dflt: "\"\"" },
             Prop { name: r"siiPath", ty: r"S", dflt: "\"\"" },
-            Prop { name: r"ratio", ty: r"D", dflt: r"0" },
-            Prop { name: r"stretch", ty: r"D", dflt: r"0" },
-            Prop { name: r"saturation", ty: r"D", dflt: r"0" },
+            Prop { name: r"ratio", ty: r"D", dflt: r"0.3" },
+            Prop { name: r"stretch", ty: r"D", dflt: r"5" },
+            Prop { name: r"saturation", ty: r"D", dflt: r"1" },
         ],
         example: r"var p = new NBtoRGBStars();
 p.ratio = 0.5;
@@ -516,7 +565,7 @@ p.executeOn(view.image);",
         props: &[
             Prop { name: r"raHint", ty: r"D", dflt: r"0" },
             Prop { name: r"decHint", ty: r"D", dflt: r"0" },
-            Prop { name: r"radius", ty: r"D", dflt: r"0" },
+            Prop { name: r"radius", ty: r"D", dflt: r"5" },
             Prop { name: r"pixelScale", ty: r"D", dflt: r"0" },
         ],
         example: r"var p = new PlateSolving();
@@ -570,9 +619,9 @@ p.executeOn(view.image);",
         cmd: r"star_halo_removal",
         desc: r"Reduce halos around bright stars.",
         props: &[
-            Prop { name: r"radius", ty: r"D", dflt: r"0" },
-            Prop { name: r"strength", ty: r"D", dflt: r"0" },
-            Prop { name: r"threshold", ty: r"D", dflt: r"0" },
+            Prop { name: r"radius", ty: r"D", dflt: r"50" },
+            Prop { name: r"strength", ty: r"D", dflt: r"1" },
+            Prop { name: r"threshold", ty: r"D", dflt: r"3" },
         ],
         example: r"var p = new StarHaloRemoval();
 p.radius = 50;
@@ -586,18 +635,18 @@ p.executeOn(view.image);",
         props: &[
             Prop { name: r"quantity", ty: r"I", dflt: r"4" },
             Prop { name: r"angle", ty: r"D", dflt: r"0" },
-            Prop { name: r"length", ty: r"D", dflt: r"0" },
-            Prop { name: r"spikeWidth", ty: r"D", dflt: r"0" },
-            Prop { name: r"globalScale", ty: r"D", dflt: r"0" },
-            Prop { name: r"intensity", ty: r"D", dflt: r"0" },
-            Prop { name: r"colorSaturation", ty: r"D", dflt: r"0" },
+            Prop { name: r"length", ty: r"D", dflt: r"100" },
+            Prop { name: r"spikeWidth", ty: r"D", dflt: r"1" },
+            Prop { name: r"globalScale", ty: r"D", dflt: r"1" },
+            Prop { name: r"intensity", ty: r"D", dflt: r"0.5" },
+            Prop { name: r"colorSaturation", ty: r"D", dflt: r"1" },
             Prop { name: r"hueShift", ty: r"D", dflt: r"0" },
             Prop { name: r"secondaryIntensity", ty: r"D", dflt: r"0" },
-            Prop { name: r"secondaryLength", ty: r"D", dflt: r"0" },
-            Prop { name: r"secondaryOffset", ty: r"D", dflt: r"0" },
+            Prop { name: r"secondaryLength", ty: r"D", dflt: r"50" },
+            Prop { name: r"secondaryOffset", ty: r"D", dflt: r"45" },
             Prop { name: r"enableHalo", ty: r"B", dflt: r"false" },
-            Prop { name: r"haloIntensity", ty: r"D", dflt: r"0" },
-            Prop { name: r"haloScale", ty: r"D", dflt: r"0" },
+            Prop { name: r"haloIntensity", ty: r"D", dflt: r"0.5" },
+            Prop { name: r"haloScale", ty: r"D", dflt: r"10" },
         ],
         example: r"var p = new AstroSpike();
 p.quantity = 4; p.length = 100;
@@ -632,9 +681,9 @@ p.executeOn(view.image);",
         desc: r"Subtract broadband continuum from a narrowband image.",
         props: &[
             Prop { name: r"continuumSource", ty: r"q", dflt: r"0" },
-            Prop { name: r"redFactor", ty: r"D", dflt: r"0" },
-            Prop { name: r"greenFactor", ty: r"D", dflt: r"0" },
-            Prop { name: r"blueFactor", ty: r"D", dflt: r"0" },
+            Prop { name: r"redFactor", ty: r"D", dflt: r"1" },
+            Prop { name: r"greenFactor", ty: r"D", dflt: r"1" },
+            Prop { name: r"blueFactor", ty: r"D", dflt: r"1" },
         ],
         example: r"var p = new ContinuumSubtraction();
 p.continuumSource = 'Stars';
@@ -736,6 +785,11 @@ Console.error('File not found');",
                 r"Run any command of the engine as typed in the console (every tool, script command and sequence command), on the view or the active one. Returns the text of the command, throws its error.",
             ),
             (r"commands()", r"Array of the names of every command run() accepts."),
+            (
+                r"menu(path)",
+                r"Invoke one entry of the menus as a click does ('Process/Stretch Tools/Curves Transformation', or its label alone): a tool window opens, a command runs on the active image. Returns the full path.",
+            ),
+            (r"menus()", r"Array of the full paths of every menu entry menu() accepts."),
         ],
         example: r"var view = App.activeWindow();
 if (view) {
@@ -744,6 +798,58 @@ if (view) {
   Console.log(App.run('planet_wavelets -hf-size=8 -hf=20', view));
   Console.log(App.commands().length + ' commands available');
 }",
+    },
+    ApiEntry {
+        name: r"View",
+        desc: r"An open image window, as returned by App.activeWindow(), App.windows() and App.open(). Every process, Tool and App.run accepts a view (or its image, or its id) as target.",
+        ty: r"global",
+        props: &[
+            (r"id", r"Identifier of the window (read-only); App.run and Tool.executeOn accept it in place of the view."),
+            (r"title", r"Title of the window (read-only)."),
+            (r"width", r"Image width in pixels when the view was read (read-only)."),
+            (r"height", r"Image height in pixels when the view was read (read-only)."),
+            (r"filePath", r"Path of the file the image was opened from, empty for a new image (read-only)."),
+            (r"image", r"The Image of the window: its pixels, statistics and histogram, always the current state."),
+        ],
+        methods: &[
+            (r"refresh()", r"Repaint the window (processes refresh it on their own; needed after setPixel edits)."),
+            (r"pushUndo(label)", r"Store the current pixels as one step of the history, named label, before direct pixel edits."),
+            (
+                r"setPreviewLUT(luts)",
+                r"Preview a transfer curve without touching the data: luts is [lutR, lutG, lutB], each an array of values in [0..1] over the data levels (65536 entries for full precision). The display uses it in place of its stretch until clearPreviewLUT() or the end of the script.",
+            ),
+            (r"clearPreviewLUT()", r"Return the window to its normal display stretch."),
+        ],
+        example: r"var views = App.windows();
+for (var i = 0; i < views.length; i++) {
+  var v = views[i];
+  Console.log(v.id + ': ' + v.title + ' ' + v.width + 'x' + v.height + ' ' + v.filePath);
+}",
+    },
+    ApiEntry {
+        name: r"Tool / Tools",
+        desc: r"Every tool of AstroT with every parameter of its window, for complete custom workflows. The properties of a Tool are the rows of the window of the tool, with the same names, ranges and defaults; executeOn runs it the way the Apply button does (one step of the history). The Tools section of this reference lists them all.",
+        ty: r"global",
+        props: &[],
+        methods: &[
+            (r"new Tool(name)", r"A tool with the values its window opens on (see Tools.list for the names)."),
+            (
+                r"tool.executeOn([view])",
+                r"Run the tool on the view (an App window, its image, or its id) or on the active one. Returns the log of the tool, throws its error.",
+            ),
+            (r"tool.parameters()", r"The current values as a plain object."),
+            (r"tool.info()", r"Name, summary, command syntax, defaults and the description of every parameter."),
+            (r"Tools.list()", r"Array of the names of every tool."),
+            (r"Tools.params(name)", r"Array of the parameters of a tool: key, label, type, min, max, default, options, tooltip."),
+            (r"Tools.defaults(name)", r"The values the window of the tool opens on."),
+            (r"Tools.create(name)", r"Same as new Tool(name)."),
+            (r"Tools.run(name, values, [view])", r"Create the tool, set the given values and run it."),
+        ],
+        example: r"var view = App.activeWindow();
+var w = new Tool('planet_wavelets');
+w.hf_size = 8; w.hf = 20; w.noise = 3;
+w.executeOn(view);
+Tools.run('asinh', { beta: 30, clip_mode: 'Clip' }, view);",
     },
     ApiEntry {
         name: r"Dialog",
@@ -914,8 +1020,45 @@ var data = view.image.computeHistogram(256);
 hist.setData(data, view.image.channels);",
     },
     ApiEntry {
+        name: r"Widgets (common members)",
+        desc: r"Every control and sizer of a Dialog has these properties too, and each property has a set method (label.setText('x'), slider.setOnValueChanged(f), dialog.setDialogWidth(400)). Changes made from a handler show at once in the open window.",
+        ty: r"ui",
+        props: &[
+            (r"enabled", r"False greys the control out and ignores its input. Default: true."),
+            (r"visible", r"False hides the control and frees its room. Default: true."),
+            (r"toolTip", r"Text shown when the pointer rests on the control."),
+            (r"minWidth / maxWidth", r"Width limits in pixels."),
+            (r"minHeight / maxHeight", r"Height limits in pixels."),
+        ],
+        methods: &[
+            (r"onSliderPressed / onSliderReleased", r"Slider only: functions called when the handle is grabbed and let go (for a preview on release)."),
+        ],
+        example: r"var apply = new PushButton('Apply');
+apply.enabled = false;
+apply.toolTip = 'Pick a mode first';
+combo.onIndexChanged = function(i) { apply.enabled = i > 0; };",
+    },
+    ApiEntry {
+        name: r"Processes (common members)",
+        desc: r"Every process object (new Curves(), new GHS(), ...) has these methods. The properties of each process are listed in its own entry with type and default.",
+        ty: r"global",
+        props: &[],
+        methods: &[
+            (
+                r"executeOn(target)",
+                r"Run the process on a view, its image, a standalone Image, or the active window when target is omitted. One step of the history; throws when it fails (no image, missing input image, model not installed).",
+            ),
+            (r"parameters()", r"The current property values as a plain object."),
+            (r"name()", r"The class name of the process ('Curves', 'GHS', ...)."),
+        ],
+        example: r"var g = new GHS();
+g.D = 3.0; g.SP = 0.1;
+Console.log(JSON.stringify(g.parameters()));
+try { g.executeOn(App.activeWindow()); } catch (e) { Console.error(e); }",
+    },
+    ApiEntry {
         name: r"Image",
-        desc: r"A standalone image buffer. Can load from disk, be processed independently, and saved back.",
+        desc: r"The pixels of a window (view.image) or a standalone buffer (new Image()) loaded from disk, processed and saved without opening a window. Values are in [0..1], channels 0, 1, 2 are red, green and blue.",
         ty: r"data",
         props: &[
             (r"width", r"Image width in pixels (read-only)."),
@@ -930,9 +1073,15 @@ hist.setData(data, view.image.channels);",
             (r"setPixel(x, y, ch, v)", r"Write a single pixel value [0..1]."),
             (r"clone()", r"Return a deep copy of this image."),
             (r"medians()", r"Per-channel median values as array."),
-            (r"getStatistics()", r"Object with min/max/mean/median per channel."),
-            (r"computeHistogram(bins)", r"Per-channel histogram as nested array."),
+            (r"getStatistics()", r"Object { min, max, mean, median }, each an array with one value per channel, in [0..1]."),
+            (r"computeHistogram(bins)", r"Per-channel histogram as nested array: one array of bins counts per channel (bins defaults to 256)."),
             (r"getHeaderValue(key)", r"Read a FITS header value by keyword."),
+            (
+                r"setBuffer(width, height, channels, data)",
+                r"Replace the whole image: data is a flat array of width*height*channels values in [0..1], plane after plane (all red, then green, then blue).",
+            ),
+            (r"pushUndo(label)", r"On the image of a window: store one step of the history before direct pixel edits."),
+            (r"refresh()", r"On the image of a window: repaint it."),
         ],
         example: r"var img = new Image();
 img.load('/path/to/image.fits');
@@ -986,6 +1135,13 @@ view.refresh();",
             (r"BP", r"Black point. Default: 0.0."),
             (r"inverse", r"Inverse GHS stretch."),
             (r"applyLog", r"Apply log scaling to the stretch."),
+            (r"LP", r"Shadow protection point, from 0 to SP."),
+            (r"mode", r"0=Generalized hyperbolic, 1=Inverse, 2=Linear, 3=ArcSinh, 4=Inverse ArcSinh."),
+            (r"colorMode", r"0=Independent channels, 1=Weighted luminance, 2=Even luminance, 3=Saturation."),
+            (r"clipMode", r"0=Clip, 1=Rescale, 2=RGB blend, 3=Global rescale."),
+            (r"red", r"Apply to the red channel."),
+            (r"green", r"Apply to the green channel."),
+            (r"blue", r"Apply to the blue channel."),
         ],
         methods: &[],
         example: r"var g = new GHS();
@@ -1009,7 +1165,7 @@ view.refresh();",
             (r"hdrAmount", r"Strength of HDR compression."),
             (r"hdrKnee", r"Point where HDR compression starts."),
             (r"lumaOnly", r"Apply to luminance only to preserve color."),
-            (r"lumaMode", r"0=Traditional, 1=VeraLux."),
+            (r"lumaMode", r"Luminance weights when lumaOnly is true: 0=Rec.709, 1=Rec.601, 2=Rec.2020."),
             (r"highRange", r"Enable High-Range Rescaling."),
             (r"hrPedestal", r"High-range pedestal."),
             (r"hrSoftCeilPct", r"Soft ceiling percentage."),
@@ -1056,6 +1212,9 @@ view.refresh();",
             (r"shadows", r"Shadow clip [0..1]. Default: 0.0."),
             (r"midtones", r"Midtone balance [0..1]. Default: 0.5."),
             (r"highlights", r"Highlight clip [0..1]. Default: 1.0."),
+            (r"red", r"Apply to the red channel."),
+            (r"green", r"Apply to the green channel."),
+            (r"blue", r"Apply to the blue channel."),
         ],
         methods: &[],
         example: r"var h = new HistogramStretch();
@@ -1067,7 +1226,11 @@ view.refresh();",
         name: r"StarStretch",
         desc: r"Specialized non-linear growth pipeline for star images.",
         ty: r"process",
-        props: &[(r"stretchAmount", r"Growth factor. Default: 1.0."), (r"colorBoost", r"Saturation multiplier. Default: 1.0.")],
+        props: &[
+            (r"stretchAmount", r"Growth factor. Default: 1.0."),
+            (r"colorBoost", r"Saturation multiplier. Default: 1.0."),
+            (r"scnr", r"Remove the green cast of the stars after the stretch."),
+        ],
         methods: &[],
         example: r"var s = new StarStretch();
 s.stretchAmount = 5.0;
@@ -1151,13 +1314,19 @@ sn.executeOn(view.image);",
         desc: r"AI-powered denoise and sharpen process.",
         ty: r"process",
         props: &[
-            (r"mode", r"0=Both, 1=Denoise, 2=Sharpen."),
-            (r"sharpenMode", r"0=Standard, 1=Deconv/Blind."),
+            (r"mode", r"0=Sharpen, 1=Denoise, 2=Both, 3=Super resolution."),
+            (r"sharpenMode", r"0=Both, 1=Stellar only, 2=Non-stellar only."),
             (r"stellarAmount", r"Sharpening strength for stars."),
             (r"nonStellarAmount", r"Sharpening strength for nebulosity."),
             (r"denoiseLum", r"Luminance denoising strength."),
             (r"denoiseColor", r"Color denoising strength."),
             (r"useGpu", r"Enable GPU acceleration."),
+            (r"nonStellarPSF", r"PSF size of the non-stellar sharpening, in pixels."),
+            (r"separateChannelsSharpen", r"Sharpen each channel on its own."),
+            (r"autoPSF", r"Measure the PSF on the image instead of using nonStellarPSF."),
+            (r"denoiseMode", r"0=Full (luminance and colour), 1=Luminance only."),
+            (r"separateChannelsDenoise", r"Denoise each channel on its own."),
+            (r"scaleFactor", r"Super-resolution factor: 2, 3 or 4."),
         ],
         methods: &[],
         example: r"var cc = new CosmicClarity();
@@ -1172,7 +1341,8 @@ cc.executeOn(view.image);",
             (r"modelPath", r"Path to the RAR ONNX model."),
             (r"patchSize", r"Processing patch size."),
             (r"overlap", r"Patch overlap in pixels."),
-            (r"provider", r"0=CPU, 1=CUDA, 2=DirectML, 3=CoreML."),
+            (r"provider", r"0=CPU, 1=CUDA, 2=DirectML."),
+            (r"strength", r"Kept for TStar scripts: the process does not read it."),
         ],
         methods: &[],
         example: r"var rar = new RAR();
@@ -1199,7 +1369,7 @@ view.refresh();",
         name: r"PerfectPalette",
         desc: r"Automatically combine narrowband channels into standard palettes.",
         ty: r"process",
-        props: &[(r"palette", r"Target palette (0=SHO, 1=HOO, etc).")],
+        props: &[(r"palette", r"Target palette: 0=SHO, 1=HSO, 2=HOS, 3=HOO.")],
         methods: &[],
         example: r"var pp = new PerfectPalette();
 pp.palette = 0;
@@ -1244,14 +1414,9 @@ p.executeOn(view.image);",
         name: r"PCC",
         desc: r"Photometric Color Calibration using plate-solved star data.",
         ty: r"process",
-        props: &[
-            (r"whiteReference", r"White reference (0=Average Spiral, 1=G2V)."),
-            (r"aperture", r"Aperture size in arcseconds."),
-            (r"limitMag", r"Magnitude limit for star detection."),
-        ],
+        props: &[(r"neutralizeBackground", r"Kept for TStar scripts: the background is always neutralised against its mean.")],
         methods: &[],
         example: r"var p = new PCC();
-p.whiteReference = 1;
 p.executeOn(view.image);
 view.refresh();",
     },
@@ -1268,6 +1433,15 @@ view.refresh();",
             (r"lpFilter1", r"First light pollution filter."),
             (r"lpFilter2", r"Second light pollution filter."),
             (r"bgMethod", r"'Simple' or 'Weighted' background neutralization."),
+            (r"filter", r"Filter of the colour camera (OSC), as named in the database; '(None)' for none."),
+            (r"lpFilter", r"Light-pollution filter of the colour camera; '(None)' for none."),
+            (r"sepThreshold", r"Kept for TStar scripts: the stars come from the catalogue."),
+            (r"maxStars", r"Kept for TStar scripts: the stars come from the catalogue."),
+            (r"gaiaFallback", r"Kept for TStar scripts: the catalogue is chosen by the engine."),
+            (r"useFullMatrix", r"Fit the full 3x3 colour matrix instead of three channel factors."),
+            (r"linearMode", r"Kept for TStar scripts: the calibration is always linear."),
+            (r"runGradient", r"Also remove the colour gradient over the field."),
+            (r"gradientMethod", r"Degree of the gradient surface when runGradient is true: poly2 or poly3."),
         ],
         methods: &[],
         example: r"var p = new SPCC();
@@ -1334,7 +1508,7 @@ p.executeOn(view.image);",
         ty: r"process",
         props: &[
             (r"referenceChannel", r"Reference channel (0=R, 1=G, 2=B). Default: 1."),
-            (r"method", r"0=FFT, 1=Star Matching."),
+            (r"method", r"Kept for TStar scripts: the channels are registered on stars."),
             (r"upscale", r"Perform internal upscaling for sub-pixel accuracy."),
         ],
         methods: &[],
@@ -1348,7 +1522,7 @@ view.refresh();",
         desc: r"Extract the luminance channel from an RGB image.",
         ty: r"process",
         props: &[
-            (r"method", r"0=CIE XYZ, 1=HSL, 2=Average."),
+            (r"method", r"0=Rec.709, 1=Rec.601, 2=Rec.2020, 3=Average, 4=Max, 5=Median, 6=SNR weights, 7=Custom weights."),
             (r"weightR", r"Relative weight for Red channel."),
             (r"weightG", r"Relative weight for Green channel."),
             (r"weightB", r"Relative weight for Blue channel."),
@@ -1364,7 +1538,7 @@ p.executeOn(view.image);",
         ty: r"process",
         props: &[
             (r"luminanceSource", r"Name of the image to use as luminance."),
-            (r"colorSpace", r"Target color space (0=CIE L*a*b*, 1=HSL)."),
+            (r"colorSpace", r"Color space: 0=HSL, 1=HSV, 2=CIE L*a*b*."),
             (r"blend", r"Blending opacity (0-100)."),
         ],
         methods: &[],
@@ -1388,12 +1562,12 @@ p.executeOn(view.image);",
         ty: r"process",
         props: &[
             (r"topImage", r"Name of the image to blend on top."),
-            (r"mode", r"0=Normal, 1=Multiply, 2=Screen, 3=Overlay, 4=Add, 5=Darken, 6=Lighten, 7=ColorBurn, 8=LinearDodge."),
+            (r"mode", r"0=Normal, 1=Multiply, 2=Screen, 3=Overlay, 4=Add, 5=Subtract, 6=Difference, 7=Soft light, 8=Hard light."),
             (r"opacity", r"Blending opacity (0-100)."),
             (r"lowRange", r"Shadow protection range."),
             (r"highRange", r"Highlight protection range."),
             (r"feather", r"Mask feathering."),
-            (r"targetChannel", r"0=RGB, 1=R, 2=G, 3=B."),
+            (r"targetChannel", r"0=Red, 1=Green, 2=Blue, 3=All channels."),
         ],
         methods: &[],
         example: r"var p = new ImageBlending();
@@ -1431,8 +1605,8 @@ p.executeOn(view.image);",
         desc: r"Normalize narrowband channel intensities.",
         ty: r"process",
         props: &[
-            (r"scenario", r"0=SHO, 1=HOO, 2=FORAXX."),
-            (r"mode", r"0=Natural, 1=Relentless."),
+            (r"scenario", r"0=SHO, 1=HSO, 2=HOS, 3=HOO."),
+            (r"mode", r"0=Linear, 1=Non-linear."),
             (r"shadowBoost", r"Boost shadow contrast."),
             (r"highlights", r"Highlight compression."),
         ],
@@ -1478,7 +1652,7 @@ p.executeOn(view.image);",
         name: r"Binning",
         desc: r"Bin pixels to reduce resolution and increase SNR.",
         ty: r"process",
-        props: &[(r"factor", r"Binning factor (2=2x2, 3=3x3, etc.)."), (r"method", r"0=Average, 1=Median, 2=Sum.")],
+        props: &[(r"factor", r"Binning factor (2=2x2, 3=3x3, etc.)."), (r"method", r"Kept for TStar scripts: binning always averages.")],
         methods: &[],
         example: r"var p = new Binning();
 p.factor = 2;
@@ -1571,7 +1745,11 @@ p.executeOn(view.image);",
         name: r"BlinkComparator",
         desc: r"Visual blink comparison between two images.",
         ty: r"process",
-        props: &[(r"secondImage", r"Name of the image to blink against.")],
+        props: &[
+            (r"secondImage", r"Name of the image to blink against."),
+            (r"mode", r"0=Difference, 1=Absolute difference."),
+            (r"gain", r"Gain applied to the difference image."),
+        ],
         methods: &[],
         example: r"var p = new BlinkComparator();
 p.secondImage = 'Reference';
@@ -1579,13 +1757,15 @@ p.executeOn(view.image);",
     },
     ApiEntry {
         name: r"WCSMosaic",
-        desc: r"WCS-aligned mosaic assembly from multiple frames.",
+        desc: r"WCS-aligned mosaic of plate-solved frames. As in TStar this class belongs to its window (Process, Utilities, WCS Mosaic Builder): executeOn says so. Scripts build mosaics with the tool wcs_mosaic_builder.",
         ty: r"process",
-        props: &[(r"imageList", r"List of image names to include."), (r"mode", r"0=Overlay, 1=Average, 2=Gridded.")],
+        props: &[
+            (r"secondImage", r"The second plate-solved image (a window or its id)."),
+            (r"featherRadius", r"Width of the feathered seam, in pixels."),
+        ],
         methods: &[],
-        example: r"var p = new WCSMosaic();
-p.mode = 0;
-p.executeOn(view.image);",
+        example: r"// Two or more plate-solved files, one mosaic:
+Tools.run('wcs_mosaic_builder', { files: 'C:/data/a.fit C:/data/b.fit', out: 'C:/data/mosaic.fit' });",
     },
     ApiEntry {
         name: r"AstroSpike",
@@ -1598,6 +1778,14 @@ p.executeOn(view.image);",
             (r"spikeWidth", r"Thickness of spikes."),
             (r"globalScale", r"Overall scaling factor."),
             (r"intensity", r"Brightness of spikes."),
+            (r"colorSaturation", r"Saturation of the spike colours taken from the stars."),
+            (r"hueShift", r"Hue shift of the spikes, in degrees."),
+            (r"secondaryIntensity", r"Brightness of the secondary spikes (0: none)."),
+            (r"secondaryLength", r"Length of the secondary spikes, in pixels."),
+            (r"secondaryOffset", r"Angle of the secondary spikes from the main ones, in degrees."),
+            (r"enableHalo", r"Add a halo around the stars."),
+            (r"haloIntensity", r"Brightness of the halo."),
+            (r"haloScale", r"Size of the halo relative to the star."),
         ],
         methods: &[],
         example: r"var p = new AstroSpike();
@@ -1623,6 +1811,19 @@ p.executeOn(view.image);",
 ];
 
 /// Example templates shown in the Script combo (TStar ScriptConsoleWidget).
+/// The example scripts of the Scripts combo (`JS-Scripts/` of the repository), built in so they
+/// are there in every install; a file of the same name in a JS-Scripts folder on disk wins.
+pub const EXAMPLE_SCRIPTS: &[(&str, &str)] = &[
+    ("Auto_Stretch_Workflow.js", include_str!("../../../JS-Scripts/Auto_Stretch_Workflow.js")),
+    ("Background_And_Color.js", include_str!("../../../JS-Scripts/Background_And_Color.js")),
+    ("Image_Report.js", include_str!("../../../JS-Scripts/Image_Report.js")),
+    ("Interactive_Arcsinh_Preview.js", include_str!("../../../JS-Scripts/Interactive_Arcsinh_Preview.js")),
+    ("MTF_HistogramTool.js", include_str!("../../../JS-Scripts/MTF_HistogramTool.js")),
+    ("Narrowband_Combine.js", include_str!("../../../JS-Scripts/Narrowband_Combine.js")),
+    ("Process_Copy_And_Save.js", include_str!("../../../JS-Scripts/Process_Copy_And_Save.js")),
+    ("Tools_Explorer.js", include_str!("../../../JS-Scripts/Tools_Explorer.js")),
+];
+
 pub const TEMPLATES: &[(&str, &str)] = &[
     (
         r"Basic Processing",
@@ -2193,3 +2394,145 @@ if (view) {
 ",
     ),
 ];
+
+/// The first page of the API Reference: how a script works, in a few paragraphs.
+pub const QUICK_START: &[&str] = &[
+    "Scripts are JavaScript run on a worker: the interface keeps answering, Stop ends a script, and every log line appears in the console below the editor.",
+    "App.activeWindow() is the image in front, App.windows() every open image; view.image reads and writes its pixels (getPixel, setPixel, getStatistics, computeHistogram).",
+    "Every tool of AstroT is a Tool: new Tool(name) has the parameters of its window, executeOn(view) runs it as Apply does, and Tools.params(name) describes them.",
+    "The processes of TStar's scripting API (Curves, GHS, Stretch, ...) run unchanged, so TStar scripts keep working; App.run(line) runs any command line of the console.",
+    "Each tool run is one step of the history of the image: App.undo() and App.redo() move through it, view.pushUndo(name) marks a step before setPixel edits.",
+    "Dialog, the sizers and the controls build windows of their own; the handlers (onClick, onValueChanged, ...) run while the window is open and their changes show at once.",
+];
+
+/// The example of the quick start.
+pub const QUICK_START_EXAMPLE: &str = r"var view = App.activeWindow();
+if (!view) { Console.error('Open an image first.'); }
+else {
+  var s = new Tool('stat_stretch');      // Auto Stretch with the defaults of its window
+  s.target = 0.2;
+  s.executeOn(view);
+  Tools.run('saturation', { amount: 1.3 }, view);
+  Console.log('Median after: ' + view.image.medians().join(', '));
+}";
+
+/// The name of a property type of [`Prop`] (`Q_PROPERTY` code).
+pub fn type_name(ty: &str) -> &'static str {
+    match ty {
+        "D" => "number",
+        "I" => "integer",
+        "B" => "boolean",
+        "q" => "image",
+        "L" => "list",
+        _ => "text",
+    }
+}
+
+/// The type, the range (or the options) and the default of a parameter of a tool, as text.
+pub fn param_cells(p: &astrot_engine::Param) -> (&'static str, String, String) {
+    use astrot_engine::ParamKind as K;
+    let num = |x: f64| {
+        let x = clean_f64(x);
+        if x.fract() == 0.0 && x.abs() < 1e15 { format!("{}", x as i64) } else { format!("{x}") }
+    };
+    match p.kind {
+        K::Float { min, max, default, .. } => ("number", format!("{} .. {}", num(min), num(max)), num(default)),
+        K::Int { min, max, default } => ("integer", format!("{min} .. {max}"), default.to_string()),
+        K::Bool { default } => ("boolean", "true | false".into(), default.to_string()),
+        K::Choice { options, default } => {
+            ("choice", options.iter().map(|(v, _)| format!("'{v}'")).collect::<Vec<_>>().join(" | "), format!("'{default}'"))
+        }
+        K::IntChoice { options, default } => {
+            ("choice", options.iter().map(|(v, l)| format!("{v} ({l})")).collect::<Vec<_>>().join(", "), default.to_string())
+        }
+        K::Text { default, .. } => ("text", String::new(), format!("'{default}'")),
+        K::View { optional } => ("image", if optional { "optional".into() } else { String::new() }, String::new()),
+        K::Path { optional } => ("file", if optional { "optional".into() } else { String::new() }, "''".into()),
+        K::Info { .. } => ("info", String::new(), String::new()),
+    }
+}
+
+/// A ready example for a tool: `Tools.run` with its first parameters at their defaults.
+pub fn tool_example(spec: &astrot_engine::CommandSpec) -> String {
+    use astrot_engine::ParamKind as K;
+    let mut values = Vec::new();
+    for p in spec.params.iter().take(3) {
+        let v = match p.kind {
+            K::Float { default, .. } => format!("{}", clean_f64(default)),
+            K::Int { default, .. } => default.to_string(),
+            K::Bool { default } => default.to_string(),
+            K::Choice { default, .. } => format!("'{default}'"),
+            K::IntChoice { default, .. } => default.to_string(),
+            K::Text { default, .. } => format!("'{}'", default.replace('\'', "\\'")),
+            K::View { .. } => "App.windows()[1]".into(),
+            K::Path { .. } => "'C:/path/file.fit'".into(),
+            K::Info { .. } => continue,
+        };
+        values.push(format!("{}: {v}", p.key));
+    }
+    format!("Tools.run('{}', {{ {} }}, App.activeWindow());", spec.name, values.join(", "))
+}
+
+/// A property description without its "Default: x." sentence (in any language of the
+/// interface), for the tables that show the default in a column of its own.
+pub fn without_default(text: &str) -> String {
+    let mut out = text.to_string();
+    for marker in ["Default:", "Por defecto:", "Par défaut :", "Standard:"] {
+        if let Some(i) = out.find(marker) {
+            let rest = &out[i + marker.len()..];
+            // The sentence ends at the first ". " (or the end of the text).
+            let end = rest.find(". ").map(|j| i + marker.len() + j + 2).unwrap_or(out.len());
+            out.replace_range(i..end, "");
+        }
+    }
+    out.trim().to_string()
+}
+
+#[cfg(test)]
+mod without_default_tests {
+    #[test]
+    fn the_default_sentence_goes_and_the_rest_stays() {
+        assert_eq!(super::without_default("Hue mask edge smoothness. Default: 20."), "Hue mask edge smoothness.");
+        assert_eq!(super::without_default("Midtone balance [0..1]. Default: 0.5. Used in mode 2."), "Midtone balance [0..1]. Used in mode 2.");
+        assert_eq!(super::without_default("Fattore. Default: 1.0."), "Fattore.");
+        assert_eq!(super::without_default("Facteur. Par défaut : 1.0."), "Facteur.");
+        assert_eq!(super::without_default("No default here."), "No default here.");
+    }
+}
+
+/// A number that went through `f32` (0.8999999761581421) written back as the decimal it was
+/// typed as (0.9); any other number stays as it is.
+pub fn clean_f64(x: f64) -> f64 {
+    if x.is_finite() && f64::from(x as f32) == x {
+        format!("{}", x as f32).parse().unwrap_or(x)
+    } else {
+        x
+    }
+}
+
+/// [`clean_f64`] over every number of a JSON value.
+pub fn clean_json_numbers(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Number(n) if !n.is_i64() && !n.is_u64() => {
+            if let Some(c) = n.as_f64().map(clean_f64).and_then(serde_json::Number::from_f64) {
+                *n = c;
+            }
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(clean_json_numbers),
+        serde_json::Value::Object(m) => m.values_mut().for_each(clean_json_numbers),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod clean_number_tests {
+    #[test]
+    fn numbers_that_went_through_f32_come_back_as_typed() {
+        assert_eq!(super::clean_f64(f64::from(0.9f32)), 0.9);
+        assert_eq!(super::clean_f64(f64::from(0.1f32)), 0.1);
+        assert_eq!(super::clean_f64(0.123456789012), 0.123456789012);
+        let mut v = serde_json::json!({"a": f64::from(0.9f32), "b": [f64::from(0.1f32), 3], "c": "x"});
+        super::clean_json_numbers(&mut v);
+        assert_eq!(v, serde_json::json!({"a": 0.9, "b": [0.1, 3], "c": "x"}));
+    }
+}

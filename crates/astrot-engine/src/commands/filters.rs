@@ -1269,7 +1269,19 @@ fn epf_image(img: &mut Image, guide: Option<&Image>, p: &EpfParams) -> Result<()
         }
         // d handling: if 0, auto from sigma_space
         let d = if p.d == 0.0 { 0 } else { p.d as i32 };
-        bilateral_filter_interleaved(&image_data, &mut out, w, h, channels, d, sigma_col, sigma_space);
+        // `cvBilateralFilter(fit, d, eps, sigma_space)` with `eps = sigma_col * sigma_col`: OpenCV's
+        // `bilateralFilter` on 32-bit floats (L1 colour distance, the exponential table, the
+        // reflected border).
+        astrot_cv::smooth::bilateral_32f_interleaved(
+            &image_data,
+            &mut out,
+            w,
+            h,
+            channels,
+            d.max(0) as usize,
+            sigma_col * sigma_col,
+            sigma_space,
+        );
     }
     if p.modulation < 1.0 - f64::EPSILON {
         let (m, rem) = (p.modulation as f32, (1.0 - p.modulation) as f32);

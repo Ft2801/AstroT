@@ -586,7 +586,9 @@ fn exec_mask_from_stars(e: &mut Engine, p: &Value) -> Result<Outcome> {
     for s in &res.stars {
         let fwhm = ((s.fwhmx + s.fwhmy) / 2.0) as f32;
         let radius = n_fwhm * fwhm / 2.0;
-        let (cx, cy) = (s.x0 as f32, s.y0 as f32);
+        // The FITS position of the star (pixel centres at +0.5, rows from the bottom), not the
+        // centre inside its fitting box (`x0`, `y0`).
+        let (cx, cy) = ((s.xpos - 0.5) as f32, (s.ypos - 0.5) as f32);
         let xmin = 0i64.max((cx.round() - radius).floor() as i64);
         let xmax = (width as i64 - 1).min((cx.round() + radius).ceil() as i64);
         let ymin = 0i64.max((cy.round() - radius).floor() as i64);

@@ -227,6 +227,7 @@ fn ui_action_by_name(name: &str) -> Option<UiAction> {
         UiAction::AllCommands,
         UiAction::PdfViewer,
         UiAction::ScriptConsole,
+        UiAction::OpenLogFolder,
     ];
     all.into_iter().find(|a| format!("{a:?}").eq_ignore_ascii_case(name))
 }

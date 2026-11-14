@@ -41,6 +41,7 @@ rust-version.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 sysinfo.workspace = true
+chrono.workspace = true
 
 [lints]
 workspace = true

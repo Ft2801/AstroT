@@ -1162,8 +1162,9 @@ impl AstroTApp {
         }
         let d = self.session.doc(doc)?;
         let lut = d.preview_lut;
+        let tables = d.preview_tables.clone();
         let src: &astrot_core::Image = preview.as_ref().map(|p| p.1.as_ref()).unwrap_or(&d.image);
-        let mut disp = astrot_stretch::display::render(src, &opt);
+        let mut disp = astrot_stretch::display::render_with_tables(src, &opt, tables.as_ref().map(|t| t.as_slice()));
         if disp.width == 0 || disp.height == 0 {
             return None;
         }

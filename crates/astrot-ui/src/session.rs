@@ -194,6 +194,9 @@ pub struct Document {
     /// display stretch (TStar `ImageViewer::setPreviewLUT`). Display-only: never
     /// undoable, never written to files, cleared by `clearPreviewLUT` or an image reload.
     pub preview_lut: Option<[[u8; 256]; 3]>,
+    /// TStar `view.setPreviewLUT([r, g, b])`: one table per channel over the 16-bit levels of the
+    /// data, in place of the display stretch. Display-only like `preview_lut`.
+    pub preview_tables: Option<std::sync::Arc<Vec<Vec<u8>>>>,
 }
 
 /// All documents plus the engine that executes commands on them.
@@ -251,6 +254,16 @@ impl Session {
         self.log_bump += 1;
         let text = text.into();
         let transient = is_transient(level, &text);
+        // The file keeps every line of the console but the progress lines that replace each
+        // other.
+        if !transient {
+            let lv = match level {
+                LogLevel::Error => astrot_core::logger::Level::Error,
+                LogLevel::Warning => astrot_core::logger::Level::Warning,
+                _ => astrot_core::logger::Level::Info,
+            };
+            astrot_core::logger::log(lv, "Console", &text);
+        }
         let line = LogLine { level, text, stamp: chrono::Local::now().format("%H:%M:%S").to_string() };
         match self.log.last_mut() {
             Some(last) if transient && self.last_transient => *last = line,
@@ -286,6 +299,7 @@ impl Session {
             revision: 1,
             clean_revision: 1,
             preview_lut: None,
+            preview_tables: None,
         });
         id
     }
@@ -456,6 +470,40 @@ impl Session {
         d.history.push(format!("load {}", full.display()));
         d.revision = d.revision.wrapping_add(1);
         self.log(LogLevel::Success, format!("Loaded {} into the buffer", full.display()));
+        Ok(())
+    }
+
+    /// TStar `view.setPreviewLUT([r, g, b])`: tables of any length with values in [0, 1], read
+    /// at the 16-bit level of each sample; a single table serves every channel. `None` clears.
+    pub fn set_preview_tables(&mut self, doc: u64, luts: Option<Vec<Vec<f32>>>) -> Result<()> {
+        let tables = match luts {
+            Some(luts) if !luts.is_empty() && luts.iter().all(|l| !l.is_empty()) => {
+                let one = |l: &Vec<f32>| -> Vec<u8> {
+                    let n = l.len();
+                    (0..65536usize)
+                        .map(|i| {
+                            let src = if n > 1 { ((i as f64) * (n - 1) as f64 / 65535.0).round() as usize } else { 0 };
+                            let v = l[src.min(n - 1)];
+                            (if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 } * 255.0 + 0.5) as u8
+                        })
+                        .collect()
+                };
+                let mut t: Vec<Vec<u8>> = luts.iter().map(one).collect();
+                while t.len() < 3 {
+                    let last = t[t.len() - 1].clone();
+                    t.push(last);
+                }
+                Some(std::sync::Arc::new(t))
+            }
+            _ => None,
+        };
+        let d = self.doc_mut(doc)?;
+        d.preview_tables = tables;
+        let clean = d.revision == d.clean_revision;
+        d.revision = d.revision.wrapping_add(1);
+        if clean {
+            d.clean_revision = d.revision;
+        }
         Ok(())
     }
 

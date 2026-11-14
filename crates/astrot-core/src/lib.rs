@@ -50,6 +50,7 @@ pub mod datadir;
 pub mod dirs;
 pub mod host;
 pub mod live;
+pub mod logger;
 pub mod path_parse;
 pub mod qsort;
 pub mod time;

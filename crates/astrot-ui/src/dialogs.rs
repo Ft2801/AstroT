@@ -3682,7 +3682,7 @@ impl AstroTApp {
         Ok(values)
     }
 
-    fn resolve_views(&mut self, command: &str, mut values: Value) -> Result<Value, String> {
+    pub(crate) fn resolve_views(&mut self, command: &str, mut values: Value) -> Result<Value, String> {
         let Some(spec) = self.session.engine.find(command) else { return Ok(values) };
         for p in spec.params {
             let ParamKind::View { optional } = p.kind else { continue };
