@@ -49,3 +49,5 @@ AstrotLog-*.txt
 /crates/*/*.seq
 /modulus
 /phase
+/flythrough/
+/flythrough_*
