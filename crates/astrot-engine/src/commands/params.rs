@@ -31,6 +31,11 @@
 // This file is derived from or incorporates code from librtprocess (hosted at
 // https://github.com/CarVac/librtprocess), which is licensed under
 // GPL-3.0-or-later.  Original copyright (C) the RawTherapee contributors.
+//
+// This file is derived from or incorporates code from VeraLux Suite
+// (https://gitlab.com/RikyPate/vera-lux-siril-scripts), licensed under
+// GPL-3.0-or-later.  Original copyright (C) 2025 Riccardo Paterniti.
+// Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
 use crate::registry::{InfoSource, Param, ParamKind};
@@ -317,6 +322,37 @@ const DEBAYER_PATTERNS: &[(&str, &str)] =
 /// TStar DebayerDialog's two methods, in its order. These are TStar's own edge-aware and
 /// bilinear kernels, not the similarly named the engine/librtprocess demosaicers.
 const DEBAYER_METHODS: &[(&str, &str)] = &[("edge", "Edge-aware"), ("bilinear", "Bilinear")];
+
+const VERALUX_SENSORS: &[(&str, &str)] = &[
+    ("Generic OSC", "Generic OSC"),
+    ("Sony IMX571", "Sony IMX571 (ASI2600/QHY268)"),
+    ("Sony IMX455", "Sony IMX455 (ASI6200/QHY600)"),
+    ("Sony IMX533", "Sony IMX533 (ASI533)"),
+    ("Sony IMX294", "Sony IMX294 (ASI294)"),
+    ("Sony IMX585", "Sony IMX585 (ASI585)"),
+    ("Canon EOS Modern", "Canon EOS Modern"),
+    ("Nikon DSLR Modern", "Nikon DSLR Modern"),
+    ("ZWO Seestar S50", "ZWO Seestar S50"),
+];
+
+const VERALUX_CURVE_CHANNELS: &[(&str, &str)] =
+    &[("RGB/K", "RGB / K"), ("R", "Red"), ("G", "Green"), ("B", "Blue"), ("L", "Luminance (Lab)"), ("C", "Chroma (Lab)")];
+
+const VERALUX_HMS_SPACES: &[(&str, &str)] = &[
+    ("Rec.709", "Rec.709 (Recommended)"),
+    ("Sony IMX571", "Sony IMX571"),
+    ("Sony IMX455", "Sony IMX455"),
+    ("Sony IMX533", "Sony IMX533"),
+    ("Sony IMX585", "Sony IMX585"),
+    ("Sony IMX294", "Sony IMX294"),
+    ("Narrowband HOO", "Narrowband HOO"),
+    ("Narrowband SHO", "Narrowband SHO"),
+    ("Uniform", "Uniform"),
+];
+
+const VERALUX_HMS_MODES: &[(&str, &str)] = &[("ready_to_use", "Ready-to-Use (Standard Polish)"), ("scientific", "Scientific (Pure HDR)")];
+
+const VERALUX_NOX_MODES: &[(&str, &str)] = &[("subtraction", "Subtraction"), ("division", "Division")];
 
 pub(crate) const TABLES: &[ParamTable] = &[
     // TStar DebayerDialog ("Debayer", 350x200): Bayer Pattern and Interpolation Method combos.
@@ -2488,7 +2524,12 @@ pub(crate) const TABLES: &[ParamTable] = &[
                 key: "mode",
                 label: "Denoise Mode:",
                 kind: ParamKind::Choice {
-                    options: &[("simple", "Simple"), ("ic", "Intensity && Color"), ("freq", "Frequency"), ("icfreq", "Intensity && Color by Frequency")],
+                    options: &[
+                        ("simple", "Simple"),
+                        ("ic", "Intensity && Color"),
+                        ("freq", "Frequency"),
+                        ("icfreq", "Intensity && Color by Frequency"),
+                    ],
                     default: "simple",
                 },
                 tooltip: "NXT: which group of sliders reaches the run (the reference radio box)",
@@ -8226,6 +8267,168 @@ pub(crate) const TABLES: &[ParamTable] = &[
     ParamTable { command: "sequnsetmag", defaults: "", params: &[] },
     ParamTable { command: "clearstar", defaults: "", params: &[] },
     ParamTable { command: "reloadscripts", defaults: "", params: &[] },
+    // VeraLux Suite: Professional Porting
+    ParamTable {
+        command: "veralux_alchemy",
+        defaults: "",
+        params: &[
+            Param {
+                key: "sensor_profile",
+                label: "Sensor Profile",
+                kind: ParamKind::Choice { options: VERALUX_SENSORS, default: "Generic OSC" },
+                tooltip: "Sensor profile with quantum overlap coefficients for dual-band crosstalk compensation.",
+            },
+            b(
+                "quantum_unmix",
+                "Quantum Unmixing (Ha/OIII Crosstalk Model)",
+                false,
+                "Physically unmix Ha and OIII signals using sensor quantum efficiency model.",
+            ),
+            b("bg_align", "Background Neutralization", true, "Align OIII and Ha background levels to eliminate color casts."),
+            b("auto_fit", "Auto Signal Fit (MAD)", true, "Automatically equalize signal strength between weak OIII and strong Ha."),
+            f("boost", "Manual Boost", 0.1, 5.0, 1.0, 0.05, 2, "Multiplier on the weak OIII channel amplitude."),
+            f("mix_r", "Palette Mixer: Red", 0.0, 1.0, 0.0, 0.05, 2, "0.0 = pure Ha, 1.0 = pure OIII."),
+            f("mix_g", "Palette Mixer: Green", 0.0, 1.0, 1.0, 0.05, 2, "0.0 = pure Ha, 1.0 = pure OIII."),
+            f("mix_b", "Palette Mixer: Blue", 0.0, 1.0, 1.0, 0.05, 2, "0.0 = pure Ha, 1.0 = pure OIII."),
+        ],
+    },
+    ParamTable {
+        command: "veralux_curves",
+        defaults: "",
+        params: &[
+            Param {
+                key: "channel",
+                label: "Target Channel",
+                kind: ParamKind::Choice { options: VERALUX_CURVE_CHANNELS, default: "RGB/K" },
+                tooltip: "Color or luminance channel to transform.",
+            },
+            text("curve_points", "Control Points", "0.0:0.0;1.0:1.0", false, "Curve points formatted as x:y;x:y."),
+            b("lum_range_enabled", "Enable Luminance Mask", false, "Confine the curve transformation to a specified luminance range."),
+            f("lum_min", "Luminance Floor", 0.0, 1.0, 0.0, 0.05, 2, "Lower bound of the luminance mask."),
+            f("lum_max", "Luminance Ceiling", 0.0, 1.0, 1.0, 0.05, 2, "Upper bound of the luminance mask."),
+            f("feather_sigma", "Feather Width", 0.01, 1.0, 0.25, 0.05, 2, "Smooth sigmoid transition width at mask boundaries."),
+            f("contrast", "Contrast", -1.0, 1.0, 0.0, 0.05, 2, "S-curve contrast adjustment."),
+            f("brightness", "Brightness", -1.0, 1.0, 0.0, 0.05, 2, "Linear brightness offset."),
+        ],
+    },
+    ParamTable {
+        command: "veralux_hms",
+        defaults: "",
+        params: &[
+            f("log_d", "Stretch Factor (Log D)", 0.0, 7.0, 2.5, 0.05, 2, "Logarithmic hyperbolic stretch factor."),
+            f("protect_b", "Local Intensity (b)", 0.1, 15.0, 1.0, 0.1, 2, "Highlight and wing protection parameter."),
+            f("convergence_power", "Color Convergence", 0.1, 5.0, 1.0, 0.1, 2, "Power law for chromatic convergence at high luminance."),
+            Param {
+                key: "working_space",
+                label: "Working Space / Sensor",
+                kind: ParamKind::Choice { options: VERALUX_HMS_SPACES, default: "Rec.709" },
+                tooltip: "Luminance weighting model.",
+            },
+            Param {
+                key: "mode",
+                label: "Processing Mode",
+                kind: ParamKind::Choice { options: VERALUX_HMS_MODES, default: "ready_to_use" },
+                tooltip: "Ready-to-Use includes adaptive output scaling and soft clipping; Scientific is pure HDR.",
+            },
+            f("target_bg", "Target Background", 0.01, 0.50, 0.20, 0.01, 2, "Target background median level."),
+            f(
+                "color_grip",
+                "Color Grip",
+                0.0,
+                1.0,
+                1.0,
+                0.05,
+                2,
+                "Hybrid engine: 1.0 = ratio-preserving vector, 0.0 = independent scalar.",
+            ),
+            f("shadow_convergence", "Shadow Convergence", 0.0, 1.0, 0.0, 0.05, 2, "Damp color grip in low shadows."),
+            f("linear_expansion", "Linear Expansion", 0.0, 1.0, 0.0, 0.05, 2, "Scientific mode dynamic range contrast expansion."),
+            b("adaptive_anchor", "Adaptive Anchor", false, "Use histogram-based morphological black point detection."),
+        ],
+    },
+    ParamTable {
+        command: "veralux_nox",
+        defaults: "",
+        params: &[
+            f("stiffness", "Membrane Stiffness", 1.0, 4.0, 2.0, 0.1, 2, "Regularization smoothness parameter lambda."),
+            f("aggression", "Aggression", 10.0, 90.0, 40.0, 1.0, 1, "Aggressiveness of background modeling."),
+            f("fwhm", "Seeing FWHM", 1.0, 10.0, 3.0, 0.5, 1, "Average star FWHM for variance pyramid scale."),
+            Param {
+                key: "mode",
+                label: "Correction Mode",
+                kind: ParamKind::Choice { options: VERALUX_NOX_MODES, default: "subtraction" },
+                tooltip: "Subtraction preserves contrast; Division flattens optical vignetting.",
+            },
+            b("automask", "Auto Star Veto", true, "Automatically detect and protect stars from gradient modeling."),
+            b("preserve_background", "Preserve Background Floor", true, "Maintain neutral background level with unified RGB offset."),
+        ],
+    },
+    ParamTable {
+        command: "veralux_revela",
+        defaults: "",
+        params: &[
+            f("texture_amt", "Texture Amount", 0.0, 1.0, 0.0, 0.05, 2, "Micro-contrast enhancement on fine wavelet layers (0-1)."),
+            f("structure_amt", "Structure Amount", 0.0, 1.0, 0.0, 0.05, 2, "Volumetric enhancement on mid wavelet layers (2-4)."),
+            f("shadow_auth", "Shadow Authority", 0.0, 100.0, 50.0, 1.0, 1, "Noise gate threshold in background noise."),
+            b("protect_stars", "Star Protection", true, "Protect star cores and halos from sharpening and bloating."),
+            b("return_mask", "Diagnostic Mask Only", false, "Output the structure protection mask for inspection."),
+        ],
+    },
+    ParamTable {
+        command: "veralux_silentium",
+        defaults: "",
+        params: &[
+            f("intensity", "Noise Reduction Intensity", 0.0, 100.0, 50.0, 1.0, 1, "Overall strength of wavelet thresholding."),
+            f("detail_guard", "Detail Guard", 0.0, 100.0, 50.0, 1.0, 1, "Photometric edge protection to prevent detail loss."),
+            b("adaptive_noise", "Adaptive Noise Map", true, "Locally estimate noise variance across image tiles."),
+            b("enable_chroma", "Chroma Denoise", false, "Denoise chrominance channels in CIELAB color space."),
+            f("chroma_strength", "Chroma Intensity", 0.0, 100.0, 50.0, 1.0, 1, "Strength of chrominance noise suppression."),
+            f("deep_smooth", "Deep Shadow Smooth", 0.0, 100.0, 0.0, 1.0, 1, "Aggressive smoothing in pure background void regions."),
+        ],
+    },
+    ParamTable {
+        command: "veralux_starcomposer",
+        defaults: "",
+        params: &[
+            f("log_d", "Star Stretch (Log D)", 1.0, 21.0, 5.0, 0.5, 1, "Logarithmic star stretching strength."),
+            f("b_hardness", "Profile Hardness (b)", 0.1, 100.0, 50.0, 1.0, 1, "Toe shaping control: >50 tighter stars, <50 softer wings."),
+            f("color_grip", "Color Grip", 0.0, 1.0, 1.0, 0.05, 2, "Preserve stellar color ratios against core bleaching."),
+            f("shadow_convergence", "Shadow Convergence", 0.0, 1.0, 0.0, 0.05, 2, "Damp color grip in low halo wings."),
+            f("star_reduction", "Star Reduction", 0.0, 1.0, 0.0, 0.05, 2, "Morphological star size reduction."),
+            f("optical_healing", "Optical Healing", 0.0, 10.0, 0.0, 0.5, 1, "Reduce chromatic aberration and color fringing."),
+            f(
+                "large_structure_rejection",
+                "Large Structure Rejection",
+                0.0,
+                1.0,
+                0.0,
+                0.05,
+                2,
+                "Reject residual nebulosity blobs in star field.",
+            ),
+            b("adaptive_anchor", "Adaptive Anchor", false, "Adaptive morphological black point detection."),
+        ],
+    },
+    ParamTable {
+        command: "veralux_vectra",
+        defaults: "",
+        params: &[
+            f("shadow_auth", "Shadow Authority", 0.0, 100.0, 50.0, 1.0, 1, "Noise gate threshold to protect neutral background."),
+            b("protect_stars", "Protect Stars", true, "Energy-based star mask to prevent star tinting."),
+            f("hue_red", "Red Hue Shift", -60.0, 60.0, 0.0, 1.0, 1, "Shift red vector hue in degrees."),
+            f("sat_red", "Red Saturation Boost", -1.0, 2.0, 0.0, 0.05, 2, "Boost or reduce red saturation."),
+            f("hue_yellow", "Yellow Hue Shift", -60.0, 60.0, 0.0, 1.0, 1, "Shift yellow vector hue in degrees."),
+            f("sat_yellow", "Yellow Saturation Boost", -1.0, 2.0, 0.0, 0.05, 2, "Boost or reduce yellow saturation."),
+            f("hue_green", "Green Hue Shift", -60.0, 60.0, 0.0, 1.0, 1, "Shift green vector hue in degrees."),
+            f("sat_green", "Green Saturation Boost", -1.0, 2.0, 0.0, 0.05, 2, "Boost or reduce green saturation."),
+            f("hue_cyan", "Cyan Hue Shift", -60.0, 60.0, 0.0, 1.0, 1, "Shift cyan vector hue in degrees."),
+            f("sat_cyan", "Cyan Saturation Boost", -1.0, 2.0, 0.0, 0.05, 2, "Boost or reduce cyan saturation."),
+            f("hue_blue", "Blue Hue Shift", -60.0, 60.0, 0.0, 1.0, 1, "Shift blue vector hue in degrees."),
+            f("sat_blue", "Blue Saturation Boost", -1.0, 2.0, 0.0, 0.05, 2, "Boost or reduce blue saturation."),
+            f("hue_magenta", "Magenta Hue Shift", -60.0, 60.0, 0.0, 1.0, 1, "Shift magenta vector hue in degrees."),
+            f("sat_magenta", "Magenta Saturation Boost", -1.0, 2.0, 0.0, 0.05, 2, "Boost or reduce magenta saturation."),
+        ],
+    },
 ];
 
 /// The commands of the registry whose only parameter is the line itself (`args`): the rows of

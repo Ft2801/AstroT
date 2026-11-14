@@ -27,6 +27,11 @@
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
 // under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
+//
+// This file is derived from or incorporates code from VeraLux Suite
+// (https://gitlab.com/RikyPate/vera-lux-siril-scripts), licensed under
+// GPL-3.0-or-later.  Original copyright (C) 2025 Riccardo Paterniti.
+// Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
 use serde::Serialize;
@@ -315,6 +320,15 @@ pub const MENU: &[MenuItem] = &[
     m("Process/More Utilities/Sequences and Files/Signature Insert...", Tool("signature_insert")),
     m("Process/More Utilities/Sequences and Files/Soft Proofing...", Tool("soft_proof")),
     m("Process/More Utilities/Sequences and Files/AstroBin Exporter...", Tool("astrobin_export")),
+    // --- Process/More Utilities/VeraLux: VeraLux Suite tools ---
+    m("Process/More Utilities/VeraLux/VeraLux Alchemy (Narrowband)", Tool("veralux_alchemy")),
+    m("Process/More Utilities/VeraLux/VeraLux Curves", Tool("veralux_curves")),
+    m("Process/More Utilities/VeraLux/VeraLux HyperMetric Stretch", Tool("veralux_hms")),
+    m("Process/More Utilities/VeraLux/VeraLux Nox (Gradient & Background)", Tool("veralux_nox")),
+    m("Process/More Utilities/VeraLux/VeraLux Revela (Structure)", Tool("veralux_revela")),
+    m("Process/More Utilities/VeraLux/VeraLux Silentium (Denoise)", Tool("veralux_silentium")),
+    m("Process/More Utilities/VeraLux/VeraLux StarComposer", Tool("veralux_starcomposer")),
+    m("Process/More Utilities/VeraLux/VeraLux Vectra (Color Grading)", Tool("veralux_vectra")),
     // --- Process/Effects: the TStar entries in TStar order, then the other tools ---
     m("Process/Effects/RawEditor (Light and Color)", Tool("raw_editor")),
     m("Process/Effects/AstroSpike (Diffraction Spikes)", Tool("astrospike")),

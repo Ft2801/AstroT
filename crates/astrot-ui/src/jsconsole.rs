@@ -709,8 +709,10 @@ fn exec_detached(id: i64, run: impl FnOnce(&mut astrot_engine::Engine) -> astrot
     if let Some(img) = engine.image.take() {
         detached_write(id, |d| d.image = img)?;
     }
-    Ok(out.messages.join("
-"))
+    Ok(out.messages.join(
+        "
+",
+    ))
 }
 
 fn detached_read<R>(id: i64, f: impl FnOnce(&DetachedImage) -> R) -> JsResult<R> {
@@ -1556,7 +1558,9 @@ fn command_names() -> &'static [String] {
 
 /// The file a composition reports (`Saving image: <path>`).
 fn composed_file(text: &str) -> Option<String> {
-    text.lines().rev().find_map(|l| l.split_once("saving image: ").or_else(|| l.split_once("Saving image: ")).map(|(_, p)| p.trim().to_string()))
+    text.lines()
+        .rev()
+        .find_map(|l| l.split_once("saving image: ").or_else(|| l.split_once("Saving image: ")).map(|(_, p)| p.trim().to_string()))
 }
 
 /// `App.menu(path)`: one entry of the menus, as a click on it. Reply `Text` (the full path).

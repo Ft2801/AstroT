@@ -840,21 +840,64 @@ mod tests {
     #[test]
     fn the_options_are_the_ones_of_the_siril_scripts() {
         let (values, mode) = schema_values("bxt", &json!({ "product": "bxt" }));
-        assert_eq!(build_command_args(&values, &builtin_schema("bxt"), mode), vec!["--overlap", "0.20", "--ss", "0.50", "--ash", "0.00", "--ansp", "--sn", "0.50"], "bxt_default");
-        let (values, mode) = schema_values("bxt", &json!({ "product": "bxt", "overlap": 0.25, "sharpen_stars": 0.45, "adjust_star_halos": -0.2, "auto_nsr": false, "nonstellar_psf": 2.5, "sharpen_nonstellar": 0.3 }));
-        assert_eq!(build_command_args(&values, &builtin_schema("bxt"), mode), vec!["--overlap", "0.25", "--ss", "0.45", "--ash", "-0.20", "--nsd", "2.5", "--ansp=false", "--sn", "0.30"], "bxt_manual_psf");
-        let (values, mode) = schema_values("bxt", &json!({ "product": "bxt", "correct_only": true, "adjust_star_halos": 0.1, "auto_nsr": false, "nonstellar_psf": 3.0 }));
-        assert_eq!(build_command_args(&values, &builtin_schema("bxt"), mode), vec!["--correct-only", "--overlap", "0.20"], "bxt_correct_only");
+        assert_eq!(
+            build_command_args(&values, &builtin_schema("bxt"), mode),
+            vec!["--overlap", "0.20", "--ss", "0.50", "--ash", "0.00", "--ansp", "--sn", "0.50"],
+            "bxt_default"
+        );
+        let (values, mode) = schema_values(
+            "bxt",
+            &json!({ "product": "bxt", "overlap": 0.25, "sharpen_stars": 0.45, "adjust_star_halos": -0.2, "auto_nsr": false, "nonstellar_psf": 2.5, "sharpen_nonstellar": 0.3 }),
+        );
+        assert_eq!(
+            build_command_args(&values, &builtin_schema("bxt"), mode),
+            vec!["--overlap", "0.25", "--ss", "0.45", "--ash", "-0.20", "--nsd", "2.5", "--ansp=false", "--sn", "0.30"],
+            "bxt_manual_psf"
+        );
+        let (values, mode) = schema_values(
+            "bxt",
+            &json!({ "product": "bxt", "correct_only": true, "adjust_star_halos": 0.1, "auto_nsr": false, "nonstellar_psf": 3.0 }),
+        );
+        assert_eq!(
+            build_command_args(&values, &builtin_schema("bxt"), mode),
+            vec!["--correct-only", "--overlap", "0.20"],
+            "bxt_correct_only"
+        );
         let (values, mode) = schema_values("sxt", &json!({ "product": "sxt" }));
-        assert_eq!(build_command_args(&values, &builtin_schema("sxt"), mode), vec!["--overlap", "0.20", "--difference=false"], "sxt_default");
+        assert_eq!(
+            build_command_args(&values, &builtin_schema("sxt"), mode),
+            vec!["--overlap", "0.20", "--difference=false"],
+            "sxt_default"
+        );
         let (values, mode) = schema_values("nxt", &json!({ "mode": "simple", "denoise": 0.7, "iterations": 2.0 }));
-        assert_eq!(build_command_args(&values, &builtin_schema("nxt"), mode), vec!["--overlap", "0.20", "--dn", "0.70", "--it", "2"], "nxt_simple");
-        let (values, mode) = schema_values("nxt", &json!({ "mode": "ic", "denoise_intensity": 0.7, "denoise_color": 0.3, "iterations": 2.0 }));
-        assert_eq!(build_command_args(&values, &builtin_schema("nxt"), mode), vec!["--overlap", "0.20", "--di", "0.70", "--dc", "0.30", "--it", "2"], "nxt_ic");
-        let (values, mode) = schema_values("nxt", &json!({ "mode": "freq", "high_freq": 0.1, "low_freq": 0.2, "frequency_scale": 12.0, "iterations": 3.0 }));
-        assert_eq!(build_command_args(&values, &builtin_schema("nxt"), mode), vec!["--overlap", "0.20", "--dhf", "0.10", "--dlf", "0.20", "--fs", "12.0", "--it", "3"], "nxt_freq");
-        let (values, mode) = schema_values("nxt", &json!({ "mode": "icfreq", "intensity_high_freq": 0.3, "intensity_low_freq": 0.4, "color_high_freq": 0.5, "color_low_freq": 0.6, "frequency_scale": 8.0 }));
-        assert_eq!(build_command_args(&values, &builtin_schema("nxt"), mode), vec!["--overlap", "0.20", "--dihf", "0.30", "--dilf", "0.40", "--dchf", "0.50", "--dclf", "0.60", "--fs", "8.0", "--it", "2"], "nxt_icfreq");
+        assert_eq!(
+            build_command_args(&values, &builtin_schema("nxt"), mode),
+            vec!["--overlap", "0.20", "--dn", "0.70", "--it", "2"],
+            "nxt_simple"
+        );
+        let (values, mode) =
+            schema_values("nxt", &json!({ "mode": "ic", "denoise_intensity": 0.7, "denoise_color": 0.3, "iterations": 2.0 }));
+        assert_eq!(
+            build_command_args(&values, &builtin_schema("nxt"), mode),
+            vec!["--overlap", "0.20", "--di", "0.70", "--dc", "0.30", "--it", "2"],
+            "nxt_ic"
+        );
+        let (values, mode) =
+            schema_values("nxt", &json!({ "mode": "freq", "high_freq": 0.1, "low_freq": 0.2, "frequency_scale": 12.0, "iterations": 3.0 }));
+        assert_eq!(
+            build_command_args(&values, &builtin_schema("nxt"), mode),
+            vec!["--overlap", "0.20", "--dhf", "0.10", "--dlf", "0.20", "--fs", "12.0", "--it", "3"],
+            "nxt_freq"
+        );
+        let (values, mode) = schema_values(
+            "nxt",
+            &json!({ "mode": "icfreq", "intensity_high_freq": 0.3, "intensity_low_freq": 0.4, "color_high_freq": 0.5, "color_low_freq": 0.6, "frequency_scale": 8.0 }),
+        );
+        assert_eq!(
+            build_command_args(&values, &builtin_schema("nxt"), mode),
+            vec!["--overlap", "0.20", "--dihf", "0.30", "--dilf", "0.40", "--dchf", "0.50", "--dclf", "0.60", "--fs", "8.0", "--it", "2"],
+            "nxt_icfreq"
+        );
     }
 
     /// The conditions of the schema read as Siril's `eval_condition` reads them.

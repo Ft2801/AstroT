@@ -12,6 +12,7 @@ no row here.
 | Siril 1.4.4          | Cyril Richard, Vincent Hourdin and the team free-astro | https://gitlab.com/free-astro/siril tag 1.4.4  | GPL-3.0-or-later | e89421cd        |
 | Seti Astro Suite Pro | Franklin Marek (Seti Astro)                            | https://github.com/setiastro/setiastrosuitepro | GPL-3.0          | eb52f66d        |
 | RapidRAW             | Timon Kach                                             | https://github.com/CyberTimon/RapidRAW         | AGPL-3.0-only    | 707a78d6        |
+| VeraLux Suite        | Riccardo Paterniti                                     | https://gitlab.com/RikyPate/vera-lux-siril-scripts | GPL-3.0-or-later | gitlab master   |
 
 Every module that carries code of another project names it in the attribution block of its own
 header; the RawEditor module carries the AGPL-3.0 block of its origin as well.

@@ -2324,7 +2324,9 @@ impl AstroTApp {
                                                 if let Some(c) = self.session.engine.find(tool) {
                                                     ui.add(
                                                         egui::Label::new(
-                                                            egui::RichText::new(crate::l10n::t(c.summary)).size(9.0).color(egui::Color32::from_gray(0xb0)),
+                                                            egui::RichText::new(crate::l10n::t(c.summary))
+                                                                .size(9.0)
+                                                                .color(egui::Color32::from_gray(0xb0)),
                                                         )
                                                         .wrap(),
                                                     );
@@ -2499,8 +2501,13 @@ impl AstroTApp {
     fn js_load_named_script(&mut self, name: &str) {
         let path = self.js_scripts_dir_cache.as_ref().map(|(d, _)| d.join(name));
         let text = match path.as_ref().filter(|p| p.is_file()) {
-            Some(p) => std::fs::read_to_string(p).map(|t| (t, p.display().to_string())).map_err(|e| format!("{}
-{e}", p.display())),
+            Some(p) => std::fs::read_to_string(p).map(|t| (t, p.display().to_string())).map_err(|e| {
+                format!(
+                    "{}
+{e}",
+                    p.display()
+                )
+            }),
             None => crate::jsconsole_data::EXAMPLE_SCRIPTS
                 .iter()
                 .find(|(n, _)| *n == name)
@@ -3092,7 +3099,8 @@ impl AstroTApp {
                 }
             }
             UiAction::OpenLogFolder => {
-                let dir = astrot_core::logger::log_dir().ok_or_else(|| "The data folder of the user is unknown (no home directory)".to_string())?;
+                let dir = astrot_core::logger::log_dir()
+                    .ok_or_else(|| "The data folder of the user is unknown (no home directory)".to_string())?;
                 std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
                 #[cfg(target_os = "windows")]
                 let spawned = std::process::Command::new("explorer").arg(&dir).spawn();
@@ -4273,7 +4281,8 @@ fn sample_display_pixel(image: &crate::snapshot::Rgba, u: f32, v: f32) -> [u8; 4
 /// directory.
 fn js_scripts_dir(cwd: &std::path::Path, settings_dir: &str) -> Option<std::path::PathBuf> {
     let has_js = |d: &std::path::Path| {
-        std::fs::read_dir(d).is_ok_and(|rd| rd.filter_map(|e| e.ok()).any(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("js"))))
+        std::fs::read_dir(d)
+            .is_ok_and(|rd| rd.filter_map(|e| e.ok()).any(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("js"))))
     };
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if !settings_dir.trim().is_empty() {

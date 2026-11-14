@@ -3438,9 +3438,7 @@ mod tests {
     /// neutralizes the cast, in both the offset and the pivot mode.
     #[test]
     fn background_neutralization_finds_its_sample_and_reads_its_medians() {
-        for (extra, expected) in
-            [("", "400 samples of 20x20"), ("-mode=pivot", "median of 20x20"), ("-pedestal", "median of 20x20")]
-        {
+        for (extra, expected) in [("", "400 samples of 20x20"), ("-mode=pivot", "median of 20x20"), ("-pedestal", "median of 20x20")] {
             let mut e = crate::Engine::new();
             e.image = Some(cast_image());
             let line = format!("background_neutralization -find -box=20 -margin=4 {extra}");

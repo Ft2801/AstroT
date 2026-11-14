@@ -288,15 +288,7 @@ pub(crate) fn findstar_hq(img: &Image, layer: Option<usize>, finder: &FinderPara
             let (x, y) = ((s.xpos - 0.5) as f32, (h as f64 - s.ypos - 0.5) as f32);
             let (px, py) = ((x.round().max(0.0) as usize).min(w - 1), (y.round().max(0.0) as usize).min(h - 1));
             let at = |ch: usize| planes[ch.min(c - 1)][py * w + px];
-            astrot_ops::HqStar {
-                x,
-                y,
-                brightness: s.a as f32,
-                radius: ((s.fwhmx + s.fwhmy) / 4.0) as f32,
-                r: at(0),
-                g: at(1),
-                b: at(2),
-            }
+            astrot_ops::HqStar { x, y, brightness: s.a as f32, radius: ((s.fwhmx + s.fwhmy) / 4.0) as f32, r: at(0), g: at(1), b: at(2) }
         })
         .collect()
 }

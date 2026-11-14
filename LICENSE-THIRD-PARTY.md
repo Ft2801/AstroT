@@ -13,7 +13,7 @@ cargo metadata --format-version 1 | python3 -c \
    [print(k, '->', len(v)) for k,v in sorted(g.items())]"
 ```
 
-The sources AstroT carries from TStar, Siril, Seti Astro Suite Pro and RapidRAW are licensed under
+The sources AstroT carries from TStar, Siril, Seti Astro Suite Pro, RapidRAW and VeraLux Suite are licensed under
 GPL-3.0 / AGPL-3.0 and are documented, per file, in [ATTRIBUTION.md](ATTRIBUTION.md); they are not
 repeated here. None of the crates below conflicts with the GPL-3.0 licensing of the combined work.
 

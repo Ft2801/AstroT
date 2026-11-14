@@ -1030,9 +1030,10 @@ hist.setData(data, view.image.channels);",
             (r"minWidth / maxWidth", r"Width limits in pixels."),
             (r"minHeight / maxHeight", r"Height limits in pixels."),
         ],
-        methods: &[
-            (r"onSliderPressed / onSliderReleased", r"Slider only: functions called when the handle is grabbed and let go (for a preview on release)."),
-        ],
+        methods: &[(
+            r"onSliderPressed / onSliderReleased",
+            r"Slider only: functions called when the handle is grabbed and let go (for a preview on release).",
+        )],
         example: r"var apply = new PushButton('Apply');
 apply.enabled = false;
 apply.toolTip = 'Pick a mode first';
@@ -1074,7 +1075,10 @@ try { g.executeOn(App.activeWindow()); } catch (e) { Console.error(e); }",
             (r"clone()", r"Return a deep copy of this image."),
             (r"medians()", r"Per-channel median values as array."),
             (r"getStatistics()", r"Object { min, max, mean, median }, each an array with one value per channel, in [0..1]."),
-            (r"computeHistogram(bins)", r"Per-channel histogram as nested array: one array of bins counts per channel (bins defaults to 256)."),
+            (
+                r"computeHistogram(bins)",
+                r"Per-channel histogram as nested array: one array of bins counts per channel (bins defaults to 256).",
+            ),
             (r"getHeaderValue(key)", r"Read a FITS header value by keyword."),
             (
                 r"setBuffer(width, height, channels, data)",
@@ -2493,7 +2497,10 @@ mod without_default_tests {
     #[test]
     fn the_default_sentence_goes_and_the_rest_stays() {
         assert_eq!(super::without_default("Hue mask edge smoothness. Default: 20."), "Hue mask edge smoothness.");
-        assert_eq!(super::without_default("Midtone balance [0..1]. Default: 0.5. Used in mode 2."), "Midtone balance [0..1]. Used in mode 2.");
+        assert_eq!(
+            super::without_default("Midtone balance [0..1]. Default: 0.5. Used in mode 2."),
+            "Midtone balance [0..1]. Used in mode 2."
+        );
         assert_eq!(super::without_default("Fattore. Default: 1.0."), "Fattore.");
         assert_eq!(super::without_default("Facteur. Par défaut : 1.0."), "Facteur.");
         assert_eq!(super::without_default("No default here."), "No default here.");
@@ -2503,11 +2510,7 @@ mod without_default_tests {
 /// A number that went through `f32` (0.8999999761581421) written back as the decimal it was
 /// typed as (0.9); any other number stays as it is.
 pub fn clean_f64(x: f64) -> f64 {
-    if x.is_finite() && f64::from(x as f32) == x {
-        format!("{}", x as f32).parse().unwrap_or(x)
-    } else {
-        x
-    }
+    if x.is_finite() && f64::from(x as f32) == x { format!("{}", x as f32).parse().unwrap_or(x) } else { x }
 }
 
 /// [`clean_f64`] over every number of a JSON value.

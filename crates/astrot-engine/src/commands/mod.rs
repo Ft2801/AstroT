@@ -27,6 +27,11 @@
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
 // under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
+//
+// This file is derived from or incorporates code from VeraLux Suite
+// (https://gitlab.com/RikyPate/vera-lux-siril-scripts), licensed under
+// GPL-3.0-or-later.  Original copyright (C) 2025 Riccardo Paterniti.
+// Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
 mod aavso;
@@ -132,6 +137,7 @@ mod tilt;
 mod tilt_fit;
 mod tools_extra;
 mod updates;
+pub(crate) mod veralux;
 pub use pcc_distribution::{CalibrationPoint, parse_distribution, read_distribution};
 pub use process_dialogs::{display_luts, generate_tstar_mask, lut_lookup, shapes_mask};
 pub use spectral::{SpccLists, spcc_lists};
@@ -336,6 +342,7 @@ pub(crate) fn all() -> Vec<CommandSpec> {
     v.extend(settings::specs());
     v.extend(debayer::specs());
     v.extend(wcs_mosaic::specs());
+    v.extend(veralux::specs());
     for c in &mut v {
         if let Some(t) = params::table(c.name) {
             c.params = t.params;
