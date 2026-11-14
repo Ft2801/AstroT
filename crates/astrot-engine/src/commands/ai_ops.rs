@@ -644,58 +644,31 @@ fn cosmic_params_json(p: &Value, w: usize, h: usize, c: usize, models_dir: &str)
     let scale = ai_tools::cosmic_scale(p.get("scale").and_then(Value::as_str).unwrap_or("2x"));
     let b = |k: &str, d: bool| get_b(p, k, d);
     let f = |k: &str, d: f64| get_f(p, k, d) as f64;
-    let q = |s: &str| format!("\"{s}\"");
-    // SASPro `CosmicClaritySatelliteDialog`: the satellite pass reads three keys of its own, written
-    // only for it so the parameters of the other modes stay the ones TStar writes.
-    let satellite = if mode == "satellite" {
-        format!(
-            "\"sat_clip_trail\": {},\"sat_mode\": {},\"sat_sensitivity\": {},",
-            b("sat_clip", true),
-            q(p.get("satmode").and_then(Value::as_str).unwrap_or("full")),
-            f("sat_sensitivity", 0.1)
-        )
-    } else {
-        String::new()
-    };
-    format!(
-        "{{\
-\"auto_psf\": {},\
-\"channels\": {},\
-\"denoise_color\": {},\
-\"denoise_luma\": {},\
-\"denoise_mode\": {},\
-\"height\": {},\
-\"mode\": {},\
-\"models_dir\": {},\
-\"nonstellar_amount\": {},\
-\"nonstellar_psf\": {},\
-{}\"scale\": {},\
-\"separate_channels_denoise\": {},\
-\"separate_channels_sharpen\": {},\
-\"sharpen_mode\": {},\
-\"stellar_amount\": {},\
-\"use_gpu\": {},\
-\"width\": {}\
-}}",
-        b("autopsf", true),
-        c,
-        f("color", 0.5),
-        f("luma", 0.5),
-        q(p.get("denoisemode").and_then(Value::as_str).unwrap_or("full")),
-        h,
-        q(mode),
-        q(models_dir),
-        f("nonstellar", 0.5),
-        f("psf", 3.0),
-        satellite,
-        scale,
-        b("separate_denoise", false),
-        b("separate_sharpen", false),
-        q(p.get("sharpenmode").and_then(Value::as_str).unwrap_or("Both")),
-        f("stellar", 0.5),
-        b("gpu", true),
-        w
-    )
+    let mut params = json!({
+        "auto_psf": b("autopsf", true),
+        "channels": c,
+        "denoise_color": f("color", 0.5),
+        "denoise_luma": f("luma", 0.5),
+        "denoise_mode": p.get("denoisemode").and_then(Value::as_str).unwrap_or("full"),
+        "height": h,
+        "mode": mode,
+        "models_dir": models_dir,
+        "nonstellar_amount": f("nonstellar", 0.5),
+        "nonstellar_psf": f("psf", 3.0),
+        "scale": scale,
+        "separate_channels_denoise": b("separate_denoise", false),
+        "separate_channels_sharpen": b("separate_sharpen", false),
+        "sharpen_mode": p.get("sharpenmode").and_then(Value::as_str).unwrap_or("Both"),
+        "stellar_amount": f("stellar", 0.5),
+        "use_gpu": b("gpu", true),
+        "width": w,
+    });
+    if mode == "satellite" {
+        params["sat_clip_trail"] = json!(b("sat_clip", true));
+        params["sat_mode"] = json!(p.get("satmode").and_then(Value::as_str).unwrap_or("full"));
+        params["sat_sensitivity"] = json!(f("sat_sensitivity", 0.1));
+    }
+    serde_json::to_string_pretty(&params).expect("Cosmic Clarity parameters are JSON-serializable")
 }
 
 fn exec_cosmic_clarity(e: &mut Engine, p: &Value) -> Result<Outcome> {
@@ -1299,6 +1272,15 @@ mod tests {
         assert!(json_text.contains("\"width\": 100"), "{json_text}");
         assert!(json_text.contains("\"height\": 50"), "{json_text}");
         assert!(json_text.contains("\"channels\": 3"), "{json_text}");
+    }
+
+    #[test]
+    fn cosmic_params_json_escapes_model_paths() {
+        let p = parse_cosmic_clarity(&[]).expect("default params");
+        let path = r#"C:\Users\A "quoted"\AstroT\models"#;
+        let text = cosmic_params_json(&p, 10, 8, 1, path);
+        let parsed: Value = serde_json::from_str(&text).expect("valid JSON on Windows");
+        assert_eq!(parsed["models_dir"], path);
     }
 
     #[test]

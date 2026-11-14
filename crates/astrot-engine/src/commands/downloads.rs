@@ -97,6 +97,48 @@ fn parse_download_models(args: &[String]) -> Result<Value> {
     Ok(json!({ "dest": dest }))
 }
 
+fn install_models_zip(zip_path: &std::path::Path, dest: &std::path::Path) -> Result<usize> {
+    let name = dest.file_name().and_then(|s| s.to_str()).unwrap_or("models");
+    let stage = dest.with_file_name(format!(".{name}.staging-{}", std::process::id()));
+    let backup = dest.with_file_name(format!(".{name}.backup-{}", std::process::id()));
+    if stage.exists() || backup.exists() {
+        return Err(Error::param("download_models", "staging or backup directory already exists; inspect it before retrying"));
+    }
+    std::fs::create_dir(&stage).map_err(|e| Error::io(&stage, e))?;
+    let staged = (|| {
+        let count = astrot_io::zipread::extract_zip_file_bounded(zip_path, &stage, 3_000_000_000, 256)?;
+        if !stage.join(MODELS_SENTINEL).is_file() {
+            return Err(Error::param("download_models", format!("the sentinel model {MODELS_SENTINEL} is missing")));
+        }
+        Ok(count)
+    })();
+    let count = match staged {
+        Ok(count) => count,
+        Err(err) => {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(err);
+        }
+    };
+    let had_previous = dest.exists();
+    if had_previous {
+        if let Err(err) = std::fs::rename(dest, &backup) {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(Error::io(dest, err));
+        }
+    }
+    if let Err(err) = std::fs::rename(&stage, dest) {
+        if had_previous {
+            let _ = std::fs::rename(&backup, dest);
+        }
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(Error::io(dest, err));
+    }
+    if had_previous {
+        let _ = std::fs::remove_dir_all(&backup);
+    }
+    Ok(count)
+}
+
 fn exec_download_models(e: &mut Engine, p: &Value) -> Result<Outcome> {
     e.require_online("download_models")?;
     let dest = match p.get("dest").and_then(Value::as_str) {
@@ -115,37 +157,8 @@ fn exec_download_models(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let bytes = std::fs::metadata(&zip_path).map(|m| m.len()).unwrap_or(0);
     messages.push(format!("Fetched the verified archive ({bytes} bytes). Extracting models..."));
 
-    let archive = std::fs::read(&zip_path).map_err(|e| Error::io(&zip_path, e))?;
-    let entries = astrot_io::zipread::read_zip_entries(&archive)?;
-
-    // TStar `ModelDownloaderWorker::extractZip`: clear the existing models first, then write
-    // every entry below the destination with the unsafe paths rejected.
-    messages.push("Installing models...".into());
-    for entry in std::fs::read_dir(&dest).map_err(|e| Error::io(&dest, e))?.flatten() {
-        let pth = entry.path();
-        if pth.is_dir() {
-            let _ = std::fs::remove_dir_all(&pth);
-        } else {
-            let _ = std::fs::remove_file(&pth);
-        }
-    }
-    let mut written = 0usize;
-    for ent in &entries {
-        let out = astrot_io::zipread::safe_entry_path(&dest, &ent.name)?;
-        if let Some(parent) = out.parent() {
-            if !parent.is_dir() {
-                std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
-            }
-        }
-        std::fs::write(&out, &ent.data).map_err(|e| Error::io(&out, e))?;
-        written += 1;
-    }
-    if !dest.join(MODELS_SENTINEL).is_file() {
-        return Err(Error::param(
-            "download_models",
-            format!("models extraction failed: the sentinel file {MODELS_SENTINEL} is missing from the archive"),
-        ));
-    }
+    messages.push("Installing models from verified ZIP (streaming, with staging)...".into());
+    let written = install_models_zip(&zip_path, &dest)?;
     messages.push(format!("Models downloaded and installed successfully ({written} files)."));
     let mut data = json!({ "dir": dest.to_string_lossy(), "files": written, "bytes": bytes });
     if !e.prefs.contains_key("core.cosmic_models_dir") {

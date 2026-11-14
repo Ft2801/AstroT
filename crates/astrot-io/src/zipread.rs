@@ -141,6 +141,46 @@ pub fn safe_entry_path(root: &Path, name: &str) -> Result<std::path::PathBuf> {
     Ok(out)
 }
 
+pub fn extract_zip_file_bounded(archive_path: &Path, staging: &Path, max_total: u64, max_entries: usize) -> Result<usize> {
+    let file = std::fs::File::open(archive_path).map_err(|e| Error::io(archive_path, e))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| zip_err(format!("invalid ZIP: {e}")))?;
+    if zip.len() > max_entries {
+        return Err(zip_err(format!("too many ZIP members: {}", zip.len())));
+    }
+    let mut total = 0u64;
+    let mut written = 0usize;
+    for idx in 0..zip.len() {
+        let mut member = zip.by_index(idx).map_err(|e| zip_err(format!("ZIP entry {idx}: {e}")))?;
+        let name = member.name().to_owned();
+        if member.is_dir() {
+            continue;
+        }
+        if member.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
+            return Err(zip_err(format!("symlink entry is forbidden: {name}")));
+        }
+        total = total
+            .checked_add(member.size())
+            .filter(|n| *n <= max_total)
+            .ok_or_else(|| zip_err("ZIP uncompressed size exceeds the installation limit"))?;
+        let output = safe_entry_path(staging, &name)?;
+        if output == staging {
+            return Err(zip_err("ZIP entry has no filename"));
+        }
+        if let Some(parent) = output.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+        }
+        let mut dest = std::fs::OpenOptions::new().write(true).create_new(true).open(&output).map_err(|e| Error::io(&output, e))?;
+        let declared_size = member.size();
+        let copied = std::io::copy(&mut (&mut member).take(declared_size.saturating_add(1)), &mut dest)
+            .map_err(|e| zip_err(format!("cannot extract {name}: {e}")))?;
+        if copied != declared_size {
+            return Err(zip_err(format!("uncompressed size mismatch for {name}")));
+        }
+        written += 1;
+    }
+    Ok(written)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,6 +249,44 @@ mod tests {
         out.extend_from_slice(&(cd_start as u32).to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         (out, files)
+    }
+
+    #[test]
+    fn streaming_extraction_is_bounded_and_checks_crc() {
+        use std::io::{Cursor, Write as _};
+        let dir = std::env::temp_dir().join(format!("astrot_zip_stream_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("test directory");
+        let archive = dir.join("models.zip");
+        let stage = dir.join("staging");
+        std::fs::create_dir_all(&stage).expect("staging directory");
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::<u8>::new()));
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        writer.start_file("models/stellar.onnx", options).expect("entry");
+        writer.write_all(b"test model").expect("payload");
+        std::fs::write(&archive, writer.finish().expect("final ZIP").into_inner()).expect("archive");
+        assert!(extract_zip_file_bounded(&archive, &stage, 4, 10).is_err());
+        assert_eq!(extract_zip_file_bounded(&archive, &stage, 100, 10).expect("extract"), 1);
+        assert_eq!(std::fs::read(stage.join("models/stellar.onnx")).expect("read"), b"test model");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_ai4_archive_extracts_when_supplied() {
+        let Ok(archive) = std::env::var("ASTROT_TEST_AI4_ZIP") else {
+            return;
+        };
+        let stage = Path::new(&archive).parent().expect("archive parent").join(format!("astrot_ai4_extract_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&stage);
+        std::fs::create_dir_all(&stage).expect("stage");
+        let result = extract_zip_file_bounded(Path::new(&archive), &stage, 3_000_000_000, 256);
+        if let Ok(count) = result.as_ref() {
+            assert_eq!(*count, 31);
+            assert!(stage.join("deep_sharp_stellar_AI4.pth").is_file());
+            assert!(stage.join("deep_denoise_mono_AI4.onnx").is_file());
+        }
+        std::fs::remove_dir_all(&stage).expect("remove staged models");
+        result.expect("verified AI4 ZIP must extract completely");
     }
 
     #[test]

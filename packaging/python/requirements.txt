@@ -27,7 +27,7 @@
 # TStar installed in its bundled interpreter (setup_python_dist.ps1), pinned to the versions
 # that publish binary wheels for CPython 3.13 on the four targets of the release.
 #
-#   cosmic_bridge.py      numpy, tifffile, onnxruntime
+#   cosmic_bridge.py      numpy, tifffile, onnxruntime, opencv-python-headless, sep
 #   rar_worker.py         numpy, tifffile, astropy, onnxruntime
 #   graxpert_bridge.py    numpy, tifffile, astropy
 #   starnet_converter.py  numpy, tifffile
@@ -40,6 +40,8 @@ numpy==2.5.4
 tifffile==2026.10.15
 imagecodecs==2026.10.10
 astropy==8.0.2
+opencv-python-headless==4.11.0.86
+sep==1.4.1
 onnxruntime-directml==1.24.4 ; sys_platform == "win32"
 onnxruntime==1.31.1 ; sys_platform == "linux" or (sys_platform == "darwin" and platform_machine == "arm64")
 onnxruntime==1.23.2 ; sys_platform == "darwin" and platform_machine == "x86_64"

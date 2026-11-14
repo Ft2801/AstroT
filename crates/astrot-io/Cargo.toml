@@ -42,6 +42,7 @@ astrot-xisf.workspace = true
 chrono.workspace = true
 tiff = { version = "0.11", default-features = false, features = ["deflate", "lzw"] }
 flate2.workspace = true
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
 png = "0.17"
 jpeg-encoder = "0.6"
 rawloader = "0.37.2"

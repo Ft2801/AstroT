@@ -67,6 +67,16 @@ try:
 except ImportError:
     ort = None  # Only required for the 'process' command.
 
+try:
+    import cv2
+except ImportError:
+    cv2 = None
+
+try:
+    import sep
+except ImportError:
+    sep = None
+
 
 # ===========================================================================
 # Color-space conversion  (BT.601 YCbCr)
@@ -622,6 +632,36 @@ def encode_psf(psf_radius: float, lo: float = 1.0, hi: float = 8.0) -> float:
     ))
 
 
+def measure_psf_radius(tile2d: np.ndarray, default_radius: float = 3.0) -> float:
+    if sep is None:
+        return float(default_radius)
+    try:
+        data = np.ascontiguousarray(tile2d, dtype=np.float32)
+        bkg = sep.Background(data)
+        sub = data - bkg.back()
+        rms = bkg.rms()
+        objects = sep.extract(sub, 1.5, err=rms)
+        radii = []
+        for obj in objects:
+            if obj["npix"] < 5:
+                continue
+            sigma = float(np.sqrt(obj["a"] * obj["b"]))
+            radius = sigma * np.sqrt(2.0 * np.log(2.0))
+            if np.isfinite(radius) and radius > 0.0:
+                radii.append(radius)
+        return float(np.median(radii)) if radii else float(default_radius)
+    except (ValueError, RuntimeError, FloatingPointError):
+        return float(default_radius)
+
+
+def resolve_model_path(models_dir: str, *names: str) -> str:
+    for name in names:
+        path = os.path.join(models_dir, name)
+        if os.path.isfile(path):
+            return path
+    raise FileNotFoundError("Cosmic Clarity model missing: " + ", ".join(names))
+
+
 def _is_triplicated_mono(rgb_image: np.ndarray, eps: float = 1e-7) -> bool:
     """
     Determine whether an ostensibly RGB image is in fact a mono image whose
@@ -879,6 +919,9 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
         stellar_amt   = float(params.get("stellar_amount", 0.5))
         ns_amt        = float(params.get("nonstellar_amount", 0.5))
         ns_psf        = float(params.get("nonstellar_psf", 3.0))
+        auto_psf      = bool(params.get("auto_psf", False))
+        if auto_psf and sep is None:
+            print("[Bridge] Auto PSF unavailable (sep not installed); using manual PSF.", flush=True)
         sep_channels  = bool(params.get("separate_channels_sharpen", False))
 
         # Decide whether to process the luminance plane or each RGB channel separately.
@@ -898,6 +941,7 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
         sharpened_planes = []
 
         for plane, label in zip(planes, labels):
+            psf_reference = plane.copy() if auto_psf else plane
 
             # -- Stellar sharpening --
             if sharpen_mode in ("Both", "Stellar Only") and stellar_amt > 0:
@@ -922,28 +966,24 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
                     )
                     del sess
                 else:
-                    print("[Bridge] WARNING: Stellar model not found.", flush=True)
+                    raise FileNotFoundError(f"Stellar sharpening model not found: {model_path}")
 
             # -- Non-stellar sharpening --
             if sharpen_mode in ("Both", "Non-Stellar Only") and ns_amt > 0:
                 model_path = os.path.join(mdir, "deep_nonstellar_sharp_conditional_psf_AI4.onnx")
                 if os.path.exists(model_path):
-                    r      = float(np.clip(ns_psf, 1.0, 8.0))
-                    psf01  = encode_psf(r)
-                    print(
-                        f"[Bridge] Non-stellar sharpen ({label})  "
-                        f"amount={ns_amt:.2f}  psf={r:.1f}  enc={psf01:.3f}",
-                        flush=True,
-                    )
+                    print(f"[Bridge] Non-stellar sharpen ({label}) auto_psf={auto_psf}", flush=True)
                     sess  = ort.InferenceSession(model_path, sess_options=sess_opts, providers=providers)
                     total = sum(1 for _ in split_chunks(plane))
                     out_chunks = []
-
                     for idx, (ch, i, j) in enumerate(split_chunks(plane), start=1):
-                        y = _infer_2d(sess, ch, psf01=psf01)
+                        reference = psf_reference[i:i + ch.shape[0], j:j + ch.shape[1]]
+                        r = measure_psf_radius(reference, ns_psf) if auto_psf else ns_psf
+                        r = float(np.clip(r, 1.0, 8.0))
+                        y = _infer_2d(sess, ch, psf01=encode_psf(r))
                         out_chunks.append((blend(ch, y, ns_amt), i, j))
                         if _every(idx, total):
-                            print(f"[Bridge]   NonStellar {label}: {idx}/{total}", flush=True)
+                            print(f"[Bridge]   NonStellar {label}: {idx}/{total}  psf={r:.2f}", flush=True)
 
                     plane = stitch_chunks(out_chunks, plane.shape)
                     print(
@@ -953,7 +993,7 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
                     )
                     del sess
                 else:
-                    print("[Bridge] WARNING: Non-stellar model not found.", flush=True)
+                    raise FileNotFoundError(f"Non-stellar sharpening model not found: {model_path}")
 
             sharpened_planes.append(plane)
 
@@ -985,25 +1025,40 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
         dn_strength = float(params.get("denoise_luma", 0.5))
         dn_color    = float(params.get("denoise_color", 0.5))
         dn_mode     = params.get("denoise_mode", "full")
+        sep_denoise = bool(params.get("separate_channels_denoise", False))
 
         # Re-detect effective mono status.  After a sharpening pass the image
         # may still be logically mono even though it has three identical channels.
-        detected_mono = was_mono if mode == "denoise" else _is_triplicated_mono(result)
+        detected_mono = was_mono or _is_triplicated_mono(result)
 
         if detected_mono:
             print("[Bridge] Denoise: detected mono input - forcing luminance-only mode.", flush=True)
             dn_mode = "luminance"
 
-        # Resolve model paths with lite-model fallbacks.
-        model_path_mono = os.path.join(mdir, "deep_denoise_mono_AI4.onnx")
-        if not os.path.exists(model_path_mono):
-            model_path_mono = os.path.join(mdir, "deep_denoise_mono_AI4_lite.onnx")
+        model_path_mono = resolve_model_path(
+            mdir, "deep_denoise_mono_AI4.onnx",
+            "deep_denoise_mono_AI4_lite.onnx",
+            "deep_denoise_mono_AI4_lite..onnx",
+        )
+        model_path_color = None
+        if not detected_mono and not sep_denoise and dn_mode == "full" and dn_color > 0:
+            model_path_color = resolve_model_path(
+                mdir, "deep_denoise_color_AI4.onnx", "deep_denoise_color_AI4_lite.onnx"
+            )
 
-        model_path_color = os.path.join(mdir, "deep_denoise_color_AI4.onnx")
-        if not os.path.exists(model_path_color):
-            model_path_color = os.path.join(mdir, "deep_denoise_color_AI4_lite.onnx")
+        if sep_denoise and not detected_mono:
+            print("[Bridge] Denoise: RGB channels separately with mono model.", flush=True)
+            sess = ort.InferenceSession(model_path_mono, sess_options=sess_opts, providers=providers)
+            channels = []
+            for channel in range(3):
+                plane = result[..., channel]
+                chunks = [(blend(ch, _infer_2d(sess, ch), dn_strength), i, j)
+                          for ch, i, j in split_chunks(plane)]
+                channels.append(stitch_chunks(chunks, plane.shape))
+            result = np.stack(channels, axis=-1)
+            del sess
 
-        if detected_mono:
+        elif detected_mono:
             # Mono path: denoise the single luminance plane directly.
             if os.path.exists(model_path_mono):
                 print(f"[Bridge] Denoise (mono)  strength={dn_strength:.2f}", flush=True)
@@ -1018,10 +1073,11 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
                     if _every(idx, total):
                         print(f"[Bridge]   Denoise mono: {idx}/{total}", flush=True)
 
-                result[..., 0] = stitch_chunks(out_chunks, plane.shape)
+                denoised = stitch_chunks(out_chunks, plane.shape)
+                result = np.repeat(denoised[..., None], 3, axis=2)
                 del sess
             else:
-                print("[Bridge] WARNING: Denoise mono model not found.", flush=True)
+                raise FileNotFoundError(f"Denoise mono model not found: {model_path_mono}")
 
         else:
             # RGB path: denoise luminance with the mono model, then optionally
@@ -1046,13 +1102,13 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
                 y_denoised = stitch_chunks(out_chunks, y_in.shape)
                 del sess
             else:
-                print("[Bridge] WARNING: Denoise mono model not found - skipping luma denoising.", flush=True)
+                raise FileNotFoundError(f"Denoise luminance model not found: {model_path_mono}")
 
             # Step 2 - Chrominance denoising (full mode only).
             # Only the chrominance planes are taken from the colour model output;
             # the denoised luminance from step 1 is kept to avoid colour shifts.
-            if dn_mode == "full":
-                if os.path.exists(model_path_color):
+            if dn_mode == "full" and dn_color > 0:
+                if model_path_color and os.path.isfile(model_path_color):
                     print(f"[Bridge] Denoise (color)  blend strength={dn_color:.2f}", flush=True)
                     sess_color = ort.InferenceSession(
                         model_path_color, sess_options=sess_opts, providers=providers
@@ -1080,7 +1136,7 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
                     cr_out = blend(cr_in, cr_den, dn_color)
                 else:
                     print(
-                        "[Bridge] WARNING: Denoise colour model not found - keeping original chrominance.",
+                        "[Bridge] Denoise colour model not found; this should have failed resolution.",
                         flush=True,
                     )
 
@@ -1140,66 +1196,38 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
     # ===================================================================
 
     if mode == "superres":
-        scale      = int(params.get("scale", 2))
-        model_path = os.path.join(mdir, f"superres_{scale}x.onnx")
+        scale = int(params.get("scale", 2))
+        if scale not in (2, 3, 4):
+            raise ValueError(f"Unsupported super-resolution factor: {scale}")
+        if cv2 is None:
+            raise RuntimeError("Super-resolution requires opencv-python-headless (bicubic pre-upscale).")
+        model_path = resolve_model_path(mdir, f"superres_{scale}x.onnx")
+        sess = ort.InferenceSession(model_path, sess_options=sess_opts, providers=providers)
+        img_name, _, out_name = _pick_io(sess)
+        out_channels = []
+        patch_sz = 256
+        print(f"[Bridge] SuperRes {scale}x: bicubic pre-upscale, then same-size ONNX tiles", flush=True)
 
-        if os.path.exists(model_path):
-            print(f"[Bridge] SuperRes {scale}x", flush=True)
-            sess = ort.InferenceSession(model_path, sess_options=sess_opts, providers=providers)
-            out_channels = []
-            patch_sz     = 256
+        for ch_idx in range(3):
+            plane = result[..., ch_idx]
+            up = cv2.resize(plane, (plane.shape[1] * scale, plane.shape[0] * scale),
+                            interpolation=cv2.INTER_CUBIC).astype(np.float32)
+            processed = []
+            for patch, py, px in split_chunks(up, chunk=patch_sz, overlap=64):
+                ph, pw = patch.shape
+                patch_in = np.zeros((1, 3, patch_sz, patch_sz), dtype=np.float32)
+                patch_in[0, :, :ph, :pw] = patch
+                pred = sess.run([out_name], {img_name: patch_in})[0]
+                if pred.shape != (1, 3, patch_sz, patch_sz):
+                    raise ValueError(f"Unexpected SuperRes ONNX output: {pred.shape}")
+                processed.append((pred[0, 0, :ph, :pw], py, px))
+            out_channels.append(stitch_chunks(processed, up.shape, border=16))
+            print(f"[Bridge] SuperRes channel {ch_idx + 1}/3: {len(processed)} tiles", flush=True)
 
-            for ch_idx in range(3):
-                plane      = result[..., ch_idx]
-                out_h      = h * scale
-                out_w      = w * scale
-                out_plane  = np.zeros((out_h, out_w), dtype=np.float32)
-                total_patches = (
-                    ((h + patch_sz - 1) // patch_sz) *
-                    ((w + patch_sz - 1) // patch_sz)
-                )
-                done = 0
-
-                for py in range(0, h, patch_sz):
-                    for px in range(0, w, patch_sz):
-                        pe_y  = min(py + patch_sz, h)
-                        pe_x  = min(px + patch_sz, w)
-                        patch = plane[py:pe_y, px:pe_x]
-
-                        # Zero-pad to (patch_sz, patch_sz) and tile across 3 channels.
-                        patch_in = np.zeros((patch_sz, patch_sz, 3), dtype=np.float32)
-                        patch_in[:patch.shape[0], :patch.shape[1], 0] = patch
-                        patch_in[:patch.shape[0], :patch.shape[1], 1] = patch
-                        patch_in[:patch.shape[0], :patch.shape[1], 2] = patch
-
-                        inp = np.expand_dims(patch_in.transpose(2, 0, 1), 0).astype(np.float32)
-                        img_name, _, out_name = _pick_io(sess)
-                        out = sess.run([out_name], {img_name: inp})[0]
-
-                        if out.ndim == 4:
-                            out = out[0]
-                        if out.ndim == 3 and out.shape[0] == 3:
-                            out = out[0]  # Take the first channel of a 3-channel output.
-
-                        oh = (pe_y - py) * scale
-                        ow = (pe_x - px) * scale
-                        out_plane[
-                            py * scale:py * scale + oh,
-                            px * scale:px * scale + ow,
-                        ] = out[:oh, :ow]
-
-                        done += 1
-                        if _every(done, total_patches):
-                            print(f"[Bridge]   SuperRes ch{ch_idx}: {done}/{total_patches}", flush=True)
-
-                out_channels.append(out_plane)
-
-            result = np.stack(out_channels, axis=-1)
-            w *= scale
-            h *= scale
-            del sess
-        else:
-            print(f"[Bridge] WARNING: SuperRes model not found: {model_path}", flush=True)
+        result = np.stack(out_channels, axis=-1)
+        h *= scale
+        w *= scale
+        del sess
 
     # -------------------------------------------------------------------
     # Invert stretch
@@ -1218,16 +1246,11 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
         result = unstretch_image_unlinked_rgb(result, orig_meds, orig_min, was_mono=False)
 
     # -------------------------------------------------------------------
-    # Remove 16-pixel border padding
+    # Remove 16-pixel border padding (scaled for SuperRes)
     # -------------------------------------------------------------------
 
-    if was_mono:
-        if result.ndim == 3:
-            result = result[16:-16, 16:-16, :]
-        else:
-            result = result[16:-16, 16:-16]
-    else:
-        result = result[16:-16, 16:-16, :]
+    crop_border = 16 * scale if mode == "superres" else 16
+    result = result[crop_border:-crop_border, crop_border:-crop_border, ...]
 
     # -------------------------------------------------------------------
     # Restore original channel count
