@@ -24,7 +24,6 @@
 // -----------------------------------------------------------------------------
 
 use crate::color_math::{SplineData, max3, min3, spline_eval};
-use crate::libm_cr;
 
 /// `ChannelOps::LumaMethod` (same discriminants as the C++ enum).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -370,7 +369,7 @@ fn hsv_replace(r: f32, g: f32, b: f32, new_l: f32, blend: f32) -> (f32, f32, f32
 }
 
 fn lab_f(t: f32) -> f32 {
-    if t > 0.008856 { libm_cr::cbrtf(t) } else { 7.787 * t + 16.0f32 / 116.0f32 }
+    if t > 0.008856 { astrot_stats::platform::cbrtf(t) } else { 7.787 * t + 16.0f32 / 116.0f32 }
 }
 
 fn lab_f_inv(t: f32) -> f32 {

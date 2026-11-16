@@ -105,9 +105,12 @@ impl AstroTApp {
         let top_down = self.session.doc(doc_id).is_none_or(|d| d.image.meta.display_top_down);
         let entry = self.dark_masks.inner.entry(id).or_default();
         ui.label(
-            egui::RichText::new(format!("Darkness mask of the frame, {pw} x {ph} preview (scales {scales}, gamma {gamma:.2})"))
-                .small()
-                .color(t.status_text),
+            egui::RichText::new(
+                crate::l10n::t_dyn(&format!("Darkness mask of the frame, {pw} x {ph} preview (scales {scales}, gamma {gamma:.2})"))
+                    .into_owned(),
+            )
+            .small()
+            .color(t.status_text),
         );
         if let Some((tex, _)) = &entry.tex {
             let scale = (ui.available_width() / pw as f32).min(PANEL_HEIGHT / ph as f32).max(0.05);
@@ -115,7 +118,7 @@ impl AstroTApp {
             ui.painter().image(tex.id(), rect, crate::theme::image_uv(top_down), egui::Color32::WHITE);
         }
         if let Some(note) = &entry.error {
-            ui.label(egui::RichText::new(note.clone()).small().color(t.status_text));
+            ui.label(egui::RichText::new(crate::l10n::t_dyn(note).into_owned()).small().color(t.status_text));
         }
     }
 
@@ -142,7 +145,7 @@ impl AstroTApp {
         }
         let mut params = DseParams {
             scales: scales.clamp(2, 10) as usize,
-            boost: boost as f32,
+            boost,
             mask_gamma: gamma as f32,
             iterations: iterations.clamp(1, 10) as usize,
             lab: LabPath::Direct,
@@ -185,9 +188,8 @@ impl AstroTApp {
                             mask.plane(0).and_then(|p| p.get(fy * w + fx)).copied().unwrap_or(0.0).clamp(0.0, 1.0)
                         })
                         .collect();
-                    params.external_mask = Some(src.clone());
-                    note = Some(format!("The mask of {mask_path} is used instead of the darkness mask."));
-                    scaled = src;
+                    params.external_mask = Some(src);
+                    note = Some(format!("The mask of {mask_path} is multiplied into the darkness mask."));
                 }
                 Ok(mask) => {
                     return Err(format!("The mask is {}x{} but the frame is {w}x{h}: the mask is not shown.", mask.width(), mask.height()));

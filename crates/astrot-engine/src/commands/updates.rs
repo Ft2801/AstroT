@@ -113,14 +113,9 @@ fn exec_check_updates(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     Ok(Outcome { messages, data: Some(data) })
 }
 
-/// Hands a downloaded package to the installer of the platform, the way the Settings downloader
-/// hands the star database: the system opener on Linux and macOS, the file itself on Windows.
+/// Hands a downloaded package to the installer of the platform (see [`update::hand_over`]).
 fn launch_installer(path: &std::path::Path) -> bool {
-    if cfg!(target_os = "windows") {
-        return std::process::Command::new(path).spawn().is_ok();
-    }
-    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    std::process::Command::new(opener).arg(path).spawn().is_ok()
+    update::hand_over(path).is_ok()
 }
 
 fn exec_download_update(e: &mut Engine, p: &Value) -> Result<Outcome> {

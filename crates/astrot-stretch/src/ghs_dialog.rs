@@ -29,7 +29,7 @@
 // -----------------------------------------------------------------------------
 
 use astrot_core::{Error, Image, Result};
-use astrot_stats::glibc::{expf, logf, powf};
+use astrot_stats::platform::{expf, logf, powf};
 
 use crate::{
     ClipMode,
@@ -428,7 +428,7 @@ fn setup_tstar_curve(b_in: f32, d: f32, lp: f32, sp: f32, hp: f32, stretch: Stre
 /// rounds differently).
 #[inline]
 fn log1p_f32(value: f32) -> f32 {
-    astrot_stats::glibc::log1pf(value)
+    astrot_stats::platform::log1pf(value)
 }
 
 #[inline]

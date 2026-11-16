@@ -205,7 +205,123 @@ fn compare_word(x: &str, y: &str) -> std::cmp::Ordering {
 
 /// The suffix the packages of this platform carry, most specific first.
 fn platform_suffixes() -> Vec<String> {
+    if std::env::consts::OS == "linux" {
+        return linux_suffixes(std::env::consts::ARCH, linux_install());
+    }
     suffixes_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// How AstroT was installed on Linux: an update keeps the same kind of package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinuxInstall {
+    /// The single file of an AppImage (`$APPIMAGE` names it).
+    AppImage,
+    /// The Debian package, under `/usr`.
+    Deb,
+    /// The portable archive, unpacked anywhere.
+    Portable,
+}
+
+/// The kind of the running installation on Linux.
+pub fn linux_install() -> LinuxInstall {
+    let appimage = std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty());
+    let exe = std::env::current_exe().ok();
+    linux_install_of(appimage, exe.as_deref())
+}
+
+/// [`linux_install`] from its inputs, testable on any system.
+pub fn linux_install_of(appimage: bool, exe: Option<&std::path::Path>) -> LinuxInstall {
+    if appimage {
+        LinuxInstall::AppImage
+    } else if exe.is_some_and(|p| p.starts_with("/usr")) {
+        LinuxInstall::Deb
+    } else {
+        LinuxInstall::Portable
+    }
+}
+
+/// The packages of Linux for one architecture, the kind of the installation first: an AppImage is
+/// replaced by an AppImage, the Debian package by the Debian package, the archive by the archive.
+pub fn linux_suffixes(arch: &str, install: LinuxInstall) -> Vec<String> {
+    let all = suffixes_for("linux", arch);
+    let first = match install {
+        LinuxInstall::AppImage => 0,
+        LinuxInstall::Deb => 1,
+        LinuxInstall::Portable => 2,
+    };
+    let mut out = vec![all[first].clone()];
+    out.extend(all.iter().enumerate().filter(|(i, _)| *i != first).map(|(_, s)| s.clone()));
+    out
+}
+
+/// What [`hand_over`] did with a verified package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandOver {
+    /// The installer of the package was started (the wizard, the disk image, the package manager).
+    Installer,
+    /// The running AppImage was replaced by the new one, which was started.
+    Replaced(PathBuf),
+    /// The folder of the package was opened (a portable archive to unpack).
+    Folder,
+}
+
+/// Hands a downloaded and verified package to the system, the way the reference does it: the
+/// wizard of Windows (which removes the installed version before it copies the new one), the disk
+/// image of macOS (the new bundle replaces the whole old one), the package manager for a Debian
+/// package (it removes the files the new version no longer has). A running AppImage is replaced by
+/// the new file, made executable and started. The settings and the downloaded models live in the
+/// folders of the user and are never touched. The caller closes AstroT afterwards.
+pub fn hand_over(package: &Path) -> Result<HandOver, String> {
+    let name = package.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_ascii_lowercase();
+    if cfg!(target_os = "windows") {
+        if name.ends_with(".exe") {
+            std::process::Command::new(package).spawn().map_err(|e| e.to_string())?;
+            return Ok(HandOver::Installer);
+        }
+        open_with_system(package.parent().unwrap_or(package))?;
+        return Ok(HandOver::Folder);
+    }
+    if cfg!(target_os = "macos") {
+        if name.ends_with(".dmg") {
+            open_with_system(package)?;
+            return Ok(HandOver::Installer);
+        }
+        open_with_system(package.parent().unwrap_or(package))?;
+        return Ok(HandOver::Folder);
+    }
+    if name.ends_with(".appimage") {
+        if let Some(current) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file()) {
+            let staged = current.with_extension("new");
+            std::fs::copy(package, &staged).map_err(|e| format!("{}: {e}", staged.display()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+            }
+            // The running image stays mounted from its own inode: the rename only swaps the name.
+            std::fs::rename(&staged, &current).map_err(|e| format!("{}: {e}", current.display()))?;
+            std::process::Command::new(&current).spawn().map_err(|e| e.to_string())?;
+            return Ok(HandOver::Replaced(current));
+        }
+    }
+    if name.ends_with(".deb") || name.ends_with(".appimage") {
+        open_with_system(package)?;
+        return Ok(HandOver::Installer);
+    }
+    open_with_system(package.parent().unwrap_or(package))?;
+    Ok(HandOver::Folder)
+}
+
+/// Opens a file or a folder with the handler of the system.
+fn open_with_system(target: &Path) -> Result<(), String> {
+    let result = if cfg!(target_os = "windows") {
+        std::process::Command::new("explorer").arg(target).spawn()
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(target).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(target).spawn()
+    };
+    result.map(|_| ()).map_err(|e| format!("{}: {e}", target.display()))
 }
 
 /// The name fragments of the package of one system, in order of preference.
@@ -436,6 +552,21 @@ mod tests {
         assert!(mac_intel.iter().all(|s| !s.contains("arm64") && !s.contains("aarch64")), "{mac_intel:?}");
         let windows = suffixes_for("windows", "x86_64");
         assert!(!windows.iter().any(|s| s == ".zip"), "a bare .zip may be the archive of another system: {windows:?}");
+    }
+
+    #[test]
+    fn a_linux_installation_is_updated_with_the_same_kind_of_package() {
+        use std::path::Path;
+        assert_eq!(linux_install_of(true, Some(Path::new("/tmp/.mount_x/usr/bin/astrot"))), LinuxInstall::AppImage);
+        assert_eq!(linux_install_of(false, Some(Path::new("/usr/bin/astrot"))), LinuxInstall::Deb);
+        assert_eq!(linux_install_of(false, Some(Path::new("/home/u/AstroT/bin/astrot"))), LinuxInstall::Portable);
+        assert_eq!(linux_suffixes("x86_64", LinuxInstall::AppImage)[0], "x86_64.AppImage");
+        assert_eq!(linux_suffixes("x86_64", LinuxInstall::Deb)[0], "_amd64.deb");
+        assert_eq!(linux_suffixes("aarch64", LinuxInstall::Deb)[0], "_arm64.deb");
+        assert_eq!(linux_suffixes("x86_64", LinuxInstall::Portable)[0], "x86_64-unknown-linux-gnu.tar.gz");
+        for kind in [LinuxInstall::AppImage, LinuxInstall::Deb, LinuxInstall::Portable] {
+            assert_eq!(linux_suffixes("x86_64", kind).len(), 3, "every package stays as a fall back");
+        }
     }
 
     #[test]

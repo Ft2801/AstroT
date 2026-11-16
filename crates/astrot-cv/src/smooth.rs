@@ -393,9 +393,10 @@ pub fn gaussian_row_pass_plane(src: &[f32], dst: &mut [f32], width: usize, chann
     row_pass(src, dst, width, 1, &k, channels, channel);
 }
 
-/// [`gaussian_blur_32f`] applied to one plane of an interleaved image. The channel matters: the
-/// scalar tail at the end of a row is a handful of samples of the row, not of the plane, so a
-/// plane of an RGB image belongs to the tail at a different pixel than a mono one.
+/// [`gaussian_blur_32f`] applied to one plane of an interleaved image, as OpenCV 4.11 computes it
+/// (eight lanes with fused multiply-adds, an unfused scalar tail, in both passes). The channel
+/// matters: the scalar tail at the end of a row is a handful of samples of the row, not of the
+/// plane, so a plane of an RGB image belongs to the tail at a different pixel than a mono one.
 pub fn gaussian_blur_plane_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, channels: usize, channel: usize, sigma: f64) {
     let mut kw = kernel_size(sigma, false);
     let mut kh = kw;
@@ -411,12 +412,36 @@ pub fn gaussian_blur_plane_32f(src: &[f32], dst: &mut [f32], width: usize, heigh
     }
     let kx = gaussian_kernel(kw, sigma);
     let mut buf = vec![0.0_f32; src.len()];
-    row_pass(src, &mut buf, width, height, &kx, channels, channel);
+    row_pass_411(src, &mut buf, width, height, &kx, channels, channel);
     if kh == kw {
-        column_pass(&buf, dst, width, height, &kx);
+        column_pass_plane(&buf, dst, width, height, &kx, channels, channel);
     } else {
-        column_pass(&buf, dst, width, height, &gaussian_kernel(kh, sigma));
+        column_pass_plane(&buf, dst, width, height, &gaussian_kernel(kh, sigma), channels, channel);
     }
+}
+
+/// [`gaussian_blur_plane_32f`] with the size of the kernel given (`GaussianBlur(img, (k, k),
+/// sigma)`, a sigma of zero taking the one OpenCV derives from the size).
+#[allow(clippy::too_many_arguments)]
+pub fn gaussian_blur_plane_32f_ksize(
+    src: &[f32],
+    dst: &mut [f32],
+    width: usize,
+    height: usize,
+    channels: usize,
+    channel: usize,
+    ksize: usize,
+    sigma: f64,
+) {
+    let k = ksize.max(1) | 1;
+    let (kw, kh) = (if width == 1 { 1 } else { k }, if height == 1 { 1 } else { k });
+    if kw == 1 && kh == 1 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let mut buf = vec![0.0_f32; src.len()];
+    row_pass_411(src, &mut buf, width, height, &gaussian_kernel(kw, sigma), channels, channel);
+    column_pass_plane(&buf, dst, width, height, &gaussian_kernel(kh, sigma), channels, channel);
 }
 
 /// The column half of [`gaussian_blur_32f`] on its own.
@@ -573,15 +598,38 @@ pub fn unsharp_plane_16u(
 /// OpenCV walks a row in up to four shapes of loop: a vector body of eight or sixteen lanes, an
 /// unrolled block of two or four, and a scalar tail, in that order.
 fn row_pass(src: &[f32], buf: &mut [f32], width: usize, height: usize, k: &[f32], channels: usize, channel: usize) {
+    let shape = if k.len() <= 5 { (16, 2) } else { (8, 4) };
+    row_pass_shaped(src, buf, width, height, k, channels, channel, shape);
+}
+
+/// The row filter of OpenCV 4.11 (the build of the VeraLux scripts): a vector body of eight
+/// lanes and the scalar tail, whatever the size of the kernel.
+fn row_pass_411(src: &[f32], buf: &mut [f32], width: usize, height: usize, k: &[f32], channels: usize, channel: usize) {
+    row_pass_shaped(src, buf, width, height, k, channels, channel, (8, 0));
+}
+
+/// [`row_pass`] with the shape of its loops given: the lanes of the vector body and the samples
+/// of the unrolled block after it (none when zero).
+#[allow(clippy::too_many_arguments)]
+fn row_pass_shaped(
+    src: &[f32],
+    buf: &mut [f32],
+    width: usize,
+    height: usize,
+    k: &[f32],
+    channels: usize,
+    channel: usize,
+    shape: (usize, usize),
+) {
     let (kw, half) = (k.len(), k.len() / 2);
     if kw == 1 {
         buf.copy_from_slice(src);
         return;
     }
     let samples = width * channels;
-    let (lanes, block) = if kw <= 5 { (16, 2) } else { (8, 4) };
+    let (lanes, block) = shape;
     let v = samples - samples % lanes;
-    let unrolled = v + (samples - v) / block * block;
+    let unrolled = (samples - v).checked_div(block).map_or(v, |n| v + n * block);
     // Only the vector body and the unrolled block fuse the multiply into the add: the tail is a
     // scalar loop, and GCC leaves `s += k * x` unfused in it. The rows are independent: they run
     // on every core (OpenCV splits the filter over row ranges too) with the same arithmetic.
@@ -643,6 +691,132 @@ fn column_pass(buf: &[f32], dst: &mut [f32], width: usize, height: usize, k: &[f
             (*out_at) = s;
         });
     });
+}
+
+/// [`column_pass`] for one plane of an interleaved image: the vector body of eight lanes runs over
+/// the samples of the interleaved row and fuses its multiply-adds, the scalar tail at the end of
+/// the row (the last `width * channels % 8` samples) does not.
+fn column_pass_plane(buf: &[f32], dst: &mut [f32], width: usize, height: usize, k: &[f32], channels: usize, channel: usize) {
+    let (kh, half) = (k.len(), k.len() / 2);
+    if kh == 1 {
+        dst.copy_from_slice(buf);
+        return;
+    }
+    use rayon::prelude::*;
+    if width == 0 {
+        return;
+    }
+    let samples = width * channels;
+    let vec_end = samples - samples % 8;
+    dst[..width * height].par_chunks_mut(width).enumerate().for_each(|(y, out)| {
+        crate::parx::each_mut_enum(&mut out[..width], |i, out_at| {
+            let fused = i * channels + channel < vec_end;
+            let centre = buf[reflect101(y as i64, height) * width + i];
+            let mut s = k[half] * centre;
+            for j in 1..=half {
+                let up = buf[reflect101(y as i64 + j as i64, height) * width + i];
+                let down = buf[reflect101(y as i64 - j as i64, height) * width + i];
+                s = if fused { f32::mul_add(k[half + j], up + down, s) } else { s + k[half + j] * (up + down) };
+            }
+            (*out_at) = s;
+        });
+    });
+}
+
+/// `borderInterpolate(p, len, BORDER_REFLECT)`: the edge pixel is repeated (`cba|abc|cba`).
+pub(crate) fn reflect(p: i64, len: usize) -> usize {
+    let len = len as i64;
+    if len == 1 {
+        return 0;
+    }
+    let mut p = p;
+    while p < 0 || p >= len {
+        p = if p < 0 { -p - 1 } else { 2 * len - 1 - p };
+    }
+    p as usize
+}
+
+/// `cv::sepFilter2D(src, -1, k, k, borderType)` of one `CV_32F` plane as OpenCV 4.11 computes it:
+/// the small symmetric row filter for five taps (the generic one otherwise), the symmetric column
+/// filter, eight lanes with fused multiply-adds and an unfused scalar tail in both passes.
+/// `reflect101` picks `BORDER_REFLECT_101`, otherwise `BORDER_REFLECT`.
+pub fn sep_filter_32f_411(src: &[f32], width: usize, height: usize, k: &[f32], reflect101: bool) -> Vec<f32> {
+    let border = |p: i64, n: usize| if reflect101 { self::reflect101(p, n) } else { reflect(p, n) };
+    let (kn, half) = (k.len(), k.len() / 2);
+    let vec_end = width - width % 8;
+    let mut tmp = vec![0f32; src.len()];
+    for y in 0..height {
+        let row = &src[y * width..(y + 1) * width];
+        let at = |i: usize, d: i64| row[border(i as i64 + d, width)];
+        for i in 0..width {
+            let fused = i < vec_end;
+            tmp[y * width + i] = if kn == 5 {
+                let (c, inner, outer) = (at(i, 0), at(i, 1) + at(i, -1), at(i, 2) + at(i, -2));
+                if fused { f32::mul_add(k[4], outer, f32::mul_add(k[2], c, inner * k[3])) } else { c * k[2] + inner * k[3] + outer * k[4] }
+            } else {
+                let mut s = k[0] * at(i, -(half as i64));
+                for (j, kj) in k.iter().enumerate().skip(1) {
+                    let x = at(i, j as i64 - half as i64);
+                    s = if fused { f32::mul_add(*kj, x, s) } else { s + *kj * x };
+                }
+                s
+            };
+        }
+    }
+    let mut out = vec![0f32; src.len()];
+    for y in 0..height {
+        for i in 0..width {
+            let fused = i < vec_end;
+            let g = |d: i64| tmp[border(y as i64 + d, height) * width + i];
+            let mut s = k[half] * g(0);
+            for j in 1..=half {
+                let pair = g(j as i64) + g(-(j as i64));
+                s = if fused { f32::mul_add(k[half + j], pair, s) } else { s + k[half + j] * pair };
+            }
+            out[y * width + i] = s;
+        }
+    }
+    out
+}
+
+/// `cv::blur(src, (k, k), borderType=BORDER_REFLECT)` of one `CV_32F` plane: the running sums of
+/// the rows and of the columns in double precision (`RowSum` / `ColumnSum`), scaled once.
+pub fn box_blur_32f_reflect(src: &[f32], width: usize, height: usize, k: usize) -> Vec<f32> {
+    let r = k / 2;
+    let rows: Vec<Vec<f64>> = (0..height + 2 * r)
+        .map(|yy| {
+            let y = reflect(yy as i64 - r as i64, height);
+            let line = &src[y * width..(y + 1) * width];
+            let ext = |x: usize| f64::from(line[reflect(x as i64 - r as i64, width)]);
+            let mut out = vec![0f64; width];
+            let mut s = 0.0f64;
+            for i in 0..k {
+                s += ext(i);
+            }
+            out[0] = s;
+            for i in 0..width.saturating_sub(1) {
+                s += ext(i + k) - ext(i);
+                out[i + 1] = s;
+            }
+            out
+        })
+        .collect();
+    let scale = 1.0 / (k * k) as f64;
+    let mut sum = vec![0f64; width];
+    for row in rows.iter().take(k - 1) {
+        for (a, b) in sum.iter_mut().zip(row) {
+            *a += *b;
+        }
+    }
+    let mut out = vec![0f32; src.len()];
+    for y in 0..height {
+        for i in 0..width {
+            let s0 = sum[i] + rows[y + k - 1][i];
+            out[y * width + i] = (s0 * scale) as f32;
+            sum[i] = s0 - rows[y][i];
+        }
+    }
+    out
 }
 
 #[cfg(test)]

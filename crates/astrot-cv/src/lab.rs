@@ -361,3 +361,14 @@ pub fn lab_to_bgr_32f(src: &[f32], dst: &mut [f32], n: usize) {
         dst[i * 3 + 2] = spline_interpolate(bo.clamp(0.0, 1.0) * gscale, &t.inv_gamma, GAMMA_TAB_SIZE);
     }
 }
+
+/// `cv::cvtColor(Lab2BGR)` of a `width x height` plane of interleaved triples: OpenCV runs
+/// [`lab_to_bgr_32f`] row by row, so every row has its own scalar tail (`width % 8` pixels).
+/// The same code serves the 4.11 build (`color_lab.cpp` is not dispatched to AVX2 there).
+pub fn lab_to_bgr_32f_rows(src: &[f32], dst: &mut [f32], width: usize, height: usize) {
+    assert!(src.len() >= width * height * 3 && dst.len() >= width * height * 3);
+    use rayon::prelude::*;
+    dst[..width * height * 3].par_chunks_mut(width * 3).zip(src[..width * height * 3].par_chunks(width * 3)).for_each(|(o, s)| {
+        lab_to_bgr_32f(s, o, width);
+    });
+}

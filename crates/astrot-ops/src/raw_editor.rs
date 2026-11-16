@@ -551,7 +551,7 @@ fn apply_linear_exposure(r: &mut f32, g: &mut f32, b: &mut f32, exposure: f32) {
     if exposure == 0.0 {
         return;
     }
-    let mult = 2.0f32.powf(exposure);
+    let mult = astrot_stats::platform::powf(2.0f32, exposure);
     *r *= mult;
     *g *= mult;
     *b *= mult;
@@ -569,8 +569,8 @@ fn apply_filmic_exposure(r: &mut f32, g: &mut f32, b: &mut f32, brightness: f32)
     }
     let direct_adj = brightness * (1.0 - RATIONAL_CURVE_MIX);
     let rational_adj = brightness * RATIONAL_CURVE_MIX;
-    let scale = 2.0f32.powf(direct_adj);
-    let k = 2.0f32.powf(-rational_adj * MIDTONE_STRENGTH);
+    let scale = astrot_stats::platform::powf(2.0f32, direct_adj);
+    let k = astrot_stats::platform::powf(2.0f32, -rational_adj * MIDTONE_STRENGTH);
     let luma_abs = orig_luma.abs();
     let luma_floor = luma_abs.floor();
     let luma_fract = luma_abs - luma_floor;
@@ -597,7 +597,7 @@ fn get_shadow_mult(luma: f32, sh: f32) -> f32 {
     if safe_luma < LIMIT {
         let x = safe_luma / LIMIT;
         let mask = (1.0 - x).powf(1.35);
-        let factor = (2.0f32).powf(sh * 1.25).clamp(0.2, 4.5);
+        let factor = astrot_stats::platform::powf(2.0f32, sh * 1.25).clamp(0.2, 4.5);
         (1.0 - mask) + mask * factor
     } else {
         1.0
@@ -661,7 +661,7 @@ fn apply_tonal_adjustments(
         let p_r = safe_r.powf(1.0 / GAMMA).clamp(0.0, 1.0);
         let p_g = safe_g.powf(1.0 / GAMMA).clamp(0.0, 1.0);
         let p_b = safe_b.powf(1.0 / GAMMA).clamp(0.0, 1.0);
-        let strength = (2.0f32).powf(contrast * 1.25);
+        let strength = astrot_stats::platform::powf(2.0f32, contrast * 1.25);
         let curve_channel =
             |p: f32| -> f32 { if p < 0.5 { 0.5 * (2.0 * p).powf(strength) } else { 1.0 - 0.5 * (2.0 * (1.0 - p)).powf(strength) } };
         let c_r = curve_channel(p_r).powf(GAMMA);
@@ -711,7 +711,7 @@ fn apply_highlights(r: &mut f32, g: &mut f32, b: &mut f32, highlights: f32) {
         adj_g = ag;
         adj_b = ab;
     } else {
-        let factor = (2.0f32).powf(highlights * 1.75);
+        let factor = astrot_stats::platform::powf(2.0f32, highlights * 1.75);
         adj_r = *r * factor;
         adj_g = *g * factor;
         adj_b = *b * factor;
@@ -1014,7 +1014,7 @@ fn apply_local_contrast(r: &mut f32, g: &mut f32, b: &mut f32, blurred_luma: f32
             let edge_damp = 1.0 - norm_edge.sqrt();
             eff_amount = amount * edge_damp * 0.8;
         }
-        let contrast_factor = (2.0f32).powf(log_ratio * eff_amount);
+        let contrast_factor = astrot_stats::platform::powf(2.0f32, log_ratio * eff_amount);
         final_r = *r * contrast_factor;
         final_g = *g * contrast_factor;
         final_b = *b * contrast_factor;

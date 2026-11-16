@@ -27,7 +27,7 @@
 // LGPL-2.1-or-later.  Original copyright (C) the Free Software Foundation.
 // -----------------------------------------------------------------------------
 
-use astrot_stats::glibc;
+use astrot_stats::platform;
 
 /// `ChannelOps::gaussianBlur`: separable kernel of size `max(3, 2 round(3 sigma) + 1)`,
 /// `expf` weights normalised by their float sum, clamped borders.
@@ -38,7 +38,7 @@ pub fn gaussian_blur(src: &[f32], w: usize, h: usize, ch: usize, sigma: f32) -> 
     let mut ksum = 0.0f32;
     for (i, k) in kernel.iter_mut().enumerate() {
         let x = (i as i64 - half) as f32;
-        *k = glibc::expf(-0.5f32 * x * x / (sigma * sigma));
+        *k = platform::expf(-0.5f32 * x * x / (sigma * sigma));
         ksum += *k;
     }
     crate::parx::each_mut(&mut (kernel)[..], |k| {
@@ -84,7 +84,7 @@ pub fn decompose(img: &[f32], w: usize, h: usize, ch: usize, layers: usize, base
     let mut details = Vec::with_capacity(layers);
     let mut current = img.to_vec();
     for k in 0..layers {
-        let sigma = base_sigma * glibc::powf(2.0, k as f32);
+        let sigma = base_sigma * platform::powf(2.0, k as f32);
         let blurred = gaussian_blur(&current, w, h, ch, sigma);
         let detail: Vec<f32> = {
             use rayon::prelude::*;
@@ -201,7 +201,7 @@ pub fn apply_layer_ops(layer: &mut [f32], cfg: &LayerCfg, sigma: f32, layer_inde
     }
     let sigma_f = if sigma > 0.0 { sigma } else { robust_sigma(layer) };
     if cfg.denoise > 0.0 {
-        let scale = glibc::powf(glibc::powf(2.0, layer_index as f32), 0.5);
+        let scale = platform::powf(platform::powf(2.0, layer_index as f32), 0.5);
         let t_dn = cfg.denoise * 3.0 * scale * sigma_f;
         if t_dn > 0.0 {
             let mut den = layer.to_vec();

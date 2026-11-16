@@ -24,49 +24,60 @@
 // Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
+//! VeraLux Vectra: `VectraCore.process_vectors`, the LCH vector grading. The image goes to Lab
+//! (the sRGB D65 matrix and the CIE function of the script), the hue of each of the six vectors
+//! is turned and its chroma boosted with a Gaussian weight of 30 degrees, gated by the Shadow
+//! Authority signal mask, the energy star protection of a two-scale a trous transform and the
+//! relative chroma, and the image comes back with its original luminance.
+
 use astrot_core::{Error, Image, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::super::{de, ser};
+use super::np;
 use crate::registry::{CommandSpec, Origin};
 use crate::{Engine, Outcome, words};
 
+/// The six vectors with their slider values: hue shift in degrees, saturation in percent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VectraParams {
-    pub shadow_auth: f32,
+    /// Shadow Authority, 0 .. 100.
+    pub shadow_auth: i64,
+    /// White Star Integrity (Energy Protection).
     pub protect_stars: bool,
-    pub hue_red: f32,
-    pub sat_red: f32,
-    pub hue_yellow: f32,
-    pub sat_yellow: f32,
-    pub hue_green: f32,
-    pub sat_green: f32,
-    pub hue_cyan: f32,
-    pub sat_cyan: f32,
-    pub hue_blue: f32,
-    pub sat_blue: f32,
-    pub hue_magenta: f32,
-    pub sat_magenta: f32,
+    pub hue_red: i64,
+    pub sat_red: i64,
+    pub hue_green: i64,
+    pub sat_green: i64,
+    pub hue_blue: i64,
+    pub sat_blue: i64,
+    pub hue_cyan: i64,
+    pub sat_cyan: i64,
+    pub hue_magenta: i64,
+    pub sat_magenta: i64,
+    pub hue_yellow: i64,
+    pub sat_yellow: i64,
 }
 
 impl Default for VectraParams {
     fn default() -> Self {
         Self {
-            shadow_auth: 50.0,
+            shadow_auth: 0,
             protect_stars: true,
-            hue_red: 0.0,
-            sat_red: 0.0,
-            hue_yellow: 0.0,
-            sat_yellow: 0.0,
-            hue_green: 0.0,
-            sat_green: 0.0,
-            hue_cyan: 0.0,
-            sat_cyan: 0.0,
-            hue_blue: 0.0,
-            sat_blue: 0.0,
-            hue_magenta: 0.0,
-            sat_magenta: 0.0,
+            hue_red: 0,
+            sat_red: 0,
+            hue_green: 0,
+            sat_green: 0,
+            hue_blue: 0,
+            sat_blue: 0,
+            hue_cyan: 0,
+            sat_cyan: 0,
+            hue_magenta: 0,
+            sat_magenta: 0,
+            hue_yellow: 0,
+            sat_yellow: 0,
         }
     }
 }
@@ -74,257 +85,230 @@ impl Default for VectraParams {
 pub(crate) fn parse_vectra(args: &[String]) -> Result<Value> {
     let mut p = VectraParams::default();
     for a in args {
+        let int = |v: &str, name: &str| -> Result<i64> { Ok(words::num(v, name)?.round() as i64) };
         if let Some(v) = a.strip_prefix("-shadow_auth=") {
-            p.shadow_auth = words::num(v, "shadow_auth")? as f32;
+            p.shadow_auth = int(v, "shadow_auth")?;
         } else if a == "-no_stars" {
             p.protect_stars = false;
-        } else if let Some(v) = a.strip_prefix("-h_red=") {
-            p.hue_red = words::num(v, "h_red")? as f32;
-        } else if let Some(v) = a.strip_prefix("-s_red=") {
-            p.sat_red = words::num(v, "s_red")? as f32;
-        } else if let Some(v) = a.strip_prefix("-h_yellow=") {
-            p.hue_yellow = words::num(v, "h_yellow")? as f32;
-        } else if let Some(v) = a.strip_prefix("-s_yellow=") {
-            p.sat_yellow = words::num(v, "s_yellow")? as f32;
-        } else if let Some(v) = a.strip_prefix("-h_green=") {
-            p.hue_green = words::num(v, "h_green")? as f32;
-        } else if let Some(v) = a.strip_prefix("-s_green=") {
-            p.sat_green = words::num(v, "s_green")? as f32;
-        } else if let Some(v) = a.strip_prefix("-h_cyan=") {
-            p.hue_cyan = words::num(v, "h_cyan")? as f32;
-        } else if let Some(v) = a.strip_prefix("-s_cyan=") {
-            p.sat_cyan = words::num(v, "s_cyan")? as f32;
-        } else if let Some(v) = a.strip_prefix("-h_blue=") {
-            p.hue_blue = words::num(v, "h_blue")? as f32;
-        } else if let Some(v) = a.strip_prefix("-s_blue=") {
-            p.sat_blue = words::num(v, "s_blue")? as f32;
-        } else if let Some(v) = a.strip_prefix("-h_magenta=") {
-            p.hue_magenta = words::num(v, "h_magenta")? as f32;
-        } else if let Some(v) = a.strip_prefix("-s_magenta=") {
-            p.sat_magenta = words::num(v, "s_magenta")? as f32;
+        } else if let Some((k, v)) = a.strip_prefix('-').and_then(|s| s.split_once('=')) {
+            let slot = match k {
+                "h_red" => &mut p.hue_red,
+                "s_red" => &mut p.sat_red,
+                "h_green" => &mut p.hue_green,
+                "s_green" => &mut p.sat_green,
+                "h_blue" => &mut p.hue_blue,
+                "s_blue" => &mut p.sat_blue,
+                "h_cyan" => &mut p.hue_cyan,
+                "s_cyan" => &mut p.sat_cyan,
+                "h_magenta" => &mut p.hue_magenta,
+                "s_magenta" => &mut p.sat_magenta,
+                "h_yellow" => &mut p.hue_yellow,
+                "s_yellow" => &mut p.sat_yellow,
+                _ => return Err(Error::param("veralux_vectra", format!("unknown option `{a}`"))),
+            };
+            *slot = int(v, k)?;
+        } else {
+            return Err(Error::param("veralux_vectra", format!("unknown option `{a}`")));
         }
     }
     ser(&p)
 }
 
-fn percentile(v: &[f32], pct: f64) -> f32 {
-    if v.is_empty() {
-        return 0.0;
+// The sRGB matrices of the script, kept digit for digit.
+#[allow(clippy::excessive_precision)]
+const M: [[f32; 3]; 3] = [[0.4124564, 0.3575761, 0.1804375], [0.2126729, 0.7151522, 0.0721750], [0.0193339, 0.1191920, 0.9503041]];
+#[allow(clippy::excessive_precision)]
+const M_INV: [[f32; 3]; 3] = [[3.2404542, -1.5371385, -0.4985314], [-0.9692660, 1.8760108, 0.0415560], [0.0556434, -0.2040259, 1.0572252]];
+const DELTA: f64 = 6.0 / 29.0;
+
+/// `VectraCore.normalize_input` of a floating point frame.
+fn normalize_input(planes: &mut [Vec<f32>]) {
+    let max = f64::from(planes.iter().flatten().copied().fold(f32::NEG_INFINITY, f32::max));
+    if max <= 1.0 + 1e-5 {
+        return;
     }
-    let mut s: Vec<f32> = v.to_vec();
-    s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let idx = ((s.len() as f64) * (pct / 100.0)).clamp(0.0, (s.len() - 1) as f64) as usize;
-    s[idx]
+    let div = if max > 256.0 { 65535.0f32 } else { (max + 1e-12) as f32 };
+    for v in planes.iter_mut().flatten() {
+        *v /= div;
+    }
 }
 
-fn box_blur_3x3(src: &[f32], w: usize, h: usize) -> Vec<f32> {
-    let mut dst = vec![0.0f32; w * h];
-    for y in 0..h {
-        let ym1 = y.saturating_sub(1);
-        let yp1 = (y + 1).min(h - 1);
-        for x in 0..w {
-            let xm1 = x.saturating_sub(1);
-            let xp1 = (x + 1).min(w - 1);
+/// `VectraCore.rgb_to_lab` of one pixel.
+fn rgb_to_lab(r: f32, g: f32, b: f32) -> [f32; 3] {
+    let (r, g, b) = (r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0));
+    let [x, y, z] = np::matmul3(r, g, b, &M);
+    let (x, z) = (x / 0.95047f32, z / 1.08883f32);
+    let (thr, slope, off) = (DELTA.powi(3) as f32, (3.0 * DELTA * DELTA) as f32, (4.0f64 / 29.0) as f32);
+    let f = |t: f32| if t > thr { t.cbrt() } else { t / slope + off };
+    let (fx, fy, fz) = (f(x), f(y), f(z));
+    [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+}
 
-            let sum = src[ym1 * w + xm1]
-                + src[ym1 * w + x]
-                + src[ym1 * w + xp1]
-                + src[y * w + xm1]
-                + src[y * w + x]
-                + src[y * w + xp1]
-                + src[yp1 * w + xm1]
-                + src[yp1 * w + x]
-                + src[yp1 * w + xp1];
-            dst[y * w + x] = sum / 9.0;
+/// `VectraCore.lab_to_rgb` of one pixel.
+fn lab_to_rgb(l: f32, a: f32, b: f32) -> [f32; 3] {
+    let fy = (l + 16.0) / 116.0;
+    let fx = fy + a / 500.0;
+    let fz = fy - b / 200.0;
+    let (d, slope, off) = (DELTA as f32, (3.0 * DELTA * DELTA) as f32, (4.0f64 / 29.0) as f32);
+    let finv = |t: f32| if t > d { t.powf(3.0) } else { slope * (t - off) };
+    let (x, y, z) = (0.95047f32 * finv(fx), finv(fy), 1.08883f32 * finv(fz));
+    let rgb = np::matmul3(x, y, z, &M_INV);
+    [rgb[0].clamp(0.0, 1.0), rgb[1].clamp(0.0, 1.0), rgb[2].clamp(0.0, 1.0)]
+}
+
+/// The 3 x 3 box of `np.ones((3, 3)) / 9.0`, in the order NumPy walks it.
+fn box3() -> Vec<(i64, i64, f64)> {
+    let mut taps = Vec::with_capacity(9);
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            taps.push((dy, dx, 1.0 / 9.0));
         }
     }
-    dst
+    taps
+}
+
+/// `VectraCore.compute_signal_mask`: 0 on the background, 1 on the signal (Shadow Authority).
+fn signal_mask(l: &[f32], w: usize, h: usize, threshold_sigma: f64) -> Vec<f32> {
+    let l_norm: Vec<f32> = l.iter().map(|v| v / 100.0).collect();
+    let median = np::median32(&l_norm);
+    let dev: Vec<f32> = l_norm.iter().map(|v| (v - median).abs()).collect();
+    let mad = np::median32(&dev);
+    let sigma32 = 1.4826f32 * mad;
+    // `sigma` is a NumPy single precision value, or the Python float 1e-6 when it is smaller.
+    let (noise_floor, den) = if sigma32 < 1e-6f32 {
+        (np::percentile32(&l_norm, 25.0) + (threshold_sigma * 1e-6) as f32, (2.0 * 1e-6 + 1e-9) as f32)
+    } else {
+        (np::percentile32(&l_norm, 25.0) + threshold_sigma as f32 * sigma32, 2.0 * sigma32 + 1e-9f32)
+    };
+    let mask: Vec<f32> = l_norm.iter().map(|v| ((v - noise_floor) / den).clamp(0.0, 1.0)).collect();
+    np::ndimage_convolve(&mask, w, h, &box3())
+}
+
+/// `VectraCore.compute_star_protection`: one less the energy of the first two scales of the
+/// a trous transform with the B3 kernel.
+fn star_protection(l: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let kernel = [1.0f32 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0];
+    let mut current = l.to_vec();
+    let mut planes = Vec::with_capacity(2);
+    for s in 0..2 {
+        let step = 1i64 << s;
+        let row: Vec<(i64, i64, f64)> = kernel.iter().enumerate().map(|(i, k)| (0, (i as i64 - 2) * step, f64::from(*k))).collect();
+        let col: Vec<(i64, i64, f64)> = kernel.iter().enumerate().map(|(i, k)| ((i as i64 - 2) * step, 0, f64::from(*k))).collect();
+        let tmp = np::ndimage_convolve(&current, w, h, &row);
+        let smooth = np::ndimage_convolve(&tmp, w, h, &col);
+        planes.push(current.iter().zip(&smooth).map(|(c, s)| c - s).collect::<Vec<f32>>());
+        current = smooth;
+    }
+    planes[0]
+        .iter()
+        .zip(&planes[1])
+        .map(|(a, b)| {
+            let star = ((a.abs() + b.abs() - 1.5) * 0.5).clamp(0.0, 1.0);
+            (1.0 - star).clamp(0.0, 1.0)
+        })
+        .collect()
+}
+
+/// `VectraCore.process_vectors` of planar RGB data.
+pub fn process_vectors(planes: &[Vec<f32>], w: usize, h: usize, p: &VectraParams) -> Vec<Vec<f32>> {
+    let n = w * h;
+    let mut lab_l = vec![0f32; n];
+    let mut chroma = vec![0f32; n];
+    let mut hue = vec![0f32; n];
+    let deg = 180.0f32 / std::f32::consts::PI;
+    for i in 0..n {
+        let [l, a, b] = rgb_to_lab(planes[0][i], planes[1][i], planes[2][i]);
+        lab_l[i] = l;
+        chroma[i] = (a * a + b * b).sqrt();
+        // np.degrees(np.arctan2(b, a)) % 360.0 (npy_divmodf).
+        let d = b.atan2(a) * deg;
+        let m = d % 360.0;
+        hue[i] = if m != 0.0 && m < 0.0 {
+            m + 360.0
+        } else if m == 0.0 {
+            0.0
+        } else {
+            m
+        };
+    }
+    let signal = signal_mask(&lab_l, w, h, p.shadow_auth as f64 / 20.0);
+    let star = if p.protect_stars { Some(star_protection(&lab_l, w, h)) } else { None };
+    let global: Vec<f32> = (0..n)
+        .map(|i| {
+            let c_rel = chroma[i] / (lab_l[i] + 1.0);
+            let stability = ((c_rel - 0.015) / 0.07).clamp(0.0, 1.0);
+            let assist = 0.25f32 * ((signal[i] - 0.10) / 0.30).clamp(0.0, 1.0);
+            let stability = stability.max(assist);
+            let gate = star.as_ref().map_or(stability, |s| s[i] * stability);
+            gate * (0.15 + 0.85 * signal[i])
+        })
+        .collect();
+    // `get_vectors` order: R, G, B, C, M, Y.
+    let vectors = [
+        (0.0f64, p.hue_red, p.sat_red),
+        (120.0, p.hue_green, p.sat_green),
+        (240.0, p.hue_blue, p.sat_blue),
+        (180.0, p.hue_cyan, p.sat_cyan),
+        (300.0, p.hue_magenta, p.sat_magenta),
+        (60.0, p.hue_yellow, p.sat_yellow),
+    ];
+    let mut shift = vec![0f32; n];
+    let mut gain = vec![0f32; n];
+    for (target, hue_shift, sat) in vectors {
+        if hue_shift == 0 && sat == 0 {
+            continue;
+        }
+        let (tgt, hs, sb) = (target as f32, hue_shift as f32, (sat as f64 / 100.0) as f32);
+        for i in 0..n {
+            let diff = (hue[i] - tgt).abs();
+            let diff = diff.min(360.0 - diff);
+            let weight = np::exp_f32(-(diff * diff) / 1800.0);
+            shift[i] += hs * weight;
+            gain[i] += sb * weight;
+        }
+    }
+    let rad = (std::f64::consts::PI / 180.0) as f32;
+    let mut out = vec![vec![0f32; n]; 3];
+    for i in 0..n {
+        let final_h = hue[i] + shift[i] * global[i];
+        let final_c = (chroma[i] * (1.0 + gain[i] * global[i])).max(0.0);
+        let hr = final_h * rad;
+        let a = final_c * np::sincos_f32(hr, true);
+        let b = final_c * np::sincos_f32(hr, false);
+        let rgb = lab_to_rgb(lab_l[i], a, b);
+        for c in 0..3 {
+            out[c][i] = rgb[c];
+        }
+    }
+    out
 }
 
 pub fn execute_vectra_on_image(img: &mut Image, p: &VectraParams) -> Result<()> {
-    if img.channels() < 3 {
-        return Err(Error::param("veralux_vectra", "RGB image with 3 channels required"));
-    }
-    let w = img.width();
-    let h = img.height();
+    let (w, h) = (img.width(), img.height());
     let n = w * h;
-
-    // 1. Convert RGB to CIELAB
-    let (r, rest) = img.data().split_at(n);
-    let (g, b) = rest.split_at(n);
-    let mut bgr = vec![0.0f32; n * 3];
-    for i in 0..n {
-        bgr[i * 3] = b[i];
-        bgr[i * 3 + 1] = g[i];
-        bgr[i * 3 + 2] = r[i];
-    }
-    let mut lab = vec![0.0f32; n * 3];
-    astrot_cv::lab::bgr_to_lab_32f(&bgr, &mut lab, n);
-
-    let mut l_plane = vec![0.0f32; n];
-    let mut a_plane = vec![0.0f32; n];
-    let mut b_plane = vec![0.0f32; n];
-    for i in 0..n {
-        l_plane[i] = lab[i * 3];
-        a_plane[i] = lab[i * 3 + 1];
-        b_plane[i] = lab[i * 3 + 2];
-    }
-
-    // 2. Polar coordinates (C, H_deg)
-    let mut c_plane = vec![0.0f32; n];
-    let mut h_deg = vec![0.0f32; n];
-    let rad_to_deg = 180.0f32 / std::f32::consts::PI;
-
-    for i in 0..n {
-        let a_val = a_plane[i];
-        let b_val = b_plane[i];
-        let chroma = (a_val * a_val + b_val * b_val).sqrt();
-        let angle_rad = b_val.atan2(a_val);
-        let mut deg = angle_rad * rad_to_deg;
-        if deg < 0.0 {
-            deg += 360.0;
-        }
-        c_plane[i] = chroma;
-        h_deg[i] = deg;
-    }
-
-    // 3. Protection Mask
-    let mut l_norm = vec![0.0f32; n];
-    for i in 0..n {
-        l_norm[i] = l_plane[i] / 100.0;
-    }
-    let (_med, sigma) = {
-        let stride = (n / 200_000).max(1);
-        let mut s: Vec<f32> = l_norm.iter().step_by(stride).copied().collect();
-        s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let med = s[s.len() / 2];
-        let mut diffs: Vec<f32> = s.iter().map(|&v| (v - med).abs()).collect();
-        diffs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        (med, (diffs[diffs.len() / 2] * 1.4826).max(1e-6))
-    };
-
-    let bg = percentile(&l_norm, 25.0);
-    let sigma_thresh = p.shadow_auth / 20.0;
-    let noise_floor = bg + sigma_thresh * sigma;
-
-    let mut signal_mask = vec![0.0f32; n];
-    for i in 0..n {
-        signal_mask[i] = ((l_norm[i] - noise_floor) / (2.0 * sigma + 1e-9)).clamp(0.0, 1.0);
-    }
-    signal_mask = box_blur_3x3(&signal_mask, w, h);
-
-    let star_mask = if p.protect_stars {
-        // Quick 2-scale Laplacian star energy proxy
-        let mut sm = vec![1.0f32; n];
-        for y in 1..h - 1 {
-            for x in 1..w - 1 {
-                let lap = (l_norm[(y - 1) * w + x] + l_norm[(y + 1) * w + x] + l_norm[y * w + x - 1] + l_norm[y * w + x + 1]
-                    - 4.0 * l_norm[y * w + x])
-                    .abs()
-                    * 100.0;
-                let s_val = ((lap - 1.5) * 0.5).clamp(0.0, 1.0);
-                sm[y * w + x] = 1.0 - s_val;
-            }
-        }
-        sm
+    let mut planes: Vec<Vec<f32>> = if img.channels() >= 3 {
+        (0..3).map(|k| img.data()[k * n..(k + 1) * n].to_vec()).collect()
     } else {
-        vec![1.0f32; n]
+        vec![img.data()[..n].to_vec(); 3]
     };
-
-    let mut global_mask = vec![0.0f32; n];
-    for i in 0..n {
-        let c_rel = c_plane[i] / (l_plane[i] + 1.0);
-        let mut chroma_stability = ((c_rel - 0.015) / 0.07).clamp(0.0, 1.0);
-        let assist = 0.25 * ((signal_mask[i] - 0.10) / 0.30).clamp(0.0, 1.0);
-        if assist > chroma_stability {
-            chroma_stability = assist;
-        }
-
-        global_mask[i] = star_mask[i] * chroma_stability * (0.15 + 0.85 * signal_mask[i]);
-    }
-
-    // 4. Vector Manipulation across 6 targets
-    let vectors: [(&str, f32, f32, f32); 6] = [
-        ("Red", 0.0, p.hue_red, p.sat_red),
-        ("Yellow", 60.0, p.hue_yellow, p.sat_yellow),
-        ("Green", 120.0, p.hue_green, p.sat_green),
-        ("Cyan", 180.0, p.hue_cyan, p.sat_cyan),
-        ("Blue", 240.0, p.hue_blue, p.sat_blue),
-        ("Magenta", 300.0, p.hue_magenta, p.sat_magenta),
-    ];
-
-    let two_sigma_sq = 2.0 * 30.0 * 30.0;
-    let deg_to_rad = std::f32::consts::PI / 180.0f32;
-
-    for i in 0..n {
-        let m = global_mask[i];
-        if m < 1e-5 {
-            continue;
-        }
-
-        let orig_h = h_deg[i];
-        let mut total_h_shift = 0.0f32;
-        let mut total_s_gain = 0.0f32;
-
-        for &(_, tgt, h_shift, s_boost) in &vectors {
-            if h_shift.abs() < 1e-4 && s_boost.abs() < 1e-4 {
-                continue;
-            }
-
-            let diff = (orig_h - tgt).abs();
-            let ang_dist = diff.min(360.0 - diff);
-            let weight = (-(ang_dist * ang_dist) / two_sigma_sq).exp();
-
-            total_h_shift += h_shift * weight;
-            total_s_gain += s_boost * weight;
-        }
-
-        let mut final_h = orig_h + total_h_shift * m;
-        final_h = (final_h % 360.0 + 360.0) % 360.0;
-
-        let final_c = (c_plane[i] * (1.0 + total_s_gain * m)).max(0.0);
-
-        let h_rad = final_h * deg_to_rad;
-        a_plane[i] = final_c * h_rad.cos();
-        b_plane[i] = final_c * h_rad.sin();
-    }
-
-    // 5. Reassemble LAB keeping ORIGINAL L (Luminance Lock)
-    for i in 0..n {
-        lab[i * 3] = l_plane[i];
-        lab[i * 3 + 1] = a_plane[i];
-        lab[i * 3 + 2] = b_plane[i];
-    }
-
-    // 6. Convert back to RGB
-    astrot_cv::lab::lab_to_bgr_32f(&lab, &mut bgr, n);
-    let (r_out, rest_out) = img.data_mut().split_at_mut(n);
-    let (g_out, b_out) = rest_out.split_at_mut(n);
-    for i in 0..n {
-        b_out[i] = bgr[i * 3].clamp(0.0, 1.0);
-        g_out[i] = bgr[i * 3 + 1].clamp(0.0, 1.0);
-        r_out[i] = bgr[i * 3 + 2].clamp(0.0, 1.0);
-    }
-
+    normalize_input(&mut planes);
+    let out = process_vectors(&planes, w, h, p);
+    *img = img.with_data(w, h, 3, out.concat())?;
     Ok(())
 }
 
 pub(crate) fn exec_vectra(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let params: VectraParams = de(p)?;
-    let img = e.image_mut()?;
-    execute_vectra_on_image(img, &params)?;
-    Ok(Outcome::msg(format!(
-        "VeraLux Vectra applied: shadow auth {:.1}, red H={:.1}/S={:.2}, cyan H={:.1}/S={:.2}",
-        params.shadow_auth, params.hue_red, params.sat_red, params.hue_cyan, params.sat_cyan
-    )))
+    execute_vectra_on_image(e.image_mut()?, &params)?;
+    Ok(Outcome::msg("VeraLux Vectra applied."))
 }
 
 pub fn spec() -> CommandSpec {
     CommandSpec {
         name: "veralux_vectra",
         aliases: &["vectra"],
-        usage: "veralux_vectra [-shadow_auth=50.0] [-no_stars] [-h_red=0] [-s_red=0] [-h_cyan=0] [-s_cyan=0] ...",
-        summary: "VeraLux Vectra: surgical color grading engine operating in LCH vector space with luminance lock",
+        usage: "veralux_vectra [-shadow_auth=0] [-no_stars] [-h_red=0] [-s_red=0] [-h_yellow=0] [-s_yellow=0] [-h_green=0] [-s_green=0] [-h_cyan=0] [-s_cyan=0] [-h_blue=0] [-s_blue=0] [-h_magenta=0] [-s_magenta=0]",
+        summary: "VeraLux Vectra: LCH vector colour grading with luminance lock, shadow authority and star protection",
         origins: &[Origin::Application],
         needs_image: true,
         records_history: true,

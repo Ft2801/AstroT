@@ -76,6 +76,37 @@ pub fn pairwise_sum(a: &[f32]) -> f32 {
     }
 }
 
+/// The pairwise sum of NumPy over double precision samples.
+pub fn pairwise_sum64(a: &[f64]) -> f64 {
+    let n = a.len();
+    if n < 8 {
+        let mut res = -0.0f64;
+        for v in a {
+            res += *v;
+        }
+        res
+    } else if n <= 128 {
+        let mut r = [a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]];
+        let stop = n - n % 8;
+        let mut i = 8;
+        while i < stop {
+            for (k, slot) in r.iter_mut().enumerate() {
+                *slot += a[i + k];
+            }
+            i += 8;
+        }
+        let mut res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+        for v in &a[stop..] {
+            res += *v;
+        }
+        res
+    } else {
+        let mut n2 = n / 2;
+        n2 -= n2 % 8;
+        pairwise_sum64(&a[..n2]) + pairwise_sum64(&a[n2..])
+    }
+}
+
 /// `np.add.reduce` of a contiguous array.
 #[inline]
 pub fn np_sum(a: &[f32]) -> f32 {
@@ -279,6 +310,49 @@ fn area_cells(ssize: usize, dsize: usize, scale: f64) -> Vec<(usize, usize, f32)
         }
     }
     tab
+}
+
+/// `cv::resize(src, dsize, interpolation = INTER_AREA)` of a single channel image of any size:
+/// the area average when both axes shrink, otherwise OpenCV's linear path with the area
+/// coefficients (`sx = floor(dx * scale)`, `fx = frac((dx + 1) - (sx + 1) / scale)`, no fused
+/// operations), so an exact enlargement repeats the samples.
+pub fn resize_area_any(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<f32> {
+    if dw <= sw && dh <= sh {
+        return resize_area(src, sw, sh, dw, dh);
+    }
+    let tab = |ss: usize, ds: usize| -> Vec<(usize, f32, f32)> {
+        let inv = ds as f64 / ss as f64;
+        let scale = 1.0 / inv;
+        (0..ds)
+            .map(|d| {
+                let mut s = (d as f64 * scale).floor() as i64;
+                let f = ((d + 1) as f64 - (s + 1) as f64 * inv) as f32;
+                let mut f = if f <= 0.0 { 0.0 } else { f - f.floor() };
+                if s < 0 {
+                    (s, f) = (0, 0.0);
+                }
+                if s >= ss as i64 - 1 {
+                    (s, f) = (ss as i64 - 1, 0.0);
+                }
+                (s as usize, 1.0 - f, f)
+            })
+            .collect()
+    };
+    let (xt, yt) = (tab(sw, dw), tab(sh, dh));
+    let xmax = xt.iter().position(|(s, _, _)| s + 1 >= sw).unwrap_or(dw);
+    let rows: Vec<Vec<f32>> = crate::parx::collect_range(sh, |y| {
+        let r = &src[y * sw..(y + 1) * sw];
+        xt.iter().enumerate().map(|(d, &(s, a0, a1))| if d < xmax { r[s] * a0 + r[s + 1] * a1 } else { r[s] }).collect()
+    });
+    let mut out = vec![0f32; dw * dh];
+    crate::parx::chunks_mut_enum(&mut out[..], dw, |dy, o| {
+        let (s, b0, b1) = yt[dy];
+        let (r0, r1) = (&rows[s], &rows[(s + 1).min(sh - 1)]);
+        for x in 0..dw {
+            o[x] = r0[x] * b0 + r1[x] * b1;
+        }
+    });
+    out
 }
 
 /// `cv::resize(src, dsize, interpolation = INTER_AREA)` of a single channel image that shrinks.

@@ -68,72 +68,85 @@ pub fn median(values: &[f32]) -> f64 {
     if n % 2 == 1 { f64::from(v[n / 2]) } else { 0.5 * (f64::from(v[n / 2 - 1]) + f64::from(v[n / 2])) }
 }
 
-/// The median of the first `n_below` values of a row sorted ascending: the way the
-/// reference reaches the median of the pixels under the highlight threshold. A row with no
-/// survivor returns `fallback`.
-fn masked_row_median(sorted: &[f32], n_below: usize, fallback: f64) -> f64 {
-    if n_below == 0 {
-        return fallback;
-    }
-    let half = n_below / 2;
-    if n_below % 2 == 1 {
-        f64::from(sorted[half])
-    } else {
-        let lo = half - 1;
-        let hi = half.min(sorted.len() - 1);
-        0.5 * (f64::from(sorted[lo]) + f64::from(sorted[hi]))
-    }
-}
-
 fn sort_row(v: &mut [f32]) {
     crate::parx::sort_stable(&mut v[..], |a, b| crate::parx::cmp_nan_last(a, b));
 }
 
-fn reduce_rows(plane: &mut [f32], w: usize, h: usize, opt: &BandingOptions) {
-    for v in plane[..w * h].iter_mut() {
-        *v = v.clamp(0.0, 1.0);
+/// `np.median` of float32 samples: the middle one, or the two middle ones added and halved in
+/// single precision.
+fn median32(values: &[f32]) -> f32 {
+    let mut v = values.to_vec();
+    sort_row(&mut v);
+    let n = v.len();
+    if n == 0 {
+        return 0.0;
     }
-    let global = median(&plane[..w * h]);
-    let spread: f64 = plane[..w * h].iter().map(|v| (f64::from(*v) - global).abs()).sum::<f64>() / (w * h) as f64;
-    let robust = 1.4826 * spread;
-    let protected = opt.protect_highlights && robust > 0.0;
-    let threshold = (global + opt.sigma * robust) as f32;
+    if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
+}
 
+/// `_row_medians_masked` (protected) or `np.median(chan, axis=1)` of one sorted row, float32.
+fn row_median32(sorted: &[f32], n_below: usize, fallback: f32) -> f32 {
+    if n_below == 0 {
+        return fallback;
+    }
+    let w = sorted.len();
+    let half = n_below / 2;
+    if n_below % 2 == 1 {
+        sorted[half.min(w - 1)]
+    } else {
+        let hi = half.clamp(1, w - 1);
+        0.5 * (sorted[hi - 1] + sorted[hi])
+    }
+}
+
+/// The rows of `plane` (`w` wide) brought to the global median, with the statistics of the
+/// whole channel already measured.
+fn reduce_rows(plane: &mut [f32], w: usize, h: usize, opt: &BandingOptions, gmed: f32, threshold: Option<f32>) {
+    let amount = opt.amount as f32;
     let mut row = vec![0.0f32; w];
     for y in 0..h {
         let base = y * w;
         row.copy_from_slice(&plane[base..base + w]);
         sort_row(&mut row);
-        let med = if protected {
-            let n_below = plane[base..base + w].iter().filter(|v| **v <= threshold).count();
-            masked_row_median(&row, n_below, global)
-        } else {
-            if w % 2 == 1 { f64::from(row[w / 2]) } else { 0.5 * (f64::from(row[w / 2 - 1]) + f64::from(row[w / 2])) }
+        let med = match threshold {
+            Some(t) => row_median32(&row, plane[base..base + w].iter().filter(|v| **v <= t).count(), gmed),
+            None => row_median32(&row, w, gmed),
         };
-        let fix = ((global - med) * opt.amount) as f32;
-        if fix != 0.0 {
-            for v in &mut plane[base..base + w] {
-                *v = (*v + fix).clamp(0.0, 1.0);
-            }
+        let fix = (gmed - med) * amount;
+        for v in &mut plane[base..base + w] {
+            *v = (*v + fix).clamp(0.0, 1.0);
         }
     }
 }
 
 /// The banding reducer of the Blemish Blaster on one plane of a frame in `0..=1`.
+///
+/// `_reduce_banding` in float32: the global median, the mean absolute deviation as NumPy sums
+/// it (pairwise, in the order of the samples in memory, whatever the axis), the highlight
+/// threshold compared in single precision, the row medians and the correction in float32.
 pub fn reduce_banding_plane(plane: &mut [f32], w: usize, h: usize, opt: &BandingOptions) {
     if w == 0 || h == 0 || plane.len() < w * h {
         return;
     }
+    let n = w * h;
+    for v in plane[..n].iter_mut() {
+        *v = v.clamp(0.0, 1.0);
+    }
+    let gmed = median32(&plane[..n]);
+    let dev: Vec<f32> = plane[..n].iter().map(|v| (v - gmed).abs()).collect();
+    let mean = (0.0 + astrot_cv::fops::pairwise_sum(&dev)) / n as f32;
+    let robust = f64::from(1.4826f32 * mean);
+    let threshold = (opt.protect_highlights && robust > 0.0).then(|| (f64::from(gmed) + opt.sigma * robust) as f32);
     match opt.axis {
-        BandingAxis::Horizontal => reduce_rows(plane, w, h, opt),
+        BandingAxis::Horizontal => reduce_rows(plane, w, h, opt, gmed, threshold),
         BandingAxis::Vertical => {
-            let mut transposed = vec![0.0f32; w * h];
+            let mut transposed = vec![0.0f32; n];
             for y in 0..h {
                 for x in 0..w {
                     transposed[x * h + y] = plane[y * w + x];
                 }
             }
-            reduce_rows(&mut transposed, h, w, opt);
+            reduce_rows(&mut transposed, h, w, opt, gmed, threshold);
             crate::parx::chunks_mut_enum(&mut (plane)[..], w, |y, row_out| {
                 if y >= h {
                     return;
@@ -160,38 +173,26 @@ fn reflect101(p: i64, len: usize) -> i64 {
     if q >= len { period - q } else { q }
 }
 
-/// A bilinear sample of a plane with `BORDER_REFLECT_101`, the border of `cv::remap`.
-pub fn sample_bilinear_reflect101(plane: &[f32], w: usize, h: usize, x: f64, y: f64) -> f32 {
-    // `cv::remap` keeps the fractional part of the coordinate in 1/32 of a pixel
-    // (`INTER_TAB_SIZE`), so a sample at 0.1 of a pixel reads 3/32 of the way between the two
-    // neighbours and not a tenth of it. Reproduce the quantisation or the two do not agree.
-    let x32 = (x * 32.0).round();
-    let y32 = (y * 32.0).round();
-    let xi = (x32 / 32.0).floor();
-    let yi = (y32 / 32.0).floor();
-    let fx = (x32 - xi * 32.0) / 32.0;
-    let fy = (y32 - yi * 32.0) / 32.0;
-    let (xi, yi) = (xi as i64, yi as i64);
+/// One sample of `cv::remap(plane, map_x, map_y, INTER_LINEAR, BORDER_REFLECT_101)` on a
+/// float32 plane: the map is rounded to 1/32 of a pixel (`cvRound(x * 32)`, ties to even), the
+/// four weights are the float products of the table `(1 - k/32, k/32)`, and the four terms
+/// are added in single precision in the order of `remapBilinear`.
+pub fn sample_bilinear_reflect101(plane: &[f32], w: usize, h: usize, x: f32, y: f32) -> f32 {
+    let sx = (x * 32.0).round_ties_even() as i32;
+    let sy = (y * 32.0).round_ties_even() as i32;
+    let (xi, yi) = (i64::from(sx >> 5), i64::from(sy >> 5));
+    let tab = |k: i32| -> [f32; 2] {
+        let v = k as f32 * (1.0 / 32.0);
+        [1.0 - v, v]
+    };
+    let (vx, vy) = (tab(sx & 31), tab(sy & 31));
+    let wt = [vy[0] * vx[0], vy[0] * vx[1], vy[1] * vx[0], vy[1] * vx[1]];
     let x0 = reflect101(xi, w);
     let x1 = reflect101(xi + 1, w);
     let y0 = reflect101(yi, h);
     let y1 = reflect101(yi + 1, h);
-    let get = |yy: i64, xx: i64| f64::from(plane[(yy * w as i64 + xx) as usize]);
-    let top = get(y0, x0) * (1.0 - fx) + get(y0, x1) * fx;
-    let bottom = get(y1, x0) * (1.0 - fx) + get(y1, x1) * fx;
-    (top * (1.0 - fy) + bottom * fy) as f32
-}
-
-/// `np.round`: halves go to the nearest even integer, not away from zero.
-fn round_half_even(x: f64) -> i64 {
-    let f = x.floor();
-    let diff = x - f;
-    if (diff - 0.5).abs() < 1e-12 {
-        let n = f as i64;
-        if n % 2 == 0 { n } else { n + 1 }
-    } else {
-        x.round() as i64
-    }
+    let get = |yy: i64, xx: i64| plane[(yy * w as i64 + xx) as usize];
+    get(y0, x0) * wt[0] + get(y0, x1) * wt[1] + get(y1, x0) * wt[2] + get(y1, x1) * wt[3]
 }
 
 /// Where the ray `(px, py) + t (dx, dy)`, `t > 0`, leaves the rectangle of the frame.
@@ -245,26 +246,19 @@ impl Default for LineDefect {
     }
 }
 
-/// The three best offsets of one column, in the order of the reference.
+/// The three offsets of one column whose median comes closest to the median across the band,
+/// in the order of `np.argsort` (a sorting network: ties are not kept in order), float32.
 #[allow(clippy::too_many_arguments)]
-fn best_offsets(plane: &[f32], w: usize, h: usize, cx: f64, cy: f64, nx: f64, ny: f64, ns: usize, offs: &[f64; 6]) -> [f64; 3] {
-    let mut band_vals = Vec::with_capacity(ns);
-    for k in 0..ns {
-        let s = k as f64 - (ns as f64 - 1.0) * 0.5;
-        band_vals.push(sample_bilinear_reflect101(plane, w, h, cx + s * nx, cy + s * ny));
-    }
-    let target = median(&band_vals);
-    let mut medians = [0.0f64; 6];
+fn best_offsets(plane: &[f32], w: usize, h: usize, mx: &[f32], my: &[f32], nx: f32, ny: f32, offs: &[f32; 6]) -> [f32; 3] {
+    let band: Vec<f32> = mx.iter().zip(my).map(|(x, y)| sample_bilinear_reflect101(plane, w, h, *x, *y)).collect();
+    let target = median32(&band);
+    let mut diffs = [0.0f32; 6];
     for (oi, off) in offs.iter().enumerate() {
-        let mut vals = Vec::with_capacity(ns);
-        for k in 0..ns {
-            let s = k as f64 - (ns as f64 - 1.0) * 0.5;
-            vals.push(sample_bilinear_reflect101(plane, w, h, cx + s * nx + off * nx, cy + s * ny + off * ny));
-        }
-        medians[oi] = median(&vals);
+        let (ox, oy) = (off * nx, off * ny);
+        let vals: Vec<f32> = mx.iter().zip(my).map(|(x, y)| sample_bilinear_reflect101(plane, w, h, x + ox, y + oy)).collect();
+        diffs[oi] = (median32(&vals) - target).abs();
     }
-    let mut idx: Vec<usize> = (0..6).collect();
-    crate::parx::sort_stable(&mut idx[..], |a, b| crate::parx::cmp_nan_last((medians[*a] - target).abs(), (medians[*b] - target).abs()));
+    let idx = astrot_cv::npsort::argsort6(&diffs);
     [offs[idx[0]], offs[idx[1]], offs[idx[2]]]
 }
 
@@ -294,7 +288,6 @@ fn blast_segment(
     let (nx, ny) = (-uy, ux);
     let hw = (0.5 * t_thick).max(0.5);
     let overlap = hw.max(2.0);
-    let offs = [t_thick, 2.0 * t_thick, 3.0 * t_thick, -t_thick, -2.0 * t_thick, -3.0 * t_thick];
 
     let pad = hw + overlap + 2.0;
     let x0 = ((p0x.min(p1x) - pad).floor().max(0.0) as usize).min(w);
@@ -306,14 +299,14 @@ fn blast_segment(
     }
     let (bw, bh) = (x1 - x0, y1 - y0);
     let mut a_seg = vec![0.0f32; bw * bh];
-    let mut band = vec![false; bw * bh];
+    let mut tpix = vec![0.0f32; bw * bh];
     let mut any = false;
-    // The reference builds these coordinates as float32 arrays, so the membership tests of the
-    // band and the weights of the feather are single precision there too.
+    // The reference builds these coordinates as float32 arrays: the Python floats meet them
+    // rounded to single precision, the sums of two Python floats rounded once.
     let (p0x32, p0y32, p1x32, p1y32) = (p0x as f32, p0y as f32, p1x as f32, p1y as f32);
     let (ux32, uy32, nx32, ny32) = (ux as f32, uy as f32, nx as f32, ny as f32);
-    let (hw32, ov32, fe32, op32) = (hw as f32, overlap as f32, feather as f32, opacity as f32);
-    let lseg32 = lseg as f32;
+    let (hw32, ov32, op32) = (hw as f32, overlap as f32, opacity as f32);
+    let (lseg32, lseg_ov32, hwfe32) = (lseg as f32, (lseg + overlap) as f32, (hw * feather) as f32);
     for j in 0..bh {
         for i in 0..bw {
             let jj = (x0 + i) as f32;
@@ -322,9 +315,10 @@ fn blast_segment(
             let ry = ii - p0y32;
             let t = rx * ux32 + ry * uy32;
             let s = rx * nx32 + ry * ny32;
+            tpix[j * bw + i] = t;
             let d = if t < 0.0 {
                 if cap_start {
-                    ((jj - p0x32).powi(2) + (ii - p0y32).powi(2)).sqrt()
+                    (jj - p0x32).hypot(ii - p0y32)
                 } else if t < -ov32 {
                     f32::INFINITY
                 } else {
@@ -332,8 +326,8 @@ fn blast_segment(
                 }
             } else if t > lseg32 {
                 if cap_end {
-                    ((jj - p1x32).powi(2) + (ii - p1y32).powi(2)).sqrt()
-                } else if t > lseg32 + ov32 {
+                    (jj - p1x32).hypot(ii - p1y32)
+                } else if t > lseg_ov32 {
                     f32::INFINITY
                 } else {
                     s.abs()
@@ -344,8 +338,7 @@ fn blast_segment(
             if d > hw32 {
                 continue;
             }
-            band[j * bw + i] = true;
-            let weight = if feather <= 0.0 { 1.0f32 } else { ((hw32 - d) / (hw32 * fe32)).clamp(0.0, 1.0) };
+            let weight = if feather <= 0.0 { 1.0f32 } else { ((hw32 - d) / hwfe32).clamp(0.0, 1.0) };
             a_seg[j * bw + i] = op32 * weight;
             any = true;
         }
@@ -356,38 +349,37 @@ fn blast_segment(
 
     let t_lo = if cap_start { 0.0 } else { -overlap };
     let t_hi = if cap_end { lseg } else { lseg + overlap };
-    let nt = ((t_hi - t_lo).ceil() as i64).max(1) as usize + 1;
-    let ns = ((2.0 * hw).round() as i64).max(1) as usize + 1;
-
-    let mut per_column: Vec<[f64; 3]> = Vec::with_capacity(nt);
-    for c in 0..nt {
-        let t = t_lo + c as f64;
-        let cx = p0x + t * ux;
-        let cy = p0y + t * uy;
-        per_column.push(best_offsets(source, w, h, cx, cy, nx, ny, ns, &offs));
-    }
+    let nt = (((t_hi - t_lo).ceil() as i64) + 1).max(1) as usize;
+    let ns = (((2.0 * hw).round_ties_even() as i64) + 1).max(1) as usize;
+    let t_lo32 = t_lo as f32;
+    let half_ns = ((ns as f64 - 1.0) * 0.5) as f32;
+    let srel: Vec<f32> = (0..ns).map(|k| k as f32 - half_ns).collect();
+    let offs32 = [t_thick, 2.0 * t_thick, 3.0 * t_thick, -t_thick, -2.0 * t_thick, -3.0 * t_thick].map(|v| v as f32);
+    let per_column: Vec<[f32; 3]> = crate::parx::collect_range(nt, |c| {
+        let tc = t_lo32 + c as f32;
+        let (cx, cy) = (p0x32 + tc * ux32, p0y32 + tc * uy32);
+        let mx: Vec<f32> = srel.iter().map(|s| cx + s * nx32).collect();
+        let my: Vec<f32> = srel.iter().map(|s| cy + s * ny32).collect();
+        best_offsets(source, w, h, &mx, &my, nx32, ny32, &offs32)
+    });
 
     for j in 0..bh {
         for i in 0..bw {
             let idx = j * bw + i;
-            if !band[idx] {
-                continue;
-            }
             let o = (y0 + j) * w + x0 + i;
             let a = a_seg[idx];
             if a <= alpha[o] {
                 continue;
             }
-            let jj = (x0 + i) as f64;
-            let ii = (y0 + j) as f64;
-            let t = (jj - p0x) * ux + (ii - p0y) * uy;
-            let col = round_half_even(t - t_lo).clamp(0, nt as i64 - 1) as usize;
+            let jj = (x0 + i) as f32;
+            let ii = (y0 + j) as f32;
+            let col = ((tpix[idx] - t_lo32).round_ties_even() as i64).clamp(0, nt as i64 - 1) as usize;
             let chosen = per_column[col];
             let mut samples = [0.0f32; 3];
-            crate::parx::each_mut_enum(&mut (samples)[..], |k, sample| {
-                *sample = sample_bilinear_reflect101(source, w, h, jj + chosen[k] * nx, ii + chosen[k] * ny);
-            });
-            let healed = median(&samples) as f32;
+            for (k, sample) in samples.iter_mut().enumerate() {
+                *sample = sample_bilinear_reflect101(source, w, h, jj + chosen[k] * nx32, ii + chosen[k] * ny32);
+            }
+            let healed = median32(&samples);
             let orig = source[o];
             corrected[o] = (1.0 - a) * orig + a * healed;
             alpha[o] = a;

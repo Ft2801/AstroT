@@ -1359,8 +1359,10 @@ fn param_meta(p: &astrot_engine::Param) -> serde_json::Value {
     use astrot_engine::ParamKind as K;
     use serde_json::json;
     let label = p.label.trim().trim_end_matches(':');
-    let mut m = json!({ "key": p.key, "label": label, "tooltip": p.tooltip });
-    let o = m.as_object_mut().expect("object");
+    let mut o = serde_json::Map::new();
+    o.insert("key".into(), json!(p.key));
+    o.insert("label".into(), json!(label));
+    o.insert("tooltip".into(), json!(p.tooltip));
     match p.kind {
         K::Float { min, max, default, step, decimals } => {
             o.insert("type".into(), json!("number"));
@@ -1406,7 +1408,7 @@ fn param_meta(p: &astrot_engine::Param) -> serde_json::Value {
             o.insert("type".into(), json!("info"));
         }
     }
-    m
+    serde_json::Value::Object(o)
 }
 
 /// Every tool of the engine for `Tool` / `Tools`: its summary, its usage line, the values its

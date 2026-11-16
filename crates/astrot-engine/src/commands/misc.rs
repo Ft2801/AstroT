@@ -29,7 +29,7 @@
 // -----------------------------------------------------------------------------
 
 use astrot_core::{CardValue, Error, Image, Result, SampleFormat};
-use astrot_stats::{glibc, robust};
+use astrot_stats::robust;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -98,9 +98,9 @@ pub(crate) fn apply_ccm(img: &mut Image, p: &CcmParams) -> Result<()> {
             let ro = rv * m[0][0] + gv * m[0][1] + bv * m[0][2];
             let go = rv * m[1][0] + gv * m[1][1] + bv * m[1][2];
             let bo = rv * m[2][0] + gv * m[2][1] + bv * m[2][2];
-            (*r_at) = f32::from(robust::roundf_to_word(norm * glibc::powf(ro * invnorm, inv_power))) / 65535.0;
-            (*g_at) = f32::from(robust::roundf_to_word(norm * glibc::powf(go * invnorm, inv_power))) / 65535.0;
-            (*b_at) = f32::from(robust::roundf_to_word(norm * glibc::powf(bo * invnorm, inv_power))) / 65535.0;
+            (*r_at) = f32::from(robust::roundf_to_word(norm * astrot_stats::platform::powf(ro * invnorm, inv_power))) / 65535.0;
+            (*g_at) = f32::from(robust::roundf_to_word(norm * astrot_stats::platform::powf(go * invnorm, inv_power))) / 65535.0;
+            (*b_at) = f32::from(robust::roundf_to_word(norm * astrot_stats::platform::powf(bo * invnorm, inv_power))) / 65535.0;
         });
     } else {
         crate::parx::each_mut_enum3(&mut r[..n], &mut g[..n], &mut b[..n], |_i, r_at, g_at, b_at| {
@@ -108,9 +108,9 @@ pub(crate) fn apply_ccm(img: &mut Image, p: &CcmParams) -> Result<()> {
             let ro = rv * m[0][0] + gv * m[0][1] + bv * m[0][2];
             let go = rv * m[1][0] + gv * m[1][1] + bv * m[1][2];
             let bo = rv * m[2][0] + gv * m[2][1] + bv * m[2][2];
-            (*r_at) = glibc::powf(ro, inv_power);
-            (*g_at) = glibc::powf(go, inv_power);
-            (*b_at) = glibc::powf(bo, inv_power);
+            (*r_at) = astrot_stats::platform::powf(ro, inv_power);
+            (*g_at) = astrot_stats::platform::powf(go, inv_power);
+            (*b_at) = astrot_stats::platform::powf(bo, inv_power);
         });
     }
     Ok(())

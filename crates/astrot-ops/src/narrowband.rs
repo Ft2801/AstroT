@@ -27,21 +27,23 @@ use astrot_core::{Error, Image, Result};
 use serde::{Deserialize, Serialize};
 
 /// Hue of Ha 656 nm in degrees.
-pub const HUE_HA: f32 = 4.0;
+pub const HUE_HA: f64 = 4.0;
 /// Hue of SII 672 nm in degrees.
-pub const HUE_SII: f32 = 0.0;
+pub const HUE_SII: f64 = 0.0;
 /// Hue of OIII 496/501 nm in degrees.
-pub const HUE_OIII: f32 = 156.0;
+pub const HUE_OIII: f64 = 156.0;
 
 /// One narrowband layer: its colour, its weight and its levels.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// The values are the doubles of the dialog: NumPy combines them in double and rounds each
+/// combination once to single precision where it meets the pixels.
 pub struct NbLayer {
-    pub hue: f32,
-    pub amount: f32,
-    pub saturation: f32,
-    pub black: f32,
-    pub mid: f32,
-    pub white: f32,
+    pub hue: f64,
+    pub amount: f64,
+    pub saturation: f64,
+    pub black: f64,
+    pub mid: f64,
+    pub white: f64,
 }
 
 impl Default for NbLayer {
@@ -52,7 +54,7 @@ impl Default for NbLayer {
 
 impl NbLayer {
     /// A layer of the given hue with the defaults of the dialog for everything else.
-    pub fn with_hue(hue: f32) -> Self {
+    pub fn with_hue(hue: f64) -> Self {
         Self { hue, ..Self::default() }
     }
 
@@ -72,19 +74,11 @@ impl NbLayer {
         }
         let plane = mono_plane(mono);
         let (w, h) = (out.width(), out.height());
+        let mut levelled: Vec<f32> = plane.into_iter().map(|m| self.levels(m)).collect();
+        // A layer of another size is resampled after its levels (`cv2.resize`, INTER_AREA).
         if (mono.width(), mono.height()) != (w, h) {
-            return Err(Error::param(
-                "nb_integration",
-                format!(
-                    "The layer is {} x {} and the broadband frame {} x {}: they must be resampled to the same size first",
-                    mono.width(),
-                    mono.height(),
-                    w,
-                    h
-                ),
-            ));
+            levelled = astrot_cv::fops::resize_area_any(&levelled, mono.width(), mono.height(), w, h);
         }
-        let levelled: Vec<f32> = plane.into_iter().map(|m| self.levels(m)).collect();
         let Some([pr, pg, pb]) = out.rgb_planes_mut() else {
             return Err(Error::param("nb_integration", "The broadband frame must have three channels"));
         };
@@ -96,18 +90,15 @@ impl NbLayer {
                 let m = levelled[i];
                 let [cr, cg, cb] = colorize(m, self.hue);
                 let (cr, cg, cb) = if self.saturation < 0.9999 {
-                    let s = self.saturation;
-                    (
-                        (cr * s + m * (1.0 - s)).clamp(0.0, 1.0),
-                        (cg * s + m * (1.0 - s)).clamp(0.0, 1.0),
-                        (cb * s + m * (1.0 - s)).clamp(0.0, 1.0),
-                    )
+                    let (s, rest) = (self.saturation as f32, (1.0 - self.saturation) as f32);
+                    ((cr * s + m * rest).clamp(0.0, 1.0), (cg * s + m * rest).clamp(0.0, 1.0), (cb * s + m * rest).clamp(0.0, 1.0))
                 } else {
                     (cr, cg, cb)
                 };
-                let cr = (cr * self.amount).clamp(0.0, 1.0);
-                let cg = (cg * self.amount).clamp(0.0, 1.0);
-                let cb = (cb * self.amount).clamp(0.0, 1.0);
+                let amount = self.amount as f32;
+                let cr = (cr * amount).clamp(0.0, 1.0);
+                let cg = (cg * amount).clamp(0.0, 1.0);
+                let cb = (cb * amount).clamp(0.0, 1.0);
                 (*pr_at) = screen(*pr_at, cr);
                 (*pg_at) = screen(*pg_at, cg);
                 (*pb_at) = screen(*pb_at, cb);
@@ -128,14 +119,17 @@ impl NbLayer {
         if white <= self.black + 1e-8 {
             white = self.black + 1e-8;
         }
-        let t = ((m - self.black) / (white - self.black)).clamp(0.0, 1.0);
+        let t = ((m - self.black as f32) / (white - self.black) as f32).clamp(0.0, 1.0);
         mtf_vect(t, self.mid)
     }
 }
 
 /// `_mtf_vect` of `histogram_transform_pro`: the midtone transfer function of the levels bars
 /// of the reference, with its degenerate midtones and its exact midpoint.
-pub fn mtf_vect(x: f32, m: f32) -> f32 {
+///
+/// `m` is a Python float: `2m - 1` and `m - 1` are rounded once to single precision, and
+/// `np.isclose(x, m, atol=1e-6)` compares `|x - m|` in single precision with `1e-6 + 1e-5 |m|`.
+pub fn mtf_vect(x: f32, m: f64) -> f32 {
     let x = x.clamp(0.0, 1.0);
     if m <= 0.0 {
         return 0.0;
@@ -143,15 +137,16 @@ pub fn mtf_vect(x: f32, m: f32) -> f32 {
     if m >= 1.0 {
         return 1.0;
     }
+    let mf = m as f32;
     let mut y = if x <= 0.0 {
         0.0
     } else if x >= 1.0 {
         1.0
     } else {
-        let denom = (2.0 * m - 1.0) * x - m;
-        if denom.abs() > 1e-10 { (((m - 1.0) * x) / denom).clamp(0.0, 1.0) } else { 0.0 }
+        let denom = (2.0 * m - 1.0) as f32 * x - mf;
+        if denom.abs() > 1e-10 { (((m - 1.0) as f32 * x) / denom).clamp(0.0, 1.0) } else { 0.0 }
     };
-    if (x - m).abs() <= 1e-6 {
+    if (x - mf).abs() <= (1e-6 + 1e-5 * m.abs()) as f32 || x == mf {
         y = 0.5;
     }
     y
@@ -180,14 +175,14 @@ pub fn mono_plane(img: &Image) -> Vec<f32> {
 }
 
 /// `_colorize`: the value coloured with the hue of the layer, full value and saturation.
-pub fn colorize(v: f32, hue_deg: f32) -> [f32; 3] {
+pub fn colorize(v: f32, hue_deg: f64) -> [f32; 3] {
     let h = hue_deg.rem_euclid(360.0);
     let sector = (h / 60.0) as i32;
     let hi = sector % 6;
-    let f = h / 60.0 - sector as f32;
+    let f = h / 60.0 - f64::from(sector);
     let p = 0.0_f32;
-    let q = v * (1.0 - f);
-    let t = v * f;
+    let q = v * (1.0 - f) as f32;
+    let t = v * f as f32;
     let rgb = match hi {
         0 => [v, t, p],
         1 => [q, v, p],
@@ -277,8 +272,8 @@ mod tests {
         assert!((levelled - 0.4736842).abs() < 1e-6, "{levelled}");
         let [cr, cg, cb] = colorize(levelled, layer.hue);
         let blend = |c: f32| {
-            let v = (c * layer.saturation + levelled * (1.0 - layer.saturation)).clamp(0.0, 1.0);
-            screen(0.1, (v * layer.amount).clamp(0.0, 1.0))
+            let v = (c * layer.saturation as f32 + levelled * (1.0 - layer.saturation) as f32).clamp(0.0, 1.0);
+            screen(0.1, (v * layer.amount as f32).clamp(0.0, 1.0))
         };
         assert!((blend(cr) - 0.3131579).abs() < 1e-6, "{}", blend(cr));
         assert!((blend(cg) - 0.2136842).abs() < 1e-6, "{}", blend(cg));
@@ -304,14 +299,16 @@ mod tests {
     }
 
     #[test]
-    fn a_black_layer_changes_nothing_and_a_mismatched_one_is_refused() {
+    fn a_black_layer_changes_nothing_and_another_size_is_resampled() {
         let rgb = Image::filled(4, 3, 3, 0.2).expect("the frame");
         let out = integrate(&rgb, &[(frame(4, 3, 0.0), NbLayer::default())]).expect("the integration");
         for c in 0..3 {
             assert!((out.get(2, 2, c).expect("a sample") - 0.2).abs() < 1e-7);
         }
-        let err = integrate(&rgb, &[(frame(3, 3, 0.5), NbLayer::default())]).expect_err("a size mismatch");
-        assert!(err.to_string().contains("resampled"));
+        // A layer of another size is brought to the size of the colour frame, as the dialog does.
+        let out = integrate(&rgb, &[(frame(2, 3, 0.5), NbLayer::default())]).expect("the integration");
+        assert_eq!((out.width(), out.height()), (4, 3));
+        assert!(out.get(3, 2, 0).expect("a sample") > 0.2);
         let mono_base = Image::filled(4, 3, 1, 0.2).expect("the frame");
         assert!(integrate(&mono_base, &[]).is_err());
     }

@@ -983,3 +983,133 @@ pub fn mpp_bayer_to_rgb_u16(src: &[u16], w: usize, h: usize, code: BayerCode) ->
     }
     dst
 }
+
+/// `cv::cvtColor(COLOR_RGB2YCrCb)` of an interleaved `CV_32F` RGB image, as the AVX2 build
+/// computes it: blocks of eight pixels with fused multiply-adds, the rest of the row with the
+/// scalar formula.
+pub fn rgb_to_ycrcb_f32(src: &[f32], width: usize, height: usize) -> Vec<f32> {
+    use crate::fops::fma;
+    let (c0, c1, c2, c3, c4, delta) = (0.299f32, 0.587f32, 0.114f32, 0.713f32, 0.564f32, 0.5f32);
+    let mut out = vec![0f32; src.len()];
+    let vec_end = width - width % 8;
+    for y in 0..height {
+        for x in 0..width {
+            let i = (y * width + x) * 3;
+            let (r, g, b) = (src[i], src[i + 1], src[i + 2]);
+            let (yy, cr, cb) = if x < vec_end {
+                let yy = fma(r, c0, fma(g, c1, b * c2));
+                (yy, fma(r - yy, c3, delta), fma(b - yy, c4, delta))
+            } else {
+                let yy = r * c0 + g * c1 + b * c2;
+                (yy, (r - yy) * c3 + delta, (b - yy) * c4 + delta)
+            };
+            out[i] = yy;
+            out[i + 1] = cr;
+            out[i + 2] = cb;
+        }
+    }
+    out
+}
+
+/// `cv::cvtColor(COLOR_YCrCb2RGB)` of an interleaved `CV_32F` image (the inverse of
+/// [`rgb_to_ycrcb_f32`], with the same split between the vector blocks and the scalar tail).
+pub fn ycrcb_to_rgb_f32(src: &[f32], width: usize, height: usize) -> Vec<f32> {
+    use crate::fops::fma;
+    let (c0, c1, c2, c3, delta) = (1.403f32, -0.714f32, -0.344f32, 1.773f32, 0.5f32);
+    let mut out = vec![0f32; src.len()];
+    let vec_end = width - width % 8;
+    for y in 0..height {
+        for x in 0..width {
+            let i = (y * width + x) * 3;
+            let (yy, cr, cb) = (src[i], src[i + 1] - delta, src[i + 2] - delta);
+            let (r, g, b) = if x < vec_end {
+                (fma(cr, c0, yy), fma(cr, c1, fma(cb, c2, yy)), fma(cb, c3, yy))
+            } else {
+                (yy + cr * c0, yy + cb * c2 + cr * c1, yy + cb * c3)
+            };
+            out[i] = r;
+            out[i + 1] = g;
+            out[i + 2] = b;
+        }
+    }
+    out
+}
+
+/// `cv::cvtColor(COLOR_RGB2HSV)` of an interleaved `CV_32F` RGB image (hue 0 .. 360) as the AVX2
+/// build of OpenCV 4.11 computes it: in the blocks of eight pixels the hue of each sector is one
+/// fused multiply-add (the red sector adds the 360 of a negative hue in it), the scalar tail
+/// multiplies, adds and wraps.
+pub fn rgb_to_hsv_f32(src: &[f32], width: usize, height: usize) -> Vec<f32> {
+    use crate::fops::fma;
+    let mut out = vec![0f32; src.len()];
+    let vec_end = width - width % 8;
+    for y in 0..height {
+        for x in 0..width {
+            let i = (y * width + x) * 3;
+            let (r, g, b) = (src[i], src[i + 1], src[i + 2]);
+            let v = r.max(g).max(b);
+            let vmin = r.min(g).min(b);
+            let diff = v - vmin;
+            let s = diff / (v.abs() + f32::EPSILON);
+            let d = 60.0 / (diff + f32::EPSILON);
+            let h = if x < vec_end {
+                if v == r {
+                    let gb = g - b;
+                    fma(gb, d, if gb < 0.0 { 360.0 } else { 0.0 })
+                } else if v == g {
+                    fma(b - r, d, 120.0)
+                } else {
+                    fma(r - g, d, 240.0)
+                }
+            } else {
+                let h = if v == r {
+                    (g - b) * d
+                } else if v == g {
+                    (b - r) * d + 120.0
+                } else {
+                    (r - g) * d + 240.0
+                };
+                if h < 0.0 { h + 360.0 } else { h }
+            };
+            out[i] = h;
+            out[i + 1] = s;
+            out[i + 2] = v;
+        }
+    }
+    out
+}
+
+/// `cv::cvtColor(COLOR_HSV2RGB)` of an interleaved `CV_32F` HSV image (hue 0 .. 360).
+pub fn hsv_to_rgb_f32(src: &[f32]) -> Vec<f32> {
+    const SECTORS: [[usize; 3]; 6] = [[1, 3, 0], [1, 0, 2], [3, 0, 1], [0, 2, 1], [0, 1, 3], [2, 1, 0]];
+    let hscale = (6.0f64 / 360.0) as f32;
+    let mut out = vec![0f32; src.len()];
+    for (o, px) in out.chunks_exact_mut(3).zip(src.chunks_exact(3)) {
+        let (h, s, v) = (px[0], px[1], px[2]);
+        if s == 0.0 {
+            o.copy_from_slice(&[v, v, v]);
+            continue;
+        }
+        let mut h = (h * hscale) % 6.0;
+        let mut sector = h.floor() as i32;
+        h -= sector as f32;
+        if !(0..6).contains(&sector) {
+            sector = 0;
+            h = 0.0;
+        }
+        let tab = [v, v * (1.0 - s), v * (1.0 - s * h), v * (1.0 - s * (1.0 - h))];
+        let k = SECTORS[sector as usize];
+        // the table gives b, g, r
+        o[0] = tab[k[2]];
+        o[1] = tab[k[1]];
+        o[2] = tab[k[0]];
+    }
+    out
+}
+
+/// `cv::cvtColor(COLOR_RGB2GRAY)` of an interleaved `CV_32F` RGB image as OpenCV 4.11 computes
+/// it: `fma(b, 0.114, fma(r, 0.299, g * 0.587))` for every pixel.
+pub fn rgb_to_gray_f32_411(src: &[f32]) -> Vec<f32> {
+    use crate::fops::fma;
+    src.chunks_exact(3).map(|p| fma(p[2], 0.114, fma(p[0], 0.299, p[1] * 0.587))).collect()
+}

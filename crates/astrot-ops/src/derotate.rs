@@ -37,12 +37,14 @@ pub struct DerotateParams {
     pub cy: f32,
     /// Radius of the disc, in pixels.
     pub r: f32,
-    /// How far the body turned between the two frames, in radians.
-    pub dlon: f32,
-    /// Position angle of the spin axis in the image, in radians.
-    pub pole: f32,
+    /// How far the body turned between the two frames, in radians (a Python float: it meets the
+    /// float32 grids rounded to single precision).
+    pub dlon: f64,
+    /// Position angle of the spin axis in the image, in radians; its cosine and sine are taken
+    /// in double, as `float(np.cos(angle))`, and rounded where they meet the grids.
+    pub pole: f64,
     /// Sub-observer latitude, in radians, positive when the north pole leans towards the viewer.
-    pub sublat: f32,
+    pub sublat: f64,
     /// What the pixels outside the disc, and the points that turned away, become.
     pub border: f32,
 }
@@ -58,8 +60,8 @@ impl Default for DerotateParams {
 pub fn lonlat_grids(width: usize, height: usize, p: &DerotateParams) -> (Vec<f32>, Vec<f32>, Vec<bool>) {
     let n = width * height;
     let (mut lon, mut lat, mut vis) = (vec![0.0f32; n], vec![0.0f32; n], vec![false; n]);
-    let (ca, sa) = (p.pole.cos(), p.pole.sin());
-    let (cphi, sphi) = (p.sublat.cos(), p.sublat.sin());
+    let (ca, sa) = (p.pole.cos() as f32, p.pole.sin() as f32);
+    let (cphi, sphi) = (p.sublat.cos() as f32, p.sublat.sin() as f32);
     for y in 0..height {
         for x in 0..width {
             let i = y * width + x;
@@ -95,8 +97,11 @@ pub fn lonlat_grids(width: usize, height: usize, p: &DerotateParams) -> (Vec<f32
 pub fn derotate_maps(width: usize, height: usize, p: &DerotateParams) -> (Vec<f32>, Vec<f32>, Vec<bool>, Vec<f32>) {
     let n = width * height;
     let (lon, lat, vis) = lonlat_grids(width, height, p);
-    let (ca, sa) = (p.pole.cos(), p.pole.sin());
-    let (cphi, sphi) = (p.sublat.cos(), p.sublat.sin());
+    let (ca, sa) = (p.pole.cos() as f32, p.pole.sin() as f32);
+    let (cphi, sphi) = (p.sublat.cos() as f32, p.sublat.sin() as f32);
+    let dlon = p.dlon as f32;
+    // `np.cos` and `np.sin` of the float32 grids are NumPy's own vector routines.
+    let (cos, sin) = (|v: f32| astrot_cv::npmath::sincos_f32(v, true), |v: f32| astrot_cv::npmath::sincos_f32(v, false));
     // Limb weight: the cosine of the angle between the surface normal of the sphere and the
     // line of sight, which for an orthographic projection is `sqrt(1 - rho^2 / R^2)`.
     let mut mu = vec![0.0f32; n];
@@ -120,11 +125,11 @@ pub fn derotate_maps(width: usize, height: usize, p: &DerotateParams) -> (Vec<f3
         if !vis[i] {
             return;
         }
-        let lon2 = lon[i] + p.dlon;
-        let clat = lat[i].cos();
-        let xb = clat * lon2.sin();
-        let yb = lat[i].sin();
-        let zb = clat * lon2.cos();
+        let lon2 = lon[i] + dlon;
+        let clat = cos(lat[i]);
+        let xb = clat * sin(lon2);
+        let yb = sin(lat[i]);
+        let zb = clat * cos(lon2);
         // The body frame turns back to the camera frame about `x` by `-phi`.
         let xc = xb;
         let yc = cphi * yb - sphi * zb;
@@ -230,7 +235,7 @@ mod tests {
             }
             (sx / sw, sy / sw)
         };
-        let p = |dlon: f32| DerotateParams { cx: 40.0, cy: 40.0, r: 39.0, dlon, ..DerotateParams::default() };
+        let p = |dlon: f64| DerotateParams { cx: 40.0, cy: 40.0, r: 39.0, dlon, ..DerotateParams::default() };
         let turned = derotate_lonshift(&base, w, h, &p(0.25));
         let back = derotate_lonshift(&turned, w, h, &p(-0.25));
         let (x0, y0) = centroid(&base);

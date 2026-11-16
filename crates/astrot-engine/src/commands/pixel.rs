@@ -529,7 +529,7 @@ fn exec_log(e: &mut Engine, _p: &Value) -> Result<Outcome> {
                 let wd = f64::from(words.iter().copied().max().unwrap_or(0)) - mn;
                 for (v, w) in plane.iter_mut().zip(words) {
                     let px = f64::from(f32::from(w));
-                    let out = robust::round_to_word(f64::from(astrot_stats::glibc::log1pf(((px - mn) / wd) as f32)) * norm);
+                    let out = robust::round_to_word(f64::from(astrot_stats::platform::log1pf(((px - mn) / wd) as f32)) * norm);
                     *v = f32::from(out) / 65535.0;
                 }
             }
@@ -548,7 +548,7 @@ fn exec_log(e: &mut Engine, _p: &Value) -> Result<Outcome> {
             }
             let (min, wd) = (f64::from(mn), f64::from(mx) - f64::from(mn));
             crate::parx::each_mut(&mut (plane)[..], |v| {
-                *v = astrot_stats::glibc::log1pf(((f64::from(*v) - min) / wd) as f32);
+                *v = astrot_stats::platform::log1pf(((f64::from(*v) - min) / wd) as f32);
             });
         }
     }

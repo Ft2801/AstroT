@@ -124,7 +124,7 @@ fn every_window_sends_values_its_command_reads() {
         e.image = Some(img.clone());
         let outcome = catch_unwind(AssertUnwindSafe(move || e.exec_json(name, &values).err().map(|x| x.to_string())));
         let m = match outcome {
-            Err(_) => format!("panic"),
+            Err(_) => "panic".to_string(),
             Ok(Some(m)) => m,
             Ok(None) => continue,
         };

@@ -112,3 +112,83 @@ mod tests {
         assert_eq!(hsv[0], 0);
     }
 }
+
+/// `cv::cvtColor(COLOR_RGB2HLS)` of an interleaved 8-bit RGB image, as the AVX2 build of OpenCV
+/// 4.11 computes it (`RGB2HLS_b`): each row goes in blocks of 256 pixels scaled by `1/255`; in
+/// a block the groups of eight pixels take the vector form (`s = diff / (2 - (max + min))` above
+/// half lightness, `h = fma(h, 60 / diff, part) * 0.5` with the 360 of a negative red hue added
+/// first) and the remaining pixels the scalar form. H is 0..180, L and S 0..255, rounded half to
+/// even.
+pub fn rgb_to_hls_8u(src: &[u8], width: usize, height: usize) -> Vec<u8> {
+    const BLOCK: usize = 256;
+    const LANES: usize = 8;
+    let mut out = vec![0_u8; width * height * 3];
+    for y in 0..height {
+        let mut start = 0;
+        while start < width {
+            let dn = (width - start).min(BLOCK);
+            let vector_end = dn - dn % LANES;
+            for k in 0..dn {
+                let i = (y * width + start + k) * 3;
+                let hls = hls_pixel(src[i], src[i + 1], src[i + 2], k < vector_end);
+                out[i..i + 3].copy_from_slice(&hls);
+            }
+            start += dn;
+        }
+    }
+    out
+}
+
+fn hls_pixel(r: u8, g: u8, b: u8, vector: bool) -> [u8; 3] {
+    let inv = 1.0_f32 / 255.0;
+    let (r, g, b) = (f32::from(r) * inv, f32::from(g) * inv, f32::from(b) * inv);
+    let vmax = r.max(g).max(b);
+    let vmin = r.min(g).min(b);
+    let diff = vmax - vmin;
+    let (h, l, s) = if vector {
+        let msum = vmax + vmin;
+        let l = msum * 0.5;
+        if diff > f32::EPSILON {
+            let s = diff / if l < 0.5 { msum } else { 2.0 - msum };
+            let (rmax, gmax) = (vmax == r, vmax == g);
+            let part = if rmax {
+                if g < b { 360.0 } else { 0.0 }
+            } else if gmax {
+                120.0
+            } else {
+                240.0
+            };
+            let hh = if rmax {
+                g - b
+            } else if gmax {
+                b - r
+            } else {
+                r - g
+            };
+            (hh.mul_add(60.0 / diff, part) * 0.5, l, s)
+        } else {
+            (0.0, l, 0.0)
+        }
+    } else {
+        let l = (vmax + vmin) * 0.5;
+        if diff > f32::EPSILON {
+            let s = if l < 0.5 { diff / (vmax + vmin) } else { diff / (2.0 - vmax - vmin) };
+            let k = 60.0 / diff;
+            let mut h = if vmax == r {
+                (g - b) * k
+            } else if vmax == g {
+                (b - r) * k + 120.0
+            } else {
+                (r - g) * k + 240.0
+            };
+            if h < 0.0 {
+                h += 360.0;
+            }
+            (h * 0.5, l, s)
+        } else {
+            (0.0, l, 0.0)
+        }
+    };
+    let to_u8 = |v: f32| v.round_ties_even().clamp(0.0, 255.0) as u8;
+    [to_u8(h), to_u8(l * 255.0), to_u8(s * 255.0)]
+}

@@ -174,7 +174,7 @@ fn exec_sas_dse(e: &mut Engine, p: &Value) -> Result<Outcome> {
     };
     let params = astrot_color::wavescale::DseParams {
         scales: p.get("scales").and_then(Value::as_i64).unwrap_or(6) as usize,
-        boost: get_f(p, "boost", 5.0) as f32,
+        boost: get_f(p, "boost", 5.0),
         mask_gamma: get_f(p, "mask_gamma", 1.0) as f32,
         iterations: p.get("iterations").and_then(Value::as_i64).unwrap_or(2) as usize,
         lab: astrot_color::wavescale::LabPath::Direct,

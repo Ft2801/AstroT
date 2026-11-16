@@ -668,7 +668,7 @@ fn cosmic_params_json(p: &Value, w: usize, h: usize, c: usize, models_dir: &str)
         params["sat_mode"] = json!(p.get("satmode").and_then(Value::as_str).unwrap_or("full"));
         params["sat_sensitivity"] = json!(f("sat_sensitivity", 0.1));
     }
-    serde_json::to_string_pretty(&params).expect("Cosmic Clarity parameters are JSON-serializable")
+    serde_json::to_string_pretty(&params).unwrap_or_else(|_| params.to_string())
 }
 
 fn exec_cosmic_clarity(e: &mut Engine, p: &Value) -> Result<Outcome> {

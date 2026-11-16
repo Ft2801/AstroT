@@ -143,6 +143,8 @@ fn drm_busy() -> Option<f32> {
 
 /// The process the thread runs and the stop flag of the meter.
 struct Running {
+    // Only the Windows reader runs a process of its own (`typeperf`).
+    #[cfg_attr(not(windows), allow(dead_code))]
     child: Arc<Mutex<Option<std::process::Child>>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
 }

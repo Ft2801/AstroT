@@ -323,3 +323,9 @@ pub fn bold_label(ui: &mut Ui, text: &str, color: Color32) -> Response {
     ui.painter().galley(rect.min + Vec2::new(0.6, 0.0), galley, color);
     resp
 }
+
+/// A scroll area of a tool window reports, every frame, the height of the rows it hides: the
+/// window grows by it while it opens.
+pub(crate) fn note_hidden(ui: &egui::Ui, window: u64, hidden: f32) {
+    ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tool.hidden", window)), hidden.max(0.0)));
+}

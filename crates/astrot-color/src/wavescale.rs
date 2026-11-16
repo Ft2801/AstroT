@@ -41,9 +41,7 @@
 // licensed under BSD-3-Clause.  Original copyright their respective authors.
 // -----------------------------------------------------------------------------
 
-use astrot_stats::glibc;
-
-use crate::libm_cr;
+use astrot_stats::platform;
 
 /// `ImageBuffer.cpp`: the B3 spline kernel `[1, 4, 6, 4, 1] / 16`.
 pub const B3: [f32; 5] = [1.0 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0];
@@ -274,13 +272,13 @@ pub fn median(d: &[f32]) -> f32 {
 /// `pivotXyz` and `rgb2lab`: sRGB to CIE L*a*b* (D65), a per-pixel conversion.
 pub fn rgb_to_lab(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     let lin = |c: f32| {
-        if c <= 0.040_45 { c / 12.92 } else { glibc::powf((c + 0.055) / 1.055, 2.4) }
+        if c <= 0.040_45 { c / 12.92 } else { platform::powf((c + 0.055) / 1.055, 2.4) }
     };
     let (rl, gl, bl) = (lin(r), lin(g), lin(b));
     let x = 0.412_456_4 * rl + 0.357_576_1 * gl + 0.180_437_5 * bl;
     let y = 0.212_672_9 * rl + 0.715_152_2 * gl + 0.072_175 * bl;
     let z = 0.019_333_9 * rl + 0.119_192 * gl + 0.950_304_1 * bl;
-    let pivot = |n: f32| if n > 0.008_856 { libm_cr::cbrtf(n) } else { 7.787 * n + 16.0 / 116.0 };
+    let pivot = |n: f32| if n > 0.008_856 { astrot_stats::platform::cbrtf(n) } else { 7.787 * n + 16.0 / 116.0 };
     let (fx, fy, fz) = (pivot(x / D65[0]), pivot(y / D65[1]), pivot(z / D65[2]));
     (f32::max(0.0, 116.0 * fy - 16.0), 500.0 * (fx - fy), 200.0 * (fy - fz))
 }
@@ -296,7 +294,7 @@ pub fn lab_to_rgb(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
     };
     let (x, y, z) = (D65[0] * pivot_inv(fx), D65[1] * pivot_inv(fy), D65[2] * pivot_inv(fz));
     let gam = |c: f32| {
-        if c <= 0.003_130_8 { 12.92 * c } else { 1.055 * glibc::powf(c, 1.0 / 2.4) - 0.055 }
+        if c <= 0.003_130_8 { 12.92 * c } else { 1.055 * platform::powf(c, 1.0 / 2.4) - 0.055 }
     };
     let cl = |c: f32| c.clamp(0.0, 1.0);
     (
@@ -341,15 +339,18 @@ pub fn lab_to_rgb_sas(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
     let fy = (f64::from(l) + 16.0) / 116.0;
     let fx = fy + f64::from(a) / 500.0;
     let fz = fy - f64::from(b) / 200.0;
+    // `fx**3` with `fastmath` is two multiplications.
     let inv = |f: f64| {
-        if f > delta { f.powf(3.0) } else { (3.0 * delta) * delta * (f - 4.0 / 29.0) }
+        if f > delta { f * f * f } else { (3.0 * delta) * delta * (f - 4.0 / 29.0) }
     };
     let (x, y, z) = ((0.950_47 * inv(fx)) as f32, (1.0 * inv(fy)) as f32, (1.088_83 * inv(fz)) as f32);
     let cl = |c: f32| c.clamp(0.0, 1.0);
+    // The vectorised loop of the reference starts the red and the blue rows from the `Y` term
+    // (then `X`, then `Z`), the green one from `X`: read from the code LLVM generates.
     (
-        cl(mat_row(3.240_454_2, -1.537_138_5, -0.498_531_4, x, y, z)),
+        cl(mat_row(-1.537_138_5, 3.240_454_2, -0.498_531_4, y, x, z)),
         cl(mat_row(-0.969_266, 1.876_010_8, 0.041_556, x, y, z)),
-        cl(mat_row(0.055_643_4, -0.204_025_9, 1.057_225_2, x, y, z)),
+        cl(mat_row(-0.204_025_9, 0.055_643_4, 1.057_225_2, y, x, z)),
     )
 }
 
@@ -446,12 +447,12 @@ pub fn wavescale_hdr(planes: &mut [&mut [f32]], w: usize, h: usize, p: &HdrParam
         .par_iter()
         .map(|&l| {
             let v = (l / 100.0).clamp(0.0, 1.0);
-            if p.mask_gamma == 1.0 { v } else { glibc::powf(v, p.mask_gamma) }
+            if p.mask_gamma == 1.0 { v } else { platform::powf(v, p.mask_gamma) }
         })
         .collect();
     let last = planes_w.len() - 1;
     planes_w[..last].par_iter_mut().enumerate().for_each(|(s, plane)| {
-        let decay = glibc::powf(0.5, s as f32);
+        let decay = platform::powf(0.5, s as f32);
         crate::parx::each_mut_zip(&mut (plane)[..], &(mask)[..], |v, m| {
             let factor = (1.0 + (p.compression - 1.0) * *m * decay) * 2.0;
             *v *= factor;
@@ -479,7 +480,7 @@ pub fn wavescale_hdr(planes: &mut [&mut [f32]], w: usize, h: usize, p: &HdrParam
         .into_par_iter()
         .map(|i| {
             let (r, g, b) = from_lab(lr[i], lab.1[i], lab.2[i]);
-            [r, g, b].map(|v| glibc::powf(v.clamp(0.0, 1.0), p.dim_gamma))
+            [r, g, b].map(|v| platform::powf(v.clamp(0.0, 1.0), p.dim_gamma))
         })
         .collect();
     for (c, plane) in planes.iter_mut().enumerate().take(3) {
@@ -494,8 +495,9 @@ pub fn wavescale_hdr(planes: &mut [&mut [f32]], w: usize, h: usize, p: &HdrParam
 pub struct DseParams {
     /// Number of wavelet scales (the engine default 6).
     pub scales: usize,
-    /// Strength of the enhancement of the negative details (default 5.0).
-    pub boost: f32,
+    /// Strength of the enhancement of the negative details (default 5.0); a Python float,
+    /// `boost - 1` is rounded once where it meets the planes.
+    pub boost: f64,
     /// Gamma of the darkness mask (default 1.0).
     pub mask_gamma: f32,
     /// How many times mask and enhancement are recomputed (default 2).
@@ -506,8 +508,8 @@ pub struct DseParams {
     pub conv: Convolution,
     /// The order the wavelet planes are added back together.
     pub rec: Reconstruction,
-    /// A mask chosen by the user (0..1, one value per pixel) that replaces the darkness mask the
-    /// parameters describe. `None` keeps the computed one.
+    /// A mask chosen by the user (0..1, one value per pixel), multiplied into the darkness mask
+    /// the parameters describe. `None` keeps the computed one alone.
     pub external_mask: Option<Vec<f32>>,
 }
 
@@ -546,12 +548,14 @@ pub fn dse_luminance(planes: &[&[f32]], w: usize, h: usize, p: &DseParams) -> Ve
     crate::parx::collect_range(n, |i| (to_lab(planes[0][i], planes[1][i], planes[2][i]).0 / 100.0).clamp(0.0, 1.0))
 }
 
-/// The mask a run of the dark enhancement applies: the one of the parameters when the user chose
-/// it, the darkness mask of `l_scaled` otherwise. The window shows this before the run.
+/// The mask a run of the dark enhancement applies: the darkness mask of `l_scaled`, times the
+/// mask of the user when there is one (`np.clip(mask * ext, 0, 1)`). The window shows this
+/// before the run.
 pub fn dse_mask(l_scaled: &[f32], w: usize, h: usize, p: &DseParams) -> Vec<f32> {
+    let mask = darkness_mask(l_scaled, w, h, p.mask_gamma, p);
     match &p.external_mask {
-        Some(m) if m.len() >= w * h => m[..w * h].to_vec(),
-        _ => darkness_mask(l_scaled, w, h, p.mask_gamma, p),
+        Some(m) if m.len() >= w * h => mask.iter().zip(m).map(|(a, b)| (a * b).clamp(0.0, 1.0)).collect(),
+        _ => mask,
     }
 }
 
@@ -565,7 +569,7 @@ fn darkness_mask(l: &[f32], w: usize, h: usize, gamma: f32, p: &DseParams) -> Ve
     let mut combined = vec![0f32; n];
     if mid.is_empty() {
         // `np.mean` of an empty list is not defined, so the engine returns zeros instead.
-        return gauss_blur(&combined, w, h, DseParams::MASK_SIGMA);
+        return astrot_cv::ndimage::gaussian_filter(&combined, w, h, DseParams::MASK_SIGMA);
     }
     for (i, plane) in mid.iter().enumerate() {
         crate::parx::each_mut_zip(&mut (combined)[..], &(plane)[..], |c, v| {
@@ -585,10 +589,12 @@ fn darkness_mask(l: &[f32], w: usize, h: usize, gamma: f32, p: &DseParams) -> Ve
     });
     if gamma != 1.0 {
         crate::parx::each_mut(&mut (combined)[..], |c| {
-            *c = glibc::powf(*c, gamma);
+            // `np.power(m, gamma, dtype=float32)`: the C runtime's `powf`.
+            *c = c.powf(gamma);
         });
     }
-    let blurred = gauss_blur(&combined, w, h, DseParams::MASK_SIGMA);
+    // `scipy.ndimage.gaussian_filter(m, sigma=3, mode='reflect')`.
+    let blurred = astrot_cv::ndimage::gaussian_filter(&combined, w, h, DseParams::MASK_SIGMA);
 
     crate::parx::map_collect(&blurred[..], |&m| (1.5 * m - 0.5 * (m * m)).clamp(0.0, 1.0))
 }
@@ -628,20 +634,18 @@ pub fn wavescale_dse(planes: &mut [&mut [f32]], w: usize, h: usize, p: &DseParam
     let top = if rgb { 100.0 } else { 1.0 };
     for _ in 0..p.iterations {
         let scaled: Vec<f32> = if rgb { crate::parx::map_collect(&l[..], |&v| (v / 100.0).clamp(0.0, 1.0)) } else { l.clone() };
-        let mask = match &p.external_mask {
-            Some(m) if m.len() >= n => m[..n].to_vec(),
-            _ => darkness_mask(&scaled, w, h, p.mask_gamma, p),
-        };
+        let mask = dse_mask(&scaled, w, h, p);
+        let gain = (p.boost - 1.0) as f32;
         let mut planes_w = atrous_decompose(&l, w, h, p.scales, p.conv);
         let residual = planes_w.pop().unwrap_or_default();
         crate::parx::each_mut_enum(&mut (planes_w)[..], |i, plane| {
             if i == 0 {
                 return; // The highest frequency is left alone.
             }
-            let decay = glibc::powf(0.5, i as f32);
+            let decay = 0.5f64.powi(i as i32) as f32;
             crate::parx::each_mut_zip(&mut (plane)[..], &(mask)[..], |v, m| {
                 let neg = (-*v).max(0.0);
-                *v -= neg * *m * (p.boost - 1.0) * decay;
+                *v -= neg * *m * gain * decay;
             });
         });
         planes_w.push(residual);
@@ -958,11 +962,10 @@ mod tests {
             // Forward: bit exact, the fused multiply adds of the matrix included.
             let (l, a, b) = rgb_to_lab_sas(rgb[0], rgb[1], rgb[2]);
             assert_eq!([l, a, b], lab, "rgb -> lab of {rgb:?}");
-            // Back: within the tolerance the engine reference uses (1e-6). `xyz_to_rgb_numba`
-            // contracts the inverse matrix in a way LLVM chooses at compile time (which product
-            // stays a plain multiplication depends on the build), so the return trip is not
-            // reproducible to the last bit: measured against the Numba kernel it drifts by a few
-            // ulps, an order of magnitude below the reference tolerance.
+            // Back: `xyz_to_rgb_numba` contracts the inverse matrix in the order LLVM chose for
+            // the Windows build of the reference (red and blue from the `Y` term, green from
+            // `X`), bit exact against it; these older values of another build stay within the
+            // reference tolerance (1e-6).
             let (r, g, bl) = lab_to_rgb_sas(l, a, b);
             for (got, want) in [(r, back[0]), (g, back[1]), (bl, back[2])] {
                 assert!((got - want).abs() <= 1e-6, "lab -> rgb of {lab:?}: {got} vs {want}");

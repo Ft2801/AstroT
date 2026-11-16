@@ -1799,7 +1799,7 @@ impl AstroTApp {
                     f.lights.clear();
                     selected = None;
                 }
-                ui.label(RichText::new(format!("{} files", f.lights.len())).color(t.status_text));
+                ui.label(RichText::new(crate::l10n::t_dyn(&format!("{} files", f.lights.len()))).color(t.status_text));
             });
             egui::Frame::NONE.fill(t.base).inner_margin(2.0).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt(("prep_lights", id)).max_height(86.0).auto_shrink([false, false]).show(ui, |ui| {

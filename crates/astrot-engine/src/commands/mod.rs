@@ -393,6 +393,14 @@ where
 
 /// The words of a dialog row: a line of the window is split into the arguments the command line
 /// would carry, while a list of words is already the line.
+/// A string the window may send as `null` (an image picker with no image): `null` is empty.
+pub(crate) fn de_null_string<'de, D>(d: D) -> std::result::Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(de_opt_string(d)?.unwrap_or_default())
+}
+
 pub(crate) fn de_words<'de, D>(d: D) -> std::result::Result<Vec<String>, D::Error>
 where
     D: serde::Deserializer<'de>,

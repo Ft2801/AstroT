@@ -2179,20 +2179,20 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         params: &[],
     };
     vec![
-        s("catsearch", "catsearch name", "Pipeline catsearch: catalog search (CAT-001)", parse_catsearch, exec_catsearch, false),
+        s("catsearch", "catsearch name", "Pipeline catsearch: catalog search", parse_catsearch, exec_catsearch, false),
         s(
             "conesearch",
             "conesearch [limit_magnitude] [-cat=] [-phot] [-obscode=] [-tag={on|off}] [-log={on|off}] [-trix=] [-out=]",
-            "Pipeline conesearch: cone search (CAT-001)",
+            "Pipeline conesearch: cone search",
             parse_conesearch,
             exec_conesearch,
             true,
         ),
-        s("trixel", "trixel [-p]", "Pipeline trixel: HTM trixel (HTM-001)", parse_trixel, exec_trixel, true),
+        s("trixel", "trixel [-p]", "Pipeline trixel: HTM trixel", parse_trixel, exec_trixel, true),
         s(
             "convertraw",
             "convertraw basename [-debayer] [-fitseq] [-ser] [-start=index] [-out=]",
-            "Pipeline convertraw: RAW conversion (RAW-001)",
+            "Pipeline convertraw: RAW conversion",
             parse_convertraw,
             exec_convertraw,
             false,
@@ -2208,7 +2208,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "seqrl",
             "seqrl sequencename [-loadpsf=] [-alpha=] [-iters=] [-stop=] [-gdstep=] [-tv] [-fh] [-mul]",
-            "Pipeline seqrl: sequence Richardson-Lucy (DECONV-002)",
+            "Pipeline seqrl: sequence Richardson-Lucy",
             |a| parse_seqdecon(a, "seqrl sequencename [-loadpsf=] [-alpha=] [-iters=] [-stop=] [-gdstep=] [-tv] [-fh] [-mul]"),
             exec_seqrl,
             false,
@@ -2216,7 +2216,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "seqsb",
             "seqsb sequencename [-loadpsf=] [-alpha=] [-iters=]",
-            "Pipeline seqsb: sequence Split Bregman (DECONV-002)",
+            "Pipeline seqsb: sequence Split Bregman",
             |a| parse_seqdecon(a, "seqsb sequencename [-loadpsf=] [-alpha=] [-iters=]"),
             exec_seqsb,
             false,
@@ -2224,7 +2224,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "seqwiener",
             "seqwiener sequencename [-loadpsf=] [-alpha=]",
-            "Pipeline seqwiener: sequence Wiener (DECONV-001)",
+            "Pipeline seqwiener: sequence Wiener",
             parse_seqwiener,
             exec_seqwiener,
             false,
@@ -2232,7 +2232,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "findcompstars",
             "findcompstars star_name [-narrow|-wide] [-catalog={nomad|apass}] [-dvmag=3] [-dbv=0.5] [-emag=0.03] [-out=nina_file.csv]",
-            "Pipeline findcompstars: comparison stars (CAT-001)",
+            "Pipeline findcompstars: comparison stars",
             parse_findcompstars,
             exec_findcompstars,
             true,
@@ -2245,16 +2245,16 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             exec_seqplatesolve,
             false,
         ),
-        s("livestack", "livestack filename", "Pipeline livestack: live stack (LIVE-001)", parse_livestack, exec_livestack, false),
+        s("livestack", "livestack filename", "Pipeline livestack: live stack", parse_livestack, exec_livestack, false),
         s(
             "start_ls",
             "start_ls [-dark=filename] [-flat=filename] [-rotate] [-32bits]",
-            "Pipeline start_ls: start live stacking (LIVE-001)",
+            "Pipeline start_ls: start live stacking",
             parse_start_ls,
             exec_start_ls,
             false,
         ),
-        s("stop_ls", "stop_ls", "Pipeline stop_ls: stop live stacking (LIVE-001)", parse_stop_ls, exec_stop_ls, false),
+        s("stop_ls", "stop_ls", "Pipeline stop_ls: stop live stacking", parse_stop_ls, exec_stop_ls, false),
         s("setroi", "setroi x y w h", "Pipeline setroi: set the Region of Interest", parse_setroi, exec_setroi, true),
         s("clearroi", "clearroi", "Pipeline clearroi: clear the Region of Interest", parse_clearroi, exec_clearroi, true),
         s(

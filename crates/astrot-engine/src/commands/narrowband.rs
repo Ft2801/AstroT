@@ -68,17 +68,7 @@ impl NbParams {
             return Err(Error::param("nb_integration", "The amount must not be negative and the saturation within 0 and 1"));
         }
         let [black, mid, white] = parse_levels(levels, "nb_integration")?;
-        Ok(Some((
-            file.clone(),
-            NbLayer {
-                hue: hue as f32,
-                amount: amount as f32,
-                saturation: saturation as f32,
-                black: black as f32,
-                mid: mid as f32,
-                white: white as f32,
-            },
-        )))
+        Ok(Some((file.clone(), NbLayer { hue, amount, saturation, black, mid, white })))
     }
 }
 
@@ -89,9 +79,9 @@ fn labels() -> [&'static str; 3] {
 
 fn default_hue(label: &str) -> f64 {
     match label {
-        "ha" => f64::from(HUE_HA),
-        "sii" => f64::from(HUE_SII),
-        _ => f64::from(HUE_OIII),
+        "ha" => HUE_HA,
+        "sii" => HUE_SII,
+        _ => HUE_OIII,
     }
 }
 
@@ -219,18 +209,6 @@ fn exec_nb_integration(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let Some((file, layer)) = p.layer(label)? else { continue };
         let path = e.resolve(&file);
         let mono = astrot_io::load(&path)?;
-        if (mono.width(), mono.height()) != (base.width(), base.height()) {
-            return Err(Error::param(
-                "nb_integration",
-                format!(
-                    "The {label} frame is {} x {} and the colour frame {} x {}: resample it first",
-                    mono.width(),
-                    mono.height(),
-                    base.width(),
-                    base.height()
-                ),
-            ));
-        }
         layers.push((mono, layer));
         names.push(label);
     }
@@ -319,15 +297,17 @@ mod tests {
     }
 
     #[test]
-    fn a_mismatched_layer_is_refused_with_its_size() {
+    fn a_layer_of_another_size_is_resampled_to_the_colour_frame() {
         let dir = scratch("size");
         let layer = Image::filled(4, 3, 1, 0.4).expect("the layer");
         astrot_io::save(dir.join("ha.fit"), &layer, &astrot_io::SaveOptions::default()).expect("the file");
         let mut e = Engine::new();
         e.cwd = dir.clone();
         e.image = Some(Image::filled(8, 6, 3, 0.1).expect("the colour frame"));
-        let err = e.exec_line("nb_integration -ha=ha.fit").expect_err("a size mismatch");
-        assert!(format!("{err}").contains("4 x 3"), "{err}");
+        e.exec_line("nb_integration -ha=ha.fit").expect("the integration");
+        let out = e.image().expect("the frame");
+        assert_eq!((out.width(), out.height()), (8, 6));
+        assert!(out.get(5, 4, 0).expect("a sample") > 0.1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

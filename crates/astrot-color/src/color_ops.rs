@@ -888,9 +888,8 @@ pub fn linear_fit_rgb(planes: &mut [&mut [f32]], ref_mode: i32, rescale: i32) ->
 /// an RGB reference).
 pub fn linear_fit_mono(mono: &mut [f32], reference: &[&[f32]], rescale: i32) {
     let m_ref = if reference.len() >= 3 {
-        let lum: Vec<f32> = (0..reference[0].len())
-            .map(|i| ((0.2126f64 * reference[0][i] as f64 + 0.7152 * reference[1][i] as f64) + 0.0722 * reference[2][i] as f64) as f32)
-            .collect();
+        let lum: Vec<f32> =
+            (0..reference[0].len()).map(|i| (0.2126f32 * reference[0][i] + 0.7152 * reference[1][i]) + 0.0722 * reference[2][i]).collect();
         nanmedian(&lum)
     } else {
         nanmedian(reference[0])

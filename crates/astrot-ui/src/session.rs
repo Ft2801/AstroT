@@ -222,6 +222,39 @@ pub(crate) fn title_of(path: &Path) -> String {
     path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| path.display().to_string())
 }
 
+/// The windows whose reference (TStar) blends the processed image with the original through the
+/// mask once they apply (`ImageBuffer::blendResult` in the dialog, or inside
+/// `applyWhiteBalance` for Temperature / Tint): Histogram Stretch, Star Stretch, Morphology,
+/// Multiscale Decomposition, Narrowband Normalization, Recombine Luminance, Selective Color,
+/// Temperature / Tint and Wavescale HDR. CLAHE and GHS blend inside their commands.
+pub(crate) const TSTAR_MASK_BLEND: &[&str] = &[
+    "mtf",
+    "star_stretch",
+    "morphology",
+    "multiscale_decomp",
+    "nb_normalization",
+    "recombine_luminance",
+    "selective_color",
+    "temperature_tint",
+    "wavescale_hdr",
+];
+
+/// TStar `ImageBuffer::blendResult`: `processed * alpha + original * (1 - alpha)` with the mask
+/// weight as alpha, in single precision, on images of the same geometry.
+fn blend_result(processed: &mut astrot_core::Image, original: &astrot_core::Image, mask: &[f32]) {
+    if processed.width() != original.width() || processed.height() != original.height() || processed.channels() != original.channels() {
+        return;
+    }
+    let originals: Vec<Vec<f32>> = original.planes().map(<[f32]>::to_vec).collect();
+    for (plane, orig) in processed.planes_mut().zip(&originals) {
+        crate::parx::each_mut_enum(&mut plane[..], |i, v| {
+            let Some(&alpha) = mask.get(i) else { return };
+            let inv_alpha = 1.0 - alpha;
+            *v = *v * alpha + orig[i] * inv_alpha;
+        });
+    }
+}
+
 /// Geometry transforms need to move the mask with the pixels. Until each mask transform is
 /// ported, clear it rather than applying stale weights in the wrong coordinates.
 fn changes_mask_geometry(command: &str) -> bool {
@@ -370,6 +403,12 @@ impl Session {
                 None => None,
             };
             let d = self.doc_mut(doc)?;
+            let mut new_image = new_image;
+            if TSTAR_MASK_BLEND.contains(&canon.as_str())
+                && let Some(mask) = before_mask.as_deref()
+            {
+                blend_result(&mut new_image, &d.image, mask);
+            }
             let before = std::mem::replace(&mut d.image, new_image);
             let mask_before = std::mem::replace(&mut d.mask, next_mask);
             d.undo.push(Snapshot { label: canon.clone(), image: before, mask: mask_before });
@@ -887,6 +926,40 @@ mod tests {
         assert!(s.apply(second, "invert_mask", &json!({})).is_err());
         assert!(s.doc(second).unwrap().mask.is_none());
         assert!(s.engine.mask.is_none());
+    }
+
+    #[test]
+    fn the_windows_that_blend_through_the_mask_are_commands_and_blend_as_the_reference() {
+        let engine = s_engine();
+        for name in TSTAR_MASK_BLEND {
+            let spec = engine.find(name).unwrap_or_else(|| panic!("{name} is a command"));
+            assert_eq!(spec.name, *name, "{name} is the canonical name the apply sees");
+        }
+        let (w, h) = (24usize, 16usize);
+        let data: Vec<f32> = (0..w * h * 3).map(|i| 0.05 + ((i * 37) % 101) as f32 / 300.0).collect();
+        let image = Image::from_planar(w, h, 3, data).unwrap();
+        let mask: Vec<f32> = (0..w * h).map(|i| (i % 7) as f32 / 6.0).collect();
+        let line = json!({ "op": "erode", "size": 3, "iterations": 1 });
+        let mut plain = Session::new();
+        let a = plain.add_image("plain", image.clone(), None);
+        plain.apply(a, "morphology", &line).unwrap();
+        let processed = plain.doc(a).unwrap().image.clone();
+        let mut masked = Session::new();
+        let b = masked.add_image("masked", image.clone(), None);
+        masked.doc_mut(b).unwrap().mask = Some(mask.clone());
+        masked.apply(b, "morphology", &line).unwrap();
+        let got = masked.doc(b).unwrap().image.clone();
+        for ((g, p), o) in got.planes().zip(processed.planes()).zip(image.planes()) {
+            for i in 0..w * h {
+                let alpha = mask[i];
+                let want = p[i] * alpha + o[i] * (1.0 - alpha);
+                assert_eq!(g[i].to_bits(), want.to_bits(), "pixel {i}");
+            }
+        }
+    }
+
+    fn s_engine() -> astrot_engine::Engine {
+        astrot_engine::Engine::new()
     }
 
     #[test]

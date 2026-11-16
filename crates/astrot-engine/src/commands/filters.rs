@@ -755,6 +755,15 @@ fn kernel_taps(sigma: f64) -> usize {
 /// `unsharp [sigma [amount]] [-sigma=] [-amount=]`: the engine word form and the flag form of
 /// the absorbed `gaussianblur` and `unsharpmask` are the same parse. `gauss` reaches here with an
 /// amount of zero (its canned argument), so a blur and a sharpening are one tool.
+/// `gauss sigma`: Siril's `process_gauss`, `unsharp(&gfit, sigma, 0.0, TRUE)`.
+fn parse_gauss(args: &[String]) -> Result<Value> {
+    let [a] = args else { return Err(words::usage_err("gauss sigma")) };
+    let sigma = strtod_prefix(a)
+        .filter(|s| *s > 0.0 && kernel_taps(*s) <= MAX_KERNEL_TAPS)
+        .ok_or_else(|| Error::param("sigma", format!("Invalid argument {a}, aborting.")))?;
+    ser(&UnsharpParams { sigma, amount: 0.0 })
+}
+
 fn parse_unsharp(args: &[String]) -> Result<Value> {
     let bad = |w: &String| Error::param("sigma", format!("Invalid argument {w}, aborting."));
     let mut sigma: Option<f64> = None;
@@ -1013,7 +1022,7 @@ pub(crate) fn clahe_image(img: &mut Image, clip: f64, size: usize, js: bool) -> 
         .map_err(|reason| Error::param("tileSize", reason))?;
     lab.par_chunks_mut(3).zip(equalised.par_iter()).for_each(|(px, e)| px[0] = f32::from(*e) * (100.0 / 65535.0));
     let mut out = vec![0.0_f32; w * h * 3];
-    astrot_cv::lab::lab_to_bgr_32f(&lab, &mut out, w * h);
+    astrot_cv::lab::lab_to_bgr_32f_rows(&lab, &mut out, w, h);
     for c in 0..3 {
         let plane: Vec<f32> = out.par_chunks(3).map(|px| px[2 - c]).collect();
         let samples = if floats {
@@ -2587,7 +2596,12 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             exec_fmedian,
         ),
         CommandSpec {
-            aliases: &["gauss", "gaussianblur", "gaussian_blur", "unsharpmask", "usm", "sharpen"],
+            aliases: &["gaussianblur", "gaussian_blur"],
+            origins: &[Origin::Engine, Origin::Toolkit],
+            ..s("gauss", "gauss sigma", "Gaussian blur: the unsharp kernel with amount 0", true, true, parse_gauss, exec_unsharp)
+        },
+        CommandSpec {
+            aliases: &["unsharpmask", "usm", "sharpen"],
             origins: &[Origin::Engine, Origin::Toolkit],
             ..s(
                 "unsharp",

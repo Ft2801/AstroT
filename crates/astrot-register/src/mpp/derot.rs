@@ -85,9 +85,9 @@ impl DiscDerot {
                 cx: self.cx,
                 cy: self.cy,
                 r: self.r,
-                dlon: -(frame as f32) * self.step_rad,
-                pole: self.pole,
-                sublat: self.sublat,
+                dlon: f64::from(-(frame as f32) * self.step_rad),
+                pole: f64::from(self.pole),
+                sublat: f64::from(self.sublat),
                 border: 0.0,
             };
             let (mx, my, valid, mu) = derotate_maps(dim_x, dim_y, &p);
@@ -163,9 +163,9 @@ mod tests {
             cx: 15.0,
             cy: 15.0,
             r: 14.0,
-            dlon: -2.0 * (0.4f64).to_radians() as f32,
-            pole: 12.0f64.to_radians() as f32,
-            sublat: (-3.0f64).to_radians() as f32,
+            dlon: f64::from(-2.0 * (0.4f64).to_radians() as f32),
+            pole: f64::from(12.0f64.to_radians() as f32),
+            sublat: f64::from((-3.0f64).to_radians() as f32),
             border: 0.0,
         };
         let (rx, ry, valid, rmu) = derotate_maps(w, h, &q);

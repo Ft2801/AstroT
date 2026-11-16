@@ -30,7 +30,7 @@ use crate::l10n_ui::UI_TABLE;
 
 /// TStar language selector values; serialized with the exact TStar combo tags
 /// (`System` / `en` / `it` / `es` / `fr` / `de`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum Lang {
     /// Follow the operating system locale (Qt "System Default").
     #[default]
@@ -140,7 +140,15 @@ pub(crate) fn t(origin: &str) -> &str {
     } else if let Some(stem) = origin.strip_suffix("...") {
         (stem, "...")
     } else {
-        return origin;
+        // A label shown without its colon (the parameter lists of the script reference) is the
+        // row of the dialog label that has one.
+        let with_colon = format!("{origin}:");
+        let translated = tr(lang, &with_colon);
+        if std::ptr::eq(translated, with_colon.as_str()) {
+            return origin;
+        }
+        let bare = translated.trim_end_matches(':').trim_end();
+        return remember(bare.to_string()).unwrap_or(origin);
     };
     let translated = tr(lang, stem);
     if std::ptr::eq(translated, stem) {
@@ -187,12 +195,18 @@ fn templates() -> &'static std::collections::HashMap<[u8; 3], Vec<Template>> {
                     slots.push(d as usize);
                     rest = &rest[at + 2..];
                 }
-                if slots.is_empty() || pieces[0].len() < 3 {
+                pieces.push(rest);
+                if slots.is_empty() {
                     continue;
                 }
-                pieces.push(rest);
-                let b = pieces[0].as_bytes();
-                map.entry([b[0], b[1], b[2]]).or_default().push(Template { pieces, slots, row });
+                // A message that opens with a value ("%1 files") goes to the bucket of no prefix,
+                // provided the text after the value is long enough to tell it apart.
+                let bucket = match pieces[0].as_bytes() {
+                    [a, b, c, ..] => [*a, *b, *c],
+                    [] if pieces[1].len() >= 3 => [0, 0, 0],
+                    _ => continue,
+                };
+                map.entry(bucket).or_default().push(Template { pieces, slots, row });
             }
         }
         map
@@ -207,7 +221,26 @@ pub(crate) fn t_dyn(text: &str) -> std::borrow::Cow<'_, str> {
     if !std::ptr::eq(found, text) || text.len() < 4 {
         return std::borrow::Cow::Borrowed(found);
     }
-    t_dyn_in(CURRENT.lock().map_or(Lang::System, |c| *c), text)
+    let lang = CURRENT.lock().map_or(Lang::System, |c| *c);
+    // The console paints every line on every frame: the searches are kept, a bounded set.
+    type Cache = std::sync::Mutex<std::collections::HashMap<(Lang, String), Option<String>>>;
+    static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(hit) = cache.lock().ok().and_then(|c| c.get(&(lang, text.to_string())).cloned()) {
+        return hit.map_or(std::borrow::Cow::Borrowed(text), std::borrow::Cow::Owned);
+    }
+    let out = t_dyn_in(lang, text);
+    if let Ok(mut c) = cache.lock() {
+        if c.len() > 8192 {
+            c.clear();
+        }
+        let v = match &out {
+            std::borrow::Cow::Owned(s) => Some(s.clone()),
+            std::borrow::Cow::Borrowed(_) => None,
+        };
+        c.insert((lang, text.to_string()), v);
+    }
+    out
 }
 
 /// The template search of [`t_dyn`] into `lang`.
@@ -221,8 +254,9 @@ fn t_dyn_in(lang: Lang, text: &str) -> std::borrow::Cow<'_, str> {
         return std::borrow::Cow::Borrowed(text);
     }
     let b = text.as_bytes();
-    let Some(bucket) = templates().get(&[b[0], b[1], b[2]]) else { return std::borrow::Cow::Borrowed(text) };
-    'next: for tpl in bucket {
+    let own = templates().get(&[b[0], b[1], b[2]]).into_iter().flatten();
+    let leading = templates().get(&[0, 0, 0]).into_iter().flatten();
+    'next: for tpl in own.chain(leading) {
         let Some(mut rest) = text.strip_prefix(tpl.pieces[0]) else { continue };
         let mut values: Vec<&str> = Vec::with_capacity(tpl.slots.len());
         for (k, piece) in tpl.pieces[1..].iter().enumerate() {
@@ -249,6 +283,12 @@ fn t_dyn_in(lang: Lang, text: &str) -> std::borrow::Cow<'_, str> {
             values.push(&rest[..at]);
             rest = &rest[at + piece.len()..];
         }
+        // A message that opens with a value takes a number there ("12 files"), not any words.
+        if tpl.pieces[0].is_empty()
+            && !values.first().is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | ',')))
+        {
+            continue;
+        }
         let target = match col {
             1 => tpl.row.1,
             2 => tpl.row.2,
@@ -257,7 +297,8 @@ fn t_dyn_in(lang: Lang, text: &str) -> std::borrow::Cow<'_, str> {
         };
         let mut out = target.to_string();
         for (slot, value) in tpl.slots.iter().zip(&values).rev() {
-            out = out.replace(&format!("%{slot}"), value);
+            // A value that is a label of its own (a tool name) is translated too.
+            out = out.replace(&format!("%{slot}"), tr(lang, value));
         }
         return std::borrow::Cow::Owned(out);
     }
@@ -340,6 +381,8 @@ mod tests {
 
     #[test]
     fn a_message_built_at_run_time_finds_its_catalogue_template() {
+        assert_eq!(t_dyn_in(Lang::It, "12 of 530 commands"), "12 di 530 comandi", "a message that opens with a number");
+        assert_eq!(t_dyn_in(Lang::It, "many of 530 commands"), "many of 530 commands", "only a number opens such a message");
         let out = t_dyn_in(Lang::It, "Star Analysis: Found 12 stars").into_owned();
         assert!(out.contains("12") && out != "Star Analysis: Found 12 stars", "{out}");
         assert_eq!(t_dyn_in(Lang::It, "no such message 3"), "no such message 3");

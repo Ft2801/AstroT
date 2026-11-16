@@ -106,7 +106,7 @@ impl crate::app::AstroTApp {
         let entry = self.peeker_panels.inner.entry(id).or_default();
         let side = panel.min(w.min(h)).max(1);
         ui.label(
-            egui::RichText::new(format!("{grid} x {grid} crops of {side} px, {sep} px apart, frame {w} x {h}"))
+            egui::RichText::new(crate::l10n::t_dyn(&format!("{grid} x {grid} crops of {side} px, {sep} px apart, frame {w} x {h}")))
                 .small()
                 .color(egui::Color32::from_rgb(0xb0, 0xb0, 0xb0)),
         );

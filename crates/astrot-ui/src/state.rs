@@ -220,6 +220,9 @@ pub struct UiState {
     /// `m_curvesStates`, `m_satStates`, `m_tempTintStates`), by command and document.
     #[serde(skip)]
     pub tool_states: std::collections::HashMap<(String, u64), Value>,
+    /// The tool windows that turned to another image since the interface last looked.
+    #[serde(skip)]
+    pub retargeted: Vec<u64>,
     /// True once the user picks a display mode by hand: the Settings "Default Display Stretch"
     /// then no longer overrides the current choice for newly opened images.
     #[serde(default)]
@@ -263,6 +266,7 @@ impl Default for UiState {
             display: DisplayOptions::default(),
             display_owner: None,
             tool_states: std::collections::HashMap::new(),
+            retargeted: Vec::new(),
             display_mode_touched: false,
             search: String::new(),
             script_input: String::new(),
@@ -335,40 +339,17 @@ impl UiState {
         self.window(id).and_then(|w| w.display).unwrap_or(self.display)
     }
 
-    /// The tools of the reference that follow the active view (`setViewer` / `setTarget` in
-    /// `subWindowActivated`), the four of them that keep their values per view included.
+    /// Every open tool turns to the active view (TStar `setViewer` / `setTarget` in
+    /// `subWindowActivated`): the preview and the Apply act on the image selected last, not on
+    /// the one the tool opened on. The four tools that keep their values per view swap them.
+    /// The tools that turned are listed in [`UiState::retargeted`], for the interface to drop
+    /// what it kept of the previous image (preview, canvases, applied results).
     fn retarget_tools(&mut self, doc: u64) {
-        const FOLLOW: [&str; 24] = [
-            "abe",
-            "background_neutralization",
-            "wavescale_hdr",
-            "mtf",
-            "stat_stretch",
-            "ghs",
-            "curves",
-            "saturation",
-            "temperature_tint",
-            "asinh",
-            "scnr",
-            "pm",
-            "rar",
-            "star_stretch",
-            "star_recomposition",
-            "perfectpalette",
-            "platesolve",
-            "pcc",
-            "spcc",
-            "crop_rotate",
-            "resample",
-            "astrospike",
-            "annotate",
-            "cbe",
-        ];
         const KEEP: [&str; 4] = ["ghs", "curves", "saturation", "temperature_tint"];
         let mut states = std::mem::take(&mut self.tool_states);
         for w in &mut self.windows {
             let WindowKind::Tool { command, target, values, .. } = &mut w.kind else { continue };
-            if !FOLLOW.contains(&command.as_str()) || *target == Some(doc) {
+            if *target == Some(doc) {
                 continue;
             }
             if KEEP.contains(&command.as_str()) {
@@ -380,6 +361,7 @@ impl UiState {
                 }
             }
             *target = Some(doc);
+            self.retargeted.push(w.id);
         }
         self.tool_states = states;
     }
@@ -496,12 +478,32 @@ impl UiState {
     }
 
     pub fn close_window(&mut self, id: u64) {
+        let closed_doc = self.window(id).and_then(|w| if let WindowKind::Image { doc } = w.kind { Some(doc) } else { None });
         self.windows.retain(|w| w.id != id);
         if self.display_owner == Some(id) {
             self.display_owner = None;
         }
         if self.active == Some(id) {
             self.active = self.windows.last().map(|w| w.id);
+        }
+        // The tools of an image that is no longer shown turn to the top-most image left, or to
+        // none.
+        if let Some(doc) = closed_doc.filter(|d| self.image_window_of(*d).is_none()) {
+            let next =
+                self.windows.iter().rev().find_map(|w| if let WindowKind::Image { doc } = w.kind { Some((w.id, doc)) } else { None });
+            match next {
+                Some((win, _)) => self.follow_view(win),
+                None => {
+                    for w in &mut self.windows {
+                        if let WindowKind::Tool { target, .. } = &mut w.kind
+                            && *target == Some(doc)
+                        {
+                            *target = None;
+                            self.retargeted.push(w.id);
+                        }
+                    }
+                }
+            }
         }
     }
 

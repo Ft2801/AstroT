@@ -87,7 +87,7 @@ impl AstroTApp {
     /// have no menu of their own.
     pub(crate) fn palette_ui(&mut self, ui: &mut egui::Ui, id: u64) {
         let rows: Vec<(String, String)> =
-            self.session.engine.commands().iter().map(|c| (c.name.to_string(), c.summary.to_string())).collect();
+            self.session.engine.commands().iter().map(|c| (c.name.to_string(), crate::l10n::t(c.summary).to_string())).collect();
         let mut filter = match self.state.window(id).map(|w| w.kind.clone()) {
             Some(WindowKind::Palette { filter }) => filter,
             _ => String::new(),
@@ -102,7 +102,7 @@ impl AstroTApp {
             let needle = filter.trim().to_ascii_lowercase();
             let shown: Vec<&(String, String)> =
                 rows.iter().filter(|(n, s)| needle.is_empty() || n.contains(&needle) || s.to_ascii_lowercase().contains(&needle)).collect();
-            ui.label(format!("{} of {} commands", shown.len(), rows.len()));
+            ui.label(crate::l10n::t_dyn(&format!("{} of {} commands", shown.len(), rows.len())));
             ui.separator();
             egui::ScrollArea::vertical().id_salt(("palette.list", id)).auto_shrink([false, false]).show(ui, |ui| {
                 for (name, summary) in shown {

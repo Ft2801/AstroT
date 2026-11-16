@@ -1719,7 +1719,7 @@ pub fn shapes_mask(shapes: &Value, w: usize, h: usize, blur: f64, invert: bool) 
     }
     if blur > 0.0 {
         let mut blurred = vec![0.0_f32; mask.len()];
-        astrot_cv::smooth::gaussian_blur_32f(&mask, &mut blurred, w, h, blur / 3.0);
+        astrot_cv::smooth::gaussian_blur_32f(&mask, &mut blurred, w, h, tstar_sigma(blur as i64));
         mask = blurred;
     }
     mask
@@ -1803,40 +1803,49 @@ fn chroma_mask(planes: &[&[f32]], w: usize, h: usize) -> Vec<f32> {
     if planes.len() < 3 {
         return vec![0.0_f32; n];
     }
-    // The same RGB to YCrCb transform as OpenCV's COLOR_RGB2YCrCb on 0..1 floats.
-    let mut cr = vec![0.0_f32; n];
-    let mut cb = vec![0.0_f32; n];
-    let (mut mean_cr, mut mean_cb) = (0.0_f64, 0.0_f64);
+    // `cv::cvtColor(COLOR_RGB2YCrCb)` on the float image (the AVX2 build of OpenCV).
+    let mut rgb = vec![0.0_f32; n * 3];
     for i in 0..n {
-        let (r, g, b) = (planes[0][i], planes[1][i], planes[2][i]);
-        let y = 0.299 * r + 0.587 * g + 0.114 * b;
-        let cri = (r - y) * 0.713 + 0.5;
-        let cbi = (b - y) * 0.564 + 0.5;
-        cr[i] = cri;
-        cb[i] = cbi;
-        mean_cr += cri as f64;
-        mean_cb += cbi as f64;
+        rgb[i * 3] = planes[0][i];
+        rgb[i * 3 + 1] = planes[1][i];
+        rgb[i * 3 + 2] = planes[2][i];
     }
-    mean_cr /= n as f64;
-    mean_cb /= n as f64;
-    let mut dist = vec![0.0_f32; n];
-    let mut dmin = f32::MAX;
-    let mut dmax = f32::MIN;
+    let ycc = astrot_cv::ocv::rgb_to_ycrcb_f32(&rgb, w, h);
+    // `cv::mean` in double, then `channel - mean` with the mean as a float scalar.
+    let (mut sum_cr, mut sum_cb) = (0.0_f64, 0.0_f64);
     for i in 0..n {
-        let dcr = cr[i] - mean_cr as f32;
-        let dcb = cb[i] - mean_cb as f32;
-        let d = dcr.hypot(dcb);
-        dist[i] = d;
-        dmin = dmin.min(d);
-        dmax = dmax.max(d);
+        sum_cr += f64::from(ycc[i * 3 + 1]);
+        sum_cb += f64::from(ycc[i * 3 + 2]);
     }
-    let span = dmax - dmin;
-    if span > 1e-12 {
-        for d in &mut dist {
-            *d = (*d - dmin) / span;
-        }
+    let (mean_cr, mean_cb) = ((sum_cr / n as f64) as f32, (sum_cb / n as f64) as f32);
+    let mut dist: Vec<f32> = (0..n)
+        .map(|i| {
+            let dcr = ycc[i * 3 + 1] - mean_cr;
+            let dcb = ycc[i * 3 + 2] - mean_cb;
+            (dcr * dcr + dcb * dcb).sqrt()
+        })
+        .collect();
+    // `cv::normalize(NORM_MINMAX, 0, 1)`: scale and shift in double, applied by `convertTo` as
+    // one fused multiply-add in single precision.
+    let (mut smin, mut smax) = (f32::MAX, f32::MIN);
+    for d in &dist {
+        smin = smin.min(*d);
+        smax = smax.max(*d);
+    }
+    let (smin, smax) = (f64::from(smin), f64::from(smax));
+    let scale = if smax - smin > f64::EPSILON { 1.0 / (smax - smin) } else { 0.0 };
+    let shift = 0.0 - smin * scale;
+    let (scale, shift) = (scale as f32, shift as f32);
+    for d in &mut dist {
+        *d = d.mul_add(scale, shift);
     }
     dist
+}
+
+/// The sigma of a blur slider of the mask window: the integer radius over three, in single
+/// precision (`smooth / 3.0f`, `blur / 3.0f`), handed to `cv::GaussianBlur` as a double.
+fn tstar_sigma(radius: i64) -> f64 {
+    f64::from(radius as f32 / 3.0)
 }
 
 /// Hue ranges in degrees of the eight colour masks (the vector `ranges` of `getColorMask`).
@@ -1860,35 +1869,22 @@ fn color_mask(planes: &[&[f32]], w: usize, h: usize, color: &str, fuzz_deg: f32)
     if planes.len() < 3 {
         return vec![0.0_f32; n];
     }
+    // `static_cast<uchar>(std::clamp(v * 255, 0, 255))`, then `cv::cvtColor(COLOR_RGB2HLS)`.
+    let mut rgb8 = vec![0_u8; n * 3];
+    for i in 0..n {
+        for c in 0..3 {
+            rgb8[i * 3 + c] = (planes[c][i] * 255.0).clamp(0.0, 255.0) as u8;
+        }
+    }
+    let hls = astrot_cv::hsv::rgb_to_hls_8u(&rgb8, w, h);
     let ranges = hue_ranges(color);
     let mut out = vec![0.0_f32; n];
     crate::parx::each_mut_enum(&mut out[..n], |i, out_at| {
-        let r = (planes[0][i].clamp(0.0, 1.0) * 255.0) as u8 as f32 / 255.0;
-        let g = (planes[1][i].clamp(0.0, 1.0) * 255.0) as u8 as f32 / 255.0;
-        let b = (planes[2][i].clamp(0.0, 1.0) * 255.0) as u8 as f32 / 255.0;
-        let vmax = r.max(g).max(b);
-        let vmin = r.min(g).min(b);
-        let l = (vmax + vmin) * 0.5;
-        let sat = if (vmax - vmin) < 1e-6 {
-            0.0
-        } else if l <= 0.5 {
-            (vmax - vmin) / (vmax + vmin)
-        } else {
-            (vmax - vmin) / (2.0 - vmax - vmin)
-        };
+        let hue = (f32::from(hls[i * 3]) / 180.0) * 360.0;
+        let sat = f32::from(hls[i * 3 + 2]) / 255.0;
         if sat < 0.1 {
             return;
         }
-        let d = vmax - vmin;
-        let hue = if (r - vmax).abs() < f32::EPSILON {
-            if d < 1e-6 { 0.0 } else { 60.0 * ((g - b) / d % 6.0 + 6.0) % 360.0 }
-        } else if (g - vmax).abs() < f32::EPSILON {
-            if d < 1e-6 { 0.0 } else { 60.0 * ((b - r) / d + 2.0) }
-        } else if d < 1e-6 {
-            0.0
-        } else {
-            60.0 * ((r - g) / d + 4.0)
-        };
         let mut best = 0.0_f32;
         for &(lo, hi) in ranges {
             let val = if hue >= lo && hue <= hi {
@@ -1905,7 +1901,7 @@ fn color_mask(planes: &[&[f32]], w: usize, h: usize, color: &str, fuzz_deg: f32)
             };
             best = best.max(val);
         }
-        (*out_at) = best.clamp(0.0, 1.0);
+        *out_at = best.clamp(0.0, 1.0);
     });
     out
 }
@@ -1961,7 +1957,7 @@ pub fn generate_tstar_mask(img: &Image, shapes: &Value, params: &Value, tw: usiz
             let fuzz = get_f(params, "fuzz", 0.0);
             // The preview slider values are scaled to the preview resolution (`smooth * sc`).
             let smooth = if preview {
-                ((f64::from(get_f(params, "smooth", 3.0)) * sc).max(0.0)) as i64
+                ((get_f(params, "smooth", 3.0) as i64 as f32 * sc as f32) as i64).max(0)
             } else {
                 get_f(params, "smooth", 3.0) as i64
             };
@@ -1991,7 +1987,7 @@ pub fn generate_tstar_mask(img: &Image, shapes: &Value, params: &Value, tw: usiz
             });
             if smooth > 0 {
                 let mut blurred = vec![0.0_f32; final_mask.len()];
-                astrot_cv::smooth::gaussian_blur_32f(&final_mask, &mut blurred, tw, th, smooth as f64 / 3.0);
+                astrot_cv::smooth::gaussian_blur_32f(&final_mask, &mut blurred, tw, th, tstar_sigma(smooth));
                 final_mask = blurred;
             }
             if invrange {
@@ -2042,10 +2038,10 @@ pub fn generate_tstar_mask(img: &Image, shapes: &Value, params: &Value, tw: usiz
     }
 
     // Global edge blur (`m_blurSlider`), scaled like the preview slider values.
-    let blur_px = if preview { (blur * sc).max(0.0) } else { blur };
-    if blur_px > 0.0 {
+    let blur_px = if preview { ((blur as i64 as f32 * sc as f32) as i64).max(0) } else { blur as i64 };
+    if blur_px > 0 {
         let mut blurred = vec![0.0_f32; final_mask.len()];
-        astrot_cv::smooth::gaussian_blur_32f(&final_mask, &mut blurred, tw, th, blur_px / 3.0);
+        astrot_cv::smooth::gaussian_blur_32f(&final_mask, &mut blurred, tw, th, tstar_sigma(blur_px));
         final_mask = blurred;
     }
     Ok(final_mask)

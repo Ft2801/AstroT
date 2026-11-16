@@ -119,6 +119,17 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\bin\{#AppExeName}"; WorkingDi
 Filename: "{app}\bin\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\docs\CHANGELOG.md"; Description: "Open the changelog"; Flags: shellexec postinstall unchecked skipifsilent
 
+[InstallDelete]
+; An update rebuilds the installation from nothing: whatever an earlier version left in the folder
+; (old binaries, catalogues, a Python runtime with other packages, removed scripts) goes before the
+; new files are copied. The settings and the downloaded models live in the profile of the user
+; (%APPDATA% and %LOCALAPPDATA%), never here, so they are kept.
+Type: filesandordirs; Name: "{app}\bin"
+Type: filesandordirs; Name: "{app}\data"
+Type: filesandordirs; Name: "{app}\python"
+Type: filesandordirs; Name: "{app}\scripts"
+Type: filesandordirs; Name: "{app}\docs"
+
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\data"
 ; The byte code Python writes next to the runtime and the bridges when the folder allows it.
@@ -127,3 +138,39 @@ Type: filesandordirs; Name: "{app}\scripts"
 
 [Registry]
 Root: HKCU; Subkey: "Software\{#AppPublisher}\{#AppName}"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletekey
+
+[CustomMessages]
+english.RemovingOldVersion=Removing the installed version of AstroT before the new one is installed...
+italian.RemovingOldVersion=Rimozione della versione installata di AstroT prima di installare quella nuova...
+
+[Code]
+{ The uninstall command of an installed AstroT, from the key of this AppId (machine or user). }
+function GetUninstallString(): String;
+var
+    Key: String;
+    Value: String;
+begin
+    Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6B8F2C41-3D7E-4A95-9C1B-2E7F5A9D4C83}_is1';
+    Value := '';
+    if not RegQueryStringValue(HKLM64, Key, 'UninstallString', Value) then
+        if not RegQueryStringValue(HKLM32, Key, 'UninstallString', Value) then
+            RegQueryStringValue(HKCU, Key, 'UninstallString', Value);
+    Result := Value;
+end;
+
+{ Once the user confirms the installation, the previous version is uninstalled silently, as the
+  reference installer does: the new one starts from a clean folder. The uninstaller removes only
+  the folder of the program; the settings and the models of the user stay. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+    Uninstaller: String;
+    Code: Integer;
+begin
+    Result := '';
+    Uninstaller := RemoveQuotes(GetUninstallString());
+    if (Uninstaller <> '') and FileExists(Uninstaller) then
+    begin
+        WizardForm.StatusLabel.Caption := CustomMessage('RemovingOldVersion');
+        Exec(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    end;
+end;

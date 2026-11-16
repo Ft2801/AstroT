@@ -177,6 +177,15 @@ impl AstroTApp {
         }
         self.exit_confirmed = true;
         self.session.log(crate::session::LogLevel::Info, "Exiting AstroT...");
+        // The update the user asked to install starts once AstroT is about to close.
+        if let Some(package) = self.installer_on_exit.take().filter(|_| self.system_open_enabled) {
+            match astrot_net::update::hand_over(std::path::Path::new(&package)) {
+                Ok(_) => self.session.log(crate::session::LogLevel::Success, "The installer of the update was started."),
+                Err(err) => self
+                    .session
+                    .log(crate::session::LogLevel::Warning, format!("The installer could not be started; run it manually: {err}")),
+            }
+        }
     }
 
     fn answered(&mut self, topic: Topic, answer: Answer) {
@@ -218,6 +227,8 @@ impl AstroTApp {
                 self.exit_images(ids);
             }
             (Topic::ExitImages(left), Answer::Yes) => self.exit_images(left),
+            // Staying in AstroT also leaves the update for later.
+            (Topic::Exit | Topic::ExitProject | Topic::ExitImages(_), Answer::No | Answer::Cancel) => self.installer_on_exit = None,
             (Topic::ProfileMismatch(doc), Answer::Yes) => self.convert_to_workspace(doc),
             _ => {}
         }

@@ -1265,7 +1265,24 @@ fn classical_denoise_tab(f: &mut Form, ui: &mut Ui, lw: f32) {
         "median" => raw_spin(f, ui, lw, "Kernel size:", "dn_med_size", (1.0, 15.0), 0, 2.0, 3.0),
         "wavelet" => {
             raw_spin(f, ui, lw, "Noise σ (0=auto):", "dn_wav_sigma", (0.0, 0.3), 3, 0.001, 0.0);
-            raw_combo(f, ui, lw, "Wavelet:", "dn_wav_wavelet", &[("db1", "db1"), ("db2", "db2")], "db2");
+            raw_combo(
+                f,
+                ui,
+                lw,
+                "Wavelet:",
+                "dn_wav_wavelet",
+                &[
+                    ("db1", "db1"),
+                    ("db2", "db2"),
+                    ("db4", "db4"),
+                    ("db8", "db8"),
+                    ("sym4", "sym4"),
+                    ("sym8", "sym8"),
+                    ("coif1", "coif1"),
+                    ("bior1.3", "bior1.3"),
+                ],
+                "db2",
+            );
             raw_combo(f, ui, lw, "Threshold mode:", "dn_wav_mode", &[("soft", "soft"), ("hard", "hard")], "soft");
         }
         _ => {
@@ -1520,43 +1537,45 @@ impl Form<'_> {
 /// button, the credit and Cancel / Apply below.
 fn stat_stretch(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     let h = (ui.available_height() - qt::ROW_H - 2.0 * qt::SPACING).max(80.0);
-    egui::ScrollArea::vertical().id_salt(("stat_stretch", f.id)).max_height(h).auto_shrink([false, false]).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 12.0;
-        qt::group(ui, crate::l10n::t("Statistical Parameters"), |ui| {
-            ui.spacing_mut().item_spacing.y = qt::SPACING;
-            let w = Form::form_width(ui, &["Target Median:", "Black Point Sigma:"]);
-            f.form_spin(ui, w, "Target Median:", "target_median");
-            f.form_spin(ui, w, "Black Point Sigma:", "blackpoint_sigma");
-            f.form_row(ui, w, "", |f, ui| {
-                f.check(ui, "Link Channels", "linked");
-                f.check(ui, "No Clipping", "no_black_clip");
-                f.check(ui, "Normalize", "normalize");
+    let scroll_out =
+        egui::ScrollArea::vertical().id_salt(("stat_stretch", f.id)).max_height(h).auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 12.0;
+            qt::group(ui, crate::l10n::t("Statistical Parameters"), |ui| {
+                ui.spacing_mut().item_spacing.y = qt::SPACING;
+                let w = Form::form_width(ui, &["Target Median:", "Black Point Sigma:"]);
+                f.form_spin(ui, w, "Target Median:", "target_median");
+                f.form_spin(ui, w, "Black Point Sigma:", "blackpoint_sigma");
+                f.form_row(ui, w, "", |f, ui| {
+                    f.check(ui, "Link Channels", "linked");
+                    f.check(ui, "No Clipping", "no_black_clip");
+                    f.check(ui, "Normalize", "normalize");
+                });
+            });
+            qt::group(ui, crate::l10n::t("Curves & HDR"), |ui| {
+                ui.spacing_mut().item_spacing.y = qt::SPACING;
+                let w = Form::form_width(ui, &["Curve Strength:"]);
+                f.form_row(ui, w, "", |f, ui| f.check(ui, "Apply S-Curve Boost", "apply_curves"));
+                f.form_spin(ui, w, "Curve Strength:", "curves_boost");
+                ui.separator();
+                f.group_check(ui, "HDR Highlight Compression", "hdr_compress", |f, ui| {
+                    let w = Form::form_width(ui, &["Amount:", "Knee Point:"]);
+                    f.form_spin(ui, w, "Amount:", "hdr_amount");
+                    f.form_spin(ui, w, "Knee Point:", "hdr_knee");
+                });
+            });
+            f.group_check(ui, "Luminance-Only Mode", "luma_only", |f, ui| {
+                let w = Form::form_width(ui, &["Formula:"]);
+                f.form_combo(ui, w, "Formula:", "luma_mode");
+            });
+            f.group_check(ui, "High-Range Rescaling (VeraLux)", "high_range", |f, ui| {
+                let w = Form::form_width(ui, &["Pedestal:", "Soft Ceiling %:", "Hard Ceiling %:", "Softclip Start:"]);
+                f.form_spin(ui, w, "Pedestal:", "hr_pedestal");
+                f.form_spin(ui, w, "Soft Ceiling %:", "hr_soft_ceil_pct");
+                f.form_spin(ui, w, "Hard Ceiling %:", "hr_hard_ceil_pct");
+                f.form_spin(ui, w, "Softclip Start:", "hr_softclip_threshold");
             });
         });
-        qt::group(ui, crate::l10n::t("Curves & HDR"), |ui| {
-            ui.spacing_mut().item_spacing.y = qt::SPACING;
-            let w = Form::form_width(ui, &["Curve Strength:"]);
-            f.form_row(ui, w, "", |f, ui| f.check(ui, "Apply S-Curve Boost", "apply_curves"));
-            f.form_spin(ui, w, "Curve Strength:", "curves_boost");
-            ui.separator();
-            f.group_check(ui, "HDR Highlight Compression", "hdr_compress", |f, ui| {
-                let w = Form::form_width(ui, &["Amount:", "Knee Point:"]);
-                f.form_spin(ui, w, "Amount:", "hdr_amount");
-                f.form_spin(ui, w, "Knee Point:", "hdr_knee");
-            });
-        });
-        f.group_check(ui, "Luminance-Only Mode", "luma_only", |f, ui| {
-            let w = Form::form_width(ui, &["Formula:"]);
-            f.form_combo(ui, w, "Formula:", "luma_mode");
-        });
-        f.group_check(ui, "High-Range Rescaling (VeraLux)", "high_range", |f, ui| {
-            let w = Form::form_width(ui, &["Pedestal:", "Soft Ceiling %:", "Hard Ceiling %:", "Softclip Start:"]);
-            f.form_spin(ui, w, "Pedestal:", "hr_pedestal");
-            f.form_spin(ui, w, "Soft Ceiling %:", "hr_soft_ceil_pct");
-            f.form_spin(ui, w, "Hard Ceiling %:", "hr_hard_ceil_pct");
-            f.form_spin(ui, w, "Softclip Start:", "hr_softclip_threshold");
-        });
-    });
+    qt::note_hidden(ui, f.id, scroll_out.content_size.y - scroll_out.inner_rect.height());
 }
 
 /// TStar `SaturationDialog` ("Color Saturation", 500x250): the grid of "Amount:", "BG Factor:",
@@ -3087,7 +3106,7 @@ fn spcc_footer(_: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let status = if ctx.running {
         "Starting calibration...".to_string()
     } else if let Some(r) = &ctx.result {
-        r.status.clone()
+        crate::l10n::t_dyn(&r.status).into_owned()
     } else if ctx.spcc.is_none() {
         "Warning: the SPCC database is not installed --- combo boxes will be empty.".to_string()
     } else {
@@ -3290,7 +3309,7 @@ fn platesolve(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         &mut inner,
         |ui| {
             for line in &lines {
-                ui.label(egui::RichText::new(crate::l10n::t(line)).color(egui::Color32::WHITE));
+                ui.label(egui::RichText::new(crate::l10n::t_dyn(line)).color(egui::Color32::WHITE));
             }
         },
     );
@@ -3782,7 +3801,7 @@ fn pixel_math(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         }
     });
     f.check(ui, "Rescale result (maps min--max to 0--1)", "rescale");
-    let status = ctx.result.as_ref().map_or(crate::l10n::t("Ready").to_string(), |r| r.status.clone());
+    let status = ctx.result.as_ref().map_or(crate::l10n::t("Ready").to_string(), |r| crate::l10n::t_dyn(&r.status).into_owned());
     qt::row(ui, |ui| qt::label(ui, &status));
 }
 
@@ -4233,7 +4252,7 @@ fn annotate(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             f.action = Some("annot_clear");
         }
     });
-    let status = ctx.result.as_ref().map_or(crate::l10n::t("Ready").to_string(), |r| r.status.clone());
+    let status = ctx.result.as_ref().map_or(crate::l10n::t("Ready").to_string(), |r| crate::l10n::t_dyn(&r.status).into_owned());
     qt::row(ui, |ui| qt::label(ui, &status));
     qt::group(ui, crate::l10n::t("Catalogs & Grid"), |ui| {
         let col = (ui.available_width() - 2.0 * qt::SPACING) / 3.0;
@@ -4544,7 +4563,7 @@ fn wcs_mosaic(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             }
         });
     });
-    let status = ctx.result.as_ref().map_or(crate::l10n::t("Ready").to_string(), |r| r.status.clone());
+    let status = ctx.result.as_ref().map_or(crate::l10n::t("Ready").to_string(), |r| crate::l10n::t_dyn(&r.status).into_owned());
     qt::row(ui, |ui| qt::label(ui, &status));
 }
 
@@ -4691,7 +4710,7 @@ fn raw_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         });
         ui.vertical(|ui| {
             ui.set_width(right_w);
-            egui::ScrollArea::vertical().max_height(h).auto_shrink([false, false]).show(ui, |ui| {
+            let scroll_out = egui::ScrollArea::vertical().max_height(h).auto_shrink([false, false]).show(ui, |ui| {
                 raw_section(
                     f,
                     ui,
@@ -4776,6 +4795,7 @@ fn raw_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     }
                 });
             });
+            qt::note_hidden(ui, f.id, scroll_out.content_size.y - scroll_out.inner_rect.height());
         });
     });
     // `onUndo` / `onRedo` / `onReset` / `onPreviewReady`: the history keeps the parameters at rest.
@@ -5064,7 +5084,7 @@ fn astrospike(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         ui.add_space(qt::SPACING.min(2.0));
         ui.vertical(|ui| {
             ui.set_width(panel_w);
-            egui::ScrollArea::vertical().max_height(h).auto_shrink([false, false]).show(ui, |ui| {
+            let scroll_out = egui::ScrollArea::vertical().max_height(h).auto_shrink([false, false]).show(ui, |ui| {
                 for (title, rows) in SPIKE_GROUPS {
                     qt::group(ui, title, |ui| {
                         // `Enable Halo` / `Enable Rainbow` lead their groups.
@@ -5083,6 +5103,7 @@ fn astrospike(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     });
                 }
             });
+            qt::note_hidden(ui, f.id, scroll_out.content_size.y - scroll_out.inner_rect.height());
         });
     });
     if undo && let Some((add, erase)) = undo_stack.pop() {
@@ -5489,7 +5510,7 @@ fn nb_normalization_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             ui.spacing_mut().item_spacing.x = 10.0;
             let left_w = 520.0;
             ui.allocate_ui(egui::vec2(left_w, h), |ui| {
-                egui::ScrollArea::vertical().max_height(h).auto_shrink([false, false]).show(ui, |ui| {
+                let scroll_out = egui::ScrollArea::vertical().max_height(h).auto_shrink([false, false]).show(ui, |ui| {
                     let (col_a, col_b) = (180.0_f32, left_w - 10.0 - 14.0 - 180.0);
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
@@ -5608,6 +5629,7 @@ fn nb_normalization_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                         });
                     });
                 });
+                qt::note_hidden(ui, f.id, scroll_out.content_size.y - scroll_out.inner_rect.height());
             });
             ui.vertical(|ui| {
                 let w = ui.available_width();
@@ -6297,8 +6319,12 @@ fn star_analysis_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 }
             });
         });
-        let status =
-            ctx.result.as_ref().map(|r| r.status.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| crate::l10n::t("Ready").to_string());
+        let status = ctx
+            .result
+            .as_ref()
+            .map(|r| crate::l10n::t_dyn(&r.status).into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| crate::l10n::t("Ready").to_string());
         ui.label(egui::RichText::new(status).color(egui::Color32::WHITE));
     });
     ui.data_mut(|d| {
@@ -6523,7 +6549,7 @@ fn convert_raw_dialog(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
         ui.add(egui::ProgressBar::new(value).show_percentage());
         let status = ui.data(|d| d.get_temp::<String>(egui::Id::unique(("tstar.slot.status", id))));
         let text = status.unwrap_or_else(|| format!("{} file(s) ready for conversion", files.len()));
-        ui.label(egui::RichText::new(text).color(egui::Color32::from_rgb(0x88, 0x88, 0x88)));
+        ui.label(egui::RichText::new(crate::l10n::t_dyn(&text)).color(egui::Color32::from_rgb(0x88, 0x88, 0x88)));
     });
     ui.data_mut(|d| d.insert_temp(sel_key, selected));
 }

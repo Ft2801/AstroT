@@ -24,37 +24,103 @@
 // Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-use astrot_core::{Image, Result};
+//! VeraLux StarComposer: `process_star_pipeline` (the micro-blur, the adaptive anchor, the
+//! rational tone mapping with its toe, the hybrid scalar / vector engine with the shadow
+//! convergence, the large structure rejection, the optical healing and the reduction) and the
+//! composition of the stars over the starless image (screen or add). The image the tool runs on
+//! is the star mask; the result replaces it, as the script loads the starless frame (or the mask)
+//! as the template of its result.
+
+use astrot_core::{Error, Image, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::super::{de, ser};
+use super::np;
 use crate::registry::{CommandSpec, Origin};
 use crate::{Engine, Outcome, words};
 
+/// The `SENSOR_PROFILES` of StarComposer, in the order of the script.
+pub const SENSOR_PROFILES: &[(&str, [f64; 3])] = &[
+    ("Rec.709 (Recommended)", [0.2126, 0.7152, 0.0722]),
+    ("Sony IMX571 (ASI2600/QHY268)", [0.2944, 0.5021, 0.2035]),
+    ("Sony IMX533 (ASI533)", [0.2910, 0.5072, 0.2018]),
+    ("Sony IMX455 (ASI6200/QHY600)", [0.2987, 0.5001, 0.2013]),
+    ("Sony IMX410 (ASI2400)", [0.3015, 0.5050, 0.1935]),
+    ("Sony IMX269 (Altair/ToupTek)", [0.3040, 0.5010, 0.1950]),
+    ("Sony IMX294 (ASI294)", [0.3068, 0.5008, 0.1925]),
+    ("Sony IMX676 (ASI676)", [0.2880, 0.5100, 0.2020]),
+    ("Sony IMX183 (ASI183)", [0.2967, 0.4983, 0.2050]),
+    ("Sony IMX178 (ASI178)", [0.2346, 0.5206, 0.2448]),
+    ("Sony IMX224 (ASI224)", [0.3402, 0.4765, 0.1833]),
+    ("Sony IMX585 (ASI585) - STARVIS 2", [0.3431, 0.4822, 0.1747]),
+    ("Sony IMX662 (ASI662) - STARVIS 2", [0.3430, 0.4821, 0.1749]),
+    ("Sony IMX678 (ASI678) - STARVIS 2", [0.3426, 0.4825, 0.1750]),
+    ("Sony IMX715 (ASI715) - STARVIS 2", [0.3410, 0.4840, 0.1750]),
+    ("Sony IMX462 (ASI462)", [0.3333, 0.4866, 0.1801]),
+    ("Sony IMX482 (ASI482)", [0.3150, 0.4950, 0.1900]),
+    ("Panasonic MN34230 (ASI1600/QHY163)", [0.2650, 0.5250, 0.2100]),
+    ("Canon EOS (Modern - 60D/600D/500D)", [0.2600, 0.5200, 0.2200]),
+    ("Canon EOS (Legacy - 300D/40D/20D)", [0.2450, 0.5350, 0.2200]),
+    ("Nikon DSLR (Modern - D5100/D7200)", [0.2650, 0.5100, 0.2250]),
+    ("Nikon DSLR (Legacy - D3/D300/D90)", [0.2500, 0.5300, 0.2200]),
+    ("Fujifilm X-Trans 5 HR", [0.2800, 0.5100, 0.2100]),
+    ("ZWO Seestar S50", [0.3333, 0.4866, 0.1801]),
+    ("ZWO Seestar S30", [0.2928, 0.5053, 0.2019]),
+    ("Narrowband HOO", [0.5000, 0.2500, 0.2500]),
+    ("Narrowband SHO", [0.3333, 0.3400, 0.3267]),
+];
+
+fn profile_weights(name: &str) -> [f64; 3] {
+    let low = name.trim().to_ascii_lowercase();
+    SENSOR_PROFILES
+        .iter()
+        .find(|(n, _)| n.to_ascii_lowercase() == low)
+        .or_else(|| SENSOR_PROFILES.iter().find(|(n, _)| !low.is_empty() && n.to_ascii_lowercase().starts_with(&low)))
+        .map_or(SENSOR_PROFILES[0].1, |(_, w)| *w)
+}
+
+/// The controls of the window, in the units of its labels.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct StarComposerParams {
-    pub log_d: f32,
-    pub b_hardness: f32,
-    pub color_grip: f32,
-    pub shadow_convergence: f32,
-    pub star_reduction: f32,
-    pub optical_healing: f32,
-    pub large_structure_rejection: f32,
+    /// The starless image the stars are composed over (empty: the stars alone).
+    #[serde(deserialize_with = "crate::commands::de_null_string")]
+    pub starless: String,
+    /// Star Intensity (Log D), 1 .. 21.
+    pub log_d: f64,
+    /// Profile Hardness (b), 1 .. 100.
+    pub b_hardness: f64,
+    /// Color Grip (Blend), percent.
+    pub color_grip: f64,
+    /// Shadow Conv (Hide Artifacts), 0 .. 3.
+    pub shadow_convergence: f64,
+    /// Core Rejection (LSR), percent.
+    pub lsr: f64,
+    /// Reduction (Erosion), percent.
+    pub reduction: f64,
+    /// Optical Healing (Halos), 0 .. 20.
+    pub healing: i64,
     pub adaptive_anchor: bool,
+    /// Screen blend (Soft); off: linear add.
+    pub screen: bool,
+    pub sensor_profile: String,
 }
 
 impl Default for StarComposerParams {
     fn default() -> Self {
         Self {
-            log_d: 5.0,
+            starless: String::new(),
+            log_d: 1.0,
             b_hardness: 50.0,
-            color_grip: 1.0,
+            color_grip: 50.0,
             shadow_convergence: 0.0,
-            star_reduction: 0.0,
-            optical_healing: 0.0,
-            large_structure_rejection: 0.0,
-            adaptive_anchor: false,
+            lsr: 0.0,
+            reduction: 0.0,
+            healing: 0,
+            adaptive_anchor: true,
+            screen: true,
+            sensor_profile: SENSOR_PROFILES[0].0.into(),
         }
     }
 }
@@ -62,302 +128,302 @@ impl Default for StarComposerParams {
 pub(crate) fn parse_starcomposer(args: &[String]) -> Result<Value> {
     let mut p = StarComposerParams::default();
     for a in args {
-        if let Some(v) = a.strip_prefix("-log_d=") {
-            p.log_d = words::num(v, "log_d")? as f32;
+        if let Some(v) = a.strip_prefix("-starless=") {
+            p.starless = v.into();
+        } else if let Some(v) = a.strip_prefix("-log_d=") {
+            p.log_d = words::num(v, "log_d")?;
         } else if let Some(v) = a.strip_prefix("-b=") {
-            p.b_hardness = words::num(v, "b")? as f32;
+            p.b_hardness = words::num(v, "b")?;
         } else if let Some(v) = a.strip_prefix("-grip=") {
-            p.color_grip = words::num(v, "grip")? as f32;
+            p.color_grip = words::num(v, "grip")?;
         } else if let Some(v) = a.strip_prefix("-shadow=") {
-            p.shadow_convergence = words::num(v, "shadow")? as f32;
-        } else if let Some(v) = a.strip_prefix("-reduction=") {
-            p.star_reduction = words::num(v, "reduction")? as f32;
-        } else if let Some(v) = a.strip_prefix("-healing=") {
-            p.optical_healing = words::num(v, "healing")? as f32;
+            p.shadow_convergence = words::num(v, "shadow")?;
         } else if let Some(v) = a.strip_prefix("-lsr=") {
-            p.large_structure_rejection = words::num(v, "lsr")? as f32;
-        } else if a == "-adaptive_anchor" {
-            p.adaptive_anchor = true;
+            p.lsr = words::num(v, "lsr")?;
+        } else if let Some(v) = a.strip_prefix("-reduction=") {
+            p.reduction = words::num(v, "reduction")?;
+        } else if let Some(v) = a.strip_prefix("-healing=") {
+            p.healing = words::num(v, "healing")?.round() as i64;
+        } else if let Some(v) = a.strip_prefix("-space=") {
+            p.sensor_profile = v.replace('_', " ");
+        } else if a == "-noadaptive" {
+            p.adaptive_anchor = false;
+        } else if a == "-add" {
+            p.screen = false;
+        } else {
+            return Err(Error::param("veralux_starcomposer", format!("unknown option `{a}`")));
         }
     }
     ser(&p)
 }
 
-/// Bounded rational tone-mapping curve with toe shaping.
-#[inline]
-pub fn rational_tonemap(x: f32, d_val: f32, b_val: f32) -> f32 {
-    let x = x.clamp(0.0, 1.0);
-    let d = (d_val as f64).max(1e-12);
-    let b = (b_val as f64).max(0.1);
+/// The `normalize_input` of StarComposer on a floating point frame.
+fn normalize_input(planes: &mut [Vec<f32>]) {
+    let max = planes.iter().flatten().copied().fold(f32::NEG_INFINITY, f32::max);
+    for v in planes.iter_mut().flatten() {
+        if v.is_nan() || *v == f32::NEG_INFINITY {
+            *v = 0.0;
+        } else if *v == f32::INFINITY {
+            *v = 1.0;
+        }
+    }
+    let max = f64::from(max);
+    if max > 1.0 + 1e-5 {
+        let div = if max <= 65535.0 { 65535.0f32 } else { max as f32 };
+        for v in planes.iter_mut().flatten() {
+            *v /= div;
+        }
+    } else {
+        for v in planes.iter_mut().flatten() {
+            *v = v.clamp(0.0, 1.0);
+        }
+    }
+}
 
-    let log_d = d.log10();
-    let sf = ((log_d - 1.0) / 2.0).clamp(0.0, 12.0);
+/// `load_fits`: the frame as three planes (a mono frame repeated) normalized.
+fn rgb_planes(img: &Image) -> Vec<Vec<f32>> {
+    let n = img.width() * img.height();
+    let mut planes: Vec<Vec<f32>> = if img.channels() >= 3 {
+        (0..3).map(|k| img.data()[k * n..(k + 1) * n].to_vec()).collect()
+    } else {
+        vec![img.data()[..n].to_vec(); 3]
+    };
+    normalize_input(&mut planes);
+    planes
+}
+
+/// `VeraLuxCore.calculate_anchor_adaptive` of StarComposer: the 5th percentile of the lit
+/// luminance samples, none when fewer than 5 % of them are lit.
+fn calculate_anchor_adaptive(planes: &[Vec<f32>], weights: [f64; 3]) -> f32 {
+    let stride = ((planes.len() * planes[0].len()) / 1_000_000).max(1);
+    let l = super::hypermetric::luminance(&planes[0], &planes[1], &planes[2], weights);
+    let sample = np::strided(&l, stride);
+    let valid: Vec<f32> = sample.iter().copied().filter(|v| *v > 0.0).collect();
+    if valid.is_empty() {
+        return 0.0;
+    }
+    if (valid.len() as f64 / sample.len() as f64) < 0.05 {
+        return 0.0;
+    }
+    np::percentile32(&valid, 5.0).max(0.0)
+}
+
+/// `VeraLuxCore.rational_tonemap`: the toe `x / (x + t (1 - x))` shaped by the hardness, then
+/// `k x / ((k - 1) x + 1)` with `k = 3 ** ((LogD - 1) / 2)`.
+fn rational_tonemap(data: &[f32], d: f64, b: f64) -> Vec<f32> {
+    let d = d.max(1e-12);
+    let b = b.max(0.1);
+    let sf = ((d.log10() - 1.0) / 2.0).clamp(0.0, 12.0);
     let k = 3.0f64.powf(sf);
-
     let u = ((b - 50.0) / 50.0).clamp(-1.5, 1.5);
     let s = u * u * u;
     let t = (1.0 + 0.60 * s).max(1e-3);
-
-    let denom = (x as f64 + t * (1.0 - x as f64)).max(1e-9);
-    let x_n = ((x as f64) / denom).clamp(0.0, 1.0);
-
-    let den = (k - 1.0) * x_n + 1.0;
-    let y = (k * x_n) / den;
-    y.clamp(0.0, 1.0) as f32
+    let (t32, k32, km1) = (t as f32, k as f32, (k - 1.0) as f32);
+    data.iter()
+        .map(|v| {
+            let x = v.clamp(0.0, 1.0);
+            let denom = (x + t32 * (1.0 - x)).max(1e-9f32);
+            let xn = (x / denom).clamp(0.0, 1.0);
+            let den = km1 * xn + 1.0;
+            ((k32 * xn) / den).clamp(0.0, 1.0)
+        })
+        .collect()
 }
 
-fn gaussian_blur_1d(src: &[f32], n: usize, sigma: f32) -> Vec<f32> {
-    if sigma <= 0.001 {
-        return src.to_vec();
+/// `apply_large_structure_rejection`: the image less a Gaussian low pass 1/15 of its short side.
+fn large_structure_rejection(planes: &mut [Vec<f32>], w: usize, h: usize, intensity: f64) {
+    let mut k = (w.min(h) as f64 / 15.0) as usize;
+    if k % 2 == 0 {
+        k += 1;
     }
-    let radius = (sigma * 3.0).ceil() as usize;
-    let mut kernel = Vec::with_capacity(2 * radius + 1);
-    let mut sum = 0.0f32;
-    for i in -(radius as i32)..=(radius as i32) {
-        let v = (-(i as f32 * i as f32) / (2.0 * sigma * sigma)).exp();
-        kernel.push(v);
-        sum += v;
-    }
-    for k in kernel.iter_mut() {
-        *k /= sum;
-    }
-
-    let mut dst = vec![0.0f32; n];
-    let r = radius as i32;
-    for i in 0..n {
-        let mut s = 0.0f32;
-        for (idx, &w) in kernel.iter().enumerate() {
-            let pos = (i as i32 + idx as i32 - r).clamp(0, n as i32 - 1) as usize;
-            s += src[pos] * w;
+    let k = k.max(3);
+    let (keep, take) = ((1.0 - intensity) as f32, intensity as f32);
+    for (c, p) in planes.iter_mut().enumerate() {
+        let mut low = vec![0f32; p.len()];
+        astrot_cv::smooth::gaussian_blur_plane_32f_ksize(p, &mut low, w, h, 3, c, k, 0.0);
+        for (v, l) in p.iter_mut().zip(&low) {
+            let high = (*v - *l).max(0.0);
+            *v = *v * keep + high * take;
         }
-        dst[i] = s;
     }
-    dst
 }
 
-fn gaussian_blur_2d(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
-    if sigma <= 0.001 {
-        return src.to_vec();
-    }
-    let mut temp = vec![0.0f32; w * h];
-    let mut dst = vec![0.0f32; w * h];
-
-    // Horizontal
-    for y in 0..h {
-        let row = &src[y * w..(y + 1) * w];
-        let blurred = gaussian_blur_1d(row, w, sigma);
-        temp[y * w..(y + 1) * w].copy_from_slice(&blurred);
-    }
-
-    // Vertical
-    let mut col = vec![0.0f32; h];
-    for x in 0..w {
-        for y in 0..h {
-            col[y] = temp[y * w + x];
-        }
-        let blurred = gaussian_blur_1d(&col, h, sigma);
-        for y in 0..h {
-            dst[y * w + x] = blurred[y];
+/// `apply_optical_healing`: the chrominance of YCrCb blurred over `2 * strength + 1` pixels.
+fn optical_healing(planes: &mut [Vec<f32>], w: usize, h: usize, strength: i64) {
+    let n = w * h;
+    let mut hwc = vec![0f32; n * 3];
+    for (c, p) in planes.iter().enumerate() {
+        for (i, v) in p.iter().enumerate() {
+            hwc[i * 3 + c] = *v;
         }
     }
-
-    dst
+    let mut ycc = astrot_cv::ocv::rgb_to_ycrcb_f32(&hwc, w, h);
+    let mut ksize = (strength * 2 + 1) as usize;
+    if ksize % 2 == 0 {
+        ksize += 1;
+    }
+    for c in 1..3 {
+        let plane: Vec<f32> = (0..n).map(|i| ycc[i * 3 + c]).collect();
+        let mut out = vec![0f32; n];
+        astrot_cv::smooth::gaussian_blur_plane_32f_ksize(&plane, &mut out, w, h, 1, 0, ksize, 0.0);
+        for (i, v) in out.iter().enumerate() {
+            ycc[i * 3 + c] = *v;
+        }
+    }
+    let rgb = astrot_cv::ocv::ycrcb_to_rgb_f32(&ycc, w, h);
+    for (c, p) in planes.iter_mut().enumerate() {
+        for (i, v) in p.iter_mut().enumerate() {
+            *v = rgb[i * 3 + c];
+        }
+    }
 }
 
-fn erode_2d(src: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
-    let mut dst = vec![0.0f32; w * h];
-    let r = radius as i32;
+/// `apply_star_reduction`: a blend with the erosion by a 3 x 3 (below 0.5) or 5 x 5 ellipse.
+fn star_reduction(planes: &mut [Vec<f32>], w: usize, h: usize, intensity: f64) {
+    let k = if intensity < 0.5 { 3 } else { 5 };
+    let (keep, take) = ((1.0 - intensity) as f32, intensity as f32);
+    for p in planes.iter_mut() {
+        let mut eroded = vec![0f32; p.len()];
+        astrot_cv::morph::morph_32f(p, &mut eroded, w, h, 1, k, 1, true);
+        for (v, e) in p.iter_mut().zip(&eroded) {
+            *v = *v * keep + *e * take;
+        }
+    }
+}
 
-    for y in 0..h {
-        for x in 0..w {
-            let mut min_val = f32::MAX;
-            for dy in -r..=r {
-                for dx in -r..=r {
-                    if dx * dx + dy * dy <= r * r {
-                        let sx = (x as i32 + dx).clamp(0, w as i32 - 1) as usize;
-                        let sy = (y as i32 + dy).clamp(0, h as i32 - 1) as usize;
-                        let v = src[sy * w + sx];
-                        if v < min_val {
-                            min_val = v;
-                        }
+/// `process_star_pipeline` with the values the window hands it.
+#[allow(clippy::too_many_arguments)]
+fn star_pipeline(
+    mut img: Vec<Vec<f32>>,
+    w: usize,
+    h: usize,
+    log_d: f64,
+    b: f64,
+    grip: f64,
+    shadow: f64,
+    reduction: f64,
+    healing: i64,
+    lsr: f64,
+    weights: [f64; 3],
+    adaptive: bool,
+) -> Vec<Vec<f32>> {
+    normalize_input(&mut img);
+    for v in img.iter_mut().flatten() {
+        *v = v.clamp(0.0, 1.0);
+    }
+    // TRANSITION SMOOTHING: cv2.GaussianBlur(img_hwc, (0, 0), 0.5).
+    for (c, p) in img.iter_mut().enumerate() {
+        let mut out = vec![0f32; p.len()];
+        astrot_cv::smooth::gaussian_blur_plane_32f(p, &mut out, w, h, 3, c, 0.5);
+        *p = out;
+    }
+    let anchor = if adaptive { calculate_anchor_adaptive(&img, weights) } else { 0.0 };
+    let anchored: Vec<Vec<f32>> = img.iter().map(|p| p.iter().map(|v| (*v - anchor).max(0.0)).collect()).collect();
+    let d_val = 10f64.powf(log_d);
+    let scalar: Vec<Vec<f32>> = anchored.iter().map(|p| rational_tonemap(p, d_val, b)).collect();
+    let mut final_: Vec<Vec<f32>> = if grip > 0.001 {
+        let l = super::hypermetric::luminance(&anchored[0], &anchored[1], &anchored[2], weights);
+        let l_str = rational_tonemap(&l, d_val, b);
+        let vector: Vec<Vec<f32>> = anchored
+            .iter()
+            .map(|a| a.iter().zip(&l).zip(&l_str).map(|((a, l), s)| (s * (a / (l + 1e-9f32))).clamp(0.0, 1.0)).collect())
+            .collect();
+        let g = grip as f32;
+        let grip_map: Vec<f32> = if shadow > 0.01 {
+            let l_ref = super::hypermetric::luminance(&scalar[0], &scalar[1], &scalar[2], weights);
+            l_ref.iter().map(|v| g * v.powf(shadow as f32)).collect()
+        } else {
+            vec![g; w * h]
+        };
+        (0..3)
+            .map(|c| (0..w * h).map(|i| (vector[c][i] * grip_map[i] + scalar[c][i] * (1.0 - grip_map[i])).clamp(0.0, 1.0)).collect())
+            .collect()
+    } else {
+        scalar
+    };
+    if lsr > 0.0 {
+        large_structure_rejection(&mut final_, w, h, lsr);
+    }
+    if healing > 0 {
+        optical_healing(&mut final_, w, h, healing);
+    }
+    if reduction > 0.0 {
+        star_reduction(&mut final_, w, h, reduction);
+    }
+    final_
+}
+
+/// The stars of `mask` composed over `starless` (screen or add); `None` composes nothing.
+pub fn compose(mask: &Image, starless: Option<&Image>, p: &StarComposerParams) -> Result<Image> {
+    let (w, h) = (mask.width(), mask.height());
+    let stars = star_pipeline(
+        rgb_planes(mask),
+        w,
+        h,
+        p.log_d,
+        p.b_hardness,
+        p.color_grip / 100.0,
+        p.shadow_convergence,
+        p.reduction / 100.0,
+        p.healing,
+        p.lsr / 100.0,
+        profile_weights(&p.sensor_profile),
+        p.adaptive_anchor,
+    );
+    let (ow, oh, planes) = match starless {
+        None => (w, h, stars),
+        Some(sl) => {
+            let base = rgb_planes(sl);
+            let (ow, oh) = (w.min(sl.width()), h.min(sl.height()));
+            let mut out = vec![vec![0f32; ow * oh]; 3];
+            for c in 0..3 {
+                for y in 0..oh {
+                    for x in 0..ow {
+                        let (s, t) = (base[c][y * sl.width() + x], stars[c][y * w + x]);
+                        out[c][y * ow + x] = if p.screen { 1.0 - (1.0 - s) * (1.0 - t) } else { (s + t).clamp(0.0, 1.0) };
                     }
                 }
             }
-            dst[y * w + x] = min_val;
+            (ow, oh, out)
         }
-    }
-    dst
+    };
+    let template = starless.unwrap_or(mask);
+    template.with_data(ow, oh, 3, planes.concat())
 }
 
-pub fn execute_starcomposer_on_image(img: &mut Image, p: &StarComposerParams) -> Result<()> {
-    let w = img.width();
-    let h = img.height();
-    let n = w * h;
-    let is_rgb = img.channels() >= 3;
-
-    let weights = [0.2126f32, 0.7152, 0.0722];
-    let d_val = 10.0f32.powf(p.log_d);
-    let b_val = p.b_hardness;
-
-    let anchor =
-        if p.adaptive_anchor { super::hypermetric::calculate_anchor_adaptive(img.data(), img.channels(), n, weights) } else { 0.0f32 };
-
-    if is_rgb {
-        let (r, rest) = img.data().split_at(n);
-        let (g, b) = rest.split_at(n);
-
-        let mut r_anchored = vec![0.0f32; n];
-        let mut g_anchored = vec![0.0f32; n];
-        let mut b_anchored = vec![0.0f32; n];
-        let mut l_anchored = vec![0.0f32; n];
-
-        for i in 0..n {
-            let ra = (r[i] - anchor).max(0.0);
-            let ga = (g[i] - anchor).max(0.0);
-            let ba = (b[i] - anchor).max(0.0);
-            r_anchored[i] = ra;
-            g_anchored[i] = ga;
-            b_anchored[i] = ba;
-            l_anchored[i] = weights[0] * ra + weights[1] * ga + weights[2] * ba;
-        }
-
-        // A. Scalar Mapping
-        let mut sc_r = vec![0.0f32; n];
-        let mut sc_g = vec![0.0f32; n];
-        let mut sc_b = vec![0.0f32; n];
-        for i in 0..n {
-            sc_r[i] = rational_tonemap(r_anchored[i], d_val, b_val);
-            sc_g[i] = rational_tonemap(g_anchored[i], d_val, b_val);
-            sc_b[i] = rational_tonemap(b_anchored[i], d_val, b_val);
-        }
-
-        // B. Vector Mapping
-        let mut out_r = vec![0.0f32; n];
-        let mut out_g = vec![0.0f32; n];
-        let mut out_b = vec![0.0f32; n];
-
-        if p.color_grip > 0.001 {
-            let mut l_str = vec![0.0f32; n];
-            for i in 0..n {
-                l_str[i] = rational_tonemap(l_anchored[i], d_val, b_val);
-            }
-
-            for i in 0..n {
-                let l_safe = l_anchored[i] + 1e-9;
-                let vr = (l_str[i] * (r_anchored[i] / l_safe)).clamp(0.0, 1.0);
-                let vg = (l_str[i] * (g_anchored[i] / l_safe)).clamp(0.0, 1.0);
-                let vb = (l_str[i] * (b_anchored[i] / l_safe)).clamp(0.0, 1.0);
-
-                let damping = if p.shadow_convergence > 0.01 {
-                    let l_ref = weights[0] * sc_r[i] + weights[1] * sc_g[i] + weights[2] * sc_b[i];
-                    l_ref.powf(p.shadow_convergence)
-                } else {
-                    1.0
-                };
-                let grip = p.color_grip * damping;
-                out_r[i] = vr * grip + sc_r[i] * (1.0 - grip);
-                out_g[i] = vg * grip + sc_g[i] * (1.0 - grip);
-                out_b[i] = vb * grip + sc_b[i] * (1.0 - grip);
-            }
-        } else {
-            out_r = sc_r;
-            out_g = sc_g;
-            out_b = sc_b;
-        }
-
-        // Surgery 1: Large Structure Rejection (LSR)
-        if p.large_structure_rejection > 0.001 {
-            let lsr = p.large_structure_rejection.clamp(0.0, 1.0);
-            let sigma = ((w.min(h) as f32) / 30.0).max(1.0);
-            let lp_r = gaussian_blur_2d(&out_r, w, h, sigma);
-            let lp_g = gaussian_blur_2d(&out_g, w, h, sigma);
-            let lp_b = gaussian_blur_2d(&out_b, w, h, sigma);
-
-            for i in 0..n {
-                let hp_r = (out_r[i] - lp_r[i]).max(0.0);
-                let hp_g = (out_g[i] - lp_g[i]).max(0.0);
-                let hp_b = (out_b[i] - lp_b[i]).max(0.0);
-                out_r[i] = out_r[i] * (1.0 - lsr) + hp_r * lsr;
-                out_g[i] = out_g[i] * (1.0 - lsr) + hp_g * lsr;
-                out_b[i] = out_b[i] * (1.0 - lsr) + hp_b * lsr;
-            }
-        }
-
-        // Surgery 2: Optical healing in YCbCr
-        if p.optical_healing > 0.001 {
-            let sigma = p.optical_healing.clamp(0.5, 10.0);
-            let mut y_ch = vec![0.0f32; n];
-            let mut cb_ch = vec![0.0f32; n];
-            let mut cr_ch = vec![0.0f32; n];
-            for i in 0..n {
-                let r_val = out_r[i];
-                let g_val = out_g[i];
-                let b_val = out_b[i];
-                y_ch[i] = 0.299 * r_val + 0.587 * g_val + 0.114 * b_val;
-                cb_ch[i] = -0.168736 * r_val - 0.331264 * g_val + 0.5 * b_val;
-                cr_ch[i] = 0.5 * r_val - 0.418688 * g_val - 0.081312 * b_val;
-            }
-
-            let cb_blur = gaussian_blur_2d(&cb_ch, w, h, sigma);
-            let cr_blur = gaussian_blur_2d(&cr_ch, w, h, sigma);
-
-            for i in 0..n {
-                let y_val = y_ch[i];
-                let cb_val = cb_blur[i];
-                let cr_val = cr_blur[i];
-                out_r[i] = (y_val + 1.402 * cr_val).clamp(0.0, 1.0);
-                out_g[i] = (y_val - 0.344136 * cb_val - 0.714136 * cr_val).clamp(0.0, 1.0);
-                out_b[i] = (y_val + 1.772 * cb_val).clamp(0.0, 1.0);
-            }
-        }
-
-        // Surgery 3: Star reduction
-        if p.star_reduction > 0.001 {
-            let red = p.star_reduction.clamp(0.0, 1.0);
-            let r_radius = if red < 0.5 { 1 } else { 2 };
-            let er_r = erode_2d(&out_r, w, h, r_radius);
-            let er_g = erode_2d(&out_g, w, h, r_radius);
-            let er_b = erode_2d(&out_b, w, h, r_radius);
-
-            for i in 0..n {
-                out_r[i] = out_r[i] * (1.0 - red) + er_r[i] * red;
-                out_g[i] = out_g[i] * (1.0 - red) + er_g[i] * red;
-                out_b[i] = out_b[i] * (1.0 - red) + er_b[i] * red;
-            }
-        }
-
-        let (r_out, rest_out) = img.data_mut().split_at_mut(n);
-        let (g_out, b_out) = rest_out.split_at_mut(n);
-        r_out.copy_from_slice(&out_r);
-        g_out.copy_from_slice(&out_g);
-        b_out.copy_from_slice(&out_b);
-    } else {
-        let data = img.data_mut();
-        for v in data.iter_mut() {
-            let a = (*v - anchor).max(0.0);
-            *v = rational_tonemap(a, d_val, b_val);
-        }
+fn load_aux(e: &Engine, f: &str) -> Result<Image> {
+    let mut path = e.resolve(f);
+    if !path.is_file() {
+        path = e.resolve(&format!("{f}.{}", e.fits_ext));
     }
-
-    Ok(())
+    astrot_io::load(&path)
 }
 
 pub(crate) fn exec_starcomposer(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let params: StarComposerParams = de(p)?;
-    let img = e.image_mut()?;
-    execute_starcomposer_on_image(img, &params)?;
-    Ok(Outcome::msg(format!(
-        "VeraLux StarComposer applied: LogD {:.1}, b {:.1}, grip {:.2}, reduction {:.2}",
-        params.log_d, params.b_hardness, params.color_grip, params.star_reduction
-    )))
+    let starless = if params.starless.trim().is_empty() { None } else { Some(load_aux(e, params.starless.trim())?) };
+    let out = compose(e.image()?, starless.as_ref(), &params)?;
+    *e.image_mut()? = out;
+    let mut messages = vec![format!(
+        "VeraLux StarComposer applied: Log D {:.2}, b {:.1}, grip {:.0}%",
+        params.log_d, params.b_hardness, params.color_grip
+    )];
+    if starless.is_some() {
+        messages.push(if params.screen {
+            "Stars composed over the starless base (screen blend).".into()
+        } else {
+            "Stars composed over the starless base (linear add).".into()
+        });
+    }
+    Ok(Outcome { messages, ..Outcome::default() })
 }
 
 pub fn spec() -> CommandSpec {
     CommandSpec {
         name: "veralux_starcomposer",
         aliases: &["starcomposer"],
-        usage: "veralux_starcomposer [-log_d=5.0] [-b=50.0] [-grip=1.0] [-shadow=0.0] [-reduction=0.0] [-healing=0.0] [-lsr=0.0] [-adaptive_anchor]",
-        summary: "VeraLux StarComposer: photometric star reconstruction with rational tone-mapping and optical healing",
+        usage: "veralux_starcomposer [-starless=file] [-log_d=1.0] [-b=50] [-grip=50] [-shadow=0] [-lsr=0] [-reduction=0] [-healing=0] [-space=Rec.709] [-noadaptive] [-add]",
+        summary: "VeraLux StarComposer: star mask stretching with rational tone mapping and composition over the starless image",
         origins: &[Origin::Application],
         needs_image: true,
         records_history: true,

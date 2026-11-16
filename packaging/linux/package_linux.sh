@@ -93,7 +93,9 @@ install -Dm644 packaging/linux/astrot.desktop "${APPDIR}/${PREFIX}/share/applica
 mkdir -p "${APPDIR}/${PREFIX}/share/metainfo"
 sed -e "s/__VERSION__/${VERSION}/g" -e "s/__DATE__/$(date -u +%Y-%m-%d)/g" packaging/linux/astrot.metainfo.xml.in \
     > "${APPDIR}/${PREFIX}/share/metainfo/io.github.ft2801.astrot.metainfo.xml"
-install -Dm644 packaging/assets/astrot-512.png "${APPDIR}/${APP_NAME}.png"
+# appimagetool looks for the icon the desktop entry names (Icon=astrot) at the root of the AppDir.
+install -Dm644 packaging/assets/astrot-512.png "${APPDIR}/astrot.png"
+ln -sf astrot.png "${APPDIR}/.DirIcon"
 install -Dm755 packaging/linux/AppRun "${APPDIR}/AppRun"
 cp packaging/linux/astrot.desktop "${APPDIR}/${APP_ID}.desktop"
 ln -sf "${PREFIX}/bin/astrot" "${APPDIR}/astrot"
@@ -124,7 +126,8 @@ Section: graphics
 Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_KB}
-Depends: libc6 (>= ${GLIBC}), libgcc-s1 | libgcc1, libxkbcommon0, libwayland-client0, libgl1
+Depends: libc6 (>= ${GLIBC}), libgcc-s1 | libgcc1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2, libgl1, libegl1
+Recommends: xdg-desktop-portal | zenity, xdg-utils
 Maintainer: Fabio Tempera <ft2801@users.noreply.github.com>
 Homepage: https://github.com/Ft2801/AstroT
 Description: professional astrophotography processing suite

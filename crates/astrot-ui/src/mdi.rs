@@ -203,6 +203,28 @@ pub fn view_chrome() -> [f32; 2] {
 /// The stars of one revision of an image, set once the AstroSpike detection thread is done.
 pub(crate) type SpikeDetection = std::sync::Arc<std::sync::OnceLock<Vec<astrot_ops::spikes::SpikeStar>>>;
 
+/// The preview proxy of the VeraLux scripts (`prepare_preview_proxy`): every `int(1 / scale)`-th
+/// row and column (`img[:, ::step, ::step]`) for a long side of 1600 px, the frame itself when it
+/// is smaller.
+pub(crate) fn veralux_proxy(img: &astrot_core::Image) -> Option<astrot_core::Image> {
+    let (w, h, c) = (img.width(), img.height(), img.channels());
+    let scale = 1600.0 / w.max(h).max(1) as f64;
+    if scale >= 1.0 {
+        return Some(img.clone());
+    }
+    let step = ((1.0 / scale) as usize).max(1);
+    let (ow, oh) = (w.div_ceil(step), h.div_ceil(step));
+    let mut data = Vec::with_capacity(ow * oh * c);
+    for plane in img.planes() {
+        for y in (0..h).step_by(step) {
+            for x in (0..w).step_by(step) {
+                data.push(plane[y * w + x]);
+            }
+        }
+    }
+    img.with_data(ow, oh, c, data).ok()
+}
+
 pub(crate) fn proxy_image(img: &astrot_core::Image, max_side: usize) -> Option<astrot_core::Image> {
     let (w, h, c) = (img.width(), img.height(), img.channels());
     if max_side == 0 {
@@ -285,22 +307,23 @@ pub(crate) fn proxy_mask(mask: &[f32], width: usize, height: usize, max_side: us
 
 /// Commands whose tool window offers a live preview.
 pub(crate) fn previewable(command: &str) -> bool {
-    matches!(
-        command,
-        "asinh"
-            | "ghs"
-            | "stat_stretch"
-            | "mtf"
-            | "scnr"
-            | "clahe"
-            | "banding_reduction"
-            | "linear_defect"
-            | "spot_heal"
-            | "saturation"
-            | "background_neutralization"
-            | "recombine_luminance"
-            | "astrospike"
-    )
+    command.starts_with("veralux_")
+        || matches!(
+            command,
+            "asinh"
+                | "ghs"
+                | "stat_stretch"
+                | "mtf"
+                | "scnr"
+                | "clahe"
+                | "banding_reduction"
+                | "linear_defect"
+                | "spot_heal"
+                | "saturation"
+                | "background_neutralization"
+                | "recombine_luminance"
+                | "astrospike"
+        )
 }
 
 /// Commands that preview directly over the MDI image. CLAHE follows TStar's separate
@@ -308,6 +331,7 @@ pub(crate) fn previewable(command: &str) -> bool {
 fn mdi_previewable(command: &str) -> bool {
     // AstroSpike draws on its own canvas only: the image changes on Apply, as in the reference.
     matches!(command, "asinh" | "ghs" | "stat_stretch" | "mtf" | "scnr")
+        || command.starts_with("veralux_")
         || (crate::tstar_dialogs::layout_for(command).is_some_and(|l| l.preview) && !crate::tstar_dialogs::previews_inside(command))
 }
 
@@ -1076,7 +1100,7 @@ impl AstroTApp {
                 v.to_bits().hash(&mut mask_hasher);
             }
         }
-        let key = format!("{command}:{values}:rev={revision}:mask={:016x}", mask_hasher.finish());
+        let key = format!("{command}:{values}:doc={doc}:rev={revision}:mask={:016x}", mask_hasher.finish());
         if let Some((cached_key, image)) = self.preview_cache.get(&tool_id) {
             if *cached_key == key {
                 return (Some((key, image.clone())), false);
@@ -1106,6 +1130,10 @@ impl AstroTApp {
         let (input, mask) = if command == "clahe" {
             let Some(source_doc) = self.session.doc(doc) else { return (None, false) };
             (source_doc.image.clone(), mask)
+        } else if command.starts_with("veralux_") {
+            let Some(source_doc) = self.session.doc(doc) else { return (None, false) };
+            let Some(proxy) = veralux_proxy(&source_doc.image) else { return (None, false) };
+            (proxy, None)
         } else {
             let Some(proxy) = self.doc_proxy(doc) else { return (None, false) };
             let proxy = (*proxy).clone();

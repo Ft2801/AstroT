@@ -369,7 +369,9 @@ impl AstroTApp {
                         }
                         if ui.button(self.tr("Release page")).clicked() {
                             let url = release.page.clone();
-                            let _ = open_in_browser(&url);
+                            if self.system_open_enabled {
+                                let _ = open_in_browser(&url);
+                            }
                         }
                     });
                 }
@@ -393,21 +395,18 @@ impl AstroTApp {
                         .color(PALETTE.help_body),
                     );
                     ui.horizontal(|ui| {
+                        // As in the reference: AstroT closes (asking about unsaved work as on any exit)
+                        // and the installer starts as it goes.
                         if ui.button(self.tr("Run the installer")).clicked() {
-                            let launched = open_installer(std::path::Path::new(&path));
-                            self.session.log(
-                                if launched { LogLevel::Success } else { LogLevel::Warning },
-                                if launched {
-                                    "The installer of the update was started.".to_string()
-                                } else {
-                                    format!("The installer could not be started; run it manually: {path}")
-                                },
-                            );
+                            self.installer_on_exit = Some(path.clone());
+                            self.request_exit();
                         }
                         if ui.button(self.tr("Open the folder")).clicked() {
                             let dir = std::path::Path::new(&path).parent().map(|p| p.to_path_buf());
                             if let Some(dir) = dir {
-                                let _ = open_in_browser(&dir.to_string_lossy());
+                                if self.system_open_enabled {
+                                    let _ = open_in_browser(&dir.to_string_lossy());
+                                }
                             }
                         }
                     });
@@ -448,14 +447,6 @@ pub(crate) fn open_in_browser(target: &str) -> bool {
     #[cfg(all(unix, not(target_os = "macos")))]
     let spawned = std::process::Command::new("xdg-open").arg(target).spawn();
     spawned.is_ok()
-}
-
-/// Hands an installer to the system: the file itself on Windows, the opener elsewhere.
-fn open_installer(path: &std::path::Path) -> bool {
-    if cfg!(target_os = "windows") {
-        return std::process::Command::new(path).spawn().is_ok();
-    }
-    open_in_browser(&path.to_string_lossy())
 }
 
 /// A short text for the status bar: the version and whether an update is waiting.

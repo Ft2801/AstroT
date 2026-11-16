@@ -53,10 +53,10 @@ impl Default for AsinhParams {
     }
 }
 
-/// glibc 2.36 `asinhf`, the libm bundled with the engine AppImage (bit exact port).
+/// The `asinhf` of the C runtime the engine is built with on this platform.
 #[inline]
 fn asinhf(x: f32) -> f32 {
-    astrot_stats::glibc::asinhf(x)
+    astrot_stats::platform::asinhf(x)
 }
 
 /// the engine `max(0, y)` macro: `0 > y ? 0 : y` (a NaN passes through).

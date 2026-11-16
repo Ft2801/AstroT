@@ -84,9 +84,9 @@ fn exec_derotate(e: &mut Engine, v: &Value) -> Result<Outcome> {
         cx: p.cx as f32,
         cy: p.cy as f32,
         r: p.r as f32,
-        dlon: (p.dlon as f32).to_radians(),
-        pole: (p.pole as f32).to_radians(),
-        sublat: (p.sublat as f32).to_radians(),
+        dlon: p.dlon.to_radians(),
+        pole: p.pole.to_radians(),
+        sublat: p.sublat.to_radians(),
         border: p.border as f32,
     };
     let channels = img.channels();

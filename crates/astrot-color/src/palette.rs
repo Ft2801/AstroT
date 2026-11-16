@@ -27,7 +27,7 @@
 // LGPL-2.1-or-later.  Original copyright (C) the Free Software Foundation.
 // -----------------------------------------------------------------------------
 
-use astrot_stats::glibc;
+use astrot_stats::platform;
 use astrot_stats::robust::find_min_max_percentile;
 
 /// Palettes of the Perfect Palette Picker.
@@ -216,10 +216,10 @@ pub fn perfect_palette(ha: Option<&[f32]>, oiii: &[f32], sii: Option<&[f32]>, np
             for i in 0..npix {
                 let (hv, ov, sv) = (at(&h, i), at(&o, i), at(&s, i));
                 let oc = if 1e-6 < ov { ov } else { 1e-6 };
-                let t = glibc::powf(oc, 1.0 - oc);
+                let t = platform::powf(oc, 1.0 - oc);
                 out[0][i] = t * sv + (1.0 - t) * hv;
                 let t2 = hv * ov;
-                let pw = glibc::powf(t2, 1.0 - t2);
+                let pw = platform::powf(t2, 1.0 - t2);
                 out[1][i] = pw * hv + (1.0 - pw) * ov;
                 out[2][i] = ov;
             }

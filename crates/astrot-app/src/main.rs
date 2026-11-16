@@ -226,6 +226,36 @@ impl AstroTWindow {
     }
 }
 
+impl AstroTWindow {
+    /// The window opacity of the close fade (`None` while the window is not closing).
+    fn closing_opacity(&self) -> Option<f32> {
+        let start = self.closing_since?;
+        let t = (((self.app.time - start) as f32) / 0.25).clamp(0.0, 1.0);
+        Some(1.0 - t * t)
+    }
+}
+
+/// Multiply the alpha of everything painted this frame by `opacity`: the background layer and
+/// every area (panels, windows, menus, tooltips) the interface drew.
+fn fade_painted_layers(ctx: &egui::Context, opacity: f32) {
+    let mut layers: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
+    layers.push(egui::LayerId::background());
+    ctx.graphics_mut(|g| {
+        for layer in layers {
+            let Some(list) = g.get_mut(layer) else { continue };
+            for i in 0..list.next_idx().0 {
+                list.mutate_shape(egui::layers::ShapeIdx(i), |clipped| {
+                    egui::epaint::shape_transform::adjust_colors(&mut clipped.shape, move |c| {
+                        if *c != egui::Color32::PLACEHOLDER {
+                            *c = c.gamma_multiply(opacity);
+                        }
+                    });
+                });
+            }
+        }
+    });
+}
+
 impl eframe::App for AstroTWindow {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -246,33 +276,33 @@ impl eframe::App for AstroTWindow {
         if self.app.exit_confirmed() && self.closing_since.is_none() {
             self.closing_since = Some(self.app.time);
         }
-        if let Some(start) = self.closing_since {
-            let elapsed = (self.app.time - start) as f32;
-            let t = (elapsed / 0.25).clamp(0.0, 1.0);
-            let alpha = t * t; // InQuad
-            if t >= 1.0 {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else {
-                let viewport = ctx.viewport_rect();
-                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("closing_fade")));
-                painter.rect_filled(
-                    viewport,
-                    egui::CornerRadius::ZERO,
-                    egui::Color32::from_rgba_premultiplied(0, 0, 0, (alpha * 255.0) as u8),
-                );
-                ctx.request_repaint();
-                ctx.request_repaint_after(std::time::Duration::from_millis(16));
-            }
-        }
         self.process_jobs(&ctx);
         if std::panic::catch_unwind(AssertUnwindSafe(|| self.app.ui(ui))).is_err() {
             self.app.session.log(astrot_ui::session::LogLevel::Error, "internal error: the interface recovered from a panic");
         }
         self.tick_waits(&ctx);
+        // `MainWindow::startFadeOut`: the window opacity runs from 1 to 0 (250 ms InQuad) and
+        // the application quits once it is invisible. The window is transparent (it opened as
+        // the splash), so every layer painted this frame is multiplied by the opacity and the
+        // clear colour goes transparent with it: the close the system animates is then of an
+        // invisible window, and no second fade shows.
+        if let Some(opacity) = self.closing_opacity() {
+            fade_painted_layers(&ctx, opacity);
+            if opacity <= 0.0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                ctx.request_repaint();
+            }
+        }
     }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        if self.app.splash_showing() { [0.0; 4] } else { visuals.panel_fill.to_normalized_gamma_f32() }
+        if self.app.splash_showing() {
+            return [0.0; 4];
+        }
+        let [r, g, b, a] = visuals.panel_fill.to_normalized_gamma_f32();
+        let k = self.closing_opacity().unwrap_or(1.0);
+        [r * k, g * k, b * k, a * k]
     }
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {

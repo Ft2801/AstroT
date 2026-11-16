@@ -46,6 +46,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod glibc;
 pub mod imstats;
+pub mod platform;
 use astrot_par as parx;
 pub mod robust;
 pub mod special;

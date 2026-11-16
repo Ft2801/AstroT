@@ -347,6 +347,8 @@ fn the_tstar_histogram_script_runs_as_in_tstar() {
     while t1.elapsed().as_secs() < 60 && app.js_rt.is_running() {
         h.frame(&mut app);
     }
+    // The frame after the end of the script closes the run: the previews it left go then.
+    h.frame(&mut app);
     assert!(app.js_dialog.is_none(), "OK closes the dialog");
     assert_ne!(pixels(&app, doc).0, before, "OK applies the stretch");
     assert!(app.session.doc(doc).unwrap().preview_tables.is_none(), "the preview tables are gone");
@@ -582,7 +584,8 @@ fn report_untranslated_script_texts() {
     let texts = script_section_texts();
     let mut missing: Vec<String> = Vec::new();
     for (k, s) in &texts {
-        if crate::l10n::tr(crate::l10n::Lang::It, s) == *s {
+        let it = |x: &str| crate::l10n::tr(crate::l10n::Lang::It, x).to_string();
+        if it(s) == *s && it(&format!("{s}:")) == format!("{s}:") {
             missing.push(format!("{k}\t{s}"));
         }
     }
@@ -590,12 +593,72 @@ fn report_untranslated_script_texts() {
     missing.dedup();
     let groups = ["quick", "entry", "note", "heading", "tool"];
     for g in groups {
-        println!(
+        eprintln!(
             "{g}: {}",
             missing.iter().filter(|m| m.starts_with(g) || (g == "entry" && !groups.iter().any(|x| m.starts_with(x)))).count()
         );
     }
     let unique: std::collections::BTreeSet<&str> = missing.iter().map(|m| m.split('\t').nth(1).unwrap_or("")).collect();
-    println!("unique texts without Italian: {} of {}", unique.len(), texts.len());
+    eprintln!("unique texts without Italian: {} of {}", unique.len(), texts.len());
     std::fs::write(std::env::temp_dir().join("astrot_script_untranslated.txt"), unique.into_iter().collect::<Vec<_>>().join("\n")).ok();
+}
+
+/// Every tool window opens tall enough for all its rows: after the frames of the automatic fit,
+/// no scroll area of a tool hides content unless the window already fills the workspace.
+#[test]
+fn every_tool_window_opens_with_all_its_rows_visible() {
+    // A desktop screen and a laptop one.
+    tool_windows_fit(1600.0, 1000.0);
+    tool_windows_fit(1366.0, 768.0);
+}
+
+fn tool_windows_fit(width: f32, height: f32) {
+    use crate::menus;
+    let mut app = crate::AstroTApp::new().without_splash();
+    let scratch = std::env::temp_dir().join(format!("astrot_fit_scan_{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    app.session.engine.cwd = scratch.clone();
+    let mut host = crate::Headless::new(width, height, 1.0);
+    let data: Vec<f32> = (0..96 * 64 * 3).map(|i| 0.05 + ((i * 37) % 101) as f32 / 400.0).collect();
+    let doc = app.session.add_image("fit", astrot_core::Image::from_planar(96, 64, 3, data).unwrap(), None);
+    app.show_doc(doc);
+    for _ in 0..3 {
+        host.frame(&mut app);
+    }
+    let mut hidden_rows = Vec::new();
+    for item in menus::MENU {
+        let menus::Action::Tool(cmd) = item.action else { continue };
+        if cmd.starts_with("download_") {
+            continue;
+        }
+        let before: Vec<u64> = app.state.windows.iter().map(|w| w.id).collect();
+        let _ = app.invoke_menu(item);
+        for _ in 0..20 {
+            host.frame(&mut app);
+        }
+        let opened: Vec<u64> = app.state.windows.iter().map(|w| w.id).filter(|id| !before.contains(id)).collect();
+        for id in &opened {
+            let hidden: f32 = host.ctx.data(|d| d.get_temp(egui::Id::unique(("tool.hidden", *id)))).unwrap_or(0.0);
+            // A window as tall as the workspace has no more room to give: its rows scroll.
+            let full = app.state.window(*id).is_some_and(|w| w.rect[3] >= app.state.mdi_size[1] - 11.0);
+            if hidden > 1.0 && !full {
+                let r = app.state.window(*id).map(|w| w.rect).unwrap_or_default();
+                hidden_rows.push(format!("{} ({cmd}): {hidden:.0} px hidden, window {r:?}, workspace {:?}", item.path, app.state.mdi_size));
+            }
+        }
+        for id in opened {
+            app.close_window(id);
+        }
+        host.frame(&mut app);
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+    assert!(
+        hidden_rows.is_empty(),
+        "windows that open with hidden rows ({width} x {height}):
+{}",
+        hidden_rows.join(
+            "
+"
+        )
+    );
 }

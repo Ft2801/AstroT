@@ -331,6 +331,8 @@ pub struct AstroTApp {
     pub(crate) message_box: Option<crate::msgbox::MessageBox>,
     /// Every question of the exit has been answered: the host closes the window.
     pub(crate) exit_confirmed: bool,
+    /// The verified update package handed to the system once the exit is confirmed.
+    pub(crate) installer_on_exit: Option<String>,
     /// The workspace project signature (documents and their revisions, windows and their
     /// geometry) the project file holds, and whether a change since has been marked.
     pub(crate) project_baseline: Option<(u64, bool)>,
@@ -420,6 +422,10 @@ pub struct AstroTApp {
     /// Whether the two startup windows of the reference (welcome, update check) may open: off in
     /// headless renderers, snapshots and tests, where nothing may open a window or a socket.
     pub startup_dialogs_enabled: bool,
+    /// Whether AstroT may hand a file or a folder to the system (the file manager, the browser,
+    /// an installer): off in headless renderers and tests, which must not open anything on the
+    /// desktop of the machine running them.
+    pub system_open_enabled: bool,
     /// The section each Help & Tutorial window is showing; empty means the whole manual.
     /// Image awaiting delivery through egui's platform clipboard output at the end of this frame.
     pub(crate) pending_clipboard_image: Option<egui::ColorImage>,
@@ -523,6 +529,7 @@ impl AstroTApp {
             closing: HashMap::new(),
             message_box: None,
             exit_confirmed: false,
+            installer_on_exit: None,
             project_baseline: None,
             background_jobs: false,
             job: None,
@@ -565,6 +572,7 @@ impl AstroTApp {
             welcome_shown: false,
             update_started: false,
             startup_dialogs_enabled: true,
+            system_open_enabled: true,
             pending_clipboard_image: None,
             annotation_doc: None,
             wcs_grid_visible: false,
@@ -608,6 +616,7 @@ impl AstroTApp {
         self.splash_enabled = false;
         self.splash = None;
         self.startup_dialogs_enabled = false;
+        self.system_open_enabled = false;
         // A headless session (the tests) never reaches the network: a random click on a
         // download entry would otherwise fetch and launch an installer on the machine.
         self.session.engine.online = false;
@@ -764,6 +773,7 @@ impl AstroTApp {
         }
         self.pump_loader(&ctx);
         self.widget_rects.clear();
+        self.forget_retargeted();
 
         // --- the startup of TStar (`main.cpp`, `SplashScreen`, `MainWindow::startFadeIn`) ---
         // The window starts as the splash window; once the splash has faded out it becomes the
@@ -1131,7 +1141,11 @@ impl AstroTApp {
                         ui.add(egui::ProgressBar::new(*fraction).desired_width(320.0).text(format!("{text} {:.2}%", fraction * 100.0)));
                         ui.separator();
                     }
-                    let info = if self.state.pixel_info.is_empty() { self.state.status.clone() } else { self.state.pixel_info.clone() };
+                    let info = if self.state.pixel_info.is_empty() {
+                        crate::l10n::t_dyn(&self.state.status).into_owned()
+                    } else {
+                        self.state.pixel_info.clone()
+                    };
                     ui.label(egui::RichText::new(info).font(FontId::monospace(12.0)).color(t.pixel_info_text));
                     // The update notice of the right of the status bar: the version of a release
                     // that is waiting, or the package that is ready to install.
@@ -1472,7 +1486,7 @@ impl AstroTApp {
                         let mut job = egui::text::LayoutJob::default();
                         job.wrap.max_width = ui.available_width();
                         job.append(&format!("[{}] ", line.stamp), 0.0, egui::TextFormat::simple(font.clone(), Color32::GRAY));
-                        job.append(&line.text, 0.0, egui::TextFormat::simple(font, c));
+                        job.append(&crate::l10n::t_dyn(&line.text), 0.0, egui::TextFormat::simple(font, c));
                         ui.label(job);
                     }
                     ui.add_space(150.0);
@@ -3082,6 +3096,9 @@ impl AstroTApp {
                     .join("minigame");
                 materialize_minigame(&base)?;
                 let html = base.join("index.html");
+                if !self.system_open_enabled {
+                    return Ok(());
+                }
                 // System browser, like QDesktopServices::openUrl: xdg-open (Linux),
                 // open (macOS), `cmd /c start` (Windows).
                 #[cfg(target_os = "windows")]
@@ -3102,6 +3119,9 @@ impl AstroTApp {
                 let dir = astrot_core::logger::log_dir()
                     .ok_or_else(|| "The data folder of the user is unknown (no home directory)".to_string())?;
                 std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                if !self.system_open_enabled {
+                    return Ok(());
+                }
                 #[cfg(target_os = "windows")]
                 let spawned = std::process::Command::new("explorer").arg(&dir).spawn();
                 #[cfg(target_os = "macos")]
@@ -3652,6 +3672,25 @@ impl AstroTApp {
         let r = self.tool_results.get(&id)?;
         let listed = r.data.as_ref().and_then(|d| d.get("list")).and_then(|l| l.as_array()).map_or(0, Vec::len);
         Some((r.status.clone(), listed))
+    }
+
+    /// What a tool kept of the image it worked on goes once it turns to another one: its
+    /// preview, its canvases (mask, samples, defect points, dark mask, peeker) and the count of
+    /// results Reset would undo (they belong to the previous image).
+    fn forget_retargeted(&mut self) {
+        for id in std::mem::take(&mut self.state.retargeted) {
+            self.tool_results.remove(&id);
+            self.textures.remove(&id);
+            self.aux_textures.remove(&id);
+            self.preview_cache.remove(&id);
+            self.preview_debounce.remove(&id);
+            self.brush.remove(&id);
+            self.mask_canvases.drop_window(id);
+            self.sample_canvases.drop_window(id);
+            self.defect_canvases.drop_window(id);
+            self.peeker_panels.drop_window(id);
+            self.drop_dark_mask(id);
+        }
     }
 
     pub fn close_window(&mut self, id: u64) {

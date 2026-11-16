@@ -168,6 +168,8 @@ impl Headless {
             app.splash = None;
         }
         app.splash_enabled = false;
+        // Nothing a headless frame does may open the file manager, a browser or an installer.
+        app.system_open_enabled = false;
         self.frame_ui(|ui| app.ui(ui));
     }
 

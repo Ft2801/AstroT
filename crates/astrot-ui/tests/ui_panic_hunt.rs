@@ -119,6 +119,8 @@ const METHODS: &[&str] = &[
 #[test]
 fn hostile_control_requests_and_input_never_panic() {
     let mut app = AstroTApp::new();
+    // Nothing may open on the desktop of the machine running the tests (log folder, browser).
+    app.system_open_enabled = false;
     // The hunt never reaches the network: a random click on a download entry would fetch and
     // launch an installer on the machine running the tests.
     app.session.engine.online = false;
@@ -164,6 +166,8 @@ fn hostile_control_requests_and_input_never_panic() {
 #[test]
 fn tour_applies_tstar_tools_through_menus() {
     let mut app = AstroTApp::new();
+    // Nothing may open on the desktop of the machine running the tests (log folder, browser).
+    app.system_open_enabled = false;
     // The hunt never reaches the network: a random click on a download entry would fetch and
     // launch an installer on the machine running the tests.
     app.session.engine.online = false;

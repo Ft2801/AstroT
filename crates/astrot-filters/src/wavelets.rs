@@ -183,11 +183,9 @@ pub fn transform(pict: &[f32], nl: usize, nc: usize, nbr_plan: usize, kind: i32)
 pub fn build(t: &Transform, coef: &[f32]) -> Vec<f32> {
     let n = t.nl * t.nc;
     let mut imag = vec![0.0f32; n];
-    for num_plan in 0..t.nbr_plan {
+    // `pave_2d_build`: from the residual (the last plane) down to the finest one.
+    for num_plan in (0..t.nbr_plan).rev() {
         let c = coef.get(num_plan).copied().unwrap_or(1.0);
-        if c == 0.0 {
-            continue;
-        }
         crate::parx::each_mut_zip(&mut (imag)[..], t.plane(num_plan), |o, p| {
             *o += c * *p;
         });

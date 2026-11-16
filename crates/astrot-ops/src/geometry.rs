@@ -187,37 +187,36 @@ pub fn rotate_bilinear(img: &Image, angle_degrees: f32) -> Result<Image> {
     img.with_data(nw, nh, c, out)
 }
 
-/// A crop of `width` x `height` pixels centred on `(cx, cy)` and turned by `angle_degrees`
-/// (clockwise, the sense of [`rotate_bilinear`]): the rectangle of the crop tool of the viewer when
-/// it is not aligned with the axes. The samples are bilinear, those that fall outside of the
-/// source stay at zero, and an angle below a tenth of a degree is a plain crop.
+/// A crop of `width` x `height` pixels centred on `(cx, cy)` and turned by `angle_degrees`: the
+/// rectangle of the crop tool of the viewer (TStar `ImageBuffer::cropRotated`, the same single
+/// precision steps): each output pixel `(x, y)` maps back through `x - w/2`, `y - h/2` and the
+/// rotation to `cx + dx cos - dy sin`, `cy + dx sin + dy cos`, sampled bilinearly; a sample whose
+/// position falls outside `[0, w - 1) x [0, h - 1)` of the source is zero.
 pub fn crop_rotated(img: &Image, cx: f64, cy: f64, width: usize, height: usize, angle_degrees: f64) -> Result<Image> {
-    if width == 0 || height == 0 {
+    if width <= 1 || height <= 1 {
         return Err(Error::param("width", "the crop has no area"));
     }
-    if angle_degrees.abs() < 0.1 {
-        let left = (cx - width as f64 / 2.0).round() as i64;
-        let top = (cy - height as f64 / 2.0).round() as i64;
-        return crop_clamped(img, left, top, width as i64, height as i64);
-    }
     let (w, h, c) = (img.width(), img.height(), img.channels());
-    let theta = angle_degrees.to_radians();
+    let (cx, cy, angle) = (cx as f32, cy as f32, angle_degrees as f32);
+    // `3.14159265f` of the reference is the nearest float to pi.
+    let theta = angle * std::f32::consts::PI / 180.0;
     let (cos_t, sin_t) = (theta.cos(), theta.sin());
+    let (half_w, half_h) = (width as f32 / 2.0, height as f32 / 2.0);
+    let (lim_x, lim_y) = ((w as i64 - 1) as f32, (h as i64 - 1) as f32);
     let planes: Vec<&[f32]> = img.planes().collect();
     let np = width * height;
     let mut out = vec![0.0_f32; np * c];
-    let (ox, oy) = (width as f64 / 2.0, height as f64 / 2.0);
     for y in 0..height {
-        let dy = y as f64 + 0.5 - oy;
         for x in 0..width {
-            let dx = x as f64 + 0.5 - ox;
-            let sx = cx + dx * cos_t - dy * sin_t - 0.5;
-            let sy = cy + dx * sin_t + dy * cos_t - 0.5;
-            if !(sx >= 0.0 && sx < (w - 1) as f64 && sy >= 0.0 && sy < (h - 1) as f64) {
+            let dx = x as f32 - half_w;
+            let dy = y as f32 - half_h;
+            let src_x = cx + (dx * cos_t - dy * sin_t);
+            let src_y = cy + (dx * sin_t + dy * cos_t);
+            if !(src_x >= 0.0 && src_x < lim_x && src_y >= 0.0 && src_y < lim_y) {
                 continue;
             }
-            let (px, py) = (sx as usize, sy as usize);
-            let (fx, fy) = ((sx - px as f64) as f32, (sy - py as f64) as f32);
+            let (px, py) = (src_x as usize, src_y as usize);
+            let (fx, fy) = (src_x - px as f32, src_y - py as f32);
             let i00 = py * w + px;
             for (ch, plane) in planes.iter().enumerate() {
                 let top = plane[i00] * (1.0 - fx) + plane[i00 + 1] * fx;

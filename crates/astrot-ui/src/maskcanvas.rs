@@ -431,7 +431,7 @@ impl crate::app::AstroTApp {
                 entry.zoom = 1.0;
             }
             ui.separator();
-            ui.label(RichText::new(format!("{} shape(s)", entry.shapes.len())).small());
+            ui.label(RichText::new(crate::l10n::t_dyn(&format!("{} shape(s)", entry.shapes.len()))).small());
         });
 
         // Canvas area: the reference fixes the height to 400 px and expands horizontally.

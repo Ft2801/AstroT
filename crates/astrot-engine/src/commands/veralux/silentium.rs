@@ -24,478 +24,718 @@
 // Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-use astrot_core::{Image, Result};
+//! VeraLux Silentium: `SilentiumCore.apply_noise_reduction` as `process_full_resolution` runs it.
+//! The lightness (Lab, or the mean of the channels) is split by a four-level stationary wavelet
+//! transform (Daubechies 2) and its details are soft-thresholded against a noise map, protected
+//! by an edge map gated by the signal probability, pushed in the shadows by the Shadow Smoothness
+//! and modulated by the seeing of the stars Siril's `findstar` lists; the chrominance goes through
+//! the same engine. Frames larger than 2500 px are processed in tiles of 2048 px.
+
+use astrot_core::{Error, Image, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::super::{de, ser};
+use super::np;
+use super::swt::{self, Plane};
 use crate::registry::{CommandSpec, Origin};
 use crate::{Engine, Outcome, words};
 
-// Daubechies-2 (db2) filter coefficients
-const DB2_H: [f32; 4] = [0.4829629131445341, 0.8365163037378079, 0.2241438680420134, -0.1294095225512604];
-
-const DB2_G: [f32; 4] = [-0.1294095225512604, -0.2241438680420134, 0.8365163037378079, -0.4829629131445341];
-
+/// The controls of the window (slider units, `SilentiumDefaults`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SilentiumParams {
-    pub intensity: f32,
-    pub detail_guard: f32,
+    /// Noise Intensity (the label shows it divided by 50, "Log S").
+    pub intensity: i64,
+    /// Detail Guard, percent.
+    pub detail_guard: i64,
+    /// Chroma Strength, percent.
+    pub chroma_strength: i64,
+    /// Shadow Smoothness, percent.
+    pub deep_smooth: i64,
     pub adaptive_noise: bool,
+    /// Chroma denoise in Lab (off: the luminance only).
     pub enable_chroma: bool,
-    pub chroma_strength: f32,
-    pub deep_smooth: f32,
+    /// Protect the stars `findstar` lists.
+    pub use_stars: bool,
+    /// No star protection when the star mask is weak (a starless frame).
+    pub auto_starless: bool,
+    /// A Siril star list (`list.lst`) to use instead of running `findstar`.
+    pub star_list: String,
 }
 
 impl Default for SilentiumParams {
     fn default() -> Self {
-        Self { intensity: 50.0, detail_guard: 50.0, adaptive_noise: true, enable_chroma: false, chroma_strength: 50.0, deep_smooth: 0.0 }
+        Self {
+            intensity: 25,
+            detail_guard: 50,
+            chroma_strength: 30,
+            deep_smooth: 10,
+            adaptive_noise: true,
+            enable_chroma: true,
+            use_stars: true,
+            auto_starless: true,
+            star_list: String::new(),
+        }
     }
 }
 
 pub(crate) fn parse_silentium(args: &[String]) -> Result<Value> {
     let mut p = SilentiumParams::default();
     for a in args {
+        let int = |v: &str, name: &str| -> Result<i64> { Ok(words::num(v, name)?.round() as i64) };
         if let Some(v) = a.strip_prefix("-intensity=") {
-            p.intensity = words::num(v, "intensity")? as f32;
+            p.intensity = int(v, "intensity")?;
         } else if let Some(v) = a.strip_prefix("-guard=") {
-            p.detail_guard = words::num(v, "guard")? as f32;
+            p.detail_guard = int(v, "guard")?;
+        } else if let Some(v) = a.strip_prefix("-chroma=") {
+            p.chroma_strength = int(v, "chroma")?;
+        } else if let Some(v) = a.strip_prefix("-shadow=") {
+            p.deep_smooth = int(v, "shadow")?;
+        } else if let Some(v) = a.strip_prefix("-stars=") {
+            p.star_list = v.into();
         } else if a == "-no_adaptive" {
             p.adaptive_noise = false;
-        } else if a == "-chroma" {
-            p.enable_chroma = true;
-        } else if let Some(v) = a.strip_prefix("-chroma_strength=") {
-            p.chroma_strength = words::num(v, "chroma_strength")? as f32;
-        } else if let Some(v) = a.strip_prefix("-deep_smooth=") {
-            p.deep_smooth = words::num(v, "deep_smooth")? as f32;
+        } else if a == "-luma" {
+            p.enable_chroma = false;
+        } else if a == "-no_stars" {
+            p.use_stars = false;
+        } else if a == "-no_auto_starless" {
+            p.auto_starless = false;
+        } else {
+            return Err(Error::param("veralux_silentium", format!("unknown option `{a}`")));
         }
     }
     ser(&p)
 }
 
-fn percentile(v: &[f32], pct: f64) -> f32 {
-    if v.is_empty() {
-        return 0.0;
-    }
-    let mut s: Vec<f32> = v.to_vec();
-    s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let idx = ((s.len() as f64) * (pct / 100.0)).clamp(0.0, (s.len() - 1) as f64) as usize;
-    s[idx]
+fn plane32(w: usize, h: usize, v: Vec<f32>) -> Plane<f32> {
+    Plane { w, h, v }
 }
 
-/// Estimate noise map per 64x64 block using robust MAD.
-pub fn estimate_noise_map(channel: &[f32], w: usize, h: usize, block_size: usize) -> Vec<f32> {
-    let mut map = vec![0.0f32; w * h];
-    let mut block_sigmas = Vec::new();
+// ---- colour ------------------------------------------------------------------------------
 
-    for by in (0..h).step_by(block_size) {
-        let ey = (by + block_size).min(h);
-        for bx in (0..w).step_by(block_size) {
-            let ex = (bx + block_size).min(w);
-            let mut patch = Vec::with_capacity((ey - by) * (ex - bx));
-            for y in by..ey {
-                for x in bx..ex {
-                    patch.push(channel[y * w + x]);
-                }
+// The sRGB matrices of the script, kept digit for digit.
+#[allow(clippy::excessive_precision)]
+const M: [[f32; 3]; 3] = [[0.4124564, 0.3575761, 0.1804375], [0.2126729, 0.7151522, 0.0721750], [0.0193339, 0.1191920, 0.9503041]];
+#[allow(clippy::excessive_precision)]
+const M_INV: [[f32; 3]; 3] = [[3.2404542, -1.5371385, -0.4985314], [-0.9692660, 1.8760108, 0.0415560], [0.0556434, -0.2040259, 1.0572252]];
+
+/// `np.einsum('ij,jhw->ihw', M, x)`: `(m0 r + m1 g) + m2 b` in single precision.
+fn einsum(m: &[[f32; 3]; 3], x: &[Vec<f32>]) -> Vec<Vec<f32>> {
+    m.iter().map(|row| (0..x[0].len()).map(|i| row[0] * x[0][i] + row[1] * x[1][i] + row[2] * x[2][i]).collect()).collect()
+}
+
+/// `ColorSpace.rgb_to_lab`.
+fn rgb_to_lab(rgb: &[Vec<f32>]) -> Vec<Vec<f32>> {
+    let xyz = einsum(&M, rgb);
+    let (eps, kappa) = (0.008856f32, 903.3f32);
+    let f = |t: f32| if t > eps { t.cbrt() } else { (kappa * t + 16.0) / 116.0 };
+    let n = xyz[0].len();
+    let (mut l, mut a, mut b) = (vec![0f32; n], vec![0f32; n], vec![0f32; n]);
+    for i in 0..n {
+        let fx = f(xyz[0][i] / 0.95047);
+        let fy = f(xyz[1][i] / 1.0);
+        let fz = f(xyz[2][i] / 1.08883);
+        l[i] = 116.0 * fy - 16.0;
+        a[i] = 500.0 * (fx - fy);
+        b[i] = 200.0 * (fy - fz);
+    }
+    vec![l, a, b]
+}
+
+/// `ColorSpace.lab_to_rgb`.
+fn lab_to_rgb(lab: &[Vec<f32>]) -> Vec<Vec<f32>> {
+    let (eps, kappa) = (0.008856f32, 903.3f32);
+    let finv = |t: f32| {
+        let t3 = t.powf(3.0);
+        if t3 > eps { t3 } else { (116.0 * t - 16.0) / kappa }
+    };
+    let n = lab[0].len();
+    let mut xyz = vec![vec![0f32; n], vec![0f32; n], vec![0f32; n]];
+    for i in 0..n {
+        let fy = (lab[0][i] + 16.0) / 116.0;
+        let fx = lab[1][i] / 500.0 + fy;
+        let fz = fy - lab[2][i] / 200.0;
+        xyz[0][i] = 0.95047f32 * finv(fx);
+        xyz[1][i] = 1.0f32 * finv(fy);
+        xyz[2][i] = 1.08883f32 * finv(fz);
+    }
+    einsum(&M_INV, &xyz)
+}
+
+// ---- statistics and maps -----------------------------------------------------------------
+
+/// `SilentiumCore.estimate_noise_map`: the robust sigma of the darker half of each 64 px block.
+fn estimate_noise_map(ch: &Plane<f32>) -> Vec<f32> {
+    const BLOCK: usize = 64;
+    let (w, h) = (ch.w, ch.h);
+    let mut map = vec![0f32; w * h];
+    for y in (0..h).step_by(BLOCK) {
+        for x in (0..w).step_by(BLOCK) {
+            let (y2, x2) = ((y + BLOCK).min(h), (x + BLOCK).min(w));
+            let mut patch = Vec::with_capacity((y2 - y) * (x2 - x));
+            for r in y..y2 {
+                patch.extend_from_slice(&ch.v[r * w + x..r * w + x2]);
             }
-            patch.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            let med = patch[patch.len() / 2];
-
-            let mut diffs: Vec<f32> = patch.iter().map(|&v| (v - med).abs()).collect();
-            diffs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            let mad = diffs[diffs.len() / 2] * 1.4826;
-            let sigma = if mad > 1e-7 { mad } else { 1e-6 };
-            block_sigmas.push(sigma);
-
-            for y in by..ey {
-                for x in bx..ex {
-                    map[y * w + x] = sigma;
+            let q = np::percentile32(&patch, 50.0);
+            let mut bg: Vec<f32> = patch.iter().copied().filter(|v| *v <= q).collect();
+            if bg.len() < 16 {
+                bg = patch;
+            }
+            let med = np::median32(&bg);
+            let dev: Vec<f32> = bg.iter().map(|v| (v - med).abs()).collect();
+            let mad = np::median32(&dev);
+            let sigma = if mad > 0.0 { 1.4826f32 * mad } else { np::std32(&bg) };
+            for r in y..y2 {
+                for v in &mut map[r * w + x..r * w + x2] {
+                    *v = sigma;
                 }
             }
         }
     }
-
-    block_sigmas.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let global_med = if !block_sigmas.is_empty() { block_sigmas[block_sigmas.len() / 2] } else { 1e-6 };
-
-    for v in map.iter_mut() {
-        if *v <= 1e-7 {
-            *v = global_med;
+    if map.iter().any(|v| *v <= 0.0) {
+        let positive: Vec<f32> = map.iter().copied().filter(|v| *v > 0.0).collect();
+        let fill = if positive.is_empty() { 1e-6f32 } else { np::median32(&positive) };
+        for v in map.iter_mut() {
+            if *v <= 0.0 {
+                *v = fill;
+            }
         }
     }
     map
 }
 
-pub fn compute_signal_probability(channel: &[f32]) -> Vec<f32> {
-    let n = channel.len();
-    let stride = (n / 200_000).max(1);
-    let mut s: Vec<f32> = channel.iter().step_by(stride).copied().collect();
-    s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let med = s[s.len() / 2];
-
-    let mut diffs: Vec<f32> = s.iter().map(|&v| (v - med).abs()).collect();
-    diffs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let mad = diffs[diffs.len() / 2] * 1.4826;
-    let sigma = if mad > 1e-7 { mad } else { 1e-6 };
-
-    let low_thr = med + 1.0 * sigma;
-    let high_thr = med + 3.5 * sigma;
-    let diff = (high_thr - low_thr).max(1e-9);
-
-    let mut prob = vec![0.0f32; n];
-    for i in 0..n {
-        prob[i] = ((channel[i] - low_thr) / diff).clamp(0.0, 1.0);
+/// `SilentiumCore.compute_signal_probability`: a ramp from 1 to 3.5 robust sigmas above the
+/// median (0 on the background, 1 on safe signal).
+fn signal_probability(ch: &[f32]) -> Vec<f32> {
+    let med = f64::from(np::median32(ch));
+    let dev: Vec<f32> = ch.iter().map(|v| (v - med as f32).abs()).collect();
+    let mad = f64::from(np::median32(&dev));
+    let sigma = if mad > 0.0 { 1.4826 * mad } else { 1e-6 };
+    let low = med + 1.0 * sigma;
+    let high = med + 3.5 * sigma;
+    let mut diff = high - low;
+    if diff < 1e-9 {
+        diff = 1e-9;
     }
-    prob
+    let (low, diff) = (low as f32, diff as f32);
+    ch.iter().map(|v| ((v - low) / diff).clamp(0.0, 1.0)).collect()
 }
 
-pub fn compute_edge_map(l: &[f32], w: usize, h: usize) -> Vec<f32> {
-    let n = w * h;
-    // Auto stretch proxy
-    let (med, mad) = {
-        let stride = (n / 200_000).max(1);
-        let mut s: Vec<f32> = l.iter().step_by(stride).copied().collect();
-        s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let med = s[s.len() / 2];
-        let mut diffs: Vec<f32> = s.iter().map(|&v| (v - med).abs()).collect();
-        diffs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        (med, (diffs[diffs.len() / 2] * 1.4826).max(0.001))
-    };
-
-    let shadows = (med - 2.8 * mad).max(0.0);
-    let x = ((med - shadows) / (1.0 - shadows + 1e-9)).clamp(0.0, 1.0);
-    let target_bg = 0.25f32;
-    let midtones = if (x - target_bg).abs() < 1e-5 || (2.0 * x * target_bg - x - target_bg).abs() < 1e-6 {
+/// `SilentiumCore._auto_stretch_proxy`: Siril's auto-stretch of one channel (the transfer
+/// function runs in double precision, its midtone being a NumPy double).
+fn auto_stretch_proxy(img: &[f32]) -> Vec<f32> {
+    let median = f64::from(np::median32(img));
+    let dev: Vec<f32> = img.iter().map(|v| (v - median as f32).abs()).collect();
+    let mut mad = f64::from(np::median32(&dev)) * 1.4826;
+    if mad == 0.0 {
+        mad = 0.001;
+    }
+    let candidate = median + -2.8 * mad;
+    let shadows = if candidate > 0.0 { candidate } else { 0.0 };
+    let highlights = 1.0;
+    let x = ((median - shadows) / (highlights - shadows + 1e-9)).clamp(0.0, 1.0);
+    let y = 0.25;
+    let midtones = if x == 0.5 || x == y {
         0.5
     } else {
-        ((x * (target_bg - 1.0)) / (2.0 * x * target_bg - x - target_bg)).clamp(0.01, 0.99)
+        let num = x * (y - 1.0);
+        let den = 2.0 * x * y - x - y;
+        if den == 0.0 { 0.5 } else { num / den }
     };
-
-    let mut l_str = vec![0.0f32; n];
-    let num_m = midtones - 1.0;
-    let den_m1 = 2.0 * midtones - 1.0;
-    for i in 0..n {
-        let xp = ((l[i] - shadows) / (1.0 - shadows + 1e-9)).clamp(0.0, 1.0);
-        let den = den_m1 * xp - midtones;
-        l_str[i] = if den.abs() > 1e-9 { (num_m * xp / den).clamp(0.0, 1.0) } else { 0.0 };
-    }
-
-    // Sobel gradients
-    let mut mag = vec![0.0f32; n];
-    for y in 0..h {
-        let ym1 = y.saturating_sub(1);
-        let yp1 = (y + 1).min(h - 1);
-        for x in 0..w {
-            let xm1 = x.saturating_sub(1);
-            let xp1 = (x + 1).min(w - 1);
-
-            let gx = -l_str[ym1 * w + xm1] + l_str[ym1 * w + xp1] - 2.0 * l_str[y * w + xm1] + 2.0 * l_str[y * w + xp1]
-                - l_str[yp1 * w + xm1]
-                + l_str[yp1 * w + xp1];
-
-            let gy = -l_str[ym1 * w + xm1] - 2.0 * l_str[ym1 * w + x] - l_str[ym1 * w + xp1]
-                + l_str[yp1 * w + xm1]
-                + 2.0 * l_str[yp1 * w + x]
-                + l_str[yp1 * w + xp1];
-
-            mag[y * w + x] = (gx * gx + gy * gy).sqrt();
-        }
-    }
-
-    let p98 = percentile(&mag, 98.0).max(1e-6);
-    for v in mag.iter_mut() {
-        *v = (*v / p98).clamp(0.0, 1.0);
-    }
-    mag
+    let m = midtones.clamp(0.01, 0.99);
+    let (sh, span) = (shadows as f32, (highlights - shadows + 1e-9) as f32);
+    img.iter()
+        .map(|v| {
+            let n = f64::from(((v - sh) / span).clamp(0.0, 1.0));
+            let r = ((m - 1.0) * n) / ((2.0 * m - 1.0) * n - m);
+            let r = if r.is_nan() || r == f64::NEG_INFINITY {
+                0.0
+            } else if r == f64::INFINITY {
+                1.0
+            } else {
+                r
+            };
+            r as f32
+        })
+        .collect()
 }
 
-/// 1D convolution with dilated filter and symmetric boundary condition.
-fn convolve_1d_dilated(src: &[f32], n: usize, filter: &[f32], step: usize) -> Vec<f32> {
-    let mut dst = vec![0.0f32; n];
-    let k_len = filter.len();
-    let half_len = (k_len / 2) * step;
-
-    for i in 0..n {
-        let mut sum = 0.0f32;
-        for (k_idx, &coeff) in filter.iter().enumerate() {
-            let offset = (k_idx * step) as i32 - half_len as i32;
-            let mut pos = i as i32 + offset;
-            if pos < 0 {
-                pos = -pos;
+/// `scipy.signal.convolve2d(x, k, mode='same', boundary='symm')` of a 3 x 3 kernel, in single
+/// precision with the order of SciPy's loop.
+fn convolve3(x: &Plane<f32>, k: &[[f32; 3]; 3]) -> Vec<f32> {
+    let (w, h) = (x.w as i64, x.h as i64);
+    let sym = |p: i64, n: i64| {
+        if p < 0 {
+            -p - 1
+        } else if p >= n {
+            2 * n - 1 - p
+        } else {
+            p
+        }
+    };
+    let mut out = vec![0f32; x.v.len()];
+    for r in 0..h {
+        for c in 0..w {
+            let mut s = 0f32;
+            for t in (0..9).rev() {
+                let (dy, dx) = (t / 3, t % 3);
+                let kk = k[2 - dy as usize][2 - dx as usize];
+                let v = x.v[(sym(r + dy - 1, h) * w + sym(c + dx - 1, w)) as usize];
+                s += kk * v;
             }
-            if pos >= n as i32 {
-                pos = 2 * (n as i32 - 1) - pos;
-            }
-            let valid_pos = (pos as usize).min(n - 1);
-            sum += src[valid_pos] * coeff;
-        }
-        dst[i] = sum;
-    }
-    dst
-}
-
-/// Stationary Wavelet Transform 2D decomposition step: yields (LL, LH, HL, HH).
-fn swt2_step(a: &[f32], w: usize, h: usize, step: usize) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
-    // 1. Horizontal pass
-    let mut low_h = vec![0.0f32; w * h];
-    let mut high_h = vec![0.0f32; w * h];
-
-    for y in 0..h {
-        let row = &a[y * w..(y + 1) * w];
-        let l_row = convolve_1d_dilated(row, w, &DB2_H, step);
-        let h_row = convolve_1d_dilated(row, w, &DB2_G, step);
-        low_h[y * w..(y + 1) * w].copy_from_slice(&l_row);
-        high_h[y * w..(y + 1) * w].copy_from_slice(&h_row);
-    }
-
-    // 2. Vertical pass
-    let mut ll = vec![0.0f32; w * h];
-    let mut lh = vec![0.0f32; w * h];
-    let mut hl = vec![0.0f32; w * h];
-    let mut hh = vec![0.0f32; w * h];
-
-    let mut col_in = vec![0.0f32; h];
-    for x in 0..w {
-        for y in 0..h {
-            col_in[y] = low_h[y * w + x];
-        }
-        let l_col = convolve_1d_dilated(&col_in, h, &DB2_H, step);
-        let h_col = convolve_1d_dilated(&col_in, h, &DB2_G, step);
-        for y in 0..h {
-            ll[y * w + x] = l_col[y];
-            lh[y * w + x] = h_col[y];
-        }
-
-        for y in 0..h {
-            col_in[y] = high_h[y * w + x];
-        }
-        let l_col = convolve_1d_dilated(&col_in, h, &DB2_H, step);
-        let h_col = convolve_1d_dilated(&col_in, h, &DB2_G, step);
-        for y in 0..h {
-            hl[y * w + x] = l_col[y];
-            hh[y * w + x] = h_col[y];
+            out[(r * w + c) as usize] = s;
         }
     }
-
-    (ll, lh, hl, hh)
-}
-
-/// Stationary Wavelet Transform 2D synthesis step from (LL, LH, HL, HH).
-fn iswt2_step(ll: &[f32], lh: &[f32], hl: &[f32], hh: &[f32], w: usize, h: usize, step: usize) -> Vec<f32> {
-    // Reverse filters
-    let mut h_rev = DB2_H;
-    h_rev.reverse();
-    let mut g_rev = DB2_G;
-    g_rev.reverse();
-
-    let mut low_h = vec![0.0f32; w * h];
-    let mut high_h = vec![0.0f32; w * h];
-
-    let mut col_ll = vec![0.0f32; h];
-    let mut col_lh = vec![0.0f32; h];
-    let mut col_hl = vec![0.0f32; h];
-    let mut col_hh = vec![0.0f32; h];
-
-    for x in 0..w {
-        for y in 0..h {
-            col_ll[y] = ll[y * w + x];
-            col_lh[y] = lh[y * w + x];
-            col_hl[y] = hl[y * w + x];
-            col_hh[y] = hh[y * w + x];
-        }
-        let rec_l1 = convolve_1d_dilated(&col_ll, h, &h_rev, step);
-        let rec_h1 = convolve_1d_dilated(&col_lh, h, &g_rev, step);
-        let rec_l2 = convolve_1d_dilated(&col_hl, h, &h_rev, step);
-        let rec_h2 = convolve_1d_dilated(&col_hh, h, &g_rev, step);
-
-        for y in 0..h {
-            low_h[y * w + x] = (rec_l1[y] + rec_h1[y]) * 0.5;
-            high_h[y * w + x] = (rec_l2[y] + rec_h2[y]) * 0.5;
-        }
-    }
-
-    let mut out = vec![0.0f32; w * h];
-    for y in 0..h {
-        let row_l = &low_h[y * w..(y + 1) * w];
-        let row_h = &high_h[y * w..(y + 1) * w];
-        let rec1 = convolve_1d_dilated(row_l, w, &h_rev, step);
-        let rec2 = convolve_1d_dilated(row_h, w, &g_rev, step);
-        for x in 0..w {
-            out[y * w + x] = (rec1[x] + rec2[x]) * 0.5;
-        }
-    }
-
     out
 }
 
-#[inline]
-fn soft_threshold(c: f32, thr: f32) -> f32 {
-    if c > thr {
-        c - thr
-    } else if c < -thr {
-        c + thr
-    } else {
-        0.0
+/// `SilentiumCore.compute_edge_map`: the Sobel magnitude of the stretched lightness, scaled by
+/// its 98th percentile and thickened by a 2 x 2 maximum.
+fn edge_map(l: &Plane<f32>) -> Vec<f32> {
+    let st = plane32(l.w, l.h, auto_stretch_proxy(&l.v));
+    let kx = [[-1.0f32, 0.0, 1.0], [-2.0, 0.0, 2.0], [-1.0, 0.0, 1.0]];
+    let ky = [[-1.0f32, -2.0, -1.0], [0.0, 0.0, 0.0], [1.0, 2.0, 1.0]];
+    let gx = convolve3(&st, &kx);
+    let gy = convolve3(&st, &ky);
+    let mag: Vec<f32> = gx.iter().zip(&gy).map(|(a, b)| (a * a + b * b).sqrt()).collect();
+    let mx = np::percentile32(&mag, 98.0);
+    let mx = if mx <= 1e-9f32 { 1e-9f32 } else { mx };
+    let mag: Vec<f32> = mag.iter().map(|v| (v / mx).clamp(0.0, 1.0)).collect();
+    let (w, h) = (l.w, l.h);
+    let mut out = vec![0f32; w * h];
+    let back = |p: usize| if p == 0 { 0 } else { p - 1 };
+    for r in 0..h {
+        for c in 0..w {
+            let (r0, c0) = (back(r), back(c));
+            out[r * w + c] = mag[r0 * w + c0].max(mag[r0 * w + c]).max(mag[r * w + c0]).max(mag[r * w + c]);
+        }
     }
+    out
 }
 
-pub fn denoise_channel_swt(
-    channel: &[f32],
-    w: usize,
-    h: usize,
-    intensity: f32,
-    detail_guard: f32,
-    adaptive_noise: bool,
-    deep_smooth: f32,
-    is_chroma: bool,
-) -> Vec<f32> {
-    let n = w * h;
-    let sigma_map = if adaptive_noise {
-        estimate_noise_map(channel, w, h, 64)
-    } else {
-        let stride = (n / 200_000).max(1);
-        let mut s: Vec<f32> = channel.iter().step_by(stride).copied().collect();
-        s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let med = s[s.len() / 2];
-        let mut diffs: Vec<f32> = s.iter().map(|&v| (v - med).abs()).collect();
-        diffs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let sig = (diffs[diffs.len() / 2] * 1.4826).max(1e-6);
-        vec![sig; n]
-    };
+// ---- stars --------------------------------------------------------------------------------
 
-    let edge_map = compute_edge_map(channel, w, h);
-    let signal_map = compute_signal_probability(channel);
-
-    let max_levels = 4usize;
-    let layer_weights = [0.60f32, 0.80, 1.0, 1.0];
-    let base_sigma_mult = 4.5f32 * (intensity / 100.0);
-
-    let mut bands = Vec::with_capacity(max_levels);
-    let mut current_approx = channel.to_vec();
-
-    for level in 0..max_levels {
-        let step = 1usize << level;
-        let (ll, lh, hl, hh) = swt2_step(&current_approx, w, h, step);
-        bands.push((lh, hl, hh));
-        current_approx = ll;
-    }
-
-    // Apply thresholds to bands
-    for (i, (lh, hl, hh)) in bands.iter_mut().enumerate() {
-        let w_layer = layer_weights[i];
-        let level_idx = max_levels - i;
-        let scale = (1usize << level_idx) as f32;
-        let lvl_degrade = if is_chroma { 1.0 / (1usize << (4 - level_idx).max(0)) as f32 } else { 1.0 };
-
-        for idx in 0..n {
-            let robust_edge = edge_map[idx] * signal_map[idx];
-            let guard = 1.0 + 40.0 * (detail_guard / 100.0) * robust_edge;
-
-            let shadow_gate = (signal_map[idx] * 4.0).clamp(0.0, 1.0);
-            let inv_signal = 1.0 - shadow_gate;
-            let boost = 1.0 + 3.0 * (deep_smooth / 100.0) * inv_signal;
-
-            let mut thr = (sigma_map[idx] * base_sigma_mult) / scale.sqrt() * lvl_degrade * w_layer;
-            thr = (thr / guard) * boost;
-
-            lh[idx] = soft_threshold(lh[idx], thr);
-            hl[idx] = soft_threshold(hl[idx], thr);
-            hh[idx] = soft_threshold(hh[idx], thr);
-        }
-    }
-
-    // Reconstruct backwards
-    let mut recon = current_approx;
-    for level in (0..max_levels).rev() {
-        let step = 1usize << level;
-        let (ref lh, ref hl, ref hh) = bands[level];
-        recon = iswt2_step(&recon, lh, hl, hh, w, h, step);
-    }
-
-    recon
+/// One line of a Siril star list.
+struct ListStar {
+    x: f64,
+    y: f64,
+    fwhmx: f64,
+    fwhmy: f64,
+    b: f64,
+    a: f64,
+    angle: f64,
+    full: bool,
 }
 
-pub fn execute_silentium_on_image(img: &mut Image, p: &SilentiumParams) -> Result<()> {
-    let w = img.width();
-    let h = img.height();
-    let n = w * h;
-    let is_rgb = img.channels() >= 3;
+/// The data lines of a `.lst` file, as `parse_lst` (9 columns) and `build_star_mask_from_lst`
+/// (15 columns) read them.
+fn read_list(text: &str) -> (usize, Vec<ListStar>) {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).collect();
+    let stars = lines
+        .iter()
+        .filter_map(|l| {
+            let p: Vec<&str> = l.split_whitespace().collect();
+            if p.len() < 9 {
+                return None;
+            }
+            let num = |i: usize| p.get(i).and_then(|s| s.parse::<f64>().ok());
+            Some(ListStar {
+                x: num(5)?,
+                y: num(6)?,
+                fwhmx: num(7)?,
+                fwhmy: num(8)?,
+                b: num(2).unwrap_or(0.0),
+                a: num(3).unwrap_or(0.0),
+                angle: num(11).unwrap_or(0.0),
+                full: p.len() >= 15 && num(2).is_some() && num(3).is_some() && num(11).is_some() && num(13).is_some(),
+            })
+        })
+        .collect();
+    (lines.len(), stars)
+}
 
-    if is_rgb && p.enable_chroma {
-        let (r, rest) = img.data().split_at(n);
-        let (g, b) = rest.split_at(n);
-        let mut bgr = vec![0.0f32; n * 3];
-        for i in 0..n {
-            bgr[i * 3] = b[i];
-            bgr[i * 3 + 1] = g[i];
-            bgr[i * 3 + 2] = r[i];
+/// `build_star_mask_from_lst`: the elliptical Gaussian of every star (4 sigma), normalized.
+fn star_mask(list: &(usize, Vec<ListStar>), w: usize, h: usize) -> Option<Vec<f32>> {
+    if list.0 < 5 {
+        return None;
+    }
+    let mut mask = vec![0f32; w * h];
+    for s in list.1.iter().filter(|s| s.full) {
+        let _ = (s.a, s.b);
+        let (cx, cy) = (s.x.round_ties_even() as i64, s.y.round_ties_even() as i64);
+        let (rad_x, rad_y) = ((4.0 * s.fwhmx / 2.355) as i64, (4.0 * s.fwhmy / 2.355) as i64);
+        let (y0, y1) = ((cy - rad_y).max(0), (cy + rad_y + 1).min(h as i64));
+        let (x0, x1) = ((cx - rad_x).max(0), (cx + rad_x + 1).min(w as i64));
+        if y0 >= y1 || x0 >= x1 {
+            continue;
         }
-        let mut lab = vec![0.0f32; n * 3];
-        astrot_cv::lab::bgr_to_lab_32f(&bgr, &mut lab, n);
-
-        let mut l_ch = vec![0.0f32; n];
-        let mut a_ch = vec![0.0f32; n];
-        let mut b_ch = vec![0.0f32; n];
-
-        for i in 0..n {
-            l_ch[i] = (lab[i * 3] / 100.0).clamp(0.0, 1.0);
-            a_ch[i] = lab[i * 3 + 1];
-            b_ch[i] = lab[i * 3 + 2];
-        }
-
-        let l_dn = denoise_channel_swt(&l_ch, w, h, p.intensity, p.detail_guard, p.adaptive_noise, p.deep_smooth, false);
-        let a_dn = denoise_channel_swt(&a_ch, w, h, p.chroma_strength, p.detail_guard * 0.5, p.adaptive_noise, p.deep_smooth * 0.5, true);
-        let b_dn = denoise_channel_swt(&b_ch, w, h, p.chroma_strength, p.detail_guard * 0.5, p.adaptive_noise, p.deep_smooth * 0.5, true);
-
-        for i in 0..n {
-            lab[i * 3] = l_dn[i].clamp(0.0, 1.0) * 100.0;
-            lab[i * 3 + 1] = a_dn[i];
-            lab[i * 3 + 2] = b_dn[i];
-        }
-
-        astrot_cv::lab::lab_to_bgr_32f(&lab, &mut bgr, n);
-        let (r_out, rest_out) = img.data_mut().split_at_mut(n);
-        let (g_out, b_out) = rest_out.split_at_mut(n);
-        for i in 0..n {
-            b_out[i] = bgr[i * 3].clamp(0.0, 1.0);
-            g_out[i] = bgr[i * 3 + 1].clamp(0.0, 1.0);
-            r_out[i] = bgr[i * 3 + 2].clamp(0.0, 1.0);
-        }
-    } else {
-        for c in 0..img.channels() {
-            let ch_data = &img.data()[c * n..(c + 1) * n];
-            let dn = denoise_channel_swt(ch_data, w, h, p.intensity, p.detail_guard, p.adaptive_noise, p.deep_smooth, false);
-            let dst = &mut img.data_mut()[c * n..(c + 1) * n];
-            for i in 0..n {
-                dst[i] = dn[i].clamp(0.0, 1.0);
+        let theta = s.angle * (std::f64::consts::PI / 180.0);
+        let (ct, st) = (theta.cos(), theta.sin());
+        let (sx, sy) = (s.fwhmx / 2.355, s.fwhmy / 2.355);
+        for yy in y0..y1 {
+            for xx in x0..x1 {
+                let (dx, dy) = ((xx - cx) as f64, (yy - cy) as f64);
+                let xr = dx * ct - dy * st;
+                let yr = dx * st + dy * ct;
+                let (u, v) = (xr / sx, yr / sy);
+                let g = (-0.5 * (u * u + v * v)).exp() as f32;
+                let at = &mut mask[yy as usize * w + xx as usize];
+                *at = at.max(g);
             }
         }
     }
+    let mx = mask.iter().copied().fold(0f32, f32::max);
+    if mx > 0.0 {
+        for v in mask.iter_mut() {
+            *v /= mx;
+        }
+    }
+    Some(mask)
+}
 
-    Ok(())
+/// `compute_fwhm_modulation_map`: 4 everywhere on a starless frame, otherwise the local seeing of
+/// the stars (double precision once a star has been laid).
+fn fwhm_map(list: Option<&(usize, Vec<ListStar>)>, w: usize, h: usize) -> FwhmMap {
+    let Some(list) = list else { return FwhmMap::Uniform };
+    let Some(mask) = star_mask(list, w, h) else { return FwhmMap::Uniform };
+    if mask.iter().copied().fold(f32::NEG_INFINITY, f32::max) < 0.1 || list.1.is_empty() {
+        return FwhmMap::Uniform;
+    }
+    use rayon::prelude::*;
+    let mut map: Vec<f64> = vec![f64::from(4.0f32); w * h];
+    for s in &list.1 {
+        let fwhm = (s.fwhmx + s.fwhmy) / 2.0;
+        let r_inf = 1.5 * fwhm;
+        map.par_chunks_mut(w).enumerate().for_each(|(yy, row)| {
+            for (xx, v) in row.iter_mut().enumerate() {
+                let dx = xx as f64 - s.x;
+                let dy = yy as f64 - s.y;
+                let dist = (dx * dx + dy * dy).sqrt();
+                let q = dist / r_inf;
+                let weight = (-0.5 * (q * q)).exp();
+                let cand = fwhm * weight + 0.1 * (1.0 - weight);
+                *v = v.min(cand);
+            }
+        });
+    }
+    FwhmMap::Stars(map)
+}
+
+enum FwhmMap {
+    /// The single precision 4.0 of a starless frame.
+    Uniform,
+    Stars(Vec<f64>),
+}
+
+// ---- multiscale denoise -------------------------------------------------------------------
+
+/// `np.pad(x, ((0, ph), (0, pw)), mode='reflect')` to a multiple of 16.
+fn pad<T: Copy>(v: &[T], w: usize, h: usize) -> (Vec<T>, usize, usize) {
+    let (ph, pw) = ((16 - h % 16) % 16, (16 - w % 16) % 16);
+    let (nw, nh) = (w + pw, h + ph);
+    // NumPy reflects as many times as the pad needs (period 2 (n - 1)).
+    let refl = |p: usize, n: usize| {
+        if n == 1 {
+            return 0;
+        }
+        let m = p % (2 * (n - 1));
+        if m < n { m } else { 2 * (n - 1) - m }
+    };
+    let mut out = Vec::with_capacity(nw * nh);
+    for r in 0..nh {
+        let rr = refl(r, h);
+        for c in 0..nw {
+            out.push(v[rr * w + refl(c, w)]);
+        }
+    }
+    (out, nw, nh)
+}
+
+/// `SilentiumCore.multiscale_denoise`.
+#[allow(clippy::too_many_arguments)]
+fn multiscale_denoise(
+    ch: &Plane<f32>,
+    sigma_map: &[f32],
+    edge: &[f32],
+    intensity: f64,
+    detail_guard: f64,
+    signal: &[f32],
+    deep_smooth: f64,
+    is_chroma: bool,
+    stars: Option<&(usize, Vec<ListStar>)>,
+) -> Vec<f32> {
+    let (w, h) = (ch.w, ch.h);
+    let (padded, pw, ph) = pad(&ch.v, w, h);
+    let coeffs = swt::swt2(&plane32(pw, ph, padded), 4);
+    let base = 4.5 * intensity;
+    let layer_weights = [0.60, 0.80, 1.0, 1.0];
+    let (pad_sigma, ..) = pad(sigma_map, w, h);
+    let (pad_edge, ..) = pad(edge, w, h);
+    let (pad_signal, ..) = pad(signal, w, h);
+    let fwhm = fwhm_map(stars, w, h);
+    // pad_sigma *= pad_fwhm (in place, single precision)
+    let (pad_fwhm, sigma): (Vec<f64>, Vec<f32>) = match &fwhm {
+        FwhmMap::Uniform => (vec![4.0; pw * ph], pad_sigma.iter().map(|s| s * 4.0f32).collect()),
+        FwhmMap::Stars(m) => {
+            let (pf, ..) = pad(m, w, h);
+            let s = pad_sigma.iter().zip(&pf).map(|(s, f)| (f64::from(*s) * f) as f32).collect();
+            (pf, s)
+        }
+    };
+    let uniform = matches!(fwhm, FwhmMap::Uniform);
+    let n = pw * ph;
+    // robust_edge = pad_edge * pad_signal * pad_fwhm ** 1.0
+    let robust: Vec<f64> = (0..n)
+        .map(|i| {
+            let es = pad_edge[i] * pad_signal[i];
+            if uniform { f64::from(es * 4.0f32) } else { f64::from(es) * pad_fwhm[i] }
+        })
+        .collect();
+    let guard: Vec<f64> = robust.iter().map(|r| 1.0 + (40.0 * detail_guard) * r).collect();
+    let boost: Option<Vec<f64>> = (deep_smooth > 0.01).then(|| {
+        pad_signal
+            .iter()
+            .map(|s| {
+                let gate = (s * 4.0f32).clamp(0.0, 1.0);
+                1.0 + (3.0 * deep_smooth) * f64::from(1.0f32 - gate)
+            })
+            .collect()
+    });
+    let mut details: Vec<[Plane<f64>; 3]> = Vec::with_capacity(coeffs.len());
+    for (i, lvl) in coeffs.iter().enumerate() {
+        let w_layer = layer_weights[i];
+        let level_idx = 4 - i as i32;
+        let scale = 2f64.powi(level_idx);
+        let degrade = if is_chroma { 1.0 / 2f64.powi(4 - level_idx) } else { 1.0 };
+        let thr: Vec<f64> = (0..n)
+            .map(|k| {
+                let mut t = f64::from(sigma[k]) * base;
+                t /= scale.sqrt();
+                t *= degrade;
+                t *= w_layer;
+                t /= guard[k];
+                if let Some(b) = &boost {
+                    t *= b[k];
+                }
+                t
+            })
+            .collect();
+        let soft = |p: &Plane<f32>| Plane {
+            w: p.w,
+            h: p.h,
+            v: p.v
+                .iter()
+                .zip(&thr)
+                .map(|(c, t)| {
+                    let sign = if *c > 0.0 {
+                        1.0
+                    } else if *c < 0.0 {
+                        -1.0
+                    } else {
+                        0.0
+                    };
+                    sign * (f64::from(c.abs()) - t).max(0.0)
+                })
+                .collect(),
+        };
+        details.push([soft(&lvl.da), soft(&lvl.ad), soft(&lvl.dd)]);
+    }
+    let rec = swt::iswt2(&coeffs[0].aa, &details);
+    let mut out = Vec::with_capacity(w * h);
+    for r in 0..h {
+        out.extend(rec.v[r * rec.w..r * rec.w + w].iter().map(|v| *v as f32));
+    }
+    out
+}
+
+/// `SilentiumCore._process_chunk` of three planes.
+#[allow(clippy::too_many_arguments)]
+fn process_chunk(
+    img: &[Vec<f32>],
+    w: usize,
+    h: usize,
+    p: &SilentiumParams,
+    star_mask: Option<&[f32]>,
+    stars: Option<&(usize, Vec<ListStar>)>,
+) -> Vec<Vec<f32>> {
+    let n = w * h;
+    let intensity = (p.intensity as f64 / 100.0).clamp(0.0, 1.0);
+    let guard = (p.detail_guard as f64 / 100.0).clamp(0.0, 1.0);
+    let chroma = (p.chroma_strength as f64 / 100.0).clamp(0.0, 1.0);
+    let deep = (p.deep_smooth as f64 / 100.0).clamp(0.0, 1.0);
+    let l_full: Vec<f32> = (0..n).map(|i| (img[0][i] + img[1][i] + img[2][i]) / 3.0).collect();
+    let signal = signal_probability(&l_full);
+    let mut out: Vec<Vec<f32>>;
+    if p.enable_chroma {
+        let lab = rgb_to_lab(img);
+        let l_norm = plane32(w, h, lab[0].iter().map(|v| v / 100.0).collect());
+        let sigma_l = if p.adaptive_noise {
+            estimate_noise_map(&l_norm)
+        } else {
+            let med = np::median32(&l_norm.v);
+            let dev: Vec<f32> = l_norm.v.iter().map(|v| (v - med).abs()).collect();
+            let mad = np::median32(&dev);
+            vec![if mad > 0.0 { 1.4826f32 * mad } else { 1e-6f32 }; n]
+        };
+        let edge = edge_map(&l_norm);
+        let l_dn = multiscale_denoise(&l_norm, &sigma_l, &edge, intensity, guard, &signal, deep, false, stars);
+        let l_dn: Vec<f32> = l_dn.iter().map(|v| v.clamp(0.0, 1.0) * 100.0).collect();
+        let (a_dn, b_dn) = if chroma > 0.01 {
+            let soft_guard = guard * 0.5;
+            let run = |c: &Vec<f32>| {
+                let pl = plane32(w, h, c.clone());
+                let sigma = if p.adaptive_noise { estimate_noise_map(&pl) } else { vec![np::std32(c); n] };
+                multiscale_denoise(&pl, &sigma, &edge, chroma, soft_guard, &signal, deep * 0.5, true, stars)
+            };
+            (run(&lab[1]), run(&lab[2]))
+        } else {
+            (lab[1].clone(), lab[2].clone())
+        };
+        out = lab_to_rgb(&[l_dn, a_dn, b_dn]);
+    } else {
+        let l = plane32(w, h, l_full.clone());
+        let sigma = if p.adaptive_noise { estimate_noise_map(&l) } else { vec![np::std32(&l_full); n] };
+        let edge = edge_map(&l);
+        let l_dn = multiscale_denoise(&l, &sigma, &edge, intensity, guard, &signal, deep, false, stars);
+        out = (0..3).map(|c| (0..n).map(|i| l_dn[i].clamp(0.0, 1.0) * (img[c][i] / l_full[i].max(1e-8))).collect()).collect();
+    }
+    if let Some(mask) = star_mask {
+        let k = if deep > 0.1 { 1.5f32 } else { 0.7f32 };
+        for c in 0..3 {
+            for i in 0..n {
+                let alpha = (mask[i] * k).clamp(0.0, 1.0);
+                out[c][i] = out[c][i] * (1.0 - alpha) + img[c][i] * alpha;
+            }
+        }
+    }
+    for v in out.iter_mut().flatten() {
+        *v = v.clamp(0.0, 1.0);
+    }
+    out
+}
+
+/// `SilentiumCore.apply_noise_reduction` with the tiles of the full resolution run.
+fn apply_noise_reduction(
+    img: &[Vec<f32>],
+    w: usize,
+    h: usize,
+    p: &SilentiumParams,
+    star_mask: Option<&[f32]>,
+    stars: Option<&(usize, Vec<ListStar>)>,
+) -> Vec<Vec<f32>> {
+    if w.max(h) <= 2500 {
+        return process_chunk(img, w, h, p, star_mask, stars);
+    }
+    const TILE: usize = 2048;
+    const PAD: usize = 128;
+    let mut out = vec![vec![0f32; w * h]; 3];
+    for y in (0..h).step_by(TILE) {
+        for x in (0..w).step_by(TILE) {
+            let (y0, y1) = (y.saturating_sub(PAD), (y + TILE + PAD).min(h));
+            let (x0, x1) = (x.saturating_sub(PAD), (x + TILE + PAD).min(w));
+            let (tw, th) = (x1 - x0, y1 - y0);
+            let cut = |v: &[f32]| -> Vec<f32> { (y0..y1).flat_map(|r| v[r * w + x0..r * w + x1].iter().copied()).collect() };
+            let tile: Vec<Vec<f32>> = img.iter().map(|c| cut(c)).collect();
+            let mask = star_mask.map(cut);
+            let res = process_chunk(&tile, tw, th, p, mask.as_deref(), stars);
+            let (vy, vx) = (y - y0, x - x0);
+            let (oh, ow) = (TILE.min(h - y), TILE.min(w - x));
+            for c in 0..3 {
+                for r in 0..oh {
+                    let src = &res[c][(vy + r) * tw + vx..(vy + r) * tw + vx + ow];
+                    out[c][(y + r) * w + x..(y + r) * w + x + ow].copy_from_slice(src);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `SilentiumCore.normalize_input` of a floating point frame.
+fn normalize_input(planes: &mut [Vec<f32>]) {
+    let max = planes.iter().flatten().copied().fold(f32::NEG_INFINITY, f32::max);
+    if f64::from(max) <= 1.0 + 1e-5 {
+        return;
+    }
+    let div = if f64::from(max) <= 65535.0 { 65535.0f32 } else { max.max(1e-6) };
+    for v in planes.iter_mut().flatten() {
+        *v /= div;
+    }
+}
+
+/// Silentium on a frame, with the star list text (`findstar -out`) when stars are protected.
+pub fn silentium(img: &Image, p: &SilentiumParams, list_text: Option<&str>) -> Result<Image> {
+    let (w, h, c) = (img.width(), img.height(), img.channels());
+    let n = w * h;
+    let mut planes: Vec<Vec<f32>> = (0..c.min(3)).map(|k| img.data()[k * n..(k + 1) * n].to_vec()).collect();
+    normalize_input(&mut planes);
+    let rgb: Vec<Vec<f32>> = if planes.len() == 3 { planes } else { vec![planes[0].clone(); 3] };
+    let list = list_text.map(read_list);
+    let mut mask = if p.use_stars { list.as_ref().and_then(|l| star_mask(l, w, h)) } else { None };
+    if p.auto_starless && mask.as_ref().is_some_and(|m| m.iter().copied().fold(f32::NEG_INFINITY, f32::max) < 0.1) {
+        mask = None;
+    }
+    let out = apply_noise_reduction(&rgb, w, h, p, mask.as_deref(), list.as_ref());
+    if c < 3 { img.with_data(w, h, 1, out[0].clone()) } else { img.with_data(w, h, 3, out.concat()) }
 }
 
 pub(crate) fn exec_silentium(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let params: SilentiumParams = de(p)?;
-    let img = e.image_mut()?;
-    execute_silentium_on_image(img, &params)?;
-    Ok(Outcome::msg(format!(
-        "VeraLux Silentium applied: intensity {:.1}, guard {:.1}, chroma {}",
-        params.intensity, params.detail_guard, params.enable_chroma
-    )))
+    let mut messages = Vec::new();
+    let list_text = if !params.use_stars {
+        None
+    } else if !params.star_list.trim().is_empty() {
+        let path = e.resolve(params.star_list.trim());
+        Some(std::fs::read_to_string(&path).map_err(|err| Error::io(&path, err))?)
+    } else {
+        // `findstar -out=list` then `clearstar`, as the script asks Siril.
+        let base = std::env::temp_dir().join(format!("astrot_silentium_{}", std::process::id()));
+        let base_s = base.to_string_lossy().replace('\\', "/");
+        messages.push("Silentium: Running 'findstar -out=list'".to_string());
+        let found = e.exec_line(&format!("findstar \"-out={base_s}\""));
+        let _ = e.exec_line("clearstar");
+        found?;
+        let path = [base.with_extension("lst"), base.clone()].into_iter().find(|p| p.is_file());
+        let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+        if let Some(p) = path {
+            let _ = std::fs::remove_file(p);
+        }
+        text
+    };
+    let out = silentium(e.image()?, &params, list_text.as_deref())?;
+    *e.image_mut()? = out;
+    messages.push("VeraLux Silentium: Noise reduction applied.".to_string());
+    Ok(Outcome { messages, ..Outcome::default() })
 }
 
 pub fn spec() -> CommandSpec {
     CommandSpec {
         name: "veralux_silentium",
         aliases: &["silentium"],
-        usage: "veralux_silentium [-intensity=50.0] [-guard=50.0] [-no_adaptive] [-chroma] [-chroma_strength=50.0] [-deep_smooth=0.0]",
-        summary: "VeraLux Silentium: linear-phase stationary wavelet denoiser with domain separation",
+        usage: "veralux_silentium [-intensity=25] [-guard=50] [-chroma=30] [-shadow=10] [-no_adaptive] [-luma] [-no_stars] [-no_auto_starless] [-stars=list.lst]",
+        summary: "VeraLux Silentium: stationary wavelet denoiser with signal gating, detail guard and star protection",
         origins: &[Origin::Application],
         needs_image: true,
         records_history: true,
         parse: parse_silentium,
         exec: exec_silentium,
         params: &[],
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_star_list_columns_are_read_as_the_script_reads_them() {
+        let text = "# 1 stars\n# sigma\n# star#\tlayer\n1\t1\t0.5\t0.6\t-1.00\t10.50\t20.25\t3.10\t2.90\t-1.00\t-1.00\t12.50\t1.000e-03\t-5.20\t0\tGaussian\t0.000000\t0.000000\n";
+        let (lines, stars) = read_list(text);
+        assert_eq!(lines, 1);
+        assert_eq!(stars.len(), 1);
+        assert!(stars[0].full && stars[0].x == 10.5 && stars[0].y == 20.25 && stars[0].angle == 12.5);
     }
 }

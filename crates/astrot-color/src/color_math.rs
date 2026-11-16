@@ -27,8 +27,7 @@
 // LGPL-2.1-or-later.  Original copyright (C) the Free Software Foundation.
 // -----------------------------------------------------------------------------
 
-use crate::libm_cr;
-use astrot_stats::glibc;
+use astrot_stats::platform;
 
 /// `ImageBuffer::rgbToHsv`: hue in [0, 1).
 pub fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
@@ -159,7 +158,7 @@ pub fn saturation(planes: &mut [&mut [f32]], p: &SaturationParams) {
         let mut hue = 0.0f32;
         let chroma = (cr * cr + cg * cg + cb * cb).sqrt();
         if chroma > 1e-7 {
-            hue = libm_cr::atan2f(sqrt3 * (cg - cb), 2.0 * cr - cg - cb);
+            hue = astrot_stats::platform::atan2f(sqrt3 * (cg - cb), 2.0 * cr - cg - cb);
             hue = hue * 180.0 / pi;
             if hue < 0.0 {
                 hue += 360.0;
@@ -181,7 +180,7 @@ pub fn saturation(planes: &mut [&mut [f32]], p: &SaturationParams) {
             };
         }
         let lum_clamped = clamp_minmax(lum, 0.0, 1.0);
-        let mask = glibc::powf(lum_clamped, p.bg_factor);
+        let mask = platform::powf(lum_clamped, p.bg_factor);
         let boost = 1.0 + (p.amount - 1.0) * mask * hue_weight;
         // std::max(0.0f, boost) = 0 < boost ? boost : 0 (NaN becomes 0)
         let boost = if 0.0 < boost { boost } else { 0.0 };

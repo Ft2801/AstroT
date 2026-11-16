@@ -24,73 +24,118 @@
 // Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
+//! VeraLux HyperMetric Stretch: `process_veralux_v6` with its anchors, the inverse hyperbolic
+//! stretch of the luminance, the colour convergence and the hybrid grip, the Ready-to-Use output
+//! scaling and soft clip, the Scientific linear expansion and the `AutoSolverThread` of Log D.
+//! The arithmetic keeps the types NumPy 2 gives the script: single precision arrays, the stretch
+//! promoted to double precision by the scalars `np.arcsinh(b)` and the norm, the Python floats
+//! rounded to single precision when they meet a single precision array.
+
 use astrot_core::{Image, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::super::{de, ser};
+use super::np;
 use crate::registry::{CommandSpec, Origin};
 use crate::{Engine, Outcome, words};
 
-#[derive(Debug, Clone, Copy)]
-pub struct WorkingSpace {
-    pub name: &'static str,
-    pub weights: [f32; 3],
-}
-
-pub const WORKING_SPACES: &[WorkingSpace] = &[
-    WorkingSpace { name: "Rec.709", weights: [0.2126, 0.7152, 0.0722] },
-    WorkingSpace { name: "Sony IMX571", weights: [0.2944, 0.5021, 0.2035] },
-    WorkingSpace { name: "Sony IMX455", weights: [0.2987, 0.5001, 0.2013] },
-    WorkingSpace { name: "Sony IMX533", weights: [0.2910, 0.5072, 0.2018] },
-    WorkingSpace { name: "Sony IMX585", weights: [0.3431, 0.4822, 0.1747] },
-    WorkingSpace { name: "Sony IMX294", weights: [0.3068, 0.5008, 0.1925] },
-    WorkingSpace { name: "Sony IMX410", weights: [0.3015, 0.5050, 0.1935] },
-    WorkingSpace { name: "Sony IMX462", weights: [0.3333, 0.4866, 0.1801] },
-    WorkingSpace { name: "Sony IMX183", weights: [0.2967, 0.4983, 0.2050] },
-    WorkingSpace { name: "DSLR Modern", weights: [0.2650, 0.5100, 0.2250] },
-    WorkingSpace { name: "DSLR Legacy", weights: [0.2500, 0.5300, 0.2200] },
-    WorkingSpace { name: "Narrowband HOO", weights: [0.5000, 0.2500, 0.2500] },
-    WorkingSpace { name: "Narrowband SHO", weights: [0.3333, 0.3400, 0.3267] },
-    WorkingSpace { name: "Uniform", weights: [0.3333, 0.3333, 0.3334] },
+/// `SENSOR_PROFILES` (database v2.2): the name of the profile and its luminance weights.
+pub const SENSOR_PROFILES: &[(&str, [f64; 3])] = &[
+    ("Rec.709 (Recommended)", [0.2126, 0.7152, 0.0722]),
+    ("Sony IMX571 (ASI2600/QHY268)", [0.2944, 0.5021, 0.2035]),
+    ("Sony IMX455 (ASI6200/QHY600)", [0.2987, 0.5001, 0.2013]),
+    ("Sony IMX410 (ASI2400)", [0.3015, 0.505, 0.1935]),
+    ("Sony IMX269 (Altair/ToupTek)", [0.304, 0.501, 0.195]),
+    ("Sony IMX294 (ASI294)", [0.3068, 0.5008, 0.1925]),
+    ("Sony IMX533 (ASI533)", [0.291, 0.5072, 0.2018]),
+    ("Sony IMX676 (ASI676)", [0.288, 0.51, 0.202]),
+    ("Sony IMX585 (ASI585) - STARVIS 2", [0.3431, 0.4822, 0.1747]),
+    ("Sony IMX662 (ASI662) - STARVIS 2", [0.343, 0.4821, 0.1749]),
+    ("Sony IMX678 (ASI678) - STARVIS 2", [0.3426, 0.4825, 0.175]),
+    ("Sony IMX462 (ASI462)", [0.3333, 0.4866, 0.1801]),
+    ("Sony IMX715 (ASI715)", [0.341, 0.484, 0.175]),
+    ("Sony IMX482 (ASI482)", [0.315, 0.495, 0.19]),
+    ("Sony IMX183 (ASI183)", [0.2967, 0.4983, 0.205]),
+    ("Sony IMX178 (ASI178)", [0.2346, 0.5206, 0.2448]),
+    ("Sony IMX224 (ASI224)", [0.3402, 0.4765, 0.1833]),
+    ("Canon EOS (Modern - 60D/600D/500D)", [0.26, 0.52, 0.22]),
+    ("Canon EOS (Legacy - 300D/40D/20D)", [0.245, 0.535, 0.22]),
+    ("Nikon DSLR (Modern - D5100/D7200)", [0.265, 0.51, 0.225]),
+    ("Nikon DSLR (Legacy - D3/D300/D90)", [0.25, 0.53, 0.22]),
+    ("Fujifilm X-Trans 5 HR", [0.28, 0.51, 0.21]),
+    ("Panasonic MN34230 (ASI1600)", [0.265, 0.525, 0.21]),
+    ("ZWO Seestar S50", [0.3333, 0.4866, 0.1801]),
+    ("ZWO Seestar S30", [0.2928, 0.5053, 0.2019]),
+    ("Narrowband HOO", [0.5, 0.25, 0.25]),
+    ("Narrowband SHO", [0.3333, 0.34, 0.3267]),
 ];
 
-pub fn get_working_space_weights(name: &str) -> [f32; 3] {
-    let lower = name.to_ascii_lowercase();
-    WORKING_SPACES
+/// `DEFAULT_PROFILE`.
+pub const DEFAULT_PROFILE: &str = "Rec.709 (Recommended)";
+
+/// The weights of a profile, by its full name or the start of it ("Rec.709", "Sony IMX571").
+pub fn profile_weights(name: &str) -> [f64; 3] {
+    let low = name.trim().to_ascii_lowercase();
+    SENSOR_PROFILES
         .iter()
-        .find(|w| w.name.to_ascii_lowercase() == lower || lower.contains(&w.name.to_ascii_lowercase()))
-        .map(|w| w.weights)
-        .unwrap_or(WORKING_SPACES[0].weights)
+        .find(|(n, _)| n.to_ascii_lowercase() == low)
+        .or_else(|| SENSOR_PROFILES.iter().find(|(n, _)| !low.is_empty() && n.to_ascii_lowercase().starts_with(&low)))
+        .map_or(SENSOR_PROFILES[0].1, |(_, w)| *w)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HmsParams {
-    pub log_d: f32,
-    pub protect_b: f32,
-    pub convergence_power: f32,
+    pub log_d: f64,
+    pub protect_b: f64,
+    pub convergence_power: f64,
     pub working_space: String,
     pub mode: String,
-    pub target_bg: f32,
-    pub color_grip: f32,
-    pub shadow_convergence: f32,
-    pub linear_expansion: f32,
+    pub target_bg: f64,
+    /// The Unified Color Strategy slider of Ready-to-Use (-100 .. 100).
+    pub unified: i64,
+    /// Scientific mode: the grip, the shadow convergence and the linear expansion.
+    pub color_grip: f64,
+    pub shadow_convergence: f64,
+    pub linear_expansion: f64,
     pub adaptive_anchor: bool,
+    /// Solve Log D first (`AutoSolverThread`), then stretch with it.
+    pub auto_log_d: bool,
 }
 
 impl Default for HmsParams {
     fn default() -> Self {
         Self {
-            log_d: 2.5,
-            protect_b: 1.0,
-            convergence_power: 1.0,
-            working_space: "Rec.709".into(),
+            log_d: 2.0,
+            protect_b: 6.0,
+            convergence_power: 3.5,
+            working_space: DEFAULT_PROFILE.into(),
             mode: "ready_to_use".into(),
             target_bg: 0.20,
+            unified: 0,
             color_grip: 1.0,
             shadow_convergence: 0.0,
             linear_expansion: 0.0,
             adaptive_anchor: false,
+            auto_log_d: false,
+        }
+    }
+}
+
+impl HmsParams {
+    fn ready(&self) -> bool {
+        self.mode == "ready_to_use"
+    }
+
+    /// `get_effective_params`: the grip, the shadow convergence and the linear expansion the
+    /// mode gives the engine.
+    pub fn effective(&self) -> (f64, f64, f64) {
+        if self.ready() {
+            let val = self.unified.clamp(-100, 100);
+            if val < 0 { (1.0, (val.abs() as f64 / 100.0) * 3.0, 0.0) } else { (1.0 - ((val as f64 / 100.0) * 0.6), 0.0, 0.0) }
+        } else {
+            (self.color_grip, self.shadow_convergence, self.linear_expansion)
         }
     }
 }
@@ -99,327 +144,485 @@ pub(crate) fn parse_hms(args: &[String]) -> Result<Value> {
     let mut p = HmsParams::default();
     for a in args {
         if let Some(v) = a.strip_prefix("-log_d=") {
-            p.log_d = words::num(v, "log_d")? as f32;
+            p.log_d = words::num(v, "log_d")?;
         } else if let Some(v) = a.strip_prefix("-b=") {
-            p.protect_b = words::num(v, "b")? as f32;
+            p.protect_b = words::num(v, "b")?;
         } else if let Some(v) = a.strip_prefix("-conv=") {
-            p.convergence_power = words::num(v, "conv")? as f32;
+            p.convergence_power = words::num(v, "conv")?;
         } else if let Some(v) = a.strip_prefix("-space=") {
             p.working_space = v.replace('_', " ");
         } else if let Some(v) = a.strip_prefix("-mode=") {
             p.mode = v.into();
         } else if let Some(v) = a.strip_prefix("-target_bg=") {
-            p.target_bg = words::num(v, "target_bg")? as f32;
+            p.target_bg = words::num(v, "target_bg")?;
+        } else if let Some(v) = a.strip_prefix("-unified=") {
+            p.unified = words::num(v, "unified")?.round() as i64;
         } else if let Some(v) = a.strip_prefix("-grip=") {
-            p.color_grip = words::num(v, "grip")? as f32;
+            p.color_grip = words::num(v, "grip")?;
         } else if let Some(v) = a.strip_prefix("-shadow=") {
-            p.shadow_convergence = words::num(v, "shadow")? as f32;
+            p.shadow_convergence = words::num(v, "shadow")?;
         } else if let Some(v) = a.strip_prefix("-expansion=") {
-            p.linear_expansion = words::num(v, "expansion")? as f32;
+            p.linear_expansion = words::num(v, "expansion")?;
         } else if a == "-adaptive_anchor" {
             p.adaptive_anchor = true;
+        } else if a == "-auto" {
+            p.auto_log_d = true;
+        } else {
+            return Err(astrot_core::Error::param("veralux_hms", format!("unknown option `{a}`")));
         }
     }
     ser(&p)
 }
 
-fn percentile(v: &[f32], pct: f64) -> f32 {
-    if v.is_empty() {
-        return 0.0;
-    }
-    let mut s: Vec<f32> = v.to_vec();
-    s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let idx = ((s.len() as f64) * (pct / 100.0)).clamp(0.0, (s.len() - 1) as f64) as usize;
-    s[idx]
+/// `r_w * R + g_w * G + b_w * B` of three single precision planes.
+pub(crate) fn luminance(r: &[f32], g: &[f32], b: &[f32], w: [f64; 3]) -> Vec<f32> {
+    let (wr, wg, wb) = (w[0] as f32, w[1] as f32, w[2] as f32);
+    r.iter().zip(g).zip(b).map(|((r, g), b)| wr * r + wg * g + wb * b).collect()
 }
 
-pub fn calculate_anchor_statistical(data: &[f32], channels: usize, n: usize) -> f32 {
-    let stride = (n / 500_000).max(1);
-    let mut min_floor = f32::MAX;
-    for c in 0..channels {
-        let ch = &data[c * n..(c + 1) * n];
-        let sample: Vec<f32> = ch.iter().step_by(stride).copied().collect();
-        let p = percentile(&sample, 0.5);
-        if p < min_floor {
-            min_floor = p;
+/// `VeraLuxCore.calculate_anchor`: the lowest 0.5 percentile of the channels, less 0.00025.
+/// `size` is the number of samples of the whole array the stride is taken from.
+pub fn calculate_anchor(planes: &[&[f32]], size: usize) -> f32 {
+    if planes.len() == 3 {
+        let stride = (size / 500_000).max(1);
+        let floor = planes.iter().map(|p| np::percentile32(&np::strided(p, stride), 0.5)).fold(f32::INFINITY, f32::min);
+        (floor - 0.00025f32).max(0.0)
+    } else {
+        let stride = (size / 200_000).max(1);
+        (np::percentile32(&np::strided(planes[0], stride), 0.5) - 0.00025f32).max(0.0)
+    }
+}
+
+/// `VeraLuxCore.calculate_anchor_adaptive`: the left foot (6 % of the peak) of the smoothed
+/// 65536-bin histogram of the luminance.
+pub fn calculate_anchor_adaptive(planes: &[&[f32]], weights: [f64; 3]) -> f32 {
+    let lum;
+    let base: &[f32] = if planes.len() == 3 {
+        lum = luminance(planes[0], planes[1], planes[2], weights);
+        &lum
+    } else {
+        planes[0]
+    };
+    let stride = (base.len() / 2_000_000).max(1);
+    let sample = np::strided(base, stride);
+    const BINS: usize = 65536;
+    let mut hist = vec![0u64; BINS];
+    for &v in &sample {
+        if (0.0..=1.0).contains(&v) {
+            let i = ((v * BINS as f32) as usize).min(BINS - 1);
+            hist[i] += 1;
         }
     }
-    (min_floor - 0.00025).max(0.0)
+    // np.convolve(hist, np.ones(50) / 50, mode='same'): out[i] = sum of hist[i-25 ..= i+24].
+    let smooth: Vec<f64> = (0..BINS)
+        .map(|i| {
+            let lo = i.saturating_sub(25);
+            let hi = (i + 24).min(BINS - 1);
+            hist[lo..=hi].iter().fold(0.0f64, |s, h| s + *h as f64 * 0.02)
+        })
+        .collect();
+    let search_start = if smooth[..100].iter().any(|v| *v > 0.0) { 0 } else { 100 };
+    let mut peak = search_start;
+    for i in search_start..BINS {
+        if smooth[i] > smooth[peak] {
+            peak = i;
+        }
+    }
+    let target = smooth[peak] * 0.06;
+    let anchor = match (0..peak).rev().find(|i| smooth[*i] < target) {
+        Some(i) => i as f32 / BINS as f32,
+        None => np::percentile32(&sample, 0.5),
+    };
+    anchor.max(0.0)
 }
 
-pub fn calculate_anchor_adaptive(data: &[f32], channels: usize, n: usize, weights: [f32; 3]) -> f32 {
-    let stride = (n / 1_000_000).max(1);
-    let mut sample = Vec::with_capacity(n / stride + 1);
-    if channels >= 3 {
-        let (r, rest) = data.split_at(n);
-        let (g, b) = rest.split_at(n);
-        for i in (0..n).step_by(stride) {
-            sample.push(weights[0] * r[i] + weights[1] * g[i] + weights[2] * b[i]);
+/// `VeraLuxCore.hyperbolic_stretch` of a single precision array: `np.arcsinh` in single
+/// precision, the rest in double precision (the scalars are NumPy doubles).
+pub(crate) struct Hyper {
+    d: f32,
+    b: f32,
+    d64: f64,
+    b64: f64,
+    term2: f64,
+    norm: f64,
+}
+
+impl Hyper {
+    pub(crate) fn new(d: f64, b: f64) -> Self {
+        let (d, b) = (d.max(0.1), b.max(0.1));
+        let term2 = b.asinh();
+        let mut norm = (d * 1.0 + b).asinh() - term2;
+        if norm.abs() < 1e-12 {
+            norm = 1e-6;
+        }
+        Self { d: d as f32, b: b as f32, d64: d, b64: b, term2, norm }
+    }
+
+    #[inline]
+    pub(crate) fn apply(&self, x: f32) -> f64 {
+        let t1 = np::asinhf_ucrt(self.d * x + self.b);
+        (f64::from(t1) - self.term2) / self.norm
+    }
+
+    /// The stretch of a Python float (the median of the solver).
+    pub(crate) fn apply64(&self, x: f64) -> f64 {
+        ((self.d64 * x + self.b64).asinh() - self.term2) / self.norm
+    }
+}
+
+/// `VeraLuxCore.apply_linear_expansion` of the stretched luminance (`h x w`, double precision).
+fn linear_expansion(data: &mut [f64], w: usize, h: usize, factor: f64) {
+    if factor <= 0.001 {
+        return;
+    }
+    let factor = factor.clamp(0.0, 1.0);
+    let abs_max = data.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let mut use_abs = false;
+    if abs_max > 0.001 {
+        let (y, x) = np::argmax2(data, w);
+        let neighbours: Vec<f64> = np::window3(data, w, h, y, x).into_iter().filter(|v| *v < abs_max).collect();
+        if let Some(m) = neighbours.iter().copied().reduce(f64::max) {
+            use_abs = m >= abs_max * 0.20;
+        }
+    }
+    let sample = np::strided64(data, (data.len() / 500_000).max(1));
+    let low = np::percentile64(&sample, 0.001);
+    let high = if use_abs { abs_max } else { np::percentile64(&sample, 99.999) };
+    if high <= low {
+        return;
+    }
+    for v in data.iter_mut() {
+        let norm = ((*v - low) / (high - low)).clamp(0.0, 1.0);
+        *v = *v * (1.0 - factor) + norm * factor;
+    }
+}
+
+/// `VeraLuxCore.apply_mtf` of a single precision array with a Python float midtone.
+pub(crate) fn apply_mtf(data: &mut [f32], m: f64) {
+    let (t1, t2, mm) = ((m - 1.0) as f32, (2.0 * m - 1.0) as f32, m as f32);
+    for v in data.iter_mut() {
+        let r = (t1 * *v) / (t2 * *v - mm);
+        *v = if r.is_nan() || r == f32::NEG_INFINITY {
+            0.0
+        } else if r == f32::INFINITY {
+            1.0
+        } else {
+            r
+        };
+    }
+}
+
+/// A scalar of the output scaling with the type NumPy gives it: a NumPy single precision value
+/// or a Python float.
+#[derive(Clone, Copy)]
+struct Num {
+    v: f64,
+    single: bool,
+}
+
+impl Num {
+    fn f32(v: f32) -> Self {
+        Self { v: f64::from(v), single: true }
+    }
+    fn py(v: f64) -> Self {
+        Self { v, single: false }
+    }
+    /// `a <= b`: a mixed comparison rounds the weak Python float to single precision.
+    fn le(self, b: Num) -> bool {
+        if self.single != b.single { (self.v as f32) <= (b.v as f32) } else { self.v <= b.v }
+    }
+    fn lt(self, b: Num) -> bool {
+        if self.single != b.single { (self.v as f32) < (b.v as f32) } else { self.v < b.v }
+    }
+    /// `self + k` with a Python float `k`.
+    fn add_py(self, k: f64) -> Num {
+        if self.single { Num::f32(self.v as f32 + k as f32) } else { Num::py(self.v + k) }
+    }
+    /// `self - k` with a Python float `k`.
+    fn sub_py(self, k: f64) -> Num {
+        if self.single { Num::f32(self.v as f32 - k as f32) } else { Num::py(self.v - k) }
+    }
+    /// `k / self` with a Python float `k`.
+    fn py_div(self, k: f64) -> Num {
+        if self.single { Num::f32(k as f32 / self.v as f32) } else { Num::py(k / self.v) }
+    }
+}
+
+const RTU_PEDESTAL: f64 = 0.001;
+
+/// `adaptive_output_scaling`: the floor at the median less 2.7 standard deviations, the soft
+/// ceiling at the 99th percentile of the channels (or the physical maximum of the luminance when
+/// it is no hot pixel), then the MTF that puts the background at `target_bg`.
+fn adaptive_output_scaling(planes: &mut [Vec<f32>], w: usize, h: usize, weights: [f64; 3], target_bg: f64) {
+    let rgb = planes.len() == 3;
+    let l_raw = if rgb { luminance(&planes[0], &planes[1], &planes[2], weights) } else { planes[0].clone() };
+    let median_l = f64::from(np::median32(&l_raw));
+    let std_l = f64::from(np::std32(&l_raw));
+    let min_l = f64::from(l_raw.iter().copied().fold(f32::INFINITY, f32::min));
+    let candidate = median_l - 2.7 * std_l;
+    let global_floor = if candidate > min_l { candidate } else { min_l };
+    let max_l = l_raw.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut abs_max = Num::py(f64::from(max_l));
+    let mut valid_physical_max = true;
+    if abs_max.v > 0.001 {
+        let (y, x) = np::argmax2(&l_raw, w);
+        let neighbours: Vec<f32> = np::window3(&l_raw, w, h, y, x).into_iter().filter(|v| *v < max_l).collect();
+        if let Some(m) = neighbours.iter().copied().reduce(f32::max)
+            && m < (abs_max.v * 0.20) as f32
+        {
+            valid_physical_max = false;
+        }
+    }
+    let mut soft_ceil = if rgb {
+        let stride = (planes[0].len() / 500_000).max(1);
+        let c: Vec<f32> = planes.iter().map(|p| np::percentile32(&np::strided(p, stride), 99.0)).collect();
+        let mut best = c[0];
+        for v in &c[1..] {
+            if *v > best {
+                best = *v;
+            }
+        }
+        Num::f32(best)
+    } else {
+        let stride = (l_raw.len() / 200_000).max(1);
+        Num::f32(np::percentile32(&np::strided(&l_raw, stride), 99.0))
+    };
+    let floor = Num::py(global_floor);
+    if soft_ceil.le(floor) {
+        soft_ceil = Num::py(global_floor + 1e-6);
+    }
+    if abs_max.le(soft_ceil) {
+        abs_max = soft_ceil.add_py(1e-6);
+    }
+    let scale_contrast = soft_ceil.sub_py(global_floor).add_py(1e-9).py_div(0.98 - RTU_PEDESTAL);
+    let final_scale = if valid_physical_max {
+        let physical = abs_max.sub_py(global_floor).add_py(1e-9).py_div(1.0 - RTU_PEDESTAL);
+        if physical.lt(scale_contrast) { physical } else { scale_contrast }
+    } else {
+        scale_contrast
+    };
+    let (gf, fs, ped) = (global_floor as f32, final_scale.v as f32, RTU_PEDESTAL as f32);
+    for p in planes.iter_mut() {
+        for v in p.iter_mut() {
+            *v = ((*v - gf) * fs + ped).clamp(0.0, 1.0);
+        }
+    }
+    let l = if rgb { luminance(&planes[0], &planes[1], &planes[2], weights) } else { planes[0].clone() };
+    let current_bg = f64::from(np::median32(&l));
+    if current_bg > 0.0 && current_bg < 1.0 && (current_bg - target_bg).abs() > 1e-3 {
+        let m = (current_bg * (target_bg - 1.0)) / (current_bg * (2.0 * target_bg - 1.0) - target_bg);
+        for p in planes.iter_mut() {
+            apply_mtf(p, m);
+        }
+    }
+}
+
+/// `apply_ready_to_use_soft_clip(threshold=0.98, rolloff=2.0)`.
+fn soft_clip(planes: &mut [Vec<f32>]) {
+    let thresh = 0.98f64;
+    let (t32, span, den) = (thresh as f32, (1.0 - thresh) as f32, (1.0 - thresh + 1e-9) as f32);
+    for p in planes.iter_mut() {
+        for v in p.iter_mut() {
+            if *v > t32 {
+                let t = ((*v - t32) / den).clamp(0.0, 1.0);
+                let u = 1.0f32 - t;
+                *v = t32 + span * (1.0 - u * u);
+            }
+            *v = v.clamp(0.0, 1.0);
+        }
+    }
+}
+
+/// `process_veralux_v6` on planar single precision data (`planes` is 1 or 3 planes of `w x h`).
+pub fn process(planes: &mut Vec<Vec<f32>>, w: usize, h: usize, p: &HmsParams, log_d: f64) {
+    let weights = profile_weights(&p.working_space);
+    let (color_grip, shadow_convergence, expansion) = p.effective();
+    for plane in planes.iter_mut() {
+        np::normalize_input(plane);
+    }
+    let rgb = planes.len() == 3;
+    let n = w * h;
+    let refs: Vec<&[f32]> = planes.iter().map(|v| v.as_slice()).collect();
+    let anchor = if p.adaptive_anchor { calculate_anchor_adaptive(&refs, weights) } else { calculate_anchor(&refs, n * planes.len()) };
+    let anchored: Vec<Vec<f32>> = planes.iter().map(|c| c.iter().map(|v| (*v - anchor).max(0.0)).collect()).collect();
+    let l_anchored = if rgb { luminance(&anchored[0], &anchored[1], &anchored[2], weights) } else { anchored[0].clone() };
+    let hy = Hyper::new(10f64.powf(log_d), p.protect_b);
+    let mut l_str: Vec<f64> = l_anchored.iter().map(|v| hy.apply(*v).clamp(0.0, 1.0)).collect();
+    if !p.ready() && expansion > 0.001 {
+        linear_expansion(&mut l_str, w, h, expansion);
+        for v in l_str.iter_mut() {
+            *v = v.clamp(0.0, 1.0);
+        }
+    }
+    let mut out: Vec<Vec<f32>> = Vec::with_capacity(planes.len());
+    if rgb {
+        let eps = 1e-9f32;
+        let hybrid = color_grip < 1.0 || shadow_convergence > 0.01;
+        for c in 0..3 {
+            let ch: Vec<f32> = (0..n)
+                .map(|i| {
+                    let ls = l_str[i];
+                    let k = ls.powf(p.convergence_power);
+                    let ratio = anchored[c][i] / (l_anchored[i] + eps);
+                    let vector = (ls * (f64::from(ratio) * (1.0 - k) + 1.0 * k)) as f32;
+                    if hybrid {
+                        let scalar = (hy.apply(anchored[c][i]) as f32).clamp(0.0, 1.0);
+                        let mut grip = color_grip;
+                        if shadow_convergence > 0.01 {
+                            grip *= ls.powf(shadow_convergence);
+                        }
+                        let v = f64::from(vector) * grip + f64::from(scalar) * (1.0 - grip);
+                        ((v * (1.0 - 0.005) + 0.005).clamp(0.0, 1.0)) as f32
+                    } else {
+                        (vector * (1.0 - 0.005f64) as f32 + 0.005f32).clamp(0.0, 1.0)
+                    }
+                })
+                .collect();
+            out.push(ch);
         }
     } else {
-        for i in (0..n).step_by(stride) {
-            sample.push(data[i]);
+        out.push(l_str.iter().map(|v| ((v * (1.0 - 0.005) + 0.005).clamp(0.0, 1.0)) as f32).collect());
+    }
+    if p.ready() {
+        adaptive_output_scaling(&mut out, w, h, weights, p.target_bg);
+        soft_clip(&mut out);
+    }
+    *planes = out;
+}
+
+/// `VeraLuxCore.solve_log_d`: the bisection of Log D that brings the median to the target.
+fn solve_log_d(luma: &[f32], target: f64, b: f64) -> f64 {
+    let median_in = f64::from(np::median32(luma));
+    if median_in < 1e-9 {
+        return 2.0;
+    }
+    let (mut low, mut high, mut best) = (0.0f64, 7.0f64, 2.0f64);
+    for _ in 0..40 {
+        let mid = (low + high) / 2.0;
+        let test = Hyper::new(10f64.powf(mid), b).apply64(median_in);
+        if (test - target).abs() < 0.0001 {
+            best = mid;
+            break;
+        }
+        if test < target {
+            low = mid;
+        } else {
+            high = mid;
         }
     }
+    best
+}
 
-    // Histogram 65536 bins
-    let mut hist = vec![0u32; 65536];
-    for &v in &sample {
-        let bin = ((v.clamp(0.0, 1.0) * 65535.0) as usize).min(65535);
-        hist[bin] += 1;
+/// `VeraLuxCore.estimate_star_pressure` of the anchored luminance sample.
+fn star_pressure(l: &[f32]) -> f64 {
+    if l.is_empty() {
+        return 0.0;
     }
+    let stride = (l.len() / 300_000).max(1);
+    let sample: Vec<f32> = np::strided(l, stride).into_iter().filter(|v| *v > 1e-7).collect();
+    if sample.len() < 100 {
+        return 0.0;
+    }
+    let p999 = np::percentile32(&sample, 99.9);
+    let p9999 = np::percentile32(&sample, 99.99);
+    let bright = sample.iter().filter(|v| **v > p999).count() as f64 / sample.len() as f64;
+    let p_term = (f64::from(p9999 / (p999 + 1e-9f32)).clamp(1.0, 5.0) - 1.0) / 4.0;
+    let f_term = (bright * 200.0).clamp(0.0, 1.0);
+    (0.7 * p_term + 0.3 * f_term).clamp(0.0, 1.0)
+}
 
-    // Moving average smooth window 50
-    let mut smoothed = vec![0.0f32; 65536];
-    let half_w = 25;
-    let mut sum = 0.0f32;
-    for i in 0..50.min(65536) {
-        sum += hist[i] as f32;
+/// `AutoSolverThread.run`: the Log D that puts the sky at the target, lowered while the noise
+/// floor of Ready-to-Use would not land on zero.
+pub fn auto_log_d(planes: &[Vec<f32>], w: usize, h: usize, p: &HmsParams) -> f64 {
+    let weights = profile_weights(&p.working_space);
+    let mut norm: Vec<Vec<f32>> = planes.to_vec();
+    for plane in norm.iter_mut() {
+        np::normalize_input(plane);
     }
-    for i in 0..65536 {
-        if i >= half_w && i + half_w < 65536 {
-            sum += hist[i + half_w] as f32 - hist[i - half_w] as f32;
+    let step = ((w * h) / 100_000).max(1);
+    let sub: Vec<Vec<f32>> = norm.iter().map(|c| np::strided(c, step)).collect();
+    let refs: Vec<&[f32]> = sub.iter().map(|v| v.as_slice()).collect();
+    let size = sub.iter().map(Vec::len).sum();
+    let anchor = if p.adaptive_anchor { calculate_anchor_adaptive(&refs, weights) } else { calculate_anchor(&refs, size) };
+    let anchored: Vec<Vec<f32>> = sub.iter().map(|c| c.iter().map(|v| (*v - anchor).max(0.0)).collect()).collect();
+    let l = if anchored.len() == 3 { luminance(&anchored[0], &anchored[1], &anchored[2], weights) } else { anchored[0].clone() };
+    let pressure = star_pressure(&l);
+    let valid: Vec<f32> = l.into_iter().filter(|v| *v > 1e-7).collect();
+    if valid.is_empty() {
+        return 2.0;
+    }
+    let mut target = p.target_bg;
+    let mut best = 2.0;
+    for _ in 0..15 {
+        best = solve_log_d(&valid, target, p.protect_b);
+        if pressure > 0.6 {
+            target *= 1.0 - 0.15 * pressure;
         }
-        smoothed[i] = sum / 50.0;
-    }
-
-    let mut peak_idx = 0;
-    let mut peak_val = 0.0f32;
-    for (i, &v) in smoothed.iter().enumerate() {
-        if v > peak_val {
-            peak_val = v;
-            peak_idx = i;
+        if !p.ready() {
+            break;
         }
-    }
-
-    let target_val = peak_val * 0.06;
-    let mut anchor_bin = 0;
-    for i in (0..peak_idx).rev() {
-        if smoothed[i] < target_val {
-            anchor_bin = i;
+        let hy = Hyper::new(10f64.powf(best), p.protect_b);
+        let stretched: Vec<f64> = valid.iter().map(|v| hy.apply(*v)).collect();
+        let med = np::median64(&stretched);
+        let std = np::std64(&stretched);
+        let min_v = stretched.iter().copied().fold(f64::INFINITY, f64::min);
+        let candidate = med - 2.7 * std;
+        let floor = if candidate > min_v { candidate } else { min_v };
+        if floor <= 0.001 {
+            break;
+        }
+        target -= 0.015;
+        if target < 0.05 {
             break;
         }
     }
-
-    if anchor_bin > 0 { (anchor_bin as f32) / 65535.0 } else { percentile(&sample, 0.5) }
+    best
 }
 
-#[inline]
-pub fn hyperbolic_stretch(x: f32, d: f32, b: f32) -> f32 {
-    let d = d.max(0.1);
-    let b = b.max(0.1);
-    let term1 = (d * x + b).asinh();
-    let term2 = b.asinh();
-    let norm = (d + b).asinh() - term2;
-    let den = if norm.abs() < 1e-12 { 1e-6 } else { norm };
-    (term1 - term2) / den
-}
-
-#[inline]
-pub fn apply_mtf_f32(x: f32, m: f32) -> f32 {
-    let num = (m - 1.0) * x;
-    let den = (2.0 * m - 1.0) * x - m;
-    if den.abs() < 1e-12 { 0.0 } else { (num / den).clamp(0.0, 1.0) }
-}
-
-pub fn execute_hms_on_image(img: &mut Image, p: &HmsParams) -> Result<()> {
+/// The planes `process` works on: the three colour planes, or the first plane of a mono image.
+pub(crate) fn planes_of(img: &Image) -> Vec<Vec<f32>> {
     let n = img.width() * img.height();
-    let channels = img.channels();
-    let is_rgb = channels >= 3;
+    let used = if img.channels() >= 3 { 3 } else { 1 };
+    (0..used).map(|k| img.data()[k * n..(k + 1) * n].to_vec()).collect()
+}
 
-    let weights = get_working_space_weights(&p.working_space);
-
-    let anchor = if p.adaptive_anchor {
-        calculate_anchor_adaptive(img.data(), channels, n, weights)
-    } else {
-        calculate_anchor_statistical(img.data(), channels, n)
-    };
-
-    let d_val = 10.0f32.powf(p.log_d);
-    let b_val = p.protect_b;
-
-    if is_rgb {
-        let (r, rest) = img.data().split_at(n);
-        let (g, b) = rest.split_at(n);
-
-        let mut l_anchored = vec![0.0f32; n];
-        let mut r_anchored = vec![0.0f32; n];
-        let mut g_anchored = vec![0.0f32; n];
-        let mut b_anchored = vec![0.0f32; n];
-
-        for i in 0..n {
-            let ra = (r[i] - anchor).max(0.0);
-            let ga = (g[i] - anchor).max(0.0);
-            let ba = (b[i] - anchor).max(0.0);
-            r_anchored[i] = ra;
-            g_anchored[i] = ga;
-            b_anchored[i] = ba;
-            l_anchored[i] = weights[0] * ra + weights[1] * ga + weights[2] * ba;
-        }
-
-        let mut l_str = vec![0.0f32; n];
-        for i in 0..n {
-            l_str[i] = hyperbolic_stretch(l_anchored[i], d_val, b_val).clamp(0.0, 1.0);
-        }
-
-        // Linear expansion on luminance if scientific mode
-        if p.mode != "ready_to_use" && p.linear_expansion > 0.001 {
-            let factor = p.linear_expansion.clamp(0.0, 1.0);
-            let p_low = percentile(&l_str, 0.001);
-            let p_high = percentile(&l_str, 99.999);
-            let denom = (p_high - p_low).max(1e-6);
-            for v in l_str.iter_mut() {
-                let norm = (*v - p_low) / denom;
-                *v = *v * (1.0 - factor) + norm.clamp(0.0, 1.0) * factor;
-            }
-        }
-
-        // Color convergence
-        let cp = p.convergence_power;
-        let mut final_r = vec![0.0f32; n];
-        let mut final_g = vec![0.0f32; n];
-        let mut final_b = vec![0.0f32; n];
-
-        let needs_hybrid = p.color_grip < 0.999 || p.shadow_convergence > 0.01;
-
-        for i in 0..n {
-            let ls = l_str[i];
-            let k = ls.powf(cp);
-            let l_safe = l_anchored[i] + 1e-9;
-            let rr = r_anchored[i] / l_safe;
-            let gr = g_anchored[i] / l_safe;
-            let br = b_anchored[i] / l_safe;
-
-            let rf = rr * (1.0 - k) + k;
-            let gf = gr * (1.0 - k) + k;
-            let bf = br * (1.0 - k) + k;
-
-            let mut vr = ls * rf;
-            let mut vg = ls * gf;
-            let mut vb = ls * bf;
-
-            if needs_hybrid {
-                let sc_r = hyperbolic_stretch(r_anchored[i], d_val, b_val).clamp(0.0, 1.0);
-                let sc_g = hyperbolic_stretch(g_anchored[i], d_val, b_val).clamp(0.0, 1.0);
-                let sc_b = hyperbolic_stretch(b_anchored[i], d_val, b_val).clamp(0.0, 1.0);
-
-                let damping = if p.shadow_convergence > 0.01 { ls.powf(p.shadow_convergence) } else { 1.0 };
-                let grip = p.color_grip * damping;
-                vr = vr * grip + sc_r * (1.0 - grip);
-                vg = vg * grip + sc_g * (1.0 - grip);
-                vb = vb * grip + sc_b * (1.0 - grip);
-            }
-
-            // Pedestal lift
-            final_r[i] = (vr * 0.995 + 0.005).clamp(0.0, 1.0);
-            final_g[i] = (vg * 0.995 + 0.005).clamp(0.0, 1.0);
-            final_b[i] = (vb * 0.995 + 0.005).clamp(0.0, 1.0);
-        }
-
-        // Ready-to-use adaptive scaling & soft clip
-        if p.mode == "ready_to_use" {
-            let mut l_out = vec![0.0f32; n];
-            for i in 0..n {
-                l_out[i] = weights[0] * final_r[i] + weights[1] * final_g[i] + weights[2] * final_b[i];
-            }
-            let med_l = percentile(&l_out, 50.0);
-            let min_l = l_out.iter().copied().fold(f32::INFINITY, f32::min);
-
-            let mut sum_sq = 0.0f64;
-            for &v in &l_out {
-                let d = (v - med_l) as f64;
-                sum_sq += d * d;
-            }
-            let std_l = ((sum_sq / (n as f64)).sqrt()) as f32;
-            let global_floor = min_l.max(med_l - 2.7 * std_l);
-
-            let soft_ceil = percentile(&final_r, 99.0).max(percentile(&final_g, 99.0)).max(percentile(&final_b, 99.0));
-            let abs_max = final_r.iter().chain(final_g.iter()).chain(final_b.iter()).copied().fold(f32::NEG_INFINITY, f32::max);
-
-            let scale_contrast = (0.98 - 0.001) / (soft_ceil - global_floor).max(1e-6);
-            let scale_limit = (1.0 - 0.001) / (abs_max - global_floor).max(1e-6);
-            let final_scale = scale_contrast.min(scale_limit);
-
-            for i in 0..n {
-                final_r[i] = ((final_r[i] - global_floor) * final_scale + 0.001).clamp(0.0, 1.0);
-                final_g[i] = ((final_g[i] - global_floor) * final_scale + 0.001).clamp(0.0, 1.0);
-                final_b[i] = ((final_b[i] - global_floor) * final_scale + 0.001).clamp(0.0, 1.0);
-                l_out[i] = weights[0] * final_r[i] + weights[1] * final_g[i] + weights[2] * final_b[i];
-            }
-
-            let curr_bg = percentile(&l_out, 50.0);
-            let target_bg = p.target_bg;
-            if curr_bg > 0.0 && curr_bg < 1.0 && (curr_bg - target_bg).abs() > 1e-3 {
-                let m = (curr_bg * (target_bg - 1.0)) / (curr_bg * (2.0 * target_bg - 1.0) - target_bg);
-                for i in 0..n {
-                    final_r[i] = apply_mtf_f32(final_r[i], m);
-                    final_g[i] = apply_mtf_f32(final_g[i], m);
-                    final_b[i] = apply_mtf_f32(final_b[i], m);
-                }
-            }
-
-            // Soft-clip > 0.98
-            let thresh = 0.98f32;
-            let roll = 2.0f32;
-            for i in 0..n {
-                if final_r[i] > thresh {
-                    let t = ((final_r[i] - thresh) / (1.0 - thresh)).clamp(0.0, 1.0);
-                    final_r[i] = thresh + (1.0 - thresh) * (1.0 - (1.0 - t).powf(roll));
-                }
-                if final_g[i] > thresh {
-                    let t = ((final_g[i] - thresh) / (1.0 - thresh)).clamp(0.0, 1.0);
-                    final_g[i] = thresh + (1.0 - thresh) * (1.0 - (1.0 - t).powf(roll));
-                }
-                if final_b[i] > thresh {
-                    let t = ((final_b[i] - thresh) / (1.0 - thresh)).clamp(0.0, 1.0);
-                    final_b[i] = thresh + (1.0 - thresh) * (1.0 - (1.0 - t).powf(roll));
-                }
-            }
-        }
-
-        let (r_out, rest_out) = img.data_mut().split_at_mut(n);
-        let (g_out, b_out) = rest_out.split_at_mut(n);
-        r_out.copy_from_slice(&final_r);
-        g_out.copy_from_slice(&final_g);
-        b_out.copy_from_slice(&final_b);
-    } else {
-        // Mono path
-        let data = img.data_mut();
-        for v in data.iter_mut() {
-            let a = (*v - anchor).max(0.0);
-            let s = hyperbolic_stretch(a, d_val, b_val);
-            *v = (s * 0.995 + 0.005).clamp(0.0, 1.0);
-        }
-        if p.mode == "ready_to_use" {
-            let med = percentile(img.data(), 50.0);
-            let target_bg = p.target_bg;
-            if med > 0.0 && med < 1.0 && (med - target_bg).abs() > 1e-3 {
-                let m = (med * (target_bg - 1.0)) / (med * (2.0 * target_bg - 1.0) - target_bg);
-                for v in img.data_mut() {
-                    *v = apply_mtf_f32(*v, m);
-                }
-            }
-        }
+/// Write `planes` back into `img`.
+pub(crate) fn store_planes(img: &mut Image, planes: &[Vec<f32>]) {
+    let n = img.width() * img.height();
+    let data = img.data_mut();
+    for (k, plane) in planes.iter().enumerate() {
+        data[k * n..(k + 1) * n].copy_from_slice(plane);
     }
+}
 
-    Ok(())
+/// The stretch of a whole image; returns the Log D it used.
+pub fn execute_hms_on_image(img: &mut Image, p: &HmsParams) -> Result<f64> {
+    let (w, h) = (img.width(), img.height());
+    let mut planes = planes_of(img);
+    let log_d = if p.auto_log_d { auto_log_d(&planes, w, h, p) } else { p.log_d };
+    process(&mut planes, w, h, p, log_d);
+    store_planes(img, &planes);
+    Ok(log_d)
 }
 
 pub(crate) fn exec_hms(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let params: HmsParams = de(p)?;
     let img = e.image_mut()?;
-    execute_hms_on_image(img, &params)?;
-    Ok(Outcome::msg(format!(
-        "VeraLux HyperMetric Stretch applied: LogD {:.2}, b {:.2}, space {}, mode {}",
-        params.log_d, params.protect_b, params.working_space, params.mode
-    )))
+    let log_d = execute_hms_on_image(img, &params)?;
+    let mode = if params.ready() { "Ready-to-Use" } else { "Scientific" };
+    let mut messages = Vec::new();
+    if params.auto_log_d {
+        messages.push(format!("VeraLux Solver: Optimal Log D={log_d:.2} [{}]", params.working_space));
+    }
+    messages.push(format!("VeraLux HyperMetric Stretch: {mode} mode applied [{}]", params.working_space));
+    Ok(Outcome { messages, ..Outcome::default() })
 }
 
 pub fn spec() -> CommandSpec {
     CommandSpec {
         name: "veralux_hms",
         aliases: &["hms", "hypermetric"],
-        usage: "veralux_hms [-log_d=2.5] [-b=1.0] [-conv=1.0] [-space=Rec.709] [-mode=ready_to_use|scientific] [-target_bg=0.20] [-grip=1.0] [-shadow=0.0] [-expansion=0.0] [-adaptive_anchor]",
+        usage: "veralux_hms [-log_d=2.0] [-b=6.0] [-conv=3.5] [-space=Rec.709] [-mode=ready_to_use|scientific] [-target_bg=0.20] [-unified=0] [-grip=1.0] [-shadow=0.0] [-expansion=0.0] [-adaptive_anchor] [-auto]",
         summary: "VeraLux HyperMetric Stretch: precision linear-to-nonlinear photometric stretching engine",
         origins: &[Origin::Application],
         needs_image: true,

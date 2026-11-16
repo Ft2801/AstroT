@@ -904,15 +904,15 @@ mod tests {
     #[test]
     fn conditions_read_as_in_the_siril_scripts() {
         let state: std::collections::HashMap<String, bool> = [("a".to_string(), true), ("b".to_string(), false)].into_iter().collect();
-        assert_eq!(eval_condition("a", &state), true, "a");
-        assert_eq!(eval_condition("!a", &state), false, "!a");
-        assert_eq!(eval_condition("a && b", &state), false, "a && b");
-        assert_eq!(eval_condition("a || b", &state), true, "a || b");
-        assert_eq!(eval_condition("!(a && b)", &state), true, "!(a && b)");
-        assert_eq!(eval_condition("(a", &state), true, "(a");
-        assert_eq!(eval_condition("c", &state), false, "c");
-        assert_eq!(eval_condition("", &state), true, "");
-        assert_eq!(eval_condition("a && !b || b", &state), true, "a && !b || b");
+        assert!(eval_condition("a", &state), "a");
+        assert!(!eval_condition("!a", &state), "!a");
+        assert!(!eval_condition("a && b", &state), "a && b");
+        assert!(eval_condition("a || b", &state), "a || b");
+        assert!(eval_condition("!(a && b)", &state), "!(a && b)");
+        assert!(eval_condition("(a", &state), "(a");
+        assert!(!eval_condition("c", &state), "c");
+        assert!(eval_condition("", &state), "");
+        assert!(eval_condition("a && !b || b", &state), "a && !b || b");
     }
 
     #[test]

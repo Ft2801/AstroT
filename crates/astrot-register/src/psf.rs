@@ -160,7 +160,7 @@ pub fn star_radius(psf: &PsfStar, noise_level: f64, bgthreshold: f64) -> f64 {
             psf.fwhmx
         } else {
             let invbeta = 1.0 / psf.beta;
-            psf.fwhmx * 0.5 * ((a_on_alpha.powf(invbeta) - 1.0) / (2.0f64.powf(invbeta) - 1.0)).sqrt()
+            psf.fwhmx * 0.5 * ((a_on_alpha.powf(invbeta) - 1.0) / (astrot_stats::platform::pow(2.0, invbeta) - 1.0)).sqrt()
         }
     };
     if !radius.is_finite() || radius < 0.0 {
@@ -187,14 +187,14 @@ impl Matrix {
 fn s_from_fwhm(fwhm: f64, beta: f64, profile: Profile) -> f64 {
     match profile {
         Profile::Gaussian => (fwhm * fwhm) * INV_4_LOG2,
-        Profile::Moffat => (fwhm * fwhm) * 0.25 / (2f64.powf(1.0 / beta) - 1.0),
+        Profile::Moffat => (fwhm * fwhm) * 0.25 / (astrot_stats::platform::pow(2.0, 1.0 / beta) - 1.0),
     }
 }
 
 fn fwhm_from_s(s: f64, beta: f64, profile: Profile) -> f64 {
     match profile {
         Profile::Gaussian => s * TWO_SQRT_2_LOG2,
-        Profile::Moffat => 2.0 * s * (2f64.powf(1.0 / beta) - 1.0).sqrt(),
+        Profile::Moffat => 2.0 * s * (astrot_stats::platform::pow(2.0, 1.0 / beta) - 1.0).sqrt(),
     }
 }
 

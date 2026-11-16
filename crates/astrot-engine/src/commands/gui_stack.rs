@@ -790,12 +790,10 @@ fn ser_frame_part(
     };
     // The rows of a SER frame run from the top of the picture: they are kept in that order, so the
     // stack shows the capture as the camera framed it (the reference stackers do the same).
-    if cn == 3 {
-        if matches!(color, SerColor::Bgr) {
-            crate::parx::chunks_exact_mut(&mut (words)[..], 3, |p| {
-                p.swap(0, 2);
-            });
-        }
+    if cn == 3 && matches!(color, SerColor::Bgr) {
+        crate::parx::chunks_exact_mut(&mut (words)[..], 3, |p| {
+            p.swap(0, 2);
+        });
     }
     let (w, h, words) = match part {
         Some(r) if r.w > 0 && r.h > 0 && r.x0 + r.w <= w && r.y0 + r.h <= h => {

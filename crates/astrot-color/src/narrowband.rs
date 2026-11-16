@@ -27,7 +27,7 @@
 // LGPL-2.1-or-later.  Original copyright (C) the Free Software Foundation.
 // -----------------------------------------------------------------------------
 
-use astrot_stats::glibc;
+use astrot_stats::platform;
 
 #[inline]
 fn clamp01(v: f32) -> f32 {
@@ -301,7 +301,7 @@ pub fn combine_nb_to_rgb_stars(ha: &[f32], oiii: &[f32], sii: &[f32], osc: &[&[f
         });
     }
     if p.star_stretch {
-        let t = glibc::powf(3.0, p.stretch_factor);
+        let t = platform::powf(3.0, p.stretch_factor);
         let tm1 = t - 1.0;
         for plane in [&mut r, &mut g, &mut b] {
             crate::parx::each_mut(&mut (plane)[..], |x| {

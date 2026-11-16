@@ -35,28 +35,40 @@ pub fn elliptical_gaussian_psf(radius: f64, kurtosis: f64, aspect: f64, rotation
     }
     size = size.max(1);
     let half = (size / 2) as f64;
-    let mut psf = vec![0.0_f32; size * size];
-    let mut total = 0.0_f64;
     let theta = rotation_deg.to_radians();
     let (cos_t, sin_t) = (theta.cos(), theta.sin());
-    let (inv_x, inv_y) = (1.0 / sigma_x.max(1e-8), 1.0 / sigma_y.max(1e-8));
+    let (sx, sy) = (sigma_x.max(1e-8), sigma_y.max(1e-8));
+    // `squared_sum ** beta`: NumPy squares for 2, takes the root for 0.5, and calls `pow`.
+    let power = |v: f64| -> f64 {
+        if kurtosis == 2.0 {
+            v * v
+        } else if kurtosis == 0.5 {
+            v.sqrt()
+        } else if kurtosis == 1.0 {
+            v
+        } else {
+            v.powf(kurtosis)
+        }
+    };
+    let mut psf64 = vec![0.0_f64; size * size];
     for j in 0..size {
         // `linspace(-half, half, size)`: the tap positions of the reference.
-        let yv = if size == 1 { 0.0 } else { -half + (j as f64) * (2.0 * half) / (size as f64 - 1.0) };
+        let yv = if size == 1 { -half } else { -half + (j as f64) * ((2.0 * half) / (size as f64 - 1.0)) };
         for i in 0..size {
-            let xv = if size == 1 { 0.0 } else { -half + (i as f64) * (2.0 * half) / (size as f64 - 1.0) };
+            let xv = if size == 1 { -half } else { -half + (i as f64) * ((2.0 * half) / (size as f64 - 1.0)) };
             let x_rot = cos_t * xv + sin_t * yv;
             let y_rot = -sin_t * xv + cos_t * yv;
-            let squared = (x_rot * inv_x).powi(2) + (y_rot * inv_y).powi(2);
-            let v = (-squared.powf(kurtosis)).exp();
-            psf[j * size + i] = v as f32;
-            total += v;
+            let (a, b) = (x_rot / sx, y_rot / sy);
+            psf64[j * size + i] = (-power(a * a + b * b)).exp();
         }
     }
+    // `psf.sum()` is NumPy's pairwise sum over the whole kernel.
+    let total = 0.0 + astrot_cv::fops::pairwise_sum64(&psf64);
+    let mut psf = vec![0.0_f32; size * size];
     if total != 0.0 {
-        crate::parx::each_mut(&mut (psf)[..], |v| {
-            *v = (*v as f64 / total) as f32;
-        });
+        for (o, v) in psf.iter_mut().zip(&psf64) {
+            *o = (v / total) as f32;
+        }
     }
     (psf, size)
 }
@@ -184,30 +196,34 @@ pub fn larson_sekanina_plane(
     angular_step_deg: f64,
     operator: LarsonOperator,
 ) -> Vec<f32> {
-    let (y0, x0) = center;
-    let dtheta = angular_step_deg / 180.0 * std::f64::consts::PI;
-    let two_pi = 2.0 * std::f64::consts::PI;
+    // The grid is `np.arange(n, dtype=float32)`: the centre, the steps and the angles meet it in
+    // single precision (`np.cos`, `np.sin` are NumPy's own float32 routines, `np.arctan2` the C
+    // runtime's), the bilinear weights are doubles (`x - floor(x)` is float32 minus int64).
+    let (y0, x0) = (center.0 as f32, center.1 as f32);
+    let dtheta = (angular_step_deg / 180.0 * std::f64::consts::PI) as f32;
+    let two_pi = (2.0 * std::f64::consts::PI) as f32;
+    let step = radial_step.filter(|s| *s > 0.0).map(|s| s as f32);
     let mut rotated = vec![0.0_f32; w * h];
     crate::parx::chunks_mut_enum(&mut (rotated)[..], w, |y, row_out| {
         if y >= h {
             return;
         }
-        let dy = y as f64 - y0;
+        let dy = y as f32 - y0;
         for x in 0..w {
-            let dx = x as f64 - x0;
+            let dx = x as f32 - x0;
             let r = (dx * dx + dy * dy).sqrt();
             let mut theta = dy.atan2(dx);
             if theta < 0.0 {
                 theta += two_pi;
             }
-            let r2 = match radial_step {
-                Some(step) if step > 0.0 => r + step,
-                _ => r,
+            let r2 = match step {
+                Some(s) => r + s,
+                None => r,
             };
             let theta2 = (theta + dtheta) % two_pi;
-            let x2 = x0 + r2 * theta2.cos();
-            let y2 = y0 + r2 * theta2.sin();
-            row_out[x] = bilinear(src, w, h, y2, x2, 0.0);
+            let x2 = x0 + r2 * astrot_cv::npmath::sincos_f32(theta2, true);
+            let y2 = y0 + r2 * astrot_cv::npmath::sincos_f32(theta2, false);
+            row_out[x] = bilinear(src, w, h, f64::from(y2), f64::from(x2), 0.0);
         }
     });
     match operator {
@@ -224,10 +240,8 @@ pub fn larson_sekanina_plane(
                 (sorted[n / 2 - 1] + sorted[n / 2]) * 0.5
             };
             let med = if med > 0.0 { med } else { 1e-6 };
-
-            crate::parx::collect_range(w * h, |i| {
-                (f64::from(src[i]) * (f64::from(med) / (f64::from(rotated[i]) + 1e-6))).clamp(0.0, 1.0) as f32
-            })
+            // `gray * (med / (J + eps))`, all float32.
+            crate::parx::collect_range(w * h, |i| (src[i] * (med / (rotated[i] + 1e-6))).clamp(0.0, 1.0))
         }
         LarsonOperator::Subtract => {
             let mut diff: Vec<f32> = crate::parx::collect_range(w * h, |i| (src[i] - rotated[i]).max(0.0));

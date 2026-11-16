@@ -136,12 +136,15 @@ pub(super) fn convolve_reflect(plane: &[f32], w: usize, h: usize, kernel: &[f32]
 fn tv_chambolle(image: &[f32], w: usize, h: usize, weight: f64, max_iter: usize) -> Vec<f32> {
     let n = w * h;
     let eps = 2e-4;
-    let weight = weight.max(1e-9) as f32;
+    let weight = weight.max(1e-9);
+    // `norm *= tau / weight`: the ratio of the two Python floats, rounded once.
+    let scale = (0.25 / weight) as f32;
     let (mut p0, mut p1) = (vec![0.0f32; n], vec![0.0f32; n]);
     let (mut g0, mut g1) = (vec![0.0f32; n], vec![0.0f32; n]);
     let mut d = vec![0.0f32; n];
     let mut out = image.to_vec();
-    let (mut e_init, mut e_prev) = (0.0f64, 0.0f64);
+    let (mut e_init, mut e_prev) = (0.0f32, 0.0f32);
+    let mut norms = vec![0.0f32; n];
     let tau = 0.25f32;
     for i in 0..max_iter.max(1) {
         if i > 0 {
@@ -165,7 +168,9 @@ fn tv_chambolle(image: &[f32], w: usize, h: usize, weight: f64, max_iter: usize)
                 (*out_at) = image[k] + d[k];
             });
         }
-        let mut energy: f64 = d.iter().map(|v| f64::from(*v) * f64::from(*v)).sum();
+        // The energy is float32 and NumPy's pairwise sums: it decides when the loop stops.
+        let sq: Vec<f32> = d.iter().map(|v| v * v).collect();
+        let mut energy = 0.0 + astrot_cv::fops::pairwise_sum(&sq);
         for y in 0..h {
             for x in 0..w {
                 let k = y * w + x;
@@ -173,20 +178,21 @@ fn tv_chambolle(image: &[f32], w: usize, h: usize, weight: f64, max_iter: usize)
                 g1[k] = if x + 1 < w { out[k + 1] - out[k] } else { 0.0 };
             }
         }
-        let mut norm_sum = 0.0f64;
         for k in 0..n {
-            let norm = (g0[k] * g0[k] + g1[k] * g1[k]).sqrt();
-            norm_sum += f64::from(norm);
-            let denom = 1.0 + norm * tau / weight;
+            norms[k] = (g0[k] * g0[k] + g1[k] * g1[k]).sqrt();
+        }
+        let norm_sum = 0.0 + astrot_cv::fops::pairwise_sum(&norms);
+        for k in 0..n {
+            let denom = norms[k] * scale + 1.0;
             p0[k] = (p0[k] - tau * g0[k]) / denom;
             p1[k] = (p1[k] - tau * g1[k]) / denom;
         }
-        energy += f64::from(weight) * norm_sum;
-        energy /= n as f64;
+        energy += weight as f32 * norm_sum;
+        energy /= n as f32;
         if i == 0 {
             e_init = energy;
             e_prev = energy;
-        } else if (e_prev - energy).abs() < eps * e_init {
+        } else if (e_prev - energy).abs() < eps as f32 * e_init {
             break;
         } else {
             e_prev = energy;
@@ -195,292 +201,200 @@ fn tv_chambolle(image: &[f32], w: usize, h: usize, weight: f64, max_iter: usize)
     out
 }
 
-/// The noise of a plane from the finest diagonal detail of a Daubechies 2 transform (median over
-/// 0.6745), as `skimage.restoration.estimate_sigma` takes it.
+/// `skimage.restoration.estimate_sigma`: one level of `pywt.dwtn(plane, 'db2')`, the median of
+/// the non-zero magnitudes of its diagonal band over `norm.ppf(0.75)`, in float32.
 fn estimate_sigma(plane: &[f32], w: usize, h: usize) -> f64 {
-    let (lo, hi) = db_filters("db2");
-    let mut details: Vec<f64> = Vec::new();
-    let (cw, ch) = (w / 2, h / 2);
-    // High pass along both axes, taken on the even samples.
-    for y in 0..ch {
-        for x in 0..cw {
-            let mut acc = 0.0f64;
-            for (jy, gy) in hi.iter().enumerate() {
-                let sy = reflect((2 * y + jy) as isize, h);
-                for (jx, gx) in hi.iter().enumerate() {
-                    let sx = reflect((2 * x + jx) as isize, w);
-                    acc += gy * gx * f64::from(plane[sy * w + sx]);
-                }
-            }
-            details.push(acc.abs());
-        }
-    }
-    let _ = lo;
-    if details.is_empty() {
-        return 0.0;
-    }
-    let mid = details.len() / 2;
-    let (_, m, _) = details.select_nth_unstable_by(mid, f64::total_cmp);
-    *m / 0.6745
+    use astrot_cv::pywt;
+    let Some(wv) = pywt::wavelet::<f32>("db2") else { return 0.0 };
+    let (_, details) = pywt::wavedec2(&pywt::Plane { w, h, data: plane[..w * h].to_vec() }, &wv, 1);
+    let finest = details.last().map(|d| &d.dd.data[..]).unwrap_or(&[]);
+    let mut mags: Vec<f32> = finest.iter().filter(|v| **v != 0.0).map(|v| v.abs()).collect();
+    // A float32 median over the NumPy float64 `norm.ppf(0.75)`: a double.
+    f64::from(median32(&mut mags)) / 0.674_489_750_196_081_7
 }
 
-/// Non-local means with the cut-off `h_val`, a patch and a search distance, the patch distances
-/// taken from running sums of the squared difference of each shifted copy.
+/// `_fast_exp` of scikit-image (Schraudolph): the high word of a double is
+/// `(int)(2^20 / ln 2 * y) + 1072632447`, the low word zero.
+fn fast_exp(y: f64) -> f64 {
+    let hi = ((1_512_775.395_195_185_7 * y) as i32).wrapping_add(1_072_632_447);
+    f64::from_bits(u64::from(hi as u32) << 32)
+}
+
+/// `skimage.restoration.denoise_nl_means(plane, patch_size, patch_distance, h, fast_mode=True,
+/// sigma)` of a float32 plane: `_fast_nl_means_denoising_2d`, in double, the loops in their
+/// order (the integral image is reused from one shift to the next, as the Cython kernel does),
+/// the weights from `_fast_exp`.
 fn nl_means(image: &[f32], w: usize, h: usize, h_val: f64, patch: usize, dist: usize, sigma: f64) -> Vec<f32> {
-    let s = patch.max(1);
-    let half = s / 2;
-    let d = dist.max(1);
-    let m = d + half;
-    let (pw, ph) = (w + 2 * m, h + 2 * m);
-    let mut padded = vec![0.0f32; pw * ph];
-    crate::parx::chunks_mut_enum(&mut (padded)[..], pw, |y, row_out| {
-        if y >= ph {
-            return;
+    let s = if patch % 2 == 0 { patch + 1 } else { patch };
+    let d = dist as i64;
+    let offset = s / 2;
+    let pad = offset + dist + 1;
+    let (nr, nc) = (h + 2 * pad, w + 2 * pad);
+    // `np.pad(mode='reflect')`: mirrored about the edge sample, which is not repeated.
+    let refl = |i: i64, n: usize| -> usize {
+        if n == 1 {
+            return 0;
         }
-        let sy = reflect(y as isize - m as isize, h);
-        for x in 0..pw {
-            row_out[x] = image[sy * w + reflect(x as isize - m as isize, w)];
+        let period = 2 * (n as i64 - 1);
+        let m = i.rem_euclid(period);
+        (if m >= n as i64 { period - m } else { m }) as usize
+    };
+    let mut padded = vec![0f64; nr * nc];
+    for r in 0..nr {
+        let sr = refl(r as i64 - pad as i64, h);
+        for c in 0..nc {
+            padded[r * nc + c] = f64::from(image[sr * w + refl(c as i64 - pad as i64, w)]);
         }
-    });
-    let h2 = (h_val * h_val).max(1e-12) as f32;
-    let var2 = (2.0 * sigma * sigma) as f32;
-    let area = (s * s) as f32;
-    let mut out = vec![0.0f32; w * h];
-    // Bands of rows are independent: each keeps its own sums.
-    let band = 32usize;
-    let bands: Vec<usize> = (0..h.div_ceil(band)).collect();
-    let results: Vec<(usize, Vec<f32>)> = std::thread::scope(|sc| {
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(bands.len().max(1));
-        let per = bands.len().div_ceil(threads).max(1);
-        let handles: Vec<_> = bands
-            .chunks(per)
-            .map(|group| {
-                let padded = &padded;
-                sc.spawn(move || {
-                    let mut done = Vec::new();
-                    for &b in group {
-                        let (y0, y1) = (b * band, ((b + 1) * band).min(h));
-                        let rows = y1 - y0;
-                        let mut num = vec![0.0f32; rows * w];
-                        let mut den = vec![0.0f32; rows * w];
-                        // Rows of the band plus the half patch on each side.
-                        let (ry0, ry1) = (y0 as isize - half as isize, y1 as isize + half as isize);
-                        let nrows = (ry1 - ry0) as usize;
-                        let mut diff = vec![0.0f32; nrows * w];
-                        let mut hsum = vec![0.0f32; nrows * w];
-                        for dy in -(d as isize)..=(d as isize) {
-                            for dx in -(d as isize)..=(d as isize) {
-                                // Squared difference between the frame and its shifted copy.
-                                crate::parx::chunks_mut_enum(&mut (diff)[..], w, |ri, row| {
-                                    let py = (ry0 + ri as isize + m as isize) as usize;
-                                    let qy = (py as isize + dy) as usize;
-                                    crate::parx::each_mut_enum(&mut (row)[..], |x, v| {
-                                        let a = padded[py * pw + x + m];
-                                        let c = padded[qy * pw + (x as isize + m as isize + dx) as usize];
-                                        *v = (a - c) * (a - c);
-                                    });
-                                });
-                                // Patch sum along x then along y.
-                                for (ri, row) in diff.chunks(w).enumerate() {
-                                    let dst = &mut hsum[ri * w..(ri + 1) * w];
-                                    crate::parx::each_mut_enum(&mut (dst)[..], |x, v| {
-                                        let mut acc = 0.0f32;
-                                        for k in 0..s {
-                                            let sx = reflect(x as isize + k as isize - half as isize, w);
-                                            acc += row[sx];
-                                        }
-                                        *v = acc;
-                                    });
-                                }
-                                for yy in 0..rows {
-                                    for x in 0..w {
-                                        let mut acc = 0.0f32;
-                                        for k in 0..s {
-                                            acc += hsum[(yy + k) * w + x];
-                                        }
-                                        let dist2 = (acc / area - var2).max(0.0);
-                                        let wgt = (-dist2 / h2).exp();
-                                        let qy = (y0 + yy) as isize + m as isize + dy;
-                                        let qx = x as isize + m as isize + dx;
-                                        num[yy * w + x] += wgt * padded[qy as usize * pw + qx as usize];
-                                        den[yy * w + x] += wgt;
-                                    }
-                                }
+    }
+    let mut weights = vec![0f64; nr * nc];
+    let mut integral = vec![0f64; nr * nc];
+    let mut result = vec![0f64; nr * nc];
+    let h2s2 = h_val * h_val * s as f64 * s as f64;
+    let var2 = sigma * sigma * 2.0;
+    let off = offset as i64;
+    let (nri, nci) = (nr as i64, nc as i64);
+    let at = |r: i64, c: i64| (r * nci + c) as usize;
+    for t_row in -d..=d {
+        let row_start = off.max(off - t_row);
+        let row_end = (nri - off).min(nri - off - t_row);
+        for t_col in 0..=d {
+            let alpha = if t_col == 0 { 0.5 } else { 1.0 };
+            // `_integral_image_2d`
+            for row in 1i64.max(-t_row)..nri.min(nri - t_row) {
+                for col in 1..nci - t_col {
+                    let t = padded[at(row, col)] - padded[at(row + t_row, col + t_col)];
+                    let mut distance = 0.0 + t * t;
+                    distance -= var2;
+                    integral[at(row, col)] =
+                        distance + integral[at(row - 1, col)] + integral[at(row, col - 1)] - integral[at(row - 1, col - 1)];
+                }
+            }
+            for row in row_start..row_end {
+                let row_shift = row + t_row;
+                for col in off..nci - off - t_col {
+                    let raw = integral[at(row + off, col + off)] + integral[at(row - off, col - off)]
+                        - integral[at(row - off, col + off)]
+                        - integral[at(row + off, col - off)];
+                    let distance = (if 0.0 > raw { 0.0 } else { raw }) / h2s2;
+                    if distance > 5.0 {
+                        continue;
+                    }
+                    let col_shift = col + t_col;
+                    let weight = alpha * fast_exp(-distance);
+                    weights[at(row, col)] += weight;
+                    weights[at(row_shift, col_shift)] += weight;
+                    result[at(row, col)] += weight * padded[at(row_shift, col_shift)];
+                    result[at(row_shift, col_shift)] += weight * padded[at(row, col)];
+                }
+            }
+        }
+    }
+    let mut out = vec![0f32; w * h];
+    for r in 0..h {
+        for c in 0..w {
+            let i = (r + pad) * nc + c + pad;
+            out[r * w + c] = (result[i] / weights[i]) as f32;
+        }
+    }
+    out
+}
+
+/// `np.median` of float32 samples: the middle one, or the two middle ones added and halved in
+/// single precision.
+fn median32(v: &mut [f32]) -> f32 {
+    let n = v.len();
+    if n == 0 {
+        return f32::NAN;
+    }
+    v.sort_by(f32::total_cmp);
+    if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
+}
+
+/// `skimage.restoration.denoise_wavelet(plane, sigma, wavelet, mode, method='BayesShrink')` of a
+/// float32 plane, through PyWavelets (`wavedecn` / `waverecn`, symmetric mode): the levels are
+/// `dwtn_max_level - 3` (at least one), the noise is the median of the finest diagonal band over
+/// `norm.ppf(0.75)` unless given, and every band gets its own BayesShrink threshold
+/// `var / sqrt(max(mean(d^2) - var, eps))`, all in float32 as NumPy evaluates them.
+fn wavelet_denoise(image: &[f32], w: usize, h: usize, sigma: Option<f64>, family: &str, hard: bool) -> Vec<f32> {
+    use astrot_cv::pywt;
+    let (Some(wv), Some(wv64)) = (pywt::wavelet::<f32>(family), pywt::wavelet::<f64>(family)) else {
+        return image[..w * h].to_vec();
+    };
+    let flen = wv.dec_lo.len();
+    let levels = pywt::dwt_max_level(h, flen).min(pywt::dwt_max_level(w, flen)).saturating_sub(3).max(1);
+    let plane = pywt::Plane { w, h, data: image[..w * h].to_vec() };
+    let (approx, mut details) = pywt::wavedec2(&plane, &wv, levels);
+    let mean_sq = |band: &[f32]| -> f32 {
+        let sq: Vec<f32> = band.iter().map(|v| v * v).collect();
+        (0.0 + astrot_cv::fops::pairwise_sum(&sq)) / sq.len() as f32
+    };
+    match sigma {
+        // A Python float: `var` meets the float32 bands rounded once, the thresholds and the
+        // bands stay float32.
+        Some(s) => {
+            let var = (s * s) as f32;
+            for d in details.iter_mut() {
+                for band in [&mut d.ad, &mut d.da, &mut d.dd] {
+                    let diff = mean_sq(&band.data) - var;
+                    // Python's `max(diff, eps)` keeps the first unless the second is larger.
+                    let m = if f32::EPSILON > diff { f32::EPSILON } else { diff };
+                    let t = var / m.sqrt();
+                    for v in band.data.iter_mut() {
+                        *v = if hard {
+                            if v.abs() < t { 0.0 } else { *v }
+                        } else {
+                            // `pywt.threshold(soft)`: `data * clip(1 - value / |data|, 0)`.
+                            let k = 1.0 - t / v.abs();
+                            *v * if k < 0.0 { 0.0 } else { k }
+                        };
+                    }
+                }
+            }
+            pywt::waverec2(&approx, &details, &wv).crop(w, h).data
+        }
+        // Estimated: `median / norm.ppf(0.75)` divides by a NumPy float64, so the noise, the
+        // thresholds and a soft thresholding are double; the soft bands come back float64 and
+        // PyWavelets rebuilds the whole frame in double. A hard thresholding keeps float32.
+        None => {
+            let finest = details.last().map(|d| &d.dd.data[..]).unwrap_or(&[]);
+            let mut mags: Vec<f32> = finest.iter().filter(|v| **v != 0.0).map(|v| v.abs()).collect();
+            let sig = f64::from(median32(&mut mags)) / 0.674_489_750_196_081_7;
+            let var = sig * sig;
+            let threshold = |band: &[f32]| -> f64 {
+                let diff = f64::from(mean_sq(band)) - var;
+                let root = if f64::from(f32::EPSILON) > diff { f64::from(f32::EPSILON.sqrt()) } else { diff.sqrt() };
+                var / root
+            };
+            if hard {
+                for d in details.iter_mut() {
+                    for band in [&mut d.ad, &mut d.da, &mut d.dd] {
+                        let t = threshold(&band.data);
+                        for v in band.data.iter_mut() {
+                            if f64::from(v.abs()) < t {
+                                *v = 0.0;
                             }
                         }
-                        let res: Vec<f32> = num.iter().zip(&den).map(|(n, d)| n / d.max(1e-12)).collect();
-                        done.push((y0, res));
                     }
-                    done
-                })
-            })
-            .collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).flatten().collect()
-    });
-    for (y0, res) in results {
-        out[y0 * w..y0 * w + res.len()].copy_from_slice(&res);
-    }
-    out
-}
-
-/// The scaling and wavelet filters of the Daubechies families this tool offers.
-fn db_filters(name: &str) -> (Vec<f64>, Vec<f64>) {
-    let lo: Vec<f64> = match name {
-        "db1" => vec![std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2],
-        _ => vec![0.482_962_913_144_690_25, 0.836_516_303_737_469, 0.224_143_868_041_857_35, -0.129_409_522_550_921_45],
-    };
-    let l = lo.len();
-    let hi: Vec<f64> = crate::parx::collect_range(l, |j| if j % 2 == 0 { lo[l - 1 - j] } else { -lo[l - 1 - j] });
-    (lo, hi)
-}
-
-/// One level of the periodised orthogonal transform along one axis of a plane of `w` x `h`
-/// samples: the low half then the high half.
-fn analyse_axis(data: &mut [f64], w: usize, h: usize, along_x: bool, lo: &[f64], hi: &[f64]) {
-    let (len, lines) = if along_x { (w, h) } else { (h, w) };
-    let half = len / 2;
-    let mut line = vec![0.0f64; len];
-    let mut res = vec![0.0f64; len];
-    for l in 0..lines {
-        crate::parx::each_mut_enum(&mut line[..len], |i, line_at| {
-            (*line_at) = if along_x { data[l * w + i] } else { data[i * w + l] };
-        });
-        for k in 0..half {
-            let (mut a, mut d) = (0.0, 0.0);
-            for j in 0..lo.len() {
-                let v = line[(2 * k + j) % len];
-                a += lo[j] * v;
-                d += hi[j] * v;
-            }
-            res[k] = a;
-            res[half + k] = d;
-        }
-        for i in 0..len {
-            if along_x {
-                data[l * w + i] = res[i];
-            } else {
-                data[i * w + l] = res[i];
-            }
-        }
-    }
-}
-
-/// The inverse of [`analyse_axis`].
-fn synthesise_axis(data: &mut [f64], w: usize, h: usize, along_x: bool, lo: &[f64], hi: &[f64]) {
-    let (len, lines) = if along_x { (w, h) } else { (h, w) };
-    let half = len / 2;
-    let mut line = vec![0.0f64; len];
-    let mut res = vec![0.0f64; len];
-    for l in 0..lines {
-        crate::parx::each_mut_enum(&mut line[..len], |i, line_at| {
-            (*line_at) = if along_x { data[l * w + i] } else { data[i * w + l] };
-        });
-        res.iter_mut().for_each(|v| *v = 0.0);
-        for k in 0..half {
-            for j in 0..lo.len() {
-                let at = (2 * k + j) % len;
-                res[at] += lo[j] * line[k] + hi[j] * line[half + k];
-            }
-        }
-        for i in 0..len {
-            if along_x {
-                data[l * w + i] = res[i];
-            } else {
-                data[i * w + l] = res[i];
-            }
-        }
-    }
-}
-
-/// Wavelet shrinkage with BayesShrink thresholds per detail band (`denoise_wavelet`): the
-/// decimated transform, the thresholds from the noise (given, or the median of the finest
-/// diagonal detail over 0.6745), then the inverse.
-fn wavelet_denoise(image: &[f32], w: usize, h: usize, sigma: Option<f64>, family: &str, hard: bool) -> Vec<f32> {
-    let (lo, hi) = db_filters(family);
-    let l = lo.len();
-    let max_level = ((w.min(h) as f64 / (l as f64 - 1.0)).log2().floor() as i64).max(1);
-    let levels = (max_level - 3).clamp(1, 6) as usize;
-    let unit = 1usize << levels;
-    let (pw, ph) = (w.div_ceil(unit) * unit, h.div_ceil(unit) * unit);
-    let mut data = vec![0.0f64; pw * ph];
-    crate::parx::chunks_mut_enum(&mut (data)[..], pw, |y, row_out| {
-        if y >= ph {
-            return;
-        }
-        let sy = reflect(y as isize, h);
-        for x in 0..pw {
-            row_out[x] = f64::from(image[sy * w + reflect(x as isize, w)]);
-        }
-    });
-    // Decompose: each level transforms the low-low corner left by the previous one.
-    for level in 0..levels {
-        let (cw, ch) = (pw >> level, ph >> level);
-        let mut corner = vec![0.0f64; cw * ch];
-        for y in 0..ch {
-            corner[y * cw..(y + 1) * cw].copy_from_slice(&data[y * pw..y * pw + cw]);
-        }
-        analyse_axis(&mut corner, cw, ch, true, &lo, &hi);
-        analyse_axis(&mut corner, cw, ch, false, &lo, &hi);
-        for y in 0..ch {
-            data[y * pw..y * pw + cw].copy_from_slice(&corner[y * cw..(y + 1) * cw]);
-        }
-    }
-    // The noise: median absolute value of the finest diagonal band.
-    let (fw, fh) = (pw / 2, ph / 2);
-    let sigma = sigma.unwrap_or_else(|| {
-        let mut band: Vec<f64> = Vec::with_capacity(fw * fh);
-        for y in fh..ph {
-            for x in fw..pw {
-                band.push(data[y * pw + x].abs());
-            }
-        }
-        let mid = band.len() / 2;
-        band.select_nth_unstable_by(mid, f64::total_cmp);
-        band[mid] / 0.6745
-    });
-    let var = sigma * sigma;
-    for level in 0..levels {
-        let (cw, ch) = (pw >> level, ph >> level);
-        let (bw, bh) = (cw / 2, ch / 2);
-        for (x0, y0) in [(bw, 0), (0, bh), (bw, bh)] {
-            let mut energy = 0.0f64;
-            for y in y0..y0 + bh {
-                for x in x0..x0 + bw {
-                    energy += data[y * pw + x].powi(2);
                 }
+                return pywt::waverec2(&approx, &details, &wv).crop(w, h).data;
             }
-            let dvar = energy / (bw * bh).max(1) as f64;
-            let t = var / (dvar - var).max(1e-12).sqrt();
-            for y in y0..y0 + bh {
-                for x in x0..x0 + bw {
-                    let v = data[y * pw + x];
-                    data[y * pw + x] = if hard { if v.abs() > t { v } else { 0.0 } } else { v.signum() * (v.abs() - t).max(0.0) };
-                }
-            }
+            let soft = |band: &pywt::Plane<f32>| -> pywt::Plane<f64> {
+                let t = threshold(&band.data);
+                let data = band
+                    .data
+                    .iter()
+                    .map(|v| {
+                        let k = 1.0 - t / f64::from(v.abs());
+                        f64::from(*v) * if k < 0.0 { 0.0 } else { k }
+                    })
+                    .collect();
+                pywt::Plane { w: band.w, h: band.h, data }
+            };
+            let details64: Vec<pywt::Details<f64>> =
+                details.iter().map(|d| pywt::Details { ad: soft(&d.ad), da: soft(&d.da), dd: soft(&d.dd) }).collect();
+            pywt::waverec2(&approx.to_f64(), &details64, &wv64).crop(w, h).data.iter().map(|v| *v as f32).collect()
         }
     }
-    for level in (0..levels).rev() {
-        let (cw, ch) = (pw >> level, ph >> level);
-        let mut corner = vec![0.0f64; cw * ch];
-        for y in 0..ch {
-            corner[y * cw..(y + 1) * cw].copy_from_slice(&data[y * pw..y * pw + cw]);
-        }
-        synthesise_axis(&mut corner, cw, ch, false, &lo, &hi);
-        synthesise_axis(&mut corner, cw, ch, true, &lo, &hi);
-        for y in 0..ch {
-            data[y * pw..y * pw + cw].copy_from_slice(&corner[y * cw..(y + 1) * cw]);
-        }
-    }
-    let mut out = vec![0.0f32; w * h];
-    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
-        if y >= h {
-            return;
-        }
-        for x in 0..w {
-            row_out[x] = data[y * pw + x] as f32;
-        }
-    });
-    out
 }
 
 // ------------------------------------------------------------------ the command
@@ -548,8 +462,13 @@ fn parse_classical_denoise(args: &[String]) -> Result<Value> {
                 }
             },
             "wavelet" => match v {
-                "db1" | "db2" => p.wav_wavelet = v.to_string(),
-                other => return Err(Error::param("wavelet", format!("unknown wavelet {other} (db1, db2)"))),
+                "db1" | "db2" | "db4" | "db8" | "sym4" | "sym8" | "coif1" | "bior1.3" => p.wav_wavelet = v.to_string(),
+                other => {
+                    return Err(Error::param(
+                        "wavelet",
+                        format!("unknown wavelet {other} (db1, db2, db4, db8, sym4, sym8, coif1, bior1.3)"),
+                    ));
+                }
             },
             "wmode" => match v {
                 "soft" | "hard" => p.wav_mode = v.to_string(),
@@ -576,9 +495,16 @@ fn parse_classical_denoise(args: &[String]) -> Result<Value> {
     ser(&p)
 }
 
-/// The selected method on one plane scaled to [0, 1].
+/// The selected method on one plane scaled to [0, 1], clipped as the per-channel path clips it.
 fn denoise_plane(p: &DenoiseParams, plane: &[f32], w: usize, h: usize) -> Vec<f32> {
-    let out = match p.method.as_str() {
+    denoise_plane_raw(p, plane, w, h).into_iter().map(|v| v.clamp(0.0, 1.0)).collect()
+}
+
+/// `_denoise_single_channel`: the methods that clip their own result (Gaussian, median,
+/// wavelet) clip it here, the others return it as the filter gives it.
+fn denoise_plane_raw(p: &DenoiseParams, plane: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let clip = |v: Vec<f32>| -> Vec<f32> { v.into_iter().map(|x| x.clamp(0.0, 1.0)).collect() };
+    match p.method.as_str() {
         "nlmeans" => {
             let odd = |n: i64| {
                 let n = n.max(1) as usize;
@@ -602,15 +528,14 @@ fn denoise_plane(p: &DenoiseParams, plane: &[f32], w: usize, h: usize) -> Vec<f3
             );
             out
         }
-        "gaussian" => astrot_color::wavescale::gauss_blur(plane, w, h, p.gau_sigma.max(0.05)),
+        "gaussian" => clip(astrot_cv::ndimage::gaussian_filter(plane, w, h, p.gau_sigma.max(0.05))),
         "median" => {
             let size = (p.med_size.max(1) as usize) | 1;
-            astrot_filters::median::median_filter_f32(plane, w, h, size, 1.0)
+            clip(astrot_cv::ndimage::median_filter(plane, w, h, size))
         }
-        "wavelet" => wavelet_denoise(plane, w, h, (p.wav_sigma > 1e-6).then_some(p.wav_sigma), &p.wav_wavelet, p.wav_mode == "hard"),
+        "wavelet" => clip(wavelet_denoise(plane, w, h, (p.wav_sigma > 1e-6).then_some(p.wav_sigma), &p.wav_wavelet, p.wav_mode == "hard")),
         _ => tv_chambolle(plane, w, h, p.tv_weight, p.tv_iter.max(1) as usize),
-    };
-    out.into_iter().map(|v| v.clamp(0.0, 1.0)).collect()
+    }
 }
 
 fn exec_classical_denoise(e: &mut Engine, v: &Value) -> Result<Outcome> {
@@ -623,16 +548,18 @@ fn exec_classical_denoise(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let n = w * h;
         let (r, g, b) = (img.plane(0).map(<[f32]>::to_vec), img.plane(1).map(<[f32]>::to_vec), img.plane(2).map(<[f32]>::to_vec));
         let (Some(r), Some(g), Some(b)) = (r, g, b) else { return Err(Error::param("classical_denoise", "a channel is missing")) };
-        let mut lab = vec![(0.0f32, 0.0f32, 0.0f32); n];
+        // `skimage.color.rgb2lab`, L / 100 denoised unclipped, `L * 100` clipped to [0, 100],
+        // `lab2rgb`.
+        let mut lab = vec![[0.0f32; 3]; n];
         let mut lum = vec![0.0f32; n];
         crate::parx::each_mut_enum2(&mut lab[..n], &mut lum[..n], |i, lab_at, lum_at| {
-            (*lab_at) = astrot_color::wavescale::rgb_to_lab(r[i], g[i], b[i]);
-            (*lum_at) = (lab_at.0 / 100.0).clamp(0.0, 1.0);
+            (*lab_at) = astrot_cv::skcolor::rgb2lab(r[i], g[i], b[i]);
+            (*lum_at) = lab_at[0] / 100.0;
         });
-        let den = denoise_plane(&p, &lum, w, h);
+        let den = denoise_plane_raw(&p, &lum, w, h);
         for i in 0..n {
-            let (l, a, bb) = (den[i] * 100.0, lab[i].1, lab[i].2);
-            let (rr, gg, b2) = astrot_color::wavescale::lab_to_rgb(l, a, bb);
+            let (l, a, bb) = ((den[i] * 100.0).clamp(0.0, 100.0), lab[i][1], lab[i][2]);
+            let [rr, gg, b2] = astrot_cv::skcolor::lab2rgb(l, a, bb);
             if let Some(pl) = img.plane_mut(0) {
                 pl[i] = rr;
             }
@@ -659,7 +586,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "classical_denoise",
         aliases: &["tv_denoise"],
-        usage: "classical_denoise [-method=tv|nlmeans|bilateral|gaussian|median|wavelet] [-allchannels] [-weight=] [-iters=] [-h=] [-patch=] [-dist=] [-d=] [-sigmacolor=] [-sigmaspace=] [-sigma=] [-size=] [-wavelet=db1|db2] [-wmode=soft|hard]",
+        usage: "classical_denoise [-method=tv|nlmeans|bilateral|gaussian|median|wavelet] [-allchannels] [-weight=] [-iters=] [-h=] [-patch=] [-dist=] [-d=] [-sigmacolor=] [-sigmaspace=] [-sigma=] [-size=] [-wavelet=db1|db2|db4|db8|sym4|sym8|coif1|bior1.3] [-wmode=soft|hard]",
         summary: "convo/deconvo: TV Chambolle, non-local means, bilateral, Gaussian, median or wavelet denoising, on L* or per channel",
         origins: &[Origin::Toolkit],
         needs_image: true,

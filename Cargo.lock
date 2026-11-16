@@ -229,6 +229,7 @@ name = "astrot-color"
 version = "1.0.0"
 dependencies = [
  "astrot-core",
+ "astrot-cv",
  "astrot-demosaic",
  "astrot-filters",
  "astrot-par",
@@ -369,6 +370,7 @@ dependencies = [
  "astrot-cv",
  "astrot-gsl",
  "astrot-par",
+ "astrot-stats",
  "libm",
  "rayon",
  "serde",

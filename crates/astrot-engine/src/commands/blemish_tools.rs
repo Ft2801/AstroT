@@ -104,8 +104,8 @@ fn parse_banding(args: &[String]) -> Result<Value> {
     if words::flag(args, "noprotect") {
         p.protect = false;
     }
-    if !(0.0..=1.0).contains(&p.amount) {
-        return Err(Error::param("banding_reduction", "-amount runs from 0 to 1"));
+    if !(0.0..=4.0).contains(&p.amount) {
+        return Err(Error::param("banding_reduction", "-amount runs from 0 to 4"));
     }
     if p.sigma < 0.0 || !p.sigma.is_finite() {
         return Err(Error::param("banding_reduction", "-sigma must not be negative"));
@@ -488,7 +488,7 @@ mod tests {
     #[test]
     fn the_ranges_of_the_line_are_checked() {
         let mut e = engine("ranges", 16, 16, 1, 0.5);
-        assert!(e.exec_line("banding_reduction -amount=2").is_err());
+        assert!(e.exec_line("banding_reduction -amount=5").is_err());
         assert!(e.exec_line("banding_reduction -axis=diagonal").is_err());
         assert!(e.exec_line("linear_defect -p0=1,1").is_err());
         assert!(e.exec_line("linear_defect -p0=1,1 -p1=2,2 -thickness=0").is_err());

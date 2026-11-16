@@ -28,9 +28,11 @@ pub mod alchemy;
 pub mod curves;
 pub mod hypermetric;
 pub mod nox;
+pub(crate) mod np;
 pub mod revela;
 pub mod silentium;
 pub mod starcomposer;
+pub(crate) mod swt;
 pub mod vectra;
 
 use crate::registry::CommandSpec;
@@ -72,81 +74,44 @@ mod tests {
         Image::from_planar(w, h, 3, data).unwrap()
     }
 
+    /// Every VeraLux tool runs with the values of its window on an RGB frame and a mono one and
+    /// leaves finite samples in [0, 1]. Their bits are checked against the scripts by the parity
+    /// bench (`local/veralux/compare.py`).
     #[test]
-    fn test_veralux_alchemy_execution() {
-        let mut e = Engine::new();
-        e.image = Some(make_test_rgb(32, 32));
-        let res = e.exec_json(
-            "veralux_alchemy",
-            &json!({
-                "sensor_profile": "Sony IMX571 (ASI2600/QHY268)",
-                "quantum_unmix": true,
-                "bg_align": true,
-                "auto_fit": true,
-                "boost": 1.2,
-                "mix_r": 0.0,
-                "mix_g": 1.0,
-                "mix_b": 1.0
-            }),
-        );
-        assert!(res.is_ok(), "veralux_alchemy failed: {:?}", res.err());
-        let img = e.image().unwrap();
-        assert_eq!(img.channels(), 3);
-        for v in img.data() {
-            assert!(v.is_finite());
-            assert!(*v >= 0.0 && *v <= 1.0);
-        }
-    }
-
-    #[test]
-    fn test_veralux_curves_execution() {
-        let mut e = Engine::new();
-        e.image = Some(make_test_rgb(32, 32));
-        let res = e.exec_json(
-            "veralux_curves",
-            &json!({
-                "channel": "RGB/K",
-                "curve_points": "0.0:0.0;0.5:0.6;1.0:1.0",
-                "lum_range_enabled": false,
-                "lum_min": 0.0,
-                "lum_max": 1.0,
-                "feather_sigma": 0.25,
-                "contrast": 0.0,
-                "brightness": 0.0
-            }),
-        );
-        assert!(res.is_ok(), "veralux_curves failed: {:?}", res.err());
-        let img = e.image().unwrap();
-        for v in img.data() {
-            assert!(v.is_finite());
-            assert!(*v >= 0.0 && *v <= 1.0);
-        }
-    }
-
-    #[test]
-    fn test_veralux_hms_execution() {
-        let mut e = Engine::new();
-        e.image = Some(make_test_rgb(32, 32));
-        let res = e.exec_json(
-            "veralux_hms",
-            &json!({
-                "log_d": 2.5,
-                "protect_b": 1.0,
-                "convergence_power": 1.0,
-                "working_space": "Rec.709",
-                "mode": "ready_to_use",
-                "target_bg": 0.20,
-                "color_grip": 1.0,
-                "shadow_convergence": 0.0,
-                "linear_expansion": 0.0,
-                "adaptive_anchor": true
-            }),
-        );
-        assert!(res.is_ok(), "veralux_hms failed: {:?}", res.err());
-        let img = e.image().unwrap();
-        for v in img.data() {
-            assert!(v.is_finite());
-            assert!(*v >= 0.0 && *v <= 1.0);
+    fn every_veralux_tool_runs_on_rgb_and_mono() {
+        let cases = [
+            (
+                "veralux_alchemy",
+                json!({"quantum_unmix": true, "sensor_profile": "Sony IMX571", "boost": 120, "mix_r": 0, "mix_g": 100, "mix_b": 100}),
+            ),
+            (
+                "veralux_curves",
+                json!({"rgbk": "0:0;0.5:0.6;1:1", "l": "0:0;0.4:0.5;1:1", "range_l": "0.1,0.9,0.25", "s": "0:0;0.3:0.4;1:1"}),
+            ),
+            ("veralux_hms", json!({"log_d": 2.5, "protect_b": 6.0, "unified": 30, "auto_log_d": true})),
+            (
+                "veralux_hms",
+                json!({"mode": "scientific", "color_grip": 0.6, "shadow_convergence": 0.4, "linear_expansion": 0.5, "adaptive_anchor": true}),
+            ),
+            ("veralux_revela", json!({"texture": 30, "structure": 20, "shadow_auth": 33})),
+            (
+                "veralux_starcomposer",
+                json!({"log_d": 3.0, "b_hardness": 60.0, "color_grip": 50, "shadow_convergence": 0.5, "lsr": 20, "reduction": 30, "healing": 2}),
+            ),
+            ("veralux_vectra", json!({"shadow_auth": 20, "hue_red": 5, "sat_red": 20, "hue_cyan": -10, "sat_cyan": 30})),
+        ];
+        for (cmd, params) in cases {
+            for channels in [3usize, 1] {
+                let mut e = Engine::new();
+                let img = make_test_rgb(32, 32);
+                e.image = Some(if channels == 3 { img } else { Image::from_planar(32, 32, 1, img.data()[..32 * 32].to_vec()).unwrap() });
+                let res = e.exec_json(cmd, &params);
+                assert!(res.is_ok(), "{cmd} ({channels} ch) failed: {:?}", res.err());
+                // StarComposer leaves the rounding of its YCrCb round trip unclipped, as the script.
+                for v in e.image().unwrap().data() {
+                    assert!(v.is_finite() && (-1e-6..=1.0 + 1e-6).contains(v), "{cmd} ({channels} ch) gave {v}");
+                }
+            }
         }
     }
 
@@ -158,40 +123,13 @@ mod tests {
             "veralux_nox",
             &json!({
                 "stiffness": 2.0,
-                "aggression": 40.0,
-                "fwhm": 3.0,
-                "mode": "subtraction",
-                "automask": true,
-                "preserve_background": true
+                "aggression": 40,
+                "automask": false
             }),
         );
         assert!(res.is_ok(), "veralux_nox failed: {:?}", res.err());
-        let img = e.image().unwrap();
-        for v in img.data() {
-            assert!(v.is_finite());
-            assert!(*v >= 0.0 && *v <= 1.0);
-        }
-    }
-
-    #[test]
-    fn test_veralux_revela_execution() {
-        let mut e = Engine::new();
-        e.image = Some(make_test_rgb(32, 32));
-        let res = e.exec_json(
-            "veralux_revela",
-            &json!({
-                "texture_amt": 0.3,
-                "structure_amt": 0.2,
-                "shadow_auth": 50.0,
-                "protect_stars": true,
-                "return_mask": false
-            }),
-        );
-        assert!(res.is_ok(), "veralux_revela failed: {:?}", res.err());
-        let img = e.image().unwrap();
-        for v in img.data() {
-            assert!(v.is_finite());
-            assert!(*v >= 0.0 && *v <= 1.0);
+        for v in e.image().unwrap().data() {
+            assert!(v.is_finite() && (-1e-6..=1.0 + 1e-6).contains(v), "{v}");
         }
     }
 
@@ -202,75 +140,18 @@ mod tests {
         let res = e.exec_json(
             "veralux_silentium",
             &json!({
-                "intensity": 40.0,
-                "detail_guard": 50.0,
+                "intensity": 40,
+                "detail_guard": 50,
                 "adaptive_noise": true,
                 "enable_chroma": true,
-                "chroma_strength": 50.0,
-                "deep_smooth": 10.0
+                "chroma_strength": 50,
+                "deep_smooth": 10,
+                "use_stars": false
             }),
         );
         assert!(res.is_ok(), "veralux_silentium failed: {:?}", res.err());
-        let img = e.image().unwrap();
-        for v in img.data() {
-            assert!(v.is_finite());
-            assert!(*v >= 0.0 && *v <= 1.0);
-        }
-    }
-
-    #[test]
-    fn test_veralux_starcomposer_execution() {
-        let mut e = Engine::new();
-        e.image = Some(make_test_rgb(32, 32));
-        let res = e.exec_json(
-            "veralux_starcomposer",
-            &json!({
-                "log_d": 2.5,
-                "b_hardness": 0.5,
-                "color_grip": 0.8,
-                "shadow_convergence": 0.3,
-                "star_reduction": 0.2,
-                "optical_healing": 1.0,
-                "large_structure_rejection": 0.1,
-                "adaptive_anchor": true
-            }),
-        );
-        assert!(res.is_ok(), "veralux_starcomposer failed: {:?}", res.err());
-        let img = e.image().unwrap();
-        for v in img.data() {
-            assert!(v.is_finite());
-            assert!(*v >= 0.0 && *v <= 1.0);
-        }
-    }
-
-    #[test]
-    fn test_veralux_vectra_execution() {
-        let mut e = Engine::new();
-        e.image = Some(make_test_rgb(32, 32));
-        let res = e.exec_json(
-            "veralux_vectra",
-            &json!({
-                "shadow_auth": 50.0,
-                "protect_stars": true,
-                "hue_red": 5.0,
-                "sat_red": 0.2,
-                "hue_yellow": 0.0,
-                "sat_yellow": 0.0,
-                "hue_green": 0.0,
-                "sat_green": 0.0,
-                "hue_cyan": -10.0,
-                "sat_cyan": 0.3,
-                "hue_blue": 0.0,
-                "sat_blue": 0.0,
-                "hue_magenta": 0.0,
-                "sat_magenta": 0.0
-            }),
-        );
-        assert!(res.is_ok(), "veralux_vectra failed: {:?}", res.err());
-        let img = e.image().unwrap();
-        for v in img.data() {
-            assert!(v.is_finite());
-            assert!(*v >= 0.0 && *v <= 1.0);
+        for v in e.image().unwrap().data() {
+            assert!(v.is_finite() && (-1e-6..=1.0 + 1e-6).contains(v), "{v}");
         }
     }
 }

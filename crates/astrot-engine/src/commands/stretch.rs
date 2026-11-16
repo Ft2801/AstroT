@@ -744,8 +744,9 @@ fn exec_autoghs(e: &mut Engine, p: &Value) -> Result<Outcome> {
             };
             if ushort {
                 astrot_stretch::ght::apply_u16_unchecked(img, &g)?;
-            } else {
-                astrot_stretch::ght::apply_unchecked(img, &g)?;
+            } else if let Some(plane) = img.plane_mut(c) {
+                // `apply_ght_to_fits_channel`: this plane alone, the others untouched.
+                astrot_stretch::ght::apply_plane_unchecked(plane, &g);
             }
         }
     }

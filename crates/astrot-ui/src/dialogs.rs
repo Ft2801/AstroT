@@ -841,6 +841,7 @@ impl AstroTApp {
         // button row, the space left under the last row is taken off and rows the scroll area
         // hides grow it, in the first frames only, so a window the user resizes keeps its size.
         let hidden = (scroll.content_size.y - scroll.inner_rect.height()).max(0.0);
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tool.hidden", id)), hidden));
         let fit_key = egui::Id::unique(("tool.autofit", id));
         let frames: u32 = ui.data(|d| d.get_temp(fit_key)).unwrap_or(0);
         if frames < 6 && !matches!(command.as_str(), "create_mask" | "apply_mask" | "clahe") {
@@ -849,8 +850,12 @@ impl AstroTApp {
             if excess.abs() > 2.0 {
                 let mdi_h = self.state.mdi_size[1];
                 if let Some(w) = self.state.window_mut(id) {
-                    let top = w.rect[1];
-                    w.rect[3] = (w.rect[3] - excess).clamp(120.0, (mdi_h - top - 10.0).max(120.0));
+                    // The window takes the height its rows ask for, up to the workspace: when it
+                    // would pass the bottom edge it moves up instead of hiding rows.
+                    w.rect[3] = (w.rect[3] - excess).clamp(120.0, (mdi_h - 10.0).max(120.0));
+                    if w.rect[1] + w.rect[3] > mdi_h - 10.0 {
+                        w.rect[1] = (mdi_h - 10.0 - w.rect[3]).max(0.0).floor();
+                    }
                 }
                 ui.ctx().request_repaint();
             }
@@ -1195,19 +1200,22 @@ impl AstroTApp {
             // The title bar and the margins: what the window has around its content.
             let chrome = self.state.window(id).map_or(48.0, |w| (w.rect[3] - ui.max_rect().height()).max(0.0));
             let limit = (self.state.mdi_size[1] - chrome - above - below).max(80.0);
-            egui::ScrollArea::vertical().id_salt(("tstar.extras", id)).max_height(limit).auto_shrink([false, true]).show(ui, |ui| {
-                crate::qt::group(ui, "", |ui| {
-                    for p in rest {
-                        let enabled = param_enabled(&command, p.key, &values);
-                        changed |= ui
-                            .add_enabled_ui(enabled, |ui| match p.kind {
-                                ParamKind::Path { .. } => self.path_row_ui(ui, id, &command, p, &mut values),
-                                _ => param_row(&command, ui, p, &mut values, &docs, &[]),
-                            })
-                            .inner;
-                    }
+            let extras_out =
+                egui::ScrollArea::vertical().id_salt(("tstar.extras", id)).max_height(limit).auto_shrink([false, true]).show(ui, |ui| {
+                    crate::qt::group(ui, "", |ui| {
+                        for p in rest {
+                            let enabled = param_enabled(&command, p.key, &values);
+                            changed |= ui
+                                .add_enabled_ui(enabled, |ui| match p.kind {
+                                    ParamKind::Path { .. } => self.path_row_ui(ui, id, &command, p, &mut values),
+                                    _ => param_row(&command, ui, p, &mut values, &docs, &[]),
+                                })
+                                .inner;
+                        }
+                    });
                 });
-            });
+            let hidden = (extras_out.content_size.y - extras_out.inner_rect.height()).max(0.0);
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tool.hidden", id)), hidden));
         }
         let extras_h = ui.cursor().min.y - extras_top;
         ui.data_mut(|d| d.insert_temp(reserve_id, extras_h.max(0.0)));
@@ -1218,13 +1226,26 @@ impl AstroTApp {
         // user resizes keeps the size chosen.
         let fit_key = egui::Id::unique(("tstar.autofit", id));
         let frames: u32 = ui.data(|d| d.get_temp(fit_key)).unwrap_or(0);
-        if frames < 6 {
+        // The rows a scroll area hides ask for room too, for a few more frames if need be.
+        let hidden: f32 = ui.data(|d| d.get_temp(egui::Id::unique(("tool.hidden", id)))).unwrap_or(0.0);
+        if frames < 6 || (frames < 16 && hidden > 0.5) {
             ui.data_mut(|d| d.insert_temp(fit_key, frames + 1));
-            if room.abs() > 2.0 && !crate::tstar_dialogs::previews_inside(&command) && !crate::tstar_dialogs::keeps_size(&command) {
+            // The windows of a fixed size (a preview fills them) only grow, for rows they hide.
+            let fixed = crate::tstar_dialogs::previews_inside(&command) || crate::tstar_dialogs::keeps_size(&command);
+            let room = match (fixed, hidden > 0.5) {
+                (_, true) => room.min(0.0).min(-hidden),
+                (true, false) => 0.0,
+                (false, false) => room,
+            };
+            if room.abs() > 2.0 || hidden > 0.5 {
                 let mdi_h = self.state.mdi_size[1];
                 if let Some(w) = self.state.window_mut(id) {
-                    let top = w.rect[1];
-                    w.rect[3] = (w.rect[3] - room).clamp(100.0, (mdi_h - top - 10.0).max(100.0));
+                    // Up to the height of the workspace: a window that would pass the bottom
+                    // edge moves up instead of hiding rows.
+                    w.rect[3] = (w.rect[3] - room).clamp(100.0, (mdi_h - 10.0).max(100.0));
+                    if w.rect[1] + w.rect[3] > mdi_h - 10.0 {
+                        w.rect[1] = (mdi_h - 10.0 - w.rect[3]).max(0.0).floor();
+                    }
                 }
                 ui.ctx().request_repaint();
             }
