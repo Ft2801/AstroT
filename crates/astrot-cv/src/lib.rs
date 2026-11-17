@@ -39,10 +39,10 @@
 
 pub mod clahe;
 pub mod da3d;
+pub mod distance;
 pub mod fops;
 pub mod guided;
 pub mod hough;
-pub mod distance;
 pub mod hsv;
 pub mod lab;
 pub mod levmarq;

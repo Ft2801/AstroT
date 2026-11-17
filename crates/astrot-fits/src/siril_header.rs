@@ -147,8 +147,30 @@ fn known_unsaved(key: &str) -> bool {
 fn is_wcs_table(key: &str) -> bool {
     matches!(
         key,
-        "CTYPE1" | "CTYPE2" | "CUNIT1" | "CUNIT2" | "EQUINOX" | "CRPIX1" | "CRPIX2" | "CRVAL1" | "CRVAL2" | "LONPOLE" | "CDELT1" | "CDELT2"
-            | "PC1_1" | "PC1_2" | "PC2_1" | "PC2_2" | "CD1_1" | "CD1_2" | "CD2_1" | "CD2_2" | "A_ORDER" | "B_ORDER" | "AP_ORDER" | "BP_ORDER"
+        "CTYPE1"
+            | "CTYPE2"
+            | "CUNIT1"
+            | "CUNIT2"
+            | "EQUINOX"
+            | "CRPIX1"
+            | "CRPIX2"
+            | "CRVAL1"
+            | "CRVAL2"
+            | "LONPOLE"
+            | "CDELT1"
+            | "CDELT2"
+            | "PC1_1"
+            | "PC1_2"
+            | "PC2_1"
+            | "PC2_2"
+            | "CD1_1"
+            | "CD1_2"
+            | "CD2_1"
+            | "CD2_2"
+            | "A_ORDER"
+            | "B_ORDER"
+            | "AP_ORDER"
+            | "BP_ORDER"
     ) || sip_term(key)
 }
 
@@ -168,8 +190,22 @@ fn protected(key: &str) -> bool {
     }
     let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
     let numbered = |p: &str| key.strip_prefix(p).is_some_and(digits);
-    matches!(key, "SIMPLE" | "BITPIX" | "NAXIS" | "EXTEND" | "BLOCKED" | "GROUPS" | "PCOUNT" | "GCOUNT" | "END" | "XTENSION" | "BSCALE" | "BZERO" | "WCSAXES")
-        || numbered("NAXIS")
+    matches!(
+        key,
+        "SIMPLE"
+            | "BITPIX"
+            | "NAXIS"
+            | "EXTEND"
+            | "BLOCKED"
+            | "GROUPS"
+            | "PCOUNT"
+            | "GCOUNT"
+            | "END"
+            | "XTENSION"
+            | "BSCALE"
+            | "BZERO"
+            | "WCSAXES"
+    ) || numbered("NAXIS")
         || key.starts_with('Z')
         || ["CTYPE", "CUNIT", "CRVAL", "CRPIX", "CROTA", "CDELT"].iter().any(|p| numbered(p))
         || key.starts_with("LONPOLE")
@@ -269,7 +305,8 @@ fn fits_date(s: &str) -> Option<String> {
     let mut t = time.splitn(3, sep);
     let (h, mi) = (leading_int(t.next()?)?, leading_int(t.next()?)?);
     let sec = leading_f64(t.next()?)?;
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&da) || !(0..24).contains(&h) || !(0..60).contains(&mi) || !(0.0..60.0).contains(&sec) {
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&da) || !(0..24).contains(&h) || !(0..60).contains(&mi) || !(0.0..60.0).contains(&sec)
+    {
         return None;
     }
     // `g_date_time_new`: microseconds truncated, corrected when the value one second up rounds
@@ -341,13 +378,10 @@ pub(crate) fn primary_cards(meta: &Metadata, format: SampleFormat, program: &str
             }
             continue;
         }
-        let hit = SLOTS.iter().enumerate().find_map(|(i, s)| {
-            if s.key == k {
-                Some((i, Same))
-            } else {
-                s.aliases.iter().find(|(a, _)| *a == k).map(|(_, f)| (i, *f))
-            }
-        });
+        let hit = SLOTS
+            .iter()
+            .enumerate()
+            .find_map(|(i, s)| if s.key == k { Some((i, Same)) } else { s.aliases.iter().find(|(a, _)| *a == k).map(|(_, f)| (i, *f)) });
         let Some((i, feed)) = hit else {
             if k == "PLTSOLVD" {
                 pltsolvd = Some(c);
@@ -360,7 +394,9 @@ pub(crate) fn primary_cards(meta: &Metadata, format: SampleFormat, program: &str
         };
         let s = &SLOTS[i];
         let v = match (s.ty, feed) {
-            (Ty::Str, _) => Some(Val::Text(c.value.as_str().map_or_else(|| value_text(&c.value).unwrap_or_default(), |t| t.trim().to_string()))),
+            (Ty::Str, _) => {
+                Some(Val::Text(c.value.as_str().map_or_else(|| value_text(&c.value).unwrap_or_default(), |t| t.trim().to_string())))
+            }
             (Ty::Date, _) => None,
             (_, Metres) => number(&c.value).map(|m| Val::Num(m * 1000.0)),
             (_, Sexagesimal) => c.value.as_str().and_then(sexagesimal).or_else(|| number(&c.value)).map(Val::Num),
@@ -446,7 +482,8 @@ pub(crate) fn primary_cards(meta: &Metadata, format: SampleFormat, program: &str
     }
     // `save_history_keywords`: the HISTORY of the file, then the lines of this session.
     let read: std::collections::HashSet<&str> = history.iter().map(|c| c.comment.as_str()).collect();
-    let new: Vec<Card> = meta.history.iter().filter(|h| !read.contains(h.as_str())).map(|h| Card::new("HISTORY", CardValue::None, h.clone())).collect();
+    let new: Vec<Card> =
+        meta.history.iter().filter(|h| !read.contains(h.as_str())).map(|h| Card::new("HISTORY", CardValue::None, h.clone())).collect();
     out.extend(history.into_iter().cloned());
     out.extend(new);
     out.extend(unknown.into_iter().cloned());

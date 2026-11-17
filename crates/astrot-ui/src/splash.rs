@@ -308,7 +308,7 @@ impl Splash {
         p.text(
             at(margin, bar_y + 20.0),
             Align2::LEFT_CENTER,
-            &self.message,
+            crate::l10n::t(&self.message),
             FontId::proportional(12.0),
             faded(Color32::from_rgb(150, 150, 180), alpha),
         );

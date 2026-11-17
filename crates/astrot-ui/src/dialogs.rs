@@ -1312,11 +1312,17 @@ impl AstroTApp {
         if let Some(a) = clicked.action.filter(|a| a.starts_with("brush_")) {
             self.brush_action(id, target, a);
         }
+        if clicked.action == Some("refresh_align") {
+            changed |= self.refresh_align(ui, id, &mut values);
+        }
         if clicked.action == Some("align_run") {
             self.align_run(ui, id, &values);
         }
         if clicked.action == Some("continuum_run") {
             self.continuum_run(ui, id, &values);
+        }
+        if clicked.action == Some("refresh_continuum") {
+            changed |= self.refresh_continuum(ui, id, &mut values);
         }
         if clicked.action == Some("clear_continuum") {
             if let Some(m) = values.as_object_mut() {
@@ -2208,6 +2214,66 @@ impl AstroTApp {
             }
         }
         self.session.log(LogLevel::Success, format!("Batch Crop applied to {done} images."));
+    }
+
+    /// "Refresh List" of the Align Channels dialog (`AlignChannelsDialog::refreshList`): the combos
+    /// are rebuilt from the open views on every frame, so what the button does is drop the
+    /// selections of the views that have been closed and report the list it sees now.
+    fn refresh_align(&mut self, ui: &egui::Ui, id: u64, values: &mut Value) -> bool {
+        let status = egui::Id::unique(("tstar.slot.status", id));
+        let open: Vec<u64> = self.session.docs.iter().map(|d| d.id).collect();
+        let mut dropped = 0usize;
+        if let Some(map) = values.as_object_mut() {
+            for k in ["file", "t1", "t2", "t3"] {
+                let gone = map.get(k).and_then(Value::as_u64).is_some_and(|d| !open.contains(&d));
+                if gone {
+                    map.remove(k);
+                    dropped += 1;
+                }
+            }
+        }
+        let total = open.len();
+        let text = if dropped == 0 {
+            crate::l10n::t_dyn(&format!("{} view(s) available.", total)).into_owned()
+        } else {
+            crate::l10n::t_dyn(&format!("{} view(s) available, {} closed view(s) dropped.", total, dropped)).into_owned()
+        };
+        ui.data_mut(|d| d.insert_temp(status, text));
+        dropped > 0
+    }
+
+    /// "Refresh" of the Continuum Subtraction dialog: the same pruning of the sixteen file slots
+    /// (a view used as a narrowband or continuum source and then closed) plus the count of the
+    /// images the dialog holds now.
+    fn refresh_continuum(&mut self, ui: &egui::Ui, id: u64, values: &mut Value) -> bool {
+        let status = egui::Id::unique(("tstar.slot.status", id));
+        let open: Vec<u64> = self.session.docs.iter().map(|d| d.id).collect();
+        let slots = [
+            "ha", "ha_sl", "sii", "sii_sl", "oiii", "oiii_sl", "hao3", "hao3_sl", "s2o3", "s2o3_sl", "red", "red_sl", "green", "green_sl",
+            "osc", "osc_sl",
+        ];
+        let mut dropped = 0usize;
+        let mut loaded = 0usize;
+        if let Some(map) = values.as_object_mut() {
+            for k in slots {
+                match map.get(k) {
+                    Some(Value::Number(n)) if n.as_u64().is_some_and(|d| !open.contains(&d)) => {
+                        map.remove(k);
+                        dropped += 1;
+                    }
+                    Some(Value::Number(_)) => loaded += 1,
+                    Some(Value::String(p)) if !p.is_empty() => loaded += 1,
+                    _ => {}
+                }
+            }
+        }
+        let text = if dropped == 0 {
+            crate::l10n::t_dyn(&format!("{} image(s) loaded.", loaded)).into_owned()
+        } else {
+            crate::l10n::t_dyn(&format!("{} image(s) loaded, {} closed view(s) dropped.", loaded, dropped)).into_owned()
+        };
+        ui.data_mut(|d| d.insert_temp(status, text));
+        dropped > 0
     }
 
     fn align_run(&mut self, ui: &egui::Ui, id: u64, values: &Value) {

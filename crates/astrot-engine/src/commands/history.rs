@@ -66,7 +66,8 @@ pub(crate) fn lines(canon: &str, p: &Value, before: Option<(usize, usize)>) -> V
             f(p, "modulation")
         )),
         "ccm" => {
-            let m = |r: usize, c: usize| p.get("matrix").and_then(|m| m.get(r)).and_then(|r| r.get(c)).and_then(Value::as_f64).unwrap_or(0.0);
+            let m =
+                |r: usize, c: usize| p.get("matrix").and_then(|m| m.get(r)).and_then(|r| r.get(c)).and_then(Value::as_f64).unwrap_or(0.0);
             vec![
                 "Color correction matrix applied:".into(),
                 cut88(format!(
@@ -84,13 +85,9 @@ pub(crate) fn lines(canon: &str, p: &Value, before: Option<(usize, usize)>) -> V
                 cut88(format!("Power: {:.4}", f(p, "power"))),
             ]
         }
-        "crop" if p.get("w").is_some() => one(format!(
-            "Crop (x={}, y={}, w={}, h={})",
-            f(p, "x") as i64,
-            f(p, "y") as i64,
-            f(p, "w") as i64,
-            f(p, "h") as i64
-        )),
+        "crop" if p.get("w").is_some() => {
+            one(format!("Crop (x={}, y={}, w={}, h={})", f(p, "x") as i64, f(p, "y") as i64, f(p, "w") as i64, f(p, "h") as i64))
+        }
         "ght" | "invght" | "modasinh" | "invmodasinh" | "linstretch" => {
             let (sp, d, bb, lp, hp) = (f(p, "sp"), f(p, "d"), f(p, "b"), f(p, "lp"), f(p, "hp"));
             one(match s(p, "stretch") {
@@ -145,7 +142,9 @@ pub(crate) fn lines(canon: &str, p: &Value, before: Option<(usize, usize)>) -> V
             one(format!("SCNR green removal ({name}, {amount}{}preserving lightness)", if b(p, "preserve") { "" } else { "not " }))
         }
         "binxy" => one(format!("Binned x{} ({})", f(p, "factor") as i64, if b(p, "sum") { "sum" } else { "mean" })),
-        "ddp" => one(format!("DDP stretch, threshold: {:.2}, multiplier: {:.2}, sigma: {:.1}", f(p, "level"), f(p, "coeff"), f(p, "sigma"))),
+        "ddp" => {
+            one(format!("DDP stretch, threshold: {:.2}, multiplier: {:.2}, sigma: {:.1}", f(p, "level"), f(p, "coeff"), f(p, "sigma")))
+        }
         "saturation" if s(p, "mode") == "Pipeline" => {
             one(format!("Color saturation {}%, threshold {:.2}", (f(p, "amount") * 100.0).round() as i64, f(p, "bgfactor")))
         }

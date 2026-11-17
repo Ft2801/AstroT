@@ -329,15 +329,55 @@ pub(crate) fn tr(lang: Lang, origin: &str) -> &str {
         map
     });
     let found = if origin.bytes().any(|b| b.is_ascii_uppercase()) { index.get(&origin.to_ascii_lowercase()) } else { index.get(origin) };
-    match found {
-        Some(row) => match col {
+    if let Some(row) = found {
+        return match col {
             1 => row.1,
             2 => row.2,
             3 => row.3,
             _ => row.4,
-        },
-        None => origin,
+        };
     }
+
+    let spaced = matches!(lang, Lang::Fr) || (lang == Lang::System && system_lang() == Lang::Fr);
+    if let Some(stem) = origin.strip_suffix("...") {
+        let lower = stem.to_ascii_lowercase();
+        if let Some(row) = index.get(&lower) {
+            let translated = match col {
+                1 => row.1,
+                2 => row.2,
+                3 => row.3,
+                _ => row.4,
+            };
+            return remember(format!("{translated}...")).unwrap_or(origin);
+        }
+    } else if let Some(stem) = origin.strip_suffix(':') {
+        let lower = stem.to_ascii_lowercase();
+        if let Some(row) = index.get(&lower) {
+            let tail = if spaced { " :" } else { ":" };
+            let translated = match col {
+                1 => row.1,
+                2 => row.2,
+                3 => row.3,
+                _ => row.4,
+            };
+            return remember(format!("{translated}{tail}")).unwrap_or(origin);
+        }
+    } else {
+        let mut with_colon = origin.to_ascii_lowercase();
+        with_colon.push(':');
+        if let Some(row) = index.get(&with_colon) {
+            let translated = match col {
+                1 => row.1,
+                2 => row.2,
+                3 => row.3,
+                _ => row.4,
+            };
+            let bare = translated.trim_end_matches(':').trim_end();
+            return remember(bare.to_string()).unwrap_or(origin);
+        }
+    }
+
+    origin
 }
 
 /// Every row of every table (english, italian, spanish, french, german).
@@ -394,6 +434,14 @@ mod tests {
         for w in TABLE.windows(2) {
             assert!(w[0].0.to_ascii_lowercase() < w[1].0.to_ascii_lowercase(), "{} then {}", w[0].0, w[1].0);
         }
+    }
+
+    #[test]
+    fn menu_entries_with_dots_translate() {
+        assert_eq!(tr(Lang::It, "Flythrough..."), "Sorvolo...");
+        assert_eq!(tr(Lang::It, "Crop to Equatorial Rectangle..."), "Ritaglia a un rettangolo equatoriale...");
+        assert_eq!(tr(Lang::It, "Check for Updates..."), "Verifica aggiornamenti...");
+        assert_eq!(tr(Lang::It, "Resize Canvas..."), "Ridimensiona tela...");
     }
 
     #[test]

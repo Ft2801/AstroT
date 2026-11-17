@@ -68,13 +68,13 @@ pub(crate) fn run(mode: BrowserMode, title: &str, dir: &str, name: &str) -> Vec<
         BrowserMode::Open => {
             let all: Vec<&str> = IMAGE_EXT.iter().chain(RAW_EXT).copied().collect();
             dialog
-                .add_filter("All Supported", &all)
-                .add_filter("FITS Files", &["fits", "fit"])
-                .add_filter("XISF Files", &["xisf"])
-                .add_filter("TIFF Files", &["tiff", "tif"])
-                .add_filter("Images", &["png", "jpg", "jpeg"])
-                .add_filter("RAW Camera Files", RAW_EXT)
-                .add_filter("All Files", &["*"])
+                .add_filter(crate::l10n::t("All Supported"), &all)
+                .add_filter(crate::l10n::t("FITS Files"), &["fits", "fit"])
+                .add_filter(crate::l10n::t("XISF Files"), &["xisf"])
+                .add_filter(crate::l10n::t("TIFF Files"), &["tiff", "tif"])
+                .add_filter(crate::l10n::t("Images"), &["png", "jpg", "jpeg"])
+                .add_filter(crate::l10n::t("RAW Camera Files"), RAW_EXT)
+                .add_filter(crate::l10n::t("All Files"), &["*"])
                 .pick_files()
                 .unwrap_or_default()
                 .into_iter()
@@ -90,19 +90,23 @@ pub(crate) fn run(mode: BrowserMode, title: &str, dir: &str, name: &str) -> Vec<
         }
         BrowserMode::Home | BrowserMode::PickDir => one(dialog.pick_folder()),
         BrowserMode::PickMany => dialog
-            .add_filter("RAW Files", RAW_EXT)
-            .add_filter("FITS Files", &["fits", "fit", "fts"])
-            .add_filter("TIFF Files", &["tiff", "tif"])
-            .add_filter("All Files", &["*"])
+            .add_filter(crate::l10n::t("RAW Files"), RAW_EXT)
+            .add_filter(crate::l10n::t("FITS Files"), &["fits", "fit", "fts"])
+            .add_filter(crate::l10n::t("TIFF Files"), &["tiff", "tif"])
+            .add_filter(crate::l10n::t("All Files"), &["*"])
             .pick_files()
             .unwrap_or_default()
             .into_iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect(),
-        BrowserMode::Script => one(dialog.add_filter("Scripts", &["ssf", "tss"]).add_filter("All Files", &["*"]).pick_file()),
-        BrowserMode::JsEdit => one(dialog.add_filter("JavaScript", &["js"]).add_filter("All Files", &["*"]).pick_file()),
+        BrowserMode::Script => {
+            one(dialog.add_filter(crate::l10n::t("Scripts"), &["ssf", "tss"]).add_filter(crate::l10n::t("All Files"), &["*"]).pick_file())
+        }
+        BrowserMode::JsEdit => {
+            one(dialog.add_filter(crate::l10n::t("JavaScript"), &["js"]).add_filter(crate::l10n::t("All Files"), &["*"]).pick_file())
+        }
         BrowserMode::JsSave => {
-            let dialog = dialog.add_filter("JavaScript", &["js"]);
+            let dialog = dialog.add_filter(crate::l10n::t("JavaScript"), &["js"]);
             let dialog = if name.is_empty() { dialog } else { dialog.set_file_name(name) };
             dialog.save_file().map(|p| with_extension(p, "js")).into_iter().collect()
         }

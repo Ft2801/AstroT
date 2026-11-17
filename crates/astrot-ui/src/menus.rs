@@ -149,6 +149,24 @@ use Action::{Missing, Tool, Ui};
 /// Toolbar menu buttons in TStar order.
 pub const MENU_BUTTONS: &[&str] = &["Project", "Process", "Stacking", "Mask", "View"];
 
+/// The groups of the catalogue that have no button of their own: the toolbar shows them in its
+/// overflow menu, so every entry of [`MENU`] is reachable from the window.
+pub fn other_groups() -> Vec<&'static str> {
+    groups().into_iter().filter(|g| !MENU_BUTTONS.contains(g)).collect()
+}
+
+/// The top-level groups of the catalogue, in display order (one per distinct first segment).
+pub fn groups() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for item in MENU {
+        let group = item.path.split('/').next().unwrap_or(item.path);
+        if !out.contains(&group) {
+            out.push(group);
+        }
+    }
+    out
+}
+
 /// The full catalogue, in display order.
 pub const MENU: &[MenuItem] = &[
     // --- Project: the TStar entries in TStar order, then the other tools ---
@@ -205,6 +223,7 @@ pub const MENU: &[MenuItem] = &[
     m("Process/AI Processing/Download Star Removal Models...", Tool("download_models")),
     m("Process/AI Processing/Download ASTAP Star Catalogues...", Tool("download_astap")),
     m("Process/AI Processing/Download Raw Models...", Tool("download_rar")),
+    sep("Process/AI Processing/RC-Astro...", Tool("rcastro")),
     // --- Process/Channel Operations: the TStar entries in TStar order, then the other tools ---
     m("Process/Channel Operations/Extract Channels", Ui(UiAction::ExtractChannels)),
     m("Process/Channel Operations/Combine Channels", Ui(UiAction::CombineChannels)),
@@ -368,16 +387,15 @@ pub const MENU: &[MenuItem] = &[
     m("View/PDF Viewer...", Ui(UiAction::PdfViewer)),
     m("View/Script Console", Ui(UiAction::ScriptConsole)),
     sep("View/All Commands...", Ui(UiAction::AllCommands)),
-    // --- Help and the image families outside the toolbar menus ---
-    m("Help/Help & Tutorial", Action::Ui(UiAction::Help)),
+    // --- Other tools and help families outside the toolbar menus ---
+    m("Image/Resize Canvas...", Tool("resizecanvas")),
+    m("Image/Flythrough...", Tool("flythrough")),
+    sep("Image/Crop to Equatorial Rectangle...", Tool("eqcrop")),
+    sep("Help/Help & Tutorial", Action::Ui(UiAction::Help)),
     m("Help/Welcome to AstroT", Action::Ui(UiAction::WelcomeScreen)),
     m("Help/Check for Updates...", Action::Ui(UiAction::CheckForUpdates)),
     m("Help/Open Log Folder", Action::Ui(UiAction::OpenLogFolder)),
     m("Help/About AstroT", Action::Ui(UiAction::About)),
-    m("Image/Geometry/Resize Canvas...", Tool("resizecanvas")),
-    sep("Process/AI Processing/RC-Astro...", Tool("rcastro")),
-    m("Image/Geometry/Flythrough...", Tool("flythrough")),
-    sep("Image/Geometry/Crop to Equatorial Rectangle...", Tool("eqcrop")),
 ];
 
 /// Toolbar icon actions, TStar order (`MainWindow::setupUi`).

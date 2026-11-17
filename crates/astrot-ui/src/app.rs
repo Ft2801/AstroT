@@ -932,6 +932,54 @@ impl AstroTApp {
         self.note_rect(&format!("menu.{label}"), r.response.rect);
     }
 
+    fn render_menu_leaf(&mut self, ui: &mut egui::Ui, label: &str, item: &'static menus::MenuItem) {
+        if item.separator_before {
+            ui.separator();
+        }
+        let enabled = item.action != Action::Missing;
+        if item.action == Action::Ui(UiAction::ToggleMaskOverlay) {
+            // TStar `m_toggleOverlayAct->setCheckable(true)`: checked while the active view
+            // shows its mask overlay.
+            let win = self.state.active_doc().and_then(|d| self.state.image_window_of(d));
+            let mut on = win.is_some_and(|w| !self.mask_overlay_off.contains(&w));
+            let text = self.tr(label).to_string();
+            if crate::qt::check(ui, &mut on, &text).clicked() {
+                self.pending.push(Pending::Menu(item));
+                ui.close();
+            }
+            return;
+        }
+        let resp = ui.add_enabled(enabled, egui::Button::new(self.tr(label)).frame(false));
+        let resp = if enabled { resp } else { resp.on_disabled_hover_text(crate::l10n::t("This control needs an open image")) };
+        if resp.clicked() {
+            self.pending.push(Pending::Menu(item));
+            ui.close();
+        }
+    }
+
+    fn render_menu_flattened(&mut self, ui: &mut egui::Ui, prefix: &str) {
+        for (label, is_sub, item) in menus::children(prefix) {
+            let path = format!("{prefix}/{label}");
+            if is_sub {
+                self.render_menu_flattened(ui, &path);
+            } else if let Some(item) = item {
+                self.render_menu_leaf(ui, label, item);
+            }
+        }
+    }
+
+    fn other_menu_contents(&mut self, ui: &mut egui::Ui) {
+        let t = PALETTE;
+        let groups = menus::other_groups();
+        for (idx, group) in groups.iter().enumerate() {
+            if idx > 0 {
+                ui.separator();
+            }
+            ui.label(egui::RichText::new(self.tr(group)).color(t.panel_header_text).strong());
+            self.render_menu_flattened(ui, group);
+        }
+    }
+
     fn menu_contents(&mut self, ui: &mut egui::Ui, prefix: &str) {
         for (label, is_sub, item) in menus::children(prefix) {
             let path = format!("{prefix}/{label}");
@@ -942,28 +990,7 @@ impl AstroTApp {
                     self.menu_contents(ui, &path);
                 });
             } else if let Some(item) = item {
-                if item.separator_before {
-                    ui.separator();
-                }
-                let enabled = item.action != Action::Missing;
-                if item.action == Action::Ui(UiAction::ToggleMaskOverlay) {
-                    // TStar `m_toggleOverlayAct->setCheckable(true)`: checked while the active view
-                    // shows its mask overlay.
-                    let win = self.state.active_doc().and_then(|d| self.state.image_window_of(d));
-                    let mut on = win.is_some_and(|w| !self.mask_overlay_off.contains(&w));
-                    let text = self.tr(label).to_string();
-                    if crate::qt::check(ui, &mut on, &text).clicked() {
-                        self.pending.push(Pending::Menu(item));
-                        ui.close();
-                    }
-                    continue;
-                }
-                let resp = ui.add_enabled(enabled, egui::Button::new(self.tr(label)).frame(false));
-                let resp = if enabled { resp } else { resp.on_disabled_hover_text(crate::l10n::t("This control needs an open image")) };
-                if resp.clicked() {
-                    self.pending.push(Pending::Menu(item));
-                    ui.close();
-                }
+                self.render_menu_leaf(ui, label, item);
             }
         }
     }
@@ -1029,9 +1056,21 @@ impl AstroTApp {
                         self.state.display.false_color = !fc;
                     }
                     ui.add_space(5.0);
-                    for label in ["Process", "Stacking", "Mask", "View"] {
+                    // "Project" is drawn earlier, where TStar puts it (next to the undo buttons);
+                    // the rest of the catalogue's buttons follow here, in catalogue order.
+                    for label in menus::MENU_BUTTONS.iter().copied().filter(|l| *l != "Project") {
                         self.text_menu_button(ui, label);
                         ui.add(egui::Separator::default().vertical().spacing(6.0));
+                    }
+                    // The groups without a button of their own (Image, Help) open from the overflow
+                    // menu, so no entry of the catalogue is left without a way in.
+                    let extra = menus::other_groups();
+                    if !extra.is_empty() {
+                        let label = self.tr("More");
+                        ui.menu_button(label, |ui| {
+                            ui.set_min_width(260.0);
+                            self.other_menu_contents(ui);
+                        });
                     }
                     let settings_label = self.tr("Settings");
                     let settings = ui.add(
@@ -1884,41 +1923,52 @@ impl AstroTApp {
 
                 section(ui, "Global Statistics");
 
-                row(ui, format!("Median: {}", num(|x| x.global_median, 4)));
-                row(ui, format!("Mean: {}", num(|x| x.global_mean, 4)));
-                row(ui, format!("Min: {}", num(|x| x.global_min, 4)));
-                row(ui, format!("Max: {}", num(|x| x.global_max, 4)));
-                row(ui, format!("StdDev: {}", num(|x| x.global_stddev, 4)));
-                row(ui, format!("MAD: {}", num(|x| x.global_mad, 4)));
-                row(ui, format!("AvgDev: {}", num(|x| x.global_avgdev, 4)));
+                row(ui, format!("{} {}", crate::l10n::t("Median:"), num(|x| x.global_median, 4)));
+                row(ui, format!("{} {}", crate::l10n::t("Mean:"), num(|x| x.global_mean, 4)));
+                row(ui, format!("{} {}", crate::l10n::t("Min:"), num(|x| x.global_min, 4)));
+                row(ui, format!("{} {}", crate::l10n::t("Max:"), num(|x| x.global_max, 4)));
+                row(ui, format!("{} {}", crate::l10n::t("StdDev:"), num(|x| x.global_stddev, 4)));
+                row(ui, format!("{} {}", crate::l10n::t("MAD:"), num(|x| x.global_mad, 4)));
+                row(ui, format!("{} {}", crate::l10n::t("AvgDev:"), num(|x| x.global_avgdev, 4)));
                 row(
                     ui,
-                    format!("Noise Estimate: {}", s.map(|x| Self::qt_scientific(x.global_noise, 3)).unwrap_or_else(|| "N/A".to_string())),
+                    format!(
+                        "{} {}",
+                        crate::l10n::t("Noise Estimate:"),
+                        s.map(|x| Self::qt_scientific(x.global_noise, 3)).unwrap_or_else(|| "N/A".to_string())
+                    ),
                 );
 
                 section(ui, "Stellar Profile");
-                row(ui, format!("Stars: {}", int(|x| x.stars_count)));
-                row(ui, format!("Median FWHM: {} px", num(|x| x.median_fwhm, 2)));
-                row(ui, format!("Mean FWHM: {} px", num(|x| x.mean_fwhm, 2)));
-                row(ui, format!("Min FWHM: {} px", num(|x| x.min_fwhm, 2)));
-                row(ui, format!("Max FWHM: {} px", num(|x| x.max_fwhm, 2)));
-                row(ui, format!("StdDev FWHM: {} px", num(|x| x.stddev_fwhm, 2)));
-                row(ui, format!("Best Fit Profile: {}", s.map(|x| x.best_profile.as_str()).unwrap_or("N/A")));
-                row(ui, format!("Best FWHM: {} px", num(|x| x.best_fwhm, 2)));
+                row(ui, format!("{} {}", crate::l10n::t("Stars:"), int(|x| x.stars_count)));
+                row(ui, format!("{} {} px", crate::l10n::t("Median FWHM:"), num(|x| x.median_fwhm, 2)));
+                row(ui, format!("{} {} px", crate::l10n::t("Mean FWHM:"), num(|x| x.mean_fwhm, 2)));
+                row(ui, format!("{} {} px", crate::l10n::t("Min FWHM:"), num(|x| x.min_fwhm, 2)));
+                row(ui, format!("{} {} px", crate::l10n::t("Max FWHM:"), num(|x| x.max_fwhm, 2)));
+                row(ui, format!("{} {} px", crate::l10n::t("StdDev FWHM:"), num(|x| x.stddev_fwhm, 2)));
+                row(ui, format!("{} {}", crate::l10n::t("Best Fit Profile:"), s.map(|x| x.best_profile.as_str()).unwrap_or("N/A")));
+                row(ui, format!("{} {} px", crate::l10n::t("Best FWHM:"), num(|x| x.best_fwhm, 2)));
 
                 section(ui, "Stellar Shape");
-                row(ui, format!("Mean Roundness: {}", num(|x| x.mean_roundness, 2)));
-                row(ui, format!("Min Roundness: {}", num(|x| x.min_roundness, 2)));
-                row(ui, format!("Max Roundness: {}", num(|x| x.max_roundness, 2)));
-                row(ui, format!("StdDev Roundness: {}", num(|x| x.stddev_roundness, 2)));
+                row(ui, format!("{} {}", crate::l10n::t("Mean Roundness:"), num(|x| x.mean_roundness, 2)));
+                row(ui, format!("{} {}", crate::l10n::t("Min Roundness:"), num(|x| x.min_roundness, 2)));
+                row(ui, format!("{} {}", crate::l10n::t("Max Roundness:"), num(|x| x.max_roundness, 2)));
+                row(ui, format!("{} {}", crate::l10n::t("StdDev Roundness:"), num(|x| x.stddev_roundness, 2)));
 
                 section(ui, "Photometry & Background");
-                row(ui, format!("Mean Background: {}", num(|x| x.mean_background, 4)));
-                row(ui, format!("Mean Flux: {}", num(|x| x.mean_flux, 2)));
-                row(ui, format!("Max Peak: {}", num(|x| x.max_peak, 4)));
-                row(ui, format!("Saturated Stars: {}", int(|x| x.saturated_count)));
-                row(ui, format!("Mean RMSE: {}", num(|x| x.mean_rmse, 4)));
-                row(ui, format!("Best Flux: {}", s.map(|x| Self::qt_scientific(x.best_flux, 2)).unwrap_or_else(|| "N/A".to_string())));
+                row(ui, format!("{} {}", crate::l10n::t("Mean Background:"), num(|x| x.mean_background, 4)));
+                row(ui, format!("{} {}", crate::l10n::t("Mean Flux:"), num(|x| x.mean_flux, 2)));
+                row(ui, format!("{} {}", crate::l10n::t("Max Peak:"), num(|x| x.max_peak, 4)));
+                row(ui, format!("{} {}", crate::l10n::t("Saturated Stars:"), int(|x| x.saturated_count)));
+                row(ui, format!("{} {}", crate::l10n::t("Mean RMSE:"), num(|x| x.mean_rmse, 4)));
+                row(
+                    ui,
+                    format!(
+                        "{} {}",
+                        crate::l10n::t("Best Flux:"),
+                        s.map(|x| Self::qt_scientific(x.best_flux, 2)).unwrap_or_else(|| "N/A".to_string())
+                    ),
+                );
             });
 
         // Pinned at the bottom like `m_calculateBtn` after `mainLayout->addStretch()`.
