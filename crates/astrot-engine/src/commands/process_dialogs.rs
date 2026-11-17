@@ -1719,7 +1719,7 @@ pub fn shapes_mask(shapes: &Value, w: usize, h: usize, blur: f64, invert: bool) 
     }
     if blur > 0.0 {
         let mut blurred = vec![0.0_f32; mask.len()];
-        astrot_cv::smooth::gaussian_blur_32f(&mask, &mut blurred, w, h, tstar_sigma(blur as i64));
+        astrot_cv::smooth::gaussian_blur_plane_32f(&mask, &mut blurred, w, h, 1, 0, tstar_sigma(blur as i64));
         mask = blurred;
     }
     mask
@@ -1833,9 +1833,9 @@ fn chroma_mask(planes: &[&[f32]], w: usize, h: usize) -> Vec<f32> {
         smax = smax.max(*d);
     }
     let (smin, smax) = (f64::from(smin), f64::from(smax));
-    let scale = if smax - smin > f64::EPSILON { 1.0 / (smax - smin) } else { 0.0 };
-    let shift = 0.0 - smin * scale;
-    let (scale, shift) = (scale as f32, shift as f32);
+    // The scale reaches `convertTo` as a float, and the shift is worked out from that float.
+    let scale = (if smax - smin > f64::EPSILON { 1.0 / (smax - smin) } else { 0.0 }) as f32;
+    let shift = (0.0 - smin * f64::from(scale)) as f32;
     for d in &mut dist {
         *d = d.mul_add(scale, shift);
     }
@@ -1987,7 +1987,7 @@ pub fn generate_tstar_mask(img: &Image, shapes: &Value, params: &Value, tw: usiz
             });
             if smooth > 0 {
                 let mut blurred = vec![0.0_f32; final_mask.len()];
-                astrot_cv::smooth::gaussian_blur_32f(&final_mask, &mut blurred, tw, th, tstar_sigma(smooth));
+                astrot_cv::smooth::gaussian_blur_plane_32f(&final_mask, &mut blurred, tw, th, 1, 0, tstar_sigma(smooth));
                 final_mask = blurred;
             }
             if invrange {
@@ -2041,7 +2041,7 @@ pub fn generate_tstar_mask(img: &Image, shapes: &Value, params: &Value, tw: usiz
     let blur_px = if preview { ((blur as i64 as f32 * sc as f32) as i64).max(0) } else { blur as i64 };
     if blur_px > 0 {
         let mut blurred = vec![0.0_f32; final_mask.len()];
-        astrot_cv::smooth::gaussian_blur_32f(&final_mask, &mut blurred, tw, th, tstar_sigma(blur_px));
+        astrot_cv::smooth::gaussian_blur_plane_32f(&final_mask, &mut blurred, tw, th, 1, 0, tstar_sigma(blur_px));
         final_mask = blurred;
     }
     Ok(final_mask)

@@ -37,6 +37,7 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod avi;
+pub mod jpeg_turbo;
 mod exif;
 pub mod export;
 pub mod jpeg;

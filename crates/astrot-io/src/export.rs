@@ -145,12 +145,8 @@ pub fn jpeg_bytes(img: &Image, quality: u8, reverse_rows: bool) -> Result<Vec<u8
             }
         }
     }
-    let mut out = Vec::new();
-    let enc = jpeg_encoder::Encoder::new(&mut out, quality);
-    // jpeg-encoder expects interleaved RGB for 3 channels, Luma for 1
-    let color = if c == 3 { jpeg_encoder::ColorType::Rgb } else { jpeg_encoder::ColorType::Luma };
-    enc.encode(&buf, w as u16, h as u16, color).map_err(|e| Error::Internal { op: "savejpg".to_string(), message: e.to_string() })?;
-    Ok(out)
+    // libjpeg-turbo's defaults (the encoder of the engine), coefficient for coefficient.
+    Ok(crate::jpeg_turbo::encode(&buf, w, h, c, quality))
 }
 
 /// WebP bytes (8-bit RGB or grey): the lossy encoder at the given quality, or the lossless one.

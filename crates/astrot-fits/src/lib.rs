@@ -40,6 +40,8 @@ mod card;
 pub mod checksum;
 use astrot_par as parx;
 mod reader;
+mod siril_header;
+pub use siril_header::known_comment;
 pub mod tilecomp;
 
 pub use reader::{FitsImageReader, image_header_records};
@@ -640,6 +642,9 @@ fn hdu_header_bytes(img: &Image, format: SampleFormat, primary: bool, capacity: 
     }
     if primary {
         cards.push(Card::new("EXTEND", CardValue::Logical(true), "FITS dataset may contain extensions"));
+        // cfitsio `ffphprll` on a new primary array.
+        cards.push(Card::new("COMMENT", CardValue::None, "  FITS (Flexible Image Transport System) format is defined in 'Astronomy"));
+        cards.push(Card::new("COMMENT", CardValue::None, "  and Astrophysics', volume 376, page 359; bibcode: 2001A&A...376..359H"));
     } else {
         cards.push(Card::new("PCOUNT", int(0), "number of parameters"));
         cards.push(Card::new("GCOUNT", int(1), "number of groups"));
@@ -648,45 +653,35 @@ fn hdu_header_bytes(img: &Image, format: SampleFormat, primary: bool, capacity: 
     // unsigned types or 0.
     cards.push(Card::new("BZERO", CardValue::Real(bzero.map_or(0.0, |z| z as f64)), "Offset data range to that of unsigned short"));
     cards.push(Card::new("BSCALE", CardValue::Real(1.0), "Default scaling factor"));
+    if primary {
+        let program = format!("AstroT {}", env!("CARGO_PKG_VERSION"));
+        cards.extend(siril_header::primary_cards(&img.meta, format, &program, &astrot_core::time::iso_utc_now()));
+        return Ok(finish_header(&cards, capacity));
+    }
     let existing_history: std::collections::HashSet<&str> =
         img.meta.cards.iter().filter(|c| c.key == "HISTORY").map(|c| c.comment.as_str()).collect();
-    // The program and the date of the file are the ones of this write (`program_handler_save`,
-    // `fits_get_system_time`).
-    // `flo_handler_save` / `fhi_handler_save` on a float image without `MIPS-HI`: the lower cut
-    // becomes `MIPS-LO / 65535` and is written, the upper one is 0 and both are dropped after the
-    // lower one was written, so only `MIPS-FLO` remains.
-    let float_cuts = primary
-        && matches!(format, SampleFormat::F32 | SampleFormat::F64)
-        && img.meta.card("MIPS-HI").and_then(|c| c.value.as_f64()).unwrap_or(0.0) == 0.0;
-    for c in img.meta.cards.iter().filter(|c| {
-        !is_structural(&c.key)
-            && !(primary && matches!(c.key.as_str(), "PROGRAM" | "DATE"))
-            && !(float_cuts && matches!(c.key.as_str(), "MIPS-FLO" | "MIPS-FHI"))
-    }) {
+    for c in img.meta.cards.iter().filter(|c| !is_structural(&c.key)) {
         cards.push(c.clone());
-    }
-    if float_cuts {
-        let lo = img.meta.card("MIPS-LO").and_then(|c| c.value.as_f64()).unwrap_or(0.0);
-        cards.push(Card::new("MIPS-FLO", CardValue::Real(f64::from((lo / 65535.0) as f32)), "Lower visualization cutoff"));
-    }
-    if primary {
-        cards.push(Card::new("PROGRAM", CardValue::Str(format!("AstroT {}", env!("CARGO_PKG_VERSION"))), "Software that created this HDU"));
-        cards.push(Card::new("DATE", CardValue::Str(astrot_core::time::iso_utc_now()), "UTC date that FITS file was created"));
     }
     for h in &img.meta.history {
         if !existing_history.contains(h.as_str()) {
             cards.push(Card::new("HISTORY", CardValue::None, h.clone()));
         }
     }
+    Ok(finish_header(&cards, capacity))
+}
+
+/// The header records of `cards`, `END` and the blank padding to the end of the block.
+fn finish_header(cards: &[Card], capacity: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(capacity);
-    for c in &cards {
+    for c in cards {
         for line in format_card(c) {
             out.extend_from_slice(line.as_bytes());
         }
     }
     out.extend_from_slice(format!("{:<80}", "END").as_bytes());
     out.resize(out.len().div_ceil(BLOCK) * BLOCK, b' ');
-    Ok(out)
+    out
 }
 
 /// Keys of the WCS/SIP blocks written by `save_wcs_keywords` of `io/fits_keywords.c`.

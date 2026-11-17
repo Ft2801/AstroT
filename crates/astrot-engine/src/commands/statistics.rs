@@ -566,7 +566,8 @@ fn seqstat_line(option: SeqStatOption, i: usize, layer: usize, s: &ImStats) -> S
     if option == SeqStatOption::Full {
         f.extend([s.location, s.scale]);
     }
-    let vals: Vec<String> = crate::parx::map_collect(&f[..], |v| fmt_e(*v, 6));
+    // The rows are `g_strdup_printf("%e")` of glib: two digits in the exponent on every system.
+    let vals: Vec<String> = crate::parx::map_collect(&f[..], |v| astrot_seq::cfmt::fmt_e_card(*v, 6));
     format!("{}\t{}\t{}\n", i + 1, layer, vals.join("\t"))
 }
 
@@ -765,11 +766,9 @@ mod tests {
     fn csv_lines_use_c_exponent_format() {
         let s = ImStats { mean: 1234.5, median: 0.0, sigma: 1e-7, min: 1.0, max: 65535.0, bgnoise: 12.25, ..Default::default() };
         let l = seqstat_line(SeqStatOption::Basic, 0, 2, &s);
-        let expected = if cfg!(windows) {
-            "1\t2\t1.234500e+003\t0.000000e+000\t1.000000e-007\t1.000000e+000\t6.553500e+004\t1.225000e+001\n"
-        } else {
-            "1\t2\t1.234500e+03\t0.000000e+00\t1.000000e-07\t1.000000e+00\t6.553500e+04\t1.225000e+01\n"
-        };
+        // glib's `g_strdup_printf` writes two exponent digits on every system (measured against
+        // the Windows build of the engine).
+        let expected = "1\t2\t1.234500e+03\t0.000000e+00\t1.000000e-07\t1.000000e+00\t6.553500e+04\t1.225000e+01\n";
         assert_eq!(l, expected);
     }
 

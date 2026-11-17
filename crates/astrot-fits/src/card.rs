@@ -222,21 +222,11 @@ fn pad80(mut s: String) -> String {
     format!("{s:<80}")
 }
 
-/// Header text is printable ASCII: control characters become spaces, as cfitsio `ffprec`
-/// silently does (the engine writes some HISTORY lines ending with a newline), and other
-/// non-ASCII characters become `?`.
+/// Header text is printable ASCII: cfitsio `ffprec` writes every byte outside 32..=126 as a
+/// space, so a control character becomes one space (the engine writes some HISTORY lines ending
+/// with a newline) and a non-ASCII character one space per UTF-8 byte.
 fn ascii(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_ascii_control() {
-                ' '
-            } else if c.is_ascii() {
-                c
-            } else {
-                '?'
-            }
-        })
-        .collect()
+    s.chars().flat_map(|c| std::iter::repeat_n(if c.is_ascii() && !c.is_ascii_control() { c } else { ' ' }, c.len_utf8())).collect()
 }
 
 /// Format a card as one or more 80-character lines.

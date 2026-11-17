@@ -77,6 +77,7 @@ pub(crate) mod gui_tools;
 mod hdr;
 mod header_edit;
 mod heal;
+pub(crate) mod history;
 mod healpix;
 mod hips;
 mod hunter;

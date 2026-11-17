@@ -106,12 +106,74 @@ pub fn gaussian_kernel_fixed(n: usize, sigma: f64) -> Vec<u32> {
     out
 }
 
+/// The taps an 8-bit image is blurred with (`ufixedpoint16`, eight fractional bits): the same
+/// error-diffused rounding as [`gaussian_kernel_fixed`], the centre taking what is left of 256.
+pub fn gaussian_kernel_fixed8(n: usize, sigma: f64) -> Vec<u32> {
+    let k = kernel_f64(n, sigma);
+    let (half, scale) = (n / 2, 256.0_f64);
+    let (mut out, mut err, mut sum) = (vec![0_u32; n], 0.0_f64, 0_i64);
+    for i in 0..half {
+        let adj = k[i] * scale + err;
+        let v = adj.round_ties_even() as i64;
+        err = adj - v as f64;
+        out[i] = v as u32;
+        out[n - 1 - i] = v as u32;
+        sum += v;
+    }
+    out[half] = (256 - 2 * sum) as u32;
+    out
+}
+
+/// `GaussianBlur` on 8-bit samples with the size of the kernel given, the bit-exact fixed-point
+/// path of OpenCV (`GaussianBlurFixedPoint`): the row pass sums `tap * sample` in `ufixedpoint16`
+/// (eight fractional bits), the column pass sums `tap * row` in `ufixedpoint32` and rounds half up
+/// back to a byte, the border mirrored without its edge (`BORDER_REFLECT_101`).
+pub fn gaussian_blur_8u_ksize(src: &[u8], dst: &mut [u8], width: usize, height: usize, ksize: usize, sigma: f64) {
+    assert_eq!(src.len(), width * height);
+    assert_eq!(dst.len(), width * height);
+    let kw = ksize.max(1) | 1;
+    if kw == 1 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let k = gaussian_kernel_fixed8(kw, sigma);
+    let half = kw / 2;
+    let mut buf = vec![0_u32; src.len()];
+    for y in 0..height {
+        let row = &src[y * width..y * width + width];
+        let out = &mut buf[y * width..y * width + width];
+        crate::parx::each_mut_enum(&mut out[..width], |i, out_at| {
+            let mut s = 0_u32;
+            for (j, tap) in k.iter().enumerate() {
+                s += tap * u32::from(row[reflect101(i as i64 + j as i64 - half as i64, width)]);
+            }
+            *out_at = s.min(u32::from(u16::MAX));
+        });
+    }
+    for y in 0..height {
+        let out = &mut dst[y * width..y * width + width];
+        crate::parx::each_mut_enum(&mut out[..width], |i, out_at| {
+            let mut acc = 0_u64;
+            for (j, tap) in k.iter().enumerate() {
+                let r = reflect101(y as i64 + j as i64 - half as i64, height);
+                acc += u64::from(*tap) * u64::from(buf[r * width + i]);
+            }
+            *out_at = ((acc + (1 << 15)) >> 16).min(255) as u8;
+        });
+    }
+}
+
 /// The kernel size OpenCV derives from sigma: `cvRound(sigma * 4 * 2 + 1) | 1` for every depth
 /// but `CV_8U`, which uses 3 instead of 4. `cvRound` rounds halves to even.
 pub fn kernel_size(sigma: f64, eight_bit: bool) -> usize {
     let span = if eight_bit { 3.0 } else { 4.0 };
     let n = (sigma * span * 2.0 + 1.0).round_ties_even();
     (n as i64 | 1).max(1) as usize
+}
+
+/// [`reflect101`] for the other crates of the suite.
+pub fn reflect101_pub(p: i64, len: usize) -> usize {
+    reflect101(p, len)
 }
 
 /// `borderInterpolate(p, len, BORDER_REFLECT_101)`, OpenCV's default border: the edge pixel is

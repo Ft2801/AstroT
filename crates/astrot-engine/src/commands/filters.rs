@@ -255,6 +255,14 @@ fn lst_name(word: &str) -> String {
 
 /// The one cosmetic tool: the defect list of the engine (`cosme`, `cosme -cfa`) and the automatic
 /// hot/cold pixel correction of TStar dialog are two settings of it.
+fn parse_cosme_cfa(args: &[String]) -> Result<Value> {
+    let mut v = parse_cosme(args)?;
+    if let Some(o) = v.as_object_mut() {
+        o.insert("cfa".into(), Value::Bool(true));
+    }
+    Ok(v)
+}
+
 fn parse_cosme(args: &[String]) -> Result<Value> {
     let mut list: Option<String> = None;
     let mut hot: Option<f64> = None;
@@ -2686,8 +2694,19 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             parse_find_hot,
             exec_find_hot,
         ),
+        // `cosme_cfa` is its own command in the engine: the same list, corrected with the
+        // neighbours of the same colour (`is_cfa`).
+        s(
+            "cosme_cfa",
+            "cosme_cfa [filename.lst]",
+            "Cosmetic correction of an undebayered CFA image from a defect list (same-colour neighbours)",
+            true,
+            true,
+            parse_cosme_cfa,
+            exec_cosme_unified,
+        ),
         CommandSpec {
-            aliases: &["cosme_cfa", "cosmeticcorr", "cosmetic"],
+            aliases: &["cosmeticcorr", "cosmetic"],
             ..s(
                 "cosme",
                 "cosme [filename.lst] [-list=file] [-cfa] | cosme [-hot=sigma] [-cold=sigma]",

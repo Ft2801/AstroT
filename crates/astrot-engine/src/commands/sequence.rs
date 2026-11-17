@@ -815,12 +815,11 @@ fn stack_one(e: &mut Engine, p: &StackParams, seqname: &str, messages: &mut Vec<
         result_file = format!("{result_file}.fz");
     }
     let path = e.resolve(&result_file);
-    let mut img = out.image;
+    let img = out.image;
     for (c, plane) in img.planes().enumerate() {
         let noise = astrot_stats::bgnoise(plane, img.width(), img.height());
         messages.push(format!("Background noise value (channel: #{}): {:.3} ({})", c, noise * 65535.0, astrot_seq::cfmt::fmt_e(noise, 3)));
     }
-    img.meta.push_history(format!("stack {}", serde_json::to_string(p).unwrap_or_default()));
     save_result(&path, &img, out.format, plan.as_ref())?;
     messages.push(format!(
         "Saving FITS: file {}, {} layer(s), {}x{} pixels, {} bits",
@@ -857,6 +856,9 @@ fn exec_stack(e: &mut Engine, v: &Value) -> Result<Outcome> {
 
 fn exec_stackall(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: StackParams = de(v)?;
+    // "Looking for sequences in current working directory...": the engine runs `check_seq`
+    // first, so numbered files that have no `.seq` yet become sequences and are stacked too.
+    astrot_seq::check_seq(&e.cwd, &format!(".{}", e.fits_ext))?;
     let mut names: Vec<String> = std::fs::read_dir(&e.cwd)
         .map_err(|err| Error::io(&e.cwd, err))?
         .flatten()

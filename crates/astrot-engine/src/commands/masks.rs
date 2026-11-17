@@ -156,7 +156,32 @@ fn exec_clear_mask(e: &mut Engine, _p: &Value) -> Result<Outcome> {
 
 fn exec_mask_autostretch(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let mut m = mask_of(e)?;
-    m.autostretch(linked_mtf_mono);
+    // `mask_autostretch`: `mask_to_fits` turns an 8 or 16-bit mask into a 16-bit image (8 bits
+    // widened with `(m << 8) | m`), the autostretch of the engine runs on it as on any 16-bit
+    // image, and `fits_to_mask` narrows it back. A 32-bit mask is a float image.
+    let (w, h) = (m.width, m.height);
+    let words: Option<Vec<u16>> = match &m.data {
+        astrot_ops::mask::MaskData::U8(d) => Some(d.iter().map(|&v| (u16::from(v) << 8) | u16::from(v)).collect()),
+        astrot_ops::mask::MaskData::U16(d) => Some(d.clone()),
+        astrot_ops::mask::MaskData::F32(_) => None,
+    };
+    match words {
+        None => m.autostretch(linked_mtf_mono),
+        Some(words) => {
+            let mut img = Image::from_planar(w, h, 1, words.iter().map(|&v| f32::from(v) / 65535.0).collect())?;
+            img.meta.source_format = Some(astrot_core::SampleFormat::U16);
+            img.meta.plan_float = false;
+            let params = astrot_stretch::stf::plan_params_typed(&img, AS_SHADOWS_CLIPPING, AS_TARGET_BACKGROUND, true, true);
+            astrot_stretch::mtf::apply_per_channel(&mut img, &params)?;
+            let out: Vec<u16> = img.planes().next().unwrap_or(&[]).iter().map(|&v| astrot_stats::robust::word_of(v)).collect();
+            m.data = match m.data {
+                astrot_ops::mask::MaskData::U8(_) => {
+                    astrot_ops::mask::MaskData::U8(out.iter().map(|&v| ((u32::from(v) * 255 + 32895) >> 16) as u8).collect())
+                }
+                _ => astrot_ops::mask::MaskData::U16(out),
+            };
+        }
+    }
     put_mask(e, m);
     Ok(Outcome::default())
 }

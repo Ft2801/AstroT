@@ -189,7 +189,7 @@ pub fn setup(b_in: f32, d: f32, lp: f32, sp: f32, hp: f32, st: StretchType) -> C
     if d == 0.0 || st == StretchType::Linear {
         return c;
     }
-    let (fd, flp, fsp, fhp) = (f64::from(d), f64::from(lp), f64::from(sp), f64::from(hp));
+    let (fd, fhp) = (f64::from(d), f64::from(hp));
     match st {
         StretchType::PayneNormal | StretchType::PayneInverse => {
             let mut b = b_in;
@@ -252,7 +252,7 @@ pub fn setup(b_in: f32, d: f32, lp: f32, sp: f32, hp: f32, st: StretchType) -> C
                     c.c3 = 1.0 - d * b * sp;
                     c.d3 = d * b;
                     c.e3 = (b - 1.0) / b;
-                    c.a4 = ((f64::from(c.qwp) - f64::from(c.q0) - fd * fhp * pw(base_h, -1.0 / b)) * f64::from(c.q)) as f32;
+                    c.a4 = ((f64::from(c.qwp - c.q0) - f64::from(d * hp) * pw(base_h, -1.0 / b)) * f64::from(c.q)) as f32;
                     c.b4 = (fd * pw(base_h, -1.0 / b) * f64::from(c.q)) as f32;
                 } else {
                     c.b1 = (pw(base_s, 1.0 / b) / f64::from(c.q * d)) as f32;
@@ -287,7 +287,7 @@ pub fn setup(b_in: f32, d: f32, lp: f32, sp: f32, hp: f32, st: StretchType) -> C
                     c.b3 = -c.q;
                     c.c3 = d * sp;
                     c.d3 = -d;
-                    c.a4 = ((f64::from(c.qwp) - f64::from(c.q0) - fd * fhp * ex(-d * (hp - sp))) * f64::from(c.q)) as f32;
+                    c.a4 = ((f64::from(c.qwp - c.q0) - f64::from(d * hp) * ex(-d * (hp - sp))) * f64::from(c.q)) as f32;
                     c.b4 = (fd * ex(-d * (hp - sp)) * f64::from(c.q)) as f32;
                 } else {
                     c.lpt = (c.qlp - c.q0) * c.q;
@@ -325,7 +325,7 @@ pub fn setup(b_in: f32, d: f32, lp: f32, sp: f32, hp: f32, st: StretchType) -> C
                     c.c3 = 1.0 - d * b * sp;
                     c.d3 = d * b;
                     c.e3 = -1.0 / b;
-                    c.a4 = ((f64::from(c.qwp) - f64::from(c.q0) - fd * fhp * pw(base_h, -(b + 1.0) / b)) * f64::from(c.q)) as f32;
+                    c.a4 = ((f64::from(c.qwp - c.q0) - f64::from(d * hp) * pw(base_h, -(b + 1.0) / b)) * f64::from(c.q)) as f32;
                     c.b4 = (fd * pw(base_h, -(b + 1.0) / b) * f64::from(c.q)) as f32;
                 } else {
                     c.lpt = (c.qlp - c.q0) * c.q;
@@ -351,9 +351,9 @@ pub fn setup(b_in: f32, d: f32, lp: f32, sp: f32, hp: f32, st: StretchType) -> C
             let s_lp = f64::from(d * d * (sp - lp) * (sp - lp) + 1.0);
             let s_hp = f64::from(d * d * (hp - sp) * (hp - sp) + 1.0);
             c.qlp = (-(f64::from(d * (sp - lp)) + s_lp.sqrt()).ln()) as f32;
-            c.q0 = (f64::from(c.qlp) - flp * fd * s_lp.powf(-0.5)) as f32;
+            c.q0 = (f64::from(c.qlp) - f64::from(lp * d) * s_lp.powf(-0.5)) as f32;
             c.qwp = (f64::from(d * (hp - sp)) + s_hp.sqrt()).ln() as f32;
-            c.q1 = (f64::from(c.qwp) + (1.0 - fhp) * fd * s_hp.powf(-0.5)) as f32;
+            c.q1 = (f64::from(c.qwp) + f64::from((1.0 - hp) * d) * s_hp.powf(-0.5)) as f32;
             c.q = 1.0 / (c.q1 - c.q0);
             c.a1 = 0.0;
             c.b1 = (fd * s_lp.powf(-0.5) * f64::from(c.q)) as f32;
@@ -367,7 +367,7 @@ pub fn setup(b_in: f32, d: f32, lp: f32, sp: f32, hp: f32, st: StretchType) -> C
             c.c3 = d;
             c.d3 = d * d;
             c.e3 = sp;
-            c.a4 = ((f64::from(c.qwp) - fhp * fd * s_hp.powf(-0.5) - f64::from(c.q0)) * f64::from(c.q)) as f32;
+            c.a4 = ((f64::from(c.qwp) - f64::from(hp * d) * s_hp.powf(-0.5) - f64::from(c.q0)) * f64::from(c.q)) as f32;
             c.b4 = (fd * s_hp.powf(-0.5) * f64::from(c.q)) as f32;
             if st == StretchType::InvAsinh {
                 c.lpt = c.a1 + c.b1 * lp;
@@ -376,7 +376,6 @@ pub fn setup(b_in: f32, d: f32, lp: f32, sp: f32, hp: f32, st: StretchType) -> C
                 c.spt = c.a2 + c.b2 * logf((f64::from(c.c2 * dx) + f64::from(c.d2 * dx * dx + 1.0).sqrt()) as f32);
                 c.hpt = c.a4 + c.b4 * hp;
             }
-            let _ = fsp;
         }
         StretchType::Linear => {}
     }

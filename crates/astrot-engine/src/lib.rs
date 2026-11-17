@@ -498,6 +498,7 @@ impl Engine {
             _ => expanded,
         };
         let params = &expanded;
+        let size_before = self.image.as_ref().map(|img| (img.width(), img.height()));
         // A window whose image or file is still to be chosen says so, before the command reads an
         // empty name as the working folder.
         if let Some(t) = commands::params::table(canon) {
@@ -560,9 +561,12 @@ impl Engine {
             commands::blend_processed(self, &original, byte_depth);
         }
         if records && self.record_history {
-            let entry = format!("{canon} {params}");
+            // The image HISTORY carries only the lines the commands write themselves (the
+            // engine's `fit->history`); the session history keeps every command for replay.
             if let Some(img) = self.image.as_mut() {
-                img.meta.push_history(entry);
+                for line in commands::history::lines(canon, params, size_before) {
+                    img.meta.push_history(line);
+                }
             }
             let unix_time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             self.history.push(HistoryEntry {

@@ -565,6 +565,11 @@ pub(crate) fn apply_key_op(img: &mut Image, op: &KeyOp) -> Result<String> {
                 return Err(Error::param("key", format!("Keyword {k} is protected and cannot be renamed")));
             }
             let card = m.cards.iter_mut().find(|c| c.key == k).ok_or_else(|| Error::param("key", format!("Keyword {k} not found")))?;
+            // `updateFITSKeyword` renames the card of the header it has just written, where a
+            // known keyword carries the comment of the keyword table.
+            if let Some(standard) = astrot_fits::known_comment(&k) {
+                card.comment = standard.to_string();
+            }
             card.key = n.clone();
             Ok(format!("Keyword {k} renamed to {n}"))
         }
