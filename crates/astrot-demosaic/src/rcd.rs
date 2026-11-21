@@ -345,250 +345,252 @@ pub fn rcd_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArray)
         (rows_of(&mut out.red, &bounds, width), rows_of(&mut out.green, &bounds, width), rows_of(&mut out.blue, &bounds, width));
     let jobs: Vec<_> = reds.into_iter().zip(greens.into_iter().zip(blues)).enumerate().map(|(tr, job)| (tr as isize, job)).collect();
     jobs.into_par_iter().for_each(|(tr, ((first_row, out_red), ((_, out_green), (_, out_blue))))| {
-        let mut cfa = vec![0.0f32; tsz + PAD];
-        let mut rgb = [vec![0.0f32; tsz + PAD], vec![0.0f32; tsz + PAD], vec![0.0f32; tsz + PAD]];
-        let mut vh_dir = vec![0.0f32; tsz + PAD];
-        // `PQ_Dir` and `lpf` share one buffer in the C++ (their lifetimes do not overlap).
-        let mut pq_dir = vec![0.0f32; tsz / 2 + PAD];
-        let mut p_hpf = vec![0.0f32; tsz / 2 + PAD];
-        let mut q_hpf = vec![0.0f32; tsz / 2 + PAD];
-        let mut buffer_v = [vec![0.0f32; (TS - 8) as usize], vec![0.0f32; (TS - 8) as usize], vec![0.0f32; (TS - 8) as usize]];
-        let mut buffer_h = vec![0.0f32; (TS - 6) as usize];
-        // The reference runs the tiles one after the other in the same buffers, and the edges
-        // of the narrower last tiles read what the tiles before them left there. A worker first
-        // filters the last tiles of the row above, without output, to start from that state.
-        let warm_from = if tr > 0 { (num_tw - WARM_TILES).max(0) } else { num_tw };
-        let order = (warm_from..num_tw).map(|tc| (tr - 1, tc, false)).chain((0..num_tw).map(|tc| (tr, tc, true)));
-        for (tr, tc, emit) in order {
-            let row_start = tr * TSN;
-            let row_end = (row_start + TS).min(h);
-            if row_start + RCD_BORDER == row_end - RCD_BORDER {
-                continue;
-            }
-            let col_start = tc * TSN;
-            let col_end = (col_start + TS).min(w);
-            if col_start + RCD_BORDER == col_end - RCD_BORDER {
-                continue;
-            }
-            let tile_rows = (row_end - row_start).min(TS);
-            let tile_cols = (col_end - col_start).min(TS);
+        crate::parx::simd(|| {
+            let mut cfa = vec![0.0f32; tsz + PAD];
+            let mut rgb = [vec![0.0f32; tsz + PAD], vec![0.0f32; tsz + PAD], vec![0.0f32; tsz + PAD]];
+            let mut vh_dir = vec![0.0f32; tsz + PAD];
+            // `PQ_Dir` and `lpf` share one buffer in the C++ (their lifetimes do not overlap).
+            let mut pq_dir = vec![0.0f32; tsz / 2 + PAD];
+            let mut p_hpf = vec![0.0f32; tsz / 2 + PAD];
+            let mut q_hpf = vec![0.0f32; tsz / 2 + PAD];
+            let mut buffer_v = [vec![0.0f32; (TS - 8) as usize], vec![0.0f32; (TS - 8) as usize], vec![0.0f32; (TS - 8) as usize]];
+            let mut buffer_h = vec![0.0f32; (TS - 6) as usize];
+            // The reference runs the tiles one after the other in the same buffers, and the edges
+            // of the narrower last tiles read what the tiles before them left there. A worker first
+            // filters the last tiles of the row above, without output, to start from that state.
+            let warm_from = if tr > 0 { (num_tw - WARM_TILES).max(0) } else { num_tw };
+            let order = (warm_from..num_tw).map(|tc| (tr - 1, tc, false)).chain((0..num_tw).map(|tc| (tr, tc, true)));
+            for (tr, tc, emit) in order {
+                let row_start = tr * TSN;
+                let row_end = (row_start + TS).min(h);
+                if row_start + RCD_BORDER == row_end - RCD_BORDER {
+                    continue;
+                }
+                let col_start = tc * TSN;
+                let col_end = (col_start + TS).min(w);
+                if col_start + RCD_BORDER == col_end - RCD_BORDER {
+                    continue;
+                }
+                let tile_rows = (row_end - row_start).min(TS);
+                let tile_cols = (col_end - col_start).min(TS);
 
-            for row in row_start..row_end {
-                let c0 = fc(cfarray, row, col_start) as usize;
-                let c1 = fc(cfarray, row, col_start + 1) as usize;
-                let n = u(col_end - col_start);
-                let at = u((row - row_start) * TS);
-                let src = &raw[u(row * w + col_start)..u(row * w + col_start) + n];
-                for (d, &x) in cfa[at..at + n].iter_mut().zip(src) {
-                    *d = lim01(x / SCALE);
+                for row in row_start..row_end {
+                    let c0 = fc(cfarray, row, col_start) as usize;
+                    let c1 = fc(cfarray, row, col_start + 1) as usize;
+                    let n = u(col_end - col_start);
+                    let at = u((row - row_start) * TS);
+                    let src = &raw[u(row * w + col_start)..u(row * w + col_start) + n];
+                    for (d, &x) in cfa[at..at + n].iter_mut().zip(src) {
+                        *d = lim01(x / SCALE);
+                    }
+                    rgb[c1][at..at + n].copy_from_slice(&cfa[at..at + n]);
+                    rgb[c0][at..at + n].copy_from_slice(&cfa[at..at + n]);
                 }
-                rgb[c1][at..at + n].copy_from_slice(&cfa[at..at + n]);
-                rgb[c0][at..at + n].copy_from_slice(&cfa[at..at + n]);
-            }
 
-            // Step 1.1: square of the vertical colour difference high pass filter (rows 3, 4).
-            let vhp = |cfa: &[f32], indx: isize| -> f32 {
-                sqr(((cfa[u(indx - w3)] - cfa[u(indx - w1)]) - cfa[u(indx + w1)] + cfa[u(indx + w3)])
-                    - 3.0 * (cfa[u(indx - w2)] + cfa[u(indx + w2)])
-                    + 6.0 * cfa[u(indx)])
-            };
-            for row in 3..(tile_rows - 3).min(5) {
-                for col in 4..tile_cols - 4 {
-                    buffer_v[u(row - 3)][u(col - 4)] = vhp(&cfa, row * TS + col);
-                }
-            }
-
-            // Step 1.2: vertical and horizontal directional discrimination strength, on whole
-            // rows of slices (the loops vectorise, each sample keeping its own operations).
-            let (mut v0, mut v1, mut v2) = (0usize, 1usize, 2usize);
-            let line = |r: isize| &cfa[u(r * TS)..u(r * TS + TS)];
-            for row in 4..tile_rows - 4 {
-                {
-                    let l = line(row);
-                    let n = u(tile_cols - 6);
-                    let (m3, m1, p1, p3) = (&l[0..n], &l[2..2 + n], &l[4..4 + n], &l[6..6 + n]);
-                    let (m2, p2, c0) = (&l[1..1 + n], &l[5..5 + n], &l[3..3 + n]);
-                    crate::parx::each_mut_enum(&mut (buffer_h[..n])[..], |k, out| {
-                        *out = sqr(((m3[k] - m1[k]) - p1[k] + p3[k]) - 3.0 * (m2[k] + p2[k]) + 6.0 * c0[k]);
-                    });
-                }
-                {
-                    let n = u(tile_cols - 8);
-                    let r = row + 1;
-                    let cut = |r: isize| &cfa[u(r * TS + 4)..u(r * TS + 4) + n];
-                    let (m3, m1, p1, p3) = (cut(r - 3), cut(r - 1), cut(r + 1), cut(r + 3));
-                    let (m2, p2, c0) = (cut(r - 2), cut(r + 2), cut(r));
-                    crate::parx::each_mut_enum(&mut (buffer_v[v2][..n])[..], |k, out| {
-                        *out = sqr(((m3[k] - m1[k]) - p1[k] + p3[k]) - 3.0 * (m2[k] + p2[k]) + 6.0 * c0[k]);
-                    });
-                }
-                {
-                    let n = u(tile_cols - 8);
-                    let (b0, b1, b2) = (&buffer_v[v0][..n], &buffer_v[v1][..n], &buffer_v[v2][..n]);
-                    let (h0, h1, h2) = (&buffer_h[0..n], &buffer_h[1..1 + n], &buffer_h[2..2 + n]);
-                    let at = u(row * TS + 4);
-                    for (k, out) in vh_dir[at..at + n].iter_mut().enumerate() {
-                        let v_stat = cmax(EPSSQ, b0[k] + b1[k] + b2[k]);
-                        let h_stat = cmax(EPSSQ, h0[k] + h1[k] + h2[k]);
-                        *out = v_stat / (v_stat + h_stat);
+                // Step 1.1: square of the vertical colour difference high pass filter (rows 3, 4).
+                let vhp = |cfa: &[f32], indx: isize| -> f32 {
+                    sqr(((cfa[u(indx - w3)] - cfa[u(indx - w1)]) - cfa[u(indx + w1)] + cfa[u(indx + w3)])
+                        - 3.0 * (cfa[u(indx - w2)] + cfa[u(indx + w2)])
+                        + 6.0 * cfa[u(indx)])
+                };
+                for row in 3..(tile_rows - 3).min(5) {
+                    for col in 4..tile_cols - 4 {
+                        buffer_v[u(row - 3)][u(col - 4)] = vhp(&cfa, row * TS + col);
                     }
                 }
-                // rotate from (row0, row1, row2) to (row1, row2, row0)
-                std::mem::swap(&mut v0, &mut v2);
-                std::mem::swap(&mut v0, &mut v1);
-            }
 
-            // Step 2: low pass filter at the red and blue sites (half-resolution buffer).
-            let step = 2 * Wide::N as isize;
-            for row in 2..tile_rows - 2 {
-                let mut col = 2 + (fc(cfarray, row, 0) & 1) as isize;
-                let mut indx = row * TS + col;
-                let mut lpindx = indx / 2;
-                while col < tile_cols - 2 {
-                    if col + step - 2 < tile_cols - 2 {
-                        low_pass::<Wide>(&cfa, indx).store1(&mut pq_dir, u(lpindx));
-                        col += step;
-                        indx += step;
-                        lpindx += step / 2;
-                    } else {
-                        pq_dir[u(lpindx)] = low_pass::<f32>(&cfa, indx);
-                        col += 2;
-                        indx += 2;
-                        lpindx += 1;
+                // Step 1.2: vertical and horizontal directional discrimination strength, on whole
+                // rows of slices (the loops vectorise, each sample keeping its own operations).
+                let (mut v0, mut v1, mut v2) = (0usize, 1usize, 2usize);
+                let line = |r: isize| &cfa[u(r * TS)..u(r * TS + TS)];
+                for row in 4..tile_rows - 4 {
+                    {
+                        let l = line(row);
+                        let n = u(tile_cols - 6);
+                        let (m3, m1, p1, p3) = (&l[0..n], &l[2..2 + n], &l[4..4 + n], &l[6..6 + n]);
+                        let (m2, p2, c0) = (&l[1..1 + n], &l[5..5 + n], &l[3..3 + n]);
+                        crate::parx::each_mut_enum(&mut (buffer_h[..n])[..], |k, out| {
+                            *out = sqr(((m3[k] - m1[k]) - p1[k] + p3[k]) - 3.0 * (m2[k] + p2[k]) + 6.0 * c0[k]);
+                        });
+                    }
+                    {
+                        let n = u(tile_cols - 8);
+                        let r = row + 1;
+                        let cut = |r: isize| &cfa[u(r * TS + 4)..u(r * TS + 4) + n];
+                        let (m3, m1, p1, p3) = (cut(r - 3), cut(r - 1), cut(r + 1), cut(r + 3));
+                        let (m2, p2, c0) = (cut(r - 2), cut(r + 2), cut(r));
+                        crate::parx::each_mut_enum(&mut (buffer_v[v2][..n])[..], |k, out| {
+                            *out = sqr(((m3[k] - m1[k]) - p1[k] + p3[k]) - 3.0 * (m2[k] + p2[k]) + 6.0 * c0[k]);
+                        });
+                    }
+                    {
+                        let n = u(tile_cols - 8);
+                        let (b0, b1, b2) = (&buffer_v[v0][..n], &buffer_v[v1][..n], &buffer_v[v2][..n]);
+                        let (h0, h1, h2) = (&buffer_h[0..n], &buffer_h[1..1 + n], &buffer_h[2..2 + n]);
+                        let at = u(row * TS + 4);
+                        for (k, out) in vh_dir[at..at + n].iter_mut().enumerate() {
+                            let v_stat = cmax(EPSSQ, b0[k] + b1[k] + b2[k]);
+                            let h_stat = cmax(EPSSQ, h0[k] + h1[k] + h2[k]);
+                            *out = v_stat / (v_stat + h_stat);
+                        }
+                    }
+                    // rotate from (row0, row1, row2) to (row1, row2, row0)
+                    std::mem::swap(&mut v0, &mut v2);
+                    std::mem::swap(&mut v0, &mut v1);
+                }
+
+                // Step 2: low pass filter at the red and blue sites (half-resolution buffer).
+                let step = 2 * Wide::N as isize;
+                for row in 2..tile_rows - 2 {
+                    let mut col = 2 + (fc(cfarray, row, 0) & 1) as isize;
+                    let mut indx = row * TS + col;
+                    let mut lpindx = indx / 2;
+                    while col < tile_cols - 2 {
+                        if col + step - 2 < tile_cols - 2 {
+                            low_pass::<Wide>(&cfa, indx).store1(&mut pq_dir, u(lpindx));
+                            col += step;
+                            indx += step;
+                            lpindx += step / 2;
+                        } else {
+                            pq_dir[u(lpindx)] = low_pass::<f32>(&cfa, indx);
+                            col += 2;
+                            indx += 2;
+                            lpindx += 1;
+                        }
                     }
                 }
-            }
 
-            // Step 3: green at the red and blue sites, a vector of them at a time.
-            for row in 4..tile_rows - 4 {
-                let mut col = 4 + (fc(cfarray, row, 0) & 1) as isize;
-                let mut indx = row * TS + col;
-                let mut lpindx = indx / 2;
-                while col < tile_cols - 4 {
-                    if col + step - 2 < tile_cols - 4 {
-                        green_at_rb::<Wide>(&cfa, &pq_dir, &vh_dir, indx, lpindx).store2(&mut rgb[1], u(indx));
-                        col += step;
-                        indx += step;
-                        lpindx += step / 2;
-                    } else {
-                        rgb[1][u(indx)] = green_at_rb::<f32>(&cfa, &pq_dir, &vh_dir, indx, lpindx);
-                        col += 2;
-                        indx += 2;
-                        lpindx += 1;
+                // Step 3: green at the red and blue sites, a vector of them at a time.
+                for row in 4..tile_rows - 4 {
+                    let mut col = 4 + (fc(cfarray, row, 0) & 1) as isize;
+                    let mut indx = row * TS + col;
+                    let mut lpindx = indx / 2;
+                    while col < tile_cols - 4 {
+                        if col + step - 2 < tile_cols - 4 {
+                            green_at_rb::<Wide>(&cfa, &pq_dir, &vh_dir, indx, lpindx).store2(&mut rgb[1], u(indx));
+                            col += step;
+                            indx += step;
+                            lpindx += step / 2;
+                        } else {
+                            rgb[1][u(indx)] = green_at_rb::<f32>(&cfa, &pq_dir, &vh_dir, indx, lpindx);
+                            col += 2;
+                            indx += 2;
+                            lpindx += 1;
+                        }
                     }
                 }
-            }
 
-            // Step 4.0: square of the P/Q diagonal colour difference high pass filter.
-            for row in 3..tile_rows - 3 {
-                let mut col = 3;
-                let mut indx = row * TS + col;
-                let mut indx2 = indx / 2;
-                while col < tile_cols - 3 {
-                    if col + step - 2 < tile_cols - 3 {
-                        let (pv, qv): (Wide, Wide) = diagonal_hpf(&cfa, indx);
-                        pv.store1(&mut p_hpf, u(indx2));
-                        qv.store1(&mut q_hpf, u(indx2));
-                        col += step;
-                        indx += step;
-                        indx2 += step / 2;
-                    } else {
-                        let (pv, qv): (f32, f32) = diagonal_hpf(&cfa, indx);
-                        p_hpf[u(indx2)] = pv;
-                        q_hpf[u(indx2)] = qv;
+                // Step 4.0: square of the P/Q diagonal colour difference high pass filter.
+                for row in 3..tile_rows - 3 {
+                    let mut col = 3;
+                    let mut indx = row * TS + col;
+                    let mut indx2 = indx / 2;
+                    while col < tile_cols - 3 {
+                        if col + step - 2 < tile_cols - 3 {
+                            let (pv, qv): (Wide, Wide) = diagonal_hpf(&cfa, indx);
+                            pv.store1(&mut p_hpf, u(indx2));
+                            qv.store1(&mut q_hpf, u(indx2));
+                            col += step;
+                            indx += step;
+                            indx2 += step / 2;
+                        } else {
+                            let (pv, qv): (f32, f32) = diagonal_hpf(&cfa, indx);
+                            p_hpf[u(indx2)] = pv;
+                            q_hpf[u(indx2)] = qv;
+                            col += 2;
+                            indx += 2;
+                            indx2 += 1;
+                        }
+                    }
+                }
+
+                // Step 4.1: P/Q diagonal discrimination strength.
+                for row in 4..tile_rows - 4 {
+                    let mut col = 4 + (fc(cfarray, row, 0) & 1) as isize;
+                    let indx = row * TS + col;
+                    let mut indx2 = indx / 2;
+                    let mut indx3 = (indx - w1 - 1) / 2;
+                    let mut indx4 = (indx + w1 - 1) / 2;
+                    while col < tile_cols - 4 {
+                        let p_stat = cmax(EPSSQ, p_hpf[u(indx3)] + p_hpf[u(indx2)] + p_hpf[u(indx4 + 1)]);
+                        let q_stat = cmax(EPSSQ, q_hpf[u(indx3 + 1)] + q_hpf[u(indx2)] + q_hpf[u(indx4)]);
+                        pq_dir[u(indx2)] = p_stat / (p_stat + q_stat);
                         col += 2;
-                        indx += 2;
                         indx2 += 1;
+                        indx3 += 1;
+                        indx4 += 1;
                     }
                 }
-            }
 
-            // Step 4.1: P/Q diagonal discrimination strength.
-            for row in 4..tile_rows - 4 {
-                let mut col = 4 + (fc(cfarray, row, 0) & 1) as isize;
-                let indx = row * TS + col;
-                let mut indx2 = indx / 2;
-                let mut indx3 = (indx - w1 - 1) / 2;
-                let mut indx4 = (indx + w1 - 1) / 2;
-                while col < tile_cols - 4 {
-                    let p_stat = cmax(EPSSQ, p_hpf[u(indx3)] + p_hpf[u(indx2)] + p_hpf[u(indx4 + 1)]);
-                    let q_stat = cmax(EPSSQ, q_hpf[u(indx3 + 1)] + q_hpf[u(indx2)] + q_hpf[u(indx4)]);
-                    pq_dir[u(indx2)] = p_stat / (p_stat + q_stat);
-                    col += 2;
-                    indx2 += 1;
-                    indx3 += 1;
-                    indx4 += 1;
-                }
-            }
-
-            // Step 4.2: red and blue at the blue and red sites, a vector of them at a time.
-            for row in 4..tile_rows - 4 {
-                let mut col = 4 + (fc(cfarray, row, 0) & 1) as isize;
-                let mut indx = row * TS + col;
-                let c = (2 - fc(cfarray, row, col)) as usize;
-                let mut pq_at = [indx / 2, (indx - w1 - 1) / 2, (indx + w1 - 1) / 2];
-                while col < tile_cols - 4 {
-                    let n = if col + step - 2 < tile_cols - 4 {
-                        let v: Wide = rb_at_br(&pq_dir, &rgb[c], &rgb[1], indx, pq_at);
-                        v.store2(&mut rgb[c], u(indx));
-                        Wide::N as isize
-                    } else {
-                        let v: f32 = rb_at_br(&pq_dir, &rgb[c], &rgb[1], indx, pq_at);
-                        rgb[c][u(indx)] = v;
-                        1
-                    };
-                    col += 2 * n;
-                    indx += 2 * n;
-                    for k in &mut pq_at {
-                        *k += n;
-                    }
-                }
-            }
-
-            // Step 4.3: red and blue at the green sites, a vector of them at a time.
-            for row in 4..tile_rows - 4 {
-                let mut col = 4 + (fc(cfarray, row, 1) & 1) as isize;
-                let mut indx = row * TS + col;
-                while col < tile_cols - 4 {
-                    if col + step - 2 < tile_cols - 4 {
-                        let disc: Wide = green_disc(&vh_dir, indx);
-                        for c in [0usize, 2] {
-                            let v: Wide = rb_at_green(&rgb[c], &rgb[1], disc, indx);
+                // Step 4.2: red and blue at the blue and red sites, a vector of them at a time.
+                for row in 4..tile_rows - 4 {
+                    let mut col = 4 + (fc(cfarray, row, 0) & 1) as isize;
+                    let mut indx = row * TS + col;
+                    let c = (2 - fc(cfarray, row, col)) as usize;
+                    let mut pq_at = [indx / 2, (indx - w1 - 1) / 2, (indx + w1 - 1) / 2];
+                    while col < tile_cols - 4 {
+                        let n = if col + step - 2 < tile_cols - 4 {
+                            let v: Wide = rb_at_br(&pq_dir, &rgb[c], &rgb[1], indx, pq_at);
                             v.store2(&mut rgb[c], u(indx));
-                        }
-                        col += step;
-                        indx += step;
-                    } else {
-                        let disc: f32 = green_disc(&vh_dir, indx);
-                        for c in [0usize, 2] {
-                            let v: f32 = rb_at_green(&rgb[c], &rgb[1], disc, indx);
+                            Wide::N as isize
+                        } else {
+                            let v: f32 = rb_at_br(&pq_dir, &rgb[c], &rgb[1], indx, pq_at);
                             rgb[c][u(indx)] = v;
+                            1
+                        };
+                        col += 2 * n;
+                        indx += 2 * n;
+                        for k in &mut pq_at {
+                            *k += n;
                         }
-                        col += 2;
-                        indx += 2;
                     }
                 }
-            }
 
-            // The outermost tiles use the RCD border, the inner ones the tile border.
-            let first_vertical = row_start + if tr == 0 { RCD_BORDER } else { TILE_BORDER };
-            let last_vertical = row_end - if tr == num_th - 1 { RCD_BORDER } else { TILE_BORDER };
-            let first_horizontal = col_start + if tc == 0 { RCD_BORDER } else { TILE_BORDER };
-            let last_horizontal = col_end - if tc == num_tw - 1 { RCD_BORDER } else { TILE_BORDER };
-            if !emit {
-                continue;
-            }
-            let n = u((last_horizontal - first_horizontal).max(0));
-            for row in first_vertical..last_vertical {
-                let idx = u((row - row_start) * TS + first_horizontal - col_start);
-                let k = (u(row) - first_row) * width + u(first_horizontal);
-                for (plane, dst) in [&mut *out_red, &mut *out_green, &mut *out_blue].into_iter().enumerate() {
-                    for (o, &v) in dst[k..k + n].iter_mut().zip(&rgb[plane][idx..idx + n]) {
-                        *o = cmax(0.0, v * SCALE);
+                // Step 4.3: red and blue at the green sites, a vector of them at a time.
+                for row in 4..tile_rows - 4 {
+                    let mut col = 4 + (fc(cfarray, row, 1) & 1) as isize;
+                    let mut indx = row * TS + col;
+                    while col < tile_cols - 4 {
+                        if col + step - 2 < tile_cols - 4 {
+                            let disc: Wide = green_disc(&vh_dir, indx);
+                            for c in [0usize, 2] {
+                                let v: Wide = rb_at_green(&rgb[c], &rgb[1], disc, indx);
+                                v.store2(&mut rgb[c], u(indx));
+                            }
+                            col += step;
+                            indx += step;
+                        } else {
+                            let disc: f32 = green_disc(&vh_dir, indx);
+                            for c in [0usize, 2] {
+                                let v: f32 = rb_at_green(&rgb[c], &rgb[1], disc, indx);
+                                rgb[c][u(indx)] = v;
+                            }
+                            col += 2;
+                            indx += 2;
+                        }
+                    }
+                }
+
+                // The outermost tiles use the RCD border, the inner ones the tile border.
+                let first_vertical = row_start + if tr == 0 { RCD_BORDER } else { TILE_BORDER };
+                let last_vertical = row_end - if tr == num_th - 1 { RCD_BORDER } else { TILE_BORDER };
+                let first_horizontal = col_start + if tc == 0 { RCD_BORDER } else { TILE_BORDER };
+                let last_horizontal = col_end - if tc == num_tw - 1 { RCD_BORDER } else { TILE_BORDER };
+                if !emit {
+                    continue;
+                }
+                let n = u((last_horizontal - first_horizontal).max(0));
+                for row in first_vertical..last_vertical {
+                    let idx = u((row - row_start) * TS + first_horizontal - col_start);
+                    let k = (u(row) - first_row) * width + u(first_horizontal);
+                    for (plane, dst) in [&mut *out_red, &mut *out_green, &mut *out_blue].into_iter().enumerate() {
+                        for (o, &v) in dst[k..k + n].iter_mut().zip(&rgb[plane][idx..idx + n]) {
+                            *o = cmax(0.0, v * SCALE);
+                        }
                     }
                 }
             }
-        }
+        })
     });
     bayerborder_demosaic(width, height, RCD_BORDER as usize, raw, &mut out, cfarray)?;
     Ok(out)

@@ -105,9 +105,13 @@ fn robust_stats(planes: &[&[f32]], ushort: bool) -> Option<Vec<(f32, f32)>> {
     let stats: Vec<Option<(f32, f32)>> = planes
         .par_iter()
         .map(|plane| {
-            plan_median_mad(plane, ushort).map(|(med, m)| {
-                let madn = m * MAD_NORM as f32;
-                (med, if madn == 0.0 { 0.001 } else { madn })
+            crate::parx::simd(|| {
+                plan_median_mad(plane, ushort).map(|(med, m)| {
+                    crate::parx::simd(|| {
+                        let madn = m * MAD_NORM as f32;
+                        (med, if madn == 0.0 { 0.001 } else { madn })
+                    })
+                })
             })
         })
         .collect();

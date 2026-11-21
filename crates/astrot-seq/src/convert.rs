@@ -430,10 +430,10 @@ fn rewrite_fits(src: &Path, dest: &Path) -> Result<()> {
         SampleFormat::I16 => SampleFormat::U16,
         _ => SampleFormat::F32,
     };
-    if img.meta.card("FILENAME").is_none() {
-        let name: String = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().chars().take(65).collect();
-        img.meta.set("FILENAME", astrot_core::CardValue::Str(name), "");
-    }
+    // `copy_filename` after `any_to_new_fits`: the name of the file read replaces any earlier one
+    // (a merged frame names the frame of the sequence it came from).
+    let name: String = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().chars().take(65).collect();
+    img.meta.set("FILENAME", astrot_core::CardValue::Str(name), "");
     astrot_fits::write_image(dest, &img, fmt)
 }
 

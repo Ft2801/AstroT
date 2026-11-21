@@ -845,10 +845,12 @@ pub fn da3d(noisy: &[f32], guide: &[f32], size: Da3dSize, sigma: f32, threads: u
     let mut noisy_img = Img::new(h, w, chans);
     let mut guide_img = Img::new(h, w, chans);
     for c in 0..chans {
-        for i in 0..w * h {
-            noisy_img.data[i * chans + c] = noisy[c * w * h + i];
-            guide_img.data[i * chans + c] = guide[c * w * h + i];
-        }
+        crate::parx::simd(|| {
+            for i in 0..w * h {
+                noisy_img.data[i * chans + c] = noisy[c * w * h + i];
+                guide_img.data[i * chans + c] = guide[c * w * h + i];
+            }
+        });
     }
     // "DA3D doesn't work if a color image has monochromatic noise": the reference converts both
     // to monochrome before the colour transform.
@@ -872,9 +874,11 @@ pub fn da3d(noisy: &[f32], guide: &[f32], size: Da3dSize, sigma: f32, threads: u
         // a monochrome result is replicated over the channels of the input (the reference
         // copies a one channel buffer with the length of the colour one)
         let src_c = if out_chans == 1 { 0 } else { c };
-        for i in 0..w * h {
-            out[c * w * h + i] = merged.data[i * out_chans + src_c];
-        }
+        crate::parx::simd(|| {
+            for i in 0..w * h {
+                out[c * w * h + i] = merged.data[i * out_chans + src_c];
+            }
+        });
     }
     (out, report)
 }

@@ -274,9 +274,9 @@ fn generate_lut(points: &[(f64, f64)]) -> Vec<f32> {
             lut[i] = y[y.len() - 1] as f32;
         }
     }
-    for v in lut.iter_mut() {
+    crate::parx::each_mut(&mut lut[..], |v| {
         *v = v.clamp(0.0, 1.0);
-    }
+    });
     lut
 }
 
@@ -384,9 +384,9 @@ fn stage(points: &str, range: &str) -> Result<Option<Stage>> {
 /// `CurvesCore.apply_pipeline` of an interleaved RGB image in [0, 1].
 pub fn apply_pipeline(img: &mut [f32], w: usize, h: usize, p: &CurvesParams) -> Result<()> {
     let n = w * h;
-    for v in img.iter_mut() {
+    crate::parx::each_mut(&mut img[..], |v| {
         *v = v.clamp(0.0, 1.0);
-    }
+    });
     let mask_of = |img: &[f32], s: &Stage| s.range.map(|r| luminance_mask(img, r));
     if let Some(s) = stage(&p.rgbk, &p.range_rgbk)? {
         let mask = mask_of(img, &s);
@@ -402,9 +402,9 @@ pub fn apply_pipeline(img: &mut [f32], w: usize, h: usize, p: &CurvesParams) -> 
             }
         }
     }
-    for v in img.iter_mut() {
+    crate::parx::each_mut(&mut img[..], |v| {
         *v = v.clamp(0.0, 1.0);
-    }
+    });
     if let Some(s) = stage(&p.l, &p.range_l)? {
         let mask = mask_of(img, &s);
         let mut lab = to_lab(img);
@@ -446,23 +446,23 @@ pub fn apply_pipeline(img: &mut [f32], w: usize, h: usize, p: &CurvesParams) -> 
 fn normalize_input(data: &mut [f32]) {
     let mn = data.iter().copied().fold(f32::INFINITY, f32::min);
     if f64::from(mn) < 0.0 {
-        for v in data.iter_mut() {
+        crate::parx::each_mut(&mut data[..], |v| {
             *v = v.max(0.0);
-        }
+        });
     }
     let mx = data.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     if f64::from(mx) > 1.0 + 1e-4 {
         let p = f64::from(super::np::percentile32(data, 99.99));
         if p > 0.0 {
             let p = p as f32;
-            for v in data.iter_mut() {
+            crate::parx::each_mut(&mut data[..], |v| {
                 *v /= p;
-            }
+            });
         }
     }
-    for v in data.iter_mut() {
+    crate::parx::each_mut(&mut data[..], |v| {
         *v = v.clamp(0.0, 1.0);
-    }
+    });
 }
 
 pub fn execute_curves_on_image(img: &mut Image, p: &CurvesParams) -> Result<()> {

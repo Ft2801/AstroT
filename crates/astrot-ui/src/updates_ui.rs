@@ -303,6 +303,7 @@ impl AstroTApp {
     pub(crate) fn update_ui(&mut self, ui: &mut egui::Ui, id: u64) {
         let mut close = false;
         egui::Frame::NONE.fill(PALETTE.help_bg).inner_margin(12.0).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             let state = self.update_state.clone();
             let current = env!("CARGO_PKG_VERSION");
             match state {
@@ -420,7 +421,9 @@ impl AstroTApp {
                 }
             }
         });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.add_space(8.0);
+        // One row under the content: the window is as tall as what it shows (see `fit_to_content`).
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 26.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add(
                     egui::Button::new(RichText::new(self.tr("Close")).color(Color32::WHITE))

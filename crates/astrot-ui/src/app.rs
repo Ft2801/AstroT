@@ -72,6 +72,28 @@ pub(crate) struct BrushWork {
     pub(crate) version: u64,
 }
 
+/// A text button at the right end of the toolbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToolbarItem {
+    /// A menu of the catalogue (Stacking, Process, Mask, View).
+    Menu(&'static str),
+    /// The menu of the groups without a button of their own.
+    More,
+    /// The Settings window.
+    Settings,
+}
+
+impl ToolbarItem {
+    /// The untranslated label.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Menu(l) => l,
+            Self::More => "More",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
 /// A shape of the Annotation Tool, in image pixels: a circle (centre, rim), a rectangle, an
 /// arrow or a text label (1 to 4), with its colour.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -915,7 +937,8 @@ impl AstroTApp {
         enabled && resp.clicked()
     }
 
-    fn text_menu_button(&mut self, ui: &mut egui::Ui, label: &str) {
+    /// The look of the framed text buttons of the toolbar (the menus, the overflow menu).
+    fn menu_button_style(ui: &mut egui::Ui) {
         let t = PALETTE;
         let style = ui.style_mut();
         style.visuals.widgets.inactive.weak_bg_fill = t.menu_btn_bg;
@@ -924,6 +947,19 @@ impl AstroTApp {
         style.visuals.widgets.hovered.weak_bg_fill = t.menu_btn_hover;
         style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, t.tool_btn_hover_border);
         style.spacing.button_padding = Vec2::new(12.0, 3.0);
+    }
+
+    /// A framed text button of the toolbar (Open, Save), the look of the menu buttons.
+    fn text_tool_button(&mut self, ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> bool {
+        Self::menu_button_style(ui);
+        let shown = self.tr(label).to_string();
+        let r = ui.add_enabled(enabled, egui::Button::new(shown));
+        self.note_rect(&format!("toolbar.{icon}"), r.rect);
+        enabled && r.clicked()
+    }
+
+    fn text_menu_button(&mut self, ui: &mut egui::Ui, label: &str) {
+        Self::menu_button_style(ui);
         let shown = self.tr(label);
         let r = ui.menu_button(shown, |ui| {
             ui.set_min_width(220.0);
@@ -1022,7 +1058,13 @@ impl AstroTApp {
                             ui.add_space(2.0);
                         }
                         let needs_doc = !matches!(action, Action::Ui(UiAction::SetHome | UiAction::OpenFile));
-                        if self.icon_button(ui, icon, tip, !needs_doc || has_doc, false) {
+                        let enabled = !needs_doc || has_doc;
+                        // Open and Save are framed text buttons, in the style of Project.
+                        let pressed = match *icon {
+                            "open" | "save" => self.text_tool_button(ui, icon, tip, enabled),
+                            _ => self.icon_button(ui, icon, tip, enabled, false),
+                        };
+                        if pressed {
                             self.pending.push(match action {
                                 Action::Ui(a) => Pending::Ui(*a),
                                 Action::Run(c) => Pending::Run((*c).to_string()),
@@ -1043,44 +1085,127 @@ impl AstroTApp {
                     if self.icon_button(ui, if linked { "linked" } else { "unlinked" }, "Link channels for Auto Stretch", true, false) {
                         self.state.display.linked = !linked;
                     }
-                    if self.icon_button(ui, "burn", "Burn display stretch into the image", has_doc, false) {
-                        self.pending.push(Pending::Ui(UiAction::BurnDisplay));
-                    }
-                    let inv = self.state.display.inverted;
-                    if self.icon_button(ui, "invert", "Invert display", true, inv) {
-                        self.state.display.inverted = !inv;
-                    }
                     ui.add_space(5.0);
-                    let fc = self.state.display.false_color;
-                    if self.icon_button(ui, "false_color", "False color", true, fc) {
-                        self.state.display.false_color = !fc;
-                    }
-                    ui.add_space(5.0);
-                    // "Project" is drawn earlier, where TStar puts it (next to the undo buttons);
-                    // the rest of the catalogue's buttons follow here, in catalogue order.
-                    for label in menus::MENU_BUTTONS.iter().copied().filter(|l| *l != "Project") {
-                        self.text_menu_button(ui, label);
-                        ui.add(egui::Separator::default().vertical().spacing(6.0));
-                    }
-                    // The groups without a button of their own (Image, Help) open from the overflow
-                    // menu, so no entry of the catalogue is left without a way in.
-                    let extra = menus::other_groups();
-                    if !extra.is_empty() {
-                        let label = self.tr("More");
-                        ui.menu_button(label, |ui| {
-                            ui.set_min_width(260.0);
-                            self.other_menu_contents(ui);
-                        });
-                    }
-                    let settings_label = self.tr("Settings");
-                    let settings = ui.add(
-                        egui::Button::new(crate::l10n::t(settings_label)).fill(t.menu_btn_bg).stroke(Stroke::new(1.0, t.tool_btn_border)),
-                    );
-                    if settings.clicked() {
-                        self.pending.push(Pending::Ui(UiAction::Settings));
-                    }
+                    // Burn, invert and false colour sit at the foot of the right sidebar (see
+                    // `right_strip_bottom_actions`), facing the actions of the left one.
+                    self.toolbar_menu_buttons(ui);
                 });
             });
+    }
+
+    /// The text buttons at the right end of the toolbar, in the order Stacking, Process, Mask,
+    /// View, More, Settings, 6 px apart. The ones that do not fit the width of the window go
+    /// behind an overflow arrow (TStar's toolbar extension button, drawn here in the text colour
+    /// so it stands out), which opens them as a vertical list.
+    fn toolbar_menu_buttons(&mut self, ui: &mut egui::Ui) {
+        const SPACING: f32 = 6.0;
+        const ARROW: &str = "\u{bb}";
+        let t = PALETTE;
+        Self::menu_button_style(ui);
+        ui.spacing_mut().item_spacing.x = SPACING;
+        // "Project" is drawn earlier, where TStar puts it (next to the undo buttons).
+        let mut items: Vec<ToolbarItem> = ["Stacking", "Process", "Mask", "View"]
+            .into_iter()
+            .filter(|l| menus::MENU_BUTTONS.contains(l))
+            .map(ToolbarItem::Menu)
+            .collect();
+        // The groups without a button of their own (Image, Help) open from "More", so no entry of
+        // the catalogue is left without a way in.
+        if !menus::other_groups().is_empty() {
+            items.push(ToolbarItem::More);
+        }
+        items.push(ToolbarItem::Settings);
+        let texts: Vec<String> = items.iter().map(|it| self.tr(it.key()).to_string()).collect();
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let pad = 2.0 * ui.spacing().button_padding.x;
+        let width_of =
+            |ui: &egui::Ui, s: &str| ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x) + pad;
+        let widths: Vec<f32> = texts.iter().map(|s| width_of(ui, s) + SPACING).collect();
+        let arrow_w = width_of(ui, ARROW) + SPACING;
+        let avail = ui.available_width();
+        let shown = if widths.iter().sum::<f32>() <= avail {
+            items.len()
+        } else {
+            let mut used = arrow_w;
+            widths
+                .iter()
+                .take_while(|w| {
+                    used += **w;
+                    used <= avail
+                })
+                .count()
+        };
+        for (it, text) in items.iter().zip(&texts).take(shown) {
+            self.toolbar_item(ui, *it, text.clone());
+        }
+        if shown < items.len() {
+            let r = ui.menu_button(egui::RichText::new(ARROW).strong().color(t.text), |ui| {
+                ui.set_min_width(200.0);
+                for (it, text) in items.iter().zip(&texts).skip(shown) {
+                    match *it {
+                        ToolbarItem::Menu(l) => {
+                            ui.menu_button(text.clone(), |ui| {
+                                ui.set_min_width(220.0);
+                                self.menu_contents(ui, l);
+                            });
+                        }
+                        ToolbarItem::More => {
+                            ui.menu_button(text.clone(), |ui| {
+                                ui.set_min_width(260.0);
+                                self.other_menu_contents(ui);
+                            });
+                        }
+                        ToolbarItem::Settings => {
+                            if ui.add(egui::Button::new(text.clone()).frame(false)).clicked() {
+                                self.pending.push(Pending::Ui(UiAction::Settings));
+                                ui.close();
+                            }
+                        }
+                    }
+                }
+            });
+            self.note_rect("menu.overflow", r.response.rect);
+            r.response.on_hover_text(crate::l10n::t("Show the hidden toolbar buttons"));
+        }
+    }
+
+    /// One text button of the toolbar: a catalogue menu, the "More" menu or the Settings button.
+    fn toolbar_item(&mut self, ui: &mut egui::Ui, it: ToolbarItem, text: String) {
+        let t = PALETTE;
+        match it {
+            ToolbarItem::Menu(label) => self.text_menu_button(ui, label),
+            ToolbarItem::More => {
+                let r = ui.menu_button(text, |ui| {
+                    ui.set_min_width(260.0);
+                    self.other_menu_contents(ui);
+                });
+                self.note_rect("menu.More", r.response.rect);
+            }
+            ToolbarItem::Settings => {
+                let b = ui.add(egui::Button::new(text).fill(t.menu_btn_bg).stroke(Stroke::new(1.0, t.tool_btn_border)));
+                self.note_rect("menu.Settings", b.rect);
+                if b.clicked() {
+                    self.pending.push(Pending::Ui(UiAction::Settings));
+                }
+            }
+        }
+    }
+
+    /// The display toggles at the foot of the right sidebar, facing the actions at the foot of
+    /// the left one: burn the display stretch, invert the display, false colour.
+    fn right_strip_bottom_actions(&mut self, ui: &mut egui::Ui) {
+        let has_doc = self.state.active_doc().is_some();
+        if self.icon_button(ui, "burn", "Burn display stretch into the image", has_doc, false) {
+            self.pending.push(Pending::Ui(UiAction::BurnDisplay));
+        }
+        let inv = self.state.display.inverted;
+        if self.icon_button(ui, "invert", "Invert display", true, inv) {
+            self.state.display.inverted = !inv;
+        }
+        let fc = self.state.display.false_color;
+        if self.icon_button(ui, "false_color", "False color", true, fc) {
+            self.state.display.false_color = !fc;
+        }
     }
 
     fn channel_view_button(&mut self, ui: &mut egui::Ui) {
@@ -1301,6 +1426,12 @@ impl AstroTApp {
                             self.search_focus = !checked && tab == RightTab::Search;
                         }
                     }
+                    // A stretch, then the display toggles at the foot of the strip, as the left
+                    // sidebar ends with its own actions.
+                    let bottom_h = 3.0 * 28.0 + 2.0 * 5.0;
+                    let gap = (ui.available_height() - bottom_h - 5.0).max(0.0);
+                    ui.add_space(gap);
+                    self.right_strip_bottom_actions(ui);
                 });
             });
     }
@@ -3183,7 +3314,7 @@ impl AstroTApp {
             UiAction::CheckForUpdates => {
                 self.start_update_check(true);
                 if !self.state.windows.iter().any(|w| matches!(w.kind, WindowKind::Update)) {
-                    self.state.add_window("Update Available", WindowKind::Update, [520.0, 430.0]);
+                    self.state.add_window("Check for updates", WindowKind::Update, [520.0, 430.0]);
                 }
                 Ok(())
             }

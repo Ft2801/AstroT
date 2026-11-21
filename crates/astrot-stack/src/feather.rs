@@ -79,23 +79,25 @@ fn morph_rect(mask: &mut [u8], w: usize, h: usize, target: u8) {
             *c += u32::from(v == target);
         });
     }
-    for y in 0..h {
-        if y + MORPH_SIZE < h {
-            let row = &tmp[(y + MORPH_SIZE) * w..(y + MORPH_SIZE + 1) * w];
-            crate::parx::each_mut_zip(&mut (counts)[..], row, |c, &v| {
-                *c += u32::from(v == target);
-            });
+    crate::parx::simd(|| {
+        for y in 0..h {
+            if y + MORPH_SIZE < h {
+                let row = &tmp[(y + MORPH_SIZE) * w..(y + MORPH_SIZE + 1) * w];
+                crate::parx::each_mut_zip(&mut (counts)[..], row, |c, &v| {
+                    *c += u32::from(v == target);
+                });
+            }
+            if y > MORPH_SIZE {
+                let row = &tmp[(y - MORPH_SIZE - 1) * w..(y - MORPH_SIZE) * w];
+                crate::parx::each_mut_zip(&mut (counts)[..], row, |c, &v| {
+                    *c -= u32::from(v == target);
+                });
+            }
+            for (d, &c) in mask[y * w..(y + 1) * w].iter_mut().zip(&counts) {
+                *d = if c > 0 { target } else { other };
+            }
         }
-        if y > MORPH_SIZE {
-            let row = &tmp[(y - MORPH_SIZE - 1) * w..(y - MORPH_SIZE) * w];
-            crate::parx::each_mut_zip(&mut (counts)[..], row, |c, &v| {
-                *c -= u32::from(v == target);
-            });
-        }
-        for (d, &c) in mask[y * w..(y + 1) * w].iter_mut().zip(&counts) {
-            *d = if c > 0 { target } else { other };
-        }
-    }
+    });
 }
 
 /// The offsets and the fractions of `cv::resize` INTER_LINEAR along the width, and from which
@@ -226,18 +228,20 @@ fn distance_transform_3x3(src: &[u8], w: usize, h: usize) -> Vec<f32> {
     let scale = 1.0f32 / 65536.0;
     let step = w + 2;
     let mut t = vec![MAX; step * (h + 2)];
-    for y in 0..h {
-        let i0 = (y + 1) * step + 1;
-        for x in 0..w {
-            let i = i0 + x;
-            if src[y * w + x] == 0 {
-                t[i] = 0;
-            } else {
-                let best = (t[i - step - 1] + diag).min(t[i - step] + hv).min(t[i - step + 1] + diag).min(t[i - 1] + hv);
-                t[i] = best.min(MAX);
+    crate::parx::simd(|| {
+        for y in 0..h {
+            let i0 = (y + 1) * step + 1;
+            for x in 0..w {
+                let i = i0 + x;
+                if src[y * w + x] == 0 {
+                    t[i] = 0;
+                } else {
+                    let best = (t[i - step - 1] + diag).min(t[i - step] + hv).min(t[i - step + 1] + diag).min(t[i - 1] + hv);
+                    t[i] = best.min(MAX);
+                }
             }
         }
-    }
+    });
     let mut d = vec![0f32; w * h];
     for y in (0..h).rev() {
         let i0 = (y + 1) * step + 1;

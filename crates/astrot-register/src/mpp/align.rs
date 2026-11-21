@@ -59,14 +59,16 @@ pub fn align_quality_measure_threshold_weighted_u16(
     // Horizontal differences: frame[y][x+s2] - frame[y][x] with mask at x+stride.
     let mut sum_h = 0.0f64;
     if width > s2 {
-        for y in 0..height {
-            for x in 0..width - s2 {
-                if is_on(y, x + st) {
-                    let d = frame[y * width + x + s2].wrapping_sub(frame[y * width + x]);
-                    sum_h += f64::from(d);
+        crate::parx::simd(|| {
+            for y in 0..height {
+                for x in 0..width - s2 {
+                    if is_on(y, x + st) {
+                        let d = frame[y * width + x + s2].wrapping_sub(frame[y * width + x]);
+                        sum_h += f64::from(d);
+                    }
                 }
             }
-        }
+        });
     }
     // Vertical differences.
     let mut sum_v = 0.0f64;
@@ -111,13 +113,15 @@ pub fn align_quality_measure_threshold_weighted_f32(
     let st = stride as usize;
     let mut sum_h = 0.0f64;
     if width > s2 {
-        for y in 0..height {
-            for x in 0..width - s2 {
-                if is_on(y, x + st) {
-                    sum_h += f64::from(frame[y * width + x + s2] - frame[y * width + x]).abs();
+        crate::parx::simd(|| {
+            for y in 0..height {
+                for x in 0..width - s2 {
+                    if is_on(y, x + st) {
+                        sum_h += f64::from(frame[y * width + x + s2] - frame[y * width + x]).abs();
+                    }
                 }
             }
-        }
+        });
     }
     let mut sum_v = 0.0f64;
     if height > s2 {
@@ -197,16 +201,18 @@ pub fn center_of_gravity(frame: &[u16], width: usize, height: usize) -> (f64, f6
     let mut m00 = 0.0f64;
     let mut m10 = 0.0f64;
     let mut m01 = 0.0f64;
-    for y in 0..height {
-        for x in 0..width {
-            let w = f64::from(frame[y * width + x]) - threshold;
-            if w > 0.0 {
-                m00 += w;
-                m10 += w * x as f64;
-                m01 += w * y as f64;
+    crate::parx::simd(|| {
+        for y in 0..height {
+            for x in 0..width {
+                let w = f64::from(frame[y * width + x]) - threshold;
+                if w > 0.0 {
+                    m00 += w;
+                    m10 += w * x as f64;
+                    m01 += w * y as f64;
+                }
             }
         }
-    }
+    });
     if m00 <= 0.0 {
         return ((height as f64 - 1.0) / 2.0, (width as f64 - 1.0) / 2.0);
     }
@@ -276,10 +282,12 @@ fn slice_f32(src: &[f32], src_w: usize, y_lo: usize, y_hi: usize, x_lo: usize, x
     let w = x_hi - x_lo;
     let h = y_hi - y_lo;
     let mut out = vec![0f32; w * h];
-    for y in 0..h {
-        let src_off = (y_lo + y) * src_w + x_lo;
-        out[y * w..y * w + w].copy_from_slice(&src[src_off..src_off + w]);
-    }
+    crate::parx::simd(|| {
+        for y in 0..h {
+            let src_off = (y_lo + y) * src_w + x_lo;
+            out[y * w..y * w + w].copy_from_slice(&src[src_off..src_off + w]);
+        }
+    });
     (out, w, h)
 }
 

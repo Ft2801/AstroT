@@ -874,10 +874,12 @@ fn shift_fix_ref_boxes_impl(mean_frame_f32: &[f32], width: usize, ap: &super::ap
     let (x_lo, x_hi) = (ap.box_x_low as usize, ap.box_x_high as usize);
     let (w, h) = (x_hi - x_lo, y_hi - y_lo);
     let mut second = vec![0f32; w * h];
-    for y in 0..h {
-        let off = (y_lo + y) * width + x_lo;
-        second[y * w..y * w + w].copy_from_slice(&mean_frame_f32[off..off + w]);
-    }
+    crate::parx::simd(|| {
+        for y in 0..h {
+            let off = (y_lo + y) * width + x_lo;
+            second[y * w..y * w + w].copy_from_slice(&mean_frame_f32[off..off + w]);
+        }
+    });
     let nw = w.div_ceil(2);
     let nh = h.div_ceil(2);
     let mut first = vec![0f32; nw * nh];

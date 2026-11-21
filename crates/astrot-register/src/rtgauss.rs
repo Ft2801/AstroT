@@ -50,12 +50,12 @@ fn factors(sigma: f64) -> (f64, f64, f64, f64, [[f64; 3]; 3]) {
     m[2][0] = b3 * b1 + b2 + b1 * b1 - b2 * b2;
     m[2][1] = b1 * b2 + b3 * b2 * b2 - b1 * b3 * b3 - b3 * b3 * b3 - b3 * b2 + b3;
     m[2][2] = b3 * (b1 + b3 * b2);
-    crate::parx::each_mut(&mut (m)[..], |row| {
+    for row in m.iter_mut() {
         crate::parx::each_mut(&mut (row)[..], |v| {
             *v *= 1.0 + b2 + (b1 - b3) * b3;
             *v /= (1.0 + b1 - b2 + b3) * (1.0 - b1 - b2 - b3);
         });
-    });
+    }
     (b1, b2, b3, bb, m)
 }
 
@@ -261,33 +261,35 @@ pub fn gaussian_blur(data: &mut [f32], w: usize, h: usize, sigma: f64) -> bool {
     let blocks: Vec<Vec<[f32; LANES]>> = (0..nblocks)
         .into_par_iter()
         .map(|bi| {
-            let x0 = bi * LANES;
-            let n = LANES.min(w - x0);
-            let mut buf = vec![[0.0f32; LANES]; h];
-            for (y, lane) in buf.iter_mut().enumerate() {
-                lane[..n].copy_from_slice(&shared[y * w + x0..y * w + x0 + n]);
-            }
-            let lanes = n.min(vec_cols.saturating_sub(x0));
-            let scalar: Vec<(usize, Vec<f32>)> = (lanes..n)
-                .map(|k| {
-                    let col: Vec<f32> = buf.iter().map(|l| l[k]).collect();
-                    let mut out = vec![0.0f32; h];
-                    lane_scalar(&col, &mut out, &c);
-                    (k, out)
-                })
-                .collect();
-            if lanes > 0 {
-                lanes_f32(&mut buf, &c);
-            }
-            for (k, out) in scalar {
-                for (lane, v) in buf.iter_mut().zip(out) {
-                    lane[k] = v;
+            crate::parx::simd(|| {
+                let x0 = bi * LANES;
+                let n = LANES.min(w - x0);
+                let mut buf = vec![[0.0f32; LANES]; h];
+                for (y, lane) in buf.iter_mut().enumerate() {
+                    lane[..n].copy_from_slice(&shared[y * w + x0..y * w + x0 + n]);
                 }
-            }
-            buf
+                let lanes = n.min(vec_cols.saturating_sub(x0));
+                let scalar: Vec<(usize, Vec<f32>)> = (lanes..n)
+                    .map(|k| {
+                        let col: Vec<f32> = buf.iter().map(|l| l[k]).collect();
+                        let mut out = vec![0.0f32; h];
+                        lane_scalar(&col, &mut out, &c);
+                        (k, out)
+                    })
+                    .collect();
+                if lanes > 0 {
+                    lanes_f32(&mut buf, &c);
+                }
+                for (k, out) in scalar {
+                    for (lane, v) in buf.iter_mut().zip(out) {
+                        lane[k] = v;
+                    }
+                }
+                buf
+            })
         })
         .collect();
-    data[..w * h].par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+    crate::parx::chunks_mut_enum(&mut data[..w * h], w, |y, row| {
         for (bi, block) in blocks.iter().enumerate() {
             let x0 = bi * LANES;
             let n = LANES.min(w - x0);

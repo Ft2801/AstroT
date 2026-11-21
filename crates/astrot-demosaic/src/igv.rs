@@ -64,19 +64,21 @@ pub fn igv_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArray)
     let clip = |x: f32| lim(x, 0.0, 65535.0);
 
     // Raw data into the two half arrays.
-    for row in 0..h {
-        let d1 = off((fc(cfarray, row, 0) & 1) as usize);
-        let d2 = off((fc(cfarray, row, 1) & 1) as usize);
-        let mut col = 0;
-        while col < w {
-            let indx = row * w + col;
-            rgbarray[d1 + u(indx >> 1)] = clip(raw[u(row * w + col)]);
-            if col + 1 < w {
-                rgbarray[d2 + u(indx >> 1)] = clip(raw[u(row * w + col + 1)]);
+    crate::parx::simd(|| {
+        for row in 0..h {
+            let d1 = off((fc(cfarray, row, 0) & 1) as usize);
+            let d2 = off((fc(cfarray, row, 1) & 1) as usize);
+            let mut col = 0;
+            while col < w {
+                let indx = row * w + col;
+                rgbarray[d1 + u(indx >> 1)] = clip(raw[u(row * w + col)]);
+                if col + 1 < w {
+                    rgbarray[d2 + u(indx >> 1)] = clip(raw[u(row * w + col + 1)]);
+                }
+                col += 2;
             }
-            col += 2;
         }
-    }
+    });
 
     // Vertical and horizontal colour differences at the red and blue sites.
     for row in 5..h - 5 {

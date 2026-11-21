@@ -63,9 +63,9 @@ fn blur(plane: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
         kernel.push(v);
         sum += v;
     }
-    for v in &mut kernel {
+    crate::parx::each_mut(&mut kernel[..], |v| {
         *v /= sum;
-    }
+    });
     let mut tmp = vec![0.0_f32; plane.len()];
     crate::parx::chunks_mut_enum(&mut (tmp)[..], w, |y, row_out| {
         if y >= h {
@@ -164,9 +164,9 @@ pub fn compute_halo_removal(data: &[f32], w: usize, h: usize, channels: usize, p
     });
     // The linearising pre-pass of the dialog.
     if p.linear {
-        for v in &mut work {
+        crate::parx::each_mut(&mut work[..], |v| {
             *v = v.powf(1.0 / 5.0);
-        }
+        });
     }
     // The halo lives at a scale far above the core: the smoothed luminance carries it.
     let light = luminance(&work, w, h, channels);
@@ -189,13 +189,13 @@ pub fn compute_halo_removal(data: &[f32], w: usize, h: usize, channels: usize, p
         }
     }
     if p.linear {
-        for v in &mut out {
+        crate::parx::each_mut(&mut out[..], |v| {
             *v = v.clamp(0.0, 1.0).powf(5.0);
-        }
+        });
     }
-    for v in &mut out {
+    crate::parx::each_mut(&mut out[..], |v| {
         *v = v.clamp(0.0, 1.0);
-    }
+    });
     Ok(out)
 }
 

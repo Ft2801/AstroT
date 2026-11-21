@@ -74,11 +74,13 @@ pub fn ap_quality_measure(box_data: &[i32], width: usize, height: usize) -> f64 
     }
     let mut sum_dx = 0.0f64;
     let mut sum_dy = 0.0f64;
-    for y in 0..height {
-        for x in 0..width - 1 {
-            sum_dx += f64::from(box_data[y * width + x + 1] - box_data[y * width + x]).abs();
+    crate::parx::simd(|| {
+        for y in 0..height {
+            for x in 0..width - 1 {
+                sum_dx += f64::from(box_data[y * width + x + 1] - box_data[y * width + x]).abs();
+            }
         }
-    }
+    });
     for y in 0..height - 1 {
         for x in 0..width {
             sum_dy += f64::from(box_data[(y + 1) * width + x] - box_data[y * width + x]).abs();
@@ -94,14 +96,16 @@ pub fn ap_center_of_mass(box_data: &[i32], width: usize, height: usize) -> (i32,
     let mut total = 0.0f64;
     let mut wy = 0.0f64;
     let mut wx = 0.0f64;
-    for y in 0..height {
-        for x in 0..width {
-            let v = f64::from(box_data[y * width + x]);
-            total += v;
-            wy += y as f64 * v;
-            wx += x as f64 * v;
+    crate::parx::simd(|| {
+        for y in 0..height {
+            for x in 0..width {
+                let v = f64::from(box_data[y * width + x]);
+                total += v;
+                wy += y as f64 * v;
+                wx += x as f64 * v;
+            }
         }
-    }
+    });
     if total == 0.0 {
         return ((height / 2) as i32, (width / 2) as i32);
     }

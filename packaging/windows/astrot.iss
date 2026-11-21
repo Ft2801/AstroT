@@ -93,21 +93,26 @@ Name: "italian"; MessagesFile: "compiler:Languages\Italian.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#SourceDir}\bin\astrot.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "{#SourceDir}\bin\astrot-cli.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
+; build_installer.bat creates this stage directory before invoking ISCC. The paths are relative to
+; this .iss file, not to the shell that invoked the compiler.
+Source: "..\stage\windows\bin\astrot.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "..\stage\windows\bin\astrot-cli.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 ; The lookup of the application reads `..\data` from the executable, so the catalogues sit
 ; next to `bin`, exactly as in the portable archive.
-Source: "{#SourceDir}\share\astrot\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\stage\windows\share\astrot\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; The AI bridges and the Python runtime (with ONNX Runtime DirectML) they run in.
-Source: "{#SourceDir}\scripts\*.py"; DestDir: "{app}\scripts"; Flags: ignoreversion
+Source: "..\stage\windows\scripts\*.py"; DestDir: "{app}\scripts"; Flags: ignoreversion
 ; The processing scripts of the Run Script dialog.
-Source: "{#SourceDir}\scripts\*.tss"; DestDir: "{app}\scripts"; Flags: ignoreversion
-Source: "{#SourceDir}\python\*"; DestDir: "{app}\python"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#SourceDir}\*.md"; DestDir: "{app}\docs"; Flags: ignoreversion
-Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SourceDir}\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SourceDir}\ATTRIBUTION.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SourceDir}\LICENSE-THIRD-PARTY.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\stage\windows\scripts\*.tss"; DestDir: "{app}\scripts"; Flags: ignoreversion
+Source: "..\stage\windows\python\*"; DestDir: "{app}\python"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\stage\windows\*.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\stage\windows\data.lock"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\stage\windows\docs\*"; DestDir: "{app}\docs\docs"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\stage\windows\packaging\README.md"; DestDir: "{app}\docs\packaging"; Flags: ignoreversion
+Source: "..\stage\windows\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\stage\windows\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\stage\windows\ATTRIBUTION.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\stage\windows\LICENSE-THIRD-PARTY.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\bin\{#AppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\bin\{#AppExeName}"

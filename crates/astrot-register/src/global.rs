@@ -110,7 +110,7 @@ fn to_bgr<T: Copy + Default + Send + Sync>(planes: &[Vec<T>]) -> Vec<T> {
         return planes[0].clone();
     }
     let mut v = vec![T::default(); planes[0].len() * 3];
-    v.par_chunks_mut(3 * 4096).enumerate().for_each(|(k, chunk)| {
+    crate::parx::chunks_mut_enum(&mut v[..], 3 * 4096, |k, chunk| {
         let at = k * 4096;
         crate::parx::chunks_exact_mut_enum(&mut (chunk)[..], 3, |i, px| {
             px[0] = planes[2][at + i];
@@ -128,12 +128,14 @@ fn from_bgr<T: Copy + Default + Send + Sync>(v: &[T], cn: usize) -> Vec<Vec<T>> 
     let n = v.len() / 3;
     let (mut r, mut g, mut b) = (vec![T::default(); n], vec![T::default(); n], vec![T::default(); n]);
     r.par_chunks_mut(4096).zip(g.par_chunks_mut(4096)).zip(b.par_chunks_mut(4096)).enumerate().for_each(|(k, ((r, g), b))| {
-        let src = &v[k * 4096 * 3..];
-        for i in 0..r.len() {
-            b[i] = src[i * 3];
-            g[i] = src[i * 3 + 1];
-            r[i] = src[i * 3 + 2];
-        }
+        crate::parx::simd(|| {
+            let src = &v[k * 4096 * 3..];
+            for i in 0..r.len() {
+                b[i] = src[i * 3];
+                g[i] = src[i * 3 + 1];
+                r[i] = src[i * 3 + 2];
+            }
+        })
     });
     vec![r, g, b]
 }
@@ -144,24 +146,28 @@ fn clamp_with_guide<T: TransformSample>(out: &mut [T], guide: &[T], tw: usize, t
     let row = tw * cn;
     let mut mask = vec![false; out.len()];
     mask.par_chunks_mut(row).zip(out.par_chunks(row)).zip(guide.par_chunks(row)).for_each(|((m, o), g)| {
-        for ((m, o), g) in m.iter_mut().zip(o).zip(g) {
-            *m = *o < g.scale_guide();
-        }
+        crate::parx::simd(|| {
+            for ((m, o), g) in m.iter_mut().zip(o).zip(g) {
+                *m = *o < g.scale_guide();
+            }
+        })
     });
     out.par_chunks_mut(row).zip(guide.par_chunks(row)).enumerate().for_each(|(y, (o, g))| {
-        let here = &mask[y * row..(y + 1) * row];
-        let above = (y > 0).then(|| &mask[(y - 1) * row..y * row]);
-        let below = (y + 1 < th).then(|| &mask[(y + 1) * row..(y + 2) * row]);
-        crate::parx::each_mut_enum(&mut o[..row], |i, o_at| {
-            let on = here[i]
-                || (i >= cn && here[i - cn])
-                || (i + cn < row && here[i + cn])
-                || above.is_some_and(|a| a[i])
-                || below.is_some_and(|b| b[i]);
-            if on {
-                (*o_at) = g[i];
-            }
-        });
+        crate::parx::simd(|| {
+            let here = &mask[y * row..(y + 1) * row];
+            let above = (y > 0).then(|| &mask[(y - 1) * row..y * row]);
+            let below = (y + 1 < th).then(|| &mask[(y + 1) * row..(y + 2) * row]);
+            crate::parx::each_mut_enum(&mut o[..row], |i, o_at| {
+                let on = here[i]
+                    || (i >= cn && here[i - cn])
+                    || (i + cn < row && here[i + cn])
+                    || above.is_some_and(|a| a[i])
+                    || below.is_some_and(|b| b[i]);
+                if on {
+                    (*o_at) = g[i];
+                }
+            });
+        })
     });
 }
 
@@ -255,7 +261,7 @@ pub fn transform_buffer_to_planar<T: TransformSample>(
         let (r, rest) = data.split_at(n);
         let (g, b) = rest.split_at(n);
         let mut v = vec![T::default(); n * 3];
-        v.par_chunks_mut(3 * 4096).enumerate().for_each(|(k, chunk)| {
+        crate::parx::chunks_mut_enum(&mut v[..], 3 * 4096, |k, chunk| {
             let at = k * 4096;
             crate::parx::chunks_exact_mut_enum(&mut (chunk)[..], 3, |i, px| {
                 px[0] = b[at + i];
@@ -311,13 +317,15 @@ fn warp_to_planar<T: TransformSample>(
     let (g, b) = rest.split_at_mut(n);
     let row_px = target_w;
     r.par_chunks_mut(row_px).zip(g.par_chunks_mut(row_px)).zip(b.par_chunks_mut(row_px)).enumerate().for_each(|(y, ((r, g), b))| {
-        let src_row = if top_down { target_h - 1 - y } else { y };
-        let src = &out[src_row * row_px * 3..(src_row + 1) * row_px * 3];
-        for x in 0..row_px {
-            b[x] = src[x * 3];
-            g[x] = src[x * 3 + 1];
-            r[x] = src[x * 3 + 2];
-        }
+        crate::parx::simd(|| {
+            let src_row = if top_down { target_h - 1 - y } else { y };
+            let src = &out[src_row * row_px * 3..(src_row + 1) * row_px * 3];
+            for x in 0..row_px {
+                b[x] = src[x * 3];
+                g[x] = src[x * 3 + 1];
+                r[x] = src[x * 3 + 2];
+            }
+        })
     });
     planar
 }

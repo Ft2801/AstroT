@@ -669,9 +669,11 @@ fn ccs_idft(p: &Plan, data: &mut [f32]) {
 
 /// `cv::dft(src, dst, DFT_REAL_OUTPUT)`: rows then columns, in the packed layout of the library.
 pub fn dft_real_2d(src: &[f32], w: usize, h: usize, dst: &mut [f32], row: &Plan, col: &Plan) {
-    for y in 0..h {
-        real_dft(row, &src[y * w..(y + 1) * w], &mut dst[y * w..(y + 1) * w]);
-    }
+    crate::parx::simd(|| {
+        for y in 0..h {
+            real_dft(row, &src[y * w..(y + 1) * w], &mut dst[y * w..(y + 1) * w]);
+        }
+    });
     let sub = col.complex(false);
     let even = w & 1 == 0;
     let mut b0 = vec![C::default(); h];
@@ -764,9 +766,11 @@ pub fn idft_ccs_2d(data: &mut [f32], w: usize, h: usize, row: &Plan, col: &Plan)
         }
         x += 2;
     }
-    for y in 0..h {
-        ccs_idft(row, &mut data[y * w..(y + 1) * w]);
-    }
+    crate::parx::simd(|| {
+        for y in 0..h {
+            ccs_idft(row, &mut data[y * w..(y + 1) * w]);
+        }
+    });
 }
 
 /// `cv::createHanningWindow`, `CV_32F`.
@@ -775,10 +779,12 @@ pub fn hanning_window(w: usize, h: usize) -> Vec<f32> {
     let coeff1 = 2.0 * std::f64::consts::PI / (h - 1) as f64;
     let wc: Vec<f64> = crate::parx::collect_range(w, |c| 0.5 * (1.0 - libm::cos(coeff0 * c as f64)));
     let mut out = Vec::with_capacity(w * h);
-    for i in 0..h {
-        let wr = 0.5 * (1.0 - libm::cos(coeff1 * i as f64));
-        out.extend(wc.iter().map(|&v| ((wr * v) as f32).sqrt()));
-    }
+    crate::parx::simd(|| {
+        for i in 0..h {
+            let wr = 0.5 * (1.0 - libm::cos(coeff1 * i as f64));
+            out.extend(wc.iter().map(|&v| ((wr * v) as f32).sqrt()));
+        }
+    });
     out
 }
 
@@ -799,13 +805,15 @@ fn for_each_slot(w: usize, h: usize, mut f: impl FnMut(usize, Option<usize>)) {
         }
     }
     let j1 = w - usize::from(w & 1 == 0);
-    for y in 0..h {
-        let mut j = 1;
-        while j < j1 {
-            f(y * w + j, Some(y * w + j + 1));
-            j += 2;
+    crate::parx::simd(|| {
+        for y in 0..h {
+            let mut j = 1;
+            while j < j1 {
+                f(y * w + j, Some(y * w + j + 1));
+                j += 2;
+            }
         }
-    }
+    });
 }
 
 /// `cv::phaseCorrelate(a, b, window, &response)`: returns `(dx, dy, response)`.
@@ -814,9 +822,11 @@ pub fn phase_correlate(a: &[f32], b: &[f32], w: usize, h: usize, window: Option<
     let n = optimal_dft_size(w);
     let pad = |src: &[f32]| -> Vec<f32> {
         let mut out = vec![0f32; m * n];
-        for y in 0..h {
-            out[y * n..y * n + w].copy_from_slice(&src[y * w..(y + 1) * w]);
-        }
+        crate::parx::simd(|| {
+            for y in 0..h {
+                out[y * n..y * n + w].copy_from_slice(&src[y * w..(y + 1) * w]);
+            }
+        });
         out
     };
     let (mut p1, mut p2) = (pad(a), pad(b));
@@ -917,16 +927,18 @@ pub fn match_template_ccoeff_normed(img: &[f32], w: usize, h: usize, tpl: &[f32]
     let scale = 1.0 / (m * n) as f64;
     let mut sum = vec![0f64; (w + 1) * (h + 1)];
     let mut sq = vec![0f64; (w + 1) * (h + 1)];
-    for y in 0..h {
-        let (mut rs, mut rq) = (0f64, 0f64);
-        for x in 0..w {
-            let v = f64::from(img[y * w + x]);
-            rs += v;
-            rq += v * v;
-            sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + rs;
-            sq[(y + 1) * (w + 1) + x + 1] = sq[y * (w + 1) + x + 1] + rq;
+    crate::parx::simd(|| {
+        for y in 0..h {
+            let (mut rs, mut rq) = (0f64, 0f64);
+            for x in 0..w {
+                let v = f64::from(img[y * w + x]);
+                rs += v;
+                rq += v * v;
+                sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + rs;
+                sq[(y + 1) * (w + 1) + x + 1] = sq[y * (w + 1) + x + 1] + rq;
+            }
         }
-    }
+    });
     let area = (tw * th) as f64;
     let mut out = vec![0f32; rw * rh];
     crate::parx::chunks_mut_enum(&mut (out)[..], rw, |y, row_out| {

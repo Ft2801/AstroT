@@ -202,13 +202,15 @@ fn box_mean(m: &[f32], w: usize, h: usize, side: usize) -> Vec<f32> {
 /// Summed-area table with a zero first row and column: `(w + 1) x (h + 1)` values.
 fn integral(m: &[f32], w: usize, h: usize) -> Vec<f64> {
     let mut ii = vec![0f64; (w + 1) * (h + 1)];
-    for y in 0..h {
-        let mut row = 0f64;
-        for x in 0..w {
-            row += f64::from(m[y * w + x]);
-            ii[(y + 1) * (w + 1) + x + 1] = ii[y * (w + 1) + x + 1] + row;
+    crate::parx::simd(|| {
+        for y in 0..h {
+            let mut row = 0f64;
+            for x in 0..w {
+                row += f64::from(m[y * w + x]);
+                ii[(y + 1) * (w + 1) + x + 1] = ii[y * (w + 1) + x + 1] + row;
+            }
         }
-    }
+    });
     ii
 }
 
@@ -271,9 +273,9 @@ fn gaussian_blur_32f(m: &[f32], out: &mut [f32], w: usize, h: usize, sigma: f64)
     let r = (sigma * 3.0).ceil().max(1.0) as isize;
     let mut k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f64 / (2.0 * sigma * sigma)).exp() as f32).collect();
     let sum: f32 = k.iter().sum();
-    for v in &mut k {
+    crate::parx::each_mut(&mut k[..], |v| {
         *v /= sum;
-    }
+    });
     let (wi, hi) = (w as isize, h as isize);
     let mut tmp = vec![0f32; w * h];
     crate::parx::chunks_mut_enum(&mut tmp[..], w, |y, row| {
@@ -303,15 +305,17 @@ fn disc_center(m: &[f32], w: usize, h: usize, threshold: f32) -> (f64, f64, f64)
     let mut g = vec![0f32; w * h];
     gaussian_blur_32f(m, &mut g, w, h, 1.5);
     let (mut sx, mut sy, mut n) = (0f64, 0f64, 0usize);
-    for y in 0..h {
-        for x in 0..w {
-            if g[y * w + x] >= threshold {
-                sx += x as f64;
-                sy += y as f64;
-                n += 1;
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                if g[y * w + x] >= threshold {
+                    sx += x as f64;
+                    sy += y as f64;
+                    n += 1;
+                }
             }
         }
-    }
+    });
     if n < 4 {
         let mut best = 0usize;
         for (i, v) in g.iter().enumerate() {
@@ -410,16 +414,18 @@ fn crop_of(w: usize, h: usize) -> Crop {
 /// inside the margin of [`crop_of`]; `None` when no pixel reaches the threshold.
 fn disc_crop(m: &[f32], w: usize, h: usize, threshold: f32) -> Option<Crop> {
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
-    for y in 0..h {
-        for x in 0..w {
-            if m[y * w + x] >= threshold {
-                x0 = x0.min(x);
-                x1 = x1.max(x);
-                y0 = y0.min(y);
-                y1 = y1.max(y);
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                if m[y * w + x] >= threshold {
+                    x0 = x0.min(x);
+                    x1 = x1.max(x);
+                    y0 = y0.min(y);
+                    y1 = y1.max(y);
+                }
             }
         }
-    }
+    });
     if x0 > x1 || y0 > y1 {
         return None;
     }
@@ -656,12 +662,12 @@ fn bandpass(m: &[f32], w: usize, h: usize) -> Vec<f32> {
             .collect()
     };
     let (hy, hx) = (hann(h), hann(w));
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut bp[..w * h], w, |y, row| {
         for x in 0..w {
-            let v = bp[y * w + x] / s;
-            bp[y * w + x] = v * (hy[y] * hx[x]);
+            let v = row[x] / s;
+            row[x] = v * (hy[y] * hx[x]);
         }
-    }
+    });
     bp
 }
 
@@ -773,15 +779,17 @@ where
         .par_iter()
         .enumerate()
         .map(|(k, &b)| {
-            let mut pred = start[k];
-            let mut out = Vec::with_capacity(STRIDE);
-            for i in b + 1..(b + STRIDE).min(n) {
-                let (cur, _, _) = coarse_image(&frame(i)?);
-                let (mx, my, d_x, d_y, conf) = match_one(&cur, &c, pred, SEARCH);
-                out.push((i, d_x as f32, d_y as f32, conf as f32));
-                pred = (mx, my);
-            }
-            Ok(out)
+            crate::parx::simd(|| {
+                let mut pred = start[k];
+                let mut out = Vec::with_capacity(STRIDE);
+                for i in b + 1..(b + STRIDE).min(n) {
+                    let (cur, _, _) = coarse_image(&frame(i)?);
+                    let (mx, my, d_x, d_y, conf) = match_one(&cur, &c, pred, SEARCH);
+                    out.push((i, d_x as f32, d_y as f32, conf as f32));
+                    pred = (mx, my);
+                }
+                Ok(out)
+            })
         })
         .collect();
     let mut rows = Vec::with_capacity(n);
@@ -897,16 +905,18 @@ where
         let shifts: Result<Vec<(Shift, Vec<f32>)>, String> = (0..n)
             .into_par_iter()
             .map(|i| {
-                let f = frame(i)?;
-                // The tracking of the surface keeps windows of 64 pixels at least: smaller ones lock on a
-                // repeating pattern.
-                let s = surface_shift(&f, coarse[i], &ref_m, &rgc, crop, &ap_centers, cfg.ap_size.max(64));
-                let local = if cfg.local {
-                    point_quality(&to_mono(&f), w, h, noise, &ap_centers, cfg.ap_size, -f64::from(s.0), -f64::from(s.1))
-                } else {
-                    Vec::new()
-                };
-                Ok((s, local))
+                crate::parx::simd(|| {
+                    let f = frame(i)?;
+                    // The tracking of the surface keeps windows of 64 pixels at least: smaller ones lock on a
+                    // repeating pattern.
+                    let s = surface_shift(&f, coarse[i], &ref_m, &rgc, crop, &ap_centers, cfg.ap_size.max(64));
+                    let local = if cfg.local {
+                        point_quality(&to_mono(&f), w, h, noise, &ap_centers, cfg.ap_size, -f64::from(s.0), -f64::from(s.1))
+                    } else {
+                        Vec::new()
+                    };
+                    Ok((s, local))
+                })
             })
             .collect();
         let (shifts, local_quality): (Vec<Shift>, Vec<Vec<f32>>) = shifts?.into_iter().unzip();
@@ -936,19 +946,21 @@ where
     let shifts: Result<Vec<(Shift, Vec<f32>)>, String> = (0..n)
         .into_par_iter()
         .map(|i| {
-            let f = frame(i)?;
-            let m = to_mono(&f);
-            let (cx, cy, conf) = disc_center(&m, w, h, cfg.disc_threshold);
-            let (mut dx, mut dy, mut cf) = (ref_center.0 - cx, ref_center.1 - cy, conf);
-            if cf >= 0.25 {
-                let (dxr, dyr, c) = refine_shift(&rgc, &m, w, h, crop, dx, dy);
-                dx += dxr;
-                dy += dyr;
-                cf = (0.85 * cf + 0.15 * c).clamp(0.05, 1.0);
-            }
-            // The point of the reference at `p` stands at `p - shift` on this frame.
-            let local = if cfg.local { point_quality(&m, w, h, noise, &ap_centers, cfg.ap_size, dx, dy) } else { Vec::new() };
-            Ok(((dx as f32, dy as f32, (cf as f32).clamp(0.05, 1.0)), local))
+            crate::parx::simd(|| {
+                let f = frame(i)?;
+                let m = to_mono(&f);
+                let (cx, cy, conf) = disc_center(&m, w, h, cfg.disc_threshold);
+                let (mut dx, mut dy, mut cf) = (ref_center.0 - cx, ref_center.1 - cy, conf);
+                if cf >= 0.25 {
+                    let (dxr, dyr, c) = refine_shift(&rgc, &m, w, h, crop, dx, dy);
+                    dx += dxr;
+                    dy += dyr;
+                    cf = (0.85 * cf + 0.15 * c).clamp(0.05, 1.0);
+                }
+                // The point of the reference at `p` stands at `p - shift` on this frame.
+                let local = if cfg.local { point_quality(&m, w, h, noise, &ap_centers, cfg.ap_size, dx, dy) } else { Vec::new() };
+                Ok(((dx as f32, dy as f32, (cf as f32).clamp(0.05, 1.0)), local))
+            })
         })
         .collect();
     let (shifts, local_quality): (Vec<Shift>, Vec<Vec<f32>>) = shifts?.into_iter().unzip();
@@ -1011,31 +1023,33 @@ where
         let warped: Result<Vec<Vec<f32>>, String> = part
             .par_iter()
             .map(|&i| {
-                let f = frame(i)?;
-                let (gdx, gdy) = (f64::from(a.dx[i]), f64::from(a.dy[i]));
-                let shifted = shift_image(&f.data, w, h, cn, gdx, gdy);
-                let warped_g: &[f32] = shifted.as_deref().unwrap_or(&f.data);
-                if a.ap_centers.is_empty() {
-                    return Ok(warped_g.to_vec());
-                }
-                let probe = Frame { width: w, height: h, channels: cn, data: warped_g.to_vec() };
-                let cur_m = to_mono(&probe);
-                let (dx, dy, resp) = point_shifts(&ref_m, &cur_m, w, h, &a.ap_centers, s);
-                let cf: Vec<f32> = crate::parx::map_collect(&resp[..], |r| r.clamp(0.0, 1.0));
-                let kp = keep_points(&dx, &dy, &cf);
-                if !kp.iter().any(|v| *v) {
-                    return Ok(probe.data);
-                }
-                let idx: Vec<usize> = (0..kp.len()).filter(|&j| kp[j]).collect();
-                let pts: Vec<(usize, usize)> = crate::parx::map_collect(&idx[..], |&j| a.ap_centers[j]);
-                let pick = |v: &[f32]| -> Vec<f32> { crate::parx::map_collect(&idx[..], |&j| v[j]) };
-                let (fx, fy) = dense_field(w, h, &pts, &pick(&dx), &pick(&dy), &pick(&cf), s as f64 * 3.0);
-                // The global shift and the field of the points in one map, read once on the frame as it
-                // was captured: two interpolations in a row blur the finest detail twice.
-                let (gx, gy) = (gdx as f32, gdy as f32);
-                let map_x: Vec<f32> = crate::parx::collect_range(w * h, |o| (o % w) as f32 - fx[o] - gx);
-                let map_y: Vec<f32> = crate::parx::collect_range(w * h, |o| (o / w) as f32 - fy[o] - gy);
-                Ok(remap_cubic(&f.data, w, h, cn, &map_x, &map_y, w))
+                crate::parx::simd(|| {
+                    let f = frame(i)?;
+                    let (gdx, gdy) = (f64::from(a.dx[i]), f64::from(a.dy[i]));
+                    let shifted = shift_image(&f.data, w, h, cn, gdx, gdy);
+                    let warped_g: &[f32] = shifted.as_deref().unwrap_or(&f.data);
+                    if a.ap_centers.is_empty() {
+                        return Ok(warped_g.to_vec());
+                    }
+                    let probe = Frame { width: w, height: h, channels: cn, data: warped_g.to_vec() };
+                    let cur_m = to_mono(&probe);
+                    let (dx, dy, resp) = point_shifts(&ref_m, &cur_m, w, h, &a.ap_centers, s);
+                    let cf: Vec<f32> = crate::parx::map_collect(&resp[..], |r| r.clamp(0.0, 1.0));
+                    let kp = keep_points(&dx, &dy, &cf);
+                    if !kp.iter().any(|v| *v) {
+                        return Ok(probe.data);
+                    }
+                    let idx: Vec<usize> = (0..kp.len()).filter(|&j| kp[j]).collect();
+                    let pts: Vec<(usize, usize)> = crate::parx::map_collect(&idx[..], |&j| a.ap_centers[j]);
+                    let pick = |v: &[f32]| -> Vec<f32> { crate::parx::map_collect(&idx[..], |&j| v[j]) };
+                    let (fx, fy) = dense_field(w, h, &pts, &pick(&dx), &pick(&dy), &pick(&cf), s as f64 * 3.0);
+                    // The global shift and the field of the points in one map, read once on the frame as it
+                    // was captured: two interpolations in a row blur the finest detail twice.
+                    let (gx, gy) = (gdx as f32, gdy as f32);
+                    let map_x: Vec<f32> = crate::parx::collect_range(w * h, |o| (o % w) as f32 - fx[o] - gx);
+                    let map_y: Vec<f32> = crate::parx::collect_range(w * h, |o| (o / w) as f32 - fy[o] - gy);
+                    Ok(remap_cubic(&f.data, w, h, cn, &map_x, &map_y, w))
+                })
             })
             .collect();
         for (&i, img) in part.iter().zip(warped?) {
@@ -1218,78 +1232,80 @@ where
         let done: Result<Vec<Done>, String> = part
             .par_iter()
             .map(|&i| {
-                let (gdx, gdy) = (f64::from(a.dx[i]), f64::from(a.dy[i]));
-                let bg = if in_global[i] {
-                    let f = frame(i)?;
-                    Some(shift_inside(&f.data, w, h, cn, gdx, gdy))
-                } else {
-                    None
-                };
-                if chosen_by[i].is_empty() {
-                    return Ok((bg, None));
-                }
-                // The part of the frame the region reads: the region moved back by the shift.
-                let src = rect_around(
-                    roi.x0 as f64 - gdx,
-                    roi.y0 as f64 - gdy,
-                    (roi.x0 + rw) as f64 - gdx,
-                    (roi.y0 + rh) as f64 - gdy,
-                    margin,
-                    w,
-                    h,
-                );
-                let f = frame_roi(i, src)?;
-                let (ox, oy) = ((roi.x0 as f64 - src.x0 as f64 - gdx) as f32, (roi.y0 as f64 - src.y0 as f64 - gdy) as f32);
-                // The region on the reference grid by the global shift alone, for the points.
-                let map_x: Vec<f32> = crate::parx::collect_range(rw * rh, |o| (o % rw) as f32 + ox);
-                let map_y: Vec<f32> = crate::parx::collect_range(rw * rh, |o| (o / rw) as f32 + oy);
-                // A mosaic is smoothed by the [1 2 1] kernel on both axes before the points read
-                // it: a luminance without the pattern of the colour filters.
-                let mono = if cfg.cfa.is_some() { mosaic_luminance(&f.data, f.width, f.height) } else { to_mono(&f) };
-                let probe = remap_cubic(&mono, f.width, f.height, 1, &map_x, &map_y, rw);
-                let (dx, dy, resp) = point_shifts(&ref_roi, &probe, rw, rh, &pts_roi, s);
-                let cf: Vec<f32> = crate::parx::map_collect(&resp[..], |r| r.clamp(0.0, 1.0));
-                let kp = keep_points(&dx, &dy, &cf);
-                // Every point that chose this frame reads its window with its own shift (the
-                // patch of the point moved as a whole), a point whose shift disagrees with the
-                // others with the median of the agreeing ones.
-                let good: Vec<usize> = (0..kp.len()).filter(|&j| kp[j]).collect();
-                let median = |v: &[f32]| -> f32 {
-                    let mut m: Vec<f32> = good.iter().map(|&j| v[j]).collect();
-                    if m.is_empty() {
-                        return 0.0;
+                crate::parx::simd(|| {
+                    let (gdx, gdy) = (f64::from(a.dx[i]), f64::from(a.dy[i]));
+                    let bg = if in_global[i] {
+                        let f = frame(i)?;
+                        Some(shift_inside(&f.data, w, h, cn, gdx, gdy))
+                    } else {
+                        None
+                    };
+                    if chosen_by[i].is_empty() {
+                        return Ok((bg, None));
                     }
-                    m.sort_by(f32::total_cmp);
-                    m[m.len() / 2]
-                };
-                let (mdx, mdy) = (median(&dx), median(&dy));
-                let patches: Vec<Vec<f32>> = chosen_by[i]
-                    .iter()
-                    .map(|&j| {
-                        let (wr, _) = &windows[j];
-                        let (sx, sy) = if kp[j] { (dx[j], dy[j]) } else { (mdx, mdy) };
-                        if let Some(cfa) = cfg.cfa {
-                            // The sample of the sensor nearest to where the pixel falls, in its own
-                            // colour; NaN in the two colours it does not carry.
-                            let mut patch = vec![f32::NAN; wr.w * wr.h * cn];
-                            for q in 0..wr.w * wr.h {
-                                let px = ((wr.x0 + q % wr.w) as f32 + ox - sx).round();
-                                let py = ((wr.y0 + q / wr.w) as f32 + oy - sy).round();
-                                if px < 0.0 || py < 0.0 || px >= f.width as f32 || py >= f.height as f32 {
-                                    continue;
-                                }
-                                let (px, py) = (px as usize, py as usize);
-                                let c = cfa[(py % 2) * 2 + px % 2];
-                                patch[q * cn + c.min(cn - 1)] = f.data[py * f.width + px];
-                            }
-                            return patch;
+                    // The part of the frame the region reads: the region moved back by the shift.
+                    let src = rect_around(
+                        roi.x0 as f64 - gdx,
+                        roi.y0 as f64 - gdy,
+                        (roi.x0 + rw) as f64 - gdx,
+                        (roi.y0 + rh) as f64 - gdy,
+                        margin,
+                        w,
+                        h,
+                    );
+                    let f = frame_roi(i, src)?;
+                    let (ox, oy) = ((roi.x0 as f64 - src.x0 as f64 - gdx) as f32, (roi.y0 as f64 - src.y0 as f64 - gdy) as f32);
+                    // The region on the reference grid by the global shift alone, for the points.
+                    let map_x: Vec<f32> = crate::parx::collect_range(rw * rh, |o| (o % rw) as f32 + ox);
+                    let map_y: Vec<f32> = crate::parx::collect_range(rw * rh, |o| (o / rw) as f32 + oy);
+                    // A mosaic is smoothed by the [1 2 1] kernel on both axes before the points read
+                    // it: a luminance without the pattern of the colour filters.
+                    let mono = if cfg.cfa.is_some() { mosaic_luminance(&f.data, f.width, f.height) } else { to_mono(&f) };
+                    let probe = remap_cubic(&mono, f.width, f.height, 1, &map_x, &map_y, rw);
+                    let (dx, dy, resp) = point_shifts(&ref_roi, &probe, rw, rh, &pts_roi, s);
+                    let cf: Vec<f32> = crate::parx::map_collect(&resp[..], |r| r.clamp(0.0, 1.0));
+                    let kp = keep_points(&dx, &dy, &cf);
+                    // Every point that chose this frame reads its window with its own shift (the
+                    // patch of the point moved as a whole), a point whose shift disagrees with the
+                    // others with the median of the agreeing ones.
+                    let good: Vec<usize> = (0..kp.len()).filter(|&j| kp[j]).collect();
+                    let median = |v: &[f32]| -> f32 {
+                        let mut m: Vec<f32> = good.iter().map(|&j| v[j]).collect();
+                        if m.is_empty() {
+                            return 0.0;
                         }
-                        let mx: Vec<f32> = (0..wr.w * wr.h).map(|o| (wr.x0 + o % wr.w) as f32 + ox - sx).collect();
-                        let my: Vec<f32> = (0..wr.w * wr.h).map(|o| (wr.y0 + o / wr.w) as f32 + oy - sy).collect();
-                        remap_cubic(&f.data, f.width, f.height, cn, &mx, &my, wr.w)
-                    })
-                    .collect();
-                Ok((bg, Some(patches)))
+                        m.sort_by(f32::total_cmp);
+                        m[m.len() / 2]
+                    };
+                    let (mdx, mdy) = (median(&dx), median(&dy));
+                    let patches: Vec<Vec<f32>> = chosen_by[i]
+                        .iter()
+                        .map(|&j| {
+                            let (wr, _) = &windows[j];
+                            let (sx, sy) = if kp[j] { (dx[j], dy[j]) } else { (mdx, mdy) };
+                            if let Some(cfa) = cfg.cfa {
+                                // The sample of the sensor nearest to where the pixel falls, in its own
+                                // colour; NaN in the two colours it does not carry.
+                                let mut patch = vec![f32::NAN; wr.w * wr.h * cn];
+                                for q in 0..wr.w * wr.h {
+                                    let px = ((wr.x0 + q % wr.w) as f32 + ox - sx).round();
+                                    let py = ((wr.y0 + q / wr.w) as f32 + oy - sy).round();
+                                    if px < 0.0 || py < 0.0 || px >= f.width as f32 || py >= f.height as f32 {
+                                        continue;
+                                    }
+                                    let (px, py) = (px as usize, py as usize);
+                                    let c = cfa[(py % 2) * 2 + px % 2];
+                                    patch[q * cn + c.min(cn - 1)] = f.data[py * f.width + px];
+                                }
+                                return patch;
+                            }
+                            let mx: Vec<f32> = (0..wr.w * wr.h).map(|o| (wr.x0 + o % wr.w) as f32 + ox - sx).collect();
+                            let my: Vec<f32> = (0..wr.w * wr.h).map(|o| (wr.y0 + o / wr.w) as f32 + oy - sy).collect();
+                            remap_cubic(&f.data, f.width, f.height, cn, &mx, &my, wr.w)
+                        })
+                        .collect();
+                    Ok((bg, Some(patches)))
+                })
             })
             .collect();
         for (&i, (bg, local)) in part.iter().zip(done?) {

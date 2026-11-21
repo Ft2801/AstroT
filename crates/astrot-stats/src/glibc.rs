@@ -121,6 +121,7 @@ fn d(b: u64) -> f64 {
 /// glibc 2.36 `logf` (ARM optimized-routines `e_logf.c`). On x86-64 with FMA, glibc selects
 /// `__logf_fma`, the same source compiled with `-mfma`: GCC fuses each `a * b + c` whose
 /// product has a single additive use, which `mul_add` reproduces exactly.
+#[inline]
 pub fn logf(x: f32) -> f32 {
     let mut ix = x.to_bits();
     if ix == 0x3f80_0000 {
@@ -157,6 +158,7 @@ pub fn logf(x: f32) -> f32 {
 
 /// glibc 2.36 `expf` (`e_expf.c`, FMA build): the scaled argument `InvLn2N * x` feeds two
 /// additions, so GCC fuses it into both.
+#[inline]
 pub fn expf(x: f32) -> f32 {
     let xd = f64::from(x);
     let abstop = (x.to_bits() >> 20) & 0x7ff;
@@ -197,6 +199,7 @@ fn exp2_tail(r: f64, ki: u64, sign_bias: u64, poly: &[u64; 3]) -> f32 {
     (y * s) as f32
 }
 
+#[inline]
 fn checkint(iy: u32) -> i32 {
     let e = (iy >> 23 & 0xff) as i32;
     if e < 0x7f {
@@ -214,11 +217,13 @@ fn checkint(iy: u32) -> i32 {
     2
 }
 
+#[inline]
 fn zeroinfnan(ix: u32) -> bool {
     ix.wrapping_mul(2).wrapping_sub(1) >= 2u32.wrapping_mul(0x7f80_0000).wrapping_sub(1)
 }
 
 /// glibc 2.36 `powf` (`e_powf.c`, FMA build).
+#[inline]
 pub fn powf(x: f32, y: f32) -> f32 {
     let mut sign_bias = 0u64;
     let mut ix = x.to_bits();
@@ -303,6 +308,7 @@ pub fn powf(x: f32, y: f32) -> f32 {
 
 /// glibc 2.36 `log1pf` (fdlibm `s_log1pf.c`).
 #[allow(clippy::many_single_char_names)]
+#[inline]
 pub fn log1pf(x: f32) -> f32 {
     const LN2_HI: f32 = f32::from_bits(0x3f31_7180);
     const LN2_LO: f32 = f32::from_bits(0x3717_f7d1);
@@ -388,6 +394,7 @@ pub fn log1pf(x: f32) -> f32 {
 }
 
 /// glibc 2.36 `asinhf` (fdlibm `s_asinhf.c`).
+#[inline]
 pub fn asinhf(x: f32) -> f32 {
     const LN2: f32 = f32::from_bits(0x3f31_7218);
     let hx = x.to_bits() as i32;

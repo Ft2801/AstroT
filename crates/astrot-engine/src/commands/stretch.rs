@@ -177,9 +177,9 @@ fn exec_display_stretch(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let max = img.data().iter().copied().fold(f32::NEG_INFINITY, f32::max);
     if max > 5.0 && max.is_finite() {
         let scale = 1.0 / max;
-        for v in img.data_mut() {
+        crate::parx::each_mut(&mut img.data_mut()[..], |v| {
             *v *= scale;
-        }
+        });
     }
     let r = astrot_ops::display_stretch(img.data(), w, h, channels, false, opts);
     if r.values.len() != img.data().len() {

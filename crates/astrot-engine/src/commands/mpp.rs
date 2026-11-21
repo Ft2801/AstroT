@@ -615,9 +615,11 @@ fn gray_from_planes(planes: &[Vec<u16>], w: usize, h: usize) -> Vec<u16> {
     let c = planes.len();
     let mut inter = vec![0u16; w * h * c];
     for p in 0..c {
-        for x in 0..w * h {
-            inter[x * c + p] = planes[p][x];
-        }
+        crate::parx::simd(|| {
+            for x in 0..w * h {
+                inter[x * c + p] = planes[p][x];
+            }
+        });
     }
     let mut gray = vec![0u16; w * h];
     astrot_cv::ocv::rgb_to_gray_u16(&inter, w, h, true, &mut gray);
@@ -661,9 +663,11 @@ fn read_full_frame(seq: &Sequence, i: usize, cfg: &MppConfig, pattern: Option<&s
         let c = planes.len();
         let mut inter = vec![0u16; w * h * c];
         for p in 0..c {
-            for x in 0..w * h {
-                inter[x * c + p] = planes[p][x];
-            }
+            crate::parx::simd(|| {
+                for x in 0..w * h {
+                    inter[x * c + p] = planes[p][x];
+                }
+            });
         }
         return Some(inter);
     }
@@ -686,11 +690,13 @@ fn read_full_frame(seq: &Sequence, i: usize, cfg: &MppConfig, pattern: Option<&s
             };
             let out = astrot_demosaic::demosaic_plan(m, w, h, &raw, pat, 65535.0).ok()?;
             let mut inter = vec![0u16; w * h * 3];
-            for x in 0..w * h {
-                inter[x * 3] = astrot_stats::robust::roundf_to_word(out.red[x]);
-                inter[x * 3 + 1] = astrot_stats::robust::roundf_to_word(out.green[x]);
-                inter[x * 3 + 2] = astrot_stats::robust::roundf_to_word(out.blue[x]);
-            }
+            crate::parx::simd(|| {
+                for x in 0..w * h {
+                    inter[x * 3] = astrot_stats::robust::roundf_to_word(out.red[x]);
+                    inter[x * 3 + 1] = astrot_stats::robust::roundf_to_word(out.green[x]);
+                    inter[x * 3 + 2] = astrot_stats::robust::roundf_to_word(out.blue[x]);
+                }
+            });
             Some(inter)
         }
         _ => {

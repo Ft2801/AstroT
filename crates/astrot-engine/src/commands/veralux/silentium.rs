@@ -188,20 +188,20 @@ fn estimate_noise_map(ch: &Plane<f32>) -> Vec<f32> {
             let mad = np::median32(&dev);
             let sigma = if mad > 0.0 { 1.4826f32 * mad } else { np::std32(&bg) };
             for r in y..y2 {
-                for v in &mut map[r * w + x..r * w + x2] {
+                crate::parx::each_mut(&mut map[r * w + x..r * w + x2], |v| {
                     *v = sigma;
-                }
+                });
             }
         }
     }
     if map.iter().any(|v| *v <= 0.0) {
         let positive: Vec<f32> = map.iter().copied().filter(|v| *v > 0.0).collect();
         let fill = if positive.is_empty() { 1e-6f32 } else { np::median32(&positive) };
-        for v in map.iter_mut() {
+        crate::parx::each_mut(&mut map[..], |v| {
             if *v <= 0.0 {
                 *v = fill;
             }
-        }
+        });
     }
     map
 }
@@ -276,18 +276,20 @@ fn convolve3(x: &Plane<f32>, k: &[[f32; 3]; 3]) -> Vec<f32> {
         }
     };
     let mut out = vec![0f32; x.v.len()];
-    for r in 0..h {
-        for c in 0..w {
-            let mut s = 0f32;
-            for t in (0..9).rev() {
-                let (dy, dx) = (t / 3, t % 3);
-                let kk = k[2 - dy as usize][2 - dx as usize];
-                let v = x.v[(sym(r + dy - 1, h) * w + sym(c + dx - 1, w)) as usize];
-                s += kk * v;
+    crate::parx::simd(|| {
+        for r in 0..h {
+            for c in 0..w {
+                let mut s = 0f32;
+                for t in (0..9).rev() {
+                    let (dy, dx) = (t / 3, t % 3);
+                    let kk = k[2 - dy as usize][2 - dx as usize];
+                    let v = x.v[(sym(r + dy - 1, h) * w + sym(c + dx - 1, w)) as usize];
+                    s += kk * v;
+                }
+                out[(r * w + c) as usize] = s;
             }
-            out[(r * w + c) as usize] = s;
         }
-    }
+    });
     out
 }
 
@@ -306,12 +308,14 @@ fn edge_map(l: &Plane<f32>) -> Vec<f32> {
     let (w, h) = (l.w, l.h);
     let mut out = vec![0f32; w * h];
     let back = |p: usize| if p == 0 { 0 } else { p - 1 };
-    for r in 0..h {
-        for c in 0..w {
-            let (r0, c0) = (back(r), back(c));
-            out[r * w + c] = mag[r0 * w + c0].max(mag[r0 * w + c]).max(mag[r * w + c0]).max(mag[r * w + c]);
+    crate::parx::simd(|| {
+        for r in 0..h {
+            for c in 0..w {
+                let (r0, c0) = (back(r), back(c));
+                out[r * w + c] = mag[r0 * w + c0].max(mag[r0 * w + c]).max(mag[r * w + c0]).max(mag[r * w + c]);
+            }
         }
-    }
+    });
     out
 }
 
@@ -388,9 +392,9 @@ fn star_mask(list: &(usize, Vec<ListStar>), w: usize, h: usize) -> Option<Vec<f3
     }
     let mx = mask.iter().copied().fold(0f32, f32::max);
     if mx > 0.0 {
-        for v in mask.iter_mut() {
+        crate::parx::each_mut(&mut mask[..], |v| {
             *v /= mx;
-        }
+        });
     }
     Some(mask)
 }
@@ -403,12 +407,11 @@ fn fwhm_map(list: Option<&(usize, Vec<ListStar>)>, w: usize, h: usize) -> FwhmMa
     if mask.iter().copied().fold(f32::NEG_INFINITY, f32::max) < 0.1 || list.1.is_empty() {
         return FwhmMap::Uniform;
     }
-    use rayon::prelude::*;
     let mut map: Vec<f64> = vec![f64::from(4.0f32); w * h];
     for s in &list.1 {
         let fwhm = (s.fwhmx + s.fwhmy) / 2.0;
         let r_inf = 1.5 * fwhm;
-        map.par_chunks_mut(w).enumerate().for_each(|(yy, row)| {
+        crate::parx::chunks_mut_enum(&mut map[..], w, |yy, row| {
             for (xx, v) in row.iter_mut().enumerate() {
                 let dx = xx as f64 - s.x;
                 let dy = yy as f64 - s.y;
@@ -544,9 +547,11 @@ fn multiscale_denoise(
     }
     let rec = swt::iswt2(&coeffs[0].aa, &details);
     let mut out = Vec::with_capacity(w * h);
-    for r in 0..h {
-        out.extend(rec.v[r * rec.w..r * rec.w + w].iter().map(|v| *v as f32));
-    }
+    crate::parx::simd(|| {
+        for r in 0..h {
+            out.extend(rec.v[r * rec.w..r * rec.w + w].iter().map(|v| *v as f32));
+        }
+    });
     out
 }
 

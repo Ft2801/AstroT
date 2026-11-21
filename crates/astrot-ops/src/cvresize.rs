@@ -110,9 +110,9 @@ pub fn interpolate_lanczos4(x: f32) -> [f32; 8] {
         sum += *c;
     }
     let inv = 1.0f32 / sum;
-    crate::parx::each_mut(&mut (coeffs)[..], |c| {
+    for c in coeffs.iter_mut() {
         *c *= inv;
-    });
+    }
     coeffs
 }
 
@@ -514,7 +514,7 @@ fn resize_generic(
     if width == 0 {
         return out;
     }
-    out.par_chunks_mut(width).enumerate().for_each(|(dy, d)| {
+    crate::parx::chunks_mut_enum(&mut out[..], width, |dy, d| {
         let sy0 = yofs[dy];
         let b = &beta[dy * ksize..(dy + 1) * ksize];
         let rows: Vec<&[f32]> = crate::parx::collect_range(ksize, |k| hrows[clip(sy0 - ksize2 + 1 + k as i32, 0, m.h as i32)].as_slice());
@@ -559,7 +559,7 @@ pub fn cv_resize(
     use rayon::prelude::*;
     let mut inter = vec![0f32; w * h * cn];
     if cn > 0 {
-        inter.par_chunks_mut(cn).enumerate().for_each(|(p, px)| {
+        crate::parx::chunks_mut_enum(&mut inter[..], cn, |p, px| {
             for (k, &c) in order.iter().enumerate() {
                 px[k] = planes[c][p];
             }
@@ -572,10 +572,12 @@ pub fn cv_resize(
     }
     let mut res = vec![vec![0f32; nw * nh]; cn];
     res.par_iter_mut().enumerate().for_each(|(c, plane)| {
-        let k = order.iter().position(|&o| o == c).unwrap_or(c);
-        crate::parx::each_mut_enum(&mut (plane)[..], |p, v| {
-            *v = out[p * cn + k];
-        });
+        crate::parx::simd(|| {
+            let k = order.iter().position(|&o| o == c).unwrap_or(c);
+            crate::parx::each_mut_enum(&mut (plane)[..], |p, v| {
+                *v = out[p * cn + k];
+            });
+        })
     });
     res
 }
@@ -594,21 +596,23 @@ fn dering_interleaved(out: &mut [f32], guide: &[f32], w: usize, h: usize, cn: us
         })
         .collect();
     let mask: Vec<bool> = out.iter().zip(&thr).map(|(&o, &t)| o < t).collect();
-    for y in 0..h {
-        for x in 0..w {
-            for c in 0..cn {
-                let i = (y * w + x) * cn + c;
-                let hit = mask[i]
-                    || (x > 0 && mask[i - cn])
-                    || (x + 1 < w && mask[i + cn])
-                    || (y > 0 && mask[i - w * cn])
-                    || (y + 1 < h && mask[i + w * cn]);
-                if hit {
-                    out[i] = guide[i];
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..cn {
+                    let i = (y * w + x) * cn + c;
+                    let hit = mask[i]
+                        || (x > 0 && mask[i - cn])
+                        || (x + 1 < w && mask[i + cn])
+                        || (y > 0 && mask[i - w * cn])
+                        || (y + 1 < h && mask[i + w * cn]);
+                    if hit {
+                        out[i] = guide[i];
+                    }
                 }
             }
         }
-    }
+    });
 }
 
 #[cfg(test)]

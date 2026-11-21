@@ -54,9 +54,9 @@ fn gaussian_kernel(sigma: f64) -> (Vec<f32>, usize) {
             sum += v;
         }
     }
-    for v in &mut kernel {
+    crate::parx::each_mut(&mut kernel[..], |v| {
         *v = (*v as f64 / sum) as f32;
-    }
+    });
     (kernel, size)
 }
 
@@ -256,9 +256,9 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let maximum = out_data.iter().copied().fold(0.0_f32, f32::max);
     let gain = if maximum > 1.0 { maximum } else { 1.0 };
     if gain > 1.0 {
-        for value in &mut out_data {
+        crate::parx::each_mut(&mut out_data[..], |value| {
             *value /= gain;
-        }
+        });
     }
     let out_img = Image::from_interleaved(w, h, c, &out_data)?;
     let out_word = p.get("out").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("mfdeconv");

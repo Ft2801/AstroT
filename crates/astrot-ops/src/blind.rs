@@ -332,30 +332,32 @@ fn label_components(kernel: &Img) -> Vec<usize> {
     let mut labels = vec![0usize; w * h];
     let mut equivalence: Vec<usize> = vec![0];
     let mut next_label = 0usize;
-    for y in 0..h {
-        for x in 0..w {
-            if kernel.at(x, y, 0) == 0.0 {
-                continue;
-            }
-            let tl = if y > 0 && x > 0 { labels[(y - 1) * w + x - 1] } else { 0 };
-            let t = if y > 0 { labels[(y - 1) * w + x] } else { 0 };
-            let tr = if y > 0 && x + 1 < w { labels[(y - 1) * w + x + 1] } else { 0 };
-            let l = if x > 0 { labels[y * w + x - 1] } else { 0 };
-            if tl + t + tr + l == 0 {
-                next_label += 1;
-                labels[y * w + x] = next_label;
-                equivalence.push(next_label);
-                continue;
-            }
-            let max = tl.max(t).max(tr).max(l);
-            labels[y * w + x] = max;
-            for label in [tl, t, tr, l] {
-                if label != 0 && label != max {
-                    equivalence[label] = max;
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                if kernel.at(x, y, 0) == 0.0 {
+                    continue;
+                }
+                let tl = if y > 0 && x > 0 { labels[(y - 1) * w + x - 1] } else { 0 };
+                let t = if y > 0 { labels[(y - 1) * w + x] } else { 0 };
+                let tr = if y > 0 && x + 1 < w { labels[(y - 1) * w + x + 1] } else { 0 };
+                let l = if x > 0 { labels[y * w + x - 1] } else { 0 };
+                if tl + t + tr + l == 0 {
+                    next_label += 1;
+                    labels[y * w + x] = next_label;
+                    equivalence.push(next_label);
+                    continue;
+                }
+                let max = tl.max(t).max(tr).max(l);
+                labels[y * w + x] = max;
+                for label in [tl, t, tr, l] {
+                    if label != 0 && label != max {
+                        equivalence[label] = max;
+                    }
                 }
             }
         }
-    }
+    });
     fn root(equivalence: &mut [usize], mut label: usize) -> usize {
         while label != equivalence[label] {
             equivalence[label] = equivalence[equivalence[label]];
@@ -402,16 +404,18 @@ pub fn gauss_blur(input: &[f32], width: usize, height: usize, sigma: f32) -> Vec
     let alpha = inverse_sigma_squared / std::f64::consts::PI;
     let mut kernel = vec![0.0f64; n];
     let mut sum = 0.0f64;
-    for j in 0..height {
-        for i in 0..width {
-            let dx = if i < width / 2 { i as f64 } else { i as f64 - width as f64 };
-            let dy = if j < height / 2 { j as f64 } else { j as f64 - height as f64 };
-            let r = (dx * dx + dy * dy).sqrt();
-            let v = alpha * (-r * r * inverse_sigma_squared).exp();
-            kernel[j * width + i] = v;
-            sum += v;
+    crate::parx::simd(|| {
+        for j in 0..height {
+            for i in 0..width {
+                let dx = if i < width / 2 { i as f64 } else { i as f64 - width as f64 };
+                let dy = if j < height / 2 { j as f64 } else { j as f64 - height as f64 };
+                let r = (dx * dx + dy * dy).sqrt();
+                let v = alpha * (-r * r * inverse_sigma_squared).exp();
+                kernel[j * width + i] = v;
+                sum += v;
+            }
         }
-    }
+    });
     crate::parx::each_mut(&mut (kernel)[..], |v| {
         *v /= sum;
     });
@@ -472,9 +476,9 @@ pub fn shrink(input: &[f32], out_w: usize, out_h: usize, in_w: usize, in_h: usiz
         if j >= out_h {
             return;
         }
-        for i in 0..out_w {
-            row_out[i] = bilinear(&gaussian, in_w, in_h, xf * i as f32, yf * j as f32);
-        }
+        crate::parx::each_mut_enum(&mut row_out[..out_w], |i, o| {
+            *o = bilinear(&gaussian, in_w, in_h, xf * i as f32, yf * j as f32);
+        });
     });
     out
 }
@@ -482,13 +486,13 @@ pub fn shrink(input: &[f32], out_w: usize, out_h: usize, in_w: usize, in_h: usiz
 /// `cubic` of `core/arithm.c`, the bicubic interpolation kernel the magnification uses.
 fn cubic(p: [[f32; 4]; 4], x: f32, y: f32) -> f32 {
     let mut v = [0.0f32; 4];
-    crate::parx::each_mut_enum(&mut (v)[..], |row, value| {
+    for (row, value) in v.iter_mut().enumerate() {
         let p0 = p[row][0];
         let p1 = p[row][1];
         let p2 = p[row][2];
         let p3 = p[row][3];
         *value = p1 + 0.5 * y * (p2 - p0 + y * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + y * (3.0 * (p1 - p2) + p3 - p0)));
-    });
+    }
     v[1] + 0.5 * x * (v[2] - v[0] + x * (2.0 * v[0] - 5.0 * v[1] + 4.0 * v[2] - v[3] + x * (3.0 * (v[1] - v[2]) + v[3] - v[0])))
 }
 
@@ -509,11 +513,11 @@ pub fn magnify(output: &mut [f32], input: &[f32], out_w: usize, out_h: usize, in
             let ix = x.floor() as i64;
             let iy = y.floor() as i64;
             let mut block = [[0.0f32; 4]; 4];
-            crate::parx::each_mut_enum(&mut (block)[..], |jj, row| {
+            for (jj, row) in block.iter_mut().enumerate() {
                 crate::parx::each_mut_enum(&mut (row)[..], |ii, value| {
                     *value = sample(ix + ii as i64, iy + jj as i64);
                 });
-            });
+            }
             row_out[i] = cubic(block, x - ix as f32, y - iy as f32);
         }
     });
@@ -883,14 +887,16 @@ pub(crate) fn edgetaper(input: &Img, kernel: &Img) -> Img {
         product.data[i] = fourier_out.data[i] * kernel_ft.data[i];
     }
     let blurred = backward_real(&product);
-    for y in 0..h {
-        for x in 0..w {
-            let weight = weights[y * w + x];
-            for l in 0..out.depth {
-                out.set(x, y, l, weight * out.at(x, y, l) + (1.0 - weight) * blurred.at(x, y, l));
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                let weight = weights[y * w + x];
+                for l in 0..out.depth {
+                    out.set(x, y, l, weight * out.at(x, y, l) + (1.0 - weight) * blurred.at(x, y, l));
+                }
             }
         }
-    }
+    });
     out
 }
 

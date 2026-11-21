@@ -31,6 +31,14 @@ fn ldexp32(x: f32, q: i32) -> f32 {
     }
 }
 
+/// `x ** y` of a Python float or a NumPy float64 scalar: the C runtime `pow`, which the scalar
+/// paths call even for `y = 2`. The exponent goes through `black_box` so that LLVM cannot turn
+/// the call into `x * x`: the runtime result can differ from the product by one ulp.
+#[inline]
+pub fn scalar_pow(x: f64, y: f64) -> f64 {
+    x.powf(std::hint::black_box(y))
+}
+
 /// `np.exp` of a single precision array on AVX2 (`simd_exp_FLOAT`): the Cody-Waite reduction by
 /// ln 2, the rational approximation of degree 5 / 2 with fused multiply-adds, the scaling.
 // The coefficients are NumPy's, kept digit for digit.

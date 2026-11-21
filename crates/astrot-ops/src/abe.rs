@@ -428,25 +428,27 @@ pub fn abe_with(data: &mut [f32], w: usize, h: usize, channels: usize, opts: &Ab
             }
         });
         let mut ch_min = f32::MAX;
-        for y in 0..h {
-            let sy = y as f32 / ds as f32;
-            let y0 = (sy as usize).min(dh - 1);
-            let y1 = (y0 + 1).min(dh - 1);
-            let fy = sy - y0 as f32;
-            for x in 0..w {
-                let sx = x as f32 / ds as f32;
-                let x0 = (sx as usize).min(dw - 1);
-                let x1 = (x0 + 1).min(dw - 1);
-                let fx = sx - x0 as f32;
-                let t = small_bg[y0 * dw + x0] * (1.0 - fx) + small_bg[y0 * dw + x1] * fx;
-                let b = small_bg[y1 * dw + x0] * (1.0 - fx) + small_bg[y1 * dw + x1] * fx;
-                let val = t * (1.0 - fy) + b * fy;
-                total_bg[(y * w + x) * channels + c] = val;
-                if val < ch_min {
-                    ch_min = val;
+        crate::parx::simd(|| {
+            for y in 0..h {
+                let sy = y as f32 / ds as f32;
+                let y0 = (sy as usize).min(dh - 1);
+                let y1 = (y0 + 1).min(dh - 1);
+                let fy = sy - y0 as f32;
+                for x in 0..w {
+                    let sx = x as f32 / ds as f32;
+                    let x0 = (sx as usize).min(dw - 1);
+                    let x1 = (x0 + 1).min(dw - 1);
+                    let fx = sx - x0 as f32;
+                    let t = small_bg[y0 * dw + x0] * (1.0 - fx) + small_bg[y0 * dw + x1] * fx;
+                    let b = small_bg[y1 * dw + x0] * (1.0 - fx) + small_bg[y1 * dw + x1] * fx;
+                    let val = t * (1.0 - fy) + b * fy;
+                    total_bg[(y * w + x) * channels + c] = val;
+                    if val < ch_min {
+                        ch_min = val;
+                    }
                 }
             }
-        }
+        });
         bg_mins[c] = ch_min;
     }
     if show_background {

@@ -105,9 +105,8 @@ fn pass1d(src: &[f32], w: usize, h: usize, kernel: &[f32], step: usize, axis: Ax
     let _ = outer;
     // Every output sample is its own sum over the taps, in the order of the kernel: the output
     // rows run on every core and the result is the one of the plain loops.
-    use rayon::prelude::*;
     let mut out = vec![0f32; n];
-    out.par_chunks_mut(w).enumerate().for_each(|(row, line)| {
+    crate::parx::chunks_mut_enum(&mut out[..], w, |row, line| {
         crate::parx::each_mut_enum(&mut (line)[..], |col, slot| {
             // `o` runs across the pass, `i` along it.
             let (o, i) = match axis {
@@ -446,17 +445,21 @@ pub fn wavescale_hdr(planes: &mut [&mut [f32]], w: usize, h: usize, p: &HdrParam
         .0
         .par_iter()
         .map(|&l| {
-            let v = (l / 100.0).clamp(0.0, 1.0);
-            if p.mask_gamma == 1.0 { v } else { platform::powf(v, p.mask_gamma) }
+            crate::parx::simd(|| {
+                let v = (l / 100.0).clamp(0.0, 1.0);
+                if p.mask_gamma == 1.0 { v } else { platform::powf(v, p.mask_gamma) }
+            })
         })
         .collect();
     let last = planes_w.len() - 1;
     planes_w[..last].par_iter_mut().enumerate().for_each(|(s, plane)| {
-        let decay = platform::powf(0.5, s as f32);
-        crate::parx::each_mut_zip(&mut (plane)[..], &(mask)[..], |v, m| {
-            let factor = (1.0 + (p.compression - 1.0) * *m * decay) * 2.0;
-            *v *= factor;
-        });
+        crate::parx::simd(|| {
+            let decay = platform::powf(0.5, s as f32);
+            crate::parx::each_mut_zip(&mut (plane)[..], &(mask)[..], |v, m| {
+                let factor = (1.0 + (p.compression - 1.0) * *m * decay) * 2.0;
+                *v *= factor;
+            });
+        })
     });
     let mut lr = atrous_reconstruct(&planes_w, w, h, p.rec);
     let mid = |v: &[f32]| match p.median {
@@ -479,8 +482,10 @@ pub fn wavescale_hdr(planes: &mut [&mut [f32]], w: usize, h: usize, p: &HdrParam
     let back: Vec<[f32; 3]> = (0..n)
         .into_par_iter()
         .map(|i| {
-            let (r, g, b) = from_lab(lr[i], lab.1[i], lab.2[i]);
-            [r, g, b].map(|v| platform::powf(v.clamp(0.0, 1.0), p.dim_gamma))
+            crate::parx::simd(|| {
+                let (r, g, b) = from_lab(lr[i], lab.1[i], lab.2[i]);
+                [r, g, b].map(|v| platform::powf(v.clamp(0.0, 1.0), p.dim_gamma))
+            })
         })
         .collect();
     for (c, plane) in planes.iter_mut().enumerate().take(3) {

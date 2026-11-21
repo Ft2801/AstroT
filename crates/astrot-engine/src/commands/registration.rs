@@ -1078,6 +1078,9 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
         messages.push("Recomputing already existing registration for this layer".into());
     }
     let mut regdata = vec![zero_reg(); n];
+    // `live_stacking_star_align_prepare`: the live stacking hands the stars of its first frame.
+    let live = e.live_reg.take();
+    let live_no_output = live.as_ref().is_some_and(|l| l.no_output);
 
     // ---- prepare hook: the reference frame (or the `-extref=` image)
     let extref_active = o.extref.is_some();
@@ -1103,7 +1106,10 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
         }
         messages.push("Reference Image:".into());
         astrot_core::live::flush(&mut messages);
-        refstars = frame_stars(e, &mut seq, reference, &ref_native, layer, o.max_stars, !o.no_starlist, None, &mut messages)?;
+        refstars = match live.as_ref().and_then(|l| l.refstars.clone()) {
+            Some(stars) => stars,
+            None => frame_stars(e, &mut seq, reference, &ref_native, layer, o.max_stars, !o.no_starlist, None, &mut messages)?,
+        };
     }
     astrot_core::live::flush(&mut messages);
     let (rw, rh) = (ref_native.width(), ref_native.height());
@@ -1166,6 +1172,7 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
             });
         }
     }
+    let live_keep = live.as_ref().map(|_| refstars.clone());
     let refstars = &refstars[..];
     let (fx, fy, mut b) = fwhm_stats(refstars);
     if !force16 && seq.bitpix != -32 {
@@ -1385,7 +1392,7 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
         };
         let outcome = match result {
             Err(()) => RegOutcome::Failed,
-            Ok(out) if o.drizzle && !o.two_pass => {
+            Ok(out) if (o.drizzle && !o.two_pass) || live_no_output => {
                 // -drizzle: registration data only here; the drizzle accumulate below rebuilds
                 // the outputs (drizztmp weights + debayered r_ frames) via seqapplyreg.
                 let _ = out;
@@ -1517,6 +1524,14 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
         return Ok(Outcome { messages, data: out2.data });
     }
 
+    if let Some(stars) = live_keep {
+        e.live_reg = Some(crate::LiveRegHook { refstars: Some(stars), no_output: live_no_output });
+    }
+    if live_no_output {
+        // `regargs.no_output`: the registration data stay in the input sequence.
+        seq.write()?;
+        return Ok(Outcome { messages, data: Some(json!({"registered": new_total, "failed": failed, "sequence": format!("{}.seq", seq.name)})) });
+    }
     // create_output_sequence_for_registration
     let base = std::path::Path::new(&seq.name).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let rname = format!("{}{base}", o.prefix);

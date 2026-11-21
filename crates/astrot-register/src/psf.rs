@@ -246,16 +246,18 @@ fn init_data(z: &Matrix, bg: f64, from_peaker: bool) -> [f64; 6] {
     let mut max = if from_peaker { m(i, j) } else { f64::NEG_INFINITY };
     if !from_peaker {
         // `gsl_matrix_max` and `gsl_matrix_max_index`: the first of the highest samples.
-        for r in 0..nrows {
-            for c in 0..ncols {
-                let v = m(r, c);
-                if v > max {
-                    max = v;
-                    i = r;
-                    j = c;
+        crate::parx::simd(|| {
+            for r in 0..nrows {
+                for c in 0..ncols {
+                    let v = m(r, c);
+                    if v > max {
+                        max = v;
+                        i = r;
+                        j = c;
+                    }
                 }
             }
-        }
+        });
     }
     let half_a = max * 0.5;
     let (yc, xc) = (i, j);

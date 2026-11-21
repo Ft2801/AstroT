@@ -499,31 +499,58 @@ pub fn download_to_file(
     if std::env::var_os("ASTROT_NO_NETWORK").is_some() {
         return Err("network disabled (ASTROT_NO_NETWORK is set)".to_string());
     }
-    let agent = ureq::AgentBuilder::new()
-        .timeout(timeout)
-        .user_agent(concat!("AstroT/", env!("CARGO_PKG_VERSION"), " (package downloader)"))
-        .build();
-    let response = agent.get(url).call().map_err(|_| "the server cannot be reached at the moment".to_string())?;
-    let total = response.header("Content-Length").and_then(|v| v.parse::<u64>().ok());
-    let mut file = std::fs::File::create(dest).map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
-    let mut written: u64 = 0;
-    let mut buf = vec![0u8; 512 * 1024];
-    let mut reader = response.into_reader();
-    loop {
-        let n = std::io::Read::read(&mut reader, &mut buf).map_err(|e| format!("the download was interrupted: {e}"))?;
-        if n == 0 {
-            break;
+    let name = dest
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| format!("download destination {} has no file name", dest.display()))?;
+    // Stage beside the final file so the final rename stays on the same file system. The name is
+    // private to this process and `create_new` refuses to overwrite a leftover or attacker-made
+    // staging file. No caller sees a partially downloaded final file.
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let partial = dest.with_file_name(format!(".{name}.part-{}-{nonce}", std::process::id()));
+    let result = (|| {
+        let agent = ureq::AgentBuilder::new()
+            .timeout(timeout)
+            .user_agent(concat!("AstroT/", env!("CARGO_PKG_VERSION"), " (package downloader)"))
+            .build();
+        let response = agent.get(url).call().map_err(|_| "the server cannot be reached at the moment".to_string())?;
+        let total = response.header("Content-Length").and_then(|v| v.parse::<u64>().ok());
+        if total.is_some_and(|bytes| bytes > max_bytes) {
+            return Err(format!("the download exceeds the {max_bytes} byte cap"));
         }
-        written += n as u64;
-        if written > max_bytes {
-            let _ = std::fs::remove_file(dest);
-            return Err(format!("the download exceeded the {max_bytes} byte cap"));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&partial)
+            .map_err(|e| format!("cannot create {}: {e}", partial.display()))?;
+        let mut written: u64 = 0;
+        let mut buf = vec![0u8; 512 * 1024];
+        let mut reader = response.into_reader();
+        loop {
+            let n = std::io::Read::read(&mut reader, &mut buf).map_err(|e| format!("the download was interrupted: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            written += n as u64;
+            if written > max_bytes {
+                return Err(format!("the download exceeded the {max_bytes} byte cap"));
+            }
+            std::io::Write::write_all(&mut file, &buf[..n]).map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
+            progress(written, total);
         }
-        std::io::Write::write_all(&mut file, &buf[..n]).map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
-        progress(written, total);
+        std::io::Write::flush(&mut file).map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
+        drop(file);
+        // `std::fs::rename` replaces an existing file on every platform (`MoveFileExW` with
+        // `MOVEFILE_REPLACE_EXISTING` on Windows), so the old file stays whole until the new one
+        // takes its place.
+        std::fs::rename(&partial, dest).map_err(|e| format!("cannot finalize {}: {e}", dest.display()))?;
+        Ok(written)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&partial);
     }
-    std::io::Write::flush(&mut file).map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
-    Ok(written)
+    result
 }
 
 /// Fetch a URL. The timeout is a connect and read timeout; the user agent names AstroT and the

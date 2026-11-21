@@ -90,7 +90,9 @@ pub fn apply(img: &mut Image, p: &MtfParams, mask: ChannelMask) -> Result<()> {
             {
                 use rayon::prelude::*;
                 plane.par_iter_mut().for_each(|v| {
-                    *v = mtf(*v, p.midtones, p.shadows, p.highlights);
+                    crate::parx::simd(|| {
+                        *v = mtf(*v, p.midtones, p.shadows, p.highlights);
+                    })
                 });
             }
         }
@@ -110,7 +112,9 @@ pub fn apply_per_channel(img: &mut Image, params: &[MtfParams]) -> Result<()> {
         {
             use rayon::prelude::*;
             plane.par_iter_mut().for_each(|v| {
-                *v = mtf(*v, p.midtones, p.shadows, p.highlights);
+                crate::parx::simd(|| {
+                    *v = mtf(*v, p.midtones, p.shadows, p.highlights);
+                })
             });
         }
     }
@@ -125,7 +129,9 @@ pub fn apply_inverse(img: &mut Image, p: &MtfParams, mask: ChannelMask) -> Resul
             {
                 use rayon::prelude::*;
                 plane.par_iter_mut().for_each(|v| {
-                    *v = mtf_inverse(*v, p.midtones, p.shadows, p.highlights);
+                    crate::parx::simd(|| {
+                        *v = mtf_inverse(*v, p.midtones, p.shadows, p.highlights);
+                    })
                 });
             }
         }

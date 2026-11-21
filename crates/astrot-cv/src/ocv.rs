@@ -384,19 +384,21 @@ pub fn match_template_ccoeff_normed_f32(img: &[f32], w: usize, h: usize, tpl: &[
     let sh = h + 1;
     let mut sat = vec![0f64; sw * sh];
     let mut sat2 = vec![0f64; sw * sh];
-    for y in 0..h {
-        let mut run = 0f64;
-        let mut run2 = 0f64;
-        for x in 0..w {
-            let v = f64::from(img[y * w + x]);
-            run += v;
-            run2 += v * v;
-            let up = sat[y * sw + x + 1];
-            let up2 = sat2[y * sw + x + 1];
-            sat[(y + 1) * sw + x + 1] = up + run;
-            sat2[(y + 1) * sw + x + 1] = up2 + run2;
+    crate::parx::simd(|| {
+        for y in 0..h {
+            let mut run = 0f64;
+            let mut run2 = 0f64;
+            for x in 0..w {
+                let v = f64::from(img[y * w + x]);
+                run += v;
+                run2 += v * v;
+                let up = sat[y * sw + x + 1];
+                let up2 = sat2[y * sw + x + 1];
+                sat[(y + 1) * sw + x + 1] = up + run;
+                sat2[(y + 1) * sw + x + 1] = up2 + run2;
+            }
         }
-    }
+    });
 
     let mut tmean = 0f64;
     for &t in tpl {
@@ -602,6 +604,128 @@ fn resize_f32_generic(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize, c
     dst
 }
 
+/// `cv::threshold(src, 0, 255, THRESH_BINARY | THRESH_OTSU)` of 8-bit samples: the level of
+/// `getThreshVal_Otsu_8u` (the largest between-class variance over the histogram, the first
+/// level on ties) and the binary image, 255 above it.
+pub fn threshold_otsu_u8(src: &[u8]) -> (u8, Vec<u8>) {
+    let mut hist = [0u64; 256];
+    for &v in src {
+        hist[v as usize] += 1;
+    }
+    let scale = 1.0 / src.len().max(1) as f64;
+    let mut mu = 0.0f64;
+    for (i, &h) in hist.iter().enumerate() {
+        mu += i as f64 * h as f64;
+    }
+    mu *= scale;
+    let (mut mu1, mut q1) = (0.0f64, 0.0f64);
+    let (mut max_sigma, mut max_val) = (0.0f64, 0usize);
+    for (i, &h) in hist.iter().enumerate() {
+        let p_i = h as f64 * scale;
+        mu1 *= q1;
+        q1 += p_i;
+        let q2 = 1.0 - q1;
+        let eps = f64::from(f32::EPSILON);
+        if q1.min(q2) < eps || q1.max(q2) > 1.0 - eps {
+            continue;
+        }
+        mu1 = (mu1 + i as f64 * p_i) / q1;
+        let mu2 = (mu - q1 * mu1) / q2;
+        let sigma = q1 * q2 * (mu1 - mu2) * (mu1 - mu2);
+        if sigma > max_sigma {
+            max_sigma = sigma;
+            max_val = i;
+        }
+    }
+    let t = max_val as u8;
+    (t, src.iter().map(|&v| if v > t { 255 } else { 0 }).collect())
+}
+
+/// One component of [`connected_components_stats_8`]: pixel count, bounding box and centroid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Component {
+    pub area: usize,
+    pub left: usize,
+    pub top: usize,
+    pub width: usize,
+    pub height: usize,
+    pub cx: f64,
+    pub cy: f64,
+}
+
+/// `cv::connectedComponentsWithStats(mask, 8)` without the background: the components in the
+/// order of the labels of OpenCV, the raster order of the 2x2 block where each one first appears
+/// (the block scan of the default 8-connected algorithm). The centroids are the mean of the
+/// pixel coordinates in double precision.
+pub fn connected_components_stats_8(mask: &[bool], width: usize, height: usize) -> Vec<Component> {
+    connected_components_labels_8(mask, width, height).1
+}
+
+/// [`connected_components_stats_8`] with the label image of OpenCV: 0 for the background, `k + 1`
+/// for the pixels of the `k`-th component returned.
+pub fn connected_components_labels_8(mask: &[bool], width: usize, height: usize) -> (Vec<usize>, Vec<Component>) {
+    let n = width * height;
+    let mut label = vec![usize::MAX; n];
+    let mut comps: Vec<(usize, Component, f64, f64)> = Vec::new();
+    let mut stack = Vec::new();
+    let bw = width.div_ceil(2);
+    for start in 0..n {
+        if !mask[start] || label[start] != usize::MAX {
+            continue;
+        }
+        let id = comps.len();
+        label[start] = id;
+        stack.push(start);
+        let (mut area, mut sx, mut sy) = (0usize, 0.0f64, 0.0f64);
+        let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+        let mut first_block = usize::MAX;
+        while let Some(p) = stack.pop() {
+            let (x, y) = (p % width, p / width);
+            area += 1;
+            sx += x as f64;
+            sy += y as f64;
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+            first_block = first_block.min((y / 2) * bw + x / 2);
+            for dy in -1i64..=1 {
+                for dx in -1i64..=1 {
+                    let (nx, ny) = (x as i64 + dx, y as i64 + dy);
+                    if nx < 0 || ny < 0 || nx >= width as i64 || ny >= height as i64 {
+                        continue;
+                    }
+                    let q = ny as usize * width + nx as usize;
+                    if mask[q] && label[q] == usize::MAX {
+                        label[q] = id;
+                        stack.push(q);
+                    }
+                }
+            }
+        }
+        let c = Component { area, left: x0, top: y0, width: x1 + 1 - x0, height: y1 + 1 - y0, cx: 0.0, cy: 0.0 };
+        comps.push((first_block, c, sx, sy));
+    }
+    // The components carry the id of their flood fill; the labels of OpenCV follow the block order.
+    let mut order: Vec<usize> = (0..comps.len()).collect();
+    order.sort_by_key(|&i| comps[i].0);
+    let mut rank = vec![0usize; comps.len()];
+    for (r, &i) in order.iter().enumerate() {
+        rank[i] = r + 1;
+    }
+    let labels: Vec<usize> = crate::parx::map_collect(&label, |&l| if l == usize::MAX { 0 } else { rank[l] });
+    let out = order
+        .into_iter()
+        .map(|i| {
+            let (_, mut c, sx, sy) = comps[i];
+            c.cx = sx / c.area as f64;
+            c.cy = sy / c.area as f64;
+            c
+        })
+        .collect();
+    (labels, out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::BayerCode;
@@ -772,27 +896,26 @@ pub fn sobel_3x3_xy_32f(src: &[f32], width: usize, height: usize) -> (Vec<f32>, 
     };
     let mut gx = vec![0f32; width * height];
     let mut gy = vec![0f32; width * height];
-    for y in 0..height {
-        for x in 0..width {
-            let mut acc_x = 0f32;
-            let mut acc_y = 0f32;
-            for j in 0..3usize {
-                let yy = mirror(y as i64 + j as i64 - 1, height);
-                let kyv = [1.0f32, 2.0, 1.0][j];
-                let kdv = [-1.0f32, 0.0, 1.0][j];
-                for i in 0..3usize {
-                    let xx = mirror(x as i64 + i as i64 - 1, width);
-                    let kxv = [1.0f32, 2.0, 1.0][i];
-                    let kdv_h = [-1.0f32, 0.0, 1.0][i];
-                    let v = src[yy * width + xx];
-                    acc_x += v * kdv_h * kyv;
-                    acc_y += v * kxv * kdv;
-                }
+    crate::parx::each_mut_enum2(&mut gx[..], &mut gy[..], |p, gx_at, gy_at| {
+        let (x, y) = (p % width, p / width);
+        let mut acc_x = 0f32;
+        let mut acc_y = 0f32;
+        for j in 0..3usize {
+            let yy = mirror(y as i64 + j as i64 - 1, height);
+            let kyv = [1.0f32, 2.0, 1.0][j];
+            let kdv = [-1.0f32, 0.0, 1.0][j];
+            for i in 0..3usize {
+                let xx = mirror(x as i64 + i as i64 - 1, width);
+                let kxv = [1.0f32, 2.0, 1.0][i];
+                let kdv_h = [-1.0f32, 0.0, 1.0][i];
+                let v = src[yy * width + xx];
+                acc_x += v * kdv_h * kyv;
+                acc_y += v * kxv * kdv;
             }
-            gx[y * width + x] = acc_x * 0.125;
-            gy[y * width + x] = acc_y * 0.125;
         }
-    }
+        *gx_at = acc_x * 0.125;
+        *gy_at = acc_y * 0.125;
+    });
     (gx, gy)
 }
 
@@ -992,22 +1115,24 @@ pub fn rgb_to_ycrcb_f32(src: &[f32], width: usize, height: usize) -> Vec<f32> {
     let (c0, c1, c2, c3, c4, delta) = (0.299f32, 0.587f32, 0.114f32, 0.713f32, 0.564f32, 0.5f32);
     let mut out = vec![0f32; src.len()];
     let vec_end = width - width % 8;
-    for y in 0..height {
-        for x in 0..width {
-            let i = (y * width + x) * 3;
-            let (r, g, b) = (src[i], src[i + 1], src[i + 2]);
-            let (yy, cr, cb) = if x < vec_end {
-                let yy = fma(r, c0, fma(g, c1, b * c2));
-                (yy, fma(r - yy, c3, delta), fma(b - yy, c4, delta))
-            } else {
-                let yy = r * c0 + g * c1 + b * c2;
-                (yy, (r - yy) * c3 + delta, (b - yy) * c4 + delta)
-            };
-            out[i] = yy;
-            out[i + 1] = cr;
-            out[i + 2] = cb;
+    crate::parx::simd(|| {
+        for y in 0..height {
+            for x in 0..width {
+                let i = (y * width + x) * 3;
+                let (r, g, b) = (src[i], src[i + 1], src[i + 2]);
+                let (yy, cr, cb) = if x < vec_end {
+                    let yy = fma(r, c0, fma(g, c1, b * c2));
+                    (yy, fma(r - yy, c3, delta), fma(b - yy, c4, delta))
+                } else {
+                    let yy = r * c0 + g * c1 + b * c2;
+                    (yy, (r - yy) * c3 + delta, (b - yy) * c4 + delta)
+                };
+                out[i] = yy;
+                out[i + 1] = cr;
+                out[i + 2] = cb;
+            }
         }
-    }
+    });
     out
 }
 
@@ -1018,20 +1143,22 @@ pub fn ycrcb_to_rgb_f32(src: &[f32], width: usize, height: usize) -> Vec<f32> {
     let (c0, c1, c2, c3, delta) = (1.403f32, -0.714f32, -0.344f32, 1.773f32, 0.5f32);
     let mut out = vec![0f32; src.len()];
     let vec_end = width - width % 8;
-    for y in 0..height {
-        for x in 0..width {
-            let i = (y * width + x) * 3;
-            let (yy, cr, cb) = (src[i], src[i + 1] - delta, src[i + 2] - delta);
-            let (r, g, b) = if x < vec_end {
-                (fma(cr, c0, yy), fma(cr, c1, fma(cb, c2, yy)), fma(cb, c3, yy))
-            } else {
-                (yy + cr * c0, yy + cb * c2 + cr * c1, yy + cb * c3)
-            };
-            out[i] = r;
-            out[i + 1] = g;
-            out[i + 2] = b;
+    crate::parx::simd(|| {
+        for y in 0..height {
+            for x in 0..width {
+                let i = (y * width + x) * 3;
+                let (yy, cr, cb) = (src[i], src[i + 1] - delta, src[i + 2] - delta);
+                let (r, g, b) = if x < vec_end {
+                    (fma(cr, c0, yy), fma(cr, c1, fma(cb, c2, yy)), fma(cb, c3, yy))
+                } else {
+                    (yy + cr * c0, yy + cb * c2 + cr * c1, yy + cb * c3)
+                };
+                out[i] = r;
+                out[i + 1] = g;
+                out[i + 2] = b;
+            }
         }
-    }
+    });
     out
 }
 
@@ -1043,39 +1170,41 @@ pub fn rgb_to_hsv_f32(src: &[f32], width: usize, height: usize) -> Vec<f32> {
     use crate::fops::fma;
     let mut out = vec![0f32; src.len()];
     let vec_end = width - width % 8;
-    for y in 0..height {
-        for x in 0..width {
-            let i = (y * width + x) * 3;
-            let (r, g, b) = (src[i], src[i + 1], src[i + 2]);
-            let v = r.max(g).max(b);
-            let vmin = r.min(g).min(b);
-            let diff = v - vmin;
-            let s = diff / (v.abs() + f32::EPSILON);
-            let d = 60.0 / (diff + f32::EPSILON);
-            let h = if x < vec_end {
-                if v == r {
-                    let gb = g - b;
-                    fma(gb, d, if gb < 0.0 { 360.0 } else { 0.0 })
-                } else if v == g {
-                    fma(b - r, d, 120.0)
+    crate::parx::simd(|| {
+        for y in 0..height {
+            for x in 0..width {
+                let i = (y * width + x) * 3;
+                let (r, g, b) = (src[i], src[i + 1], src[i + 2]);
+                let v = r.max(g).max(b);
+                let vmin = r.min(g).min(b);
+                let diff = v - vmin;
+                let s = diff / (v.abs() + f32::EPSILON);
+                let d = 60.0 / (diff + f32::EPSILON);
+                let h = if x < vec_end {
+                    if v == r {
+                        let gb = g - b;
+                        fma(gb, d, if gb < 0.0 { 360.0 } else { 0.0 })
+                    } else if v == g {
+                        fma(b - r, d, 120.0)
+                    } else {
+                        fma(r - g, d, 240.0)
+                    }
                 } else {
-                    fma(r - g, d, 240.0)
-                }
-            } else {
-                let h = if v == r {
-                    (g - b) * d
-                } else if v == g {
-                    (b - r) * d + 120.0
-                } else {
-                    (r - g) * d + 240.0
+                    let h = if v == r {
+                        (g - b) * d
+                    } else if v == g {
+                        (b - r) * d + 120.0
+                    } else {
+                        (r - g) * d + 240.0
+                    };
+                    if h < 0.0 { h + 360.0 } else { h }
                 };
-                if h < 0.0 { h + 360.0 } else { h }
-            };
-            out[i] = h;
-            out[i + 1] = s;
-            out[i + 2] = v;
+                out[i] = h;
+                out[i + 1] = s;
+                out[i + 2] = v;
+            }
         }
-    }
+    });
     out
 }
 

@@ -48,9 +48,9 @@ pub(crate) fn gaussian_psf(sigma: f64) -> (Vec<f32>, usize) {
             sum += v;
         }
     }
-    for v in &mut psf {
+    crate::parx::each_mut(&mut psf[..], |v| {
         *v = (*v as f64 / sum) as f32;
-    }
+    });
     (psf, size)
 }
 
@@ -106,47 +106,6 @@ fn exec_aberrationremover(e: &mut Engine, p: &Value) -> Result<Outcome> {
         }
     }
     Ok(Outcome::msg(format!("aberrationremover: strength={:.3} (5x5 median blend)", strength)))
-}
-
-// ------------------------------------------------------------------ remove pedestal / pedestal
-/// `Per-channel percentile pedestal removal (TStar Remove Pedestal (Auto) / the engine pedestal).`
-pub(crate) fn remove_pedestal_impl(e: &mut Engine, pct: f64) -> Result<Outcome> {
-    let img = e.image_mut()?;
-    let mut removed = Vec::new();
-    for c in 0..img.channels() {
-        let plane = img.plane_mut(c).ok_or_else(|| Error::Internal { op: "pedestal".into(), message: format!("channel {c} missing") })?;
-        let mut sorted: Vec<f32> = plane.to_vec();
-        crate::parx::sort_total(&mut sorted[..]);
-        let idx = ((sorted.len() - 1) as f64 * (pct / 100.0)).round().clamp(0.0, (sorted.len() - 1) as f64) as usize;
-        let level = sorted[idx];
-        crate::parx::each_mut(&mut (plane)[..], |v| {
-            *v = (*v - level).max(0.0);
-        });
-        removed.push(level);
-    }
-    let txt: Vec<String> = crate::parx::map_collect(&removed[..], |v| format!("{v:.5}"));
-    Ok(Outcome::msg(format!("pedestal removed per channel (percentile {pct:.2}%): {}", txt.join(", "))))
-}
-
-fn parse_removepedestal(args: &[String]) -> Result<Value> {
-    let mut pct = 0.1f64;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-pct=") {
-            pct = words::num(v, "pct")?;
-        } else if a == "-auto" {
-            pct = 0.1;
-        } else {
-            return Err(Error::param("removepedestal", format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    if !(0.0..=50.0).contains(&pct) {
-        return Err(Error::param("removepedestal", "-pct runs from 0 to 50"));
-    }
-    Ok(json!({ "pct": pct }))
-}
-
-fn exec_removepedestal(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    remove_pedestal_impl(e, p.get("pct").and_then(Value::as_f64).unwrap_or(0.1).clamp(0.0, 50.0))
 }
 
 // ------------------------------------------------------------------ perfect palette
@@ -431,15 +390,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             exec_aberrationremover,
         ),
         s(
-            "removepedestal",
-            "removepedestal [-pct=percent]",
-            "AstroT Remove Pedestal (Auto): per-channel percentile pedestal removal",
-            true,
-            true,
-            parse_removepedestal,
-            exec_removepedestal,
-        ),
-        s(
             "perfectpalette",
             "perfectpalette [-ha=file] -oiii=file [-sii=file] [-palette=SHO|HOO|...] [-nostretch]",
             "AstroT Perfect Palette Picker: composite the narrowband frames with the selected palette",
@@ -507,16 +457,6 @@ mod tests {
         exec_deconvolution(&mut e, &json!({ "iters": 5, "sigma": 2.0 })).unwrap();
         let out = e.image.as_ref().unwrap();
         assert!((out.data()[16 * 32 + 16] - 1.0).abs() < 0.05, "centre survives, got {}", out.data()[16 * 32 + 16]);
-    }
-
-    #[test]
-    fn pedestal_is_removed_per_channel_at_the_requested_percentile() {
-        let mut e = Engine::new();
-        e.image = Some(rgb_image(3));
-        exec_removepedestal(&mut e, &json!({ "pct": 10.0 })).unwrap();
-        let img = e.image.as_ref().unwrap();
-        let baseline = img.data().iter().copied().fold(f32::INFINITY, f32::min);
-        assert_eq!(baseline, 0.0);
     }
 
     /// A mono frame becomes the three channels through the one composition tool: either the

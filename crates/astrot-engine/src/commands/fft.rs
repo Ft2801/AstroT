@@ -170,7 +170,10 @@ fn exec_ffti(e: &mut Engine, v: &Value) -> Result<Outcome> {
         fft::ifft2(&mut data, width, height);
         planes.push(crate::parx::map_collect(&data[..], |s| s.re as f32));
     }
-    *e.image_mut()? = Image::from_planar(width, height, channels, planes.concat())?;
+    // `new_fit_image`: the result starts with every keyword at zero.
+    let mut out = Image::from_planar(width, height, channels, planes.concat())?;
+    out.meta.zeroed_keywords = true;
+    *e.image_mut()? = out;
     Ok(Outcome {
         messages: vec!["Fourier Transform (inverse)".to_string(), format!("Read {}, {}", p.modulus, p.phase)],
         data: Some(json!({ "modulus": p.modulus, "phase": p.phase, "order": if centered { "CENTERED" } else { "REGULAR" }, "norm": norm })),

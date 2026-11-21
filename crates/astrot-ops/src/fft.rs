@@ -218,13 +218,13 @@ fn along(data: &mut [Complex], width: usize, height: usize, inverse: bool) {
     let one = |line: &mut [Complex]| if inverse { ifft(line) } else { fft(line) };
     data.par_chunks_mut(width).for_each(one);
     let mut cols = vec![Complex::default(); width * height];
-    cols.par_chunks_mut(height).enumerate().for_each(|(x, col)| {
+    crate::parx::chunks_mut_enum(&mut cols[..], height, |x, col| {
         crate::parx::each_mut_enum(&mut (col)[..], |y, v| {
             *v = data[y * width + x];
         });
         one(col);
     });
-    data.par_chunks_mut(width).enumerate().for_each(|(y, row)| {
+    crate::parx::chunks_mut_enum(&mut data[..], width, |y, row| {
         crate::parx::each_mut_enum(&mut (row)[..], |x, v| {
             *v = cols[x * height + y];
         });

@@ -45,13 +45,12 @@ pub fn box_blur_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, k
     // The rows are independent, and so are the running sums of the columns: the rows run on
     // every core, the columns too through a buffer turned on its side, each sum taken in the
     // same order as alone.
-    use rayon::prelude::*;
     let pad = width + ksize - 1;
     let mut rows = vec![0.0_f64; n];
     if width == 0 || height == 0 {
         return;
     }
-    rows.par_chunks_mut(width).enumerate().for_each(|(y, out)| {
+    crate::parx::chunks_mut_enum(&mut rows[..], width, |y, out| {
         let base = y * width;
         let line: Vec<f64> = crate::parx::collect_range(pad, |i| f64::from(src[base + replicate(i as i64 - anchor as i64, width)]));
         match ksize {
@@ -80,7 +79,7 @@ pub fn box_blur_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, k
         }
     });
     let mut cols = vec![0.0_f32; n];
-    cols.par_chunks_mut(height).enumerate().for_each(|(x, col)| {
+    crate::parx::chunks_mut_enum(&mut cols[..], height, |x, col| {
         let mut sum = 0.0_f64;
         for j in 0..ksize - 1 {
             sum += rows[replicate(j as i64 - anchor as i64, height) * width + x];
@@ -93,7 +92,7 @@ pub fn box_blur_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, k
             sum -= rows[outgoing * width + x];
         }
     });
-    dst[..n].par_chunks_mut(width).enumerate().for_each(|(y, row)| {
+    crate::parx::chunks_mut_enum(&mut dst[..n], width, |y, row| {
         crate::parx::each_mut_enum(&mut (row)[..], |x, v| {
             *v = cols[x * height + y];
         });

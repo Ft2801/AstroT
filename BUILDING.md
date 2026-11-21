@@ -43,6 +43,13 @@ The installers and archives are built only from the `dist` profile: every packag
 the binaries in `target/<triple>/dist` and refuses to run without them, and
 `packaging/scripts/check_binaries.py` refuses any other folder.
 
+No profile sets `target-cpu`: the binaries run on every processor of their target triple. The element
+kernels of `astrot-par` (which every per-pixel loop of the suite goes through) are compiled once more
+for AVX2 with FMA and for SSE4.1 on x86-64, and for NEON on AArch64, and the processor picks the widest
+set it supports on the first call (the `multiversion` crate). The results are the same bit for bit on
+every set. Panics keep unwinding in every profile, since the application catches them around every
+tool.
+
 ## Windows (x86_64)
 
 Requirements: Windows 10 or 11, 64 bit; the Visual Studio Build Tools with the C++ workload and the
@@ -145,19 +152,19 @@ the test suites and the build of the binaries.
 
 ## Release Packages
 
-The release workflow (`.github/workflows/release.yml`) builds every package natively on its own
-system, from a tag `v*` or by hand:
+The release workflow (`.github/workflows/release.yml`) is manually dispatched with a version tag
+and builds every package natively on its own system:
 
 | Runner                        | Target                      | Packages                                                                     |
 | ----------------------------- | --------------------------- | ---------------------------------------------------------------------------- |
 | `windows-2022`                | `x86_64-pc-windows-msvc`    | `AstroT_Setup_<version>.exe`, portable `.zip`                                |
-| `macos-14`                    | `aarch64-apple-darwin`      | `AstroT-<version>-macos-arm64.dmg`, `.tar.gz`                                |
+| `macos-15`                    | `aarch64-apple-darwin`      | `AstroT-<version>-macos-arm64.dmg`, `.tar.gz`                                |
 | `macos-15-intel`              | `x86_64-apple-darwin`       | `AstroT-<version>-macos-x86_64.dmg`, `.tar.gz`                               |
 | `ubuntu-24.04`, Debian 11     | `x86_64-unknown-linux-gnu`  | `AstroT-<version>-x86_64.AppImage`, `astrot_<version>_amd64.deb`, `.tar.gz`  |
 | `ubuntu-24.04-arm`, Debian 11 | `aarch64-unknown-linux-gnu` | `AstroT-<version>-aarch64.AppImage`, `astrot_<version>_arm64.deb`, `.tar.gz` |
 
-Each job builds the `dist` binaries, verifies them, builds and self-tests the Python runtime, builds the
-packages and starts the finished package once: the Windows setup is installed silently and the
+Each job runs the test suite on its target, builds the `dist` binaries, verifies them, builds and
+self-tests the Python runtime, builds the packages and starts the finished package once: the Windows setup is installed silently and the
 installed application started, the macOS disk image is mounted and its signature verified, the
 AppImage is started and the Debian package installed. The `publish` job writes one `SHA256SUMS.txt` for
 the whole release, the file the update check of the application reads before it offers a package.
@@ -171,7 +178,10 @@ AstroT-<tag>-<target>/
   share/astrot/data/    offline catalogues, SPCC database, spectral library
   share/astrot/python/  Python runtime of the AI tools
   share/astrot/scripts/ AI bridges
-  LICENSE  LICENSE-THIRD-PARTY.md  ATTRIBUTION.md  NOTICE  README.md  CHANGELOG.md
+  README.md  CHANGELOG.md  BUILDING.md  CONTRIBUTING.md  CODE_OF_CONDUCT.md  SECURITY.md
+  LICENSE  LICENSE-THIRD-PARTY.md  ATTRIBUTION.md  NOTICE  data.lock
+  docs/                 architecture, control-protocol and model documentation
+  packaging/README.md   package-assembly guide
 ```
 
 The icons and the pictures of the installers are rendered by `packaging/scripts/make_assets.py` from

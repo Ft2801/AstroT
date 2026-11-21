@@ -600,13 +600,21 @@ impl AstroTApp {
     fn fit_to_content(&mut self, id: u64, area: Rect, used: Rect, mdi: Rect) {
         // The size follows the content when the window shows (two passes, so text that wraps
         // differently at the new width is measured again), then belongs to the user.
-        let passes = self.fit_passes.entry(id).or_insert(0);
-        if *passes >= 2 || self.user_sized.contains(&id) {
+        // The information windows (About, the update window) always take the height of what they
+        // show, smaller or larger, also when their content changes (an update check that ends),
+        // until the user resizes them: no empty band under a short text.
+        let compact = self.state.window(id).is_some_and(|w| matches!(w.kind, WindowKind::About | WindowKind::Update));
+        if self.user_sized.contains(&id) {
             return;
         }
-        *passes += 1;
-        let grow = Vec2::new((used.max.x - area.max.x).max(0.0), (used.max.y - area.max.y).max(0.0));
-        if grow.x < 0.5 && grow.y < 0.5 {
+        let passes = self.fit_passes.entry(id).or_insert(0);
+        if *passes >= 2 && !compact {
+            return;
+        }
+        *passes = passes.saturating_add(1);
+        let dy = used.max.y - area.max.y;
+        let grow = Vec2::new((used.max.x - area.max.x).max(0.0), if compact { dy } else { dy.max(0.0) });
+        if grow.x < 0.5 && grow.y.abs() < 0.5 {
             return;
         }
         let Some(win) = self.state.window_mut(id) else { return };

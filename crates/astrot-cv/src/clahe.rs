@@ -158,9 +158,8 @@ pub fn clahe_16u(
 
     // The tiles have a table each and every output row its own pixels: both loops run on every
     // core, as OpenCV splits them over its threads, with the same arithmetic.
-    use rayon::prelude::*;
     let mut lut = vec![0u16; tiles_x * tiles_y * hist];
-    lut.par_chunks_mut(hist).enumerate().for_each(|(t, table)| {
+    crate::parx::chunks_mut_enum(&mut lut[..], hist, |t, table| {
         let (tx, ty) = (t % tiles_x, t / tiles_x);
         tile_lut(&padded, pad_w, tx * tw, ty * th, tw, th, clip, hist, table);
     });
@@ -179,7 +178,7 @@ pub fn clahe_16u(
         x_lo[x] = t1.max(0) as usize;
         x_hi[x] = (t1 + 1).min(tiles_x as i64 - 1) as usize;
     }
-    dst.par_chunks_mut(width).enumerate().for_each(|(y, out)| {
+    crate::parx::chunks_mut_enum(&mut dst[..], width, |y, out| {
         let tyf = y as f32 * inv_th - 0.5f32;
         let t1 = cv_floor(tyf);
         let ya = tyf - t1 as f32;

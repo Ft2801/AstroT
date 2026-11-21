@@ -23,106 +23,222 @@
 // by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-use astrot_core::{Error, Result};
-use astrot_ops::hunter::supernova_hunt;
-use serde_json::Value;
+//! Supernova and Asteroid Hunter: the pipeline of the reference window. Every frame is loaded and
+//! binned, optionally cleaned of hot pixels, the search frames are star-aligned on the reference,
+//! the background of every frame is removed, each search frame is put on the photometric system
+//! of the reference by the flux ratio of its stars, and the difference is searched with a filter
+//! matched to the PSF, the stars of the reference masked out.
 
-use super::{de, ser};
+use astrot_core::{Error, Image, Result};
+use astrot_ops::hunter::{DetectParams, Detection, bin_image, cosmetic_correction, detect_on_diff, grayscale, make_diff, star_mask};
+use astrot_register::atpmatch::Transformation;
+use serde_json::{Value, json};
+
+use super::process_dialogs::{align_to_reference, deinterleave, interleave, load_aux};
 use crate::registry::{CommandSpec, Origin};
 use crate::{Engine, Outcome};
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Params {
-    /// Reference frame path `-ref=<file>` (required).
-    ref_image: Option<String>,
-    /// Search frame paths (comma separated `-search=`, plus any positional files).
-    search: Vec<String>,
-    /// Detection threshold in stretch units `-threshold=` (default 0.1).
-    threshold: f32,
-    /// Run the engine cosmetic correction on every search image first `-cosmetic`.
-    cosmetic: bool,
-}
+const USAGE: &str = "supernova_scan -ref=<file> [<file> ...] [-search=<file,...>] [-cosmetic] [-noalign] [-noadbe] [-adbe_degree=2] \
+[-norbf] [-sigma=5] [-minarea=5] [-maxdim=200] [-border=5] [-bin=2] [-psf=1.5] [-grow=4] [-csv=<file>] [-diff=<file>]";
 
 fn parse_hunter(args: &[String]) -> Result<Value> {
-    let mut p = Params { ref_image: None, search: Vec::new(), threshold: 0.1, cosmetic: false };
+    let mut v = json!({
+        "ref_image": "", "search": "", "cosmetic": false, "align": true, "adbe": true, "adbe_degree": 2,
+        "adbe_rbf": true, "k_sigma": 5.0, "min_area": 5, "max_dim": 200, "border": 5.0, "bin": 2,
+        "psf_sigma": 1.5, "star_grow": 4, "csv": "", "diff": "",
+    });
+    let mut search: Vec<String> = Vec::new();
     for a in args {
-        if let Some(v) = a.strip_prefix("-ref=") {
-            if v.is_empty() {
-                return Err(Error::param("ref", "the reference frame path cannot be empty, aborting."));
-            }
-            p.ref_image = Some(v.to_string());
-        } else if let Some(v) = a.strip_prefix("-search=") {
-            for path in v.split(',') {
-                let path = path.trim();
-                if path.is_empty() {
-                    return Err(Error::param("search", "an empty search frame path has no meaning, aborting."));
+        let num = |s: &str, k: &str| -> Result<f64> {
+            s.trim().parse::<f64>().ok().filter(|x| x.is_finite()).ok_or_else(|| Error::param(k, format!("{s} is not a number, aborting.")))
+        };
+        match a.as_str() {
+            "-cosmetic" => v["cosmetic"] = json!(true),
+            "-noalign" => v["align"] = json!(false),
+            "-noadbe" => v["adbe"] = json!(false),
+            "-norbf" => v["adbe_rbf"] = json!(false),
+            _ => {
+                if let Some((key, value)) = a.strip_prefix('-').and_then(|s| s.split_once('=')) {
+                    match key {
+                        "ref" => {
+                            if value.is_empty() {
+                                return Err(Error::param("ref", "the reference frame path cannot be empty, aborting."));
+                            }
+                            v["ref_image"] = json!(value);
+                        }
+                        "search" => {
+                            for p in value.split(',') {
+                                let p = p.trim();
+                                if p.is_empty() {
+                                    return Err(Error::param("search", "an empty search frame path has no meaning, aborting."));
+                                }
+                                search.push(p.to_string());
+                            }
+                        }
+                        "adbe_degree" => v["adbe_degree"] = json!(num(value, key)?.round().clamp(1.0, 6.0) as i64),
+                        "sigma" => v["k_sigma"] = json!(num(value, key)?.clamp(1.0, 50.0)),
+                        "minarea" => v["min_area"] = json!(num(value, key)?.round().clamp(1.0, 1000.0) as i64),
+                        "maxdim" => v["max_dim"] = json!(num(value, key)?.round().clamp(1.0, 5000.0) as i64),
+                        "border" => v["border"] = json!(num(value, key)?.clamp(0.0, 25.0)),
+                        "bin" => v["bin"] = json!(num(value, key)?.round().clamp(1.0, 8.0) as i64),
+                        "psf" => v["psf_sigma"] = json!(num(value, key)?.clamp(0.0, 10.0)),
+                        "grow" => v["star_grow"] = json!(num(value, key)?.round().clamp(0.0, 50.0) as i64),
+                        "csv" => v["csv"] = json!(value),
+                        "diff" => v["diff"] = json!(value),
+                        _ => return Err(Error::param("option", format!("unknown option {a}, aborting."))),
+                    }
+                } else if a.starts_with('-') {
+                    return Err(Error::param("option", format!("unknown option {a}, aborting.")));
+                } else {
+                    search.push(a.clone());
                 }
-                p.search.push(path.to_string());
             }
-        } else if let Some(v) = a.strip_prefix("-threshold=") {
-            let t: f64 = v.parse().map_err(|_| Error::param("threshold", format!("{v} is not a number, aborting.")))?;
-            if !t.is_finite() || t < 0.0 || t > 1.0 {
-                return Err(Error::param("threshold", "the threshold must be a finite number in 0..1, aborting."));
-            }
-            p.threshold = t as f32;
-        } else if a == "-cosmetic" {
-            p.cosmetic = true;
-        } else if a.starts_with('-') {
-            return Err(Error::param("option", format!("unknown option {a}, aborting.")));
-        } else {
-            p.search.push(a.clone());
         }
     }
-    ser(&p)
+    v["search"] = json!(search.join(","));
+    Ok(v)
 }
 
-fn exec_hunter(e: &mut Engine, v: &Value) -> Result<Outcome> {
-    let p: Params = de(v)?;
-    let Some(ref_path) = &p.ref_image else {
-        return Err(Error::param("ref", "the reference frame must be given with -ref=<file>, aborting."));
-    };
-    if p.search.is_empty() {
-        return Err(Error::param("search", "at least one search frame is required, aborting."));
+fn get_f(p: &Value, k: &str, d: f64) -> f64 {
+    p.get(k).and_then(Value::as_f64).unwrap_or(d)
+}
+
+fn get_b(p: &Value, k: &str, d: bool) -> bool {
+    p.get(k).and_then(Value::as_bool).unwrap_or(d)
+}
+
+/// Background removal of one frame with the automatic extraction of the suite.
+fn remove_background(img: &Image, degree: i32, rbf: bool) -> Result<Image> {
+    let opts = astrot_ops::AbeOptions { degree, samples: 20, down: 4, patch: 5, rbf, smooth: 1.0, normalize: true, show_background: false };
+    let (w, h, c) = (img.width(), img.height(), img.channels());
+    let mut data = interleave(img);
+    if !astrot_ops::abe_with(&mut data, w, h, c, &opts, &[]) {
+        return Ok(img.clone());
     }
-    let reference = astrot_io::load(ref_path)?;
+    img.with_data(w, h, c, deinterleave(&data, w * h, c))
+}
+
+fn csv_of(rows: &[(String, Vec<Detection>)]) -> String {
+    let mut s = String::from("image,min_x,min_y,max_x,max_y,area,cx,cy,peak_sigma,raw_sigma\n");
+    for (name, dets) in rows {
+        for d in dets {
+            s.push_str(&format!(
+                "{name},{},{},{},{},{},{},{},{},{}\n",
+                d.min_x, d.min_y, d.max_x, d.max_y, d.area, d.cx, d.cy, d.peak_sigma, d.raw_sigma
+            ));
+        }
+    }
+    s
+}
+
+fn exec_hunter(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let ref_path = p.get("ref_image").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    if ref_path.is_empty() {
+        return Err(Error::param("ref", "the reference frame must be given with -ref=<file>, aborting."));
+    }
+    let names: Vec<String> =
+        p.get("search").and_then(Value::as_str).unwrap_or_default().split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+    let bin = get_f(p, "bin", 2.0).max(1.0) as usize;
+    let cosmetic = get_b(p, "cosmetic", false);
+    let prep = |img: Image| -> Image {
+        let mut out = bin_image(&img, bin);
+        if cosmetic {
+            cosmetic_correction(&mut out, 5.0, 5.0, 5.0);
+        }
+        out
+    };
+    let mut reference = prep(load_aux(e, &ref_path)?);
+    // Without search files the current image is the frame searched.
+    let mut frames: Vec<(String, Image)> = Vec::new();
+    if names.is_empty() {
+        frames.push(("(current image)".to_string(), prep(e.image()?.clone())));
+    } else {
+        for n in &names {
+            frames.push((n.clone(), prep(load_aux(e, n)?)));
+        }
+    }
     let mut lines = vec!["Supernova and Asteroid Hunter".to_string(), format!("Reference: {ref_path}")];
+    if get_b(p, "align", true) {
+        for (name, img) in frames.iter_mut() {
+            let (aligned, _, _) = align_to_reference(e, &reference, img, Transformation::Similarity, 1.0, "supernova_scan")
+                .map_err(|err| Error::message(format!("{name}: star alignment failed: {err}")))?;
+            *img = aligned;
+        }
+    }
+    if get_b(p, "adbe", true) {
+        let degree = get_f(p, "adbe_degree", 2.0) as i32;
+        let rbf = get_b(p, "adbe_rbf", true);
+        reference = remove_background(&reference, degree, rbf)?;
+        for (_, img) in frames.iter_mut() {
+            *img = remove_background(img, degree, rbf)?;
+        }
+    }
+    let (w, h) = (reference.width(), reference.height());
+    let ref_gray = grayscale(&reference);
+    let stars = star_mask(&ref_gray, 10.0);
+    let aperture = ((6.0 / bin as f64).round_ties_even() as i64).max(3);
+    let params = DetectParams {
+        k_sigma: get_f(p, "k_sigma", 5.0),
+        min_area: get_f(p, "min_area", 5.0) as usize,
+        max_dim: get_f(p, "max_dim", 200.0) as usize,
+        border_frac: (get_f(p, "border", 5.0) / 100.0).max(0.0),
+        star_grow_px: get_f(p, "star_grow", 4.0) as usize,
+        psf_sigma: get_f(p, "psf_sigma", 1.5),
+    };
+    let mut rows: Vec<(String, Vec<Detection>)> = Vec::new();
     let mut total = 0usize;
-    for path in &p.search {
-        let search = astrot_io::load(path)?;
-        if search.width() != reference.width() || search.height() != reference.height() {
+    let diff_out = p.get("diff").and_then(Value::as_str).unwrap_or_default().to_string();
+    for (k, (name, img)) in frames.iter().enumerate() {
+        if img.width() != w || img.height() != h {
             return Err(Error::message(format!(
-                "{path}: frame size {}x{} does not match the reference {}x{}, aborting.",
-                search.width(),
-                search.height(),
-                reference.width(),
-                reference.height()
+                "{name}: frame size {}x{} does not match the reference {w}x{h}: enable the alignment, aborting.",
+                img.width(),
+                img.height()
             )));
         }
-        let anomalies = supernova_hunt(&reference, &search, p.threshold, p.cosmetic);
-        total += anomalies.len();
-        lines.push(format!("Image: {path}"));
-        lines.push(format!("Anomalies: {}", anomalies.len()));
-        for a in &anomalies {
-            lines.push(format!("  Group Bounding Box: Top-Left ({}, {}), Bottom-Right ({}, {})", a.min_x, a.min_y, a.max_x, a.max_y));
+        let gray = grayscale(img);
+        let (diff, valid, sigma, info) = make_diff(&gray, &ref_gray, w, h, aperture);
+        if k == 0 && !diff_out.is_empty() {
+            let d = Image::from_planar(w, h, 1, diff.clone())?;
+            let mut path = e.resolve(&diff_out);
+            if path.extension().is_none() {
+                path.set_extension(&e.fits_ext);
+            }
+            astrot_io::save(path, &d, &astrot_io::SaveOptions::default())?;
         }
+        let dets = detect_on_diff(&diff, &valid, sigma, &stars, w, h, &params);
+        total += dets.len();
+        lines.push(format!(
+            "Image: {name}  gain={:.4} ({}, {} stars)  sigma_diff={:.3e}  detections: {}",
+            info.gain,
+            info.method,
+            info.n_stars,
+            sigma,
+            dets.len()
+        ));
+        for d in &dets {
+            lines.push(format!(
+                "  ({:.1}, {:.1})  box ({}, {})-({}, {})  area {}  peak {:.1} sigma",
+                d.cx, d.cy, d.min_x, d.min_y, d.max_x, d.max_y, d.area, d.peak_sigma
+            ));
+        }
+        rows.push((name.clone(), dets));
     }
-    lines.push(format!("Total anomalies: {total}"));
-    let summary = if total == 0 {
-        format!("Supernova and Asteroid Hunter: no anomaly over {} search frame(s)", p.search.len())
-    } else {
-        format!("Supernova and Asteroid Hunter: {} anomalies over {} search frame(s)", total, p.search.len())
-    };
-    lines.push(summary);
-    let _ = e;
+    let csv = p.get("csv").and_then(Value::as_str).unwrap_or_default();
+    if !csv.is_empty() {
+        let path = e.resolve(csv);
+        std::fs::write(&path, csv_of(&rows)).map_err(|err| Error::Io { path, source: err })?;
+    }
+    lines.push(format!("Supernova and Asteroid Hunter: {total} detection(s) over {} search frame(s)", rows.len()));
     Ok(Outcome { messages: lines, data: None })
 }
 
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "supernova_scan",
-        aliases: &["supernova_hunter"],
-        usage: "supernova_scan -ref=<file> [-cosmetic] [-threshold=<0..1>] (<file> [-search=<file,...>])",
-        summary: "Supernova and Asteroid Hunter: positive-difference transient detection between a reference frame and search frames",
+        aliases: &["supernova_hunter", "supernovahunter"],
+        usage: USAGE,
+        summary: "Supernova and Asteroid Hunter: transient and moving objects in the difference of search frames and a reference",
         origins: &[Origin::Toolkit],
         needs_image: false,
         records_history: false,
@@ -142,23 +258,25 @@ mod tests {
         let v = parse_hunter(&[
             "-ref=a.fit".to_string(),
             "-cosmetic".to_string(),
-            "-threshold=0.2".to_string(),
+            "-noalign".to_string(),
+            "-sigma=4".to_string(),
+            "-bin=1".to_string(),
             "b.fit".to_string(),
             "-search=c.fit,d.fit".to_string(),
         ])
         .unwrap();
-        let p: Params = de(&v).unwrap();
-        assert_eq!(p.ref_image.as_deref(), Some("a.fit"));
-        assert!(p.cosmetic);
-        assert_eq!(p.threshold, 0.2);
-        assert_eq!(p.search, ["b.fit", "c.fit", "d.fit"]);
+        assert_eq!(v["ref_image"], json!("a.fit"));
+        assert_eq!(v["cosmetic"], json!(true));
+        assert_eq!(v["align"], json!(false));
+        assert_eq!(v["k_sigma"], json!(4.0));
+        assert_eq!(v["bin"], json!(1));
+        assert_eq!(v["search"], json!("b.fit,c.fit,d.fit"));
     }
 
     #[test]
     fn rejects_bad_arguments() {
         assert!(parse_hunter(&["-ref=".to_string()]).is_err());
-        assert!(parse_hunter(&["-threshold=nope".to_string()]).is_err());
-        assert!(parse_hunter(&["-threshold=2".to_string()]).is_err());
+        assert!(parse_hunter(&["-sigma=nope".to_string()]).is_err());
         assert!(parse_hunter(&["-unknown".to_string()]).is_err());
         assert!(parse_hunter(&["-search=".to_string()]).is_err());
     }

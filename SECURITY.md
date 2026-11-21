@@ -17,7 +17,7 @@ Only the latest patch release of the current minor version receives security fix
 
 Do not open a public issue for a security problem.
 
-- Use the private advisory form of the repository: **Security → Advisories → Report a
+- Use the private advisory form of the repository: **Security -> Advisories -> Report a
   vulnerability**.
 - Include the version (`astrot --version`), the platform, the smallest input that reproduces the
   problem, and what an attacker gains.

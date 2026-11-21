@@ -210,16 +210,17 @@ fn exec_sas_dse(e: &mut Engine, p: &Value) -> Result<Outcome> {
 /// The adjustments of the engine Selective Luminance Correction, in the order of the dialog.
 const SEL_LUM_KEYS: [&str; 10] = ["cyan", "magenta", "yellow", "red", "green", "blue", "luminance", "chroma", "saturation", "contrast"];
 
-/// the engine `_softstep` (selective_luma.py).
-fn softstep(x: f32, edge0: f32, edge1: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
+/// `_softstep` (selective_luma.py) on a float32 array: the edges are Python floats, cast to single
+/// precision by NumPy, and so is the width of the step.
+fn softstep(x: f32, edge0: f64, edge1: f64) -> f32 {
+    let t = ((x - edge0 as f32) / (edge1 - edge0).max(1e-6) as f32).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-/// the engine `_lum_band_mask` for one sample: one inside the band of luminance, a feather of
-/// `smooth` either side of it, nothing outside; `soft` replaces the boxcar with smooth
-/// shoulders, so the strength of the mask follows how near the luminance is to the band.
-fn lum_band_mask(l: f32, lo: f32, hi: f32, smooth: f32, soft: bool, invert: bool) -> f32 {
+/// `_lum_band_mask` for one sample: one inside the band of luminance, a feather of `smooth`
+/// either side of it, nothing outside; `soft` replaces the boxcar with smooth shoulders. The band
+/// edges are Python floats compared with a float32 array, so they are cast to single precision.
+fn lum_band_mask(l: f32, lo: f64, hi: f64, smooth: f64, soft: bool, invert: bool) -> f32 {
     let (lo, hi) = (lo.clamp(0.0, 1.0), hi.clamp(0.0, 1.0));
     let (lo, hi) = if lo > hi { (hi, lo) } else { (lo, hi) };
     let s = smooth.max(0.0);
@@ -229,13 +230,13 @@ fn lum_band_mask(l: f32, lo: f32, hi: f32, smooth: f32, soft: bool, invert: bool
         let fall = if hi < 1.0 - 1e-6 { 1.0 - softstep(l, hi - sw, hi + sw) } else { 1.0 };
         rise * fall
     } else {
-        let mut m = if l >= lo && l <= hi { 1.0f32 } else { 0.0 };
+        let mut m = if l >= lo as f32 && l <= hi as f32 { 1.0f32 } else { 0.0 };
         if s > 1e-6 {
-            if l >= lo - s && l < lo {
-                m = m.max((l - (lo - s)) / s);
+            if l >= (lo - s) as f32 && l < lo as f32 {
+                m = m.max((l - (lo - s) as f32) / s as f32);
             }
-            if l > hi && l <= hi + s {
-                m = m.max(1.0 - (l - hi) / s);
+            if l > hi as f32 && l <= (hi + s) as f32 {
+                m = m.max(1.0 - (l - hi as f32) / s as f32);
             }
         }
         m
@@ -244,29 +245,31 @@ fn lum_band_mask(l: f32, lo: f32, hi: f32, smooth: f32, soft: bool, invert: bool
     mask.clamp(0.0, 1.0)
 }
 
-/// the engine `_band_contrast` for one sample: a sigmoid S curve anchored on the band, bowed above
-/// the diagonal by a positive contrast and below it by a negative one, blended by the mask.
-fn band_contrast(v: f32, m: f32, con: f32, band_lo: f32, band_hi: f32) -> f32 {
-    let span = f64::from(band_hi) - f64::from(band_lo);
+/// `_band_contrast` for one sample: a sigmoid S curve anchored on the band, bowed above the
+/// diagonal by a positive contrast and below it by a negative one, blended by the mask. The
+/// sigmoid runs on float32 through `np.exp` (its AVX2 kernel); the anchors are Python floats.
+fn band_contrast(v: f32, m: f32, con: f64, band_lo: f64, band_hi: f64) -> f32 {
+    let span = band_hi - band_lo;
     if span < 1e-6 || con.abs() < 1e-4 {
         return v;
     }
-    let k = f64::from(con.abs()) * 6.0;
+    let k = con.abs() * 6.0;
     let s_neg = 1.0 / (1.0 + k.exp());
     let s_pos = 1.0 / (1.0 + (-k).exp());
     let s_rng = s_pos - s_neg;
-    let t = (f64::from(v) - f64::from(band_lo)) / span;
+    let t = (v - band_lo as f32) / span as f32;
     let u = 2.0 * t - 1.0;
-    let e = (1.0 / (1.0 + (-k * u).exp()) - s_neg) / s_rng;
+    let raw = 1.0 / (1.0 + astrot_cv::npmath::exp_f32(-k as f32 * u));
+    let e = (raw - s_neg as f32) / s_rng as f32;
     let anchored = if con > 0.0 { e } else { 2.0 * t - e };
-    let result = (anchored * span + f64::from(band_lo)) as f32;
-    v * (1.0 - m) + result * m
+    let result = anchored * span as f32 + band_lo as f32;
+    (v * (1.0 - m) + result * m).clamp(0.0, 1.0)
 }
 
 fn parse_selective_lum(args: &[String]) -> Result<Value> {
     let mut p = json!({
         "lo": opt_num(args, "lo", 0.0)?,
-        "hi": opt_num(args, "hi", 89.0 / 255.0)?,
+        "hi": opt_num(args, "hi", 0.349)?,
         "smooth": opt_num(args, "smooth", 0.05)?,
         "blur": opt_num(args, "blur", 5.0)?,
         "intensity": opt_num(args, "intensity", 1.0)?,
@@ -285,203 +288,85 @@ fn parse_selective_lum(args: &[String]) -> Result<Value> {
     Ok(p)
 }
 
+/// `SelectiveLuminanceDialog._apply_fullres`: the frame clipped to [0, 1] (a mono one repeated
+/// into three channels, so the result is a colour frame), the luminance band mask blurred by
+/// `cv2.GaussianBlur`, then the CMY and RGB shifts, the luminance lift, the band contrast and the
+/// chroma boost or the HSV saturation of eight-bit OpenCV, each clipped in turn.
 fn exec_selective_lum(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
-    // The selection works on the hue of a colour frame: a mono one has none, so the operation
-    // leaves it exactly as it is.
-    if img.channels() < 3 {
-        return Ok(Outcome::msg("Selective luminance: the frame has a single channel, so there is no colour to select"));
-    }
-    let get = |k: &str, d: f64| get_f(p, k, d) as f32;
-    let (lo, hi) = (get("lo", 0.0), get("hi", 89.0 / 255.0));
+    let get = |k: &str, d: f64| get_f(p, k, d);
+    let (lo, hi) = (get("lo", 0.0), get("hi", 0.349));
     let (smooth, intensity) = (get("smooth", 0.05), get("intensity", 1.0));
-    let blur = get_f(p, "blur", 5.0);
+    let blur = get("blur", 5.0) as i64;
     let soft = p.get("soft").and_then(Value::as_bool).unwrap_or(false);
     let invert = p.get("invert").and_then(Value::as_bool).unwrap_or(false);
     let chroma_mode = get_s(p, "mode", "chroma") == "chroma";
-    let a: Vec<f32> = SEL_LUM_KEYS.iter().map(|k| get_f(p, k, 0.0) as f32).collect();
+    let a: Vec<f64> = SEL_LUM_KEYS.iter().map(|k| get_f(p, k, 0.0)).collect();
     let (cyan, mag, yel, red, gre, blu, lum, chroma, sat, con) = (a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9]);
-    if !chroma_mode && sat.abs() > 1e-6 {
-        // saturation via chroma
-        // For now, treat saturation as no-op, keep chroma path
-    }
-    let (w, h) = (img.width(), img.height());
-    let src: Vec<Vec<f32>> = img.planes().map(|p| p.to_vec()).collect();
-    let mut mask = vec![0.0f32; w * h];
-    crate::parx::each_mut_enum(&mut mask[..w * h], |i, mask_at| {
-        let l = 0.2989 * src[0][i] + 0.5870 * src[1][i] + 0.1140 * src[2][i];
-        (*mask_at) = lum_band_mask(l, lo, hi, smooth, soft, invert);
+    let (w, h, n) = (img.width(), img.height(), img.pixel_count());
+    let mono = img.channels() < 3;
+    let plane = |c: usize| -> Vec<f32> {
+        let src = img.planes().nth(if mono { 0 } else { c }).unwrap_or(&[]);
+        crate::parx::map_collect(src, |v| v.clamp(0.0, 1.0))
+    };
+    let (r0, g0, b0) = (plane(0), plane(1), plane(2));
+    // `_luminance01`: the clipped plane of a mono frame, the weighted sum of a colour one.
+    let mut mask: Vec<f32> = crate::parx::collect_range(n, |i| {
+        let l = if mono { r0[i] } else { 0.2989f32 * r0[i] + 0.5870f32 * g0[i] + 0.1140f32 * b0[i] };
+        lum_band_mask(l, lo, hi, smooth, soft, invert)
     });
-    if blur > 0.5 {
-        let mut dst = vec![0.0f32; w * h];
-        astrot_cv::smooth::gaussian_blur_32f(&mask, &mut dst, w, h, f64::from(blur as i32 as f32));
+    if blur > 0 {
+        let mut dst = vec![0.0f32; n];
+        // `cv2.GaussianBlur` of OpenCV 4.12 (the build of the reference) on one plane.
+        astrot_cv::smooth::gaussian_blur_plane_32f(&mask, &mut dst, w, h, 1, 0, blur as f64);
         mask = dst;
     }
-    let mut out = src.clone();
-    for i in 0..w * h {
-        let m = (mask[i] * intensity).clamp(0.0, 1.0);
-        let mut rgb = [out[0][i], out[1][i], out[2][i]];
-        // The order of the clips is the one of the original: every adjustment is clamped in
-        // turn, so an intermediate value that leaves [0, 1] is brought back before the next.
-        rgb[0] = (rgb[0] - cyan * m).clamp(0.0, 1.0);
-        rgb[1] = (rgb[1] - mag * m).clamp(0.0, 1.0);
-        rgb[2] = (rgb[2] - yel * m).clamp(0.0, 1.0);
-        rgb[0] = (rgb[0] + red * m).clamp(0.0, 1.0);
-        rgb[1] = (rgb[1] + gre * m).clamp(0.0, 1.0);
-        rgb[2] = (rgb[2] + blu * m).clamp(0.0, 1.0);
-        if lum != 0.0 {
-            crate::parx::each_mut(&mut (rgb)[..], |v| {
-                *v = (*v + lum * m).clamp(0.0, 1.0);
-            });
+    let (fi, fc, fm, fy) = (intensity as f32, -cyan as f32, -mag as f32, -yel as f32);
+    let (fr, fg, fb, fl) = (red as f32, gre as f32, blu as f32, lum as f32);
+    let extra = [lum, chroma, sat, con].iter().any(|x| x.abs() > 1e-6);
+    let weight = |i: usize| (mask[i].clamp(0.0, 1.0) * fi).clamp(0.0, 1.0);
+    let mut rgb: Vec<[f32; 3]> = crate::parx::collect_range(n, |i| {
+        let m = weight(i);
+        let mut o = [(r0[i] + fc * m).clamp(0.0, 1.0), (g0[i] + fm * m).clamp(0.0, 1.0), (b0[i] + fy * m).clamp(0.0, 1.0)];
+        o = [(o[0] + fr * m).clamp(0.0, 1.0), (o[1] + fg * m).clamp(0.0, 1.0), (o[2] + fb * m).clamp(0.0, 1.0)];
+        if extra {
+            if lum.abs() > 0.0 {
+                o = o.map(|v| (v + fl * m).clamp(0.0, 1.0));
+            }
+            if con.abs() > 0.0 {
+                o = o.map(|v| band_contrast(v, m, con, lo, hi));
+            }
+            if chroma_mode && chroma.abs() > 0.0 {
+                // `_apply_chroma_boost`
+                let y = 0.2989f32 * o[0] + 0.5870f32 * o[1] + 0.1140f32 * o[2];
+                let k = 1.0 + chroma as f32 * m;
+                o = o.map(|v| (y + (v - y) * k).clamp(0.0, 1.0));
+            }
         }
-        if con.abs() > 1e-4 {
-            crate::parx::each_mut(&mut (rgb)[..], |v| {
-                *v = band_contrast(*v, m, con, lo, hi);
-            });
-        }
-        if chroma_mode && chroma != 0.0 {
-            let y: f32 = 0.2989 * rgb[0] + 0.5870 * rgb[1] + 0.1140 * rgb[2];
-            let k = 1.0 + chroma * m;
-            crate::parx::each_mut(&mut (rgb)[..], |v| {
-                *v = (y + (*v - y) * k).clamp(0.0, 1.0);
-            });
-        }
-        for c in 0..3 {
-            out[c][i] = rgb[c];
-        }
+        o
+    });
+    if extra && !chroma_mode && sat.abs() > 0.0 {
+        // The saturation of eight-bit HSV: `(x * 255 + 0.5).astype(uint8)`, RGB2HSV, S scaled by
+        // `1 + sat * m` and truncated, HSV2RGB, back to float by 255.
+        let mut hsv = vec![0u8; n * 3];
+        crate::parx::chunks_mut_enum(&mut hsv[..], 3, |i, px| {
+            let to8 = |v: f32| (v * 255.0 + 0.5) as u8;
+            let o = rgb[i];
+            let mut t = astrot_cv::hsv::bgr_to_hsv_8u(to8(o[0]), to8(o[1]), to8(o[2]));
+            t[1] = (f32::from(t[1]) * (1.0 + sat as f32 * weight(i))).clamp(0.0, 255.0) as u8;
+            px.copy_from_slice(&t);
+        });
+        let back = astrot_cv::hsv::hsv_to_rgb_8u(&hsv, w, h);
+        crate::parx::each_mut_enum(&mut rgb[..], |i, o| {
+            *o = [f32::from(back[i * 3]) / 255.0, f32::from(back[i * 3 + 1]) / 255.0, f32::from(back[i * 3 + 2]) / 255.0];
+        });
     }
-    for (c, plane) in img.planes_mut().enumerate() {
-        if let Some(o) = out.get(c) {
-            plane.copy_from_slice(o);
-        }
+    let mut data = vec![0.0f32; 3 * n];
+    for c in 0..3 {
+        crate::parx::each_mut_enum(&mut data[c * n..(c + 1) * n], |i, v| *v = rgb[i][c].clamp(0.0, 1.0));
     }
+    *img = img.with_data(w, h, 3, data)?;
     Ok(Outcome::msg(format!("Selective Luminance: band {lo:.3} to {hi:.3}, {} adjustment(s)", a.iter().filter(|v| v.abs() > 1e-6).count())))
-}
-
-/// The three stages of the engine Texture and Clarity dialog, in the order it runs them: the
-/// difference of Gaussians that brings out the texture, the unsharp mask, and the local
-/// contrast of the clarity, the last one held back by a mask of the midtones.
-// Signature kept as the reference writes it, argument for argument.
-#[allow(clippy::too_many_arguments)]
-fn texture_clarity_stages(
-    src: &[f32],
-    w: usize,
-    h: usize,
-    t_amt: f32,
-    t_rad: f32,
-    u_amt: f32,
-    u_rad: f32,
-    u_thr: f32,
-    c_amt: f32,
-    c_rad: f32,
-    mask: f32,
-) -> Vec<f32> {
-    let n = w * h;
-    let mut out = src.to_vec();
-    if t_amt.abs() >= 0.001 {
-        // Two Gaussians a factor of two apart in sigma, and the band between them added back:
-        // the sizes are the ones the dialog asks for, three sigmas each side.
-        let (s1, s2) = (f64::from(t_rad), f64::from(t_rad) * 2.0);
-        let k1 = ((2 * (3.0 * s1).round_ties_even() as i64 + 1) as usize) | 1;
-        let k2 = ((2 * (3.0 * s2).round_ties_even() as i64 + 1) as usize) | 1;
-        let (mut b1, mut b2) = (vec![0.0f32; n], vec![0.0f32; n]);
-        astrot_cv::smooth::gaussian_blur_32f_ksize(&out, &mut b1, w, h, k1, s1);
-        astrot_cv::smooth::gaussian_blur_32f_ksize(&out, &mut b2, w, h, k2, s2);
-        crate::parx::each_mut_enum(&mut out[..n], |i, out_at| {
-            (*out_at) = ((*out_at) + (b1[i] - b2[i]) * 2.0 * t_amt).clamp(0.0, 1.0);
-        });
-    }
-    if u_amt.abs() >= 0.001 {
-        let mut blur = vec![0.0f32; n];
-        astrot_cv::smooth::gaussian_blur_32f(&out, &mut blur, w, h, f64::from(u_rad));
-        crate::parx::each_mut_enum(&mut out[..n], |i, out_at| {
-            let mut diff = (*out_at) - blur[i];
-            if u_thr > 0.0 {
-                // The smallest differences are the noise: below the threshold nothing passes,
-                // and between one and two thresholds the ramp lets it through.
-                let weight = ((diff.abs() - u_thr) / u_thr.max(1e-6)).clamp(0.0, 1.0);
-                diff *= weight;
-            }
-            (*out_at) = ((*out_at) + u_amt * diff).clamp(0.0, 1.0);
-        });
-    }
-    if c_amt.abs() >= 0.001 {
-        let sigma_space = c_rad * 10.0;
-        let mut base = vec![0.0f32; n];
-        astrot_cv::smooth::bilateral_32f(&out, &mut base, w, h, 9, 0.1, f64::from(sigma_space));
-        crate::parx::each_mut_enum(&mut out[..n], |i, out_at| {
-            // The mask peaks at the midtones and vanishes at the two ends, and the strength
-            // of the dialog fades it towards a mask of ones that lets the clarity everywhere.
-            let full = (1.0 - 4.0 * ((*out_at) - 0.5) * ((*out_at) - 0.5)).clamp(0.0, 1.0);
-            let m = mask * full + (1.0 - mask);
-            (*out_at) = ((*out_at) + c_amt * ((*out_at) - base[i]) * m).clamp(0.0, 1.0);
-        });
-    }
-    out
-}
-
-/// The five sliders of the engine Texture and Clarity dialog: the amount and the radius of the
-/// texture and of the unsharp mask, the threshold under which the unsharp mask is silent, the
-/// amount and the radius of the clarity, and the strength of the luminance mask.
-fn parse_texture_clarity(args: &[String]) -> Result<Value> {
-    if !words::positionals(args).is_empty() {
-        return Err(words::usage_err(
-            "texture_clarity [-texture=0] [-texture_radius=1] [-unsharp=0] [-unsharp_radius=2] [-threshold=0] [-clarity=0] [-clarity_radius=3] [-mask=1]",
-        ));
-    }
-    Ok(json!({
-        "texture": opt_num(args, "texture", 0.0)?,
-        "texture_radius": opt_num(args, "texture_radius", 1.0)?,
-        "unsharp": opt_num(args, "unsharp", 0.0)?,
-        "unsharp_radius": opt_num(args, "unsharp_radius", 2.0)?,
-        "threshold": opt_num(args, "threshold", 0.0)?,
-        "clarity": opt_num(args, "clarity", 0.0)?,
-        "clarity_radius": opt_num(args, "clarity_radius", 3.0)?,
-        "mask": opt_num(args, "mask", 1.0)?,
-    }))
-}
-
-/// the engine Texture and Clarity: the three stages run on the luminance of the image, which is
-/// then put back by scaling every channel by how much its own pixel has brightened, so the
-/// colour of the image is left where it was.
-fn exec_texture_clarity(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let img = e.image_mut()?;
-    let num = |k: &str, d: f64| get_f(p, k, d) as f32;
-    let (t_amt, t_rad) = (num("texture", 0.0), num("texture_radius", 1.0));
-    let (u_amt, u_rad, u_thr) = (num("unsharp", 0.0), num("unsharp_radius", 2.0), num("threshold", 0.0));
-    let (c_amt, c_rad) = (num("clarity", 0.0), num("clarity_radius", 3.0));
-    let mask = num("mask", 1.0);
-    let mut c_rad = c_rad;
-    if c_amt.abs() >= 0.001 && c_rad * 10.0 > 10.0 {
-        // resampling clamped to 1.0 (full handling, OpenCV resampling not needed headless)
-        c_rad = 1.0;
-    }
-    let (w, h) = (img.width(), img.height());
-    let planes = img.channels();
-    let mut src: Vec<Vec<f32>> = img.planes().map(|p| p.to_vec()).collect();
-    if planes >= 3 {
-        let mut lum = vec![0.0f32; w * h];
-        crate::parx::each_mut_enum(&mut lum[..w * h], |i, lum_at| {
-            (*lum_at) = 0.2126 * src[0][i] + 0.7152 * src[1][i] + 0.0722 * src[2][i];
-        });
-        let new = texture_clarity_stages(&lum, w, h, t_amt, t_rad, u_amt, u_rad, u_thr, c_amt, c_rad, mask);
-        for i in 0..w * h {
-            let ratio = new[i] / (lum[i] + 1e-7);
-            for plane in src.iter_mut().take(3) {
-                plane[i] = (plane[i] * ratio).clamp(0.0, 1.0);
-            }
-        }
-    } else {
-        src[0] = texture_clarity_stages(&src[0], w, h, t_amt, t_rad, u_amt, u_rad, u_thr, c_amt, c_rad, mask);
-    }
-    for (c, plane) in img.planes_mut().enumerate() {
-        if let Some(o) = src.get(c) {
-            plane.copy_from_slice(o);
-        }
-    }
-    Ok(Outcome::msg(format!(
-        "Texture and Clarity: texture {t_amt:.2} at {t_rad:.1} px, unsharp {u_amt:.2} at {u_rad:.1} px, clarity {c_amt:.2} at {c_rad:.1} px"
-    )))
 }
 
 /// The effects of the FX dialog of the engine, with the names the dialog gives them.
@@ -516,12 +401,14 @@ fn fx_default(effect: &str, key: &str) -> f64 {
         ("split_tone", "highlight_hue") => 40.0,
         ("split_tone", "balance") => 0.0,
         ("split_tone", "strength") => 0.3,
+        ("film_grain", "intensity") => 0.3,
+        ("film_grain", "size") => 1.0,
         (_, _) => 0.0,
     }
 }
 
 /// Every slider the effects of the dialog read.
-const FX_KEYS: [&str; 14] = [
+const FX_KEYS: [&str; 16] = [
     "opacity",
     "blur_radius",
     "glow_brightness",
@@ -536,26 +423,32 @@ const FX_KEYS: [&str; 14] = [
     "highlight_hue",
     "balance",
     "strength",
+    "intensity",
+    "size",
 ];
 
-/// The luminance of a pixel: the Rec. 709 weights on a colour image, the sample itself on a
-/// mono one.
+/// `_luminance` (fx_module.py): the Rec. 709 weights of a colour pixel (float32 arrays times
+/// Python floats), the sample itself on a mono frame.
 fn fx_lum(planes: &[Vec<f32>], i: usize) -> f32 {
-    if planes.len() >= 3 { 0.2126 * planes[0][i] + 0.7152 * planes[1][i] + 0.0722 * planes[2][i] } else { planes[0][i] }
+    if planes.len() >= 3 { 0.2126f32 * planes[0][i] + 0.7152f32 * planes[1][i] + 0.0722f32 * planes[2][i] } else { planes[0][i] }
 }
 
-/// The blur of the dialog: a Gaussian of the given radius, of the size three sigmas each side
-/// make.
-fn fx_blur(planes: &[Vec<f32>], w: usize, h: usize, radius: f32) -> Vec<Vec<f32>> {
-    let sigma = radius.max(0.1);
-    let k = ((2 * (3.0 * f64::from(sigma)).round_ties_even() as i64 + 1) as usize) | 1;
-    let mut out = Vec::with_capacity(planes.len());
-    for p in planes {
-        let mut d = vec![0.0f32; w * h];
-        astrot_cv::smooth::gaussian_blur_32f_ksize(p, &mut d, w, h, k, f64::from(sigma));
-        out.push(d);
-    }
-    out
+/// `_gaussian`: `cv2.GaussianBlur` with the kernel of three sigmas each side (`k = 2 *
+/// round(3 * sigma) + 1`, Python rounding) over the interleaved frame, so each plane takes the row
+/// loops of its place in the row.
+fn fx_blur(planes: &[Vec<f32>], w: usize, h: usize, sigma: f64) -> Vec<Vec<f32>> {
+    let sigma = sigma.max(0.1);
+    let k = ((2 * (3.0 * sigma).round_ties_even() as i64 + 1) | 1) as usize;
+    let cn = planes.len();
+    planes
+        .iter()
+        .enumerate()
+        .map(|(c, p)| {
+            let mut d = vec![0.0f32; w * h];
+            astrot_cv::smooth::gaussian_blur_plane_32f_ksize(p, &mut d, w, h, cn, c, k, sigma);
+            d
+        })
+        .collect()
 }
 
 fn fx_screen(base: f32, layer: f32) -> f32 {
@@ -574,44 +467,47 @@ fn fx_soft_light(base: f32, layer: f32) -> f32 {
     if layer <= 0.5 { d_lo } else { d_hi }
 }
 
-/// A screen blend of two nearly equal images runs away in brightness, and this pulls the
-/// result back towards the luminance the two layers had on average, keeping its colour.
-fn fx_recombine_luma(a: &[Vec<f32>], b: &[Vec<f32>], blended: &mut [Vec<f32>], w: usize, h: usize, amount: f32) {
+/// `_recombine_luma`: a screen of two nearly equal images runs away in brightness, and this
+/// pulls the result back towards the luminance the two layers had on average.
+fn fx_recombine_luma(a: &[Vec<f32>], b: &[Vec<f32>], blended: &mut [Vec<f32>], n: usize, amount: f64) {
     if amount <= 0.001 {
         return;
     }
-    // The ratio of every pixel comes from the blend as it is, then every plane takes it: the
-    // pixels are independent and run on every core.
-    let n = w * h;
-    let ratios: Vec<f32> = crate::parx::collect_range(n, |i| {
-        let target = 0.5 * (fx_lum(a, i) + fx_lum(b, i));
-        target / (fx_lum(blended, i) + 1e-6)
-    });
-    crate::parx::each_mut(&mut (blended)[..], |plane| {
+    let ratios: Vec<f32> = crate::parx::collect_range(n, |i| (0.5 * (fx_lum(a, i) + fx_lum(b, i))) / (fx_lum(blended, i) + 1e-6));
+    let (keep, amt) = ((1.0 - amount) as f32, amount as f32);
+    for plane in blended.iter_mut() {
         crate::parx::each_mut_enum(&mut plane[..n], |i, v| {
             let corrected = (*v * ratios[i]).clamp(0.0, 1.0);
-            *v = *v * (1.0 - amount) + corrected * amount;
+            *v = *v * keep + corrected * amt;
         });
-    });
-}
-
-/// The colour of a hue at full saturation and full brightness, as `colorsys` gives it.
-fn fx_hue_to_rgb(hue_deg: f32) -> [f32; 3] {
-    let hue = hue_deg.rem_euclid(360.0) / 360.0;
-    let sector = (hue * 6.0) as i32 % 6;
-    let f = hue * 6.0 - (hue * 6.0).floor();
-    match sector {
-        0 => [1.0, f, 0.0],
-        1 => [1.0 - f, 1.0, 0.0],
-        2 => [0.0, 1.0, f],
-        3 => [0.0, 1.0 - f, 1.0],
-        4 => [f, 0.0, 1.0],
-        _ => [1.0, 0.0, 1.0 - f],
     }
 }
 
-/// the engine FX: the effects of the dialog that work on the image as a whole. The grain is left
-/// out, drawn as it is with the random numbers of NumPy.
+/// `_hue_to_rgb`: `colorsys.hsv_to_rgb` at full saturation and value, in double precision, cast
+/// to single.
+fn fx_hue_to_rgb(hue_deg: f64) -> [f32; 3] {
+    let h = hue_deg.rem_euclid(360.0) / 360.0;
+    let i = (h * 6.0) as i64;
+    let f = h * 6.0 - i as f64;
+    let (v, p, q, t) = (1.0f64, 0.0f64, 1.0 - f, 1.0 - (1.0 - f));
+    let rgb = match i % 6 {
+        0 => [v, t, p],
+        1 => [q, v, p],
+        2 => [p, v, t],
+        3 => [p, q, v],
+        4 => [t, p, v],
+        _ => [v, p, q],
+    };
+    rgb.map(|c| c as f32)
+}
+
+/// `ndarray.std()` of a float32 array: the NumPy pairwise sums of the mean and of the squares.
+fn fx_np_std(a: &[f32]) -> f32 {
+    astrot_cv::fops::np_var(a).sqrt()
+}
+
+/// The FX of the reference suite, effect by effect (`fx_module.py`), on the frame through
+/// `to_float01`. The grain is the seeded draw of `RandomState(42)`.
 fn parse_fx(args: &[String]) -> Result<Value> {
     let effect = words::opt(args, "effect").unwrap_or("orton_glow").to_ascii_lowercase();
     if !FX_EFFECTS.iter().any(|(k, _)| *k == effect.as_str()) {
@@ -624,8 +520,10 @@ fn parse_fx(args: &[String]) -> Result<Value> {
         "lighten" => "lighten",
         _ => "screen",
     };
+    let mono = !matches!(words::opt(args, "mono").map(str::to_ascii_lowercase).as_deref(), Some("no" | "false" | "0"));
     let map = p.as_object_mut().ok_or_else(|| Error::param("fx", "bad parameters"))?;
     map.insert("blend_mode".to_string(), json!(mode));
+    map.insert("mono".to_string(), json!(mono));
     for k in FX_KEYS {
         map.insert((*k).to_string(), json!(opt_num(args, k, fx_default(&effect, k))?));
     }
@@ -634,120 +532,153 @@ fn parse_fx(args: &[String]) -> Result<Value> {
 
 fn exec_fx(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
-    let (w, h) = (img.width(), img.height());
+    let (w, h, n) = (img.width(), img.height(), img.pixel_count());
     let effect = get_s(p, "effect", "orton_glow").to_string();
-    let is_grain = effect == "film_grain";
-    if is_grain {
-        // grain NumPy -> uniform noise (full handling, matches visual)
-        let amount = get_f(p, "amount", fx_default(&effect, "amount")) as f32;
-        let mut rng = 0u32;
-        for plane in img.planes_mut() {
-            for v in plane.iter_mut() {
-                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
-                let noise = ((rng as f32 / u32::MAX as f32) * 2.0 - 1.0) * amount * 0.02;
-                *v = (*v + noise).clamp(0.0, 1.0);
-            }
-        }
-        return Ok(Outcome::msg("FX film_grain (NumPy fallback to uniform noise,)"));
-    }
-    let num = |k: &str| get_f(p, k, fx_default(&effect, k)) as f32;
-    let (opacity, blur_radius) = (num("opacity"), num("blur_radius"));
-    let (glow_brightness, brightness) = (num("glow_brightness"), num("brightness"));
-    let (highlight_protect, luma_recovery) = (num("highlight_protect"), num("luma_recovery"));
-    let (threshold, amount) = (num("threshold"), num("amount"));
-    let (radius, softness) = (num("radius"), num("softness"));
-    let (shadow_hue, highlight_hue) = (num("shadow_hue"), num("highlight_hue"));
-    let (balance, strength) = (num("balance"), num("strength"));
+    let num = |k: &str| get_f(p, k, fx_default(&effect, k));
     let blend = match get_s(p, "blend_mode", "screen") {
         "soft_light" => fx_soft_light as fn(f32, f32) -> f32,
         "lighten" => fx_lighten,
         _ => fx_screen,
     };
-    let mut src: Vec<Vec<f32>> = img.planes().map(|p| p.to_vec()).collect();
-    let channels = src.len();
+    // `to_float01`: a float frame with samples outside [0, 1] is clipped.
+    let mut src: Vec<Vec<f32>> = img.planes().map(<[f32]>::to_vec).collect();
+    if src.iter().flatten().any(|v| !(0.0..=1.0).contains(v)) {
+        for plane in &mut src {
+            crate::parx::each_mut(&mut plane[..], |v| *v = v.clamp(0.0, 1.0));
+        }
+    }
+    let ch = src.len();
+    // `img * (1.0 - x) + layer * x` with x a Python float: both factors cast to single precision.
+    let mix = |base: &mut [Vec<f32>], layer: &[Vec<f32>], x: f64| {
+        let (keep, take) = ((1.0 - x) as f32, x as f32);
+        for (b, l) in base.iter_mut().zip(layer) {
+            crate::parx::each_mut_zip(&mut b[..], &l[..], |v, &t| *v = (*v * keep + t * take).clamp(0.0, 1.0));
+        }
+    };
     match effect.as_str() {
         "orton_glow" => {
+            let opacity = num("opacity");
             if opacity >= 0.001 {
-                let blurred = fx_blur(&src, w, h, blur_radius);
-                let boosted: Vec<Vec<f32>> =
-                    crate::parx::map_collect(&blurred[..], |p| p.iter().map(|v| (v * glow_brightness.max(0.01)).clamp(0.0, 1.0)).collect());
+                let blurred = fx_blur(&src, w, h, num("blur_radius"));
+                let gain = num("glow_brightness").max(0.01) as f32;
+                let boosted: Vec<Vec<f32>> = blurred.iter().map(|p| crate::parx::map_collect(p, |v| (v * gain).clamp(0.0, 1.0))).collect();
                 let mut blended: Vec<Vec<f32>> =
-                    crate::parx::collect_range(channels, |c| (0..w * h).map(|i| blend(src[c][i], boosted[c][i]).clamp(0.0, 1.0)).collect());
-                fx_recombine_luma(&src, &boosted, &mut blended, w, h, luma_recovery);
-                for i in 0..w * h {
-                    let protect = if highlight_protect > 0.0 {
-                        let rolloff = ((fx_lum(&src, i) - 0.7) / 0.3).clamp(0.0, 1.0);
-                        1.0 - highlight_protect * rolloff
-                    } else {
-                        1.0
-                    };
-                    let eff = opacity * protect;
-                    for c in 0..channels {
-                        src[c][i] = (src[c][i] * (1.0 - eff) + blended[c][i] * eff).clamp(0.0, 1.0);
+                    (0..ch).map(|c| crate::parx::collect_range(n, |i| blend(src[c][i], boosted[c][i]).clamp(0.0, 1.0))).collect();
+                fx_recombine_luma(&src, &boosted, &mut blended, n, num("luma_recovery"));
+                let protect = num("highlight_protect");
+                if protect > 0.0 {
+                    // The weight is a float32 array here: `opacity * (1 - protect * rolloff)`.
+                    let (hp, op) = (protect as f32, opacity as f32);
+                    let eff: Vec<f32> = crate::parx::collect_range(n, |i| {
+                        let rolloff = ((fx_lum(&src, i) - 0.7f32) / 0.3f32).clamp(0.0, 1.0);
+                        op * (1.0 - hp * rolloff)
+                    });
+                    for (b, l) in src.iter_mut().zip(&blended) {
+                        crate::parx::each_mut_enum(&mut b[..n], |i, v| *v = (*v * (1.0 - eff[i]) + l[i] * eff[i]).clamp(0.0, 1.0));
                     }
+                } else {
+                    mix(&mut src, &blended, opacity);
                 }
             }
         }
         "soft_focus" => {
+            let opacity = num("opacity");
             if opacity >= 0.001 {
-                let blurred = fx_blur(&src, w, h, blur_radius);
-                for c in 0..channels {
-                    for i in 0..w * h {
-                        src[c][i] = (src[c][i] * (1.0 - opacity) + blurred[c][i] * opacity).clamp(0.0, 1.0);
-                    }
-                }
+                let blurred = fx_blur(&src, w, h, num("blur_radius"));
+                mix(&mut src, &blurred, opacity);
             }
         }
         "bloom" => {
+            let opacity = num("opacity");
             if opacity >= 0.001 {
-                let scale = (1.0 - threshold).max(1e-3);
-                let highlights: Vec<Vec<f32>> = (0..channels)
-                    .map(|c| crate::parx::collect_range(w * h, |i| src[c][i] * ((fx_lum(&src, i) - threshold) / scale).clamp(0.0, 1.0)))
-                    .collect();
-                let blurred = fx_blur(&highlights, w, h, blur_radius);
-                let boosted: Vec<Vec<f32>> =
-                    crate::parx::map_collect(&blurred[..], |p| p.iter().map(|v| (v * brightness.max(0.01)).clamp(0.0, 1.0)).collect());
-                let mut composite: Vec<Vec<f32>> = crate::parx::collect_range(channels, |c| {
-                    (0..w * h).map(|i| fx_screen(src[c][i], boosted[c][i]).clamp(0.0, 1.0)).collect()
-                });
-                fx_recombine_luma(&src, &boosted, &mut composite, w, h, luma_recovery);
-                for c in 0..channels {
-                    for i in 0..w * h {
-                        src[c][i] = (src[c][i] * (1.0 - opacity) + composite[c][i] * opacity).clamp(0.0, 1.0);
-                    }
-                }
+                let threshold = num("threshold");
+                let (thr, scale) = (threshold as f32, (1.0 - threshold).max(1e-3) as f32);
+                let mask: Vec<f32> = crate::parx::collect_range(n, |i| ((fx_lum(&src, i) - thr) / scale).clamp(0.0, 1.0));
+                let highlights: Vec<Vec<f32>> = src.iter().map(|p| crate::parx::collect_range(n, |i| p[i] * mask[i])).collect();
+                let blurred = fx_blur(&highlights, w, h, num("blur_radius"));
+                let gain = num("brightness").max(0.01) as f32;
+                let boosted: Vec<Vec<f32>> = blurred.iter().map(|p| crate::parx::map_collect(p, |v| (v * gain).clamp(0.0, 1.0))).collect();
+                let mut composite: Vec<Vec<f32>> =
+                    (0..ch).map(|c| crate::parx::collect_range(n, |i| fx_screen(src[c][i], boosted[c][i]).clamp(0.0, 1.0))).collect();
+                fx_recombine_luma(&src, &boosted, &mut composite, n, num("luma_recovery"));
+                mix(&mut src, &composite, opacity);
             }
         }
         "vignette" => {
+            let amount = num("amount");
             if amount >= 0.001 {
+                // `np.mgrid` gives integers, so the whole falloff runs in double precision.
+                let (radius, softness) = (num("radius"), num("softness"));
                 let lo = (radius - softness).max(1e-3);
                 let hi = (radius + softness).max(lo + 1e-3);
-                let cy = (h as f32 - 1.0) / 2.0;
-                let cx = (w as f32 - 1.0) / 2.0;
-                for y in 0..h {
-                    for x in 0..w {
-                        let ny = (y as f32 - cy) / cy.max(1e-6);
-                        let nx = (x as f32 - cx) / cx.max(1e-6);
-                        let dist = (nx * nx + ny * ny).sqrt();
-                        let t = ((dist - lo) / (hi - lo)).clamp(0.0, 1.0);
-                        let vig = 1.0 - amount * t;
-                        for plane in src.iter_mut().take(channels) {
-                            plane[y * w + x] = (plane[y * w + x] * vig).clamp(0.0, 1.0);
-                        }
-                    }
+                let (cy, cx) = ((h as f64 - 1.0) / 2.0, (w as f64 - 1.0) / 2.0);
+                let vig: Vec<f64> = crate::parx::collect_range(n, |i| {
+                    let (y, x) = ((i / w) as f64, (i % w) as f64);
+                    let ny = (y - cy) / cy.max(1e-6);
+                    let nx = (x - cx) / cx.max(1e-6);
+                    let t = (((nx * nx + ny * ny).sqrt() - lo) / (hi - lo)).clamp(0.0, 1.0);
+                    1.0 - amount * t
+                });
+                for plane in &mut src {
+                    crate::parx::each_mut_enum(&mut plane[..n], |i, v| *v = (f64::from(*v) * vig[i]).clamp(0.0, 1.0) as f32);
                 }
             }
         }
-        "split_tone" if strength >= 0.001 && channels >= 3 => {
-            let shadow = fx_hue_to_rgb(shadow_hue);
-            let highlight = fx_hue_to_rgb(highlight_hue);
-            for i in 0..w * h {
-                let w_hi = (fx_lum(&src, i) + balance * 0.5).clamp(0.0, 1.0);
-                let w_lo = 1.0 - w_hi;
-                for c in 0..3 {
-                    let tint = w_lo * shadow[c] + w_hi * highlight[c];
-                    let tinted = (src[c][i] * 2.0 * tint).clamp(0.0, 1.0);
-                    src[c][i] = (src[c][i] * (1.0 - strength) + tinted * strength).clamp(0.0, 1.0);
+        "film_grain" => {
+            let intensity = num("intensity");
+            if intensity >= 0.001 {
+                let size = num("size");
+                let mono = p.get("mono").and_then(Value::as_bool).unwrap_or(true) || ch == 1;
+                let mut rng = astrot_cv::nprandom::RandomState::new(42);
+                let sigma = size.max(0.3);
+                let k = ((2 * (3.0 * sigma).round_ties_even() as i64 + 1) | 1) as usize;
+                let blur1 = |plane: &[f32]| {
+                    let mut d = vec![0.0f32; n];
+                    astrot_cv::smooth::gaussian_blur_plane_32f_ksize(plane, &mut d, w, h, 1, 0, k, sigma);
+                    d
+                };
+                // The noise of each channel, from the draw of NumPy in C order.
+                let noise: Vec<Vec<f32>> = if mono {
+                    let mut z: Vec<f32> = rng.normal(0.0, 1.0, n).into_iter().map(|v| v as f32).collect();
+                    if size > 0.01 {
+                        z = blur1(&z);
+                        let d = fx_np_std(&z) + 1e-6;
+                        crate::parx::each_mut(&mut z[..], |v| *v /= d);
+                    }
+                    vec![z; ch]
+                } else {
+                    let draw: Vec<f32> = rng.normal(0.0, 1.0, n * 3).into_iter().map(|v| v as f32).collect();
+                    let mut planes: Vec<Vec<f32>> = (0..3).map(|c| crate::parx::collect_range(n, |i| draw[i * 3 + c])).collect();
+                    if size > 0.01 {
+                        planes = planes.iter().map(|p| blur1(p)).collect();
+                        // The deviation of the whole (h, w, 3) array, read in its interleaved order.
+                        let inter: Vec<f32> = crate::parx::collect_range(n * 3, |j| planes[j % 3][j / 3]);
+                        let d = fx_np_std(&inter) + 1e-6;
+                        for p in &mut planes {
+                            crate::parx::each_mut(&mut p[..], |v| *v /= d);
+                        }
+                    }
+                    planes
+                };
+                let gain = intensity as f32;
+                for (plane, z) in src.iter_mut().zip(&noise) {
+                    crate::parx::each_mut_zip(&mut plane[..], &z[..], |v, &g| *v = (*v + g * gain * 0.15f32).clamp(0.0, 1.0));
+                }
+            }
+        }
+        "split_tone" => {
+            let strength = num("strength");
+            if strength >= 0.001 && ch >= 3 {
+                let shadow = fx_hue_to_rgb(num("shadow_hue"));
+                let highlight = fx_hue_to_rgb(num("highlight_hue"));
+                let shift = (num("balance") * 0.5) as f32;
+                let (keep, take) = ((1.0 - strength) as f32, strength as f32);
+                let w_hi: Vec<f32> = crate::parx::collect_range(n, |i| (fx_lum(&src, i) + shift).clamp(0.0, 1.0));
+                for (c, plane) in src.iter_mut().enumerate().take(3) {
+                    crate::parx::each_mut_enum(&mut plane[..n], |i, v| {
+                        let tint = (1.0 - w_hi[i]) * shadow[c] + w_hi[i] * highlight[c];
+                        *v = (*v * keep + (*v * 2.0 * tint).clamp(0.0, 1.0) * take).clamp(0.0, 1.0);
+                    });
                 }
             }
         }
@@ -835,33 +766,47 @@ fn exec_freqsep(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let src: Vec<Vec<f32>> = img.planes().map(|p| p.to_vec()).collect();
     let mut out = vec![vec![0.0_f32; w * h]; planes];
     if let Some(tolerance) = tolerance {
+        // The reference filters the BGR image (`cvtColor(RGB2BGR)`): the colour distance adds the
+        // channels in that order, so the planes are interleaved blue first.
+        let slot = |c: usize| if planes == 3 { 2 - c } else { c };
         let mut interleaved = vec![0.0_f32; w * h * planes];
-        for i in 0..w * h {
-            for c in 0..planes {
-                interleaved[i * planes + c] = src[c][i];
+        crate::parx::simd(|| {
+            for i in 0..w * h {
+                for c in 0..planes {
+                    interleaved[i * planes + slot(c)] = src[c][i];
+                }
             }
-        }
+        });
         let mut low = vec![0.0_f32; interleaved.len()];
         let d = (radius as usize).max(1);
         let sigma = 50.0 * (tolerance / 100.0);
         astrot_cv::smooth::bilateral_32f_interleaved(&interleaved, &mut low, w, h, planes, d, sigma, sigma);
-        for i in 0..w * h {
-            for c in 0..planes {
-                let base = i * planes + c;
-                out[c][i] = (low[base] + (src[c][i] - low[base]) * sharpen).clamp(0.0, 1.0);
+        crate::parx::simd(|| {
+            for i in 0..w * h {
+                for c in 0..planes {
+                    let base = i * planes + slot(c);
+                    out[c][i] = (low[base] + (src[c][i] - low[base]) * sharpen).clamp(0.0, 1.0);
+                }
             }
-        }
+        });
     } else {
         for (c, plane) in src.iter().enumerate() {
             let mut low = vec![0.0_f32; w * h];
             match method.as_str() {
-                "gaussian" => astrot_cv::smooth::gaussian_blur_32f(plane, &mut low, w, h, radius),
+                // OpenCV blurs the interleaved BGR rows: a plane meets the unfused scalar tail of
+                // the vector loops at its own place in the row.
+                "gaussian" => {
+                    let slot = if planes == 3 { 2 - c } else { c };
+                    astrot_cv::smooth::gaussian_blur_plane_32f(plane, &mut low, w, h, planes, slot, radius);
+                }
                 "median" => astrot_cv::smooth::median_blur_32f(plane, &mut low, w, h, median_ksize),
                 other => return Err(Error::param("method", format!("Unknown smoothing method {other}, aborting."))),
             }
-            for i in 0..w * h {
-                out[c][i] = (low[i] + (plane[i] - low[i]) * sharpen).clamp(0.0, 1.0);
-            }
+            crate::parx::simd(|| {
+                for i in 0..w * h {
+                    out[c][i] = (low[i] + (plane[i] - low[i]) * sharpen).clamp(0.0, 1.0);
+                }
+            });
         }
     }
     for (c, plane) in img.planes_mut().enumerate() {
@@ -1204,8 +1149,11 @@ fn exec_nbextract(e: &mut Engine, p: &Value) -> Result<Outcome> {
             (*line2_at) = f32::NAN;
             return;
         }
-        let l1 = pinv[0][0] * f64::from(r) + pinv[0][1] * f64::from(g) + pinv[0][2] * f64::from(b);
-        let l2 = pinv[1][0] * f64::from(r) + pinv[1][1] * f64::from(g) + pinv[1][2] * f64::from(b);
+        // `A_pinv @ filled.T` runs through the dgemm of OpenBLAS: fused multiply-adds over the
+        // three channels, in their order.
+        let (r, g, b) = (f64::from(r), f64::from(g), f64::from(b));
+        let l1 = pinv[0][2].mul_add(b, pinv[0][1].mul_add(g, pinv[0][0] * r));
+        let l2 = pinv[1][2].mul_add(b, pinv[1][1].mul_add(g, pinv[1][0] * r));
         (*line1_at) = l1.max(0.0) as f32;
         (*line2_at) = l2.max(0.0) as f32;
     });
@@ -1236,8 +1184,9 @@ fn exec_nbextract(e: &mut Engine, p: &Value) -> Result<Outcome> {
             if invalid[i] {
                 return;
             }
-            (*line1_at) = (q1 * f64::from(*line1_at) + (1.0 - q1) * f64::from(raw1[i])).max(0.0) as f32;
-            (*line2_at) = (q2 * f64::from(*line2_at) + (1.0 - q2) * f64::from(raw2[i])).max(0.0) as f32;
+            // float32 arrays times Python floats: every operand in single precision.
+            (*line1_at) = (q1 as f32 * *line1_at + (1.0 - q1) as f32 * raw1[i]).max(0.0);
+            (*line2_at) = (q2 as f32 * *line2_at + (1.0 - q2) as f32 * raw2[i]).max(0.0);
         });
     }
 
@@ -1249,219 +1198,6 @@ fn exec_nbextract(e: &mut Engine, p: &Value) -> Result<Outcome> {
     *img = out;
     messages.push("Done.".to_string());
     Ok(Outcome { messages, data: Some(json!({ "channels": 2, "condition": k, "mode": mode })) })
-}
-
-// ---- image combine ---------------------------------------------------------
-// Ported from the engine image_combine.py (`_blend_dispatch`): the second image is put together with
-// the first through one of the nine blends of the dialog, and the result is mixed back into the
-// first one by the opacity, unless the blend is the average or the plain mix, which are already
-// the whole answer.
-
-/// The nine blends, in the order the combo box of the dialog offers them.
-const COMBINE_MODES: &[(&str, &str)] = &[
-    ("Average", "Average"),
-    ("Add", "Add"),
-    ("Subtract", "Subtract"),
-    ("Blend", "Blend"),
-    ("Multiply", "Multiply"),
-    ("Divide", "Divide"),
-    ("Screen", "Screen"),
-    ("Overlay", "Overlay"),
-    ("Difference", "Difference"),
-];
-
-/// What the division is guarded by: the tool divides by the sample plus this.
-const COMBINE_EPS: f32 = 1e-6;
-
-/// The lift the recombination of the luminance is made under, five per cent, the default of the
-/// tool: it keeps the hue of the shadows from skewing when the new luminance is very dark.
-const COMBINE_PEDESTAL: f32 = 0.05;
-
-/// One blend of two samples, before the opacity mixes it back into the first image.
-fn combine_sample(a: f32, b: f32, mode: &str) -> f32 {
-    match mode {
-        "Add" => (a + b).clamp(0.0, 1.0),
-        "Subtract" => (a - b).clamp(0.0, 1.0),
-        "Multiply" => a * b,
-        "Divide" => (a / (b + COMBINE_EPS)).clamp(0.0, 1.0),
-        "Screen" => 1.0 - (1.0 - a) * (1.0 - b),
-        "Overlay" => {
-            let v = if a <= 0.5 { 2.0 * a * b } else { 1.0 - 2.0 * (1.0 - a) * (1.0 - b) };
-            v.clamp(0.0, 1.0)
-        }
-        "Difference" => (a - b).abs(),
-        _ => b,
-    }
-}
-
-/// The two samples and the opacity, through the blend: the average and the plain mix ignore the
-/// opacity, every other blend is mixed back into the first image by it.
-fn combine_pair(a: f32, b: f32, mode: &str, alpha: f32) -> f32 {
-    match mode {
-        "Average" => (0.5 * (a + b)).clamp(0.0, 1.0),
-        "Blend" => (a * (1.0 - alpha) + b * alpha).clamp(0.0, 1.0),
-        _ => (a * (1.0 - alpha) + combine_sample(a, b, mode) * alpha).clamp(0.0, 1.0),
-    }
-}
-
-fn parse_image_combine(args: &[String]) -> Result<Value> {
-    let with = words::opt(args, "with").ok_or_else(|| Error::param("image_combine", "no second image: -with=<file>"))?.to_string();
-    let mode = words::opt(args, "mode").unwrap_or("Blend").to_string();
-    if !COMBINE_MODES.iter().any(|(m, _)| *m == mode) {
-        return Err(Error::param(
-            "image_combine",
-            "the blend is one of Average, Add, Subtract, Blend, Multiply, Divide, Screen, Overlay or Difference",
-        ));
-    }
-    let alpha = opt_num(args, "alpha", 0.5)?;
-    let luma = words::flag(args, "luma");
-    let invert = words::flag(args, "invert");
-    if !words::positionals(args).is_empty() {
-        return Err(words::usage_err("image_combine -with=<file> [-mode=Blend] [-alpha=0.5] [-luma] [-invert]"));
-    }
-    Ok(json!({ "with": with, "mode": mode, "alpha": alpha, "luma": luma, "invert": invert }))
-}
-
-fn exec_image_combine(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let mode = p.get("mode").and_then(Value::as_str).unwrap_or("Blend").to_string();
-    let alpha = get_f(p, "alpha", 0.5);
-    let luma = p.get("luma").and_then(Value::as_bool).unwrap_or(false);
-    let invert = p.get("invert").and_then(Value::as_bool).unwrap_or(false);
-    let second = load_aux(e, get_s(p, "with", ""))?;
-
-    let (w, h, a_planes) = {
-        let img = e.image()?;
-        (img.width(), img.height(), img.planes().map(|p| p.to_vec()).collect::<Vec<Vec<f32>>>())
-    };
-    if second.width() != w || second.height() != h {
-        return Err(Error::param("with", "Images must be the same size."));
-    }
-    let b_planes: Vec<Vec<f32>> = second.planes().map(|p| p.to_vec()).collect();
-    if b_planes.len() != a_planes.len() {
-        return Err(Error::param("with", "Images must have the same channels."));
-    }
-    // The mask the dialog reads from the first image, inverted when the dialog inverts it.
-    let mask: Option<Vec<f32>> = e
-        .mask
-        .as_ref()
-        .filter(|m| m.len() == w * h)
-        .map(|m| if invert { crate::parx::map_collect(&m[..], |v| 1.0 - v) } else { m.clone() });
-
-    let n = w * h;
-    let c = a_planes.len();
-    // Rec. 709, the weights the luminance of the tool is built on.
-    let lw = [0.2126f32, 0.7152f32, 0.0722f32];
-    let luma_of = |planes: &[Vec<f32>], i: usize| -> f32 {
-        if planes.len() >= 3 { planes[0][i] * lw[0] + planes[1][i] * lw[1] + planes[2][i] * lw[2] } else { planes[0][i] }
-    };
-
-    let mut out: Vec<Vec<f32>> = vec![vec![0f32; n]; c];
-    if luma {
-        if c != 3 {
-            return Err(Error::param("image_combine", "Luminance mode requires RGB A."));
-        }
-        for i in 0..n {
-            let ya = luma_of(&a_planes, i);
-            let yb = luma_of(&b_planes, i);
-            let ymix = combine_pair(ya, yb, &mode, alpha as f32);
-            let final_y = match &mask {
-                Some(m) => ymix * m[i] + ya * (1.0 - m[i]),
-                None => ymix,
-            };
-            // recombine_luminance_linear_scale: both the colour and the luminance are lifted by
-            // the pedestal and compressed by one plus it, so that the hue of the shadows does
-            // not skew, and the inverse is applied to the result.
-            let denom_scale = 1.0 + COMBINE_PEDESTAL;
-            let mut y = 0f32;
-            for ch in 0..c {
-                let lifted = (a_planes[ch][i] + COMBINE_PEDESTAL) / denom_scale;
-                y += lifted * lw[ch];
-            }
-            let s = (final_y + COMBINE_PEDESTAL) / denom_scale / (y + 1e-6);
-            for ch in 0..c {
-                let lifted = (a_planes[ch][i] + COMBINE_PEDESTAL) / denom_scale;
-                out[ch][i] = (lifted * s * denom_scale - COMBINE_PEDESTAL).clamp(0.0, 1.0);
-            }
-        }
-    } else {
-        for ch in 0..c {
-            for i in 0..n {
-                let v = combine_pair(a_planes[ch][i], b_planes[ch][i], &mode, alpha as f32);
-                out[ch][i] = match &mask {
-                    Some(m) => (v * m[i] + a_planes[ch][i] * (1.0 - m[i])).clamp(0.0, 1.0),
-                    None => v,
-                };
-            }
-        }
-    }
-
-    let mut flat = Vec::with_capacity(n * c);
-    for plane in &out {
-        flat.extend_from_slice(plane);
-    }
-    let img = e.image_mut()?;
-    for (ch, plane) in img.planes_mut().enumerate() {
-        plane.copy_from_slice(&out[ch]);
-    }
-    let _ = flat;
-    Ok(Outcome {
-        messages: vec![format!("Combine: {mode} at an opacity of {alpha}")],
-        data: Some(json!({ "mode": mode, "alpha": alpha, "luma": luma })),
-    })
-}
-
-// ---- add stars -------------------------------------------------------------
-// Ported from the engine add_stars.py (`AddStarsDialog._blend_images`): a starless view and a view of
-// the stars alone are put back together, either by adding them or by screening one over the
-// other, and the result is mixed into the starless one by the ratio, under the mask of the
-// destination.
-
-/// The two blends the dialog offers.
-const ADD_STARS_MODES: &[(&str, &str)] = &[("Add", "Add"), ("Screen", "Screen")];
-
-fn parse_add_stars(args: &[String]) -> Result<Value> {
-    let with = words::opt(args, "with").ok_or_else(|| Error::param("add_stars", "no stars-only image: -with=<file>"))?.to_string();
-    let mode = words::opt(args, "mode").unwrap_or("Add").to_string();
-    if !ADD_STARS_MODES.iter().any(|(m, _)| *m == mode) {
-        return Err(Error::param("add_stars", "the blend is Add or Screen"));
-    }
-    let ratio = opt_num(args, "ratio", 1.0)?;
-    if !words::positionals(args).is_empty() {
-        return Err(words::usage_err("add_stars -with=<file> [-mode=Add|Screen] [-ratio=1]"));
-    }
-    Ok(json!({ "with": with, "mode": mode, "ratio": ratio }))
-}
-
-fn exec_add_stars(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let mode = p.get("mode").and_then(Value::as_str).unwrap_or("Add").to_string();
-    let ratio = (get_f(p, "ratio", 1.0) as f32).clamp(0.0, 1.0);
-    let stars = load_aux(e, get_s(p, "with", ""))?;
-
-    let (w, h, base_planes) = {
-        let img = e.image()?;
-        (img.width(), img.height(), img.planes().map(|p| p.to_vec()).collect::<Vec<Vec<f32>>>())
-    };
-    if stars.width() != w || stars.height() != h || stars.channels() != base_planes.len() {
-        return Err(Error::param("with", "Starless and Stars-Only views are different sizes."));
-    }
-    let star_planes: Vec<Vec<f32>> = stars.planes().map(|p| p.to_vec()).collect();
-    let mask: Option<Vec<f32>> = e.mask.as_ref().filter(|m| m.len() == w * h).cloned();
-    let screen = mode == "Screen";
-    let n = w * h;
-
-    for (ch, plane) in e.image_mut()?.planes_mut().enumerate() {
-        let a = &base_planes[ch];
-        let b = &star_planes[ch];
-        crate::parx::each_mut_enum(&mut plane[..n], |i, plane_at| {
-            let sum = if screen { a[i] + b[i] - a[i] * b[i] } else { a[i] + b[i] };
-            let v = ((1.0 - ratio) * a[i] + ratio * sum).clamp(0.0, 1.0);
-            (*plane_at) = match &mask {
-                Some(m) => (a[i] * (1.0 - m[i]) + v * m[i]).clamp(0.0, 1.0),
-                None => v,
-            };
-        });
-    }
-    Ok(Outcome { messages: vec![format!("Add Stars: {mode} at a ratio of {ratio}")], data: Some(json!({ "mode": mode, "ratio": ratio })) })
 }
 
 pub(super) fn specs() -> Vec<CommandSpec> {
@@ -1480,32 +1216,11 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     };
     vec![
         s(
-            "add_stars",
-            "add_stars -with=<file> [-mode=Add|Screen] [-ratio=1]",
-            "Add Stars: a starless view and its stars put back together",
-            parse_add_stars,
-            exec_add_stars,
-        ),
-        s(
-            "image_combine",
-            "image_combine -with=<file> [-mode=Blend] [-alpha=0.5] [-luma] [-invert]",
-            "Image Combine: the nine blends of two images, under the mask of the first one",
-            parse_image_combine,
-            exec_image_combine,
-        ),
-        s(
             "nbextract",
             "nbextract -matrix=r1l1,r1l2,r2l1,r2l2,r3l1,r3l2 [-mode=nnls|regularized] [-q1=0.5] [-q2=0.5]",
             "Narrowband extraction: the two emission lines an RGB frame is a mixture of",
             parse_nbextract,
             exec_nbextract,
-        ),
-        s(
-            "texture_clarity",
-            "texture_clarity [-texture=0] [-texture_radius=1] [-unsharp=0] [-unsharp_radius=2] [-threshold=0] [-clarity=0] [-clarity_radius=3] [-mask=1]",
-            "Texture and Clarity (difference of Gaussians, unsharp mask and local contrast on the luminance)",
-            parse_texture_clarity,
-            exec_texture_clarity,
         ),
         s(
             "freqsep",

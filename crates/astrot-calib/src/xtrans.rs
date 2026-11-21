@@ -189,7 +189,7 @@ where
                 }
                 pixel @ b'0'..=b'3' => {
                     let auto_focus_kind = (pixel - b'0') as usize;
-                    crate::parx::each_mut_enum(&mut (kinds)[..], |index, kind| {
+                    for (index, kind) in kinds.iter_mut().enumerate() {
                         if index == auto_focus_kind {
                             kind.autofocus_count += 1;
                             kind.autofocus_sum += value;
@@ -197,7 +197,7 @@ where
                             kind.other_count += 1;
                             kind.other_sum += value;
                         }
-                    });
+                    }
                 }
                 _ => {}
             }
@@ -289,15 +289,17 @@ pub fn correct_pixels(
             let selected = b'0' + means.best_kind as u8;
             let correction = means.corrections[means.best_kind];
             let mut corrected = 0usize;
-            for y in 0..height {
-                for x in 0..width {
-                    if pixel_type(&boxes.autofocus, x as i64, y as i64, &matrix) == selected {
-                        let i = y * width + x;
-                        work[i] -= correction;
-                        corrected += 1;
+            crate::parx::simd(|| {
+                for y in 0..height {
+                    for x in 0..width {
+                        if pixel_type(&boxes.autofocus, x as i64, y as i64, &matrix) == selected {
+                            let i = y * width + x;
+                            work[i] -= correction;
+                            corrected += 1;
+                        }
                     }
                 }
-            }
+            });
             if bottom_up {
                 flip_rows(&mut work, width, height);
             }
@@ -318,15 +320,17 @@ pub fn correct_pixels(
             let correction = means.corrections[means.best_kind];
             let mut seed = 0x9E37_79B9_7F4A_7C15u64;
             let mut corrected = 0usize;
-            for y in 0..height {
-                for x in 0..width {
-                    if pixel_type(&boxes.autofocus, x as i64, y as i64, &matrix) == selected {
-                        let i = y * width + x;
-                        work[i] = adjust_word(work[i], round_correction(correction, &mut seed));
-                        corrected += 1;
+            crate::parx::simd(|| {
+                for y in 0..height {
+                    for x in 0..width {
+                        if pixel_type(&boxes.autofocus, x as i64, y as i64, &matrix) == selected {
+                            let i = y * width + x;
+                            work[i] = adjust_word(work[i], round_correction(correction, &mut seed));
+                            corrected += 1;
+                        }
                     }
                 }
-            }
+            });
             if bottom_up {
                 flip_rows(&mut work, width, height);
             }

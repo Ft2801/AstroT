@@ -191,10 +191,12 @@ pub fn pad_replicate(data: &[f32], width: usize, height: usize, channels: usize,
 /// TStar `ImageBuffer::crop`: the top-left `width` x `height` corner of a `pad_w` wide buffer.
 pub fn crop(data: &[f32], pad_w: usize, width: usize, height: usize, channels: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity(width * height * channels);
-    for y in 0..height {
-        let src = y * pad_w * channels;
-        out.extend_from_slice(&data[src..src + width * channels]);
-    }
+    crate::parx::simd(|| {
+        for y in 0..height {
+            let src = y * pad_w * channels;
+            out.extend_from_slice(&data[src..src + width * channels]);
+        }
+    });
     out
 }
 

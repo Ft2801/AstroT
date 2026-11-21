@@ -961,8 +961,10 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
             .par_iter_mut()
             .enumerate()
             .map(|(f, fr)| {
-                let (fw, fh) = p.sizes[f];
-                read_shifted(fh * p.scale, fw * p.scale, w, y0, bh, p.shifts[f].1, |a, b| read_rows_upscaled_f32(fr, c, a, b, p.scale))
+                crate::parx::simd(|| {
+                    let (fw, fh) = p.sizes[f];
+                    read_shifted(fh * p.scale, fw * p.scale, w, y0, bh, p.shifts[f].1, |a, b| read_rows_upscaled_f32(fr, c, a, b, p.scale))
+                })
             })
             .collect()
     };
@@ -971,8 +973,10 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
             .par_iter_mut()
             .enumerate()
             .map(|(f, fr)| {
-                let (fw, fh) = p.sizes[f];
-                read_shifted(fh * p.scale, fw * p.scale, w, y0, bh, p.shifts[f].1, |a, b| read_rows_upscaled_u16(fr, c, a, b, p.scale))
+                crate::parx::simd(|| {
+                    let (fw, fh) = p.sizes[f];
+                    read_shifted(fh * p.scale, fw * p.scale, w, y0, bh, p.shifts[f].1, |a, b| read_rows_upscaled_u16(fr, c, a, b, p.scale))
+                })
             })
             .collect()
     };
@@ -1013,21 +1017,23 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
             (0..n)
                 .into_par_iter()
                 .map(|f| {
-                    (0..=u16::MAX)
-                        .map(|px| match p.normalize {
-                            Normalization::None => px,
-                            Normalization::Additive | Normalization::AdditiveScaling => {
-                                if px > 0 {
-                                    round_to_word(f64::from(px) * coeffs.scale[c][f] - coeffs.offset[c][f])
-                                } else {
-                                    0
+                    crate::parx::simd(|| {
+                        (0..=u16::MAX)
+                            .map(|px| match p.normalize {
+                                Normalization::None => px,
+                                Normalization::Additive | Normalization::AdditiveScaling => {
+                                    if px > 0 {
+                                        round_to_word(f64::from(px) * coeffs.scale[c][f] - coeffs.offset[c][f])
+                                    } else {
+                                        0
+                                    }
                                 }
-                            }
-                            Normalization::Multiplicative | Normalization::MultiplicativeScaling => {
-                                round_to_word(f64::from(px) * coeffs.scale[c][f] * coeffs.mul[c][f])
-                            }
-                        })
-                        .collect()
+                                Normalization::Multiplicative | Normalization::MultiplicativeScaling => {
+                                    round_to_word(f64::from(px) * coeffs.scale[c][f] * coeffs.mul[c][f])
+                                }
+                            })
+                            .collect()
+                    })
                 })
                 .collect()
         } else {
@@ -1062,71 +1068,74 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                                 .map_init(
                                     || Scratch::<f32>::new(n),
                                     |sc, r| {
-                                        let mut row = vec![0.0f32; w];
-                                        let mut rr = vec![[0u16; 2]; if want_maps { w } else { 0 }];
-                                        let mut tot = [0u64; 2];
-                                        let mut mw: Vec<f64> = if masks.is_some() { vec![0.0; n] } else { Vec::new() };
-                                        let mut dz: Vec<f32> = if wpix.is_some() { vec![0.0; n] } else { Vec::new() };
-                                        for x in 0..w {
-                                            for f in 0..n {
-                                                let sx = p.shifts[f].0;
-                                                let ix = x as i64 - i64::from(sx);
-                                                if sx != 0 && (ix < 0 || ix >= w as i64) {
-                                                    sc.stack[f] = 0.0;
-                                                    continue;
-                                                }
-                                                if let Some(ms) = masks {
-                                                    mw[f] = f64::from(ms.weight(c, f, h - 1 - (y0 + r), ix as usize));
-                                                }
-                                                if let Some(wpx) = wpix.as_ref() {
-                                                    dz[f] = wpx[f][r * w + ix as usize];
-                                                }
-                                                let fp = pix[f][r * w + ix as usize];
-                                                sc.stack[f] = match p.normalize {
-                                                    Normalization::None => fp,
-                                                    Normalization::Additive | Normalization::AdditiveScaling => {
-                                                        if fp != 0.0 {
-                                                            let tmp = f64::from(fp) * coeffs.scale[c][f];
-                                                            (tmp - coeffs.offset[c][f]) as f32
-                                                        } else {
-                                                            0.0
+                                        crate::parx::simd(|| {
+                                            let mut row = vec![0.0f32; w];
+                                            let mut rr = vec![[0u16; 2]; if want_maps { w } else { 0 }];
+                                            let mut tot = [0u64; 2];
+                                            let mut mw: Vec<f64> = if masks.is_some() { vec![0.0; n] } else { Vec::new() };
+                                            let mut dz: Vec<f32> = if wpix.is_some() { vec![0.0; n] } else { Vec::new() };
+                                            for x in 0..w {
+                                                for f in 0..n {
+                                                    let sx = p.shifts[f].0;
+                                                    let ix = x as i64 - i64::from(sx);
+                                                    if sx != 0 && (ix < 0 || ix >= w as i64) {
+                                                        sc.stack[f] = 0.0;
+                                                        continue;
+                                                    }
+                                                    if let Some(ms) = masks {
+                                                        mw[f] = f64::from(ms.weight(c, f, h - 1 - (y0 + r), ix as usize));
+                                                    }
+                                                    if let Some(wpx) = wpix.as_ref() {
+                                                        dz[f] = wpx[f][r * w + ix as usize];
+                                                    }
+                                                    let fp = pix[f][r * w + ix as usize];
+                                                    sc.stack[f] = match p.normalize {
+                                                        Normalization::None => fp,
+                                                        Normalization::Additive | Normalization::AdditiveScaling => {
+                                                            if fp != 0.0 {
+                                                                let tmp = f64::from(fp) * coeffs.scale[c][f];
+                                                                (tmp - coeffs.offset[c][f]) as f32
+                                                            } else {
+                                                                0.0
+                                                            }
                                                         }
-                                                    }
-                                                    Normalization::Multiplicative | Normalization::MultiplicativeScaling => {
-                                                        let tmp = f64::from(fp) * coeffs.scale[c][f];
-                                                        (tmp * coeffs.mul[c][f]) as f32
-                                                    }
-                                                };
-                                            }
-                                            let result = if is_mean {
-                                                let mut rej = [0i32; 2];
-                                                let wl = weights.as_ref().map(|w| w[c].as_slice());
-                                                let dzl = if dz.is_empty() { None } else { Some(dz.as_slice()) };
-                                                let m = mean_and_reject_f32(&params, sc, wl, masks.map(|_| mw.as_slice()), dzl, &mut rej);
-                                                tot[0] += rej[0] as u64;
-                                                tot[1] += rej[1] as u64;
-                                                if want_maps {
-                                                    rr[x] = if cfg.rejmaps == RejMaps::Merged {
-                                                        [robust::truncate_to_word(i64::from(rej[0] + rej[1])), 0]
-                                                    } else {
-                                                        [
-                                                            robust::truncate_to_word(i64::from(rej[0])),
-                                                            robust::truncate_to_word(i64::from(rej[1])),
-                                                        ]
+                                                        Normalization::Multiplicative | Normalization::MultiplicativeScaling => {
+                                                            let tmp = f64::from(fp) * coeffs.scale[c][f];
+                                                            (tmp * coeffs.mul[c][f]) as f32
+                                                        }
                                                     };
                                                 }
-                                                m
-                                            } else {
-                                                robust::quickmedian_f32(&mut sc.stack[..n])
-                                            };
-                                            row[x] = if use32 {
-                                                if output_norm { result as f32 } else { set_float_in_interval(result as f32, 0.0, 1.0) }
-                                            } else {
-                                                f32::from(round_to_word(result)) / 65535.0
-                                            };
-                                        }
-                                        row_done();
-                                        (row, (rr, tot))
+                                                let result = if is_mean {
+                                                    let mut rej = [0i32; 2];
+                                                    let wl = weights.as_ref().map(|w| w[c].as_slice());
+                                                    let dzl = if dz.is_empty() { None } else { Some(dz.as_slice()) };
+                                                    let m =
+                                                        mean_and_reject_f32(&params, sc, wl, masks.map(|_| mw.as_slice()), dzl, &mut rej);
+                                                    tot[0] += rej[0] as u64;
+                                                    tot[1] += rej[1] as u64;
+                                                    if want_maps {
+                                                        rr[x] = if cfg.rejmaps == RejMaps::Merged {
+                                                            [robust::truncate_to_word(i64::from(rej[0] + rej[1])), 0]
+                                                        } else {
+                                                            [
+                                                                robust::truncate_to_word(i64::from(rej[0])),
+                                                                robust::truncate_to_word(i64::from(rej[1])),
+                                                            ]
+                                                        };
+                                                    }
+                                                    m
+                                                } else {
+                                                    robust::quickmedian_f32(&mut sc.stack[..n])
+                                                };
+                                                row[x] = if use32 {
+                                                    if output_norm { result as f32 } else { set_float_in_interval(result as f32, 0.0, 1.0) }
+                                                } else {
+                                                    f32::from(round_to_word(result)) / 65535.0
+                                                };
+                                            }
+                                            row_done();
+                                            (row, (rr, tot))
+                                        })
                                     },
                                 )
                                 .unzip()
@@ -1164,86 +1173,89 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                                 .map_init(
                                     || Scratch::<u16>::new(n),
                                     |sc, r| {
-                                        let mut row = vec![0.0f32; w];
-                                        let mut rr = vec![[0u16; 2]; if want_maps { w } else { 0 }];
-                                        let mut tot = [0u64; 2];
-                                        let mut mw: Vec<f64> = if masks.is_some() { vec![0.0; n] } else { Vec::new() };
-                                        let mut dz: Vec<f32> = if wpix.is_some() { vec![0.0; n] } else { Vec::new() };
-                                        let rows: Vec<&[u16]> =
-                                            if plain_rows { pix.iter().map(|v| &v[r * w..(r + 1) * w]).collect() } else { Vec::new() };
-                                        for x in 0..w {
-                                            if plain_rows {
-                                                if word_tables.is_empty() {
-                                                    crate::parx::each_mut_zip(&mut (sc.stack[..n])[..], &(rows)[..], |s, row| {
-                                                        *s = row[x];
-                                                    });
-                                                } else {
-                                                    for ((s, row), t) in sc.stack[..n].iter_mut().zip(&rows).zip(&word_tables) {
-                                                        *s = t[row[x] as usize];
-                                                    }
-                                                }
-                                            }
-                                            for f in 0..if plain_rows { 0 } else { n } {
-                                                let sx = p.shifts[f].0;
-                                                let ix = x as i64 - i64::from(sx);
-                                                if sx != 0 && (ix < 0 || ix >= w as i64) {
-                                                    sc.stack[f] = 0;
-                                                    continue;
-                                                }
-                                                if let Some(ms) = masks {
-                                                    mw[f] = f64::from(ms.weight(c, f, h - 1 - (y0 + r), ix as usize));
-                                                }
-                                                if let Some(wpx) = wpix.as_ref() {
-                                                    dz[f] = wpx[f][r * w + ix as usize];
-                                                }
-                                                let px = pix[f][r * w + ix as usize];
-                                                sc.stack[f] = match p.normalize {
-                                                    Normalization::None => px,
-                                                    Normalization::Additive | Normalization::AdditiveScaling => {
-                                                        if px > 0 {
-                                                            let tmp = f64::from(px) * coeffs.scale[c][f];
-                                                            round_to_word(tmp - coeffs.offset[c][f])
-                                                        } else {
-                                                            0
+                                        crate::parx::simd(|| {
+                                            let mut row = vec![0.0f32; w];
+                                            let mut rr = vec![[0u16; 2]; if want_maps { w } else { 0 }];
+                                            let mut tot = [0u64; 2];
+                                            let mut mw: Vec<f64> = if masks.is_some() { vec![0.0; n] } else { Vec::new() };
+                                            let mut dz: Vec<f32> = if wpix.is_some() { vec![0.0; n] } else { Vec::new() };
+                                            let rows: Vec<&[u16]> =
+                                                if plain_rows { pix.iter().map(|v| &v[r * w..(r + 1) * w]).collect() } else { Vec::new() };
+                                            for x in 0..w {
+                                                if plain_rows {
+                                                    if word_tables.is_empty() {
+                                                        crate::parx::each_mut_zip(&mut (sc.stack[..n])[..], &(rows)[..], |s, row| {
+                                                            *s = row[x];
+                                                        });
+                                                    } else {
+                                                        for ((s, row), t) in sc.stack[..n].iter_mut().zip(&rows).zip(&word_tables) {
+                                                            *s = t[row[x] as usize];
                                                         }
                                                     }
-                                                    Normalization::Multiplicative | Normalization::MultiplicativeScaling => {
-                                                        let tmp = f64::from(px) * coeffs.scale[c][f];
-                                                        round_to_word(tmp * coeffs.mul[c][f])
+                                                }
+                                                for f in 0..if plain_rows { 0 } else { n } {
+                                                    let sx = p.shifts[f].0;
+                                                    let ix = x as i64 - i64::from(sx);
+                                                    if sx != 0 && (ix < 0 || ix >= w as i64) {
+                                                        sc.stack[f] = 0;
+                                                        continue;
                                                     }
-                                                };
-                                            }
-                                            let result = if is_mean {
-                                                let mut rej = [0i32; 2];
-                                                let wl = weights.as_ref().map(|w| w[c].as_slice());
-                                                let dzl = if dz.is_empty() { None } else { Some(dz.as_slice()) };
-                                                let m = mean_and_reject_u16(&params, sc, wl, masks.map(|_| mw.as_slice()), dzl, &mut rej);
-                                                tot[0] += rej[0] as u64;
-                                                tot[1] += rej[1] as u64;
-                                                if want_maps {
-                                                    rr[x] = if cfg.rejmaps == RejMaps::Merged {
-                                                        [robust::truncate_to_word(i64::from(rej[0] + rej[1])), 0]
-                                                    } else {
-                                                        [
-                                                            robust::truncate_to_word(i64::from(rej[0])),
-                                                            robust::truncate_to_word(i64::from(rej[1])),
-                                                        ]
+                                                    if let Some(ms) = masks {
+                                                        mw[f] = f64::from(ms.weight(c, f, h - 1 - (y0 + r), ix as usize));
+                                                    }
+                                                    if let Some(wpx) = wpix.as_ref() {
+                                                        dz[f] = wpx[f][r * w + ix as usize];
+                                                    }
+                                                    let px = pix[f][r * w + ix as usize];
+                                                    sc.stack[f] = match p.normalize {
+                                                        Normalization::None => px,
+                                                        Normalization::Additive | Normalization::AdditiveScaling => {
+                                                            if px > 0 {
+                                                                let tmp = f64::from(px) * coeffs.scale[c][f];
+                                                                round_to_word(tmp - coeffs.offset[c][f])
+                                                            } else {
+                                                                0
+                                                            }
+                                                        }
+                                                        Normalization::Multiplicative | Normalization::MultiplicativeScaling => {
+                                                            let tmp = f64::from(px) * coeffs.scale[c][f];
+                                                            round_to_word(tmp * coeffs.mul[c][f])
+                                                        }
                                                     };
                                                 }
-                                                m
-                                            } else {
-                                                robust::quickmedian_u16(&mut sc.stack[..n])
-                                            };
-                                            row[x] = if use32 {
-                                                let v = double_ushort_to_float_range(result);
-                                                if output_norm { v } else { set_float_in_interval(v, 0.0, 1.0) }
-                                            } else {
-                                                let r = if output_norm && byte_input { result * (65535.0 / 255.0) } else { result };
-                                                f32::from(round_to_word(r)) / 65535.0
-                                            };
-                                        }
-                                        row_done();
-                                        (row, (rr, tot))
+                                                let result = if is_mean {
+                                                    let mut rej = [0i32; 2];
+                                                    let wl = weights.as_ref().map(|w| w[c].as_slice());
+                                                    let dzl = if dz.is_empty() { None } else { Some(dz.as_slice()) };
+                                                    let m =
+                                                        mean_and_reject_u16(&params, sc, wl, masks.map(|_| mw.as_slice()), dzl, &mut rej);
+                                                    tot[0] += rej[0] as u64;
+                                                    tot[1] += rej[1] as u64;
+                                                    if want_maps {
+                                                        rr[x] = if cfg.rejmaps == RejMaps::Merged {
+                                                            [robust::truncate_to_word(i64::from(rej[0] + rej[1])), 0]
+                                                        } else {
+                                                            [
+                                                                robust::truncate_to_word(i64::from(rej[0])),
+                                                                robust::truncate_to_word(i64::from(rej[1])),
+                                                            ]
+                                                        };
+                                                    }
+                                                    m
+                                                } else {
+                                                    robust::quickmedian_u16(&mut sc.stack[..n])
+                                                };
+                                                row[x] = if use32 {
+                                                    let v = double_ushort_to_float_range(result);
+                                                    if output_norm { v } else { set_float_in_interval(v, 0.0, 1.0) }
+                                                } else {
+                                                    let r = if output_norm && byte_input { result * (65535.0 / 255.0) } else { result };
+                                                    f32::from(round_to_word(r)) / 65535.0
+                                                };
+                                            }
+                                            row_done();
+                                            (row, (rr, tot))
+                                        })
                                     },
                                 )
                                 .unzip()
@@ -1542,13 +1554,15 @@ fn compute_masks(seq: &Sequence, cfg: &StackConfig, p: &Plan, log: &mut Vec<Stri
     let frames: Vec<Vec<feather::FrameMask>> = (0..n)
         .into_par_iter()
         .map(|f| {
-            let (rx, ry) = (p.sizes[f].0 * p.scale, p.sizes[f].1 * p.scale);
-            // The rows of the stack read the frame at y - shifty in the file: from the top, the
-            // shift of the reference is that one less the difference of the heights.
-            let shifty = i64::from(p.shifts[f].1) - (canvas_h as i64 - ry as i64);
-            let (stored, size) = &stored_all[f];
+            crate::parx::simd(|| {
+                let (rx, ry) = (p.sizes[f].0 * p.scale, p.sizes[f].1 * p.scale);
+                // The rows of the stack read the frame at y - shifty in the file: from the top, the
+                // shift of the reference is that one less the difference of the heights.
+                let shifty = i64::from(p.shifts[f].1) - (canvas_h as i64 - ry as i64);
+                let (stored, size) = &stored_all[f];
 
-            crate::parx::map_collect(&layouts[..], |l| feather::frame_mask(stored, *size, (rx, ry), canvas_h, l, shifty, cfg.feather))
+                crate::parx::map_collect(&layouts[..], |l| feather::frame_mask(stored, *size, (rx, ry), canvas_h, l, shifty, cfg.feather))
+            })
         })
         .collect();
     Ok(MaskSet { layout_of, frames })
@@ -1615,22 +1629,24 @@ fn stack_sum(seq: &Sequence, p: &Plan) -> Result<MethodResult> {
                 .par_iter_mut()
                 .enumerate()
                 .map(|(k, fr)| {
-                    let (_, fh) = p.sizes[f + k];
-                    let fnb = p.sizes[f + k].0 * fh;
-                    let fdata = if p.lane == Lane::F32 { Some(read_frame_f32(fr, layers)?) } else { None };
-                    let udata = if p.lane == Lane::U16 { Some(read_frame_u16(fr, layers)?) } else { None };
-                    let wdata = if drizzle {
-                        let mut wf = Frame::open(&drizzle_weight_path(seq, p.indices[f + k]))?;
-                        let mut v = vec![0.0f32; fnb * layers];
-                        for l in 0..layers {
-                            let rows = wf.read_rows_f32(l, 0, fh)?;
-                            v[l * fnb..(l + 1) * fnb].copy_from_slice(&rows);
-                        }
-                        Some(v)
-                    } else {
-                        None
-                    };
-                    Ok((fdata, udata, wdata))
+                    crate::parx::simd(|| {
+                        let (_, fh) = p.sizes[f + k];
+                        let fnb = p.sizes[f + k].0 * fh;
+                        let fdata = if p.lane == Lane::F32 { Some(read_frame_f32(fr, layers)?) } else { None };
+                        let udata = if p.lane == Lane::U16 { Some(read_frame_u16(fr, layers)?) } else { None };
+                        let wdata = if drizzle {
+                            let mut wf = Frame::open(&drizzle_weight_path(seq, p.indices[f + k]))?;
+                            let mut v = vec![0.0f32; fnb * layers];
+                            for l in 0..layers {
+                                let rows = wf.read_rows_f32(l, 0, fh)?;
+                                v[l * fnb..(l + 1) * fnb].copy_from_slice(&rows);
+                            }
+                            Some(v)
+                        } else {
+                            None
+                        };
+                        Ok((fdata, udata, wdata))
+                    })
                 })
                 .collect();
             pending.extend(read?);

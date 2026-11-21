@@ -24,8 +24,22 @@
 [alias]
 xtask = "run --quiet -p xtask --"
 
-# Windows: the C runtime is linked statically into the executables, so they run on every Windows
-# 10 and 11 PC without the Visual C++ Redistributable. The target CPU stays the x86-64 baseline of
-# the target triple (no target-cpu=native), so the binaries run on every 64-bit processor.
+# Windows: the Visual C++ runtime is linked statically and the Universal C Runtime dynamically
+# (the "hybrid" CRT), so the executables run on every Windows 10 and 11 PC without the Visual C++
+# Redistributable (the UCRT, ucrtbase.dll, is part of the system). The maths functions are then
+# the ones of the system runtime that Python, NumPy and Siril call: the static UCRT has an FMA3
+# `pow` that differs from it by one ulp in a few cases in ten thousand. The target CPU stays the
+# baseline of the target triple (no target-cpu=native), so the binaries run on every processor.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=/NODEFAULTLIB:libucrt.lib",
+    "-C", "link-arg=/DEFAULTLIB:ucrt.lib",
+]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=/NODEFAULTLIB:libucrt.lib",
+    "-C", "link-arg=/DEFAULTLIB:ucrt.lib",
+]

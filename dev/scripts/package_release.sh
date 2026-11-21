@@ -24,9 +24,9 @@
 
 # Assemble an AstroT release package for one target, as produced by the release workflow.
 #   dev/scripts/package_release.sh <version-tag> <rust-target-triple>
-# Expects the release binaries already built (target/<triple>/release or target/release when the
-# host triple matches) and writes dist/AstroT-<version>-<triple>.tar.gz with the layout
-# documented in BUILDING.md.
+# Expects the dist-profile binaries already built (target/<triple>/dist or target/dist when the
+# host triple matches) and writes dist/AstroT-<version>-<triple>.tar.gz with the layout documented
+# in BUILDING.md.
 
 set -euo pipefail
 VERSION="${1:?usage: package_release.sh <version> <target-triple>}"
@@ -62,11 +62,19 @@ if [ ! -d "${ROOT}/deps/python" ]; then
     exit 1
 fi
 cp -R "${ROOT}/deps/python" "${WORK}/${NAME}/share/astrot/python"
-for doc in README.md CHANGELOG.md LICENSE NOTICE ATTRIBUTION.md LICENSE-THIRD-PARTY.md data.lock; do
+for doc in README.md CHANGELOG.md BUILDING.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md LICENSE NOTICE ATTRIBUTION.md LICENSE-THIRD-PARTY.md data.lock; do
     if [ -f "${ROOT}/${doc}" ]; then
         cp "${ROOT}/${doc}" "${WORK}/${NAME}/"
     fi
 done
+# Preserve the relative documentation links in README.md for users of portable archives.
+if [ -d "${ROOT}/docs" ]; then
+    cp -R "${ROOT}/docs" "${WORK}/${NAME}/docs"
+fi
+if [ -f "${ROOT}/packaging/README.md" ]; then
+    mkdir -p "${WORK}/${NAME}/packaging"
+    cp "${ROOT}/packaging/README.md" "${WORK}/${NAME}/packaging/"
+fi
 
 mkdir -p "${ROOT}/dist"
 rm -f "${ROOT}/dist/${NAME}.tar.gz"

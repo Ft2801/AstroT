@@ -89,6 +89,9 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rayon = "1.10"
+# Runtime CPU dispatch: the element kernels are compiled for AVX2 + FMA, SSE4.1 and NEON next to
+# the baseline, and the best one the processor supports is picked on the first call.
+multiversion = "0.9.2"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-decode", "safe-encode"] }
 quick-xml = "0.37"

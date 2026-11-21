@@ -530,10 +530,10 @@ fn det3(m: &[f64; 9]) -> f64 {
 /// `gemm(A, b)` for a 3x3 by 3x1 product (column branch of OpenCV's small-matrix `gemmImpl`).
 fn gemm31(a: &[f64; 9], b: &[f64; 3]) -> [f64; 3] {
     let mut d = [0f64; 3];
-    crate::parx::each_mut_enum(&mut (d)[..], |i, di| {
+    for (i, di) in d.iter_mut().enumerate() {
         let t = a[i * 3 + 2].mul_add(b[2], a[i * 3].mul_add(b[0], a[i * 3 + 1] * b[1]));
         *di = t.mul_add(1.0, 0.0);
-    });
+    }
     d
 }
 
@@ -1342,15 +1342,17 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
                         hp[8] as f32,
                     ];
                     let mut idx = 0usize;
-                    for _y in 0..h {
-                        for _x in 0..w {
-                            let (x0, y0) = (xm[idx], ym[idx]);
-                            let z = 1.0 / (x0 * harr[6] + y0 * harr[7] + harr[8]);
-                            xm[idx] = (x0 * harr[0] + y0 * harr[1] + harr[2]) * z;
-                            ym[idx] = (x0 * harr[3] + y0 * harr[4] + harr[5]) * z;
-                            idx += 1;
+                    crate::parx::simd(|| {
+                        for _y in 0..h {
+                            for _x in 0..w {
+                                let (x0, y0) = (xm[idx], ym[idx]);
+                                let z = 1.0 / (x0 * harr[6] + y0 * harr[7] + harr[8]);
+                                xm[idx] = (x0 * harr[0] + y0 * harr[1] + harr[2]) * z;
+                                ym[idx] = (x0 * harr[3] + y0 * harr[4] + harr[5]) * z;
+                                idx += 1;
+                            }
                         }
-                    }
+                    });
                     astrot_ops::drizzle::ImgMap { rx: w as i32, ry: h as i32, xmap: xm, ymap: ym }
                 }
                 _ => map_image_coordinates_h(w as i32, h as i32, &hh, dw as i32, dh as i32, f64::from(scale)),

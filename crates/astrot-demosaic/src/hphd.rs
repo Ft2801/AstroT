@@ -108,29 +108,31 @@ fn hphd_horizontal(raw: &[f32], hpmap: &mut [f32], w: isize, h: isize) {
     let mut temp = vec![0.0f32; u(w).max(1)];
     let mut avg = vec![0.0f32; u(w).max(1)];
     let mut dev = vec![0.0f32; u(w).max(1)];
-    for i in 0..h {
-        for j in 5..w - 5 {
-            temp[u(j)] = hp(raw, |d| u(i * w + j + d));
+    crate::parx::simd(|| {
+        for i in 0..h {
+            for j in 5..w - 5 {
+                temp[u(j)] = hp(raw, |d| u(i * w + j + d));
+            }
+            for j in 4..w - 4 {
+                let (a, dv) = avg_dev_pairwise(|d| temp[u(j + d)]);
+                avg[u(j)] = a;
+                dev[u(j)] = dv;
+            }
+            for j in 5..w - 5 {
+                let (avg_l, avg_r, dev_l, dev_r) = (avg[u(j - 1)], avg[u(j + 1)], dev[u(j - 1)], dev[u(j + 1)]);
+                let hpv = avg_l + (avg_r - avg_l) * dev_l / (dev_l + dev_r);
+                let k = u(i * w + j);
+                let old = hpmap[k];
+                hpmap[k] = if old < 0.8 * hpv {
+                    2.0
+                } else if hpv < 0.8 * old {
+                    1.0
+                } else {
+                    0.0
+                };
+            }
         }
-        for j in 4..w - 4 {
-            let (a, dv) = avg_dev_pairwise(|d| temp[u(j + d)]);
-            avg[u(j)] = a;
-            dev[u(j)] = dv;
-        }
-        for j in 5..w - 5 {
-            let (avg_l, avg_r, dev_l, dev_r) = (avg[u(j - 1)], avg[u(j + 1)], dev[u(j - 1)], dev[u(j + 1)]);
-            let hpv = avg_l + (avg_r - avg_l) * dev_l / (dev_l + dev_r);
-            let k = u(i * w + j);
-            let old = hpmap[k];
-            hpmap[k] = if old < 0.8 * hpv {
-                2.0
-            } else if hpv < 0.8 * old {
-                1.0
-            } else {
-                0.0
-            };
-        }
-    }
+    });
 }
 
 /// Demosaic `raw` (values in [0, 65535]) with HPHD.

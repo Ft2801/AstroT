@@ -153,17 +153,17 @@ pub fn lmmse_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArra
             let a = |k: usize, d: isize| q[qi(k, p + d)];
             let est = |filtered: usize, diff: usize, s: isize| -> (f32, f32) {
                 let mut pv = [0.0f32; 9];
-                crate::parx::each_mut_enum(&mut (pv)[..], |k, v| {
+                for (k, v) in pv.iter_mut().enumerate() {
                     *v = a(filtered, (k as isize - 4) * s);
-                });
+                }
                 let mu = (pv[0] + pv[1] + pv[2] + pv[3] + pv[4] + pv[5] + pv[6] + pv[7] + pv[8]) / 9.0;
                 let mut vx = 1e-7;
                 for v in pv {
                     vx += sqr(v - mu);
                 }
-                crate::parx::each_mut_enum(&mut (pv)[..], |k, v| {
+                for (k, v) in pv.iter_mut().enumerate() {
                     *v -= a(diff, (k as isize - 4) * s);
-                });
+                }
                 let mut vn = 1e-7;
                 for v in pv {
                     vn += sqr(v);
@@ -295,22 +295,24 @@ pub fn lmmse_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArra
     }
 
     let mut out = Rgb::new(width, height);
-    for row in 0..h {
-        let rr = row + BA;
-        for col in 0..w {
-            let cc = col + BA;
-            let c = fc(cfarray, row, col) as usize;
-            let k = u(row * w + col);
-            for ii in 0..3usize {
-                let v = if ii != c { gamtab.at(65535.0 * q[qi(ii, rr * cc1 + cc)]) } else { lim(raw[k], 0.0, 65535.0) };
-                match ii {
-                    0 => out.red[k] = v,
-                    1 => out.green[k] = v,
-                    _ => out.blue[k] = v,
+    crate::parx::simd(|| {
+        for row in 0..h {
+            let rr = row + BA;
+            for col in 0..w {
+                let cc = col + BA;
+                let c = fc(cfarray, row, col) as usize;
+                let k = u(row * w + col);
+                for ii in 0..3usize {
+                    let v = if ii != c { gamtab.at(65535.0 * q[qi(ii, rr * cc1 + cc)]) } else { lim(raw[k], 0.0, 65535.0) };
+                    match ii {
+                        0 => out.red[k] = v,
+                        1 => out.green[k] = v,
+                        _ => out.blue[k] = v,
+                    }
                 }
             }
         }
-    }
+    });
 
     if iterations > 4 {
         refinement(&mut out, cfarray, passref);

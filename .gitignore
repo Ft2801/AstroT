@@ -51,3 +51,25 @@ AstrotLog-*.txt
 /phase
 /flythrough/
 /flythrough_*
+
+# Root-level defaults written by image-analysis commands. They are generated outputs,
+# not source fixtures. Use an explicit output path when an artifact must be preserved.
+/finder_chart.svg
+/plot.svg
+/psf.fit
+
+# Local IDE, operating-system, profiling, and diagnostic artifacts.
+/.idea/
+/.vscode/
+*.iml
+*.swp
+*.swo
+*~
+Thumbs.db
+Desktop.ini
+*.log
+*.profraw
+*.gcda
+*.gcno
+startup-error.log
+*.token

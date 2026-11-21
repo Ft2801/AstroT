@@ -258,16 +258,18 @@ pub fn deviant_pixels(
     let thres_hot =
         if sig[1] == -1.0 { 65535.0 + 1.0 } else { cmin((median + sig[1] * sigma) as f32, if is_float { 1.0 } else { 65535.0 }) };
     let mut out = Vec::new();
-    for y in 0..h {
-        for x in 0..w {
-            let p = values[x + y * w];
-            if p >= thres_hot {
-                out.push((x, y, Defect::Hot));
-            } else if p <= thres_cold {
-                out.push((x, y, Defect::Cold));
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                let p = values[x + y * w];
+                if p >= thres_hot {
+                    out.push((x, y, Defect::Hot));
+                } else if p <= thres_cold {
+                    out.push((x, y, Defect::Cold));
+                }
             }
         }
-    }
+    });
     out
 }
 

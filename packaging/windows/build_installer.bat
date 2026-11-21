@@ -84,11 +84,17 @@ for %%S in (cosmic_bridge graxpert_bridge rar_worker starnet_converter) do (
 )
 copy /y "scripts\*.tss" "%STAGE%\scripts\" >nul || exit /b 1
 xcopy /e /i /q /y "deps\python" "%STAGE%\python" >nul || exit /b 1
-for %%D in (README.md CHANGELOG.md BUILDING.md) do (
+for %%D in (README.md CHANGELOG.md BUILDING.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md) do (
     if exist "%%D" copy /y "%%D" "%STAGE%\" >nul
 )
-for %%D in (LICENSE NOTICE ATTRIBUTION.md LICENSE-THIRD-PARTY.md) do (
+for %%D in (LICENSE NOTICE ATTRIBUTION.md LICENSE-THIRD-PARTY.md data.lock) do (
     if exist "%%D" copy /y "%%D" "%STAGE%\" >nul
+)
+rem Keep the relative documentation links in README.md usable after installation.
+if exist "docs" xcopy /e /i /q /y "docs" "%STAGE%\docs" >nul
+if exist "packaging\README.md" (
+    mkdir "%STAGE%\packaging" 2>nul
+    copy /y "packaging\README.md" "%STAGE%\packaging\" >nul
 )
 
 set "ISCC=ISCC.exe"

@@ -336,7 +336,7 @@ pub fn render_with_tables(img: &Image, opt: &DisplayOptions, tables: Option<&[Ve
         }
     };
     // Rows are independent: they are rendered on every core.
-    rgba.par_chunks_mut(ow * 4).enumerate().for_each(|(y, row)| {
+    crate::parx::chunks_mut_enum(&mut rgba[..], ow * 4, |y, row| {
         for x in 0..ow {
             let mut v = [0u8; 3];
             for (c, vc) in v.iter_mut().enumerate().take(nc) {
@@ -364,10 +364,12 @@ pub fn render_with_tables(img: &Image, opt: &DisplayOptions, tables: Option<&[Ve
             _ => 0,
         };
         rgba.par_chunks_exact_mut(4).for_each(|px| {
-            let v = px[ch];
-            px[0] = v;
-            px[1] = v;
-            px[2] = v;
+            crate::parx::simd(|| {
+                let v = px[ch];
+                px[0] = v;
+                px[1] = v;
+                px[2] = v;
+            })
         });
     }
     DisplayImage { width: ow, height: oh, step, rgba }
@@ -388,7 +390,7 @@ pub fn render_identity(img: &Image, max_width: usize, max_height: usize) -> Disp
     }
     let planes: Vec<&[f32]> = img.planes().collect();
     let byte = |v: f32| if v.is_nan() { 0 } else { (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8 };
-    rgba.par_chunks_mut(ow * 4).enumerate().for_each(|(y, row)| {
+    crate::parx::chunks_mut_enum(&mut rgba[..], ow * 4, |y, row| {
         let sy = (y * step).min(h - 1);
         for x in 0..ow {
             let i = sy * w + (x * step).min(w - 1);

@@ -672,6 +672,10 @@ pub fn merge_cfa(c: [&Image; 4], p: Bayer, free_wcs: bool) -> Result<Image> {
     // copy_fits_metadata(cfa0), update_sampling_information(0.5), Bayer pattern set, free_wcs.
     let mut meta = child_meta(&c[0].meta, 0.5, None, "", !free_wcs);
     meta.set("BAYERPAT", CardValue::Str(p.name().into()), "Bayer color pattern");
+    // `clear_Bayer_information` (in `update_sampling_information`) leaves the offsets at 0, which
+    // the new pattern makes the engine write.
+    meta.set("XBAYROFF", CardValue::Int(0), "X offset of Bayer array");
+    meta.set("YBAYROFF", CardValue::Int(0), "Y offset of Bayer array");
     image_from(ow, oh, merged, meta)
 }
 

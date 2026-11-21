@@ -631,36 +631,38 @@ pub fn evaluate(prog: &Program, planes: &mut [Vec<f32>], width: usize, height: u
     let max_chan = nchans.min(3);
     let src: Vec<Vec<f32>> = planes.to_vec();
     let (mut gmin, mut gmax) = (1e30f64, -1e30f64);
-    for py in 0..height {
-        for px in 0..width {
-            let i = py * width + px;
-            let mut ctx = Ctx {
-                r: if nchans > 0 { f64::from(src[0][i]) } else { 0.0 },
-                g: if nchans > 1 { f64::from(src[1][i]) } else { 0.0 },
-                b: if nchans > 2 { f64::from(src[2][i]) } else { 0.0 },
-                target: 0,
-                imgs: refs,
-                px,
-                py,
-            };
-            for (c, slot) in prog.channels.iter().enumerate().take(max_chan) {
-                let Some(node) = slot.as_ref() else { continue };
-                ctx.target = c;
-                let res = node.eval(&ctx);
-                if rescale {
-                    if res < gmin {
-                        gmin = res;
+    crate::parx::simd(|| {
+        for py in 0..height {
+            for px in 0..width {
+                let i = py * width + px;
+                let mut ctx = Ctx {
+                    r: if nchans > 0 { f64::from(src[0][i]) } else { 0.0 },
+                    g: if nchans > 1 { f64::from(src[1][i]) } else { 0.0 },
+                    b: if nchans > 2 { f64::from(src[2][i]) } else { 0.0 },
+                    target: 0,
+                    imgs: refs,
+                    px,
+                    py,
+                };
+                for (c, slot) in prog.channels.iter().enumerate().take(max_chan) {
+                    let Some(node) = slot.as_ref() else { continue };
+                    ctx.target = c;
+                    let res = node.eval(&ctx);
+                    if rescale {
+                        if res < gmin {
+                            gmin = res;
+                        }
+                        if res > gmax {
+                            gmax = res;
+                        }
+                        planes[c][i] = res as f32;
+                    } else {
+                        planes[c][i] = std_clamp(res, 0.0, 1.0) as f32;
                     }
-                    if res > gmax {
-                        gmax = res;
-                    }
-                    planes[c][i] = res as f32;
-                } else {
-                    planes[c][i] = std_clamp(res, 0.0, 1.0) as f32;
                 }
             }
         }
-    }
+    });
     if rescale && gmax > gmin {
         let den = gmax - gmin;
         for v in planes.iter_mut().flatten() {

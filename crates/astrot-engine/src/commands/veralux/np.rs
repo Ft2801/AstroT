@@ -174,21 +174,21 @@ pub(crate) fn window3<T: Copy>(a: &[T], w: usize, h: usize, y: usize, x: usize) 
 /// `np.nan_to_num(x, nan=0.0, posinf=None, neginf=0.0)` then the integer-range normalization of
 /// `VeraLuxCore.normalize_input` for a floating point image.
 pub(crate) fn normalize_input(data: &mut [f32]) {
-    for v in data.iter_mut() {
+    crate::parx::each_mut(&mut data[..], |v| {
         if v.is_nan() || *v == f32::NEG_INFINITY {
             *v = 0.0;
         } else if *v == f32::INFINITY {
             *v = f32::MAX;
         }
-    }
+    });
     let max = data.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
     if max <= 1.1 {
         return;
     }
     let div = if max < 100000.0 { 65535.0f32 } else { 4294967295.0f32 };
-    for v in data.iter_mut() {
+    crate::parx::each_mut(&mut data[..], |v| {
         *v /= div;
-    }
+    });
 }
 
 use astrot_cv::fops::fma;
@@ -221,16 +221,16 @@ fn reflect(p: i64, n: usize) -> usize {
 /// flipped kernel. The sum runs in double precision and is rounded once.
 pub(crate) fn ndimage_convolve(a: &[f32], w: usize, h: usize, taps: &[(i64, i64, f64)]) -> Vec<f32> {
     let mut out = vec![0f32; a.len()];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut out[..w * h], w, |y, row| {
         for x in 0..w {
             let mut acc = 0.0f64;
             for &(dy, dx, k) in taps {
                 let v = a[reflect(y as i64 + dy, h) * w + reflect(x as i64 + dx, w)];
                 acc += f64::from(v) * k;
             }
-            out[y * w + x] = acc as f32;
+            row[x] = acc as f32;
         }
-    }
+    });
     out
 }
 

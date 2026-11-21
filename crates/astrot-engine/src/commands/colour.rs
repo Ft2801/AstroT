@@ -150,10 +150,13 @@ fn exec_swap_rb(e: &mut Engine, _: &Value) -> Result<Outcome> {
         e.image_path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "image".to_string());
     let img = e.image_mut()?;
     if img.channels() != 3 {
-        return Err(Error::param(
-            "image",
-            format!("Swap R/B: '{name}' is not RGB (shape=({}, {}, {})).", img.height(), img.width(), img.channels()),
-        ));
+        // NumPy prints a mono image with two dimensions.
+        let shape = if img.channels() == 1 {
+            format!("({}, {})", img.height(), img.width())
+        } else {
+            format!("({}, {}, {})", img.height(), img.width(), img.channels())
+        };
+        return Err(Error::param("image", format!("Swap R/B: '{name}' is not RGB (shape={shape}).")));
     }
     let (width, height, channels) = (img.width(), img.height(), img.channels());
     let mut planes: Vec<Vec<f32>> = img.planes().map(<[f32]>::to_vec).collect();
@@ -476,22 +479,24 @@ fn compose_layers(e: &Engine, layers: &[RgbLayer]) -> Result<astrot_core::Image>
         if dx.unsigned_abs() as usize >= w || dy.unsigned_abs() as usize >= h {
             return Err(Error::param("rgbcomp", format!("the shift {dx},{dy} of the layer {} leaves the frame", l.file)));
         }
-        for y in 0..h {
-            let sy = y as i64 - dy;
-            if sy < 0 || sy >= h as i64 {
-                continue;
-            }
-            for x in 0..w {
-                let sx = x as i64 - dx;
-                if sx < 0 || sx >= w as i64 {
+        crate::parx::simd(|| {
+            for y in 0..h {
+                let sy = y as i64 - dy;
+                if sy < 0 || sy >= h as i64 {
                     continue;
                 }
-                let v = plane[sy as usize * w + sx as usize] as f64 * l.weight;
-                for c in 0..3 {
-                    out[c * w * h + y * w + x] += (v * colour[c]) as f32;
+                for x in 0..w {
+                    let sx = x as i64 - dx;
+                    if sx < 0 || sx >= w as i64 {
+                        continue;
+                    }
+                    let v = plane[sy as usize * w + sx as usize] as f64 * l.weight;
+                    for c in 0..3 {
+                        out[c * w * h + y * w + x] += (v * colour[c]) as f32;
+                    }
                 }
             }
-        }
+        });
     }
     let mut img = astrot_core::Image::from_planar(w, h, 3, out)?;
     if let Some(src) = imgs.first() {

@@ -25,7 +25,15 @@
 //! The element loops of the AstroT crates over whole buffers, run on every core. Each element is
 //! computed from its own samples, so the result is the one of the loop in order, bit for bit; a
 //! buffer shorter than [`MIN_LEN`] stays on the calling thread (a kernel, a pixel, a row).
+//!
+//! Every block of elements runs through a kernel compiled once per instruction set (AVX2 with
+//! FMA and SSE4.1 on x86-64, NEON on AArch64, and the baseline of the target), the processor
+//! picking the widest it supports on the first call. The closure of the caller is inlined into
+//! the kernel, so its arithmetic is vectorized for that set. The floating point results do not
+//! change: Rust never fuses a multiply and an add on its own and the vectorizer keeps the order of
+//! every sum, so the wider code computes the same numbers as the baseline one.
 
+use multiversion::multiversion;
 use rayon::prelude::*;
 
 /// The length from which a loop is split over the cores.
@@ -33,21 +41,99 @@ pub const MIN_LEN: usize = 1 << 15;
 /// The elements a core takes at once.
 const BLOCK: usize = 1 << 13;
 
+#[multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn kernel_each<T, F: Fn(&mut T)>(s: &mut [T], f: &F) {
+    for v in s.iter_mut() {
+        f(v);
+    }
+}
+
+#[multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn kernel_each_enum<T, F: Fn(usize, &mut T)>(s: &mut [T], base: usize, f: &F) {
+    for (i, v) in s.iter_mut().enumerate() {
+        f(base + i, v);
+    }
+}
+
+#[multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn kernel_zip<T, U, F: Fn(&mut T, &U)>(s: &mut [T], o: &[U], f: &F) {
+    for (a, b) in s.iter_mut().zip(o.iter()) {
+        f(a, b);
+    }
+}
+
+#[multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn kernel_zip_mut<T, U, F: Fn(&mut T, &mut U)>(s: &mut [T], o: &mut [U], f: &F) {
+    for (a, b) in s.iter_mut().zip(o.iter_mut()) {
+        f(a, b);
+    }
+}
+
+#[multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn kernel_enum2<A, B, F: Fn(usize, &mut A, &mut B)>(a: &mut [A], b: &mut [B], base: usize, f: &F) {
+    for (i, (x, y)) in a.iter_mut().zip(b.iter_mut()).enumerate() {
+        f(base + i, x, y);
+    }
+}
+
+#[multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn kernel_enum3<A, B, C, F: Fn(usize, &mut A, &mut B, &mut C)>(a: &mut [A], b: &mut [B], c: &mut [C], base: usize, f: &F) {
+    for (i, ((x, y), z)) in a.iter_mut().zip(b.iter_mut()).zip(c.iter_mut()).enumerate() {
+        f(base + i, x, y, z);
+    }
+}
+
+/// Runs `f` compiled for the widest instruction set of the processor: the body of a loop that is
+/// split over the cores by its own rayon iterator (a row of the stack with its scratch buffers)
+/// is inlined here and vectorized like the element kernels, with the same results.
+#[multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+pub fn simd<R, F: FnOnce() -> R>(f: F) -> R {
+    f()
+}
+
+/// The rows of a block: `f(first + i, row)` for each chunk of `n` (the last one shorter when
+/// `exact` is off and the length is not a multiple of `n`, left out when it is on).
+#[multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn kernel_rows<T, F: Fn(usize, &mut [T])>(s: &mut [T], n: usize, first: usize, exact: bool, f: &F) {
+    if exact {
+        for (i, c) in s.chunks_exact_mut(n).enumerate() {
+            f(first + i, c);
+        }
+    } else {
+        for (i, c) in s.chunks_mut(n).enumerate() {
+            f(first + i, c);
+        }
+    }
+}
+
+/// The rows of `s` in blocks of whole rows, on every core when the buffer is long.
+fn rows<T: Send>(s: &mut [T], n: usize, exact: bool, f: &(impl Fn(usize, &mut [T]) + Sync + Send)) {
+    if n == 0 {
+        return;
+    }
+    if s.len() < MIN_LEN {
+        kernel_rows(s, n, 0, exact, f);
+    } else {
+        let per = (BLOCK / n).max(1);
+        s.par_chunks_mut(n * per).enumerate().for_each(|(k, block)| kernel_rows(block, n, k * per, exact, f));
+    }
+}
+
 /// `for v in s.iter_mut()`.
 pub fn each_mut<T: Send>(s: &mut [T], f: impl Fn(&mut T) + Sync + Send) {
     if s.len() < MIN_LEN {
-        s.iter_mut().for_each(f);
+        kernel_each(s, &f);
     } else {
-        s.par_iter_mut().with_min_len(BLOCK).for_each(f);
+        s.par_chunks_mut(BLOCK).for_each(|c| kernel_each(c, &f));
     }
 }
 
 /// `for (i, v) in s.iter_mut().enumerate()`.
 pub fn each_mut_enum<T: Send>(s: &mut [T], f: impl Fn(usize, &mut T) + Sync + Send) {
     if s.len() < MIN_LEN {
-        s.iter_mut().enumerate().for_each(|(i, v)| f(i, v));
+        kernel_each_enum(s, 0, &f);
     } else {
-        s.par_iter_mut().with_min_len(BLOCK).enumerate().for_each(|(i, v)| f(i, v));
+        s.par_chunks_mut(BLOCK).enumerate().for_each(|(k, c)| kernel_each_enum(c, k * BLOCK, &f));
     }
 }
 
@@ -56,9 +142,9 @@ pub fn each_mut_zip<T: Send, U: Sync>(s: &mut [T], o: &[U], f: impl Fn(&mut T, &
     let n = s.len().min(o.len());
     let (s, o) = (&mut s[..n], &o[..n]);
     if n < MIN_LEN {
-        s.iter_mut().zip(o.iter()).for_each(|(a, b)| f(a, b));
+        kernel_zip(s, o, &f);
     } else {
-        s.par_iter_mut().with_min_len(BLOCK).zip(o.par_iter()).for_each(|(a, b)| f(a, b));
+        s.par_chunks_mut(BLOCK).zip(o.par_chunks(BLOCK)).for_each(|(a, b)| kernel_zip(a, b, &f));
     }
 }
 
@@ -67,58 +153,30 @@ pub fn each_mut_zip_mut<T: Send, U: Send>(s: &mut [T], o: &mut [U], f: impl Fn(&
     let n = s.len().min(o.len());
     let (s, o) = (&mut s[..n], &mut o[..n]);
     if n < MIN_LEN {
-        s.iter_mut().zip(o.iter_mut()).for_each(|(a, b)| f(a, b));
+        kernel_zip_mut(s, o, &f);
     } else {
-        s.par_iter_mut().with_min_len(BLOCK).zip(o.par_iter_mut()).for_each(|(a, b)| f(a, b));
+        s.par_chunks_mut(BLOCK).zip(o.par_chunks_mut(BLOCK)).for_each(|(a, b)| kernel_zip_mut(a, b, &f));
     }
 }
 
 /// `for c in s.chunks_exact_mut(n)`.
 pub fn chunks_exact_mut<T: Send>(s: &mut [T], n: usize, f: impl Fn(&mut [T]) + Sync + Send) {
-    if n == 0 {
-        return;
-    }
-    if s.len() < MIN_LEN {
-        s.chunks_exact_mut(n).for_each(f);
-    } else {
-        s.par_chunks_exact_mut(n).with_min_len((BLOCK / n).max(1)).for_each(f);
-    }
+    rows(s, n, true, &|_, c: &mut [T]| f(c));
 }
 
 /// `for c in s.chunks_mut(n)`.
 pub fn chunks_mut<T: Send>(s: &mut [T], n: usize, f: impl Fn(&mut [T]) + Sync + Send) {
-    if n == 0 {
-        return;
-    }
-    if s.len() < MIN_LEN {
-        s.chunks_mut(n).for_each(f);
-    } else {
-        s.par_chunks_mut(n).with_min_len((BLOCK / n).max(1)).for_each(f);
-    }
+    rows(s, n, false, &|_, c: &mut [T]| f(c));
 }
 
 /// `for (i, c) in s.chunks_mut(n).enumerate()` (a row loop when `n` is the width).
 pub fn chunks_mut_enum<T: Send>(s: &mut [T], n: usize, f: impl Fn(usize, &mut [T]) + Sync + Send) {
-    if n == 0 {
-        return;
-    }
-    if s.len() < MIN_LEN {
-        s.chunks_mut(n).enumerate().for_each(|(i, c)| f(i, c));
-    } else {
-        s.par_chunks_mut(n).enumerate().for_each(|(i, c)| f(i, c));
-    }
+    rows(s, n, false, &f);
 }
 
 /// `for (i, c) in s.chunks_exact_mut(n).enumerate()`.
 pub fn chunks_exact_mut_enum<T: Send>(s: &mut [T], n: usize, f: impl Fn(usize, &mut [T]) + Sync + Send) {
-    if n == 0 {
-        return;
-    }
-    if s.len() < MIN_LEN {
-        s.chunks_exact_mut(n).enumerate().for_each(|(i, c)| f(i, c));
-    } else {
-        s.par_chunks_exact_mut(n).enumerate().for_each(|(i, c)| f(i, c));
-    }
+    rows(s, n, true, &f);
 }
 
 /// `v.sort_by(f32::total_cmp)`: a total order, so the sorted buffer is the same whichever way it
@@ -165,9 +223,9 @@ pub fn each_mut_enum2<A: Send, B: Send>(a: &mut [A], b: &mut [B], f: impl Fn(usi
     let n = a.len().min(b.len());
     let (a, b) = (&mut a[..n], &mut b[..n]);
     if n < MIN_LEN {
-        a.iter_mut().zip(b.iter_mut()).enumerate().for_each(|(i, (x, y))| f(i, x, y));
+        kernel_enum2(a, b, 0, &f);
     } else {
-        a.par_iter_mut().with_min_len(BLOCK).zip(b.par_iter_mut()).enumerate().for_each(|(i, (x, y))| f(i, x, y));
+        a.par_chunks_mut(BLOCK).zip(b.par_chunks_mut(BLOCK)).enumerate().for_each(|(k, (x, y))| kernel_enum2(x, y, k * BLOCK, &f));
     }
 }
 
@@ -181,14 +239,13 @@ pub fn each_mut_enum3<A: Send, B: Send, C: Send>(
     let n = a.len().min(b.len()).min(c.len());
     let (a, b, c) = (&mut a[..n], &mut b[..n], &mut c[..n]);
     if n < MIN_LEN {
-        a.iter_mut().zip(b.iter_mut()).zip(c.iter_mut()).enumerate().for_each(|(i, ((x, y), z))| f(i, x, y, z));
+        kernel_enum3(a, b, c, 0, &f);
     } else {
-        a.par_iter_mut()
-            .with_min_len(BLOCK)
-            .zip(b.par_iter_mut())
-            .zip(c.par_iter_mut())
+        a.par_chunks_mut(BLOCK)
+            .zip(b.par_chunks_mut(BLOCK))
+            .zip(c.par_chunks_mut(BLOCK))
             .enumerate()
-            .for_each(|(i, ((x, y), z))| f(i, x, y, z));
+            .for_each(|(k, ((x, y), z))| kernel_enum3(x, y, z, k * BLOCK, &f));
     }
 }
 
@@ -233,5 +290,69 @@ pub fn cmp_nan_last<T: PartialOrd>(a: T, b: T) -> std::cmp::Ordering {
     match a.partial_cmp(&b) {
         Some(o) => o,
         None => (a != a).cmp(&(b != b)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The lengths around the thresholds: serial, the first parallel one, a partial last block.
+    const LENS: [usize; 5] = [0, 7, MIN_LEN - 1, MIN_LEN, MIN_LEN + BLOCK + 13];
+
+    fn sample(n: usize) -> Vec<f32> {
+        (0..n).map(|i| ((i * 2_654_435_761) % 1_000_003) as f32 / 1_000_003.0 + 0.25).collect()
+    }
+
+    /// Every helper gives the loop in order bit for bit, whichever kernel the processor runs.
+    #[test]
+    fn the_helpers_match_the_loops_in_order() {
+        for n in LENS {
+            let src = sample(n);
+            let f = |v: f32| (v * 1.7 + 0.3).sqrt().mul_add(0.5, v.ln_1p()) / (1.0 + v * v);
+            let want: Vec<f32> = src.iter().map(|&v| f(v)).collect();
+            let mut a = src.clone();
+            each_mut(&mut a, |v| *v = f(*v));
+            assert_eq!(
+                a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                want.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "each_mut {n}"
+            );
+            let mut b = vec![0.0f32; n];
+            each_mut_enum(&mut b, |i, v| *v = f(src[i]) + i as f32);
+            assert!(b.iter().enumerate().all(|(i, v)| v.to_bits() == (want[i] + i as f32).to_bits()), "each_mut_enum {n}");
+            let mut c = vec![0.0f32; n];
+            each_mut_zip(&mut c, &src, |o, &v| *o = f(v));
+            assert_eq!(c, want, "each_mut_zip {n}");
+            let (mut d, mut e) = (src.clone(), vec![0u32; n]);
+            each_mut_enum2(&mut d, &mut e, |i, x, y| {
+                *x = f(*x);
+                *y = i as u32;
+            });
+            assert!(d == want && e.iter().enumerate().all(|(i, &y)| y as usize == i), "each_mut_enum2 {n}");
+            assert_eq!(map_collect(&src, |&v| f(v)), want, "map_collect {n}");
+        }
+    }
+
+    /// The row helpers see every row once with its index, the short last row included or left
+    /// out as `chunks_mut` and `chunks_exact_mut` do.
+    #[test]
+    fn the_row_helpers_keep_the_rows_and_their_order() {
+        for (len, w) in [(MIN_LEN + 5 * 997 + 3, 997usize), (100, 9), (MIN_LEN * 2, 1 << 14), (MIN_LEN + 1, 1)] {
+            let mut a = vec![0usize; len];
+            chunks_mut_enum(&mut a, w, |y, row| {
+                for (x, v) in row.iter_mut().enumerate() {
+                    *v = y * w + x + 1;
+                }
+            });
+            assert!(a.iter().enumerate().all(|(i, &v)| v == i + 1), "chunks_mut_enum {len} {w}");
+            let mut b = vec![0usize; len];
+            chunks_exact_mut_enum(&mut b, w, |y, row| row.iter_mut().for_each(|v| *v = y + 1));
+            let full = len / w * w;
+            assert!(
+                b[..full].iter().enumerate().all(|(i, &v)| v == i / w + 1) && b[full..].iter().all(|&v| v == 0),
+                "chunks_exact {len} {w}"
+            );
+        }
     }
 }

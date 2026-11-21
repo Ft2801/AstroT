@@ -79,14 +79,16 @@ pub fn hough_lines_p(
     // stage 1: the points to vote from, in image order, and the mask the walk erases.
     let mut mask = vec![0u8; width * height];
     let mut nzloc: Vec<(usize, usize)> = Vec::new();
-    for y in 0..height {
-        for x in 0..width {
-            if binary[y * width + x] != 0 {
-                mask[y * width + x] = 1;
-                nzloc.push((x, y));
+    crate::parx::simd(|| {
+        for y in 0..height {
+            for x in 0..width {
+                if binary[y * width + x] != 0 {
+                    mask[y * width + x] = 1;
+                    nzloc.push((x, y));
+                }
             }
         }
-    }
+    });
 
     let mut rng = Rng::new(u64::MAX);
     let mut count = nzloc.len() as i32;

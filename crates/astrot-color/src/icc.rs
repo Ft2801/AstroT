@@ -225,10 +225,9 @@ pub fn convert_rgb(data: &mut [f32], source: &Profile, target: &Profile, renderi
     if pixels < (1 << 16) || threads < 2 || src_bytes.is_none() || dst_bytes.is_none() {
         transform.transform_in_place(&mut triples);
     } else {
-        use rayon::prelude::*;
         let (src_bytes, dst_bytes) = (src_bytes.unwrap_or_default(), dst_bytes.unwrap_or_default());
         let failed = std::sync::atomic::AtomicBool::new(false);
-        triples.par_chunks_mut(pixels.div_ceil(threads)).for_each(|block| {
+        crate::parx::chunks_mut(&mut triples[..], pixels.div_ceil(threads), |block| {
             let made = Profile::new_icc(&src_bytes).and_then(|s| {
                 let t = Profile::new_icc(&dst_bytes)?;
                 Transform::<[f32; 3], [f32; 3]>::new(&s, PixelFormat::RGB_FLT, &t, PixelFormat::RGB_FLT, rendering)

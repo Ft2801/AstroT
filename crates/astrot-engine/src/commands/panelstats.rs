@@ -122,9 +122,9 @@ fn tstar_gaussian_blur(src: &[f32], dst: &mut [f32], w: usize, h: usize, channel
         *v = (-x * x / (2.0 * sigma * sigma)).exp();
         sumk += *v;
     }
-    for v in &mut kern {
+    crate::parx::each_mut(&mut kern[..], |v| {
         *v /= sumk;
-    }
+    });
     let mut tmp = vec![0.0f32; w * h];
     crate::parx::chunks_mut_enum(&mut (tmp)[..], w, |y, row_out| {
         if y >= h {

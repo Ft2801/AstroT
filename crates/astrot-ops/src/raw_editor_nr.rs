@@ -307,19 +307,21 @@ pub fn apply_noise_reduction(data: &mut [f32], w: usize, h: usize, channels: usi
     let orig = data.to_vec();
     let res_factor = scale.sqrt().clamp(0.5, 2.0);
     let np = w * h;
-    for y in 0..h {
-        for x in 0..w {
-            let (r, g, b) = noise_reduction_pixel(&orig, w, h, channels, x, y, luma_a, color_a, res_factor);
-            let i = y * w + x;
-            if channels >= 3 {
-                data[i] = r;
-                data[np + i] = g;
-                data[2 * np + i] = b;
-            } else {
-                data[i] = r; // r == g == b for mono snapshots
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                let (r, g, b) = noise_reduction_pixel(&orig, w, h, channels, x, y, luma_a, color_a, res_factor);
+                let i = y * w + x;
+                if channels >= 3 {
+                    data[i] = r;
+                    data[np + i] = g;
+                    data[2 * np + i] = b;
+                } else {
+                    data[i] = r; // r == g == b for mono snapshots
+                }
             }
         }
-    }
+    });
 }
 
 #[cfg(test)]

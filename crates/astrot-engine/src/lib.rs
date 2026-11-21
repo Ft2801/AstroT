@@ -237,6 +237,10 @@ pub struct Engine {
     /// Each call to `livestack` adds one frame; the image is replaced with the running mean.
     /// `start_ls` resets the accumulator; `stop_ls` clears it and reports the frame count.
     pub live_stack_state: Option<LiveStackState>,
+    /// The registration hook of the live stacking (`live_stacking_star_align_prepare`): set by
+    /// `livestack` around its `register`, it carries the stars of the first frame and whether the
+    /// registered frames are written.
+    pub(crate) live_reg: Option<LiveRegHook>,
     registry: Vec<CommandSpec>,
 }
 
@@ -267,6 +271,15 @@ pub struct LiveStackState {
     pub ref_stars: Vec<astrot_register::PsfStar>,
     /// Frames refused because their stars did not match the reference.
     pub rejected: usize,
+}
+
+/// See [`Engine::live_reg`].
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LiveRegHook {
+    /// The stars of the reference, found on the first registration and kept for the session.
+    pub(crate) refstars: Option<Vec<astrot_register::PsfStar>>,
+    /// `regargs.no_output`: only the registration data are stored (shift registration).
+    pub(crate) no_output: bool,
 }
 
 /// A table document: a name, the names of the columns and the rows.
@@ -325,8 +338,7 @@ const PERSISTED_PREFS: [&str; 5] =
 
 /// The text fields a command cannot run without: an empty one would be read as the working
 /// folder (or as `.fit`).
-const REQUIRED_TEXT: &[(&str, &str)] =
-    &[("add_stars", "with"), ("image_combine", "with"), ("dither_analysis", "file"), ("save_psb", "file"), ("save_webp", "file")];
+const REQUIRED_TEXT: &[(&str, &str)] = &[("dither_analysis", "file"), ("save_psb", "file"), ("save_webp", "file")];
 
 impl Engine {
     /// The front ends of the application remember the preferences between runs, in the
@@ -410,6 +422,7 @@ impl Engine {
             annotations: Vec::new(),
             tables: Vec::new(),
             live_stack_state: None,
+            live_reg: None,
             registry: commands::all(),
         }
     }
@@ -809,7 +822,10 @@ mod tests {
         assert!(outs.last().unwrap().messages.iter().any(|m| m.contains("Mean")));
         let back = astrot_io::load(dir.join("out.fit")).unwrap();
         assert_eq!((back.width(), back.height()), (40, 30));
-        assert!(back.meta.cards.iter().any(|c| c.key == "HISTORY" && c.comment.starts_with("asinh")));
+        // The file carries the lines of the reference's `gfit.history`, not the parameters.
+        let history: Vec<&str> = back.meta.cards.iter().filter(|c| c.key == "HISTORY").map(|c| c.comment.as_str()).collect();
+        assert!(history.contains(&"Asinh stretch (amount: 5.0, offset: 0.0, human: yes)"), "{history:?}");
+        assert!(history.contains(&"Crop (x=2, y=3, w=40, h=30)"), "{history:?}");
         assert_eq!(e.history.len(), 4);
         // JSON replay of the recorded history reproduces the same pixels
         let mut e2 = Engine::new();

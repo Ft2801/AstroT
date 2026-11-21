@@ -1250,7 +1250,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
             name: "spcc",
-            aliases: &["spectrophotometric_color_calibration"],
+            aliases: &["spectrophotometric_color_calibration", "sfcc", "sssc", "sssc_calibrate", "standard_star_calibration"],
             usage: "spcc [-limitmag=[+-]value] [-catalog={gaia|localgaia}] \
                 { -monosensor=<name> -rfilter=<name> -gfilter=<name> -bfilter=<name> | -oscsensor=<model> [-oscfilter=<name>] [-osclpf=<name>] } \
                 [-whiteref=<name>] [-narrowband [-rwl=] [-gwl=] [-bwl=] [-rbw=] [-gbw=] [-bbw=]] \

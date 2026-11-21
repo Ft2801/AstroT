@@ -79,9 +79,9 @@ fn median_and_mad(src: &[f32], w: usize, h: usize) -> (f32, f32) {
     let cmp = |a: &f32, b: &f32| a.total_cmp(b);
     samples.select_nth_unstable_by(mid, cmp);
     let median = samples[mid];
-    for v in &mut samples {
+    crate::parx::each_mut(&mut samples[..], |v| {
         *v = (*v - median).abs();
-    }
+    });
     samples.select_nth_unstable_by(mid, cmp);
     (median, samples[mid] * 1.4826)
 }
@@ -97,73 +97,75 @@ pub fn extract_stars(src: &[f32], w: usize, h: usize, sigma: f32, min_area: usiz
     let threshold = bg + sigma * rms;
     let mut visited = vec![false; w * h];
     let mut stack: Vec<(usize, usize)> = Vec::new();
-    for y in 0..h {
-        for x in 0..w {
-            let idx = y * w + x;
-            if visited[idx] || src[idx] <= threshold {
-                continue;
-            }
-            stack.clear();
-            stack.push((x, y));
-            visited[idx] = true;
-            let (mut flux, mut sx, mut sy, mut sxx, mut syy, mut sxy) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-            let mut peak = src[idx];
-            let mut count = 0usize;
-            while let Some((cx, cy)) = stack.pop() {
-                let v = src[cy * w + cx];
-                let val = f64::from((v - bg).max(0.0));
-                peak = peak.max(v);
-                let (fx, fy) = (cx as f64, cy as f64);
-                flux += val;
-                sx += fx * val;
-                sy += fy * val;
-                sxx += fx * fx * val;
-                syy += fy * fy * val;
-                sxy += fx * fy * val;
-                count += 1;
-                let mut visit = |nx: usize, ny: usize| {
-                    let n = ny * w + nx;
-                    if !visited[n] && src[n] > threshold {
-                        visited[n] = true;
-                        stack.push((nx, ny));
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                if visited[idx] || src[idx] <= threshold {
+                    continue;
+                }
+                stack.clear();
+                stack.push((x, y));
+                visited[idx] = true;
+                let (mut flux, mut sx, mut sy, mut sxx, mut syy, mut sxy) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+                let mut peak = src[idx];
+                let mut count = 0usize;
+                while let Some((cx, cy)) = stack.pop() {
+                    let v = src[cy * w + cx];
+                    let val = f64::from((v - bg).max(0.0));
+                    peak = peak.max(v);
+                    let (fx, fy) = (cx as f64, cy as f64);
+                    flux += val;
+                    sx += fx * val;
+                    sy += fy * val;
+                    sxx += fx * fx * val;
+                    syy += fy * fy * val;
+                    sxy += fx * fy * val;
+                    count += 1;
+                    let mut visit = |nx: usize, ny: usize| {
+                        let n = ny * w + nx;
+                        if !visited[n] && src[n] > threshold {
+                            visited[n] = true;
+                            stack.push((nx, ny));
+                        }
+                    };
+                    if cx + 1 < w {
+                        visit(cx + 1, cy);
                     }
-                };
-                if cx + 1 < w {
-                    visit(cx + 1, cy);
+                    if cx > 0 {
+                        visit(cx - 1, cy);
+                    }
+                    if cy + 1 < h {
+                        visit(cx, cy + 1);
+                    }
+                    if cy > 0 {
+                        visit(cx, cy - 1);
+                    }
                 }
-                if cx > 0 {
-                    visit(cx - 1, cy);
+                if count >= min_area && flux > 0.0 {
+                    let (mx, my) = (sx / flux, sy / flux);
+                    let u20 = sxx / flux - mx * mx;
+                    let u02 = syy / flux - my * my;
+                    let u11 = sxy / flux - mx * my;
+                    let delta = ((u20 - u02) * (u20 - u02) + 4.0 * u11 * u11).abs().sqrt();
+                    let lam1 = (u20 + u02 + delta) / 2.0;
+                    let lam2 = (u20 + u02 - delta) / 2.0;
+                    let a = lam1.max(0.0).sqrt() as f32;
+                    let b = lam2.max(0.0).sqrt() as f32;
+                    stars.push(DetectedStar {
+                        x: mx as f32,
+                        y: my as f32,
+                        flux: flux as f32,
+                        peak,
+                        a,
+                        b,
+                        theta: (0.5 * (2.0 * u11).atan2(u20 - u02)) as f32,
+                        hfr: 2.0 * a,
+                    });
                 }
-                if cy + 1 < h {
-                    visit(cx, cy + 1);
-                }
-                if cy > 0 {
-                    visit(cx, cy - 1);
-                }
-            }
-            if count >= min_area && flux > 0.0 {
-                let (mx, my) = (sx / flux, sy / flux);
-                let u20 = sxx / flux - mx * mx;
-                let u02 = syy / flux - my * my;
-                let u11 = sxy / flux - mx * my;
-                let delta = ((u20 - u02) * (u20 - u02) + 4.0 * u11 * u11).abs().sqrt();
-                let lam1 = (u20 + u02 + delta) / 2.0;
-                let lam2 = (u20 + u02 - delta) / 2.0;
-                let a = lam1.max(0.0).sqrt() as f32;
-                let b = lam2.max(0.0).sqrt() as f32;
-                stars.push(DetectedStar {
-                    x: mx as f32,
-                    y: my as f32,
-                    flux: flux as f32,
-                    peak,
-                    a,
-                    b,
-                    theta: (0.5 * (2.0 * u11).atan2(u20 - u02)) as f32,
-                    hfr: 2.0 * a,
-                });
             }
         }
-    }
+    });
     stars
 }
 

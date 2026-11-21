@@ -46,13 +46,12 @@ pub fn gaussian_blur(src: &[f32], w: usize, h: usize, ch: usize, sigma: f32) -> 
     });
     // Every output row is its own sum in the order of the kernel: the rows run on every core
     // (the reference runs them under OpenMP) and the result is the one of the plain loops.
-    use rayon::prelude::*;
     let row_len = w * ch;
     let mut temp = vec![0.0f32; w * h * ch];
     if row_len == 0 {
         return temp;
     }
-    temp.par_chunks_mut(row_len).enumerate().for_each(|(y, row)| {
+    crate::parx::chunks_mut_enum(&mut temp[..], row_len, |y, row| {
         let line = &src[y * row_len..(y + 1) * row_len];
         for x in 0..w {
             for c in 0..ch {
@@ -66,7 +65,7 @@ pub fn gaussian_blur(src: &[f32], w: usize, h: usize, ch: usize, sigma: f32) -> 
         }
     });
     let mut dst = vec![0.0f32; w * h * ch];
-    dst.par_chunks_mut(row_len).enumerate().for_each(|(y, row)| {
+    crate::parx::chunks_mut_enum(&mut dst[..], row_len, |y, row| {
         crate::parx::each_mut_enum(&mut (row)[..], |i, out| {
             let mut val = 0.0f32;
             for k in -half..=half {
@@ -273,8 +272,10 @@ pub fn dialog_view(
     let mut tuned = details;
     // The layers are independent of each other: each one is tuned on its own core.
     tuned.par_iter_mut().enumerate().for_each(|(i, layer)| {
-        let cfg = cfgs.get(i).copied().unwrap_or_default();
-        apply_layer_ops(layer, &cfg, noise[i], i, mode);
+        crate::parx::simd(|| {
+            let cfg = cfgs.get(i).copied().unwrap_or_default();
+            apply_layer_ops(layer, &cfg, noise[i], i, mode);
+        })
     });
     match view {
         LayerView::Residual => residual.into_iter().map(|v| v.clamp(0.0, 1.0)).collect(),

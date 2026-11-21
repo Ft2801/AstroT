@@ -880,20 +880,20 @@ fn exec_ddp(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut denom = Vec::with_capacity(channels);
     for c in 0..channels {
         let mut d = plane_floats(&fit, c);
-        for x in &mut d {
+        crate::parx::each_mut(&mut d[..], |x| {
             *x += l;
             if *x <= 0.0 {
                 *x = robust::INV_USHRT_MAX_SINGLE;
             }
-        }
+        });
         denom.push(d);
     }
     for (c, d) in denom.iter().enumerate() {
         let mut a = plane_floats(img, c);
         imoper(&mut a, d, Op::Div, l);
-        for x in &mut a {
+        crate::parx::each_mut(&mut a[..], |x| {
             *x *= p.coeff as f32;
-        }
+        });
         cfa::set_plan_plane(img, c, &Samples::Floats(a));
     }
     img.meta.plan_float = true;
@@ -1017,7 +1017,7 @@ pub(crate) fn clahe_image(img: &mut Image, clip: f64, size: usize, js: bool) -> 
     use rayon::prelude::*;
     let planes: Vec<Vec<f32>> = crate::parx::collect_range(3, |c| plane_floats(img, c));
     let mut bgr = vec![0.0_f32; w * h * 3];
-    bgr.par_chunks_mut(3).enumerate().for_each(|(i, px)| {
+    crate::parx::chunks_mut_enum(&mut bgr[..], 3, |i, px| {
         px[0] = planes[2][i];
         px[1] = planes[1][i];
         px[2] = planes[0][i];
@@ -2123,7 +2123,9 @@ fn save_kernel_cmd(e: &Engine, file: &str) -> Result<Outcome> {
     if k.orientation == RowOrder::TopDown {
         flip_kernel_vertical(&mut data, k.size, k.channels);
     }
-    let img = Image::from_planar(k.size, k.size, k.channels, data)?;
+    // `new_fit_image`: the kernel file starts with every keyword at zero.
+    let mut img = Image::from_planar(k.size, k.size, k.channels, data)?;
+    img.meta.zeroed_keywords = true;
     let tiff = file.ends_with(".tif");
     let path = e.resolve(file);
     astrot_io::save(

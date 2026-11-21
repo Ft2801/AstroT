@@ -222,9 +222,9 @@ impl FitsImageReader {
                         // Apply BZERO/BSCALE like the uncompressed path.
                         let mut owned = dec.data;
                         if bscale != 1.0 || bzero != 0.0 {
-                            for v in &mut owned {
+                            crate::parx::each_mut(&mut owned[..], |v| {
                                 *v = (*v as f64 * bscale + bzero) as f32;
-                            }
+                            });
                         }
                         let cleaned: Vec<Card> = crate::zimage_cards(&cards);
                         return Ok(Self {

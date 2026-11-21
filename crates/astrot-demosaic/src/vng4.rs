@@ -157,17 +157,19 @@ pub fn vng4_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArray
     };
     // Single chunk: firstRow = 0, lastRow = height - 1, so the trailing first/last row passes
     // of the C++ never run.
-    for ii in 0..h {
-        for jj in 0..w {
-            image[u((ii * w + jj) * 4) + fc(cfarray, ii, jj) as usize] = raw[u(ii * w + jj)];
-        }
-        if ii - 1 > 0 {
-            let row = ii - 1;
-            for col in 1..w - 1 {
-                lin(&mut image, row, col);
+    crate::parx::simd(|| {
+        for ii in 0..h {
+            for jj in 0..w {
+                image[u((ii * w + jj) * 4) + fc(cfarray, ii, jj) as usize] = raw[u(ii * w + jj)];
+            }
+            if ii - 1 > 0 {
+                let row = ii - 1;
+                for col in 1..w - 1 {
+                    lin(&mut image, row, col);
+                }
             }
         }
-    }
+    });
 
     // VNG code tables for (row & 7, col & 1).
     let (prow, pcol) = (7isize, 1isize);

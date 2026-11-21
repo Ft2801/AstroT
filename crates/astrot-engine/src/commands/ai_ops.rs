@@ -828,9 +828,9 @@ fn astap_luminance(img: &astrot_core::Image) -> (usize, usize, Vec<f32>) {
     }
     let range = max_v - min_v;
     if range > 1e-6 {
-        for v in &mut mono {
+        crate::parx::each_mut(&mut mono[..], |v| {
             *v = (*v - min_v) / range;
-        }
+        });
     }
     (w, h, mono)
 }

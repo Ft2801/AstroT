@@ -302,6 +302,9 @@ dependencies = [
 [[package]]
 name = "astrot-expr"
 version = "1.0.0"
+dependencies = [
+ "astrot-par",
+]
 
 [[package]]
 name = "astrot-filters"
@@ -381,6 +384,7 @@ dependencies = [
 name = "astrot-par"
 version = "1.0.0"
 dependencies = [
+ "multiversion",
  "rayon",
 ]
 
@@ -2687,6 +2691,27 @@ checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
  "pxfm",
+]
+
+[[package]]
+name = "multiversion"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18f07d0ab403c0c662001890da44da2500990d86e15788489cf9a94895f19e4e"
+dependencies = [
+ "multiversion-macros",
+]
+
+[[package]]
+name = "multiversion-macros"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e521b4032cf166c0d10a5d8598abd9858696612b9e2a4576ef97c7af4626bd6"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "rustversion",
+ "syn 3.0.9",
 ]
 
 [[package]]

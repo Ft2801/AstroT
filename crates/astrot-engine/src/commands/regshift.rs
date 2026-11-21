@@ -1291,6 +1291,9 @@ mod tests {
         for (k, &(dx, dy)) in [(0i64, 0i64), (1, 1), (2, 2), (3, 3)].iter().enumerate() {
             let mut image = Image::from_planar(64, 64, 1, translate(&base, 64, 64, dx, dy)).unwrap();
             image.meta.cards.push(Card::new("DATE-OBS", CardValue::Str(format!("2024-01-01T{:02}:00:00", k)), "observation date"));
+            // A WCS the engine writes back (a projection with its reference pixel).
+            image.meta.cards.push(Card::new("CTYPE1", CardValue::Str("RA---TAN".into()), ""));
+            image.meta.cards.push(Card::new("CTYPE2", CardValue::Str("DEC--TAN".into()), ""));
             image.meta.cards.push(Card::new("CRPIX1", CardValue::Real(10.0), "Axis1 reference pixel"));
             image.meta.cards.push(Card::new("CRPIX2", CardValue::Real(20.0), "Axis2 reference pixel"));
             astrot_io::save(dir.join(format!("rock_{:05}.fit", k + 1)), &image, &astrot_io::SaveOptions::default()).unwrap();

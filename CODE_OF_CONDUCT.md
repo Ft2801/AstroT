@@ -49,7 +49,7 @@ officially representing the community in public spaces.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behaviour may be reported to the
-maintainers through the private advisory form of the repository (**Security → Advisories**) or by
+maintainers through the private advisory form of the repository (**Security -> Advisories**) or by
 the contact address of the maintainer in `Cargo.toml`. All complaints will be reviewed and
 investigated promptly and fairly. All maintainers are obligated to respect the privacy and security
 of the reporter of any incident.

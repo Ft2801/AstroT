@@ -108,17 +108,17 @@ pub fn robust_sigma_lower_half(data: &[f32], stride: usize, offset: usize, chann
     let median = nth(&mut sample, mid);
     let mut lower: Vec<f32> = sample.iter().copied().filter(|&v| v <= median).collect();
     let mad = if lower.len() < 16 {
-        for v in &mut sample {
+        crate::parx::each_mut(&mut sample[..], |v| {
             *v = (*v - median).abs();
-        }
+        });
         let k = sample.len() / 2;
         nth(&mut sample, k)
     } else {
         let lo_mid = lower.len() / 2;
         let med_lower = nth(&mut lower, lo_mid);
-        for v in &mut lower {
+        crate::parx::each_mut(&mut lower[..], |v| {
             *v = (*v - med_lower).abs();
-        }
+        });
         nth(&mut lower, lo_mid)
     };
     1.4826 * mad

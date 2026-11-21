@@ -81,9 +81,15 @@ cp -R deps/python "${APPDIR}/${PREFIX}/share/astrot/python"
 if [ -d data ]; then
     cp -R data "${APPDIR}/${PREFIX}/share/astrot/data"
 fi
-for doc in README.md CHANGELOG.md BUILDING.md LICENSE NOTICE ATTRIBUTION.md LICENSE-THIRD-PARTY.md; do
+for doc in README.md CHANGELOG.md BUILDING.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md LICENSE NOTICE ATTRIBUTION.md LICENSE-THIRD-PARTY.md data.lock; do
     [ -f "$doc" ] && cp "$doc" "${APPDIR}/${PREFIX}/share/doc/astrot/"
 done
+# Keep all relative links from the packaged README usable without a source checkout.
+[ -d docs ] && cp -R docs "${APPDIR}/${PREFIX}/share/doc/astrot/docs"
+if [ -f packaging/README.md ]; then
+    mkdir -p "${APPDIR}/${PREFIX}/share/doc/astrot/packaging"
+    cp packaging/README.md "${APPDIR}/${PREFIX}/share/doc/astrot/packaging/"
+fi
 
 for size in 16 24 32 48 64 128 256 512; do
     install -Dm644 "packaging/assets/astrot-${size}.png" "${APPDIR}/${PREFIX}/share/icons/hicolor/${size}x${size}/apps/astrot.png"

@@ -340,6 +340,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("`%1` is not x:y", "`%1` non è x:y", "`%1` no es x:y", "`%1` n'est pas x:y", "`%1` ist nicht x:y"),
     (
+        "A 3x3 colour matrix solved from the stars rotates their colours toward the blackbody locus",
+        "Una matrice colore 3x3 ricavata dalle stelle ruota i loro colori verso il luogo del corpo nero",
+        "Una matriz de color 3x3 obtenida de las estrellas rota sus colores hacia el lugar del cuerpo negro",
+        "Une matrice de couleur 3x3 calculée sur les étoiles fait tourner leurs couleurs vers le lieu du corps noir",
+        "Eine aus den Sternen gelöste 3x3-Farbmatrix dreht ihre Farben zur Schwarzkörperkurve",
+    ),
+    (
         "A clickable button. Assign a JS function to onClick.",
         "Un pulsante cliccabile. Assegna una funzione JS a onClick.",
         "Un botón pulsable. Asigna una función JS a onClick.",
@@ -439,6 +446,20 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "A-Kombat Registrierung und Stacking",
     ),
     ("AAVSO Export", "Esportazione AAVSO", "Exportación AAVSO", "Export AAVSO", "AAVSO-Export"),
+    (
+        "ABE degree:",
+        "Grado ABE:",
+        "Grado ABE:",
+        "Degré ABE :",
+        "ABE-Grad:",
+    ),
+    (
+        "ABE RBF refinement",
+        "Affinamento RBF dell'ABE",
+        "Refinamiento RBF del ABE",
+        "Affinage RBF de l'ABE",
+        "ABE-RBF-Verfeinerung",
+    ),
     ("Aborted.", "Interrotto.", "Cancelado.", "Abandonné.", "Abgebrochen."),
     ("Adaptive Anchor", "Ancora adattiva", "Ancla adaptativa", "Ancrage adaptatif", "Adaptiver Anker"),
     ("Adaptive Noise Map", "Mappa di rumore adattiva", "Mapa de ruido adaptativo", "Carte de bruit adaptative", "Adaptive Rauschkarte"),
@@ -473,6 +494,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Sterne hinzufügen: eine sternlose Ansicht und ihre Sterne wieder zusammengefügt",
     ),
     (
+        "Add static starfield background (no parallax)",
+        "Aggiungi uno sfondo stellato fisso (senza parallasse)",
+        "Añadir un fondo de estrellas fijo (sin paralaje)",
+        "Ajouter un fond d'étoiles fixe (sans parallaxe)",
+        "Statischen Sternenhintergrund hinzufügen (ohne Parallaxe)",
+    ),
+    (
         "Add synthetic diffraction spikes to bright stars.",
         "Aggiunge spike di diffrazione sintetici alle stelle luminose.",
         "Añade picos de difracción sintéticos a las estrellas brillantes.",
@@ -495,6 +523,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Ajusta la saturación por tono con una curva.",
         "Ajuste la saturation par teinte avec une courbe.",
         "Passt die Sättigung je Farbton mit einer Kurve an.",
+    ),
+    (
+        "Advanced Color Matrix WB",
+        "Bilanciamento avanzato con matrice colore",
+        "Balance avanzado con matriz de color",
+        "Balance avancée par matrice de couleur",
+        "Erweiterter Weißabgleich mit Farbmatrix",
     ),
     ("Aggression", "Aggressività", "Agresividad", "Agressivité", "Aggressivität"),
     (
@@ -556,6 +591,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Align RGB channels", "Allinea i canali RGB", "Alinear los canales RGB", "Aligner les canaux RVB", "RGB-Kanäle ausrichten"),
     (
+        "Align search images to reference",
+        "Allinea le immagini di ricerca al riferimento",
+        "Alinear las imágenes de búsqueda con la referencia",
+        "Aligner les images de recherche sur la référence",
+        "Suchbilder an der Referenz ausrichten",
+    ),
+    (
         "Align the red and the blue channel on the green one (atmospheric dispersion)",
         "Allinea il canale rosso e quello blu sul verde (dispersione atmosferica)",
         "Alinea los canales rojo y azul con el verde (dispersión atmosférica)",
@@ -582,6 +624,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Alinear con la referencia (PSF)",
         "Aligner sur la référence (PSF)",
         "An Referenz ausrichten (PSF)",
+    ),
+    (
+        "Align to Reference...",
+        "Allinea al riferimento...",
+        "Alinear con la referencia...",
+        "Aligner sur la référence...",
+        "An Referenz ausrichten...",
     ),
     (
         "Aligns the OIII background to the Ha background.",
@@ -1193,6 +1242,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Projet d'Espace de Travail AstroT : enregistrer le projet, sous un nouveau nom si indiqué",
         "AstroT-Arbeitsbereichsprojekt: Projekt speichern, unter neuem Namen falls angegeben",
     ),
+    ("Auto", "Auto", "Auto", "Auto", "Auto"),
     (
         "Auto Signal Fit (MAD)",
         "Adattamento automatico segnale (MAD)",
@@ -1223,6 +1273,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Auto-Stretch mit Median %1",
     ),
     (
+        "Auto σ (waterfall)",
+        "σ automatico (a cascata)",
+        "σ automático (en cascada)",
+        "σ automatique (en cascade)",
+        "Automatisches σ (Kaskade)",
+    ),
+    (
         "Auto-calculate Log D",
         "Calcola Log D automaticamente",
         "Calcular Log D automáticamente",
@@ -1235,6 +1292,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Extracción automática del fondo: elimina los gradientes de la imagen.",
         "Extraction automatique du fond : supprime les gradients de l'image.",
         "Automatische Hintergrundextraktion: entfernt Gradienten aus dem Bild.",
+    ),
+    (
+        "Automatic background extraction on every frame before the difference",
+        "Estrazione automatica del fondo su ogni fotogramma prima della differenza",
+        "Extracción automática del fondo en cada fotograma antes de la diferencia",
+        "Extraction automatique du fond sur chaque image avant la différence",
+        "Automatische Hintergrundextraktion auf jedem Bild vor der Differenz",
     ),
     (
         "automatic white balance (white patch)",
@@ -1266,6 +1330,20 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Durchschnittliche Spiralgalaxie",
     ),
     (
+        "Axis ratio of the rings, or of the galaxy disc",
+        "Rapporto degli assi degli anelli o del disco della galassia",
+        "Relación de ejes de los anillos o del disco de la galaxia",
+        "Rapport des axes des anneaux ou du disque de la galaxie",
+        "Achsenverhältnis der Ringe oder der Galaxienscheibe",
+    ),
+    (
+        "Background depth:",
+        "Profondità dello sfondo:",
+        "Profundidad del fondo:",
+        "Profondeur du fond :",
+        "Hintergrundtiefe:",
+    ),
+    (
         "Background extraction: sample-free automatic model, polynomial or RBF through a grid, adaptive patches or the local median",
         "Estrazione fondo cielo: modello automatico senza campioni, polinomiale o RBF su griglia, patch adattivi o mediana locale",
         "Extracción de fondo: modelo automático sin muestras, polinómico o RBF en cuadrícula, parches adaptativos o mediana local",
@@ -1292,6 +1370,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Factor de protección del fondo. Por defecto: 1.0.",
         "Facteur de protection du fond. Par défaut : 1.0.",
         "Hintergrundschutzfaktor. Standard: 1.0.",
+    ),
+    (
+        "Background removal (ABE)",
+        "Rimozione del fondo (ABE)",
+        "Eliminación del fondo (ABE)",
+        "Suppression du fond (ABE)",
+        "Hintergrundentfernung (ABE)",
     ),
     (
         "Background, colour and stretch",
@@ -1375,6 +1460,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Binning-Faktor (2=2x2, 3=3x3 usw.).",
     ),
     (
+        "Binning:",
+        "Binning:",
+        "Binning:",
+        "Binning :",
+        "Binning:",
+    ),
+    (
         "Black clipping point. Default: 0.0.",
         "Punto di taglio del nero. Default: 0.0.",
         "Punto de recorte del negro. Por defecto: 0.0.",
@@ -1432,6 +1524,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Comparateur à table de clignotement : statistiques par fichier des images listées ou du dossier de travail",
         "Blink-Tabellenvergleich: Statistik pro Datei der aufgelisteten Bilder oder des Arbeitsordners",
     ),
+    (
+        "Block mean applied to every frame on load",
+        "Media a blocchi applicata a ogni fotogramma al caricamento",
+        "Media por bloques aplicada a cada fotograma al cargar",
+        "Moyenne par blocs appliquée à chaque image au chargement",
+        "Blockmittel, das beim Laden auf jedes Bild angewendet wird",
+    ),
     ("Blue adjustment.", "Regolazione del blu.", "Ajuste del azul.", "Réglage du bleu.", "Blau-Anpassung."),
     (
         "Blue channel scaling factor.",
@@ -1480,6 +1579,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Aumenta el contraste de las sombras.",
         "Renforce le contraste des ombres.",
         "Erhöht den Schattenkontrast.",
+    ),
+    (
+        "Border (%):",
+        "Bordo (%):",
+        "Borde (%):",
+        "Bord (%) :",
+        "Rand (%):",
     ),
     ("Box Blur", "Sfocatura a box", "Desenfoque de caja", "Flou en boîte", "Boxweichzeichner"),
     ("BP", "BP", "BP", "BP", "BP"),
@@ -2395,6 +2501,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Degree", "Grado", "Grado", "Degré", "Grad"),
     (
+        "Degree of the background polynomial",
+        "Grado del polinomio del fondo",
+        "Grado del polinomio del fondo",
+        "Degré du polynôme du fond",
+        "Grad des Hintergrundpolynoms",
+    ),
+    (
         "Degree of the gradient surface when runGradient is true: poly2 or poly3.",
         "Grado della superficie del gradiente quando runGradient è true: poly2 o poly3.",
         "Grado de la superficie del gradiente cuando runGradient es true: poly2 o poly3.",
@@ -2494,6 +2607,20 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Débruite aussi les canaux de couleur en Lab ; désactivé : la luminance seule.",
         "Entrauscht auch die Farbkanäle in Lab; aus: nur die Luminanz.",
     ),
+    (
+        "Depth blur (px):",
+        "Sfocatura della profondità (px):",
+        "Desenfoque de la profundidad (px):",
+        "Flou de la profondeur (px) :",
+        "Tiefenunschärfe (px):",
+    ),
+    (
+        "Depth gamma:",
+        "Gamma della profondità:",
+        "Gamma de la profundidad:",
+        "Gamma de la profondeur :",
+        "Tiefengamma:",
+    ),
     ("Description", "Descrizione", "Descripción", "Description", "Beschreibung"),
     ("Detail Guard", "Protezione dettagli", "Protección de detalles", "Protection des détails", "Detailschutz"),
     ("Detail Guard %", "Protezione dettagli %", "Protección de detalles %", "Protection des détails %", "Detailschutz %"),
@@ -2526,11 +2653,25 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Erkennt Sterne jedes ausgewählten Bildes und speichert die Listen in cache/",
     ),
     (
+        "Detection sigma:",
+        "Sigma di rilevamento:",
+        "Sigma de detección:",
+        "Sigma de détection :",
+        "Erkennungs-Sigma:",
+    ),
+    (
         "Detection threshold (0.001-1.0).",
         "Soglia di rilevamento (0.001-1.0).",
         "Umbral de detección (0.001-1.0).",
         "Seuil de détection (0.001-1.0).",
         "Erkennungsschwelle (0.001-1.0).",
+    ),
+    (
+        "Detection threshold (σ):",
+        "Soglia di rilevamento (σ):",
+        "Umbral de detección (σ):",
+        "Seuil de détection (σ) :",
+        "Erkennungsschwelle (σ):",
     ),
     (
         "DFT (planetary full-disk) registration via FFT cross-correlation of a squared selection )",
@@ -2749,6 +2890,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Activar máscara de luminancia",
         "Activer le masque de luminance",
         "Luminanzmaske aktivieren",
+    ),
+    (
+        "Enable rings",
+        "Attiva gli anelli",
+        "Activar los anillos",
+        "Activer les anneaux",
+        "Ringe aktivieren",
     ),
     (
         "Enable word-wrapping. Default: false.",
@@ -3053,6 +3201,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Archive vérifiée récupérée (%1 octets). Extraction des modèles...",
         "Geprüftes Archiv geladen (%1 Bytes). Modelle werden extrahiert...",
     ),
+    (
+        "Fewest pixels above the threshold a detection needs",
+        "Numero minimo di pixel sopra soglia per un rilevamento",
+        "Mínimo de píxeles sobre el umbral para una detección",
+        "Nombre minimal de pixels au-dessus du seuil pour une détection",
+        "Mindestanzahl Pixel über der Schwelle für eine Erkennung",
+    ),
     ("Field Curvature", "Curvatura di campo", "Curvatura de campo", "Courbure de champ", "Bildfeldwölbung"),
     (
         "Field Rotation (Alt-Az)",
@@ -3069,6 +3224,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Felddrehung einer azimutalen Montierung und maximale Belichtungszeit für punktförmige Ecken",
     ),
     ("File", "File", "Archivo", "Fichier", "Datei"),
+    (
+        "Files searched for transient or moving objects (empty: the current image)",
+        "File in cui cercare oggetti transitori o in movimento (vuoto: l'immagine corrente)",
+        "Archivos en los que buscar objetos transitorios o en movimiento (vacío: la imagen actual)",
+        "Fichiers où chercher des objets transitoires ou mobiles (vide : l'image courante)",
+        "Dateien, in denen nach veränderlichen oder bewegten Objekten gesucht wird (leer: das aktuelle Bild)",
+    ),
     (
         "Filter of the colour camera (OSC), as named in the database; '(None)' for none.",
         "Filtro della camera a colori (OSC), con il nome del database; '(None)' per nessuno.",
@@ -3098,6 +3260,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Primer filtro de contaminación lumínica.",
         "Premier filtre anti-pollution lumineuse.",
         "Erster Lichtverschmutzungsfilter.",
+    ),
+    (
+        "First non-zero value",
+        "Primo valore non nullo",
+        "Primer valor distinto de cero",
+        "Première valeur non nulle",
+        "Erster Wert ungleich null",
     ),
     (
         "Fit the colour matrix in the R/G, B/G ratio space instead of three factors",
@@ -3161,6 +3330,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Encontradas %1 estrellas con los mismos ajustes en %2: detección omitida",
         "%1 étoiles trouvées avec les mêmes réglages dans %2 : détection ignorée",
         "%1 Sterne mit gleichen Einstellungen in %2 gefunden: Erkennung übersprungen",
+    ),
+    (
+        "Fraction of the background pixels that receive a star",
+        "Frazione dei pixel di sfondo che ricevono una stella",
+        "Fracción de los píxeles del fondo que reciben una estrella",
+        "Fraction des pixels du fond qui reçoivent une étoile",
+        "Anteil der Hintergrundpixel, die einen Stern erhalten",
     ),
     (
         "Fractional overlap between adjacent tiles",
@@ -3232,6 +3408,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Desenfoque gaussiano: el núcleo de la máscara de enfoque con cantidad 0",
         "Flou gaussien : le noyau du masque flou avec une quantité de 0",
         "Gauß-Unschärfe: der Kernel der Unscharfmaske mit Menge 0",
+    ),
+    (
+        "Gaussian matched filter of the difference (0: none)",
+        "Filtro gaussiano adattato della differenza (0: nessuno)",
+        "Filtro gaussiano adaptado de la diferencia (0: ninguno)",
+        "Filtre gaussien adapté de la différence (0 : aucun)",
+        "Angepasster Gaußfilter der Differenz (0: keiner)",
     ),
     (
         "Gaussian sigma for the large-scale background extraction, in pixels (128 keeps the sigma of the reference)",
@@ -3511,11 +3694,25 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Hält den Effekt zurück, wo das Bild bereits hell ist.",
     ),
     (
+        "Hot and cold pixels removed from every frame first",
+        "Pixel caldi e freddi rimossi prima da ogni fotogramma",
+        "Píxeles calientes y fríos eliminados primero de cada fotograma",
+        "Pixels chauds et froids retirés d'abord de chaque image",
+        "Heiße und kalte Pixel werden zuerst aus jedem Bild entfernt",
+    ),
+    (
         "How far above the median a sample may be before it is dropped (0 keeps every sample)",
         "Quanto sopra la mediana può trovarsi un campione prima di essere scartato (0 mantiene tutti i campioni)",
         "Cuánto por encima de la mediana puede estar una muestra antes de descartarse (0 mantiene todas las muestras)",
         "Jusqu'où au-dessus de la médiane un échantillon peut se trouver avant d'être écarté (0 garde tous les échantillons)",
         "Wie weit ein Messpunkt über dem Median liegen darf, bevor er verworfen wird (0 behält alle Messpunkte)",
+    ),
+    (
+        "How far each star is moved toward the locus before the matrix is solved",
+        "Quanto ogni stella viene spostata verso il luogo prima di risolvere la matrice",
+        "Cuánto se desplaza cada estrella hacia el lugar antes de resolver la matriz",
+        "De combien chaque étoile est rapprochée du lieu avant le calcul de la matrice",
+        "Wie weit jeder Stern vor dem Lösen der Matrix zur Kurve verschoben wird",
     ),
     (
         "How fast saturated colours converge to white in the star cores.",
@@ -3530,13 +3727,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Cuánto rechaza el modelo la señal por encima de él (nebulosas, galaxias).",
         "À quel point le modèle rejette le signal au-dessus de lui (nébuleuses, galaxies).",
         "Wie stark das Modell das Signal darüber zurückweist (Nebel, Galaxien).",
-    ),
-    (
-        "How wide a neighbourhood the clarity looks at; above one pixel it would go through the resampling of OpenCV, which is clamped.",
-        "Ampiezza dell'intorno esaminato dalla nitidezza; oltre un pixel passerebbe per il ricampionamento di OpenCV, che è limitato.",
-        "Amplitud del entorno que examina la claridad; por encima de un píxel pasaría por el remuestreo de OpenCV, que está limitado.",
-        "Largeur du voisinage examiné par la clarté ; au-delà d'un pixel elle passerait par le rééchantillonnage d'OpenCV, qui est borné.",
-        "Wie groß die Umgebung ist, die die Klarheit betrachtet; über einem Pixel liefe sie durch das Resampling von OpenCV, das begrenzt ist.",
     ),
     ("HP", "HP", "HP", "HP", "HP"),
     ("HTM trixel", "trixel HTM", "trixel HTM", "trixel HTM", "HTM-Trixel"),
@@ -3620,13 +3810,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Bildüberblendung: %1, Deckkraft %2",
     ),
     (
-        "Image Combine: the nine blends of two images, under the mask of the first one",
-        "Combinazione di immagini: le nove fusioni di due immagini, sotto la maschera della prima",
-        "Combinar imágenes: las nueve fusiones de dos imágenes, bajo la máscara de la primera",
-        "Combinaison d'images : les neuf fusions de deux images, sous le masque de la première",
-        "Bilder kombinieren: die neun Überblendungen zweier Bilder unter der Maske des ersten",
-    ),
-    (
         "Image height in pixels (read-only).",
         "Altezza dell'immagine in pixel (sola lettura).",
         "Altura de la imagen en píxeles (solo lectura).",
@@ -3661,6 +3844,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "ID de l'image pour le canal rouge",
         "Bild-ID für den Rotkanal",
     ),
+    ("Image minimum", "Minimo dell'immagine", "Mínimo de la imagen", "Minimum de l'image", "Bildminimum"),
     (
         "Image Peeker: fit the defocus paraboloid of the sensor from the widths of the stars",
         "Image Peeker: calcola il paraboloide di sfocatura del sensore dalla larghezza delle stelle",
@@ -3780,6 +3964,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Inicializando los diálogos de herramientas...",
         "Initialisation des fenêtres d'outils...",
         "Werkzeugdialoge werden initialisiert...",
+    ),
+    (
+        "Inner edge of the rings in planet radii",
+        "Bordo interno degli anelli in raggi del pianeta",
+        "Borde interior de los anillos en radios del planeta",
+        "Bord intérieur des anneaux en rayons de la planète",
+        "Innenrand der Ringe in Planetenradien",
     ),
     (
         "Inner radius of the annulus, in pixels (negative: keep the current one)",
@@ -4037,6 +4228,20 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Rejet des grandes structures",
         "Unterdrückung großer Strukturen",
     ),
+    (
+        "Largest crop around the disc",
+        "Ritaglio massimo attorno al disco",
+        "Recorte máximo alrededor del disco",
+        "Recadrage maximal autour du disque",
+        "Größter Ausschnitt um die Scheibe",
+    ),
+    (
+        "Largest side of a detection box",
+        "Lato massimo del riquadro di un rilevamento",
+        "Lado máximo del recuadro de una detección",
+        "Côté maximal du cadre d'une détection",
+        "Größte Seite eines Erkennungsrahmens",
+    ),
     ("Last frame: %1", "Ultimo frame: %1", "Último frame: %1", "Dernière image : %1", "Letztes Einzelbild: %1"),
     (
         "Layers (one to eight frames)",
@@ -4291,6 +4496,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Longitude que montrent les images d'une image à la suivante, en degrés",
         "Länge, die die Bilder von einem Bild zum nächsten zeigen, in Grad",
     ),
+    ("Low percentile", "Percentile basso", "Percentil bajo", "Percentile bas", "Unteres Perzentil"),
     (
         "Low-frequency (large scale) color denoise strength",
         "Intensità riduzione rumore colore a bassa frequenza (grande scala)",
@@ -4466,6 +4672,20 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Bildet Schmalbanddaten auf RGB-Sternfarben ab.",
     ),
     (
+        "Margin of the frame where nothing is detected",
+        "Margine del fotogramma in cui non si rileva nulla",
+        "Margen del fotograma donde no se detecta nada",
+        "Marge de l'image où rien n'est détecté",
+        "Bildrand, in dem nichts erkannt wird",
+    ),
+    (
+        "Margin of the reference star mask around every star",
+        "Margine della maschera stellare del riferimento attorno a ogni stella",
+        "Margen de la máscara de estrellas de la referencia alrededor de cada estrella",
+        "Marge du masque d'étoiles de la référence autour de chaque étoile",
+        "Rand der Sternmaske der Referenz um jeden Stern",
+    ),
+    (
         "Mask cleared because the processed image dimensions no longer match it.",
         "Maschera cancellata perché le dimensioni dell'immagine elaborata non corrispondono più.",
         "Máscara borrada porque las dimensiones de la imagen procesada ya no coinciden.",
@@ -4498,6 +4718,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Max Roundness:", "Rotondità massima:", "Redondez máxima:", "Rondeur maximale :", "Max. Rundheit:"),
     ("Maximum halo radius.", "Raggio massimo dell'alone.", "Radio máximo del halo.", "Rayon maximal du halo.", "Maximaler Halo-Radius."),
+    (
+        "Maximum size (px):",
+        "Dimensione massima (px):",
+        "Tamaño máximo (px):",
+        "Taille maximale (px) :",
+        "Maximale Größe (px):",
+    ),
     (
         "Maximum value. Default: 1.0.",
         "Valore massimo. Default: 1.0.",
@@ -4644,6 +4871,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "normalización mín-máx a [0,1]",
         "normalisation min-max sur [0,1]",
         "Min-Max-Normalisierung auf [0,1]",
+    ),
+    (
+        "Minimum area (px):",
+        "Area minima (px):",
+        "Área mínima (px):",
+        "Aire minimale (px) :",
+        "Minimale Fläche (px):",
     ),
     (
         "Minimum chroma threshold.",
@@ -5075,6 +5309,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Nicht-stellare Anpassungen",
     ),
     (
+        "Normal depth (bright = closer)",
+        "Profondità normale (chiaro = più vicino)",
+        "Profundidad normal (claro = más cerca)",
+        "Profondeur normale (clair = plus proche)",
+        "Normale Tiefe (hell = näher)",
+    ),
+    (
         "Normalize background level.",
         "Normalizza il livello del fondo.",
         "Normaliza el nivel del fondo.",
@@ -5221,6 +5462,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Beim Bild eines Fensters: speichert einen Verlaufsschritt vor direkten Pixeländerungen.",
     ),
     (
+        "On: compute a separate pedestal for R, G and B.",
+        "Attivo: calcola un piedistallo separato per R, G e B.",
+        "Activado: calcula un pedestal distinto para R, G y B.",
+        "Activé : calcule un piédestal distinct pour R, V et B.",
+        "Ein: einen eigenen Sockel für R, G und B berechnen.",
+    ),
+    (
         "One blemish tool: heal a spot from its neighbouring patches, or stamp a copy from another point",
         "Strumento correzione difetti: ripara un punto dai campioni limitrofi o clona da un'altra posizione",
         "Herramienta de imperfecciones: repara un punto a partir de zonas vecinas o clona desde otra posición",
@@ -5330,6 +5578,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ("OSC 1 (colour R=Ha):", "OSC 1 (colore R=Ha):", "OSC 1 (color R=Ha):", "OSC 1 (couleur R=Ha) :", "OSC 1 (Farbe R=Ha):"),
     ("OSC 2 (colour R=SII):", "OSC 2 (colore R=SII):", "OSC 2 (color R=SII):", "OSC 2 (couleur R=SII) :", "OSC 2 (Farbe R=SII):"),
     (
+        "Outer edge of the rings in planet radii",
+        "Bordo esterno degli anelli in raggi del pianeta",
+        "Borde exterior de los anillos en radios del planeta",
+        "Bord extérieur des anneaux en rayons de la planète",
+        "Außenrand der Ringe in Planetenradien",
+    ),
+    (
         "Outer radius of the annulus, in pixels (negative: keep the current one)",
         "Raggio esterno dell'anello, in pixel (negativo: mantiene quello attuale)",
         "Radio exterior del anillo, en píxeles (negativo: mantiene el actual)",
@@ -5389,6 +5644,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Palettenmischer: Rot (OIII %)",
     ),
     (
+        "Parallax of the background in hundredths of the planet disparity",
+        "Parallasse dello sfondo in centesimi della disparità del pianeta",
+        "Paralaje del fondo en centésimas de la disparidad del planeta",
+        "Parallaxe du fond en centièmes de la disparité de la planète",
+        "Parallaxe des Hintergrunds in Hundertsteln der Planetendisparität",
+    ),
+    (
         "Patch overlap in pixels.",
         "Sovrapposizione delle patch in pixel.",
         "Solapamiento de los parches en píxeles.",
@@ -5446,6 +5708,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Piédestal ajouté en premier, en unités 16 bits",
         "Zuerst addierter Sockel, in 16-Bit-Einheiten",
     ),
+    ("Pedestal Removal", "Rimozione del piedistallo", "Eliminación del pedestal", "Suppression du piédestal", "Sockelentfernung"),
     (
         "pedestal removal (auto percentile) shared with the verified implementation",
         "rimozione del piedistallo (percentile automatico) condivisa con l'implementazione verificata",
@@ -5453,6 +5716,14 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "suppression du piédestal (percentile automatique) partagée avec l'implémentation vérifiée",
         "Sockelentfernung (automatisches Perzentil), gemeinsam mit der geprüften Implementierung",
     ),
+    (
+        "Pedestal Removal: the minimum, a low percentile or the first non-zero level of every channel taken away",
+        "Rimozione del piedistallo: sottrae il minimo, un percentile basso o il primo livello non nullo di ogni canale",
+        "Eliminación del pedestal: resta el mínimo, un percentil bajo o el primer nivel distinto de cero de cada canal",
+        "Suppression du piédestal : retire le minimum, un percentile bas ou le premier niveau non nul de chaque canal",
+        "Sockelentfernung: zieht von jedem Kanal das Minimum, ein unteres Perzentil oder den ersten Wert ungleich null ab",
+    ),
+    ("Per-channel (RGB)", "Per canale (RGB)", "Por canal (RGB)", "Par canal (RVB)", "Pro Kanal (RGB)"),
     (
         "per-channel 0.5-99.5% stretch",
         "stiramento per canale 0.5-99.5%",
@@ -5484,6 +5755,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ("per-channel statistics", "statistiche per canale", "estadísticas por canal", "statistiques par canal", "Statistik pro Kanal"),
     ("Percentile high:", "Percentile alto:", "Percentil alto:", "Percentile haut :", "Perzentil oben:"),
     ("Percentile low:", "Percentile basso:", "Percentil bajo:", "Percentile bas :", "Perzentil unten:"),
+    (
+        "Percentile of pixel values to subtract.",
+        "Percentile dei valori dei pixel da sottrarre.",
+        "Percentil de los valores de píxel que se restan.",
+        "Percentile des valeurs de pixel à soustraire.",
+        "Perzentil der abzuziehenden Pixelwerte.",
+    ),
     (
         "Perceptual luminance weighting. Default: true.",
         "Ponderazione percettiva della luminanza. Default: true.",
@@ -6816,11 +7094,25 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Planet Derotation", "Derotazione planetaria", "Desrotación planetaria", "Dérotation planétaire", "Planeten-Derotation"),
     (
+        "Planet Projection",
+        "Proiezione planetaria",
+        "Proyección planetaria",
+        "Projection planétaire",
+        "Planetenprojektion",
+    ),
+    (
         "Planet Projection: equirectangular unwrap of a planetary disc",
         "Proiezione planetaria: sviluppo equirettangolare di un disco planetario",
         "Proyección planetaria: desarrollo equirrectangular de un disco planetario",
         "Projection planétaire : déroulement équirectangulaire d'un disque planétaire",
         "Planetenprojektion: abstandstreue Abwicklung einer Planetenscheibe",
+    ),
+    (
+        "Planet type:",
+        "Tipo di pianeta:",
+        "Tipo de planeta:",
+        "Type de planète :",
+        "Planetentyp:",
     ),
     (
         "planetary derotation: turn a planet or lunar disc about its own axis by a longitude shift",
@@ -6879,6 +7171,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Grado del polinomio (0-10).",
         "Degré du polynôme (0-10).",
         "Polynomgrad (0-10).",
+    ),
+    (
+        "Position angle of the rings, or of the galaxy disc",
+        "Angolo di posizione degli anelli o del disco della galassia",
+        "Ángulo de posición de los anillos o del disco de la galaxia",
+        "Angle de position des anneaux ou du disque de la galaxie",
+        "Positionswinkel der Ringe oder der Galaxienscheibe",
     ),
     (
         "Position of a minor body from its orbital elements, with its orbit and its apparent track",
@@ -7058,9 +7357,37 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Protège les étoiles détectées par findstar et adapte le seuil au seeing local.",
         "Schützt die von findstar erkannten Sterne und passt die Schwelle an das lokale Seeing an.",
     ),
+    (
+        "Pseudo surface: gamma of the height map",
+        "Pseudo superficie: gamma della mappa delle altezze",
+        "Pseudosuperficie: gamma del mapa de alturas",
+        "Pseudo-surface : gamma de la carte des hauteurs",
+        "Pseudooberfläche: Gamma der Höhenkarte",
+    ),
+    (
+        "Pseudo surface: Gaussian blur of the luminance before it becomes height",
+        "Pseudo superficie: sfocatura gaussiana della luminanza prima che diventi altezza",
+        "Pseudosuperficie: desenfoque gaussiano de la luminancia antes de convertirse en altura",
+        "Pseudo-surface : flou gaussien de la luminance avant qu'elle devienne hauteur",
+        "Pseudooberfläche: Gaußsche Unschärfe der Luminanz, bevor sie zur Höhe wird",
+    ),
+    (
+        "Pseudo surface: uncheck for inverted depth",
+        "Pseudo superficie: deseleziona per la profondità invertita",
+        "Pseudosuperficie: desmarca para la profundidad invertida",
+        "Pseudo-surface : décocher pour inverser la profondeur",
+        "Pseudooberfläche: abwählen für umgekehrte Tiefe",
+    ),
     ("PSF", "PSF", "PSF", "PSF", "PSF"),
     ("PSF Diameter", "Diametro PSF", "Diámetro PSF", "Diamètre PSF", "PSF-Durchmesser"),
     ("PSF Kernel", "Kernel PSF", "Kernel PSF", "Noyau PSF", "PSF-Kernel"),
+    (
+        "PSF sigma (px):",
+        "Sigma della PSF (px):",
+        "Sigma de la PSF (px):",
+        "Sigma de la PSF (px) :",
+        "PSF-Sigma (px):",
+    ),
     ("PSF size (px)", "Dimensione PSF (px)", "Tamaño de la PSF (px)", "Taille de la PSF (px)", "PSF-Größe (px)"),
     (
         "PSF size of the non-stellar sharpening, in pixels.",
@@ -7115,6 +7442,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Quick start", "Guida rapida", "Inicio rápido", "Démarrage rapide", "Schnellstart"),
     ("RAM: --", "RAM: --", "RAM: --", "RAM : --", "RAM: --"),
+    (
+        "Random stars behind the planet, the same for both eyes",
+        "Stelle casuali dietro il pianeta, uguali per entrambi gli occhi",
+        "Estrellas aleatorias detrás del planeta, iguales para ambos ojos",
+        "Étoiles aléatoires derrière la planète, identiques pour les deux yeux",
+        "Zufällige Sterne hinter dem Planeten, gleich für beide Augen",
+    ),
     ("Range or options", "Intervallo o opzioni", "Rango u opciones", "Plage ou options", "Bereich oder Optionen"),
     (
         "ranked list of the brightest stable compact sources",
@@ -7291,6 +7625,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Caché de imágenes de referencia vaciada: %1 archivo(s) eliminado(s)",
         "Cache des images de référence vidé : %1 fichier(s) supprimé(s)",
         "Referenzbild-Cache geleert: %1 Datei(en) entfernt",
+    ),
+    (
+        "Refine the polynomial background with radial basis functions",
+        "Affina il fondo polinomiale con funzioni a base radiale",
+        "Refina el fondo polinómico con funciones de base radial",
+        "Affine le fond polynomial avec des fonctions à base radiale",
+        "Verfeinert den Polynomhintergrund mit radialen Basisfunktionen",
     ),
     (
         "Refresh Scripts List",
@@ -7545,11 +7886,67 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Luminanzbereich RGB/K",
     ),
     (
+        "Ring / galaxy PA (deg):",
+        "PA anelli / galassia (gradi):",
+        "AP de anillos / galaxia (grados):",
+        "AP anneaux / galaxie (degrés) :",
+        "PW Ringe / Galaxie (Grad):",
+    ),
+    (
+        "Ring / galaxy tilt (b/a):",
+        "Inclinazione anelli / galassia (b/a):",
+        "Inclinación de anillos / galaxia (b/a):",
+        "Inclinaison anneaux / galaxie (b/a) :",
+        "Neigung Ringe / Galaxie (b/a):",
+    ),
+    (
+        "Ring inner (x r):",
+        "Bordo interno degli anelli (x r):",
+        "Borde interior de los anillos (x r):",
+        "Bord intérieur des anneaux (x r) :",
+        "Innenrand der Ringe (x r):",
+    ),
+    (
+        "Ring outer (x r):",
+        "Bordo esterno degli anelli (x r):",
+        "Borde exterior de los anillos (x r):",
+        "Bord extérieur des anneaux (x r) :",
+        "Außenrand der Ringe (x r):",
+    ),
+    (
+        "ROI max (px):",
+        "ROI massima (px):",
+        "ROI máxima (px):",
+        "ROI maximale (px) :",
+        "ROI maximal (px):",
+    ),
+    (
+        "ROI min (px):",
+        "ROI minima (px):",
+        "ROI mínima (px):",
+        "ROI minimale (px) :",
+        "ROI minimal (px):",
+    ),
+    (
+        "ROI padding (x r):",
+        "Margine della ROI (x r):",
+        "Margen de la ROI (x r):",
+        "Marge de la ROI (x r) :",
+        "ROI-Rand (x r):",
+    ),
+    (
         "Rotation angle (degrees).",
         "Angolo di rotazione (gradi).",
         "Ángulo de rotación (grados).",
         "Angle de rotation (degrés).",
         "Drehwinkel (Grad).",
+    ),
+    (
+        "Rotation of each eye around the vertical axis of the sphere",
+        "Rotazione di ciascun occhio attorno all'asse verticale della sfera",
+        "Rotación de cada ojo alrededor del eje vertical de la esfera",
+        "Rotation de chaque œil autour de l'axe vertical de la sphère",
+        "Drehung jedes Auges um die senkrechte Achse der Kugel",
     ),
     (
         "Rotation period of the body in hours (0: use the longitude per frame)",
@@ -7558,6 +7955,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Période de rotation du corps en heures (0 : utilise la longitude par image)",
         "Rotationsperiode des Körpers in Stunden (0: Länge pro Bild verwenden)",
     ),
+    ("Rotation strength:", "Intensità della rotazione:", "Intensidad de la rotación:", "Intensité de la rotation :", "Rotationsstärke:"),
     ("Rotation: %1 deg", "Rotazione: %1 gradi", "Rotación: %1 grados", "Rotation : %1 degrés", "Drehung: %1 Grad"),
     (
         "Rotational gradient (Larson-Sekanina) around (xc, yc) with radial shift dR and rotation dalpha in degrees",
@@ -7690,6 +8088,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Saturación de los colores de los picos tomados de las estrellas.",
         "Saturation des couleurs des aigrettes prises des étoiles.",
         "Sättigung der Spike-Farben, die von den Sternen stammen.",
+    ),
+    (
+        "Saturn: draw the rings in front of and behind the disc",
+        "Saturno: disegna gli anelli davanti e dietro il disco",
+        "Saturno: dibuja los anillos delante y detrás del disco",
+        "Saturne : dessine les anneaux devant et derrière le disque",
+        "Saturn: zeichnet die Ringe vor und hinter der Scheibe",
     ),
     ("Save Checkpoint", "Salva punto di ripristino", "Guardar punto de control", "Enregistrer un point de contrôle", "Prüfpunkt speichern"),
     (
@@ -7896,6 +8301,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Consulta la pestaña Referencia de la API para los comandos disponibles.",
         "Voir l'onglet Référence de l'API pour les commandes disponibles.",
         "Siehe Registerkarte API-Referenz für die verfügbaren Befehle.",
+    ),
+    (
+        "Seed of the random starfield",
+        "Seme del campo stellare casuale",
+        "Semilla del campo de estrellas aleatorio",
+        "Graine du champ d'étoiles aléatoire",
+        "Startwert des zufälligen Sternfelds",
     ),
     ("Seeing FWHM", "FWHM del seeing", "FWHM de seeing", "FWHM de seeing", "Seeing-FWHM"),
     (
@@ -8112,6 +8524,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Zeigt den Dialog und blockiert das Skript, bis er geschlossen wird. Gibt 1 (OK) oder 0 (Abbrechen) zurück.",
     ),
     (
+        "Show the hidden toolbar buttons",
+        "Mostra i pulsanti nascosti della barra",
+        "Mostrar los botones ocultos de la barra",
+        "Afficher les boutons masqués de la barre",
+        "Ausgeblendete Schaltflächen der Leiste anzeigen",
+    ),
+    (
         "Shows the structure protection mask instead of the result.",
         "Mostra la maschera di protezione delle strutture al posto del risultato.",
         "Muestra la máscara de protección de estructuras en lugar del resultado.",
@@ -8185,6 +8604,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Größe jedes Ausschnitts in Pixeln.",
     ),
     (
+        "Size of the crop around the disc in planet radii",
+        "Dimensione del ritaglio attorno al disco in raggi del pianeta",
+        "Tamaño del recorte alrededor del disco en radios del planeta",
+        "Taille du recadrage autour du disque en rayons de la planète",
+        "Größe des Ausschnitts um die Scheibe in Planetenradien",
+    ),
+    (
         "Size of the halo relative to the star.",
         "Dimensione dell'alone rispetto alla stella.",
         "Tamaño del halo respecto a la estrella.",
@@ -8225,6 +8651,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Solo Slider: funciones llamadas al agarrar y soltar el control (para una vista previa al soltar).",
         "Slider uniquement : fonctions appelées quand la poignée est saisie puis relâchée (pour un aperçu au relâchement).",
         "Nur Slider: Funktionen, die beim Greifen und Loslassen des Reglers aufgerufen werden (für eine Vorschau beim Loslassen).",
+    ),
+    (
+        "Smallest crop around the disc",
+        "Ritaglio minimo attorno al disco",
+        "Recorte mínimo alrededor del disco",
+        "Recadrage minimal autour du disque",
+        "Kleinster Ausschnitt um die Scheibe",
     ),
     (
         "Smart Fast Colour Calibration: auto channel-balance gains from image content",
@@ -8483,11 +8916,25 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Standardabweichung der Gauß-Unschärfe",
     ),
     (
+        "Star alignment of every search frame on the reference",
+        "Allineamento stellare di ogni fotogramma di ricerca sul riferimento",
+        "Alineación estelar de cada fotograma de búsqueda con la referencia",
+        "Alignement stellaire de chaque image de recherche sur la référence",
+        "Sternausrichtung jedes Suchbilds an der Referenz",
+    ),
+    (
         "Star Core Recovery (White Point)",
         "Recupero nuclei stellari (punto di bianco)",
         "Recuperación de núcleos estelares (punto blanco)",
         "Récupération des cœurs d'étoiles (point blanc)",
         "Sternkern-Wiederherstellung (Weißpunkt)",
+    ),
+    (
+        "Star density:",
+        "Densità delle stelle:",
+        "Densidad de estrellas:",
+        "Densité des étoiles :",
+        "Sterndichte:",
     ),
     (
         "Star detection parameters for findstar and registration",
@@ -8497,11 +8944,25 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Sternerkennungsparameter für findstar und Registrierung",
     ),
     (
+        "Star detection threshold in background sigma, used when Auto σ is off",
+        "Soglia di rilevamento delle stelle in sigma del fondo, usata quando il σ automatico è spento",
+        "Umbral de detección de estrellas en sigmas del fondo, usado cuando el σ automático está desactivado",
+        "Seuil de détection des étoiles en sigmas du fond, utilisé quand le σ automatique est désactivé",
+        "Sternerkennungsschwelle in Hintergrund-Sigma, verwendet wenn das automatische σ aus ist",
+    ),
+    (
         "Star Intensity (Log D)",
         "Intensità stelle (Log D)",
         "Intensidad de las estrellas (Log D)",
         "Intensité des étoiles (Log D)",
         "Sternintensität (Log D)",
+    ),
+    (
+        "Star mask grow (px):",
+        "Espansione della maschera stellare (px):",
+        "Expansión de la máscara de estrellas (px):",
+        "Extension du masque d'étoiles (px) :",
+        "Sternmaskenerweiterung (px):",
     ),
     ("Star Protection", "Protezione stelle", "Protección de estrellas", "Protection des étoiles", "Sternschutz"),
     (
@@ -8520,6 +8981,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Verstärkung der Sternsättigung.",
     ),
     (
+        "Star seed:",
+        "Seme delle stelle:",
+        "Semilla de las estrellas:",
+        "Graine des étoiles :",
+        "Stern-Startwert:",
+    ),
+    (
         "Star Stretch (Log D)",
         "Stretching stelle (Log D)",
         "Estiramiento de estrellas (Log D)",
@@ -8532,6 +9000,14 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Factor de estiramiento de las estrellas.",
         "Facteur d'étirement des étoiles.",
         "Streckungsfaktor der Sterne.",
+    ),
+    ("Star-Based", "Basato sulle stelle", "Basado en estrellas", "Basé sur les étoiles", "Sternbasiert"),
+    (
+        "Star-Based: the median detected star becomes grey; Manual: the gains below; Auto: the grey-world estimate",
+        "Basato sulle stelle: la stella mediana rilevata diventa grigia; Manuale: i guadagni qui sotto; Auto: la stima grey-world",
+        "Basado en estrellas: la estrella mediana detectada se vuelve gris; Manual: las ganancias de abajo; Auto: la estimación grey-world",
+        "Basé sur les étoiles : l'étoile médiane détectée devient grise ; Manuel : les gains ci-dessous ; Auto : l'estimation grey-world",
+        "Sternbasiert: der mittlere erkannte Stern wird grau; Manuell: die Verstärkungen unten; Auto: die Grey-World-Schätzung",
     ),
     ("Starless Base", "Base senza stelle", "Base sin estrellas", "Base sans étoiles", "Sternlose Basis"),
     ("Stars and PSF", "Stelle e PSF", "Estrellas y PSF", "Étoiles et PSF", "Sterne und PSF"),
@@ -8582,6 +9058,20 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "SED estelar del punto blanco (p. ej. G2V), vacío para el valor por defecto del catálogo",
         "SED stellaire du point blanc (par ex. G2V), vide pour la valeur par défaut du catalogue",
         "Stellare SED des Weißpunkts (z. B. G2V), leer für die Katalogvorgabe",
+    ),
+    (
+        "Stereo (Parallel)",
+        "Stereo (parallelo)",
+        "Estéreo (paralelo)",
+        "Stéréo (parallèle)",
+        "Stereo (parallel)",
+    ),
+    (
+        "Stereo angle (deg):",
+        "Angolo stereo (gradi):",
+        "Ángulo estéreo (grados):",
+        "Angle stéréo (degrés) :",
+        "Stereowinkel (Grad):",
     ),
     ("Stop", "Arresto", "Parada", "Arrêt", "Stopp"),
     (
@@ -8870,13 +9360,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Texture (Fine Detail)", "Texture (dettaglio fine)", "Textura (detalle fino)", "Texture (détail fin)", "Textur (feine Details)"),
     ("Texture Amount", "Quantità texture", "Cantidad de textura", "Quantité de texture", "Texturanteil"),
-    (
-        "Texture and Clarity (difference of Gaussians, unsharp mask and local contrast on the luminance)",
-        "Texture e nitidezza (differenza di gaussiane, maschera di contrasto e contrasto locale sulla luminanza)",
-        "Textura y claridad (diferencia de gaussianas, máscara de enfoque y contraste local sobre la luminancia)",
-        "Texture et clarté (différence de gaussiennes, masque flou et contraste local sur la luminance)",
-        "Textur und Klarheit (Differenz von Gauß-Filtern, Unscharfmaske und lokaler Kontrast auf der Luminanz)",
-    ),
     (
         "The active image has no visible window",
         "L'immagine attiva non ha una finestra visibile",
@@ -9322,6 +9805,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Schwellenwert (begrenzen, abschneiden, nullen, binär)",
     ),
     (
+        "Threshold of the filtered difference in clipped sigmas",
+        "Soglia della differenza filtrata in sigma clippati",
+        "Umbral de la diferencia filtrada en sigmas recortados",
+        "Seuil de la différence filtrée en sigmas écrêtés",
+        "Schwelle der gefilterten Differenz in geclippten Sigmas",
+    ),
+    (
         "Threshold of the star detection: sigma x 5 x background noise (Pipeline -sigma)",
         "Soglia del rilevamento stelle: sigma x 5 x rumore di fondo (Pipeline -sigma)",
         "Umbral de la detección de estrellas: sigma x 5 x ruido de fondo (Pipeline -sigma)",
@@ -9442,6 +9932,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Curva de transmisión del filtro rojo.",
         "Courbe de transmission du filtre rouge.",
         "Transmissionskurve des Rotfilters.",
+    ),
+    (
+        "Tries 200, 100, 50, 25, 12, 8, 5 and 3 sigma and keeps the first that finds 1200 stars",
+        "Prova 200, 100, 50, 25, 12, 8, 5 e 3 sigma e tiene il primo che trova 1200 stelle",
+        "Prueba 200, 100, 50, 25, 12, 8, 5 y 3 sigma y conserva el primero que encuentra 1200 estrellas",
+        "Essaie 200, 100, 50, 25, 12, 8, 5 et 3 sigma et garde le premier qui trouve 1200 étoiles",
+        "Probiert 200, 100, 50, 25, 12, 8, 5 und 3 Sigma und behält das erste, das 1200 Sterne findet",
     ),
     (
         "True if the image contains data (read-only).",
@@ -10211,11 +10708,18 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Weißabgleich über Farbtemperatur und Tönung.",
     ),
     (
-        "White Balance: auto content gains, manual per-channel gains, or the gains of the median detected star",
-        "Bilanciamento del bianco: guadagni automatici dal contenuto, guadagni manuali per canale o i guadagni della stella mediana rilevata",
-        "Balance de blancos: ganancias automáticas por contenido, ganancias manuales por canal o las ganancias de la estrella mediana detectada",
-        "Balance des blancs : gains automatiques d'après le contenu, gains manuels par canal ou les gains de l'étoile médiane détectée",
-        "Weißabgleich: automatische Inhaltsfaktoren, manuelle Faktoren pro Kanal oder die Faktoren des mittleren erkannten Sterns",
+        "White Balance Type:",
+        "Tipo di bilanciamento del bianco:",
+        "Tipo de balance de blancos:",
+        "Type de balance des blancs :",
+        "Weißabgleich-Typ:",
+    ),
+    (
+        "White Balance: the gains of the median detected star, manual per-channel gains or the grey-world estimate",
+        "Bilanciamento del bianco: i guadagni della stella mediana rilevata, guadagni manuali per canale o la stima grey-world",
+        "Balance de blancos: las ganancias de la estrella mediana detectada, ganancias manuales por canal o la estimación grey-world",
+        "Balance des blancs : les gains de l'étoile médiane détectée, des gains manuels par canal ou l'estimation grey-world",
+        "Weißabgleich: die Verstärkungen des mittleren erkannten Sterns, manuelle Kanalverstärkungen oder die Grey-World-Schätzung",
     ),
     (
         "White reference (e.g., 'G2V', 'A0V').",
@@ -10340,4 +10844,4 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of rows, checked by the tests of `l10n` against the table itself.
 #[cfg(test)]
-pub(crate) const EXTRA_LEN: usize = 1881;
+pub(crate) const EXTRA_LEN: usize = 1959;

@@ -327,7 +327,7 @@ pub struct XyY {
 pub fn xpsampled_to_xyy(spectrum: &XpSampled, min_wl: f64, max_wl: f64) -> XyY {
     // Integrals of the three products, as the reference does with a second Akima spline.
     let mut integral = [0.0f64; 3];
-    crate::parx::each_mut_enum(&mut (integral)[..], |component, slot| {
+    for (component, slot) in integral.iter_mut().enumerate() {
         let products: Vec<f64> = (0..XP_LEN)
             .map(|i| {
                 let cie = match component {
@@ -339,7 +339,7 @@ pub fn xpsampled_to_xyy(spectrum: &XpSampled, min_wl: f64, max_wl: f64) -> XyY {
             })
             .collect();
         *slot = XpSampled::from_values(&products).integrate(min_wl, max_wl);
-    });
+    }
     let sum = integral[0] + integral[1] + integral[2];
     XyY { x: if sum != 0.0 { integral[0] / sum } else { 0.0 }, y: if sum != 0.0 { integral[1] / sum } else { 0.0 }, big_y: integral[1] }
 }

@@ -280,12 +280,15 @@ fn swt_axis<T: Sample>(x: &Plane<T>, lo: &[T], hi: &[T], level: usize, axis: usi
     let results: Vec<(Vec<T>, Vec<T>)> = (0..lines)
         .into_par_iter()
         .map(|l| {
-            let line: Vec<T> = if axis == 1 { x.v[l * x.w..(l + 1) * x.w].to_vec() } else { (0..x.h).map(|r| x.v[r * x.w + l]).collect() };
-            let mut a = vec![T::default(); len];
-            let mut d = vec![T::default(); len];
-            down_periodization(&line, &elo, fstep, &mut a);
-            down_periodization(&line, &ehi, fstep, &mut d);
-            (a, d)
+            crate::parx::simd(|| {
+                let line: Vec<T> =
+                    if axis == 1 { x.v[l * x.w..(l + 1) * x.w].to_vec() } else { (0..x.h).map(|r| x.v[r * x.w + l]).collect() };
+                let mut a = vec![T::default(); len];
+                let mut d = vec![T::default(); len];
+                down_periodization(&line, &elo, fstep, &mut a);
+                down_periodization(&line, &ehi, fstep, &mut d);
+                (a, d)
+            })
         })
         .collect();
     let mut a = Plane { w: x.w, h: x.h, v: vec![T::default(); x.v.len()] };
@@ -349,10 +352,12 @@ fn idwt_axis(a: &Plane<f64>, d: &Plane<f64>, axis: usize) -> Plane<f64> {
     let rows: Vec<Vec<f64>> = (0..lines)
         .into_par_iter()
         .map(|l| {
-            let mut out = vec![0f64; 2 * len];
-            up_periodization(&line(a, l), &DB2_REC_LO, &mut out);
-            up_periodization(&line(d, l), &DB2_REC_HI, &mut out);
-            out
+            crate::parx::simd(|| {
+                let mut out = vec![0f64; 2 * len];
+                up_periodization(&line(a, l), &DB2_REC_LO, &mut out);
+                up_periodization(&line(d, l), &DB2_REC_HI, &mut out);
+                out
+            })
         })
         .collect();
     if axis == 1 {

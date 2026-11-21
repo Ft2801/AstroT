@@ -4418,7 +4418,7 @@ impl AstroTApp {
             // the Settings dialog, which stays as it is until OK or Cancel.
             self.start_update_check(true);
             if !self.state.windows.iter().any(|w| matches!(w.kind, WindowKind::Update)) {
-                self.state.add_window("Update Available", WindowKind::Update, [520.0, 430.0]);
+                self.state.add_window("Check for updates", WindowKind::Update, [520.0, 430.0]);
             }
         }
         if ok_clicked {

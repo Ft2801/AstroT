@@ -79,25 +79,25 @@ fn exec_nozero(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let pp: LevelParams = de(p)?;
     let img = e.image_mut()?;
     let l = check_level(img, pp.level)?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         if *v <= 0.0 {
             *v = l;
         }
-    }
+    });
     img.meta.push_history(format!("Replaced zeros with {}", pp.level));
     Ok(Outcome::default())
 }
 
 fn threshlo(img: &mut Image, l: f32) {
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v = if l > *v { l } else { *v };
-    }
+    });
 }
 
 fn threshhi(img: &mut Image, l: f32) {
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v = if l < *v { l } else { *v };
-    }
+    });
 }
 
 /// Which pixels a threshold touches: the five behaviours the suite had under five names.
@@ -251,14 +251,14 @@ fn exec_thresh(e: &mut Engine, p: &Value) -> Result<Outcome> {
             // TStar `cmdThreshold` applies the two tests in this order to every pixel.
             let (lo, hi) = pp.values.unwrap_or((0.0, 1.0));
             let (lo, hi) = (lo as f32, hi as f32);
-            for v in img.data_mut() {
+            crate::parx::each_mut(&mut img.data_mut()[..], |v| {
                 if *v < lo {
                     *v = 0.0;
                 }
                 if *v > hi {
                     *v = 1.0;
                 }
-            }
+            });
             img.meta.push_history(format!("Image thresholded to [{lo}, {hi}]"));
             return Ok(Outcome::default());
         }
@@ -275,11 +275,11 @@ fn exec_thresh(e: &mut Engine, p: &Value) -> Result<Outcome> {
         ThreshMode::ClipLow if pp.tss => {
             // TStar `cmdThreshold`: a pixel below the threshold becomes 0, one above becomes 1.
             let l = pp.values.map(|v| v.0).unwrap_or(0.0) as f32;
-            for v in img.data_mut() {
+            crate::parx::each_mut(&mut img.data_mut()[..], |v| {
                 if *v < l {
                     *v = 0.0;
                 }
-            }
+            });
             img.meta.push_history(format!("Image thresholded below {l}"));
         }
         ThreshMode::ClipLow => {
@@ -289,11 +289,11 @@ fn exec_thresh(e: &mut Engine, p: &Value) -> Result<Outcome> {
         }
         ThreshMode::ClipHigh if pp.tss => {
             let l = pp.values.map(|v| v.0).unwrap_or(1.0) as f32;
-            for v in img.data_mut() {
+            crate::parx::each_mut(&mut img.data_mut()[..], |v| {
                 if *v > l {
                     *v = 1.0;
                 }
-            }
+            });
             img.meta.push_history(format!("Image thresholded above {l}"));
         }
         ThreshMode::ClipHigh => {
@@ -315,9 +315,9 @@ fn exec_thresh(e: &mut Engine, p: &Value) -> Result<Outcome> {
         ThreshMode::Binary => {
             let (lo, hi) = pp.values.unwrap_or((0.0, 1.0));
             let (lo, hi) = (lo as f32, hi as f32);
-            for v in img.data_mut() {
+            crate::parx::each_mut(&mut img.data_mut()[..], |v| {
                 *v = if *v >= lo && *v <= hi { 1.0 } else { 0.0 };
-            }
+            });
             img.meta.push_history(format!("Image binarised to [{lo}, {hi}]"));
         }
     }

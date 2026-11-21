@@ -252,13 +252,13 @@ fn dcb_pp(cx: &Ctx, t: &mut Tile) {
             let indx = row * CACHESIZE + col;
             let mut sums = [0.0f32; 3];
             for (k, off) in [-u - 1, -u, -u + 1, -1, 1, u - 1, u, u + 1].into_iter().enumerate() {
-                crate::parx::each_mut_enum(&mut (sums)[..], |c, s| {
+                for (c, s) in sums.iter_mut().enumerate() {
                     if k == 0 {
                         *s = t.g(indx + off, c);
                     } else {
                         *s += t.g(indx + off, c);
                     }
-                });
+                }
             }
             let [mut r1, mut g1, mut b1] = sums;
             r1 *= 0.125;

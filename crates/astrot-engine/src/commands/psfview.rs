@@ -80,9 +80,9 @@ fn patch(plane: &[f32], w: usize, h: usize, star: &astrot_ops::stars::HqStar, si
         }
     }
     let background = median(&mut border);
-    for value in &mut data {
+    crate::parx::each_mut(&mut data[..], |value| {
         *value -= background;
-    }
+    });
     // Flux-weighted centroid of the positive samples of the patch.
     let (mut sx, mut sy, mut total) = (0.0f64, 0.0f64, 0.0f64);
     for row in 0..size {
@@ -177,9 +177,9 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if total <= 0.0 {
         return Err(Error::param("psf_viewer", "the combined patch carries no flux"));
     }
-    for value in &mut combined {
+    crate::parx::each_mut(&mut combined[..], |value| {
         *value /= total;
-    }
+    });
     // The FWHM of the combination from its second moment: sigma^2 = sum(I r^2) / sum(I).
     let center = (size as f64 - 1.0) / 2.0;
     let mut moment = 0.0f64;

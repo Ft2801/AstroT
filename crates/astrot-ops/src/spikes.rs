@@ -878,7 +878,6 @@ const BAND: usize = 16;
 /// reach (two rows of margin, the blur spreads the layer by one) are held: the other rows of the
 /// layer are empty and leave `rgb` as it is.
 fn paint(prims: &[Prim], rgb: &mut [u8], w: usize, h: usize) {
-    use rayon::prelude::*;
     if prims.is_empty() || w == 0 || h == 0 {
         return;
     }
@@ -895,7 +894,7 @@ fn paint(prims: &[Prim], rgb: &mut [u8], w: usize, h: usize) {
     }
     let rows = bottom - top;
     let mut px = vec![[0.0f32; 4]; w * rows];
-    px.par_chunks_mut(w * BAND).enumerate().for_each(|(b, chunk)| {
+    crate::parx::chunks_mut_enum(&mut px[..], w * BAND, |b, chunk| {
         let band_top = top + b * BAND;
         let band_rows = chunk.len() / w;
         let mut layer = Layer { w, top: band_top, h: band_rows, full_h: h, px: chunk };

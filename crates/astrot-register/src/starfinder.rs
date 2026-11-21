@@ -534,34 +534,36 @@ fn minimize_candidates(
         let fitted: Vec<(Option<PsfStar>, bool)> = cands[lower.min(upper_limit)..upper_limit]
             .par_iter()
             .map(|c| {
-                let (x, y, rb) = (c.x as usize, c.y as usize, c.r as usize);
-                let n = 2 * rb + 1;
-                let mut data = Vec::with_capacity(n * n);
-                for j in (y - rb)..=(y + rb) {
-                    let row = (ny - 1 - j) * nx;
-                    for i in (x - rb)..=(x + rb) {
-                        data.push(f64::from(img.data[row + i]));
-                    }
-                }
-                let z = Matrix { rows: n, cols: n, data };
-                let (star, error) = psf::global_minimisation(&z, bg, f64::from(c.sat), sf.convergence, sf.profile, true);
-                match star {
-                    Some(mut s) => {
-                        let crit = reject_star(&s, sf, c, dynrange, min_a, max_a);
-                        if error != PsfError::Diverged && crit <= accepted_level {
-                            s.layer = layer_index;
-                            s.xpos = (c.x - c.r) as f64 + s.x0;
-                            s.ypos = (c.y - c.r) as f64 + s.y0;
-                            s.sat = f64::from(c.sat);
-                            s.r = i64::from(c.r);
-                            s.has_saturated = s.a > dynrange;
-                            (Some(s), false)
-                        } else {
-                            (None, false)
+                crate::parx::simd(|| {
+                    let (x, y, rb) = (c.x as usize, c.y as usize, c.r as usize);
+                    let n = 2 * rb + 1;
+                    let mut data = Vec::with_capacity(n * n);
+                    for j in (y - rb)..=(y + rb) {
+                        let row = (ny - 1 - j) * nx;
+                        for i in (x - rb)..=(x + rb) {
+                            data.push(f64::from(img.data[row + i]));
                         }
                     }
-                    None => (None, true),
-                }
+                    let z = Matrix { rows: n, cols: n, data };
+                    let (star, error) = psf::global_minimisation(&z, bg, f64::from(c.sat), sf.convergence, sf.profile, true);
+                    match star {
+                        Some(mut s) => {
+                            let crit = reject_star(&s, sf, c, dynrange, min_a, max_a);
+                            if error != PsfError::Diverged && crit <= accepted_level {
+                                s.layer = layer_index;
+                                s.xpos = (c.x - c.r) as f64 + s.x0;
+                                s.ypos = (c.y - c.r) as f64 + s.y0;
+                                s.sat = f64::from(c.sat);
+                                s.r = i64::from(c.r);
+                                s.has_saturated = s.a > dynrange;
+                                (Some(s), false)
+                            } else {
+                                (None, false)
+                            }
+                        }
+                        None => (None, true),
+                    }
+                })
             })
             .collect();
         for (star, failed) in fitted {

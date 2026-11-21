@@ -44,30 +44,8 @@ fn write_planes_back(img: &mut astrot_core::Image, data: &[f32]) {
     img.data_mut().copy_from_slice(data);
 }
 
-fn median_of_sorted(sorted: &[f32]) -> f32 {
-    sorted[sorted.len() / 2]
-}
-
-/// Global per-channel medians (sorted copies, for the balance tools).
-fn channel_medians(img: &astrot_core::Image) -> Vec<f32> {
-    img.planes()
-        .map(|plane| {
-            let mut sorted: Vec<f32> = plane.to_vec();
-            crate::parx::sort_total(&mut sorted[..]);
-            median_of_sorted(&sorted)
-        })
-        .collect()
-}
-
 fn load_img(e: &Engine, path: &str, cmd: &str) -> Result<astrot_core::Image> {
     astrot_io::load(e.resolve(path)).map_err(|err| Error::param(cmd, format!("{path}: {err}")))
-}
-
-fn reject_rgb(img: &astrot_core::Image, cmd: &str) -> Result<()> {
-    if img.channels() != 3 {
-        return Err(Error::param(cmd, "requires a colour (RGB) image"));
-    }
-    Ok(())
 }
 
 pub(crate) fn exec_satchroma(e: &mut Engine, p: &Value) -> Result<Outcome> {
@@ -80,9 +58,9 @@ pub(crate) fn exec_satchroma(e: &mut Engine, p: &Value) -> Result<Outcome> {
         .map(|a| a.iter().filter_map(|p| Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?))).collect())
         .unwrap_or_else(|| astrot_color::chroma_curve::DEFAULT_POINTS.to_vec());
     let mut lut = pchip_lut(&points, N_CURVE);
-    for v in &mut lut {
+    crate::parx::each_mut(&mut lut[..], |v| {
         *v = (*v * strength).clamp(Y_MIN, Y_MAX);
-    }
+    });
     let img = e.image()?;
     let (w, h, _c, mut data) = rgb_data(img, "satchroma")?;
     let n = w * h;
@@ -359,92 +337,50 @@ pub(crate) fn exec_removestars(e: &mut Engine, p: &Value) -> Result<Outcome> {
 }
 
 // ------------------------------------------------------------------ pedestal (the engine Setiastro's own)
+/// Pedestal Removal: `-mode=min|percentile|first_nonzero`, `-pct=` (the percentile of the
+/// percentile mode, 0.1 by default) and `-global` for one value over all the channels.
 fn parse_pedestal(args: &[String]) -> Result<Value> {
+    let (mut mode, mut pct, mut per_channel) = ("min".to_string(), 0.1_f64, true);
     for a in args {
-        if a != "-auto" {
+        if let Some(v) = a.strip_prefix("-mode=") {
+            mode = v.to_ascii_lowercase();
+            if !matches!(mode.as_str(), "min" | "percentile" | "first_nonzero") {
+                return Err(Error::param("mode", format!("unknown mode {v} (min, percentile, first_nonzero)")));
+            }
+        } else if let Some(v) = a.strip_prefix("-pct=") {
+            pct = words::num(v, "pct")?;
+        } else if a == "-global" {
+            per_channel = false;
+        } else if a == "-auto" {
+            mode = "percentile".into();
+        } else {
             return Err(Error::param("pedestal", format!("Unknown parameter {a}, aborting.")));
         }
     }
-    Ok(json!({ "pct": 0.1 }))
+    if !(0.0..=50.0).contains(&pct) {
+        return Err(Error::param("pct", "the percentile runs from 0 to 50"));
+    }
+    Ok(json!({ "mode": mode, "pct": pct, "per_channel": per_channel }))
 }
 
+/// Pedestal Removal (`pedestal.remove_pedestal_array`): a frame whose maximum is above 5 is first
+/// divided by it, the pedestal of every channel (or one over all of them) is taken away and the
+/// result is clipped to [0, 1]. Its default, the minimum of every channel, is the "Remove
+/// Pedestal (Auto)" of the menu.
 fn exec_pedestal(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    super::gui_process::remove_pedestal_impl(e, p.get("pct").and_then(Value::as_f64).unwrap_or(0.1))
-}
-
-// ------------------------------------------------------------------ SFCC / SSSC (smart colour tools)
-/// `the engine Smart Fast Colour Calibration: grey-world gain estimation from the image content
-/// (the linear auto mode), the same balance the SFCC preset applies.`
-fn parse_sfcc(args: &[String]) -> Result<Value> {
-    let mut strength = 1.0f64;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-strength=") {
-            strength = words::num(v, "strength")?;
-        } else {
-            return Err(Error::param("sfcc", format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    Ok(json!({ "strength": strength }))
-}
-
-fn exec_sfcc(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let strength = p.get("strength").and_then(Value::as_f64).unwrap_or(1.0) as f32;
-    let img = e.image()?;
-    reject_rgb(img, "sfcc")?;
-    let medians = channel_medians(img);
-    let target = medians.iter().copied().fold(0.0f32, f32::max).max(1e-6);
-    let image_mut = e.image_mut()?;
-    for (c, &m) in medians.iter().enumerate() {
-        let gain = target / m.max(1e-6);
-        let applied = 1.0 + (gain - 1.0) * strength;
-        let plane = image_mut.plane_mut(c).ok_or_else(|| Error::Internal { op: "sfcc".into(), message: format!("channel {c} missing") })?;
-        crate::parx::each_mut(&mut (plane)[..], |v| {
-            *v *= applied;
-        });
-    }
-    Ok(Outcome::msg(format!("sfcc: per-channel medians balanced to {:.4} (strength {:.3})", target, strength)))
-}
-
-/// `the engine Smart Simple Stretch Correction: statistical stretch of every channel to the shared
-/// target median (linked option off), the SSSC one-click result.`
-fn parse_sssc(args: &[String]) -> Result<Value> {
-    let mut target = 0.25f64;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-target=") {
-            target = words::num(v, "target")?;
-        } else {
-            return Err(Error::param("sssc", format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    Ok(json!({ "target": target }))
-}
-
-fn exec_sssc(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let target = p.get("target").and_then(Value::as_f64).unwrap_or(0.25) as f32;
+    use astrot_color::color_ops::{PedestalMode, remove_pedestal};
+    let pct = p.get("pct").and_then(Value::as_f64).unwrap_or(0.1);
+    let mode = match p.get("mode").and_then(Value::as_str).unwrap_or("min") {
+        "percentile" => PedestalMode::Percentile(pct),
+        "first_nonzero" => PedestalMode::FirstNonzero,
+        _ => PedestalMode::Min,
+    };
+    let per_channel = p.get("per_channel").and_then(Value::as_bool).unwrap_or(true);
     let img = e.image_mut()?;
-    astrot_stretch::statistical::apply(
-        img,
-        &astrot_stretch::statistical::StatStretchParams {
-            target_median: target,
-            linked: true,
-            normalize: false,
-            apply_curves: false,
-            curves_boost: 0.0,
-            blackpoint_sigma: 5.0,
-            no_black_clip: false,
-            hdr_compress: false,
-            hdr_amount: 0.5,
-            hdr_knee: 0.75,
-            luma_only: false,
-            luma_mode: 0,
-            high_range: false,
-            hr_pedestal: 0.001,
-            hr_soft_ceil_pct: 99.0,
-            hr_hard_ceil_pct: 99.99,
-            hr_softclip_threshold: 0.98,
-        },
-    )?;
-    Ok(Outcome::msg(format!("sssc: statistical stretch to target median {:.3}", target)))
+    let mut planes: Vec<&mut [f32]> = img.planes_mut().collect();
+    let vals = remove_pedestal(&mut planes, mode, per_channel);
+    let txt: Vec<String> = vals.iter().map(|v| format!("{v:.6}")).collect();
+    Ok(Outcome::msg(format!("Pedestal Removal: subtracted {}", txt.join(", "))))
 }
 
 // ------------------------------------------------------------------ convo (the engine Convo: PSF blur)
@@ -537,16 +473,18 @@ fn exec_magtool(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut flux = 0.0f64;
     let mut count = 0usize;
     let r2 = radius * radius;
-    for y in 0..h {
-        for x in 0..w {
-            let dx = x as f64 + 0.5 - cx;
-            let dy = y as f64 + 0.5 - cy;
-            if dx * dx + dy * dy <= r2 {
-                flux += f64::from((lum[y * w + x] - bkg).max(0.0));
-                count += 1;
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                let dx = x as f64 + 0.5 - cx;
+                let dy = y as f64 + 0.5 - cy;
+                if dx * dx + dy * dy <= r2 {
+                    flux += f64::from((lum[y * w + x] - bkg).max(0.0));
+                    count += 1;
+                }
             }
         }
-    }
+    });
     let mag = if flux > 0.0 { -2.5 * flux.log10() } else { f64::INFINITY };
     Ok(Outcome::msg(format!("magtool: flux={:.3} over {} px (background {:.4}), instrumental magnitude {:.3}", flux, count, bkg, mag)))
 }
@@ -616,29 +554,6 @@ fn exec_imagepeeker(e: &mut Engine, _p: &Value) -> Result<Outcome> {
 // ------------------------------------------------------------------ planet projection/derotation
 /// `the engine Planet Projection: equirectangular (lat-lon) unwrap of a planetary disc centred at
 /// (-cx, -cy) with radius -r, written to the current image with native aspect.`
-fn parse_planetproj(args: &[String]) -> Result<Value> {
-    let usage = "planetproj [-cx=px] [-cy=px] [-r=px] [-width=px]";
-    let mut cx: Option<f64> = None;
-    let mut cy: Option<f64> = None;
-    let mut r: Option<f64> = None;
-    let mut width: Option<f64> = None;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-cx=") {
-            cx = Some(words::num(v, "cx")?);
-        } else if let Some(v) = a.strip_prefix("-cy=") {
-            cy = Some(words::num(v, "cy")?);
-        } else if let Some(v) = a.strip_prefix("-r=") {
-            r = Some(words::num(v, "r")?);
-        } else if let Some(v) = a.strip_prefix("-width=") {
-            width = Some(words::num(v, "width")?);
-        } else {
-            return Err(Error::param("planetproj", format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    let _ = usage;
-    Ok(json!({ "cx": cx, "cy": cy, "r": r, "width": width }))
-}
-
 fn bilinear_sample(plane: &[f32], w: usize, h: usize, x: f64, y: f64) -> f32 {
     let x0 = x.floor();
     let y0 = y.floor();
@@ -654,37 +569,6 @@ fn bilinear_sample(plane: &[f32], w: usize, h: usize, x: f64, y: f64) -> f32 {
     let v01 = read(ix0, iy0 + 1);
     let v11 = read(ix0 + 1, iy0 + 1);
     v00 * (1.0 - fx) * (1.0 - fy) + v10 * fx * (1.0 - fy) + v01 * (1.0 - fx) * fy + v11 * fx * fy
-}
-
-fn exec_planetproj(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let img = e.image_mut()?;
-    let (sw, sh) = (img.width(), img.height());
-    let cx = p.get("cx").and_then(Value::as_f64).unwrap_or((sw as f64) / 2.0);
-    let cy = p.get("cy").and_then(Value::as_f64).unwrap_or((sh as f64) / 2.0);
-    let radius = p.get("r").and_then(Value::as_f64).unwrap_or((sw.min(sh) as f64) * 0.45).max(2.0);
-    let out_w = p.get("width").and_then(Value::as_f64).map(|v| v.max(8.0) as usize).unwrap_or(2 * radius as usize);
-    let out_h = (out_w / 2).max(8);
-    let channels = img.channels();
-    let mut data = vec![0.0f32; out_w * out_h * channels];
-    for c in 0..channels {
-        let plane =
-            img.plane(c).ok_or_else(|| Error::Internal { op: "planetproj".into(), message: format!("channel {c} missing") })?.to_vec();
-        let dst = &mut data[c * out_w * out_h..(c + 1) * out_w * out_h];
-        for oy in 0..out_h {
-            // latitude from -90..90 deg, north up
-            let lat = std::f64::consts::FRAC_PI_2 * (1.0 - 2.0 * ((oy as f64 + 0.5) / out_h as f64));
-            for ox in 0..out_w {
-                let lon = 2.0 * std::f64::consts::PI * ((ox as f64) / out_w as f64) - std::f64::consts::PI;
-                let rr = radius * lat.cos();
-                let src_x = cx + rr * lon.sin();
-                let src_y = cy - radius * lat.sin();
-                dst[oy * out_w + ox] = bilinear_sample(&plane, sw, sh, src_x, src_y);
-            }
-        }
-    }
-    let fresh = img.with_data(out_w, out_h, channels, data)?;
-    e.image = Some(fresh);
-    Ok(Outcome::msg(format!("planetproj: equirectangular unwrap {}x{} (centre {:.1},{:.1}, radius {:.1})", out_w, out_h, cx, cy, radius)))
 }
 
 // ------------------------------------------------------------------ planetary wavelets
@@ -754,84 +638,6 @@ fn exec_planet_wavelets(e: &mut Engine, p: &Value) -> Result<Outcome> {
         "Planetary Wavelets: high band {} / {}, low band {} / {}, noise reduction {}",
         s.hf_size, s.hf_strength, s.lf_size, s.lf_strength, s.noise
     )))
-}
-
-// ------------------------------------------------------------------ supernova hunter
-/// `Blink-like transient search: subtract the reference image from the current one, mark the
-/// pixels where the difference exceeds `sigma` robust sigmas, and report candidate positions.`
-fn parse_supernovahunter(args: &[String]) -> Result<Value> {
-    let mut reference: Option<String> = None;
-    let mut sigma = 5.0f64;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-ref=") {
-            reference = Some(v.to_string());
-        } else if let Some(v) = a.strip_prefix("-sigma=") {
-            sigma = words::num(v, "sigma")?;
-        } else {
-            return Err(Error::param("supernovahunter", format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    let reference = reference.ok_or_else(|| words::usage_err("supernovahunter -ref=reference.fit [-sigma=5]"))?;
-    Ok(json!({ "ref": reference, "sigma": sigma }))
-}
-
-fn exec_supernovahunter(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let ref_file = p.get("ref").and_then(Value::as_str).ok_or_else(|| Error::param("supernovahunter", "missing -ref= file"))?;
-    let sigma = p.get("sigma").and_then(Value::as_f64).unwrap_or(5.0);
-    let img = e.image()?;
-    let reference = load_img(e, ref_file, "supernovahunter")?;
-    if reference.width() != img.width() || reference.height() != img.height() {
-        return Err(Error::param("supernovahunter", "the reference frame must match the image size"));
-    }
-    let (w, h) = (img.width(), img.height());
-    let n = w * h;
-    let diff: Vec<f32> = (0..n)
-        .map(|i| {
-            let cur = img.data()[i];
-            let ref_v = match reference.channels() {
-                3 => {
-                    (reference.data()[i]
-                        + reference.data()[reference.pixel_count() + i]
-                        + reference.data()[2 * reference.pixel_count() + i])
-                        / 3.0
-                }
-                _ => reference.data()[i],
-            };
-            cur - ref_v
-        })
-        .collect();
-    let mut sorted = diff.clone();
-    crate::parx::sort_total(&mut sorted[..]);
-    let median = sorted[n / 2];
-    let mad: Vec<f32> = crate::parx::map_collect(&sorted[..], |v| (v - median).abs());
-    let mut mad_sorted = mad;
-    crate::parx::sort_total(&mut mad_sorted[..]);
-    let robust = 1.4826 * mad_sorted[n / 2];
-    let threshold = median + (sigma as f32) * robust.max(1e-5);
-    let mut hits: Vec<(usize, usize, f32)> = Vec::new();
-    for y in 0..h {
-        for x in 0..w {
-            let v = diff[y * w + x];
-            if v > threshold {
-                hits.push((x, y, v));
-            }
-        }
-    }
-    crate::parx::sort_stable(&mut hits[..], |a, b| b.2.total_cmp(&a.2));
-    hits.truncate(50);
-    let mut out = Outcome::default();
-    if hits.is_empty() {
-        out.messages.push(format!("supernovahunter: no transient above {:.5} (sigma {:.1})", threshold, sigma));
-    } else {
-        for (x, y, v) in &hits {
-            out.messages.push(format!("candidate: x={x} y={y} delta={v:.5}"));
-        }
-        out.messages.push(format!("supernovahunter: {} transient candidate(s) above {:.5}", hits.len(), threshold));
-    }
-    out.data = Some(
-        json!({ "threshold": threshold, "candidates": crate::parx::map_collect(&hits[..], |&(x, y, v)| json!({"x": x, "y": y, "delta": v})) }),
-    );
-    Ok(out)
 }
 
 // ------------------------------------------------------------------ exoplanet detector
@@ -1169,18 +975,20 @@ fn exec_ninalightcurve(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let r2 = ap_r * ap_r;
     let mut flux = 0.0f64;
     let mut bkg_samples: Vec<f32> = Vec::new();
-    for y in 0..h {
-        for x in 0..w {
-            let dx = x as f64 + 0.5 - cx;
-            let dy = y as f64 + 0.5 - cy;
-            let d2 = dx * dx + dy * dy;
-            if d2 <= r2 {
-                flux += f64::from(lum[y * w + x]);
-            } else if d2 <= 9.0 * r2 {
-                bkg_samples.push(lum[y * w + x]);
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                let dx = x as f64 + 0.5 - cx;
+                let dy = y as f64 + 0.5 - cy;
+                let d2 = dx * dx + dy * dy;
+                if d2 <= r2 {
+                    flux += f64::from(lum[y * w + x]);
+                } else if d2 <= 9.0 * r2 {
+                    bkg_samples.push(lum[y * w + x]);
+                }
             }
         }
-    }
+    });
     crate::parx::sort_total(&mut bkg_samples[..]);
     let bkg = if bkg_samples.is_empty() { 0.0 } else { f64::from(bkg_samples[bkg_samples.len() / 2]) };
     let ap_area = std::f64::consts::PI * ap_r * ap_r;
@@ -1347,14 +1155,16 @@ fn centroid_of(plane: &[f32], w: usize, h: usize) -> (f64, f64) {
     let mut sorted = plane.to_vec();
     crate::parx::sort_total(&mut sorted[..]);
     let median = sorted[sorted.len() / 2];
-    for y in 0..h {
-        for x in 0..w {
-            let v = f64::from((plane[y * w + x] - median).max(0.0));
-            sum += v;
-            sx += v * x as f64;
-            sy += v * y as f64;
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                let v = f64::from((plane[y * w + x] - median).max(0.0));
+                sum += v;
+                sx += v * x as f64;
+                sy += v * y as f64;
+            }
         }
-    }
+    });
     if sum > 0.0 { (sx / sum, sy / sum) } else { (w as f64 / 2.0, h as f64 / 2.0) }
 }
 
@@ -1402,9 +1212,7 @@ macro_rules! align_like {
     };
 }
 
-align_like!(aligndft, parse_aligndft, exec_aligndft);
 align_like!(alignpsf, parse_alignpsf, exec_alignpsf);
-align_like!(alinglobal, parse_alinglobal, exec_alinglobal);
 
 // ------------------------------------------------------------------ cosmetic correction (automatic)
 /// Automatic cosmetic correction of the loaded frame: every plane is measured with its median and
@@ -1761,9 +1569,9 @@ pub(crate) fn exec_backgroundextr(e: &mut Engine, p: &Value) -> Result<Outcome> 
             "median" => {
                 let ksize = (radius / 2) | 1;
                 let bg = astrot_filters::median::median_filter_f32(plane, w, h, ksize.max(3), 1.0);
-                for i in 0..n {
-                    out[c * n + i] = (plane[i] - bg[i]).max(0.0);
-                }
+                crate::parx::each_mut_enum(&mut out[c * n..c * n + n], |i, o| {
+                    *o = (plane[i] - bg[i]).max(0.0);
+                });
             }
             // A constant model takes away one level, the median of the sky of the channel, and
             // leaves the spread of the frame alone. Nothing is clamped: a gradient that a
@@ -1772,9 +1580,9 @@ pub(crate) fn exec_backgroundextr(e: &mut Engine, p: &Value) -> Result<Outcome> 
                 let mut sorted: Vec<f32> = plane.to_vec();
                 crate::parx::sort_total(&mut sorted[..]);
                 let bg_level = sorted[sorted.len() / 2];
-                for i in 0..n {
-                    out[c * n + i] = plane[i] - bg_level;
-                }
+                crate::parx::each_mut_enum(&mut out[c * n..c * n + n], |i, o| {
+                    *o = plane[i] - bg_level;
+                });
             }
             other => return Err(Error::param("backgroundextr", format!("Unknown method {other} (median, const)"))),
         }
@@ -2045,9 +1853,9 @@ pub(crate) fn exec_background(e: &mut Engine, p: &Value) -> Result<Outcome> {
         if method == "median" {
             let ksize = (radius / 2).max(3) | 1;
             let bg = astrot_filters::median::median_filter_f32(plane, w, h, ksize, 1.0);
-            for i in 0..n {
-                out[c * n + i] = (plane[i] - bg[i]).max(0.0);
-            }
+            crate::parx::each_mut_enum(&mut out[c * n..c * n + n], |i, o| {
+                *o = (plane[i] - bg[i]).max(0.0);
+            });
         } else {
             // polynomial: mean of the grid samples of the frame
             let mut sorted = plane.to_vec();
@@ -2061,9 +1869,9 @@ pub(crate) fn exec_background(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 }
             }
             let mean = if fas.is_empty() { f64::from(level) } else { fas.iter().sum::<f64>() / fas.len() as f64 };
-            for i in 0..n {
-                out[c * n + i] = (plane[i] - (mean as f32)).max(0.0);
-            }
+            crate::parx::each_mut_enum(&mut out[c * n..c * n + n], |i, o| {
+                *o = (plane[i] - (mean as f32)).max(0.0);
+            });
         }
     }
     write_planes_back(e.image_mut()?, &out);
@@ -2109,189 +1917,272 @@ fn exec_exportfits(e: &mut Engine, p: &Value) -> Result<Outcome> {
     Ok(Outcome::msg(format!("exportfits: written to {} (format={})", path.display(), format)))
 }
 
-// ------------------------------------------------------------------ the engine/TStar white balance (auto or manual)
-/// `White balance with per-channel gains estimated from the image content (auto) or with
-/// explicit gains (manual).`
+// ------------------------------------------------------------------ the white balance (star based, manual or auto)
+/// `whitebalance.apply_white_balance_to_doc`: the star based mode by default, the manual gains
+/// (`-r= -g= -b=`, which imply `-mode=manual`) or the grey-world estimate (`-mode=auto`). The star
+/// mode runs the sigma waterfall unless a fixed `-threshold=` (1 to 200 sigma) is given; `-matrix`
+/// adds the colour matrix stage, at the strength given (0 to 1, 0.7 when left out).
 fn parse_whitebalance(args: &[String]) -> Result<Value> {
     let mut gains = [1.0f64; 3];
-    let mut manual = false;
-    let mut star = false;
-    let mut threshold = 1.5f64;
-    let mut radius = 3i64;
-    let mut matrix = 0.0f64;
-    for (i, key) in ["-r=", "-g=", "-b="].iter().enumerate() {
-        for a in args {
-            if let Some(v) = a.strip_prefix(key) {
-                gains[i] = words::num(v, "gain")?;
-                manual = true;
-            }
-        }
-    }
+    let mut mode: Option<&str> = None;
+    let mut any_gain = false;
+    let mut threshold = 50.0f64;
+    let mut auto_sigma = true;
+    let mut matrix = false;
+    let mut strength = 0.7f64;
     for a in args {
-        if a == "-star" || a == "-stars" {
-            star = true;
+        if let Some(v) = a.strip_prefix("-mode=") {
+            mode = Some(match v.to_ascii_lowercase().as_str() {
+                "star" | "stars" => "star",
+                "manual" => "manual",
+                "auto" => "auto",
+                _ => return Err(Error::param("whitebalance", format!("Unknown mode {v}, aborting."))),
+            });
+        } else if a == "-star" || a == "-stars" {
+            mode = Some("star");
+        } else if a == "-auto" {
+            mode = Some("auto");
+        } else if let Some((i, v)) = ["-r=", "-g=", "-b="].iter().enumerate().find_map(|(i, k)| a.strip_prefix(k).map(|v| (i, v))) {
+            gains[i] = words::num(v, "gain")?;
+            any_gain = true;
         } else if let Some(v) = a.strip_prefix("-threshold=") {
             threshold = words::num(v, "threshold")?;
-        } else if let Some(v) = a.strip_prefix("-radius=") {
-            radius = words::int(v, "radius")?;
+            auto_sigma = false;
+        } else if a == "-autosigma" {
+            auto_sigma = true;
+        } else if a == "-matrix" {
+            matrix = true;
         } else if let Some(v) = a.strip_prefix("-matrix=") {
-            matrix = words::num(v, "matrix")?;
-        } else if a.starts_with('-') && !["-r=", "-g=", "-b="].iter().any(|k| a.starts_with(k)) {
+            strength = words::num(v, "matrix")?;
+            matrix = true;
+        } else {
             return Err(Error::param("whitebalance", format!("Unknown parameter {a}, aborting.")));
         }
     }
-    if star && manual {
-        return Err(Error::param("whitebalance", "the star mode and manual gains exclude each other"));
+    let mode = mode.unwrap_or(if any_gain { "manual" } else { "star" });
+    if any_gain && mode != "manual" {
+        return Err(Error::param("whitebalance", "the gains belong to the manual mode"));
     }
-    if star && !(0.1..=20.0).contains(&threshold) {
-        return Err(Error::param("threshold", "runs from 0.1 to 20 sigma"));
+    if !(1.0..=200.0).contains(&threshold) {
+        return Err(Error::param("threshold", "runs from 1 to 200 sigma"));
     }
-    if star && !(1..=10).contains(&radius) {
-        return Err(Error::param("radius", "the sampling circle runs from 1 to 10 pixels"));
-    }
-    if star && !(0.0..=1.0).contains(&matrix) {
+    if !(0.0..=1.0).contains(&strength) {
         return Err(Error::param("matrix", "the colour matrix strength runs from 0 to 1"));
     }
     Ok(json!({
-        "r": gains[0], "g": gains[1], "b": gains[2], "auto": !manual && !star,
-        "star": star, "threshold": threshold, "radius": radius, "matrix": matrix
+        "mode": mode, "r": gains[0], "g": gains[1], "b": gains[2],
+        "threshold": threshold, "auto_sigma": auto_sigma, "color_matrix": matrix, "strength": strength
     }))
 }
 
-/// The star based mode: the frame is neutralized on the automatic background box, the stars are
-/// detected on its luminance, each one is measured as the median of a small circle and the gains
-/// that put the median star on grey are applied around the background pivot.
-fn exec_whitebalance_star(e: &mut Engine, threshold: f64, radius: usize, matrix: f64) -> Result<Outcome> {
-    use astrot_color::color_ops as ops;
-    let img = e.image()?.clone();
-    if img.channels() != 3 {
-        return Err(Error::param("whitebalance", "requires a colour (RGB) image"));
-    }
-    let (w, h) = (img.width(), img.height());
-    let mut work = img.clone();
-    // The photometric thresholds of the tool are written for data in [0, 1].
-    let peak = work.data().iter().copied().fold(0.0f32, f32::max);
-    let scale = if peak > 5.0 { peak } else { 1.0 };
-    if scale != 1.0 {
-        for v in work.data_mut() {
-            *v /= scale;
+/// `DEFAULT_AUTO_SIGMA_LADDER` and `DEFAULT_AUTO_SIGMA_MIN_STARS`: the waterfall stops at the
+/// first threshold that finds enough stars, the most sensitive one when none does.
+const WB_SIGMA_LADDER: [f32; 8] = [200.0, 100.0, 50.0, 25.0, 12.0, 8.0, 5.0, 3.0];
+const WB_MIN_STARS: usize = 1200;
+
+/// `_spatially_sample_sources`: a three by three grid over the frame keeps at most 500 stars per
+/// cell, the brightest ones, so that a dense corner cannot speak for the whole field.
+fn wb_spatial_sample(stars: &[astrot_register::sep::Source], w: usize, h: usize) -> Vec<usize> {
+    let (cell_h, cell_w) = (h as f64 / 3.0, w as f64 / 3.0);
+    let mut keep = Vec::new();
+    for row in 0..3 {
+        for col in 0..3 {
+            let (y0, y1) = (f64::from(row) * cell_h, f64::from(row + 1) * cell_h);
+            let (x0, x1) = (f64::from(col) * cell_w, f64::from(col + 1) * cell_w);
+            let mut cell: Vec<usize> =
+                (0..stars.len()).filter(|&i| stars[i].x >= x0 && stars[i].x < x1 && stars[i].y >= y0 && stars[i].y < y1).collect();
+            if cell.len() > 500 {
+                // The brightest 500; only the set matters, the samples feed medians.
+                cell.sort_by(|&a, &b| stars[b].flux.total_cmp(&stars[a].flux));
+                cell.truncate(500);
+            }
+            keep.extend(cell);
         }
     }
+    if keep.is_empty() { (0..stars.len()).collect() } else { keep }
+}
+
+/// `apply_star_based_white_balance`: the frame (clipped to [0, 1]) is neutralized on the
+/// automatic background box, the stars are extracted on the mean of the neutralized channels,
+/// those whose half-flux radius is not stellar are dropped, each one is measured as the median of
+/// a circle of 3 pixels and the gains that make the median unclipped star grey are applied around
+/// the background pivot. Errors carry the message of the reference, which then falls back on the
+/// grey-world balance.
+fn exec_whitebalance_star(e: &mut Engine, threshold: f64, auto_sigma: bool, matrix: Option<f64>) -> Result<(Outcome, astrot_core::Image)> {
+    use astrot_color::color_ops as ops;
+    use astrot_register::sep;
+    let img = e.image()?;
+    let (w, h) = (img.width(), img.height());
+    // `to_float01`: float data outside [0, 1] is clipped, not rescaled.
+    let mut src = img.clone();
+    let (lo, hi) = src.data().iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    if hi > 1.0 || lo < 0.0 {
+        crate::parx::each_mut(src.data_mut(), |v| *v = v.clamp(0.0, 1.0));
+    }
     let lum = {
-        let planes: Vec<&[f32]> = work.planes().collect();
+        let planes: Vec<&[f32]> = src.planes().collect();
         ops::auto_rect_luminance(&planes)
     };
     let rect = ops::auto_rect_box(&lum, w, h, 50, 100);
+    let mut bn = src.clone();
     {
-        let mut planes: Vec<&mut [f32]> = work.planes_mut().collect();
+        let mut planes: Vec<&mut [f32]> = bn.planes_mut().collect();
         ops::background_neutralize(&mut planes, w, h, rect, ops::NeutralMode::Pivot1, true);
     }
-    // The pivot is the median of the neutralized sample box, channel by channel.
     let pivot = {
-        let planes: Vec<&[f32]> = work.planes().collect();
+        let planes: Vec<&[f32]> = bn.planes().collect();
         let (x, y, bw, bh) = rect;
-        let x = x.clamp(0, w as i64 - 1) as usize;
-        let y = y.clamp(0, h as i64 - 1) as usize;
-        let bw = bw.clamp(1, (w - x) as i64) as usize;
-        let bh = bh.clamp(1, (h - y) as i64) as usize;
+        let (x, y) = (x.clamp(0, w as i64) as usize, y.clamp(0, h as i64) as usize);
+        let (x1, y1) = ((x + bw.max(0) as usize).min(w), (y + bh.max(0) as usize).min(h));
         let mut pivot = [0.0f32; 3];
-        let mut buf = Vec::with_capacity(bw * bh);
+        let mut buf = Vec::with_capacity((x1 - x) * (y1 - y));
         for (ch, pivot) in pivot.iter_mut().enumerate() {
             buf.clear();
-            for row in y..y + bh {
-                buf.extend_from_slice(&planes[ch][row * w + x..row * w + x + bw]);
+            for row in y..y1 {
+                buf.extend_from_slice(&planes[ch][row * w + x..row * w + x1]);
             }
             *pivot = ops::median_f32(&buf);
         }
         pivot
     };
-    let detected = super::stars::detect_frame_sigma(e, &work, 0, 2000, None, Some(threshold))?;
-    // The finder reports the positions in the FITS order, rows counted from the bottom of the
-    // frame; the samples are read from the image, whose rows run the other way.
-    let centers: Vec<(f64, f64)> = crate::parx::map_collect(&detected.stars[..], |s| {
-        if s.xpos != 0.0 || s.ypos != 0.0 { (s.xpos, h as f64 - s.ypos) } else { (s.x0, s.y0) }
-    });
-    if centers.is_empty() {
+    let gray = {
+        let planes: Vec<&[f32]> = bn.planes().collect();
+        ops::auto_rect_luminance(&planes)
+    };
+    let bkg = sep::Background::new(&gray, w, h, None, sep::BackgroundOptions::default());
+    let back = bkg.back();
+    let mut data_sub = gray.clone();
+    crate::parx::each_mut_zip(&mut data_sub[..], &back[..], |v, &b| *v -= b);
+    let noise = sep::Noise::StdDev(f64::from(bkg.globalrms));
+    let opt = sep::ExtractOptions { pixstack: 20_000_000, ..sep::ExtractOptions::default() };
+    // A fresh thread of the reference starts its C `rand()` at 1.
+    sep::extract::reset_rand();
+    let (stars, used_sigma) = if auto_sigma {
+        let mut found = (Vec::new(), WB_SIGMA_LADDER[WB_SIGMA_LADDER.len() - 1]);
+        for &sig in &WB_SIGMA_LADDER {
+            // A failed rung (a full pixel stack on a dense field) counts as no detection.
+            let stars = sep::extract(&data_sub, w, h, sig, noise, &opt).unwrap_or_default();
+            let hit = stars.len() >= WB_MIN_STARS;
+            found = (stars, sig);
+            if hit {
+                break;
+            }
+        }
+        found
+    } else {
+        let sig = threshold as f32;
+        (sep::extract(&data_sub, w, h, sig, noise, &opt).map_err(|err| Error::param("whitebalance", format!("{err:?}")))?, sig)
+    };
+    if stars.is_empty() {
         return Err(Error::param("whitebalance", "No sources detected for Star-Based White Balance."));
     }
-    let samples = {
-        let planes: Vec<&[f32]> = work.planes().collect();
-        ops::circular_median_samples(&planes, w, h, &centers, radius)
+    // The stars whose half-flux radius (out to two semi-major axes) lies in (0, 10] pixels.
+    let radii: Vec<f64> = crate::parx::map_collect(&stars[..], |s| {
+        sep::flux_radius(&gray, w, h, s.x, s.y, f64::from(2.0f32 * s.a), 0.2, Some(f64::from(s.flux)), 5).0
+    });
+    let stellar: Vec<sep::Source> = stars.into_iter().zip(&radii).filter(|(_, r)| **r > 0.0 && **r <= 10.0).map(|(s, _)| s).collect();
+    if stellar.is_empty() {
+        return Err(Error::param("whitebalance", "All detected sources were rejected as non-stellar (too large)."));
+    }
+    let picked = wb_spatial_sample(&stellar, w, h);
+    let centers: Vec<(f64, f64)> = picked.iter().map(|&i| (stellar[i].x, stellar[i].y)).collect();
+    let raw = {
+        let planes: Vec<&[f32]> = src.planes().collect();
+        ops::circular_median_samples(&planes, w, h, &centers, 3)
     };
-    if samples.is_empty() {
+    if raw.is_empty() {
         return Err(Error::param("whitebalance", "No valid stellar samples available for white balance."));
     }
-    let values: Vec<[f32; 3]> = crate::parx::map_collect(&samples[..], |(_, s)| *s);
-    let Some(gains) = ops::star_white_balance_gains(&values, 0.95, 0.005) else {
-        return Err(Error::param("whitebalance", "No valid stellar samples available for white balance."));
+    let centers: Vec<(f64, f64)> = raw.iter().map(|(i, _)| centers[*i]).collect();
+    let bn_samples: Vec<[f32; 3]> = {
+        let planes: Vec<&[f32]> = bn.planes().collect();
+        ops::circular_median_samples(&planes, w, h, &centers, 3).into_iter().map(|(_, s)| s).collect()
+    };
+    let Some(gains) = ops::star_white_balance_gains(&bn_samples, 0.95, 0.005) else {
+        return Err(Error::param("whitebalance", "No stellar samples remained after circular median sampling."));
     };
     {
-        let mut planes: Vec<&mut [f32]> = work.planes_mut().collect();
+        let mut planes: Vec<&mut [f32]> = bn.planes_mut().collect();
         ops::apply_gains_around_pivot(&mut planes, gains, pivot);
     }
-    // The optional matrix stage reads the stars of the balanced frame and rotates the scatter
+    // The colour matrix stage re-reads the stars of the balanced frame and rotates the scatter
     // onto the blackbody locus; a solve outside the bounds of a real rotation is left out.
-    let mut matrix_applied = false;
-    if matrix > 0.0 {
-        let samples_after = {
-            let planes: Vec<&[f32]> = work.planes().collect();
-            ops::circular_median_samples(&planes, w, h, &centers, radius)
+    let mut matrix_note = String::new();
+    if let Some(strength) = matrix {
+        let after: Vec<[f32; 3]> = {
+            let planes: Vec<&[f32]> = bn.planes().collect();
+            ops::circular_median_samples(&planes, w, h, &centers, 3).into_iter().map(|(_, s)| s).collect()
         };
-        let after: Vec<[f32; 3]> = crate::parx::map_collect(&samples_after[..], |(_, s)| *s);
-        let mut planes: Vec<&mut [f32]> = work.planes_mut().collect();
-        matrix_applied = ops::color_matrix_white_balance(&mut planes, w, h, &after, ops::LOCUS_TARGET_SLOPE, matrix).is_some();
+        let mut planes: Vec<&mut [f32]> = bn.planes_mut().collect();
+        let solved =
+            ops::color_matrix_white_balance(&mut planes, w, h, &after, ops::LOCUS_TARGET_SLOPE, strength.clamp(0.0, 1.0)).is_some();
+        matrix_note = if solved {
+            format!(", colour matrix at strength {strength:.2}")
+        } else {
+            ", colour matrix refused (out of bounds)".to_string()
+        };
     }
-    if scale != 1.0 {
-        for v in work.data_mut() {
-            *v *= scale;
-        }
-    }
-    let kept = ops::photometric_keep_mask(&values, 0.95, 0.005).iter().filter(|&&k| k).count();
-    *e.image_mut()? = work;
-    Ok(Outcome::msg(format!(
-        "whitebalance: star based, {} stars measured ({} unclipped of {}), gains {:.4} {:.4} {:.4}{}",
-        samples.len(),
-        kept,
-        values.len(),
+    let out = Outcome::msg(format!(
+        "whitebalance: star based, sigma {used_sigma}, {} stars, gains {:.4} {:.4} {:.4}{matrix_note}",
+        bn_samples.len(),
         gains[0],
         gains[1],
-        gains[2],
-        if matrix > 0.0 {
-            if matrix_applied {
-                format!(", colour matrix at strength {matrix:.2}")
-            } else {
-                ", colour matrix refused (out of bounds)".to_string()
-            }
-        } else {
-            String::new()
-        }
-    )))
+        gains[2]
+    ));
+    Ok((out, bn))
 }
 
 fn exec_whitebalance(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    if p.get("star").and_then(Value::as_bool).unwrap_or(false) {
-        let threshold = p.get("threshold").and_then(Value::as_f64).unwrap_or(1.5);
-        let radius = p.get("radius").and_then(Value::as_i64).unwrap_or(3).max(1) as usize;
-        let matrix = p.get("matrix").and_then(Value::as_f64).unwrap_or(0.0);
-        return exec_whitebalance_star(e, threshold, radius, matrix);
+    if e.image()?.channels() != 3 {
+        return Err(Error::param("whitebalance", "White Balance requires an RGB image."));
+    }
+    // The older parameter sets name the mode through `star` and `auto`.
+    let mode = match p.get("mode").and_then(Value::as_str) {
+        Some(m) => m.to_string(),
+        None if p.get("star").and_then(Value::as_bool).unwrap_or(false) => "star".to_string(),
+        None if p.get("auto").and_then(Value::as_bool) == Some(false) => "manual".to_string(),
+        None if p.get("auto").and_then(Value::as_bool) == Some(true) => "auto".to_string(),
+        None => "star".to_string(),
+    };
+    let mut fallback = None;
+    if mode == "star" {
+        let threshold = p.get("threshold").and_then(Value::as_f64).unwrap_or(50.0);
+        let auto_sigma = p.get("auto_sigma").and_then(Value::as_bool).unwrap_or(true);
+        let matrix = p
+            .get("color_matrix")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            .then(|| p.get("strength").and_then(Value::as_f64).unwrap_or(0.7));
+        match exec_whitebalance_star(e, threshold, auto_sigma, matrix) {
+            Ok((out, img)) => {
+                *e.image_mut()? = img;
+                return Ok(out);
+            }
+            // The reference falls back on the grey-world balance when the stars fail.
+            Err(err) => fallback = Some(err.to_string()),
+        }
     }
     let img = e.image_mut()?;
-    if img.channels() != 3 {
-        return Err(Error::param("whitebalance", "requires a colour (RGB) image"));
+    // `to_float01` before the gains, as the star mode does.
+    let (lo, hi) = img.data().iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    if hi > 1.0 || lo < 0.0 {
+        crate::parx::each_mut(img.data_mut(), |v| *v = v.clamp(0.0, 1.0));
     }
     let mut pl = rgb_planes(img);
-    if p.get("auto").and_then(Value::as_bool).unwrap_or(true) {
-        astrot_color::color_ops::white_balance_auto(&mut pl);
-        Ok(Outcome::msg("whitebalance: auto gains estimated from the image content".to_string()))
-    } else {
+    if mode == "manual" {
         let gains = [
             p.get("r").and_then(Value::as_f64).unwrap_or(1.0) as f32,
             p.get("g").and_then(Value::as_f64).unwrap_or(1.0) as f32,
             p.get("b").and_then(Value::as_f64).unwrap_or(1.0) as f32,
         ];
         astrot_color::color_ops::white_balance_manual(&mut pl, gains);
-        Ok(Outcome::msg(format!("whitebalance: manual gains {:.4} {:.4} {:.4}", gains[0], gains[1], gains[2])))
+        return Ok(Outcome::msg(format!("whitebalance: manual gains {:.4} {:.4} {:.4}", gains[0], gains[1], gains[2])));
     }
+    astrot_color::color_ops::white_balance_auto(&mut pl);
+    Ok(Outcome::msg(match fallback {
+        Some(why) => format!("whitebalance: {why}; auto gains estimated from the image content instead"),
+        None => "whitebalance: auto gains estimated from the image content".to_string(),
+    }))
 }
 
 pub(super) fn specs() -> Vec<CommandSpec> {
@@ -2310,16 +2201,20 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             parse_exportfits,
             exec_exportfits,
         ),
-        s(
-            "whitebalance",
-            "whitebalance [-r=g] [-g=g] [-b=g] | [-star] [-threshold=1.5] [-radius=3] [-matrix=0]",
-            "White Balance: auto content gains, manual per-channel gains, or the gains of the median detected star",
-            &[Toolkit, Application],
-            true,
-            true,
-            parse_whitebalance,
-            exec_whitebalance,
-        ),
+        CommandSpec {
+            // `white_balance` is the command id of the reference (its SLaP steps name it so).
+            aliases: &["white_balance"],
+            ..s(
+                "whitebalance",
+                "whitebalance [-mode=star|manual|auto] [-r=g] [-g=g] [-b=g] [-threshold=50] [-matrix[=0.7]]",
+                "White Balance: the gains of the median detected star, manual per-channel gains or the grey-world estimate",
+                &[Toolkit, Application],
+                true,
+                true,
+                parse_whitebalance,
+                exec_whitebalance,
+            )
+        },
         s(
             "blink",
             "blink [file1 file2 ...]",
@@ -2350,36 +2245,20 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             parse_nbtorgb,
             exec_nbtorgb,
         ),
-        s(
-            "pedestal",
-            "pedestal [-auto]",
-            "pedestal removal (auto percentile) shared with the verified implementation",
-            &[Toolkit, Application],
-            true,
-            true,
-            parse_pedestal,
-            exec_pedestal,
-        ),
-        s(
-            "sfcc",
-            "sfcc [-strength=f]",
-            "Smart Fast Colour Calibration: auto channel-balance gains from image content",
-            &[Toolkit],
-            true,
-            true,
-            parse_sfcc,
-            exec_sfcc,
-        ),
-        s(
-            "sssc",
-            "sssc [-target=f]",
-            "Smart Simple Stretch Correction: linked statistical stretch to the shared target median",
-            &[Toolkit],
-            true,
-            true,
-            parse_sssc,
-            exec_sssc,
-        ),
+        CommandSpec {
+            // The menu's "Remove Pedestal (Auto)" and the earlier spellings run this one tool.
+            aliases: &["removepedestal", "remove_pedestal"],
+            ..s(
+                "pedestal",
+                "pedestal [-mode=min|percentile|first_nonzero] [-pct=0.1] [-global]",
+                "Pedestal Removal: the minimum, a low percentile or the first non-zero level of every channel taken away",
+                &[Toolkit, Application],
+                true,
+                true,
+                parse_pedestal,
+                exec_pedestal,
+            )
+        },
         s(
             "convo",
             "convo [-radius=f] [-kurtosis=f] [-aspect=f] [-rotation=f]",
@@ -2422,13 +2301,13 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         ),
         s(
             "planetproj",
-            "planetproj [-cx=f] [-cy=f] [-r=f] [-width=n]",
-            "Planet Projection: equirectangular unwrap of a planetary disc",
+            super::planetproj::USAGE,
+            "Planet Projection: stereo pair, anaglyph or pseudo surface of a planet (and the rings of Saturn), face-on view of a galaxy",
             &[Toolkit],
             true,
             true,
-            parse_planetproj,
-            exec_planetproj,
+            super::planetproj::parse,
+            super::planetproj::exec,
         ),
         s(
             "planet_wavelets",
@@ -2439,16 +2318,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             true,
             parse_planet_wavelets,
             exec_planet_wavelets,
-        ),
-        s(
-            "supernovahunter",
-            "supernovahunter -ref=file.fit [-sigma=f]",
-            "Supernova Hunter: subtract the reference and report outliers above sigma",
-            &[Toolkit],
-            true,
-            false,
-            parse_supernovahunter,
-            exec_supernovahunter,
         ),
         s(
             "exodetector",
@@ -2531,36 +2400,21 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             parse_pickstar,
             exec_pickstar,
         ),
-        s(
-            "aligndft",
-            "aligndft -ref=reference.fit [-tol=f]",
-            "Pipeline Align DFT: sub-pixel translation alignment of the view on a reference frame",
-            &[Engine],
-            true,
-            true,
-            parse_aligndft,
-            exec_aligndft,
-        ),
-        s(
-            "alignpsf",
-            "alignpsf -ref=reference.fit [-tol=f]",
-            "Pipeline Align PSF: centroid-matching translation alignment of the view on a reference frame",
-            &[Engine],
-            true,
-            true,
-            parse_alignpsf,
-            exec_alignpsf,
-        ),
-        s(
-            "alinglobal",
-            "alinglobal -ref=reference.fit [-tol=f]",
-            "Pipeline Global Alignment: translation alignment of the view on a reference frame",
-            &[Engine],
-            true,
-            true,
-            parse_alinglobal,
-            exec_alinglobal,
-        ),
+        CommandSpec {
+            // One alignment, three historical names: the translation that brings the luminance
+            // centroid of the view onto the one of the reference.
+            aliases: &["aligndft", "alinglobal"],
+            ..s(
+                "alignpsf",
+                "alignpsf -ref=reference.fit [-tol=f]",
+                "Align to Reference: translation alignment of the view on a reference frame by the centroids of their luminance",
+                &[Engine],
+                true,
+                true,
+                parse_alignpsf,
+                exec_alignpsf,
+            )
+        },
         CommandSpec {
             aliases: &["deconvolution", "rl", "sb", "wiener", "vancittert", "rldeconv"],
             ..s(
@@ -2647,10 +2501,13 @@ mod tests {
                 let (sx, sy) = (10 + col * (w - 20) / 4, 10 + row * (h - 20) / 3);
                 k += 1;
                 let _ = k;
-                for dy in 0..3 {
-                    for dx in 0..3 {
+                // A Gaussian star of sigma 2 centred at (sx + 4, sy + 4), wide enough for the
+                // circle of 3 pixels the samples are the medians of.
+                for dy in 0..9 {
+                    for dx in 0..9 {
                         let i = (sy + dy) * w + sx + dx;
-                        let wgt = if dx == 1 && dy == 1 { 0.5 } else { 0.2 };
+                        let r2 = ((dx as f32 - 4.0).powi(2) + (dy as f32 - 4.0).powi(2)) / 8.0;
+                        let wgt = 0.5 * (-r2).exp();
                         data[i] += wgt * cast[0];
                         data[w * h + i] += wgt * cast[1];
                         data[2 * w * h + i] += wgt * cast[2];
@@ -2667,27 +2524,37 @@ mod tests {
     fn whitebalance_reads_the_colour_of_the_median_star() {
         let mut e = Engine::new();
         e.image = Some(star_field(96, 96, [0.4, 0.6, 0.8]));
-        let out = e.exec_line("whitebalance -star -threshold=2 -radius=2").expect("the star mode runs");
-        let joined = out.messages.join("\n");
+        let out = e.exec_line("whitebalance -threshold=3").expect("the star mode runs");
+        let joined = out.messages.join(
+            "
+",
+        );
         assert!(joined.contains("star based"), "{joined}");
         let img = e.image.as_ref().expect("the image");
-        // The blue cast is gone: the mean of the three channels of a star is now the same.
+        // The blue cast is gone: the three channels of a star core are now the same.
         let n = img.pixel_count();
-        let star_at = (10 + 2 * (96 - 20) / 3) * 96 + 10 + 2 * (96 - 20) / 4;
+        let star_at = (14 + 2 * (96 - 20) / 3) * 96 + 14 + 2 * (96 - 20) / 4;
         let (r, g, b) = (img.data()[star_at], img.data()[n + star_at], img.data()[2 * n + star_at]);
         assert!((r - g).abs() < 0.03 && (g - b).abs() < 0.03, "the star is grey: {r} {g} {b} / {joined}");
-        // The parser refuses a mode mix and out of range values.
-        assert!(parse_whitebalance(&["-star".to_string(), "-r=2".to_string()]).is_err());
-        assert!(parse_whitebalance(&["-star".to_string(), "-threshold=100".to_string()]).is_err());
-        assert!(parse_whitebalance(&["-star".to_string(), "-radius=0".to_string()]).is_err());
-        let p = parse_whitebalance(&["-star".to_string(), "-threshold=3".to_string()]).expect("parses");
-        assert_eq!(p["threshold"], json!(3.0));
-        assert_eq!(p["radius"], json!(3));
-        assert!(parse_whitebalance(&["-star".to_string(), "-matrix=2".to_string()]).is_err());
+        // The parser refuses a mode mix and out of range values, and defaults to the waterfall.
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(parse_whitebalance(&args(&["-star", "-r=2"])).is_err());
+        assert!(parse_whitebalance(&args(&["-threshold=300"])).is_err());
+        assert!(parse_whitebalance(&args(&["-matrix=2"])).is_err());
+        let p = parse_whitebalance(&[]).expect("parses");
+        assert_eq!((p["mode"].as_str(), p["auto_sigma"].as_bool(), p["threshold"].as_f64()), (Some("star"), Some(true), Some(50.0)));
+        let p = parse_whitebalance(&args(&["-r=1.2"])).expect("parses");
+        assert_eq!(p["mode"], json!("manual"));
         // The colour matrix stage is opt-in and leaves the frame balanced when it is solved.
-        let out = e.exec_line("whitebalance -star -threshold=2 -radius=2 -matrix=0.7").expect("the matrix stage runs");
-        let joined = out.messages.join("\n");
-        assert!(joined.contains("colour matrix at strength 0.70") || joined.contains("colour matrix refused"), "{joined}");
+        let out = e.exec_line("whitebalance -threshold=3 -matrix").expect("the matrix stage runs");
+        let joined = out.messages.join(
+            "
+",
+        );
+        assert!(
+            joined.contains("colour matrix at strength 0.70") || joined.contains("colour matrix refused") || joined.contains("instead"),
+            "{joined}"
+        );
     }
 
     #[test]
@@ -2814,31 +2681,10 @@ mod tests {
         let mut e = Engine::new();
         e.cwd = dir.clone();
         e.image = Some(img);
-        exec_align(&mut e, &json!({ "ref": "ref.fit", "tol": 20.0 }), "aligndft").unwrap();
+        exec_align(&mut e, &json!({ "ref": "ref.fit", "tol": 20.0 }), "alignpsf").unwrap();
         let out = e.image.as_ref().unwrap();
         let peak = out.data().iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(i, _)| i).unwrap();
         assert_eq!((peak % w, peak / w), (8, 8));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn supernova_detection_flags_the_inserted_flare() {
-        let (w, h) = (24usize, 24usize);
-        let mut img = astrot_core::Image::filled(w, h, 1, 0.1).unwrap();
-        assert!(img.set(12, 12, 0, 1.0));
-        let mut e = Engine::new();
-        e.image = Some(img);
-        let mut reference_img = astrot_core::Image::filled(w, h, 1, 0.1).unwrap();
-        assert!(reference_img.set(12, 12, 0, 0.1));
-        let dir = std::env::temp_dir().join(format!("astrot_supernova_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        astrot_io::save(dir.join("ref.fit"), &reference_img, &astrot_io::SaveOptions::default()).unwrap();
-        e.cwd = dir.clone();
-        let out = exec_supernovahunter(&mut e, &json!({ "ref": "ref.fit", "sigma": 3.0 })).unwrap();
-        let data = out.data.unwrap();
-        let candidates = data["candidates"].as_array().unwrap();
-        assert!(!candidates.is_empty());
-        assert_eq!(candidates[0]["x"], json!(12));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

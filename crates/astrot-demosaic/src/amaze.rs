@@ -649,7 +649,7 @@ pub fn amaze_demosaic(
                     while indx < rr * TS + cc1 {
                         let nb = |o: isize, k: isize| b.byte(NYQUIST_B + ((indx + o) >> 1) + k) as i8;
                         let mut vals = [0u8; 16];
-                        crate::parx::each_mut_enum(&mut (vals)[..], |k, val| {
+                        for (k, val) in vals.iter_mut().enumerate() {
                             let k = k as isize;
                             let t1 = nb(-V2, k).saturating_add(nb(-M1, k));
                             let t2 = nb(P1, k).saturating_add(nb(-2, k));
@@ -662,7 +662,7 @@ pub fn amaze_demosaic(
                                 v = 0;
                             }
                             *val = v as u8;
-                        });
+                        }
                         for (k, val) in vals.into_iter().enumerate() {
                             b.set_byte(NYQUIST2_B + (indx >> 1) + k as isize, val);
                         }

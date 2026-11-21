@@ -46,6 +46,7 @@ pub const ICONS: &[(&str, &[u8])] = &[
     ("zoom_in", include_bytes!("../../../assets/icons/zoom_in.png")),
     ("zoom_out", include_bytes!("../../../assets/icons/zoom_out.png")),
     ("fit_screen", include_bytes!("../../../assets/icons/fit_screen.png")),
+    ("zoom_100", include_bytes!("../../../assets/icons/zoom_100.png")),
     ("rotate_left", include_bytes!("../../../assets/icons/rotate_left.png")),
     ("rotate_right", include_bytes!("../../../assets/icons/rotate_right.png")),
     ("flip_horiz", include_bytes!("../../../assets/icons/flip_horiz.png")),

@@ -77,14 +77,16 @@ pub fn bayerborder_demosaic(width: usize, height: usize, lborders: usize, raw: &
             }
         }
     };
-    for i in 0..h {
-        for j in 0..bord {
-            cell(i, j, true, out);
+    crate::parx::simd(|| {
+        for i in 0..h {
+            for j in 0..bord {
+                cell(i, j, true, out);
+            }
+            for j in w - bord..w {
+                cell(i, j, false, out);
+            }
         }
-        for j in w - bord..w {
-            cell(i, j, false, out);
-        }
-    }
+    });
     for i in 0..bord {
         for j in bord..w - bord {
             cell(i, j, true, out);

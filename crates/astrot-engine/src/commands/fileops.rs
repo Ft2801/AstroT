@@ -940,12 +940,13 @@ mod tests {
     #[test]
     fn the_apply_renames_and_keeps_the_pixels() {
         let dir = temp_dir("apply");
+        // The engine saves the exposure under its primary name, EXPTIME (EXPOSURE is an alias).
         write_fits(&dir.join("a0.fit"), &[("FILTER", CardValue::Str("Ha".into())), ("EXPOSURE", CardValue::Real(60.0))], 0.25);
         write_fits(&dir.join("a1.fit"), &[("FILTER", CardValue::Str("OIII".into())), ("EXPOSURE", CardValue::Real(120.0))], 0.5);
         let before = std::fs::read(dir.join("a1.fit")).expect("bytes");
         let mut e = Engine::new();
         e.cwd = dir.clone();
-        let v = parse_batch_rename(&args(&["-pattern={FILTER}_{EXPOSURE:.0f}s", "-start=1", "-lower", "-apply"])).expect("parse");
+        let v = parse_batch_rename(&args(&["-pattern={FILTER}_{EXPTIME:.0f}s", "-start=1", "-lower", "-apply"])).expect("parse");
         let out = e.exec_json("batch_rename", &v).expect("rename");
         assert_eq!(out.data.as_ref().and_then(|d| d["renamed"].as_u64()), Some(2));
         assert!(dir.join("ha_60s.fit").is_file());
@@ -1005,7 +1006,9 @@ mod tests {
         write_fits(&path, &source, 0.0);
         let ok = parse_copy_astrometry(&args(&[&format!("-from={}", path.display())])).expect("parse");
         let out = e.exec_json("copy_astrometry", &ok).expect("copy");
-        assert_eq!(out.data.as_ref().and_then(|d| d["cards"].as_u64()), Some(7));
+        // The source file holds every SIP term of order 2 (the engine writes them all, zeros
+        // included): CTYPE1/2, CRPIX1, CRVAL1/2, A_ORDER and six A terms.
+        assert_eq!(out.data.as_ref().and_then(|d| d["cards"].as_u64()), Some(12));
         let cards = &e.image.as_ref().expect("image").meta.cards;
         assert!(cards.iter().any(|c| c.key == "A_0_2"));
         assert!(cards.iter().any(|c| c.key == "OBJECT"), "the target header keeps its own cards");

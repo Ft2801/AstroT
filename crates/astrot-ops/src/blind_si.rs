@@ -209,23 +209,28 @@ pub fn project_gradients(gx: &Img, gy: &Img, angles: &[ProjectionAngle]) -> Img 
         let factor = if horizontal { direction.angle.tan() } else { 1.0 / direction.angle.tan() };
         if horizontal {
             let start = ((max_size as f64 - w as f64 - factor * h as f64) / 2.0) as i32;
-            for y in 0..h {
-                let offset = start + (factor * y as f64).round() as i32;
-                for x in 0..w {
-                    let index = (x as i32 + offset) as usize;
-                    accumulation[index] += (f64::from(gx.at(x, y, 0)) * cos + f64::from(gy.at(x, y, 0)) * sin) as f32;
-                    count[index] += 1;
+            crate::parx::simd(|| {
+                for y in 0..h {
+                    let offset = start + (factor * y as f64).round() as i32;
+                    for x in 0..w {
+                        let index = (x as i32 + offset) as usize;
+                        accumulation[index] += (f64::from(gx.at(x, y, 0)) * cos + f64::from(gy.at(x, y, 0)) * sin) as f32;
+                        count[index] += 1;
+                    }
                 }
-            }
+            });
         } else {
             let start = ((max_size as f64 - h as f64 - factor * w as f64) / 2.0) as i32;
             for x in 0..w {
                 let offset = start + (factor * x as f64).round() as i32;
-                for y in 0..h {
-                    let index = (y as i32 + offset) as usize;
-                    accumulation[index] += (f64::from(transposed_x.at(y, x, 0)) * cos + f64::from(transposed_y.at(y, x, 0)) * sin) as f32;
-                    count[index] += 1;
-                }
+                crate::parx::simd(|| {
+                    for y in 0..h {
+                        let index = (y as i32 + offset) as usize;
+                        accumulation[index] +=
+                            (f64::from(transposed_x.at(y, x, 0)) * cos + f64::from(transposed_y.at(y, x, 0)) * sin) as f32;
+                        count[index] += 1;
+                    }
+                });
             }
         }
         for i in 0..max_size {
@@ -251,23 +256,27 @@ pub fn project_intensity(image: &Img, angles: &[ProjectionAngle]) -> Img {
         let factor = if horizontal { direction.angle.tan() } else { 1.0 / direction.angle.tan() };
         if horizontal {
             let start = ((max_size as f64 - w as f64 - factor * h as f64) / 2.0) as i32;
-            for y in 0..h {
-                let offset = start + (factor * y as f64).round() as i32;
-                for x in 0..w {
-                    let index = (x as i32 + offset) as usize;
-                    accumulation[index] += image.at(x, y, 0);
-                    count[index] += 1;
+            crate::parx::simd(|| {
+                for y in 0..h {
+                    let offset = start + (factor * y as f64).round() as i32;
+                    for x in 0..w {
+                        let index = (x as i32 + offset) as usize;
+                        accumulation[index] += image.at(x, y, 0);
+                        count[index] += 1;
+                    }
                 }
-            }
+            });
         } else {
             let start = ((max_size as f64 - h as f64 - factor * w as f64) / 2.0) as i32;
             for x in 0..w {
                 let offset = start + (factor * x as f64).round() as i32;
-                for y in 0..h {
-                    let index = (y as i32 + offset) as usize;
-                    accumulation[index] += transposed.at(y, x, 0);
-                    count[index] += 1;
-                }
+                crate::parx::simd(|| {
+                    for y in 0..h {
+                        let index = (y as i32 + offset) as usize;
+                        accumulation[index] += transposed.at(y, x, 0);
+                        count[index] += 1;
+                    }
+                });
             }
         }
         for i in 0..max_size {
@@ -480,22 +489,24 @@ pub fn circular_median_filter(image: &mut Img, size: usize) {
 pub fn adjust_autocorrelations(ac_projections: &Img, support: &[i32], median_filter: bool) -> Img {
     let (width, height) = (ac_projections.width, ac_projections.height);
     let mut corrected = Img::new(width, height, 1);
-    for y in 0..height {
-        let cut = (width as i32 / 2 - support.get(y).copied().unwrap_or(0)) as usize;
-        let cut = cut.min(width - 1);
-        let cut_value = ac_projections.at(cut, y, 0);
-        let mut sum = 0.0f32;
-        for x in 0..width {
-            let value = if x <= cut || x >= width - 1 - cut { 0.0 } else { (ac_projections.at(x, y, 0) - cut_value).max(0.0) };
-            corrected.set(x, y, 0, value);
-            sum += value;
-        }
-        if sum != 0.0 {
+    crate::parx::simd(|| {
+        for y in 0..height {
+            let cut = (width as i32 / 2 - support.get(y).copied().unwrap_or(0)) as usize;
+            let cut = cut.min(width - 1);
+            let cut_value = ac_projections.at(cut, y, 0);
+            let mut sum = 0.0f32;
             for x in 0..width {
-                corrected.set(x, y, 0, corrected.at(x, y, 0) / sum);
+                let value = if x <= cut || x >= width - 1 - cut { 0.0 } else { (ac_projections.at(x, y, 0) - cut_value).max(0.0) };
+                corrected.set(x, y, 0, value);
+                sum += value;
+            }
+            if sum != 0.0 {
+                for x in 0..width {
+                    corrected.set(x, y, 0, corrected.at(x, y, 0) / sum);
+                }
             }
         }
-    }
+    });
     if median_filter {
         let size = (2.0 * (height as f64).sqrt()).round().max(1.0) as usize;
         circular_median_filter(&mut corrected, size);
@@ -522,18 +533,20 @@ pub fn initial_support_estimation(ac_projections: &Img) -> Vec<i32> {
         *slot = best_index;
     });
     let mut current: Vec<f64> = vec![width as f64 / 2.0; height];
-    for j in 0..height {
-        if f64::from(support[j]) < current[j] {
-            current[j] = f64::from(support[j]);
-            for yy in 1..=(height / 2) {
-                let minimum_value = f64::from(support[j]) + yy as f64 * max_slope;
-                let previous = (j + height - yy) % height;
-                current[previous] = current[previous].min(minimum_value);
-                let next = (j + yy) % height;
-                current[next] = current[next].min(minimum_value);
+    crate::parx::simd(|| {
+        for j in 0..height {
+            if f64::from(support[j]) < current[j] {
+                current[j] = f64::from(support[j]);
+                for yy in 1..=(height / 2) {
+                    let minimum_value = f64::from(support[j]) + yy as f64 * max_slope;
+                    let previous = (j + height - yy) % height;
+                    current[previous] = current[previous].min(minimum_value);
+                    let next = (j + yy) % height;
+                    current[next] = current[next].min(minimum_value);
+                }
             }
         }
-    }
+    });
     crate::parx::each_mut_zip(&mut (support)[..], &(current)[..], |value, minimum| {
         *value = minimum.ceil() as i32;
     });
@@ -683,13 +696,15 @@ pub fn center_kernel_wrapping(kernel: &mut Img) {
     dy = dy.round();
     let copy = kernel.clone();
     let (w, h) = (kernel.width, kernel.height);
-    for y in 0..h {
-        for x in 0..w {
-            let nx = (x as i32 + dx as i32 + (w as i32 / 2 + 1)).rem_euclid(w as i32) as usize;
-            let ny = (y as i32 + dy as i32 + (h as i32 / 2 + 1)).rem_euclid(h as i32) as usize;
-            kernel.set(x, y, 0, copy.at(nx, ny, 0));
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                let nx = (x as i32 + dx as i32 + (w as i32 / 2 + 1)).rem_euclid(w as i32) as usize;
+                let ny = (y as i32 + dy as i32 + (h as i32 / 2 + 1)).rem_euclid(h as i32) as usize;
+                kernel.set(x, y, 0, copy.at(nx, ny, 0));
+            }
         }
-    }
+    });
 }
 
 /// `utils::add_padding`: the plane is grown by the half size of the kernel, the borders being

@@ -149,23 +149,25 @@ fn dst_transform(src: &[f32], w: usize, h: usize, invert: bool) -> Vec<f32> {
     let n = 2 * w + 2;
     let mut rows = vec![0.0f32; h * n];
     let mut buf = vec![Complex::default(); n];
-    for j in 0..h {
-        crate::parx::each_mut(&mut (buf)[..], |slot| {
-            *slot = Complex::default();
-        });
-        for i in 0..w {
-            buf[1 + i].re = f64::from(src[j * w + i]);
-            buf[w + 2 + i].re = -f64::from(src[j * w + (w - 1 - i)]);
+    crate::parx::simd(|| {
+        for j in 0..h {
+            crate::parx::each_mut(&mut (buf)[..], |slot| {
+                *slot = Complex::default();
+            });
+            for i in 0..w {
+                buf[1 + i].re = f64::from(src[j * w + i]);
+                buf[w + 2 + i].re = -f64::from(src[j * w + (w - 1 - i)]);
+            }
+            if invert {
+                ifft(&mut buf)
+            } else {
+                fft(&mut buf)
+            }
+            for (i, slot) in rows[j * n..(j + 1) * n].iter_mut().enumerate() {
+                *slot = buf[i].im as f32;
+            }
         }
-        if invert {
-            ifft(&mut buf)
-        } else {
-            fft(&mut buf)
-        }
-        for (i, slot) in rows[j * n..(j + 1) * n].iter_mut().enumerate() {
-            *slot = buf[i].im as f32;
-        }
-    }
+    });
     let n2 = 2 * h + 2;
     let mut cols = vec![0.0f32; w * n2];
     let mut buf2 = vec![Complex::default(); n2];
@@ -173,11 +175,13 @@ fn dst_transform(src: &[f32], w: usize, h: usize, invert: bool) -> Vec<f32> {
         crate::parx::each_mut(&mut (buf2)[..], |slot| {
             *slot = Complex::default();
         });
-        for i in 0..h {
-            let v = f64::from(rows[i * n + (j + 1)]);
-            buf2[i + 1].re = v;
-            buf2[(2 * h + 1) - i].re = -v;
-        }
+        crate::parx::simd(|| {
+            for i in 0..h {
+                let v = f64::from(rows[i * n + (j + 1)]);
+                buf2[i + 1].re = v;
+                buf2[(2 * h + 1) - i].re = -v;
+            }
+        });
         if invert {
             ifft(&mut buf2)
         } else {

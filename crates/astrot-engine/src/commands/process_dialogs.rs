@@ -203,16 +203,33 @@ fn exec_align_views(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let sigma = p.get("sigma").and_then(Value::as_f64).unwrap_or(4.0) / 5.0;
     // A shift alone when nothing may turn or grow; a similarity otherwise.
     let ttype = if get_b(p, "rotation", true) || get_b(p, "scale", false) { Transformation::Similarity } else { Transformation::Shift };
-    let (width, height, channels) = {
-        let img = e.image()?;
-        (img.width(), img.height(), img.channels())
-    };
+    let image = e.image()?.clone();
+    let (aligned, hh, mut messages) = align_to_reference(e, &reference, &image, ttype, sigma, "align_views")?;
+    *e.image_mut()? = aligned;
+    let (dx, dy) = (hh[2], hh[5]);
+    let rotation = hh[3].atan2(hh[0]).to_degrees();
+    messages.push(format!("Align Channels: aligned (shift={dx:.1},{dy:.1}  rot={rotation:.2} deg)"));
+    Ok(Outcome { messages, ..Outcome::default() })
+}
+
+/// The star alignment of an image on a reference: the stars of both (threshold `sigma` of the
+/// star finder), the match of the two lists, the image warped (bilinear) onto the reference.
+/// Returns the warped image, the matrix applied and the messages of the star finder.
+pub(crate) fn align_to_reference(
+    e: &Engine,
+    reference: &Image,
+    image: &Image,
+    ttype: Transformation,
+    sigma: f64,
+    who: &str,
+) -> Result<(Image, [f64; 9], Vec<String>)> {
+    let (width, height, channels) = (image.width(), image.height(), image.channels());
     let layer = |img: &Image| usize::from(img.channels() > 1);
-    let ref_stars = super::stars::detect_frame_sigma(e, &reference, layer(&reference), MAX_STARS_ALIGN, None, Some(sigma))?.stars;
-    let found = super::stars::detect_frame_sigma(e, e.image()?, layer(e.image()?), MAX_STARS_ALIGN, None, Some(sigma))?;
+    let ref_stars = super::stars::detect_frame_sigma(e, reference, layer(reference), MAX_STARS_ALIGN, None, Some(sigma))?.stars;
+    let found = super::stars::detect_frame_sigma(e, image, layer(image), MAX_STARS_ALIGN, None, Some(sigma))?;
     if ref_stars.len() < ttype.min_stars() || found.stars.len() < ttype.min_stars() {
         return Err(Error::param(
-            "align_views",
+            who,
             format!("not enough stars to register ({} in the reference, {} in the image)", ref_stars.len(), found.stars.len()),
         ));
     }
@@ -222,19 +239,14 @@ fn exec_align_views(e: &mut Engine, p: &Value) -> Result<Outcome> {
             messages.extend(warning);
             h.h
         }
-        MatchOutcome::Failed(m) => return Err(Error::param("align_views", m)),
+        MatchOutcome::Failed(m) => return Err(Error::param(who, m)),
     };
     let eye = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
     let hh = astrot_cv::linalg::solve3x3(&eye, &h);
-    let planes: Vec<Vec<f32>> = e.image()?.planes().map(<[f32]>::to_vec).collect();
+    let planes: Vec<Vec<f32>> = image.planes().map(<[f32]>::to_vec).collect();
     let warped =
         astrot_register::global::transform_planes(&planes, width, height, width, height, &hh, 1.0, astrot_cv::Interpolation::Linear, false);
-    let img = e.image_mut()?;
-    *img = img.with_data(width, height, channels, warped.concat())?;
-    let (dx, dy) = (hh[2], hh[5]);
-    let rotation = hh[3].atan2(hh[0]).to_degrees();
-    messages.push(format!("Align Channels: aligned (shift={dx:.1},{dy:.1}  rot={rotation:.2} deg)"));
-    Ok(Outcome { messages, ..Outcome::default() })
+    Ok((image.with_data(width, height, channels, warped.concat())?, hh, messages))
 }
 
 // ---- blink_comparator ---------------------------------------------------------------------
@@ -311,7 +323,7 @@ fn get_b(p: &Value, key: &str, default: bool) -> bool {
     p.get(key).and_then(Value::as_bool).unwrap_or(default)
 }
 
-fn load_aux(e: &Engine, f: &str) -> Result<Image> {
+pub(crate) fn load_aux(e: &Engine, f: &str) -> Result<Image> {
     let mut path = e.resolve(f);
     if !path.is_file() {
         path = e.resolve(&format!("{f}.{}", e.fits_ext));
@@ -327,7 +339,7 @@ fn same_size(a: &Image, b: &Image, what: &str) -> Result<()> {
 }
 
 /// Interleave planes as TStar stores them.
-fn interleave(img: &Image) -> Vec<f32> {
+pub(crate) fn interleave(img: &Image) -> Vec<f32> {
     img.to_interleaved()
 }
 
@@ -907,13 +919,12 @@ fn parse_morphology(args: &[String]) -> Result<Value> {
 }
 
 /// Undo [`interleave`]: the interleaved buffer back into the planes of the image.
-fn deinterleave(data: &[f32], np: usize, channels: usize) -> Vec<f32> {
-    use rayon::prelude::*;
+pub(crate) fn deinterleave(data: &[f32], np: usize, channels: usize) -> Vec<f32> {
     let mut out = vec![0.0_f32; data.len()];
     if np == 0 || channels == 0 {
         return out;
     }
-    out.par_chunks_mut(np).enumerate().for_each(|(c, plane)| {
+    crate::parx::chunks_mut_enum(&mut out[..], np, |c, plane| {
         crate::parx::each_mut_enum(&mut (plane)[..], |i, v| {
             *v = data[i * channels + c];
         });
@@ -1157,12 +1168,14 @@ fn exec_selective_color(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mask: Vec<f32> = data
         .par_chunks(3)
         .map(|px| {
-            let hsv = astrot_cv::hsv::bgr_to_hsv_8u(
-                (px[0].clamp(0.0, 1.0) * 255.0) as u8,
-                (px[1].clamp(0.0, 1.0) * 255.0) as u8,
-                (px[2].clamp(0.0, 1.0) * 255.0) as u8,
-            );
-            selective_weight(hsv[0], hsv[1], hsv[2], start, l, smoothness, min_chroma, invert)
+            crate::parx::simd(|| {
+                let hsv = astrot_cv::hsv::bgr_to_hsv_8u(
+                    (px[0].clamp(0.0, 1.0) * 255.0) as u8,
+                    (px[1].clamp(0.0, 1.0) * 255.0) as u8,
+                    (px[2].clamp(0.0, 1.0) * 255.0) as u8,
+                );
+                selective_weight(hsv[0], hsv[1], hsv[2], start, l, smoothness, min_chroma, invert)
+            })
         })
         .collect();
     // "Show Mask" of `SelectiveColorDialog::updatePreview`: the hue mask itself, in grey.
@@ -1175,37 +1188,39 @@ fn exec_selective_color(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let (cyan, mag, yel, red, gre, blu, lum) = (adj[0], adj[1], adj[2], adj[3], adj[4], adj[5], adj[6]);
     let (sat, con) = (adj[7], adj[8]);
     data.par_chunks_mut(3).zip(mask.par_iter()).for_each(|(px, m)| {
-        let m = (m * intensity).clamp(0.0, 1.0);
-        if m < 0.001 {
-            return;
-        }
-        let mut rgb = [px[0], px[1], px[2]];
-        // Each step clamps, in the order of `applyAdjustments`: CMY, RGB, then luminance.
-        rgb[0] = (rgb[0] - cyan * m).clamp(0.0, 1.0);
-        rgb[1] = (rgb[1] - mag * m).clamp(0.0, 1.0);
-        rgb[2] = (rgb[2] - yel * m).clamp(0.0, 1.0);
-        rgb[0] = (rgb[0] + red * m).clamp(0.0, 1.0);
-        rgb[1] = (rgb[1] + gre * m).clamp(0.0, 1.0);
-        rgb[2] = (rgb[2] + blu * m).clamp(0.0, 1.0);
-        if lum.abs() > 0.001 {
-            for v in &mut rgb {
-                *v = (*v + lum * m).clamp(0.0, 1.0);
+        crate::parx::simd(|| {
+            let m = (m * intensity).clamp(0.0, 1.0);
+            if m < 0.001 {
+                return;
             }
-        }
-        if con.abs() > 0.001 {
-            let f = 1.0 + con * m;
-            crate::parx::each_mut(&mut (rgb)[..], |v| {
-                *v = ((*v - 0.5) * f + 0.5).clamp(0.0, 1.0);
-            });
-        }
-        if sat.abs() > 0.001 {
-            let gray = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
-            let f = 1.0 + sat * m;
-            crate::parx::each_mut(&mut (rgb)[..], |v| {
-                *v = (gray + (*v - gray) * f).clamp(0.0, 1.0);
-            });
-        }
-        px.copy_from_slice(&rgb);
+            let mut rgb = [px[0], px[1], px[2]];
+            // Each step clamps, in the order of `applyAdjustments`: CMY, RGB, then luminance.
+            rgb[0] = (rgb[0] - cyan * m).clamp(0.0, 1.0);
+            rgb[1] = (rgb[1] - mag * m).clamp(0.0, 1.0);
+            rgb[2] = (rgb[2] - yel * m).clamp(0.0, 1.0);
+            rgb[0] = (rgb[0] + red * m).clamp(0.0, 1.0);
+            rgb[1] = (rgb[1] + gre * m).clamp(0.0, 1.0);
+            rgb[2] = (rgb[2] + blu * m).clamp(0.0, 1.0);
+            if lum.abs() > 0.001 {
+                crate::parx::each_mut(&mut rgb[..], |v| {
+                    *v = (*v + lum * m).clamp(0.0, 1.0);
+                });
+            }
+            if con.abs() > 0.001 {
+                let f = 1.0 + con * m;
+                crate::parx::each_mut(&mut rgb[..], |v| {
+                    *v = ((*v - 0.5) * f + 0.5).clamp(0.0, 1.0);
+                });
+            }
+            if sat.abs() > 0.001 {
+                let gray = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+                let f = 1.0 + sat * m;
+                crate::parx::each_mut(&mut rgb[..], |v| {
+                    *v = (gray + (*v - gray) * f).clamp(0.0, 1.0);
+                });
+            }
+            px.copy_from_slice(&rgb);
+        })
     });
     let res = img.with_data(w, h, img.channels(), deinterleave(&data, w * h, img.channels()))?;
     *img = res;
@@ -1713,9 +1728,9 @@ fn rasterize_shapes(shapes: &Value, w: usize, h: usize) -> Vec<f32> {
 pub fn shapes_mask(shapes: &Value, w: usize, h: usize, blur: f64, invert: bool) -> Vec<f32> {
     let mut mask = rasterize_shapes(shapes, w, h);
     if invert {
-        for v in &mut mask {
+        crate::parx::each_mut(&mut mask[..], |v| {
             *v = 1.0 - *v;
-        }
+        });
     }
     if blur > 0.0 {
         let mut blurred = vec![0.0_f32; mask.len()];
@@ -1991,9 +2006,9 @@ pub fn generate_tstar_mask(img: &Image, shapes: &Value, params: &Value, tw: usiz
                 final_mask = blurred;
             }
             if invrange {
-                for v in &mut final_mask {
+                crate::parx::each_mut(&mut final_mask[..], |v| {
                     *v = 1.0 - *v;
-                }
+                });
             }
         }
         "lightness" | "chrominance" => {
@@ -2281,9 +2296,9 @@ fn exec_mask_shapes(e: &mut Engine, p: &Value) -> Result<Outcome> {
             let id = mask_type_id(t)?;
             let mut m = generate_tstar_mask(img, shapes, p, w, h, blur)?;
             if flag_of(p, "invert") {
-                for v in &mut m {
+                crate::parx::each_mut(&mut m[..], |v| {
                     *v = 1.0 - *v;
-                }
+                });
             }
             let label = match id {
                 "range" => "Range Selection",
@@ -3097,7 +3112,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             exec_star_stretch,
         ),
         CommandSpec {
-            aliases: &["image_blend"],
+            aliases: &["image_blend", "image_combine"],
             origins: &[Application, Engine],
             ..s(
                 "blend",
@@ -3140,14 +3155,18 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             parse_align_views,
             exec_align_views,
         ),
-        s(
-            "star_recomposition",
-            "star_recomposition star_layer [-stretch=0] [-b=0.5] [-sp=0] [-mode=ghs]",
-            "AstroT Star Recomposition: a stretched star layer blended back with screen",
-            true,
-            parse_star_recomposition,
-            exec_star_recomposition,
-        ),
+        CommandSpec {
+            // The add stars tool of the reference suite is this one.
+            aliases: &["add_stars"],
+            ..s(
+                "star_recomposition",
+                "star_recomposition star_layer [-stretch=0] [-b=0.5] [-sp=0] [-mode=ghs]",
+                "AstroT Star Recomposition: a stretched star layer blended back with screen",
+                true,
+                parse_star_recomposition,
+                exec_star_recomposition,
+            )
+        },
         s(
             "wavescale_hdr",
             "wavescale_hdr [-scales=5] [-compression=1.5] [-mask_gamma=5] [-dim_gamma=1] [-opacity=1] | -layers=5 -amount=1",

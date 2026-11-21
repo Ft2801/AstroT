@@ -55,8 +55,8 @@ pub fn elide(p: &egui::Painter, text: &str, font: FontId, width: f32) -> String 
     chars[..lo].iter().collect::<String>() + "\u{2026}"
 }
 
-/// Vector stand-ins for the two TStar toolbar PNGs not present in the source upload
-/// (`images/open.png`, `images/save.png`) and for "1:1".
+/// Vector stand-ins drawn when an icon has no PNG (the toolbar shows Open and Save as text
+/// buttons and 1:1 from `zoom_100.png`; these stay for any other caller).
 pub fn fallback_icon(p: &egui::Painter, name: &str, r: Rect, tint: Color32) {
     let s = Stroke::new(1.6, tint);
     match name {

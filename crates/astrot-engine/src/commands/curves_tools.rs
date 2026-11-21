@@ -28,7 +28,6 @@ use astrot_color::color_math::{self, SaturationParams};
 use astrot_core::{Error, Image, Result};
 use serde_json::{Value, json};
 
-use super::no_args;
 use crate::registry::{CommandSpec, Origin};
 use crate::{Engine, Outcome, words};
 
@@ -546,13 +545,6 @@ fn exec_recombine(e: &mut Engine, p: &Value) -> Result<Outcome> {
     )))
 }
 
-// ---- remove_pedestal -------------------------------------------------------------------
-
-fn exec_pedestal(e: &mut Engine, _: &Value) -> Result<Outcome> {
-    channelops::remove_pedestal(&mut planes(e.image_mut()?));
-    Ok(Outcome::msg("Removed pedestal (per-channel minimum)"))
-}
-
 pub(super) fn specs() -> Vec<CommandSpec> {
     use Origin::*;
     let s = |name, aliases, usage, summary, parse, exec| CommandSpec {
@@ -615,14 +607,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Recombine Luminance: replaces lightness, value or L* by a luminance image, with an optional saturation boost, chrominance noise reduction and a resampled source",
             parse_recombine,
             exec_recombine,
-        ),
-        s(
-            "remove_pedestal",
-            &[],
-            "remove_pedestal",
-            "AstroT Remove Pedestal (Auto): subtracts each channel's minimum",
-            no_args,
-            exec_pedestal,
         ),
     ]
 }

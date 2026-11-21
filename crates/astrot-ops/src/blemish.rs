@@ -104,19 +104,21 @@ fn row_median32(sorted: &[f32], n_below: usize, fallback: f32) -> f32 {
 fn reduce_rows(plane: &mut [f32], w: usize, h: usize, opt: &BandingOptions, gmed: f32, threshold: Option<f32>) {
     let amount = opt.amount as f32;
     let mut row = vec![0.0f32; w];
-    for y in 0..h {
-        let base = y * w;
-        row.copy_from_slice(&plane[base..base + w]);
-        sort_row(&mut row);
-        let med = match threshold {
-            Some(t) => row_median32(&row, plane[base..base + w].iter().filter(|v| **v <= t).count(), gmed),
-            None => row_median32(&row, w, gmed),
-        };
-        let fix = (gmed - med) * amount;
-        for v in &mut plane[base..base + w] {
-            *v = (*v + fix).clamp(0.0, 1.0);
+    crate::parx::simd(|| {
+        for y in 0..h {
+            let base = y * w;
+            row.copy_from_slice(&plane[base..base + w]);
+            sort_row(&mut row);
+            let med = match threshold {
+                Some(t) => row_median32(&row, plane[base..base + w].iter().filter(|v| **v <= t).count(), gmed),
+                None => row_median32(&row, w, gmed),
+            };
+            let fix = (gmed - med) * amount;
+            crate::parx::each_mut(&mut plane[base..base + w], |v| {
+                *v = (*v + fix).clamp(0.0, 1.0);
+            });
         }
-    }
+    });
 }
 
 /// The banding reducer of the Blemish Blaster on one plane of a frame in `0..=1`.
@@ -535,12 +537,12 @@ pub fn remove_spot(data: &mut [f32], w: usize, h: usize, channels: usize, sel: &
     }
     let (x, y, radius) = (p.x, p.y, p.radius);
     let mut centers = [(0i64, 0i64); 6];
-    crate::parx::each_mut_enum(&mut (centers)[..], |k, slot| {
+    for (k, slot) in centers.iter_mut().enumerate() {
         let angle = (k as f64 * 60.0).to_radians();
         let dxo = (angle.cos() * (radius as f64 * 1.5)) as i64;
         let dyo = (angle.sin() * (radius as f64 * 1.5)) as i64;
         *slot = (x + dxo, y + dyo);
-    });
+    }
     let target = disc_median(data, w, h, channels, sel, x, y, radius);
     let mut order: Vec<(f64, usize)> = centers
         .iter()

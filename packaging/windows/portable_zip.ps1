@@ -47,9 +47,13 @@ $stage = "dist\.work\$name"
 if (Test-Path "dist\.work") { Remove-Item -Recurse -Force "dist\.work" }
 New-Item -ItemType Directory -Force -Path "$stage\bin", "$stage\share\astrot\scripts" | Out-Null
 Copy-Item "$bin\astrot.exe", "$bin\astrot-cli.exe" "$stage\bin\"
-foreach ($doc in @("README.md", "CHANGELOG.md", "LICENSE", "ATTRIBUTION.md", "NOTICE", "LICENSE-THIRD-PARTY.md", "data.lock")) {
+foreach ($doc in @("README.md", "CHANGELOG.md", "BUILDING.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md", "LICENSE", "ATTRIBUTION.md", "NOTICE", "LICENSE-THIRD-PARTY.md", "data.lock")) {
     Copy-Item $doc "$stage\"
 }
+# Preserve the relative documentation links in README.md for users of the portable archive.
+Copy-Item -Recurse "docs" "$stage\docs"
+New-Item -ItemType Directory -Force -Path "$stage\packaging" | Out-Null
+Copy-Item "packaging\README.md" "$stage\packaging\"
 Copy-Item -Recurse "data" "$stage\share\astrot\data"
 foreach ($bridge in @("cosmic_bridge", "graxpert_bridge", "rar_worker", "starnet_converter")) {
     Copy-Item "scripts\$bridge.py" "$stage\share\astrot\scripts\"

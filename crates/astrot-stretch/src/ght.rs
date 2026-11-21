@@ -558,8 +558,10 @@ pub fn apply_plane_unchecked(plane: &mut [f32], p: &GhtParams) {
     let c = setup(p.b, p.d, p.lp, p.sp, p.hp, p.stretch);
     use rayon::prelude::*;
     plane.par_iter_mut().for_each(|v| {
-        let x = v.clamp(0.0, 1.0);
-        *v = if x == 0.0 { 0.0 } else { transform(x, &c, p) };
+        crate::parx::simd(|| {
+            let x = v.clamp(0.0, 1.0);
+            *v = if x == 0.0 { 0.0 } else { transform(x, &c, p) };
+        })
     });
 }
 
@@ -612,8 +614,10 @@ fn apply_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
                 use rayon::prelude::*;
                 // `apply_linked_ght_to_fbuf_indep`: a zero stays zero, GHTp is not asked.
                 plane.par_iter_mut().for_each(|v| {
-                    let x = v.clamp(0.0, 1.0);
-                    *v = if active { if x == 0.0 { 0.0 } else { eval(x, &c, &p) } } else { x };
+                    crate::parx::simd(|| {
+                        let x = v.clamp(0.0, 1.0);
+                        *v = if active { if x == 0.0 { 0.0 } else { eval(x, &c, &p) } } else { x };
+                    })
                 });
             }
         }
@@ -640,14 +644,16 @@ fn apply_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
                 // Every pixel is its own: the blocks run on every core with the same body.
                 use rayon::prelude::*;
                 r.par_chunks_mut(1 << 14).zip(g.par_chunks_mut(1 << 14)).zip(b.par_chunks_mut(1 << 14)).for_each(|((r, g), b)| {
-                    for i in 0..r.len() {
-                        let f = [r[i].clamp(0.0, 1.0), g[i].clamp(0.0, 1.0), b[i].clamp(0.0, 1.0)];
-                        let s = stretch_factor(f);
-                        let o = [(f[0] * s).clamp(0.0, 1.0), (f[1] * s).clamp(0.0, 1.0), (f[2] * s).clamp(0.0, 1.0)];
-                        r[i] = if mask[0] { o[0] } else { f[0] };
-                        g[i] = if mask[1] { o[1] } else { f[1] };
-                        b[i] = if mask[2] { o[2] } else { f[2] };
-                    }
+                    crate::parx::simd(|| {
+                        for i in 0..r.len() {
+                            let f = [r[i].clamp(0.0, 1.0), g[i].clamp(0.0, 1.0), b[i].clamp(0.0, 1.0)];
+                            let s = stretch_factor(f);
+                            let o = [(f[0] * s).clamp(0.0, 1.0), (f[1] * s).clamp(0.0, 1.0), (f[2] * s).clamp(0.0, 1.0)];
+                            r[i] = if mask[0] { o[0] } else { f[0] };
+                            g[i] = if mask[1] { o[1] } else { f[1] };
+                            b[i] = if mask[2] { o[2] } else { f[2] };
+                        }
+                    })
                 });
             }
         }
@@ -656,20 +662,22 @@ fn apply_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
                 // Every pixel is its own: the blocks run on every core with the same body.
                 use rayon::prelude::*;
                 r.par_chunks_mut(1 << 14).zip(g.par_chunks_mut(1 << 14)).zip(b.par_chunks_mut(1 << 14)).for_each(|((r, g), b)| {
-                    for i in 0..r.len() {
-                        let f = [r[i].clamp(0.0, 1.0), g[i].clamp(0.0, 1.0), b[i].clamp(0.0, 1.0)];
-                        let s = stretch_factor(f);
-                        let sf = [f[0] * s, f[1] * s, f[2] * s];
-                        let tf = [
-                            if mask[0] { eval(f[0], &c, &p) } else { 0.0 },
-                            if mask[1] { eval(f[1], &c, &p) } else { 0.0 },
-                            if mask[2] { eval(f[2], &c, &p) } else { 0.0 },
-                        ];
-                        let o = rgbblend(sf, tf, sf, mask, 1.0);
-                        r[i] = if mask[0] { o[0] } else { f[0] };
-                        g[i] = if mask[1] { o[1] } else { f[1] };
-                        b[i] = if mask[2] { o[2] } else { f[2] };
-                    }
+                    crate::parx::simd(|| {
+                        for i in 0..r.len() {
+                            let f = [r[i].clamp(0.0, 1.0), g[i].clamp(0.0, 1.0), b[i].clamp(0.0, 1.0)];
+                            let s = stretch_factor(f);
+                            let sf = [f[0] * s, f[1] * s, f[2] * s];
+                            let tf = [
+                                if mask[0] { eval(f[0], &c, &p) } else { 0.0 },
+                                if mask[1] { eval(f[1], &c, &p) } else { 0.0 },
+                                if mask[2] { eval(f[2], &c, &p) } else { 0.0 },
+                            ];
+                            let o = rgbblend(sf, tf, sf, mask, 1.0);
+                            r[i] = if mask[0] { o[0] } else { f[0] };
+                            g[i] = if mask[1] { o[1] } else { f[1] };
+                            b[i] = if mask[2] { o[2] } else { f[2] };
+                        }
+                    })
                 });
             }
         }
@@ -678,19 +686,21 @@ fn apply_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
                 // Every pixel is its own: the blocks run on every core with the same body.
                 use rayon::prelude::*;
                 r.par_chunks_mut(1 << 14).zip(g.par_chunks_mut(1 << 14)).zip(b.par_chunks_mut(1 << 14)).for_each(|((r, g), b)| {
-                    for i in 0..r.len() {
-                        let f = [r[i].clamp(0.0, 1.0), g[i].clamp(0.0, 1.0), b[i].clamp(0.0, 1.0)];
-                        let s = stretch_factor(f);
-                        let mut o = [f[0] * s, f[1] * s, f[2] * s];
-                        let mx = o[0].max(o[1]).max(o[2]);
-                        if mx > 1.0 {
-                            let inv = 1.0 / mx;
-                            o = [o[0] * inv, o[1] * inv, o[2] * inv];
+                    crate::parx::simd(|| {
+                        for i in 0..r.len() {
+                            let f = [r[i].clamp(0.0, 1.0), g[i].clamp(0.0, 1.0), b[i].clamp(0.0, 1.0)];
+                            let s = stretch_factor(f);
+                            let mut o = [f[0] * s, f[1] * s, f[2] * s];
+                            let mx = o[0].max(o[1]).max(o[2]);
+                            if mx > 1.0 {
+                                let inv = 1.0 / mx;
+                                o = [o[0] * inv, o[1] * inv, o[2] * inv];
+                            }
+                            r[i] = if mask[0] { o[0] } else { f[0] };
+                            g[i] = if mask[1] { o[1] } else { f[1] };
+                            b[i] = if mask[2] { o[2] } else { f[2] };
                         }
-                        r[i] = if mask[0] { o[0] } else { f[0] };
-                        g[i] = if mask[1] { o[1] } else { f[1] };
-                        b[i] = if mask[2] { o[2] } else { f[2] };
-                    }
+                    })
                 });
             }
         }
@@ -706,13 +716,15 @@ fn apply_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
                 // Every pixel is its own: the blocks run on every core with the same body.
                 use rayon::prelude::*;
                 r.par_chunks_mut(1 << 14).zip(g.par_chunks_mut(1 << 14)).zip(b.par_chunks_mut(1 << 14)).for_each(|((r, g), b)| {
-                    for i in 0..r.len() {
-                        let f = [r[i].max(0.0), g[i].max(0.0), b[i].max(0.0)];
-                        let s = stretch_factor(f);
-                        r[i] = if mask[0] { (f[0] * s) / gmax } else { f[0] };
-                        g[i] = if mask[1] { (f[1] * s) / gmax } else { f[1] };
-                        b[i] = if mask[2] { (f[2] * s) / gmax } else { f[2] };
-                    }
+                    crate::parx::simd(|| {
+                        for i in 0..r.len() {
+                            let f = [r[i].max(0.0), g[i].max(0.0), b[i].max(0.0)];
+                            let s = stretch_factor(f);
+                            r[i] = if mask[0] { (f[0] * s) / gmax } else { f[0] };
+                            g[i] = if mask[1] { (f[1] * s) / gmax } else { f[1] };
+                            b[i] = if mask[2] { (f[2] * s) / gmax } else { f[2] };
+                        }
+                    })
                 });
             }
         }
@@ -788,7 +800,9 @@ fn apply_u16_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
                 {
                     use rayon::prelude::*;
                     plane.par_iter_mut().for_each(|v| {
-                        *v = out(lut[usize::from(word_of(*v))]);
+                        crate::parx::simd(|| {
+                            *v = out(lut[usize::from(word_of(*v))]);
+                        })
                     });
                 }
             }
@@ -835,38 +849,40 @@ fn apply_u16_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
         // Every pixel is its own: the blocks run on every core with the same body.
         use rayon::prelude::*;
         r.par_chunks_mut(1 << 14).zip(g.par_chunks_mut(1 << 14)).zip(b.par_chunks_mut(1 << 14)).for_each(|((r, g), b)| {
-            for i in 0..r.len() {
-                let wv = words(i, r, g, b);
-                let mut f = [f32::from(wv[0]) * invnorm, f32::from(wv[1]) * invnorm, f32::from(wv[2]) * invnorm];
-                if clip == ClipMode::RgbBlend {
-                    f = [f[0].clamp(0.0, 1.0), f[1].clamp(0.0, 1.0), f[2].clamp(0.0, 1.0)];
-                }
-                let fbar = roundf_to_word(65535.0 * (mf[0] * w[0] * f[0] + mf[1] * w[1] * f[1] + mf[2] * w[2] * f[2]));
-                let sfbar = lut[usize::from(fbar)];
-                let s = if fbar == 0 { 0.0 } else { f32::from(sfbar) / f32::from(fbar) };
-                let mut sf = [f[0] * s, f[1] * s, f[2] * s];
-                let o: [u16; 3] = match clip {
-                    ClipMode::Clip => std::array::from_fn(|ch| if mask[ch] { roundf_to_word(65535.0 * sf[ch]) } else { wv[ch] }),
-                    ClipMode::RgbBlend => {
-                        let tf: [f32; 3] = std::array::from_fn(|ch| {
-                            if mask[ch] { invnorm * f32::from(lut[usize::from(roundf_to_word(65535.0 * f[ch]))]) } else { 0.0 }
-                        });
-                        let blended = rgbblend(sf, tf, sf, mask, 1.0);
-                        std::array::from_fn(|ch| roundf_to_word(65535.0 * if mask[ch] { blended[ch] } else { f[ch] }))
+            crate::parx::simd(|| {
+                for i in 0..r.len() {
+                    let wv = words(i, r, g, b);
+                    let mut f = [f32::from(wv[0]) * invnorm, f32::from(wv[1]) * invnorm, f32::from(wv[2]) * invnorm];
+                    if clip == ClipMode::RgbBlend {
+                        f = [f[0].clamp(0.0, 1.0), f[1].clamp(0.0, 1.0), f[2].clamp(0.0, 1.0)];
                     }
-                    _ => {
-                        let mx = sf[0].max(sf[1]).max(sf[2]);
-                        let inv = 1.0 / mx;
-                        if mx > 1.0 {
-                            sf = [sf[0] * inv, sf[1] * inv, sf[2] * inv];
+                    let fbar = roundf_to_word(65535.0 * (mf[0] * w[0] * f[0] + mf[1] * w[1] * f[1] + mf[2] * w[2] * f[2]));
+                    let sfbar = lut[usize::from(fbar)];
+                    let s = if fbar == 0 { 0.0 } else { f32::from(sfbar) / f32::from(fbar) };
+                    let mut sf = [f[0] * s, f[1] * s, f[2] * s];
+                    let o: [u16; 3] = match clip {
+                        ClipMode::Clip => std::array::from_fn(|ch| if mask[ch] { roundf_to_word(65535.0 * sf[ch]) } else { wv[ch] }),
+                        ClipMode::RgbBlend => {
+                            let tf: [f32; 3] = std::array::from_fn(|ch| {
+                                if mask[ch] { invnorm * f32::from(lut[usize::from(roundf_to_word(65535.0 * f[ch]))]) } else { 0.0 }
+                            });
+                            let blended = rgbblend(sf, tf, sf, mask, 1.0);
+                            std::array::from_fn(|ch| roundf_to_word(65535.0 * if mask[ch] { blended[ch] } else { f[ch] }))
                         }
-                        std::array::from_fn(|ch| if mask[ch] { roundf_to_word(65535.0 * sf[ch]) } else { wv[ch] })
-                    }
-                };
-                r[i] = out(o[0]);
-                g[i] = out(o[1]);
-                b[i] = out(o[2]);
-            }
+                        _ => {
+                            let mx = sf[0].max(sf[1]).max(sf[2]);
+                            let inv = 1.0 / mx;
+                            if mx > 1.0 {
+                                sf = [sf[0] * inv, sf[1] * inv, sf[2] * inv];
+                            }
+                            std::array::from_fn(|ch| if mask[ch] { roundf_to_word(65535.0 * sf[ch]) } else { wv[ch] })
+                        }
+                    };
+                    r[i] = out(o[0]);
+                    g[i] = out(o[1]);
+                    b[i] = out(o[2]);
+                }
+            })
         });
     }
     Ok(())

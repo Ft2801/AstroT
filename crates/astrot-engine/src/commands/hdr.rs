@@ -514,23 +514,25 @@ fn var_model(im: &HdrImage, ch: usize, x: f64) -> f64 {
 /// `flag_deficits`: pixels of a longer exposure fall short of what the next shorter exposure
 /// predicts when they are saturated, non-linear or bloomed.
 fn flag_deficits(l: &mut HdrImage, s: &HdrImage, nch: usize, npix: usize) {
-    for p in 0..npix {
-        if l.mask[p] != 0 {
-            continue;
-        }
-        for ch in 0..nch {
-            let xs = f64::from(s.planes[ch][p]);
-            let pred = (xs - s.d[ch]) / s.c;
-            if pred < DEFICIT_LEVEL * l.max[ch] {
+    crate::parx::simd(|| {
+        for p in 0..npix {
+            if l.mask[p] != 0 {
                 continue;
             }
-            let v = var_model(l, ch, pred) + var_model(s, ch, xs) / (s.c * s.c);
-            if f64::from(l.planes[ch][p]) - pred < -DEFICIT_SIGMA * v.sqrt() {
-                l.mask[p] = 1;
-                break;
+            for ch in 0..nch {
+                let xs = f64::from(s.planes[ch][p]);
+                let pred = (xs - s.d[ch]) / s.c;
+                if pred < DEFICIT_LEVEL * l.max[ch] {
+                    continue;
+                }
+                let v = var_model(l, ch, pred) + var_model(s, ch, xs) / (s.c * s.c);
+                if f64::from(l.planes[ch][p]) - pred < -DEFICIT_SIGMA * v.sqrt() {
+                    l.mask[p] = 1;
+                    break;
+                }
             }
         }
-    }
+    });
 }
 
 /// `sensitivity_factors`: relative sensitivity of each image, in ADU per unit of exposure time.
@@ -758,44 +760,46 @@ fn exec_hdr(e: &mut Engine, v: &Value) -> Result<Outcome> {
     // merging: two passes, the weights of the second one come from the estimated radiance
     let mut out = vec![0.0f32; npix * nch];
     let mut maxv = 0.0f32;
-    for px in 0..npix {
-        for ch in 0..nch {
-            let mut num = 0.0f64;
-            let mut den = 0.0f64;
-            for im in &ims {
-                let hw = im.h.as_ref().map_or(1.0, |h| f64::from(h[px]));
-                if hw <= 0.0 {
-                    continue;
+    crate::parx::simd(|| {
+        for px in 0..npix {
+            for ch in 0..nch {
+                let mut num = 0.0f64;
+                let mut den = 0.0f64;
+                for im in &ims {
+                    let hw = im.h.as_ref().map_or(1.0, |h| f64::from(h[px]));
+                    if hw <= 0.0 {
+                        continue;
+                    }
+                    let y = im.a * f64::from(im.planes[ch][px]) + im.b[ch];
+                    let w = hw / (im.a * im.a * im.s2[ch].max(1e-12));
+                    num += w * y;
+                    den += w;
                 }
-                let y = im.a * f64::from(im.planes[ch][px]) + im.b[ch];
-                let w = hw / (im.a * im.a * im.s2[ch].max(1e-12));
-                num += w * y;
-                den += w;
-            }
-            let y0 = if den > 0.0 { num / den } else { 0.0 };
-            num = 0.0;
-            den = 0.0;
-            for im in &ims {
-                let hw = im.h.as_ref().map_or(1.0, |h| f64::from(h[px]));
-                if hw <= 0.0 {
-                    continue;
+                let y0 = if den > 0.0 { num / den } else { 0.0 };
+                num = 0.0;
+                den = 0.0;
+                for im in &ims {
+                    let hw = im.h.as_ref().map_or(1.0, |h| f64::from(h[px]));
+                    if hw <= 0.0 {
+                        continue;
+                    }
+                    let a = im.a;
+                    let y = a * f64::from(im.planes[ch][px]) + im.b[ch];
+                    let v = a * a * var_model(im, ch, (y0 - im.b[ch]) / a).max(1e-12);
+                    if (y - y0).abs() > REJECT_SIGMA * v.sqrt() {
+                        continue;
+                    }
+                    num += hw / v * y;
+                    den += hw / v;
                 }
-                let a = im.a;
-                let y = a * f64::from(im.planes[ch][px]) + im.b[ch];
-                let v = a * a * var_model(im, ch, (y0 - im.b[ch]) / a).max(1e-12);
-                if (y - y0).abs() > REJECT_SIGMA * v.sqrt() {
-                    continue;
+                let yf = if den > 0.0 { (num / den) as f32 } else { y0 as f32 };
+                out[px + ch * npix] = yf;
+                if yf > maxv {
+                    maxv = yf;
                 }
-                num += hw / v * y;
-                den += hw / v;
-            }
-            let yf = if den > 0.0 { (num / den) as f32 } else { y0 as f32 };
-            out[px + ch * npix] = yf;
-            if yf > maxv {
-                maxv = yf;
             }
         }
-    }
+    });
     if maxv <= 0.0 {
         return Err(Error::param("hdr", "HDR composition: empty result"));
     }

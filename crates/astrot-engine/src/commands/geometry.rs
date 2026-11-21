@@ -548,6 +548,22 @@ fn exec_binxy(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let sum = p.get("sum").and_then(Value::as_bool).unwrap_or(false);
     let img = e.image_mut()?;
     *img = if super::plan_ushort(img) { astrot_ops::bin_u16(img, factor, sum)? } else { astrot_ops::bin(img, factor, sum)? };
+    // `fits_binning`: the binning keywords are multiplied by the factor, or set to it when they
+    // are 0 or 1. A missing keyword holds the engine's default (INT_MAX, `set_to_default_not_used`)
+    // and is multiplied as a `guint`, wrapping around; a value read as 0 or less is 1
+    // (`binning_x_handler_read`). The pixel size stays (`binning_update` on by default).
+    let read = |m: &astrot_core::Metadata, keys: [&str; 2]| -> u32 {
+        match keys.iter().find_map(|k| m.get_f64(k)) {
+            Some(v) if v <= 0.0 => 1,
+            Some(v) => v as u32,
+            None => i32::MAX as u32,
+        }
+    };
+    let (bx, by) = (read(&img.meta, ["XBINNING", "BINX"]), read(&img.meta, ["YBINNING", "BINY"]));
+    let f = factor as u32;
+    let (nx, ny) = if bx == 0 || bx == 1 { (f, f) } else { (bx.wrapping_mul(f), by.wrapping_mul(f)) };
+    img.meta.set("XBINNING", astrot_core::CardValue::Int(i64::from(nx)), "Camera binning mode");
+    img.meta.set("YBINNING", astrot_core::CardValue::Int(i64::from(ny)), "Camera binning mode");
     Ok(Outcome::msg(format!("Binning x{factor} ({})", if sum { "sum" } else { "average" })))
 }
 
@@ -638,17 +654,36 @@ struct ResizeCanvasParams {
     height: usize,
     anchor: String,
     fill: f32,
+    /// The padding form (`-left= -right= -top= -bottom=`): the frame placed at this offset.
+    #[serde(default)]
+    at: Option<(i64, i64)>,
 }
 
 fn parse_resize_canvas(args: &[String]) -> Result<Value> {
-    let mut p = ResizeCanvasParams { width: 0, height: 0, anchor: "center".into(), fill: 0.0 };
+    let mut p = ResizeCanvasParams { width: 0, height: 0, anchor: "center".into(), fill: 0.0, at: None };
     for a in args {
         if a.starts_with('-') {
             let key = a.trim_start_matches('-').split('=').next().unwrap_or("");
-            if !matches!(key, "width" | "height" | "anchor" | "fill") {
+            if !matches!(key, "width" | "height" | "anchor" | "fill" | "left" | "right" | "top" | "bottom") {
                 return Err(Error::param("resizecanvas", format!("Unknown parameter {a}, aborting.")));
             }
         }
+    }
+    // The padding form: a border of the given width on each side (the `pad` word).
+    if ["left", "right", "top", "bottom"].iter().any(|k| words::opt(args, k).is_some()) {
+        let side = |k: &str| -> Result<i64> {
+            words::opt(args, k).map_or(Ok(0), |v| v.parse::<i64>().map_err(|_| Error::param("resizecanvas", format!("Bad value for -{k}"))))
+        };
+        let (l, r, t, b) = (side("left")?, side("right")?, side("top")?, side("bottom")?);
+        if let Some(v) = words::opt(args, "fill") {
+            p.fill = v.parse().map_err(|_| Error::param("resize_canvas", "Bad value for -fill"))?;
+        }
+        p.at = Some((l, t));
+        // The size is the one of the frame plus the borders, known when the frame is.
+        p.width = (l + r).max(0) as usize;
+        p.height = (t + b).max(0) as usize;
+        p.anchor = "pad".into();
+        return ser(&p);
     }
     p.width = words::opt(args, "width")
         .ok_or_else(|| Error::param("resizecanvas", "The new width is required: resize_canvas -width=W -height=H"))?
@@ -675,10 +710,16 @@ fn parse_resize_canvas(args: &[String]) -> Result<Value> {
 
 fn exec_resize_canvas(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: ResizeCanvasParams = de(v)?;
-    let anchor = astrot_ops::CanvasAnchor::parse(&p.anchor)
-        .ok_or_else(|| Error::param("resize_canvas", format!("Unknown anchor {}, aborting.", p.anchor)))?;
     let img = e.image()?;
     let (w, h) = (img.width(), img.height());
+    if let Some((dx, dy)) = p.at {
+        let (nw, nh) = (w + p.width, h + p.height);
+        let out = astrot_ops::resize_canvas_at(img, nw, nh, dx, dy, p.fill)?;
+        *e.image_mut()? = out;
+        return Ok(Outcome::msg(format!("Resize Canvas: {w}x{h} -> {nw}x{nh}, frame at ({dx}, {dy}), fill {:.6}", p.fill)));
+    }
+    let anchor = astrot_ops::CanvasAnchor::parse(&p.anchor)
+        .ok_or_else(|| Error::param("resize_canvas", format!("Unknown anchor {}, aborting.", p.anchor)))?;
     let out = astrot_ops::resize_canvas(img, p.width, p.height, anchor, p.fill)?;
     *e.image_mut()? = out;
     Ok(Outcome {
@@ -704,8 +745,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
             name: "resizecanvas",
-            aliases: &["resize_canvas", "canvas_resize"],
-            usage: "resizecanvas -width=W -height=H [-anchor=center] [-fill=0]",
+            aliases: &["resize_canvas", "canvas_resize", "pad"],
+            usage: "resizecanvas -width=W -height=H [-anchor=center] [-fill=0] | -left=n -right=n -top=n -bottom=n [-fill=0]",
             summary: "Resize Canvas: a new canvas without resampling, the frame pinned to one of nine anchors",
             origins: &[Toolkit, Application, Engine],
             needs_image: true,

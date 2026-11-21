@@ -45,7 +45,7 @@ sha256sum /tmp/model.onnx
 # 2. Update the entry in crates/astrot-net/src/models.rs.
 
 # 3. Check the store against the manifest.
-cargo run -p astrot-cli -- models verify rar
+cargo run -p astrot-cli -- exec "models verify rar"
 ```
 
 A bundle whose manifest entry has no checksum reports itself as unpinned and is not downloaded:

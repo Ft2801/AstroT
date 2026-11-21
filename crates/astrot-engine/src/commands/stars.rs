@@ -2692,6 +2692,9 @@ mod psf_tests {
         ] {
             solved.meta.set(k, astrot_core::CardValue::Real(v), "");
         }
+        for (k, v) in [("CTYPE1", "RA---TAN"), ("CTYPE2", "DEC--TAN")] {
+            solved.meta.set(k, astrot_core::CardValue::Str(v.into()), "");
+        }
         // The second frame shows the same field four pixels to the left and carries no solution.
         let mut shifted = star_image(1);
         {

@@ -141,9 +141,11 @@ fn uniform_filter(a: &[f32], w: usize, h: usize, size: usize) -> Vec<f32> {
         line(&|r| a[r * w + c], h, &mut |r, v| mid[r * w + c] = v);
     }
     let mut out = vec![0f32; a.len()];
-    for r in 0..h {
-        line(&|c| mid[r * w + c], w, &mut |c, v| out[r * w + c] = v);
-    }
+    crate::parx::simd(|| {
+        for r in 0..h {
+            line(&|c| mid[r * w + c], w, &mut |c, v| out[r * w + c] = v);
+        }
+    });
     out
 }
 
@@ -557,9 +559,9 @@ fn star_mask(stars: &[[f64; 8]], w: usize, h: usize) -> Option<Vec<f32>> {
     }
     let mx = mask.iter().copied().fold(0f32, f32::max);
     if mx > 0.0 {
-        for v in mask.iter_mut() {
+        crate::parx::each_mut(&mut mask[..], |v| {
             *v /= mx;
-        }
+        });
     }
     Some(mask)
 }
@@ -633,9 +635,9 @@ pub fn nox(planes: &[Vec<f32>], w: usize, h: usize, p: &NoxParams, list_text: Op
         let min_floor = floors.iter().copied().fold(f64::INFINITY, f64::min);
         let offset = if min_floor < TARGET_FLOOR { TARGET_FLOOR - min_floor } else { 0.0 };
         for c in corrected.iter_mut() {
-            for v in c.iter_mut() {
+            crate::parx::each_mut(&mut c[..], |v| {
                 *v = (*v + offset as f32).clamp(0.0, 1.0);
-            }
+            });
         }
         corrected
     } else {

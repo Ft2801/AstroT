@@ -200,22 +200,26 @@ fn fftshift2(data: &mut [Complex], w: usize, h: usize) {
     let shift = |n: usize| n / 2;
     let (sx, sy) = (shift(w), shift(h));
     let mut out = vec![Complex::default(); data.len()];
-    for y in 0..h {
-        for x in 0..w {
-            out[((y + sy) % h) * w + (x + sx) % w] = data[y * w + x];
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                out[((y + sy) % h) * w + (x + sx) % w] = data[y * w + x];
+            }
         }
-    }
+    });
     data.copy_from_slice(&out);
 }
 
 fn ifftshift2(data: &mut [Complex], w: usize, h: usize) {
     let (sx, sy) = (w.div_ceil(2), h.div_ceil(2));
     let mut out = vec![Complex::default(); data.len()];
-    for y in 0..h {
-        for x in 0..w {
-            out[((y + sy) % h) * w + (x + sx) % w] = data[y * w + x];
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                out[((y + sy) % h) * w + (x + sx) % w] = data[y * w + x];
+            }
         }
-    }
+    });
     data.copy_from_slice(&out);
 }
 
@@ -300,11 +304,11 @@ pub fn measure_star_color(img: &Image, x: i32, y: i32, radius: i32) -> (f32, f32
     let mut n = 0.0_f64;
     for yy in y0..y1 {
         for xx in x0..x1 {
-            crate::parx::each_mut_enum(&mut (acc)[..], |c, slot| {
+            for (c, slot) in acc.iter_mut().enumerate() {
                 if let Some(v) = img.get(xx as usize, yy as usize, c) {
                     *slot += f64::from(v);
                 }
-            });
+            }
             n += 1.0;
         }
     }
@@ -328,74 +332,76 @@ pub fn detect_stars(img: &Image, threshold: f32, flux_min: f32, size_min: f32) -
     let mut seen = vec![false; w * h];
     let mut stack = Vec::new();
     let mut stars = Vec::new();
-    for start in 0..w * h {
-        if seen[start] || f64::from(sub[start]) <= cut {
-            continue;
-        }
-        stack.clear();
-        stack.push(start);
-        seen[start] = true;
-        let mut pixels = Vec::new();
-        while let Some(p) = stack.pop() {
-            pixels.push(p);
-            let (px, py) = ((p % w) as i64, (p / w) as i64);
-            for dy in -1..=1_i64 {
-                for dx in -1..=1_i64 {
-                    if dx == 0 && dy == 0 {
-                        continue;
-                    }
-                    let (nx, ny) = (px + dx, py + dy);
-                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
-                        continue;
-                    }
-                    let q = ny as usize * w + nx as usize;
-                    if !seen[q] && f64::from(sub[q]) > cut {
-                        seen[q] = true;
-                        stack.push(q);
+    crate::parx::simd(|| {
+        for start in 0..w * h {
+            if seen[start] || f64::from(sub[start]) <= cut {
+                continue;
+            }
+            stack.clear();
+            stack.push(start);
+            seen[start] = true;
+            let mut pixels = Vec::new();
+            while let Some(p) = stack.pop() {
+                pixels.push(p);
+                let (px, py) = ((p % w) as i64, (p / w) as i64);
+                for dy in -1..=1_i64 {
+                    for dx in -1..=1_i64 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let (nx, ny) = (px + dx, py + dy);
+                        if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
+                            continue;
+                        }
+                        let q = ny as usize * w + nx as usize;
+                        if !seen[q] && f64::from(sub[q]) > cut {
+                            seen[q] = true;
+                            stack.push(q);
+                        }
                     }
                 }
             }
+            if pixels.len() < 5 {
+                continue;
+            }
+            let mut flux = 0.0_f64;
+            let mut sx = 0.0_f64;
+            let mut sy = 0.0_f64;
+            for p in &pixels {
+                let v = f64::from(sub[*p]).max(0.0);
+                flux += v;
+                sx += v * (*p % w) as f64;
+                sy += v * (*p / w) as f64;
+            }
+            if flux <= 0.0 {
+                continue;
+            }
+            let cx = sx / flux;
+            let cy = sy / flux;
+            let mut sxx = 0.0_f64;
+            let mut syy = 0.0_f64;
+            let mut sxy = 0.0_f64;
+            for p in &pixels {
+                let v = f64::from(sub[*p]).max(0.0);
+                let dx = (*p % w) as f64 - cx;
+                let dy = (*p / w) as f64 - cy;
+                sxx += v * dx * dx;
+                syy += v * dy * dy;
+                sxy += v * dx * dy;
+            }
+            let (mxx, myy, mxy) = (sxx / flux, syy / flux, sxy / flux);
+            let tr = mxx + myy;
+            let det = mxx * myy - mxy * mxy;
+            let disc = (tr * tr / 4.0 - det).max(0.0).sqrt();
+            let l1 = tr / 2.0 + disc;
+            let l2 = (tr / 2.0 - disc).max(0.0);
+            let a = (l1.sqrt() * 2.0) as f32;
+            let b = (l2.sqrt() * 2.0) as f32;
+            if flux >= f64::from(flux_min) && a.max(b) >= size_min {
+                stars.push(SpikeStar { x: cx as i32, y: cy as i32, flux, a, b });
+            }
         }
-        if pixels.len() < 5 {
-            continue;
-        }
-        let mut flux = 0.0_f64;
-        let mut sx = 0.0_f64;
-        let mut sy = 0.0_f64;
-        for p in &pixels {
-            let v = f64::from(sub[*p]).max(0.0);
-            flux += v;
-            sx += v * (*p % w) as f64;
-            sy += v * (*p / w) as f64;
-        }
-        if flux <= 0.0 {
-            continue;
-        }
-        let cx = sx / flux;
-        let cy = sy / flux;
-        let mut sxx = 0.0_f64;
-        let mut syy = 0.0_f64;
-        let mut sxy = 0.0_f64;
-        for p in &pixels {
-            let v = f64::from(sub[*p]).max(0.0);
-            let dx = (*p % w) as f64 - cx;
-            let dy = (*p / w) as f64 - cy;
-            sxx += v * dx * dx;
-            syy += v * dy * dy;
-            sxy += v * dx * dy;
-        }
-        let (mxx, myy, mxy) = (sxx / flux, syy / flux, sxy / flux);
-        let tr = mxx + myy;
-        let det = mxx * myy - mxy * mxy;
-        let disc = (tr * tr / 4.0 - det).max(0.0).sqrt();
-        let l1 = tr / 2.0 + disc;
-        let l2 = (tr / 2.0 - disc).max(0.0);
-        let a = (l1.sqrt() * 2.0) as f32;
-        let b = (l2.sqrt() * 2.0) as f32;
-        if flux >= f64::from(flux_min) && a.max(b) >= size_min {
-            stars.push(SpikeStar { x: cx as i32, y: cy as i32, flux, a, b });
-        }
-    }
+    });
     stars
 }
 

@@ -923,53 +923,55 @@ fn choose_directional_result(
 fn xtrans_border(width: usize, height: usize, raw: &[f32], out: &mut Rgb, cfa: &XtransCfa) {
     const WEIGHT: [[f32; 3]; 3] = [[0.25, 0.5, 0.25], [0.5, 0.0, 0.5], [0.25, 0.5, 0.25]];
     const BORDER: usize = 8;
-    for row in 0..height {
-        let mut col = 0usize;
-        while col < width {
-            if width >= 2 * BORDER && col == BORDER && row >= BORDER && row < height.saturating_sub(BORDER) {
-                col = width.saturating_sub(BORDER);
-            }
-            let mut sum = [0.0f32; 6];
-            let dy_start = if row == 0 { 0 } else { -1 };
-            for dy in dy_start..=1 {
-                let y = row as isize + dy;
-                if y < 0 || y >= height as isize {
-                    continue;
+    crate::parx::simd(|| {
+        for row in 0..height {
+            let mut col = 0usize;
+            while col < width {
+                if width >= 2 * BORDER && col == BORDER && row >= BORDER && row < height.saturating_sub(BORDER) {
+                    col = width.saturating_sub(BORDER);
                 }
-                let dx_start = if col == 0 { 0 } else { -1 };
-                for dx in dx_start..=1 {
-                    let x = col as isize + dx;
-                    if x < 0 || x >= width as isize {
+                let mut sum = [0.0f32; 6];
+                let dy_start = if row == 0 { 0 } else { -1 };
+                for dy in dy_start..=1 {
+                    let y = row as isize + dy;
+                    if y < 0 || y >= height as isize {
                         continue;
                     }
-                    let colour = color_at(cfa, y, x);
-                    let weight = WEIGHT[(dy + 1) as usize][(dx + 1) as usize];
-                    sum[colour] += raw[y as usize * width + x as usize] * weight;
-                    sum[colour + 3] += weight;
+                    let dx_start = if col == 0 { 0 } else { -1 };
+                    for dx in dx_start..=1 {
+                        let x = col as isize + dx;
+                        if x < 0 || x >= width as isize {
+                            continue;
+                        }
+                        let colour = color_at(cfa, y, x);
+                        let weight = WEIGHT[(dy + 1) as usize][(dx + 1) as usize];
+                        sum[colour] += raw[y as usize * width + x as usize] * weight;
+                        sum[colour + 3] += weight;
+                    }
                 }
+                let index = row * width + col;
+                let average = |channel: usize| if sum[channel + 3] > 0.0 { sum[channel] / sum[channel + 3] } else { raw[index] };
+                match color_at(cfa, row as isize, col as isize) {
+                    0 => {
+                        out.red[index] = raw[index];
+                        out.green[index] = average(1);
+                        out.blue[index] = average(2);
+                    }
+                    1 => {
+                        out.red[index] = average(0);
+                        out.green[index] = raw[index];
+                        out.blue[index] = average(2);
+                    }
+                    _ => {
+                        out.red[index] = average(0);
+                        out.green[index] = average(1);
+                        out.blue[index] = raw[index];
+                    }
+                }
+                col += 1;
             }
-            let index = row * width + col;
-            let average = |channel: usize| if sum[channel + 3] > 0.0 { sum[channel] / sum[channel + 3] } else { raw[index] };
-            match color_at(cfa, row as isize, col as isize) {
-                0 => {
-                    out.red[index] = raw[index];
-                    out.green[index] = average(1);
-                    out.blue[index] = average(2);
-                }
-                1 => {
-                    out.red[index] = average(0);
-                    out.green[index] = raw[index];
-                    out.blue[index] = average(2);
-                }
-                _ => {
-                    out.red[index] = average(0);
-                    out.green[index] = average(1);
-                    out.blue[index] = raw[index];
-                }
-            }
-            col += 1;
         }
-    }
+    });
 }
 
 /// Demosaic one X-Trans CFA with librtprocess Markesteijn, the engine default one-pass

@@ -35,8 +35,6 @@
 
 use std::sync::OnceLock;
 
-use rayon::prelude::*;
-
 use crate::linalg::invert3x3;
 
 /// `INTER_*` interpolation flags.
@@ -168,9 +166,9 @@ fn interpolate_lanczos4(x: f32) -> [f32; 8] {
         sum += *c;
     }
     let inv = 1.0f32 / sum;
-    crate::parx::each_mut(&mut (coeffs)[..], |c| {
+    for c in coeffs.iter_mut() {
         *c *= inv;
-    });
+    }
     coeffs
 }
 
@@ -557,7 +555,7 @@ pub fn warp_perspective<T: Sample>(
     let bh0 = 16.min(dh);
     let bw0 = (1024 / bh0).min(dw);
     let s = Src { data: src, w: sw as i32, h: sh as i32, cn };
-    dst.par_chunks_mut(dw * cn).enumerate().for_each(|(y, row)| {
+    crate::parx::chunks_mut_enum(&mut dst[..], dw * cn, |y, row| {
         let yf = y as f64;
         let mut xb = 0usize;
         while xb < dw {
@@ -618,7 +616,7 @@ pub fn remap<T: Sample>(
     let interp = if interp == Interpolation::Area { Interpolation::Linear } else { interp };
     let s = Src { data: src, w: sw as i32, h: sh as i32, cn };
     let tab = INTER_TAB_SIZE as f32;
-    dst.par_chunks_mut(dw * cn).enumerate().for_each(|(y, row)| {
+    crate::parx::chunks_mut_enum(&mut dst[..], dw * cn, |y, row| {
         for x in 0..dw {
             let i = y * dw + x;
             let px = &mut row[x * cn..(x + 1) * cn];

@@ -417,9 +417,9 @@ pub fn read_image_bytes(bytes: &[u8], opts: ReadOptions) -> Result<Image> {
     if is_zimage {
         let bscale = hdu.value("BSCALE").and_then(CardValue::as_f64).unwrap_or(1.0);
         if bscale != 1.0 || bzero != 0.0 {
-            for v in &mut data {
+            crate::parx::each_mut(&mut data[..], |v| {
                 *v = (*v as f64 * bscale + bzero) as f32;
-            }
+            });
         }
     }
 
@@ -438,9 +438,9 @@ pub fn read_image_bytes(bytes: &[u8], opts: ReadOptions) -> Result<Image> {
         let gmax = data.iter().copied().filter(|v| v.is_finite()).fold(f32::NEG_INFINITY, f32::max);
         if let Some(div) = normalisation_divisor(effective_bitpix, gmax) {
             let inv = 1.0 / div;
-            for v in &mut data {
+            crate::parx::each_mut(&mut data[..], |v| {
                 *v *= inv;
-            }
+            });
         }
     }
     let mut img = Image::from_planar(w, h, channels, data)?;

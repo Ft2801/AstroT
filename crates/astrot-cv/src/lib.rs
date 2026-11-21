@@ -51,6 +51,7 @@ pub mod morph;
 pub mod ndimage;
 pub mod nlbayes;
 pub mod npmath;
+pub mod nprandom;
 pub mod npsort;
 pub mod phasecorr;
 pub mod ptsetreg;

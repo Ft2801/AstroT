@@ -100,9 +100,9 @@ fn pairwise_sum(values: &[f64]) -> f64 {
         let body = n - n % 8;
         let mut i = 8;
         while i < body {
-            crate::parx::each_mut_enum(&mut (r)[..], |k, acc| {
+            for (k, acc) in r.iter_mut().enumerate() {
                 *acc += values[i + k];
-            });
+            }
             i += 8;
         }
         let mut res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
@@ -260,26 +260,28 @@ pub fn display_stretch(values: &[f32], w: usize, h: usize, channels: usize, inte
     }
 
     let mut out = vec![0.0f32; values.len()];
-    for y in 0..h {
-        for x in 0..w {
-            for c in 0..channels {
-                let q = quantise(get(x, y, c), m, maxv) as usize;
-                // Three colour planes share the luminance LUT when the stretch is linked; any
-                // further plane is copied as its level ratio, as the reference does.
-                let o = if channels >= 3 && c >= 3 {
-                    (q as f64 / f64::from(maxv)) as f32
-                } else {
-                    let idx = if channels >= 3 && !opts.linked { c } else { 0 };
-                    luts.get(idx).and_then(|l| l.get(q)).copied().unwrap_or(0.0)
-                };
-                if interleaved {
-                    out[(y * w + x) * channels + c] = o;
-                } else {
-                    out[c * w * h + y * w + x] = o;
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..channels {
+                    let q = quantise(get(x, y, c), m, maxv) as usize;
+                    // Three colour planes share the luminance LUT when the stretch is linked; any
+                    // further plane is copied as its level ratio, as the reference does.
+                    let o = if channels >= 3 && c >= 3 {
+                        (q as f64 / f64::from(maxv)) as f32
+                    } else {
+                        let idx = if channels >= 3 && !opts.linked { c } else { 0 };
+                        luts.get(idx).and_then(|l| l.get(q)).copied().unwrap_or(0.0)
+                    };
+                    if interleaved {
+                        out[(y * w + x) * channels + c] = o;
+                    } else {
+                        out[c * w * h + y * w + x] = o;
+                    }
                 }
             }
         }
-    }
+    });
     let primary = luts.first().cloned().unwrap_or_default();
     let channels_luts = if luts.len() > 1 { luts[1..].to_vec() } else { Vec::new() };
     StretchResult { values: out, primary, channels: channels_luts }

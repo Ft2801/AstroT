@@ -450,42 +450,44 @@ pub fn align_reference_to_target(
     let (rw, rh, rc) = (reference.width(), reference.height(), reference.channels());
     let planes: Vec<Vec<f32>> = crate::parx::collect_range(rc, |c| channel(reference, c));
     let mut data = vec![0.0f32; w * h * rc];
-    for y in 0..h {
-        let ty = y as f64 * step_y;
-        for x in 0..w {
-            let tx = x as f64 * step_x;
-            // The dialog works with zero based pixels; the solutions of this port are one based.
-            let Some([ra, dec]) = target_wcs.pixel_to_world([tx + 1.0, ty + 1.0]) else {
-                continue;
-            };
-            let Some([px, py]) = reference_wcs.world_to_pixel(ra, dec) else {
-                continue;
-            };
-            // Zero based, as the arrays are. The round trip through the tangent plane lands a
-            // hair outside the first row or column for pixels that sit exactly on the edge of the
-            // cutout, so a landing point within a billionth of a pixel is pulled back in.
-            const EPS: f64 = 1e-9;
-            let (mut px, mut py) = (px - 1.0, py - 1.0);
-            if px < 0.0 && px > -EPS {
-                px = 0.0;
-            }
-            if py < 0.0 && py > -EPS {
-                py = 0.0;
-            }
-            let (ix, iy) = (px.floor(), py.floor());
-            if !(ix >= 0.0 && ix < (rw as f64 - 1.0) && iy >= 0.0 && iy < (rh as f64 - 1.0)) {
-                continue;
-            }
-            let (ix, iy) = (ix as usize, iy as usize);
-            let (fx, fy) = (px - ix as f64, py - iy as f64);
-            let (w00, w10, w01, w11) = ((1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy);
-            for (c, plane) in planes.iter().enumerate() {
-                let (v00, v10, v01, v11) =
-                    (plane[iy * rw + ix], plane[iy * rw + ix + 1], plane[(iy + 1) * rw + ix], plane[(iy + 1) * rw + ix + 1]);
-                data[c * w * h + y * w + x] = v00 * w00 as f32 + v10 * w10 as f32 + v01 * w01 as f32 + v11 * w11 as f32;
+    crate::parx::simd(|| {
+        for y in 0..h {
+            let ty = y as f64 * step_y;
+            for x in 0..w {
+                let tx = x as f64 * step_x;
+                // The dialog works with zero based pixels; the solutions of this port are one based.
+                let Some([ra, dec]) = target_wcs.pixel_to_world([tx + 1.0, ty + 1.0]) else {
+                    continue;
+                };
+                let Some([px, py]) = reference_wcs.world_to_pixel(ra, dec) else {
+                    continue;
+                };
+                // Zero based, as the arrays are. The round trip through the tangent plane lands a
+                // hair outside the first row or column for pixels that sit exactly on the edge of the
+                // cutout, so a landing point within a billionth of a pixel is pulled back in.
+                const EPS: f64 = 1e-9;
+                let (mut px, mut py) = (px - 1.0, py - 1.0);
+                if px < 0.0 && px > -EPS {
+                    px = 0.0;
+                }
+                if py < 0.0 && py > -EPS {
+                    py = 0.0;
+                }
+                let (ix, iy) = (px.floor(), py.floor());
+                if !(ix >= 0.0 && ix < (rw as f64 - 1.0) && iy >= 0.0 && iy < (rh as f64 - 1.0)) {
+                    continue;
+                }
+                let (ix, iy) = (ix as usize, iy as usize);
+                let (fx, fy) = (px - ix as f64, py - iy as f64);
+                let (w00, w10, w01, w11) = ((1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy);
+                for (c, plane) in planes.iter().enumerate() {
+                    let (v00, v10, v01, v11) =
+                        (plane[iy * rw + ix], plane[iy * rw + ix + 1], plane[(iy + 1) * rw + ix], plane[(iy + 1) * rw + ix + 1]);
+                    data[c * w * h + y * w + x] = v00 * w00 as f32 + v10 * w10 as f32 + v01 * w01 as f32 + v11 * w11 as f32;
+                }
             }
         }
-    }
+    });
     let mut out = Image::from_planar(w, h, rc, data)?;
     out.meta = target.meta.clone();
     Ok(out)

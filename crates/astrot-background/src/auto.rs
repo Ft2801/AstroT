@@ -149,10 +149,12 @@ fn ag_gauss(input: &[f32], output: &mut [f32], w: usize, h: usize, sigma: f64) {
     let mut tmp = vec![0.0f32; n];
     output[..n].copy_from_slice(&input[..n]);
     for _ in 0..AG_PASSES {
-        for y in 0..h {
-            let row = y * w;
-            ag_box1d_line(&output[row..row + w], &mut tmp[row..row + w], w, 1, r);
-        }
+        crate::parx::simd(|| {
+            for y in 0..h {
+                let row = y * w;
+                ag_box1d_line(&output[row..row + w], &mut tmp[row..row + w], w, 1, r);
+            }
+        });
         for x in 0..w {
             ag_box1d_line(&tmp[x..n], &mut output[x..n], h, w, r);
         }
@@ -340,26 +342,28 @@ fn ag_poly_fit(ch: &[f32], mask: &[bool], w: usize, h: usize, degree: usize, xn:
     let mut ata = vec![0.0f64; t * t];
     let mut atb = vec![0.0f64; t];
     let mut tv = vec![0.0f64; t];
-    for y in 0..h {
-        for x in 0..w {
-            let idx = y * w + x;
-            if !mask[idx] {
-                continue;
-            }
-            crate::parx::each_mut_enum(&mut tv[..t], |k, tv_at| {
-                (*tv_at) = xn[x].powf(ei[k] as f64) * yn[y].powf(ej[k] as f64);
-            });
-            let b = f64::from(ch[idx]);
-            for a in 0..t {
-                let ta = tv[a];
-                let row = a * t;
-                for c in 0..t {
-                    ata[row + c] += ta * tv[c];
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                if !mask[idx] {
+                    continue;
                 }
-                atb[a] += ta * b;
+                crate::parx::each_mut_enum(&mut tv[..t], |k, tv_at| {
+                    (*tv_at) = xn[x].powf(ei[k] as f64) * yn[y].powf(ej[k] as f64);
+                });
+                let b = f64::from(ch[idx]);
+                for a in 0..t {
+                    let ta = tv[a];
+                    let row = a * t;
+                    for c in 0..t {
+                        ata[row + c] += ta * tv[c];
+                    }
+                    atb[a] += ta * b;
+                }
             }
         }
-    }
+    });
     // A tiny ridge term keeps the normal equations well conditioned.
     for a in 0..t {
         ata[a * t + a] += 1e-9;

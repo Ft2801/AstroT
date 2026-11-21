@@ -560,7 +560,9 @@ pub(crate) fn apply_key_op(img: &mut Image, op: &KeyOp) -> Result<String> {
             Ok(format!("Keyword {k} deleted"))
         }
         KeyOp::Modify { key, newkey } => {
-            let (k, n) = (key.to_ascii_uppercase(), newkey.to_ascii_uppercase());
+            // `updateFITSKeyword` reads the new name from column 41 of the template card and ends
+            // the string at column 48, so the name keeps 7 characters at most.
+            let (k, n) = (key.to_ascii_uppercase(), newkey.to_ascii_uppercase().chars().take(7).collect::<String>());
             if protected(&k) {
                 return Err(Error::param("key", format!("Keyword {k} is protected and cannot be renamed")));
             }

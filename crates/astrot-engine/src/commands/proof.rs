@@ -120,29 +120,31 @@ fn exec_profile(e: &mut Engine, p: &Value, name: &str, strength: f32) -> Result<
     icc::proof(&mut rendered, c, &source, &target, intent, proof_intent, bpc).map_err(|msg| Error::unsupported("soft_proof", msg))?;
     let mut changed = 0usize;
     let mut outside = 0usize;
-    for y in 0..h {
-        for x in 0..w {
-            let i = y * w + x;
-            let mut lost = false;
-            for channel in 0..3 {
-                let before = original[channel * w * h + i];
-                let after = rendered[channel * w * h + i];
-                if (after - before).abs() > 1.0 / 255.0 {
-                    lost = true;
-                    changed += 1;
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                let mut lost = false;
+                for channel in 0..3 {
+                    let before = original[channel * w * h + i];
+                    let after = rendered[channel * w * h + i];
+                    if (after - before).abs() > 1.0 / 255.0 {
+                        lost = true;
+                        changed += 1;
+                    }
+                }
+                if gamut && lost {
+                    outside += 1;
+                }
+                for channel in 0..3 {
+                    let before = original[channel * w * h + i];
+                    let after = rendered[channel * w * h + i];
+                    let value = if gamut && lost { if channel == 1 { 0.0 } else { 1.0 } } else { before + (after - before) * strength };
+                    let _ = img.set(x, y, channel, value.clamp(0.0, 1.0));
                 }
             }
-            if gamut && lost {
-                outside += 1;
-            }
-            for channel in 0..3 {
-                let before = original[channel * w * h + i];
-                let after = rendered[channel * w * h + i];
-                let value = if gamut && lost { if channel == 1 { 0.0 } else { 1.0 } } else { before + (after - before) * strength };
-                let _ = img.set(x, y, channel, value.clamp(0.0, 1.0));
-            }
         }
-    }
+    });
     let mut outcome = Outcome::msg(format!(
         "soft_proof: {changed} samples rendered through {name} ({intent_name} intent, black point compensation {}), {outside} pixels outside the gamut, strength {strength:.2}",
         if bpc { "on" } else { "off" },
@@ -178,21 +180,23 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
         return Err(Error::unsupported("soft_proof", "the proof of a print needs a colour frame"));
     }
     let mut changed = 0usize;
-    for y in 0..h {
-        for x in 0..w {
-            let r = img.get(x, y, 0).unwrap_or(0.0);
-            let g = img.get(x, y, 1).unwrap_or(0.0);
-            let b = img.get(x, y, 2).unwrap_or(0.0);
-            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            for (channel, value) in [r, g, b].into_iter().enumerate() {
-                let out = proof_sample(value, luma, channel, paper, saturation, black, white, strength);
-                if out != value {
-                    changed += 1;
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                let r = img.get(x, y, 0).unwrap_or(0.0);
+                let g = img.get(x, y, 1).unwrap_or(0.0);
+                let b = img.get(x, y, 2).unwrap_or(0.0);
+                let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                for (channel, value) in [r, g, b].into_iter().enumerate() {
+                    let out = proof_sample(value, luma, channel, paper, saturation, black, white, strength);
+                    if out != value {
+                        changed += 1;
+                    }
+                    let _ = img.set(x, y, channel, out.clamp(0.0, 1.0));
                 }
-                let _ = img.set(x, y, channel, out.clamp(0.0, 1.0));
             }
         }
-    }
+    });
     let mut outcome = Outcome::msg(format!(
         "soft_proof: {changed} samples re-rendered for a {}-proof print ({saturation:.2} saturation, black {black:.3}, white {white:.3}, strength {strength:.2})",
         p.get("paper").and_then(Value::as_str).unwrap_or("neutral")

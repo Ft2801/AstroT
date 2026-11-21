@@ -214,15 +214,17 @@ fn imoper(a: &mut [f32], b: &[f32], op: Oper, factor: f32) -> f32 {
 fn selection_mean_sigma(data: &[f32], rx: usize, ry: usize, x: i64, y: i64, w: i64, h: i64) -> (usize, f64, f64) {
     let mut area = Vec::with_capacity((w.max(0) * h.max(0)) as usize);
     let row0 = ry as i64 - y - h;
-    for r in 0..h {
-        let row = row0 + r;
-        for c in 0..w {
-            let col = x + c;
-            if row >= 0 && (row as usize) < ry && col >= 0 && (col as usize) < rx {
-                area.push(data[row as usize * rx + col as usize]);
+    crate::parx::simd(|| {
+        for r in 0..h {
+            let row = row0 + r;
+            for c in 0..w {
+                let col = x + c;
+                if row >= 0 && (row as usize) < ry && col >= 0 && (col as usize) < rx {
+                    area.push(data[row as usize * rx + col as usize]);
+                }
             }
         }
-    }
+    });
     robust::fn_mean_sigma_f32(&area)
 }
 
@@ -390,23 +392,25 @@ pub fn grey_flat(m: &mut Master) {
     let coeff2 = (ch_mean[guessed][2] / ch_mean[guessed][1]) as f32;
     let cfa = FILTER_PATTERNS[guessed].as_bytes();
     let pat_width = ((cfa.len() as f64).sqrt() + 0.1) as usize;
-    for row in 0..height {
-        for col in 0..width {
-            let pat_cell = (row % pat_width) * pat_width + col % pat_width;
-            match cfa[pat_cell] {
-                // `equalize_cfa_fit_with_coeffs`: a word divided in single precision and rounded.
-                b'R' if m.words => {
-                    m.data[col + row * width] = f32::from(robust::round_to_word(f64::from(m.data[col + row * width] / coeff1)))
+    crate::parx::simd(|| {
+        for row in 0..height {
+            for col in 0..width {
+                let pat_cell = (row % pat_width) * pat_width + col % pat_width;
+                match cfa[pat_cell] {
+                    // `equalize_cfa_fit_with_coeffs`: a word divided in single precision and rounded.
+                    b'R' if m.words => {
+                        m.data[col + row * width] = f32::from(robust::round_to_word(f64::from(m.data[col + row * width] / coeff1)))
+                    }
+                    b'B' if m.words => {
+                        m.data[col + row * width] = f32::from(robust::round_to_word(f64::from(m.data[col + row * width] / coeff2)))
+                    }
+                    b'R' => m.data[col + row * width] /= coeff1,
+                    b'B' => m.data[col + row * width] /= coeff2,
+                    _ => {}
                 }
-                b'B' if m.words => {
-                    m.data[col + row * width] = f32::from(robust::round_to_word(f64::from(m.data[col + row * width] / coeff2)))
-                }
-                b'R' => m.data[col + row * width] /= coeff1,
-                b'B' => m.data[col + row * width] /= coeff2,
-                _ => {}
             }
         }
-    }
+    });
 }
 
 /// Golden ratio constant of `goldenSectionSearch`.

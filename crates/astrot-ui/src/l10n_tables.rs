@@ -12417,7 +12417,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Étiquette texte ajoutée. Cliquez à nouveau pour en ajouter d'autres.",
         "Textbeschriftung hinzugefügt. Klicken Sie erneut, um weitere hinzuzufügen.",
     ),
-    ("Texture and Clarity", "Texture e nitidezza", "Textura y claridad", "Texture et clarté", "Textur und Klarheit"),
     (
         "The current state is displayed in bold so you can immediately locate your position in the history",
         "Lo stato corrente è visualizzato in grassetto per individuare immediatamente la posizione nella cronologia",
@@ -13650,4 +13649,4 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of translated labels (informational; asserted by a test).
 #[allow(dead_code)]
-pub(crate) const TABLE_LEN: usize = 3373;
+pub(crate) const TABLE_LEN: usize = 3372;

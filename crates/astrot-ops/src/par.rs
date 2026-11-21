@@ -33,7 +33,7 @@ pub const BLOCK: usize = 1 << 14;
 
 /// `f` over every sample of a plane.
 pub fn map_plane(plane: &mut [f32], f: impl Fn(f32) -> f32 + Sync + Send) {
-    plane.par_chunks_mut(BLOCK).for_each(|block| {
+    crate::parx::chunks_mut(&mut plane[..], BLOCK, |block| {
         crate::parx::each_mut(&mut (block)[..], |v| {
             *v = f(*v);
         });
@@ -44,13 +44,15 @@ pub fn map_plane(plane: &mut [f32], f: impl Fn(f32) -> f32 + Sync + Send) {
 /// way. The index of the pixel is given too, for the operations that read a mask or a map.
 pub fn map_rgb(r: &mut [f32], g: &mut [f32], b: &mut [f32], f: impl Fn(usize, [f32; 3]) -> [f32; 3] + Sync + Send) {
     r.par_chunks_mut(BLOCK).zip(g.par_chunks_mut(BLOCK)).zip(b.par_chunks_mut(BLOCK)).enumerate().for_each(|(k, ((r, g), b))| {
-        let base = k * BLOCK;
-        for i in 0..r.len() {
-            let out = f(base + i, [r[i], g[i], b[i]]);
-            r[i] = out[0];
-            g[i] = out[1];
-            b[i] = out[2];
-        }
+        crate::parx::simd(|| {
+            let base = k * BLOCK;
+            for i in 0..r.len() {
+                let out = f(base + i, [r[i], g[i], b[i]]);
+                r[i] = out[0];
+                g[i] = out[1];
+                b[i] = out[2];
+            }
+        })
     });
 }
 

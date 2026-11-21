@@ -196,11 +196,13 @@ pub fn perfect_palette(ha: Option<&[f32]>, oiii: &[f32], sii: Option<&[f32]>, np
     let at = |v: &[f32], i: usize| v.get(i).copied().unwrap_or(0.0);
     let mut out = [vec![0.0f32; npix], vec![0.0f32; npix], vec![0.0f32; npix]];
     let generic = |r: &[f32], g: &[f32], b: &[f32], out: &mut [Vec<f32>; 3]| {
-        for i in 0..npix {
-            out[0][i] = at(r, i);
-            out[1][i] = at(g, i);
-            out[2][i] = at(b, i);
-        }
+        crate::parx::simd(|| {
+            for i in 0..npix {
+                out[0][i] = at(r, i);
+                out[1][i] = at(g, i);
+                out[2][i] = at(b, i);
+            }
+        });
     };
     match p.palette {
         Palette::Sho => generic(&s, &h, &o, &mut out),
@@ -213,32 +215,38 @@ pub fn perfect_palette(ha: Option<&[f32]>, oiii: &[f32], sii: Option<&[f32]>, np
         Palette::Ohs => generic(&o, &h, &s, &mut out),
         Palette::Hss => generic(&h, &s, &s, &mut out),
         Palette::Foraxx => {
-            for i in 0..npix {
-                let (hv, ov, sv) = (at(&h, i), at(&o, i), at(&s, i));
-                let oc = if 1e-6 < ov { ov } else { 1e-6 };
-                let t = platform::powf(oc, 1.0 - oc);
-                out[0][i] = t * sv + (1.0 - t) * hv;
-                let t2 = hv * ov;
-                let pw = platform::powf(t2, 1.0 - t2);
-                out[1][i] = pw * hv + (1.0 - pw) * ov;
-                out[2][i] = ov;
-            }
+            crate::parx::simd(|| {
+                for i in 0..npix {
+                    let (hv, ov, sv) = (at(&h, i), at(&o, i), at(&s, i));
+                    let oc = if 1e-6 < ov { ov } else { 1e-6 };
+                    let t = platform::powf(oc, 1.0 - oc);
+                    out[0][i] = t * sv + (1.0 - t) * hv;
+                    let t2 = hv * ov;
+                    let pw = platform::powf(t2, 1.0 - t2);
+                    out[1][i] = pw * hv + (1.0 - pw) * ov;
+                    out[2][i] = ov;
+                }
+            });
         }
         Palette::Realistic1 => {
-            for i in 0..npix {
-                let (hv, ov, sv) = (at(&h, i), at(&o, i), at(&s, i));
-                out[0][i] = (hv + sv) * 0.5;
-                out[1][i] = 0.3 * hv + 0.7 * ov;
-                out[2][i] = 0.9 * ov + 0.1 * hv;
-            }
+            crate::parx::simd(|| {
+                for i in 0..npix {
+                    let (hv, ov, sv) = (at(&h, i), at(&o, i), at(&s, i));
+                    out[0][i] = (hv + sv) * 0.5;
+                    out[1][i] = 0.3 * hv + 0.7 * ov;
+                    out[2][i] = 0.9 * ov + 0.1 * hv;
+                }
+            });
         }
         Palette::Realistic2 => {
-            for i in 0..npix {
-                let (hv, ov, sv) = (at(&h, i), at(&o, i), at(&s, i));
-                out[0][i] = 0.7 * hv + 0.3 * sv;
-                out[1][i] = 0.3 * sv + 0.7 * ov;
-                out[2][i] = ov;
-            }
+            crate::parx::simd(|| {
+                for i in 0..npix {
+                    let (hv, ov, sv) = (at(&h, i), at(&o, i), at(&s, i));
+                    out[0][i] = 0.7 * hv + 0.3 * sv;
+                    out[1][i] = 0.3 * sv + 0.7 * ov;
+                    out[2][i] = ov;
+                }
+            });
         }
     }
     Some(out)

@@ -36,10 +36,10 @@ The header of every file names the projects that file carries, with the same nam
   * The **Space Grotesk** typeface, designed by **Florian Karsten** and released by The Space
     Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk), Copyright (C) 2020,
     under the SIL Open Font License 1.1.  The licence text is assets/fonts/OFL.txt.
-  * Astronomical catalogues and the spectral database, which the suite does not redistribute:
-    they are fetched by `cargo xtask data` from the sources pinned in data.lock, under the terms of
-    those sources (Siril annotation catalogues and SPCC database, Seti Astro Suite Pro data files,
-    VizieR VII/237 for the PGC catalogue).
+  * Astronomical catalogues and spectral data, bundled for offline use and refreshed by
+    `cargo xtask data` from the sources pinned in data.lock, under the terms of those sources
+    (Siril annotation catalogues and SPCC database, Seti Astro Suite Pro data files, VizieR VII/237
+    for the PGC catalogue).
   * AI model files, which the suite does not redistribute either: `models` downloads them from
     the projects that publish them.  The GraXpert networks belong to the GraXpert project
     (initiated by Frank Sackenheim, developed by Steffen Hirtle and contributors,

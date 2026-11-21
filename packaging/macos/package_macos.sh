@@ -102,9 +102,15 @@ cp packaging/assets/AstroT.icns "${CONTENTS}/Resources/AstroT.icns"
 if [ -d data ]; then
     cp -R data "${CONTENTS}/Resources/data"
 fi
-for doc in README.md CHANGELOG.md BUILDING.md LICENSE NOTICE ATTRIBUTION.md LICENSE-THIRD-PARTY.md; do
+for doc in README.md CHANGELOG.md BUILDING.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md LICENSE NOTICE ATTRIBUTION.md LICENSE-THIRD-PARTY.md data.lock; do
     [ -f "$doc" ] && cp "$doc" "${CONTENTS}/Resources/docs/"
 done
+# Keep all relative links from the packaged README usable without a source checkout.
+[ -d docs ] && cp -R docs "${CONTENTS}/Resources/docs/docs"
+if [ -f packaging/README.md ]; then
+    mkdir -p "${CONTENTS}/Resources/docs/packaging"
+    cp packaging/README.md "${CONTENTS}/Resources/docs/packaging/"
+fi
 
 # The AI bridges and the Python runtime they run in (packaging/python/setup_python.py). The
 # runtime is native code of one architecture, so the bundle carries one per triple, in

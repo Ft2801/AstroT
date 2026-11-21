@@ -52,7 +52,10 @@ pub fn median_f32(v: &[f32]) -> f32 {
     (lo + hi) / 2.0
 }
 
-/// `np.percentile(a, pct)` with the default linear method.
+/// `np.percentile(a, pct)` (linear method) on a float32 array with the percentile given as a
+/// Python number: the virtual index `n q + (1 - q) - 1` in double precision, then the
+/// interpolation between the two neighbours in single precision, the weight being a weak scalar,
+/// taken from the upper neighbour once the weight reaches one half (`_lerp`).
 pub fn percentile_f32(v: &[f32], pct: f64) -> f32 {
     let n = v.len();
     if n == 0 {
@@ -60,13 +63,15 @@ pub fn percentile_f32(v: &[f32], pct: f64) -> f32 {
     }
     let mut s = v.to_vec();
     crate::parx::sort_stable(&mut s[..], |a, b| crate::parx::cmp_nan_last(a, b));
-    let virt = (pct / 100.0) * (n - 1) as f64;
-    let lo = virt.floor() as usize;
-    let hi = (lo + 1).min(n - 1);
-    let g = virt - lo as f64;
-    let (a, b) = (s[lo] as f64, s[hi] as f64);
+    let q = pct / 100.0;
+    // `n * q + (1 + q * -1) - 1` of NumPy; the product by -1 is the exact negation.
+    let virt = (n as f64 * q + (1.0 + -q)) - 1.0;
+    let prev = virt.floor();
+    let g = virt - prev;
+    let at = |i: f64| s[(i.max(0.0) as usize).min(n - 1)];
+    let (a, b) = (at(prev), at(prev + 1.0));
     let d = b - a;
-    (if g >= 0.5 { b - d * (1.0 - g) } else { a + d * g }) as f32
+    if g >= 0.5 { b - d * ((1.0 - g) as f32) } else { a + d * (g as f32) }
 }
 
 /// `pedestal._prep_float01`: data whose maximum exceeds 5 are divided by it.
@@ -248,8 +253,9 @@ pub fn circular_median_samples(planes: &[&[f32]], w: usize, h: usize, centers: &
     let r2 = (radius * radius) as i64;
     let mut patch: [Vec<f32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for (idx, &(cx, cy)) in centers.iter().enumerate() {
-        let cx = cx.round() as i64;
-        let cy = cy.round() as i64;
+        // `int(round(x))` of Python rounds the halves to even.
+        let cx = cx.round_ties_even() as i64;
+        let cy = cy.round_ties_even() as i64;
         let x0 = (cx - radius as i64).max(0) as usize;
         let x1 = ((cx + radius as i64 + 1).min(w as i64)).max(0) as usize;
         let y0 = (cy - radius as i64).max(0) as usize;
@@ -257,9 +263,9 @@ pub fn circular_median_samples(planes: &[&[f32]], w: usize, h: usize, centers: &
         if x1 <= x0 || y1 <= y0 {
             continue;
         }
-        crate::parx::each_mut(&mut (patch)[..], |p| {
+        for p in &mut patch {
             p.clear();
-        });
+        }
         for y in y0..y1 {
             for x in x0..x1 {
                 let dx = x as i64 - cx;
@@ -267,9 +273,9 @@ pub fn circular_median_samples(planes: &[&[f32]], w: usize, h: usize, centers: &
                 if dx * dx + dy * dy > r2 {
                     continue;
                 }
-                crate::parx::each_mut_enum(&mut (patch)[..], |ch, p| {
+                for (ch, p) in patch.iter_mut().enumerate() {
                     p.push(planes[ch][y * w + x]);
-                });
+                }
             }
         }
         if patch[0].is_empty() {
@@ -332,39 +338,53 @@ pub const LOCUS_REF_TEMP_K: f64 = 7000.0;
 pub const LOCUS_TARGET_SLOPE: f64 = 0.6139;
 pub const LOCUS_NEUTRAL_GB: f64 = 0.9501;
 
-/// Least squares solution of `a x = b` for a small dense system (Gaussian elimination with
-/// partial pivoting), `None` when the matrix is singular.
-#[allow(clippy::needless_range_loop)] // row and column are both indices of a fixed 3x3 system
-fn solve(a: &mut [[f64; 3]; 3], b: &mut [f64; 3]) -> Option<[f64; 3]> {
+/// Least squares solution of the tall system `a x = b` with three unknowns and three right hand
+/// sides, by Householder QR: `x[k][c]` is unknown `k` of right hand side `c`. `None` when the
+/// columns are dependent. `a` and `b` are overwritten.
+#[allow(clippy::needless_range_loop)] // the columns of a fixed three column system
+fn lstsq3(a: &mut [[f64; 3]], b: &mut [[f64; 3]]) -> Option<[[f64; 3]; 3]> {
+    let n = a.len();
+    if n < 3 {
+        return None;
+    }
+    let mut diag = [0.0f64; 3];
     for col in 0..3 {
-        let mut pivot = col;
-        for row in col + 1..3 {
-            if a[row][col].abs() > a[pivot][col].abs() {
-                pivot = row;
-            }
-        }
-        if a[pivot][col].abs() < 1e-18 {
+        let norm = a[col..].iter().map(|r| r[col] * r[col]).sum::<f64>().sqrt();
+        if norm < 1e-300 {
             return None;
         }
-        if pivot != col {
-            a.swap(pivot, col);
-            b.swap(pivot, col);
+        let alpha = if a[col][col] > 0.0 { -norm } else { norm };
+        // v = x - alpha e1, stored in place of the column.
+        a[col][col] -= alpha;
+        let vnorm2 = a[col..].iter().map(|r| r[col] * r[col]).sum::<f64>();
+        diag[col] = alpha;
+        if vnorm2 == 0.0 {
+            continue;
         }
-        for row in col + 1..3 {
-            let f = a[row][col] / a[col][col];
-            for k in col..3 {
-                a[row][k] -= f * a[col][k];
+        for k in col + 1..3 {
+            let dot = a[col..].iter().map(|r| r[col] * r[k]).sum::<f64>();
+            let f = 2.0 * dot / vnorm2;
+            for r in a[col..].iter_mut() {
+                r[k] -= f * r[col];
             }
-            b[row] -= f * b[col];
+        }
+        for c in 0..3 {
+            let dot = a[col..].iter().zip(&b[col..]).map(|(r, s)| r[col] * s[c]).sum::<f64>();
+            let f = 2.0 * dot / vnorm2;
+            for (r, s) in a[col..].iter().zip(b[col..].iter_mut()) {
+                s[c] -= f * r[col];
+            }
         }
     }
-    let mut x = [0.0f64; 3];
-    for row in (0..3).rev() {
-        let mut sum = b[row];
-        for k in row + 1..3 {
-            sum -= a[row][k] * x[k];
+    let mut x = [[0.0f64; 3]; 3];
+    for c in 0..3 {
+        for row in (0..3).rev() {
+            let mut sum = b[row][c];
+            for k in row + 1..3 {
+                sum -= a[row][k] * x[k][c];
+            }
+            x[row][c] = sum / diag[row];
         }
-        x[row] = sum / a[row][row];
     }
     Some(x)
 }
@@ -378,6 +398,7 @@ fn solve(a: &mut [[f64; 3]; 3], b: &mut [f64; 3]) -> Option<[f64; 3]> {
 /// point `(0.5, 0.5 * LOCUS_NEUTRAL_GB, 0.5)`, and the three rows are solved together. A solve
 /// whose matrix falls outside the bounds of a real rotation is refused (`None`), as the
 /// reference does.
+#[allow(clippy::needless_range_loop)] // the three channels of a pixel and of its source
 pub fn color_matrix_white_balance(
     planes: &mut [&mut [f32]],
     w: usize,
@@ -392,21 +413,20 @@ pub fn color_matrix_white_balance(
     }
     let intercept = LOCUS_NEUTRAL_GB - target_slope;
     let tilt = tilt_strength.clamp(0.0, 1.0);
+    // The ratios and the targets are float32 arrays in the reference (its scalars are weak), the
+    // luminance of the source and the targets themselves are float64.
+    let (eps32, slope32, icpt32, tilt32) = (eps as f32, target_slope as f32, intercept as f32, tilt as f32);
     let mut src: Vec<[f64; 3]> = Vec::new();
-    let mut rb_m: Vec<f64> = Vec::new();
-    let mut gb_m: Vec<f64> = Vec::new();
+    let mut rb_m: Vec<f32> = Vec::new();
+    let mut gb_m: Vec<f32> = Vec::new();
     let keep = photometric_keep_mask(star_samples, 0.95, 0.005);
     for (s, &k) in star_samples.iter().zip(&keep) {
-        if !k {
+        let rb = s[0] / (s[2] + eps32);
+        let gb = s[1] / (s[2] + eps32);
+        if !k || !(rb.is_finite() && gb.is_finite()) || !(rb > 0.2 && rb < 3.0 && gb > 0.2 && gb < 3.0) || f64::from(s[2]) <= eps {
             continue;
         }
-        let (r, g, b) = (f64::from(s[0]), f64::from(s[1]), f64::from(s[2]));
-        let rb = r / (b + eps);
-        let gb = g / (b + eps);
-        if !(rb.is_finite() && gb.is_finite()) || !(0.2..3.0).contains(&rb) || !(0.2..3.0).contains(&gb) || b <= eps {
-            continue;
-        }
-        src.push([r, g, b]);
+        src.push([f64::from(s[0]), f64::from(s[1]), f64::from(s[2])]);
         rb_m.push(rb);
         gb_m.push(gb);
     }
@@ -414,45 +434,42 @@ pub fn color_matrix_white_balance(
     if n < 10 {
         return None;
     }
+    let one_plus = (1.0 + target_slope * target_slope) as f32;
+    let (keep_w, tilt_w) = ((1.0 - tilt) as f32, tilt32);
     let mut dst = Vec::with_capacity(n);
     for i in 0..n {
         let (rb, gb) = (rb_m[i], gb_m[i]);
-        let rb_t = (rb + target_slope * (gb - intercept)) / (1.0 + target_slope * target_slope);
-        let gb_t = target_slope * rb_t + intercept;
-        let rb_target = (1.0 - tilt) * rb + tilt * rb_t;
-        let gb_target = (1.0 - tilt) * gb + tilt * gb_t;
+        let rb_t = (rb + slope32 * (gb - icpt32)) / one_plus;
+        let gb_t = slope32 * rb_t + icpt32;
+        let rb_target = keep_w * rb + tilt_w * rb_t;
+        let gb_target = keep_w * gb + tilt_w * gb_t;
         let lum = 0.2126 * src[i][0] + 0.7152 * src[i][1] + 0.0722 * src[i][2];
         let lum = if lum <= eps { eps } else { lum };
-        let denom = (0.2126 * rb_target + 0.7152 * gb_target + 0.0722).max(eps);
-        let b_t = lum / denom;
-        dst.push([rb_target * b_t, gb_target * b_t, b_t]);
+        let denom = 0.2126f32 * rb_target + 0.7152f32 * gb_target + 0.0722f32;
+        let denom = if denom <= eps32 { eps32 } else { denom };
+        let b_t = lum / f64::from(denom);
+        dst.push([f64::from(rb_target) * b_t, f64::from(gb_target) * b_t, b_t]);
     }
     // The weighted neutral row: a mid grey must land on the locus neutral point.
     let neutral_weight = n as f64 * 2.0;
+    // The augmented system: the stars, then the neutral row scaled by its weight. It is solved
+    // by Householder QR (the reference calls `numpy.linalg.lstsq`, an SVD solve): the normal
+    // equations would square the condition number the heavy neutral row gives the system.
+    let neutral_src = [0.5 * neutral_weight; 3];
+    let mut rows: Vec<[f64; 3]> = src.clone();
+    rows.push(neutral_src);
+    let mut rhs: Vec<[f64; 3]> = dst.clone();
+    rhs.push([0.5 * neutral_weight, 0.5 * LOCUS_NEUTRAL_GB * neutral_weight, 0.5 * neutral_weight]);
+    let sol = lstsq3(&mut rows, &mut rhs)?;
     let mut m = [[0.0f64; 3]; 3];
     for ch in 0..3 {
-        // Normal equations of the augmented system `A x = b`.
-        let mut ata = [[0.0f64; 3]; 3];
-        let mut atb = [0.0f64; 3];
-        let mut add = |row: [f64; 3], rhs: f64| {
-            for i in 0..3 {
-                for k in 0..3 {
-                    ata[i][k] += row[i] * row[k];
-                }
-                atb[i] += row[i] * rhs;
-            }
-        };
-        for i in 0..n {
-            add(src[i], dst[i][ch]);
+        for k in 0..3 {
+            m[ch][k] = sol[k][ch];
         }
-        let neutral_src = [0.5 * neutral_weight, 0.5 * neutral_weight, 0.5 * neutral_weight];
-        let neutral_dst = [0.5, 0.5 * LOCUS_NEUTRAL_GB, 0.5][ch] * neutral_weight;
-        add(neutral_src, neutral_dst);
-        m[ch] = solve(&mut ata, &mut atb)?;
     }
     // A real rotation needs its off-diagonals; a solve that leaves the bounds is degenerate.
     let measured_slope = if n >= 2 {
-        let (slope, _) = linear_fit(rb_m.clone(), gb_m.clone())?;
+        let (slope, _) = linear_fit(rb_m.iter().map(|&v| f64::from(v)).collect(), gb_m.iter().map(|&v| f64::from(v)).collect())?;
         slope.clamp(0.01, 5.0)
     } else {
         target_slope
@@ -470,50 +487,55 @@ pub fn color_matrix_white_balance(
             }
         }
     }
-    // The matrix works in raw pixel space, so there is no pivot shift here; the pixels that
-    // would go negative are blended back by how far they overshot, and a single scalar
-    // compression takes care of anything above one.
+    // The matrix works in raw pixel space, so there is no pivot shift here. The product is
+    // taken in double precision and stored in single; the pixels that went negative are blended
+    // back toward the input by how far they overshot, and a single scalar compression takes care
+    // of anything above one. Every step after the product runs in single precision, as the
+    // float32 arrays of the reference do.
     let source: Vec<[f32; 3]> = crate::parx::collect_range(w * h, |i| [planes[0][i], planes[1][i], planes[2][i]]);
-    let mut out: Vec<[f32; 3]> = Vec::with_capacity(w * h);
-    for s in &source {
+    let mut out: Vec<[f32; 3]> = crate::parx::map_collect(&source[..], |s| {
         let (r, g, b) = (f64::from(s[0]), f64::from(s[1]), f64::from(s[2]));
-        let mut o =
-            [m[0][0] * r + m[0][1] * g + m[0][2] * b, m[1][0] * r + m[1][1] * g + m[1][2] * b, m[2][0] * r + m[2][1] * g + m[2][2] * b];
-        let min = o.iter().copied().fold(f64::INFINITY, f64::min);
+        // `flat @ M.T` runs through the dgemm of OpenBLAS, whose kernel chains fused
+        // multiply-adds over the three columns.
+        let dot = |row: &[f64; 3]| b.mul_add(row[2], g.mul_add(row[1], r * row[0])) as f32;
+        let mut o = [dot(&m[0]), dot(&m[1]), dot(&m[2])];
+        let min = o[0].min(o[1]).min(o[2]);
         if min < 0.0 {
-            let severity = (-min / 0.2).clamp(0.0, 1.0);
-            crate::parx::each_mut_enum(&mut (o)[..], |k, o| {
-                let original = f64::from(s[k]);
-                *o = *o * (1.0 - severity) + original * severity;
-            });
+            let severity = (-min / 0.2f32).clamp(0.0, 1.0);
+            for k in 0..3 {
+                o[k] = o[k] * (1.0 - severity) + s[k] * severity;
+            }
         }
-        out.push([o[0] as f32, o[1] as f32, o[2] as f32]);
-    }
-    let max = out.iter().flat_map(|p| p.iter()).copied().fold(f32::NEG_INFINITY, f32::max);
+        o
+    });
+    let max = out.iter().flat_map(|p| p.iter()).copied().filter(|v| !v.is_nan()).fold(f32::NEG_INFINITY, f32::max);
     if f64::from(max) > 1.0 {
-        let lum: Vec<f32> = crate::parx::map_collect(&out[..], |p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]);
+        let lum: Vec<f32> = crate::parx::map_collect(&out[..], |p| 0.2126f32 * p[0] + 0.7152f32 * p[1] + 0.0722f32 * p[2]);
         let pivot = median_f32(&lum);
         let denom = (f64::from(max) - f64::from(pivot)).max(1e-8);
         let a = ((1.0 - f64::from(pivot)) / denom) as f32;
-        crate::parx::each_mut(&mut (out)[..], |p| {
-            crate::parx::each_mut(&mut (p)[..], |v| {
+        crate::parx::each_mut(&mut out[..], |p| {
+            for v in p.iter_mut() {
                 *v = pivot + (*v - pivot) * a;
-            });
+            }
         });
     }
     // The blown cores carry no colour: above ninety two percent of luminance the matrix output
     // fades back into the linearly balanced frame.
-    crate::parx::each_mut_enum(&mut (out)[..], |i, p| {
-        let l_in = 0.2126 * source[i][0] + 0.7152 * source[i][1] + 0.0722 * source[i][2];
-        let t = ((l_in - 0.92) / (0.995 - 0.92)).clamp(0.0, 1.0);
+    let span = (0.995f64 - 0.92f64) as f32;
+    crate::parx::each_mut_enum(&mut out[..], |i, p| {
+        let s = source[i];
+        let l_in = 0.2126f32 * s[0] + 0.7152f32 * s[1] + 0.0722f32 * s[2];
+        let t = ((l_in - 0.92f32) / span).clamp(0.0, 1.0);
         let wgt = t * t * (3.0 - 2.0 * t);
-        crate::parx::each_mut_enum(&mut (p)[..], |k, v| {
-            *v = *v * (1.0 - wgt) + source[i][k] * wgt;
-        });
+        for k in 0..3 {
+            p[k] = p[k] * (1.0 - wgt) + s[k] * wgt;
+        }
     });
+    // The reference hands the result on without a final clip.
     for (ch, plane) in planes.iter_mut().take(3).enumerate() {
-        crate::parx::each_mut_enum(&mut (plane)[..], |i, v| {
-            *v = out[i][ch].clamp(0.0, 1.0);
+        crate::parx::each_mut_enum(&mut plane[..], |i, v| {
+            *v = out[i][ch];
         });
     }
     Some(m)

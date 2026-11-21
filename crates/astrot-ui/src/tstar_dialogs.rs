@@ -648,7 +648,7 @@ pub fn draws_exclusions(command: &str) -> bool {
 
 /// The dialogs that list the SPCC database.
 pub fn lists_spcc(command: &str) -> bool {
-    matches!(command, "spcc" | "sssc_calibrate")
+    command == "spcc"
 }
 
 /// The dialogs that report the plate solution of their image.
@@ -697,13 +697,6 @@ pub fn layout_for(command: &str) -> Option<Layout> {
             &[Close, Stretch, Reset, Btn::Idle("Cancel"), Btn::RunBold("Step 2: Run Calibration")],
         ),
         "platesolve" => ("Plate Solving", [406.0, 416.0], false, platesolve, &[Close, Stretch, Btn::Idle("Cancel"), Btn::Run("Solve")]),
-        "sssc_calibrate" => (
-            "Spectrophotometric Standard Star Calibration",
-            [560.0, 420.0],
-            false,
-            sssc,
-            &[Close, Stretch, Btn::RunBold("Run SSSC Calibration")],
-        ),
         "abe" => (
             "Auto Background Extraction",
             [306.0, 296.0],
@@ -2760,34 +2753,6 @@ fn pcc(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 
 /// One list of the SPCC database.
 type ListOf = fn(&astrot_engine::SpccLists) -> &Vec<String>;
-
-/// SASPro `SSSCDialog`: the filter curves of the system, without the sensor curve the
-/// calibration solves for, and the options of the run. The stars are fetched with the run.
-fn sssc(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
-    for key in ["r_filter", "g_filter", "b_filter", "lp1", "lp2"] {
-        f.mark(key);
-    }
-    let lists = ctx.spcc.as_deref();
-    let names = |pick: ListOf| lists.map(|l| pick(l).clone()).unwrap_or_default();
-    let mut lp: Vec<String> = names(|l| &l.osc_filters);
-    lp.extend(names(|l| &l.osc_lpf));
-    ui.spacing_mut().item_spacing.y = 8.0;
-    qt::group(ui, crate::l10n::t("Filters (system response solved from the stars)"), |ui| {
-        let lw = Form::form_width(ui, &["LP / Cut Filter 1:", "R Filter:"]);
-        spcc_combo(f, ui, lw, "R Filter:", "r_filter", &names(|l| &l.mono_filters[0]), true, "Transmission curve of the red filter.");
-        spcc_combo(f, ui, lw, "G Filter:", "g_filter", &names(|l| &l.mono_filters[1]), true, "Transmission curve of the green filter.");
-        spcc_combo(f, ui, lw, "B Filter:", "b_filter", &names(|l| &l.mono_filters[2]), true, "Transmission curve of the blue filter.");
-        spcc_combo(f, ui, lw, "LP / Cut Filter 1:", "lp1", &lp, true, "Optional light pollution or IR/UV cut filter.");
-        spcc_combo(f, ui, lw, "LP / Cut Filter 2:", "lp2", &lp, true, "Optional second light pollution or cut filter.");
-    });
-    qt::group(ui, crate::l10n::t("Options"), |ui| {
-        qt::row(ui, |ui| f.check(ui, "BG Neutralize", "neutralize"));
-        let lw = Form::form_width(ui, &["Max stars:"]);
-        f.form_spin(ui, lw, "Max stars:", "maxstars");
-    });
-    qt::label(ui, "The image has to be RGB and plate solved; the Gaia stars of the field are fetched online.");
-    qt::label(ui, "Fewer than 50 stars: one gain per channel. From 50: a colour-dependent gain.");
-}
 
 /// The white reference the engine calibrates on when the dialog names none (`selected_white_ref`).
 const SPCC_WHITE_DEFAULT: &str = "Average Spiral Galaxy";

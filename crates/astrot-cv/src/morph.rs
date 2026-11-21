@@ -86,20 +86,22 @@ fn extremum(src: &[f32], dst: &mut [f32], width: usize, height: usize, channels:
         return;
     }
     dst.par_chunks_mut(row_len).enumerate().take(height).for_each(|(y, row)| {
-        for x in 0..width {
-            for c in 0..channels {
-                let mut v = if smallest { f32::INFINITY } else { f32::NEG_INFINITY };
-                for (dx, dy) in offs {
-                    let (sx, sy) = (x as i64 + *dx, y as i64 + *dy);
-                    if sx < 0 || sy < 0 || sx >= width as i64 || sy >= height as i64 {
-                        continue;
+        crate::parx::simd(|| {
+            for x in 0..width {
+                for c in 0..channels {
+                    let mut v = if smallest { f32::INFINITY } else { f32::NEG_INFINITY };
+                    for (dx, dy) in offs {
+                        let (sx, sy) = (x as i64 + *dx, y as i64 + *dy);
+                        if sx < 0 || sy < 0 || sx >= width as i64 || sy >= height as i64 {
+                            continue;
+                        }
+                        let s = src[(sy as usize * width + sx as usize) * channels + c];
+                        v = if smallest { v.min(s) } else { v.max(s) };
                     }
-                    let s = src[(sy as usize * width + sx as usize) * channels + c];
-                    v = if smallest { v.min(s) } else { v.max(s) };
+                    row[x * channels + c] = v;
                 }
-                row[x * channels + c] = v;
             }
-        }
+        })
     });
 }
 

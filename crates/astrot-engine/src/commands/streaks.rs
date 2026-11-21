@@ -710,10 +710,12 @@ fn confirm_streaks(
     let found: Vec<(Option<Track>, Vec<String>)> = tracks[..*nbtracks]
         .par_iter()
         .map(|track| {
-            let mut conf = conf2.clone();
-            let mut notes = Vec::new();
-            let confirmed = confirm_streak(track, frame, &mut conf, &mut notes);
-            (confirmed, notes)
+            crate::parx::simd(|| {
+                let mut conf = conf2.clone();
+                let mut notes = Vec::new();
+                let confirmed = confirm_streak(track, frame, &mut conf, &mut notes);
+                (confirmed, notes)
+            })
         })
         .collect();
     let mut j = 0;

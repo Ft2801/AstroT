@@ -148,19 +148,21 @@ pub fn luminance(p: &Planes, w: usize, h: usize) -> Vec<f32> {
 pub fn channel_image(p: &Planes, w: usize, h: usize, c: usize, mut dither: Option<&mut Dither>) -> Vec<f64> {
     let mut out = vec![0f64; w * h];
     let invnorm = 1.0f64 / 65535.0;
-    for y in 0..h {
-        let in_row = (h - y - 1) * w;
-        for x in 0..w {
-            let mut v = match p {
-                Planes::Words(d) => f64::from(d[c][in_row + x]) * invnorm,
-                Planes::Floats(d) => f64::from(d[c][in_row + x]),
-            };
-            if let Some(r) = dither.as_deref_mut() {
-                v += r.offset();
+    crate::parx::simd(|| {
+        for y in 0..h {
+            let in_row = (h - y - 1) * w;
+            for x in 0..w {
+                let mut v = match p {
+                    Planes::Words(d) => f64::from(d[c][in_row + x]) * invnorm,
+                    Planes::Floats(d) => f64::from(d[c][in_row + x]),
+                };
+                if let Some(r) = dither.as_deref_mut() {
+                    v += r.offset();
+                }
+                out[y * w + x] = v;
             }
-            out[y * w + x] = v;
         }
-    }
+    });
     out
 }
 
@@ -169,18 +171,22 @@ pub fn channel_image(p: &Planes, w: usize, h: usize, c: usize, mut dither: Optio
 pub fn store_channel(img: &[f64], p: &mut Planes, w: usize, h: usize, c: usize) {
     match p {
         Planes::Words(d) => {
-            for y in 0..h {
-                for x in 0..w {
-                    d[c][y * w + x] = round_to_word(img[(h - y - 1) * w + x] * 65535.0);
+            crate::parx::simd(|| {
+                for y in 0..h {
+                    for x in 0..w {
+                        d[c][y * w + x] = round_to_word(img[(h - y - 1) * w + x] * 65535.0);
+                    }
                 }
-            }
+            });
         }
         Planes::Floats(d) => {
-            for y in 0..h {
-                for x in 0..w {
-                    d[c][y * w + x] = img[(h - y - 1) * w + x] as f32;
+            crate::parx::simd(|| {
+                for y in 0..h {
+                    for x in 0..w {
+                        d[c][y * w + x] = img[(h - y - 1) * w + x] as f32;
+                    }
                 }
-            }
+            });
         }
     }
 }
@@ -499,8 +505,7 @@ pub fn rbf_background(samples: &[Sample], c: usize, w: usize, h: usize, smoothin
     let ixy: Vec<(i32, i32)> = crate::parx::map_collect(&list[..], |l| (l[0] as i32, l[1] as i32));
     let mut scaled = vec![0f64; ws * hs];
     {
-        use rayon::prelude::*;
-        scaled.par_chunks_mut(ws).enumerate().for_each(|(i, row)| {
+        crate::parx::chunks_mut_enum(&mut scaled[..], ws, |i, row| {
             let mut a = vec![0f64; n + 3];
             for (jx, out) in row.iter_mut().enumerate() {
                 for (k, &(lx, ly)) in ixy.iter().enumerate() {

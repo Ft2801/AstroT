@@ -238,7 +238,6 @@ const BLEND_MODES: &[(&str, &str)] = &[
     ("subtract", "Subtract"),
     ("difference", "Difference"),
     ("softlight", "Soft Light"),
-    ("spot_heal", "-x={x} -y={y} -radius={radius} -feather={feather} -opacity={opacity} -channels={channels}"),
     ("hardlight", "Hard Light"),
 ];
 
@@ -257,22 +256,6 @@ const BLINK_MODES: &[(i64, &str)] = &[(0, "Difference"), (1, "Absolute differenc
 /// TStar GraXpertDialog: the AI model of the denoising pass.
 /// the engine NBExtractDialog: the two ways of extracting the lines.
 const NBEXTRACT_MODES: &[(&str, &str)] = &[("nnls", "Least squares (NNLS)"), ("regularized", "Blended with the raw channel")];
-
-/// the engine ImageCombineDialog: the nine blends of the combo box, in its order.
-const COMBINE_MODE_LIST: &[(&str, &str)] = &[
-    ("Average", "Average"),
-    ("Add", "Add"),
-    ("Subtract", "Subtract"),
-    ("Blend", "Blend"),
-    ("Multiply", "Multiply"),
-    ("Divide", "Divide"),
-    ("Screen", "Screen"),
-    ("Overlay", "Overlay"),
-    ("Difference", "Difference"),
-];
-
-/// the engine AddStarsDialog: the two blends of its combo box.
-const ADD_STARS_MODE_LIST: &[(&str, &str)] = &[("Add", "Add"), ("Screen", "Screen")];
 
 const GRAXPERT_AI_VERSIONS: &[(&str, &str)] = &[("Latest (auto)", "Latest (auto)"), ("3.0.2", "3.0.2"), ("2.0.0", "2.0.0")];
 
@@ -322,6 +305,10 @@ const DEBAYER_PATTERNS: &[(&str, &str)] =
 /// TStar DebayerDialog's two methods, in its order. These are TStar's own edge-aware and
 /// bilinear kernels, not the similarly named the engine/librtprocess demosaicers.
 const DEBAYER_METHODS: &[(&str, &str)] = &[("edge", "Edge-aware"), ("bilinear", "Bilinear")];
+
+/// The modes of the Pedestal Removal window, in its order.
+const PEDESTAL_MODES: &[(&str, &str)] =
+    &[("min", "Image minimum"), ("percentile", "Low percentile"), ("first_nonzero", "First non-zero value")];
 
 /// VeraLux Alchemy `QUANTUM_COEFFS`, in the order of the script.
 const VERALUX_SENSORS: &[(&str, &str)] = &[
@@ -2014,6 +2001,9 @@ pub(crate) const TABLES: &[ParamTable] = &[
             f("highlight_hue", "Highlight hue", 0.0, 360.0, 40.0, 1.0, 0, "Hue the highlights are tinted with."),
             f("balance", "Balance", -1.0, 1.0, 0.0, 0.01, 2, "Shifts the point where the shadows end and the highlights begin."),
             f("strength", "Strength", 0.0, 1.0, 0.3, 0.01, 2, "How much of the tint is mixed in."),
+            f("intensity", "Intensity", 0.0, 1.0, 0.3, 0.01, 2, "Grain strength."),
+            f("size", "Grain size", 0.0, 5.0, 1.0, 0.1, 1, "Grain clump size (0 = fine, higher = coarser)."),
+            b("mono", "Monochrome grain", true, "On: one grain for every channel; off: an independent grain per channel."),
             Param {
                 key: "blend_mode",
                 label: "Blend mode",
@@ -2116,47 +2106,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
             ),
         ],
     },
-    // the engine ImageCombineDialog: the second image
-    // the blend and its opacity
-    // and the two check
-    // boxes of the dialog (work on the luminance, invert the mask).
-    ParamTable {
-        command: "image_combine",
-        defaults: "-with= -mode=Blend -alpha=0.5",
-        params: &[
-            text("with", "Second Image:", "", false, "The image the first one is combined with"),
-            Param {
-                key: "mode",
-                label: "Blend:",
-                kind: ParamKind::Choice { options: COMBINE_MODE_LIST, default: "Blend" },
-                tooltip: "How the two images are put together",
-            },
-            f("alpha", "Opacity:", 0.0, 1.0, 0.5, 0.05, 2, "How much of the blend is mixed back into the first image"),
-            b(
-                "luma",
-                "Blend the Luminance",
-                false,
-                "Put the two luminances together and put the result back into the colour of the first image",
-            ),
-            b("invert", "Invert the Mask", false, "Take the mask the other way round"),
-        ],
-    },
-    // the engine AddStarsDialog: the view of the stars alone
-    // the blend and the ratio of the mix.
-    ParamTable {
-        command: "add_stars",
-        defaults: "-with= -mode=Add -ratio=1",
-        params: &[
-            text("with", "Stars Only:", "", false, "The image holding the stars, on their own"),
-            Param {
-                key: "mode",
-                label: "Blend:",
-                kind: ParamKind::Choice { options: ADD_STARS_MODE_LIST, default: "Add" },
-                tooltip: "Add the two images, or screen one over the other",
-            },
-            f("ratio", "Ratio:", 0.0, 1.0, 1.0, 0.05, 2, "How much of the blend is mixed into the starless view"),
-        ],
-    },
     ParamTable {
         command: "project_open",
         defaults: "-path=",
@@ -2178,40 +2127,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
         defaults: "-name=",
         params: &[text("name", "Checkpoint:", "", false, "What the copy of the image is called; empty takes the name of the image")],
     },
-    // the engine Texture and Clarity dialog.
-    ParamTable {
-        command: "texture_clarity",
-        defaults: "",
-        params: &[
-            f("texture", "Texture", -1.0, 1.0, 0.0, 0.01, 2, "Band of Gaussians added back to the image."),
-            f("texture_radius", "Texture radius", 0.1, 10.0, 1.0, 0.1, 1, "Sigma of the narrower of the two Gaussians."),
-            f("unsharp", "Unsharp", 0.0, 2.0, 0.0, 0.01, 2, "Amount of the unsharp mask."),
-            f("unsharp_radius", "Unsharp radius", 0.1, 10.0, 2.0, 0.1, 1, "Sigma of the blur the unsharp mask takes away."),
-            f("threshold", "Unsharp threshold", 0.0, 0.1, 0.0, 0.001, 3, "Differences below it are noise and stay where they are."),
-            f("clarity", "Clarity", -1.0, 1.0, 0.0, 0.01, 2, "Local contrast held by the mask of the midtones."),
-            f(
-                "clarity_radius",
-                "Clarity radius",
-                0.1,
-                1.0,
-                1.0,
-                0.1,
-                1,
-                "How wide a neighbourhood the clarity looks at; above one pixel it would go through the resampling of OpenCV, which is clamped.",
-            ),
-            f(
-                "mask",
-                "Mask of the midtones",
-                0.0,
-                1.0,
-                1.0,
-                0.01,
-                2,
-                "One keeps the clarity in the midtones only, zero lets it everywhere.",
-            ),
-        ],
-    },
-    // the engine SelectiveLuminanceCorrection dialog.
     ParamTable {
         command: "selective_lum",
         defaults: "",
@@ -3492,11 +3407,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
         defaults: "-strength=0.5",
         params: &[f("strength", "Strength:", 0.0, 1.0, 0.5, 0.05, 2, "How far each pixel is blended toward its 5x5 median")],
     },
-    ParamTable {
-        command: "removepedestal",
-        defaults: "-pct=0.1",
-        params: &[f("pct", "Percentile:", 0.0, 50.0, 0.1, 0.1, 2, "Percentile of every channel removed as the black point")],
-    },
     // The unified Perfect Palette Picker: TStar intensities
     // TStar auto stretch and target
     // the
@@ -3556,16 +3466,16 @@ pub(crate) const TABLES: &[ParamTable] = &[
             f("saturation", "Saturation:", 0.0, 3.0, 1.0, 0.05, 2, "Star colour saturation"),
         ],
     },
-    ParamTable { command: "pedestal", defaults: "", params: &[] },
+    // The Pedestal Removal window: what is subtracted, the percentile of that mode, and one value
+    // per channel or one for the whole image.
     ParamTable {
-        command: "sfcc",
-        defaults: "-strength=1",
-        params: &[f("strength", "Strength:", 0.0, 1.0, 1.0, 0.05, 2, "Share of the estimated channel-balance gains applied")],
-    },
-    ParamTable {
-        command: "sssc",
-        defaults: "-target=0.25",
-        params: &[f("target", "Target median:", 0.05, 0.9, 0.25, 0.01, 3, "Median the linked statistical stretch lands on")],
+        command: "pedestal",
+        defaults: "-mode=min -pct=0.1",
+        params: &[
+            Param { key: "mode", label: "Subtract:", kind: ParamKind::Choice { options: PEDESTAL_MODES, default: "min" }, tooltip: "" },
+            f("pct", "Percentile:", 0.0, 50.0, 0.1, 0.1, 3, "Percentile of pixel values to subtract."),
+            b("per_channel", "Per-channel (RGB)", true, "On: compute a separate pedestal for R, G and B."),
+        ],
     },
     ParamTable {
         command: "convo",
@@ -3608,10 +3518,24 @@ pub(crate) const TABLES: &[ParamTable] = &[
         command: "planetproj",
         defaults: "",
         params: &[
-            f("cx", "Centre x (px):", 0.0, 100000.0, 0.0, 1.0, 1, "Centre of the planetary disc (empty: frame centre)"),
-            f("cy", "Centre y (px):", 0.0, 100000.0, 0.0, 1.0, 1, "Centre of the planetary disc (empty: frame centre)"),
-            f("r", "Radius (px):", 2.0, 100000.0, 0.0, 1.0, 1, "Radius of the disc (empty: 45 percent of the shortest side)"),
-            i("width", "Width (px):", 8, 65536, 0, "Width of the unwrap (empty: 2 x radius)"),
+            ichoice("mode", "Output:", &[(0, "Stereo (Parallel)"), (1, "Stereo (Cross-eye)"), (3, "Anaglyph"), (5, "Galaxy Polar View")], 0),
+            ichoice("kind", "Planet type:", &[(0, "Normal"), (1, "Saturn"), (2, "Pseudo surface"), (3, "Galaxy")], 0),
+            f("theta", "Stereo angle (deg):", 0.2, 25.0, 6.0, 0.2, 2, "Rotation of each eye around the vertical axis of the sphere"),
+            b("rings", "Enable rings", true, "Saturn: draw the rings in front of and behind the disc"),
+            f("ring_pa", "Ring / galaxy PA (deg):", -180.0, 180.0, 0.0, 1.0, 2, "Position angle of the rings, or of the galaxy disc"),
+            f("ring_tilt", "Ring / galaxy tilt (b/a):", 0.05, 1.0, 0.35, 0.02, 2, "Axis ratio of the rings, or of the galaxy disc"),
+            f("ring_outer", "Ring outer (x r):", 1.0, 4.0, 2.2, 0.05, 2, "Outer edge of the rings in planet radii"),
+            f("ring_inner", "Ring inner (x r):", 0.2, 3.5, 1.25, 0.05, 2, "Inner edge of the rings in planet radii"),
+            f("ps_gamma", "Depth gamma:", 0.3, 4.0, 1.15, 0.05, 2, "Pseudo surface: gamma of the height map"),
+            f("ps_blur", "Depth blur (px):", 0.0, 12.0, 1.2, 0.2, 2, "Pseudo surface: Gaussian blur of the luminance before it becomes height"),
+            b("ps_invert", "Normal depth (bright = closer)", true, "Pseudo surface: uncheck for inverted depth"),
+            f("pad", "ROI padding (x r):", 1.5, 6.0, 3.2, 0.1, 2, "Size of the crop around the disc in planet radii"),
+            i("min_size", "ROI min (px):", 128, 2000, 240, "Smallest crop around the disc"),
+            i("max_size", "ROI max (px):", 128, 5000, 900, "Largest crop around the disc"),
+            b("starfield", "Add static starfield background (no parallax)", true, "Random stars behind the planet, the same for both eyes"),
+            f("density", "Star density:", 0.0, 0.2, 0.03, 0.005, 3, "Fraction of the background pixels that receive a star"),
+            i("seed", "Star seed:", 0, 999999, 1, "Seed of the random starfield"),
+            i("bg_depth", "Background depth:", -1000, 1000, 300, "Parallax of the background in hundredths of the planet disparity"),
         ],
     },
     ParamTable {
@@ -3643,14 +3567,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
             f("r", "Red gain:", 0.0, 10.0, 1.0, 0.01, 3, "Gain of the red channel"),
             f("g", "Green gain:", 0.0, 10.0, 1.0, 0.01, 3, "Gain of the green channel"),
             f("b", "Blue gain:", 0.0, 10.0, 1.0, 0.01, 3, "Gain of the blue channel"),
-        ],
-    },
-    ParamTable {
-        command: "supernovahunter",
-        defaults: "-ref=reference.fit -sigma=5",
-        params: &[
-            text("ref", "Reference frame:", "reference.fit", false, "The comparison frame the current image is measured against"),
-            f("sigma", "Threshold:", 1.0, 50.0, 5.0, 0.1, 1, "Robust-sigma threshold of the difference"),
         ],
     },
     ParamTable {
@@ -3742,23 +3658,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
         ],
     },
     ParamTable {
-        command: "aligndft",
-        defaults: "-ref=reference.fit",
-        params: &[
-            text("ref", "Reference frame:", "reference.fit", false, "The frame the current image is aligned onto"),
-            f("tol", "Tolerance (px):", 1.0, 100.0, 20.0, 1.0, 0, "Largest translation searched, in pixels"),
-        ],
-    },
-    ParamTable {
         command: "alignpsf",
-        defaults: "-ref=reference.fit",
-        params: &[
-            text("ref", "Reference frame:", "reference.fit", false, "The frame the current image is aligned onto"),
-            f("tol", "Tolerance (px):", 1.0, 100.0, 20.0, 1.0, 0, "Largest translation searched, in pixels"),
-        ],
-    },
-    ParamTable {
-        command: "alinglobal",
         defaults: "-ref=reference.fit",
         params: &[
             text("ref", "Reference frame:", "reference.fit", false, "The frame the current image is aligned onto"),
@@ -4404,10 +4304,38 @@ pub(crate) const TABLES: &[ParamTable] = &[
         command: "whitebalance",
         defaults: "",
         params: &[
-            f("r", "Red gain:", 0.0, 4.0, 1.0, 0.01, 2, "Manual gain of the red channel"),
-            f("g", "Green gain:", 0.0, 4.0, 1.0, 0.01, 2, "Manual gain of the green channel"),
-            f("b", "Blue gain:", 0.0, 4.0, 1.0, 0.01, 2, "Manual gain of the blue channel"),
-            b("auto", "Auto from image content", true, "Estimate the gains from the image; the manual gains are ignored"),
+            Param {
+                key: "mode",
+                label: "White Balance Type:",
+                kind: ParamKind::Choice { options: &[("star", "Star-Based"), ("manual", "Manual"), ("auto", "Auto")], default: "star" },
+                tooltip: "Star-Based: the median detected star becomes grey; Manual: the gains below; Auto: the grey-world estimate",
+            },
+            f("r", "Red gain:", 0.5, 1.5, 1.0, 0.01, 3, "Manual gain of the red channel"),
+            f("g", "Green gain:", 0.5, 1.5, 1.0, 0.01, 3, "Manual gain of the green channel"),
+            f("b", "Blue gain:", 0.5, 1.5, 1.0, 0.01, 3, "Manual gain of the blue channel"),
+            i("threshold", "Detection threshold (σ):", 1, 200, 50, "Star detection threshold in background sigma, used when Auto σ is off"),
+            b(
+                "auto_sigma",
+                "Auto σ (waterfall)",
+                true,
+                "Tries 200, 100, 50, 25, 12, 8, 5 and 3 sigma and keeps the first that finds 1200 stars",
+            ),
+            b(
+                "color_matrix",
+                "Advanced Color Matrix WB",
+                false,
+                "A 3x3 colour matrix solved from the stars rotates their colours toward the blackbody locus",
+            ),
+            f(
+                "strength",
+                "Rotation strength:",
+                0.0,
+                1.0,
+                0.7,
+                0.01,
+                2,
+                "How far each star is moved toward the locus before the matrix is solved",
+            ),
         ],
     },
     ParamTable {
@@ -4552,7 +4480,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
     },
     ParamTable {
         command: "supernova_scan",
-        defaults: "-threshold=0.1",
+        defaults: "",
         params: &[
             text("ref_image", "Reference image (file)", "", false, "Reference frame the search images are compared against"),
             text(
@@ -4560,19 +4488,20 @@ pub(crate) const TABLES: &[ParamTable] = &[
                 "Search images (comma separated)",
                 "",
                 true,
-                "One or more files the hunter searches for transient or moving anomalies",
+                "Files searched for transient or moving objects (empty: the current image)",
             ),
-            f(
-                "threshold",
-                "Threshold",
-                0.0,
-                10.0,
-                0.1,
-                0.01,
-                4,
-                "Minimum positive difference after the hunter stretch (reference default 0.1)",
-            ),
-            b("cosmetic", "Cosmetic correction", false, "Apply the cosmetic correction (sigmas 5.0, 5.0, 5.0) to the search frames first"),
+            b("cosmetic", "Cosmetic correction", false, "Hot and cold pixels removed from every frame first"),
+            b("align", "Align search images to reference", true, "Star alignment of every search frame on the reference"),
+            b("adbe", "Background removal (ABE)", true, "Automatic background extraction on every frame before the difference"),
+            i("adbe_degree", "ABE degree:", 1, 6, 2, "Degree of the background polynomial"),
+            b("adbe_rbf", "ABE RBF refinement", true, "Refine the polynomial background with radial basis functions"),
+            f("k_sigma", "Detection sigma:", 1.0, 50.0, 5.0, 0.1, 1, "Threshold of the filtered difference in clipped sigmas"),
+            i("min_area", "Minimum area (px):", 1, 1000, 5, "Fewest pixels above the threshold a detection needs"),
+            i("max_dim", "Maximum size (px):", 1, 5000, 200, "Largest side of a detection box"),
+            f("border", "Border (%):", 0.0, 25.0, 5.0, 0.5, 1, "Margin of the frame where nothing is detected"),
+            i("bin", "Binning:", 1, 8, 2, "Block mean applied to every frame on load"),
+            f("psf_sigma", "PSF sigma (px):", 0.0, 10.0, 1.5, 0.1, 2, "Gaussian matched filter of the difference (0: none)"),
+            i("star_grow", "Star mask grow (px):", 0, 50, 4, "Margin of the reference star mask around every star"),
         ],
     },
     // TStar CurvesDialog: the control points of the spline (a row of x,y pairs edited as text,
@@ -4786,19 +4715,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
             text("filters", "Filter IDs:", "", true, "AstroBin ID of each filter name, one per line: Ha=4655"),
             b("noon", "Group nights noon to noon", false, "A frame taken after midnight belongs to the evening before"),
             text("out", "Save CSV as:", "astrobin_acquisitions.csv", false, "Beside the frames unless a full path is given"),
-        ],
-    },
-    ParamTable {
-        command: "sssc_calibrate",
-        defaults: "",
-        params: &[
-            text("r_filter", "R Filter:", "", false, "Transmission curve of the red filter"),
-            text("g_filter", "G Filter:", "", false, "Transmission curve of the green filter"),
-            text("b_filter", "B Filter:", "", false, "Transmission curve of the blue filter"),
-            text("lp1", "LP / Cut Filter 1:", "", false, "Optional light pollution or IR/UV cut filter"),
-            text("lp2", "LP / Cut Filter 2:", "", false, "Optional second light pollution or cut filter"),
-            b("neutralize", "BG Neutralize", false, "Bring the three backgrounds together before the photometry"),
-            i("maxstars", "Max stars:", 10, 5000, 500, "Gaia stars of the field fetched and measured"),
         ],
     },
     ParamTable {
@@ -6170,17 +6086,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
         params: &[i("radius", "Radius:", 0, 1000, 1, "morphological opening (erosion + dilation)")],
     },
     ParamTable {
-        command: "pad",
-        defaults: "",
-        params: &[
-            i("left", "Left:", 0, 10000, 0, "add padding around image"),
-            i("right", "Right:", 0, 10000, 0, "add padding around image"),
-            i("top", "Top:", 0, 10000, 0, "add padding around image"),
-            i("bottom", "Bottom:", 0, 10000, 0, "add padding around image"),
-            f("fill", "Fill:", -1000000.0, 1000000.0, 0.0, 0.01, 2, "add padding around image"),
-        ],
-    },
-    ParamTable {
         command: "pctstretch",
         defaults: "",
         params: &[i("lo", "Lo:", 0, 255, 1, "stretch to percentile range"), i("hi", "Hi:", 0, 255, 99, "stretch to percentile range")],
@@ -6569,6 +6474,16 @@ pub(crate) const TABLES: &[ParamTable] = &[
         defaults: "1",
         params: &[
             b("cfa", "CFA image", false, "Correct the pixels, lines and columns listed in a defect file"),
+            text("file", "Defect list:", "1.lst", false, "File of the defects (empty: the automatic hot and cold pixels)"),
+            f("hot", "Hot sigma:", 0.0, 20.0, 3.0, 0.1, 2, "Automatic hot pixels above this many sigmas"),
+            f("cold", "Cold sigma:", 0.0, 20.0, 3.0, 0.1, 2, "Automatic cold pixels below this many sigmas"),
+        ],
+    },
+    ParamTable {
+        command: "cosme_cfa",
+        defaults: "1",
+        params: &[
+            b("cfa", "CFA image", true, "Correct the pixels, lines and columns listed in a defect file"),
             text("file", "Defect list:", "1.lst", false, "File of the defects (empty: the automatic hot and cold pixels)"),
             f("hot", "Hot sigma:", 0.0, 20.0, 3.0, 0.1, 2, "Automatic hot pixels above this many sigmas"),
             f("cold", "Cold sigma:", 0.0, 20.0, 3.0, 0.1, 2, "Automatic cold pixels below this many sigmas"),
@@ -7362,7 +7277,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
         ],
     },
     ParamTable { command: "remove_mask", defaults: "", params: &[] },
-    ParamTable { command: "remove_pedestal", defaults: "", params: &[] },
     ParamTable { command: "requires", defaults: "1", params: &[text("version", "Version:", "1", false, "Script version gate")] },
     ParamTable {
         command: "rotate",

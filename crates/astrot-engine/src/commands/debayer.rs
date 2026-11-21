@@ -253,9 +253,9 @@ pub(crate) fn debayer_image(img: &Image, method: i64, pattern: usize, prefs: &De
                 }
                 let factor = 65535.0f32 / range;
                 let invfactor = (1.0f64 / f64::from(factor)) as f32;
-                for value in &mut raw {
+                crate::parx::each_mut(&mut raw[..], |value| {
                     *value = (*value - min) * factor;
-                }
+                });
                 let rgb = astrot_demosaic::markesteijn::markesteijn_demosaic_passes(w, h, &raw, &cfa, prefs.xtrans_passes)
                     .map_err(|e| demosaic_error(e, cannot()))?;
                 let back = |plane: &[f32]| -> Vec<f32> { crate::parx::map_collect(plane, |&value| value * invfactor + min) };
@@ -307,17 +307,17 @@ pub(crate) fn debayer_image(img: &Image, method: i64, pattern: usize, prefs: &De
             }
             let factor = normvalue / range;
             let invfactor = (1.0 / f64::from(factor)) as f32;
-            for v in &mut buf {
+            crate::parx::each_mut(&mut buf[..], |v| {
                 *v = (*v - min) * factor;
-            }
+            });
             let out = astrot_demosaic::demosaic_plan(m, w, h, &buf, name, 1.0).map_err(|e| demosaic_error(e, cannot()))?;
             // The planes are scaled back in place and laid out once in the output buffer (what
             // `set_plan_plane` does for float samples, rows back in AstroT's order).
             let mut data = Vec::with_capacity(w * h * 3);
             for mut plane in [out.red, out.green, out.blue] {
-                for x in &mut plane {
+                crate::parx::each_mut(&mut plane[..], |x| {
                     *x = *x * invfactor + min;
-                }
+                });
                 if img.meta.display_top_down {
                     for row in plane.chunks_exact(w).rev() {
                         data.extend_from_slice(row);

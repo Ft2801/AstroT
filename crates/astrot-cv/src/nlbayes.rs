@@ -279,16 +279,20 @@ fn add_boundary(src: &[f32], src_size: NlbImageSize, dst_size: NlbImageSize) -> 
     for c in 0..chnls {
         let dc1 = c * width * height;
         let dc2 = c * w * h;
-        for i in 0..height {
-            for j in 0..width {
-                out[dc2 + i * w + j] = src[dc1 + i * width + j];
+        crate::parx::simd(|| {
+            for i in 0..height {
+                for j in 0..width {
+                    out[dc2 + i * w + j] = src[dc1 + i * width + j];
+                }
             }
-        }
-        for i in 0..height {
-            for j in width..w {
-                out[dc2 + i * w + j] = out[dc2 + i * w + 2 * width - j - 1];
+        });
+        crate::parx::simd(|| {
+            for i in 0..height {
+                for j in width..w {
+                    out[dc2 + i * w + j] = out[dc2 + i * w + 2 * width - j - 1];
+                }
             }
-        }
+        });
         for i in height..h {
             for j in 0..w {
                 out[dc2 + i * w + j] = out[dc2 + (2 * height - i - 1) * w + j];
@@ -306,12 +310,14 @@ fn remove_boundary(src: &[f32], dst_size: NlbImageSize, src_size: NlbImageSize) 
     let mut k = 0;
     for c in 0..chnls {
         let dc = c * w * h;
-        for i in 0..height {
-            for j in 0..width {
-                out[k] = src[dc + i * w + j];
-                k += 1;
+        crate::parx::simd(|| {
+            for i in 0..height {
+                for j in 0..width {
+                    out[k] = src[dc + i * w + j];
+                    k += 1;
+                }
             }
-        }
+        });
     }
     out
 }
@@ -1099,10 +1105,12 @@ pub fn run_nl_bayes(
     let basic_sub: Vec<Vec<f32>> = im_noisy_sub
         .into_par_iter()
         .map(|sub| {
-            let mut b = Vec::new();
-            let mut f = Vec::new();
-            process_nl_bayes(&sub, &mut b, &mut f, sub_size, &param1);
-            b
+            crate::parx::simd(|| {
+                let mut b = Vec::new();
+                let mut f = Vec::new();
+                process_nl_bayes(&sub, &mut b, &mut f, sub_size, &param1);
+                b
+            })
         })
         .collect();
     let mut im_basic = sub_build(&basic_sub, size, sub_size, param1.boundary);
@@ -1115,10 +1123,12 @@ pub fn run_nl_bayes(
         .into_par_iter()
         .zip(im_basic_sub.into_par_iter())
         .map(|(nsub, bsub)| {
-            let mut basic_mut = bsub;
-            let mut f = Vec::new();
-            process_nl_bayes(&nsub, &mut basic_mut, &mut f, sub2_size, &param2);
-            f
+            crate::parx::simd(|| {
+                let mut basic_mut = bsub;
+                let mut f = Vec::new();
+                process_nl_bayes(&nsub, &mut basic_mut, &mut f, sub2_size, &param2);
+                f
+            })
         })
         .collect();
     let im_final = sub_build(&final_sub, size, sub2_size, param2.boundary);

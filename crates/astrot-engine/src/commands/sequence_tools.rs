@@ -2488,14 +2488,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             exec_swapchannels,
             true,
         ),
-        s(
-            "pad",
-            "pad [-left=n] [-right=n] [-top=n] [-bottom=n] [-fill=f]",
-            "Pipeline pad: add padding around image",
-            parse_pad,
-            exec_pad,
-            true,
-        ),
         s("trim", "trim [-tol=f]", "Pipeline trim: remove constant-value borders", parse_trim, exec_trim, true),
         s(
             "countabove",
@@ -3500,9 +3492,9 @@ fn exec_normalize(e: &mut Engine, p: &Value) -> Result<Outcome> {
             continue;
         }
         let factor = ref_val / ch_val;
-        for v in &mut data[start..end] {
+        crate::parx::each_mut(&mut data[start..end], |v| {
             *v = (*v as f64 * factor) as f32;
-        }
+        });
     }
     Ok(Outcome::msg(format!("normalize: {} method, {} channels, reference {:.4}", method, channels, ref_val)))
 }
@@ -3532,19 +3524,21 @@ fn exec_fillbg(e: &mut Engine, p: &Value) -> Result<Outcome> {
         // Estimate background as the median of the border pixels (margin = radius).
         let margin = radius.min(w / 4).min(h / 4);
         let mut border: Vec<f64> = Vec::new();
-        for y in 0..h {
-            for x in 0..w {
-                if x < margin || x >= w - margin || y < margin || y >= h - margin {
-                    border.push(plane[y * w + x] as f64);
+        crate::parx::simd(|| {
+            for y in 0..h {
+                for x in 0..w {
+                    if x < margin || x >= w - margin || y < margin || y >= h - margin {
+                        border.push(plane[y * w + x] as f64);
+                    }
                 }
             }
-        }
+        });
         border.sort_by(|a, b| crate::parx::cmp_nan_last(a, b));
         let bg = border[border.len() / 2];
         // Subtract the background.
-        for v in plane.iter_mut() {
+        crate::parx::each_mut(&mut plane[..], |v| {
             *v = (*v as f64 - bg) as f32;
-        }
+        });
     }
     Ok(Outcome::msg(format!("fillbg: border median subtracted (radius {radius}, {} channels)", channels)))
 }
@@ -3875,23 +3869,25 @@ fn exec_gradient(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let scale = (w as f64).max(h as f64);
     let mut sums = vec![0.0_f64; terms * terms];
     let mut rhs = vec![0.0_f64; terms];
-    for y in 0..h {
-        for x in 0..w {
-            let xn = (x as f64 - cx) / scale;
-            let yn = (y as f64 - cy) / scale;
-            let basis = basis_vector(xn, yn, degree);
-            let val = plane[y * w + x] as f64;
-            for (i, &b) in basis.iter().enumerate() {
-                rhs[i] += b * val;
-                for (j, &b2) in basis.iter().enumerate() {
-                    // Accumulate only upper triangle.
-                    if j >= i {
-                        sums[i * terms + j] += b * b2;
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                let xn = (x as f64 - cx) / scale;
+                let yn = (y as f64 - cy) / scale;
+                let basis = basis_vector(xn, yn, degree);
+                let val = plane[y * w + x] as f64;
+                for (i, &b) in basis.iter().enumerate() {
+                    rhs[i] += b * val;
+                    for (j, &b2) in basis.iter().enumerate() {
+                        // Accumulate only upper triangle.
+                        if j >= i {
+                            sums[i * terms + j] += b * b2;
+                        }
                     }
                 }
             }
         }
-    }
+    });
     // Symmetrize.
     for i in 0..terms {
         for j in 0..i {
@@ -3902,15 +3898,15 @@ fn exec_gradient(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let coeffs = solve_linear(&sums, &rhs, terms)?;
     // Build the model image.
     let mut model = vec![0.0_f32; n];
-    for y in 0..h {
+    crate::parx::chunks_mut_enum(&mut model[..w * h], w, |y, row| {
         for x in 0..w {
             let xn = (x as f64 - cx) / scale;
             let yn = (y as f64 - cy) / scale;
             let basis = basis_vector(xn, yn, degree);
             let val: f64 = basis.iter().zip(&coeffs).map(|(&b, &c)| b * c).sum();
-            model[y * w + x] = val as f32;
+            row[x] = val as f32;
         }
-    }
+    });
     let model_img = astrot_core::Image::from_planar(w, h, 1, model)?;
     let target = e.resolve(out_path);
     astrot_fits::write_image(&target, &model_img, astrot_core::SampleFormat::F32)
@@ -3990,9 +3986,9 @@ fn exec_offsetcmd(e: &mut Engine, p: &Value) -> Result<Outcome> {
         serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "offset_add".into(), message: e.to_string() })?;
     let value = args.args.iter().find_map(|a| a.strip_prefix("-value=")).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v += value;
-    }
+    });
     Ok(Outcome::msg(format!("offset_add: added {:.4}", value)))
 }
 
@@ -4052,9 +4048,9 @@ fn parse_abs(args: &[String]) -> Result<Value> {
 }
 fn exec_abs(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v = v.abs();
-    }
+    });
     Ok(Outcome::msg("abs: computed absolute values".to_string()))
 }
 
@@ -4067,9 +4063,9 @@ fn parse_sqrt(args: &[String]) -> Result<Value> {
 }
 fn exec_sqrt(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v = v.max(0.0).sqrt();
-    }
+    });
     Ok(Outcome::msg("sqrt: computed square root".to_string()))
 }
 
@@ -4082,10 +4078,10 @@ fn parse_square(args: &[String]) -> Result<Value> {
 }
 fn exec_square(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         let x = *v;
         *v = x * x;
-    }
+    });
     Ok(Outcome::msg("square: squared all pixels".to_string()))
 }
 
@@ -4098,9 +4094,9 @@ fn parse_exp(args: &[String]) -> Result<Value> {
 }
 fn exec_exp(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v = v.exp();
-    }
+    });
     Ok(Outcome::msg("exp: computed exponential".to_string()))
 }
 
@@ -4113,9 +4109,9 @@ fn parse_ln(args: &[String]) -> Result<Value> {
 }
 fn exec_ln(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v = v.max(1e-10).ln();
-    }
+    });
     Ok(Outcome::msg("ln: computed natural logarithm".to_string()))
 }
 
@@ -4137,9 +4133,9 @@ fn exec_power(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let args: RawParams = serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "power".into(), message: e.to_string() })?;
     let exponent = args.args.iter().find_map(|a| a.strip_prefix("-exponent=")).and_then(|v| v.parse::<f32>().ok()).unwrap_or(2.0);
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v = v.max(0.0).powf(exponent);
-    }
+    });
     Ok(Outcome::msg(format!("power: raised to exponent {:.4}", exponent)))
 }
 
@@ -4152,10 +4148,10 @@ fn parse_reciprocal(args: &[String]) -> Result<Value> {
 }
 fn exec_reciprocal(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         let x = *v;
         *v = if x.abs() > 1e-10 { 1.0 / x } else { 0.0 };
-    }
+    });
     Ok(Outcome::msg("reciprocal: computed 1/x".to_string()))
 }
 
@@ -4184,7 +4180,7 @@ fn exec_minimum(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let n = w * h;
     let mut output = data.clone();
     for ch in 0..c {
-        for y in 0..h {
+        crate::parx::chunks_mut_enum(&mut output[ch * n..ch * n + w * h], w, |y, row| {
             for x in 0..w {
                 let mut min_val = f32::MAX;
                 for dy in -radius..=radius {
@@ -4199,9 +4195,9 @@ fn exec_minimum(e: &mut Engine, p: &Value) -> Result<Outcome> {
                         }
                     }
                 }
-                output[ch * n + y * w + x] = min_val;
+                row[x] = min_val;
             }
-        }
+        });
     }
     let img = e.image_mut()?;
     img.data_mut().copy_from_slice(&output);
@@ -4233,7 +4229,7 @@ fn exec_maximum(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let n = w * h;
     let mut output = data.clone();
     for ch in 0..c {
-        for y in 0..h {
+        crate::parx::chunks_mut_enum(&mut output[ch * n..ch * n + w * h], w, |y, row| {
             for x in 0..w {
                 let mut max_val = f32::MIN;
                 for dy in -radius..=radius {
@@ -4248,9 +4244,9 @@ fn exec_maximum(e: &mut Engine, p: &Value) -> Result<Outcome> {
                         }
                     }
                 }
-                output[ch * n + y * w + x] = max_val;
+                row[x] = max_val;
             }
-        }
+        });
     }
     let img = e.image_mut()?;
     img.data_mut().copy_from_slice(&output);
@@ -4285,7 +4281,7 @@ fn exec_rank(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let n = w * h;
     let mut output = data.clone();
     for ch in 0..c {
-        for y in 0..h {
+        crate::parx::chunks_mut_enum(&mut output[ch * n..ch * n + w * h], w, |y, row| {
             for x in 0..w {
                 let mut values = Vec::new();
                 for dy in -radius..=radius {
@@ -4299,9 +4295,9 @@ fn exec_rank(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 }
                 values.sort_by(|a, b| a.total_cmp(b));
                 let idx = ((rank_pct / 100.0) * (values.len() - 1) as f64) as usize;
-                output[ch * n + y * w + x] = values[idx.min(values.len() - 1)];
+                row[x] = values[idx.min(values.len() - 1)];
             }
-        }
+        });
     }
     let img = e.image_mut()?;
     img.data_mut().copy_from_slice(&output);
@@ -4338,7 +4334,7 @@ fn exec_erosion(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let n = w * h;
         let mut output = data.clone();
         for ch in 0..c {
-            for y in 0..h {
+            crate::parx::chunks_mut_enum(&mut output[ch * n..ch * n + w * h], w, |y, row| {
                 for x in 0..w {
                     let mut min_val = f32::MAX;
                     for dy in -radius..=radius {
@@ -4353,9 +4349,9 @@ fn exec_erosion(e: &mut Engine, p: &Value) -> Result<Outcome> {
                             }
                         }
                     }
-                    output[ch * n + y * w + x] = min_val;
+                    row[x] = min_val;
                 }
-            }
+            });
         }
         let img = e.image_mut()?;
         img.data_mut().copy_from_slice(&output);
@@ -4393,7 +4389,7 @@ fn exec_dilation(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let n = w * h;
         let mut output = data.clone();
         for ch in 0..c {
-            for y in 0..h {
+            crate::parx::chunks_mut_enum(&mut output[ch * n..ch * n + w * h], w, |y, row| {
                 for x in 0..w {
                     let mut max_val = f32::MIN;
                     for dy in -radius..=radius {
@@ -4408,9 +4404,9 @@ fn exec_dilation(e: &mut Engine, p: &Value) -> Result<Outcome> {
                             }
                         }
                     }
-                    output[ch * n + y * w + x] = max_val;
+                    row[x] = max_val;
                 }
-            }
+            });
         }
         let img = e.image_mut()?;
         img.data_mut().copy_from_slice(&output);
@@ -4492,7 +4488,7 @@ fn exec_morphogradient(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let r = radius as i32;
     let mut output = vec![0.0_f32; data.len()];
     for ch in 0..c {
-        for y in 0..h {
+        crate::parx::chunks_mut_enum(&mut output[ch * n..ch * n + w * h], w, |y, row| {
             for x in 0..w {
                 let mut min_val = f32::MAX;
                 let mut max_val = f32::MIN;
@@ -4511,9 +4507,9 @@ fn exec_morphogradient(e: &mut Engine, p: &Value) -> Result<Outcome> {
                         }
                     }
                 }
-                output[ch * n + y * w + x] = max_val - min_val;
+                row[x] = max_val - min_val;
             }
-        }
+        });
     }
     let img = e.image_mut()?;
     img.data_mut().copy_from_slice(&output);
@@ -4657,9 +4653,9 @@ fn exec_fillconst(e: &mut Engine, p: &Value) -> Result<Outcome> {
         serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "fillconst".into(), message: e.to_string() })?;
     let value = args.args.iter().find_map(|a| a.strip_prefix("-value=")).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v = value;
-    }
+    });
     Ok(Outcome::msg(format!("fillconst: filled with {:.4}", value)))
 }
 
@@ -4697,17 +4693,19 @@ fn exec_fillgradient(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let (w, h, c) = (img.width(), img.height(), img.channels());
     let n = w * h;
     let denom = ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt().max(1e-10);
-    for y in 0..h {
-        for x in 0..w {
-            let xn = x as f32 / w as f32;
-            let yn = y as f32 / h as f32;
-            let dot = ((xn - x0) * (x1 - x0) + (yn - y0) * (y1 - y0)) / (denom * denom);
-            let val = dot.clamp(0.0, 1.0);
-            for ch in 0..c {
-                img.data_mut()[ch * n + y * w + x] = val;
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                let xn = x as f32 / w as f32;
+                let yn = y as f32 / h as f32;
+                let dot = ((xn - x0) * (x1 - x0) + (yn - y0) * (y1 - y0)) / (denom * denom);
+                let val = dot.clamp(0.0, 1.0);
+                for ch in 0..c {
+                    img.data_mut()[ch * n + y * w + x] = val;
+                }
             }
         }
-    }
+    });
     Ok(Outcome::msg(format!("fillgradient: ({:.2},{:.2}) -> ({:.2},{:.2})", x0, y0, x1, y1)))
 }
 
@@ -4807,9 +4805,9 @@ fn exec_bricon(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let brightness = args.args.iter().find_map(|a| a.strip_prefix("-brightness=")).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
     let contrast = args.args.iter().find_map(|a| a.strip_prefix("-contrast=")).and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v = (*v - 0.5) * contrast + 0.5 + brightness;
-    }
+    });
     Ok(Outcome::msg(format!("bricon: brightness={:.4}, contrast={:.4}", brightness, contrast)))
 }
 
@@ -4854,78 +4852,6 @@ fn exec_colorbalance(e: &mut Engine, p: &Value) -> Result<Outcome> {
     Ok(Outcome::msg(format!("colorbalance: R={:.4}, G={:.4}, B={:.4}", r_gain, g_gain, b_gain)))
 }
 
-// ------------------------------------------------------------------ pad image
-fn parse_pad(args: &[String]) -> Result<Value> {
-    let mut left = 0u32;
-    let mut right = 0u32;
-    let mut top = 0u32;
-    let mut bottom = 0u32;
-    let mut fill = 0.0_f32;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-left=") {
-            left = v.parse::<u32>().unwrap_or(0);
-        } else if let Some(v) = a.strip_prefix("-right=") {
-            right = v.parse::<u32>().unwrap_or(0);
-        } else if let Some(v) = a.strip_prefix("-top=") {
-            top = v.parse::<u32>().unwrap_or(0);
-        } else if let Some(v) = a.strip_prefix("-bottom=") {
-            bottom = v.parse::<u32>().unwrap_or(0);
-        } else if let Some(v) = a.strip_prefix("-fill=") {
-            fill = v.parse::<f32>().unwrap_or(0.0);
-        } else if a.starts_with('-') {
-            return Err(Error::param("pad", format!("Unknown parameter {a}")));
-        } else {
-            return Err(words::usage_err("pad [-left=n] [-right=n] [-top=n] [-bottom=n] [-fill=f]"));
-        }
-    }
-    ser(&RawParams {
-        args: vec![
-            format!("-left={left}"),
-            format!("-right={right}"),
-            format!("-top={top}"),
-            format!("-bottom={bottom}"),
-            format!("-fill={fill}"),
-        ],
-    })
-}
-fn exec_pad(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let args: RawParams = serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "pad".into(), message: e.to_string() })?;
-    let left = args.args.iter().find_map(|a| a.strip_prefix("-left=")).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
-    let right = args.args.iter().find_map(|a| a.strip_prefix("-right=")).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
-    let top = args.args.iter().find_map(|a| a.strip_prefix("-top=")).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
-    let bottom = args.args.iter().find_map(|a| a.strip_prefix("-bottom=")).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
-    let fill = args.args.iter().find_map(|a| a.strip_prefix("-fill=")).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
-    let img = e.image()?;
-    let (w, h, c) = (img.width(), img.height(), img.channels());
-    let (left, right, top, bottom) = (left as usize, right as usize, top as usize, bottom as usize);
-    let w_new = w + left + right;
-    let h_new = h + top + bottom;
-    let n = w * h;
-    let n_new = w_new * h_new;
-    let data = img.data().to_vec();
-    let mut output = vec![fill; n_new * c];
-    for ch in 0..c {
-        for y in 0..h {
-            for x in 0..w {
-                let ny = y + top;
-                let nx = x + left;
-                output[ch * n_new + ny * w_new + nx] = data[ch * n + y * w + x];
-            }
-        }
-    }
-    // We can't change image dimensions, but copy what fits in the original dimensions.
-    let img = e.image_mut()?;
-    let out = img.data_mut();
-    for ch in 0..c {
-        for y in 0..h {
-            for x in 0..w {
-                out[ch * n + y * w + x] = output[ch * n_new + (y + top) * w_new + (x + left)];
-            }
-        }
-    }
-    Ok(Outcome::msg(format!("pad: L={} R={} T={} B={}, fill={:.4}", left, right, top, bottom, fill)))
-}
-
 // ------------------------------------------------------------------ trim (remove constant borders)
 fn parse_trim(args: &[String]) -> Result<Value> {
     let mut tol = 1e-6_f32;
@@ -4961,24 +4887,26 @@ fn exec_trim(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut x_max = 0;
     let mut y_min = h;
     let mut y_max = 0;
-    for y in 0..h {
-        for x in 0..w {
-            if !is_background(y * w + x) {
-                if x < x_min {
-                    x_min = x;
-                }
-                if x > x_max {
-                    x_max = x;
-                }
-                if y < y_min {
-                    y_min = y;
-                }
-                if y > y_max {
-                    y_max = y;
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                if !is_background(y * w + x) {
+                    if x < x_min {
+                        x_min = x;
+                    }
+                    if x > x_max {
+                        x_max = x;
+                    }
+                    if y < y_min {
+                        y_min = y;
+                    }
+                    if y > y_max {
+                        y_max = y;
+                    }
                 }
             }
         }
-    }
+    });
     if x_max < x_min || y_max < y_min {
         return Ok(Outcome::msg("trim: image is all background, nothing to trim".to_string()));
     }
@@ -5528,13 +5456,13 @@ fn exec_borderfill(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
     let data = img.data_mut();
     for ch in 0..c {
-        for y in 0..h {
+        crate::parx::chunks_mut_enum(&mut data[ch * n..ch * n + w * h], w, |y, row| {
             for x in 0..w {
                 if x < bw || x >= w - bw || y < bw || y >= h - bw {
-                    data[ch * n + y * w + x] = value;
+                    row[x] = value;
                 }
             }
-        }
+        });
     }
     Ok(Outcome::msg(format!("borderfill: width={}, value={:.4}", border_width, value)))
 }
@@ -5569,15 +5497,17 @@ fn exec_checkerboard(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let (w, h, c) = (img.width(), img.height(), img.channels());
     let n = w * h;
     let s = size as usize;
-    for y in 0..h {
-        for x in 0..w {
-            let check = ((x / s) + (y / s)) % 2 == 0;
-            let val = if check { v0 } else { v1 };
-            for ch in 0..c {
-                img.data_mut()[ch * n + y * w + x] = val;
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                let check = ((x / s) + (y / s)) % 2 == 0;
+                let val = if check { v0 } else { v1 };
+                for ch in 0..c {
+                    img.data_mut()[ch * n + y * w + x] = val;
+                }
             }
         }
-    }
+    });
     Ok(Outcome::msg(format!("checkerboard: size={}, v0={:.4}, v1={:.4}", size, v0, v1)))
 }
 
@@ -5617,18 +5547,20 @@ fn exec_radialgradient(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let (w, h, c) = (img.width(), img.height(), img.channels());
     let n = w * h;
     let max_dist = ((w as f32 / 2.0).powi(2) + (h as f32 / 2.0).powi(2)).sqrt();
-    for y in 0..h {
-        for x in 0..w {
-            let dx = x as f32 - cx * w as f32;
-            let dy = y as f32 - cy * h as f32;
-            let dist = (dx * dx + dy * dy).sqrt();
-            let t = (dist / max_dist).clamp(0.0, 1.0);
-            let val = v0 * (1.0 - t) + v1 * t;
-            for ch in 0..c {
-                img.data_mut()[ch * n + y * w + x] = val;
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                let dx = x as f32 - cx * w as f32;
+                let dy = y as f32 - cy * h as f32;
+                let dist = (dx * dx + dy * dy).sqrt();
+                let t = (dist / max_dist).clamp(0.0, 1.0);
+                let val = v0 * (1.0 - t) + v1 * t;
+                for ch in 0..c {
+                    img.data_mut()[ch * n + y * w + x] = val;
+                }
             }
         }
-    }
+    });
     Ok(Outcome::msg(format!("radialgradient: center=({:.2},{:.2}), v0={:.4}, v1={:.4}", cx, cy, v0, v1)))
 }
 
@@ -5724,9 +5656,9 @@ fn exec_bitnot(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let args: RawParams = serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "bitnot".into(), message: e.to_string() })?;
     let threshold = args.args.iter().find_map(|a| a.strip_prefix("-threshold=")).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5);
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v = if *v >= threshold { 0.0 } else { 1.0 };
-    }
+    });
     Ok(Outcome::msg(format!("bitnot: threshold={:.4}", threshold)))
 }
 
@@ -5938,13 +5870,13 @@ fn exec_midtones(e: &mut Engine, p: &Value) -> Result<Outcome> {
         serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "midtones".into(), message: e.to_string() })?;
     let midpoint = args.args.iter().find_map(|a| a.strip_prefix("-midpoint=")).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5);
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         let x = v.clamp(0.0, 1.0) as f64;
         let m = midpoint as f64;
         // Midtones transfer function.
         let result = (m - 1.0) * x / ((2.0 * m - 1.0) * x - m);
         *v = result.clamp(0.0, 1.0) as f32;
-    }
+    });
     Ok(Outcome::msg(format!("midtones: midpoint={:.4}", midpoint)))
 }
 
@@ -5971,10 +5903,10 @@ fn exec_gammacorr(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let gamma = args.args.iter().find_map(|a| a.strip_prefix("-gamma=")).and_then(|v| v.parse::<f64>().ok()).unwrap_or(2.2);
     let inv_gamma = (1.0 / gamma) as f32;
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         let x = v.clamp(0.0, 1.0);
         *v = x.powf(inv_gamma);
-    }
+    });
     Ok(Outcome::msg(format!("gammacorr: gamma={:.4}", gamma)))
 }
 
@@ -6009,10 +5941,10 @@ fn exec_levels(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let inv_gamma = 1.0 / gamma;
     let range = white - black;
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         let normalised = ((*v - black) / range).clamp(0.0, 1.0);
         *v = normalised.powf(inv_gamma as f32);
-    }
+    });
     Ok(Outcome::msg(format!("levels: black={:.4}, white={:.4}, gamma={:.4}", black, white, gamma)))
 }
 
@@ -6035,7 +5967,7 @@ fn exec_scircle(e: &mut Engine, p: &Value) -> Result<Outcome> {
         serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "scircle".into(), message: e.to_string() })?;
     let strength = args.args.iter().find_map(|a| a.strip_prefix("-strength=")).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5);
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         let x = v.clamp(0.0, 1.0) as f64;
         // Simple S-curve using sigmoid-like function.
         let s = strength as f64 * 10.0;
@@ -6044,7 +5976,7 @@ fn exec_scircle(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let sigmoid_1 = 1.0 / (1.0 + (-s * 0.5).exp());
         let result = (sigmoid - sigmoid_0) / (sigmoid_1 - sigmoid_0);
         *v = result.clamp(0.0, 1.0) as f32;
-    }
+    });
     Ok(Outcome::msg(format!("scircle: strength={:.4}", strength)))
 }
 
@@ -6135,7 +6067,7 @@ fn exec_convolve(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let r = (ksize / 2) as i32;
     let mut output = data.clone();
     for ch in 0..c {
-        for y in 0..h {
+        crate::parx::chunks_mut_enum(&mut output[ch * n..ch * n + w * h], w, |y, row| {
             for x in 0..w {
                 let mut val = 0.0_f64;
                 for ky in 0..ksize {
@@ -6145,9 +6077,9 @@ fn exec_convolve(e: &mut Engine, p: &Value) -> Result<Outcome> {
                         val += data[ch * n + ny * w + nx] as f64 * norm_kernel[ky * ksize + kx];
                     }
                 }
-                output[ch * n + y * w + x] = val as f32;
+                row[x] = val as f32;
             }
-        }
+        });
     }
     let img = e.image_mut()?;
     img.data_mut().copy_from_slice(&output);
@@ -6170,7 +6102,7 @@ fn exec_laplacian(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let n = w * h;
     let mut output = data.clone();
     for ch in 0..c {
-        for y in 0..h {
+        crate::parx::chunks_mut_enum(&mut output[ch * n..ch * n + w * h], w, |y, row| {
             for x in 0..w {
                 let mut val = 0.0_f64;
                 for ky in 0..3i32 {
@@ -6180,9 +6112,9 @@ fn exec_laplacian(e: &mut Engine, _p: &Value) -> Result<Outcome> {
                         val += data[ch * n + ny * w + nx] as f64 * kernel[ky as usize * 3 + kx as usize];
                     }
                 }
-                output[ch * n + y * w + x] = val.abs() as f32;
+                row[x] = val.abs() as f32;
             }
-        }
+        });
     }
     let img = e.image_mut()?;
     img.data_mut().copy_from_slice(&output);
@@ -6206,7 +6138,7 @@ fn exec_sobel(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let n = w * h;
     let mut output = data.clone();
     for ch in 0..c {
-        for y in 0..h {
+        crate::parx::chunks_mut_enum(&mut output[ch * n..ch * n + w * h], w, |y, row| {
             for x in 0..w {
                 let mut gx = 0.0_f64;
                 let mut gy = 0.0_f64;
@@ -6220,9 +6152,9 @@ fn exec_sobel(e: &mut Engine, _p: &Value) -> Result<Outcome> {
                     }
                 }
                 let magnitude = (gx * gx + gy * gy).sqrt();
-                output[ch * n + y * w + x] = magnitude as f32;
+                row[x] = magnitude as f32;
             }
-        }
+        });
     }
     let img = e.image_mut()?;
     img.data_mut().copy_from_slice(&output);
@@ -6257,14 +6189,14 @@ fn exec_hshift(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let n = w * h;
     let mut output = vec![fill; data.len()];
     for ch in 0..c {
-        for y in 0..h {
+        crate::parx::chunks_mut_enum(&mut output[ch * n..ch * n + w * h], w, |y, row| {
             for x in 0..w {
                 let sx = x as i32 - shift;
                 if sx >= 0 && sx < w as i32 {
-                    output[ch * n + y * w + x] = data[ch * n + y * w + sx as usize];
+                    row[x] = data[ch * n + y * w + sx as usize];
                 }
             }
-        }
+        });
     }
     let img = e.image_mut()?;
     img.data_mut().copy_from_slice(&output);
@@ -6299,14 +6231,14 @@ fn exec_vshift(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let n = w * h;
     let mut output = vec![fill; data.len()];
     for ch in 0..c {
-        for y in 0..h {
+        crate::parx::chunks_mut_enum(&mut output[ch * n..ch * n + w * h], w, |y, row| {
             for x in 0..w {
                 let sy = y as i32 - shift;
                 if sy >= 0 && sy < h as i32 {
-                    output[ch * n + y * w + x] = data[ch * n + sy as usize * w + x];
+                    row[x] = data[ch * n + sy as usize * w + x];
                 }
             }
-        }
+        });
     }
     let img = e.image_mut()?;
     img.data_mut().copy_from_slice(&output);
@@ -6340,15 +6272,17 @@ fn exec_deskew(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let cy = h as f64 / 2.0;
     let mut output = data.clone();
     for ch in 0..c {
-        for y in 0..h {
-            let row_shift = ((y as f64 - cy) * tan_a).round() as i32;
-            for x in 0..w {
-                let sx = x as i32 - row_shift;
-                if sx >= 0 && sx < w as i32 {
-                    output[ch * n + y * w + x] = data[ch * n + y * w + sx as usize];
+        crate::parx::simd(|| {
+            for y in 0..h {
+                let row_shift = ((y as f64 - cy) * tan_a).round() as i32;
+                for x in 0..w {
+                    let sx = x as i32 - row_shift;
+                    if sx >= 0 && sx < w as i32 {
+                        output[ch * n + y * w + x] = data[ch * n + y * w + sx as usize];
+                    }
                 }
             }
-        }
+        });
     }
     let img = e.image_mut()?;
     img.data_mut().copy_from_slice(&output);
@@ -6441,9 +6375,9 @@ fn parse_complement(args: &[String]) -> Result<Value> {
 }
 fn exec_complement(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v = 1.0 - *v;
-    }
+    });
     Ok(Outcome::msg("complement: 1-x applied".to_string()))
 }
 
@@ -6576,7 +6510,7 @@ fn exec_localcontrast(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // Compute local mean using box filter.
     let mut output = data.clone();
     for ch in 0..c {
-        for y in 0..h {
+        crate::parx::chunks_mut_enum(&mut output[ch * n..ch * n + w * h], w, |y, row| {
             for x in 0..w {
                 let center = data[ch * n + y * w + x];
                 let mut sum = 0.0_f64;
@@ -6591,9 +6525,9 @@ fn exec_localcontrast(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 }
                 let local_mean = sum / count as f64;
                 let detail = center as f64 - local_mean;
-                output[ch * n + y * w + x] = (center as f64 + strength as f64 * detail).clamp(0.0, f32::MAX as f64) as f32;
+                row[x] = (center as f64 + strength as f64 * detail).clamp(0.0, f32::MAX as f64) as f32;
             }
-        }
+        });
     }
     let img = e.image_mut()?;
     img.data_mut().copy_from_slice(&output);
@@ -6627,18 +6561,18 @@ fn exec_flatvignette(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let cy = h as f64 / 2.0;
     let max_dist = (cx * cx + cy * cy).sqrt();
     let mut output = data.clone();
-    for y in 0..h {
+    // Every channel plane is a set of rows of its own, so the rows run on every core.
+    crate::parx::chunks_mut_enum(&mut output[..c * n], w, |r, row| {
+        let (ch, y) = (r / h, r % h);
         for x in 0..w {
             let dx = x as f64 - cx;
             let dy = y as f64 - cy;
             let dist = (dx * dx + dy * dy).sqrt() / max_dist;
             // Cos^4 law approximation.
             let correction = 1.0 + strength as f64 * dist * dist;
-            for ch in 0..c {
-                output[ch * n + y * w + x] = (data[ch * n + y * w + x] as f64 * correction) as f32;
-            }
+            row[x] = (data[ch * n + y * w + x] as f64 * correction) as f32;
         }
-    }
+    });
     let img = e.image_mut()?;
     img.data_mut().copy_from_slice(&output);
     Ok(Outcome::msg(format!("flatvignette: strength={:.4}", strength)))
@@ -6679,9 +6613,9 @@ fn exec_pctstretch(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     let scale = 1.0 / (hi - lo);
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v = ((*v - lo) * scale).clamp(0.0, 1.0);
-    }
+    });
     Ok(Outcome::msg(format!("pctstretch: [{:.4}, {:.4}] -> [0,1] (lo={:.1}%, hi={:.1}%)", lo, hi, lo_pct, hi_pct)))
 }
 
@@ -6715,7 +6649,7 @@ fn exec_hstretch(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let stretch = args.args.iter().find_map(|a| a.strip_prefix("-stretch=")).and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
     let img = e.image_mut()?;
     let m = f64::from(midpoint);
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         let x = f64::from(v.clamp(0.0, 1.0));
         // The strength is an exponent on the value, the midpoint a pivot: the midtone transfer
         // function sends `midpoint` to one half and holds both ends. Shifting by the midpoint
@@ -6723,7 +6657,7 @@ fn exec_hstretch(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let y = if (stretch - 1.0).abs() < f32::EPSILON { x } else { x.powf(f64::from(stretch)) };
         let s = (m - 1.0) * y / ((2.0 * m - 1.0) * y - m);
         *v = s.clamp(0.0, 1.0) as f32;
-    }
+    });
     Ok(Outcome::msg(format!("hstretch: midpoint={:.4}, stretch={:.4}", midpoint, stretch)))
 }
 
@@ -6758,33 +6692,33 @@ fn exec_maskblur(e: &mut Engine, p: &Value) -> Result<Outcome> {
         kernel[(i + radius) as usize] = val;
         sum += val;
     }
-    for v in &mut kernel {
+    crate::parx::each_mut(&mut kernel[..], |v| {
         *v /= sum;
-    }
+    });
     // Separable convolution.
     let mut temp = data.clone();
     let mut blurred = data.clone();
     for ch in 0..c {
-        for y in 0..h {
+        crate::parx::chunks_mut_enum(&mut temp[ch * n..ch * n + w * h], w, |y, row| {
             for x in 0..w {
                 let mut val = 0.0_f64;
                 for k in -radius..=radius {
                     let nx = (x as i32 + k).clamp(0, w as i32 - 1);
                     val += data[ch * n + y * w + nx as usize] as f64 * kernel[(k + radius) as usize];
                 }
-                temp[ch * n + y * w + x] = val as f32;
+                row[x] = val as f32;
             }
-        }
-        for y in 0..h {
+        });
+        crate::parx::chunks_mut_enum(&mut blurred[ch * n..ch * n + w * h], w, |y, row| {
             for x in 0..w {
                 let mut val = 0.0_f64;
                 for k in -radius..=radius {
                     let ny = (y as i32 + k).clamp(0, h as i32 - 1);
                     val += temp[ch * n + ny as usize * w + x] as f64 * kernel[(k + radius) as usize];
                 }
-                blurred[ch * n + y * w + x] = val as f32;
+                row[x] = val as f32;
             }
-        }
+        });
     }
     // Only replace where mask > 0.
     let mask_ch = 2.min(c - 1);
@@ -6956,9 +6890,9 @@ fn exec_contraststretch(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     }
     let scale = 1.0 / range;
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v = (*v - min) * scale;
-    }
+    });
     Ok(Outcome::msg(format!("contraststretch: [{:.4}, {:.4}] -> [0, 1]", min, max)))
 }
 
@@ -6976,9 +6910,9 @@ fn exec_createdark(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let n = sorted.len();
     let median = sorted[n / 2];
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v = median;
-    }
+    });
     Ok(Outcome::msg(format!("createdark: constant dark frame at median={:.4}", median)))
 }
 
@@ -7006,9 +6940,9 @@ fn exec_createflat(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     // Normalize so flat has mean=1.
     for ch in 0..c {
         let mean = means[ch].max(1e-10);
-        for i in 0..n {
-            out[ch * n + i] = data[ch * n + i] / mean;
-        }
+        crate::parx::each_mut_enum(&mut out[ch * n..ch * n + n], |i, o| {
+            *o = data[ch * n + i] / mean;
+        });
     }
     Ok(Outcome::msg(format!("createflat: normalized to mean=1, channels={}", c)))
 }
@@ -7054,29 +6988,31 @@ fn exec_fixcr(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let noise = mad.max(1e-10);
         let threshold = sigma * noise;
         // Detect and fix cosmic rays.
-        for y in 0..h {
-            for x in 0..w {
-                let center = data[ch * n + y * w + x] as f64;
-                let mut neighbors = Vec::new();
-                for dy in -radius..=radius {
-                    for dx in -radius..=radius {
-                        if dx == 0 && dy == 0 {
-                            continue;
+        crate::parx::simd(|| {
+            for y in 0..h {
+                for x in 0..w {
+                    let center = data[ch * n + y * w + x] as f64;
+                    let mut neighbors = Vec::new();
+                    for dy in -radius..=radius {
+                        for dx in -radius..=radius {
+                            if dx == 0 && dy == 0 {
+                                continue;
+                            }
+                            let ny = (y as i32 + dy).clamp(0, h as i32 - 1) as usize;
+                            let nx = (x as i32 + dx).clamp(0, w as i32 - 1) as usize;
+                            neighbors.push(data[ch * n + ny * w + nx] as f64);
                         }
-                        let ny = (y as i32 + dy).clamp(0, h as i32 - 1) as usize;
-                        let nx = (x as i32 + dx).clamp(0, w as i32 - 1) as usize;
-                        neighbors.push(data[ch * n + ny * w + nx] as f64);
+                    }
+                    let local_mean: f64 = neighbors.iter().sum::<f64>() / neighbors.len() as f64;
+                    if (center - local_mean).abs() > threshold {
+                        neighbors.sort_by(|a, b| a.total_cmp(b));
+                        let local_median = neighbors[neighbors.len() / 2];
+                        output[ch * n + y * w + x] = local_median as f32;
+                        fixed += 1;
                     }
                 }
-                let local_mean: f64 = neighbors.iter().sum::<f64>() / neighbors.len() as f64;
-                if (center - local_mean).abs() > threshold {
-                    neighbors.sort_by(|a, b| a.total_cmp(b));
-                    let local_median = neighbors[neighbors.len() / 2];
-                    output[ch * n + y * w + x] = local_median as f32;
-                    fixed += 1;
-                }
             }
-        }
+        });
     }
     let img = e.image_mut()?;
     img.data_mut().copy_from_slice(&output);
@@ -7166,7 +7102,7 @@ fn exec_starmask(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let mad = if diffs.is_empty() { 1e-6 } else { diffs[diffs.len() / 2] as f64 * 1.4826 };
         let noise = mad.max(1e-10);
         let threshold = sigma * noise;
-        for y in 0..h {
+        crate::parx::chunks_mut_enum(&mut output[ch * n..ch * n + w * h], w, |y, row| {
             for x in 0..w {
                 let center = data[ch * n + y * w + x] as f64;
                 let mut neighbors: Vec<f64> = Vec::new();
@@ -7188,10 +7124,10 @@ fn exec_starmask(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 let deviation = (center - median).abs();
                 if deviation > threshold {
                     let intensity = ((deviation - threshold) / threshold).min(3.0) / 3.0;
-                    output[ch * n + y * w + x] = intensity as f32;
+                    row[x] = intensity as f32;
                 }
             }
-        }
+        });
     }
     let img = e.image_mut()?;
     img.data_mut().copy_from_slice(&output);
@@ -7229,16 +7165,18 @@ fn exec_extractbackground(e: &mut Engine, p: &Value) -> Result<Outcome> {
             bg_values.push(data[ch * n + x]);
             bg_values.push(data[ch * n + (h - 1) * w + x]);
         }
-        for y in 0..h {
-            bg_values.push(data[ch * n + y * w]);
-            bg_values.push(data[ch * n + y * w + w - 1]);
-        }
+        crate::parx::simd(|| {
+            for y in 0..h {
+                bg_values.push(data[ch * n + y * w]);
+                bg_values.push(data[ch * n + y * w + w - 1]);
+            }
+        });
         bg_values.sort_by(|a, b| a.total_cmp(b));
         let bg_level = if bg_values.is_empty() { 0.0 } else { bg_values[bg_values.len() / 2] };
         // Subtract background.
-        for i in 0..n {
-            output[ch * n + i] = (data[ch * n + i] - bg_level).max(0.0);
-        }
+        crate::parx::each_mut_enum(&mut output[ch * n..ch * n + n], |i, o| {
+            *o = (data[ch * n + i] - bg_level).max(0.0);
+        });
     }
     let img = e.image_mut()?;
     img.data_mut().copy_from_slice(&output);
@@ -7278,9 +7216,9 @@ pub(crate) fn exec_rldeconv(e: &mut Engine, p: &Value) -> Result<Outcome> {
             sum += val;
         }
     }
-    for v in &mut psf {
+    crate::parx::each_mut(&mut psf[..], |v| {
         *v /= sum;
-    }
+    });
     let (w, h, c, data) = {
         let img = e.image()?;
         (img.width(), img.height(), img.channels(), img.data().to_vec())
@@ -7292,7 +7230,7 @@ pub(crate) fn exec_rldeconv(e: &mut Engine, p: &Value) -> Result<Outcome> {
         // Convolve estimate with PSF.
         let mut conv = vec![0.0_f32; data.len()];
         for ch in 0..c {
-            for y in 0..h {
+            crate::parx::chunks_mut_enum(&mut conv[ch * n..ch * n + w * h], w, |y, row| {
                 for x in 0..w {
                     let mut val = 0.0_f64;
                     for dy in -r..=r {
@@ -7302,9 +7240,9 @@ pub(crate) fn exec_rldeconv(e: &mut Engine, p: &Value) -> Result<Outcome> {
                             val += estimate[ch * n + ny * w + nx] as f64 * psf[(dy + r) as usize * psf_size + (dx + r) as usize];
                         }
                     }
-                    conv[ch * n + y * w + x] = val as f32;
+                    row[x] = val as f32;
                 }
-            }
+            });
         }
         // Update estimate.
         for ch in 0..c {
@@ -7356,9 +7294,9 @@ fn exec_greyworld(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
     let out = img.data_mut();
     for ch in 0..c {
-        for i in 0..n {
-            out[ch * n + i] = data[ch * n + i] * gains[ch];
-        }
+        crate::parx::each_mut_enum(&mut out[ch * n..ch * n + n], |i, o| {
+            *o = data[ch * n + i] * gains[ch];
+        });
     }
     Ok(Outcome::msg(format!("greyworld: gains=[{:.3}, {:.3}, {:.3}]", gains[0], gains[1], gains[2])))
 }
@@ -7428,9 +7366,9 @@ fn exec_autowb(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
     let out = img.data_mut();
     for ch in 0..c {
-        for i in 0..n {
-            out[ch * n + i] = data[ch * n + i] * gains[ch];
-        }
+        crate::parx::each_mut_enum(&mut out[ch * n..ch * n + n], |i, o| {
+            *o = data[ch * n + i] * gains[ch];
+        });
     }
     Ok(Outcome::msg(format!("autowb: gains=[{:.3}, {:.3}, {:.3}]", gains[0], gains[1], gains[2])))
 }
@@ -7454,9 +7392,9 @@ fn exec_histspread(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     }
     let scale = 1.0 / (hi - lo);
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v = ((*v - lo) * scale).clamp(0.0, 1.0);
-    }
+    });
     Ok(Outcome::msg(format!("histspread: [1%, 99%] = [{:.4}, {:.4}] -> [0, 1]", lo, hi)))
 }
 
@@ -7479,12 +7417,12 @@ fn exec_luminosity(e: &mut Engine, p: &Value) -> Result<Outcome> {
         serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "luminosity".into(), message: e.to_string() })?;
     let amount = args.args.iter().find_map(|a| a.strip_prefix("-amount=")).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.5);
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         let x = v.clamp(0.0, 1.0);
         // S-curve on luminosity.
         let boosted = x + amount * x * (1.0 - x) * 4.0;
         *v = boosted.clamp(0.0, 1.0);
-    }
+    });
     Ok(Outcome::msg(format!("luminosity: amount={:.4}", amount)))
 }
 
@@ -7551,17 +7489,17 @@ fn exec_cropregion(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
     let out = img.data_mut();
     for ch in 0..c {
-        for y in 0..h {
+        crate::parx::chunks_mut_enum(&mut out[ch * n..ch * n + w * h], w, |y, row| {
             for x in 0..w {
                 let rx = x + x0;
                 let ry = y + y0;
                 if rx < x0 + w_clip && ry < y0 + h_clip {
-                    out[ch * n + y * w + x] = data[ch * n + ry * w + rx];
+                    row[x] = data[ch * n + ry * w + rx];
                 } else {
-                    out[ch * n + y * w + x] = 0.0;
+                    row[x] = 0.0;
                 }
             }
-        }
+        });
     }
     Ok(Outcome::msg(format!("cropregion: ({},{}) {}x{} -> first {}x{} pixels", x0, y0, w, h, w_clip, h_clip)))
 }
@@ -7607,9 +7545,9 @@ fn autocontrast_exec(e: &mut Engine, _p: &Value) -> Result<Outcome> {
         let lo = sorted[n / 200];
         let hi = sorted[(n * 199) / 200];
         let range = (hi - lo).max(1e-12);
-        for i in 0..n {
-            out[ch * n + i] = ((data[ch * n + i] - lo) / range).clamp(0.0, 1.0);
-        }
+        crate::parx::each_mut_enum(&mut out[ch * n..ch * n + n], |i, o| {
+            *o = ((data[ch * n + i] - lo) / range).clamp(0.0, 1.0);
+        });
     }
     Ok(Outcome::msg("autocontrast: 0.5-99.5 percentile stretch per channel".to_string()))
 }
@@ -7747,32 +7685,32 @@ fn exec_masksmooth(e: &mut Engine, p: &Value) -> Result<Outcome> {
         kernel[(i + r) as usize] = val;
         sum += val;
     }
-    for v in &mut kernel {
+    crate::parx::each_mut(&mut kernel[..], |v| {
         *v /= sum;
-    }
+    });
     let mut temp = data.clone();
     let mut output = data.clone();
     for ch in 0..c {
-        for y in 0..h {
+        crate::parx::chunks_mut_enum(&mut temp[ch * n..ch * n + w * h], w, |y, row| {
             for x in 0..w {
                 let mut val = 0.0_f64;
                 for k in -r..=r {
                     let nx = (x as i32 + k).clamp(0, w as i32 - 1);
                     val += data[ch * n + y * w + nx as usize] as f64 * kernel[(k + r) as usize];
                 }
-                temp[ch * n + y * w + x] = val as f32;
+                row[x] = val as f32;
             }
-        }
-        for y in 0..h {
+        });
+        crate::parx::chunks_mut_enum(&mut output[ch * n..ch * n + w * h], w, |y, row| {
             for x in 0..w {
                 let mut val = 0.0_f64;
                 for k in -r..=r {
                     let ny = (y as i32 + k).clamp(0, h as i32 - 1);
                     val += temp[ch * n + ny as usize * w + x] as f64 * kernel[(k + r) as usize];
                 }
-                output[ch * n + y * w + x] = val as f32;
+                row[x] = val as f32;
             }
-        }
+        });
     }
     let img = e.image_mut()?;
     img.data_mut().copy_from_slice(&output);
@@ -7850,10 +7788,10 @@ fn exec_logstretch(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let gamma = args.args.iter().find_map(|a| a.strip_prefix("-gamma=")).and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0);
     let denom = (1.0 + gamma).ln();
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         let x = (*v as f64 * gamma).max(0.0);
         *v = ((1.0 + x).ln() / denom).clamp(0.0, 1.0) as f32;
-    }
+    });
     Ok(Outcome::msg(format!("logstretch: gamma={gamma}")))
 }
 
@@ -7943,20 +7881,22 @@ fn exec_medianfilter(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut out = data.clone();
     let mut window: Vec<f32> = Vec::new();
     for ch in 0..c {
-        for y in 0..h {
-            for x in 0..w {
-                window.clear();
-                for dy in -r..=r {
-                    let yy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
-                    for dx in -r..=r {
-                        let xx = (x as isize + dx).clamp(0, w as isize - 1) as usize;
-                        window.push(data[ch * w * h + yy * w + xx]);
+        crate::parx::simd(|| {
+            for y in 0..h {
+                for x in 0..w {
+                    window.clear();
+                    for dy in -r..=r {
+                        let yy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
+                        for dx in -r..=r {
+                            let xx = (x as isize + dx).clamp(0, w as isize - 1) as usize;
+                            window.push(data[ch * w * h + yy * w + xx]);
+                        }
                     }
+                    window.sort_by(|a, b| a.total_cmp(b));
+                    out[ch * w * h + y * w + x] = window[window.len() / 2];
                 }
-                window.sort_by(|a, b| a.total_cmp(b));
-                out[ch * w * h + y * w + x] = window[window.len() / 2];
             }
-        }
+        });
     }
     img.data_mut().copy_from_slice(&out);
     Ok(Outcome::msg(format!("medianfilter: radius={radius}")))
@@ -7986,9 +7926,9 @@ fn exec_clip(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let lo = args.args.iter().find_map(|a| a.strip_prefix("-lo=")).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
     let hi = args.args.iter().find_map(|a| a.strip_prefix("-hi=")).and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0);
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v = (*v as f64).clamp(lo, hi) as f32;
-    }
+    });
     Ok(Outcome::msg(format!("clip: [{lo}, {hi}]")))
 }
 
@@ -8013,9 +7953,9 @@ fn exec_powstretch(e: &mut Engine, p: &Value) -> Result<Outcome> {
         serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "powstretch".into(), message: e.to_string() })?;
     let gamma = args.args.iter().find_map(|a| a.strip_prefix("-gamma=")).and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0);
     let img = e.image_mut()?;
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v = (*v as f64).max(0.0).powf(gamma) as f32;
-    }
+    });
     Ok(Outcome::msg(format!("powstretch: gamma={gamma}")))
 }
 
@@ -8055,9 +7995,9 @@ fn exec_autolevels(e: &mut Engine, p: &Value) -> Result<Outcome> {
         return Err(Error::param("pct", "the percentiles leave no range to stretch"));
     }
     let scale = 1.0 / (hi - lo);
-    for v in img.data_mut() {
+    crate::parx::each_mut(&mut img.data_mut()[..], |v| {
         *v = ((*v - lo) * scale).clamp(0.0, 1.0);
-    }
+    });
     Ok(Outcome::msg(format!("autolevels: {pct}% of the values at each end set the range")))
 }
 
@@ -8210,26 +8150,30 @@ fn exec_boxblur(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if r > 0 {
         for ch in 0..c {
             let base = ch * w * h;
-            for y in 0..h {
-                for x in 0..w {
-                    let mut sum = 0.0f32;
-                    for dx in -r..=r {
-                        let xx = (x as isize + dx).clamp(0, w as isize - 1) as usize;
-                        sum += data[base + y * w + xx];
+            crate::parx::simd(|| {
+                for y in 0..h {
+                    for x in 0..w {
+                        let mut sum = 0.0f32;
+                        for dx in -r..=r {
+                            let xx = (x as isize + dx).clamp(0, w as isize - 1) as usize;
+                            sum += data[base + y * w + xx];
+                        }
+                        tmp[base + y * w + x] = sum / (2 * r + 1) as f32;
                     }
-                    tmp[base + y * w + x] = sum / (2 * r + 1) as f32;
                 }
-            }
-            for y in 0..h {
-                for x in 0..w {
-                    let mut sum = 0.0f32;
-                    for dy in -r..=r {
-                        let yy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
-                        sum += tmp[base + yy * w + x];
+            });
+            crate::parx::simd(|| {
+                for y in 0..h {
+                    for x in 0..w {
+                        let mut sum = 0.0f32;
+                        for dy in -r..=r {
+                            let yy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
+                            sum += tmp[base + yy * w + x];
+                        }
+                        out[base + y * w + x] = sum / (2 * r + 1) as f32;
                     }
-                    out[base + y * w + x] = sum / (2 * r + 1) as f32;
                 }
-            }
+            });
         }
     }
     img.data_mut().copy_from_slice(&out);
@@ -8268,19 +8212,21 @@ fn exec_emboss(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut out = data.clone();
     for ch in 0..c {
         let base = ch * w * h;
-        for y in 0..h {
-            for x in 0..w {
-                let mut sum = 0.0f32;
-                for (ky, row) in k.iter().enumerate() {
-                    let yy = (y as isize + ky as isize - 1).clamp(0, h as isize - 1) as usize;
-                    for (kx, &coeff) in row.iter().enumerate() {
-                        let xx = (x as isize + kx as isize - 1).clamp(0, w as isize - 1) as usize;
-                        sum += coeff as f32 * data[base + yy * w + xx];
+        crate::parx::simd(|| {
+            for y in 0..h {
+                for x in 0..w {
+                    let mut sum = 0.0f32;
+                    for (ky, row) in k.iter().enumerate() {
+                        let yy = (y as isize + ky as isize - 1).clamp(0, h as isize - 1) as usize;
+                        for (kx, &coeff) in row.iter().enumerate() {
+                            let xx = (x as isize + kx as isize - 1).clamp(0, w as isize - 1) as usize;
+                            sum += coeff as f32 * data[base + yy * w + xx];
+                        }
                     }
+                    out[base + y * w + x] = (0.5 + 0.5 * sum).clamp(0.0, 1.0);
                 }
-                out[base + y * w + x] = (0.5 + 0.5 * sum).clamp(0.0, 1.0);
             }
-        }
+        });
     }
     img.data_mut().copy_from_slice(&out);
     Ok(Outcome::msg(format!("emboss: angle={angle}")))

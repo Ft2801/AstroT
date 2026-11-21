@@ -90,12 +90,14 @@ fn par_rgb(rp: &mut [f32], gp: &mut [f32], bp: &mut [f32], f: impl Fn([f32; 3]) 
     use rayon::prelude::*;
     const BLOCK: usize = 1 << 14;
     rp.par_chunks_mut(BLOCK).zip(gp.par_chunks_mut(BLOCK)).zip(bp.par_chunks_mut(BLOCK)).for_each(|((r, g), b)| {
-        for i in 0..r.len() {
-            let out = f([r[i], g[i], b[i]]);
-            r[i] = out[0];
-            g[i] = out[1];
-            b[i] = out[2];
-        }
+        crate::parx::simd(|| {
+            for i in 0..r.len() {
+                let out = f([r[i], g[i], b[i]]);
+                r[i] = out[0];
+                g[i] = out[1];
+                b[i] = out[2];
+            }
+        })
     });
 }
 
@@ -413,8 +415,7 @@ pub fn apply_spline(planes: &mut [&mut [f32]], s: &SplineData, channels: [bool; 
         if !apply {
             return;
         }
-        use rayon::prelude::*;
-        p.par_chunks_mut(1 << 14).for_each(|block| {
+        crate::parx::chunks_mut(&mut p[..], 1 << 14, |block| {
             crate::parx::each_mut(&mut (block)[..], |v| {
                 *v = spline_eval(*v as f64, s) as f32;
             });

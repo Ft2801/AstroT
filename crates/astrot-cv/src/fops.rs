@@ -59,9 +59,9 @@ pub fn pairwise_sum(a: &[f32]) -> f32 {
         let stop = n - n % 8;
         let mut i = 8;
         while i < stop {
-            crate::parx::each_mut_enum(&mut (r)[..], |k, slot| {
+            for (k, slot) in r.iter_mut().enumerate() {
                 *slot += a[i + k];
-            });
+            }
             i += 8;
         }
         let mut res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
@@ -191,35 +191,39 @@ const LANES: usize = 8;
 pub fn sobel3(src: &[f32], w: usize, h: usize, dx: bool, dst: &mut [f32]) {
     let mut buf = vec![0f32; w * h];
     let mut line = vec![0f32; w + 2];
-    for y in 0..h {
-        bordered_row(src, w, y, 1, &mut line);
-        let d = &mut buf[y * w..(y + 1) * w];
-        let vec_end = if w >= LANES { w - w % LANES } else { 0 };
-        crate::parx::each_mut_enum(&mut d[..w], |i, d_at| {
-            let (a, b, c) = (line[i], line[i + 1], line[i + 2]);
-            (*d_at) = if dx {
-                c - a
-            } else if i < vec_end {
-                (a + c) + b * 2.0
-            } else {
-                a + b * 2.0 + c
-            };
-        });
-    }
-    for y in 0..h {
-        let r0 = &buf[reflect101(y as i64 - 1, h as i64) * w..][..w];
-        let r1 = &buf[y * w..][..w];
-        let r2 = &buf[reflect101(y as i64 + 1, h as i64) * w..][..w];
-        let d = &mut dst[y * w..(y + 1) * w];
-        let vec_end = if w >= LANES { w - w % LANES } else { 0 };
-        crate::parx::each_mut_enum(&mut d[..w], |i, d_at| {
-            (*d_at) = if dx {
-                if i < vec_end { (r0[i] + r2[i]) + 0.0 + r1[i] * 2.0 } else { r0[i] + r1[i] * 2.0 + r2[i] + 0.0 }
-            } else {
-                r2[i] - r0[i] + 0.0
-            };
-        });
-    }
+    crate::parx::simd(|| {
+        for y in 0..h {
+            bordered_row(src, w, y, 1, &mut line);
+            let d = &mut buf[y * w..(y + 1) * w];
+            let vec_end = if w >= LANES { w - w % LANES } else { 0 };
+            crate::parx::each_mut_enum(&mut d[..w], |i, d_at| {
+                let (a, b, c) = (line[i], line[i + 1], line[i + 2]);
+                (*d_at) = if dx {
+                    c - a
+                } else if i < vec_end {
+                    (a + c) + b * 2.0
+                } else {
+                    a + b * 2.0 + c
+                };
+            });
+        }
+    });
+    crate::parx::simd(|| {
+        for y in 0..h {
+            let r0 = &buf[reflect101(y as i64 - 1, h as i64) * w..][..w];
+            let r1 = &buf[y * w..][..w];
+            let r2 = &buf[reflect101(y as i64 + 1, h as i64) * w..][..w];
+            let d = &mut dst[y * w..(y + 1) * w];
+            let vec_end = if w >= LANES { w - w % LANES } else { 0 };
+            crate::parx::each_mut_enum(&mut d[..w], |i, d_at| {
+                (*d_at) = if dx {
+                    if i < vec_end { (r0[i] + r2[i]) + 0.0 + r1[i] * 2.0 } else { r0[i] + r1[i] * 2.0 + r2[i] + 0.0 }
+                } else {
+                    r2[i] - r0[i] + 0.0
+                };
+            });
+        }
+    });
 }
 
 /// `cv::magnitude`: the fused square of the vector kernel, or the plain one of a very short line.
@@ -239,42 +243,46 @@ pub fn magnitude(x: &[f32], y: &[f32], mag: &mut [f32]) {
 fn lap_rows(src: &[f32], w: usize, h: usize, second: bool, out: &mut [f32]) {
     let mut line = vec![0f32; w + 4];
     let vec_end = if w >= LANES { w - w % LANES } else { 0 };
-    for y in 0..h {
-        bordered_row(src, w, y, 2, &mut line);
-        let d = &mut out[y * w..(y + 1) * w];
-        crate::parx::each_mut_enum(&mut d[..w], |i, d_at| {
-            let (m2, m1, c, p1, p2) = (line[i], line[i + 1], line[i + 2], line[i + 3], line[i + 4]);
-            (*d_at) = if second {
-                if i < vec_end { (m2 + p2) + c * -2.0 } else { -2.0 * c + m2 + p2 }
-            } else if i < vec_end {
-                (p2 + m2) + fma(c, 6.0, (m1 + p1) * 4.0)
-            } else {
-                c * 6.0 + (m1 + p1) * 4.0 + (m2 + p2) * 1.0
-            };
-        });
-    }
+    crate::parx::simd(|| {
+        for y in 0..h {
+            bordered_row(src, w, y, 2, &mut line);
+            let d = &mut out[y * w..(y + 1) * w];
+            crate::parx::each_mut_enum(&mut d[..w], |i, d_at| {
+                let (m2, m1, c, p1, p2) = (line[i], line[i + 1], line[i + 2], line[i + 3], line[i + 4]);
+                (*d_at) = if second {
+                    if i < vec_end { (m2 + p2) + c * -2.0 } else { -2.0 * c + m2 + p2 }
+                } else if i < vec_end {
+                    (p2 + m2) + fma(c, 6.0, (m1 + p1) * 4.0)
+                } else {
+                    c * 6.0 + (m1 + p1) * 4.0 + (m2 + p2) * 1.0
+                };
+            });
+        }
+    });
 }
 
 /// The column kernels of the same pair, on the output of [`lap_rows`].
 fn lap_cols(buf: &[f32], w: usize, h: usize, second: bool, dst: &mut [f32]) {
     let vec_end = if w >= LANES { w - w % LANES } else { 0 };
     let k: [f32; 3] = if second { [-2.0, 0.0, 1.0] } else { [6.0, 4.0, 1.0] };
-    for y in 0..h {
-        let at = |o: i64, x: usize| buf[reflect101(y as i64 + o, h as i64) * w + x];
-        let d = &mut dst[y * w..(y + 1) * w];
-        for x in 0..w {
-            let v0 = at(0, x);
-            d[x] = if x < vec_end {
-                let s = fma(v0, k[0], 0.0);
-                let s = fma(at(1, x) + at(-1, x), k[1], s);
-                fma(at(2, x) + at(-2, x), k[2], s)
-            } else {
-                let s = k[0] * v0 + 0.0;
-                let s = s + k[1] * (at(1, x) + at(-1, x));
-                s + k[2] * (at(2, x) + at(-2, x))
-            };
+    crate::parx::simd(|| {
+        for y in 0..h {
+            let at = |o: i64, x: usize| buf[reflect101(y as i64 + o, h as i64) * w + x];
+            let d = &mut dst[y * w..(y + 1) * w];
+            for x in 0..w {
+                let v0 = at(0, x);
+                d[x] = if x < vec_end {
+                    let s = fma(v0, k[0], 0.0);
+                    let s = fma(at(1, x) + at(-1, x), k[1], s);
+                    fma(at(2, x) + at(-2, x), k[2], s)
+                } else {
+                    let s = k[0] * v0 + 0.0;
+                    let s = s + k[1] * (at(1, x) + at(-1, x));
+                    s + k[2] * (at(2, x) + at(-2, x))
+                };
+            }
         }
-    }
+    });
 }
 
 /// `cv::Laplacian(src, CV_32F, ksize = 5)`.

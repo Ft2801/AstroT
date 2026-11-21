@@ -468,22 +468,6 @@ pub fn curve_chroma(planes: &mut [&mut [f32]], s: &SplineData, blend: f32) -> bo
     true
 }
 
-/// `ChannelOps::removePedestal`: subtracts each channel's minimum, flooring at 0.
-pub fn remove_pedestal(planes: &mut [&mut [f32]]) {
-    crate::parx::each_mut(&mut (planes)[..], |p| {
-        let mut mn = f32::MAX;
-        for &v in p.iter() {
-            if v < mn {
-                mn = v;
-            }
-        }
-        crate::parx::each_mut(&mut (p)[..], |v| {
-            let d = *v - mn;
-            *v = if 0.0 < d { d } else { 0.0 };
-        });
-    });
-}
-
 /// `std::clamp` used by callers with the C++ semantics.
 pub fn clamp_cpp(v: f32, lo: f32, hi: f32) -> f32 {
     if v < lo {
@@ -511,18 +495,6 @@ mod tests {
         let (r, g, b) = ([0.1f32], [0.7f32], [0.4f32]);
         assert_eq!(compute_luminance(&[&r, &g, &b], 1, 1, LumaMethod::Median, &[], &[]), vec![0.4]);
         assert_eq!(compute_luminance(&[&r, &g, &b], 1, 1, LumaMethod::Max, &[], &[]), vec![0.7]);
-    }
-
-    #[test]
-    fn pedestal_removed_per_channel() {
-        let mut a = vec![0.2f32, 0.5, 0.3];
-        let mut b = vec![0.1f32, 0.1, 0.4];
-        {
-            let mut planes: Vec<&mut [f32]> = vec![&mut a, &mut b];
-            remove_pedestal(&mut planes);
-        }
-        assert_eq!(a[0], 0.0);
-        assert_eq!(b[2], 0.4 - 0.1);
     }
 
     #[test]

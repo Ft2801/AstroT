@@ -164,6 +164,10 @@ pub struct Metadata {
     /// (`fmul`, `fdiv`) turn it into float (reference `typeprobe`).
     #[serde(default)]
     pub plan_float: bool,
+    /// The engine made this image from nothing (`new_fit_image`): its known keywords are zero
+    /// rather than at their defaults, so the numeric ones are written with the value 0.
+    #[serde(default)]
+    pub zeroed_keywords: bool,
     /// Processing history, one entry per applied command (written as HISTORY cards).
     pub history: Vec<String>,
 }

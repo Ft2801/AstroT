@@ -843,13 +843,15 @@ fn driver(
         }
     });
     let mut output = Vec::with_capacity(width * height);
-    for y in 0..height {
-        let row = (y + pad) * padded_width + pad;
-        for x in 0..width {
-            let value = processed[row + x] * if maximum != 1.0 { f64::from(maximum) } else { 1.0 };
-            output.push(value as f32);
+    crate::parx::simd(|| {
+        for y in 0..height {
+            let row = (y + pad) * padded_width + pad;
+            for x in 0..width {
+                let value = processed[row + x] * if maximum != 1.0 { f64::from(maximum) } else { 1.0 };
+                output.push(value as f32);
+            }
         }
-    }
+    });
     Ok((output, halted))
 }
 

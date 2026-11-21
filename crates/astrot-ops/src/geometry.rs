@@ -78,13 +78,15 @@ fn rotate90(img: &Image, clockwise: bool) -> Result<Image> {
     let mut out = vec![0.0f32; np * c];
     for (ch, plane) in img.planes().enumerate() {
         let dst = &mut out[ch * np..(ch + 1) * np];
-        for y in 0..h {
-            for x in 0..w {
-                // new image is h wide, w tall
-                let (nx, ny) = if clockwise { (h - 1 - y, x) } else { (y, w - 1 - x) };
-                dst[ny * h + nx] = plane[y * w + x];
+        crate::parx::simd(|| {
+            for y in 0..h {
+                for x in 0..w {
+                    // new image is h wide, w tall
+                    let (nx, ny) = if clockwise { (h - 1 - y, x) } else { (y, w - 1 - x) };
+                    dst[ny * h + nx] = plane[y * w + x];
+                }
             }
-        }
+        });
     }
     img.with_data(h, w, c, out)
 }
@@ -206,25 +208,27 @@ pub fn crop_rotated(img: &Image, cx: f64, cy: f64, width: usize, height: usize, 
     let planes: Vec<&[f32]> = img.planes().collect();
     let np = width * height;
     let mut out = vec![0.0_f32; np * c];
-    for y in 0..height {
-        for x in 0..width {
-            let dx = x as f32 - half_w;
-            let dy = y as f32 - half_h;
-            let src_x = cx + (dx * cos_t - dy * sin_t);
-            let src_y = cy + (dx * sin_t + dy * cos_t);
-            if !(src_x >= 0.0 && src_x < lim_x && src_y >= 0.0 && src_y < lim_y) {
-                continue;
-            }
-            let (px, py) = (src_x as usize, src_y as usize);
-            let (fx, fy) = (src_x - px as f32, src_y - py as f32);
-            let i00 = py * w + px;
-            for (ch, plane) in planes.iter().enumerate() {
-                let top = plane[i00] * (1.0 - fx) + plane[i00 + 1] * fx;
-                let bot = plane[i00 + w] * (1.0 - fx) + plane[i00 + w + 1] * fx;
-                out[ch * np + y * width + x] = top * (1.0 - fy) + bot * fy;
+    crate::parx::simd(|| {
+        for y in 0..height {
+            for x in 0..width {
+                let dx = x as f32 - half_w;
+                let dy = y as f32 - half_h;
+                let src_x = cx + (dx * cos_t - dy * sin_t);
+                let src_y = cy + (dx * sin_t + dy * cos_t);
+                if !(src_x >= 0.0 && src_x < lim_x && src_y >= 0.0 && src_y < lim_y) {
+                    continue;
+                }
+                let (px, py) = (src_x as usize, src_y as usize);
+                let (fx, fy) = (src_x - px as f32, src_y - py as f32);
+                let i00 = py * w + px;
+                for (ch, plane) in planes.iter().enumerate() {
+                    let top = plane[i00] * (1.0 - fx) + plane[i00 + 1] * fx;
+                    let bot = plane[i00 + w] * (1.0 - fx) + plane[i00 + w + 1] * fx;
+                    out[ch * np + y * width + x] = top * (1.0 - fy) + bot * fy;
+                }
             }
         }
-    }
+    });
     img.with_data(width, height, c, out)
 }
 
@@ -535,6 +539,17 @@ pub fn resize_canvas(img: &Image, new_w: usize, new_h: usize, anchor: CanvasAnch
     // The offsets are applied to the rows of the frame as they are stored, which is what the
     // reference does with its own array: the anchor names follow the stored order.
     let (dx, dy) = anchor_offsets(old_w, old_h, new_w, new_h, anchor);
+    resize_canvas_at(img, new_w, new_h, dx, dy, fill)
+}
+
+/// The canvas of `new_w` x `new_h` with the old frame placed at `(dx, dy)` (negative offsets crop
+/// it), the rest filled with `fill`, the reference pixel of the world coordinates moved with it.
+/// The padding of given widths on each side is `resize_canvas_at(img, w + l + r, h + t + b, l, t)`.
+pub fn resize_canvas_at(img: &Image, new_w: usize, new_h: usize, dx: i64, dy: i64, fill: f32) -> Result<Image> {
+    if new_w == 0 || new_h == 0 {
+        return Err(Error::param("resize_canvas", "Canvas size must be positive"));
+    }
+    let (old_w, old_h) = (img.width(), img.height());
     let mut out = Image::filled(new_w, new_h, img.channels(), fill)?;
     out.meta = img.meta.clone();
     let src_x0 = (-dx).max(0) as usize;
@@ -544,15 +559,17 @@ pub fn resize_canvas(img: &Image, new_w: usize, new_h: usize, anchor: CanvasAnch
     let copy_w = (old_w as i64 - src_x0 as i64).min(new_w as i64 - dst_x0 as i64).max(0) as usize;
     let copy_h = (old_h as i64 - src_y0 as i64).min(new_h as i64 - dst_y0 as i64).max(0) as usize;
     if copy_w > 0 && copy_h > 0 {
-        for c in 0..img.channels() {
-            for y in 0..copy_h {
-                for x in 0..copy_w {
-                    if let Some(v) = img.get(src_x0 + x, src_y0 + y, c) {
-                        let _ = out.set(dst_x0 + x, dst_y0 + y, c, v);
-                    }
-                }
+        let src_n = old_w * old_h;
+        let src = img.data();
+        // Every row of every plane is a copy of its own, on every core.
+        crate::parx::chunks_mut_enum(out.data_mut(), new_w, |r, row| {
+            let (c, y) = (r / new_h, r % new_h);
+            if y >= dst_y0 && y < dst_y0 + copy_h {
+                let sy = src_y0 + y - dst_y0;
+                let from = c * src_n + sy * old_w + src_x0;
+                row[dst_x0..dst_x0 + copy_w].copy_from_slice(&src[from..from + copy_w]);
             }
-        }
+        });
     }
     // The world coordinates of the pixel grid move with the frame.
     if let Some(crpix1) = img.meta.card("CRPIX1").and_then(|c| c.value.as_f64()) {

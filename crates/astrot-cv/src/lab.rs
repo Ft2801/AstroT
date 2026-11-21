@@ -276,14 +276,16 @@ pub fn bgr_to_lab_32f(src: &[f32], dst: &mut [f32], n: usize) {
     // Each triple is converted on its own: the pixels run on every core.
     use rayon::prelude::*;
     dst[..n * 3].par_chunks_mut(3).zip(src[..n * 3].par_chunks(3)).for_each(|(out, px)| {
-        let (b, g, r) = (px[0], px[1], px[2]);
-        let cb = (b.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
-        let cg = (g.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
-        let cr = (r.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
-        let (l, a, bb) = trilinear(cb, cg, cr);
-        out[0] = f32::from(l) * (100.0 / LAB_BASE as f32);
-        out[1] = f32::from(a).mul_add(256.0 / LAB_BASE as f32, -128.0);
-        out[2] = f32::from(bb).mul_add(256.0 / LAB_BASE as f32, -128.0);
+        crate::parx::simd(|| {
+            let (b, g, r) = (px[0], px[1], px[2]);
+            let cb = (b.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
+            let cg = (g.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
+            let cr = (r.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
+            let (l, a, bb) = trilinear(cb, cg, cr);
+            out[0] = f32::from(l) * (100.0 / LAB_BASE as f32);
+            out[1] = f32::from(a).mul_add(256.0 / LAB_BASE as f32, -128.0);
+            out[2] = f32::from(bb).mul_add(256.0 / LAB_BASE as f32, -128.0);
+        })
     });
 }
 
@@ -315,25 +317,27 @@ pub fn lab_to_bgr_32f(src: &[f32], dst: &mut [f32], n: usize) {
     // every core; the tail stays the scalar loop.
     use rayon::prelude::*;
     dst[..bulk * 3].par_chunks_mut(3).zip(src[..bulk * 3].par_chunks(3)).for_each(|(out, px)| {
-        let (li, ai, bi) = (px[0], px[1], px[2]);
-        let (y, fy) = if li <= 8.0 {
-            let y = li * inv9033;
-            (y, 7.787 * y + v16_116)
-        } else {
-            let fy = (li + 16.0) * inv116;
-            (fy * fy * fy, fy)
-        };
-        let mut fxz = [ai * inv500 + fy, bi * ninv200 + fy];
-        crate::parx::each_mut(&mut (fxz)[..], |v| {
-            *v = if *v <= 6.0 / 29.0 { (*v - v16_116) * inv7787 } else { *v * *v * *v };
-        });
-        let (x, z) = (fxz[0], fxz[1]);
-        let ro = c0 * x + (c1 * y + c2 * z);
-        let go = c3 * x + (c4 * y + c5 * z);
-        let bo = c6 * x + (c7 * y + c8 * z);
-        for (j, v) in [ro, go, bo].iter().enumerate() {
-            out[j] = spline_interpolate(v.clamp(0.0, 1.0) * gscale, &t.inv_gamma, GAMMA_TAB_SIZE);
-        }
+        crate::parx::simd(|| {
+            let (li, ai, bi) = (px[0], px[1], px[2]);
+            let (y, fy) = if li <= 8.0 {
+                let y = li * inv9033;
+                (y, 7.787 * y + v16_116)
+            } else {
+                let fy = (li + 16.0) * inv116;
+                (fy * fy * fy, fy)
+            };
+            let mut fxz = [ai * inv500 + fy, bi * ninv200 + fy];
+            crate::parx::each_mut(&mut fxz[..], |v| {
+                *v = if *v <= 6.0 / 29.0 { (*v - v16_116) * inv7787 } else { *v * *v * *v };
+            });
+            let (x, z) = (fxz[0], fxz[1]);
+            let ro = c0 * x + (c1 * y + c2 * z);
+            let go = c3 * x + (c4 * y + c5 * z);
+            let bo = c6 * x + (c7 * y + c8 * z);
+            for (j, v) in [ro, go, bo].iter().enumerate() {
+                out[j] = spline_interpolate(v.clamp(0.0, 1.0) * gscale, &t.inv_gamma, GAMMA_TAB_SIZE);
+            }
+        })
     });
     for i in bulk..n {
         let (li, ai, bi) = (src[i * 3], src[i * 3 + 1], src[i * 3 + 2]);
@@ -345,7 +349,7 @@ pub fn lab_to_bgr_32f(src: &[f32], dst: &mut [f32], n: usize) {
             (fy * fy * fy, fy)
         };
         let mut fxz = [ai / 500.0 + fy, fy - bi / 200.0];
-        crate::parx::each_mut(&mut (fxz)[..], |v| {
+        crate::parx::each_mut(&mut fxz[..], |v| {
             if *v <= 6.0 / 29.0 {
                 *v = (*v - 16.0 / 116.0) / 7.787;
             } else {
@@ -369,6 +373,8 @@ pub fn lab_to_bgr_32f_rows(src: &[f32], dst: &mut [f32], width: usize, height: u
     assert!(src.len() >= width * height * 3 && dst.len() >= width * height * 3);
     use rayon::prelude::*;
     dst[..width * height * 3].par_chunks_mut(width * 3).zip(src[..width * height * 3].par_chunks(width * 3)).for_each(|(o, s)| {
-        lab_to_bgr_32f(s, o, width);
+        crate::parx::simd(|| {
+            lab_to_bgr_32f(s, o, width);
+        })
     });
 }

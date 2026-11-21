@@ -142,27 +142,29 @@ pub fn bilinear(width: usize, height: usize, raw: &[f32], pattern: &str) -> Opti
     }
     let (rr, rc, br, bc) = pattern_offsets(pattern);
     let mut out = Rgb::new(width, height);
-    for y in 0..height {
-        for x in 0..width {
-            let val = raw[y * width + x];
-            let (r, g, b) = if is_at(x, y, rr, rc) {
-                (val, cross(raw, width, height, x, y), diagonals(raw, width, height, x, y))
-            } else if is_at(x, y, br, bc) {
-                (diagonals(raw, width, height, x, y), cross(raw, width, height, x, y), val)
-            } else {
-                // Green site: which colour shares the row (`redHorizontal = y % 2 == redRow`).
-                if y % 2 == rr {
-                    (horizontal(raw, width, x, y), val, vertical(raw, width, height, x, y))
+    crate::parx::simd(|| {
+        for y in 0..height {
+            for x in 0..width {
+                let val = raw[y * width + x];
+                let (r, g, b) = if is_at(x, y, rr, rc) {
+                    (val, cross(raw, width, height, x, y), diagonals(raw, width, height, x, y))
+                } else if is_at(x, y, br, bc) {
+                    (diagonals(raw, width, height, x, y), cross(raw, width, height, x, y), val)
                 } else {
-                    (vertical(raw, width, height, x, y), val, horizontal(raw, width, x, y))
-                }
-            };
-            let i = y * width + x;
-            out.red[i] = r;
-            out.green[i] = g;
-            out.blue[i] = b;
+                    // Green site: which colour shares the row (`redHorizontal = y % 2 == redRow`).
+                    if y % 2 == rr {
+                        (horizontal(raw, width, x, y), val, vertical(raw, width, height, x, y))
+                    } else {
+                        (vertical(raw, width, height, x, y), val, horizontal(raw, width, x, y))
+                    }
+                };
+                let i = y * width + x;
+                out.red[i] = r;
+                out.green[i] = g;
+                out.blue[i] = b;
+            }
         }
-    }
+    });
     Some(out)
 }
 
@@ -206,43 +208,45 @@ pub fn edge_aware(width: usize, height: usize, raw: &[f32], pattern: &str) -> Op
     }
     let (rr, rc, br, bc) = pattern_offsets(pattern);
     let mut out = Rgb::new(width, height);
-    for y in 0..height {
-        for x in 0..width {
-            let (ix, iy) = (x as isize, y as isize);
-            let at = |px, py| clamped_pixel(raw, width, height, px, py);
-            let weight = |nx, ny| edge_weight(raw, width, height, ix, iy, nx, ny);
-            let center = raw[y * width + x];
-            let (r, g, b) = if is_at(x, y, rr, rc) {
-                let (w1, w2, w3, w4) = (weight(ix - 1, iy), weight(ix + 1, iy), weight(ix, iy - 1), weight(ix, iy + 1));
-                let g = weighted_four(at(ix - 1, iy), w1, at(ix + 1, iy), w2, at(ix, iy - 1), w3, at(ix, iy + 1), w4);
-                let (w1, w2, w3, w4) = (weight(ix - 1, iy - 1), weight(ix + 1, iy - 1), weight(ix - 1, iy + 1), weight(ix + 1, iy + 1));
-                let b = weighted_four(at(ix - 1, iy - 1), w1, at(ix + 1, iy - 1), w2, at(ix - 1, iy + 1), w3, at(ix + 1, iy + 1), w4);
-                (center, g, b)
-            } else if is_at(x, y, br, bc) {
-                let (w1, w2, w3, w4) = (weight(ix - 1, iy), weight(ix + 1, iy), weight(ix, iy - 1), weight(ix, iy + 1));
-                let g = weighted_four(at(ix - 1, iy), w1, at(ix + 1, iy), w2, at(ix, iy - 1), w3, at(ix, iy + 1), w4);
-                let (w1, w2, w3, w4) = (weight(ix - 1, iy - 1), weight(ix + 1, iy - 1), weight(ix - 1, iy + 1), weight(ix + 1, iy + 1));
-                let r = weighted_four(at(ix - 1, iy - 1), w1, at(ix + 1, iy - 1), w2, at(ix - 1, iy + 1), w3, at(ix + 1, iy + 1), w4);
-                (r, g, center)
-            } else if y % 2 == rr {
-                let (w1, w2) = (weight(ix - 1, iy), weight(ix + 1, iy));
-                let r = weighted_pair(at(ix - 1, iy), w1, at(ix + 1, iy), w2);
-                let (w1, w2) = (weight(ix, iy - 1), weight(ix, iy + 1));
-                let b = weighted_pair(at(ix, iy - 1), w1, at(ix, iy + 1), w2);
-                (r, center, b)
-            } else {
-                let (w1, w2) = (weight(ix - 1, iy), weight(ix + 1, iy));
-                let b = weighted_pair(at(ix - 1, iy), w1, at(ix + 1, iy), w2);
-                let (w1, w2) = (weight(ix, iy - 1), weight(ix, iy + 1));
-                let r = weighted_pair(at(ix, iy - 1), w1, at(ix, iy + 1), w2);
-                (r, center, b)
-            };
-            let i = y * width + x;
-            out.red[i] = r;
-            out.green[i] = g;
-            out.blue[i] = b;
+    crate::parx::simd(|| {
+        for y in 0..height {
+            for x in 0..width {
+                let (ix, iy) = (x as isize, y as isize);
+                let at = |px, py| clamped_pixel(raw, width, height, px, py);
+                let weight = |nx, ny| edge_weight(raw, width, height, ix, iy, nx, ny);
+                let center = raw[y * width + x];
+                let (r, g, b) = if is_at(x, y, rr, rc) {
+                    let (w1, w2, w3, w4) = (weight(ix - 1, iy), weight(ix + 1, iy), weight(ix, iy - 1), weight(ix, iy + 1));
+                    let g = weighted_four(at(ix - 1, iy), w1, at(ix + 1, iy), w2, at(ix, iy - 1), w3, at(ix, iy + 1), w4);
+                    let (w1, w2, w3, w4) = (weight(ix - 1, iy - 1), weight(ix + 1, iy - 1), weight(ix - 1, iy + 1), weight(ix + 1, iy + 1));
+                    let b = weighted_four(at(ix - 1, iy - 1), w1, at(ix + 1, iy - 1), w2, at(ix - 1, iy + 1), w3, at(ix + 1, iy + 1), w4);
+                    (center, g, b)
+                } else if is_at(x, y, br, bc) {
+                    let (w1, w2, w3, w4) = (weight(ix - 1, iy), weight(ix + 1, iy), weight(ix, iy - 1), weight(ix, iy + 1));
+                    let g = weighted_four(at(ix - 1, iy), w1, at(ix + 1, iy), w2, at(ix, iy - 1), w3, at(ix, iy + 1), w4);
+                    let (w1, w2, w3, w4) = (weight(ix - 1, iy - 1), weight(ix + 1, iy - 1), weight(ix - 1, iy + 1), weight(ix + 1, iy + 1));
+                    let r = weighted_four(at(ix - 1, iy - 1), w1, at(ix + 1, iy - 1), w2, at(ix - 1, iy + 1), w3, at(ix + 1, iy + 1), w4);
+                    (r, g, center)
+                } else if y % 2 == rr {
+                    let (w1, w2) = (weight(ix - 1, iy), weight(ix + 1, iy));
+                    let r = weighted_pair(at(ix - 1, iy), w1, at(ix + 1, iy), w2);
+                    let (w1, w2) = (weight(ix, iy - 1), weight(ix, iy + 1));
+                    let b = weighted_pair(at(ix, iy - 1), w1, at(ix, iy + 1), w2);
+                    (r, center, b)
+                } else {
+                    let (w1, w2) = (weight(ix - 1, iy), weight(ix + 1, iy));
+                    let b = weighted_pair(at(ix - 1, iy), w1, at(ix + 1, iy), w2);
+                    let (w1, w2) = (weight(ix, iy - 1), weight(ix, iy + 1));
+                    let r = weighted_pair(at(ix, iy - 1), w1, at(ix, iy + 1), w2);
+                    (r, center, b)
+                };
+                let i = y * width + x;
+                out.red[i] = r;
+                out.green[i] = g;
+                out.blue[i] = b;
+            }
         }
-    }
+    });
     Some(out)
 }
 

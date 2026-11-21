@@ -188,10 +188,12 @@ pub fn compute_geometry(wcs: &Wcs, w: usize, h: usize, expand: bool) -> Option<U
 /// mirror without repeating the edge.
 pub fn spline_coefficients(plane: &[f32], w: usize, h: usize) -> Vec<f64> {
     let mut rows = vec![0.0f64; w * h];
-    for y in 0..h {
-        let row: Vec<f64> = plane[y * w..(y + 1) * w].iter().map(|v| f64::from(*v)).collect();
-        solve_row(&row, &mut rows[y * w..(y + 1) * w]);
-    }
+    crate::parx::simd(|| {
+        for y in 0..h {
+            let row: Vec<f64> = plane[y * w..(y + 1) * w].iter().map(|v| f64::from(*v)).collect();
+            solve_row(&row, &mut rows[y * w..(y + 1) * w]);
+        }
+    });
     let mut col_in = vec![0.0f64; h];
     let mut col_out = vec![0.0f64; h];
     for x in 0..w {

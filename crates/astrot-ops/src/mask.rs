@@ -256,9 +256,9 @@ impl Mask {
             };
         });
         if invert {
-            for v in &mut tmp {
+            crate::parx::each_mut(&mut tmp[..], |v| {
                 *v = 1.0 - *v;
-            }
+            });
         }
         let mut mask = Self::from_normalized(width, height, bitpix, &tmp)?;
         // The feather of the colour mask is `mask_feather(..., FEATHER_OUTER)` on the stored mask.
@@ -518,13 +518,15 @@ impl Mask {
         let (gx, gy) = sobel3_32f(&src, w, h);
         let mut mag = vec![0.0f32; w * h];
         let mut max_mag = 0.0f32;
-        for i in 0..w * h {
-            let m = (gx[i] * gx[i] + gy[i] * gy[i]).sqrt();
-            mag[i] = m;
-            if m > max_mag {
-                max_mag = m;
+        crate::parx::simd(|| {
+            for i in 0..w * h {
+                let m = (gx[i] * gx[i] + gy[i] * gy[i]).sqrt();
+                mag[i] = m;
+                if m > max_mag {
+                    max_mag = m;
+                }
             }
-        }
+        });
         // "Warning: gradient magnitude is zero everywhere": the reference substitutes 1 so the
         // mask becomes all zeroes instead of dividing by zero.
         let divisor = if max_mag == 0.0 { 1.0 } else { max_mag };
@@ -565,6 +567,52 @@ pub fn blend_with_mask(channels: &mut [Vec<f32>], original: &[Vec<f32>], mask: &
             c[i] = o[i] + alpha * (c[i] - o[i]);
         }
     });
+}
+
+/// `cv::Sobel(src, gx, CV_32F, 1, 0, 3)` and `cv::Sobel(src, gy, CV_32F, 0, 1, 3)` of one float
+/// plane with the AVX2 build of OpenCV: the separable filters of three taps, eight lanes a row with
+/// a fused multiply-add on the `[1, 2, 1]` taps (`fma(x, 2, left + right)`, and
+/// `fma(centre, 2, (up + down) + 0)` in the columns), the scalar tail of each row unfused
+/// (`(left + x * 2) + right` by pairs and `2 * x + (left + right)` for an odd last sample,
+/// `((up + centre * 2) + down) + 0`), the border mirrored without its edge.
+fn sobel3_32f(src: &[f32], w: usize, h: usize) -> (Vec<f32>, Vec<f32>) {
+    let rx = |x: i64| -> usize { astrot_cv::smooth::reflect101_pub(x, w) };
+    let ry = |y: i64| -> usize { astrot_cv::smooth::reflect101_pub(y, h) };
+    let vec_end = w - w % 8;
+    // The scalar tail of the row smoothing goes two samples at a time; an odd last sample takes
+    // the generic loop, `2 * x + (left + right)`.
+    let pair_end = vec_end + (w - vec_end) / 2 * 2;
+    // Row passes: the derivative `right - left` and the smoothing `[1, 2, 1]`.
+    let mut row_d = vec![0.0f32; w * h];
+    let mut row_s = vec![0.0f32; w * h];
+    crate::parx::simd(|| {
+        for y in 0..h {
+            for x in 0..w {
+                let (l, c, r) = (src[y * w + rx(x as i64 - 1)], src[y * w + x], src[y * w + rx(x as i64 + 1)]);
+                row_d[y * w + x] = r - l;
+                row_s[y * w + x] = if x < vec_end {
+                    c.mul_add(2.0, l + r)
+                } else if x < pair_end {
+                    (l + c * 2.0) + r
+                } else {
+                    2.0 * c + (l + r)
+                };
+            }
+        }
+    });
+    let mut gx = vec![0.0f32; w * h];
+    let mut gy = vec![0.0f32; w * h];
+    crate::parx::simd(|| {
+        for y in 0..h {
+            let (up, down) = (ry(y as i64 - 1), ry(y as i64 + 1));
+            for x in 0..w {
+                let (u, c, d) = (row_d[up * w + x], row_d[y * w + x], row_d[down * w + x]);
+                gx[y * w + x] = if x < vec_end { c.mul_add(2.0, (u + d) + 0.0) } else { ((u + c * 2.0) + d) + 0.0 };
+                gy[y * w + x] = (row_s[down * w + x] - row_s[up * w + x]) + 0.0;
+            }
+        }
+    });
+    (gx, gy)
 }
 
 #[cfg(test)]
@@ -784,46 +832,4 @@ mod tests {
         assert_eq!(m.to_normalized(), vals);
         assert!(Mask::from_normalized(5, 1, 8, &[0.0, 1.0]).is_none());
     }
-}
-
-/// `cv::Sobel(src, gx, CV_32F, 1, 0, 3)` and `cv::Sobel(src, gy, CV_32F, 0, 1, 3)` of one float
-/// plane with the AVX2 build of OpenCV: the separable filters of three taps, eight lanes a row with
-/// a fused multiply-add on the `[1, 2, 1]` taps (`fma(x, 2, left + right)`, and
-/// `fma(centre, 2, (up + down) + 0)` in the columns), the scalar tail of each row unfused
-/// (`(left + x * 2) + right` by pairs and `2 * x + (left + right)` for an odd last sample,
-/// `((up + centre * 2) + down) + 0`), the border mirrored without its edge.
-fn sobel3_32f(src: &[f32], w: usize, h: usize) -> (Vec<f32>, Vec<f32>) {
-    let rx = |x: i64| -> usize { astrot_cv::smooth::reflect101_pub(x, w) };
-    let ry = |y: i64| -> usize { astrot_cv::smooth::reflect101_pub(y, h) };
-    let vec_end = w - w % 8;
-    // The scalar tail of the row smoothing goes two samples at a time; an odd last sample takes
-    // the generic loop, `2 * x + (left + right)`.
-    let pair_end = vec_end + (w - vec_end) / 2 * 2;
-    // Row passes: the derivative `right - left` and the smoothing `[1, 2, 1]`.
-    let mut row_d = vec![0.0f32; w * h];
-    let mut row_s = vec![0.0f32; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let (l, c, r) = (src[y * w + rx(x as i64 - 1)], src[y * w + x], src[y * w + rx(x as i64 + 1)]);
-            row_d[y * w + x] = r - l;
-            row_s[y * w + x] = if x < vec_end {
-                c.mul_add(2.0, l + r)
-            } else if x < pair_end {
-                (l + c * 2.0) + r
-            } else {
-                2.0 * c + (l + r)
-            };
-        }
-    }
-    let mut gx = vec![0.0f32; w * h];
-    let mut gy = vec![0.0f32; w * h];
-    for y in 0..h {
-        let (up, down) = (ry(y as i64 - 1), ry(y as i64 + 1));
-        for x in 0..w {
-            let (u, c, d) = (row_d[up * w + x], row_d[y * w + x], row_d[down * w + x]);
-            gx[y * w + x] = if x < vec_end { c.mul_add(2.0, (u + d) + 0.0) } else { ((u + c * 2.0) + d) + 0.0 };
-            gy[y * w + x] = (row_s[down * w + x] - row_s[up * w + x]) + 0.0;
-        }
-    }
-    (gx, gy)
 }

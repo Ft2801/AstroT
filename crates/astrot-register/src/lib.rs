@@ -46,6 +46,7 @@ pub mod photometry;
 pub mod planet;
 pub mod psf;
 pub mod rtgauss;
+pub mod sep;
 pub mod shiftmethods;
 pub mod starfinder;
 

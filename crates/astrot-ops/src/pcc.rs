@@ -98,9 +98,9 @@ pub fn temp_to_rgb(t: f64) -> Option<[f32; 3]> {
         (-0.9692660 * big_x + 1.8760108 * big_y + 0.0415560 * big_z) as f32,
         (0.0556434 * big_x - 0.2040259 * big_y + 1.0572252 * big_z) as f32,
     ];
-    for v in &mut rgb {
+    crate::parx::each_mut(&mut rgb[..], |v| {
         *v = v.max(0.0);
-    }
+    });
     let max = rgb[0].max(rgb[1]).max(rgb[2]);
     if max > 1e-6 {
         rgb.iter_mut().for_each(|v| *v /= max);

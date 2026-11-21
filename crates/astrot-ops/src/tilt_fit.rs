@@ -278,9 +278,9 @@ pub fn tilt_plane(p: f64, q: f64, r: f64, w: usize, h: usize, coarse: usize) -> 
     }
     if hi > lo {
         let span = hi - lo;
-        for v in &mut plane {
+        crate::parx::each_mut(&mut plane[..], |v| {
             *v = (*v - lo) / span;
-        }
+        });
     } else {
         plane.fill(0.0);
     }

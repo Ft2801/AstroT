@@ -291,16 +291,16 @@ fn linear_expansion(data: &mut [f64], w: usize, h: usize, factor: f64) {
     if high <= low {
         return;
     }
-    for v in data.iter_mut() {
+    crate::parx::each_mut(&mut data[..], |v| {
         let norm = ((*v - low) / (high - low)).clamp(0.0, 1.0);
         *v = *v * (1.0 - factor) + norm * factor;
-    }
+    });
 }
 
 /// `VeraLuxCore.apply_mtf` of a single precision array with a Python float midtone.
 pub(crate) fn apply_mtf(data: &mut [f32], m: f64) {
     let (t1, t2, mm) = ((m - 1.0) as f32, (2.0 * m - 1.0) as f32, m as f32);
-    for v in data.iter_mut() {
+    crate::parx::each_mut(&mut data[..], |v| {
         let r = (t1 * *v) / (t2 * *v - mm);
         *v = if r.is_nan() || r == f32::NEG_INFINITY {
             0.0
@@ -309,7 +309,7 @@ pub(crate) fn apply_mtf(data: &mut [f32], m: f64) {
         } else {
             r
         };
-    }
+    });
 }
 
 /// A scalar of the output scaling with the type NumPy gives it: a NumPy single precision value
@@ -411,9 +411,9 @@ fn adaptive_output_scaling(planes: &mut [Vec<f32>], w: usize, h: usize, weights:
     let current_bg = f64::from(np::median32(&l));
     if current_bg > 0.0 && current_bg < 1.0 && (current_bg - target_bg).abs() > 1e-3 {
         let m = (current_bg * (target_bg - 1.0)) / (current_bg * (2.0 * target_bg - 1.0) - target_bg);
-        for p in planes.iter_mut() {
+        crate::parx::each_mut(&mut planes[..], |p| {
             apply_mtf(p, m);
-        }
+        });
     }
 }
 
@@ -450,9 +450,9 @@ pub fn process(planes: &mut Vec<Vec<f32>>, w: usize, h: usize, p: &HmsParams, lo
     let mut l_str: Vec<f64> = l_anchored.iter().map(|v| hy.apply(*v).clamp(0.0, 1.0)).collect();
     if !p.ready() && expansion > 0.001 {
         linear_expansion(&mut l_str, w, h, expansion);
-        for v in l_str.iter_mut() {
+        crate::parx::each_mut(&mut l_str[..], |v| {
             *v = v.clamp(0.0, 1.0);
-        }
+        });
     }
     let mut out: Vec<Vec<f32>> = Vec::with_capacity(planes.len());
     if rgb {

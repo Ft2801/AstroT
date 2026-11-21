@@ -171,16 +171,18 @@ fn tv_chambolle(image: &[f32], w: usize, h: usize, weight: f64, max_iter: usize)
         // The energy is float32 and NumPy's pairwise sums: it decides when the loop stops.
         let sq: Vec<f32> = d.iter().map(|v| v * v).collect();
         let mut energy = 0.0 + astrot_cv::fops::pairwise_sum(&sq);
-        for y in 0..h {
-            for x in 0..w {
-                let k = y * w + x;
-                g0[k] = if y + 1 < h { out[k + w] - out[k] } else { 0.0 };
-                g1[k] = if x + 1 < w { out[k + 1] - out[k] } else { 0.0 };
+        crate::parx::simd(|| {
+            for y in 0..h {
+                for x in 0..w {
+                    let k = y * w + x;
+                    g0[k] = if y + 1 < h { out[k + w] - out[k] } else { 0.0 };
+                    g1[k] = if x + 1 < w { out[k + 1] - out[k] } else { 0.0 };
+                }
             }
-        }
-        for k in 0..n {
-            norms[k] = (g0[k] * g0[k] + g1[k] * g1[k]).sqrt();
-        }
+        });
+        crate::parx::each_mut_enum(&mut norms[..n], |k, o| {
+            *o = (g0[k] * g0[k] + g1[k] * g1[k]).sqrt();
+        });
         let norm_sum = 0.0 + astrot_cv::fops::pairwise_sum(&norms);
         for k in 0..n {
             let denom = norms[k] * scale + 1.0;
@@ -290,12 +292,14 @@ fn nl_means(image: &[f32], w: usize, h: usize, h_val: f64, patch: usize, dist: u
         }
     }
     let mut out = vec![0f32; w * h];
-    for r in 0..h {
-        for c in 0..w {
-            let i = (r + pad) * nc + c + pad;
-            out[r * w + c] = (result[i] / weights[i]) as f32;
+    crate::parx::simd(|| {
+        for r in 0..h {
+            for c in 0..w {
+                let i = (r + pad) * nc + c + pad;
+                out[r * w + c] = (result[i] / weights[i]) as f32;
+            }
         }
-    }
+    });
     out
 }
 

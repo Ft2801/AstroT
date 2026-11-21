@@ -80,13 +80,15 @@ pub fn render(source: &Image, view: View, width: usize, height: usize) -> Result
         let plane = source
             .plane(channel)
             .ok_or_else(|| Error::Internal { op: "flythrough".into(), message: format!("channel {channel} is missing") })?;
-        for row in 0..height {
-            for column in 0..width {
-                let x = view.x + (column as f64 - width as f64 / 2.0) * view.zoom;
-                let y = view.y + (row as f64 - height as f64 / 2.0) * view.zoom;
-                data[channel * width * height + row * width + column] = sample(plane, sw, sh, x, y);
+        crate::parx::simd(|| {
+            for row in 0..height {
+                for column in 0..width {
+                    let x = view.x + (column as f64 - width as f64 / 2.0) * view.zoom;
+                    let y = view.y + (row as f64 - height as f64 / 2.0) * view.zoom;
+                    data[channel * width * height + row * width + column] = sample(plane, sw, sh, x, y);
+                }
             }
-        }
+        });
     }
     Image::from_planar(width, height, c, data)
 }

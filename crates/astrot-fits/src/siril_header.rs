@@ -184,6 +184,20 @@ fn sip_term(key: &str) -> bool {
 
 /// `keyword_is_protected`: DATE and the cfitsio structural, compression, scaling and WCS
 /// classes (`ffgkcl`).
+/// cfitsio `ffgkcl`: the COMMENT lines a new primary array carries (the 2001 wording and the
+/// 1993 to 2001 ones) are structural, so the engine never reads them back as user comments and
+/// the writer's own copy is the only one in the file. The text starts after `COMMENT ` (column 9).
+fn structural_comment(text: &str) -> bool {
+    const LEADS: [&str; 5] = [
+        "  and Astrophysics', volume 376, page 3",
+        "  FITS (Flexible Image Transport System",
+        "  Astrophysics Supplement Series v44/p3",
+        "  Contact the NASA Science Office of St",
+        "  FITS Definition document #100 and oth",
+    ];
+    LEADS.iter().any(|l| text.trim_start().starts_with(l.trim_start()))
+}
+
 fn protected(key: &str) -> bool {
     if key == "DATE" {
         return true;
@@ -365,6 +379,9 @@ pub(crate) fn primary_cards(meta: &Metadata, format: SampleFormat, program: &str
             history.push(c);
             continue;
         }
+        if k == "COMMENT" && structural_comment(&c.comment) {
+            continue;
+        }
         if k == "DATE-OBS" {
             date_obs = c.value.as_str().map(str::to_string);
             continue;
@@ -420,6 +437,15 @@ pub(crate) fn primary_cards(meta: &Metadata, format: SampleFormat, program: &str
                 (_, v) => v,
             };
             vals[i] = Some(v);
+        }
+    }
+    // `new_fit_image` without `set_all_keywords_default`: the numeric keywords hold 0, which passes
+    // the default tests of `save_fits_keywords` (0 > -999, 0 != INT_MAX), so they are written.
+    if meta.zeroed_keywords {
+        for (i, s) in SLOTS.iter().enumerate() {
+            if vals[i].is_none() && matches!(s.ty, Ty::Int | Ty::Uint | Ty::Double) {
+                vals[i] = Some(Val::Num(0.0));
+            }
         }
     }
     let bayer = matches!(vals[slot_index("BAYERPAT")].as_ref(), Some(Val::Text(t)) if !t.is_empty());

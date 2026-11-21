@@ -110,7 +110,7 @@ fn apply_with_beta(img: &mut Image, p: &AsinhParams, asinh_beta: f32) -> Result<
     const BLOCK: usize = 1 << 14;
     if img.channels() != 3 {
         for plane in img.planes_mut() {
-            plane.par_chunks_mut(BLOCK).for_each(|block| {
+            crate::parx::chunks_mut(&mut plane[..], BLOCK, |block| {
                 crate::parx::each_mut(&mut (block)[..], |v| {
                     let xp = max0((*v - off) / den);
                     *v = clamp01(xp * factor(xp, beta, asinh_beta));
@@ -127,12 +127,14 @@ fn apply_with_beta(img: &mut Image, p: &AsinhParams, asinh_beta: f32) -> Result<
     };
     let each = |f: &(dyn Fn([f32; 3]) -> [f32; 3] + Sync), r: &mut [f32], g: &mut [f32], b: &mut [f32]| {
         r.par_chunks_mut(BLOCK).zip(g.par_chunks_mut(BLOCK)).zip(b.par_chunks_mut(BLOCK)).for_each(|((r, g), b)| {
-            for i in 0..r.len() {
-                let out = f([r[i], g[i], b[i]]);
-                r[i] = out[0];
-                g[i] = out[1];
-                b[i] = out[2];
-            }
+            crate::parx::simd(|| {
+                for i in 0..r.len() {
+                    let out = f([r[i], g[i], b[i]]);
+                    r[i] = out[0];
+                    g[i] = out[1];
+                    b[i] = out[2];
+                }
+            })
         });
     };
     match p.clip_mode {
@@ -179,14 +181,16 @@ fn apply_with_beta(img: &mut Image, p: &AsinhParams, asinh_beta: f32) -> Result<
                 .zip(g.par_chunks(BLOCK))
                 .zip(b.par_chunks(BLOCK))
                 .map(|((r, g), b)| {
-                    let mut m = -f32::MAX;
-                    for i in 0..r.len() {
-                        let (pr, k) = prime_k([r[i], g[i], b[i]]);
-                        for pc in pr {
-                            m = m.max(clamp01(pc * k));
+                    crate::parx::simd(|| {
+                        let mut m = -f32::MAX;
+                        for i in 0..r.len() {
+                            let (pr, k) = prime_k([r[i], g[i], b[i]]);
+                            for pc in pr {
+                                m = m.max(clamp01(pc * k));
+                            }
                         }
-                    }
-                    m
+                        m
+                    })
                 })
                 .reduce(|| -f32::MAX, f32::max);
             each(

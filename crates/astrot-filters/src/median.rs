@@ -25,7 +25,6 @@
 // -----------------------------------------------------------------------------
 
 use astrot_stats::robust::{quickmedian_f32, quickmedian_u16, roundf_to_word};
-use rayon::prelude::*;
 
 /// `intpf(a, b, c) = a * (b - c) + c`, in single precision.
 #[inline]
@@ -55,7 +54,7 @@ pub fn median_filter_f32(src: &[f32], w: usize, h: usize, ksize: usize, amount: 
         return dst;
     }
     let r = (ksize.max(1) - 1) / 2;
-    dst.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+    crate::parx::chunks_mut_enum(&mut dst[..], w, |y, row| {
         let mut buf = Vec::with_capacity(ksize * ksize);
         for (x, out) in row.iter_mut().enumerate() {
             clipped_window(src, w, h, x, y, r, &mut buf);
@@ -73,7 +72,7 @@ pub fn median_filter_u16(src: &[u16], w: usize, h: usize, ksize: usize, amount: 
         return dst;
     }
     let r = (ksize.max(1) - 1) / 2;
-    dst.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+    crate::parx::chunks_mut_enum(&mut dst[..], w, |y, row| {
         let mut buf = Vec::with_capacity(ksize * ksize);
         for (x, out) in row.iter_mut().enumerate() {
             clipped_window(src, w, h, x, y, r, &mut buf);

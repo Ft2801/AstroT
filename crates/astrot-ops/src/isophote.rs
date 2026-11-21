@@ -50,6 +50,12 @@ pub const MAX_EPS: f64 = 0.95;
 /// Smallest ellipticity the fitter allows (a circle is never fitted).
 pub const MIN_EPS: f64 = 0.05;
 
+/// `x ** 2` of the reference on a scalar: the runtime `pow`, not the product.
+#[inline]
+fn pw2(x: f64) -> f64 {
+    astrot_cv::npmath::scalar_pow(x, 2.0)
+}
+
 /// Geometry of one ellipse of the fit, in the coordinates of the image given to the fitter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EllipseGeometry {
@@ -79,7 +85,7 @@ impl EllipseGeometry {
     /// Polar radius of the ellipse at the given polar angle.
     pub fn radius(&self, angle: f64) -> f64 {
         let q = 1.0 - self.eps;
-        self.sma * q / ((q * angle.cos()).powi(2) + angle.sin().powi(2)).sqrt()
+        self.sma * q / (pw2(q * angle.cos()) + pw2(angle.sin())).sqrt()
     }
 
     /// Semimajor axes of the two ellipses that bound the annulus sampled at this `sma`.
@@ -138,7 +144,10 @@ impl EllipseGeometry {
 
     /// Semimajor axis and step that start the inward half of the run.
     pub fn reset_sma(&self, step: f64) -> (f64, f64) {
-        if self.linear_growth { (self.sma - step, -step) } else { (self.sma / (1.0 + step), 1.0 / (1.0 + step) - 1.0) }
+        if self.linear_growth { (self.sma - step, -step) } else { {
+            let aux = 1.0 / (1.0 + step);
+            (self.sma * aux, aux - 1.0)
+        } }
     }
 }
 
@@ -245,7 +254,7 @@ pub fn extract(plane: &IsoPlane<'_>, geometry: &EllipseGeometry, sclip: f64, n_c
     let sector_area = 2.0;
     let (angles, radii, intensities) = sigma_clip(angles, radii, intensities, sclip, n_clip);
     let actual = angles.len();
-    let mean = if actual > 0 { intensities.iter().sum::<f64>() / actual as f64 } else { f64::NAN };
+    let mean = if actual > 0 { mean(&intensities) } else { f64::NAN };
     EllipseSample {
         geometry: *geometry,
         angles,
@@ -266,17 +275,24 @@ pub fn gradient_of(sample: &EllipseSample) -> f64 {
     sample.gradient.unwrap_or(f64::NAN)
 }
 
+/// `np.mean` of a float64 array: the pairwise sum of NumPy over the count.
 fn mean(v: &[f64]) -> f64 {
-    if v.is_empty() { f64::NAN } else { v.iter().sum::<f64>() / v.len() as f64 }
+    if v.is_empty() { f64::NAN } else { (0.0 + astrot_cv::fops::pairwise_sum64(v)) / v.len() as f64 }
 }
 
-/// Population standard deviation, the one the reference uses everywhere (`np.std`).
-fn std_dev(v: &[f64]) -> f64 {
-    if v.is_empty() {
+/// `np.std(v, ddof)`: the deviations from the pairwise mean, squared and summed pairwise.
+fn np_std(v: &[f64], ddof: usize) -> f64 {
+    if v.len() <= ddof {
         return f64::NAN;
     }
     let m = mean(v);
-    (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / v.len() as f64).sqrt()
+    let sq: Vec<f64> = v.iter().map(|x| (x - m) * (x - m)).collect();
+    ((0.0 + astrot_cv::fops::pairwise_sum64(&sq)) / (v.len() - ddof) as f64).sqrt()
+}
+
+/// `np.std(v)`.
+fn std_dev(v: &[f64]) -> f64 {
+    np_std(v, 0)
 }
 
 fn sigma_clip(angles: Vec<f64>, radii: Vec<f64>, intensities: Vec<f64>, sclip: f64, n_clip: i32) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
@@ -368,136 +384,76 @@ impl EllipseSample {
         let gradient = (mean_g - self.mean) / self.geometry.sma / step;
         let sigma = std_dev(&self.intensities);
         let sigma_g = std_dev(&other.intensities);
-        let err = ((sigma.powi(2) / self.intensities.len() as f64 + sigma_g.powi(2) / other.intensities.len() as f64).sqrt())
+        let err = ((pw2(sigma) / self.intensities.len() as f64 + pw2(sigma_g) / other.intensities.len() as f64).sqrt())
             / self.geometry.sma
             / step;
         (gradient, err)
     }
 }
 
-/// The five coefficients of the fit of the first and second harmonics, with the inverse of
-/// the normal matrix used for the covariance of the parameters.
-fn harmonic_fit(phi: &[f64], intensities: &[f64]) -> Option<([f64; 5], [[f64; 5]; 5])> {
-    let mut normal = [[0.0f64; 5]; 5];
-    let mut rhs = [0.0f64; 5];
-    for (p, &y) in phi.iter().zip(intensities.iter()) {
-        let basis = [1.0, p.sin(), p.cos(), (2.0 * p).sin(), (2.0 * p).cos()];
-        for i in 0..5 {
-            rhs[i] += basis[i] * y;
-            for j in 0..5 {
-                normal[i][j] += basis[i] * basis[j];
-            }
-        }
+/// The five coefficients of the fit of the first and second harmonics, with the `cov_x` of
+/// `leastsq` (None when SciPy gives none).
+/// `fit_first_and_second_harmonics`: `scipy.optimize.leastsq` (MINPACK `lmdif`) of
+/// `c0 + c1 sin(phi) + c2 cos(phi) + c3 sin(2 phi) + c4 cos(2 phi) - I` from
+/// `[mean(I), 1, 1, 1, 1]`.
+type Cov5 = Option<[[f64; 5]; 5]>;
+
+fn harmonic_fit(phi: &[f64], intensities: &[f64]) -> Option<([f64; 5], Cov5)> {
+    let m = phi.len();
+    if m < 5 {
+        return None;
     }
-    let inverse = invert(normal)?;
-    let mut coeffs = [0.0f64; 5];
-    crate::parx::each_mut_enum(&mut coeffs[..5], |i, coeffs_at| {
-        (*coeffs_at) = (0..5).map(|j| inverse[i][j] * rhs[j]).sum();
+    let (s1, c1): (Vec<f64>, Vec<f64>) = phi.iter().map(|p| (p.sin(), p.cos())).unzip();
+    let (s2, c2): (Vec<f64>, Vec<f64>) = phi.iter().map(|p| ((2.0 * p).sin(), (2.0 * p).cos())).unzip();
+    let x0 = [mean(intensities), 1.0, 1.0, 1.0, 1.0];
+    let (x, info, cov) = crate::minpack::leastsq_cov(
+        |c, out| {
+            crate::parx::each_mut_enum(&mut out[..m], |i, o| {
+                *o = c[0] + c[1] * s1[i] + c[2] * c1[i] + c[3] * s2[i] + c[4] * c2[i] - intensities[i];
+            });
+        },
+        &x0,
+        m,
+    );
+    if info > 4 {
+        return None;
+    }
+    let cov = cov.map(|c| {
+        let mut out = [[0.0f64; 5]; 5];
+        for (i, row) in c.iter().enumerate() {
+            out[i].copy_from_slice(row);
+        }
+        out
     });
-    Some((coeffs, inverse))
+    Some(([x[0], x[1], x[2], x[3], x[4]], cov))
 }
 
-/// Fit of one upper harmonic `y0 + a sin(n phi) + b cos(n phi)`.
-fn upper_harmonic_fit(phi: &[f64], intensities: &[f64], order: f64) -> Option<([f64; 3], [[f64; 3]; 3])> {
-    let mut normal = [[0.0f64; 3]; 3];
-    let mut rhs = [0.0f64; 3];
-    for (p, &y) in phi.iter().zip(intensities.iter()) {
-        let basis = [1.0, (order * p).sin(), (order * p).cos()];
-        for i in 0..3 {
-            rhs[i] += basis[i] * y;
-            for j in 0..3 {
-                normal[i][j] += basis[i] * basis[j];
-            }
-        }
+/// `fit_upper_harmonic`: `leastsq` of `c0 + c1 sin(n phi) + c2 cos(n phi) - I` from
+/// `[mean(I), 1, 1]`.
+fn upper_harmonic_fit(phi: &[f64], intensities: &[f64], order: f64) -> Option<[f64; 3]> {
+    let m = phi.len();
+    if m < 3 {
+        return None;
     }
-    let inverse = invert3(normal)?;
-    let mut coeffs = [0.0f64; 3];
-    crate::parx::each_mut_enum(&mut coeffs[..3], |i, coeffs_at| {
-        (*coeffs_at) = (0..3).map(|j| inverse[i][j] * rhs[j]).sum();
-    });
-    Some((coeffs, inverse))
+    let (sn, cn): (Vec<f64>, Vec<f64>) = phi.iter().map(|p| ((order * p).sin(), (order * p).cos())).unzip();
+    let x0 = [mean(intensities), 1.0, 1.0];
+    let (x, info) = crate::minpack::leastsq(
+        |c, out| {
+            crate::parx::each_mut_enum(&mut out[..m], |i, o| {
+                *o = c[0] + c[1] * sn[i] + c[2] * cn[i] - intensities[i];
+            });
+        },
+        &x0,
+        m,
+    );
+    if info > 4 {
+        return None;
+    }
+    Some([x[0], x[1], x[2]])
 }
 
 fn harmonic_value(phi: f64, c: &[f64; 5]) -> f64 {
     c[0] + c[1] * phi.sin() + c[2] * phi.cos() + c[3] * (2.0 * phi).sin() + c[4] * (2.0 * phi).cos()
-}
-
-/// Inverse of a 5 by 5 matrix, by Gauss-Jordan elimination with partial pivoting.
-fn invert(mut a: [[f64; 5]; 5]) -> Option<[[f64; 5]; 5]> {
-    let mut inv = [[0.0f64; 5]; 5];
-    crate::parx::each_mut_enum(&mut (inv)[..], |i, row| {
-        row[i] = 1.0;
-    });
-    for col in 0..5 {
-        let mut pivot = col;
-        for r in col + 1..5 {
-            if a[r][col].abs() > a[pivot][col].abs() {
-                pivot = r;
-            }
-        }
-        if a[pivot][col].abs() <= 0.0 {
-            return None;
-        }
-        a.swap(col, pivot);
-        inv.swap(col, pivot);
-        let d = a[col][col];
-        for k in 0..5 {
-            a[col][k] /= d;
-            inv[col][k] /= d;
-        }
-        for r in 0..5 {
-            if r == col {
-                continue;
-            }
-            let f = a[r][col];
-            if f != 0.0 {
-                for k in 0..5 {
-                    a[r][k] -= f * a[col][k];
-                    inv[r][k] -= f * inv[col][k];
-                }
-            }
-        }
-    }
-    Some(inv)
-}
-
-/// Inverse of a 3 by 3 matrix.
-fn invert3(mut a: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
-    let mut inv = [[0.0f64; 3]; 3];
-    crate::parx::each_mut_enum(&mut (inv)[..], |i, row| {
-        row[i] = 1.0;
-    });
-    for col in 0..3 {
-        let mut pivot = col;
-        for r in col + 1..3 {
-            if a[r][col].abs() > a[pivot][col].abs() {
-                pivot = r;
-            }
-        }
-        if a[pivot][col].abs() <= 0.0 {
-            return None;
-        }
-        a.swap(col, pivot);
-        inv.swap(col, pivot);
-        let d = a[col][col];
-        for k in 0..3 {
-            a[col][k] /= d;
-            inv[col][k] /= d;
-        }
-        for r in 0..3 {
-            if r == col {
-                continue;
-            }
-            let f = a[r][col];
-            if f != 0.0 {
-                for k in 0..3 {
-                    a[r][k] -= f * a[col][k];
-                    inv[r][k] -= f * inv[col][k];
-                }
-            }
-        }
-    }
-    Some(inv)
 }
 
 /// One fitted isophote, the row of the table the reference returns.
@@ -648,7 +604,8 @@ fn build_isophote(sample: EllipseSample, n_iter: i32, valid: bool, stop_code: i3
 impl Isophote {
     /// Errors of the geometry, from the covariance of the first and second harmonics.
     fn compute_errors(&mut self) {
-        let Some((coeffs, cov)) = harmonic_fit(&self.sample.angles, &self.sample.intensities) else {
+        // A fit without covariance raises in the reference, which leaves every error at zero.
+        let Some((coeffs, Some(cov))) = harmonic_fit(&self.sample.angles, &self.sample.intensities) else {
             return;
         };
         let residual: Vec<f64> =
@@ -657,11 +614,11 @@ impl Isophote {
         if n <= 5.0 {
             return;
         }
-        let m = mean(&residual);
-        let var_residual = residual.iter().map(|r| (r - m).powi(2)).sum::<f64>() / n;
+        // `np.std(residual, ddof=5) ** 2`.
+        let var_residual = pw2(np_std(&residual, 5));
         let mut err = [0.0f64; 5];
         crate::parx::each_mut_enum(&mut err[..5], |i, err_at| {
-            (*err_at) = (cov[i][i] * var_residual).max(0.0).sqrt();
+            (*err_at) = (cov[i][i] * var_residual).sqrt();
         });
         let eps = self.geometry.eps;
         let pa = self.geometry.pa;
@@ -671,11 +628,12 @@ impl Isophote {
         }
         let ea = (err[2] / grad).abs();
         let eb = (err[1] * (1.0 - eps) / grad).abs();
-        self.x0_err = ((ea * pa.cos()).powi(2) + (eb * pa.sin()).powi(2)).sqrt();
-        self.y0_err = ((ea * pa.sin()).powi(2) + (eb * pa.cos()).powi(2)).sqrt();
+        self.x0_err = (pw2(ea * pa.cos()) + pw2(eb * pa.sin())).sqrt();
+        self.y0_err = (pw2(ea * pa.sin()) + pw2(eb * pa.cos())).sqrt();
         self.eps_err = (2.0 * err[4] * (1.0 - eps) / self.geometry.sma / grad).abs();
-        self.pa_err = if eps.abs() > f64::EPSILON {
-            (2.0 * err[3] * (1.0 - eps) / self.geometry.sma / grad / (1.0 - (1.0 - eps).powi(2))).abs()
+        // `np.finfo(float).resolution`.
+        self.pa_err = if eps.abs() > 1e-15 {
+            (2.0 * err[3] * (1.0 - eps) / self.geometry.sma / grad / (1.0 - pw2(1.0 - eps))).abs()
         } else {
             0.0
         };
@@ -684,7 +642,7 @@ impl Isophote {
     /// Amplitudes of the third or fourth harmonic, scaled by the semimajor axis and the
     /// gradient so that boxy and disky isophotes show as negative and positive `b4`.
     fn deviations(&self, order: f64) -> (f64, f64) {
-        let Some((coeffs, _)) = upper_harmonic_fit(&self.sample.angles, &self.sample.intensities, order) else {
+        let Some(coeffs) = upper_harmonic_fit(&self.sample.angles, &self.sample.intensities, order) else {
             return (0.0, 0.0);
         };
         let g = self.grad.abs();
@@ -751,7 +709,7 @@ fn fit_one(plane: &IsoPlane<'_>, geometry: EllipseGeometry, opts: &FitOptions, m
             geometry = correct(&sample, index, largest);
             let mut next = extract(plane, &geometry, opts.sclip, opts.n_clip);
             next.update(plane, fixed, opts.sclip, opts.n_clip);
-            let (go, exceeded) = check_conditions(&next, frame, opts.maxgerr, going_inwards, lexceed);
+            let (go, exceeded) = check_conditions(&mut next, frame, opts.maxgerr, going_inwards, lexceed);
             proceed = go;
             lexceed = exceeded;
             if !proceed {
@@ -785,8 +743,9 @@ fn correct(sample: &EllipseSample, index: usize, harmonic: f64) -> EllipseGeomet
             g.y0 += aux * g.pa.sin();
         }
         2 => {
-            let correction = harmonic * 2.0 * (1.0 - g.eps) / g.sma / gradient / ((1.0 - g.eps).powi(2) - 1.0);
-            g.pa = (g.pa + correction) % std::f64::consts::PI;
+            let correction = harmonic * 2.0 * (1.0 - g.eps) / g.sma / gradient / (pw2(1.0 - g.eps) - 1.0);
+            // The modulo of Python: the angle lands in [0, pi).
+            g.pa = (g.pa + correction).rem_euclid(std::f64::consts::PI);
         }
         _ => {
             let correction = harmonic * 2.0 * (1.0 - g.eps) / g.sma / gradient;
@@ -797,7 +756,7 @@ fn correct(sample: &EllipseSample, index: usize, harmonic: f64) -> EllipseGeomet
 }
 
 /// The stopping tests that a divergent geometry triggers.
-fn check_conditions(sample: &EllipseSample, frame: (usize, usize), maxgerr: f64, going_inwards: bool, lexceed: bool) -> (bool, bool) {
+fn check_conditions(sample: &mut EllipseSample, frame: (usize, usize), maxgerr: f64, going_inwards: bool, lexceed: bool) -> (bool, bool) {
     let mut proceed = true;
     let mut exceeded = lexceed;
     match (sample.gradient_err, sample.gradient_rel_err) {
@@ -812,23 +771,26 @@ fn check_conditions(sample: &EllipseSample, frame: (usize, usize), maxgerr: f64,
         }
         _ => proceed = false,
     }
-    let g = sample.geometry;
+    let g = &mut sample.geometry;
     if g.eps > MAX_EPS {
         proceed = false;
     }
     if g.x0 < 1.0 || g.x0 > frame.0 as f64 || g.y0 < 1.0 || g.y0 > frame.1 as f64 {
         proceed = false;
     }
+    // A round isophote was crossed: keep the fit going with the sign flipped. The values
+    // already sampled stay, only the geometry changes, as in the reference.
     if g.eps < 0.0 {
-        // A round isophote was crossed: keep the fit going with the sign flipped.
-        let mut fixed = sample.clone();
-        fixed.geometry.eps = (-g.eps).min(MAX_EPS);
-        if fixed.geometry.pa < std::f64::consts::FRAC_PI_2 {
-            fixed.geometry.pa += std::f64::consts::FRAC_PI_2;
+        g.eps = (-g.eps).min(MAX_EPS);
+        if g.pa < std::f64::consts::FRAC_PI_2 {
+            g.pa += std::f64::consts::FRAC_PI_2;
         } else {
-            fixed.geometry.pa -= std::f64::consts::FRAC_PI_2;
+            g.pa -= std::f64::consts::FRAC_PI_2;
         }
-        return (proceed, exceeded);
+    }
+    // An exact circle makes the corrections diverge: flatten it slightly.
+    if g.eps == 0.0 {
+        g.eps = MIN_EPS;
     }
     (proceed, exceeded)
 }
@@ -910,7 +872,9 @@ pub fn fit_image(
     }
     let Some(first_geometry) = out.first().map(|r| r.geometry) else { return out };
     let (mut sma, step) = first_geometry.reset_sma(step);
-    let mut geo = first_geometry;
+    // `fit_isophote` starts from the geometry of the last isophote of the list, the outermost
+    // one, with only its semimajor axis replaced.
+    let mut geo = out.last().map(|r| r.geometry).unwrap_or(first_geometry);
     geo.sma = sma;
     loop {
         let iso = fit_one(plane, geo, opts, opts.minit, true);
@@ -920,7 +884,8 @@ pub fn fit_image(
         }
         if stop < 0 {
             if let Some(mut bad) = out.pop() {
-                let reference = out.last().map(|r| r.geometry).unwrap_or(first_geometry);
+                // `_fix_last_isophote(isophote_list, 0)`: the geometry of the first isophote.
+                let reference = out.first().map(|r| r.geometry).unwrap_or(first_geometry);
                 fix_geometry(&mut bad.geometry, reference);
                 bad.sample = extract(plane, &bad.geometry, opts.sclip, opts.n_clip);
                 bad.sample.update(plane, opts.fixed(), opts.sclip, opts.n_clip);
@@ -948,159 +913,6 @@ pub fn fit_image(
     }
     crate::parx::sort_stable(&mut out[..], |a, b| crate::parx::cmp_nan_last(a.geometry.sma, b.geometry.sma));
     out
-}
-
-/// A cubic least squares spline through the rows, the `LSQUnivariateSpline` of the model.
-///
-/// The knot vector is the one `scipy.interpolate.LSQUnivariateSpline` builds for order three
-/// and the interior knots of the caller: the first and the last abscissa repeated four times
-/// and the interior knots in between. With as many coefficients as data points the least
-/// squares system is square and the spline interpolates the rows.
-#[derive(Debug)]
-pub struct Spline {
-    knots: Vec<f64>,
-    coeffs: Vec<f64>,
-    order: usize,
-}
-
-impl Spline {
-    /// Fit the spline of `x` and `y` with the given interior knots.
-    pub fn fit(x: &[f64], y: &[f64], interior: &[f64]) -> Option<Self> {
-        const ORDER: usize = 3;
-        let n = x.len();
-        if n < ORDER + 2 || y.len() != n {
-            return None;
-        }
-        let mut knots = Vec::with_capacity(interior.len() + 2 * (ORDER + 1));
-        knots.extend(std::iter::repeat_n(x[0], ORDER + 1));
-        knots.extend_from_slice(interior);
-        knots.extend(std::iter::repeat_n(x[n - 1], ORDER + 1));
-        let n_coef = knots.len() - ORDER - 1;
-        let mut a = vec![vec![0.0f64; n_coef]; n];
-        let last = x[n - 1];
-        let span = (last - x[0]).abs() * 1e-12;
-        for (row, &xi) in x.iter().enumerate() {
-            // The basis is half open, so the last abscissa is read just below the last knot,
-            // which is the interval `splev` uses for it as well.
-            let xs = if xi >= last { last - span } else { xi };
-            let basis = bspline_basis(xs, &knots, ORDER);
-            a[row][..basis.len()].copy_from_slice(&basis);
-        }
-        let mut rhs = y.to_vec();
-        if !solve_in_place(&mut a, &mut rhs) {
-            return None;
-        }
-        Some(Self { knots, coeffs: rhs, order: ORDER })
-    }
-
-    /// Value of the spline at `x`, extrapolating linearly outside the knots like the
-    /// reference does.
-    pub fn eval(&self, x: f64) -> f64 {
-        let k = self.order;
-        let n_coef = self.coeffs.len();
-        let last_knot = self.knots[self.knots.len() - 1];
-        let first_knot = self.knots[0];
-        if x <= first_knot {
-            return self.eval_inside(first_knot + 1e-12);
-        }
-        if x >= last_knot {
-            return self.eval_inside(last_knot - 1e-12);
-        }
-        let mut span = k;
-        for j in k..n_coef {
-            if x >= self.knots[j] && x < self.knots[j + 1] {
-                span = j;
-                break;
-            }
-        }
-        de_boor(x, span, &self.knots, &self.coeffs, k)
-    }
-
-    fn eval_inside(&self, x: f64) -> f64 {
-        let k = self.order;
-        let n_coef = self.coeffs.len();
-        let mut span = k;
-        for j in k..n_coef {
-            if x >= self.knots[j] && x < self.knots[j + 1] {
-                span = j;
-                break;
-            }
-        }
-        de_boor(x, span, &self.knots, &self.coeffs, k)
-    }
-}
-
-fn de_boor(x: f64, _span: usize, knots: &[f64], coeffs: &[f64], k: usize) -> f64 {
-    let basis = bspline_basis(x, knots, k);
-    basis.iter().zip(coeffs.iter()).map(|(b, c)| b * c).sum()
-}
-
-/// Values of the `n_coef` B-splines of `knots` at `x`, by the Cox-de Boor recursion.
-fn bspline_basis(x: f64, knots: &[f64], k: usize) -> Vec<f64> {
-    let n_coef = knots.len() - k - 1;
-    let largest = knots.len().saturating_sub(1);
-    let mut level = vec![0.0f64; largest];
-    crate::parx::each_mut_enum(&mut level[..largest], |i, level_at| {
-        if x >= knots[i] && x < knots[i + 1] {
-            (*level_at) = 1.0;
-        }
-    });
-    for order in 1..=k {
-        let mut next = vec![0.0f64; largest.saturating_sub(order)];
-        for i in 0..next.len() {
-            let mut value = 0.0;
-            let left = knots[i + order] - knots[i];
-            if left != 0.0 {
-                value += (x - knots[i]) / left * level[i];
-            }
-            let right = knots[i + order + 1] - knots[i + 1];
-            if right != 0.0 {
-                value += (knots[i + order + 1] - x) / right * level[i + 1];
-            }
-            next[i] = value;
-        }
-        level = next;
-    }
-    level.resize(n_coef, 0.0);
-    level
-}
-
-fn solve_in_place(a: &mut [Vec<f64>], b: &mut [f64]) -> bool {
-    let n = b.len();
-    for col in 0..n {
-        let mut pivot = col;
-        for r in col + 1..n {
-            if a[r][col].abs() > a[pivot][col].abs() {
-                pivot = r;
-            }
-        }
-        if a[pivot][col].abs() <= 0.0 {
-            return false;
-        }
-        if pivot != col {
-            a.swap(col, pivot);
-            b.swap(col, pivot);
-        }
-        let d = a[col][col];
-        crate::parx::each_mut(&mut (a[col][col..])[..], |value| {
-            *value /= d;
-        });
-        b[col] /= d;
-        let pivot_row: Vec<f64> = a[col][col..].to_vec();
-        for r in 0..n {
-            if r == col {
-                continue;
-            }
-            let f = a[r][col];
-            if f != 0.0 {
-                crate::parx::each_mut_zip(&mut (a[r][col..])[..], &(pivot_row)[..], |target, source| {
-                    *target -= f * source;
-                });
-                b[r] -= f * b[col];
-            }
-        }
-    }
-    true
 }
 
 /// Copy the geometry of a good isophote onto a diverged one, as the reference does: the
@@ -1166,6 +978,11 @@ fn central_row(plane: &IsoPlane<'_>, geometry: EllipseGeometry, opts: &FitOption
 /// output with the partial coverage of each of the four pixels it touches, the sums being
 /// normalised by the accumulated weight at the end.
 pub fn build_model(rows: &[Isophote], w: usize, h: usize, high_harmonics: bool) -> Result<Vec<f32>> {
+    Ok(build_model64(rows, w, h, high_harmonics)?.iter().map(|&v| v as f32).collect())
+}
+
+/// The model in double precision, as `build_ellipse_model` returns it.
+pub fn build_model64(rows: &[Isophote], w: usize, h: usize, high_harmonics: bool) -> Result<Vec<f64>> {
     if rows.is_empty() {
         return Err(Error::param("isophote", "the fit produced no isophote".to_string()));
     }
@@ -1181,8 +998,8 @@ pub fn build_model(rows: &[Isophote], w: usize, h: usize, high_harmonics: bool) 
     let x0 = pick(&|r| r.geometry.x0);
     let y0 = pick(&|r| r.geometry.y0);
     let grad = pick(&|r| r.grad);
-    let spline = |v: &[f64]| -> Result<Spline> {
-        Spline::fit(&sma, v, &nodes).ok_or_else(|| Error::param("isophote", "the spline of the model is singular".to_string()))
+    let spline = |v: &[f64]| -> Result<crate::fitpack::Spline> {
+        crate::fitpack::lsq_spline(&sma, v, &nodes, 3).ok_or_else(|| Error::param("isophote", "the spline of the model is singular".to_string()))
     };
     let s_intens = spline(&intens)?;
     let s_eps = spline(&eps)?;
@@ -1199,12 +1016,8 @@ pub fn build_model(rows: &[Isophote], w: usize, h: usize, high_harmonics: bool) 
     } else {
         (None, None, None, None)
     };
-    let mut fine = Vec::new();
-    let mut s = sma[0];
-    while s < sma[sma.len() - 1] {
-        fine.push(s);
-        s += 0.1;
-    }
+    // `np.arange(isolist[0].sma, isolist[-1].sma, 0.1)`.
+    let fine = crate::fitpack::np_arange(sma[0], sma[sma.len() - 1], 0.1);
     if fine.len() < 2 {
         return Err(Error::param("isophote", "the grid of the model is too short".to_string()));
     }
@@ -1247,8 +1060,9 @@ pub fn build_model(rows: &[Isophote], w: usize, h: usize, high_harmonics: bool) 
         while phi <= std::f64::consts::TAU {
             let x = r * (phi + pa_i).cos() + x0_i;
             let y = r * (phi + pa_i).sin() + y0_i;
-            let i = x.floor() as i64;
-            let j = y.floor() as i64;
+            // `int(x) - (x < 0)` of the Cython loop: the truncation, one less below zero.
+            let i = x as i64 - i64::from(x < 0.0);
+            let j = y as i64 - i64::from(y < 0.0);
             if i >= -1 && i <= imax as i64 && j >= -1 && j <= jmax as i64 {
                 let fx = x - i as f64;
                 let fy = y - j as f64;
@@ -1279,10 +1093,10 @@ pub fn build_model(rows: &[Isophote], w: usize, h: usize, high_harmonics: bool) 
             }
         }
     }
-    let mut out = vec![0.0f32; w * h];
+    let mut out = vec![0.0f64; w * h];
     crate::parx::each_mut_enum(&mut out[..w * h], |k, out_at| {
         let wt = if weight[k] <= 0.0 { 1.0 } else { weight[k] };
-        (*out_at) = (result[k] / wt) as f32;
+        (*out_at) = result[k] / wt;
     });
     Ok(out)
 }
@@ -1394,20 +1208,20 @@ pub fn analyse(plane: &IsoPlane<'_>, params: &IsoParams) -> Result<IsoResult> {
     if rows.is_empty() {
         return Err(Error::param("isophote", "no meaningful fit was possible".to_string()));
     }
-    let model_small = build_model(&rows, sw, sh, params.high_harm)?;
+    let model_small = build_model64(&rows, sw, sh, params.high_harm)?;
     let (model, residual) = if ds > 1 {
-        let model_full = upsample_nearest(&model_small, sw, sh, ds, fw, fh);
+        // The model is upsampled in double precision; the residual of the reference is then the
+        // difference of the two float32 frames.
+        let model_f32: Vec<f32> = model_small.iter().map(|&v| v as f32).collect();
+        let model_full = upsample_nearest(&model_f32, sw, sh, ds, fw, fh);
         let mut residual = vec![0.0f32; fw * fh];
-        for k in 0..residual.len() {
-            residual[k] = plane.data[k] - model_full[k];
-        }
+        crate::parx::each_mut_enum(&mut residual[..], |k, out_at| *out_at = plane.data[k] - model_full[k]);
         (model_full, residual)
     } else {
+        // `img - model` of a float32 frame and a double model is computed in double precision.
         let mut residual = vec![0.0f32; fw * fh];
-        for k in 0..residual.len() {
-            residual[k] = plane.data[k] - model_small[k];
-        }
-        (model_small, residual)
+        crate::parx::each_mut_enum(&mut residual[..], |k, out_at| *out_at = (f64::from(plane.data[k]) - model_small[k]) as f32);
+        (model_small.iter().map(|&v| v as f32).collect(), residual)
     };
     for row in &mut rows {
         if ds > 1 {
@@ -1419,25 +1233,28 @@ pub fn analyse(plane: &IsoPlane<'_>, params: &IsoParams) -> Result<IsoResult> {
     Ok(IsoResult { rows, model, residual })
 }
 
-fn downsample_mean(data: &[f32], w: usize, h: usize, ds: usize) -> (Vec<f32>, usize, usize) {
+/// `img[:Hc, :Wc].reshape(Hc // ds, ds, Wc // ds, ds).mean(axis=(1, 3))` of float32: for every
+/// block the rows are summed in single precision along the last axis (the pairwise sum of NumPy),
+/// the row sums one after the other, and the total is divided by the count in double precision.
+pub(crate) fn downsample_mean(data: &[f32], w: usize, h: usize, ds: usize) -> (Vec<f32>, usize, usize) {
     let cw = w / ds;
     let ch = h / ds;
     if cw == 0 || ch == 0 {
         return (data.to_vec(), w, h);
     }
+    let count = (ds * ds) as f64;
     let mut out = vec![0.0f32; cw * ch];
     crate::parx::chunks_mut_enum(&mut (out)[..], cw, |j, row_out| {
         if j >= ch {
             return;
         }
-        for i in 0..cw {
-            let mut sum = 0.0f64;
+        for (i, out_at) in row_out.iter_mut().enumerate() {
+            let mut total = 0.0f32;
             for dj in 0..ds {
-                for di in 0..ds {
-                    sum += f64::from(data[(j * ds + dj) * w + i * ds + di]);
-                }
+                let start = (j * ds + dj) * w + i * ds;
+                total += 0.0 + astrot_cv::fops::pairwise_sum(&data[start..start + ds]);
             }
-            row_out[i] = (sum / (ds * ds) as f64) as f32;
+            *out_at = (f64::from(total) / count) as f32;
         }
     });
     (out, cw, ch)
@@ -1480,10 +1297,11 @@ fn wedge_mask(w: usize, h: usize, cx: f64, cy: f64, pa_deg: f64, width_deg: f64)
 /// The rows as CSV, the table the dialog shows and the reference writes.
 pub fn table_csv(rows: &[Isophote]) -> String {
     let mut s = String::new();
-    s.push_str("sma,intens,eps,pa_deg,x0,y0,grad,stop_code\n");
+    // Every number at full precision (the shortest text that reads back to the same double).
+    s.push_str("sma,intens,eps,pa_deg,x0,y0,grad,stop_code,pa,a3,b3,a4,b4,x0_err,y0_err,eps_err,pa_err,int_err,rms\n");
     for r in rows {
         s.push_str(&format!(
-            "{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             r.sma(),
             r.intens,
             r.geometry.eps,
@@ -1491,7 +1309,18 @@ pub fn table_csv(rows: &[Isophote]) -> String {
             r.geometry.x0,
             r.geometry.y0,
             r.grad,
-            r.stop_code
+            r.stop_code,
+            r.geometry.pa,
+            r.a3,
+            r.b3,
+            r.a4,
+            r.b4,
+            r.x0_err,
+            r.y0_err,
+            r.eps_err,
+            r.pa_err,
+            r.int_err,
+            r.rms
         ));
     }
     s
@@ -1644,7 +1473,7 @@ mod tests {
         let x: Vec<f64> = (0..20).map(|i| i as f64).collect();
         let y: Vec<f64> = x.iter().map(|v| v * v * 0.01 + 1.0).collect();
         let nodes = x[2..x.len() - 2].to_vec();
-        let s = Spline::fit(&x, &y, &nodes).expect("the spline");
+        let s = crate::fitpack::lsq_spline(&x, &y, &nodes, 3).expect("the spline");
         for (i, &xi) in x.iter().enumerate() {
             assert!((s.eval(xi) - y[i]).abs() < 1e-6, "at {xi}: {} vs {}", s.eval(xi), y[i]);
         }

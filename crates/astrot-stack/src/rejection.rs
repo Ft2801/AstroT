@@ -213,6 +213,7 @@ fn grubbs_stat_f(stack: &[f32]) -> (f32, usize) {
 }
 
 /// `apply_rejection_float`: returns the number of kept pixels, now in `sc.stack[..kept]`.
+#[inline]
 pub fn apply_rejection_f32(p: &RejectionParams, sc: &mut Scratch<f32>, drizzle: Option<&[f32]>, crej: &mut [i32; 2]) -> usize {
     let nb_frames = p.nb_frames;
     let (siglow, sighigh) = (p.sig[0], p.sig[1]);
@@ -420,6 +421,7 @@ pub fn apply_rejection_f32(p: &RejectionParams, sc: &mut Scratch<f32>, drizzle: 
 
 /// `mean_and_reject` for float data. `weights` is the per-frame weight row of the layer
 /// when weighting is active.
+#[inline]
 pub fn mean_and_reject_f32(
     p: &RejectionParams,
     sc: &mut Scratch<f32>,
@@ -538,6 +540,7 @@ fn grubbs_stat_u(stack: &[u16]) -> (f32, usize) {
 }
 
 /// `apply_rejection_ushort`.
+#[inline]
 pub fn apply_rejection_u16(p: &RejectionParams, sc: &mut Scratch<u16>, drizzle: Option<&[f32]>, crej: &mut [i32; 2]) -> usize {
     let nb_frames = p.nb_frames;
     let stack = &mut sc.stack;
@@ -749,6 +752,7 @@ pub fn apply_rejection_u16(p: &RejectionParams, sc: &mut Scratch<u16>, drizzle: 
 }
 
 /// `mean_and_reject` for 16-bit data (result in ADU).
+#[inline]
 pub fn mean_and_reject_u16(
     p: &RejectionParams,
     sc: &mut Scratch<u16>,

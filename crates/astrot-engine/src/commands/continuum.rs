@@ -232,9 +232,9 @@ fn background_pedestal(rgb: &[f32], w: usize, h: usize) -> [f32; 3] {
         for dx in 0..SIZE {
             let at = ((py + dy) * w + px + dx) * 3;
             if at + 2 < rgb.len() {
-                crate::parx::each_mut_enum(&mut (vals)[..], |c, v| {
+                for (c, v) in vals.iter_mut().enumerate() {
                     v.push(rgb[at + c]);
-                });
+                }
             }
         }
     }
