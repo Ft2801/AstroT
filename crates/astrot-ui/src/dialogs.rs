@@ -1017,6 +1017,7 @@ impl AstroTApp {
             bayer,
             clip,
             image_size,
+            image_top_down: target.and_then(|d| self.session.doc(d)).is_some_and(|d| d.image.meta.display_top_down),
             spcc,
             result,
             running,

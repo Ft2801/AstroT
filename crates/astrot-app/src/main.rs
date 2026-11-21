@@ -50,7 +50,7 @@ use std::time::Duration;
 use astrot_ui::control::token_eq;
 use astrot_ui::{AstroTApp, Dispatch, HostRequest, Request, Response};
 use eframe::egui;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 struct Job {
     req: Request,
@@ -62,9 +62,9 @@ struct AstroTWindow {
     jobs: Option<mpsc::Receiver<Job>>,
     queued: Vec<egui::Event>,
     waiting_frames: Vec<(u32, Value, mpsc::Sender<Response>)>,
-    /// `MainWindow::closeEvent` fade-out bookkeeping: when the user requests close we start a
-    /// 250 ms `InQuad` fade and send `ViewportCommand::Close` only after it finishes, matching
-    /// `MainWindow::startFadeOut` (250 ms, `QEasingCurve::InQuad`, then `std::exit(0)`).
+    /// `MainWindow::closeEvent` fade-out bookkeeping: when the user confirms close we start the
+    /// same 800 ms `OutQuad` fade used by the startup splash and send `ViewportCommand::Close`
+    /// only after it finishes.
     closing_since: Option<f64>,
 }
 
@@ -230,8 +230,7 @@ impl AstroTWindow {
     /// The window opacity of the close fade (`None` while the window is not closing).
     fn closing_opacity(&self) -> Option<f32> {
         let start = self.closing_since?;
-        let t = (((self.app.time - start) as f32) / 0.25).clamp(0.0, 1.0);
-        Some(1.0 - t * t)
+        Some(astrot_ui::splash::fade_out_opacity(self.app.time, start))
     }
 }
 
@@ -259,12 +258,12 @@ fn fade_painted_layers(ctx: &egui::Context, opacity: f32) {
 impl eframe::App for AstroTWindow {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        // --- MainWindow::closeEvent fade-out (250 ms InQuad, eframe port) ---
+        // --- MainWindow::closeEvent fade-out (800 ms OutQuad, eframe port) ---
         // TStar `MainWindow::closeEvent` prompts "Are you sure?", saves the workspace,
-        // stops threads, closes MDI windows, then calls `startFadeOut` (250 ms InQuad,
+        // stops threads, closes MDI windows, then calls `startFadeOut` (800 ms OutQuad,
         // then `std::exit(0)`). In eframe we intercept the close request via
-        // `viewport().close_requested()` and `CancelClose`, drive the same 250 ms
-        // InQuad fade, then send `Close`.
+        // `viewport().close_requested()` and `CancelClose`, drive the same 800 ms
+        // OutQuad fade as the startup splash, then send `Close`.
         // The questions of `closeEvent` (exit, workspace project, unsaved images) come first: the
         // close request is cancelled and asked again of the interface, and the fade starts once
         // every one is answered.
@@ -281,7 +280,7 @@ impl eframe::App for AstroTWindow {
             self.app.session.log(astrot_ui::session::LogLevel::Error, "internal error: the interface recovered from a panic");
         }
         self.tick_waits(&ctx);
-        // `MainWindow::startFadeOut`: the window opacity runs from 1 to 0 (250 ms InQuad) and
+        // `MainWindow::startFadeOut`: the window opacity runs from 1 to 0 (800 ms OutQuad) and
         // the application quits once it is invisible. The window is transparent (it opened as
         // the splash), so every layer painted this frame is multiplied by the opacity and the
         // clear colour goes transparent with it: the close the system animates is then of an

@@ -26,7 +26,7 @@
 //! The startup splash of TStar (`widgets/SplashScreen.cpp` and the sequence of `main.cpp`): a
 //! frameless 500x320 window that stays on top, centred on the screen, fading in over 800 ms
 //! (OutQuad) while the staged messages fill the progress bar, then fading out over 800 ms when
-//! the main window shows maximized (`window->showMaximized()`, `MainWindow::startFadeIn`, 250 ms
+//! the main window shows maximized (`window->showMaximized()`, `MainWindow::startFadeIn`, 800 ms
 //! OutQuad). The application window plays the splash window first and then turns into the main
 //! window: the opacity of the window is the alpha of everything the splash paints over a
 //! transparent window.
@@ -41,6 +41,12 @@ const FADE_OUT: f64 = 0.8;
 const MAIN_FADE_IN: f64 = 0.8;
 /// `main.cpp`: 50 x 10 ms of events after `startFadeIn` before the first step.
 const STEPS_AFTER: f64 = 0.5;
+
+/// Same 800 ms `OutQuad` fade used by the splash window when it fades out.
+pub fn fade_out_opacity(now: f64, fade_start: f64) -> f32 {
+    let t = ((now - fade_start) / FADE_OUT).clamp(0.0, 1.0);
+    (1.0 - crate::anim::out_quad(t)) as f32
+}
 
 /// The staged messages of `main.cpp::splashStep` (100 ms each) and the final "Ready!" (150 ms).
 const STEPS: &[(&str, f32, f64)] = &[
@@ -155,11 +161,12 @@ impl Splash {
 
     /// Opacity of the splash window (`windowOpacity` of `startFadeIn` / `startFadeOut`).
     pub fn splash_opacity(&self, now: f64) -> f32 {
-        let t = ((now - self.fade_start) / if self.phase == Phase::FadeOut { FADE_OUT } else { FADE_IN }) as f32;
-        let k = crate::anim::out_quad(t as f64) as f32;
         match self.phase {
-            Phase::Splash => k,
-            Phase::FadeOut => 1.0 - k,
+            Phase::Splash => {
+                let t = ((now - self.fade_start) / FADE_IN).clamp(0.0, 1.0);
+                crate::anim::out_quad(t) as f32
+            }
+            Phase::FadeOut => fade_out_opacity(now, self.fade_start),
             _ => 0.0,
         }
     }
@@ -236,7 +243,7 @@ impl Splash {
 
     fn ensure_textures(&mut self, ctx: &egui::Context) {
         if self.logo.is_none() {
-            if let Some(img) = crate::assets::decode_png(crate::assets::LOGO_PNG) {
+            if let Some(img) = crate::assets::render_logo(240) {
                 self.logo = Some(ctx.load_texture("splash_logo", img, egui::TextureOptions::LINEAR));
             }
         }
@@ -285,7 +292,7 @@ impl Splash {
         p.text(
             at(w / 2.0, 205.0 + 15.0),
             Align2::CENTER_CENTER,
-            "Professional astro editing app",
+            crate::l10n::t("Professional astro editing app"),
             FontId::proportional(21.0),
             faded(Color32::from_rgb(180, 180, 200), alpha),
         );
@@ -317,7 +324,7 @@ impl Splash {
             Align2::CENTER_CENTER,
             "(c) 2026 Fabio Tempera",
             FontId::proportional(10.7),
-            faded(Color32::from_rgb(100, 100, 130), alpha),
+            faded(Color32::from_rgb(160, 160, 160), alpha),
         );
     }
 }
@@ -325,6 +332,14 @@ impl Splash {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fade_out_matches_the_splash_curve() {
+        assert_eq!(fade_out_opacity(0.0, 0.0), 1.0);
+        assert!((fade_out_opacity(0.4, 0.0) - 0.25).abs() < 1e-6);
+        assert_eq!(fade_out_opacity(0.8, 0.0), 0.0);
+        assert_eq!(fade_out_opacity(1.0, 0.0), 0.0);
+    }
 
     #[test]
     fn the_startup_runs_the_tstar_sequence() {

@@ -67,7 +67,10 @@ impl AstroTApp {
                         ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
                         ui.spacing_mut().item_spacing.x = 0.0;
                         ui.label(RichText::new(self.tr(label)).color(PALETTE.text));
-                        ui.hyperlink_to(RichText::new(self.tr(text)).color(PALETTE.about_link), url);
+                        let link = ui.hyperlink_to(RichText::new(self.tr(text)).color(PALETTE.about_link), url);
+                        if link.clicked() {
+                            crate::updates_ui::open_in_browser(url);
+                        }
                     });
                 }
                 ui.label(RichText::new(self.tr("Copyright (C) 2026")).color(PALETTE.text));

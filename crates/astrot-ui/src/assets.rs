@@ -97,6 +97,24 @@ pub fn render_logo_ui(side: u32) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_premultiplied([width as usize, height as usize], pixmap.data()))
 }
 
+/// The application logo used by the startup splash screen.
+pub const LOGO_SVG: &[u8] = include_bytes!("../../../assets/logo-svg/logo.svg");
+
+/// Render the splash logo to fit a square of `side` pixels, keeping its proportions.
+pub fn render_logo(side: u32) -> Option<ColorImage> {
+    let tree = resvg::usvg::Tree::from_data(LOGO_SVG, &resvg::usvg::Options::default()).ok()?;
+    let size = tree.size();
+    if side == 0 || size.width() <= 0.0 || size.height() <= 0.0 {
+        return None;
+    }
+    let scale = side as f32 / size.width().max(size.height());
+    let width = (size.width() * scale).round() as u32;
+    let height = (size.height() * scale).round() as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)?;
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    Some(ColorImage::from_rgba_premultiplied([width as usize, height as usize], pixmap.data()))
+}
+
 /// The logo of TStar (window icon).
 pub const LOGO_PNG: &[u8] = include_bytes!("../../../assets/images/logo.png");
 
@@ -179,6 +197,13 @@ mod tests {
             assert!(img.is_some(), "icon {name} does not decode");
         }
         assert!(decode_png_rgba(LOGO_PNG).is_some());
+    }
+
+    #[test]
+    fn the_splash_logo_svg_renders() {
+        let img = render_logo(240).unwrap();
+        assert!(img.pixels.iter().any(|p| p.a() > 0), "the splash drawing is not empty");
+        assert!(render_logo(0).is_none());
     }
 
     #[test]

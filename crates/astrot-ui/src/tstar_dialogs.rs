@@ -592,6 +592,8 @@ pub struct DialogCtx {
     pub clip: Option<(f64, f64)>,
     /// Size of the target image.
     pub image_size: Option<(usize, usize)>,
+    /// Whether row 0 of the target is the top row (false for bottom-origin FITS frames).
+    pub image_top_down: bool,
     /// The lists of the SPCC database, `None` when it is not installed.
     pub spcc: Option<std::sync::Arc<astrot_engine::SpccLists>>,
     /// What the last run of the window left (the dialogs that stay open after it).
@@ -4854,6 +4856,46 @@ fn spike_points(values: &Value, key: &str) -> Vec<[i32; 2]> {
     values.get(key).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
 }
 
+fn spike_canvas_point(
+    rect: egui::Rect,
+    pan: egui::Vec2,
+    zoom: f32,
+    iw: usize,
+    ih: usize,
+    top_down: bool,
+    p: egui::Pos2,
+) -> Option<[i32; 2]> {
+    if !rect.contains(p) {
+        return None;
+    }
+    let centre = rect.center() + pan;
+    let at = (p - centre) / zoom + egui::vec2(iw as f32 / 2.0, ih as f32 / 2.0);
+    let y = if top_down { at.y } else { ih as f32 - at.y };
+    let point = [at.x.round() as i32, y.round() as i32];
+    (point[0] >= 0 && point[1] >= 0 && point[0] < iw as i32 && point[1] < ih as i32).then_some(point)
+}
+
+#[cfg(test)]
+mod astrospike_point_tests {
+    use super::spike_canvas_point;
+
+    #[test]
+    fn bottom_origin_fits_mirrors_the_vertical_coordinate() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(100.0, 100.0));
+        let top = spike_canvas_point(rect, egui::Vec2::ZERO, 1.0, 100, 100, false, egui::pos2(50.0, 25.0)).unwrap();
+        let bottom = spike_canvas_point(rect, egui::Vec2::ZERO, 1.0, 100, 100, false, egui::pos2(50.0, 75.0)).unwrap();
+        assert_eq!(top, [50, 75]);
+        assert_eq!(bottom, [50, 25]);
+    }
+
+    #[test]
+    fn top_origin_rasters_keep_the_vertical_coordinate() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(100.0, 100.0));
+        let point = spike_canvas_point(rect, egui::Vec2::ZERO, 1.0, 100, 100, true, egui::pos2(50.0, 25.0)).unwrap();
+        assert_eq!(point, [50, 25]);
+    }
+}
+
 /// `createSlider`: the name and the value (one decimal and the unit) on a row, the slider under it,
 /// 5 px above and below; the value is `min + n * step`.
 fn spike_slider(f: &mut Form, ui: &mut Ui, (label, key, min, max, step, unit): SpikeRow) {
@@ -5004,7 +5046,7 @@ fn astrospike(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let h = (ui.available_height() - ctx.reserve).max(120.0);
     ui.horizontal_top(|ui| {
         let (rect, resp) =
-            ui.allocate_exact_size(egui::vec2((ui.available_width() - panel_w - qt::SPACING).max(100.0), h), egui::Sense::click());
+            ui.allocate_exact_size(egui::vec2((ui.available_width() - panel_w - qt::SPACING).max(100.0), h), egui::Sense::click_and_drag());
         f.notes.push(("embedded_preview", rect));
         // `handleTool` on the image point under the pointer.
         if let Some((iw, ih)) = ctx.image_size {
@@ -5012,7 +5054,6 @@ fn astrospike(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 .data(|d| d.get_temp(egui::Id::unique(("tstar.view.zoom_now", id))))
                 .unwrap_or_else(|| (rect.width() / iw as f32).min(rect.height() / ih as f32));
             let pan: egui::Vec2 = ui.data(|d| d.get_temp(egui::Id::unique(("tstar.view.pan", id)))).unwrap_or_default();
-            let centre = rect.center() + pan;
             let radius = |key: &str, default: f64| f.values.get(key).and_then(Value::as_f64).unwrap_or(default) as f32;
             let brush = if tool == SpikeTool::Erase { radius("erase_radius", 20.0) } else { radius("star_size", 4.0) };
             if tool != SpikeTool::Pan
@@ -5032,18 +5073,20 @@ fn astrospike(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     .with_clip_rect(rect);
                 painter.extend(egui::Shape::dashed_line(&ring, egui::Stroke::new(1.0, egui::Color32::WHITE), 4.0, 4.0));
             }
-            if tool != SpikeTool::Pan
-                && resp.clicked()
-                && let Some(p) = resp.interact_pointer_pos()
-            {
-                let at = (p - centre) / zoom + egui::vec2(iw as f32 / 2.0, ih as f32 / 2.0);
-                let point = [at.x.round() as i32, at.y.round() as i32];
-                undo_stack.push((spike_points(f.values, "add_stars"), spike_points(f.values, "erase_stars")));
-                redo_stack.clear();
-                let key = if tool == SpikeTool::Add { "add_stars" } else { "erase_stars" };
-                let mut list = spike_points(f.values, key);
-                list.push(point);
-                f.set(key, json!(list));
+            if tool != SpikeTool::Pan {
+                let pressed = ui.ctx().input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
+                let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
+                if pressed
+                    && let Some(p) = pointer
+                    && let Some(point) = spike_canvas_point(rect, pan, zoom, iw, ih, ctx.image_top_down, p)
+                {
+                    undo_stack.push((spike_points(f.values, "add_stars"), spike_points(f.values, "erase_stars")));
+                    redo_stack.clear();
+                    let key = if tool == SpikeTool::Add { "add_stars" } else { "erase_stars" };
+                    let mut list = spike_points(f.values, key);
+                    list.push(point);
+                    f.set(key, json!(list));
+                }
             }
         }
         ui.add_space(qt::SPACING.min(2.0));

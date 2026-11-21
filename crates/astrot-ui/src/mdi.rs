@@ -598,39 +598,9 @@ impl AstroTApp {
     /// Qt `QWidget::adjustSize` for the dialog windows: a window whose content needs more room
     /// than it has grows to the size the content asks for (inside the MDI area) when it opens.
     fn fit_to_content(&mut self, id: u64, area: Rect, used: Rect, mdi: Rect) {
-        // The size follows the content when the window shows (two passes, so text that wraps
-        // differently at the new width is measured again), then belongs to the user.
-        // The information windows (About, the update window) always take the height of what they
-        // show, smaller or larger, also when their content changes (an update check that ends),
-        // until the user resizes them: no empty band under a short text.
-        let compact = self.state.window(id).is_some_and(|w| matches!(w.kind, WindowKind::About | WindowKind::Update));
-        if self.user_sized.contains(&id) {
-            return;
-        }
-        let passes = self.fit_passes.entry(id).or_insert(0);
-        if *passes >= 2 && !compact {
-            return;
-        }
-        *passes = passes.saturating_add(1);
-        let dy = used.max.y - area.max.y;
-        let grow = Vec2::new((used.max.x - area.max.x).max(0.0), if compact { dy } else { dy.max(0.0) });
-        if grow.x < 0.5 && grow.y.abs() < 0.5 {
-            return;
-        }
-        let Some(win) = self.state.window_mut(id) else { return };
-        if win.maximized || win.shaded {
-            return;
-        }
-        let (max_w, max_h) = (mdi.width(), mdi.height());
-        // A dialog grows about its centre: TStar centres it once it has its final size.
-        let centre = (win.rect[0] + win.rect[2] / 2.0, win.rect[1] + win.rect[3] / 2.0);
-        win.rect[2] = (win.rect[2] + grow.x.ceil()).min(max_w);
-        win.rect[3] = (win.rect[3] + grow.y.ceil()).min(max_h);
-        win.rect[0] = (centre.0 - win.rect[2] / 2.0).floor();
-        win.rect[1] = (centre.1 - win.rect[3] / 2.0).floor();
-        // Keep the grown window inside the area: move it back from the right and bottom edges.
-        win.rect[0] = win.rect[0].min(max_w - win.rect[2]).max(0.0);
-        win.rect[1] = win.rect[1].min(max_h - win.rect[3]).max(0.0);
+        // Subwindows keep the size assigned at creation. Layout measurements must never resize
+        // a tool after it opens: only direct edge/corner dragging may change a window.
+        let _ = (id, area, used, mdi);
     }
 
     /// TStar `CustomMdiSubWindow::mouseMoveEvent`: resize the active window against the
@@ -1212,7 +1182,9 @@ impl AstroTApp {
             mask_overlay(&mut disp.rgba, [disp.width, disp.height], mask, [src.width(), src.height()]);
         }
         let img = egui::ColorImage::from_rgba_unmultiplied([disp.width, disp.height], &disp.rgba);
-        let tex = ctx.load_texture(format!("view:{id}"), img, egui::TextureOptions::LINEAR);
+        // Keep image pixels crisp at 100% and at magnification. Scaling to fit remains
+        // intentionally readable as pixel data rather than being blurred by linear filtering.
+        let tex = ctx.load_texture(format!("view:{id}"), img, egui::TextureOptions::NEAREST);
         let tid = tex.id();
         self.textures.insert(id, ViewTex { key, tex, image_size: full });
         Some((tid, full))
