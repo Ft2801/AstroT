@@ -385,8 +385,8 @@ pub const MENU: &[MenuItem] = &[
     // --- Other tools and help families outside the toolbar menus ---
     m("Image/Resize Canvas...", Tool("resizecanvas")),
     m("Image/Flythrough...", Tool("flythrough")),
-    sep("Image/Crop to Equatorial Rectangle...", Tool("eqcrop")),
-    sep("Help/Help & Tutorial", Action::Ui(UiAction::Help)),
+    m("Image/Crop to Equatorial Rectangle...", Tool("eqcrop")),
+    m("Help/Help & Tutorial", Action::Ui(UiAction::Help)),
     m("Help/Welcome to AstroT", Action::Ui(UiAction::WelcomeScreen)),
     m("Help/Check for Updates...", Action::Ui(UiAction::CheckForUpdates)),
     m("Help/Open Log Folder", Action::Ui(UiAction::OpenLogFolder)),

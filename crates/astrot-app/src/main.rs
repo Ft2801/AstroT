@@ -50,7 +50,7 @@ use std::time::Duration;
 use astrot_ui::control::token_eq;
 use astrot_ui::{AstroTApp, Dispatch, HostRequest, Request, Response};
 use eframe::egui;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 struct Job {
     req: Request,
@@ -230,7 +230,7 @@ impl AstroTWindow {
     /// The window opacity of the close fade (`None` while the window is not closing).
     fn closing_opacity(&self) -> Option<f32> {
         let start = self.closing_since?;
-        Some(astrot_ui::splash::fade_out_opacity(self.app.time, start))
+        Some(astrot_ui::splash::window_fade_out_opacity(self.app.time, start))
     }
 }
 

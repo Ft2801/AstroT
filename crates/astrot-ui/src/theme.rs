@@ -219,7 +219,7 @@ pub fn apply(ctx: &egui::Context) {
         v.faint_bg_color = t.panel_header_bg;
         v.code_bg_color = t.base;
         v.hyperlink_color = t.highlight;
-        v.selection.bg_fill = t.combo_popup_sel;
+        v.selection.bg_fill = t.menu_selected;
         v.selection.stroke = Stroke::new(1.0, rgb(255, 176, 96));
         v.warn_fg_color = t.log_warning;
         v.error_fg_color = t.log_error;
@@ -232,9 +232,9 @@ pub fn apply(ctx: &egui::Context) {
         w.noninteractive.fg_stroke = Stroke::new(1.0, t.text);
         w.noninteractive.corner_radius = CornerRadius::ZERO;
         for (wv, bg, border) in [
-            (&mut w.inactive, t.combo_bg, t.tool_btn_border),
-            (&mut w.hovered, t.tool_btn_hover, t.highlight),
-            (&mut w.active, t.tool_btn_hover, t.highlight),
+            (&mut w.inactive, t.menu_bg, t.menu_border),
+            (&mut w.hovered, t.menu_selected, t.highlight),
+            (&mut w.active, t.menu_selected, t.highlight),
             (&mut w.open, t.tool_btn_hover, t.tool_btn_hover_border),
         ] {
             wv.bg_fill = bg;

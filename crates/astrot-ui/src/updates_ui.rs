@@ -444,7 +444,7 @@ impl AstroTApp {
 /// Opens a URL (or a folder) with the handler of the platform.
 pub(crate) fn open_in_browser(target: &str) -> bool {
     #[cfg(target_os = "windows")]
-    let spawned = std::process::Command::new("cmd").args(["/c", "start", "", target]).spawn();
+    let spawned = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", target]).spawn();
     #[cfg(target_os = "macos")]
     let spawned = std::process::Command::new("open").arg(target).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]

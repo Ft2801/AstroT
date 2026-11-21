@@ -25,7 +25,7 @@
 
 //! The startup splash of TStar (`widgets/SplashScreen.cpp` and the sequence of `main.cpp`): a
 //! frameless 500x320 window that stays on top, centred on the screen, fading in over 800 ms
-//! (OutQuad) while the staged messages fill the progress bar, then fading out over 800 ms when
+//! (OutQuad) while the staged messages fill the progress bar, then fading out over 400 ms when
 //! the main window shows maximized (`window->showMaximized()`, `MainWindow::startFadeIn`, 800 ms
 //! OutQuad). The application window plays the splash window first and then turns into the main
 //! window: the opacity of the window is the alpha of everything the splash paints over a
@@ -36,15 +36,22 @@ use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, Vec2};
 /// `SplashScreen::m_splashWidth`, `m_splashHeight`.
 pub const SPLASH_SIZE: [f32; 2] = [500.0, 320.0];
 const FADE_IN: f64 = 0.8;
-const FADE_OUT: f64 = 0.8;
+const SPLASH_FADE_OUT: f64 = 0.4;
 /// `MainWindow::startFadeIn`.
 const MAIN_FADE_IN: f64 = 0.8;
+/// `MainWindow::startFadeOut`.
+const WINDOW_FADE_OUT: f64 = 0.8;
 /// `main.cpp`: 50 x 10 ms of events after `startFadeIn` before the first step.
 const STEPS_AFTER: f64 = 0.5;
 
-/// Same 800 ms `OutQuad` fade used by the splash window when it fades out.
-pub fn fade_out_opacity(now: f64, fade_start: f64) -> f32 {
-    let t = ((now - fade_start) / FADE_OUT).clamp(0.0, 1.0);
+pub fn splash_fade_out_opacity(now: f64, fade_start: f64) -> f32 {
+    let t = ((now - fade_start) / SPLASH_FADE_OUT).clamp(0.0, 1.0);
+    (1.0 - crate::anim::out_quad(t)) as f32
+}
+
+/// The exact 800 ms OutQuad fade-out curve of the closing main window.
+pub fn window_fade_out_opacity(now: f64, fade_start: f64) -> f32 {
+    let t = ((now - fade_start) / WINDOW_FADE_OUT).clamp(0.0, 1.0);
     (1.0 - crate::anim::out_quad(t)) as f32
 }
 
@@ -166,7 +173,7 @@ impl Splash {
                 let t = ((now - self.fade_start) / FADE_IN).clamp(0.0, 1.0);
                 crate::anim::out_quad(t) as f32
             }
-            Phase::FadeOut => fade_out_opacity(now, self.fade_start),
+            Phase::FadeOut => splash_fade_out_opacity(now, self.fade_start),
             _ => 0.0,
         }
     }
@@ -217,7 +224,7 @@ impl Splash {
                 false
             }
             Phase::FadeOut => {
-                if now - self.fade_start >= FADE_OUT {
+                if now - self.fade_start >= SPLASH_FADE_OUT {
                     self.phase = Phase::Maximize;
                     self.fade_start = now;
                     return true;
@@ -334,11 +341,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn main_fade_in_matches_the_reverse_close_curve() {
+        let mut s = Splash::new(0.0);
+        s.phase = Phase::MainFadeIn;
+        s.fade_start = 0.0;
+        assert_eq!(s.main_opacity(0.0), 0.0);
+        assert!((s.main_opacity(0.4) - 0.75).abs() < 1e-6);
+        assert_eq!(s.main_opacity(0.8), 1.0);
+    }
+
+    #[test]
     fn fade_out_matches_the_splash_curve() {
-        assert_eq!(fade_out_opacity(0.0, 0.0), 1.0);
-        assert!((fade_out_opacity(0.4, 0.0) - 0.25).abs() < 1e-6);
-        assert_eq!(fade_out_opacity(0.8, 0.0), 0.0);
-        assert_eq!(fade_out_opacity(1.0, 0.0), 0.0);
+        assert_eq!(splash_fade_out_opacity(0.0, 0.0), 1.0);
+        assert!((splash_fade_out_opacity(0.2, 0.0) - 0.25).abs() < 1e-6);
+        assert_eq!(splash_fade_out_opacity(0.4, 0.0), 0.0);
+        assert_eq!(splash_fade_out_opacity(0.8, 0.0), 0.0);
+    }
+
+    #[test]
+    fn closing_and_opening_share_the_800ms_window_curve() {
+        assert_eq!(window_fade_out_opacity(0.0, 0.0), 1.0);
+        assert!((window_fade_out_opacity(0.4, 0.0) - 0.25).abs() < 1e-6);
+        assert_eq!(window_fade_out_opacity(0.8, 0.0), 0.0);
+
+        let mut s = Splash::new(0.0);
+        s.phase = Phase::MainFadeIn;
+        s.fade_start = 0.0;
+        assert_eq!(s.main_opacity(0.0), 0.0);
+        assert!((s.main_opacity(0.4) - 0.75).abs() < 1e-6);
+        assert_eq!(s.main_opacity(0.8), 1.0);
     }
 
     #[test]
@@ -354,9 +385,9 @@ mod tests {
             }
             t += 1.0 / 60.0;
         }
-        // 0.5 s, 15 steps of 100 ms, "Ready!" 150 ms, then 800 ms of fade out.
+        // 0.5 s, 15 steps of 100 ms, "Ready!" 150 ms, then 400 ms of fade out.
         let morph = morph_at.unwrap_or(0.0);
-        assert!((morph - 2.95).abs() < 0.05, "the window turns into the main window at {morph}");
+        assert!((morph - 2.55).abs() < 0.05, "the window turns into the main window at {morph}");
         assert_eq!(s.phase(), Phase::Done);
         assert_eq!(s.displayed, 100.0);
     }

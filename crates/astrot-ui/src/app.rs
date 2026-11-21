@@ -425,7 +425,7 @@ pub struct AstroTApp {
     pub(crate) preview_debounce: HashMap<u64, (String, f64)>,
     /// The TStar splash screen (`TStar src/widgets/SplashScreen` + `src/main.cpp` staged progress).
     /// Shown on startup, fades in (800 ms OutQuad), cycles through the staged messages, fades
-    /// out (800 ms) and then fades the main window in (250 ms). While active it covers the
+    /// out (400 ms) and then fades the main window in (800 ms). While active it covers the
     /// viewport and consumes input.
     pub splash: Option<Splash>,
     /// Whether the splash should be shown at startup (disabled for headless tests and snapshots).
@@ -860,8 +860,8 @@ impl AstroTApp {
         self.console_timer(&ctx);
         self.track_collapsed_views();
         // The chrome is drawn at full opacity underneath the splash; the splash's dim rect and
-        // card provide the perceptual fade (egui has no native window opacity; this matches
-        // TStar's SplashScreen 800 ms OutQuad + MainWindow 250 ms OutQuad within the toolkit).
+        // card provide the startup fade. The main window uses an 800 ms OutQuad veil, matching
+        // the startup splash and the application close fade.
         self.toolbar(ui);
         self.status_bar(ui);
         self.left_strip(ui);
@@ -875,7 +875,7 @@ impl AstroTApp {
             self.left_panel_overlay(ui, mdi);
             self.right_panel_overlay(ui, mdi);
         });
-        // `MainWindow::startFadeIn`: the main window comes up from black over 250 ms (OutQuad).
+        // `MainWindow::startFadeIn`: the main window comes up from black over 800 ms (OutQuad).
         if let Some(splash) = &self.splash {
             let veil = 1.0 - splash.main_opacity(now);
             if veil > 0.0 {
@@ -962,7 +962,7 @@ impl AstroTApp {
         Self::menu_button_style(ui);
         let shown = self.tr(label);
         let r = ui.menu_button(shown, |ui| {
-            ui.set_min_width(220.0);
+            ui.set_max_width(400.0);
             self.menu_contents(ui, label);
         });
         self.note_rect(&format!("menu.{label}"), r.response.rect);
@@ -985,7 +985,18 @@ impl AstroTApp {
             }
             return;
         }
-        let resp = ui.add_enabled(enabled, egui::Button::new(self.tr(label)).frame(false));
+        let text = self.tr(label).to_string();
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::click());
+        if resp.hovered() && enabled {
+            ui.painter().rect_filled(rect, egui::CornerRadius::same(3), PALETTE.menu_selected);
+        }
+        ui.painter().text(
+            rect.left_center() + egui::vec2(8.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            text,
+            egui::FontId::proportional(13.0),
+            if enabled { PALETTE.text } else { PALETTE.pixel_info_text },
+        );
         let resp = if enabled { resp } else { resp.on_disabled_hover_text(crate::l10n::t("This control needs an open image")) };
         if resp.clicked() {
             self.pending.push(Pending::Menu(item));
@@ -1006,6 +1017,7 @@ impl AstroTApp {
 
     fn other_menu_contents(&mut self, ui: &mut egui::Ui) {
         let t = PALETTE;
+        ui.set_max_width(360.0);
         let groups = menus::other_groups();
         for (idx, group) in groups.iter().enumerate() {
             if idx > 0 {
@@ -1017,12 +1029,13 @@ impl AstroTApp {
     }
 
     fn menu_contents(&mut self, ui: &mut egui::Ui, prefix: &str) {
+        ui.set_max_width(360.0);
         for (label, is_sub, item) in menus::children(prefix) {
             let path = format!("{prefix}/{label}");
             if is_sub {
                 let shown = self.tr(label);
                 ui.menu_button(shown, |ui| {
-                    ui.set_min_width(260.0);
+                    ui.set_max_width(360.0);
                     self.menu_contents(ui, &path);
                 });
             } else if let Some(item) = item {
@@ -1140,18 +1153,16 @@ impl AstroTApp {
         }
         if shown < items.len() {
             let r = ui.menu_button(egui::RichText::new(ARROW).strong().color(t.text), |ui| {
-                ui.set_min_width(200.0);
+                ui.set_max_width(360.0);
                 for (it, text) in items.iter().zip(&texts).skip(shown) {
                     match *it {
                         ToolbarItem::Menu(l) => {
                             ui.menu_button(text.clone(), |ui| {
-                                ui.set_min_width(220.0);
                                 self.menu_contents(ui, l);
                             });
                         }
                         ToolbarItem::More => {
                             ui.menu_button(text.clone(), |ui| {
-                                ui.set_min_width(260.0);
                                 self.other_menu_contents(ui);
                             });
                         }
@@ -1176,7 +1187,6 @@ impl AstroTApp {
             ToolbarItem::Menu(label) => self.text_menu_button(ui, label),
             ToolbarItem::More => {
                 let r = ui.menu_button(text, |ui| {
-                    ui.set_min_width(260.0);
                     self.other_menu_contents(ui);
                 });
                 self.note_rect("menu.More", r.response.rect);
@@ -3281,9 +3291,10 @@ impl AstroTApp {
                     return Ok(());
                 }
                 // System browser, like QDesktopServices::openUrl: xdg-open (Linux),
-                // open (macOS), `cmd /c start` (Windows).
+                // open (macOS), the URL handler on Windows.
                 #[cfg(target_os = "windows")]
-                let spawned = std::process::Command::new("cmd").args(["/c", "start", "", &html.display().to_string()]).spawn();
+                let spawned =
+                    std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &html.display().to_string()]).spawn();
                 #[cfg(target_os = "macos")]
                 let spawned = std::process::Command::new("open").arg(&html).spawn();
                 #[cfg(all(unix, not(target_os = "macos")))]
