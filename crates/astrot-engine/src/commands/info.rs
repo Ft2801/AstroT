@@ -31,7 +31,7 @@
 
 use std::path::Path;
 
-use astrot_core::{CardValue, Error, Image, Result};
+use astrot_core::{Error, Image, Result};
 use astrot_stats::imstats::STATS_BASIC;
 use serde_json::{Value, json};
 
@@ -41,24 +41,13 @@ use crate::registry::{CommandSpec, Origin};
 use crate::{Engine, Outcome, words};
 
 fn exec_dumpheader(e: &mut Engine, _: &Value) -> Result<Outcome> {
-    let img = e.image()?;
-    let mut out = Outcome::default();
-    for c in &img.meta.cards {
-        let v = match &c.value {
-            CardValue::None => String::new(),
-            CardValue::Logical(b) => {
-                if *b {
-                    "T".into()
-                } else {
-                    "F".into()
-                }
-            }
-            CardValue::Int(i) => i.to_string(),
-            CardValue::Real(r) => r.to_string(),
-            CardValue::Str(s) => format!("'{s}'"),
-        };
-        out.messages.push(if v.is_empty() { format!("{:<8} {}", c.key, c.comment) } else { format!("{:<8}= {v} / {}", c.key, c.comment) });
-    }
+    // process_dumpheader: `gfit.header`, the records of the file as last loaded or saved.
+    e.image()?;
+    let Some(header) = e.fits_header.as_deref().filter(|h| !h.is_empty()) else {
+        return Ok(Outcome::msg("Currently loaded image has no FITS header"));
+    };
+    let mut out = Outcome::msg("=FITS header for currently loaded image=");
+    out.messages.extend(header.split('\n').map(String::from));
     Ok(out)
 }
 
@@ -125,12 +114,58 @@ fn statistics_json(img: &Image, threads: usize) -> Result<Value> {
                 "noise": s.bgnoise,
                 "min": s.min,
                 "max": s.max,
-                "total_pix_count": s.total,
-                "good_pix_count": s.ngoodpix,
+                // yyjson_mut_real: the counts are written as reals (`76800.0`).
+                "total_pix_count": s.total as f64,
+                "good_pix_count": s.ngoodpix as f64,
             }),
         );
     }
     Ok(Value::Object(map))
+}
+
+/// The member order of the documents of `jsonmetadata`: the engine adds the members in this order
+/// (serde_json sorts the keys of its maps).
+const JSON_ORDER: [&str; 12] =
+    ["headers", "statistics", "key", "value", "mean", "median", "sigma", "noise", "min", "max", "total_pix_count", "good_pix_count"];
+
+/// The pretty form of yyjson: four-space indentation, `key: value`, empty containers as `[]`/`{}`.
+fn yyjson_pretty(v: &Value) -> String {
+    fn rank(k: &str) -> usize {
+        JSON_ORDER.iter().position(|x| *x == k).unwrap_or(JSON_ORDER.len())
+    }
+    fn write(v: &Value, depth: usize, out: &mut String) {
+        let pad = |d: usize| "    ".repeat(d);
+        match v {
+            Value::Array(a) if !a.is_empty() => {
+                out.push_str("[\n");
+                for (i, x) in a.iter().enumerate() {
+                    out.push_str(&pad(depth + 1));
+                    write(x, depth + 1, out);
+                    out.push_str(if i + 1 < a.len() { ",\n" } else { "\n" });
+                }
+                out.push_str(&pad(depth));
+                out.push(']');
+            }
+            Value::Object(m) if !m.is_empty() => {
+                let mut keys: Vec<&String> = m.keys().collect();
+                keys.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
+                out.push_str("{\n");
+                for (i, k) in keys.iter().enumerate() {
+                    out.push_str(&pad(depth + 1));
+                    out.push_str(&Value::String((*k).clone()).to_string());
+                    out.push_str(": ");
+                    write(&m[k.as_str()], depth + 1, out);
+                    out.push_str(if i + 1 < keys.len() { ",\n" } else { "\n" });
+                }
+                out.push_str(&pad(depth));
+                out.push('}');
+            }
+            other => out.push_str(&other.to_string()),
+        }
+    }
+    let mut out = String::new();
+    write(v, 0, &mut out);
+    out
 }
 
 fn exec_jsonmetadata(e: &mut Engine, p: &Value) -> Result<Outcome> {
@@ -176,8 +211,10 @@ fn exec_jsonmetadata(e: &mut Engine, p: &Value) -> Result<Outcome> {
         }
     };
     let out_path = e.resolve(&out_name);
-    let text = serde_json::to_string_pretty(&Value::Object(doc)).map_err(|x| Error::format("json", x.to_string()))?;
-    std::fs::write(&out_path, format!("{text}\n")).map_err(|err| Error::io(&out_path, err))?;
+    // YYJSON_WRITE_PRETTY: four spaces, the members in the order they were added, no final
+    // newline.
+    let text = yyjson_pretty(&Value::Object(doc));
+    std::fs::write(&out_path, text).map_err(|err| Error::io(&out_path, err))?;
     out.messages.push(format!("Save metadata to the JSON file '{out_name}'"));
     Ok(out)
 }

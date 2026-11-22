@@ -84,6 +84,12 @@ fn frames_in(dir: &Path) -> Vec<(PathBuf, u64)> {
         .flatten()
         .filter_map(|e| {
             let p = e.path();
+            // the files the stacking itself writes in the folder (the running stack, the
+            // registered and the calibrated frames) are not new frames.
+            let name = p.file_name()?.to_string_lossy().to_ascii_lowercase();
+            if ["live_stack_", "r_live_stack_", "live_pp_"].iter().any(|pre| name.starts_with(pre)) {
+                return None;
+            }
             let ext = p.extension()?.to_string_lossy().to_ascii_lowercase();
             if !FRAME_EXTENSIONS.contains(&ext.as_str()) {
                 return None;

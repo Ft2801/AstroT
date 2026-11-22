@@ -291,14 +291,18 @@ fn parse_cut(args: &[String], sequence: Option<&str>) -> Result<Cut> {
 /// around it weighted by their distance, coordinates outside the plane being clamped to its
 /// border.
 fn bilinear(d: &[f32], w: usize, h: usize, x: f64, y: f64) -> f64 {
+    // the engine `bilinear(float *x, int w, int h, float i, float j)`: the position arrives as
+    // float and the whole weighting is done in float.
     let (w, h) = (w as i64, h as i64);
-    let (i, j) = (x as i64, y as i64);
-    let at = |c: i64, r: i64| f64::from(d[(r.clamp(0, h - 1) * w + c.clamp(0, w - 1)) as usize]);
-    let (xoff, yoff) = (x - i as f64, y - j as f64);
-    at(i, j) * (1.0 - xoff) * (1.0 - yoff)
-        + at(i, j + 1) * (1.0 - xoff) * yoff
-        + at(i + 1, j) * xoff * (1.0 - yoff)
-        + at(i + 1, j + 1) * xoff * yoff
+    let (fi, fj) = (x as f32, y as f32);
+    let (i, j) = (fi as i64, fj as i64);
+    let at = |c: i64, r: i64| d[(r.clamp(0, h - 1) * w + c.clamp(0, w - 1)) as usize];
+    let (xoff, yoff) = (fi - i as f32, fj - j as f32);
+    let v = (at(i, j) * (1.0 - xoff) * (1.0 - yoff))
+        + (at(i, j + 1) * (1.0 - xoff) * yoff)
+        + (at(i + 1, j) * xoff * (1.0 - yoff))
+        + (at(i + 1, j + 1) * xoff * yoff);
+    f64::from(v)
 }
 
 /// the engine `nointerp`: `num` samples taken across the line, the halves of `num` on either side,
@@ -640,7 +644,7 @@ fn exec_profile(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if cut.savedat {
         let name = dat_name(&cut, e.image_path.as_deref().map(base_name).unwrap_or_default().as_str());
         let path = e.cwd.join(&name);
-        std::fs::write(&path, profile.dat()).map_err(|err| Error::io(&path, err))?;
+        astrot_core::textfile::write(&path, &profile.dat()).map_err(|err| Error::io(&path, err))?;
         out.messages.push(format!("{name} has been saved."));
         out.data = Some(json!({ "profile": profile, "file": name }));
     } else {
@@ -672,7 +676,7 @@ fn exec_seqprofile(e: &mut Engine, v: &Value) -> Result<Outcome> {
         if cut.savedat {
             let name = dat_name(&cut, &frame_name(&path));
             let dest = e.cwd.join(&name);
-            std::fs::write(&dest, profile.dat()).map_err(|err| Error::io(&dest, err))?;
+            astrot_core::textfile::write(&dest, &profile.dat()).map_err(|err| Error::io(&dest, err))?;
             files.push(name.clone());
             if let Value::Object(m) = &mut entry {
                 m.insert("file".into(), Value::String(name));

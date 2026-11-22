@@ -320,7 +320,7 @@ fn photometry_sources(img: &[f32], w: usize, h: usize, bg: f64, noise: f64) -> V
         .filter(|c| edge <= c.cx && c.cx < w as f64 - edge && edge <= c.cy && c.cy < h as f64 - edge)
         .map(|c| (c.cx, c.cy, c.area))
         .collect();
-    out.sort_by(|a, b| b.2.cmp(&a.2));
+    out.sort_by_key(|c| std::cmp::Reverse(c.2));
     out.truncate(400);
     out.into_iter().map(|(x, y, _)| (x, y)).collect()
 }
@@ -345,8 +345,7 @@ fn aperture_flux(img: &[f32], w: usize, h: usize, cx: f64, cy: f64, bg: f64, r: 
 pub fn photometric_match(search: &[f32], reference: &[f32], w: usize, h: usize, aperture: i64) -> (Vec<f32>, MatchInfo) {
     let (bg_r, nz_r) = sigma_clipped_stats(reference, 3.0, 5, 400_000);
     let (bg_s, nz_s) = sigma_clipped_stats(search, 3.0, 5, 400_000);
-    let mut info =
-        MatchInfo { gain: 1.0, bg_ref: bg_r, bg_search: bg_s, noise_ref: nz_r, noise_search: nz_s, n_stars: 0, method: "none" };
+    let mut info = MatchInfo { gain: 1.0, bg_ref: bg_r, bg_search: bg_s, noise_ref: nz_r, noise_search: nz_s, n_stars: 0, method: "none" };
     let npix = ((2 * aperture + 1) * (2 * aperture + 1)) as f64;
     let mut ratios = Vec::new();
     for (cx, cy) in photometry_sources(reference, w, h, bg_r, nz_r) {
@@ -423,8 +422,7 @@ pub fn detect_on_diff(diff: &[f32], valid: &[bool], sigma: f64, stars: &[bool], 
         diff.to_vec()
     };
     let has_valid = valid.len() == det.len() && valid.iter().any(|v| *v);
-    let sample: Vec<f32> =
-        if has_valid { det.iter().zip(valid).filter(|(_, v)| **v).map(|(d, _)| *d).collect() } else { det.clone() };
+    let sample: Vec<f32> = if has_valid { det.iter().zip(valid).filter(|(_, v)| **v).map(|(d, _)| *d).collect() } else { det.clone() };
     let (med_d, sig_d) = sigma_clipped_stats(&sample, 3.0, 5, 400_000);
     let t = (med_d + p.k_sigma * sig_d) as f32;
     let use_stars = stars.len() == det.len();

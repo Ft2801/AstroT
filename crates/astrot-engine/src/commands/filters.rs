@@ -2420,6 +2420,50 @@ fn add_star_to_buffer(
     }
 }
 
+/// `makegaussian` of `synthstar.c`: the same ellipse as [`make_gaussian`], computed in float as
+/// the engine does there (`powf`, `cosf`, `sinf`, `expf`; the angle in double then float).
+#[allow(clippy::too_many_arguments)]
+fn synth_gaussian(psf: &mut [f32], size: usize, fwhm: f32, lum: f32, xoffset: f32, yoffset: f32, ratio: f32, angle: f32) {
+    let half = ((size - 1) / 2) as i32;
+    let anglerad = (f64::from(angle) * std::f64::consts::PI / 180.0) as f32;
+    let sigmax = (f64::from(fwhm) / 2.354_820_045_03) as f32;
+    let sigmay = (f64::from(fwhm) / (f64::from(ratio) * 2.354_820_045_03)) as f32;
+    let tssx = 2.0 * sigmax * sigmax;
+    let tssy = 2.0 * sigmay * sigmay;
+    let p2 = |v: f32| v.powf(std::hint::black_box(2.0f32));
+    let a = p2(anglerad.cos()) / tssx + p2(anglerad.sin()) / tssy;
+    let b = (2.0 * anglerad).sin() / (2.0 * tssx) - (2.0 * anglerad).sin() / (2.0 * tssy);
+    let c = p2(anglerad.sin()) / tssx + p2(anglerad.cos()) / tssy;
+    for x in -half..=half {
+        for y in -half..=half {
+            let xf = x as f32 - xoffset + 0.5;
+            let yf = y as f32 - yoffset - 0.5;
+            psf[(x + half) as usize + (y + half) as usize * size] = lum * (-(a * xf * xf + 2.0 * b * xf * yf + c * yf * yf)).exp();
+        }
+    }
+}
+
+/// `makemoffat` of `synthstar.c`, in float.
+#[allow(clippy::too_many_arguments)]
+fn synth_moffat(psf: &mut [f32], size: usize, fwhm: f32, lum: f32, xoff: f32, yoff: f32, beta: f32, ratio: f32, angle: f32) {
+    let anglerad = (f64::from(angle) * std::f64::consts::PI / 180.0) as f32;
+    let alpha = 0.6667f32 * fwhm;
+    let (alphax, alphay) = (alpha, alpha / ratio);
+    let half = ((size - 1) / 2) as i32;
+    let p2 = |v: f32| v.powf(std::hint::black_box(2.0f32));
+    let a = p2(anglerad.cos() / alphax) + p2(anglerad.sin() / alphay);
+    let b = p2(anglerad.sin() / alphax) + p2(anglerad.cos() / alphay);
+    let c = 2.0 * anglerad.sin() * anglerad.cos() * (1.0 / (alphax * alphax) - 1.0 / (alphay * alphay));
+    for x in -half..=half {
+        for y in -half..=half {
+            let xf = x as f32 - xoff + 0.5;
+            let yf = y as f32 - yoff - 0.5;
+            psf[(x + half) as usize + (y + half) as usize * size] =
+                lum * (1.0f32 + (a * xf * xf) + (b * yf * yf) + (c * xf * yf)).powf(-beta);
+        }
+    }
+}
+
 /// The width of the box `generate_synthstars` draws one star in: five times the widest of the
 /// two widths, made odd, and made much wider for a Moffat of a low beta.
 fn synthstar_size(fwhmx: f64, fwhmy: f64, gaussian: bool, beta: f64) -> Option<usize> {
@@ -2502,25 +2546,35 @@ fn exec_synthstar(e: &mut Engine, _v: &Value) -> Result<Outcome> {
     let avg_beta = if gaussian { 0.0 } else { stars.iter().map(|s| s.beta).sum::<f64>() / stars.len() as f64 };
     let mut drawn = 0usize;
     for star in &stars {
-        let mut lum = star.a;
+        // generate_synthstars: the amplitude, the offsets and the widths are floats.
+        let mut lum = star.a as f32;
         if lum < 0.0 {
             lum = 0.0;
         }
-        lum *= invnorm;
-        let xoff = star.xpos - star.xpos.trunc();
-        let yoff = star.ypos - star.ypos.trunc();
-        let beta = if star.beta > 0.0 { star.beta } else { avg_beta };
-        let Some(size) = synthstar_size(star.fwhmx, star.fwhmy, gaussian, beta) else {
+        if norm != 1.0 {
+            lum *= invnorm as f32;
+        }
+        let xoff = star.xpos as f32 - (star.xpos as i32) as f32;
+        let yoff = star.ypos as f32 - (star.ypos as i32) as f32;
+        let Some(size) = synthstar_size(star.fwhmx, star.fwhmy, gaussian, star.beta) else {
             continue;
         };
-        let minfwhm = star.fwhmx.min(star.fwhmy);
+        let minfwhm = star.fwhmx.min(star.fwhmy) as f32;
+        let beta = if gaussian {
+            8.0f32
+        } else if star.beta > 0.0 {
+            star.beta as f32
+        } else {
+            avg_beta as f32
+        };
         let mut psf = vec![0f32; size * size];
         if star.has_saturated || gaussian {
-            make_gaussian(&mut psf, size, minfwhm, lum, xoff, yoff, 1.0, 0.0);
+            synth_gaussian(&mut psf, size, minfwhm, lum, xoff, yoff, 1.0, 0.0);
         } else {
-            make_moffat(&mut psf, size, minfwhm, lum, xoff, yoff, beta, 1.0, 0.0);
+            synth_moffat(&mut psf, size, minfwhm, lum, xoff, yoff, beta, 1.0, 0.0);
         }
-        add_star_to_buffer(&mut lsynth, &mut hue, &mut sat, w, h, top_down, &psf, size, star.xpos, star.ypos);
+        // the positions are passed as floats to the `int x, int y` of add_star_to_*_buffer.
+        add_star_to_buffer(&mut lsynth, &mut hue, &mut sat, w, h, top_down, &psf, size, f64::from((star.xpos as f32) as i32), f64::from((star.ypos as f32) as i32));
         drawn += 1;
     }
 

@@ -29,7 +29,7 @@
 // under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-use astrot_core::cfmt::{fmt_e, fmt_g};
+use astrot_core::cfmt::fmt_g;
 use astrot_core::{Error, Image, Rect, Result};
 use astrot_register::{FinderParams, Layer, PhotConfig, Photometry, Profile, PsfError, PsfStar};
 use astrot_stats::imstats::{Depth, STATS_BASIC};
@@ -453,7 +453,7 @@ pub(crate) fn detect_frame_equatorial(
             std::fs::create_dir_all(dir).map_err(|err| Error::io(dir, err))?;
         }
         let text = astrot_register::star_list_text(&stars, &sf, max_stars, layer, e.photometry.offset);
-        std::fs::write(dest, text.as_bytes()).map_err(|err| Error::io(dest, err))?;
+        astrot_core::textfile::write(dest, &text).map_err(|err| Error::io(dest, err))?;
     }
     Ok(FrameStars { stars, messages, stats: Some(st) })
 }
@@ -664,7 +664,7 @@ fn exec_findstar(e: &mut Engine, v: &Value) -> Result<Outcome> {
             std::fs::create_dir_all(dir).map_err(|err| Error::io(dir, err))?;
         }
         let text = astrot_register::star_list_text(&stars, &sf, p.maxstars, layer, e.photometry.offset);
-        std::fs::write(&dest, text.as_bytes()).map_err(|err| Error::io(&dest, err))?;
+        astrot_core::textfile::write(&dest, &text).map_err(|err| Error::io(&dest, err))?;
     }
     let list: Vec<Value> = stars
         .iter()
@@ -1270,7 +1270,8 @@ pub(crate) fn format_psf_result(fit: &PsfFit, sel: &Selection, nch: usize, mag_o
         mag,
         s_mag,
         snr,
-        fmt_e(star.rmse, 3)
+        // g_strdup_printf: GLib's printf writes two exponent digits.
+        astrot_core::cfmt::fmt_e_card(star.rmse, 3)
     )
 }
 

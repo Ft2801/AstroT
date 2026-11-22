@@ -822,7 +822,7 @@ fn exec_light_curve(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let curve = build_light_curve(&sets[0], &sets[1..], &included, &dates, force_radius, metadata.as_ref(), &mut messages)?;
     let text = light_curve_dat(&curve);
     let dat = e.cwd.join("light_curve.dat");
-    std::fs::write(&dat, text.as_bytes()).map_err(|err| Error::io(&dat, err))?;
+    astrot_core::textfile::write(&dat, &text).map_err(|err| Error::io(&dat, err))?;
     messages.push("light_curve.dat has been saved.".into());
     let png = e.cwd.join(png_name());
     let plot = light_curve_png(&curve, 800, 600)?;

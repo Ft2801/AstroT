@@ -610,7 +610,8 @@ pub fn fwhm_to_arcsec(star: &mut PsfStar, focal_length: f64, pixel_size_x: f64, 
     star.fwhmy_arcsec = star.fwhmy * (radian_conversion * pixel_size_y / focal_length) * f64::from(binning_y);
 }
 
-/// `save_list`: the `.lst` text (LF line ends, as on Linux).
+/// `save_list`: the `.lst` text, one line per star (the caller writes it with the line ends of
+/// the platform, `SIRIL_EOL`).
 pub fn star_list_text(stars: &[PsfStar], sf: &FinderParams, max_stars_fitted: usize, layer: usize, mag_offset: f64) -> String {
     let mut out = String::new();
     out.push_str(&format!("# {} stars found using the following parameters:\n", stars.len()));
@@ -658,17 +659,10 @@ pub fn star_list_text(stars: &[PsfStar], sf: &FinderParams, max_stars_fitted: us
     out
 }
 
-/// C `%{width}.{prec}e`.
+/// C `%{width}.{prec}e` of the runtime of the reference (three exponent digits on Windows).
 fn c_exp_width(v: f64, prec: usize, width: usize) -> String {
     let s = if v.is_finite() {
-        let e = format!("{:.*e}", prec, v);
-        match e.split_once('e') {
-            Some((m, x)) => {
-                let xv: i32 = x.parse().unwrap_or(0);
-                format!("{m}e{}{:02}", if xv < 0 { '-' } else { '+' }, xv.unsigned_abs())
-            }
-            None => e,
-        }
+        astrot_core::cfmt::fmt_e(v, prec)
     } else if v.is_nan() {
         if v.is_sign_negative() { "-nan".into() } else { "nan".into() }
     } else if v < 0.0 {

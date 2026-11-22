@@ -283,6 +283,7 @@ fn parse_options(words: &[String], seq: &Sequence, messages: &mut Vec<String>) -
         } else if let Some(v) = w.strip_prefix("-layer=") {
             if seq.nb_layers == 1 {
                 messages.push("This sequence is mono, ignoring layer number.".into());
+                i += 1;
                 continue;
             }
             match strtoull(v) {
@@ -1530,7 +1531,10 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if live_no_output {
         // `regargs.no_output`: the registration data stay in the input sequence.
         seq.write()?;
-        return Ok(Outcome { messages, data: Some(json!({"registered": new_total, "failed": failed, "sequence": format!("{}.seq", seq.name)})) });
+        return Ok(Outcome {
+            messages,
+            data: Some(json!({"registered": new_total, "failed": failed, "sequence": format!("{}.seq", seq.name)})),
+        });
     }
     // create_output_sequence_for_registration
     let base = std::path::Path::new(&seq.name).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();

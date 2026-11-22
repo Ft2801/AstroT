@@ -113,7 +113,7 @@ pub(super) fn exec_icc_assign(e: &mut Engine, v: &Value) -> Result<Outcome> {
     if let Some(built) = BUILT_IN.iter().find(|n| name.starts_with(*n)) {
         // The built-in profile is the one the engine ships, built from the same primaries and curve;
         // its bytes go into the header, as the reference stores its own.
-        let profile = target_profile(e, built)?;
+        let profile = if e.image()?.channels() == 1 { astrot_color::icc::builtin_for_mono(built).ok_or_else(|| Error::param("icc_assign", "Error opening target ICC profile."))? } else { target_profile(e, built)? };
         let bytes = astrot_color::icc::to_bytes(&profile)
             .ok_or_else(|| Error::param("icc_assign", format!("the profile {built} could not be written")))?;
         e.image_mut()?.meta.icc_profile = Some(bytes.clone());

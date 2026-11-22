@@ -215,7 +215,7 @@ fn write_report(plan: &Plan, lines: &[String]) -> Result<()> {
     } else {
         format!("{}_conversion.txt", plan.noext_abs)
     };
-    std::fs::write(&p, lines.concat()).map_err(|e| Error::io(&p, e))
+    astrot_core::textfile::write(&p, &lines.concat()).map_err(|e| Error::io(&p, e))
 }
 
 /// Staging guard against destination names colliding with inputs (`link a`, `convert a`:

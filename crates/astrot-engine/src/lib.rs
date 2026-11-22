@@ -175,6 +175,9 @@ pub struct Engine {
     /// File the current image was loaded from (the engine `com.uniq->filename`), used by commands
     /// that name their outputs after it (`split_cfa`).
     pub image_path: Option<PathBuf>,
+    /// The FITS header of the current image as text (the engine `gfit.header`, `copy_header`):
+    /// the records of the file when it was loaded or last saved, one per line, then `END`.
+    pub(crate) fits_header: Option<String>,
     /// Record executed commands in the image metadata and the session history. Sequence
     /// processing turns it off for the per-frame engines: the engine's sequence image hooks write
     /// their own HISTORY lines (or none) instead of the command line.
@@ -244,33 +247,34 @@ pub struct Engine {
     registry: Vec<CommandSpec>,
 }
 
-/// Running accumulator of the live stacking session.
+/// The live stacking session (`livestacking.c`): the files `live_stack_NNNNN` of the working
+/// directory, `live_stack_00001` holding the running stack.
 #[derive(Debug, Clone, Default)]
 pub struct LiveStackState {
-    /// Sum of every sample of every stacked frame (f64 to avoid precision loss).
-    pub sum: Vec<f64>,
-    /// Number of frames stacked so far.
+    /// Frames in the stack (`number_of_images_stacked`, the first frame counts as one).
     pub count: usize,
-    /// Width of the stacked frames.
-    pub width: usize,
-    /// Height of the stacked frames.
-    pub height: usize,
-    /// Number of channels of the stacked frames.
-    pub channels: usize,
-    /// `start_ls -dark=`: the master dark subtracted from every frame.
-    pub dark: Option<astrot_core::Image>,
-    /// `start_ls -flat=`: the master flat every frame is divided by, each plane scaled to a mean
-    /// of one.
-    pub flat: Option<astrot_core::Image>,
-    /// Whether every frame is registered on the first one by its stars (Siril's live stacking
-    /// always registers; `-rotate` lets the registration turn as well as shift).
-    pub register: bool,
-    /// `start_ls -rotate`: a similarity instead of a shift.
-    pub rotate: bool,
-    /// The stars of the first frame, the reference of the registration.
-    pub ref_stars: Vec<astrot_register::PsfStar>,
-    /// Frames refused because their stars did not match the reference.
+    /// Frames refused because the registration failed.
     pub rejected: usize,
+    /// `start_ls -dark=`: the usable master dark (single channel), resolved path and size.
+    pub dark: Option<(std::path::PathBuf, usize, usize)>,
+    /// `start_ls -flat=`: the usable master flat (single channel), resolved path and size.
+    pub flat: Option<(std::path::PathBuf, usize, usize)>,
+    /// The flat is a CFA image: `equalize_cfa` on the calibration.
+    pub flat_cfa: bool,
+    /// `start_ls -32bits`: 32-bit calibrated frames and stack.
+    pub use_32b: bool,
+    /// `start_ls -rotate`: a similarity registration (with the registered files) instead of a shift.
+    pub rotate: bool,
+    /// The number of the next `live_stack_` file (`index`, starts at 1).
+    pub index: u32,
+    /// The first frame is a CFA image (`use_demosaicing`), unknown before it.
+    pub cfa: Option<bool>,
+    /// The size of the frames (`seq_rx`, `seq_ry`), known from the first pair.
+    pub size: Option<(usize, usize)>,
+    /// The stars of the first frame, the reference of every registration.
+    pub ref_stars: Option<Vec<astrot_register::PsfStar>>,
+    /// The statistics of the first frame (`refimage_stats`), the reference of the normalisation.
+    pub ref_stats: Option<Vec<astrot_seq::SeqStats>>,
 }
 
 /// See [`Engine::live_reg`].
@@ -402,6 +406,7 @@ impl Engine {
             history: Vec::new(),
             threads: None,
             image_path: None,
+            fits_header: None,
             record_history: true,
             selection: None,
             mask: None,

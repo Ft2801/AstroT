@@ -784,7 +784,7 @@ impl Sequence {
     /// Write `<dir>/<name>.seq`.
     pub fn write(&self) -> Result<()> {
         let p = self.seq_path();
-        std::fs::write(&p, self.to_text()).map_err(|e| Error::io(&p, e))
+        astrot_core::textfile::write(&p, &self.to_text()).map_err(|e| Error::io(&p, e))
     }
 
     /// The `.ser` file of a SER sequence (the engine `ser_get_filename`: the base name plus the

@@ -585,6 +585,9 @@ pub(crate) fn apply_key_op(img: &mut Image, op: &KeyOp) -> Result<String> {
 fn exec_update_key(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let op: KeyOp = de(v)?;
     let msg = apply_key_op(e.image_mut()?, &op)?;
+    // updateFITSKeyword: the header text is rebuilt from the cards of the image.
+    let fmt = super::io::plan_memory_format(e.image()?, e.save_format);
+    e.fits_header = super::io::fits_header_of_image(e.image()?, fmt);
     Ok(Outcome::msg(msg))
 }
 
@@ -611,7 +614,7 @@ fn satu_hues(t: u8) -> (f64, f64) {
 }
 
 /// the engine `rgb_to_hsl` (double, hue in [0, 1]).
-fn rgb_to_hsl(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
+pub(super) fn rgb_to_hsl(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
     let v = r.max(g).max(b);
     let m = r.min(g).min(b);
     let l = (m + v) / 2.0;
@@ -637,7 +640,7 @@ fn rgb_to_hsl(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
 }
 
 /// the engine `hsl_to_rgb` (Fishkin, double, hue in [0, 1]).
-fn hsl_to_rgb(h: f64, sl: f64, l: f64) -> (f64, f64, f64) {
+pub(super) fn hsl_to_rgb(h: f64, sl: f64, l: f64) -> (f64, f64, f64) {
     let mut h = h;
     if h >= 1.0 {
         h -= 1.0;

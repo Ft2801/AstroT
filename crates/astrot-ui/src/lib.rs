@@ -50,6 +50,7 @@ mod help_manual;
 pub mod jsconsole;
 pub mod jsconsole_data;
 pub mod l10n;
+mod l10n_engine;
 mod l10n_extra;
 mod l10n_manual;
 mod l10n_scan;

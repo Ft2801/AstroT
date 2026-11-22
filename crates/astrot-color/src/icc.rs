@@ -92,14 +92,38 @@ fn rec709_curve() -> ToneCurve {
     ToneCurve::new_parametric(4, &[1.0 / 0.45, 1.0 / 1.099, 0.099 / 1.099, 1.0 / 4.5, 0.081]).unwrap_or_else(|_| ToneCurve::new(1.0 / 0.45))
 }
 
+/// The profiles the reference ships (`icc_default_profiles.h`): Elle Stone's well-behaved V4
+/// profiles, byte for byte (CC BY-SA 3.0, see `data/icc/README.md`).
+pub mod shipped {
+    pub const SRGB_LINEAR: &[u8] = include_bytes!("../data/icc/sRGB_elle_V4_g10.icc");
+    pub const SRGB_TRC: &[u8] = include_bytes!("../data/icc/sRGB_elle_V4_srgbtrc.icc");
+    pub const REC2020_LINEAR: &[u8] = include_bytes!("../data/icc/Rec2020_elle_V4_g10.icc");
+    pub const REC2020_TRC: &[u8] = include_bytes!("../data/icc/Rec2020_elle_V4_rec709.icc");
+    pub const GRAY_LINEAR: &[u8] = include_bytes!("../data/icc/Gray_elle_V4_g10.icc");
+    pub const GRAY_SRGBTRC: &[u8] = include_bytes!("../data/icc/Gray_elle_V4_srgbtrc.icc");
+    pub const GRAY_REC709TRC: &[u8] = include_bytes!("../data/icc/Gray_elle_V4_rec709.icc");
+}
+
 /// The profile a name stands for, with the prefixes of the reference and its order.
 pub fn builtin(name: &str) -> Option<Profile> {
     let lower = name.to_ascii_lowercase();
     let has = |prefix: &str| lower.starts_with(prefix);
-    let linear = |primaries: CIExyYTRIPLE| -> Option<Profile> {
-        let curve = ToneCurve::new(1.0);
-        Profile::new_rgb(&d65(), &primaries, &[&curve, &curve, &curve]).ok()
-    };
+    let open = |bytes: &[u8]| Profile::new_icc(bytes).ok();
+    if has("srgblinear") {
+        return open(shipped::SRGB_LINEAR);
+    } else if has("srgb") {
+        return open(shipped::SRGB_TRC);
+    } else if has("rec2020linear") {
+        return open(shipped::REC2020_LINEAR);
+    } else if has("rec2020") {
+        return open(shipped::REC2020_TRC);
+    } else if has("working") {
+        // the working profile of the reference: sRGB with its tone curve.
+        return open(shipped::SRGB_TRC);
+    } else if has("linear") {
+        // `siril_color_profile_linear_from_color_profile` of the sRGB working profile.
+        return open(shipped::SRGB_LINEAR);
+    }
     if has("adobergb") || has("adobe1998") {
         // Adobe RGB (1998): D65 white and the 2.19921875 gamma of the specification.
         let curve = ToneCurve::new(563.0 / 256.0);
@@ -108,22 +132,25 @@ pub fn builtin(name: &str) -> Option<Profile> {
         // ProPhoto RGB: D50 white and a 1.8 gamma.
         let curve = ToneCurve::new(1.8);
         Profile::new_rgb(&d50(), &prophoto_primaries(), &[&curve, &curve, &curve]).ok()
-    } else if has("srgblinear") {
-        linear(srgb_primaries())
-    } else if has("srgb") {
-        Some(Profile::new_srgb())
-    } else if has("rec2020linear") {
-        linear(rec2020_primaries())
-    } else if has("rec2020") {
-        // Rec.2020 with the Rec.709 tone curve, as `rec2020_trc()` of the reference.
-        let curve = rec709_curve();
-        Profile::new_rgb(&d65(), &rec2020_primaries(), &[&curve, &curve, &curve]).ok()
-    } else if has("working") || has("linear") {
-        // The working space of AstroT is linear sRGB.
-        linear(srgb_primaries())
     } else {
         None
     }
+}
+
+/// The grey profile the reference assigns for an RGB name when the image is monochrome
+/// (`process_icc_assign`): linear for the linear names, the sRGB and Rec.709 curves otherwise.
+pub fn builtin_for_mono(name: &str) -> Option<Profile> {
+    let lower = name.to_ascii_lowercase();
+    let bytes = if lower.starts_with("srgblinear") || lower.starts_with("rec2020linear") || lower.starts_with("linear") {
+        shipped::GRAY_LINEAR
+    } else if lower.starts_with("srgb") || lower.starts_with("working") {
+        shipped::GRAY_SRGBTRC
+    } else if lower.starts_with("rec2020") {
+        shipped::GRAY_REC709TRC
+    } else {
+        return builtin_gray(name);
+    };
+    Profile::new_icc(bytes).ok()
 }
 
 /// The grey profiles of the reference: `graysrgb`, `grayrec2020` and `graylinear`.
@@ -150,16 +177,16 @@ pub fn same_space(a: &Profile, b: &Profile) -> bool {
 
 pub fn builtin_gray(name: &str) -> Option<Profile> {
     let lower = name.to_ascii_lowercase();
-    let curve = if lower.starts_with("graylinear") {
-        ToneCurve::new(1.0)
+    let bytes = if lower.starts_with("graylinear") {
+        shipped::GRAY_LINEAR
     } else if lower.starts_with("grayrec2020") {
-        rec709_curve()
+        shipped::GRAY_REC709TRC
     } else if lower.starts_with("graysrgb") {
-        srgb_curve()
+        shipped::GRAY_SRGBTRC
     } else {
         return None;
     };
-    Profile::new_gray(&d65(), &curve).ok()
+    Profile::new_icc(bytes).ok()
 }
 
 /// Convert pixels between two profiles, in place: three planes for a colour image, one for a
@@ -175,7 +202,7 @@ pub fn convert(data: &mut [f32], channels: usize, source: &Profile, target: &Pro
         let mut values: Vec<f32> = data.to_vec();
         transform.transform_in_place(&mut values);
         crate::parx::each_mut_zip(&mut (data)[..], &(values)[..], |dst, v| {
-            *dst = v.clamp(0.0, 1.0);
+            *dst = *v;
         });
         return Ok(());
     }
@@ -194,7 +221,7 @@ pub fn to_bytes(profile: &Profile) -> Option<Vec<u8>> {
 
 /// The intent of a name, the perceptual one when the line names none.
 pub fn intent_or_default(name: Option<&str>) -> Intent {
-    name.and_then(intent).unwrap_or(Intent::Perceptual)
+    name.and_then(intent).unwrap_or(Intent::RelativeColorimetric)
 }
 
 /// The rendering intents of the command line.
@@ -243,9 +270,9 @@ pub fn convert_rgb(data: &mut [f32], source: &Profile, target: &Profile, renderi
     }
     let (r, rest) = data.split_at_mut(pixels);
     let (g, b) = rest.split_at_mut(pixels);
-    crate::parx::each_mut_enum(&mut r[..], |i, v| *v = triples[i][0].clamp(0.0, 1.0));
-    crate::parx::each_mut_enum(&mut g[..pixels], |i, v| *v = triples[i][1].clamp(0.0, 1.0));
-    crate::parx::each_mut_enum(&mut b[..pixels], |i, v| *v = triples[i][2].clamp(0.0, 1.0));
+    crate::parx::each_mut_enum(&mut r[..], |i, v| *v = triples[i][0]);
+    crate::parx::each_mut_enum(&mut g[..pixels], |i, v| *v = triples[i][1]);
+    crate::parx::each_mut_enum(&mut b[..pixels], |i, v| *v = triples[i][2]);
     Ok(())
 }
 

@@ -907,11 +907,7 @@ pub fn sep_filter_32f_border(src: &[f32], width: usize, height: usize, k: &[f32]
             let fused = i < vec_end;
             *o = if kn == 5 {
                 let (c, inner, outer) = (at(i, 0), at(i, 1) + at(i, -1), at(i, 2) + at(i, -2));
-                if fused {
-                    f32::mul_add(k[4], outer, f32::mul_add(k[2], c, inner * k[3]))
-                } else {
-                    c * k[2] + inner * k[3] + outer * k[4]
-                }
+                if fused { f32::mul_add(k[4], outer, f32::mul_add(k[2], c, inner * k[3])) } else { c * k[2] + inner * k[3] + outer * k[4] }
             } else {
                 let mut s = k[0] * at(i, -(half as i64));
                 for (j, kj) in k.iter().enumerate().skip(1) {

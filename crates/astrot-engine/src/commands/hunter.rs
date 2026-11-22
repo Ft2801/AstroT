@@ -136,8 +136,15 @@ fn exec_hunter(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if ref_path.is_empty() {
         return Err(Error::param("ref", "the reference frame must be given with -ref=<file>, aborting."));
     }
-    let names: Vec<String> =
-        p.get("search").and_then(Value::as_str).unwrap_or_default().split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+    let names: Vec<String> = p
+        .get("search")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
     let bin = get_f(p, "bin", 2.0).max(1.0) as usize;
     let cosmetic = get_b(p, "cosmetic", false);
     let prep = |img: Image| -> Image {

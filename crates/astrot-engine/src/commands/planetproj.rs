@@ -31,8 +31,8 @@
 //! precision, float32 arrays with NumPy float64 scalars are promoted to double precision.
 
 use astrot_core::{Error, Result};
-use astrot_cv::warp::{remap, Border, Interpolation};
-use serde_json::{json, Value};
+use astrot_cv::warp::{Border, Interpolation, remap};
+use serde_json::{Value, json};
 
 use super::veralux::np::{median32, percentile32};
 use crate::{Engine, Outcome};
@@ -341,17 +341,14 @@ fn shift_image(img: &Rgb, dx: f64, dy: f64) -> Rgb {
             let fy = ay as f32 * (1.0 / 32.0);
             let wts = [(1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy];
             let at = |px: i64, py: i64, c: usize| -> f32 {
-                if px < 0 || py < 0 || px >= w as i64 || py >= h as i64 {
-                    0.0
-                } else {
-                    img.d[(py as usize * w + px as usize) * 3 + c]
-                }
+                if px < 0 || py < 0 || px >= w as i64 || py >= h as i64 { 0.0 } else { img.d[(py as usize * w + px as usize) * 3 + c] }
             };
             if ix >= w as i64 || ix + 1 < 0 || iy >= h as i64 || iy + 1 < 0 {
                 continue;
             }
             for c in 0..3 {
-                row[x * 3 + c] = at(ix, iy, c) * wts[0] + at(ix + 1, iy, c) * wts[1] + at(ix, iy + 1, c) * wts[2] + at(ix + 1, iy + 1, c) * wts[3];
+                row[x * 3 + c] =
+                    at(ix, iy, c) * wts[0] + at(ix + 1, iy, c) * wts[1] + at(ix, iy + 1, c) * wts[2] + at(ix + 1, iy + 1, c) * wts[3];
             }
         }
     });

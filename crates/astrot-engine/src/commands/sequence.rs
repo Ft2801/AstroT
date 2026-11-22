@@ -854,6 +854,41 @@ fn exec_stack(e: &mut Engine, v: &Value) -> Result<Outcome> {
     Ok(Outcome { messages, data: Some(json!({"result": file, "details": data})) })
 }
 
+/// The result of [`live_stack_pair`]: the stack, its sample format, the statistics of image 0
+/// and the log lines.
+pub(crate) type LivePair = (Image, SampleFormat, Option<Vec<astrot_seq::SeqStats>>, Vec<String>);
+
+/// The stack of the live stacking (`live_stacker`): the pair of `seqname` (image 0 the running
+/// stack, image 1 the new frame) averaged without rejection, additive normalisation with scale
+/// on the fast estimators, each image weighted by its `STACKCNT`, no output normalisation.
+/// `ref_stats` are the statistics of the first frame, put back on image 0 so every later pair is
+/// normalised on the first frame; the statistics of image 0 after this stack are returned.
+/// The result is 32-bit when the sequence is or when `use_32b` (calibrated or demosaiced input
+/// with `start_ls -32bits`).
+pub(crate) fn live_stack_pair(e: &Engine, seqname: &str, ref_stats: Option<&[astrot_seq::SeqStats]>, use_32b: bool) -> Result<LivePair> {
+    let words: Vec<String> = ["mean", "none", "-norm=addscale", "-fastnorm", "-weight=nbstack"].map(String::from).to_vec();
+    let p = parse_stack_words(Some(seqname.to_string()), &words, true)?;
+    let mut seq = load_sequence(e, seqname)?;
+    seq.reference_image = 0;
+    if let Some(st) = ref_stats {
+        seq.set_stats(0, st);
+    }
+    let mut cfg = to_config(&p)?;
+    cfg.threads = e.threads;
+    let use32 = seq.lane() == astrot_seq::Lane::F32 || use_32b;
+    cfg.force32b = use32;
+    cfg.force_16bit_pref = !use32;
+    let out = astrot_stack::stack(&mut seq, &cfg)?;
+    let layers = seq.nb_layers.max(1) as usize;
+    let stats0 = (0..layers).map(|l| seq.stats.get(l).and_then(|v| v.first()).copied().flatten()).collect::<Option<Vec<_>>>();
+    Ok((out.image, out.format, stats0, out.log))
+}
+
+/// [`save_result`] without compression (the files of the live stacking).
+pub(crate) fn save_live_result(path: &std::path::Path, img: &Image, format: SampleFormat) -> Result<()> {
+    save_result(path, img, format, None)
+}
+
 fn exec_stackall(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: StackParams = de(v)?;
     // "Looking for sequences in current working directory...": the engine runs `check_seq`

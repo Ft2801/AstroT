@@ -1662,195 +1662,262 @@ fn exec_seqplatesolve(e: &mut Engine, v: &Value) -> Result<Outcome> {
 fn parse_livestack(args: &[String]) -> Result<Value> {
     parse_one(args, "livestack filename")
 }
+
+fn live_not_started(cmd: &str) -> Error {
+    Error::param(cmd, "Live stacking needs to be initialized with the START_LS command first")
+}
+
+/// Siril `live_stacker`, one file of the queue. The frame is calibrated with the masters of
+/// `start_ls` (or demosaiced, or copied) to `live_stack_<index>`; the first one waits for the
+/// second. Then the pair `live_stack_00001` (the running stack) and the new frame is registered
+/// on the stars of the first frame and stacked into `live_stack_00001`, which becomes the image.
+/// A frame whose registration fails is counted as rejected and its number is used again.
+///
+/// One deliberate difference: with the shift registration Siril builds the pair it stacks
+/// without the registration data (`create_seq_of_2`), so the shift is never applied; here the
+/// stack reads the sequence the registration wrote and the frames are aligned.
 fn exec_livestack(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    // Live stacking: the named frame (or the current image when no name is given) is calibrated
-    // with the masters of `start_ls`, registered on the first frame by its stars and added to the
-    // in-session accumulator (sum + count), which starts fresh when none exists yet. The result is
-    // the running mean of every frame stacked so far, written back as the current image.
     let args: RawParams = serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "exec".into(), message: e.to_string() })?;
-    let mut img: astrot_core::Image = if let Some(name) = args.args.first() {
-        let path = e.resolve(name);
-        astrot_io::load(&path)?
-    } else {
-        e.image()?.clone()
-    };
-    let n = img.pixel_count();
-    let channels = img.channels();
-    let (w, h) = (img.width(), img.height());
-    if let Some(state) = e.live_stack_state.as_ref() {
-        if state.count > 0 && (state.width != w || state.height != h || state.channels != channels) {
-            return Err(Error::param("livestack", "the new frame has different dimensions or channel count from the running stack"));
-        }
-    }
+    let name = args.args.first().cloned().ok_or_else(|| words::usage_err("livestack filename"))?;
+    let mut st = e.live_stack_state.take().ok_or_else(|| live_not_started("livestack"))?;
     let mut messages = Vec::new();
-    {
-        let state = e.live_stack_state.get_or_insert_with(|| LiveStackState { register: true, ..LiveStackState::default() });
-        if state.count == 0 {
-            state.sum = vec![0.0_f64; n * channels];
-            (state.width, state.height, state.channels) = (w, h, channels);
-        }
-        live_calibrate(&mut img, state.dark.as_ref(), state.flat.as_ref(), &mut messages);
-    }
-    if !live_register(e, &mut img, &mut messages)? {
-        let state =
-            e.live_stack_state.as_mut().ok_or_else(|| Error::Internal { op: "livestack".into(), message: "missing state".into() })?;
-        state.rejected += 1;
-        let (count, rejected) = (state.count, state.rejected);
-        messages.push(format!("livestack: frame rejected ({count} frames stacked, {rejected} rejected)"));
-        return Ok(Outcome { messages, ..Outcome::default() });
-    }
-    // Add the frame to the accumulator and extract sum+count into locals so we drop the
-    // mutable borrow on `e.live_stack_state` before calling `e.image_mut()`.
-    let (sum_copy, count) = {
-        let state =
-            e.live_stack_state.as_mut().ok_or_else(|| Error::Internal { op: "livestack".into(), message: "missing state".into() })?;
-        for (i, &v) in img.data().iter().enumerate() {
-            state.sum[i] += f64::from(v);
-        }
-        state.count += 1;
-        (state.sum.clone(), state.count)
-    };
-    let inv = 1.0 / count as f64;
-    // Write the running mean back as the current image, creating it from the stacked frame
-    // when the session had no image loaded yet.
-    if e.image.is_some() {
-        let target = e.image_mut()?;
-        crate::parx::each_mut_enum(&mut (target.data_mut())[..], |i, v| {
-            *v = (sum_copy[i] * inv) as f32;
-        });
-    } else {
-        let mut target = img.clone();
-        crate::parx::each_mut_enum(&mut (target.data_mut())[..], |i, v| {
-            *v = (sum_copy[i] * inv) as f32;
-        });
-        e.image = Some(target);
-    }
-    messages.push(format!("livestack: frame {count} added to the running stack ({count} frames total)"));
-    Ok(Outcome { messages, ..Outcome::default() })
+    let r = live_step(e, &mut st, &name, &mut messages);
+    let data = json!({ "stacked": st.count, "rejected": st.rejected });
+    e.live_stack_state = Some(st);
+    r?;
+    Ok(Outcome { messages, data: Some(data) })
 }
 
-/// Siril live stacking's calibration of an incoming frame: the master dark subtracted, then the
-/// division by the master flat with each of its planes brought to a mean of one. A master of
-/// another size is skipped with a message rather than refusing the frame.
-fn live_calibrate(
-    img: &mut astrot_core::Image,
-    dark: Option<&astrot_core::Image>,
-    flat: Option<&astrot_core::Image>,
-    messages: &mut Vec<String>,
-) {
-    let (w, h, c) = (img.width(), img.height(), img.channels());
-    let fits = |m: &astrot_core::Image| m.width() == w && m.height() == h;
-    if let Some(dark) = dark {
-        if fits(dark) {
-            let dc = dark.channels();
-            let n = w * h;
-            let src = dark.data();
-            crate::parx::each_mut_enum(&mut (img.data_mut())[..], |i, v| {
-                let ch = (i / n).min(c - 1);
-                *v -= src[ch.min(dc - 1) * n + i % n];
-            });
-        } else {
-            messages.push("livestack: the master dark is not the size of the frame, skipped".into());
-        }
+/// The format a frame is saved with by `savefits`: 16-bit when it was read as 16-bit integers.
+fn live_native_format(e: &Engine, img: &astrot_core::Image) -> astrot_core::SampleFormat {
+    use astrot_core::SampleFormat::{F32, U8, U16};
+    if e.save_format == U16 && matches!(img.meta.source_format, Some(U8 | U16)) { U16 } else { F32 }
+}
+
+fn live_step(e: &mut Engine, st: &mut LiveStackState, name: &str, messages: &mut Vec<String>) -> Result<()> {
+    let src = e.resolve(name);
+    if !src.is_file() {
+        return Err(Error::param("livestack", format!("Could not open file: {name}")));
     }
-    if let Some(flat) = flat {
-        if fits(flat) {
-            let n = w * h;
-            let fc = flat.channels();
-            let means: Vec<f64> = crate::parx::collect_range(fc, |ch| {
-                flat.data()[ch * n..(ch + 1) * n].iter().map(|&v| f64::from(v)).sum::<f64>() / n as f64
-            });
-            let src = flat.data();
-            crate::parx::each_mut_enum(&mut (img.data_mut())[..], |i, v| {
-                let ch = ((i / n).min(c - 1)).min(fc - 1);
-                let f = f64::from(src[ch * n + i % n]) / means[ch].max(1e-12);
-                if f > 1e-6 {
-                    *v = (f64::from(*v) / f) as f32;
+    let ext = format!(".{}", e.fits_ext);
+    // init demosaicing: the first file tells whether the frames are CFA images; the masters of
+    // another size are dropped (`seq_rx` checks of the first pair).
+    let cfa = match st.cfa {
+        Some(c) => c,
+        None => {
+            let first = astrot_io::load(&src)?;
+            let c = first.meta.bayer_pattern().is_some_and(|p| !p.is_empty());
+            messages.push(if c { "live stacking will debayer images" } else { "live stacking will not debayer images" }.into());
+            let (w, h) = (first.width(), first.height());
+            if let Some((_, dw, dh)) = st.dark.as_ref().filter(|d| (d.1, d.2) != (w, h)) {
+                messages.push(format!("Dark image is not the same size, not using ({dw}x{dh})"));
+                st.dark = None;
+            }
+            if let Some((_, fw, fh)) = st.flat.as_ref().filter(|f| (f.1, f.2) != (w, h)) {
+                messages.push(format!("Flat image is not the same size, not using ({fw}x{fh})"));
+                st.flat = None;
+            }
+            st.cfa = Some(c);
+            st.size = Some((w, h));
+            c
+        }
+    };
+    let target = format!("live_stack_{:05}{ext}", st.index);
+    let target_path = e.cwd.join(&target);
+    let prepro = st.dark.is_some() || st.flat.is_some();
+    let mut done = false;
+    if prepro {
+        // prepro_image_hook with the live settings: no cosmetic correction (`cc_from_dark` is never
+        // set), the flat brought to its mean level, CFA equalisation for a CFA flat, demosaicing
+        // for CFA frames, 32-bit output only with `-32bits`.
+        let mut v =
+            json!({ "target": src.to_string_lossy(), "prefix": "live_pp_", "debayer": cfa, "equalize_cfa": st.flat_cfa, "cfa": cfa });
+        if let Some((d, ..)) = &st.dark {
+            v["dark"] = json!(d.to_string_lossy());
+        }
+        if let Some((f, ..)) = &st.flat {
+            v["flat"] = json!(f.to_string_lossy());
+        }
+        let keep = e.save_format;
+        e.save_format = if st.use_32b { astrot_core::SampleFormat::F32 } else { astrot_core::SampleFormat::U16 };
+        let r = e.exec_json("calibrate_single", &v);
+        e.save_format = keep;
+        match r {
+            Ok(out) => {
+                let dest = out.data.as_ref().and_then(|d| d.get("result")).and_then(Value::as_str).map(std::path::PathBuf::from);
+                if let Some(dest) = dest {
+                    if std::fs::rename(&dest, &target_path).is_err() {
+                        std::fs::copy(&dest, &target_path).map_err(|err| Error::io(&target_path, err))?;
+                        let _ = std::fs::remove_file(&dest);
+                    }
+                    messages.push(format!("Preprocessed image to {target}"));
+                    done = true;
                 }
-            });
-        } else {
-            messages.push("livestack: the master flat is not the size of the frame, skipped".into());
+            }
+            Err(err) => messages.push(format!("preprocessing failed: {err}")),
         }
     }
-}
+    if !done && cfa {
+        let img = astrot_io::load(&src)?;
+        let fmt = live_native_format(e, &img);
+        let prefs = super::debayer::DebayerPrefs::from_engine(e);
+        let out = match super::debayer::debayer_if_needed(&img, &prefs, true, messages)? {
+            Some(rgb) => rgb,
+            None => img,
+        };
+        super::sequence::save_live_result(&target_path, &out, fmt)?;
+        done = true;
+    }
+    if !done {
+        // `symlink_uniq_file` renames the input; the input is kept here and copied.
+        if src.to_string_lossy().to_ascii_lowercase().ends_with(&ext.to_ascii_lowercase()) {
+            std::fs::copy(&src, &target_path).map_err(|err| Error::io(&target_path, err))?;
+        } else {
+            let img = astrot_io::load(&src)?;
+            let fmt = live_native_format(e, &img);
+            super::sequence::save_live_result(&target_path, &img, fmt)?;
+        }
+    }
 
-/// Siril live stacking's registration: the stars of the first frame are the reference, every
-/// later frame is matched on them (a shift, or a similarity with `-rotate`) and warped onto the
-/// reference. A first frame with too few stars turns the registration off for the session;
-/// a later frame whose stars do not match is refused (`false`).
-fn live_register(e: &mut Engine, img: &mut astrot_core::Image, messages: &mut Vec<String>) -> Result<bool> {
-    use astrot_register::atpmatch::{MatchOutcome, Transformation, star_match_and_checks};
-    let Some(state) = e.live_stack_state.as_ref() else { return Ok(true) };
-    if !state.register {
-        return Ok(true);
+    // `seq_rx` / `seq_ry`: every frame has the size of the first (Siril reads it from the first
+    // file of the pair only, the new frame is checked here).
+    let (_, w, h) = astrot_fits::read_metadata(&target_path)?;
+    if st.size.is_some_and(|s| s != (w, h)) {
+        let _ = std::fs::remove_file(&target_path);
+        return Err(Error::param("livestack", "Images must have same dimensions."));
     }
-    let ttype = if state.rotate { Transformation::Similarity } else { Transformation::Shift };
-    let first = state.count == 0;
-    let layer = usize::from(img.channels() > 1);
-    let stars = super::stars::detect_frame_sigma(e, img, layer, 2000, None, None)?.stars;
-    let state = e.live_stack_state.as_mut().ok_or_else(|| Error::Internal { op: "livestack".into(), message: "missing state".into() })?;
-    if first {
-        if stars.len() < ttype.min_stars() {
-            state.register = false;
-            messages.push(format!("livestack: {} stars in the first frame, the frames are stacked without registration", stars.len()));
-        } else {
-            messages.push(format!("livestack: {} reference stars", stars.len()));
-            state.ref_stars = stars;
+    if st.index == 1 {
+        st.index = 2;
+        st.count = 1;
+        messages.push("Waiting for second image".into());
+        e.image = Some(astrot_io::load(&target_path)?);
+        return Ok(());
+    }
+
+    // the input sequence: the running stack and the new frame
+    let mut seq = astrot_seq::Sequence::new_regular(e.cwd.clone(), "live_stack_", 0, 0, 5);
+    seq.imgparam = [1, st.index as i32].iter().map(|&filenum| astrot_seq::ImgParam { filenum, incl: true, rx: 0, ry: 0 }).collect();
+    seq.number = 2;
+    seq.selnum = 2;
+    seq.reference_image = 0;
+    seq.check_basic_data()?;
+    // regargs.layer: green of a colour sequence (the option is only given then).
+    let layer = if seq.nb_layers == 3 { " -layer=1" } else { "" };
+    seq.write()?;
+
+    // start_global_registration: reference 0, the stars of the first frame, 10 pairs, 200 stars
+    e.live_reg = Some(crate::LiveRegHook { refstars: st.ref_stars.clone(), no_output: !st.rotate });
+    let line = format!(
+        "register live_stack_ -transf={}{layer} -minpairs=10 -maxstars=200 -interp=area -nostarlist",
+        if st.rotate { "similarity" } else { "shift" }
+    );
+    let reg = e.exec_line(&line);
+    if let Some(hook) = e.live_reg.take()
+        && st.ref_stars.is_none()
+    {
+        st.ref_stars = hook.refstars;
+    }
+    let registered = match reg {
+        Ok(out) => {
+            messages.extend(out.messages);
+            out.data.as_ref().and_then(|d| d.get("failed")).and_then(Value::as_u64) == Some(0)
         }
-        return Ok(true);
-    }
-    if stars.len() < ttype.min_stars() {
-        messages.push(format!("livestack: only {} stars found in the frame", stars.len()));
-        return Ok(false);
-    }
-    let h = match star_match_and_checks(&state.ref_stars, &stars, ttype, 6, 0) {
-        MatchOutcome::Matched { h, warning } => {
-            messages.extend(warning);
-            h.h
-        }
-        MatchOutcome::Failed(m) => {
-            messages.push(format!("livestack: {m}"));
-            return Ok(false);
+        Err(err) => {
+            messages.push(err.to_string());
+            false
         }
     };
-    let eye = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-    let hh = astrot_cv::linalg::solve3x3(&eye, &h);
-    let (w, hgt, c) = (img.width(), img.height(), img.channels());
-    let planes: Vec<Vec<f32>> = img.planes().map(<[f32]>::to_vec).collect();
-    let warped = astrot_register::global::transform_planes(&planes, w, hgt, w, hgt, &hh, 1.0, astrot_cv::Interpolation::Linear, false);
-    *img = img.with_data(w, hgt, c, warped.concat())?;
-    messages.push(format!("livestack: registered (shift {:.1},{:.1}, rotation {:.2} deg)", hh[2], hh[5], hh[3].atan2(hh[0]).to_degrees()));
-    Ok(true)
+    if !registered {
+        st.rejected += 1;
+        messages.push(format!("Registration failed for image {}, not stacked", st.index));
+        return Ok(());
+    }
+
+    // the stack of the pair into live_stack_00001
+    let seqname = if st.rotate { "r_live_stack_" } else { "live_stack_" };
+    let use32 = st.use_32b && (prepro || cfa);
+    let (img, fmt, stats0, log) = super::sequence::live_stack_pair(e, seqname, st.ref_stats.as_deref(), use32)?;
+    messages.extend(log);
+    if st.ref_stats.is_none() {
+        if stats0.is_none() {
+            messages.push("Reference image statistics not found".into());
+        }
+        st.ref_stats = stats0;
+    }
+    let result = format!("live_stack_00001{ext}");
+    super::sequence::save_live_result(&e.cwd.join(&result), &img, fmt)?;
+    messages.push(format!("Stacked image {}", st.index));
+    st.index += 1;
+    st.count += 1;
+    e.image = Some(img);
+    Ok(())
 }
+
 fn parse_start_ls(args: &[String]) -> Result<Value> {
     for a in args {
         if a.starts_with("-dark=") || a.starts_with("-flat=") || *a == "-rotate" || *a == "-32bits" {
             continue;
         }
-        return Err(Error::param("start_ls", format!("Unknown parameter {a}, aborting.")));
+        return Err(match a.as_str() {
+            "-gradient_removal" => Error::param("start_ls", "gradient removal in live stacking is not yet implemented"),
+            "-watch_files" => Error::param("start_ls", "file watcher in headless live stacking is not yet implemented"),
+            _ => Error::param("start_ls", format!("Unknown option provided: {a}")),
+        });
     }
     parse_any(args)
 }
+
+/// A master of `start_ls` (`init_preprocessing_from_command`): its path, size, whether it is a
+/// CFA image (pattern of at least 4 letters), or the message why it is not used.
+fn live_master(e: &Engine, name: &str, what: &str) -> std::result::Result<(std::path::PathBuf, usize, usize, Option<String>), String> {
+    let name = words::shell_unquote(name).unwrap_or_else(|| name.to_string());
+    let path = e.resolve(&name);
+    let Ok(img) = astrot_io::load(&path) else {
+        return Err(format!("NOT USING {what}: cannot open file '{name}'"));
+    };
+    if img.channels() > 1 {
+        return Err("Calibration with color images is not yet supported".into());
+    }
+    let pattern = img.meta.bayer_pattern().map(str::to_string);
+    Ok((path, img.width(), img.height(), pattern))
+}
+
 fn exec_start_ls(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    // A new accumulator with the options of the session: the master dark and flat every frame is
-    // calibrated with, and whether the registration may rotate. The frames come with `livestack`
-    // (the Live Stacking window watches a folder and sends each new file).
     let args: RawParams = serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "exec".into(), message: e.to_string() })?;
-    let mut state = LiveStackState { register: true, ..LiveStackState::default() };
+    if e.live_stack_state.is_some() {
+        return Err(Error::param("start_ls", "live stacking is already running, stop it first"));
+    }
+    let mut st = LiveStackState { index: 1, ..LiveStackState::default() };
     let mut messages = Vec::new();
     for a in &args.args {
         if let Some(f) = a.strip_prefix("-dark=") {
-            state.dark = Some(astrot_io::load(e.resolve(f))?);
-            messages.push(format!("start_ls: master dark {f}"));
+            match live_master(e, f, "DARK") {
+                Ok((path, w, h, pattern)) => {
+                    let len = pattern.as_deref().map_or(0, str::len);
+                    let cc = if len > 4 { "without" } else { "with" };
+                    messages.push(format!("Master dark {w} x {h} configured for live stacking ({cc} cosmetic correction)"));
+                    st.dark = Some((path, w, h));
+                }
+                Err(m) => messages.push(m),
+            }
         } else if let Some(f) = a.strip_prefix("-flat=") {
-            state.flat = Some(astrot_io::load(e.resolve(f))?);
-            messages.push(format!("start_ls: master flat {f}"));
+            match live_master(e, f, "FLAT") {
+                Ok((path, w, h, pattern)) => {
+                    st.flat_cfa = pattern.as_deref().map_or(0, str::len) >= 4;
+                    messages.push(format!("Master flat {w} x {h} configured for live stacking"));
+                    st.flat = Some((path, w, h));
+                }
+                Err(m) => messages.push(m),
+            }
         } else if a == "-rotate" {
-            state.rotate = true;
+            st.rotate = true;
+        } else if a == "-32bits" {
+            st.use_32b = true;
         }
     }
-    e.live_stack_state = Some(state);
-    messages.push("start_ls: live stacking accumulator initialised; add frames with livestack.".into());
+    messages.push(if st.dark.is_some() || st.flat.is_some() { "Preprocessing is ready" } else { "Preprocessing not used" }.into());
+    e.live_stack_state = Some(st);
+    e.live_reg = None;
     Ok(Outcome { messages, ..Outcome::default() })
 }
 fn parse_stop_ls(args: &[String]) -> Result<Value> {
@@ -1860,12 +1927,12 @@ fn parse_stop_ls(args: &[String]) -> Result<Value> {
     ser(&RawParams { args: vec![] })
 }
 fn exec_stop_ls(e: &mut Engine, _p: &Value) -> Result<Outcome> {
-    let count = e.live_stack_state.as_ref().map(|s| s.count).unwrap_or(0);
-    e.live_stack_state = None;
-    if count == 0 {
-        return Err(Error::param("stop_ls", "no live stacking session was active; nothing to stop."));
-    }
-    Ok(Outcome::msg(format!("stop_ls: live stacking session ended after {count} frames.")))
+    let st = e.live_stack_state.take().ok_or_else(|| live_not_started("stop_ls"))?;
+    e.live_reg = None;
+    Ok(Outcome {
+        messages: vec!["Stopping live stacking engine...".into()],
+        data: Some(json!({ "stacked": st.count, "rejected": st.rejected })),
+    })
 }
 
 // ------------------------------------------------------------------ WCS grid overlay
@@ -8965,7 +9032,8 @@ mod tests {
     }
 
     /// Siril's live stacking registers every frame on the first by its stars: a field shifted by a
-    /// few pixels lands back on the first, so the stars keep their peaks instead of doubling.
+    /// few pixels lands back on the first, so the stars keep their peaks instead of doubling. The
+    /// running stack is `live_stack_00001`.
     #[test]
     fn livestack_registers_the_frames_on_the_first_one() {
         let dir = dir_scratch("livestack_register");
@@ -8977,69 +9045,77 @@ mod tests {
         let mut e = crate::Engine::new();
         e.cwd = dir.clone();
         e.exec_line("start_ls").expect("the session starts");
-        e.exec_line("livestack a.fit").expect("the reference frame");
+        let out = e.exec_line("livestack a.fit").expect("the reference frame");
+        assert!(out.messages.iter().any(|m| m.contains("Waiting for second image")), "{:?}", out.messages);
         let out = e.exec_line("livestack b.fit").expect("the shifted frame");
-        assert!(out.messages.iter().any(|m| m.contains("registered")), "{:?}", out.messages);
-        let stacked = e.image().expect("the stack").data().to_vec();
+        assert!(out.messages.iter().any(|m| m.contains("Stacked image 2")), "{:?}", out.messages);
+        assert_eq!(e.live_stack_state.as_ref().map(|s| (s.count, s.rejected)), Some((2, 0)));
+        let stacked = astrot_io::load(dir.join("live_stack_00001.fit")).expect("the stack file").data().to_vec();
         let peak = first.data().iter().cloned().fold(0.0f32, f32::max);
         let at = first.data().iter().position(|&v| v == peak).expect("the brightest pixel");
         assert!(stacked[at] > peak * 0.85, "the brightest star stays where it was: {} of {peak}", stacked[at]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The masters of `start_ls`: the dark is subtracted and the flat, brought to a mean of one,
-    /// divides the frame.
+    /// The masters of `start_ls`: the dark is subtracted and the flat, brought to the mean of its
+    /// central third, divides the frame (`live_stack_00001` is the calibrated first frame).
     #[test]
     fn livestack_calibrates_with_the_dark_and_the_flat_of_start_ls() {
         let dir = dir_scratch("livestack_calibrate");
         let write = |name: &str, v: Vec<f32>| {
-            let img = Image::from_planar(4, 1, 1, v).expect("frame");
+            let img = Image::from_planar(6, 6, 1, v).expect("frame");
             astrot_fits::write_image(dir.join(name), &img, astrot_core::SampleFormat::F32).expect("written");
         };
-        write("light.fit", vec![0.5; 4]);
-        write("dark.fit", vec![0.1; 4]);
-        write("flat.fit", vec![1.0, 1.0, 3.0, 3.0]);
+        write("light.fit", vec![0.5; 36]);
+        write("dark.fit", vec![0.1; 36]);
+        write("flat.fit", (0..36).map(|i| if i % 6 < 3 { 1.0 } else { 3.0 }).collect());
         let mut e = crate::Engine::new();
         e.cwd = dir.clone();
-        e.exec_line("start_ls -dark=dark.fit -flat=flat.fit").expect("the session starts");
-        e.exec_line("livestack light.fit").expect("the frame stacks");
-        let v = e.image().expect("the stack").data().to_vec();
-        // (0.5 - 0.1) divided by the flat over its mean of 2: 0.8 and 0.2667.
-        assert!((v[0] - 0.8).abs() < 1e-4 && (v[3] - 0.4 / 1.5).abs() < 1e-4, "{v:?}");
+        let out = e.exec_line("start_ls -dark=dark.fit -flat=flat.fit -32bits").expect("the session starts");
+        assert!(out.messages.iter().any(|m| m == "Preprocessing is ready"), "{:?}", out.messages);
+        e.exec_line("livestack light.fit").expect("the frame is calibrated");
+        let v = astrot_io::load(dir.join("live_stack_00001.fit")).expect("the calibrated frame").data().to_vec();
+        // (0.5 - 0.1) divided by the flat over its central mean of 2: 0.8 and 0.2667.
+        assert!((v[0] - 0.8).abs() < 1e-4 && (v[5] - 0.4 / 1.5).abs() < 1e-4, "{v:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The session commands: `livestack` and `stop_ls` need `start_ls`, which cannot run twice; a
+    /// frame without stars is rejected and its number used again; a frame of another size stops.
     #[test]
-    fn livestack_accumulates_the_named_frames_as_a_running_mean() {
+    fn livestack_session_rules() {
         let dir = dir_scratch("livestack");
-        let write = |name: &str, v: f32| {
-            let mut img = Image::from_planar(8, 8, 1, vec![v; 64]).expect("frame");
-            img.meta.source_format = Some(astrot_core::SampleFormat::U16);
-            astrot_fits::write_image(dir.join(name), &img, astrot_core::SampleFormat::U16).expect("written");
-        };
-        write("f1.fit", 0.2);
-        write("f2.fit", 0.8);
+        let write =
+            |name: &str, img: &Image| astrot_fits::write_image(dir.join(name), img, astrot_core::SampleFormat::F32).expect("written");
+        write("f1.fit", &live_star_field(0.0, 0.0));
+        write(
+            "flat.fit",
+            &Image::from_planar(
+                live_star_field(0.0, 0.0).width(),
+                live_star_field(0.0, 0.0).height(),
+                1,
+                vec![0.3; live_star_field(0.0, 0.0).pixel_count()],
+            )
+            .expect("frame"),
+        );
+        write("small.fit", &Image::from_planar(4, 4, 1, vec![0.5; 16]).expect("frame"));
         let mut e = crate::Engine::new();
         e.cwd = dir.clone();
+        let err = e.exec_line("livestack f1.fit").expect_err("no session");
+        assert!(err.to_string().contains("START_LS"), "{err}");
+        let err = e.exec_line("stop_ls").expect_err("no session");
+        assert!(err.to_string().contains("START_LS"), "{err}");
+        assert!(e.exec_line("start_ls -watch_files").is_err());
         e.exec_line("start_ls").expect("the session starts");
-        let out = e.exec_line("livestack f1.fit").expect("the first frame stacks");
-        assert!(out.messages.iter().any(|m| m.contains("frame 1 added")), "{:?}", out.messages);
-        let out = e.exec_line("livestack f2.fit").expect("the second frame stacks");
-        assert!(out.messages.iter().any(|m| m.contains("frame 2 added")), "{:?}", out.messages);
-        let v = e.image().expect("the running image").planes().next().expect("plane").to_vec();
-        assert!(v.iter().all(|&p| (p - 0.5).abs() < 1.0 / 100.0), "the running mean lands halfway: {v:?}");
+        assert!(e.exec_line("start_ls").expect_err("already running").to_string().contains("already running"));
+        e.exec_line("livestack f1.fit").expect("the first frame");
+        let out = e.exec_line("livestack flat.fit").expect("a frame without stars");
+        assert!(out.messages.iter().any(|m| m.contains("Registration failed for image 2")), "{:?}", out.messages);
+        assert_eq!(e.live_stack_state.as_ref().map(|s| (s.count, s.rejected, s.index)), Some((1, 1, 2)));
+        let err = e.exec_line("livestack small.fit").expect_err("a dimension mismatch stops");
+        assert!(err.to_string().contains("same dimensions"), "{err}");
         let out = e.exec_line("stop_ls").expect("the session stops");
-        assert!(out.messages.iter().any(|m| m.contains("after 2 frames")), "{:?}", out.messages);
-        let err = e.exec_line("stop_ls").expect_err("no session left to stop");
-        assert!(err.to_string().contains("no live stacking session"), "{err}");
-        // A mismatched frame is refused instead of corrupting the accumulator.
-        e.exec_line("start_ls").expect("a new session");
-        e.exec_line("livestack f1.fit").expect("the first frame again");
-        let mut other = Image::from_planar(4, 4, 1, vec![1.0; 16]).expect("smaller frame");
-        other.meta.source_format = Some(astrot_core::SampleFormat::U16);
-        astrot_fits::write_image(dir.join("small.fit"), &other, astrot_core::SampleFormat::U16).expect("written");
-        let err = e.exec_line("livestack small.fit").expect_err("a dimension mismatch refuses");
-        assert!(err.to_string().contains("different dimensions"), "{err}");
+        assert!(out.messages.iter().any(|m| m.contains("Stopping live stacking")), "{:?}", out.messages);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -9065,14 +9141,12 @@ mod tests {
         engine.cwd = dir.clone();
         // The text of a missing file is the one of the system: English on Unix, the language of
         // the user on Windows, where the code of the error is the part that never changes.
-        let not_found = if cfg!(windows) { "(os error 2)" } else { "No such file" };
         for (line, expected) in [
             ("seqplatesolve lights_", "Loading sequence `lights_' failed"),
-            // livestack adds the named frame file, so a missing one is refused (it is never
-            // fabricated from the current image or from thin air).
-            ("livestack stacked.fit", not_found),
+            // livestack and stop_ls need the session of start_ls.
+            ("livestack stacked.fit", "START_LS"),
             ("seqwiener no_sequence_", "No sequence"),
-            ("stop_ls", "no live stacking session was active"),
+            ("stop_ls", "START_LS"),
         ] {
             let err = engine.exec_line(line).expect_err("the incomplete operation is refused");
             assert!(err.to_string().contains(expected), "{line}: {err}");
@@ -9081,7 +9155,7 @@ mod tests {
         engine.exec_line("start_ls").expect("start_ls starts a session");
         let state = engine.live_stack_state.as_ref().expect("the session of start_ls");
         assert_eq!(state.count, 0, "no frame is stacked by start_ls");
-        assert!(state.register && state.dark.is_none() && state.flat.is_none());
+        assert!(state.index == 1 && state.dark.is_none() && state.flat.is_none());
         assert!(!dir.join("lights__lightcurve.csv").exists());
         assert!(!dir.join("stacked.fit").exists());
         std::fs::remove_dir_all(dir).expect("the scratch directory is removed");

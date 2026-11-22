@@ -144,10 +144,14 @@ impl EllipseGeometry {
 
     /// Semimajor axis and step that start the inward half of the run.
     pub fn reset_sma(&self, step: f64) -> (f64, f64) {
-        if self.linear_growth { (self.sma - step, -step) } else { {
-            let aux = 1.0 / (1.0 + step);
-            (self.sma * aux, aux - 1.0)
-        } }
+        if self.linear_growth {
+            (self.sma - step, -step)
+        } else {
+            {
+                let aux = 1.0 / (1.0 + step);
+                (self.sma * aux, aux - 1.0)
+            }
+        }
     }
 }
 
@@ -632,11 +636,8 @@ impl Isophote {
         self.y0_err = (pw2(ea * pa.sin()) + pw2(eb * pa.cos())).sqrt();
         self.eps_err = (2.0 * err[4] * (1.0 - eps) / self.geometry.sma / grad).abs();
         // `np.finfo(float).resolution`.
-        self.pa_err = if eps.abs() > 1e-15 {
-            (2.0 * err[3] * (1.0 - eps) / self.geometry.sma / grad / (1.0 - pw2(1.0 - eps))).abs()
-        } else {
-            0.0
-        };
+        self.pa_err =
+            if eps.abs() > 1e-15 { (2.0 * err[3] * (1.0 - eps) / self.geometry.sma / grad / (1.0 - pw2(1.0 - eps))).abs() } else { 0.0 };
     }
 
     /// Amplitudes of the third or fourth harmonic, scaled by the semimajor axis and the
@@ -999,7 +1000,8 @@ pub fn build_model64(rows: &[Isophote], w: usize, h: usize, high_harmonics: bool
     let y0 = pick(&|r| r.geometry.y0);
     let grad = pick(&|r| r.grad);
     let spline = |v: &[f64]| -> Result<crate::fitpack::Spline> {
-        crate::fitpack::lsq_spline(&sma, v, &nodes, 3).ok_or_else(|| Error::param("isophote", "the spline of the model is singular".to_string()))
+        crate::fitpack::lsq_spline(&sma, v, &nodes, 3)
+            .ok_or_else(|| Error::param("isophote", "the spline of the model is singular".to_string()))
     };
     let s_intens = spline(&intens)?;
     let s_eps = spline(&eps)?;

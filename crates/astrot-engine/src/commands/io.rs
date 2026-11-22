@@ -159,11 +159,45 @@ fn exec_load(e: &mut Engine, p: &Value) -> Result<Outcome> {
         format!("Reading image: file {}, {} layer(s), {}x{} pixels", path.display(), img.channels(), img.width(), img.height())
     };
     e.image = Some(img);
+    e.fits_header = fits_header_text(&path);
     e.image_path = Some(path);
     e.history.clear();
     // A new frame has its own stars: the engine clears `com.stars` when an image is opened.
     e.stars.clear();
     Ok(Outcome::msg(msg))
+}
+
+/// the engine `copy_header`: the records of the image HDU of a FITS file (cfitsio strips the
+/// trailing blanks of each), one per line, then `END`. Not a FITS file: no header.
+pub(crate) fn fits_header_text(path: &std::path::Path) -> Option<String> {
+    let name = path.to_string_lossy().to_ascii_lowercase();
+    if !["fit", "fits", "fts"].iter().any(|x| name.ends_with(&format!(".{x}"))) {
+        return None;
+    }
+    let records = astrot_fits::image_header_records(path).ok()?;
+    let mut text = String::new();
+    for r in &records {
+        text.push_str(r.trim_end());
+        text.push('\n');
+    }
+    text.push_str("END");
+    Some(text)
+}
+
+/// the engine `update_fits_header`: the header the image would be written with, as text.
+pub(crate) fn fits_header_of_image(img: &astrot_core::Image, format: SampleFormat) -> Option<String> {
+    let bytes = astrot_fits::write_image_bytes(img, format).ok()?;
+    let mut text = String::new();
+    for card in bytes.chunks_exact(80) {
+        let s: String = card.iter().map(|&b| b as char).collect();
+        if s.starts_with("END") && s[3..].trim().is_empty() {
+            text.push_str("END");
+            return Some(text);
+        }
+        text.push_str(s.trim_end());
+        text.push('\n');
+    }
+    None
 }
 
 fn with_ext(e: &Engine, name: &str, ext: &str) -> std::path::PathBuf {
@@ -175,7 +209,7 @@ fn save_as(e: &Engine, name: &str, ext: &str, opts: SaveOptions) -> Result<Outco
     let img = e.image()?;
     let path = with_ext(e, name, ext);
     astrot_io::save(&path, img, &opts)?;
-    Ok(Outcome::msg(format!("Saving image: {}", path.display())))
+    Ok(Outcome { messages: vec![format!("Saving image: {}", path.display())], data: Some(json!({ "file": path.to_string_lossy() })) })
 }
 
 /// Write to exactly `name` (relative to the working directory).
@@ -183,7 +217,7 @@ fn save_exact(e: &Engine, name: &str, opts: SaveOptions) -> Result<Outcome> {
     let img = e.image()?;
     let path = e.resolve(&expand_home(name));
     astrot_io::save(&path, img, &opts)?;
-    Ok(Outcome::msg(format!("Saving image: {}", path.display())))
+    Ok(Outcome { messages: vec![format!("Saving image: {}", path.display())], data: Some(json!({ "file": path.to_string_lossy() })) })
 }
 
 /// FITS tile-compression plan from the `setcompress` preferences
@@ -213,6 +247,10 @@ pub(crate) fn fits_compress_plan(e: &Engine) -> Result<Option<astrot_io::Compres
 /// top-down raster are written bottom-up with `ROWORDER = 'TOP-DOWN'`, as the engine does.
 fn exec_save(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut out = save_fits(e, p)?;
+    // savefits: the header of the image becomes the one written.
+    if let Some(file) = out.data.as_ref().and_then(|d| d.get("file")).and_then(Value::as_str).map(std::path::PathBuf::from) {
+        e.fits_header = fits_header_text(&file);
+    }
     // savefits on the live log: the name as it was written.
     if astrot_core::live::active()
         && let Ok(sp) = de::<SaveParams>(p)
@@ -255,7 +293,7 @@ fn save_fits(e: &mut Engine, p: &Value) -> Result<Outcome> {
             ..Default::default()
         };
         astrot_io::save(&path, &out, &opts)?;
-        return Ok(Outcome::msg(format!("Saving image: {}", path.display())));
+        return Ok(Outcome { messages: vec![format!("Saving image: {}", path.display())], data: Some(json!({ "file": path.to_string_lossy() })) });
     }
     save_exact(
         e,

@@ -221,7 +221,19 @@ fn qrsolv(n: usize, r: &mut Mat, ipvt: &[usize], diag: &[f64], qtb: &[f64], x: &
 }
 
 /// `lmpar`.
-fn lmpar(n: usize, r: &mut Mat, ipvt: &[usize], diag: &[f64], qtb: &[f64], delta: f64, par: &mut f64, x: &mut [f64], sdiag: &mut [f64], wa1: &mut [f64], wa2: &mut [f64]) {
+fn lmpar(
+    n: usize,
+    r: &mut Mat,
+    ipvt: &[usize],
+    diag: &[f64],
+    qtb: &[f64],
+    delta: f64,
+    par: &mut f64,
+    x: &mut [f64],
+    sdiag: &mut [f64],
+    wa1: &mut [f64],
+    wa2: &mut [f64],
+) {
     let mut nsing = n;
     for j in 1..=n {
         wa1[j] = qtb[j];
@@ -594,7 +606,8 @@ mod tests {
     fn leastsq_fits_a_line() {
         let xs: Vec<f64> = (0..20).map(f64::from).collect();
         let ys: Vec<f64> = xs.iter().map(|x| 2.5 * x - 1.0).collect();
-        let (p, info) = leastsq(|c, out| out.iter_mut().zip(&xs).zip(&ys).for_each(|((o, x), y)| *o = c[0] + c[1] * x - y), &[0.0, 1.0], 20);
+        let (p, info) =
+            leastsq(|c, out| out.iter_mut().zip(&xs).zip(&ys).for_each(|((o, x), y)| *o = c[0] + c[1] * x - y), &[0.0, 1.0], 20);
         assert!((1..=4).contains(&info), "{info}");
         assert!((p[0] + 1.0).abs() < 1e-8 && (p[1] - 2.5).abs() < 1e-8, "{p:?}");
     }

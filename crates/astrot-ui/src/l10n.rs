@@ -23,6 +23,7 @@
 // under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
+use crate::l10n_engine::ENGINE;
 use crate::l10n_extra::EXTRA;
 use crate::l10n_manual::MANUAL_TABLE;
 use crate::l10n_tables::TABLE;
@@ -184,7 +185,7 @@ fn templates() -> &'static std::collections::HashMap<[u8; 3], Vec<Template>> {
     static T: std::sync::OnceLock<std::collections::HashMap<[u8; 3], Vec<Template>>> = std::sync::OnceLock::new();
     T.get_or_init(|| {
         let mut map: std::collections::HashMap<[u8; 3], Vec<Template>> = std::collections::HashMap::new();
-        for table in [TABLE, EXTRA, MANUAL_TABLE, UI_TABLE] {
+        for table in [TABLE, EXTRA, MANUAL_TABLE, UI_TABLE, ENGINE] {
             for row in table {
                 let key = row.0;
                 let (mut pieces, mut slots, mut rest) = (Vec::new(), Vec::new(), key);
@@ -321,7 +322,7 @@ pub(crate) fn tr(lang: Lang, origin: &str) -> &str {
     }
     let index = INDEX.get_or_init(|| {
         let mut map = std::collections::HashMap::new();
-        for table in [TABLE, EXTRA, MANUAL_TABLE, UI_TABLE] {
+        for table in [TABLE, EXTRA, MANUAL_TABLE, UI_TABLE, ENGINE] {
             for row in table {
                 map.entry(row.0.to_ascii_lowercase()).or_insert(row);
             }
@@ -426,6 +427,27 @@ mod tests {
         let out = t_dyn_in(Lang::It, "Star Analysis: Found 12 stars").into_owned();
         assert!(out.contains("12") && out != "Star Analysis: Found 12 stars", "{out}");
         assert_eq!(t_dyn_in(Lang::It, "no such message 3"), "no such message 3");
+    }
+
+    /// The messages of the engine (command results and errors) reach the console translated,
+    /// directly or through their template, and every row keeps the placeholders of its key.
+    #[test]
+    fn engine_messages_are_translated() {
+        assert_eq!(t_dyn_in(Lang::It, "Stacked image 5"), "Impilata l'immagine 5");
+        assert_eq!(t_dyn_in(Lang::De, "Total: 0 failed, 2 registered."), "Gesamt: 0 fehlgeschlagen, 2 registriert.");
+        assert_eq!(tr(Lang::Fr, "Waiting for second image"), "En attente de la deuxième image");
+        for row in ENGINE {
+            fn slots(s: &str) -> Vec<&str> {
+                let mut v: Vec<&str> =
+                    s.match_indices('%').filter_map(|(i, _)| s.get(i..i + 2)).filter(|p| p.as_bytes()[1].is_ascii_digit()).collect();
+                v.sort_unstable();
+                v
+            }
+            let key = slots(row.0);
+            for t in [row.1, row.2, row.3, row.4] {
+                assert!(!t.is_empty() && slots(t) == key, "{} -> {t}", row.0);
+            }
+        }
     }
 
     #[test]

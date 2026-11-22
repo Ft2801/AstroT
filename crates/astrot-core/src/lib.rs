@@ -53,6 +53,7 @@ pub mod live;
 pub mod logger;
 pub mod path_parse;
 pub mod qsort;
+pub mod textfile;
 pub mod time;
 pub mod wcs;
 pub use error::{Error, Result, catch_panic};
