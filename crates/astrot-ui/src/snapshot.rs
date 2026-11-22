@@ -455,7 +455,8 @@ pub(crate) fn draw_tilt_overlay(
     }
 }
 
-fn composite_overlay(base: &mut Rgba, overlay: &Rgba, left: isize, top: isize) {
+/// Lay a premultiplied overlay over an opaque frame, its top-left corner at (`left`, `top`).
+pub(crate) fn composite_overlay(base: &mut Rgba, overlay: &Rgba, left: isize, top: isize) {
     for sy in 0..overlay.height {
         let dy = top + sy as isize;
         if !(0..base.height as isize).contains(&dy) {

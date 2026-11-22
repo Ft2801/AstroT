@@ -183,6 +183,16 @@ struct CropRotateCmd {
     /// The ratio the rectangle keeps while it is drawn: `-1` free, else width over height.
     #[serde(default = "free_aspect")]
     aspect: String,
+    /// The crop of the viewer as TStar's `getCropState` gives it: the centre of the turned
+    /// rectangle and its size, in the pixels of the frame as it is shown (row 0 at the top).
+    #[serde(default)]
+    cx: Option<f64>,
+    #[serde(default)]
+    cy: Option<f64>,
+    #[serde(default)]
+    crop_w: Option<f64>,
+    #[serde(default)]
+    crop_h: Option<f64>,
 }
 
 fn free_aspect() -> String {
@@ -203,7 +213,19 @@ fn parse_crop_rotate(args: &[String]) -> Result<Value> {
     };
     let rotated = args.iter().any(|a| a == "-rotated") || words::opt(args, "rotated").is_some_and(|v| v == "1" || v == "true");
     let aspect = words::opt(args, "aspect").map_or_else(free_aspect, str::to_string);
-    ser(&CropRotateCmd { left: int("left")?, top: int("top")?, width: int("width")?, height: int("height")?, angle, rotated, aspect })
+    ser(&CropRotateCmd {
+        left: int("left")?,
+        top: int("top")?,
+        width: int("width")?,
+        height: int("height")?,
+        angle,
+        rotated,
+        aspect,
+        cx: None,
+        cy: None,
+        crop_w: None,
+        crop_h: None,
+    })
 }
 
 /// The crop is applied first, and only when the rectangle has an area; the rotation then takes
@@ -212,6 +234,26 @@ fn parse_crop_rotate(args: &[String]) -> Result<Value> {
 fn exec_crop_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let c: CropRotateCmd = de(p)?;
     let img = e.image()?;
+    // `CropRotateDialog::onApply`: `cropRotated(cx, cy, w, h, angle)` in the frame as the viewer
+    // shows it. A FITS frame is held with its first row at the bottom: it is turned top down for
+    // the crop and back after, so the box drawn is the box cut whatever the rows.
+    if let (Some(cx), Some(cy), Some(cw), Some(ch)) = (c.cx, c.cy, c.crop_w, c.crop_h) {
+        if cw <= 1.0 || ch <= 1.0 {
+            return Err(Error::param("crop_rotate", "Please draw a crop rectangle first."));
+        }
+        let top_down = img.meta.display_top_down;
+        let mut src = img.clone();
+        if !top_down {
+            astrot_ops::mirror_x(&mut src);
+        }
+        let mut out = astrot_ops::crop_rotated(&src, cx, cy, cw as usize, ch as usize, c.angle)?;
+        if !top_down {
+            astrot_ops::mirror_x(&mut out);
+        }
+        let (w, h) = (out.width(), out.height());
+        e.image = Some(out);
+        return Ok(Outcome::msg(format!("Crop applied: {w}x{h} (angle {})", c.angle)));
+    }
     if c.rotated && c.width > 0 && c.height > 0 {
         // the rectangle is centred on the middle of the box the dialog gives.
         let (cx, cy) = (c.left as f64 + c.width as f64 / 2.0, c.top as f64 + c.height as f64 / 2.0);
@@ -829,6 +871,51 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A frame with one bright sample at (`x`, `y`) of memory.
+    fn marked(top_down: bool, x: usize, y: usize) -> Image {
+        let (w, h) = (100usize, 80usize);
+        let mut data = vec![0.0f32; w * h];
+        data[y * w + x] = 1.0;
+        let mut img = Image::from_planar(w, h, 1, data).unwrap();
+        img.meta.display_top_down = top_down;
+        img
+    }
+
+    fn crop(img: Image, cx: f64, cy: f64, angle: f64) -> Image {
+        let mut e = Engine::new();
+        e.image = Some(img);
+        let v = serde_json::json!({ "cx": cx, "cy": cy, "crop_w": 20.0, "crop_h": 10.0, "angle": angle, "rotated": true });
+        e.exec_json("crop_rotate", &v).unwrap();
+        e.image.unwrap()
+    }
+
+    /// Where the brightest sample of a cut lands, in the rows as the viewer shows them.
+    fn shown_peak(img: &Image) -> (usize, usize) {
+        let (w, h) = (img.width(), img.height());
+        let i = img.data().iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(i, _)| i).unwrap();
+        let (x, y) = (i % w, i / w);
+        if img.meta.display_top_down { (x, y) } else { (x, h - 1 - y) }
+    }
+
+    #[test]
+    fn the_box_drawn_on_the_view_is_the_box_cut_whatever_the_rows() {
+        // the mark is shown at (55, 30) from the top in both frames
+        for top_down in [true, false] {
+            let (mx, my) = if top_down { (55, 30) } else { (55, 80 - 1 - 30) };
+            // a box centred on the mark (integer centres sample the pixels exactly): the mark lands
+        // in its middle
+            let out = crop(marked(top_down, mx, my), 55.0, 30.0, 0.0);
+            assert_eq!((out.width(), out.height()), (20, 10));
+            assert_eq!(shown_peak(&out), (10, 5), "top_down {top_down}");
+            // a box whose centre is 4 px to the left of the mark, turned by 90 degrees clockwise:
+            // the mark then lies 4 px above the middle of the cut (TStar `cropRotated`)
+            let out = crop(marked(top_down, mx, my), 51.0, 30.0, 90.0);
+            let (px, py) = shown_peak(&out);
+            assert_eq!(px, 10, "top_down {top_down}");
+            assert_eq!(py, 1, "top_down {top_down}");
+        }
+    }
     use astrot_core::{CardValue, Image};
 
     #[test]

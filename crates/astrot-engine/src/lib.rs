@@ -233,6 +233,9 @@ pub struct Engine {
     /// The objects `show` tags over the image: the list the front end draws, in display
     /// coordinates, as the engine keeps the temporary catalogue of the annotations.
     pub annotations: Vec<Annotation>,
+    /// The catalogue objects of the Annotation Tool (`annotate_objects`), drawn by the front end
+    /// in the style of TStar's annotation overlay.
+    pub catalog_objects: Vec<CatalogObject>,
     /// Table documents of the File menu (the engine `create_table`): named columns and
     /// rows of text, kept with the session like the other documents.
     pub tables: Vec<Table>,
@@ -292,6 +295,33 @@ pub struct Table {
     pub name: String,
     pub columns: Vec<String>,
     pub rows: Vec<Vec<String>>,
+}
+
+/// One object of the Annotation Tool (TStar `CatalogObject`): a catalogue entry projected on the
+/// frame, or a constellation segment.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CatalogObject {
+    pub name: String,
+    /// The second name of the list (the common name of a star, a cross identification).
+    pub alias: String,
+    /// Right ascension and declination, in degrees.
+    pub ra: f64,
+    pub dec: f64,
+    /// Major diameter in arcminutes, 0 when the list gives none.
+    pub diameter: f64,
+    /// Minor diameter in arcminutes and position angle in degrees (east of north), 0 when none.
+    pub minor_diameter: f64,
+    pub angle_pa: f64,
+    pub mag: f64,
+    /// `Messier`, `NGC`, `IC`, `LdN`, `Sh2`, `PGC`, `Star`, `ConstellationName` or `Constellation`.
+    pub kind: String,
+    /// A constellation segment from (`ra`, `dec`) to (`ra_end`, `dec_end`).
+    pub is_line: bool,
+    pub ra_end: f64,
+    pub dec_end: f64,
+    /// The projected position (and the other end of a segment), in the pixels of the annotations.
+    pub position: (f64, f64),
+    pub position_end: (f64, f64),
 }
 
 /// One object of an annotation list, as `show` reads it from a catalogue file or from the
@@ -425,6 +455,7 @@ impl Engine {
             visu: None,
             disto: false,
             annotations: Vec::new(),
+            catalog_objects: Vec::new(),
             tables: Vec::new(),
             live_stack_state: None,
             live_reg: None,

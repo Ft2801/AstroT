@@ -1,0 +1,55 @@
+# -----------------------------------------------------------------------------
+# This file is part of AstroT, a Professional Astrophotography Processing Suite.
+# Copyright (C) 2026 Fabio Tempera (Ft2801)
+#
+# AstroT is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version.
+#
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
+# -----------------------------------------------------------------------------
+# Prominent Notice of Modification and Original Copyright
+# -----------------------------------------------------------------------------
+# This crate builds the Little CMS fast floating point extensions, Copyright
+# (c) 1998-2023 Marti Maria Saguer, licensed under GPL-3.0-or-later, in the
+# copy Siril (https://gitlab.com/free-astro/siril) ships.
+# -----------------------------------------------------------------------------
+
+[package]
+name = "astrot-lcmsff"
+description = "The fast floating point plug-in of Little CMS, installed in the global colour context"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lcms2-sys = "4"
+
+[build-dependencies]
+cc = "1"
+
+# The workspace forbids unsafe code; this crate is the one place that calls into C (one call,
+# allowed at the call site), so it denies unsafe code instead of forbidding it and keeps the
+# other lints of the workspace.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unreachable = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "warn"

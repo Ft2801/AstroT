@@ -24,7 +24,7 @@
 // -----------------------------------------------------------------------------
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use astrot_core::{Error, Result};
 use astrot_ops::catalog::{self, Entry};
@@ -90,10 +90,7 @@ fn parse(args: &[String]) -> Result<Value> {
 }
 
 fn data_folder(explicit: Option<&str>) -> Option<PathBuf> {
-    if let Some(dir) = explicit {
-        return Some(PathBuf::from(dir));
-    }
-    astrot_core::datadir::find("messier.csv").and_then(|p| p.parent().map(Path::to_path_buf))
+    super::catalogue_folder(explicit)
 }
 
 /// Gnomonic projection around the centre, in pixels. Returns `None` beyond ninety degrees.

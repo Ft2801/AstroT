@@ -284,9 +284,12 @@ fn t_dyn_in(lang: Lang, text: &str) -> std::borrow::Cow<'_, str> {
             values.push(&rest[..at]);
             rest = &rest[at + piece.len()..];
         }
-        // A message that opens with a value takes a number there ("12 files"), not any words.
+        // A message that opens with a value takes a number there ("12 files") or a label of the
+        // tables (a tool name: "Rotate & Crop Tool Applied to x.fit"), not any words.
         if tpl.pieces[0].is_empty()
-            && !values.first().is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | ',')))
+            && !values.first().is_some_and(|v| {
+                v.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | ',')) || !std::ptr::eq(tr(lang, v), *v)
+            })
         {
             continue;
         }
@@ -424,6 +427,11 @@ mod tests {
     fn a_message_built_at_run_time_finds_its_catalogue_template() {
         assert_eq!(t_dyn_in(Lang::It, "12 of 530 commands"), "12 di 530 comandi", "a message that opens with a number");
         assert_eq!(t_dyn_in(Lang::It, "many of 530 commands"), "many of 530 commands", "only a number opens such a message");
+        assert_eq!(
+            t_dyn_in(Lang::It, "Rotate & Crop Tool Applied to m42.fit"),
+            format!("{} applicato a m42.fit", tr(Lang::It, "Rotate & Crop Tool")),
+            "a tool name opens the message of an applied tool"
+        );
         let out = t_dyn_in(Lang::It, "Star Analysis: Found 12 stars").into_owned();
         assert!(out.contains("12") && out != "Star Analysis: Found 12 stars", "{out}");
         assert_eq!(t_dyn_in(Lang::It, "no such message 3"), "no such message 3");

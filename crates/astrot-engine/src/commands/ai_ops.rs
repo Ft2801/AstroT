@@ -936,7 +936,9 @@ fn parse_platesolve(args: &[String]) -> Result<Value> {
     let radius = opt_num(args, "radius", 4.0)?;
     let pixel_scale = opt_num(args, "pixelscale", 0.0)?;
     let fov = opt_num(args, "fov", 0.0)?;
-    let solver = match words::opt(args, "solver").unwrap_or("astap").to_ascii_lowercase().as_str() {
+    // The solver of the suite is the one of Siril (Gaia online); ASTAP is the alternative when it
+    // is installed.
+    let solver = match words::opt(args, "solver").unwrap_or("native").to_ascii_lowercase().as_str() {
         "astap" => "astap",
         "native" => "native",
         other => return Err(Error::param("solver", format!("{other} is not astap or native, aborting."))),

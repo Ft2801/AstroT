@@ -34,24 +34,6 @@ fn d65() -> CIExyY {
     CIExyY { x: 0.3127, y: 0.3290, Y: 1.0 }
 }
 
-/// The primaries of sRGB.
-fn srgb_primaries() -> CIExyYTRIPLE {
-    CIExyYTRIPLE {
-        Red: CIExyY { x: 0.64, y: 0.33, Y: 1.0 },
-        Green: CIExyY { x: 0.30, y: 0.60, Y: 1.0 },
-        Blue: CIExyY { x: 0.15, y: 0.06, Y: 1.0 },
-    }
-}
-
-/// The primaries of Rec.2020.
-fn rec2020_primaries() -> CIExyYTRIPLE {
-    CIExyYTRIPLE {
-        Red: CIExyY { x: 0.708, y: 0.292, Y: 1.0 },
-        Green: CIExyY { x: 0.170, y: 0.797, Y: 1.0 },
-        Blue: CIExyY { x: 0.131, y: 0.046, Y: 1.0 },
-    }
-}
-
 /// The white point of D50, the one of the ProPhoto RGB profile.
 fn d50() -> CIExyY {
     CIExyY { x: 0.3457, y: 0.3585, Y: 1.0 }
@@ -78,18 +60,6 @@ fn prophoto_primaries() -> CIExyYTRIPLE {
 /// The name a profile carries, for the windows that show it.
 pub fn description(profile: &Profile) -> Option<String> {
     profile.info(lcms2::InfoType::Description, lcms2::Locale::none())
-}
-
-/// The sRGB tone response curve, the piecewise one of IEC 61966-2.1, as a profile TRC (device
-/// to linear light).
-fn srgb_curve() -> ToneCurve {
-    ToneCurve::new_parametric(4, &[2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045]).unwrap_or_else(|_| ToneCurve::new(2.2))
-}
-
-/// The Rec.709 tone response curve, the piecewise one of ITU-R BT.709, which the Rec.2020
-/// profile of the reference carries.
-fn rec709_curve() -> ToneCurve {
-    ToneCurve::new_parametric(4, &[1.0 / 0.45, 1.0 / 1.099, 0.099 / 1.099, 1.0 / 4.5, 0.081]).unwrap_or_else(|_| ToneCurve::new(1.0 / 0.45))
 }
 
 /// The profiles the reference ships (`icc_default_profiles.h`): Elle Stone's well-behaved V4
@@ -189,24 +159,85 @@ pub fn builtin_gray(name: &str) -> Option<Profile> {
     Profile::new_icc(bytes).ok()
 }
 
+/// Install the fast floating point plug-in of Little CMS in the global context, once: the
+/// reference creates its colour contexts with it, so its float transforms are the optimised
+/// ones of the plug-in (tables of the curves, a matrix in float, tetrahedral CLUTs) and not the
+/// ones of the bare library.
+fn fast_float() {
+    astrot_lcmsff::install();
+}
+
 /// Convert pixels between two profiles, in place: three planes for a colour image, one for a
-/// monochrome one. Values outside [0, 1] are clipped, as the reference clips them when it
-/// stores the result.
+/// monochrome one. Values outside [0, 1] are kept, as the reference keeps them.
 pub fn convert(data: &mut [f32], channels: usize, source: &Profile, target: &Profile, rendering: Intent) -> Result<(), String> {
-    if channels == 3 {
-        return convert_rgb(data, source, target, rendering);
+    match channels {
+        3 => convert_rgb(data, source, target, rendering),
+        1 => transform_pixels(data, source, target, PixelFormat::GRAY_FLT, rendering),
+        _ => Err(format!("a {channels} channel image cannot be converted")),
     }
-    if channels == 1 {
-        let transform: Transform<f32, f32> = Transform::new(source, PixelFormat::GRAY_FLT, target, PixelFormat::GRAY_FLT, rendering)
-            .map_err(|e| format!("the colour transform could not be created: {e}"))?;
-        let mut values: Vec<f32> = data.to_vec();
-        transform.transform_in_place(&mut values);
-        crate::parx::each_mut_zip(&mut (data)[..], &(values)[..], |dst, v| {
-            *dst = *v;
-        });
+}
+
+/// Convert 16-bit pixels between two profiles, in place, three planes or one: the reference
+/// transforms an image it holds as 16-bit integers with a 16-bit transform (`TYPE_RGB_16` /
+/// `TYPE_GRAY_16`), not through float.
+pub fn convert_words(data: &mut [u16], channels: usize, source: &Profile, target: &Profile, rendering: Intent) -> Result<(), String> {
+    match channels {
+        3 => {
+            let pixels = data.len() / 3;
+            let mut triples: Vec<[u16; 3]> = crate::parx::collect_range(pixels, |i| [data[i], data[pixels + i], data[2 * pixels + i]]);
+            transform_pixels(&mut triples, source, target, PixelFormat::RGB_16, rendering)?;
+            scatter_planes(data, &triples);
+            Ok(())
+        }
+        1 => transform_pixels(data, source, target, PixelFormat::GRAY_16, rendering),
+        _ => Err(format!("a {channels} channel image cannot be converted")),
+    }
+}
+
+/// Put converted triples back in the three planes of the image.
+fn scatter_planes<T: Copy + Send + Sync>(data: &mut [T], triples: &[[T; 3]]) {
+    let pixels = triples.len();
+    let (r, rest) = data.split_at_mut(pixels);
+    let (g, b) = rest.split_at_mut(pixels);
+    crate::parx::each_mut_enum(&mut r[..], |i, v| *v = triples[i][0]);
+    crate::parx::each_mut_enum(&mut g[..pixels], |i, v| *v = triples[i][1]);
+    crate::parx::each_mut_enum(&mut b[..pixels], |i, v| *v = triples[i][2]);
+}
+
+/// Run a transform between two profiles over packed pixels of one format, in place. A transform
+/// of the library is used by one thread at a time: a large frame is cut into a block per core,
+/// each converted by a transform of its own built from the same two profiles (the result of a
+/// pixel does not depend on the transform that converts it).
+fn transform_pixels<T: Copy + Send + lcms2::Pod>(pixels: &mut [T], source: &Profile, target: &Profile, format: PixelFormat, rendering: Intent) -> Result<(), String> {
+    fast_float();
+    let transform: Transform<T, T> =
+        Transform::new(source, format, target, format, rendering).map_err(|e| format!("the colour transform could not be created: {e}"))?;
+    let (src_bytes, dst_bytes) = (to_bytes(source), to_bytes(target));
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let (Some(src_bytes), Some(dst_bytes)) = (src_bytes, dst_bytes) else {
+        transform.transform_in_place(pixels);
+        return Ok(());
+    };
+    if pixels.len() < (1 << 16) || threads < 2 {
+        transform.transform_in_place(pixels);
         return Ok(());
     }
-    Err(format!("a {channels} channel image cannot be converted"))
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let block_len = pixels.len().div_ceil(threads);
+    crate::parx::chunks_mut(pixels, block_len, |block| {
+        let made = Profile::new_icc(&src_bytes).and_then(|s| {
+            let t = Profile::new_icc(&dst_bytes)?;
+            Transform::<T, T>::new(&s, format, &t, format, rendering)
+        });
+        match made {
+            Ok(tr) => tr.transform_in_place(block),
+            Err(_) => failed.store(true, std::sync::atomic::Ordering::Relaxed),
+        }
+    });
+    if failed.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("the colour transform could not be created".to_string());
+    }
+    Ok(())
 }
 
 /// Open a profile from the bytes of an ICC file.
@@ -236,43 +267,12 @@ pub fn intent(name: &str) -> Option<Intent> {
 }
 
 /// Convert planar RGB pixels from one profile to another, in place. Values outside [0, 1] are
-/// clipped, as the reference clips them when it stores the result.
+/// kept, as the reference keeps them.
 pub fn convert_rgb(data: &mut [f32], source: &Profile, target: &Profile, rendering: Intent) -> Result<(), String> {
-    let transform: Transform<[f32; 3], [f32; 3]> = Transform::new(source, PixelFormat::RGB_FLT, target, PixelFormat::RGB_FLT, rendering)
-        .map_err(|e| format!("the colour transform could not be created: {e}"))?;
-    // The planar planes of the image go through the transform one pixel at a time: the pixels
-    // are gathered in triples first, converted, and put back.
     let pixels = data.len() / 3;
     let mut triples: Vec<[f32; 3]> = crate::parx::collect_range(pixels, |i| [data[i], data[pixels + i], data[2 * pixels + i]]);
-    // A transform of the library is used by one thread at a time: a large frame is cut into a
-    // block per core, each converted by a transform of its own built from the same two profiles
-    // (the result of a pixel does not depend on the transform that converts it).
-    let (src_bytes, dst_bytes) = (to_bytes(source), to_bytes(target));
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    if pixels < (1 << 16) || threads < 2 || src_bytes.is_none() || dst_bytes.is_none() {
-        transform.transform_in_place(&mut triples);
-    } else {
-        let (src_bytes, dst_bytes) = (src_bytes.unwrap_or_default(), dst_bytes.unwrap_or_default());
-        let failed = std::sync::atomic::AtomicBool::new(false);
-        crate::parx::chunks_mut(&mut triples[..], pixels.div_ceil(threads), |block| {
-            let made = Profile::new_icc(&src_bytes).and_then(|s| {
-                let t = Profile::new_icc(&dst_bytes)?;
-                Transform::<[f32; 3], [f32; 3]>::new(&s, PixelFormat::RGB_FLT, &t, PixelFormat::RGB_FLT, rendering)
-            });
-            match made {
-                Ok(tr) => tr.transform_in_place(block),
-                Err(_) => failed.store(true, std::sync::atomic::Ordering::Relaxed),
-            }
-        });
-        if failed.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err("the colour transform could not be created".to_string());
-        }
-    }
-    let (r, rest) = data.split_at_mut(pixels);
-    let (g, b) = rest.split_at_mut(pixels);
-    crate::parx::each_mut_enum(&mut r[..], |i, v| *v = triples[i][0]);
-    crate::parx::each_mut_enum(&mut g[..pixels], |i, v| *v = triples[i][1]);
-    crate::parx::each_mut_enum(&mut b[..pixels], |i, v| *v = triples[i][2]);
+    transform_pixels(&mut triples, source, target, PixelFormat::RGB_FLT, rendering)?;
+    scatter_planes(data, &triples);
     Ok(())
 }
 
@@ -289,6 +289,7 @@ pub fn proof(
     proof_intent: Intent,
     bpc: bool,
 ) -> Result<(), String> {
+    fast_float();
     let flags = if bpc { Flags::SOFT_PROOFING | Flags::BLACKPOINT_COMPENSATION } else { Flags::SOFT_PROOFING };
     if channels == 3 {
         let transform: Transform<[f32; 3], [f32; 3]> =

@@ -149,13 +149,14 @@ impl Cone {
     fn url(&self) -> String {
         let columns: Vec<String> = crate::parx::map_collect(self.catalogue.columns, |(c, a)| format!("{c}+as+{a}"));
         format!(
-            "{VIZIER_TAP_QUERY}{}+FROM+{}+WHERE+CONTAINS(POINT('ICRS',{},{}),CIRCLE('ICRS',{:.4},{:.4},{:.2}))=1+AND+({}<={:.1})",
+            "{VIZIER_TAP_QUERY}{}+FROM+{}+WHERE+CONTAINS(POINT('ICRS',{},{}),CIRCLE('ICRS',{:08.4},{},{:3.2}))=1+AND+({}<={:3.1})",
             columns.join(","),
             self.catalogue.code,
             self.catalogue.columns[0].0,
             self.catalogue.columns[1].0,
             self.ra,
-            self.dec,
+            // `%+08.4f`, its sign escaped: a bare `+` in a query string reads as a space
+            format!("{:+08.4}", self.dec).replace('+', "%2B"),
             self.radius / 60.0,
             self.catalogue.mag_column,
             self.limit
@@ -205,10 +206,10 @@ fn cone_stars(online: bool, cone: &Cone, log: &mut Vec<String>) -> Option<Vec<Ca
         let url = cone.url();
         // A server that failed a few minutes ago is left aside: the mirrors answer at once
         // instead of every frame of a sequence waiting for it again.
-        let answer = if astrot_net::primary_resting() {
+        let answer = if astrot_net::primary_unreachable() {
             Err("the server did not answer a few minutes ago".to_string())
         } else {
-            let answer = astrot_net::fetch(&url, std::time::Duration::from_secs(20));
+            let answer = astrot_net::fetch(&url, std::time::Duration::from_secs(120));
             astrot_net::primary_answered(answer.is_ok());
             answer
         };
@@ -236,7 +237,7 @@ fn cone_stars(online: bool, cone: &Cone, log: &mut Vec<String>) -> Option<Vec<Ca
                     dec: cone.dec,
                     radius_arcmin: cone.radius,
                 };
-                if let Ok((body, mirror)) = astrot_net::fetch_from_mirrors(&mirror_cone, std::time::Duration::from_secs(20)) {
+                if let Ok((body, mirror)) = astrot_net::fetch_from_mirrors(&mirror_cone, std::time::Duration::from_secs(120)) {
                     log.push(format!("Catalogue {} downloaded from {mirror}", cone.catalogue.name));
                     if let (Some(d), Some(p)) = (&dir, &path) {
                         let _ = std::fs::create_dir_all(d);
@@ -568,6 +569,48 @@ fn centre_from_header(meta: &astrot_core::Metadata) -> Option<(f64, f64)> {
         return Some((ra, dec));
     }
     None
+}
+
+/// The solution of one image by Siril's plate solver, the path `platesolve` takes: the limit
+/// magnitude of the field (`compute_mag_limit_from_position_and_fov`), the catalogue that limit
+/// and field call for, the cone downloaded once and kept in the cache (with the mirrors when the
+/// server does not answer), the brightest stars of the frame matched on its gnomonic projection.
+/// Returns the header cards of the solution with its centre, or `None` when the frame did not solve.
+pub(super) fn solve_single(
+    e: &Engine,
+    img: &Image,
+    centre: (f64, f64),
+    scale: f64,
+    limitmag: Option<f64>,
+    order: usize,
+    log: &mut Vec<String>,
+) -> Result<Option<(Vec<(String, CardValue, String)>, f64, f64)>> {
+    let (rx, ry) = (img.width(), img.height());
+    // process_plate_solver_input: the diagonal of the frame, in arc minutes
+    let radius = scale * ((rx as u64 * rx as u64 + ry as u64 * ry as u64) as f64).sqrt();
+    let fov = (radius / 60.0).min(300.0);
+    let limit = limitmag.unwrap_or_else(|| limit_magnitude(centre.0, centre.1, fov / 60.0, BRIGHTEST_STARS));
+    let cone = Cone { catalogue: catalogue_for(limit, fov), ra: centre.0, dec: centre.1, radius: fov * 0.5, limit };
+    log.push(format!("Using the {} catalogue, limit magnitude {limit:.2}, field {fov:.2}'", cone.catalogue.name));
+    let layer = usize::from(img.channels() > 1);
+    let found = super::stars::detect_frame_sigma(e, img, layer, BRIGHTEST_STARS, None, None)?;
+    log.extend(found.messages.iter().cloned());
+    let mut stars = found.stars;
+    if stars.len() < AT_MATCH_STARTN_LINEAR {
+        log.push(format!("Not enough stars found in the image ({})", stars.len()));
+        return Ok(None);
+    }
+    let Some(cat) = cone_stars(e.online, &cone, log) else {
+        return Err(Error::param("platesolve", format!("the catalogue {} could not be downloaded", cone.catalogue.name)));
+    };
+    log.push(format!("{} catalogue stars around the centre", cat.len()));
+    // plate_solver: the stars around the centre of the frame, y upwards
+    let (x0, y0) = (rx as f64 * 0.5, ry as f64 * 0.5);
+    for s in &mut stars {
+        s.xpos -= x0;
+        s.ypos = y0 - s.ypos;
+    }
+    Ok(match_catalog(&stars, &cat, (cone.ra, cone.dec), scale, order).map(|(trans, ra, dec)| (solution_cards(&trans, ra, dec, rx, ry), ra, dec)))
 }
 
 /// What `seqplatesolve` was asked.

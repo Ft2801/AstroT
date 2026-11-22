@@ -23,7 +23,7 @@
 // by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use astrot_core::{Error, Result};
 use astrot_ops::catalog::{self, Entry};
@@ -35,10 +35,7 @@ use crate::registry::{CommandSpec, Origin};
 use crate::{Annotation, Engine, Outcome, words};
 
 fn data_folder(explicit: Option<&str>) -> Option<PathBuf> {
-    if let Some(dir) = explicit {
-        return Some(PathBuf::from(dir));
-    }
-    astrot_core::datadir::find("messier.csv").and_then(|p| p.parent().map(Path::to_path_buf))
+    super::catalogue_folder(explicit)
 }
 
 fn names_of(selection: &str) -> Vec<&'static str> {
@@ -81,8 +78,12 @@ fn parse_image(args: &[String]) -> Result<Value> {
             _ => return Err(Error::param("whats_in_my_image", format!("Unknown parameter {a}, aborting."))),
         }
     }
-    if p.catalog != "all" && catalog::file_of(&p.catalog).is_none() {
-        return Err(Error::param("whats_in_my_image", format!("-catalog={}, it is one of all, {}", p.catalog, catalog::NAMES.join(", "))));
+    // One catalogue or a comma separated list of them (the annotation tool sends its ticked boxes).
+    if p.catalog != "all" && p.catalog.split(',').map(str::trim).any(|n| n.is_empty() || !catalog::NAMES.contains(&n)) {
+        return Err(Error::param(
+            "whats_in_my_image",
+            format!("-catalog={}, it is all or a comma separated list of {}", p.catalog, catalog::NAMES.join(", ")),
+        ));
     }
     if p.radius.map(|r| r <= 0.0).unwrap_or(false) {
         return Err(Error::param("whats_in_my_image", "-radius is a positive number of arcminutes"));
@@ -357,6 +358,27 @@ mod tests {
         assert!(e.annotations.iter().any(|a| a.name == "M42"), "{:?}", e.annotations.iter().map(|a| &a.name).collect::<Vec<_>>());
         assert!(e.annotations.iter().all(|a| a.position.is_some() || a.diameter_arcmin.is_some()));
         assert!(out.messages.last().unwrap().contains("objects in the"), "{:?}", out.messages.last());
+    }
+
+    #[test]
+    fn the_ticked_catalogues_of_the_annotation_tool_are_searched_together() {
+        // The Annotate Image button sends every ticked box: a comma separated list.
+        let mut e = solved_engine();
+        let line = format!("whats_in_my_image -catalog=messier,ngc,ic,ldn,sh2,pgc,stars -max=50 -dir={}", data());
+        let out = e.exec_line(&line).expect("the list of catalogues");
+        assert!(e.annotations.iter().any(|a| a.name == "M42"), "{:?}", out.messages);
+        assert!(e.exec_line("whats_in_my_image -catalog=messier,bogus").is_err());
+        assert!(e.exec_line("whats_in_my_image -catalog=messier,").is_err());
+    }
+
+    #[test]
+    fn the_catalogue_folder_holds_the_catalogues() {
+        // `datadir::find` returns the folder itself: taking its parent sent every catalogue tool
+        // one level too high, where no catalogue was found.
+        if let Some(dir) = crate::commands::catalogue_folder(None) {
+            assert!(dir.join("messier.csv").exists(), "{}", dir.display());
+        }
+        assert_eq!(crate::commands::catalogue_folder(Some("x/y")), Some(std::path::PathBuf::from("x/y")));
     }
 
     #[test]

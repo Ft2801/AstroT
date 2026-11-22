@@ -39,6 +39,7 @@ pub mod assets;
 mod behaviour_tests;
 pub mod bgcanvas;
 mod bundles;
+mod catalog_overlay;
 pub mod control;
 pub mod darkmask;
 pub mod defectcanvas;

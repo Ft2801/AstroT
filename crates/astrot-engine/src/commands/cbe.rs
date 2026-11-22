@@ -81,8 +81,17 @@ fn parse_cbe(args: &[String]) -> Result<Value> {
             _ => return Err(Error::param("arguments", format!("Unknown parameter {a}, aborting."))),
         }
     }
-    let reference = reference
-        .ok_or_else(|| Error::param("reference", "usage: cbe -reference=<aligned survey image> [-gradient] [-protect_stars=on|off]"))?;
+    // A survey downloads its own reference: the file is needed only without one.
+    let reference = match reference {
+        Some(r) => r,
+        None if !survey.trim().is_empty() => String::new(),
+        None => {
+            return Err(Error::param(
+                "reference",
+                "usage: cbe -reference=<aligned survey image>|-survey=<hips> [-gradient] [-protect_stars=on|off]",
+            ));
+        }
+    };
     ser(&serde_json::json!({
         "reference": reference,
         "survey": survey,
@@ -197,6 +206,13 @@ mod tests {
         let mut e = Engine::new();
         let err = exec_cbe(&mut e, &serde_json::json!({"reference": "", "gradient": false, "protect_stars": false}));
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn a_survey_needs_no_reference_file() {
+        // `new CBE()` of the console and `cbe -survey=` download their own reference.
+        let v = parse_cbe(&args(&["-survey=CDS/P/DSS2/red", "-scale=256"])).unwrap_or_default();
+        assert_eq!((v["survey"].as_str(), v["reference"].as_str(), v["smoothing"].as_i64()), (Some("CDS/P/DSS2/red"), Some(""), Some(256)));
     }
 
     #[test]

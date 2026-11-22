@@ -145,12 +145,25 @@ pub(super) fn exec_icc_convert_to(e: &mut Engine, v: &Value) -> Result<Outcome> 
     let source = astrot_color::icc::from_bytes(&source_bytes)
         .ok_or_else(|| Error::param("icc_convert_to", "The profile of the image could not be read, aborting."))?;
     let target = target_profile(e, &p.profile)?;
-    let intent = astrot_color::icc::intent_or_default(p.intent.as_deref());
+    // The reference checks the intent of the line but transforms with the intent of its export
+    // preference (relative colorimetric), whatever the line says.
+    let _ = p.intent.as_deref().map(astrot_color::icc::intent);
+    let intent = astrot_color::icc::intent_or_default(None);
     {
         let img = e.image_mut()?;
         let channels = img.channels();
-        astrot_color::icc::convert(img.data_mut(), channels, &source, &target, intent)
-            .map_err(|err| Error::param("icc_convert_to", err))?;
+        if super::plan_ushort(img) {
+            // An image held as 16-bit integers goes through a 16-bit transform.
+            let mut words: Vec<u16> = img.data().iter().map(|&v| astrot_stats::robust::word_of(v)).collect();
+            astrot_color::icc::convert_words(&mut words, channels, &source, &target, intent)
+                .map_err(|err| Error::param("icc_convert_to", err))?;
+            for (dst, w) in img.data_mut().iter_mut().zip(&words) {
+                *dst = f32::from(*w) / 65535.0;
+            }
+        } else {
+            astrot_color::icc::convert(img.data_mut(), channels, &source, &target, intent)
+                .map_err(|err| Error::param("icc_convert_to", err))?;
+        }
     }
     let bytes = astrot_color::icc::to_bytes(&target)
         .ok_or_else(|| Error::param("icc_convert_to", "The target profile could not be written, aborting."))?;

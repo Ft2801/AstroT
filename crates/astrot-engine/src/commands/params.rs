@@ -746,14 +746,10 @@ pub(crate) const TABLES: &[ParamTable] = &[
         defaults: "-from=",
         params: &[text("from", "Import From", "", false, "Image whose header cards replace the ones of the current image")],
     },
-    // TStar CBEDialog controls: the survey combo
-    // the two switches of the extraction and the
-    // fine alignment of ReferenceAlignDialog
-    // which the dialog runs on the downloaded reference
-    // before the extraction. The smoothing scale of the dialog has no effect in the reference
-    // extractor
-    // so it is not offered instead of accepting a value that changes nothing. A
-    // reference already on disk stays available for a frame that was aligned by hand.
+    // TStar CBEDialog controls: the survey combo, the smoothing scale and the two switches of the
+    // extraction. The survey is reprojected onto the WCS of the frame, which aligns it exactly, so
+    // the manual check of TStar ReferenceAlignDialog is not offered: Apply analyses and corrects
+    // directly. A reference already on disk stays available for a frame aligned by hand.
     ParamTable {
         command: "cbe",
         defaults: "-reference=",
@@ -775,9 +771,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
             },
             b("protect_stars", "Protect Stars", false, "Grow the protected zone around bright stars"),
             b("gradient", "Output Gradient Map", false, "Replace the image with the gradient map, not the corrected image"),
-            b("flip_h", "Flip Horizontally", false, "Mirror the reference before the extraction, as the alignment dialog does"),
-            b("flip_v", "Flip Vertically", false, "Mirror the reference the other way before the extraction"),
-            f("rotate", "Rotation", -180.0, 180.0, 0.0, 1.0, 1, "Rotate the reference about its centre before the extraction, in degrees"),
         ],
     },
     // TStar HiPSClient: the combo of the CBE dialog becomes a command of its own
@@ -2048,7 +2041,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
             Param {
                 key: "solver",
                 label: "Solver Engine:",
-                kind: ParamKind::Choice { options: &[("astap", "ASTAP"), ("native", "Native Solver")], default: "astap" },
+                kind: ParamKind::Choice { options: &[("native", "Native Solver"), ("astap", "ASTAP")], default: "native" },
                 tooltip: "ASTAP solves with its own star database; the native solver matches the stars with Gaia (needs the centre and the scale, and the network)",
             },
             f(
@@ -3260,6 +3253,15 @@ pub(crate) const TABLES: &[ParamTable] = &[
             f("limitmag", "Magnitude limit", 0.0, 30.0, 18.0, 0.1, 1, "Faintest star of the query"),
             i("max", "Maximum rows", 1, 100000, 3000, ""),
             text("out", "CSV output", "", false, "Written when not empty"),
+        ],
+    },
+    // The objects of the Annotation Tool (`AnnotationToolDialog`): the ticked catalogues.
+    ParamTable {
+        command: "annotate_objects",
+        defaults: "-catalog=messier,ngc,ic,ldn,sh2,pgc,stars",
+        params: &[
+            text("catalog", "Catalogues", "messier,ngc,ic,ldn,sh2,pgc,stars", false, "Comma separated: messier, ngc, ic, ldn, sh2, pgc, stars, constellations; all or none"),
+            text("dir", "Data folder", "", false, "Left empty for the bundled folder"),
         ],
     },
     // "What's in my image": the catalogue objects inside the solved field.
@@ -6409,11 +6411,16 @@ pub(crate) const TABLES: &[ParamTable] = &[
         command: "bake_display_stretch",
         defaults: "",
         params: &[
-            i("levels", "Levels:", 0, 33554430, 16777215, "Bake the display stretch into the pixels"),
-            b("linked", "Linked:", false, "Bake the display stretch into the pixels"),
+            Param {
+                key: "levels",
+                label: "Levels:",
+                kind: ParamKind::IntChoice { options: &[(4095, "12-bit"), (16_777_215, "24-bit")], default: 16_777_215 },
+                tooltip: "The tables of the display stretch: the 12-bit LUT or the 24-bit direct computation (TStar's default)",
+            },
+            b("linked", "Linked:", false, "One stretch for the three channels instead of one per channel"),
             b("no_black_clip", "No black clip:", false, "Leave the black point where the data has it"),
-            f("sigma", "Sigma:", 0.0, 1000.0, 3.0, 0.01, 3, "Bake the display stretch into the pixels"),
-            f("target", "Target:", 0.0, 1.0, 0.25, 0.01, 3, "Bake the display stretch into the pixels"),
+            f("sigma", "Sigma:", 0.1, 99.9, 3.0, 0.1, 2, "Shadows clipping of the stretch, in sigmas of the background below its median"),
+            f("target", "Target:", 0.01, 0.99, 0.25, 0.01, 3, "Median the background is brought to"),
         ],
     },
     ParamTable {

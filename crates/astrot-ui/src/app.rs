@@ -105,6 +105,21 @@ pub(crate) struct AnnotShape {
     pub(crate) text: String,
 }
 
+/// The clipping line of one stretch window: the key of the shown value, the value, and the
+/// computation in flight.
+#[derive(Default)]
+pub(crate) struct ClipStats {
+    pub(crate) key: String,
+    pub(crate) value: Option<(f64, f64)>,
+    pub(crate) pending: Option<(String, std::sync::mpsc::Receiver<Option<(f64, f64)>>)>,
+}
+
+impl std::fmt::Debug for ClipStats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClipStats").field("key", &self.key).field("value", &self.value).finish_non_exhaustive()
+    }
+}
+
 /// The shapes the user drew on one image, with the ones Undo took away.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct AnnotLayer {
@@ -341,6 +356,10 @@ pub struct AstroTApp {
     pub(crate) roi_drag: Option<(u64, Pos2)>,
     /// The region drawn for a tool in selection mode: its image window and its start in pixels.
     pub(crate) sel_drag: Option<(u64, Pos2)>,
+    /// The drag of the crop box of the Rotate & Crop tool (TStar `ImageViewer` crop mode): its
+    /// image window, the handle (0 drawing a new box, 1..8 the corners and the edges, 9 the move)
+    /// and the last pointer position in the pixels of the frame as shown.
+    pub(crate) crop_drag: Option<(u64, u8, (f64, f64), (f64, f64))>,
     /// The exclusion polygon being drawn on an image window (image pixels).
     pub(crate) lasso: Option<(u64, Vec<Pos2>)>,
     /// The "Rename View" dialog: the window and the name being typed.
@@ -423,6 +442,15 @@ pub struct AstroTApp {
     pub(crate) spike_base: HashMap<u64, (u64, std::sync::Arc<astrot_core::Image>)>,
     /// Pending debounced full-resolution preview key and the time it was first seen.
     pub(crate) preview_debounce: HashMap<u64, (String, f64)>,
+    /// The clipping line of the stretch windows (TStar `computeClippingStats` on the whole frame),
+    /// computed on a worker thread per window: the key of the shown value, the value, and the key
+    /// and channel of the computation in flight.
+    pub(crate) clip_stats: HashMap<u64, ClipStats>,
+    /// The primary button is held (a slider being dragged): the stretch previews wait for the
+    /// release, as TStar's `sliderReleased` does.
+    pub(crate) slider_drag: bool,
+    /// A shared copy of the full frame of a document at one revision, for the workers.
+    pub(crate) full_frame: Option<(u64, u64, std::sync::Arc<astrot_core::Image>)>,
     /// The TStar splash screen (`TStar src/widgets/SplashScreen` + `src/main.cpp` staged progress).
     /// Shown on startup, fades in (800 ms OutQuad), cycles through the staged messages, fades
     /// out (400 ms) and then fades the main window in (800 ms). While active it covers the
@@ -545,6 +573,7 @@ impl AstroTApp {
             strip_drag: None,
             roi_drag: None,
             sel_drag: None,
+            crop_drag: None,
             lasso: None,
             rename: None,
             opened_at: HashMap::new(),
@@ -585,6 +614,9 @@ impl AstroTApp {
             spike_stars: HashMap::new(),
             spike_base: HashMap::new(),
             preview_debounce: HashMap::new(),
+            clip_stats: HashMap::new(),
+            slider_drag: false,
+            full_frame: None,
             splash: None,
             splash_enabled: true,
             update_state: crate::updates_ui::UpdateState::default(),
@@ -785,6 +817,7 @@ impl AstroTApp {
             self.icons = Some(Icons::load(&ctx));
         }
         self.time = ctx.input(|i| i.time);
+        self.slider_drag = ctx.input(|i| i.pointer.primary_down());
         self.frame += 1;
         // TStar `MainWindow::dropEvent`: the image files dropped on the window open in the
         // background, the other files are ignored (`dragEnterEvent` refuses them).
@@ -3457,7 +3490,7 @@ impl AstroTApp {
         }
         if self.wcs_grid_visible {
             if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&image.image.meta) {
-                crate::snapshot::draw_wcs_grid_overlay(&mut snapshot, &wcs, image.image.width(), image.image.height(), (x0, y0, x1, y1), 1);
+                crate::snapshot::draw_wcs_grid_overlay(&mut snapshot, &wcs, image.image.width(), image.image.height(), (x0, y0, x1, y1), 0);
             }
         }
         if self.annotation_doc == Some(doc) {
@@ -3509,6 +3542,108 @@ impl AstroTApp {
             }
         }
         Ok(snapshot)
+    }
+
+    /// The values of the open Annotation Tool, `None` when it is closed.
+    pub(crate) fn annotator_values(&self) -> Option<serde_json::Value> {
+        self.state.windows.iter().find_map(|w| match &w.kind {
+            WindowKind::Tool { command, values, .. } if command == "annotate" => Some(values.clone()),
+            _ => None,
+        })
+    }
+
+    /// TStar `MainWindow` save with "Burn Annotations": `getDisplayImage` of the viewer at full
+    /// resolution, `AnnotationOverlay::renderToPainter` over it (grid, catalogue objects, compass,
+    /// drawn shapes, every size scaled by the inverse of the zoom that fits the frame in the viewer),
+    /// written as an 8-bit image.
+    fn save_burnt(&mut self, doc: u64, path: &str) -> Result<(), String> {
+        let values = self.annotator_values().unwrap_or_default();
+        let flag = |k: &str| values.get(k).and_then(serde_json::Value::as_bool).unwrap_or(true);
+        let d = self.session.doc(doc).ok_or_else(|| "No Image: please select an image first".to_string())?;
+        let image = d.image.clone();
+        let preview_lut = d.preview_lut;
+        let (w, h) = (image.width(), image.height());
+        let flip = !image.meta.display_top_down;
+        let options = DisplayOptions { max_width: w, max_height: h, hd: self.settings.stf_24bit, ..self.state.display };
+        let mut rendered = astrot_stretch::display::render(&image, &options);
+        if rendered.width != w || rendered.height != h {
+            return Err("The displayed image is empty".into());
+        }
+        if let Some(lut) = preview_lut {
+            apply_preview_lut(&mut rendered.rgba, &lut);
+        }
+        let mut rgba = crate::snapshot::Rgba { width: w, height: h, data: rendered.rgba };
+        // the rows of a FITS frame as the viewer shows them, top first
+        if flip {
+            let row = w * 4;
+            let mut flipped = Vec::with_capacity(rgba.data.len());
+            for y in (0..h).rev() {
+                flipped.extend_from_slice(&rgba.data[y * row..(y + 1) * row]);
+            }
+            rgba.data = flipped;
+        }
+        let wcs = astrot_core::wcs::Wcs::from_meta(&image.meta);
+        // the grid alone; the compass is the movable one of the tool, painted with the objects
+        if let Some(wcs) = wcs.as_ref()
+            && flag("wcs_grid")
+        {
+            crate::snapshot::draw_wcs_grid_overlay(&mut rgba, wcs, w, h, (0.0, 0.0, w as f32, h as f32), 0);
+        }
+        let compass_pos = values.get("compass_pos").and_then(serde_json::Value::as_str).unwrap_or("Center").to_string();
+        let compass = wcs.as_ref().filter(|_| flag("show_compass")).map(|wcs| (wcs, compass_pos.as_str()));
+        // `fittedZoom`: the zoom that fits the frame in the viewer of the image, 0.98 of it
+        let (vw, vh) = self
+            .state
+            .windows
+            .iter()
+            .find(|win| matches!(&win.kind, WindowKind::Image { doc: d, .. } if *d == doc))
+            .map_or((1000.0, 800.0), |win| (f64::from(win.rect[2]), f64::from(win.rect[3] - 30.0)));
+        let fitted = ((vw / w as f64).min(vh / h as f64) * 0.98).max(0.1);
+        let drawn: Vec<(crate::catalog_overlay::Drawn, Color32)> = self
+            .annot
+            .get(&doc)
+            .map(|layer| {
+                let top = |q: [f32; 2]| (f64::from(q[0]), if flip { h as f64 - f64::from(q[1]) } else { f64::from(q[1]) });
+                layer
+                    .shapes
+                    .iter()
+                    .filter_map(|s| {
+                        let color = Color32::from_rgb(s.color[0], s.color[1], s.color[2]);
+                        let (a, b) = (top(s.a), top(s.b));
+                        let shape = match s.kind {
+                            1 => crate::catalog_overlay::Drawn::Circle { center: a, radius: (b.0 - a.0).hypot(b.1 - a.1) },
+                            2 => crate::catalog_overlay::Drawn::Rect { a, b },
+                            3 => crate::catalog_overlay::Drawn::Arrow { from: a, to: b },
+                            4 if !s.text.is_empty() => crate::catalog_overlay::Drawn::Text { at: a, text: s.text.clone() },
+                            _ => return None,
+                        };
+                        Some((shape, color))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let objects = if self.annotation_doc == Some(doc) { self.session.engine.catalog_objects.clone() } else { Vec::new() };
+        let look = wcs.as_ref().map_or(crate::catalog_overlay::Look { scale: 1.0, pa: 0.0, flipped: false }, |wcs| {
+            crate::catalog_overlay::Look::of(wcs, flip)
+        });
+        if !objects.is_empty() || !drawn.is_empty() || compass.is_some() {
+            crate::catalog_overlay::burn(&mut rgba, &objects, &drawn, look, flip, 1.0 / fitted, compass);
+        }
+        // an 8-bit RGB frame, top row first, written in the format of the extension
+        let n = w * h;
+        let mut planar = vec![0.0f32; n * 3];
+        for i in 0..n {
+            for c in 0..3 {
+                planar[c * n + i] = f32::from(rgba.data[i * 4 + c]) / 255.0;
+            }
+        }
+        let mut out = astrot_core::Image::from_planar(w, h, 3, planar).map_err(|e| e.to_string())?;
+        out.meta.display_top_down = true;
+        let full = self.session.engine.resolve(path);
+        let opts = astrot_io::SaveOptions { sample: astrot_core::SampleFormat::U8, ..Default::default() };
+        astrot_core::catch_panic("save", || astrot_io::save(&full, &out, &opts)).map_err(|e| e.to_string())?;
+        self.session.log(LogLevel::Success, format!("Saved with Annotations: {}", full.display()));
+        Ok(())
     }
 
     fn render_display_snapshot(&mut self, doc: u64) -> Result<crate::snapshot::Rgba, String> {
@@ -3633,12 +3768,18 @@ impl AstroTApp {
             Pending::ExecLine(line) => self.exec_console_line(&line),
             Pending::OpenPath(path) => self.open_path(&path).map(|_| ()),
             Pending::SavePath(doc, path, sample, burn) => {
-                // The shapes of the Annotation Tool go into the file with the catalogue labels.
-                let drawn = match (burn, self.annot.get(&doc), self.session.doc(doc)) {
-                    (true, Some(layer), Some(d)) => annot_items(layer, d.image.width(), d.image.height()),
-                    _ => Vec::new(),
-                };
-                self.session.save_with_items(doc, std::path::Path::new(&path), sample, burn, &drawn).map_err(|e| e.to_string())
+                // TStar's "Burn Annotations": the frame as the viewer shows it, with the overlay of
+                // the Annotation Tool painted over it, written at 8 bits.
+                if burn && self.annotator_values().is_some() {
+                    self.save_burnt(doc, &path)
+                } else {
+                    // The shapes of the Annotation Tool go into the file with the catalogue labels.
+                    let drawn = match (burn, self.annot.get(&doc), self.session.doc(doc)) {
+                        (true, Some(layer), Some(d)) => annot_items(layer, d.image.width(), d.image.height()),
+                        _ => Vec::new(),
+                    };
+                    self.session.save_with_items(doc, std::path::Path::new(&path), sample, burn, &drawn).map_err(|e| e.to_string())
+                }
             }
             Pending::SetHome(dir) => {
                 let r = self.session.engine.exec_line(&format!("cd \"{dir}\"")).map(|_| ()).map_err(|e| e.to_string());
@@ -5594,6 +5735,51 @@ mod tests {
         let diff: f32 = a.plane(0).unwrap().iter().zip(b.plane(0).unwrap()).map(|(x, y)| (x - y).abs()).sum();
         assert!(diff > 5.0, "the rectangle is drawn: {diff}");
         assert_eq!(b.plane(0).unwrap()[10 * 100 + 10], 0.1);
+    }
+
+    #[test]
+    fn with_the_annotator_open_the_viewer_frame_is_saved_with_the_overlay() {
+        // TStar: Burn Annotations writes the displayed frame with the overlay painted over it.
+        let mut app = AstroTApp::new();
+        let (w, h) = (400usize, 300usize);
+        let mut img = astrot_core::Image::from_planar(w, h, 3, vec![0.05; w * h * 3]).unwrap();
+        for (k, v) in [("CRVAL1", 83.82), ("CRVAL2", -5.39), ("CRPIX1", 200.5), ("CRPIX2", 150.5), ("CD1_1", -0.001), ("CD1_2", 0.0), ("CD2_1", 0.0), ("CD2_2", 0.001)] {
+            img.meta.set(k, astrot_core::CardValue::Real(v), "");
+        }
+        let doc = app.session.add_image("annot.fit", img, None);
+        app.show_doc(doc);
+        app.open_tool("annotate").expect("the annotation tool");
+        app.session.engine.catalog_objects = vec![astrot_engine::CatalogObject {
+            name: "M42".into(),
+            ra: 83.82,
+            dec: -5.39,
+            diameter: 4.0,
+            kind: "Messier".into(),
+            position: (200.5, 150.5),
+            ..Default::default()
+        }];
+        app.annotation_doc = Some(doc);
+        app.annot.entry(doc).or_default().shapes.push(AnnotShape { kind: 3, a: [20.0, 20.0], b: [120.0, 60.0], color: [255, 0, 0], text: String::new() });
+        let dir = std::env::temp_dir().join(format!("astrot_burn_view_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (burnt, plain) = (dir.join("burnt.png"), dir.join("plain.png"));
+        app.pending.push(Pending::SavePath(doc, burnt.display().to_string(), None, true));
+        app.pending.push(Pending::SavePath(doc, plain.display().to_string(), None, false));
+        app.run_pending();
+        let (a, b) = (astrot_io::load(&burnt).unwrap(), astrot_io::load(&plain).unwrap());
+        assert_eq!((a.width(), a.height()), (w, h));
+        // the gold circle of M42 (radius 4' * 30 / 3.6" = 33 px) crosses the row of the centre
+        // a one pixel antialiased outline: look for its gold on the rows around the centre
+        let gold = (147..154).any(|y| {
+            (0..w).any(|x| {
+                let i = y * w + x;
+                a.plane(0).unwrap()[i] > 0.6 && a.plane(1).unwrap()[i] > 0.45 && a.plane(2).unwrap()[i] < 0.35
+            })
+        });
+        assert!(gold, "the Messier circle is burnt in gold");
+        let diff: f32 = a.plane(0).unwrap().iter().zip(b.plane(0).unwrap()).map(|(x, y)| (x - y).abs()).sum();
+        assert!(diff > 5.0, "{diff}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

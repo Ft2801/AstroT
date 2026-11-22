@@ -948,7 +948,7 @@ mod tests {
         let out = e.exec_line("profile -from=0,0 -to=31,0 -savedat").expect("run");
         assert_eq!(out.data.as_ref().and_then(|d| d["file"].as_str()), Some("profile_light.fit.dat"));
         let text = std::fs::read_to_string(dir.join("profile_light.fit.dat")).expect("file");
-        assert!(text.starts_with("#x Mono\n0 0"), "{text}");
+        assert!(text.starts_with(&format!("#x Mono{}0 0", astrot_core::textfile::EOL)), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

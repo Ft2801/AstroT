@@ -42,18 +42,20 @@ pub mod models;
 pub mod update;
 
 /// The host of the star catalogues the solvers download, and how long the check at startup waits.
-pub const CATALOGUE_HOST: &str = "tapvizier.cds.unistra.fr";
+pub const CATALOGUE_HOST: &str = "tapvizier.u-strasbg.fr";
 pub const CATALOGUE_PING_TIMEOUT: Duration = Duration::from_secs(4);
 
-/// The mirrors of VizieR, tried in turn when the server of the reference does not answer.
+/// The mirrors of VizieR, tried in turn when the TAP server of the reference does not answer:
+/// the list of TStar `CatalogClient` in its order (Strasbourg, its alias, Cambridge, Tokyo, Pune,
+/// Beijing), then Cape Town. The mirror that answered last is asked first afterwards.
 pub const VIZIER_MIRRORS: [&str; 7] = [
+    "https://vizier.u-strasbg.fr",
+    "https://vizier.cds.unistra.fr",
     "https://vizier.cfa.harvard.edu",
-    "https://vizier.idia.ac.za",
     "https://vizier.nao.ac.jp",
     "https://vizier.iucaa.in",
     "http://vizier.china-vo.org",
-    "https://vizier.cds.unistra.fr",
-    "https://vizier.u-strasbg.fr",
+    "https://vizier.idia.ac.za",
 ];
 
 /// A cone of a VizieR table asked to the mirrors, which speak ASU instead of TAP.
@@ -137,19 +139,90 @@ pub fn primary_answered(ok: bool) {
 /// The mirror that answered last: the next requests of the run start from it.
 static GOOD_MIRROR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// The cone from the first mirror that gives it, as CSV, with the name of the mirror.
+/// How long the hosts are given to accept a connection when they race.
+pub const RACE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The host and port of a URL.
+fn host_port(url: &str) -> Option<(String, u16)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split('/').next()?;
+    let default = if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 };
+    match authority.rsplit_once(':') {
+        Some((h, p)) => Some((h.to_string(), p.parse().ok()?)),
+        None => Some((authority.to_string(), default)),
+    }
+}
+
+/// Every URL's host asked for a connection at once; the receiver gives the index of each host
+/// that accepts one, the fastest first. A host that does not answer within `timeout` never comes.
+pub fn race_hosts(urls: &[&str], timeout: Duration) -> std::sync::mpsc::Receiver<usize> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (k, url) in urls.iter().enumerate() {
+        let Some((host, port)) = host_port(url) else { continue };
+        let tx = tx.clone();
+        let _ = std::thread::Builder::new().name("astrot-race".into()).spawn(move || {
+            if reachable(&host, port, timeout) {
+                let _ = tx.send(k);
+            }
+        });
+    }
+    rx
+}
+
+/// Whether the TAP server of the reference cannot be used now: it failed a few minutes ago, or it
+/// does not accept a connection within [`RACE_TIMEOUT`] (then it rests as after a failure).
+pub fn primary_unreachable() -> bool {
+    if primary_resting() {
+        return true;
+    }
+    let ok = host_port(server::VIZIER).is_some_and(|(h, p)| reachable(&h, p, RACE_TIMEOUT));
+    if !ok {
+        primary_answered(false);
+    }
+    !ok
+}
+
+/// The cone from the mirrors, as CSV, with the name of the mirror that gave it: the mirrors race
+/// for a connection and are asked in the order they accept one, so a mirror that does not answer
+/// costs nothing; the mirror that answered last is asked first when it is still among them.
 pub fn fetch_from_mirrors(cone: &MirrorCone, timeout: Duration) -> Result<(String, &'static str), String> {
-    let n = VIZIER_MIRRORS.len();
-    let first = GOOD_MIRROR.load(std::sync::atomic::Ordering::Relaxed);
-    for k in (first..first + n).map(|k| k % n) {
-        let mirror = VIZIER_MIRRORS[k];
-        let Ok(body) = fetch(&cone.url(mirror), timeout) else { continue };
-        if let Some(csv) = asu_to_csv(&body, cone.columns) {
-            GOOD_MIRROR.store(k, std::sync::atomic::Ordering::Relaxed);
-            return Ok((csv, mirror));
+    let rx = race_hosts(&VIZIER_MIRRORS, RACE_TIMEOUT);
+    let deadline = std::time::Instant::now() + RACE_TIMEOUT + Duration::from_millis(500);
+    let mut failures = Vec::new();
+    let mut arrived = Vec::new();
+    // the first one that answers the connection, unless the last good one answers as well
+    let good = GOOD_MIRROR.load(std::sync::atomic::Ordering::Relaxed);
+    while let Ok(k) = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+        arrived.push(k);
+        if arrived.len() == 1 && k != good {
+            // give the last good mirror a moment to show up
+            if let Ok(next) = rx.recv_timeout(Duration::from_millis(300)) {
+                arrived.push(next);
+            }
+        }
+        if arrived.contains(&good) {
+            arrived.retain(|&m| m != good);
+            arrived.insert(0, good);
+        }
+        while let Some(k) = (!arrived.is_empty()).then(|| arrived.remove(0)) {
+            let mirror = VIZIER_MIRRORS[k];
+            match fetch(&cone.url(mirror), timeout) {
+                Ok(body) => match asu_to_csv(&body, cone.columns) {
+                    Some(csv) => {
+                        GOOD_MIRROR.store(k, std::sync::atomic::Ordering::Relaxed);
+                        return Ok((csv, mirror));
+                    }
+                    None => failures.push(format!("{mirror} gave no rows")),
+                },
+                Err(err) => failures.push(err),
+            }
         }
     }
-    Err("no VizieR server can be reached at the moment".to_string())
+    if failures.is_empty() {
+        Err("no VizieR mirror accepts a connection at the moment".to_string())
+    } else {
+        Err(failures.join("; "))
+    }
 }
 
 /// Whether the server of the reference or any mirror of VizieR accepts a connection in time.
@@ -185,10 +258,12 @@ pub fn reachable(host: &str, port: u16, timeout: Duration) -> bool {
 
 /// The TAP endpoints of the reference.
 pub mod server {
-    /// `VIZIER_TAP_QUERY` of `remote_catalogues.h`.
-    pub const VIZIER: &str = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
+    /// `VIZIER_TAP_QUERY` of `remote_catalogues.h`, the host the reference asks.
+    pub const VIZIER: &str = "http://tapvizier.u-strasbg.fr/TAPVizieR/tap/sync";
     /// `SIMBAD_TAP_QUERY`.
-    pub const SIMBAD: &str = "https://simbad.cds.unistra.fr/simbad/sim-tap/sync";
+    pub const SIMBAD: &str = "https://simbad.u-strasbg.fr/simbad/sim-tap/sync";
+    /// The SIMBAD mirror of the CfA, asked when Strasbourg does not answer.
+    pub const SIMBAD_MIRROR: &str = "https://simbad.harvard.edu/simbad/sim-tap/sync";
     /// `GAIA_DR3_QUERY` (the reference posts asynchronously; the synchronous endpoint answers
     /// the same ADQL and is used here).
     pub const GAIA: &str = "https://gea.esac.esa.int/tap-server/tap/sync";
@@ -391,8 +466,9 @@ pub fn table(name: &str) -> Option<&'static Table> {
 
 /// ADQL cone search with the columns renamed as `cat_columns` of the engine, formatted as the
 /// reference formats it (`SELECT+col+as+alias,...+FROM+code+WHERE+CONTAINS(...)`), with an
-/// optional magnitude limit and row cap.
-pub fn cone_url(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Option<f64>, max: usize) -> String {
+/// optional magnitude limit. The reference asks for the whole cone: the row cap `_max` is applied
+/// by [`cone_search`] to the answer.
+pub fn cone_url(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Option<f64>, _max: usize) -> String {
     let mut columns: Vec<String> = Vec::new();
     let mut push = |col: &str, alias: &str| {
         if !col.is_empty() {
@@ -411,20 +487,23 @@ pub fn cone_url(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Option
     if let Some(name) = t.name_col {
         push(name, "name");
     }
+    // `siril_catalog_conesearch_get_url`: `CONTAINS(POINT(...),CIRCLE(...))=1` with the formats
+    // `%08.4f` (RA), `%+08.4f` (Dec), `%3.2f` (radius, degrees) and `+AND+(mag<=%3.1f)`. The sign
+    // of the declination is escaped: a bare `+` in a query string is read as a space.
+    let dec_text = format!("{:+08.4}", dec).replace('+', "%2B");
     let mut url = format!(
-        "{}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&MAXREC={}&QUERY=SELECT+{}+FROM+{}+WHERE+CONTAINS(POINT('ICRS',{},{})+CIRCLE('ICRS',{:.6},{:.6},{:.6}))=1",
+        "{}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY=SELECT+{}+FROM+{}+WHERE+CONTAINS(POINT('ICRS',{},{}),CIRCLE('ICRS',{:08.4},{},{:3.2}))=1",
         t.server,
-        max.max(1),
         columns.join(","),
         t.code,
         t.ra,
         t.dec,
         ra,
-        dec,
+        dec_text,
         radius_deg.max(0.0)
     );
-    if let Some(mag) = limit_mag.filter(|m| m.is_finite()).filter(|_| !t.mag.is_empty()) {
-        url.push_str(&format!("+AND+{}+<=+{:.3}", t.mag, mag));
+    if let Some(mag) = limit_mag.filter(|m| m.is_finite() && *m > 0.0).filter(|_| !t.mag.is_empty()) {
+        url.push_str(&format!("+AND+({}<={:3.1})", t.mag, mag));
     }
     url
 }
@@ -553,14 +632,35 @@ pub fn download_to_file(
     result
 }
 
+/// What went wrong with a request, in words the log can show: a server that answered with an
+/// error status is not a server that cannot be reached.
+fn describe_error(url: &str, err: ureq::Error) -> String {
+    let host = url.split("://").nth(1).and_then(|rest| rest.split('/').next()).unwrap_or(url);
+    match err {
+        ureq::Error::Status(code, response) => {
+            let text = response.into_string().unwrap_or_default();
+            let first = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('<')).unwrap_or("").chars().take(200).collect::<String>();
+            if first.is_empty() { format!("{host} answered with the error {code}") } else { format!("{host} answered with the error {code}: {first}") }
+        }
+        ureq::Error::Transport(t) => match t.kind() {
+            ureq::ErrorKind::Dns => format!("the name of {host} cannot be resolved (no network, or the DNS does not answer)"),
+            ureq::ErrorKind::ConnectionFailed => format!("{host} cannot be reached at the moment"),
+            ureq::ErrorKind::Io => format!("the connection to {host} was interrupted: {t}"),
+            _ => format!("the request to {host} failed: {t}"),
+        },
+    }
+}
+
 /// Fetch a URL. The timeout is a connect and read timeout; the user agent names AstroT and the
 /// catalogue interfaces it speaks, as the reference identifies itself.
 pub fn fetch(url: &str, timeout: Duration) -> Result<String, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout(timeout)
+        // A host that does not accept the connection fails fast, so the mirrors get their turn.
+        .timeout_connect(timeout.min(Duration::from_secs(8)))
         .user_agent(concat!("AstroT/", env!("CARGO_PKG_VERSION"), " (catalogue TAP client)"))
         .build();
-    let response = agent.get(url).call().map_err(|_| "the VizieR servers cannot be reached at the moment".to_string())?;
+    let response = agent.get(url).call().map_err(|err| describe_error(url, err))?;
     let mut body = String::new();
     response
         .into_reader()
@@ -577,7 +677,7 @@ pub fn cone_search(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Opt
     }
     let url = cone_url(t, ra, dec, radius_deg, limit_mag, max);
     let vizier = t.server == server::VIZIER;
-    let answer = if vizier && primary_resting() {
+    let answer = if vizier && primary_unreachable() {
         Err("the catalogue server did not answer a few minutes ago, the mirrors are asked instead".to_string())
     } else {
         let answer = fetch(&url, Duration::from_secs(60));
@@ -586,8 +686,26 @@ pub fn cone_search(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Opt
         }
         answer
     };
+    let answer = match answer {
+        // SIMBAD: the mirror of the CfA carries the same TAP service.
+        Err(err) if t.server == server::SIMBAD => {
+            let mirror = url.replacen(server::SIMBAD, server::SIMBAD_MIRROR, 1);
+            fetch(&mirror, Duration::from_secs(60)).map_err(|second| format!("{err}; the mirror: {second}"))
+        }
+        other => other,
+    };
     match answer {
-        Ok(body) => parse_csv(&body),
+        Ok(body) => {
+            let mut rows = parse_csv(&body)?;
+            rows.truncate(max.max(1));
+            Ok(rows)
+        }
+        // Gaia DR3 of the ESA archive: the same release is table I/355 of VizieR, on its own TAP
+        // server and on the mirrors.
+        Err(err) if t.server == server::GAIA => match table("gaiadr3") {
+            Some(vizier_gaia) => cone_search(vizier_gaia, ra, dec, radius_deg, limit_mag, max).map_err(|second| format!("{err}; VizieR: {second}")),
+            None => Err(err),
+        },
         Err(err) if vizier => {
             // The mirrors carry the same tables under the same names.
             let mut columns: Vec<(&str, &str)> =
@@ -608,7 +726,7 @@ pub fn cone_search(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Opt
                 dec,
                 radius_arcmin: radius_deg * 60.0,
             };
-            let (csv, _) = fetch_from_mirrors(&cone, Duration::from_secs(30)).map_err(|_| err)?;
+            let (csv, _) = fetch_from_mirrors(&cone, Duration::from_secs(120)).map_err(|mirrors| format!("{err}; {mirrors}"))?;
             let mut rows = parse_csv(&csv)?;
             rows.truncate(max.max(1));
             Ok(rows)
@@ -619,6 +737,11 @@ pub fn cone_search(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Opt
 
 /// The CDS name resolver Siril asks for the coordinates of an object (`CDSSESAME`).
 pub const SESAME: &str = "https://cds.unistra.fr/cgi-bin/nph-sesame";
+
+/// The name resolvers, in the order they are asked: the two of Siril (`CDSSESAME`, then
+/// `VIZIERSESAME` at the CfA), then the one of TStar `SimbadSearcher` (`cdsweb.u-strasbg.fr`).
+pub const SESAME_SERVERS: [&str; 3] =
+    [SESAME, "https://vizier.cfa.harvard.edu/viz-bin/nph-sesame", "https://cdsweb.u-strasbg.fr/cgi-bin/nph-sesame"];
 
 /// `g_uri_escape_string(name, NULL, FALSE)`: every byte outside the unreserved set escaped.
 fn uri_escape(text: &str) -> String {
@@ -652,8 +775,48 @@ pub fn sesame(name: &str) -> Result<(f64, f64), String> {
     if name.is_empty() {
         return Err("no object name".into());
     }
-    let body = fetch(&format!("{SESAME}/-oI/A?{}", uri_escape(name)), Duration::from_secs(30))?;
-    parse_sesame(&body).ok_or_else(|| format!("{name} was not found"))
+    // A resolver that did not answer is left aside for [`PRIMARY_REST`], as the catalogue server
+    // is: the next lookups go to the one that answers without waiting again.
+    static FAILED_AT: std::sync::Mutex<[Option<std::time::Instant>; 3]> = std::sync::Mutex::new([None; 3]);
+    let resting = |k: usize| FAILED_AT.lock().ok().and_then(|f| f[k]).is_some_and(|at| at.elapsed() < PRIMARY_REST);
+    let mark = |k: usize, failed: bool| {
+        if let Ok(mut f) = FAILED_AT.lock() {
+            f[k] = failed.then(std::time::Instant::now);
+        }
+    };
+    // The resolvers race for a connection: the ones that accept it within a moment of the first
+    // are asked in the order of preference (Siril's, then TStar's), the others after them.
+    let rx = race_hosts(&SESAME_SERVERS, RACE_TIMEOUT);
+    let mut up: Vec<usize> = Vec::new();
+    if let Ok(first) = rx.recv_timeout(RACE_TIMEOUT) {
+        up.push(first);
+        while let Ok(k) = rx.recv_timeout(Duration::from_millis(250)) {
+            up.push(k);
+        }
+    }
+    up.sort_unstable();
+    let order: Vec<usize> = up
+        .iter()
+        .copied()
+        .filter(|k| !resting(*k))
+        .chain((0..SESAME_SERVERS.len()).filter(|k| !up.contains(k) && !resting(*k)))
+        .chain((0..SESAME_SERVERS.len()).filter(|k| resting(*k)))
+        .collect();
+    let mut failures = Vec::new();
+    for k in order {
+        match fetch(&format!("{}/-oI/A?{}", SESAME_SERVERS[k], uri_escape(name)), Duration::from_secs(30)) {
+            // A resolver that answers settles it: found, or not known to it.
+            Ok(body) => {
+                mark(k, false);
+                return parse_sesame(&body).ok_or_else(|| format!("{name} was not found"));
+            }
+            Err(err) => {
+                mark(k, true);
+                failures.push(err);
+            }
+        }
+    }
+    Err(failures.join("; "))
 }
 
 /// Write rows as the CSV of the command (`catalog_query` and the PCC cache): the catalogue
@@ -733,8 +896,11 @@ mod tests {
         assert!(url.contains("BPmag+as+bmag"), "{url}");
         assert!(url.contains("teff_gspphot+as+teff"), "{url}");
         assert!(url.contains("FROM+\"I/355/gaiadr3\""), "{url}");
-        assert!(url.contains("CIRCLE('ICRS',83.000000,-5.000000,1.000000)"), "{url}");
-        assert!(url.contains("+AND+Gmag+<=+20.000"), "{url}");
+        // the request of the reference, comma between the point and the circle (ADQL)
+        assert!(url.contains("CONTAINS(POINT('ICRS',RA_ICRS,DE_ICRS),CIRCLE('ICRS',083.0000,-05.0000,1.00))=1"), "{url}");
+        assert!(url.ends_with("+AND+(Gmag<=20.0)"), "{url}");
+        let north = cone_url(t, 271.52917, 24.30444, 1.2245, Some(12.94), 10);
+        assert!(north.contains("CIRCLE('ICRS',271.5292,%2B24.3044,1.22))=1+AND+(Gmag<=12.9)"), "{north}");
     }
 
     #[test]

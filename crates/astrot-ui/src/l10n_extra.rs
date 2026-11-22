@@ -1598,6 +1598,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Anzeige-Streckung in das Bild einbrennen",
     ),
     (
+        "Burn the annotations into the saved image",
+        "Imprimi le annotazioni nell'immagine salvata",
+        "Incrustar las anotaciones en la imagen guardada",
+        "Incruster les annotations dans l'image enregistrée",
+        "Die Beschriftungen in das gespeicherte Bild einbrennen",
+    ),
+    (
         "Burn the catalogue annotations into the saved image",
         "Incidici le annotazioni del catalogo nell'immagine salvata",
         "Incrustar las anotaciones del catálogo en la imagen guardada",
@@ -1646,6 +1653,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Calibra los tres canales a partir de los centros de banda estrecha en lugar de un sensor de banda ancha",
         "Étalonne les trois canaux à partir des centres de bande étroite au lieu d'un capteur à large bande",
         "Kalibriert die drei Kanäle aus den Schmalbandzentren statt aus einem Breitbandsensor",
+    ),
+    (
+        "Calibration applied using %1 stars.\nModel: %2\nR scale @ x=1: %3\nB scale @ x=1: %4\nRMS residual: %5",
+        "Calibrazione applicata con %1 stelle.\nModello: %2\nScala R @ x=1: %3\nScala B @ x=1: %4\nResiduo RMS: %5",
+        "Calibración aplicada con %1 estrellas.\nModelo: %2\nEscala R @ x=1: %3\nEscala B @ x=1: %4\nResiduo RMS: %5",
+        "Calibration appliquée avec %1 étoiles.\nModèle : %2\nÉchelle R @ x=1 : %3\nÉchelle B @ x=1 : %4\nRésidu RMS : %5",
+        "Kalibrierung mit %1 Sternen angewendet.\nModell: %2\nR-Skala @ x=1: %3\nB-Skala @ x=1: %4\nRMS-Residuum: %5",
     ),
     ("Cancellation requested.", "Annullamento richiesto.", "Cancelación solicitada.", "Annulation demandée.", "Abbruch angefordert."),
     ("Cancelled by user.", "Annullato dall'utente.", "Cancelado por el usuario.", "Annulé par l'utilisateur.", "Vom Benutzer abgebrochen."),
@@ -3086,6 +3100,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Extreme", "Estremo", "Extremo", "Extrême", "Extrem"),
     ("f/number", "numero f/", "número f/", "nombre f/", "Blendenzahl"),
+    (
+        "Factors (K):\nR: %1\nG: %2\nB: %3\n\nBackground Ref (Detected):\nR: %4\nG: %5\nB: %6\n\nComputed Offsets:\nR: %7\nG: %8\nB: %9",
+        "Fattori (K):\nR: %1\nG: %2\nB: %3\n\nRiferimento fondo (rilevato):\nR: %4\nG: %5\nB: %6\n\nOffset calcolati:\nR: %7\nG: %8\nB: %9",
+        "Factores (K):\nR: %1\nG: %2\nB: %3\n\nReferencia de fondo (detectada):\nR: %4\nG: %5\nB: %6\n\nDesplazamientos calculados:\nR: %7\nG: %8\nB: %9",
+        "Facteurs (K) :\nR : %1\nG : %2\nB : %3\n\nRéférence du fond (détectée) :\nR : %4\nG : %5\nB : %6\n\nDécalages calculés :\nR : %7\nG : %8\nB : %9",
+        "Faktoren (K):\nR: %1\nG: %2\nB: %3\n\nHintergrundreferenz (erkannt):\nR: %4\nG: %5\nB: %6\n\nBerechnete Offsets:\nR: %7\nG: %8\nB: %9",
+    ),
     ("Failed", "Fallito", "Fallido", "Échec", "Fehlgeschlagen"),
     (
         "Failed to create the project: %1",
@@ -7066,6 +7087,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Planeten-Wavelets: Tonwerte, Farbausrichtung, Wiener-Dekonvolution, hohe und niedrige Wavelet-Bänder und Glättung eines Planetenstapels",
     ),
     (
+        "Plate solving successful.\nSolution applied.",
+        "Risoluzione astrometrica riuscita.\nSoluzione applicata.",
+        "Resolución astrométrica correcta.\nSolución aplicada.",
+        "Résolution astrométrique réussie.\nSolution appliquée.",
+        "Astrometrische Lösung erfolgreich.\nLösung angewendet.",
+    ),
+    (
         "Please draw a crop rectangle first.",
         "Disegna prima un rettangolo di ritaglio.",
         "Dibuja primero un rectángulo de recorte.",
@@ -9707,11 +9735,11 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "%1 Bilder in der Anordnung %2 gekachelt.",
     ),
     (
-        "Tip: Annotations are saved as an overlay. They disappear when the tool is closed and reappear when it is opened again.",
-        "Suggerimento: le annotazioni sono salvate come overlay. Spariscono alla chiusura dello strumento e ricompaiono quando lo riapri.",
-        "Consejo: las anotaciones se guardan como superposición. Desaparecen al cerrar la herramienta y reaparecen al abrirla de nuevo.",
-        "Astuce : les annotations sont enregistrées comme Incrustation. Elles disparaissent à la fermeture de l'outil et réapparaissent à sa réouverture.",
-        "Tipp: Anmerkungen werden als Overlay gespeichert. Sie verschwinden beim Schließen des Werkzeugs und erscheinen beim erneuten Öffnen wieder.",
+        "Tip: Annotations are saved as an overlay. They disappear when the tool is closed and reappear when it is reopened. Open this tool to continue editing with full undo/redo support. To burn annotations into the image, use File > Save while the tool is open.",
+        "Suggerimento: le annotazioni sono salvate come overlay. Spariscono alla chiusura dello strumento e ricompaiono quando lo riapri. Apri questo strumento per continuare a modificarle con annulla/ripeti completi. Per imprimerle nell'immagine, usa File > Salva mentre lo strumento è aperto.",
+        "Consejo: las anotaciones se guardan como superposición. Desaparecen al cerrar la herramienta y reaparecen al abrirla de nuevo. Abre esta herramienta para seguir editándolas con deshacer/rehacer completos. Para grabarlas en la imagen, usa Archivo > Guardar con la herramienta abierta.",
+        "Astuce : les annotations sont enregistrées comme incrustation. Elles disparaissent à la fermeture de l'outil et réapparaissent à sa réouverture. Ouvrez cet outil pour continuer à les modifier avec annuler/rétablir complets. Pour les incruster dans l'image, utilisez Fichier > Enregistrer pendant que l'outil est ouvert.",
+        "Tipp: Anmerkungen werden als Overlay gespeichert. Sie verschwinden beim Schließen des Werkzeugs und erscheinen beim erneuten Öffnen wieder. Öffnen Sie dieses Werkzeug, um sie mit vollem Rückgängig/Wiederholen weiter zu bearbeiten. Um sie ins Bild einzubrennen, verwenden Sie Datei > Speichern, während das Werkzeug geöffnet ist.",
     ),
     (
         "Title bar text. Default: \\\"Script Dialog\\\".",
@@ -10724,4 +10752,4 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of rows, checked by the tests of `l10n` against the table itself.
 #[cfg(test)]
-pub(crate) const EXTRA_LEN: usize = 1959;
+pub(crate) const EXTRA_LEN: usize = 1963;

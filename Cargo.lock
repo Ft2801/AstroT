@@ -232,6 +232,7 @@ dependencies = [
  "astrot-cv",
  "astrot-demosaic",
  "astrot-filters",
+ "astrot-lcmsff",
  "astrot-par",
  "astrot-stats",
  "lcms2",
@@ -354,6 +355,14 @@ dependencies = [
  "webp",
  "zip",
  "zune-jpeg",
+]
+
+[[package]]
+name = "astrot-lcmsff"
+version = "1.0.0"
+dependencies = [
+ "cc",
+ "lcms2-sys",
 ]
 
 [[package]]

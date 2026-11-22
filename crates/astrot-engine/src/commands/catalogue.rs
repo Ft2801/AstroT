@@ -29,7 +29,7 @@
 // by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use astrot_core::{Error, Result};
 use astrot_ops::catalog::{self, Entry};
@@ -59,13 +59,7 @@ const USAGE: &str = "catalog_search -catalog=messier|ngc|ic|ldn|sh2|stars|conste
 /// The data folder that holds the bundled catalogues: `-dir`, the first data folder with
 /// `messier.csv`, or the `data` folder of the working directory.
 fn data_folder(explicit: Option<&str>) -> Option<PathBuf> {
-    if let Some(dir) = explicit {
-        return Some(PathBuf::from(dir));
-    }
-    astrot_core::datadir::find("messier.csv").and_then(|p| p.parent().map(Path::to_path_buf)).or_else(|| {
-        let cwd = std::env::current_dir().ok()?.join("data");
-        cwd.join("messier.csv").exists().then_some(cwd)
-    })
+    super::catalogue_folder(explicit)
 }
 
 fn parse(args: &[String]) -> Result<Value> {

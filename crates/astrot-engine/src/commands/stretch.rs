@@ -167,6 +167,16 @@ fn parse_display_stretch(args: &[String]) -> Result<Value> {
 
 fn exec_display_stretch(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let c: DisplayStretchCmd = de(p)?;
+    // The window and the scripts hand the fields over directly: the bounds of the line hold here too.
+    if !(c.target > 0.0 && c.target < 1.0) {
+        return Err(Error::param("target", "must be in (0, 1)"));
+    }
+    if !(c.sigma > 0.0 && c.sigma < 100.0) {
+        return Err(Error::param("sigma", "must be in (0, 100)"));
+    }
+    if c.levels != astrot_ops::display_stretch::LEVELS_12 && c.levels != astrot_ops::display_stretch::LEVELS_24 {
+        return Err(Error::param("levels", format!("{} is not 4095 (12-bit) or 16777215 (24-bit)", c.levels)));
+    }
     let img = e.image_mut()?;
     let (w, h, channels) = (img.width(), img.height(), img.channels());
     let opts =
@@ -1065,6 +1075,21 @@ mod tests {
         let expected = astrot_ops::display_stretch(&normalised, 64, 64, 1, false, astrot_ops::DisplayStretch::default());
         assert!(b.image.as_ref().expect("image").data().iter().zip(&expected.values).all(|(x, y)| x == y));
         assert!(b.image.as_ref().expect("image").data().iter().all(|v| *v <= 1.0));
+    }
+
+    #[test]
+    fn bake_display_stretch_checks_the_fields_of_the_window() {
+        // The window hands the fields over as they are: 12 or 24 bits only, and the bounds of the line.
+        let mut e = Engine::new();
+        e.image = Some(ramp_image(1.0));
+        let run = |e: &mut Engine, levels: u32, sigma: f64, target: f64| {
+            e.exec_json("bake_display_stretch", &serde_json::json!({"levels": levels, "sigma": sigma, "target": target, "linked": false, "no_black_clip": false}))
+        };
+        assert!(run(&mut e, 4095, 3.0, 0.25).is_ok());
+        assert!(run(&mut e, 16_777_215, 3.0, 0.25).is_ok());
+        assert!(run(&mut e, 25_165_822, 3.0, 0.25).is_err());
+        assert!(run(&mut e, 4095, 500.0, 0.25).is_err());
+        assert!(run(&mut e, 4095, 3.0, 1.0).is_err());
     }
 
     #[test]

@@ -106,7 +106,7 @@ fn exec_catsearch(_e: &mut Engine, p: &Value) -> Result<Outcome> {
     // A window without its rows filled sends no words: the usage says what is missing.
     let arg = |i: usize| args.args.get(i).ok_or_else(|| words::usage_err("catsearch name"));
     let needle = arg(0)?.as_str();
-    let Some(dir) = astrot_core::datadir::find("messier.csv").and_then(|p| p.parent().map(std::path::Path::to_path_buf)) else {
+    let Some(dir) = super::catalogue_folder(None) else {
         return Err(Error::param("catsearch", "the catalogues are not installed: put the data folder next to the programme"));
     };
     let mut out = Outcome::default();
@@ -7941,30 +7941,13 @@ fn exec_medianfilter(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let args: RawParams =
         serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "medianfilter".into(), message: e.to_string() })?;
     let radius = args.args.iter().find_map(|a| a.strip_prefix("-radius=")).and_then(|v| v.parse::<i64>().ok()).unwrap_or(1);
-    let r = radius as isize;
-    let img = e.image_mut()?;
-    let (w, h, c) = (img.width(), img.height(), img.channels());
-    let data = img.data().to_vec();
-    let mut out = data.clone();
-    let mut window: Vec<f32> = Vec::new();
-    for ch in 0..c {
-        crate::parx::simd(|| {
-            for y in 0..h {
-                for x in 0..w {
-                    window.clear();
-                    for dy in -r..=r {
-                        let yy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
-                        for dx in -r..=r {
-                            let xx = (x as isize + dx).clamp(0, w as isize - 1) as usize;
-                            window.push(data[ch * w * h + yy * w + xx]);
-                        }
-                    }
-                    window.sort_by(|a, b| a.total_cmp(b));
-                    out[ch * w * h + y * w + x] = window[window.len() / 2];
-                }
-            }
-        });
+    if !(0..=1000).contains(&radius) {
+        return Err(Error::param("radius", "must be in 0..1000"));
     }
+    let img = e.image_mut()?;
+    let (w, h) = (img.width(), img.height());
+    // Each plane: the element `len / 2` of its replicated (2r+1)^2 window, on every core.
+    let out: Vec<f32> = img.planes().flat_map(|plane| astrot_filters::median::median_replicate(plane, w, h, radius as usize)).collect();
     img.data_mut().copy_from_slice(&out);
     Ok(Outcome::msg(format!("medianfilter: radius={radius}")))
 }

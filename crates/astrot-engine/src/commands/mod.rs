@@ -36,6 +36,7 @@
 
 mod aavso;
 mod ai_ops;
+mod annotate_objects;
 pub(crate) mod annotate;
 mod astrobin;
 mod astrometric;
@@ -316,6 +317,7 @@ pub(crate) fn all() -> Vec<CommandSpec> {
     v.extend(export_tools::specs());
     v.extend(tools_extra::specs());
     v.extend(ai_ops::specs());
+    v.extend(annotate_objects::specs());
     v.extend(annotate::specs());
     v.extend(regions::specs());
 
@@ -350,6 +352,19 @@ pub(crate) fn all() -> Vec<CommandSpec> {
     }
     v.sort_by_key(|c| c.name);
     v
+}
+
+/// The folder of the bundled catalogues, the one holding `messier.csv`: the folder given on the
+/// line, else the data folder of the installation ([`astrot_core::datadir::find`] returns the
+/// folder itself), else the `data` folder of the working directory.
+pub(crate) fn catalogue_folder(explicit: Option<&str>) -> Option<std::path::PathBuf> {
+    if let Some(dir) = explicit {
+        return Some(std::path::PathBuf::from(dir));
+    }
+    astrot_core::datadir::find("messier.csv").or_else(|| {
+        let cwd = std::env::current_dir().ok()?.join("data");
+        cwd.join("messier.csv").exists().then_some(cwd)
+    })
 }
 
 /// Deserialize canonical parameters.

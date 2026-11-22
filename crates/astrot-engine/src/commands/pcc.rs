@@ -266,6 +266,15 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
         outcome.messages.push("PCC: fewer than twenty stars, the solution may not be perfect".into());
     }
     outcome.messages.push(json!({"r": k[0], "g": k[1], "b": k[2], "stars": stars.len()}).to_string());
+    // the figures of TStar's "PCC Result" box: the factors, the detected backgrounds and the
+    // offsets the correction adds (`-bg * k + mean(bg)`)
+    let bg_mean = (bg[0] + bg[1] + bg[2]) / 3.0;
+    outcome.data = Some(json!({
+        "k": k,
+        "background": bg,
+        "offset": [-bg[0] * k[0] + bg_mean, -bg[1] * k[1] + bg_mean, -bg[2] * k[2] + bg_mean],
+        "stars": stars.len(),
+    }));
     Ok(outcome)
 }
 

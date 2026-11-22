@@ -741,7 +741,8 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         "astrospike" => ("AstroSpike", [1306.0, 736.0], false, astrospike, &[]),
         "raw_editor" => ("RawEditor (Light and Color)", [1206.0, 786.0], false, raw_editor, &[Stretch, Cancel, Btn::ApplyGreen]),
         "blink_comparator" => ("Blink Comparator", [906.0, 636.0], false, blink_comparator, &[]),
-        "annotate" => ("Annotation Tool", [436.0, 436.0], false, annotate, &[]),
+        // `setMinimumWidth(400)`: the rows of the translations need a little more.
+        "annotate" => ("Annotation Tool", [540.0, 436.0], false, annotate, &[]),
         "correction_brush" => ("Correction Brush", [906.0, 686.0], false, correction_brush, &[]),
         "multiscale_decomp" => ("Multiscale Decomposition", [1156.0, 686.0], false, multiscale, &[]),
         "pm" => ("Pixel Math (Pro)", [726.0, 556.0], false, pixel_math, &[Stretch, Cancel, Apply(false)]),
@@ -803,9 +804,10 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         // `ImageBuffer::applyArcSinh(stretch, blackPoint, humanLuminance)` clamps every channel on
         // its own: the Clip mode of the engine (its RGB blend stays among the extra options).
         "asinh" => Some(|v| v["clip_mode"] = json!("Clip")),
+        // `CBEDialog`: Protect Stars checked, the survey combo on its second entry (DSS2 Red).
         "cbe" => Some(|v| {
             v["protect_stars"] = json!(true);
-            v["survey"] = json!("CDS/P/PanSTARRS/DR1/color-z-zg-g");
+            v["survey"] = json!("CDS/P/DSS2/red");
         }),
         // `CurvesGraph::reset`: the identity, two end points.
         "curves" => Some(|v| v["points"] = json!("0,0,1,1")),
@@ -1446,19 +1448,11 @@ fn crop_rotate(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
     f.label_spin(ui, "Rotation (deg):", "angle");
     f.slider(ui, "angle");
     f.label_combo(ui, "Aspect Ratio:", "aspect", None, false);
-    // The box is drawn on the image: its numbers and the turn flag are not rows of the dialog.
-    for key in ["left", "top", "width", "height", "rotated"] {
+    // The box is drawn on the image (TStar `ImageViewer` crop mode): its numbers are not rows of
+    // the dialog, which holds only the rotation and the ratio.
+    for key in ["left", "top", "width", "height", "rotated", "cx", "cy", "crop_w", "crop_h"] {
         f.mark(key);
     }
-    let drawn = f.f("width") > 0.0 && f.f("height") > 0.0;
-    ui.label(
-        egui::RichText::new(if drawn {
-            format!("Crop: {} x {} at {}, {}", f.f("width") as i64, f.f("height") as i64, f.f("left") as i64, f.f("top") as i64)
-        } else {
-            "Drag on the image to draw the crop rectangle.".to_string()
-        })
-        .color(egui::Color32::GRAY),
-    );
 }
 
 /// TStar `SCNRDialog` (350x160): "Protection Method:" combo, "Amount:" slider and spin box.
@@ -1485,6 +1479,14 @@ fn binning(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
 fn upscale(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let (iw, ih) = ctx.image_size.unwrap_or((1, 1));
     let aspect = iw as f64 / ih.max(1) as f64;
+    // TStar sizes the image by the two spin boxes alone: the factor and the longest side of the
+    // command would take precedence over them, so the window keeps them off.
+    for key in ["factor", "maxdim"] {
+        f.mark(key);
+        if f.values.get(key).is_some_and(|v| !v.is_null()) {
+            f.set(key, Value::Null);
+        }
+    }
     // The window opens on the size of the image.
     if f.f("width") <= 0.0 || f.f("height") <= 0.0 {
         f.set("width", json!(iw));
@@ -1839,6 +1841,11 @@ fn cbe(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
         ];
         f.combo(ui, "survey", Some(labels), width - 8.0);
     });
+    // The file of the AstroT addition: only with "Reference image on disk" chosen.
+    f.mark("reference");
+    if f.s("survey").is_empty() {
+        f.file_field(ui, "reference");
+    }
     f.form_row(ui, w, "Smoothing Scale:", |f, ui| f.spin(ui, "smoothing", 90.0));
     f.check(ui, "Protect Stars (Morphological filter)", "protect_stars");
     f.check(ui, "Output Background Map", "gradient");
@@ -2369,6 +2376,38 @@ fn draw_histogram_widget(
     p.add(egui::Shape::line(curve, egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 150, 100))));
 }
 
+/// A `QToolButton` with `setAutoRepeat(true)`: one step on the press, then, held, one step every
+/// `interval_ms` once `delay_ms` has passed. Returns the steps of this frame.
+fn repeat_button(ui: &mut Ui, text: &str, tip: &str, delay_ms: f64, interval_ms: f64) -> i32 {
+    let r = ui.add(egui::Button::new(text).min_size(egui::vec2(24.0, qt::ROW_H))).on_hover_text(crate::l10n::t(tip));
+    let id = r.id.with("auto_repeat");
+    let now = ui.input(|i| i.time);
+    let mut steps = 0;
+    if r.is_pointer_button_down_on() {
+        // (time of the press, time of the last step)
+        let state: Option<(f64, f64)> = ui.data(|d| d.get_temp(id));
+        match state {
+            None => {
+                steps = 1;
+                ui.data_mut(|d| d.insert_temp(id, (now, now)));
+            }
+            Some((pressed, last)) => {
+                if now - pressed >= delay_ms / 1000.0 {
+                    let due = ((now - last) / (interval_ms / 1000.0)).floor() as i32;
+                    if due > 0 {
+                        steps = due;
+                        ui.data_mut(|d| d.insert_temp(id, (pressed, last + f64::from(due) * interval_ms / 1000.0)));
+                    }
+                }
+            }
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(interval_ms as u64 / 2));
+    } else {
+        ui.data_mut(|d| d.remove::<(f64, f64)>(id));
+    }
+    steps
+}
+
 /// TStar `HistogramStretchDialog` ("Histogram Stretch", 520x600): the zoom bar (-, the scale,
 /// +, 1:1), the histogram widget and its scroll bar, the R G B toggles and Auto Stretch, the
 /// clipping line, the "Parameters" group (Shadows, Midtones, Highlights: slider and spin box),
@@ -2379,13 +2418,10 @@ fn histogram(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     ui.spacing_mut().item_spacing.y = 10.0;
     qt::row(ui, |ui| {
         qt::label(ui, "Zoom:");
-        if ui.add(egui::Button::new("-").min_size(egui::vec2(24.0, qt::ROW_H))).clicked() && view.zoom > 1 {
-            view.zoom -= 1;
-        }
+        // `setAutoRepeatDelay(300)`, `setAutoRepeatInterval(50)`
+        view.zoom = (view.zoom - repeat_button(ui, "-", "Zoom Out", 300.0, 50.0)).max(1);
         qt::label(ui, &format!("{:.2}x", hist_zoom_scale(view.zoom)));
-        if ui.add(egui::Button::new("+").min_size(egui::vec2(24.0, qt::ROW_H))).clicked() && view.zoom < 100 {
-            view.zoom += 1;
-        }
+        view.zoom = (view.zoom + repeat_button(ui, "+", "Zoom In", 300.0, 50.0)).min(100);
         if ui.button("1:1").clicked() {
             view.zoom = 1;
             view.scroll = 0.0;
@@ -2499,17 +2535,10 @@ fn ghs(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let mut view: HistView = ui.data(|d| d.get_temp(mem_id)).unwrap_or_default();
     qt::row(ui, |ui| {
         qt::label(ui, "Zoom:");
-        if ui.add(egui::Button::new("-").min_size(egui::vec2(24.0, qt::ROW_H))).on_hover_text(crate::l10n::t("Zoom Out")).clicked()
-            && view.zoom > 1
-        {
-            view.zoom -= 1;
-        }
+        // `setAutoRepeatDelay(400)`, `setAutoRepeatInterval(50)`
+        view.zoom = (view.zoom - repeat_button(ui, "-", "Zoom Out", 400.0, 50.0)).max(1);
         qt::label(ui, &format!("{:.2}x", hist_zoom_scale(view.zoom)));
-        if ui.add(egui::Button::new("+").min_size(egui::vec2(24.0, qt::ROW_H))).on_hover_text(crate::l10n::t("Zoom In")).clicked()
-            && view.zoom < 100
-        {
-            view.zoom += 1;
-        }
+        view.zoom = (view.zoom + repeat_button(ui, "+", "Zoom In", 400.0, 50.0)).min(100);
         if ui.button("1:1").on_hover_text(crate::l10n::t("Reset zoom to 1")).clicked() {
             view.zoom = 1;
             view.scroll = 0.0;
@@ -2588,7 +2617,11 @@ fn ghs(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     });
     // `setClippingStats`: the shares of the stretched samples at or under 0 and at or over 1,
     // four decimals.
-    let (lo, hi) = ctx.ghs.as_ref().map_or((0.0, 0.0), |d| (d.stretched_clip.0 * 100.0, d.stretched_clip.1 * 100.0));
+    // The count of the whole stretched frame (`computeClippingStats`) once the worker has it; the
+    // ends of the transformed histogram meanwhile, as the dialog reads them while it is moved.
+    let (lo, hi) = ctx.clip.map(|(l, h)| (l * 100.0, h * 100.0)).unwrap_or_else(|| {
+        ctx.ghs.as_ref().map_or((0.0, 0.0), |d| (d.stretched_clip.0 * 100.0, d.stretched_clip.1 * 100.0))
+    });
     let r = qt::row(ui, |ui| {
         ui.label(egui::RichText::new(format!("{}: {lo:.4}%", crate::l10n::t("Low"))).color(egui::Color32::from_rgb(0xff, 0x88, 0x88)));
         ui.add_space(10.0);
@@ -3206,8 +3239,8 @@ fn platesolve(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         let w = ui.available_width() - 8.0;
         // ASTAP solves with its own database; the native solver matches the stars with Gaia.
         f.mark("solver");
-        let options = [("astap".to_string(), "ASTAP".to_string()), ("native".to_string(), "Native Solver".to_string())];
-        let mut current = f.values.get("solver").and_then(Value::as_str).unwrap_or("astap").to_string();
+        let options = [("native".to_string(), "Native Solver".to_string()), ("astap".to_string(), "ASTAP".to_string())];
+        let mut current = f.values.get("solver").and_then(Value::as_str).unwrap_or("native").to_string();
         if qt::combo(ui, ("tstar.plate.engine", id), &mut current, &options, w) {
             f.set("solver", json!(current));
         }
@@ -4205,7 +4238,13 @@ fn annotate(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             )
         };
         let (undo, redo) = (btn(ui, "Undo"), btn(ui, "Redo"));
-        let clear_w = 75.0;
+        // Clear All sits at the right end, as wide as its translated text.
+        let clear_text = ui
+            .painter()
+            .layout_no_wrap(crate::l10n::t("Clear All").to_string(), egui::FontId::proportional(13.0), egui::Color32::WHITE)
+            .size()
+            .x;
+        let clear_w = (clear_text + 16.0).max(75.0);
         ui.add_space((ui.available_width() - clear_w).max(0.0));
         let clear = btn(ui, "Clear All");
         f.notes.extend([("annot_undo", undo.rect), ("annot_redo", redo.rect), ("annot_clear", clear.rect)]);
@@ -4220,7 +4259,10 @@ fn annotate(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         }
     });
     let status = ctx.result.as_ref().map_or(crate::l10n::t("Ready").to_string(), |r| crate::l10n::t_dyn(&r.status).into_owned());
-    qt::row(ui, |ui| qt::label(ui, &status));
+    // A long status (an error of the catalogue search) is cut to the window, whole on hover.
+    qt::row(ui, |ui| {
+        ui.add(egui::Label::new(egui::RichText::new(&status).color(egui::Color32::WHITE)).truncate()).on_hover_text(&status);
+    });
     qt::group(ui, crate::l10n::t("Catalogs & Grid"), |ui| {
         let col = (ui.available_width() - 2.0 * qt::SPACING) / 3.0;
         let check = |f: &mut Form, ui: &mut Ui, key: &'static str, text: &str, w: f32| {
@@ -4272,11 +4314,11 @@ fn annotate(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     ui.painter().hline(ui.max_rect().x_range(), top, egui::Stroke::new(1.0, egui::Color32::from_rgb(0x44, 0x44, 0x44)));
     ui.add_space(5.0);
     ui.label(
-        egui::RichText::new(
+        egui::RichText::new(crate::l10n::t(
             "Tip: Annotations are saved as an overlay. They disappear when the tool is closed and reappear when it is reopened. \
              Open this tool to continue editing with full undo/redo support. To burn annotations into the image, use File > Save \
              while the tool is open.",
-        )
+        ))
         .italics()
         .color(egui::Color32::from_rgb(0xAA, 0xAA, 0xAA)),
     );
@@ -5871,6 +5913,13 @@ fn image_blending_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let total = ui.available_width();
     let left_w = 300.0;
     let flag = |f: &Form, k: &str| f.values.get(k).and_then(Value::as_bool).unwrap_or(true);
+    // `MainWindow::openImageBlendingDialog` calls `setViewer(currentViewer())`: the base starts on
+    // the active view, the top on the first view of the list.
+    if f.values.get("base").and_then(Value::as_u64).is_none()
+        && let Some(t) = ctx.target.filter(|t| ctx.views.iter().any(|v| v.0 == *t))
+    {
+        f.set("base", json!(t));
+    }
     let top_mono = f
         .values
         .get("file")
@@ -6560,6 +6609,16 @@ fn convert_raw_dialog(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
         ui.label(egui::RichText::new(crate::l10n::t_dyn(&text)).color(egui::Color32::from_rgb(0x88, 0x88, 0x88)));
     });
     ui.data_mut(|d| d.insert_temp(sel_key, selected));
+}
+
+/// What decides which rows a window shows, for the windows whose rows come and go with a choice:
+/// when it changes the window is fitted to its rows again. 0 for the windows of fixed rows.
+pub fn layout_signature(command: &str, values: &Value) -> u64 {
+    match command {
+        // The reference file row of CBE is there only for "Reference image on disk".
+        "cbe" => u64::from(values.get("survey").and_then(Value::as_str).unwrap_or_default().is_empty()),
+        _ => 0,
+    }
 }
 
 /// Dialogs whose window is the canvas of the tool (previews, editors, lists): the height they

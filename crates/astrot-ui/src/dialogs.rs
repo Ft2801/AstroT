@@ -256,7 +256,7 @@ pub fn new_view_command(command: &str) -> bool {
 /// Whether the crop rectangle of the Rotate & Crop dialog has an area.
 fn crop_drawn(values: &Value) -> bool {
     let n = |k: &str| values.get(k).and_then(Value::as_f64).unwrap_or(0.0);
-    n("width") > 0.0 && n("height") > 0.0
+    (n("crop_w") > 0.0 && n("crop_h") > 0.0) || (n("width") > 0.0 && n("height") > 0.0)
 }
 
 pub fn tool_size(command: &str, n_params: usize) -> [f32; 2] {
@@ -355,6 +355,111 @@ impl AstroTApp {
         let hist = std::sync::Arc::new(hist);
         self.hist_cache = Some((doc, d.revision, hist.clone()));
         Some(hist)
+    }
+}
+
+impl AstroTApp {
+    /// The Low / High line of a stretch window, counted on the whole frame by a worker thread:
+    /// the value of the last finished count is shown while the next one runs, and a count starts
+    /// again with the values of the moment once the previous one is done.
+    pub(crate) fn full_clip_stats(&mut self, ui: &egui::Ui, id: u64, command: &str, doc: u64, values: &Value) -> Option<(f64, f64)> {
+        let revision = self.session.doc(doc)?.revision;
+        let mut shown = values.clone();
+        if let Some(m) = shown.as_object_mut() {
+            m.retain(|k, _| !k.starts_with('_') && k != "sel_rect" && k != "preview");
+        }
+        let key = format!("{command}:{shown}:doc={doc}:rev={revision}");
+        let entry = self.clip_stats.entry(id).or_default();
+        if let Some((pending_key, rx)) = entry.pending.as_ref() {
+            match rx.try_recv() {
+                Ok(value) => {
+                    entry.key = pending_key.clone();
+                    entry.value = value;
+                    entry.pending = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => entry.pending = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let running = entry.pending.is_some();
+        let stale = entry.key != key;
+        if stale && !running {
+            let frame = match &self.full_frame {
+                Some((d, r, img)) if *d == doc && *r == revision => img.clone(),
+                _ => {
+                    let img = std::sync::Arc::new(self.session.doc(doc)?.image.clone());
+                    self.full_frame = Some((doc, revision, img.clone()));
+                    img
+                }
+            };
+            let spec = self.session.engine.find(command);
+            let base = self.session.engine.dialog_defaults(command);
+            let params = match spec {
+                Some(spec) => normalize_lists(spec.params, base.as_ref(), shown.clone()),
+                None => shown.clone(),
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let command = command.to_string();
+            std::thread::spawn(move || {
+                let mut engine = astrot_engine::Engine::new();
+                engine.image = Some((*frame).clone());
+                let value = engine.exec_json(&command, &params).ok().and_then(|_| engine.image.as_ref().map(clip_fractions));
+                let _ = tx.send(value);
+            });
+            if let Some(entry) = self.clip_stats.get_mut(&id) {
+                entry.pending = Some((key, rx));
+            }
+        }
+        if self.clip_stats.get(&id).is_some_and(|e| e.pending.is_some()) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+        }
+        self.clip_stats.get(&id).and_then(|e| e.value)
+    }
+}
+
+/// The `QMessageBox::information` of TStar after a plate solve (`PlateSolvingDialog`), a
+/// photometric (`PCCDialog`) or a spectrophotometric (`SPCCDialog`) calibration: the title and
+/// the text, translated.
+pub(crate) fn completion_notice(command: &str, data: Option<&Value>) -> Option<(String, String)> {
+    let num = |v: &Value, i: usize| v.get(i).and_then(Value::as_f64).unwrap_or(0.0);
+    match command {
+        "platesolve" => Some((crate::l10n::t("Success").to_string(), crate::l10n::t("Plate solving successful.\nSolution applied.").to_string())),
+        "pcc" => {
+            let d = data?;
+            let (k, bg, off) = (d.get("k")?, d.get("background")?, d.get("offset")?);
+            let mut text = crate::l10n::t(
+                "Factors (K):\nR: %1\nG: %2\nB: %3\n\nBackground Ref (Detected):\nR: %4\nG: %5\nB: %6\n\nComputed Offsets:\nR: %7\nG: %8\nB: %9",
+            )
+            .to_string();
+            // `arg(kw, 0, 'f', 6)` for the factors, `arg(.., 0, 'e', 5)` for the backgrounds and
+            // the offsets
+            let values: Vec<String> = (0..3)
+                .map(|c| format!("{:.6}", num(k, c)))
+                .chain((0..3).map(|c| astrot_core::cfmt::fmt_e_card(num(bg, c), 5)))
+                .chain((0..3).map(|c| astrot_core::cfmt::fmt_e_card(num(off, c), 5)))
+                .collect();
+            for (i, v) in values.iter().enumerate() {
+                text = text.replace(&format!("%{}", i + 1), v);
+            }
+            Some((crate::l10n::t("PCC Result").to_string(), text))
+        }
+        "spcc" => {
+            let d = data?;
+            let stars = d.get("stars").and_then(Value::as_u64).unwrap_or(0);
+            let k = d.get("k")?;
+            let g = num(k, 1);
+            let (r, b) = if g != 0.0 { (num(k, 0) / g, num(k, 2) / g) } else { (num(k, 0), num(k, 2)) };
+            let sigma = |key: &str| d.get(key).and_then(|f| f.get("sigma")).and_then(Value::as_f64).unwrap_or(0.0);
+            let rms = (sigma("rg") + sigma("bg")) / 2.0;
+            let text = crate::l10n::t("Calibration applied using %1 stars.\nModel: %2\nR scale @ x=1: %3\nB scale @ x=1: %4\nRMS residual: %5")
+                .replace("%5", &format!("{rms:.4}"))
+                .replace("%4", &format!("{b:.4}"))
+                .replace("%3", &format!("{r:.4}"))
+                .replace("%2", "affine")
+                .replace("%1", &stars.to_string());
+            Some((crate::l10n::t("SPCC Complete").to_string(), text))
+        }
+        _ => None,
     }
 }
 
@@ -929,8 +1034,13 @@ impl AstroTApp {
             return;
         }
         let image_size = target.and_then(|d| self.session.doc(d)).map(|d| (d.image.width(), d.image.height()));
-        // The clipped fractions of the live preview (TStar's Low / High line).
-        let clip = if preview { target.and_then(|d| self.preview_for(d)).map(|(_, img)| clip_fractions(&img)) } else { None };
+        // TStar's Low / High line: the stretch of the whole frame counted, live, whether the
+        // preview is on or not (`updateClippingStatsOnly` while a slider moves).
+        let clip = match (command.as_str(), target) {
+            ("asinh" | "mtf" | "ghs", Some(doc)) => self.full_clip_stats(ui, id, &command, doc, &values),
+            _ => None,
+        };
+        let _ = preview;
         let docs: Vec<(u64, String)> = crate::parx::map_collect(&self.session.docs[..], |d| (d.id, d.title.clone()));
         let bayer = target
             .and_then(|d| self.session.doc(d))
@@ -1226,6 +1336,13 @@ impl AstroTApp {
         // and a content that does not fit grows it, in the first frames only, so a window the
         // user resizes keeps the size chosen.
         let fit_key = egui::Id::unique(("tstar.autofit", id));
+        // A choice that adds or takes away rows fits the window once more.
+        let sig_key = egui::Id::unique(("tstar.layout_sig", id));
+        let sig = crate::tstar_dialogs::layout_signature(&command, &values);
+        if ui.data(|d| d.get_temp::<u64>(sig_key)).is_some_and(|old| old != sig) {
+            ui.data_mut(|d| d.remove::<u32>(fit_key));
+        }
+        ui.data_mut(|d| d.insert_temp(sig_key, sig));
         let frames: u32 = ui.data(|d| d.get_temp(fit_key)).unwrap_or(0);
         // The rows a scroll area hides ask for room too, for a few more frames if need be.
         let hidden: f32 = ui.data(|d| d.get_temp(egui::Id::unique(("tool.hidden", id)))).unwrap_or(0.0);
@@ -3128,19 +3245,25 @@ impl AstroTApp {
                 }
             }
             "annot_run" => {
+                // `refreshAutomaticAnnotations`: the ticked catalogues, merged in the order of the
+                // dialog, drawn by the overlay of TStar (see `catalog_overlay`).
                 let catalogs: Vec<&str> = crate::tstar_dialogs::ANNOT_CATALOGS
                     .iter()
                     .filter(|(key, ..)| values.get(*key).and_then(Value::as_bool).unwrap_or(false))
                     .map(|(.., name)| *name)
                     .collect();
+                let line = format!("annotate_objects -catalog={}", if catalogs.is_empty() { "none".to_string() } else { catalogs.join(",") });
+                // the overlay of the tool replaces the tags a `show` or a search left
+                self.session.engine.annotations.clear();
                 let status = if catalogs.is_empty() {
-                    self.annotation_doc = None;
-                    "Ready".to_string()
+                    self.session.engine.catalog_objects.clear();
+                    self.annotation_doc = Some(doc);
+                    "Annotations updated. Found 0 unique objects.".to_string()
                 } else {
-                    match self.session.exec_line(Some(doc), &format!("whats_in_my_image -catalog={}", catalogs.join(","))) {
-                        Ok(_) => {
+                    match self.session.exec_line(Some(doc), &line) {
+                        Ok((_, out)) => {
                             self.annotation_doc = Some(doc);
-                            format!("Found {} objects.", self.session.engine.annotations.len())
+                            out.messages.first().cloned().unwrap_or_default()
                         }
                         Err(e) => format!("Error: {e}"),
                     }
@@ -3654,6 +3777,15 @@ impl AstroTApp {
                 let doc_title = self.session.doc(doc).map(|d| d.title.clone()).unwrap_or_default();
                 self.session.log(LogLevel::Success, format!("{title} Applied to {doc_title}"));
                 self.show_console_temporarily(2.0);
+                // the box TStar opens once a solution or a calibration is in the image
+                if let Some((box_title, text)) = completion_notice(&command, out.data.as_ref()) {
+                    self.message_box = Some(crate::msgbox::MessageBox {
+                        title: box_title,
+                        text,
+                        buttons: vec![crate::msgbox::Answer::Ok],
+                        topic: crate::msgbox::Topic::Notice,
+                    });
+                }
                 self.after_geometry_change(doc);
                 if let Some(mut values) = next_ghs_values.take() {
                     // TStar keeps GHSDialog open for iterative stretches and clears only D/B/BP;
@@ -3692,7 +3824,8 @@ impl AstroTApp {
                 } else if command == "crop_rotate" {
                     // The tool stays for the next crop, with its rectangle and its angle cleared.
                     if let Some(WindowKind::Tool { values, .. }) = self.state.window_mut(id).map(|w| &mut w.kind) {
-                        for key in ["left", "top", "width", "height", "angle"] {
+                        // `onApply`: the angle back to 0 and the crop mode armed again, with no box
+                        for key in ["left", "top", "width", "height", "angle", "cx", "cy", "crop_w", "crop_h"] {
                             values[key] = json!(0);
                         }
                     }
@@ -3833,16 +3966,19 @@ impl AstroTApp {
                 });
         });
         ui.add_space(4.0);
-        // TStar enables the checkbox while the Image Annotator holds annotations to burn;
-        // AstroT enables it as soon as the session has catalogue annotations, and burns them at
-        // the resolution of the file being written (never at the resolution of the view).
-        let has_annotations = !self.session.engine.annotations.is_empty();
-        if !has_annotations {
+        // TStar `MainWindow` save options: the box needs the Image Annotator open, and the raw data
+        // formats (FITS, XISF) cannot take burnt annotations; TIFF, PNG and JPG can.
+        let annotator = self.annotator_values().is_some();
+        let raw = matches!(ext.as_str(), "fit" | "fits" | "fts" | "xisf");
+        let enabled = annotator && !raw;
+        if !enabled {
             burn = false;
         }
         let cb = egui::Checkbox::new(&mut burn, RichText::new(self.tr("Burn Annotations")).color(t.console_text));
-        ui.add_enabled(has_annotations, cb).on_hover_text(if has_annotations {
-            self.tr("Burn the catalogue annotations into the saved image")
+        ui.add_enabled(enabled, cb).on_hover_text(if raw {
+            self.tr("Cannot burn annotations into raw data formats (FITS/XISF)")
+        } else if annotator {
+            self.tr("Burn the annotations into the saved image")
         } else {
             self.tr("Open Image Annotator first")
         });
@@ -4536,6 +4672,24 @@ fn solve_log_head(values: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_calibration_and_solve_boxes_are_the_ones_of_tstar() {
+        // the texts are those of the language of the session: compared through the catalogue
+        let t = |s: &str| crate::l10n::t(s).to_string();
+        let (title, text) = completion_notice("platesolve", None).expect("the solve box");
+        assert_eq!((title, text), (t("Success"), t("Plate solving successful.\nSolution applied.")));
+        let data = json!({ "k": [1.1, 1.0, 0.9], "background": [0.01, 0.02, 0.03], "offset": [0.0, 0.001, -0.002] });
+        let (title, text) = completion_notice("pcc", Some(&data)).expect("the PCC box");
+        assert_eq!(title, t("PCC Result"));
+        assert!(text.contains("1.100000") && text.contains("0.900000") && text.contains("1.00000e-02"), "{text}");
+        assert!(text.ends_with("-2.00000e-03") && !text.contains('%'), "{text}");
+        let data = json!({ "k": [1.2, 1.0, 0.8], "stars": 42, "rg": {"sigma": 0.02}, "bg": {"sigma": 0.04} });
+        let (title, text) = completion_notice("spcc", Some(&data)).expect("the SPCC box");
+        assert_eq!(title, t("SPCC Complete"));
+        assert!(text.contains("42") && text.contains("affine") && text.contains("1.2000") && text.contains("0.0300"), "{text}");
+        assert!(completion_notice("asinh", None).is_none());
+    }
 
     /// A text field over a list parameter is split before the command runs: the frames of a
     /// mosaic become a list of files, the control points of a curve a list of numbers.

@@ -72,7 +72,7 @@ fn paint_shape(p: &egui::Painter, s: &crate::app::AnnotShape, a: Pos2, b: Pos2, 
 /// h / 13), a red north arrow with a filled head and its "N", and a white east arm half as long
 /// with its "E", the arm h / 20 image pixels long.
 #[allow(clippy::too_many_arguments)]
-fn paint_compass(
+pub(crate) fn paint_compass(
     p: &egui::Painter,
     img_rect: Rect,
     zoom: f32,
@@ -1087,6 +1087,14 @@ impl AstroTApp {
         if command == "astrospike" {
             return self.spike_preview(tool_id, doc, values, key);
         }
+        // The stretch windows render their preview when the slider is released (TStar connects
+        // `sliderReleased` to `updatePreview`): while it is dragged the last preview stays.
+        if self.slider_drag
+            && matches!(command, "asinh" | "mtf" | "ghs" | "curves")
+            && let Some(cached) = self.preview_cache.get(&tool_id)
+        {
+            return (Some(cached.clone()), true);
+        }
         // Only a preview that has to be computed again reads the frame.
         let Some(source_doc) = self.session.doc(doc) else { return (None, false) };
         let (width, height) = (source_doc.image.width(), source_doc.image.height());
@@ -1271,7 +1279,8 @@ impl AstroTApp {
         }
         if self.wcs_grid_visible {
             if let Some(wcs) = self.session.doc(doc).and_then(|image| astrot_core::wcs::Wcs::from_meta(&image.image.meta)) {
-                if let Some(geometry) = crate::snapshot::wcs_grid_geometry(&wcs, iw, ih, 1) {
+                // the grid alone: the compass is the movable one of the Annotation Tool
+                if let Some(geometry) = crate::snapshot::wcs_grid_geometry(&wcs, iw, ih, 0) {
                     crate::snapshot::paint_wcs_grid(&p, img_rect, zoom, &geometry, flip);
                 }
             }
@@ -1314,6 +1323,24 @@ impl AstroTApp {
                 if !annotation.name.is_empty() {
                     p.text(label, Align2::LEFT_BOTTOM, &annotation.name, FontId::proportional(18.0), color);
                 }
+            }
+        }
+        // The catalogue objects of the Annotation Tool, as TStar's overlay paints them.
+        if self.annotation_doc == Some(doc) && !self.session.engine.catalog_objects.is_empty() {
+            if let Some(wcs) = self.session.doc(doc).and_then(|d| astrot_core::wcs::Wcs::from_meta(&d.image.meta)) {
+                let look = crate::catalog_overlay::Look::of(&wcs, flip);
+                let to_screen = move |x: f64, y: f64| Pos2::new(origin.x + x as f32 * zoom, origin.y + y as f32 * zoom);
+                crate::catalog_overlay::draw_screen(
+                    &p,
+                    &self.session.engine.catalog_objects,
+                    look,
+                    iw,
+                    ih,
+                    flip,
+                    f64::from(zoom),
+                    area,
+                    &to_screen,
+                );
             }
         }
         if self.tilt_overlay_doc == Some(doc) {
@@ -1416,7 +1443,7 @@ impl AstroTApp {
         // Ctrl + drag pans as usual, and the rectangle stays on the image while the tool is open.
         let region_tool = self.state.windows.iter().rev().find_map(|w| match &w.kind {
             WindowKind::Tool { command, target: Some(t), values, .. }
-                if *t == doc && matches!(command.as_str(), "background_neutralization" | "ghs" | "crop_rotate") =>
+                if *t == doc && matches!(command.as_str(), "background_neutralization" | "ghs") =>
             {
                 Some((w.id, values.clone()))
             }
@@ -1509,6 +1536,17 @@ impl AstroTApp {
                 None => {}
             }
         }
+        // TStar `ImageViewer` crop mode while the Rotate & Crop tool of this image is open.
+        if let Some(tool) = self.state.windows.iter().rev().find_map(|w| match &w.kind {
+            WindowKind::Tool { command, target: Some(t), .. } if *t == doc && command == "crop_rotate" => Some(w.id),
+            _ => None,
+        }) {
+            let ctrl = ui.input(|i| i.modifiers.command);
+            if !ctrl {
+                selecting = true;
+            }
+            self.crop_mode(ui, &resp, &p, id, tool, origin, zoom, ctrl && self.crop_drag.is_none());
+        }
         // `ImageViewer::setAbeMode`: while the ABE dialog of this image is open a drag draws a
         // lasso (yellow, 2 px, dashed), a right click drops it, and a lasso of more than three
         // points becomes an exclusion polygon of the dialog; Ctrl + drag pans as usual.
@@ -1578,7 +1616,7 @@ impl AstroTApp {
             let flag = |k: &str| v.get(k).and_then(serde_json::Value::as_bool).unwrap_or(true);
             let wcs = self.session.doc(doc).and_then(|d| astrot_core::wcs::Wcs::from_meta(&d.image.meta));
             if flag("wcs_grid") && !self.wcs_grid_visible {
-                if let Some(geometry) = wcs.as_ref().and_then(|w| crate::snapshot::wcs_grid_geometry(w, iw, ih, 1)) {
+                if let Some(geometry) = wcs.as_ref().and_then(|w| crate::snapshot::wcs_grid_geometry(w, iw, ih, 0)) {
                     crate::snapshot::paint_wcs_grid(&p, img_rect, zoom, &geometry, flip);
                 }
             }
@@ -1864,5 +1902,312 @@ mod tests {
         assert!(peach > 30, "the MDI frame paints the sensor-tilt diagnostic: {peach}");
         assert!(red > 100, "the MDI frame paints the WCS distortion layer activated through `disto`: {red}");
         assert!(blue > 20, "the MDI frame also paints the right-ascension grid: {blue}");
+    }
+}
+
+/// The handles of the crop box (`ImageViewer::CropDragMode`).
+const CROP_NONE: u8 = 0;
+const CROP_TOP_LEFT: u8 = 1;
+const CROP_TOP_RIGHT: u8 = 2;
+const CROP_BOTTOM_LEFT: u8 = 3;
+const CROP_BOTTOM_RIGHT: u8 = 4;
+const CROP_LEFT: u8 = 5;
+const CROP_RIGHT: u8 = 6;
+const CROP_TOP: u8 = 7;
+const CROP_BOTTOM: u8 = 8;
+const CROP_MOVE: u8 = 9;
+
+/// The box of the crop: centre, size (pixels of the frame as shown, row 0 at the top) and angle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CropBox {
+    pub cx: f64,
+    pub cy: f64,
+    pub w: f64,
+    pub h: f64,
+    pub angle: f64,
+}
+
+impl CropBox {
+    /// A point of the frame in the coordinates of the box, unturned, from its centre.
+    fn local(&self, q: (f64, f64)) -> (f64, f64) {
+        let (s, c) = self.angle.to_radians().sin_cos();
+        let (vx, vy) = (q.0 - self.cx, q.1 - self.cy);
+        (vx * c + vy * s, -vx * s + vy * c)
+    }
+
+    /// A point of the box (unturned, from its centre) in the frame.
+    fn frame(&self, l: (f64, f64)) -> (f64, f64) {
+        let (s, c) = self.angle.to_radians().sin_cos();
+        (self.cx + l.0 * c - l.1 * s, self.cy + l.0 * s + l.1 * c)
+    }
+
+    /// `getCropDragMode`: the handle under a point, within `tol` pixels of the frame.
+    fn handle_at(&self, q: (f64, f64), tol: f64) -> u8 {
+        if self.w <= 0.0 || self.h <= 0.0 {
+            return CROP_NONE;
+        }
+        let (x, y) = self.local(q);
+        let (l, r, t, b) = (-self.w / 2.0, self.w / 2.0, -self.h / 2.0, self.h / 2.0);
+        if x < l - tol || x > r + tol || y < t - tol || y > b + tol {
+            return CROP_NONE;
+        }
+        let (left, right, top, bottom) = ((x - l).abs() <= tol, (x - r).abs() <= tol, (y - t).abs() <= tol, (y - b).abs() <= tol);
+        match (top, bottom, left, right) {
+            (true, _, true, _) => CROP_TOP_LEFT,
+            (true, _, _, true) => CROP_TOP_RIGHT,
+            (_, true, true, _) => CROP_BOTTOM_LEFT,
+            (_, true, _, true) => CROP_BOTTOM_RIGHT,
+            (_, _, true, _) => CROP_LEFT,
+            (_, _, _, true) => CROP_RIGHT,
+            (true, ..) => CROP_TOP,
+            (_, true, ..) => CROP_BOTTOM,
+            _ if x >= l && x <= r && y >= t && y <= b => CROP_MOVE,
+            _ => CROP_NONE,
+        }
+    }
+
+    /// The resize of `mouseMoveEvent` for a handle moved by `d` (pixels of the frame): the edges
+    /// of the handle follow the pointer in the coordinates of the box, the size keeps at least one
+    /// pixel and the ratio, and the centre stays where it is (the item is moved back by the shift
+    /// of its centre, as TStar does).
+    fn resize(&mut self, handle: u8, d: (f64, f64), ratio: f64) {
+        let (s, c) = self.angle.to_radians().sin_cos();
+        let (dx, dy) = (d.0 * c + d.1 * s, -d.0 * s + d.1 * c);
+        let (mut l, mut r, mut t, mut b) = (-self.w / 2.0, self.w / 2.0, -self.h / 2.0, self.h / 2.0);
+        let left_side = matches!(handle, CROP_LEFT | CROP_TOP_LEFT | CROP_BOTTOM_LEFT);
+        let right_side = matches!(handle, CROP_RIGHT | CROP_TOP_RIGHT | CROP_BOTTOM_RIGHT);
+        let top_side = matches!(handle, CROP_TOP | CROP_TOP_LEFT | CROP_TOP_RIGHT);
+        let bottom_side = matches!(handle, CROP_BOTTOM | CROP_BOTTOM_LEFT | CROP_BOTTOM_RIGHT);
+        if left_side {
+            l += dx;
+        }
+        if right_side {
+            r += dx;
+        }
+        if top_side {
+            t += dy;
+        }
+        if bottom_side {
+            b += dy;
+        }
+        if r - l < 1.0 {
+            if left_side { l = r - 1.0 } else { r = l + 1.0 }
+        }
+        if b - t < 1.0 {
+            if top_side { t = b - 1.0 } else { b = t + 1.0 }
+        }
+        if ratio > 0.0 {
+            let (w, h) = (r - l, b - t);
+            let pulled_x = matches!(handle, CROP_LEFT | CROP_RIGHT);
+            let pulled_y = matches!(handle, CROP_TOP | CROP_BOTTOM);
+            if pulled_y && !pulled_x {
+                let diff = h * ratio - w;
+                l -= diff / 2.0;
+                r += diff / 2.0;
+            } else {
+                let diff = w / ratio - h;
+                if top_side {
+                    t -= diff;
+                } else if bottom_side {
+                    b += diff;
+                } else {
+                    t -= diff / 2.0;
+                    b += diff / 2.0;
+                }
+            }
+        }
+        self.w = r - l;
+        self.h = b - t;
+    }
+
+    /// `setAspectRatio` on a drawn box: the longer side shortened to the ratio about the centre,
+    /// then kept inside the frame (the unturned approximation of TStar).
+    fn constrain(&mut self, ratio: f64, fw: f64, fh: f64) {
+        if self.w <= 0.0 || self.h <= 0.0 || ratio <= 0.0 {
+            return;
+        }
+        if self.w / self.h > ratio {
+            self.w = self.h * ratio;
+        } else {
+            self.h = self.w / ratio;
+        }
+        if self.w > fw {
+            self.w = fw;
+            self.h = fw / ratio;
+        }
+        if self.h > fh {
+            self.h = fh;
+            self.w = fh * ratio;
+        }
+        self.cx = self.cx.clamp(self.w / 2.0, (fw - self.w / 2.0).max(self.w / 2.0));
+        self.cy = self.cy.clamp(self.h / 2.0, (fh - self.h / 2.0).max(self.h / 2.0));
+    }
+}
+
+/// `updateCropCursor`: the resize cursor nearest to the handle turned by the angle of the box.
+fn crop_cursor(handle: u8, angle: f64) -> egui::CursorIcon {
+    let base = match handle {
+        CROP_TOP => 0.0,
+        CROP_TOP_RIGHT => 45.0,
+        CROP_RIGHT => 90.0,
+        CROP_BOTTOM_RIGHT => 135.0,
+        CROP_BOTTOM => 180.0,
+        CROP_BOTTOM_LEFT => 225.0,
+        CROP_LEFT => 270.0,
+        CROP_TOP_LEFT => 315.0,
+        CROP_MOVE => return egui::CursorIcon::AllScroll,
+        _ => return egui::CursorIcon::Default,
+    };
+    let total = (base + angle).rem_euclid(360.0);
+    let a = total % 180.0;
+    if !(22.5..157.5).contains(&a) {
+        egui::CursorIcon::ResizeVertical
+    } else if a < 67.5 {
+        egui::CursorIcon::ResizeNeSw
+    } else if a < 112.5 {
+        egui::CursorIcon::ResizeHorizontal
+    } else {
+        egui::CursorIcon::ResizeNwSe
+    }
+}
+
+impl AstroTApp {
+    /// TStar `ImageViewer` crop mode: a drag outside the box draws a new one (turned by the angle,
+    /// held to the ratio), a drag on an edge or a corner resizes it, a drag inside moves it; the
+    /// box is the yellow dashed rectangle filled at 30 alpha with the yellow cross at its centre.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn crop_mode(&mut self, ui: &egui::Ui, resp: &egui::Response, p: &egui::Painter, window: u64, tool: u64, origin: Pos2, zoom: f32, panning: bool) {
+        let Some(values) = self.state.window(tool).and_then(|w| match &w.kind {
+            WindowKind::Tool { values, .. } => Some(values.clone()),
+            _ => None,
+        }) else {
+            return;
+        };
+        let n = |k: &str| values.get(k).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+        let ratio = values.get("aspect").and_then(serde_json::Value::as_str).and_then(|s| s.parse::<f64>().ok()).unwrap_or(-1.0);
+        let mut b = CropBox { cx: n("cx"), cy: n("cy"), w: n("crop_w"), h: n("crop_h"), angle: n("angle") };
+        let before = b;
+        let z = f64::from(zoom);
+        let to_frame = |pos: Pos2| (f64::from(pos.x - origin.x) / z, f64::from(pos.y - origin.y) / z);
+        let to_screen = |q: (f64, f64)| Pos2::new(origin.x + (q.0 * z) as f32, origin.y + (q.1 * z) as f32);
+        // `setAspectRatio`: a change of the ratio reshapes the box that is there
+        let ratio_id = egui::Id::unique(("crop.ratio", tool));
+        let last_ratio: Option<f64> = ui.data(|d| d.get_temp(ratio_id));
+        if last_ratio.is_some_and(|r| r != ratio) {
+            if let Some(d) = self.session.docs.iter().find(|d| self.state.window(window).is_some_and(|w| matches!(w.kind, WindowKind::Image { doc } if doc == d.id))) {
+                b.constrain(ratio, d.image.width() as f64, d.image.height() as f64);
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(ratio_id, ratio));
+        let tol = 10.0 / z;
+        if !panning {
+            if resp.drag_started() {
+                if let Some(start) = ui.input(|i| i.pointer.press_origin()) {
+                    let q = to_frame(start);
+                    let handle = b.handle_at(q, tol);
+                    if handle != CROP_NONE {
+                        self.crop_drag = Some((window, handle, q, q));
+                    } else {
+                        // a new box from the press point, turned by the angle of the dialog
+                        self.crop_drag = Some((window, CROP_NONE, q, q));
+                        b.cx = q.0;
+                        b.cy = q.1;
+                        b.w = 0.0;
+                        b.h = 0.0;
+                    }
+                }
+            }
+            if let Some((w, handle, start, last)) = self.crop_drag.filter(|d| d.0 == window) {
+                if let Some(now) = ui.input(|i| i.pointer.latest_pos()) {
+                    let q = to_frame(now);
+                    match handle {
+                        CROP_NONE => {
+                            let wd = q.0 - start.0;
+                            let mut ht = q.1 - start.1;
+                            if ratio > 0.0 {
+                                ht = wd.abs() / ratio * if ht >= 0.0 { 1.0 } else { -1.0 };
+                            }
+                            b.cx = start.0 + wd / 2.0;
+                            b.cy = start.1 + ht / 2.0;
+                            b.w = wd.abs();
+                            b.h = ht.abs();
+                        }
+                        CROP_MOVE => {
+                            b.cx += q.0 - last.0;
+                            b.cy += q.1 - last.1;
+                        }
+                        _ => b.resize(handle, (q.0 - last.0, q.1 - last.1), ratio),
+                    }
+                    self.crop_drag = Some((w, handle, start, q));
+                    let cursor = if handle == CROP_NONE { egui::CursorIcon::Crosshair } else { crop_cursor(handle, b.angle) };
+                    ui.ctx().set_cursor_icon(cursor);
+                }
+                if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                    self.crop_drag = None;
+                }
+            } else if let Some(hover) = resp.hover_pos() {
+                ui.ctx().set_cursor_icon(crop_cursor(b.handle_at(to_frame(hover), tol), b.angle));
+            }
+        }
+        if b != before {
+            if let Some(WindowKind::Tool { values, .. }) = self.state.window_mut(tool).map(|w| &mut w.kind) {
+                values["cx"] = serde_json::json!(b.cx);
+                values["cy"] = serde_json::json!(b.cy);
+                values["crop_w"] = serde_json::json!(b.w);
+                values["crop_h"] = serde_json::json!(b.h);
+            }
+        }
+        if b.w <= 0.0 || b.h <= 0.0 {
+            return;
+        }
+        // the yellow box (pen 2 and the cross 4 wide, in pixels of the frame), filled at 30 alpha
+        let corners: Vec<Pos2> =
+            [(-b.w / 2.0, -b.h / 2.0), (b.w / 2.0, -b.h / 2.0), (b.w / 2.0, b.h / 2.0), (-b.w / 2.0, b.h / 2.0)].iter().map(|l| to_screen(b.frame(*l))).collect();
+        p.add(egui::Shape::convex_polygon(corners.clone(), Color32::from_rgba_unmultiplied(255, 255, 0, 30), Stroke::NONE));
+        let pen = (2.0 * zoom).max(1.0);
+        let mut outline = corners;
+        outline.push(outline[0]);
+        p.extend(egui::Shape::dashed_line(&outline, Stroke::new(pen, Color32::YELLOW), 4.0 * pen, 2.0 * pen));
+        let c = to_screen((b.cx, b.cy));
+        let (arm, width) = (30.0 * zoom, (4.0 * zoom).max(1.0));
+        p.line_segment([c - Vec2::new(arm, 0.0), c + Vec2::new(arm, 0.0)], Stroke::new(width, Color32::YELLOW));
+        p.line_segment([c - Vec2::new(0.0, arm), c + Vec2::new(0.0, arm)], Stroke::new(width, Color32::YELLOW));
+    }
+}
+
+#[cfg(test)]
+mod crop_box_tests {
+    use super::*;
+
+    #[test]
+    fn a_handle_resizes_about_the_centre_as_tstar_does() {
+        let mut b = CropBox { cx: 100.0, cy: 80.0, w: 40.0, h: 20.0, angle: 0.0 };
+        assert_eq!(b.handle_at((80.0, 80.0), 2.0), CROP_LEFT);
+        assert_eq!(b.handle_at((120.0, 90.0), 2.0), CROP_BOTTOM_RIGHT);
+        assert_eq!(b.handle_at((100.0, 80.0), 2.0), CROP_MOVE);
+        assert_eq!(b.handle_at((200.0, 80.0), 2.0), CROP_NONE);
+        // the left edge pulled 10 px left: the box grows by 10, the centre stays
+        b.resize(CROP_LEFT, (-10.0, 0.0), -1.0);
+        assert_eq!((b.cx, b.cy, b.w, b.h), (100.0, 80.0, 50.0, 20.0));
+        // held to 2:1, pulling the top edge widens the box too
+        b.resize(CROP_TOP, (0.0, -5.0), 2.0);
+        assert!((b.w / b.h - 2.0).abs() < 1e-9, "{b:?}");
+    }
+
+    #[test]
+    fn a_turned_box_takes_the_drag_in_its_own_axes() {
+        // turned by 90 degrees: a drag down the screen is a drag right along the box
+        let mut b = CropBox { cx: 0.0, cy: 0.0, w: 40.0, h: 20.0, angle: 90.0 };
+        b.resize(CROP_RIGHT, (0.0, 10.0), -1.0);
+        assert!((b.w - 50.0).abs() < 1e-9, "{b:?}");
+        assert_eq!(crop_cursor(CROP_RIGHT, 90.0), egui::CursorIcon::ResizeVertical);
+        assert_eq!(crop_cursor(CROP_RIGHT, 0.0), egui::CursorIcon::ResizeHorizontal);
+    }
+
+    #[test]
+    fn a_new_ratio_reshapes_the_box_inside_the_frame() {
+        let mut b = CropBox { cx: 50.0, cy: 50.0, w: 80.0, h: 20.0, angle: 0.0 };
+        b.constrain(1.0, 100.0, 100.0);
+        assert_eq!((b.w, b.h), (20.0, 20.0));
     }
 }

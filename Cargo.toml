@@ -38,6 +38,7 @@ members = [
     "crates/astrot-register",
     "crates/astrot-calib",
     "crates/astrot-filters",
+    "crates/astrot-lcmsff",
     "crates/astrot-color",
     "crates/astrot-expr",
     "crates/astrot-cv",
@@ -64,6 +65,7 @@ description = "AstroT: a professional astrophotography processing suite in Rust,
 # glibc 2.36 compatible float maths (the libm bundled with the pinned Pipeline AppImage).
 libm = "0.2.16"
 astrot-core = { path = "crates/astrot-core" }
+astrot-lcmsff = { path = "crates/astrot-lcmsff" }
 astrot-par = { path = "crates/astrot-par" }
 astrot-stats = { path = "crates/astrot-stats" }
 astrot-fits = { path = "crates/astrot-fits" }

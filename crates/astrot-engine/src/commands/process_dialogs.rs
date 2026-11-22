@@ -201,15 +201,66 @@ fn exec_align_views(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // The threshold of the dialog counts sigmas of the background; the star finder of the engine
     // multiplies its own by five.
     let sigma = p.get("sigma").and_then(Value::as_f64).unwrap_or(4.0) / 5.0;
-    // A shift alone when nothing may turn or grow; a similarity otherwise.
-    let ttype = if get_b(p, "rotation", true) || get_b(p, "scale", false) { Transformation::Similarity } else { Transformation::Shift };
+    // The two boxes are degrees of freedom: a shift alone when nothing may turn or grow, the
+    // similarity of the engine when both may, and a constrained least squares fit on the matched
+    // pairs (Umeyama) for a rotation without scale or a scale without rotation.
+    let model = AlignModel::of(get_b(p, "rotation", true), get_b(p, "scale", false));
     let image = e.image()?.clone();
-    let (aligned, hh, mut messages) = align_to_reference(e, &reference, &image, ttype, sigma, "align_views")?;
-    *e.image_mut()? = aligned;
+    let fit = align_to_reference_model(e, &reference, &image, model, sigma, "align_views")?;
+    *e.image_mut()? = fit.image;
+    let mut messages = fit.messages;
+    let hh = fit.matrix;
     let (dx, dy) = (hh[2], hh[5]);
     let rotation = hh[3].atan2(hh[0]).to_degrees();
-    messages.push(format!("Align Channels: aligned (shift={dx:.1},{dy:.1}  rot={rotation:.2} deg)"));
+    let scale = hh[0].hypot(hh[3]);
+    messages.push(format!(
+        "Align Channels: aligned (shift={dx:.1},{dy:.1}  rot={rotation:.2} deg  scale={scale:.4}  {} stars, {})",
+        fit.stars,
+        model.describe()
+    ));
     Ok(Outcome { messages, ..Outcome::default() })
+}
+
+/// The degrees of freedom Align Channels lets the alignment use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AlignModel {
+    /// Translation only (2 degrees).
+    Shift,
+    /// Rotation and translation, the scale held at one (3 degrees).
+    Rigid,
+    /// Uniform scale and translation, no rotation (3 degrees).
+    ScaleShift,
+    /// Rotation, uniform scale and translation (4 degrees).
+    Similarity,
+}
+
+impl AlignModel {
+    pub(crate) fn of(rotation: bool, scale: bool) -> Self {
+        match (rotation, scale) {
+            (false, false) => Self::Shift,
+            (true, false) => Self::Rigid,
+            (false, true) => Self::ScaleShift,
+            (true, true) => Self::Similarity,
+        }
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Shift => "shift only",
+            Self::Rigid => "rotation and shift",
+            Self::ScaleShift => "scale and shift",
+            Self::Similarity => "rotation, scale and shift",
+        }
+    }
+}
+
+/// What an alignment produced: the warped image, the matrix applied to it, the number of star
+/// pairs the transformation rests on and the messages of the star finder and of the match.
+pub(crate) struct AlignFit {
+    pub image: Image,
+    pub matrix: [f64; 9],
+    pub stars: usize,
+    pub messages: Vec<String>,
 }
 
 /// The star alignment of an image on a reference: the stars of both (threshold `sigma` of the
@@ -223,6 +274,123 @@ pub(crate) fn align_to_reference(
     sigma: f64,
     who: &str,
 ) -> Result<(Image, [f64; 9], Vec<String>)> {
+    let model = if ttype == Transformation::Shift { AlignModel::Shift } else { AlignModel::Similarity };
+    let fit = align_with(e, reference, image, ttype, model, sigma, who)?;
+    Ok((fit.image, fit.matrix, fit.messages))
+}
+
+/// [`align_to_reference`] with the degrees of freedom of Align Channels.
+pub(crate) fn align_to_reference_model(
+    e: &Engine,
+    reference: &Image,
+    image: &Image,
+    model: AlignModel,
+    sigma: f64,
+    who: &str,
+) -> Result<AlignFit> {
+    let ttype = if model == AlignModel::Shift { Transformation::Shift } else { Transformation::Similarity };
+    align_with(e, reference, image, ttype, model, sigma, who)
+}
+
+/// Apply the projective matrix `h` to a point.
+fn apply_h(h: &[f64; 9], x: f64, y: f64) -> (f64, f64) {
+    let w = h[6] * x + h[7] * y + h[8];
+    let w = if w.abs() < 1e-12 { 1.0 } else { w };
+    ((h[0] * x + h[1] * y + h[2]) / w, (h[3] * x + h[4] * y + h[5]) / w)
+}
+
+type Pair = ((f64, f64), (f64, f64));
+
+/// The pairs the match rests on: every star of `from` carried by `h`, paired with the nearest
+/// star of `to` when the two are mutual nearest neighbours closer than `tol` pixels.
+fn pairs_under(h: &[f64; 9], from: &[astrot_register::PsfStar], to: &[astrot_register::PsfStar], tol: f64) -> Vec<Pair> {
+    let carried: Vec<(f64, f64)> = from.iter().map(|s| apply_h(h, s.xpos, s.ypos)).collect();
+    let nearest_to = |x: f64, y: f64| {
+        to.iter().enumerate().map(|(i, s)| (i, (s.xpos - x).hypot(s.ypos - y))).min_by(|a, b| a.1.total_cmp(&b.1))
+    };
+    let nearest_carried = |x: f64, y: f64| {
+        carried.iter().enumerate().map(|(k, c)| (k, (c.0 - x).hypot(c.1 - y))).min_by(|a, b| a.1.total_cmp(&b.1))
+    };
+    let mut out = Vec::new();
+    for (i, &(x, y)) in carried.iter().enumerate() {
+        let Some((j, d)) = nearest_to(x, y) else { continue };
+        if d > tol {
+            continue;
+        }
+        if nearest_carried(to[j].xpos, to[j].ypos).map(|(k, _)| k) == Some(i) {
+            out.push(((from[i].xpos, from[i].ypos), (to[j].xpos, to[j].ypos)));
+        }
+    }
+    out
+}
+
+/// The constrained least squares transformation from the first point of each pair to the second
+/// (Umeyama 1991, in two dimensions): a rotation with unit scale, or a uniform scale without
+/// rotation, plus the translation that the centroids fix. Row-major 3x3.
+fn umeyama_2d(pairs: &[Pair], model: AlignModel) -> Option<[f64; 9]> {
+    if pairs.len() < 2 {
+        return None;
+    }
+    let n = pairs.len() as f64;
+    let (mut ax, mut ay, mut bx, mut by) = (0.0, 0.0, 0.0, 0.0);
+    for ((x, y), (u, v)) in pairs {
+        ax += x;
+        ay += y;
+        bx += u;
+        by += v;
+    }
+    let (ax, ay, bx, by) = (ax / n, ay / n, bx / n, by / n);
+    let (mut dot, mut cross, mut norm) = (0.0, 0.0, 0.0);
+    for ((x, y), (u, v)) in pairs {
+        let (px, py, qx, qy) = (x - ax, y - ay, u - bx, v - by);
+        dot += px * qx + py * qy;
+        cross += px * qy - py * qx;
+        norm += px * px + py * py;
+    }
+    let (a, b) = match model {
+        AlignModel::Rigid => {
+            let th = cross.atan2(dot);
+            (th.cos(), th.sin())
+        }
+        AlignModel::ScaleShift if norm > 0.0 => (dot / norm, 0.0),
+        _ => return None,
+    };
+    // [a -b; b a] p + t, with t carrying the source centroid onto the destination one
+    let tx = bx - (a * ax - b * ay);
+    let ty = by - (b * ax + a * ay);
+    Some([a, -b, tx, b, a, ty, 0.0, 0.0, 1.0])
+}
+
+/// The rotation-only or scale-only fit of a similarity match: the pairs the similarity found are
+/// fitted again with the constrained model, then the farthest ones (beyond three times the median
+/// residual and one pixel) are dropped and the model is fitted once more.
+fn constrain(h: &[f64; 9], img: &[astrot_register::PsfStar], refs: &[astrot_register::PsfStar], model: AlignModel) -> Option<([f64; 9], usize)> {
+    let pairs = pairs_under(h, img, refs, 3.0);
+    let first = umeyama_2d(&pairs, model)?;
+    let res: Vec<f64> = pairs
+        .iter()
+        .map(|(p, q)| {
+            let (x, y) = apply_h(&first, p.0, p.1);
+            (x - q.0).hypot(y - q.1)
+        })
+        .collect();
+    let mut sorted = res.clone();
+    sorted.sort_by(f64::total_cmp);
+    let cut = (3.0 * sorted[sorted.len() / 2]).max(1.0);
+    let kept: Vec<Pair> = pairs.iter().zip(&res).filter(|(_, r)| **r <= cut).map(|(p, _)| *p).collect();
+    let fit = umeyama_2d(&kept, model)?;
+    Some((fit, kept.len()))
+}
+
+fn align_with(
+    e: &Engine,
+    reference: &Image,
+    image: &Image,
+    ttype: Transformation,
+    model: AlignModel,
+    sigma: f64,
+    who: &str,
+) -> Result<AlignFit> {
     let (width, height, channels) = (image.width(), image.height(), image.channels());
     let layer = |img: &Image| usize::from(img.channels() > 1);
     let ref_stars = super::stars::detect_frame_sigma(e, reference, layer(reference), MAX_STARS_ALIGN, None, Some(sigma))?.stars;
@@ -234,19 +402,41 @@ pub(crate) fn align_to_reference(
         ));
     }
     let mut messages = found.messages;
-    let h = match star_match_and_checks(&ref_stars, &found.stars, ttype, MIN_PAIRS_ALIGN, 0) {
+    let (mut h, mut stars) = match star_match_and_checks(&ref_stars, &found.stars, ttype, MIN_PAIRS_ALIGN, 0) {
         MatchOutcome::Matched { h, warning } => {
             messages.extend(warning);
-            h.h
+            (h.h, usize::try_from(h.inliers).unwrap_or(0))
         }
         MatchOutcome::Failed(m) => return Err(Error::param(who, m)),
     };
-    let eye = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-    let hh = astrot_cv::linalg::solve3x3(&eye, &h);
+    if matches!(model, AlignModel::Rigid | AlignModel::ScaleShift) {
+        // The pairs are taken in the direction where the matrix of the match pairs more stars;
+        // either way the constrained fit maps the same points as that matrix does.
+        let forward = constrain(&h, &found.stars, &ref_stars, model);
+        let backward = constrain(&h, &ref_stars, &found.stars, model);
+        let best = match (forward, backward) {
+            (Some(a), Some(b)) => Some(if b.1 > a.1 { b } else { a }),
+            (a, b) => a.or(b),
+        };
+        match best {
+            Some((fit, n)) if n >= 2 => {
+                h = fit;
+                stars = n;
+            }
+            _ => messages.push(format!("{who}: too few star pairs for the {} model, the similarity is kept", model.describe())),
+        }
+    }
+    let hh = invert_h(&h);
     let planes: Vec<Vec<f32>> = image.planes().map(<[f32]>::to_vec).collect();
     let warped =
         astrot_register::global::transform_planes(&planes, width, height, width, height, &hh, 1.0, astrot_cv::Interpolation::Linear, false);
-    Ok((image.with_data(width, height, channels, warped.concat())?, hh, messages))
+    Ok(AlignFit { image: image.with_data(width, height, channels, warped.concat())?, matrix: hh, stars, messages })
+}
+
+/// The inverse of a 3x3 matrix, as the warp of the alignment applies it.
+fn invert_h(h: &[f64; 9]) -> [f64; 9] {
+    let eye = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    astrot_cv::linalg::solve3x3(&eye, h)
 }
 
 // ---- blink_comparator ---------------------------------------------------------------------
@@ -3344,6 +3534,61 @@ mod mask_tests {
         assert!(e.exec_line("show_mask").is_err());
         assert!(e.exec_line("hide_mask").is_err());
         assert!(e.exec_line("apply_mask").is_err());
+    }
+}
+
+#[cfg(test)]
+mod align_model_tests {
+    use super::*;
+
+    /// Points carried by `[a -b; b a] p + t`, with a little noise that does not depend on `i`'s order.
+    fn carried(a: f64, b: f64, tx: f64, ty: f64) -> Vec<Pair> {
+        (0..40)
+            .map(|i| {
+                let (x, y) = ((i * 37 % 500) as f64 + 10.0, (i * 91 % 400) as f64 + 5.0);
+                let jitter = ((i * 13 % 7) as f64 - 3.0) * 0.01;
+                ((x, y), (a * x - b * y + tx + jitter, b * x + a * y + ty - jitter))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_two_boxes_choose_the_degrees_of_freedom() {
+        assert_eq!(AlignModel::of(false, false), AlignModel::Shift);
+        assert_eq!(AlignModel::of(true, false), AlignModel::Rigid);
+        assert_eq!(AlignModel::of(false, true), AlignModel::ScaleShift);
+        assert_eq!(AlignModel::of(true, true), AlignModel::Similarity);
+    }
+
+    #[test]
+    fn the_rigid_fit_keeps_the_scale_at_one() {
+        // A true scale of 1.003 and 0.5 deg: the rigid fit finds the rotation with unit scale.
+        let th = 0.5f64.to_radians();
+        let pairs = carried(1.003 * th.cos(), 1.003 * th.sin(), 7.0, -4.0);
+        let h = umeyama_2d(&pairs, AlignModel::Rigid).expect("fit");
+        assert!((h[0].hypot(h[3]) - 1.0).abs() < 1e-12, "{h:?}");
+        assert!((h[3].atan2(h[0]) - th).abs() < 1e-4, "{h:?}");
+    }
+
+    #[test]
+    fn the_scale_fit_has_no_rotation() {
+        // A true scale of 1.02 with 0.3 deg of rotation: the scale-only fit finds the scale and
+        // leaves the rotation out.
+        let th = 0.3f64.to_radians();
+        let pairs = carried(1.02 * th.cos(), 1.02 * th.sin(), -3.0, 2.0);
+        let h = umeyama_2d(&pairs, AlignModel::ScaleShift).expect("fit");
+        assert_eq!((h[1], h[3]), (0.0, 0.0));
+        assert!((h[0] - 1.02).abs() < 1e-3, "{h:?}");
+        // and an exact scale with its translation is found exactly
+        let pairs = carried(0.98, 0.0, 12.5, -6.25);
+        let h = umeyama_2d(&pairs, AlignModel::ScaleShift).expect("fit");
+        assert!((h[0] - 0.98).abs() < 1e-4 && (h[2] - 12.5).abs() < 0.05 && (h[5] + 6.25).abs() < 0.05, "{h:?}");
+    }
+
+    #[test]
+    fn a_fit_needs_two_pairs() {
+        assert!(umeyama_2d(&[((0.0, 0.0), (1.0, 1.0))], AlignModel::Rigid).is_none());
+        assert!(umeyama_2d(&carried(1.0, 0.0, 0.0, 0.0), AlignModel::Similarity).is_none());
     }
 }
 

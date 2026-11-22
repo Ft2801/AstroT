@@ -270,6 +270,13 @@ fn grid_samples(image: &[f32], w: usize, h: usize, nbl: i32, spacing: f32, media
     let size = SAMPLE_SIZE as i32;
     let ny = h as i32;
     let radius = size / 2;
+    // On a frame much narrower than the row of boxes the spacing is below `-size`: each box then
+    // starts above the previous one, the column never grows and Siril's count below never ends
+    // (`background_extraction.c`). That grid has no box to give, so the caller floors the
+    // spacing at zero instead.
+    if spacing + size as f32 <= 0.0 {
+        return Ok((Vec::new(), Vec::new()));
+    }
     let mut nb_per_column = 1i32;
     while nb_per_column * size + round_to_int(f64::from((nb_per_column - 1) as f32 * spacing)) < ny - 2 {
         nb_per_column += 1;
@@ -605,6 +612,15 @@ mod tests {
 
     fn gradient(w: usize, h: usize) -> Vec<f32> {
         (0..w * h).map(|i| 0.1 + 0.0004 * (i % w) as f32 + 0.0002 * (i / w) as f32).collect()
+    }
+
+    #[test]
+    fn a_narrow_tall_frame_does_not_hang_the_sample_grid() {
+        // 3 x 40 with the default 20 boxes per line: the spacing of the reference is below
+        // `-SAMPLE_SIZE`, where its row count never ends. The call has to return.
+        let (w, h) = (3, 40);
+        let p = Planes::Floats(vec![gradient(w, h)]);
+        let _ = generate_samples(&p, w, h, 20, 1.0);
     }
 
     #[test]
