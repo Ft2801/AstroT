@@ -2296,14 +2296,17 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             exec_seqwiener,
             false,
         ),
-        s(
-            "findcompstars",
-            "findcompstars star_name [-narrow|-wide] [-catalog={nomad|apass}] [-dvmag=3] [-dbv=0.5] [-emag=0.03] [-out=nina_file.csv]",
-            "Pipeline findcompstars: comparison stars",
-            parse_findcompstars,
-            exec_findcompstars,
-            true,
-        ),
+        CommandSpec {
+            aliases: &["compstars"],
+            ..s(
+                "findcompstars",
+                "findcompstars star_name [-narrow|-wide] [-catalog={nomad|apass}] [-dvmag=3] [-dbv=0.5] [-emag=0.03] [-out=nina_file.csv]",
+                "Pipeline findcompstars: comparison stars",
+                parse_findcompstars,
+                exec_findcompstars,
+                true,
+            )
+        },
         s(
             "seqplatesolve",
             "seqplatesolve sequencename [ra,dec] [-force] [-noreg] [-focal=] [-pixelsize=] [-radius=] [-limitmag=]",

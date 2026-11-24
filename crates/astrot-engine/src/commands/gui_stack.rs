@@ -48,37 +48,6 @@ fn p_str(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
-pub(crate) fn parse_mosaic_shared(args: &[String], cmd: &str) -> Result<Value> {
-    let pos: Vec<&str> = args.iter().filter(|a| !a.starts_with('-')).map(String::as_str).collect();
-    if pos.len() < 2 {
-        return Err(words::usage_err(&format!("{cmd} file1.fit file2.fit [...] [-out=mosaic.fit]")));
-    }
-    for a in args {
-        if a.starts_with('-') && !a.starts_with("-out=") {
-            return Err(Error::param(cmd, format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    Ok(json!({ "files": pos, "out": args.iter().find_map(|a| a.strip_prefix("-out=")).map(|v| v.to_string()) }))
-}
-
-pub(crate) fn exec_mosaic_shared(e: &mut Engine, p: &Value, cmd: &str) -> Result<Outcome> {
-    let files: Vec<String> = p
-        .get("files")
-        .and_then(Value::as_array)
-        .cloned()
-        .map(|a| a.into_iter().filter_map(|v| v.as_str().map(String::from)).collect())
-        .unwrap_or_default();
-    let out = p.get("out").and_then(Value::as_str).unwrap_or("mosaic.fit");
-    let mut line = String::from("wcs_mosaic_builder");
-    for f in &files {
-        line.push_str(&format!(" \"{f}\""));
-    }
-    line.push_str(&format!(" \"-out={out}\""));
-    let mut out = e.exec_line(&line)?;
-    out.messages.insert(0, format!("{cmd}: running `{line}`"));
-    Ok(out)
-}
-
 fn positionals(args: &[String]) -> Vec<&str> {
     args.iter().filter(|a| !a.starts_with('-')).map(String::as_str).collect()
 }
@@ -1035,17 +1004,6 @@ fn run_lucky(e: &mut Engine, p: &PlanetParams) -> Result<Outcome> {
     Ok(Outcome { messages, data: None })
 }
 
-// -------------------------------------------------------------------------- surfacemosaic
-// `surfacemosaic <file1> <file2> [...] [-out=mosaic.fit]`: planetary/surface mosaic through the
-// WCS-aware mosaic builder (the verified engine that reprojects by the header AST solution).
-fn parse_surfacemosaic(args: &[String]) -> Result<Value> {
-    parse_mosaic_shared(args, "surfacemosaic")
-}
-
-fn exec_surfacemosaic(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    exec_mosaic_shared(e, p, "surfacemosaic")
-}
-
 // -------------------------------------------------------------------------- stackingsuite
 // `stackingsuite <seq> [-mode=deepsky|planetary|lunar]`: mode-aware stacking pipeline that
 // selects the engine settings that best fit the data class and runs the verified engines.
@@ -1226,14 +1184,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             &[Toolkit],
             parse_planetarystacker,
             exec_planetarystacker,
-        ),
-        s(
-            "surfacemosaic",
-            "surfacemosaic file1.fit file2.fit [...] [-out=mosaic.fit]",
-            "surface mosaic: reproject the plate-solved images through the WCS mosaic engine",
-            &[Toolkit],
-            parse_surfacemosaic,
-            exec_surfacemosaic,
         ),
         s(
             "stackingsuite",
@@ -1440,20 +1390,6 @@ mod tests {
         assert!(err.to_string().contains("Unknown rejection variant"), "{err}");
         let err = parse_err("stackall_multi light_");
         assert!(err.to_string().contains("Unexpected argument"), "{err}");
-    }
-
-    #[test]
-    fn surfacemosaic_needs_two_frames_and_quotes_them() {
-        let err = parse_err("surfacemosaic single.fit");
-        assert!(err.to_string().contains("usage: surfacemosaic"), "{err}");
-        let err = parse_err("surfacemosaic a.fit b.fit -bogus");
-        assert!(err.to_string().contains("Unknown parameter"), "{err}");
-        // Shell-stripped quotes keep the space of a filename inside one argument.
-        let args = vec!["tile_1.fit".to_string(), "tile two.fit".to_string(), "-out=mos.fit".to_string()];
-        let v = parse_surfacemosaic(&args).expect("the parse");
-        let files: Vec<&str> = v["files"].as_array().expect("files").iter().filter_map(Value::as_str).collect();
-        assert_eq!(files, vec!["tile_1.fit", "tile two.fit"], "the mosaic keeps the quoted names whole: {:?}", files);
-        assert_eq!(v["out"], json!("mos.fit"));
     }
 
     #[test]

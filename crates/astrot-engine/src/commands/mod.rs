@@ -37,6 +37,7 @@
 mod aavso;
 mod ai_ops;
 mod annotate_objects;
+pub(crate) mod top_down;
 pub(crate) mod annotate;
 mod astrobin;
 mod astrometric;
@@ -96,6 +97,9 @@ mod mpp;
 mod narrowband;
 mod native_solve;
 mod orbits;
+mod focal_plane;
+mod freqsep;
+mod nbextract;
 mod palette;
 pub(crate) mod panelstats;
 pub(crate) mod params;
@@ -136,7 +140,6 @@ mod statistics;
 mod streaks;
 mod stretch;
 mod tilt;
-mod tilt_fit;
 mod tools_extra;
 mod updates;
 pub(crate) mod veralux;
@@ -240,7 +243,6 @@ use crate::registry::CommandSpec;
 /// Every command known to the engine, sorted by name.
 pub(crate) fn all() -> Vec<CommandSpec> {
     let mut v = Vec::new();
-    v.extend(gui_process::specs());
     v.extend(gui_tools::specs());
     v.extend(gui_stack::specs());
     v.extend(io::specs());
@@ -280,7 +282,9 @@ pub(crate) fn all() -> Vec<CommandSpec> {
     v.extend(pcc::specs());
     v.extend(pcc_distribution::specs());
     v.extend(plot::specs());
-    v.extend(tilt_fit::specs());
+    v.extend(focal_plane::specs());
+    v.extend(freqsep::specs());
+    v.extend(nbextract::specs());
     v.extend(palette::specs());
     v.extend(peeker_sip::specs());
     v.extend(derotate::specs());

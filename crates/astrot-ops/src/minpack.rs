@@ -348,8 +348,56 @@ fn lmpar(
 /// 200 (n + 1), epsfcn = the machine precision, factor = 100, the scaling from the Jacobian):
 /// `func(x, out)` writes the `m` residuals. Returns the solution and the `info` of `lmdif`.
 pub fn leastsq(func: impl FnMut(&[f64], &mut [f64]), x0: &[f64], m: usize) -> (Vec<f64>, i32) {
-    let (x, info, _, _) = lmdif_core(func, x0, m);
+    let (x, info, _, _) = lm_core(func, x0, m, &Control::leastsq(x0.len()));
     (x, info)
+}
+
+/// `least_squares(func, x0, method='lm', max_nfev=...)` with the defaults of SciPy 1.18 (ftol =
+/// xtol = gtol = 1e-8, the scaling from the Jacobian, the 2-point Jacobian of
+/// `approx_derivative`): the solution, its residuals and the Jacobian there (row major).
+pub fn least_squares_lm(mut func: impl FnMut(&[f64], &mut [f64]), x0: &[f64], m: usize, max_nfev: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let n = x0.len();
+    let control = Control { ftol: 1e-8, xtol: 1e-8, gtol: 1e-8, maxfev: max_nfev, numdiff: true };
+    let (x, _, _, _) = lm_core(&mut func, x0, m, &control);
+    let mut f0 = vec![0.0; m];
+    func(&x, &mut f0);
+    let mut jac = vec![0.0; m * n];
+    let mut at = x.clone();
+    let mut f1 = vec![0.0; m];
+    for j in 0..n {
+        let h = numdiff_step(x[j]);
+        at[j] = x[j] + h;
+        func(&at, &mut f1);
+        at[j] = x[j];
+        let dx = (x[j] + h) - x[j];
+        for i in 0..m {
+            jac[i * n + j] = (f1[i] - f0[i]) / dx;
+        }
+    }
+    (x, f0, jac)
+}
+
+/// `_compute_absolute_step` of the 2-point scheme.
+fn numdiff_step(x: f64) -> f64 {
+    let sign = if x >= 0.0 { 1.0 } else { -1.0 };
+    EPSMCH.sqrt() * sign * x.abs().max(1.0)
+}
+
+/// The stopping rules of a fit, and which forward difference its Jacobian takes.
+struct Control {
+    ftol: f64,
+    xtol: f64,
+    gtol: f64,
+    maxfev: usize,
+    /// The differences of `approx_derivative` (whose calls `lmder` does not count) instead of
+    /// those of `fdjac2`.
+    numdiff: bool,
+}
+
+impl Control {
+    fn leastsq(n: usize) -> Self {
+        Self { ftol: 1.49012e-8, xtol: 1.49012e-8, gtol: 0.0, maxfev: 200 * (n + 1), numdiff: false }
+    }
 }
 
 /// [`leastsq`] with the `cov_x` of `scipy.optimize.leastsq(full_output=True)`: the inverse of the
@@ -358,7 +406,7 @@ pub fn leastsq(func: impl FnMut(&[f64], &mut [f64]), x0: &[f64], m: usize) -> (V
 /// converge (info outside 1..4) or R is singular, as SciPy returns.
 pub fn leastsq_cov(func: impl FnMut(&[f64], &mut [f64]), x0: &[f64], m: usize) -> (Vec<f64>, i32, Option<Vec<Vec<f64>>>) {
     let n = x0.len();
-    let (x, info, fjac, ipvt) = lmdif_core(func, x0, m);
+    let (x, info, fjac, ipvt) = lm_core(func, x0, m, &Control::leastsq(n));
     if !(1..=4).contains(&info) || ipvt.len() != n + 1 {
         return (x, info, None);
     }
@@ -408,12 +456,12 @@ pub fn leastsq_cov(func: impl FnMut(&[f64], &mut [f64]), x0: &[f64], m: usize) -
     (x, info, Some(cov))
 }
 
-/// The body of `lmdif` with the defaults of SciPy: the solution, the info code, the final
+/// The body of `lmdif` and `lmder`, factor = 100 and the scaling from the Jacobian: the solution, the info code, the final
 /// Jacobian factorisation (R in its upper triangle) and the pivots (one based).
-fn lmdif_core(mut func: impl FnMut(&[f64], &mut [f64]), x0: &[f64], m: usize) -> (Vec<f64>, i32, Mat, Vec<usize>) {
+fn lm_core(mut func: impl FnMut(&[f64], &mut [f64]), x0: &[f64], m: usize, control: &Control) -> (Vec<f64>, i32, Mat, Vec<usize>) {
     let n = x0.len();
-    let (ftol, xtol, gtol, factor) = (1.49012e-8f64, 1.49012e-8f64, 0.0f64, 100.0f64);
-    let maxfev = 200 * (n + 1);
+    let &Control { ftol, xtol, gtol, maxfev, numdiff } = control;
+    let factor = 100.0f64;
     let epsfcn = EPSMCH;
     // One based work arrays.
     let mut x = vec![0.0f64; n + 1];
@@ -441,18 +489,23 @@ fn lmdif_core(mut func: impl FnMut(&[f64], &mut [f64]), x0: &[f64], m: usize) ->
         let eps = epsfcn.max(EPSMCH).sqrt();
         for j in 1..=n {
             let temp = x[j];
-            let mut h = eps * temp.abs();
+            let mut h = if numdiff { numdiff_step(temp) } else { eps * temp.abs() };
             if h == 0.0 {
                 h = eps;
             }
             x[j] = temp + h;
+            if numdiff {
+                h = x[j] - temp;
+            }
             call(&mut func, &x, &mut wa4);
             x[j] = temp;
             for i in 1..=m {
                 fjac.set(i, j, (wa4[i] - fvec[i]) / h);
             }
         }
-        nfev += n;
+        if !numdiff {
+            nfev += n;
+        }
         qrfac(m, n, &mut fjac, &mut ipvt, &mut wa1, &mut wa2, &mut wa3);
         if iter == 1 {
             for j in 1..=n {

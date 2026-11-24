@@ -189,21 +189,6 @@ const SIGNATURE_ANCHORS: &[(&str, &str)] = &[
     ("bottom_right", "Bottom Right"),
 ];
 
-const PALETTES: &[(&str, &str)] = &[
-    ("SHO", "SHO"),
-    ("HOO", "HOO"),
-    ("HSO", "HSO"),
-    ("HOS", "HOS"),
-    ("OSS", "OSS"),
-    ("OHH", "OHH"),
-    ("OSH", "OSH"),
-    ("OHS", "OHS"),
-    ("HSS", "HSS"),
-    ("Realistic1", "Realistic1"),
-    ("Realistic2", "Realistic2"),
-    ("Foraxx", "Foraxx"),
-];
-
 /// The 18 palettes of the unified Perfect Palette Picker (every engine palette, alphabetical).
 const FULL_PALETTES: &[(&str, &str)] = &[
     ("Dynamic Inverse", "Dynamic Inverse"),
@@ -254,8 +239,6 @@ const ALIGN_CHANNELS: &[(i64, &str)] = &[(0, "Red"), (1, "Green"), (2, "Blue")];
 const BLINK_MODES: &[(i64, &str)] = &[(0, "Difference"), (1, "Absolute difference"), (2, "Ratio")];
 
 /// TStar GraXpertDialog: the AI model of the denoising pass.
-/// the engine NBExtractDialog: the two ways of extracting the lines.
-const NBEXTRACT_MODES: &[(&str, &str)] = &[("nnls", "Least squares (NNLS)"), ("regularized", "Blended with the raw channel")];
 
 const GRAXPERT_AI_VERSIONS: &[(&str, &str)] = &[("Latest (auto)", "Latest (auto)"), ("3.0.2", "3.0.2"), ("2.0.0", "2.0.0")];
 
@@ -547,21 +530,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
     // intensities 0..2 (slider /100)
     // Auto Stretch
     // Channels and Strength 0.10..0.50 (slider /100, default 0.25). Result in a new view.
-    ParamTable {
-        command: "perfect_palette",
-        defaults: "-oiii=oiii -ha=ha",
-        params: &[
-            view("ha", "Ha", true, "Load Ha..."),
-            view("oiii", "OIII", false, "Load OIII..."),
-            view("sii", "SII", true, "Load SII..."),
-            Param { key: "palette", label: "Palette", kind: ParamKind::Choice { options: PALETTES, default: "SHO" }, tooltip: "" },
-            f("hafactor", "Ha", 0.0, 2.0, 1.0, 0.01, 2, "Intensities"),
-            f("oiiifactor", "OIII", 0.0, 2.0, 1.0, 0.01, 2, "Intensities"),
-            f("siifactor", "SII", 0.0, 2.0, 1.0, 0.01, 2, "Intensities"),
-            b("stretch", "Auto Stretch Channels", true, "Automatically stretch linear data to non-linear for preview/result."),
-            f("target", "Strength", 0.10, 0.50, 0.25, 0.01, 2, "Target median of the statistical stretch"),
-        ],
-    },
     // TStar PixelMathDialog ("Pixel Math (Pro)", 720x520): expression editor and rescale.
     // TStar ArcsinhStretchDialog: stretch factor 0..1000
     // black point 0..0.2
@@ -1229,12 +1197,8 @@ pub(crate) const TABLES: &[ParamTable] = &[
         command: "astrometric_distortion",
         defaults: "",
         params: &[
-            i("grid", "Grid", 2, 200, 10, "Sample points on each side of the mesh drawn over the frame."),
-            f("amplify", "Amplify", 0.0, 200.0, 20.0, 1.0, 1, "How much the arrows of the grid are stretched."),
-            f("pixel", "Pixel size", 0.1, 30.0, 3.76, 0.01, 2, "Pixel size of the camera, in microns."),
-            f("scale", "Arcsec/pixel", 0.01, 20.0, 1.0, 0.01, 3, "Plate scale that turns the pixel residuals into arc seconds."),
-            i("bins", "Bins", 1, 512, 30, "Bars of the residual histogram."),
-            f("threshold", "Threshold", 1.0, 100.0, 5.0, 0.5, 1, "Detection threshold of the stars, in background sigmas."),
+            i("grid", "Grid lines", 1, 100, 10, "Lines of the grid on each side of the frame."),
+            i("amplify", "Grid warp:", 0, 200, 60, "How much the grid is warped by the distortion."),
         ],
     },
     // the engine Continuum Subtraction (`ContinuumProcessingThread`): the continuum frame
@@ -1328,56 +1292,14 @@ pub(crate) const TABLES: &[ParamTable] = &[
     // the engine sensor tilt analysis.
     ParamTable {
         command: "tilt_analysis",
-        defaults: "-pixel=3.76 -focal=750 -aperture=150",
+        defaults: "",
         params: &[
-            Param {
-                key: "pixel",
-                label: "Pixel size (um)",
-                kind: ParamKind::Float { min: 0.5, max: 30.0, default: 3.76, step: 0.01, decimals: 2 },
-                tooltip: "Size of a pixel of the sensor in microns.",
-            },
-            Param {
-                key: "focal",
-                label: "Focal length (mm)",
-                kind: ParamKind::Float { min: 10.0, max: 10000.0, default: 750.0, step: 1.0, decimals: 1 },
-                tooltip: "Focal length of the telescope in millimetres.",
-            },
-            Param {
-                key: "aperture",
-                label: "Aperture (mm)",
-                kind: ParamKind::Float { min: 5.0, max: 5000.0, default: 150.0, step: 1.0, decimals: 1 },
-                tooltip: "Clear aperture of the telescope in millimetres.",
-            },
-            Param {
-                key: "sigma",
-                label: "Sigma clip",
-                kind: ParamKind::Float { min: 0.5, max: 10.0, default: 2.5, step: 0.1, decimals: 1 },
-                tooltip: "Sigma of the clipping of the star widths.",
-            },
-            Param {
-                key: "stars",
-                label: "Most stars",
-                kind: ParamKind::Int { min: 15, max: 100000, default: 1000 },
-                tooltip: "How many of the detected stars the fit uses.",
-            },
-            Param {
-                key: "catalog",
-                label: "Star catalogue",
-                kind: ParamKind::Text { default: "", multiline: false },
-                tooltip: "A file of x,y,a,b lines to fit instead of the stars of the frame, empty for the frame.",
-            },
-            Param {
-                key: "plane",
-                label: "Plane file",
-                kind: ParamKind::Text { default: "", multiline: false },
-                tooltip: "Where the defocus plane is written, empty for nowhere.",
-            },
-            Param {
-                key: "save",
-                label: "Replace the frame",
-                kind: ParamKind::Bool { default: false },
-                tooltip: "Put the defocus plane in the frame instead of only reporting the fit.",
-            },
+            f("pixel", "Pixel size (um):", 0.0, 50.0, 0.0, 0.1, 2, "Size of a pixel of the sensor in microns, zero for the header."),
+            f("focal", "Focal length (mm):", 0.0, 20000.0, 0.0, 10.0, 1, "Focal length of the telescope in millimetres, zero for the header."),
+            f("aperture", "Aperture (mm):", 0.0, 5000.0, 0.0, 1.0, 1, "Clear aperture of the telescope in millimetres, zero for the header."),
+            f("thresh", "Detection threshold:", 0.5, 100.0, 3.0, 0.5, 1, "Lowest threshold of the detection, in sigma of the background."),
+            i("stars", "Stars wanted:", 15, 100000, 1000, "The threshold goes down until this many stars carry a shape."),
+            text("prefix", "Output prefix", "", false, "Base name of the written surfaces, empty to write none"),
         ],
     },
     // the engine Unwarp (SIP removal).
@@ -1449,76 +1371,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
         ],
     },
     // the engine Perfect Palette Picker.
-    ParamTable {
-        command: "palette_pick",
-        defaults: "-name=SHO",
-        params: &[
-            Param {
-                key: "name",
-                label: "Palette",
-                kind: ParamKind::Choice {
-                    options: &[
-                        ("SHO", "SHO"),
-                        ("HOO", "HOO"),
-                        ("HOS", "HOS"),
-                        ("HSO", "HSO"),
-                        ("HSS", "HSS"),
-                        ("OHH", "OHH"),
-                        ("OHS", "OHS"),
-                        ("OOS", "OOS"),
-                        ("OSH", "OSH"),
-                        ("OSS", "OSS"),
-                        ("SHH", "SHH"),
-                        ("SOH", "SOH"),
-                        ("SOO", "SOO"),
-                        ("HHO", "HHO"),
-                        ("Realistic1", "Realistic 1"),
-                        ("Realistic2", "Realistic 2"),
-                        ("Foraxx", "Foraxx"),
-                        ("Dynamic Inverse", "Dynamic Inverse"),
-                    ],
-                    default: "SHO",
-                },
-                tooltip: "One of the eighteen palettes of the gallery.",
-            },
-            Param {
-                key: "ha",
-                label: "Ha frame",
-                kind: ParamKind::Text { default: "", multiline: false },
-                tooltip: "Hydrogen alpha frame, any two of Ha, OIII and SII are enough.",
-            },
-            Param {
-                key: "oiii",
-                label: "OIII frame",
-                kind: ParamKind::Text { default: "", multiline: false },
-                tooltip: "Oxygen three frame.",
-            },
-            Param {
-                key: "sii",
-                label: "SII frame",
-                kind: ParamKind::Text { default: "", multiline: false },
-                tooltip: "Sulphur two frame.",
-            },
-            Param {
-                key: "osc1",
-                label: "Colour frame 1",
-                kind: ParamKind::Text { default: "", multiline: false },
-                tooltip: "A colour frame of a one shot colour camera: red is hydrogen, green and blue oxygen.",
-            },
-            Param {
-                key: "osc2",
-                label: "Colour frame 2",
-                kind: ParamKind::Text { default: "", multiline: false },
-                tooltip: "A second colour frame: red is sulphur, green and blue oxygen.",
-            },
-            Param {
-                key: "out",
-                label: "Output file",
-                kind: ParamKind::Text { default: "", multiline: false },
-                tooltip: "Where the palette is written, empty to replace the frame of the viewer.",
-            },
-        ],
-    },
     // the engine Astro Catalogue Viewer exporter.
     ParamTable {
         command: "catalogue_export",
@@ -1571,68 +1423,14 @@ pub(crate) const TABLES: &[ParamTable] = &[
     // the engine Image Peeker focal plane surfaces.
     ParamTable {
         command: "focal_plane",
-        defaults: "-pixel=3.76 -deg=3 -coarse=128",
+        defaults: "",
         params: &[
-            Param {
-                key: "pixel",
-                label: "Pixel size (um)",
-                kind: ParamKind::Float { min: 0.5, max: 30.0, default: 3.76, step: 0.01, decimals: 2 },
-                tooltip: "Size of a pixel of the sensor, it turns the star widths into microns.",
-            },
-            Param {
-                key: "deg",
-                label: "Polynomial degree",
-                kind: ParamKind::Int { min: 1, max: 6, default: 3 },
-                tooltip: "Highest degree of the surfaces, lowered when the stars are too few.",
-            },
-            Param {
-                key: "coarse",
-                label: "Fit grid",
-                kind: ParamKind::Int { min: 8, max: 512, default: 128 },
-                tooltip: "Samples per side of the coarse grid the fit runs on.",
-            },
-            Param {
-                key: "catalog",
-                label: "Star catalogue",
-                kind: ParamKind::Text { default: "", multiline: false },
-                tooltip: "A file of x,y,a,b,theta lines with the star shapes, as the Peeker measures them.",
-            },
-            Param {
-                key: "prefix",
-                label: "Output prefix",
-                kind: ParamKind::Text { default: "", multiline: false },
-                tooltip: "Base name of the three written surfaces, empty to only report the ranges.",
-            },
-        ],
-    },
-    ParamTable {
-        command: "field_curvature",
-        defaults: "-pixel=3.76 -deg=4",
-        params: &[
-            Param {
-                key: "pixel",
-                label: "Pixel size (um)",
-                kind: ParamKind::Float { min: 0.5, max: 30.0, default: 3.76, step: 0.01, decimals: 2 },
-                tooltip: "Size of a pixel of the sensor, it turns the star widths into microns.",
-            },
-            Param {
-                key: "deg",
-                label: "Cells per side",
-                kind: ParamKind::Int { min: 2, max: 32, default: 4 },
-                tooltip: "How many cells the frame is cut into, the mosaic takes the median of each.",
-            },
-            Param {
-                key: "catalog",
-                label: "Star catalogue",
-                kind: ParamKind::Text { default: "", multiline: false },
-                tooltip: "A file of x,y,a,b lines with the star shapes, comma separated.",
-            },
-            Param {
-                key: "prefix",
-                label: "Output file",
-                kind: ParamKind::Text { default: "", multiline: false },
-                tooltip: "Name of the written mosaic, empty to only report the star count.",
-            },
+            f("pixel", "Pixel size (um):", 0.0, 50.0, 0.0, 0.1, 2, "Size of a pixel of the sensor in microns, zero for the header."),
+            f("focal", "Focal length (mm):", 0.0, 20000.0, 0.0, 10.0, 1, "Focal length of the telescope in millimetres, zero for the header."),
+            f("aperture", "Aperture (mm):", 0.0, 5000.0, 0.0, 1.0, 1, "Clear aperture of the telescope in millimetres, zero for the header."),
+            f("thresh", "Detection threshold:", 0.5, 100.0, 3.0, 0.5, 1, "Lowest threshold of the detection, in sigma of the background."),
+            i("stars", "Stars wanted:", 15, 100000, 1000, "The threshold goes down until this many stars carry a shape."),
+            text("prefix", "Output prefix", "", false, "Base name of the written surfaces, empty to write none"),
         ],
     },
     // the engine Diffraction Spikes dialog.
@@ -1766,7 +1564,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
     // measured.
     ParamTable {
         command: "magnitude_measure",
-        defaults: "-band=L -sigma=5 -clip=2.5 -sys=0.10 -cat=stars.csv -region= -bg=",
+        defaults: "-band=L -sigma=5 -clip=2.5 -sys=0.10 -cat=apass -region= -bg= -bgbox=50",
         params: &[
             Param {
                 key: "band",
@@ -1794,9 +1592,9 @@ pub(crate) const TABLES: &[ParamTable] = &[
             },
             Param {
                 key: "cat",
-                label: "Catalogue file",
-                kind: ParamKind::Text { default: "stars.csv", multiline: false },
-                tooltip: "CSV of x, y, mag, a, b in pixels or ra, dec, mag in degrees when the image has a WCS.",
+                label: "Catalogue",
+                kind: ParamKind::Text { default: "apass", multiline: false },
+                tooltip: "apass for the APASS stars of the field, or a CSV of x, y in pixels (ra, dec in degrees) and vmag, bmag, rmag or mag; empty for instrumental fluxes only.",
             },
             Param {
                 key: "region",
@@ -1808,7 +1606,13 @@ pub(crate) const TABLES: &[ParamTable] = &[
                 key: "bg",
                 label: "Background region",
                 kind: ParamKind::Text { default: "", multiline: false },
-                tooltip: "x, y, width, height of the sky sample, empty for the whole frame.",
+                tooltip: "x, y, width, height of the sky sample, empty to look for the darkest box.",
+            },
+            Param {
+                key: "bgbox",
+                label: "Background box",
+                kind: ParamKind::Int { min: 10, max: 1000, default: 50 },
+                tooltip: "Side of the background box looked for when no region is given",
             },
         ],
     },
@@ -1922,23 +1726,42 @@ pub(crate) const TABLES: &[ParamTable] = &[
             tooltip: "The Photoshop large document to write.",
         }],
     },
-    // the engine Frequency Separation dialog.
+    // The Frequency Separation window: the split, the enhancements of the high frequencies, the
+    // layers taken from other views and the layer on show.
     ParamTable {
         command: "freqsep",
-        defaults: "",
+        defaults: "-wavelet",
         params: &[
             Param {
                 key: "method",
-                label: "Method",
+                label: "Method:",
                 kind: ParamKind::Choice {
                     options: &[("gaussian", "Gaussian"), ("median", "Median"), ("bilateral", "Bilateral")],
                     default: "gaussian",
                 },
-                tooltip: "Gaussian, CPU float32 Median (radius must map to kernel size 1, 3 or 5), or edge-aware Bilateral.",
+                tooltip: "Blur method for creating the Low Frequency layer:\n- Gaussian: Smooth blur, best for general use\n- Median: Preserves edges, good for noise reduction (radius under 6)\n- Bilateral: Edge-aware blur, protects fine boundaries",
             },
-            f("radius", "Radius", 0.2, 20.0, 10.0, 0.5, 1, "Sigma of the Gaussian or radius used by Median/Bilateral."),
-            i("tolerance", "Tolerance", 0, 100, 50, "Bilateral colour sensitivity percentage; ignored by Gaussian and Median."),
-            f("sharpen", "Detail", 0.0, 3.0, 1.0, 0.05, 2, "How much of the detail the blur cannot hold is put back."),
+            f("radius", "Radius:", 0.1, 100.0, 10.0, 0.1, 2, "Controls the frequency cutoff between LF and HF"),
+            i("tolerance", "Tolerance:", 0, 100, 50, "Bilateral filter edge sensitivity (only for Bilateral method)"),
+            b("scale", "Enable Sharpen Scale", true, "Enable/disable simple multiplication of HF details"),
+            f("sharpen", "Sharpen Scale:", 0.1, 3.0, 1.0, 0.01, 2, "Multiplier for High Frequency details"),
+            b("wavelet", "Enable Wavelet Sharpening", true, "Enable/disable multi-scale wavelet enhancement"),
+            i("level", "Wavelet Level:", 1, 5, 2, "Wavelet decomposition levels (1-5): Higher = larger features affected"),
+            f("boost", "Wavelet Boost:", 0.5, 3.0, 1.2, 0.01, 2, "Multiplier for wavelet detail coefficients"),
+            b("denoise", "Enable HF Denoise", false, "Apply noise reduction to the HF layer only."),
+            f("strength", "Denoise Strength:", 0.0, 5.0, 3.0, 0.1, 2, "Strength of Non-Local Means denoising on HF"),
+            i("passes", "Applied:", 0, 20, 1, "How many times the HF enhancements are applied"),
+            view("lf", "LF layer:", true, "Replace the LF layer with an image from another open view."),
+            view("hf", "HF layer:", true, "Replace the HF layer with an image from another open view."),
+            Param {
+                key: "output",
+                label: "Show:",
+                kind: ParamKind::Choice {
+                    options: &[("combined", "Combined"), ("hf", "High Frequency"), ("lf", "Low Frequency")],
+                    default: "combined",
+                },
+                tooltip: "The layer on show",
+            },
         ],
     },
     // the engine FX dialog.
@@ -2066,36 +1889,38 @@ pub(crate) const TABLES: &[ParamTable] = &[
             text("bg", "Background Region:", "0,0,0,0", false, "A region of empty sky, as x,y,width,height in pixels"),
         ],
     },
-    // the engine NBExtractDialog: the mixing matrix of the two lines
-    // the way they are extracted and
-    // the weight each line gives to the least squares solution against the raw channel.
+    // The Narrowband Extraction window: the filter, the calibration of the mixing matrix on the
+    // stars and the weights of the extraction.
     ParamTable {
         command: "nbextract",
-        defaults: "-matrix=1,0,0,1,0,0 -mode=nnls",
+        defaults: "",
         params: &[
-            text(
-                "matrix",
-                "Mixing Matrix:",
-                "1,0,0,1,0,0",
-                false,
-                "What each of the three channels sees of the first line and of the second one",
-            ),
             Param {
-                key: "mode",
-                label: "Extraction:",
-                kind: ParamKind::Choice { options: NBEXTRACT_MODES, default: "nnls" },
-                tooltip: "The least squares solution on its own, or blended with the raw channel the line dominates",
+                key: "preset",
+                label: "Filter type:",
+                kind: ParamKind::Choice {
+                    options: &[("ha_oiii", "Ha / OIII"), ("sii_oiii", "SII / OIII"), ("sii_hb", "SII / H\u{3b2}"), ("custom", "Custom")],
+                    default: "ha_oiii",
+                },
+                tooltip: "The two emission lines the filter lets through",
             },
-            f("q1", "Weight Q1:", 0.0, 1.0, 0.5, 0.05, 2, "Weight of the least squares solution for the first line; empty asks the matrix"),
-            f(
-                "q2",
-                "Weight Q2:",
-                0.0,
-                1.0,
-                0.5,
-                0.05,
-                2,
-                "Weight of the least squares solution for the second line; empty asks the matrix",
+            text("line1", "Line 1 name:", "", false, "Name of the first line of a custom filter"),
+            text("line2", "Line 2 name:", "", false, "Name of the second line of a custom filter"),
+            f("center1", "Line 1 center (nm):", 400.0, 800.0, 656.28, 0.1, 2, "Centre of the passband of the first line"),
+            f("bw1", "Bandwidth (FWHM):", 1.0, 30.0, 7.0, 0.5, 1, "Width of the passband of the first line, in nanometers"),
+            f("center2", "Line 2 center (nm):", 400.0, 800.0, 500.7, 0.1, 2, "Centre of the passband of the second line"),
+            f("bw2", "Bandwidth (FWHM):", 1.0, 30.0, 6.5, 0.5, 1, "Width of the passband of the second line, in nanometers"),
+            i("maxstars", "Max cal stars:", 6, 2000, 300, "The brightest stars the mixing matrix is fitted on"),
+            f("sigma", "Star detect sigma:", 0.5, 100.0, 5.0, 0.5, 1, "Threshold of the star detection"),
+            text("matrix", "Mixing matrix:", "", false, "What each of the three channels sees of the first line and of the second one"),
+            f("q1", "Line 1 mixing strength Q:", 0.0, 1.0, 1.0, 0.05, 2, "1 is the separated line, 0 the raw channel"),
+            f("q2", "Line 2 mixing strength Q:", 0.0, 1.0, 1.0, 0.05, 2, "1 is the separated line, 0 the raw channel"),
+            b("match", "Match output median to source", true, "One gain brings the median of each line to the one of its channel"),
+            b(
+                "fallback",
+                "Stellar flux color mixing when the matrix cannot be fitted",
+                false,
+                "The star based white balance and the channel of each line, when there are too few stars or the channels are too alike",
             ),
         ],
     },
@@ -3101,10 +2926,10 @@ pub(crate) const TABLES: &[ParamTable] = &[
     },
     ParamTable {
         command: "aberration_inspector",
-        defaults: "-grid=3 -crop=64",
+        defaults: "-grid=3 -crop=256",
         params: &[
             i("grid", "Grid", 1, 5, 3, "Regions per side; three of them are named after their corner, as AstroT does"),
-            i("crop", "Region size", 32, 4096, 64, "Side of every square region, at most half of the shorter side"),
+            i("crop", "Region size", 32, 4096, 256, "Side of every square region, at most half of the shorter side"),
         ],
     },
     // TStar StarRecompositionDialog (900x500): the starless view is the current image
@@ -3149,6 +2974,13 @@ pub(crate) const TABLES: &[ParamTable] = &[
             f("stretch", "Stretch Factor (D):", 0.0, 10.0, 0.0, 0.01, 3, ""),
             f("b", "Local Intensity (B):", 0.0, 15.0, 0.0, 0.01, 3, ""),
             f("sp", "Symmetry Point (SP):", 0.0, 1.0, 0.0, 0.001, 3, "Only the generalized and inverse hyperbolic stretches use it"),
+            Param {
+                key: "blend",
+                label: "Blend Mode:",
+                kind: ParamKind::IntChoice { options: &[(0, "Screen"), (1, "Add")], default: 0 },
+                tooltip: "Screen keeps the bright stars from clipping; Add puts the star light straight back",
+            },
+            f("ratio", "Blend Ratio:", 0.0, 1.0, 1.0, 0.01, 2, "How much of the blend replaces the starless image (Screen/Add intensity)"),
         ],
     },
     // TStar PCCDialog: the catalogue is always Gaia DR3
@@ -3404,11 +3236,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
         ],
     },
     // ------------------------------------------------------------------ TStar GUI tools
-    ParamTable {
-        command: "aberrationremover",
-        defaults: "-strength=0.5",
-        params: &[f("strength", "Strength:", 0.0, 1.0, 0.5, 0.05, 2, "How far each pixel is blended toward its 5x5 median")],
-    },
     // The unified Perfect Palette Picker: TStar intensities
     // TStar auto stretch and target
     // the
@@ -3437,36 +3264,9 @@ pub(crate) const TABLES: &[ParamTable] = &[
         ],
     },
     ParamTable {
-        command: "narrowbandnorm",
-        defaults: "-strength=1",
-        params: &[f("strength", "Strength:", 0.0, 1.0, 1.0, 0.05, 2, "How far every channel median is pulled to the shared target")],
-    },
-    ParamTable {
         command: "blink",
         defaults: "",
         params: &[text("files", "Frames:", "", false, "Space-separated FITS files; empty compares the frames of the working folder")],
-    },
-    ParamTable {
-        command: "ppp",
-        defaults: "-palette=SHO",
-        params: &[
-            text("ha", "Ha frame:", "", false, "Hydrogen-alpha narrowband frame"),
-            text("oiii", "OIII frame:", "", false, "Oxygen-III narrowband frame (required)"),
-            text("sii", "SII frame:", "", false, "Sulphur-II narrowband frame"),
-            Param { key: "palette", label: "Palette:", kind: ParamKind::Choice { options: PALETTES, default: "SHO" }, tooltip: "" },
-        ],
-    },
-    ParamTable {
-        command: "nbtorgb",
-        defaults: "-ratio=0.3 -factor=5 -saturation=1",
-        params: &[
-            text("ha", "Ha frame:", "", false, "Hydrogen-alpha star field"),
-            text("oiii", "OIII frame:", "", false, "Oxygen-III star field"),
-            text("sii", "SII frame:", "", false, "Sulphur-II star field"),
-            f("ratio", "Ha:OIII ratio:", 0.0, 1.0, 0.3, 0.01, 2, "Blend of hydrogen and oxygen stars"),
-            f("factor", "Stretch factor:", 0.0, 8.0, 5.0, 0.1, 2, "Star stretch amount"),
-            f("saturation", "Saturation:", 0.0, 3.0, 1.0, 0.05, 2, "Star colour saturation"),
-        ],
     },
     // The Pedestal Removal window: what is subtracted, the percentile of that mode, and one value
     // per channel or one for the whole image.
@@ -3487,23 +3287,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
             f("kurtosis", "Kurtosis:", 0.1, 10.0, 2.0, 0.1, 2, "Exponent of the Gaussian wings"),
             f("aspect", "Aspect:", 0.1, 10.0, 1.0, 0.1, 2, "Aspect ratio of the kernel axes"),
             f("rotation", "Rotation (deg):", 0.0, 360.0, 0.0, 1.0, 1, "Orientation of the long axis"),
-        ],
-    },
-    ParamTable {
-        command: "magtool",
-        defaults: "-r=6",
-        params: &[
-            f("x", "X:", 0.0, 100000.0, 0.0, 1.0, 1, "Column of the measured star (empty: centre of the frame)"),
-            f("y", "Y:", 0.0, 100000.0, 0.0, 1.0, 1, "Row of the measured star (empty: centre of the frame)"),
-            f("r", "Aperture radius:", 1.0, 50.0, 6.0, 0.5, 1, "Radius of the photometric aperture in pixels"),
-        ],
-    },
-    ParamTable {
-        command: "mosaicmaster",
-        defaults: "a.fit b.fit -out=mosaic.fit",
-        params: &[
-            text("files", "Frames:", "", true, "Two or more plate-solved FITS frames, one per line"),
-            text("out", "Output file:", "mosaic.fit", false, "The mosaic FITS written"),
         ],
     },
     // Image Peeker window: the crops of the frame, their side and the gap between them.
@@ -3585,17 +3368,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
             f("b", "Blue gain:", 0.0, 10.0, 1.0, 0.01, 3, "Gain of the blue channel"),
         ],
     },
-    ParamTable {
-        command: "exodetector",
-        defaults: "-threshold=0.5 -window=5",
-        params: &[
-            f("threshold", "Threshold:", 0.01, 1.0, 0.5, 0.05, 2, "Depth of the dips reported as transit candidates"),
-            i("window", "Window:", 1, 50, 5, "Moving window of the light-curve dip detector"),
-        ],
-    },
     // ------------------------------------------------------------------ the engine GUI actions
-    ParamTable { command: "showtilt", defaults: "", params: &[] },
-    ParamTable { command: "imageinfo", defaults: "", params: &[] },
     // Dynamic PSF of a star picked on the frame: the point, or the brightest pixel when it is
     // left empty, and the half side of the box the moments are measured in.
     ParamTable {
@@ -3604,7 +3377,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
         params: &[
             i("x", "Column:", 0, 100000, 0, "Column of the star (empty: the brightest pixel of the frame)"),
             i("y", "Row:", 0, 100000, 0, "Row of the star (empty: the brightest pixel of the frame)"),
-            i("radius", "Window radius (px):", 1, 200, 7, "Half side of the box the moments are measured in"),
+            i("radius", "Window radius (px):", 1, 149, 7, "Half side of the box the PSF is fitted in"),
         ],
     },
     // Deconvolution kernel of the session: from the stars of the image (the ones picked on the
@@ -3656,29 +3429,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
             b("blind_multiscale", "Multiscale", false, "Walk the scales in the l0 estimation"),
             f("blind_lambda", "l0 weight:", 0.0, 10000.0, 1.0, 0.01, 2, "Weight of the l0 prior"),
             f("blind_comp", "Compensation:", 1.0, 10000.0, 1.0, 0.01, 2, "Compensation factor of the spectral irregularity method"),
-        ],
-    },
-    ParamTable { command: "regframe", defaults: "", params: &[] },
-    ParamTable {
-        command: "ninalightcurve",
-        defaults: "",
-        params: &[text("out", "CSV output:", "", false, "The NINA light-curve CSV file appended or created")],
-    },
-    ParamTable { command: "compstars", defaults: "-max=8", params: &[i("max", "Stars:", 1, 100, 8, "Most comparison stars reported")] },
-    ParamTable {
-        command: "pickstar",
-        defaults: "",
-        params: &[
-            f("x", "X:", 0.0, 100000.0, 0.0, 1.0, 1, "Column near the picked star (empty: frame centre)"),
-            f("y", "Y:", 0.0, 100000.0, 0.0, 1.0, 1, "Row near the picked star (empty: frame centre)"),
-        ],
-    },
-    ParamTable {
-        command: "alignpsf",
-        defaults: "-ref=reference.fit",
-        params: &[
-            text("ref", "Reference frame:", "reference.fit", false, "The frame the current image is aligned onto"),
-            f("tol", "Tolerance (px):", 1.0, 100.0, 20.0, 1.0, 0, "Largest translation searched, in pixels"),
         ],
     },
     ParamTable {
@@ -3816,15 +3566,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
         ],
     },
     ParamTable {
-        command: "payne",
-        defaults: "-d=3 -b=2 -sp=0.5",
-        params: &[
-            f("d", "Stretch (D):", 0.0, 10.0, 3.0, 0.1, 2, "Strength of the hyperbolic stretch"),
-            f("b", "Local intensity (B):", -5.0, 15.0, 2.0, 0.1, 2, "Focus of the stretch around the symmetry point"),
-            f("sp", "Symmetry point (SP):", 0.0, 1.0, 0.5, 0.001, 3, "Level around which the stretch is centred"),
-        ],
-    },
-    ParamTable {
         command: "icctool",
         defaults: "-profile=srgb -intent=perceptual -action=convert",
         params: &[
@@ -3871,11 +3612,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
             i("layers", "Layers:", 2, 6, 3, "Wavelet planes of the decomposition"),
             f("strength", "Detail strength:", 0.0, 3.0, 1.0, 0.05, 2, "Multiplier of the detail planes at reconstruction"),
         ],
-    },
-    ParamTable {
-        command: "linearmatch",
-        defaults: "-ref=reference.fit",
-        params: &[text("ref", "Reference frame:", "reference.fit", false, "The frame every channel is matched to")],
     },
     // ------------------------------------------------------------------ Extended stacking front-ends
     // The extended stack forms collect the full option surface of the `stack` engine
@@ -4236,14 +3972,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
                 "Rotation period of the body in hours (0: use the longitude per frame)",
             ),
             f("derot_interval", "Frame interval:", 0.0, 3600.0, 0.0, 0.01, 3, "Seconds between two frames, with the rotation period"),
-        ],
-    },
-    ParamTable {
-        command: "surfacemosaic",
-        defaults: "a.fit b.fit -out=mosaic.fit",
-        params: &[
-            text("files", "Frames:", "", true, "Two or more plate-solved FITS frames, one per line"),
-            text("out", "Output file:", "mosaic.fit", false, "The mosaic FITS written"),
         ],
     },
     ParamTable {
@@ -4681,6 +4409,15 @@ pub(crate) const TABLES: &[ParamTable] = &[
                 "The three mono files written, one per line, in red, green and blue order (empty: use the prefix)",
             ),
             text("prefix", "Prefix:", "", false, "Name stem of the three files when no name is given"),
+            Param {
+                key: "space",
+                label: "Colour space:",
+                kind: ParamKind::Choice {
+                    options: &[("rgb", "RGB"), ("hsl", "HSL"), ("hsv", "HSV"), ("lab", "CIE L*a*b*")],
+                    default: "rgb",
+                },
+                tooltip: "The colour space the channels are taken in",
+            },
         ],
     },
     // the engine `spcc` (TStar SPCCDialog): the sensor and filter curves of the calibration
@@ -9201,15 +8938,19 @@ pub fn table(command: &str) -> Option<&'static ParamTable> {
 
 #[cfg(test)]
 mod palette_tests {
-    use super::PALETTES;
+    use super::FULL_PALETTES;
 
     #[test]
     fn the_palette_picker_offers_every_palette_of_the_reference() {
-        let names: Vec<&str> = PALETTES.iter().map(|(name, _)| *name).collect();
-        for expected in ["SHO", "HOO", "HSO", "HOS", "OSS", "OHH", "OSH", "OHS", "HSS", "Foraxx", "Realistic1", "Realistic2"] {
+        let names: Vec<&str> = FULL_PALETTES.iter().map(|(name, _)| *name).collect();
+        // `PerfectPalettePicker.PALETTES` of the reference suite
+        for expected in [
+            "HHO", "HOO", "HOS", "HSO", "HSS", "OHH", "OHS", "OOS", "OSH", "OSS", "SHH", "SHO", "SOH", "SOO", "Realistic1", "Realistic2",
+            "Foraxx", "Dynamic Inverse",
+        ] {
             assert!(names.contains(&expected), "{expected} is missing from {names:?}");
         }
-        assert_eq!(names.len(), 12);
+        assert_eq!(names.len(), 18);
     }
 }
 

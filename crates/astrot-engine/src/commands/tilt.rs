@@ -239,7 +239,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
             name: "tilt",
-            aliases: &[],
+            // the "Show tilt" of the image menu is this command
+            aliases: &["showtilt"],
             usage: "tilt [clear]",
             summary: "Pipeline tilt: sensor tilt and off-axis aberration from the stars of the image",
             origins: &[Origin::Engine],

@@ -435,7 +435,12 @@ pub(crate) fn detect_frame_equatorial(
     let fwhm = stars.iter().map(|s| s.fwhmx).sum::<f64>() / stars.len() as f64;
     fwhm_arcsec_all(img, &mut stars);
     if starfile.is_some() {
-        crate::parx::each_mut(&mut (stars)[..], |s| match eq.and_then(|q| equatorial_of(q, s.xpos, s.ypos)) {
+        let own = astrot_core::wcs::Wcs::from_meta(&img.meta);
+        let place = |x: f64, y: f64| match eq {
+            Some(q) => equatorial_of(q, x, y),
+            None => own.as_ref().and_then(|w| sky_position(w, x, y, img.height())),
+        };
+        crate::parx::each_mut(&mut (stars)[..], |s| match place(s.xpos, s.ypos) {
             Some((ra, dec)) => {
                 s.ra = ra;
                 s.dec = dec;
@@ -811,7 +816,7 @@ const fn three() -> f64 {
 }
 
 /// TStar `AberrationInspector`: `[-grid=] [-crop=]`, the grid of square regions the inspector
-/// shows side by side (corners, edges and centre), one line per region with its place and size.
+/// measures (corners, edges and centre): one line per region with its stars and their mean FWHM.
 fn parse_aberration(args: &[String]) -> Result<Value> {
     let num = |name: &str, default: f64| -> Result<f64> {
         match words::opt(args, name) {
@@ -819,7 +824,7 @@ fn parse_aberration(args: &[String]) -> Result<Value> {
             None => Ok(default),
         }
     };
-    ser(&AberrationParams { grid: num("grid", 3.0)?, crop: num("crop", 64.0)? })
+    ser(&AberrationParams { grid: num("grid", 3.0)?, crop: num("crop", 256.0)? })
 }
 
 fn exec_aberration(e: &mut Engine, v: &Value) -> Result<Outcome> {
@@ -840,16 +845,32 @@ fn exec_aberration(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let names = ["TL", "TC", "TR", "ML", "MC", "MR", "BL", "BC", "BR"];
     let mut messages = vec![format!("Aberration Inspector: {grid}x{grid} regions of {crop} px")];
     let mut regions = Vec::new();
+    let channels = img.channels();
+    let planes: Vec<&[f32]> = img.planes().collect();
+    let top_down = img.meta.display_top_down;
     for gy in 0..grid {
         for gx in 0..grid {
             let (cx, cy) = (w * (2 * gx + 1) / (2 * grid), h * (2 * gy + 1) / (2 * grid));
             let (x0, y0) = (cx.saturating_sub(crop / 2), cy.saturating_sub(crop / 2));
             let (rw, rh) = (crop.min(w - x0), crop.min(h - y0));
-            // The inspector shows the crops side by side (the window draws them): no star is
-            // measured, the regions are what it reports.
+            // `JSAberrationInspectorProcess::executeOn`: the region, in the rows of the frame as
+            // it is shown (a FITS frame is held bottom up), its stars (`detectStarsHQ(-1)`) and
+            // their mean FWHM (twice the radius)
+            let mut region = vec![0.0_f32; rw * rh * channels];
+            for y in 0..rh {
+                let row = if top_down { y0 + y } else { h - 1 - (y0 + y) };
+                for x in 0..rw {
+                    for (c, plane) in planes.iter().enumerate() {
+                        region[(y * rw + x) * channels + c] = plane[row * w + x0 + x];
+                    }
+                }
+            }
+            let stars = astrot_ops::stars::detect_stars_hq(&region, rw, rh, channels, -1);
+            let total: f64 = stars.iter().map(|s| f64::from(s.radius) * 2.0).sum();
+            let fwhm = if stars.is_empty() { 0.0 } else { total / stars.len() as f64 };
             let label = if grid == 3 { names[gy * 3 + gx].to_string() } else { format!("({gx},{gy})") };
-            regions.push(json!({"region": label, "x": x0, "y": y0, "width": rw, "height": rh}));
-            messages.push(format!("region {label}: {rw}x{rh} at {x0},{y0}"));
+            regions.push(json!({"region": label, "x": x0, "y": y0, "width": rw, "height": rh, "stars": stars.len(), "fwhm": fwhm}));
+            messages.push(format!("Region {label}: Stars = {}, Avg FWHM = {fwhm:.2} px", stars.len()));
         }
     }
     Ok(Outcome { messages, data: Some(json!({ "regions": regions })) })
@@ -2110,8 +2131,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec {
             name: "aberration_inspector",
             aliases: &[],
-            usage: "aberration_inspector [-grid=3] [-crop=64]",
-            summary: "AstroT Aberration Inspector: the grid of regions shown side by side, corners, edges and centre",
+            usage: "aberration_inspector [-grid=3] [-crop=256]",
+            summary: "Aberration Inspector: the stars and the mean FWHM of every region of the grid, corners, edges and centre",
             origins: &[Application],
             needs_image: true,
             records_history: false,

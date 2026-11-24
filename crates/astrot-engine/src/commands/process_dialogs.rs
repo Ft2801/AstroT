@@ -838,7 +838,8 @@ fn parse_nbn(args: &[String]) -> Result<Value> {
     let ha = words::opt(args, "ha");
     let oiii = words::opt(args, "oiii");
     let sii = words::opt(args, "sii");
-    let from_image = words::flag(args, "fromimage");
+    // with no file the channels are those of the current image
+    let from_image = words::flag(args, "fromimage") || (ha.is_none() && oiii.is_none() && sii.is_none());
     if !from_image && (ha.is_none() || oiii.is_none() || (scen != 3 && sii.is_none())) {
         return Err(Error::param("ha", "-ha= and -oiii= are required, -sii= too except for HOO (or -fromimage)"));
     }
@@ -914,12 +915,14 @@ fn exec_nbn(e: &mut Engine, p: &Value) -> Result<Outcome> {
 
 fn parse_nbstars(args: &[String]) -> Result<Value> {
     let (ha, oiii, sii, osc) = (words::opt(args, "ha"), words::opt(args, "oiii"), words::opt(args, "sii"), words::opt(args, "osc"));
-    if osc.is_none() && (ha.is_none() || oiii.is_none()) {
+    // with no file the current image stands for the OSC frame
+    let from_image = osc.is_none() && ha.is_none() && oiii.is_none() && sii.is_none();
+    if !from_image && osc.is_none() && (ha.is_none() || oiii.is_none()) {
         return Err(Error::param("ha", "-ha= and -oiii= are required without -osc="));
     }
     let d = NbStarsParams::default();
     Ok(json!({
-        "ha": ha, "oiii": oiii, "sii": sii, "osc": osc,
+        "ha": ha, "oiii": oiii, "sii": sii, "osc": osc, "fromimage": from_image,
         "ratio": opt_num(args, "ratio", d.ratio as f64)?,
         "stretch": !words::flag(args, "nostretch"), "factor": opt_num(args, "factor", d.stretch_factor as f64)?,
         "saturation": opt_num(args, "saturation", 1.0)?, "scnr": !words::flag(args, "noscnr"),
@@ -933,6 +936,7 @@ fn exec_nbstars(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let sii = mono_plane(e, p, "sii", &mut size)?;
     let osc_img = match p.get("osc").and_then(Value::as_str) {
         Some(f) => Some(load_aux(e, f)?),
+        None if get_b(p, "fromimage", false) => Some(e.image()?.clone()),
         None => None,
     };
     if let Some(o) = &osc_img {
@@ -1034,58 +1038,6 @@ pub(crate) fn exec_pixel_math(e: &mut Engine, p: &Value) -> Result<Outcome> {
         dst.copy_from_slice(src);
     }
     Ok(Outcome::msg(format!("Pixel Math: {expr}{}", if rescale { " (rescaled)" } else { "" })))
-}
-
-// ---- perfect_palette -------------------------------------------------------------------
-
-fn parse_palette(args: &[String]) -> Result<Value> {
-    let oiii = words::opt(args, "oiii").ok_or_else(|| words::usage_err(PALETTE_USAGE))?;
-    let (ha, sii) = (words::opt(args, "ha"), words::opt(args, "sii"));
-    if ha.is_none() && sii.is_none() {
-        return Err(Error::param("ha", "OIII and either Ha or SII are required."));
-    }
-    let palette = words::opt(args, "palette").unwrap_or("SHO");
-    let pal = astrot_color::palette::Palette::parse(palette)
-        .ok_or_else(|| Error::param("palette", astrot_color::palette::Palette::NAMES.join("|")))?;
-    Ok(json!({
-        "ha": ha, "oiii": oiii, "sii": sii, "palette": pal.name(),
-        "stretch": !words::flag(args, "nostretch"), "target": opt_num(args, "target", 0.25)?,
-        "hafactor": opt_num(args, "hafactor", 1.0)?, "oiiifactor": opt_num(args, "oiiifactor", 1.0)?,
-        "siifactor": opt_num(args, "siifactor", 1.0)?,
-    }))
-}
-
-const PALETTE_USAGE: &str = "perfect_palette -oiii=file {-ha=file | -sii=file | both} [-palette=SHO|HOO|HSO|HOS|OSS|OHH|OSH|OHS|HSS|Foraxx|Realistic1|Realistic2] [-nostretch] [-target=0.25] [-hafactor=1] [-oiiifactor=1] [-siifactor=1]";
-
-/// TStar Perfect Palette Picker: the result (RGB, size and header of Ha, or OIII without Ha)
-/// becomes the current image.
-fn exec_palette(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    use astrot_color::palette::{Palette, PaletteParams, perfect_palette};
-    let file = |k: &str| p.get(k).and_then(Value::as_str).map(|f| load_aux(e, f)).transpose();
-    let (ha, sii) = (file("ha")?, file("sii")?);
-    let oiii = file("oiii")?.ok_or_else(|| Error::param("oiii", "OIII and either Ha or SII are required."))?;
-    let template = ha.as_ref().unwrap_or(&oiii);
-    let (w, h) = (template.width(), template.height());
-    let pp = PaletteParams {
-        palette: Palette::parse(p.get("palette").and_then(Value::as_str).unwrap_or("SHO")).unwrap_or(Palette::Sho),
-        ha_factor: get_f(p, "hafactor", 1.0),
-        oiii_factor: get_f(p, "oiiifactor", 1.0),
-        sii_factor: get_f(p, "siifactor", 1.0),
-        stretch: get_b(p, "stretch", true),
-        target_median: get_f(p, "target", 0.25),
-    };
-    let first = |i: &Image| i.planes().next().map(<[f32]>::to_vec).unwrap_or_default();
-    let (hp, op, sp) = (ha.as_ref().map(first), first(&oiii), sii.as_ref().map(first));
-    let out = perfect_palette(hp.as_deref(), &op, sp.as_deref(), w * h, &pp)
-        .ok_or_else(|| Error::param("ha", "OIII and either Ha or SII are required."))?;
-    let mut img = Image::new(w, h, 3)?;
-    img.meta = template.meta.clone();
-    for (dst, src) in img.planes_mut().zip(out.iter()) {
-        dst.copy_from_slice(src);
-    }
-    e.image = Some(img);
-    e.image_path = None;
-    Ok(Outcome::msg(format!("Perfect Palette: {}{}", pp.palette.name(), if pp.stretch { ", statistical stretch" } else { "" })))
 }
 
 // ---- morphology ------------------------------------------------------------------------
@@ -1603,7 +1555,7 @@ fn exec_star_halo_script(e: &mut Engine, p: &Value) -> Result<Outcome> {
 fn parse_star_recomposition(args: &[String]) -> Result<Value> {
     let pos = words::positionals(args);
     let [file] = pos.as_slice() else {
-        return Err(words::usage_err("star_recomposition star_layer [-stretch=0] [-b=0.5] [-sp=0] [-mode=ghs]"));
+        return Err(words::usage_err("star_recomposition star_layer [-stretch=0] [-b=0.5] [-sp=0] [-mode=ghs] [-blend=screen|add] [-ratio=1]"));
     };
     let mode = match words::opt(args, "mode").unwrap_or("ghs").to_ascii_lowercase().as_str() {
         "ghs" | "normal" | "generalizedhyperbolic" => 0,
@@ -1627,16 +1579,29 @@ fn parse_star_recomposition(args: &[String]) -> Result<Value> {
         "globalrescale" | "rescaleglobal" => 3,
         other => return Err(Error::param("clip", format!("unknown blending `{other}`"))),
     };
+    // the Add Stars tool of the reference suite: Screen or Add, at a blend ratio
+    let blend = match words::opt(args, "blend").unwrap_or("screen").to_ascii_lowercase().as_str() {
+        "screen" => 0,
+        "add" => 1,
+        other => return Err(Error::param("blend", format!("unknown blend `{other}` (screen, add)"))),
+    };
+    let ratio = opt_num(args, "ratio", 1.0)?;
+    if !(0.0..=1.0).contains(&ratio) {
+        return Err(Error::param("ratio", "the blend ratio runs from 0 to 1"));
+    }
     Ok(json!({
         "file": file, "stretch": opt_num(args, "stretch", 0.0)?, "b": opt_num(args, "b", 0.5)?,
-        "sp": opt_num(args, "sp", 0.0)?, "mode": mode, "color": color, "clip": clip,
+        "sp": opt_num(args, "sp", 0.0)?, "mode": mode, "color": color, "clip": clip, "blend": blend, "ratio": ratio,
     }))
 }
 
 /// TStar `StarRecompositionRunner::run`: a generalised hyperbolic stretch of the star layer
 /// (only `D` is reachable from the process, the other parameters keep the defaults of the
 /// dialog: B 0.5, no symmetry point, no protection, no black point, channels independent) and
-/// then a screen blend with the starless image, `a + b - a b` clamped to [0, 1].
+/// then a screen blend with the starless image, `a + b - a b` clamped to [0, 1]. The Add Stars
+/// tool of the reference suite is the same tool with two more controls (`_blend_add_stars`):
+/// Add (`a + b`) in place of Screen, and the blend ratio `r`, `(1 - r) a + r blend` clamped; at
+/// Screen and ratio 1 it is the screen blend of TStar.
 fn exec_star_recomposition(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let layer = load_aux(e, p.get("file").and_then(Value::as_str).unwrap_or_default())?;
     let d = get_f(p, "stretch", 0.0);
@@ -1682,6 +1647,10 @@ fn exec_star_recomposition(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut stretched = layer.clone();
     astrot_stretch::ghs_dialog::apply(&mut stretched, &g)?;
     let stars = stretched.to_interleaved();
+    let add = get_i(p, "blend", 0) == 1;
+    // `r` is a Python float: `1.0 - r` is taken in double, then both meet the float32 arrays
+    let ratio = p.get("ratio").and_then(Value::as_f64).unwrap_or(1.0);
+    let (keep, take) = ((1.0 - ratio) as f32, ratio as f32);
     let mut out = vec![0.0_f32; np * out_c];
     crate::parx::chunks_mut_enum(&mut (out)[..], out_c, |i, row_out| {
         if i >= np {
@@ -1702,12 +1671,18 @@ fn exec_star_recomposition(e: &mut Engine, p: &Value) -> Result<Outcome> {
             } else {
                 0.0
             };
-            row_out[ch] = (sll + str - sll * str).clamp(0.0, 1.0);
+            row_out[ch] = if !add && ratio == 1.0 {
+                (sll + str - sll * str).clamp(0.0, 1.0)
+            } else {
+                let base = if add { sll + str } else { sll + str - sll * str };
+                (keep * sll + take * base).clamp(0.0, 1.0)
+            };
         }
     });
     let res = img.with_data(w, h, out_c, deinterleave(&out, np, out_c))?;
     *img = res;
-    Ok(Outcome::msg(format!("Star Recomposition: screen blend of a star layer stretched by D {d}")))
+    let how = if add { "add" } else { "screen" };
+    Ok(Outcome::msg(format!("Star Recomposition: {how} blend at ratio {ratio:.2} of a star layer stretched by D {d}")))
 }
 
 // ----------------------------------------------------------------- masks
@@ -3262,14 +3237,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             exec_mask_shapes,
         ),
         s(
-            "perfect_palette",
-            PALETTE_USAGE,
-            "AstroT Perfect Palette Picker: Ha/OIII/SII to RGB palettes with statistical stretch",
-            false,
-            parse_palette,
-            exec_palette,
-        ),
-        s(
             "morphology",
             "morphology [-op=erode|dilate|open|close|gradient|tophat|blackhat] [-size=3] [-iterations=1]",
             "AstroT Morphology: erosion, dilation and the five operations built on them, with an ellipse kernel",
@@ -3321,37 +3288,46 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             parse_multiscale,
             exec_multiscale,
         ),
-        s(
-            "nb_normalization",
-            "nb_normalization {-ha=file -oiii=file [-sii=file] | -fromimage} [-scenario=sho|hso|hos|hoo] [-mode=nonlinear|linear] [-blackpoint=0.25] [-lightness=0] [-hlrecover=1] [-hlreduct=1] [-brightness=1] [-blendmode=0] [-hablend=0.6] [-oiiiboost=1] [-siiboost=1] [-oiiiboost2=1] [-noscnr]",
-            "AstroT Narrowband Normalization: normalised channels mapped to an RGB palette",
-            false,
-            parse_nbn,
-            exec_nbn,
-        ),
-        s(
-            "nb_rgb_stars",
-            "nb_rgb_stars [-ha=file] [-oiii=file] [-sii=file] [-osc=file] [-ratio=0.3] [-factor=5] [-nostretch] [-saturation=1] [-noscnr]",
-            "AstroT NB -> RGB Stars: narrowband (and OSC) star layers combined to RGB",
-            false,
-            parse_nbstars,
-            exec_nbstars,
-        ),
-        s(
-            "align_views",
-            "align_views reference [-rotation=1] [-scale=0] [-sigma=4]",
-            "AstroT Align Channels: registers the image against a reference image and warps it onto it",
-            false,
-            parse_align_views,
-            exec_align_views,
-        ),
+        CommandSpec {
+            aliases: &["narrowbandnorm"],
+            ..s(
+                "nb_normalization",
+                "nb_normalization {-ha=file -oiii=file [-sii=file] | -fromimage} [-scenario=sho|hso|hos|hoo] [-mode=nonlinear|linear] [-blackpoint=0.25] [-lightness=0] [-hlrecover=1] [-hlreduct=1] [-brightness=1] [-blendmode=0] [-hablend=0.6] [-oiiiboost=1] [-siiboost=1] [-oiiiboost2=1] [-noscnr]",
+                "AstroT Narrowband Normalization: normalised channels mapped to an RGB palette",
+                false,
+                parse_nbn,
+                exec_nbn,
+            )
+        },
+        CommandSpec {
+            aliases: &["nbtorgb"],
+            ..s(
+                "nb_rgb_stars",
+                "nb_rgb_stars [-ha=file] [-oiii=file] [-sii=file] [-osc=file] [-ratio=0.3] [-factor=5] [-nostretch] [-saturation=1] [-noscnr]",
+                "AstroT NB -> RGB Stars: narrowband (and OSC) star layers combined to RGB",
+                false,
+                parse_nbstars,
+                exec_nbstars,
+            )
+        },
+        CommandSpec {
+            aliases: &["alignpsf", "aligndft", "alinglobal"],
+            ..s(
+                "align_views",
+                "align_views reference [-rotation=1] [-scale=0] [-sigma=4]",
+                "AstroT Align Channels: registers the image against a reference image and warps it onto it",
+                false,
+                parse_align_views,
+                exec_align_views,
+            )
+        },
         CommandSpec {
             // The add stars tool of the reference suite is this one.
             aliases: &["add_stars"],
             ..s(
                 "star_recomposition",
-                "star_recomposition star_layer [-stretch=0] [-b=0.5] [-sp=0] [-mode=ghs]",
-                "AstroT Star Recomposition: a stretched star layer blended back with screen",
+                "star_recomposition star_layer [-stretch=0] [-b=0.5] [-sp=0] [-mode=ghs] [-blend=screen|add] [-ratio=1]",
+                "AstroT Star Recomposition: a stretched star layer blended back by screen or add at a ratio",
                 true,
                 parse_star_recomposition,
                 exec_star_recomposition,

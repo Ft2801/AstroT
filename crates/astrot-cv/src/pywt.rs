@@ -483,6 +483,191 @@ fn up_valid_sf<T: Real>(a: &[T], f: &[T], out: &mut [T]) {
     }
 }
 
+/// `downsampling_convolution_periodization` of the C core with a step of two.
+fn down_per<T: Real>(x: &[T], f: &[T]) -> Vec<T> {
+    let (n, nf) = (x.len(), f.len());
+    let padding = n % 2;
+    let mut out = Vec::with_capacity(n.div_ceil(2));
+    // the taps before the first sample: the last sample `padding` times, then the signal backwards
+    let left = |sum: &mut T, j: &mut usize| {
+        while *j < nf {
+            let mut k = 0;
+            while k < padding && *j < nf {
+                *sum += f[*j] * x[n - 1];
+                k += 1;
+                *j += 1;
+            }
+            k = 0;
+            while k < n && *j < nf {
+                *sum += f[*j] * x[n - 1 - k];
+                k += 1;
+                *j += 1;
+            }
+        }
+    };
+    // the taps past the last sample
+    let right = |sum: &mut T, i: usize, j: &mut usize| {
+        while i - *j >= n {
+            let mut k = 0;
+            while k < padding && i - *j >= n {
+                *sum += f[i - n - *j] * x[n - 1];
+                k += 1;
+                *j += 1;
+            }
+            k = 0;
+            while k < n && i - *j >= n {
+                *sum += f[i - n - *j] * x[k];
+                k += 1;
+                *j += 1;
+            }
+        }
+    };
+    let mut i = nf / 2;
+    while i < nf && i < n {
+        let mut sum = T::default();
+        let mut j = 0;
+        while j <= i {
+            sum += f[j] * x[i - j];
+            j += 1;
+        }
+        left(&mut sum, &mut j);
+        out.push(sum);
+        i += 2;
+    }
+    while i < n {
+        let mut sum = T::default();
+        for j in 0..nf {
+            sum += x[i - j] * f[j];
+        }
+        out.push(sum);
+        i += 2;
+    }
+    while i < nf && i < n + nf / 2 {
+        let mut sum = T::default();
+        let mut j = 0;
+        right(&mut sum, i, &mut j);
+        while j <= i {
+            sum += f[j] * x[i - j];
+            j += 1;
+        }
+        left(&mut sum, &mut j);
+        out.push(sum);
+        i += 2;
+    }
+    while i < n + nf / 2 {
+        let mut sum = T::default();
+        let mut j = 0;
+        right(&mut sum, i, &mut j);
+        while j < nf {
+            sum += f[j] * x[i - j];
+            j += 1;
+        }
+        out.push(sum);
+        i += 2;
+    }
+    out
+}
+
+/// `upsampling_convolution_valid_sf_periodization`: adds the reconstruction of `a` into `out`
+/// (twice as long).
+fn up_per<T: Real>(a: &[T], f: &[T], out: &mut [T]) {
+    let (n, nf) = (a.len(), f.len());
+    let half = nf / 2;
+    let start = nf / 4;
+    let end = n + start - usize::from(half % 2 == 0);
+    let mut o = 0;
+    if half % 2 == 0 {
+        let mut j = 0;
+        while j < start {
+            let mut k = 0;
+            while k < n && j < start {
+                out[2 * n - 1] += f[2 * (start - 1 - j)] * a[k];
+                out[0] += f[2 * (start - 1 - j) + 1] * a[k];
+                k += 1;
+                j += 1;
+            }
+        }
+        while j < n + start && j < half {
+            out[2 * n - 1] += f[2 * j] * a[n + start - 1 - j];
+            out[0] += f[2 * j + 1] * a[n + start - 1 - j];
+            j += 1;
+        }
+        while j < half {
+            let mut k = 0;
+            while k < n && j < half {
+                out[2 * n - 1] += f[2 * j] * a[n - 1 - k];
+                out[0] += f[2 * j + 1] * a[n - 1 - k];
+                k += 1;
+                j += 1;
+            }
+        }
+        o += 1;
+    }
+    let wrap = |out: &mut [T], o: usize, j: &mut usize| {
+        while *j < half {
+            let mut k = 0;
+            while k < n && *j < half {
+                out[o] += f[2 * *j] * a[n - 1 - k];
+                out[o + 1] += f[2 * *j + 1] * a[n - 1 - k];
+                k += 1;
+                *j += 1;
+            }
+        }
+    };
+    let head = |out: &mut [T], o: usize, i: usize, j: &mut usize| {
+        while i - *j >= n {
+            let mut k = 0;
+            while k < n && i - *j >= n {
+                out[o] += f[2 * (i - n - *j)] * a[k];
+                out[o + 1] += f[2 * (i - n - *j) + 1] * a[k];
+                k += 1;
+                *j += 1;
+            }
+        }
+        while *j <= i && *j < half {
+            out[o] += f[2 * *j] * a[i - *j];
+            out[o + 1] += f[2 * *j + 1] * a[i - *j];
+            *j += 1;
+        }
+    };
+    let mut i = start;
+    while i < half && i < n {
+        let mut j = 0;
+        while j <= i {
+            out[o] += f[2 * j] * a[i - j];
+            out[o + 1] += f[2 * j + 1] * a[i - j];
+            j += 1;
+        }
+        wrap(out, o, &mut j);
+        i += 1;
+        o += 2;
+    }
+    while i < n {
+        for j in 0..half {
+            out[o] += f[2 * j] * a[i - j];
+            out[o + 1] += f[2 * j + 1] * a[i - j];
+        }
+        i += 1;
+        o += 2;
+    }
+    while i < end {
+        let mut j = 0;
+        head(out, o, i, &mut j);
+        if i < half {
+            wrap(out, o, &mut j);
+        }
+        i += 1;
+        o += 2;
+    }
+}
+
+/// How the signal goes on past its borders (the `mode` of PyWavelets).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Symmetric,
+    Periodization,
+}
+
 /// A plane of `w x h` samples, row major.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plane<T> {
@@ -530,20 +715,25 @@ impl<T: Real> Plane<T> {
     }
 }
 
-fn dwt_axis<T: Real>(p: &Plane<T>, f: &[T], axis: usize) -> Plane<T> {
+fn dwt_axis<T: Real>(p: &Plane<T>, f: &[T], axis: usize, mode: Mode) -> Plane<T> {
     let lines = if axis == 0 { p.w } else { p.h };
-    Plane::from_lines(crate::parx::collect_range(lines, |l| down_sym(&p.line(axis, l), f)), axis)
+    let run = |l: usize| match mode {
+        Mode::Symmetric => down_sym(&p.line(axis, l), f),
+        Mode::Periodization => down_per(&p.line(axis, l), f),
+    };
+    Plane::from_lines(crate::parx::collect_range(lines, run), axis)
 }
 
-fn idwt_axis<T: Real>(a: &Plane<T>, d: &Plane<T>, wv: &Wavelet<T>, axis: usize) -> Plane<T> {
+fn idwt_axis<T: Real>(a: &Plane<T>, d: &Plane<T>, wv: &Wavelet<T>, axis: usize, mode: Mode) -> Plane<T> {
     let lines = if axis == 0 { a.w } else { a.h };
     let n = if axis == 0 { a.h } else { a.w };
-    let out_len = 2 * n + 2 - wv.rec_lo.len();
+    let out_len = if mode == Mode::Periodization { 2 * n } else { 2 * n + 2 - wv.rec_lo.len() };
+    let up = if mode == Mode::Periodization { up_per::<T> } else { up_valid_sf::<T> };
     Plane::from_lines(
         crate::parx::collect_range(lines, |l| {
             let mut out = vec![T::default(); out_len];
-            up_valid_sf(&a.line(axis, l), &wv.rec_lo, &mut out);
-            up_valid_sf(&d.line(axis, l), &wv.rec_hi, &mut out);
+            up(&a.line(axis, l), &wv.rec_lo, &mut out);
+            up(&d.line(axis, l), &wv.rec_hi, &mut out);
             out
         }),
         axis,
@@ -561,14 +751,19 @@ pub struct Details<T> {
 /// `pywt.wavedecn(plane, wavelet, level=level)`: the approximation and the details from the
 /// coarsest level to the finest.
 pub fn wavedec2<T: Real>(plane: &Plane<T>, wv: &Wavelet<T>, level: usize) -> (Plane<T>, Vec<Details<T>>) {
+    wavedec2_mode(plane, wv, level, Mode::Symmetric)
+}
+
+/// `wavedec2` with the border mode.
+pub fn wavedec2_mode<T: Real>(plane: &Plane<T>, wv: &Wavelet<T>, level: usize, mode: Mode) -> (Plane<T>, Vec<Details<T>>) {
     let mut a = plane.clone();
     let mut details = Vec::with_capacity(level);
     for _ in 0..level {
-        let (lo0, hi0) = (dwt_axis(&a, &wv.dec_lo, 0), dwt_axis(&a, &wv.dec_hi, 0));
-        let aa = dwt_axis(&lo0, &wv.dec_lo, 1);
-        let ad = dwt_axis(&lo0, &wv.dec_hi, 1);
-        let da = dwt_axis(&hi0, &wv.dec_lo, 1);
-        let dd = dwt_axis(&hi0, &wv.dec_hi, 1);
+        let (lo0, hi0) = (dwt_axis(&a, &wv.dec_lo, 0, mode), dwt_axis(&a, &wv.dec_hi, 0, mode));
+        let aa = dwt_axis(&lo0, &wv.dec_lo, 1, mode);
+        let ad = dwt_axis(&lo0, &wv.dec_hi, 1, mode);
+        let da = dwt_axis(&hi0, &wv.dec_lo, 1, mode);
+        let dd = dwt_axis(&hi0, &wv.dec_hi, 1, mode);
         details.push(Details { ad, da, dd });
         a = aa;
     }
@@ -579,14 +774,19 @@ pub fn wavedec2<T: Real>(plane: &Plane<T>, wv: &Wavelet<T>, level: usize) -> (Pl
 /// `pywt.waverecn([approx, *details], wavelet)`: the approximation of each level cut to the
 /// size of the details it joins.
 pub fn waverec2<T: Real>(approx: &Plane<T>, details: &[Details<T>], wv: &Wavelet<T>) -> Plane<T> {
+    waverec2_mode(approx, details, wv, Mode::Symmetric)
+}
+
+/// `waverec2` with the border mode.
+pub fn waverec2_mode<T: Real>(approx: &Plane<T>, details: &[Details<T>], wv: &Wavelet<T>, mode: Mode) -> Plane<T> {
     let mut a = approx.clone();
     for (idx, d) in details.iter().enumerate() {
         if idx > 0 {
             a = a.crop(d.dd.w, d.dd.h);
         }
-        let lo = idwt_axis(&a, &d.ad, wv, 1);
-        let hi = idwt_axis(&d.da, &d.dd, wv, 1);
-        a = idwt_axis(&lo, &hi, wv, 0);
+        let lo = idwt_axis(&a, &d.ad, wv, 1, mode);
+        let hi = idwt_axis(&d.da, &d.dd, wv, 1, mode);
+        a = idwt_axis(&lo, &hi, wv, 0, mode);
     }
     a
 }

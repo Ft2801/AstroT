@@ -378,9 +378,20 @@ pub(super) fn apply_defects(img: &mut Image, text: &str, is_cfa: bool) -> Vec<us
     bad
 }
 
+/// The defect list of a name: `.lst` goes on the names that do not end with it (a file of
+/// another extension is read as it is when there is no such list).
+fn defect_list_path(e: &Engine, name: &str) -> std::path::PathBuf {
+    let plain = e.resolve(name);
+    if name.ends_with(".lst") {
+        return plain;
+    }
+    let listed = e.resolve(&format!("{name}.lst"));
+    if listed.is_file() || !plain.is_file() { listed } else { plain }
+}
+
 pub(crate) fn exec_cosme(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: CosmeParams = de(v)?;
-    let path = e.resolve(&p.file);
+    let path = defect_list_path(e, &p.file);
     let text = std::fs::read_to_string(&path).map_err(|_| Error::param("cosme", format!("File [{}] does not exist.", p.file)))?;
     let bad = apply_defects(e.image_mut()?, &text, p.cfa);
     if !bad.is_empty() {
@@ -429,7 +440,7 @@ fn exec_seqcosme(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: SeqCosmeParams = de(v)?;
     let seq = load_sequence(e, &p.seq)?;
     let text =
-        std::fs::read_to_string(e.resolve(&p.file)).map_err(|_| Error::param("seqcosme", format!("File [{}] does not exist.", p.file)))?;
+        std::fs::read_to_string(defect_list_path(e, &p.file)).map_err(|_| Error::param("seqcosme", format!("File [{}] does not exist.", p.file)))?;
     let job = SeqJob {
         description: "Cosmetic Correction",
         prefixes: vec![p.prefix.clone()],
@@ -1974,7 +1985,6 @@ pub(super) fn deconvolution_kernel(e: &mut Engine) -> Result<(crate::Kernel, Vec
 
 /// `makepsf manual`: the kernel of the shape and the parameters of the line./// `makepsf manual`: the kernel of the shape and the parameters of the line.
 fn manual_kernel(e: &mut Engine, p: &MakePsfParams) -> Result<Outcome> {
-    e.image()?;
     let ks = kernel_size(e, p.ks, None)?;
     let mut out =
         makepsf_kernel(e, p, ks, &p.profile, p.fwhm.unwrap_or(3.0), p.beta.unwrap_or(4.5), p.ratio.unwrap_or(1.0), p.angle.unwrap_or(0.0))?;
@@ -3116,7 +3126,9 @@ mod makepsf_tests {
         // `makepsf blind` needs a frame: without one there is nothing to estimate from.
         let err = e.exec_line("makepsf blind").expect_err("blind needs a loaded image");
         assert!(err.to_string().contains("image"), "{err}");
-        assert!(e.exec_line("makepsf manual").is_err(), "the kernel needs an image");
+        // the reference builds a manual kernel without an image
+        e.exec_line("makepsf manual -gaussian -fwhm=3").expect("the manual kernel needs no image");
+        e.exec_line("makepsf clear").expect("the kernel is cleared");
         e.image = Some(Image::new(64, 64, 1).expect("the image"));
         assert!(e.exec_line("makepsf save psf.png").is_err(), "only fit, fits, fts and tif");
         assert!(e.exec_line("makepsf save").is_err(), "no kernel has been computed");

@@ -242,9 +242,37 @@ impl Cf32 {
     }
 }
 
+/// The factors of the transforms of one length, forward and inverse, level after level: each one
+/// evaluated directly rather than accumulated (FFTW computes its own from cos / sin, and an
+/// accumulated product drifts in single precision).
+#[derive(Debug, Clone)]
+struct Twiddles {
+    tables: [Vec<Cf32>; 2],
+}
+
+impl Twiddles {
+    fn new(n: usize) -> Self {
+        let table = |sign: f32| {
+            let mut out = Vec::with_capacity(n);
+            let mut len = 2usize;
+            while len <= n {
+                let ang = sign * 2.0 * std::f32::consts::PI / len as f32;
+                for k in 0..len / 2 {
+                    let a = ang * k as f32;
+                    out.push(Cf32 { re: a.cos(), im: a.sin() });
+                }
+                len <<= 1;
+            }
+            out
+        };
+        Self { tables: [table(-1.0), table(1.0)] }
+    }
+}
+
 /// In place radix-2 transform of `buf` (length a power of two): forward for `inverse` false, the
 /// inverse scaled by the length otherwise.
-fn fft_1d(buf: &mut [Cf32], inverse: bool) {
+#[inline(always)]
+fn fft_1d(buf: &mut [Cf32], tw: &Twiddles, inverse: bool) {
     let n = buf.len();
     if n <= 1 {
         return;
@@ -261,48 +289,44 @@ fn fft_1d(buf: &mut [Cf32], inverse: bool) {
             buf.swap(i, j);
         }
     }
-    let sign = if inverse { 1.0f32 } else { -1.0f32 };
-    let mut len = 2usize;
+    let table = &tw.tables[usize::from(inverse)];
+    let (mut len, mut at) = (2usize, 0usize);
     while len <= n {
-        let ang = sign * 2.0 * std::f32::consts::PI / len as f32;
         let half = len / 2;
-        let mut i = 0usize;
-        while i < n {
-            for k in 0..half {
-                // The twiddle is evaluated directly rather than accumulated: FFTW computes
-                // its own from cos/sin and an accumulated product drifts in single precision.
-                let a = ang * k as f32;
-                let w = Cf32 { re: a.cos(), im: a.sin() };
-                let u = buf[i + k];
-                let v = buf[i + k + half].mul(w);
-                buf[i + k] = Cf32 { re: u.re + v.re, im: u.im + v.im };
-                buf[i + k + half] = Cf32 { re: u.re - v.re, im: u.im - v.im };
+        let level = &table[at..at + half];
+        for block in buf.chunks_exact_mut(len) {
+            let (lo, hi) = block.split_at_mut(half);
+            for ((u, v), w) in lo.iter_mut().zip(hi.iter_mut()).zip(level) {
+                let t = v.mul(*w);
+                *v = Cf32 { re: u.re - t.re, im: u.im - t.im };
+                *u = Cf32 { re: u.re + t.re, im: u.im + t.im };
             }
-            i += len;
         }
+        at += half;
         len <<= 1;
     }
     if inverse {
         let inv = 1.0 / n as f32;
-        crate::parx::each_mut(&mut (buf)[..], |v| {
+        for v in buf {
             v.re *= inv;
             v.im *= inv;
-        });
+        }
     }
 }
 
 /// The two dimensional transform of a square patch: `rows` transforms along the rows and
 /// `columns` along the columns, which is what `fftwf_plan_dft_r2c_2d` does.
-fn fft_2d(buf: &mut [Cf32], n: usize, inverse: bool) {
+#[inline(always)]
+fn fft_2d(buf: &mut [Cf32], n: usize, tw: &Twiddles, inverse: bool) {
     for r in 0..n {
-        fft_1d(&mut buf[r * n..(r + 1) * n], inverse);
+        fft_1d(&mut buf[r * n..(r + 1) * n], tw, inverse);
     }
     let mut col = vec![Cf32::default(); n];
     for c in 0..n {
         for r in 0..n {
             col[r] = buf[r * n + c];
         }
-        fft_1d(&mut col, inverse);
+        fft_1d(&mut col, tw, inverse);
         for r in 0..n {
             buf[r * n + c] = col[r];
         }
@@ -315,11 +339,12 @@ struct DftPatch {
     chans: usize,
     space: Vec<f32>,
     freq: Vec<Cf32>,
+    twiddles: Twiddles,
 }
 
 impl DftPatch {
     fn new(n: usize, chans: usize) -> Self {
-        Self { n, chans, space: vec![0.0; n * n * chans], freq: vec![Cf32::default(); n * n * chans] }
+        Self { n, chans, space: vec![0.0; n * n * chans], freq: vec![Cf32::default(); n * n * chans], twiddles: Twiddles::new(n) }
     }
 
     #[inline]
@@ -352,10 +377,10 @@ impl DftPatch {
         let chans = self.chans;
         let mut buf = vec![Cf32::default(); n * n];
         for chan in 0..chans {
-            crate::parx::each_mut_enum(&mut (buf)[..], |i, b| {
+            for (i, b) in buf.iter_mut().enumerate() {
                 *b = Cf32 { re: self.space[i * chans + chan], im: 0.0 };
-            });
-            fft_2d(&mut buf, n, false);
+            }
+            fft_2d(&mut buf, n, &self.twiddles, false);
             for (i, b) in buf.iter().enumerate() {
                 self.freq[i * chans + chan] = *b;
             }
@@ -369,10 +394,10 @@ impl DftPatch {
         let chans = self.chans;
         let mut buf = vec![Cf32::default(); n * n];
         for chan in 0..chans {
-            crate::parx::each_mut_enum(&mut (buf)[..], |i, b| {
+            for (i, b) in buf.iter_mut().enumerate() {
                 *b = self.freq[i * chans + chan];
-            });
-            fft_2d(&mut buf, n, true);
+            }
+            fft_2d(&mut buf, n, &self.twiddles, true);
             for (i, b) in buf.iter().enumerate() {
                 self.space[i * chans + chan] = b.re;
             }
@@ -612,6 +637,7 @@ fn merge_tiles(tiles: &[(Img, Img)], shape: (usize, usize), pad_before: i32, pad
 // ----------------------------------------------------------------------------- the block
 
 /// `ExtractPatch`: the `s x s` window of `src` whose upper left pixel is `(pr, pc)`.
+#[inline(always)]
 fn extract_patch(src: &Img, pr: usize, pc: usize, dst: &mut Img) {
     for row in 0..dst.rows {
         for col in 0..dst.cols {
@@ -624,6 +650,7 @@ fn extract_patch(src: &Img, pr: usize, pc: usize, dst: &mut Img) {
 
 /// `BilateralWeight`: the bilateral weights of a patch around its centre, `fastexp` of the range
 /// term divided by `gamma_r_sigma2` plus the spatial term divided by `2 sigma_s^2`.
+#[inline(always)]
 fn bilateral_weight(g: &Img, k: &mut Img, r: i32, gamma_r_sigma2: f32, sigma_s2: f32) {
     for row in 0..g.rows {
         for col in 0..g.cols {
@@ -643,6 +670,7 @@ fn bilateral_weight(g: &Img, k: &mut Img, r: i32, gamma_r_sigma2: f32, sigma_s2:
 
 /// `ComputeRegressionPlane`: the least squares plane through the patch, each channel on its own,
 /// weighted by the bilateral window of `k`.
+#[inline(always)]
 fn compute_regression_plane(y: &Img, g: &Img, k: &Img, r: i32, reg_plane: &mut [(f32, f32)]) {
     let epsilon = 0.0001f32;
     let (mut a, mut b, mut c) = (0.0f32, 0.0f32, 0.0f32);
@@ -658,12 +686,10 @@ fn compute_regression_plane(y: &Img, g: &Img, k: &Img, r: i32, reg_plane: &mut [
     }
     let det = a * c - b * b;
     if det.abs() < epsilon {
-        crate::parx::each_mut(&mut (reg_plane)[..], |p| {
-            *p = (0.0, 0.0);
-        });
+        reg_plane.fill((0.0, 0.0));
         return;
     }
-    crate::parx::each_mut_enum(&mut (reg_plane)[..], |chan, plane| {
+    for (chan, plane) in reg_plane.iter_mut().enumerate() {
         let (mut d, mut e) = (0.0f32, 0.0f32);
         let central = g.get(r as usize, r as usize, chan);
         for row in 0..y.rows {
@@ -677,10 +703,11 @@ fn compute_regression_plane(y: &Img, g: &Img, k: &Img, r: i32, reg_plane: &mut [
             }
         }
         *plane = ((c * d - b * e) / det, (a * e - b * d) / det);
-    });
+    }
 }
 
 /// `SubtractPlane`: the fitted plane removed from every channel of the patch.
+#[inline(always)]
 fn subtract_plane(r: i32, reg_plane: &[(f32, f32)], y: &mut Img) {
     for row in 0..y.rows {
         for col in 0..y.cols {
@@ -694,6 +721,7 @@ fn subtract_plane(r: i32, reg_plane: &[(f32, f32)], y: &mut Img) {
 
 /// `ModifyPatch`: the patch shrunk towards the weighted mean of the window, kept in the space
 /// buffer of `modified`; `average` receives that mean per channel.
+#[inline(always)]
 fn modify_patch(patch: &Img, k: &Img, modified: &mut DftPatch, mut average: Option<&mut [f32]>) {
     let weight = k.sum();
     if weight == 0.0 {
@@ -720,6 +748,7 @@ fn modify_patch(patch: &Img, k: &Img, modified: &mut DftPatch, mut average: Opti
 }
 
 /// `DA3D_block`: the patch loop of one tile.
+#[inline(always)]
 fn da3d_block(noisy: &Img, guide: &Img, sigma: f32, o: &Da3dOptions) -> (Img, Img, usize) {
     let r = o.r;
     let s = next_power_of_2((2 * r + 1) as usize);
@@ -754,9 +783,9 @@ fn da3d_block(noisy: &Img, guide: &Img, sigma: f32, o: &Da3dOptions) -> (Img, Im
         subtract_plane(r, &reg_plane, &mut g);
         bilateral_weight(&g, &mut k, r, gamma_r_sigma2, sigma_s2);
         if k.sum() < 10.0 {
-            crate::parx::each_mut(&mut (k.data)[..], |v| {
+            for v in &mut k.data {
                 *v *= *v;
-            });
+            }
             for row in 0..s {
                 for col in 0..s {
                     let kv = k.get(col, row, 0);
@@ -861,9 +890,17 @@ pub fn da3d(noisy: &[f32], guide: &[f32], size: Da3dSize, sigma: f32, threads: u
     }
     let noisy_t = split_tiles(&noisy_img.color_transform(), o.r, s as i32 - o.r - 1, (tr, tc));
     let guide_t = split_tiles(&guide_img.color_transform(), o.r, s as i32 - o.r - 1, (tr, tc));
-    let mut results = Vec::with_capacity(noisy_t.len());
-    for (tn, tg) in noisy_t.iter().zip(guide_t.iter()) {
-        let (out, weights, patches) = da3d_block(tn, tg, sigma, &o);
+    // the tiles of the reference run one per thread
+    let blocks: Vec<(Img, Img, usize)> = {
+        use rayon::prelude::*;
+        noisy_t
+            .par_iter()
+            .zip(guide_t.par_iter())
+            .map(|(tn, tg)| crate::parx::simd(|| da3d_block(tn, tg, sigma, &o)))
+            .collect()
+    };
+    let mut results = Vec::with_capacity(blocks.len());
+    for (out, weights, patches) in blocks {
         report.patches += patches;
         results.push((out, weights));
     }

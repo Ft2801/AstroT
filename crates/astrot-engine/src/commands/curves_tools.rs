@@ -206,7 +206,8 @@ pub(crate) fn parse_saturation_unified(args: &[String]) -> Result<Value> {
             v["points"] = json!(parse_curve_points(x)?);
             v["curve"] = json!(x);
             v["curve_given"] = json!(true);
-        } else if a.starts_with('-') {
+        } else if a.starts_with('-') && a.parse::<f64>().is_err() {
+            // a negative amount is a number, not an option
             return Err(Error::param("saturation", format!("Unknown parameter {a}, aborting.")));
         } else {
             positional.push(a);
@@ -233,7 +234,9 @@ pub(crate) fn parse_saturation_unified(args: &[String]) -> Result<Value> {
             return Err(words::usage_err("saturation amount [background_factor [hue_range_index]]"));
         }
     }
-    if get_f(&v, "amount", 1.0) < 0.0 || get_f(&v, "bgfactor", 1.0) < 0.0 {
+    // the pipeline takes a negative amount (a desaturation); the other models do not
+    let negative_amount = get_f(&v, "amount", 1.0) < 0.0 && mode != SaturationMode::Pipeline;
+    if negative_amount || get_f(&v, "bgfactor", 1.0) < 0.0 {
         return Err(Error::param("amount", "amount and bgfactor must be positive"));
     }
     Ok(v)

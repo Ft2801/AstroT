@@ -255,7 +255,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                 exec_jsonmetadata,
             )
         },
-        s("info", &[], "info", "Image geometry and range", &[Native], no_args, exec_info),
+        s("info", &["imageinfo"], "info", "Image geometry and range", &[Native], no_args, exec_info),
         CommandSpec {
             needs_image: false,
             ..s("history", &[], "history", "Commands applied to the current image", &[Application, Toolkit], no_args, exec_history)

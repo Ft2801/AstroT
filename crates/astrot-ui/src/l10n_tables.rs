@@ -3873,7 +3873,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Define Selection (boxselect)",
     ),
     ("Degree:", "Grado:", "Grado:", "Degré :", "Grad:"),
-    ("Dehaze", "Dehaze (Rimuovi Foschia)", "Borrar Neblina", "Correction du Voile", "Dunst entfernen"),
+    ("Dehaze", "Rimuovi Foschia", "Borrar Neblina", "Correction du Voile", "Dunst entfernen"),
     (
         "Delete all cached HiPS reference images.",
         "Elimina tutte le immagini di riferimento HiPS in cache.",
@@ -4626,7 +4626,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("Exit", "Esci", "Salir", "Quitter", "Beenden"),
     ("Exit (exit)", "Exit (exit)", "Exit (exit)", "Exit (exit)", "Exit (exit)"),
     ("Exit AstroT", "Uscita AstroT", "Salir AstroT", "Quitter AstroT", "AstroT Beenden"),
-    ("Exoplanet Detector", "Rilevatore di esopianeti", "Detector de exoplanetas", "Détecteur d'exoplanètes", "Exoplaneten-Detektor"),
     ("Exp", "Esp", "Exp", "Exp", "Bel"),
     (
         "Expected ')' but found '%1'",
@@ -13649,4 +13648,4 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of translated labels (informational; asserted by a test).
 #[allow(dead_code)]
-pub(crate) const TABLE_LEN: usize = 3372;
+pub(crate) const TABLE_LEN: usize = 3371;

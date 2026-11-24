@@ -190,6 +190,17 @@ pub fn render_palette(name: &str, ch: &Channels<'_>) -> Option<Vec<Vec<f32>>> {
     Some(vec![div(r), div(g), div(b)])
 }
 
+/// The palette as the balancing dialog composes it (`_ppp_balance_compose`), the image pushed once
+/// its intensity factors moved: the planes divided by the largest sample of the three as they
+/// come (no clip first), then clipped to `0..=1`.
+pub fn render_palette_balanced(name: &str, ch: &Channels<'_>) -> Option<Vec<Vec<f32>>> {
+    let (r, g, b) = map_channels(name, ch)?;
+    let mx = r.iter().chain(&g).chain(&b).fold(f32::NEG_INFINITY, |m, v| m.max(*v));
+    let scale = if mx == 0.0 || !mx.is_finite() { 1.0 } else { mx };
+    let div = |v: Vec<f32>| crate::parx::map_collect(&v[..], |x| (x / scale).clamp(0.0, 1.0));
+    Some(vec![div(r), div(g), div(b)])
+}
+
 /// True when the name is one of the nineteen palettes of the gallery, whatever its case.
 pub fn is_palette(name: &str) -> bool {
     let up = name.trim().to_ascii_uppercase();

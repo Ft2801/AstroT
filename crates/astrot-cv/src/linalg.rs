@@ -647,6 +647,34 @@ fn dot_avx2(x: &[f64], y: &[f64]) -> f64 {
     r
 }
 
+/// `ddot` of OpenBLAS 0.3.34 (Haswell kernel): four accumulators of four lanes fused over the
+/// blocks of 16, each folded on its upper half, the pairs added, the lanes added, the tail
+/// added one product at a time.
+pub fn ddot(x: &[f64], y: &[f64]) -> f64 {
+    let n = x.len();
+    let n1 = n & !15;
+    let mut acc = [[0f64; 4]; 4];
+    let mut i = 0;
+    while i < n1 {
+        for (a, lanes) in acc.iter_mut().enumerate() {
+            for (l, v) in lanes.iter_mut().enumerate() {
+                let k = i + 4 * a + l;
+                *v = x[k].mul_add(y[k], *v);
+            }
+        }
+        i += 16;
+    }
+    let f: Vec<(f64, f64)> = acc.iter().map(|a| (a[0] + a[2], a[1] + a[3])).collect();
+    let s01 = (f[0].0 + f[1].0, f[0].1 + f[1].1);
+    let s23 = (f[2].0 + f[3].0, f[2].1 + f[3].1);
+    let s = (s01.0 + s23.0, s01.1 + s23.1);
+    let mut dot = s.0 + s.1;
+    for k in n1..n {
+        dot += y[k] * x[k];
+    }
+    dot
+}
+
 /// `norm(v, NORM_L2SQR)` of a double vector (baseline `normL2Sqr`, unrolled by four).
 pub fn norm_l2sqr(v: &[f64]) -> f64 {
     let n = v.len();

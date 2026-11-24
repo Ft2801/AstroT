@@ -512,15 +512,17 @@ impl CanvasAnchor {
 pub fn anchor_offsets(old_w: usize, old_h: usize, new_w: usize, new_h: usize, anchor: CanvasAnchor) -> (i64, i64) {
     let dw = new_w as i64 - old_w as i64;
     let dh = new_h as i64 - old_h as i64;
+    // `(new - old) // 2` of Python rounds down: -167 // 2 is -84, where `/` would give -83
+    let (dw2, dh2) = (dw.div_euclid(2), dh.div_euclid(2));
     match anchor {
         CanvasAnchor::TopLeft => (0, 0),
-        CanvasAnchor::Top => (dw / 2, 0),
+        CanvasAnchor::Top => (dw2, 0),
         CanvasAnchor::TopRight => (dw, 0),
-        CanvasAnchor::Left => (0, dh / 2),
-        CanvasAnchor::Center => (dw / 2, dh / 2),
-        CanvasAnchor::Right => (dw, dh / 2),
+        CanvasAnchor::Left => (0, dh2),
+        CanvasAnchor::Center => (dw2, dh2),
+        CanvasAnchor::Right => (dw, dh2),
         CanvasAnchor::BottomLeft => (0, dh),
-        CanvasAnchor::Bottom => (dw / 2, dh),
+        CanvasAnchor::Bottom => (dw2, dh),
         CanvasAnchor::BottomRight => (dw, dh),
     }
 }
@@ -536,8 +538,8 @@ pub fn resize_canvas(img: &Image, new_w: usize, new_h: usize, anchor: CanvasAnch
     if old_w == new_w && old_h == new_h {
         return Ok(img.clone());
     }
-    // The offsets are applied to the rows of the frame as they are stored, which is what the
-    // reference does with its own array: the anchor names follow the stored order.
+    // The offsets are applied to the rows as they are stored: the anchor names follow the stored
+    // order (the engine command turns them for a frame held bottom up).
     let (dx, dy) = anchor_offsets(old_w, old_h, new_w, new_h, anchor);
     resize_canvas_at(img, new_w, new_h, dx, dy, fill)
 }

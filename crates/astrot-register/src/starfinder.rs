@@ -680,8 +680,10 @@ mod tests {
 
     #[test]
     fn exponent_format_matches_c() {
-        assert_eq!(c_exp_width(0.000_123_456, 3, 10), " 1.235e-04");
-        assert_eq!(c_exp_width(12345.0, 3, 10), " 1.234e+04");
+        // the C library of the Windows builds of the reference writes three digits
+        let (small, large) = if cfg!(windows) { ("1.235e-004", "1.234e+004") } else { (" 1.235e-04", " 1.234e+04") };
+        assert_eq!(c_exp_width(0.000_123_456, 3, 10), small);
+        assert_eq!(c_exp_width(12345.0, 3, 10), large);
     }
 
     #[test]

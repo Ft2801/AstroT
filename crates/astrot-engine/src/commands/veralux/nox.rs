@@ -85,34 +85,6 @@ fn expit(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
 
-/// `ddot` of OpenBLAS 0.3.34 (Haswell kernel): four accumulators of four lanes fused over the
-/// blocks of 16, each folded on its upper half, the pairs added, the lanes added, the tail
-/// added one product at a time.
-fn ddot(x: &[f64], y: &[f64]) -> f64 {
-    let n = x.len();
-    let n1 = n & !15;
-    let mut acc = [[0f64; 4]; 4];
-    let mut i = 0;
-    while i < n1 {
-        for (a, lanes) in acc.iter_mut().enumerate() {
-            for (l, v) in lanes.iter_mut().enumerate() {
-                let k = i + 4 * a + l;
-                *v = x[k].mul_add(y[k], *v);
-            }
-        }
-        i += 16;
-    }
-    let f: Vec<(f64, f64)> = acc.iter().map(|a| (a[0] + a[2], a[1] + a[3])).collect();
-    let s01 = (f[0].0 + f[1].0, f[0].1 + f[1].1);
-    let s23 = (f[2].0 + f[3].0, f[2].1 + f[3].1);
-    let s = (s01.0 + s23.0, s01.1 + s23.1);
-    let mut dot = s.0 + s.1;
-    for k in n1..n {
-        dot += y[k] * x[k];
-    }
-    dot
-}
-
 /// `scipy.ndimage.uniform_filter(a, size, mode='reflect')`: the running sum in double precision
 /// along the rows of axis 0, then axis 1, rounded to single precision between them.
 fn uniform_filter(a: &[f32], w: usize, h: usize, size: usize) -> Vec<f32> {
@@ -380,7 +352,7 @@ impl Csr {
 /// `scipy.sparse.linalg.cg(A, b, x0, rtol=1e-7, maxiter=500)`; `None` when it does not converge
 /// (`info > 0`), where the script falls back to a direct solve.
 fn cg(a: &Csr, b: &[f64], x0: Vec<f64>) -> Option<Vec<f64>> {
-    let bnrm2 = ddot(b, b).sqrt();
+    let bnrm2 = astrot_cv::linalg::ddot(b, b).sqrt();
     let atol = (1e-7 * bnrm2).max(0.0);
     if bnrm2 == 0.0 {
         return Some(b.to_vec());
@@ -390,10 +362,10 @@ fn cg(a: &Csr, b: &[f64], x0: Vec<f64>) -> Option<Vec<f64>> {
     let mut p: Vec<f64> = Vec::new();
     let mut rho_prev = 0f64;
     for it in 0..500 {
-        if ddot(&r, &r).sqrt() < atol {
+        if astrot_cv::linalg::ddot(&r, &r).sqrt() < atol {
             return Some(x);
         }
-        let rho = ddot(&r, &r);
+        let rho = astrot_cv::linalg::ddot(&r, &r);
         if it > 0 {
             let beta = rho / rho_prev;
             for (pv, zv) in p.iter_mut().zip(&r) {
@@ -404,7 +376,7 @@ fn cg(a: &Csr, b: &[f64], x0: Vec<f64>) -> Option<Vec<f64>> {
             p = r.clone();
         }
         let q = a.matvec(&p);
-        let alpha = rho / ddot(&p, &q);
+        let alpha = rho / astrot_cv::linalg::ddot(&p, &q);
         for (xv, pv) in x.iter_mut().zip(&p) {
             *xv += alpha * pv;
         }
@@ -708,6 +680,6 @@ mod tests {
     #[test]
     fn ddot_matches_the_plain_sum_on_short_vectors() {
         let x = [1.0, 2.0, 3.0];
-        assert_eq!(ddot(&x, &x), 14.0);
+        assert_eq!(astrot_cv::linalg::ddot(&x, &x), 14.0);
     }
 }

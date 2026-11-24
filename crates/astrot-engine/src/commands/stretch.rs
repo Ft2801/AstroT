@@ -831,7 +831,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         ),
         s(
             "ght",
-            &[],
+            // the Payne-Cranfield stretch is this one
+            &["payne"],
             "ght -D= [-B=] [-LP=] [-SP=] [-HP=] [-clipmode=] [-human | -even | -independent | -sat] [channels]",
             "Generalised hyperbolic stretch (Pipeline CLI: D is expm1-mapped)",
             &[Engine, Application, Toolkit],

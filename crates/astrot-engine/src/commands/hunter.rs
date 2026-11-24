@@ -147,14 +147,21 @@ fn exec_hunter(e: &mut Engine, p: &Value) -> Result<Outcome> {
         .collect();
     let bin = get_f(p, "bin", 2.0).max(1.0) as usize;
     let cosmetic = get_b(p, "cosmetic", false);
-    let prep = |img: Image| -> Image {
+    // the reference reads every frame top down; places and the difference go back to the rows of
+    // the reference frame
+    let prep = |mut img: Image| -> Image {
+        if !img.meta.display_top_down {
+            super::top_down::enter(&mut img, None);
+        }
         let mut out = bin_image(&img, bin);
         if cosmetic {
             cosmetic_correction(&mut out, 5.0, 5.0, 5.0);
         }
         out
     };
-    let mut reference = prep(load_aux(e, &ref_path)?);
+    let reference = load_aux(e, &ref_path)?;
+    let bottom_up = !reference.meta.display_top_down;
+    let mut reference = prep(reference);
     // Without search files the current image is the frame searched.
     let mut frames: Vec<(String, Image)> = Vec::new();
     if names.is_empty() {
@@ -206,14 +213,25 @@ fn exec_hunter(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let gray = grayscale(img);
         let (diff, valid, sigma, info) = make_diff(&gray, &ref_gray, w, h, aperture);
         if k == 0 && !diff_out.is_empty() {
-            let d = Image::from_planar(w, h, 1, diff.clone())?;
+            let mut d = Image::from_planar(w, h, 1, diff.clone())?;
+            if bottom_up {
+                astrot_ops::mirror_x(&mut d);
+            }
             let mut path = e.resolve(&diff_out);
             if path.extension().is_none() {
                 path.set_extension(&e.fits_ext);
             }
             astrot_io::save(path, &d, &astrot_io::SaveOptions::default())?;
         }
-        let dets = detect_on_diff(&diff, &valid, sigma, &stars, w, h, &params);
+        let mut dets = detect_on_diff(&diff, &valid, sigma, &stars, w, h, &params);
+        if bottom_up {
+            for d in &mut dets {
+                let (lo, hi) = (d.min_y, d.max_y);
+                d.cy = h as f64 - 1.0 - d.cy;
+                d.min_y = h - 1 - hi;
+                d.max_y = h - 1 - lo;
+            }
+        }
         total += dets.len();
         lines.push(format!(
             "Image: {name}  gain={:.4} ({}, {} stars)  sigma_diff={:.3e}  detections: {}",

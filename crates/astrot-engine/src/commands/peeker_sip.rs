@@ -23,8 +23,15 @@
 // by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
+
+//! `astrometric_distortion`: the "Astrometric Distortion & Histogram" view of the Image Peeker
+//! (`DistortionGridDialog`). The stars of the frame (SEP at 50 sigma, 10 when none is found, the
+//! thousand brightest), their SIP displacement in arc seconds and its histogram, and the grid of
+//! the frame warped by the polynomials, sampled for the window that draws it at any warp.
+
 use astrot_core::{Error, Result};
-use astrot_ops::peeker::{SipPolynomials, histogram};
+use astrot_ops::peeker::SipPolynomials;
+use astrot_register::sep;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -32,95 +39,311 @@ use super::{de, ser};
 use crate::registry::{CommandSpec, Origin};
 use crate::{Engine, Outcome, words};
 
+/// Points of every grid line (`np.linspace(0, W-1, 200)`).
+const LINE_POINTS: usize = 200;
+/// Bins of the residual histogram (`ax.hist(..., bins=30)`).
+const HIST_BINS: usize = 30;
+/// Stars kept, the brightest (`_target_max`).
+const TARGET_MAX: usize = 1000;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct SipGridParams {
+struct Params {
+    /// Grid lines per side (`n_grid_lines`).
     grid: usize,
+    /// The warp of the grid (`amplify`, the slider of the window).
     amplify: f64,
-    pixel: f64,
-    scale: f64,
-    bins: usize,
-    threshold: f64,
 }
 
 fn parse(args: &[String]) -> Result<Value> {
-    let mut p = SipGridParams { grid: 10, amplify: 20.0, pixel: 3.76, scale: 1.0, bins: 30, threshold: 5.0 };
+    let mut p = Params { grid: 10, amplify: 60.0 };
     for a in args {
-        if !a.starts_with('-') {
-            return Err(Error::param("astrometric_distortion", format!("Unexpected argument {a}, aborting.")));
-        }
-        let key = a.trim_start_matches('-').split('=').next().unwrap_or("");
-        match key {
-            "grid" => p.grid = words::int(words::opt(args, "grid").unwrap_or("10"), "grid")?.clamp(0, 200) as usize,
-            "amplify" => p.amplify = words::num(words::opt(args, "amplify").unwrap_or("20"), "amplify")?,
-            "pixel" => p.pixel = words::num(words::opt(args, "pixel").unwrap_or("3.76"), "pixel")?,
-            "scale" => p.scale = words::num(words::opt(args, "scale").unwrap_or("1"), "scale")?,
-            "bins" => p.bins = words::int(words::opt(args, "bins").unwrap_or("30"), "bins")?.clamp(1, 4096) as usize,
-            "threshold" => p.threshold = words::num(words::opt(args, "threshold").unwrap_or("5"), "threshold")?,
-            _ => return Err(Error::param("astrometric_distortion", format!("Unknown parameter {a}, aborting."))),
+        if let Some(v) = words::opt(std::slice::from_ref(a), "grid") {
+            p.grid = words::int(v, "grid")?.clamp(0, 100) as usize;
+        } else if let Some(v) = words::opt(std::slice::from_ref(a), "amplify") {
+            p.amplify = words::num(v, "amplify")?;
+        } else {
+            return Err(Error::param("astrometric_distortion", format!("Unknown parameter {a}, aborting.")));
         }
     }
-    if p.grid < 2 {
-        return Err(Error::param("astrometric_distortion", "-grid must be at least 2"));
+    if p.grid < 1 {
+        return Err(Error::param("astrometric_distortion", "-grid must be at least 1"));
     }
     if !(0.0..=200.0).contains(&p.amplify) {
         return Err(Error::param("astrometric_distortion", "-amplify runs from 0 to 200"));
     }
-    if p.pixel <= 0.0 || !p.pixel.is_finite() || p.scale <= 0.0 || !p.scale.is_finite() {
-        return Err(Error::param("astrometric_distortion", "-pixel and -scale must be positive"));
-    }
     ser(&p)
 }
 
-fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
-    let p: SipGridParams = de(v)?;
-    let img = e.image_mut()?;
-    let (w, h) = (img.width(), img.height());
-    let sip = SipPolynomials::from_cards(&img.meta.cards).ok_or_else(|| {
-        Error::param("astrometric_distortion", "The frame has no SIP polynomials in its header: plate solve it first, or unwarp it")
-    })?;
-    let grid = sip.displacement_grid(w, h, p.grid);
-    let mut max_pix: f64 = 0.0;
-    for g in &grid {
-        max_pix = max_pix.max(g.magnitude);
+/// `u**i` of NumPy on a float array: 1, the value, its square, else the `pow` of the C library.
+fn np_pow(u: f64, i: usize) -> f64 {
+    match i {
+        0 => 1.0,
+        1 => u,
+        2 => u * u,
+        _ => u.powf(i as f64),
     }
-    let stars = astrot_ops::pupil_psf::detect_stars(img, p.threshold as f32, 0.0, 0.0);
-    let mut residuals_pix: Vec<f64> = Vec::with_capacity(stars.len());
-    let mut samples: Vec<Value> = Vec::new();
-    for s in &stars {
-        let (dx, dy) = sip.at_point(f64::from(s.x), f64::from(s.y));
-        let m = (dx * dx + dy * dy).sqrt();
-        if m.is_finite() {
-            residuals_pix.push(m);
-            if samples.len() < 200 {
-                samples.push(json!({ "x": s.x, "y": s.y, "dx_pix": dx, "dy_pix": dy, "micron": m * p.pixel }));
+}
+
+/// `eval_sip`: the displacement in pixels at `u = x - CRPIX1`, `v = y - CRPIX2`, term by term
+/// as the vectorised loop adds them.
+fn eval_sip(sip: &SipPolynomials, u: f64, v: f64) -> (f64, f64) {
+    let (mut dx, mut dy) = (0.0, 0.0);
+    for i in 0..=sip.order {
+        for j in 0..=(sip.order - i) {
+            let a = sip.a.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0.0);
+            let b = sip.b.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0.0);
+            if a != 0.0 {
+                dx += a * np_pow(u, i) * np_pow(v, j);
+            }
+            if b != 0.0 {
+                dy += b * np_pow(u, i) * np_pow(v, j);
             }
         }
     }
-    let residuals_arcsec: Vec<f64> = crate::parx::map_collect(&residuals_pix[..], |m| m * p.scale);
-    let bins = histogram(&residuals_arcsec, p.bins);
-    let mean = if residuals_arcsec.is_empty() { 0.0 } else { residuals_arcsec.iter().sum::<f64>() / residuals_arcsec.len() as f64 };
-    let arrows: Vec<Value> = grid
+    (dx, dy)
+}
+
+/// `math.hypot(x, y)` of Python (CPython `vector_norm`): the squares summed in double-length
+/// arithmetic (`dl_mul` through a fused multiply-add, `dl_fast_sum`), the square root, then one
+/// differential correction. It differs from the C library `hypot` by an ulp now and then.
+fn py_hypot(x: f64, y: f64) -> f64 {
+    let (x, y) = (x.abs(), y.abs());
+    if x.is_infinite() || y.is_infinite() {
+        return f64::INFINITY;
+    }
+    if x.is_nan() || y.is_nan() {
+        return f64::NAN;
+    }
+    let max = x.max(y);
+    if max == 0.0 {
+        return max;
+    }
+    if max < f64::MIN_POSITIVE {
+        // `max_e < -1023`: scaled up by DBL_MIN first
+        return f64::MIN_POSITIVE * py_hypot(x / f64::MIN_POSITIVE, y / f64::MIN_POSITIVE);
+    }
+    // frexp: max = m * 2^e with m in [0.5, 1)
+    let max_e = ((max.to_bits() >> 52) & 0x7ff) as i32 - 1022;
+    let scale = 2f64.powi(-max_e);
+    let dl_mul = |a: f64, b: f64| {
+        let hi = a * b;
+        (hi, a.mul_add(b, -hi))
+    };
+    let dl_fast_sum = |a: f64, b: f64| {
+        let hi = a + b;
+        (hi, (a - hi) + b)
+    };
+    let (mut csum, mut frac1, mut frac2) = (1.0_f64, 0.0_f64, 0.0_f64);
+    for v in [x, y] {
+        let v = v * scale;
+        let (hi, lo) = dl_mul(v, v);
+        let (s_hi, s_lo) = dl_fast_sum(csum, hi);
+        csum = s_hi;
+        frac1 += lo;
+        frac2 += s_lo;
+    }
+    let mut h = (csum - 1.0 + (frac1 + frac2)).sqrt();
+    let (hi, lo) = dl_mul(-h, h);
+    let (s_hi, s_lo) = dl_fast_sum(csum, hi);
+    csum = s_hi;
+    frac1 += lo;
+    frac2 += s_lo;
+    let x = csum - 1.0 + (frac1 + frac2);
+    h += x / (2.0 * h);
+    h / scale
+}
+
+/// `_arcsec_per_pix_from_header`: the scale of `PC x CDELT`, else of the CD matrix, else of the
+/// pixel size and the focal length.
+fn arcsec_per_pixel(meta: &astrot_core::Metadata) -> Option<f64> {
+    let get = |k: &str| meta.get_f64(k);
+    if get("PC1_1").is_some() || get("PC2_2").is_some() {
+        let (c1, c2) = (get("CDELT1").unwrap_or(1.0), get("CDELT2").unwrap_or(1.0));
+        let (cd11, cd12) = (c1 * get("PC1_1").unwrap_or(1.0), c1 * get("PC1_2").unwrap_or(0.0));
+        let (cd21, cd22) = (c2 * get("PC2_1").unwrap_or(0.0), c2 * get("PC2_2").unwrap_or(1.0));
+        let scale = (cd11 * cd22 - cd12 * cd21).abs().sqrt();
+        if scale > 0.0 {
+            return Some(scale * 3600.0);
+        }
+    }
+    if let Some(cd11) = get("CD1_1") {
+        let (cd12, cd21, cd22) = (get("CD1_2").unwrap_or(0.0), get("CD2_1").unwrap_or(0.0), get("CD2_2").unwrap_or(0.0));
+        let scale = (cd11 * cd22 - cd12 * cd21).abs().sqrt();
+        if scale > 0.0 {
+            return Some(scale * 3600.0);
+        }
+    }
+    match (get("XPIXSZ"), get("FOCALLEN")) {
+        (Some(px), Some(fl)) if px > 0.0 && fl > 0.0 => Some(206.264806 * (px / fl)),
+        _ => None,
+    }
+}
+
+/// `np.linspace(start, stop, num)`: `start + k * step`, the last point exactly `stop`.
+fn linspace(start: f64, stop: f64, num: usize) -> Vec<f64> {
+    if num == 1 {
+        return vec![start];
+    }
+    let step = (stop - start) / (num - 1) as f64;
+    let mut out: Vec<f64> = (0..num).map(|k| k as f64 * step + start).collect();
+    out[num - 1] = stop;
+    out
+}
+
+/// `np.histogram(values, bins)`: the edges between the extremes (widened by a half when they
+/// are equal) and the counts, the last bin closed.
+fn np_histogram(values: &[f64], bins: usize) -> (Vec<f64>, Vec<u64>) {
+    let mut counts = vec![0u64; bins];
+    if values.is_empty() {
+        return (linspace(0.0, 1.0, bins + 1), counts);
+    }
+    let (mut first, mut last) = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    if first == last {
+        first -= 0.5;
+        last += 0.5;
+    }
+    let edges = linspace(first, last, bins + 1);
+    let norm = bins as f64 / (last - first);
+    for &v in values {
+        if v < first || v > last {
+            continue;
+        }
+        let mut k = ((v - first) * norm) as usize;
+        if k == bins {
+            k -= 1;
+        }
+        if v < edges[k] {
+            k = k.saturating_sub(1);
+        } else if k + 1 < bins && v >= edges[k + 1] {
+            k += 1;
+        }
+        counts[k] += 1;
+    }
+    (edges, counts)
+}
+
+fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
+    let p: Params = de(v)?;
+    let img = e.image()?;
+    let (w, h, c) = (img.width(), img.height(), img.channels());
+    let mut sip = SipPolynomials::from_cards(&img.meta.cards).ok_or_else(|| {
+        Error::param(
+            "astrometric_distortion",
+            "This image has a valid WCS, but no SIP distortion terms (A_*, B_*).\nAstrometric distortion analysis requires a SIP-enabled solve.",
+        )
+    })?;
+    let asp = arcsec_per_pixel(&img.meta).ok_or_else(|| Error::param("astrometric_distortion", "Cannot determine pixel scale."))?;
+    // The reference works on the frame top down: a frame stored bottom up is turned over on load
+    // with its header (`_flip_vertical_wcs_header`): CRPIX2 about the centre, the A terms times
+    // (-1)^j, the B terms times -(-1)^j, each only when its `_ORDER` card is there.
+    let bottom_up = !img.meta.display_top_down;
+    if bottom_up {
+        sip.crpix.1 = (h as f64 + 1.0) - sip.crpix.1;
+        let has = |k: &str| img.meta.cards.iter().any(|c| c.key == k);
+        let (flip_a, flip_b) = (has("A_ORDER"), has("B_ORDER"));
+        for i in 0..sip.a.len() {
+            for j in 0..sip.a[i].len() {
+                let sign = if j % 2 == 1 { -1.0 } else { 1.0 };
+                if flip_a {
+                    sip.a[i][j] *= sign;
+                }
+                if flip_b {
+                    sip.b[i][j] = -(sip.b[i][j] * sign);
+                }
+            }
+        }
+    }
+    // `img.mean(-1)` of `np.clip(arr, 0, 1)`, in single precision, rows top down
+    let planes: Vec<&[f32]> = img.planes().collect();
+    let gray: Vec<f32> = crate::parx::collect_range(w * h, |k| {
+        let k = if bottom_up { (h - 1 - k / w) * w + k % w } else { k };
+        let mut sum = 0.0_f32;
+        for plane in &planes {
+            sum += plane[k].clamp(0.0, 1.0);
+        }
+        sum / c as f32
+    });
+    let bkg = sep::Background::new(&gray, w, h, None, sep::BackgroundOptions::default());
+    let back = bkg.back();
+    let mut sub = gray;
+    crate::parx::each_mut_zip(&mut sub[..], &back[..], |v, &b| *v -= b);
+    let noise = sep::Noise::StdDev(f64::from(bkg.globalrms));
+    let opt = sep::ExtractOptions::default();
+    sep::extract::reset_rand();
+    let extract = |thresh: f32| {
+        sep::extract(&sub, w, h, thresh, noise, &opt).map_err(|err| Error::param("astrometric_distortion", format!("{err:?}")))
+    };
+    let mut stars = extract(50.0)?;
+    if stars.is_empty() {
+        stars = extract(10.0)?;
+    }
+    if stars.len() > TARGET_MAX {
+        // `np.argsort(stars['flux'])[::-1][:_target_max]`
+        let mut order: Vec<usize> = (0..stars.len()).collect();
+        order.sort_by(|&a, &b| stars[a].flux.total_cmp(&stars[b].flux));
+        order.reverse();
+        stars = order.into_iter().take(TARGET_MAX).map(|k| stars[k].clone()).collect();
+    }
+    if stars.len() < 10 {
+        return Err(Error::param("astrometric_distortion", "Not enough stars found."));
+    }
+    let (crpix1, crpix2) = sip.crpix;
+    let residuals: Vec<f64> = stars
         .iter()
-        .map(|g| json!({ "x": g.x, "y": g.y, "dx": g.dx * p.amplify, "dy": g.dy * p.amplify, "magnitude": g.magnitude }))
+        .map(|s| {
+            let (dx, dy) = eval_sip(&sip, s.x - crpix1, s.y - crpix2);
+            dx.hypot(dy) * asp
+        })
         .collect();
+    let (edges, counts) = np_histogram(&residuals, HIST_BINS);
+    // the grid lines, the displacement of each sample kept apart so the window warps them
+    let n = p.grid;
+    let (wf, hf) = ((w.max(1) - 1) as f64, (h.max(1) - 1) as f64);
+    let sample = |x: f64, y: f64| {
+        let (dx, dy) = eval_sip(&sip, x - crpix1, y - crpix2);
+        [x, y, dx, dy]
+    };
+    let mut lines: Vec<Vec<[f64; 4]>> = Vec::with_capacity(2 * (n + 1));
+    for i in 0..=n {
+        let y0 = i as f64 * hf / n as f64;
+        lines.push(linspace(0.0, wf, LINE_POINTS).into_iter().map(|x| sample(x, y0)).collect());
+    }
+    for j in 0..=n {
+        let x0 = j as f64 * wf / n as f64;
+        lines.push(linspace(0.0, hf, LINE_POINTS).into_iter().map(|y| sample(x0, y)).collect());
+    }
+    let mut nodes: Vec<[f64; 5]> = Vec::with_capacity((n + 1) * (n + 1));
+    for j in 0..=n {
+        for i in 0..=n {
+            let (x0, y0) = (j as f64 * wf / n as f64, i as f64 * hf / n as f64);
+            let [x, y, dx, dy] = sample(x0, y0);
+            // the label: `math.hypot(dxr[idx], dyr[idx]) * arcsec_per_pix`
+            nodes.push([x, y, dx, dy, py_hypot(dx, dy) * asp]);
+        }
+    }
+    let mean = residuals.iter().sum::<f64>() / residuals.len() as f64;
+    let max = residuals.iter().copied().fold(0.0_f64, f64::max);
     Ok(Outcome {
         messages: vec![format!(
-            "SIP order {}, largest displacement {:.3} pixel(s), {} star(s), mean residual {:.4} arcsec",
+            "SIP order {}, {} stars, residual mean {mean:.3}\" max {max:.3}\" at {asp:.3}\"/px",
             sip.order,
-            max_pix,
-            residuals_arcsec.len(),
-            mean
+            residuals.len()
         )],
         data: Some(json!({
+            "width": w,
+            "height": h,
+            // the samples are in the rows of the frame as shown, top down
+            "top_down": true,
             "order": sip.order,
-            "grid": arrows,
+            "grid": n,
             "amplify": p.amplify,
-            "max_pixels": max_pix,
-            "max_micron": max_pix * p.pixel,
-            "stars": residuals_arcsec.len(),
-            "residuals_arcsec": residuals_arcsec,
-            "histogram": crate::parx::map_collect(&bins[..], |b| json!({ "left": b.left, "right": b.right, "count": b.count })),
-            "star_samples": samples,
+            "arcsec_per_pix": asp,
+            "stars": residuals.len(),
+            "residuals_arcsec": residuals,
+            "edges": edges,
+            "counts": counts,
+            "lines": lines,
+            "nodes": nodes,
         })),
     })
 }
@@ -129,7 +352,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "astrometric_distortion",
         aliases: &[],
-        usage: "astrometric_distortion [-grid=10] [-amplify=20] [-pixel=3.76] [-scale=1] [-bins=30] [-threshold=5]",
+        usage: "astrometric_distortion [-grid=10] [-amplify=60]",
         summary: "Image Peeker: the SIP distortion grid, the star residuals and their histogram",
         origins: &[Origin::Toolkit],
         needs_image: true,
@@ -145,59 +368,113 @@ mod tests {
     use super::*;
     use astrot_core::{Card, CardValue};
 
-    fn engine(tag: &str, sip: bool) -> Engine {
-        let dir = std::env::temp_dir().join(format!("astrot-sipgrid-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::create_dir_all(&dir);
+    /// A field of 40 stars with a second order SIP and a solution of 2 arc seconds a pixel.
+    fn engine(sip: bool) -> Engine {
         let mut e = Engine::new();
-        e.cwd = dir;
-        let mut img = astrot_core::Image::filled(64, 48, 1, 0.1).expect("the frame");
-        for (cx, cy) in [(12usize, 10usize), (40, 20), (22, 36)] {
-            for dy in 0..3 {
-                for dx in 0..3 {
-                    let _ = img.set(cx + dx, cy + dy, 0, 0.9);
+        let (w, h) = (160usize, 120usize);
+        let mut data = vec![0.05_f32; w * h];
+        for k in 0..40usize {
+            let (cx, cy) = (8 + (k * 37) % 144, 8 + (k * 53) % 104);
+            for dy in -3i64..=3 {
+                for dx in -3i64..=3 {
+                    let r2 = (dx * dx + dy * dy) as f32;
+                    let idx = (cy as i64 + dy) as usize * w + (cx as i64 + dx) as usize;
+                    data[idx] += 0.8 * (-r2 / 2.0).exp();
                 }
             }
         }
+        let mut img = astrot_core::Image::from_planar(w, h, 1, data).expect("the frame");
+        img.meta.display_top_down = true;
+        let mut cards = vec![("CRPIX1", 80.5), ("CRPIX2", 60.5), ("CD1_1", -2.0 / 3600.0), ("CD2_2", 2.0 / 3600.0)];
         if sip {
-            for (k, v) in [("CRPIX1", 32.0), ("CRPIX2", 24.0), ("A_0_0", 0.0), ("A_2_0", 5e-5), ("B_0_2", -5e-5)] {
-                img.meta.cards.push(Card::new(k, CardValue::Real(v), ""));
-            }
+            cards.extend([("A_2_0", 5e-5), ("A_1_1", 1e-5), ("A_0_2", 0.0), ("B_2_0", 0.0), ("B_1_1", 0.0), ("B_0_2", -4e-5)]);
+        }
+        for (k, v) in cards {
+            img.meta.cards.push(Card::new(k, CardValue::Real(v), ""));
         }
         e.image = Some(img);
         e
     }
 
     #[test]
-    fn the_grid_is_reported() {
-        let mut e = engine("grid", true);
-        let out = e.exec_line("astrometric_distortion -grid=5 -pixel=4").expect("the grid");
-        let data = out.data.clone().unwrap_or(Value::Null);
-        assert_eq!(data["order"], json!(2));
-        assert_eq!(data["grid"].as_array().map(Vec::len), Some(25));
-        let max_pix = data["max_pixels"].as_f64().unwrap_or(0.0);
-        // The left edge of the mesh sits 32 pixels from the reference column, the right edge 31.
-        assert!((max_pix - 5e-5 * 32.0 * 32.0).abs() < 1e-9, "{max_pix}");
-        assert!((data["max_micron"].as_f64().unwrap_or(0.0) - max_pix * 4.0).abs() < 1e-9);
+    fn the_grid_and_the_histogram_are_reported() {
+        let mut e = engine(true);
+        let out = e.exec_line("astrometric_distortion -grid=4").expect("the grid");
+        let d = out.data.unwrap_or(Value::Null);
+        assert_eq!(d["order"], json!(2));
+        assert!((d["arcsec_per_pix"].as_f64().unwrap_or(0.0) - 2.0).abs() < 1e-9);
+        assert_eq!(d["lines"].as_array().map(Vec::len), Some(10));
+        assert_eq!(d["lines"][0].as_array().map(Vec::len), Some(LINE_POINTS));
+        assert_eq!(d["nodes"].as_array().map(Vec::len), Some(25));
+        let counts: u64 = d["counts"].as_array().map(|a| a.iter().filter_map(Value::as_u64).sum()).unwrap_or(0);
+        assert_eq!(counts, d["stars"].as_u64().unwrap_or(0));
+        assert_eq!(d["edges"].as_array().map(Vec::len), Some(HIST_BINS + 1));
+        // the corner node of the grid: (0, 0), 80.5 and 60.5 pixels from the reference
+        let node = &d["nodes"][0];
+        let (u, v) = (-80.5_f64, -60.5_f64);
+        assert!((node[2].as_f64().unwrap_or(0.0) - (5e-5 * u * u + 1e-5 * u * v)).abs() < 1e-12);
+        assert!((node[3].as_f64().unwrap_or(0.0) - (-4e-5 * v * v)).abs() < 1e-12);
+    }
+
+    /// A frame stored bottom up is measured as the reference measures it after its load: turned
+    /// over with its header. The same frame stored top down with the turned header gives the same
+    /// residuals.
+    #[test]
+    fn a_bottom_up_frame_is_measured_top_down_with_its_header_turned() {
+        let mut top = engine(true);
+        let (w, h) = (160usize, 120usize);
+        let img = top.image.as_mut().expect("the frame");
+        let order = |img: &mut astrot_core::Image| {
+            for k in ["A_ORDER", "B_ORDER"] {
+                img.meta.cards.push(Card::new(k, CardValue::Int(2), ""));
+            }
+        };
+        order(img);
+        let rows: Vec<f32> = (0..h).rev().flat_map(|y| img.data()[y * w..(y + 1) * w].to_vec()).collect();
+        let mut bottom = astrot_core::Image::from_planar(w, h, 1, rows).expect("the frame");
+        bottom.meta.display_top_down = false;
+        // the header of the bottom up file, from which the load gives back the top down one
+        for (k, v) in [
+            ("CRPIX1", 80.5),
+            ("CRPIX2", (h as f64 + 1.0) - 60.5),
+            ("CD1_1", -2.0 / 3600.0),
+            ("CD2_2", -2.0 / 3600.0),
+            ("A_2_0", 5e-5),
+            ("A_1_1", -1e-5),
+            ("A_0_2", 0.0),
+            ("B_2_0", -0.0),
+            ("B_1_1", 0.0),
+            ("B_0_2", 4e-5),
+        ] {
+            bottom.meta.cards.push(Card::new(k, CardValue::Real(v), ""));
+        }
+        order(&mut bottom);
+        let mut low = Engine::new();
+        low.image = Some(bottom);
+        let a = top.exec_line("astrometric_distortion").expect("top down").data.unwrap_or(Value::Null);
+        let b = low.exec_line("astrometric_distortion").expect("bottom up").data.unwrap_or(Value::Null);
+        assert_eq!(a["stars"], b["stars"]);
+        assert_eq!(a["residuals_arcsec"], b["residuals_arcsec"]);
+        assert_eq!(a["counts"], b["counts"]);
     }
 
     #[test]
-    fn a_frame_without_sip_is_refused() {
-        let mut e = engine("nosip", false);
+    fn the_histogram_is_the_one_of_numpy() {
+        let (edges, counts) = np_histogram(&[0.0, 0.5, 1.0, 1.0, 2.0], 4);
+        assert_eq!(edges, vec![0.0, 0.5, 1.0, 1.5, 2.0]);
+        assert_eq!(counts, vec![1, 1, 2, 1]);
+        let (edges, counts) = np_histogram(&[3.0, 3.0], 2);
+        assert_eq!(edges, vec![2.5, 3.0, 3.5]);
+        assert_eq!(counts, vec![0, 2]);
+    }
+
+    #[test]
+    fn a_frame_without_sip_or_with_bad_options_is_refused() {
+        let mut e = engine(false);
         assert!(e.exec_line("astrometric_distortion").is_err());
-        assert!(e.exec_line("astrometric_distortion -grid=1").is_err());
+        let mut e = engine(true);
+        assert!(e.exec_line("astrometric_distortion -grid=0").is_err());
         assert!(e.exec_line("astrometric_distortion -amplify=300").is_err());
-        assert!(e.exec_line("astrometric_distortion -pixel=0").is_err());
-    }
-
-    #[test]
-    fn the_histogram_of_the_residuals_holds_every_bin() {
-        let mut e = engine("hist", true);
-        let out = e.exec_line("astrometric_distortion -grid=3 -bins=6").expect("the grid");
-        let data = out.data.clone().unwrap_or(Value::Null);
-        let hist = data["histogram"].as_array().cloned().unwrap_or_default();
-        assert_eq!(hist.len(), 6);
-        let total: u64 = hist.iter().filter_map(|b| b["count"].as_u64()).sum();
-        assert_eq!(total as usize, data["stars"].as_u64().unwrap_or(0) as usize);
+        assert!(e.exec_line("astrometric_distortion -bins=6").is_err());
     }
 }

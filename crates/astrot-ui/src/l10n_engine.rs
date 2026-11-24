@@ -6439,13 +6439,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Ondelettes planétaires : bande haute %1 / %2, bande basse %3 / %4, réduction du bruit %5",
         "Planeten-Wavelets: hohes Band %1 / %2, tiefes Band %3 / %4, Rauschminderung %5",
     ),
-    (
-        "exodetector: %1 candidate dimmed-pixel dip(s) below %2 (median %3, threshold %4); use a sequence for full transit analysis",
-        "exodetector: %1 cali candidati di pixel attenuati sotto %2 (mediana %3, soglia %4); usare una sequenza per l'analisi completa del transito",
-        "exodetector: %1 caídas candidatas de píxeles atenuados bajo %2 (mediana %3, umbral %4); use una secuencia para el análisis completo del tránsito",
-        "exodetector : %1 baisses candidates de pixels atténués sous %2 (médiane %3, seuil %4) ; utilisez une séquence pour l'analyse complète du transit",
-        "exodetector: %1 mögliche Einbrüche abgedunkelter Pixel unter %2 (Median %3, Schwelle %4); für die volle Transitanalyse eine Sequenz verwenden",
-    ),
     ("%1: FWHM %2 px", "%1: FWHM %2 px", "%1: FWHM %2 px", "%1 : FWHM %2 px", "%1: FWHM %2 px"),
     (
         "showtilt: estimated tilt %1 deg (quadrant FWHM spread dx=%2, dy=%3)",

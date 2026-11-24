@@ -247,6 +247,8 @@ pub struct Engine {
     /// `livestack` around its `register`, it carries the stars of the first frame and whether the
     /// registered frames are written.
     pub(crate) live_reg: Option<LiveRegHook>,
+    /// The command runs on a frame turned top down (`commands::top_down`).
+    pub(crate) turned: bool,
     registry: Vec<CommandSpec>,
 }
 
@@ -459,6 +461,7 @@ impl Engine {
             tables: Vec::new(),
             live_stack_state: None,
             live_reg: None,
+            turned: false,
             registry: commands::all(),
         }
     }
@@ -581,8 +584,31 @@ impl Engine {
             p
         });
         let params = rebuilt.as_ref().unwrap_or(params);
+        // The ported tools that depend on where a pixel is run on the frame as their reference
+        // holds it, top down (`commands::top_down`).
+        let view = (commands::top_down::TOP_DOWN_VIEW.contains(&canon)
+            && self.image.as_ref().is_some_and(|img| !img.meta.display_top_down))
+        .then(|| {
+            let mask = self.mask.as_mut();
+            self.image.as_mut().map(|img| commands::top_down::enter(img, mask))
+        })
+        .flatten();
+        let turned = match (&view, &self.image) {
+            (Some(_), Some(img)) => commands::top_down::turn_points(canon, params, img.height()),
+            _ => None,
+        };
+        let params = turned.as_ref().unwrap_or(params);
         // Never crash: a panic inside a command (or a decoder it calls) becomes an error.
-        let out = astrot_core::catch_panic(canon, || exec(self, params))?;
+        self.turned = view.is_some();
+        let result = astrot_core::catch_panic(canon, || exec(self, params));
+        self.turned = false;
+        if let Some(view) = view {
+            let mask = self.mask.as_mut();
+            if let Some(img) = self.image.as_mut() {
+                commands::top_down::leave(img, mask, view);
+            }
+        }
+        let out = result?;
         // the engine turns integer images into float only in these operations (`soper` and
         // `fdiv` always, `imoper` unless set16bits); see `Metadata::`float``.
         let promotes = match canon {

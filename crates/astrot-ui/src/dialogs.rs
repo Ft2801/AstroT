@@ -218,7 +218,6 @@ pub fn tool_title(command: &str) -> String {
         "multiscale_decomp" => "Multiscale Decomposition",
         "wavescale_hdr" => "Wavescale HDR",
         "pm" => "Pixel Math (Pro)",
-        "perfect_palette" => "Perfect Palette Picker",
         "catalog_search" => "Catalogue Search",
         "catalog_query" => "Online Catalogue Query",
         "whats_in_my_image" => "What's In My Image",
@@ -249,7 +248,7 @@ pub fn tool_title(command: &str) -> String {
 
 /// Tools whose result opens in a new view (TStar "Apply to New View").
 pub fn new_view_command(command: &str) -> bool {
-    matches!(command, "perfect_palette" | "perfectpalette" | "nb_rgb_stars" | "star_recomposition" | "blend")
+    matches!(command, "perfectpalette" | "nb_rgb_stars" | "star_recomposition" | "blend")
 }
 
 /// Initial tool window size (TStar `sub->resize(...)` values where TStar sets one).
@@ -296,8 +295,10 @@ pub fn tool_size(command: &str, n_params: usize) -> [f32; 2] {
         "astrospike" => [520.0, 700.0],
         // PixelMathDialog: DialogBase(parent, "Pixel Math (Pro)", 720, 520).
         "pm" => [720.0, 520.0],
-        "perfect_palette" => [1000.0, 650.0],
         "recombine_luminance" => [450.0, 200.0],
+        // the canvas and its row of buttons
+        "dynpsf" => [640.0, 520.0],
+        "veralux_hms" => [470.0, 490.0],
         "blend" => [1000.0, 600.0],
         "nb_normalization" => [1100.0, 600.0],
         "nb_rgb_stars" => [900.0, 520.0],
@@ -415,6 +416,34 @@ impl AstroTApp {
         }
         self.clip_stats.get(&id).and_then(|e| e.value)
     }
+}
+
+/// The ticks of a matplotlib axis (`MaxNLocator`): steps of 1, 2, 2.5, 5 or 10 times a power of
+/// ten, at most `n` + 1 of them inside `[lo, hi]`.
+fn nice_ticks(lo: f64, hi: f64, n: usize) -> Vec<f64> {
+    let span = hi - lo;
+    if !(span > 0.0) || !span.is_finite() {
+        return vec![lo];
+    }
+    let raw = span / n as f64;
+    let mag = 10f64.powf(raw.log10().floor());
+    let step = [1.0, 2.0, 2.5, 5.0, 10.0].iter().map(|m| m * mag).find(|s| span / s <= n as f64).unwrap_or(10.0 * mag);
+    let first = (lo / step).ceil() * step;
+    let mut out = Vec::new();
+    let mut k = 0.0;
+    while first + k * step <= hi + step * 1e-9 {
+        out.push(first + k * step);
+        k += 1.0;
+    }
+    out
+}
+
+/// A tick label as matplotlib writes it: no trailing zeros.
+fn format_tick(v: f64) -> String {
+    let v = if v.abs() < 1e-12 { 0.0 } else { v };
+    let s = format!("{v:.3}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    s.to_string()
 }
 
 /// The `QMessageBox::information` of TStar after a plate solve (`PlateSolvingDialog`), a
@@ -1184,6 +1213,7 @@ impl AstroTApp {
         let rest: Vec<&'static astrot_engine::Param>;
         let slots: Vec<(&'static str, egui::Rect)>;
         let mut annot_action: Option<&'static str> = None;
+        let nb_action;
         let inner_clicked: Option<crate::tstar_dialogs::Clicked>;
         {
             let mut form = crate::tstar_dialogs::Form::new(id, &mut values, params);
@@ -1247,7 +1277,11 @@ impl AstroTApp {
             if let Some(a) = form.action.filter(|a| a.starts_with("annot_")) {
                 annot_action = Some(a);
             }
+            nb_action = form.action.filter(|a| a.starts_with("nb_"));
             match form.action {
+                // `DistortionGridDialog._open_unwarp` and its Close
+                Some("distortion_unwarp") => self.pending.push(Pending::OpenTool("unwarp".into())),
+                Some("distortion_close") => self.pending.push(Pending::CloseWindow(id)),
                 Some("deconv_psf_stars") => self.pending.push(Pending::ExecLine("makepsf stars".into())),
                 Some("deconv_psf_clear") => self.pending.push(Pending::ExecLine("makepsf clear".into())),
                 Some("deconv_mf_run") => {
@@ -1294,6 +1328,11 @@ impl AstroTApp {
         self.fill_slots(ui, id, target, &command, &values, live, &slots);
         if let Some(a) = annot_action {
             self.annot_action(id, target, a, &values);
+        }
+        match nb_action {
+            Some("nb_library") => self.pending.push(Pending::OpenTool("gaia_library".into())),
+            Some("nb_calibrate") => changed |= self.nbextract_calibrate(ui, id, target, &mut values),
+            _ => {}
         }
         if command == "annotate" {
             self.text_prompt_ui(ui);
@@ -1426,6 +1465,13 @@ impl AstroTApp {
             values["apply_to"] = json!(if a == "new_image" { "1" } else { "0" });
             changed = true;
             self.pending.push(Pending::ApplyTool(id));
+        }
+        if clicked.action == Some("nb_extract") {
+            self.nbextract_extract(ui, id, target, &values);
+        }
+        // Frequency Separation: "Push LF", "Push HF" and "Combine to New View".
+        if let Some(a @ ("push_lf" | "push_hf" | "push_combined")) = clicked.action {
+            self.push_layer(id, target, &command, &values, a);
         }
         if let Some(a) = clicked.action.filter(|a| a.starts_with("brush_")) {
             self.brush_action(id, target, a);
@@ -2112,6 +2158,10 @@ impl AstroTApp {
                     if let Some(opacity) = values.get("opacity") {
                         shown["opacity"] = opacity.clone();
                     }
+                    // the high frequencies are shown around the middle grey
+                    if command == "freqsep" && shown.get("output").and_then(Value::as_str) == Some("hf") {
+                        shown["offset"] = json!(0.5);
+                    }
                     let pending = self.embedded_preview(ui, *rect, id, target, command, &shown, live && !compare, false, true);
                     ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.preview.pending", id)), pending));
                 }
@@ -2119,6 +2169,7 @@ impl AstroTApp {
                 "channel_preview" => self.channel_preview(ui, *rect, id, command, values),
                 "palette_thumbs" => self.palette_thumbs(ui, id, command, values),
                 "aberration_panels" => self.aberration_panels(ui, id, target),
+                "distortion_view" => self.distortion_view(ui, *rect, id, target, values),
                 "blink_canvas" => self.blink_canvas(ui, *rect, id, values),
                 "luminance_mask" => {
                     let gamma = values.get("mask_gamma").and_then(Value::as_f64).unwrap_or(5.0) as f32;
@@ -2126,6 +2177,114 @@ impl AstroTApp {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Runs `nbextract` on the target and says what went wrong in the window.
+    fn nbextract_run(&mut self, ui: &egui::Ui, id: u64, target: Option<u64>, params: &Value) -> Option<(Value, Vec<String>)> {
+        let say = |ui: &egui::Ui, text: String| ui.data_mut(|d| d.insert_temp(crate::tstar_dialogs::nbextract_result_id(id), text));
+        let Some(image) = target.and_then(|d| self.session.doc(d)).map(|d| d.image.clone()) else {
+            say(ui, crate::l10n::t("No image").to_string());
+            return None;
+        };
+        match self.session.run_on_with(image, "nbextract", params) {
+            Ok((_, out)) => {
+                for m in &out.messages {
+                    self.session.log(LogLevel::Info, m.clone());
+                }
+                Some((out.data.unwrap_or(Value::Null), out.messages))
+            }
+            Err(e) => {
+                let text = crate::l10n::t_dyn(&e.to_string()).to_string();
+                self.session.log(LogLevel::Error, text.clone());
+                say(ui, text);
+                None
+            }
+        }
+    }
+
+    /// "Step 2: Calibrate Mixing Matrix": the matrix and the weights Q it calls for.
+    fn nbextract_calibrate(&mut self, ui: &egui::Ui, id: u64, target: Option<u64>, values: &mut Value) -> bool {
+        let mut params = values.clone();
+        params["matrix"] = json!("");
+        params["calibrate"] = json!(true);
+        params["q1"] = Value::Null;
+        params["q2"] = Value::Null;
+        let Some((data, messages)) = self.nbextract_run(ui, id, target, &params) else { return false };
+        let matrix: Vec<String> =
+            data["matrix"].as_array().map(|a| a.iter().filter_map(Value::as_f64).map(|v| format!("{v:e}")).collect()).unwrap_or_default();
+        values["matrix"] = json!(matrix.join(","));
+        for (k, key) in ["q1", "q2"].into_iter().enumerate() {
+            values[key] = data["auto_q"][k].clone();
+        }
+        let text: Vec<String> = messages.iter().map(|m| crate::l10n::t_dyn(m).to_string()).collect();
+        ui.data_mut(|d| d.insert_temp(crate::tstar_dialogs::nbextract_result_id(id), text.join("\n")));
+        true
+    }
+
+    /// "Step 3: Extract Channels": the two lines open as new views.
+    fn nbextract_extract(&mut self, ui: &egui::Ui, id: u64, target: Option<u64>, values: &Value) {
+        let dir = std::env::temp_dir().join("astrot-views");
+        let _ = std::fs::create_dir_all(&dir);
+        let mut params = values.clone();
+        params["out"] = json!(dir.join(format!("nbextract{id}")).to_string_lossy());
+        let matrix = params.get("matrix").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        if matrix.is_empty() && !params.get("fallback").and_then(Value::as_bool).unwrap_or(false) {
+            let text = crate::l10n::t("Please run Step 2: Calibrate Mixing Matrix first.").to_string();
+            self.session.log(LogLevel::Warning, text.clone());
+            ui.data_mut(|d| d.insert_temp(crate::tstar_dialogs::nbextract_result_id(id), text));
+            return;
+        }
+        if matrix.is_empty() {
+            // the weights of the calibration the run makes itself
+            params["q1"] = Value::Null;
+            params["q2"] = Value::Null;
+        }
+        let Some((data, _)) = self.nbextract_run(ui, id, target, &params) else { return };
+        let files: Vec<String> =
+            data["files"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+        for (k, file) in files.iter().enumerate() {
+            let line = data["lines"][k].as_str().unwrap_or_default();
+            match astrot_io::load(std::path::Path::new(file)) {
+                Ok(image) => {
+                    let doc = self.session.add_image(&format!("{line} (NBExtract)"), image, None);
+                    self.show_doc(doc);
+                }
+                Err(e) => self.session.log(LogLevel::Error, e.to_string()),
+            }
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
+    /// Opens a layer of Frequency Separation, or the combined image, as a new view.
+    fn push_layer(&mut self, id: u64, target: Option<u64>, command: &str, values: &Value, action: &str) {
+        let (output, title) = match action {
+            "push_lf" => ("lf", "LF"),
+            "push_hf" => ("hf", "HF"),
+            _ => ("combined", "Combined"),
+        };
+        let mut values = match self.resolve_views(command, values.clone()) {
+            Ok(v) => v,
+            Err(e) => {
+                self.session.log(LogLevel::Error, format!("{title}: {e}"));
+                return;
+            }
+        };
+        values["output"] = json!(output);
+        match self.session.apply_new_view(target, command, &values, title) {
+            Ok((doc, out)) => {
+                for m in out.messages {
+                    self.session.log(LogLevel::Info, m);
+                }
+                self.show_doc(doc);
+                // the tool goes on working on its own image
+                let source = self.state.windows.iter().find(|w| matches!(w.kind, WindowKind::Image { doc } if Some(doc) == target));
+                if let Some(w) = source.map(|w| w.id) {
+                    self.state.activate(w);
+                }
+                self.state.activate(id);
+            }
+            Err(e) => self.session.log(LogLevel::Error, format!("{title}: {e}")),
         }
     }
 
@@ -2773,6 +2932,179 @@ impl AstroTApp {
 
     /// The nine crops of the Aberration Inspector (`updatePanels`): 20 % of the shorter side, at
     /// least 10 px, clamped inside the image, auto-stretched and fitted in their 140 px panels.
+    /// The outcome of `command` on the document `doc`, computed once per revision of the image
+    /// and per `line` on a worker thread; `None` while it runs.
+    fn analysis(&mut self, ui: &egui::Ui, id: u64, doc: u64, line: String) -> Option<Result<Value, String>> {
+        let revision = self.session.doc(doc)?.revision;
+        let key = format!("{line}:doc={doc}:rev={revision}");
+        let entry = self.analyses.entry(id).or_default();
+        if let Some((pending_key, rx)) = entry.pending.as_ref() {
+            match rx.try_recv() {
+                Ok(value) => {
+                    entry.key = pending_key.clone();
+                    entry.value = Some(value);
+                    entry.pending = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => entry.pending = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if entry.key != key && entry.pending.is_none() {
+            let image = self.session.doc(doc)?.image.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let job = line.clone();
+            std::thread::spawn(move || {
+                let mut engine = astrot_engine::Engine::new();
+                engine.image = Some(image);
+                let value = engine.exec_line(&job).map(|out| out.data.unwrap_or(Value::Null)).map_err(|e| e.to_string());
+                let _ = tx.send(value);
+            });
+            if let Some(entry) = self.analyses.get_mut(&id) {
+                entry.pending = Some((key.clone(), rx));
+            }
+        }
+        let entry = self.analyses.get(&id)?;
+        if entry.pending.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        if entry.key == key { entry.value.clone() } else { None }
+    }
+
+    /// The two panes of `DistortionGridDialog`: "Astrometric Distortion Grid" (the lines of the
+    /// frame warped by the SIP displacement times the warp, red, on a dark scene, each node with
+    /// its true residual in arc seconds, fitted to the pane) and the "Residual histogram" of the
+    /// stars (30 bins, the figure of matplotlib).
+    fn distortion_view(&mut self, ui: &mut egui::Ui, rect: egui::Rect, id: u64, target: Option<u64>, values: &Value) {
+        let Some(doc) = target else { return };
+        let grid = values.get("grid").and_then(Value::as_f64).unwrap_or(10.0).round().max(1.0) as i64;
+        let amplify = values.get("amplify").and_then(Value::as_f64).unwrap_or(60.0);
+        let outcome = self.analysis(ui, id, doc, format!("astrometric_distortion -grid={grid}"));
+        let p = ui.painter().with_clip_rect(rect);
+        let half = (rect.width() - 6.0) / 2.0;
+        let left = egui::Rect::from_min_size(rect.min, egui::vec2(half, rect.height()));
+        let right = egui::Rect::from_min_max(egui::pos2(left.max.x + 6.0, rect.min.y), rect.max);
+        let title_h = 28.0;
+        p.text(
+            egui::pos2(left.center().x, left.min.y + title_h / 2.0),
+            egui::Align2::CENTER_CENTER,
+            crate::l10n::t("Astrometric Distortion Grid"),
+            egui::FontId::proportional(20.0),
+            Color32::WHITE,
+        );
+        let scene_rect = egui::Rect::from_min_max(egui::pos2(left.min.x, left.min.y + title_h), left.max);
+        p.rect_filled(scene_rect, 0.0, Color32::from_rgb(30, 30, 30));
+        let d = match outcome {
+            None => {
+                p.text(scene_rect.center(), egui::Align2::CENTER_CENTER, crate::l10n::t("Analysing\u{2026}"), egui::FontId::proportional(14.0), Color32::LIGHT_GRAY);
+                return;
+            }
+            Some(Err(e)) => {
+                let msg = e.rsplit("invalid parameter `astrometric_distortion`: ").next().unwrap_or(&e).to_string();
+                p.text(scene_rect.center(), egui::Align2::CENTER_CENTER, crate::l10n::t(&msg), egui::FontId::proportional(14.0), Color32::from_rgb(255, 160, 160));
+                return;
+            }
+            Some(Ok(d)) => d,
+        };
+        let num = |v: &Value| v.as_f64().unwrap_or(0.0);
+        let h = num(&d["height"]);
+        let top_down = d["top_down"].as_bool().unwrap_or(false);
+        // the scene of the reference is the frame as an array; a FITS frame is shown bottom up
+        let place = |x: f64, y: f64, dx: f64, dy: f64| {
+            let (sx, sy) = (x + dx * amplify, y + dy * amplify);
+            if top_down { (sx, sy) } else { (sx, (h - 1.0) - sy) }
+        };
+        // `QGraphicsTextItem` of Arial 12 bold at scale 5, set at the node plus 4
+        let label_px = 16.0 * 5.0;
+        let mut paths: Vec<Vec<(f64, f64)>> = Vec::new();
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut grow = |x: f64, y: f64| {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        };
+        for line in d["lines"].as_array().into_iter().flatten() {
+            let pts: Vec<(f64, f64)> = line
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|q| place(num(&q[0]), num(&q[1]), num(&q[2]), num(&q[3])))
+                .collect();
+            for &(x, y) in &pts {
+                grow(x, y);
+            }
+            paths.push(pts);
+        }
+        let mut labels: Vec<((f64, f64), String)> = Vec::new();
+        for node in d["nodes"].as_array().into_iter().flatten() {
+            let (x, y) = place(num(&node[0]), num(&node[1]), num(&node[2]), num(&node[3]));
+            let text = format!("{:.1}\"", num(&node[4]));
+            let at = (x + 4.0, y + 4.0);
+            grow(at.0, at.1);
+            grow(at.0 + 0.6 * label_px * text.chars().count() as f64, at.1 + 1.2 * label_px);
+            labels.push((at, text));
+        }
+        if x1 > x0 && y1 > y0 {
+            // `fitInView(sceneRect, KeepAspectRatio)`
+            let s = (f64::from(scene_rect.width()) / (x1 - x0)).min(f64::from(scene_rect.height()) / (y1 - y0));
+            let off = egui::vec2(
+                (scene_rect.width() - ((x1 - x0) * s) as f32) / 2.0,
+                (scene_rect.height() - ((y1 - y0) * s) as f32) / 2.0,
+            );
+            let to = |(x, y): (f64, f64)| scene_rect.min + off + egui::vec2(((x - x0) * s) as f32, ((y - y0) * s) as f32);
+            let pen = egui::Stroke::new(1.0, Color32::from_rgb(255, 100, 100));
+            for pts in &paths {
+                p.add(egui::Shape::line(pts.iter().map(|&q| to(q)).collect(), pen));
+            }
+            let font = egui::FontId::proportional(((label_px * s) as f32).max(6.0));
+            for (at, text) in &labels {
+                p.text(to(*at), egui::Align2::LEFT_TOP, text, font.clone(), Color32::from_rgb(200, 200, 200));
+            }
+        }
+        // the figure of the histogram, as matplotlib draws it
+        p.rect_filled(right, 0.0, Color32::WHITE);
+        let edges: Vec<f64> = d["edges"].as_array().into_iter().flatten().map(num).collect();
+        let counts: Vec<f64> = d["counts"].as_array().into_iter().flatten().map(num).collect();
+        let axes = egui::Rect::from_min_max(right.min + egui::vec2(62.0, 34.0), right.max - egui::vec2(16.0, 48.0));
+        let black = Color32::BLACK;
+        let tick_font = egui::FontId::proportional(11.0);
+        p.text(egui::pos2(axes.center().x, right.min.y + 16.0), egui::Align2::CENTER_CENTER, crate::l10n::t("Residual histogram"), egui::FontId::proportional(14.0), black);
+        p.text(egui::pos2(axes.center().x, right.max.y - 14.0), egui::Align2::CENTER_CENTER, crate::l10n::t("Distortion (\u{2033})"), egui::FontId::proportional(12.0), black);
+        let ylabel = crate::l10n::t("Number of stars");
+        let galley = p.layout_no_wrap(ylabel.to_string(), egui::FontId::proportional(12.0), black);
+        let gs = galley.size();
+        p.add(egui::epaint::TextShape::new(egui::pos2(right.min.x + 6.0, axes.center().y + gs.x / 2.0), galley, black).with_angle(-std::f32::consts::FRAC_PI_2));
+        if edges.len() == counts.len() + 1 && !counts.is_empty() {
+            // `margins(x=0.05)` of the axes, the counts from zero with 5% above the tallest bar
+            let (lo, hi) = (edges[0], edges[edges.len() - 1]);
+            let pad = (hi - lo) * 0.05;
+            let (vx0, vx1) = (lo - pad, hi + pad);
+            let top = counts.iter().copied().fold(0.0, f64::max).max(1.0) * 1.05;
+            let fx = |x: f64| axes.min.x + ((x - vx0) / (vx1 - vx0)) as f32 * axes.width();
+            let fy = |y: f64| axes.max.y - (y / top) as f32 * axes.height();
+            let bar = Color32::from_rgb(0x1f, 0x77, 0xb4);
+            for (k, &c) in counts.iter().enumerate() {
+                if c <= 0.0 {
+                    continue;
+                }
+                let r = egui::Rect::from_min_max(egui::pos2(fx(edges[k]), fy(c)), egui::pos2(fx(edges[k + 1]), fy(0.0)));
+                p.rect_filled(r, 0.0, bar);
+                p.rect_stroke(r, 0.0, egui::Stroke::new(1.0, black), egui::StrokeKind::Inside);
+            }
+            for t in nice_ticks(vx0, vx1, 6) {
+                let x = fx(t);
+                p.line_segment([egui::pos2(x, axes.max.y), egui::pos2(x, axes.max.y + 4.0)], egui::Stroke::new(1.0, black));
+                p.text(egui::pos2(x, axes.max.y + 6.0), egui::Align2::CENTER_TOP, format_tick(t), tick_font.clone(), black);
+            }
+            for t in nice_ticks(0.0, top, 6) {
+                let y = fy(t);
+                p.line_segment([egui::pos2(axes.min.x - 4.0, y), egui::pos2(axes.min.x, y)], egui::Stroke::new(1.0, black));
+                p.text(egui::pos2(axes.min.x - 6.0, y), egui::Align2::RIGHT_CENTER, format_tick(t), tick_font.clone(), black);
+            }
+        }
+        p.rect_stroke(axes, 0.0, egui::Stroke::new(1.0, black), egui::StrokeKind::Middle);
+    }
+
     fn aberration_panels(&mut self, ui: &mut egui::Ui, id: u64, target: Option<u64>) {
         let tiles: Vec<(String, egui::Rect)> = ui.data(|d| d.get_temp(egui::Id::unique(("tstar.aberr.tiles", id)))).unwrap_or_default();
         let Some((image, revision, doc)) = target.and_then(|d| self.session.doc(d)).map(|d| (d.image.clone(), d.revision, d.id)) else {
@@ -3667,6 +3999,10 @@ impl AstroTApp {
                 target = Some(doc);
                 recomposed = self.session.doc(doc).map(|d| format!("{}{suffix}", d.title.trim_end_matches('*')));
             }
+        }
+        // Apply writes the combined image whatever the layer on show.
+        if command == "freqsep" {
+            values["output"] = json!("combined");
         }
         // "Apply to: Create new view" of the dialogs that offer it.
         let to_new_view = values.get("apply_to").and_then(Value::as_str) == Some("1");
@@ -4696,8 +5032,8 @@ mod tests {
     #[test]
     fn list_text_fields_are_split_into_the_canonical_list() {
         let engine = astrot_engine::Engine::new();
-        let mosaic = engine.find("mosaicmaster").expect("the mosaic command").params;
-        let base = engine.dialog_defaults("mosaicmaster");
+        let mosaic = engine.find("wcs_mosaic_builder").expect("the mosaic command").params;
+        let base = engine.dialog_defaults("wcs_mosaic_builder");
         let values = json!({ "files": "a.fit, b.fit\nc.fit", "out": "m.fit" });
         let normalized = normalize_lists(mosaic, base.as_ref(), values);
         assert_eq!(normalized["files"], json!(["a.fit", "b.fit", "c.fit"]));
@@ -4742,7 +5078,7 @@ mod tests {
     #[test]
     fn overlay_writes_every_param_default() {
         let e = astrot_engine::Engine::new();
-        for c in ["asinh", "ghs", "stat_stretch", "mtf", "scnr", "binxy", "resample", "crop", "pm", "perfect_palette"] {
+        for c in ["asinh", "ghs", "stat_stretch", "mtf", "scnr", "binxy", "resample", "crop", "pm", "perfectpalette"] {
             let spec = e.find(c).map(|s| s.params).unwrap_or(&[]);
             let base = e.dialog_defaults(c).unwrap_or(Value::Null);
             let v = overlay_defaults(spec, base);
@@ -4882,8 +5218,8 @@ mod tests {
             i
         };
         let (ha, oiii) = (s.add_image("Ha", mk(0.3), None), s.add_image("OIII", mk(0.2), None));
-        let base = s.engine.dialog_defaults("perfect_palette").unwrap();
-        let spec = s.engine.find("perfect_palette").unwrap();
+        let base = s.engine.dialog_defaults("perfectpalette").unwrap();
+        let spec = s.engine.find("perfectpalette").unwrap();
         let mut values = overlay_defaults(spec.params, base);
         assert!(values["ha"].is_null() && values["sii"].is_null());
         values["ha"] = json!(ha);
@@ -4897,13 +5233,13 @@ mod tests {
             astrot_io::save(&path, &d.image, &opts).unwrap();
             values[key] = json!(path.to_string_lossy());
         }
-        let (doc, _) = s.apply_new_view(None, "perfect_palette", &values, "Perfect Palette").unwrap();
+        let (doc, _) = s.apply_new_view(None, "perfectpalette", &values, "Perfect Palette").unwrap();
         let out = &s.doc(doc).unwrap().image;
         assert_eq!(out.channels(), 3);
-        // SHO without SII: R = SII = Ha copy, G = Ha, B = OIII.
-        assert_eq!(out.plane(0).unwrap()[0], 0.3);
-        assert_eq!(out.plane(1).unwrap()[0], 0.3);
-        assert_eq!(out.plane(2).unwrap()[0], 0.2);
-        assert!(new_view_command("perfect_palette"));
+        // SHO without SII: R = SII = Ha copy, G = Ha, B = OIII, divided by the maximum.
+        assert_eq!(out.plane(0).unwrap()[0], 1.0);
+        assert_eq!(out.plane(1).unwrap()[0], 1.0);
+        assert!((out.plane(2).unwrap()[0] - 2.0 / 3.0).abs() < 1e-6);
+        assert!(new_view_command("perfectpalette"));
     }
 }

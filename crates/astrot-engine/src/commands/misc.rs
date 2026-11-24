@@ -1342,15 +1342,18 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s("exit", "exit", "Ask the front end to stop, and stop the script on this line", false, false, super::no_args, exec_exit),
         s("online", "online", "Allow the commands that need the network to use it", false, false, super::no_args, exec_online),
         s("offline", "offline", "Forbid the commands that need the network from using it", false, false, super::no_args, exec_offline),
-        s(
-            "linear_match",
-            "linear_match reference target [-out=] | linear_match reference low high",
-            "Match a file to the median and MAD of a reference (script form), or fit the loaded image to a reference over a pixel range",
-            false,
-            true,
-            parse_linear_match,
-            exec_linear_match,
-        ),
+        CommandSpec {
+            aliases: &["linearmatch"],
+            ..s(
+                "linear_match",
+                "linear_match reference target [-out=] | linear_match reference low high",
+                "Match a file to the median and MAD of a reference (script form), or fit the loaded image to a reference over a pixel range",
+                false,
+                true,
+                parse_linear_match,
+                exec_linear_match,
+            )
+        },
         s(
             "fixbanding",
             "fixbanding amount sigma [-vertical]",

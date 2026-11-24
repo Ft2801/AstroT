@@ -23,8 +23,19 @@
 // by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-use astrot_core::{Error, Result};
-use astrot_ops::palette::{Channel, Channels, canonical_palette, is_palette, render_palette};
+//! The Perfect Palette Picker (`PerfectPalettePicker` of the reference suite; the window is the
+//! one of TStar): the narrowband frames, or one or two colour frames standing for them, painted
+//! with one of the palettes.
+//!
+//! As the reference runs it: every input is read top down (its loader turns a frame stored
+//! bottom up over), stretched when "Linear input" is on (`_stretch_input`: the statistical
+//! stretch of the suite, the colour frames unlinked), the colour frames are synthesised
+//! (`_ppp_synth`: red is hydrogen or sulphur, the mean of green and blue oxygen, half and half
+//! with a narrowband frame of the same line), the channels are scaled by the balancing factors
+//! (`_ppp_balance_compose`), mapped through the palette, divided by their maximum and clipped.
+
+use astrot_core::{Error, Image, Result};
+use astrot_ops::palette::{Channel, Channels, canonical_palette, render_palette, render_palette_balanced};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -32,163 +43,210 @@ use super::{de, ser};
 use crate::registry::{CommandSpec, Origin};
 use crate::{Engine, Outcome, words};
 
+const USAGE: &str = "perfectpalette [-ha=file] [-oiii=file] [-sii=file] [-osc1=file] [-osc2=file] [-palette=SHO|HOO|...] \
+[-hafactor=1] [-oiiifactor=1] [-siifactor=1] [-nostretch] [-target=0.25] [-out=file]";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PaletteParams {
-    name: String,
-    ha: String,
-    oiii: String,
-    sii: String,
-    osc1: String,
-    osc2: String,
+    #[serde(default)]
+    ha: Option<String>,
+    #[serde(default)]
+    oiii: Option<String>,
+    #[serde(default)]
+    sii: Option<String>,
+    #[serde(default)]
+    osc1: Option<String>,
+    #[serde(default)]
+    osc2: Option<String>,
+    #[serde(default = "sho")]
+    palette: String,
+    #[serde(default = "one")]
+    hafactor: f64,
+    #[serde(default = "one")]
+    oiiifactor: f64,
+    #[serde(default = "one")]
+    siifactor: f64,
+    /// "Linear input (apply statistical stretch before build)", on by default.
+    #[serde(default = "yes")]
+    stretch: bool,
+    /// The target median of that stretch.
+    #[serde(default = "quarter")]
+    target: f64,
+    #[serde(default)]
     out: String,
 }
 
+fn sho() -> String {
+    "SHO".into()
+}
+const fn one() -> f64 {
+    1.0
+}
+const fn yes() -> bool {
+    true
+}
+const fn quarter() -> f64 {
+    0.25
+}
+
 fn parse_palette(args: &[String]) -> Result<Value> {
-    let allowed = ["name", "ha", "oiii", "sii", "osc1", "osc2", "out"];
+    let mut p = PaletteParams {
+        ha: None,
+        oiii: None,
+        sii: None,
+        osc1: None,
+        osc2: None,
+        palette: sho(),
+        hafactor: 1.0,
+        oiiifactor: 1.0,
+        siifactor: 1.0,
+        stretch: true,
+        target: 0.25,
+        out: String::new(),
+    };
     for a in args {
-        if a.starts_with('-') {
-            let key = a.trim_start_matches('-').split('=').next().unwrap_or("");
-            if !allowed.contains(&key) {
-                return Err(Error::param("palette_pick", format!("Unknown parameter {a}, aborting.")));
-            }
+        let (key, value) = match a.strip_prefix('-').map(|s| s.split_once('=').unwrap_or((s, ""))) {
+            Some(kv) => kv,
+            None => return Err(words::usage_err(USAGE)),
+        };
+        let file = || (!value.trim().is_empty()).then(|| value.to_string());
+        match key {
+            "ha" => p.ha = file(),
+            "oiii" => p.oiii = file(),
+            "sii" => p.sii = file(),
+            "osc1" => p.osc1 = file(),
+            "osc2" => p.osc2 = file(),
+            // `-name=` is the word of the scripts written before the tools were one
+            "palette" | "name" => p.palette = value.to_string(),
+            "hafactor" => p.hafactor = words::num(value, "hafactor")?,
+            "oiiifactor" => p.oiiifactor = words::num(value, "oiiifactor")?,
+            "siifactor" => p.siifactor = words::num(value, "siifactor")?,
+            "stretch" if value.is_empty() => p.stretch = true,
+            "nostretch" if value.is_empty() => p.stretch = false,
+            "target" => p.target = words::num(value, "target")?,
+            "out" => p.out = value.to_string(),
+            _ => return Err(Error::param("perfectpalette", format!("Unknown parameter {a}, aborting."))),
         }
     }
-    let p = PaletteParams {
-        name: words::opt(args, "name").unwrap_or_default().to_string(),
-        ha: words::opt(args, "ha").unwrap_or_default().to_string(),
-        oiii: words::opt(args, "oiii").unwrap_or_default().to_string(),
-        sii: words::opt(args, "sii").unwrap_or_default().to_string(),
-        osc1: words::opt(args, "osc1").unwrap_or_default().to_string(),
-        osc2: words::opt(args, "osc2").unwrap_or_default().to_string(),
-        out: words::opt(args, "out").unwrap_or_default().to_string(),
-    };
-    if p.name.trim().is_empty() {
-        return Err(Error::param("palette_pick", "a palette name is required, -name=SHO"));
+    if canonical_palette(&p.palette).is_none() {
+        return Err(Error::param("perfectpalette", format!("unknown palette {}", p.palette)));
     }
-    if !is_palette(&p.name) {
-        return Err(Error::param(
-            "palette_pick",
-            format!("unknown palette {}, the gallery has {}", p.name, astrot_ops::palette::PALETTES.join(", ")),
-        ));
+    if !(0.01..=0.99).contains(&p.target) {
+        return Err(Error::param("target", "the target median runs from 0.01 to 0.99"));
     }
     ser(&p)
 }
 
-/// One frame read from a file as a single plane: the first one of a colour frame.
-fn read_plane(e: &Engine, path: &str, n: usize) -> Result<Vec<f32>> {
+/// A frame of the window or the line, top down as the reference reads it.
+fn read_top_down(e: &Engine, path: &str) -> Result<Image> {
     let mut p = e.resolve(path);
     if !p.is_file() {
         p = e.resolve(&format!("{path}.{}", e.fits_ext));
     }
-    let img = astrot_io::load(&p)?;
-    if img.width() * img.height() != n {
-        return Err(Error::param(
-            "palette_pick",
-            format!("the frame {} is {}x{}, the others are {} samples, aborting.", path, img.width(), img.height(), n),
-        ));
+    let mut img = astrot_io::load(&p).map_err(|err| Error::param("perfectpalette", format!("{path}: {err}")))?;
+    if !img.meta.display_top_down {
+        astrot_ops::mirror_x(&mut img);
+        img.meta.display_top_down = true;
     }
-    Ok(img.plane(0).map(|p| p.to_vec()).unwrap_or_default())
+    Ok(img)
 }
 
-fn read_rgb(e: &Engine, path: &str, n: usize) -> Result<(Vec<f32>, Vec<f32>)> {
-    let mut p = e.resolve(path);
-    if !p.is_file() {
-        p = e.resolve(&format!("{path}.{}", e.fits_ext));
-    }
-    let img = astrot_io::load(&p)?;
-    if img.width() * img.height() != n {
-        return Err(Error::param(
-            "palette_pick",
-            format!("the frame {path} is {}x{}, the others are {n} samples, aborting.", img.width(), img.height()),
-        ));
-    }
-    if img.channels() < 3 {
-        return Err(Error::param("palette_pick", format!("the OSC frame {path} has no colour")));
-    }
-    let red = img.plane(0).map(|p| p.to_vec()).unwrap_or_default();
-    let green = img.plane(1).map(|p| p.to_vec()).unwrap_or_default();
-    let blue = img.plane(2).map(|p| p.to_vec()).unwrap_or_default();
-    let gb: Vec<f32> = green.iter().zip(&blue).map(|(g, b)| 0.5 * (g + b)).collect();
-    Ok((red, gb))
+fn plane(img: &Image, c: usize) -> Vec<f32> {
+    img.plane(c.min(img.channels().saturating_sub(1))).map(<[f32]>::to_vec).unwrap_or_default()
 }
 
-/// The half and half blend of two frames of the same channel, as the dialog does it.
-fn blend(a: Vec<f32>, b: &[f32]) -> Vec<f32> {
-    a.iter().zip(b).map(|(x, y)| 0.5 * x + 0.5 * y).collect()
+/// `_stretch_input`: a mono frame through `stretch_mono_image`, a colour one through the unlinked
+/// `stretch_color_image`, target median `target`, both clipped to [0, 1].
+fn stretch_input(img: &Image, target: f64) -> Vec<Vec<f32>> {
+    let planes: Vec<&[f32]> = img.planes().collect();
+    if planes.len() >= 3 {
+        astrot_cv::sasstretch::stretch_color(&planes[..3], target, false, 5.0)
+    } else {
+        vec![astrot_cv::sasstretch::stretch_mono(planes[0], target, 5.0)]
+    }
+}
+
+/// `0.5 * a + 0.5 * b` of two float32 arrays.
+fn half_and_half(a: Vec<f32>, b: &[f32]) -> Vec<f32> {
+    crate::parx::collect_range(a.len(), |i| 0.5 * a[i] + 0.5 * b[i])
 }
 
 fn exec_palette(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: PaletteParams = de(v)?;
-    let Some(name) = canonical_palette(&p.name) else {
-        return Err(Error::param("palette_pick", format!("unknown palette {}", p.name)));
+    let Some(name) = canonical_palette(&p.palette) else {
+        return Err(Error::param("perfectpalette", format!("unknown palette {}", p.palette)));
     };
-    let loaded = [&p.ha, &p.oiii, &p.sii].iter().filter(|s| !s.trim().is_empty()).count();
-    let colour = usize::from(!p.osc1.trim().is_empty()) + usize::from(!p.osc2.trim().is_empty());
-    if loaded + colour < 1 {
-        return Err(Error::param("palette_pick", "load at least one frame"));
+    let given = |f: &Option<String>| f.as_deref().filter(|s| !s.trim().is_empty()).map(str::to_string);
+    let files = [given(&p.ha), given(&p.oiii), given(&p.sii), given(&p.osc1), given(&p.osc2)];
+    let narrow = files[..3].iter().filter(|f| f.is_some()).count();
+    let colour = files[3..].iter().filter(|f| f.is_some()).count();
+    if colour == 0 && narrow < 2 {
+        return Err(Error::param("perfectpalette", "Load any two of Ha / OIII / SII, or one OSC image."));
     }
-    if colour == 0 && loaded < 2 {
-        return Err(Error::param("palette_pick", "Load any two of Ha / OIII / SII, or one OSC image."));
+    let mut frames: Vec<Option<Image>> = Vec::with_capacity(5);
+    for f in &files {
+        frames.push(f.as_deref().map(|path| read_top_down(e, path)).transpose()?);
     }
-    // The frame count comes from the first frame given: every other one must match it.
-    let mut sizes = Vec::new();
-    for f in [&p.ha, &p.oiii, &p.sii, &p.osc1, &p.osc2] {
-        if f.trim().is_empty() {
-            continue;
-        }
-        let mut path = e.resolve(f);
-        if !path.is_file() {
-            path = e.resolve(&format!("{f}.{}", e.fits_ext));
-        }
-        let img = astrot_io::load(&path)?;
-        sizes.push((img.width(), img.height()));
-    }
-    let Some(&(w, h)) = sizes.first() else {
-        return Err(Error::param("palette_pick", "no frame given"));
-    };
+    let sizes: Vec<(usize, usize)> = frames.iter().flatten().map(|i| (i.width(), i.height())).collect();
+    let (w, h) = sizes[0];
     if sizes.iter().any(|s| *s != (w, h)) {
-        return Err(Error::param("palette_pick", "The loaded channels have different image dimensions, aborting."));
+        return Err(Error::param("perfectpalette", "The loaded channels have different image dimensions, aborting."));
     }
-    let n = w * h;
-    let mut ha = if p.ha.trim().is_empty() { None } else { Some(read_plane(e, &p.ha, n)?) };
-    let mut oo = if p.oiii.trim().is_empty() { None } else { Some(read_plane(e, &p.oiii, n)?) };
-    let mut si = if p.sii.trim().is_empty() { None } else { Some(read_plane(e, &p.sii, n)?) };
-    // The two colour frames are split in place of the narrow band ones, as the dialog does:
-    // red is hydrogen and sulphur, the mean of green and blue is oxygen.
-    if !p.osc1.trim().is_empty() {
-        let (r1, gb1) = read_rgb(e, &p.osc1, n)?;
-        ha = Some(match ha {
-            Some(prev) => blend(prev, &r1),
-            None => r1,
+    for (i, f) in frames.iter().enumerate().skip(3) {
+        if f.as_ref().is_some_and(|img| img.channels() < 3) {
+            return Err(Error::param("perfectpalette", format!("the OSC frame {} has no colour", files[i].as_deref().unwrap_or_default())));
+        }
+    }
+    // `_picked_inputs`: the stretched copies when "Linear input" is on
+    let inputs: Vec<Option<Vec<Vec<f32>>>> = frames
+        .iter()
+        .map(|f| {
+            f.as_ref().map(|img| if p.stretch { stretch_input(img, p.target) } else { (0..img.channels()).map(|c| plane(img, c)).collect() })
+        })
+        .collect();
+    let mono = |i: usize| inputs[i].as_ref().map(|planes| planes[0].clone());
+    let (mut ha, mut oo, mut si) = (mono(0), mono(1), mono(2));
+    // `_ppp_synth`
+    for (k, slot) in [(3usize, 0usize), (4, 2)] {
+        let Some(planes) = inputs[k].as_ref() else { continue };
+        let red = planes[0].clone();
+        let (g, b) = (&planes[1], &planes[2]);
+        let gb = crate::parx::collect_range(g.len(), |i| (g[i] + b[i]) / 2.0);
+        let line = if slot == 0 { &mut ha } else { &mut si };
+        *line = Some(match line.take() {
+            Some(prev) => half_and_half(prev, &red),
+            None => red,
         });
-        oo = Some(match oo {
-            Some(prev) => blend(prev, &gb1),
-            None => gb1,
+        oo = Some(match oo.take() {
+            Some(prev) => half_and_half(prev, &gb),
+            None => gb,
         });
     }
-    if !p.osc2.trim().is_empty() {
-        let (r2, gb2) = read_rgb(e, &p.osc2, n)?;
-        si = Some(match si {
-            Some(prev) => blend(prev, &r2),
-            None => r2,
-        });
-        oo = Some(match oo {
-            Some(prev) => blend(prev, &gb2),
-            None => gb2,
-        });
-    }
+    // `_ppp_scaled`: the balancing factors, Python floats on float32 arrays
+    let scale = |v: Option<Vec<f32>>, f: f64| v.map(|v| if f == 1.0 { v } else { crate::parx::map_collect(&v[..], |x| x * f as f32) });
+    let (ha, oo, si) = (scale(ha, p.hafactor), scale(oo, p.oiiifactor), scale(si, p.siifactor));
     let ch = Channels {
         ha: ha.as_deref().map(|d| Channel { data: d }),
         oiii: oo.as_deref().map(|d| Channel { data: d }),
         sii: si.as_deref().map(|d| Channel { data: d }),
     };
-    let planes = render_palette(name, &ch).ok_or_else(|| Error::param("palette_pick", format!("Could not build palette {name}.")))?;
-    let mut out = astrot_core::Image::filled(w, h, 3, 0.0)?;
-    for (c, plane) in planes.iter().enumerate() {
-        for (i, v) in plane.iter().enumerate() {
-            let _ = out.set(i % w, i / w, c, *v);
+    // the image of the gallery click, or the one of the balancing dialog once a factor moved
+    let balanced = [p.hafactor, p.oiiifactor, p.siifactor].iter().any(|f| *f != 1.0);
+    let planes = if balanced { render_palette_balanced(name, &ch) } else { render_palette(name, &ch) }
+        .ok_or_else(|| Error::param("perfectpalette", format!("Could not build palette {name}.")))?;
+    let mut out = Image::from_planar(w, h, 3, planes.concat())?;
+    // the header of the current image, or of the first frame; rows stored as it stores them
+    let template = e.image().ok().map(|img| img.meta.clone()).or_else(|| frames.iter().flatten().next().map(|img| img.meta.clone()));
+    out.meta.display_top_down = true;
+    if let Some(mut meta) = template {
+        let bottom_up = !meta.display_top_down;
+        if bottom_up {
+            astrot_ops::mirror_x(&mut out);
         }
+        meta.display_top_down = !bottom_up;
+        out.meta = meta;
     }
+    let stretch_note = if p.stretch { format!(", inputs stretched to {:.2}", p.target) } else { String::new() };
     if !p.out.trim().is_empty() {
         let path = if std::path::Path::new(&p.out).extension().is_some() {
             e.resolve(&p.out)
@@ -197,27 +255,30 @@ fn exec_palette(e: &mut Engine, v: &Value) -> Result<Outcome> {
         };
         astrot_io::save(&path, &out, &astrot_io::SaveOptions { sample: e.save_format, ..Default::default() })?;
         return Ok(Outcome {
-            messages: vec![format!("Palette {name} written to {}", path.display())],
+            messages: vec![format!("Palette {name} written to {}{stretch_note}", path.display())],
             data: Some(json!({ "palette": name, "path": path.display().to_string() })),
         });
     }
-    if let Ok(prev) = e.image() {
-        let meta = prev.meta.clone();
-        out.meta = meta;
-    }
     e.image = Some(out);
-    Ok(Outcome { messages: vec![format!("Preview generated: {name}")], data: Some(json!({ "palette": name, "width": w, "height": h })) })
+    Ok(Outcome {
+        messages: vec![format!(
+            "Perfect Palette {name}{stretch_note} (Ha x{:.2}, OIII x{:.2}, SII x{:.2})",
+            p.hafactor, p.oiiifactor, p.siifactor
+        )],
+        data: Some(json!({ "palette": name, "width": w, "height": h })),
+    })
 }
 
 pub(crate) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
-        name: "palette_pick",
-        aliases: &[],
-        usage: "palette_pick -name=SHO [-ha=Ha.fit -oiii=OIII.fit] [-sii=SII.fit] [-osc1=a.fit] [-osc2=b.fit] [-out=result.fit]",
-        summary: "Perfect palette picker: paint Ha/OIII/SII or OSC frames with one of the nineteen palettes",
-        origins: &[Origin::Toolkit],
+        name: "perfectpalette",
+        // the four pickers of the suites are this one
+        aliases: &["palette_pick", "perfect_palette", "ppp"],
+        usage: USAGE,
+        summary: "Perfect Palette Picker: paint Ha/OIII/SII or OSC frames with one of the palettes, stretched and balanced",
+        origins: &[Origin::Toolkit, Origin::Application],
         needs_image: false,
-        records_history: false,
+        records_history: true,
         parse: parse_palette,
         exec: exec_palette,
         params: &[],

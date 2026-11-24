@@ -326,6 +326,20 @@ pub const TABLES: &[Table] = &[
         teff: None,
         name_col: None,
     },
+    // the Sloan r' magnitudes of the same catalogue
+    Table {
+        name: "apass_r",
+        code: "\"II/336/apass9\"",
+        server: server::VIZIER,
+        ra: "RAJ2000",
+        dec: "DEJ2000",
+        mag: "r_mag",
+        bmag: "Bmag",
+        pmra: "",
+        pmdec: "",
+        teff: None,
+        name_col: None,
+    },
     Table {
         name: "nomad",
         code: "\"I/297/out\"",

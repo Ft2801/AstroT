@@ -81,9 +81,16 @@ pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // Siril's solver (`seq_platesolve::solve_single`): the catalogue and the limit magnitude of
     // the field, the cone kept in the cache, the brightest stars of the frame matched on it.
     let limitmag = p.get("limitmag").and_then(Value::as_f64).filter(|m| *m > 0.0);
+    let delta = p.get("limitmag_delta").and_then(Value::as_f64).unwrap_or(0.0);
+    let order = p.get("order").and_then(Value::as_u64).map_or(1, |o| o.clamp(1, 5) as usize);
     let solution = {
         let img = e.image()?;
-        super::seq_platesolve::solve_single(e, img, (ra, dec), scale, limitmag, 1, &mut messages)?
+        // `-limitmag=+x` / `-x`: the magnitude Siril would choose, moved
+        let limitmag = match limitmag {
+            None if delta != 0.0 => Some(super::seq_platesolve::automatic_limit(img, (ra, dec), scale) + delta),
+            other => other,
+        };
+        super::seq_platesolve::solve_single(e, img, (ra, dec), scale, limitmag, order, &mut messages)?
     };
     let Some((cards, sol_ra, sol_dec)) = solution else {
         return Err(Error::param("platesolve", format!("{}\nPlate solving failed: the image could not be matched with the catalogue.", messages.join("\n"))));

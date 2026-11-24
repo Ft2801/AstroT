@@ -754,15 +754,24 @@ fn exec_resize_canvas(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: ResizeCanvasParams = de(v)?;
     let img = e.image()?;
     let (w, h) = (img.width(), img.height());
+    // The anchors and the borders name the frame as it is shown (the reference turns a frame
+    // stored bottom up over on load): a frame held bottom up takes the vertical offset from the
+    // other edge.
+    let shown = |nh: usize, dy: i64| if img.meta.display_top_down { dy } else { (nh as i64 - h as i64) - dy };
     if let Some((dx, dy)) = p.at {
         let (nw, nh) = (w + p.width, h + p.height);
-        let out = astrot_ops::resize_canvas_at(img, nw, nh, dx, dy, p.fill)?;
+        let out = astrot_ops::resize_canvas_at(img, nw, nh, dx, shown(nh, dy), p.fill)?;
         *e.image_mut()? = out;
         return Ok(Outcome::msg(format!("Resize Canvas: {w}x{h} -> {nw}x{nh}, frame at ({dx}, {dy}), fill {:.6}", p.fill)));
     }
     let anchor = astrot_ops::CanvasAnchor::parse(&p.anchor)
         .ok_or_else(|| Error::param("resize_canvas", format!("Unknown anchor {}, aborting.", p.anchor)))?;
-    let out = astrot_ops::resize_canvas(img, p.width, p.height, anchor, p.fill)?;
+    let (dx, dy) = astrot_ops::anchor_offsets(w, h, p.width, p.height, anchor);
+    let out = if w == p.width && h == p.height {
+        img.clone()
+    } else {
+        astrot_ops::resize_canvas_at(img, p.width, p.height, dx, shown(p.height, dy), p.fill)?
+    };
     *e.image_mut()? = out;
     Ok(Outcome {
         messages: vec![format!("Resize Canvas: {}x{} -> {}x{}, anchor {}, fill {:.6}", w, h, p.width, p.height, anchor.name(), p.fill)],

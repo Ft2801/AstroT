@@ -194,6 +194,33 @@ pub fn convert_words(data: &mut [u16], channels: usize, source: &Profile, target
     }
 }
 
+/// The CIE L*a*b* planes of three planes taken as sRGB (`split -lab` of the reference, which takes
+/// the profile of the image away first): `TYPE_Lab_FLT`, L* from 0 to 100.
+pub fn srgb_to_lab(data: &mut [f32]) -> Result<(), String> {
+    let pixels = data.len() / 3;
+    let mut triples: Vec<[f32; 3]> = crate::parx::collect_range(pixels, |i| [data[i], data[pixels + i], data[2 * pixels + i]]);
+    let (srgb, lab) = srgb_and_lab()?;
+    transform_formats(&mut triples, &srgb, &lab, PixelFormat::RGB_FLT, PixelFormat::Lab_FLT, Intent::RelativeColorimetric)?;
+    scatter_planes(data, &triples);
+    Ok(())
+}
+
+/// The same of 16 bit planes (`TYPE_Lab_16`).
+pub fn srgb_to_lab_words(data: &mut [u16]) -> Result<(), String> {
+    let pixels = data.len() / 3;
+    let mut triples: Vec<[u16; 3]> = crate::parx::collect_range(pixels, |i| [data[i], data[pixels + i], data[2 * pixels + i]]);
+    let (srgb, lab) = srgb_and_lab()?;
+    transform_formats(&mut triples, &srgb, &lab, PixelFormat::RGB_16, PixelFormat::Lab_16, Intent::Perceptual)?;
+    scatter_planes(data, &triples);
+    Ok(())
+}
+
+fn srgb_and_lab() -> Result<(Profile, Profile), String> {
+    let srgb = builtin("srgb").ok_or("the sRGB profile could not be opened")?;
+    let lab = Profile::new_lab4_context(lcms2::GlobalContext::new(), &d50()).map_err(|e| e.to_string())?;
+    Ok((srgb, lab))
+}
+
 /// Put converted triples back in the three planes of the image.
 fn scatter_planes<T: Copy + Send + Sync>(data: &mut [T], triples: &[[T; 3]]) {
     let pixels = triples.len();
@@ -209,9 +236,21 @@ fn scatter_planes<T: Copy + Send + Sync>(data: &mut [T], triples: &[[T; 3]]) {
 /// each converted by a transform of its own built from the same two profiles (the result of a
 /// pixel does not depend on the transform that converts it).
 fn transform_pixels<T: Copy + Send + lcms2::Pod>(pixels: &mut [T], source: &Profile, target: &Profile, format: PixelFormat, rendering: Intent) -> Result<(), String> {
+    transform_formats(pixels, source, target, format, format, rendering)
+}
+
+/// `transform_pixels` between two formats of the same size.
+fn transform_formats<T: Copy + Send + lcms2::Pod>(
+    pixels: &mut [T],
+    source: &Profile,
+    target: &Profile,
+    format: PixelFormat,
+    out_format: PixelFormat,
+    rendering: Intent,
+) -> Result<(), String> {
     fast_float();
     let transform: Transform<T, T> =
-        Transform::new(source, format, target, format, rendering).map_err(|e| format!("the colour transform could not be created: {e}"))?;
+        Transform::new(source, format, target, out_format, rendering).map_err(|e| format!("the colour transform could not be created: {e}"))?;
     let (src_bytes, dst_bytes) = (to_bytes(source), to_bytes(target));
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let (Some(src_bytes), Some(dst_bytes)) = (src_bytes, dst_bytes) else {
@@ -227,7 +266,7 @@ fn transform_pixels<T: Copy + Send + lcms2::Pod>(pixels: &mut [T], source: &Prof
     crate::parx::chunks_mut(pixels, block_len, |block| {
         let made = Profile::new_icc(&src_bytes).and_then(|s| {
             let t = Profile::new_icc(&dst_bytes)?;
-            Transform::<T, T>::new(&s, format, &t, format, rendering)
+            Transform::<T, T>::new(&s, format, &t, out_format, rendering)
         });
         match made {
             Ok(tr) => tr.transform_in_place(block),

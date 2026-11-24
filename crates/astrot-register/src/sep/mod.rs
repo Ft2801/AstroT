@@ -30,6 +30,6 @@ pub mod aperture;
 pub mod background;
 pub mod extract;
 
-pub use aperture::flux_radius;
+pub use aperture::{flux_radius, sum_circle};
 pub use background::{Background, BackgroundOptions};
 pub use extract::{ExtractError, ExtractOptions, Noise, Source, extract};

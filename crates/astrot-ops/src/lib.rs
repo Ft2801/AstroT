@@ -63,6 +63,8 @@ pub mod drizzle;
 pub mod extract_stars;
 pub mod fft;
 pub mod fitpack;
+pub mod focal_plane;
+mod focal_plane_lut;
 mod geometry;
 pub mod halos;
 pub mod heal;
@@ -91,7 +93,6 @@ pub mod spcc;
 pub mod spcc_gaia;
 pub mod spikes;
 pub mod stars;
-pub mod tilt_fit;
 pub mod unwarp;
 
 pub use abe::{AbeOptions, abe, abe_with};

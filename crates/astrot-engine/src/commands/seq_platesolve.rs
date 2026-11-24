@@ -576,6 +576,18 @@ fn centre_from_header(meta: &astrot_core::Metadata) -> Option<(f64, f64)> {
 /// and field call for, the cone downloaded once and kept in the cache (with the mirrors when the
 /// server does not answer), the brightest stars of the frame matched on its gnomonic projection.
 /// Returns the header cards of the solution with its centre, or `None` when the frame did not solve.
+/// `process_plate_solver_input`: the diagonal of the frame, in arc minutes.
+fn field_arcmin(img: &Image, scale: f64) -> f64 {
+    let (rx, ry) = (img.width(), img.height());
+    let radius = scale * ((rx as u64 * rx as u64 + ry as u64 * ry as u64) as f64).sqrt();
+    (radius / 60.0).min(300.0)
+}
+
+/// The limit magnitude the solver chooses for the frame (`compute_mag_limit_from_position_and_fov`).
+pub(super) fn automatic_limit(img: &Image, centre: (f64, f64), scale: f64) -> f64 {
+    limit_magnitude(centre.0, centre.1, field_arcmin(img, scale) / 60.0, BRIGHTEST_STARS)
+}
+
 pub(super) fn solve_single(
     e: &Engine,
     img: &Image,
@@ -586,9 +598,7 @@ pub(super) fn solve_single(
     log: &mut Vec<String>,
 ) -> Result<Option<(Vec<(String, CardValue, String)>, f64, f64)>> {
     let (rx, ry) = (img.width(), img.height());
-    // process_plate_solver_input: the diagonal of the frame, in arc minutes
-    let radius = scale * ((rx as u64 * rx as u64 + ry as u64 * ry as u64) as f64).sqrt();
-    let fov = (radius / 60.0).min(300.0);
+    let fov = field_arcmin(img, scale);
     let limit = limitmag.unwrap_or_else(|| limit_magnitude(centre.0, centre.1, fov / 60.0, BRIGHTEST_STARS));
     let cone = Cone { catalogue: catalogue_for(limit, fov), ra: centre.0, dec: centre.1, radius: fov * 0.5, limit };
     log.push(format!("Using the {} catalogue, limit magnitude {limit:.2}, field {fov:.2}'", cone.catalogue.name));

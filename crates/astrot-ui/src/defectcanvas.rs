@@ -49,6 +49,7 @@ pub struct Slot {
 /// The points of each repair window.
 pub fn slots_of(command: &str, mode: &str) -> &'static [Slot] {
     const SPOT: &[Slot] = &[Slot { key: "xy", label: "Blemish", pair: false, optional: false }];
+    const STAR: &[Slot] = &[Slot { key: "xy", label: "Star", pair: false, optional: false }];
     const CLONE: &[Slot] = &[
         Slot { key: "target", label: "Target", pair: true, optional: false },
         Slot { key: "source", label: "Sample", pair: true, optional: false },
@@ -62,7 +63,8 @@ pub fn slots_of(command: &str, mode: &str) -> &'static [Slot] {
         // The one repair tool takes the point of the blemish when it heals and the two points of
         // the stamp when it copies a patch of the frame.
         "spot_heal" if matches!(mode, "stamp" | "clone" | "clone_stamp") => CLONE,
-        "spot_heal" | "dynpsf" => SPOT,
+        "spot_heal" => SPOT,
+        "dynpsf" => STAR,
         "linear_defect" => LINE,
         _ => &[],
     }

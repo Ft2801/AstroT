@@ -106,7 +106,7 @@ fn save_spectrum(e: &Engine, name: &str, planes: Vec<Vec<f32>>, width: usize, he
     for (k, key) in DFT_NORM.iter().enumerate().take(planes.len()) {
         img.meta.set(key, astrot_core::CardValue::Real(f64::from(norm[k])), "Normalisation value for channel #1");
     }
-    astrot_fits::write_image(e.resolve(name), &img, SampleFormat::F32)
+    astrot_fits::write_image(super::io::with_ext(e, name, &e.fits_ext), &img, SampleFormat::F32)
 }
 
 fn exec_fftd(e: &mut Engine, v: &Value) -> Result<Outcome> {
@@ -147,7 +147,12 @@ fn order_of(img: &Image) -> Result<bool> {
 
 fn exec_ffti(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: FftParams = de(v)?;
-    let (modulus_path, phase_path) = (e.resolve(&p.modulus), e.resolve(&p.phase));
+    // the name given, or the one the transform added the extension to
+    let named = |name: &str| {
+        let plain = e.resolve(name);
+        if plain.is_file() { plain } else { super::io::with_ext(e, name, &e.fits_ext) }
+    };
+    let (modulus_path, phase_path) = (named(&p.modulus), named(&p.phase));
     let modulus = astrot_io::load(&modulus_path)?;
     let phase = astrot_io::load(&phase_path)?;
     let (width, height, channels) = (modulus.width(), modulus.height(), modulus.channels());

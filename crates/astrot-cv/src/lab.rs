@@ -378,3 +378,104 @@ pub fn lab_to_bgr_32f_rows(src: &[f32], dst: &mut [f32], width: usize, height: u
         })
     });
 }
+
+// ---- 8 bit linear Lab ------------------------------------------------------------------
+
+/// The integer tables of the 8 bit conversions (`createLabTabs`, `initLUTforABXZ`).
+struct Tabs8 {
+    cbrt: Vec<u16>,
+    to_yf: Vec<[i32; 2]>,
+    ab_to_xz: Vec<i32>,
+    fwd: [i32; 9],
+    inv: [i32; 9],
+}
+
+const XYZ_SHIFT: i32 = 12;
+const LAB_SHIFT2: i32 = XYZ_SHIFT + 3;
+const LUT_BASE: i32 = 1 << 14;
+const MIN_AB: i32 = -8145;
+
+fn tabs8() -> &'static Tabs8 {
+    static TABS: std::sync::OnceLock<Tabs8> = std::sync::OnceLock::new();
+    TABS.get_or_init(|| {
+        let scale = 1.0f32 / (255.0f32 * 8.0);
+        let cbrt = (0..256 * 3 / 2 * 8)
+            .map(|i| {
+                let x = scale * i as f32;
+                let v = if x < LTHRESH { x.mul_add(LSCALE, LBIAS) } else { cbrt_f32(x) };
+                ((1 << LAB_SHIFT2) as f32 * v).round_ties_even() as u16
+            })
+            .collect();
+        let to_yf = (0..256i32)
+            .map(|i| {
+                if i <= 20 {
+                    let y = ((i * LUT_BASE * 20 * 9) as f32 / (17 * 29 * 29 * 29) as f32).round_ties_even() as i32;
+                    let ify = (LUT_BASE as f32 * (16.0f32 / 116.0 + (i * 5) as f32 / (3 * 17 * 29) as f32)).round_ties_even() as i32;
+                    [y, ify]
+                } else {
+                    let fy = (i * 100 * LUT_BASE) as f32 / (255 * 116) as f32 + (16 * LUT_BASE) as f32 / 116.0;
+                    let y = (fy * fy * fy / (LUT_BASE as f32 * LUT_BASE as f32)).round_ties_even() as i32;
+                    [y, fy.round_ties_even() as i32]
+                }
+            })
+            .collect();
+        let ab_to_xz = (MIN_AB..LUT_BASE * 9 / 4 + MIN_AB)
+            .map(|i| if i <= 3390 { i * 108 / 841 - LUT_BASE * 16 / 116 * 108 / 841 } else { i * i / LUT_BASE * i / LUT_BASE })
+            .collect();
+        let one = f64::from(1 << XYZ_SHIFT);
+        let mut fwd = [0; 9];
+        let mut inv = [0; 9];
+        for i in 0..3 {
+            for j in 0..3 {
+                fwd[i * 3 + j] = (one * raw(SRGB2XYZ_D65[i * 3 + j]) / raw(D65[i])).round_ties_even() as i32;
+                // the rows of the inverse: red, green, blue of X, Y, Z
+                inv[j * 3 + i] = (one * raw(XYZ2SRGB_D65[i + j * 3]) * raw(D65[i])).round_ties_even() as i32;
+            }
+        }
+        Tabs8 { cbrt, to_yf, ab_to_xz, fwd, inv }
+    })
+}
+
+/// `cvtColor(COLOR_LBGR2Lab)` of an interleaved 8 bit frame (no gamma).
+pub fn lbgr_to_lab_8u(bgr: &[u8]) -> Vec<u8> {
+    let t = tabs8();
+    let descale = |v: i32, n: i32| (v + (1 << (n - 1))) >> n;
+    let (lscale, lshift) = ((116 * 255 + 50) / 100, -((16 * 255 * (1 << LAB_SHIFT2) + 50) / 100));
+    let mut out = vec![0u8; bgr.len()];
+    crate::parx::chunks_mut_enum(&mut out[..], 3 * 4096, |k, dst| {
+        for (p, o) in bgr[k * 3 * 4096..].chunks_exact(3).zip(dst.chunks_exact_mut(3)) {
+            let (r, g, b) = (i32::from(p[2]) << 3, i32::from(p[1]) << 3, i32::from(p[0]) << 3);
+            let f = |k: usize| i32::from(t.cbrt[descale(r * t.fwd[k] + g * t.fwd[k + 1] + b * t.fwd[k + 2], XYZ_SHIFT) as usize]);
+            let (fx, fy, fz) = (f(0), f(3), f(6));
+            o[0] = descale(lscale * fy + lshift, LAB_SHIFT2).clamp(0, 255) as u8;
+            o[1] = descale(500 * (fx - fy) + 128 * (1 << LAB_SHIFT2), LAB_SHIFT2).clamp(0, 255) as u8;
+            o[2] = descale(200 * (fy - fz) + 128 * (1 << LAB_SHIFT2), LAB_SHIFT2).clamp(0, 255) as u8;
+        }
+    });
+    out
+}
+
+/// `cvtColor(COLOR_Lab2LBGR)` of an interleaved 8 bit frame (`Lab2RGBinteger`).
+pub fn lab_to_lbgr_8u(lab: &[u8]) -> Vec<u8> {
+    const SHIFT: i32 = XYZ_SHIFT + (14 - 12);
+    let t = tabs8();
+    let mut out = vec![0u8; lab.len()];
+    crate::parx::chunks_mut_enum(&mut out[..], 3 * 4096, |k, dst| {
+        for (p, o) in lab[k * 3 * 4096..].chunks_exact(3).zip(dst.chunks_exact_mut(3)) {
+            let [y, ify] = t.to_yf[usize::from(p[0])];
+            let adiv = ((5 * i32::from(p[1]) * 53687 + (1 << 7)) >> 13) - 128 * LUT_BASE / 500;
+            let bdiv = ((i32::from(p[2]) * 41943 + (1 << 4)) >> 9) - 128 * LUT_BASE / 200 + 1;
+            let x = t.ab_to_xz[(ify + adiv - MIN_AB) as usize];
+            let z = t.ab_to_xz[(ify - bdiv - MIN_AB) as usize];
+            let c = |k: usize| {
+                let v = t.inv[k].wrapping_mul(x).wrapping_add(t.inv[k + 1].wrapping_mul(y)).wrapping_add(t.inv[k + 2].wrapping_mul(z));
+                let v = (v.wrapping_add(1 << (SHIFT - 1)) >> SHIFT).clamp(0, 4095);
+                (((v << 8) - v) >> 12).clamp(0, 255) as u8
+            };
+            o[0] = c(6);
+            o[1] = c(3);
+            o[2] = c(0);
+        }
+    });
+    out
+}

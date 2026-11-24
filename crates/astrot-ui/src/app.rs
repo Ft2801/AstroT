@@ -105,6 +105,21 @@ pub(crate) struct AnnotShape {
     pub(crate) text: String,
 }
 
+/// The data of a result window (Astrometric Distortion), computed on a worker thread: the key of
+/// the shown outcome, the outcome (its data or the error), and the computation in flight.
+#[derive(Default)]
+pub(crate) struct Analysis {
+    pub(crate) key: String,
+    pub(crate) value: Option<Result<serde_json::Value, String>>,
+    pub(crate) pending: Option<(String, std::sync::mpsc::Receiver<Result<serde_json::Value, String>>)>,
+}
+
+impl std::fmt::Debug for Analysis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Analysis").field("key", &self.key).finish_non_exhaustive()
+    }
+}
+
 /// The clipping line of one stretch window: the key of the shown value, the value, and the
 /// computation in flight.
 #[derive(Default)]
@@ -446,6 +461,8 @@ pub struct AstroTApp {
     /// computed on a worker thread per window: the key of the shown value, the value, and the key
     /// and channel of the computation in flight.
     pub(crate) clip_stats: HashMap<u64, ClipStats>,
+    /// The outcome shown by a result window, per window.
+    pub(crate) analyses: HashMap<u64, Analysis>,
     /// The primary button is held (a slider being dragged): the stretch previews wait for the
     /// release, as TStar's `sliderReleased` does.
     pub(crate) slider_drag: bool,
@@ -615,6 +632,7 @@ impl AstroTApp {
             spike_base: HashMap::new(),
             preview_debounce: HashMap::new(),
             clip_stats: HashMap::new(),
+            analyses: HashMap::new(),
             slider_drag: false,
             full_frame: None,
             splash: None,
@@ -4761,7 +4779,7 @@ mod tests {
         let doc = app.session.add_image("rotation_tool_test.fit", image, None);
         app.show_doc(doc);
         let before = app.state.windows.len();
-        let opened = app.open_tool("imageinfo").expect("the parameterless tool runs");
+        let opened = app.open_tool("info").expect("the parameterless tool runs");
         assert_eq!(opened, doc);
         assert_eq!(app.state.windows.len(), before, "no empty tool window is opened");
         let d = app.session.doc(doc).expect("the document");

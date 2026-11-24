@@ -213,24 +213,17 @@ fn exec_isophote(e: &mut Engine, v: &Value) -> Result<Outcome> {
         downsample: p.downsample,
     };
     let result = analyse(&plane, &params)?;
-    let image_of = |v: &[f32], e: &Engine| -> Result<()> {
-        let mut img = astrot_core::Image::filled(w, h, 1, 0.0)?;
-        img.data_mut().copy_from_slice(v);
-        img.meta = e.image()?.meta.clone();
-        Ok(())
-    };
-    let _ = image_of;
     if !p.model.is_empty() {
         let mut out = astrot_core::Image::filled(w, h, 1, 0.0)?;
         out.data_mut().copy_from_slice(&result.model);
         out.meta = img.meta.clone();
-        astrot_io::save(e.resolve(&p.model), &out, &astrot_io::SaveOptions::default())?;
+        super::top_down::save_like_source(e, &p.model, &out)?;
     }
     if !p.residual.is_empty() {
         let mut out = astrot_core::Image::filled(w, h, 1, 0.0)?;
         out.data_mut().copy_from_slice(&result.residual);
         out.meta = img.meta.clone();
-        astrot_io::save(e.resolve(&p.residual), &out, &astrot_io::SaveOptions::default())?;
+        super::top_down::save_like_source(e, &p.residual, &out)?;
     }
     if !p.table.is_empty() {
         std::fs::write(e.resolve(&p.table), table_csv(&result.rows))?;

@@ -200,7 +200,7 @@ pub(crate) fn fits_header_of_image(img: &astrot_core::Image, format: SampleForma
     None
 }
 
-fn with_ext(e: &Engine, name: &str, ext: &str) -> std::path::PathBuf {
+pub(crate) fn with_ext(e: &Engine, name: &str, ext: &str) -> std::path::PathBuf {
     let has_ext = std::path::Path::new(name).extension().is_some();
     if has_ext { e.resolve(name) } else { e.resolve(&format!("{name}.{ext}")) }
 }

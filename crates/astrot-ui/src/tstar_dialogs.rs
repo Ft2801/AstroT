@@ -711,7 +711,8 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         "nb_rgb_stars" => ("NB -> RGB Stars", [906.0, 556.0], false, nb_rgb_stars_dialog, &[]),
         "star_recomposition" => ("Star Recomposition", [906.0, 536.0], false, star_recomposition_dialog, &[]),
         "blend" => ("Image Blending", [1006.0, 636.0], false, image_blending_dialog, &[]),
-        "aberration_inspector" => ("Aberration Inspector", [466.0, 544.0], false, aberration_inspector_dialog, &[]),
+        "astrometric_distortion" => ("Astrometric Distortion & Histogram", [1000.0, 620.0], false, astrometric_distortion_dialog, &[]),
+        "aberration_inspector" => ("Aberration Inspector", [460.0, 560.0], false, aberration_inspector_dialog, &[]),
         "convert_raw_fits" => {
             ("Convert RAW Files to FITS", [606.0, 560.0], false, convert_raw_dialog, &[Stretch, Close, Btn::Run("Convert")])
         }
@@ -754,6 +755,29 @@ pub fn layout_for(command: &str) -> Option<Layout> {
             clahe,
             &[PreviewCheck, Stretch, Reset, Close, Apply(false)],
         ),
+        "nbextract" => (
+            "Narrowband Extraction",
+            [560.0, 620.0],
+            false,
+            narrowband_extraction,
+            &[Stretch, Close, Btn::Action("Step 3: Extract Channels", "nb_extract")],
+        ),
+        "freqsep" => (
+            "Frequency Separation",
+            [1120.0, 720.0],
+            true,
+            frequency_separation,
+            &[
+                Btn::Action("Push LF", "push_lf"),
+                Btn::Action("Push HF", "push_hf"),
+                Btn::Action("Combine to New View", "push_combined"),
+                PreviewCheck,
+                Stretch,
+                Reset,
+                Close,
+                Apply(false),
+            ],
+        ),
         "star_halo_removal" => {
             ("Star Halo Removal", [906.0, 676.0], true, star_halo_removal, &[PreviewCheck, Stretch, Reset, Cancel, Apply(false)])
         }
@@ -780,7 +804,7 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         "icctool" => ("Color Profile Management", [456.0, 410.0], false, color_profile, &[Stretch, Cancel, Apply(false)]),
         // DeconvolutionDialog: the algorithms are the Siril kernels, the PSF is built here or taken
         // from the session.
-        "deconv" => ("Convolution / Deconvolution", [476.0, 610.0], false, deconvolution, &[Stretch, Close, Apply(false)]),
+        "deconv" => ("Convolution / Deconvolution", [660.0, 610.0], false, deconvolution, &[Stretch, Close, Apply(false)]),
         // PCCDistributionDialog: 800 x 400, the two scatter plots paint the whole window.
         "pcc_distribution" => ("PCC Distribution", [806.0, 436.0], false, pcc_distribution, &[]),
         "debayer" => ("Debayer", [356.0, 236.0], false, debayer, &[Stretch, Cancel, Apply(false)]),
@@ -3450,6 +3474,7 @@ pub fn previews_inside(command: &str) -> bool {
     matches!(
         command,
         "star_halo_removal"
+            | "freqsep"
             | "morphology"
             | "wavescale_hdr"
             | "clahe"
@@ -3515,6 +3540,229 @@ fn dialog_view(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let h = (ui.available_height() - 2.0 * qt::ROW_H - 3.0 * qt::SPACING - ctx.reserve).max(120.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover());
     f.notes.push(("embedded_preview", rect));
+}
+
+/// The lines and the passbands of the filters of Narrowband Extraction.
+const NB_FILTERS: [(&str, [&str; 2], [f64; 2], [f64; 2]); 3] = [
+    ("ha_oiii", ["Ha", "OIII"], [656.28, 500.70], [7.0, 6.5]),
+    ("sii_oiii", ["SII", "OIII"], [671.64, 500.70], [7.0, 6.5]),
+    ("sii_hb", ["SII", "H\u{3b2}"], [671.64, 486.13], [7.0, 6.5]),
+];
+
+/// Narrowband Extraction (560 x 620): "Filter" (the type, the two lines), "Calibration" (Step 1 the
+/// spectra of the field, Step 2 the mixing matrix, and what it found) and "Advanced" (the weights Q,
+/// the median, the fallback); then Close and "Step 3: Extract Channels", which opens the two lines
+/// as new views.
+fn narrowband_extraction(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
+    let id = f.id;
+    f.mark("matrix");
+    f.decimals.extend([("center1", 2), ("center2", 2), ("bw1", 1), ("bw2", 1), ("sigma", 1), ("q1", 2), ("q2", 2)]);
+    let custom = f.s("preset") == "custom";
+    let names: [String; 2] = match NB_FILTERS.iter().find(|n| n.0 == f.s("preset")) {
+        Some(n) => [n.1[0].to_string(), n.1[1].to_string()],
+        None => [("line1", "Line1"), ("line2", "Line2")].map(|(k, d)| {
+            let s = f.s(k);
+            if s.trim().is_empty() { d.to_string() } else { s }
+        }),
+    };
+    let before = f.values.get("preset").cloned();
+    qt::group(ui, crate::l10n::t("Filter"), |ui| {
+        let lw = Form::form_width(ui, &["Filter type:", "Line 1 name:", "Line 2 name:", "OIII center (nm):"]);
+        f.form_row(ui, lw, "Filter type:", |f, ui| {
+            let w = ui.available_width() - 8.0;
+            f.combo(ui, "preset", None, w);
+        });
+        ui.add_enabled_ui(custom, |ui| {
+            for (label, key) in [("Line 1 name:", "line1"), ("Line 2 name:", "line2")] {
+                f.form_row(ui, lw, label, |f, ui| {
+                    let w = ui.available_width() - 8.0;
+                    f.line_edit(ui, key, w, "");
+                });
+            }
+        });
+        for (k, (center, bw)) in [("center1", "bw1"), ("center2", "bw2")].into_iter().enumerate() {
+            let label = crate::l10n::t("%1 center (nm):").replace("%1", &names[k]);
+            f.form_row(ui, lw, &label, |f, ui| {
+                qt::row(ui, |ui| {
+                    f.spin(ui, center, 90.0);
+                    qt::label(ui, "Bandwidth (FWHM):");
+                    f.spin(ui, bw, 70.0);
+                });
+            });
+        }
+    });
+    if f.values.get("preset").cloned() != before {
+        // `_on_preset_changed`: the lines of the filter, and the matrix of the other one is void
+        if let Some(n) = NB_FILTERS.iter().find(|n| n.0 == f.s("preset")) {
+            f.set("center1", json!(n.2[0]));
+            f.set("center2", json!(n.2[1]));
+            f.set("bw1", json!(n.3[0]));
+            f.set("bw2", json!(n.3[1]));
+        }
+        f.set("matrix", json!(""));
+        ui.data_mut(|d| d.remove::<String>(nbextract_result_id(id)));
+    }
+    qt::group(ui, crate::l10n::t("Calibration"), |ui| {
+        qt::row(ui, |ui| {
+            qt::label(ui, "Max cal stars:");
+            f.spin(ui, "maxstars", 70.0);
+            qt::label(ui, "Star detect sigma:");
+            f.spin(ui, "sigma", 70.0);
+        });
+        let w = ui.available_width();
+        let button = |ui: &mut Ui, text: &str, on: bool| {
+            let b = egui::Button::new(egui::RichText::new(crate::l10n::t(text)).color(egui::Color32::WHITE));
+            ui.add_enabled_ui(on, |ui| ui.add_sized([w, qt::ROW_H], b)).inner
+        };
+        if button(ui, "Step 1: Gaia Spectra of the Field...", true).clicked() {
+            f.action = Some("nb_library");
+        }
+        if button(ui, "Step 2: Calibrate Mixing Matrix", ctx.target.is_some()).clicked() {
+            f.action = Some("nb_calibrate");
+        }
+        let text = ui
+            .data(|d| d.get_temp::<String>(nbextract_result_id(id)))
+            .unwrap_or_else(|| crate::l10n::t("Mixing matrix: (not yet calibrated)").to_string());
+        // the room of the seven lines of a calibration, whatever the text
+        egui::ScrollArea::vertical().id_salt(("nbextract.result", id)).max_height(136.0).auto_shrink([false, false]).show(ui, |ui| {
+            ui.label(egui::RichText::new(text).color(egui::Color32::from_rgb(0xaa, 0xaa, 0xaa)));
+        });
+    });
+    qt::group(ui, crate::l10n::t("Advanced"), |ui| {
+        for (k, key) in ["q1", "q2"].into_iter().enumerate() {
+            let label = crate::l10n::t("Line %1 (%2) mixing strength Q:").replace("%1", &(k + 1).to_string()).replace("%2", &names[k]);
+            qt::row(ui, |ui| {
+                qt::label(ui, &label);
+                qt::right(ui, |ui| {
+                    f.spin(ui, key, 70.0);
+                    f.slider(ui, key);
+                });
+            });
+        }
+        f.check(ui, "Match output median to source", "match");
+        f.check(ui, "Stellar flux color mixing when the matrix cannot be fitted", "fallback");
+    });
+}
+
+/// What the calibration of Narrowband Extraction found, kept by the window.
+pub fn nbextract_result_id(id: u64) -> egui::Id {
+    egui::Id::unique(("tstar.nbextract.result", id))
+}
+
+/// Position of the radius slider of Frequency Separation (1 to 100) for a radius, and the other
+/// way round (`_map_slider_to_radius`: 0.1 to 1, 1 to 10 and 10 to 100, each over its stretch).
+fn freqsep_radius(pos: f64) -> f64 {
+    if pos <= 10.0 {
+        0.1 + pos / 10.0 * 0.9
+    } else if pos <= 50.0 {
+        1.0 + (pos - 10.0) / 40.0 * 9.0
+    } else {
+        10.0 + (pos - 50.0) / 50.0 * 90.0
+    }
+}
+
+fn freqsep_position(radius: f64) -> f64 {
+    if radius <= 1.0 {
+        (radius - 0.1) / 0.9 * 10.0
+    } else if radius <= 10.0 {
+        10.0 + (radius - 1.0) / 9.0 * 40.0
+    } else {
+        50.0 + (radius - 10.0) / 90.0 * 50.0
+    }
+}
+
+/// Frequency Separation (1120 x 720): on the left "Separation" (Method, Radius, Tolerance), "HF
+/// Enhancements" (the gain, the wavelet, the denoise, how many times they are applied) and
+/// "Layers" (LF and HF taken from other views); on the right "Show:" and the preview viewer of
+/// the combined image or of one of the layers with its zoom row. "Push LF", "Push HF" and
+/// "Combine to New View" open new views; Apply writes the combined image over the view.
+fn frequency_separation(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
+    f.decimals.extend([("radius", 2), ("sharpen", 2), ("boost", 2), ("strength", 2)]);
+    let h = (ui.available_height() - qt::ROW_H - 2.0 * qt::SPACING - ctx.reserve).max(200.0);
+    let left_w = 330.0;
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(left_w);
+            ui.set_min_height(h);
+            // a short window scrolls the controls and keeps its buttons
+            egui::ScrollArea::vertical().id_salt(("freqsep.left", f.id)).max_height(h).auto_shrink([false, true]).show(ui, |ui| {
+                ui.set_width(left_w - 8.0);
+                qt::group(ui, crate::l10n::t("Separation"), |ui| {
+                    let lw = Form::form_width(ui, &["Method:", "Radius:", "Tolerance:"]);
+                    f.form_row(ui, lw, "Method:", |f, ui| {
+                        let w = ui.available_width() - 8.0;
+                        f.combo(ui, "method", None, w);
+                    });
+                    f.form_row(ui, lw, "Radius:", |f, ui| {
+                        f.mark("radius");
+                        ui.scope(|ui| {
+                            ui.set_width(ui.available_width() - 64.0 - qt::SPACING);
+                            let mut pos = freqsep_position(f.f("radius")).clamp(1.0, 100.0);
+                            if qt::slider(ui, &mut pos, 1.0, 100.0).changed() {
+                                f.set("radius", json!((freqsep_radius(pos.round()) * 1e4).round() / 1e4));
+                            }
+                        });
+                        f.spin(ui, "radius", 64.0);
+                    });
+                    let bilateral = f.s("method") == "bilateral";
+                    ui.add_enabled_ui(bilateral, |ui| {
+                        f.form_row(ui, lw, "Tolerance:", |f, ui| {
+                            ui.scope(|ui| {
+                                ui.set_width(ui.available_width() - 64.0 - qt::SPACING);
+                                f.slider(ui, "tolerance");
+                            });
+                            f.spin(ui, "tolerance", 64.0);
+                        });
+                    });
+                });
+                qt::group(ui, crate::l10n::t("HF Enhancements"), |ui| {
+                    let lw = Form::form_width(ui, &["Sharpen Scale:", "Wavelet Level:", "Wavelet Boost:", "Denoise Strength:", "Applied:"]);
+                    let row = |f: &mut Form, ui: &mut Ui, on: bool, label: &str, key: &'static str| {
+                        ui.add_enabled_ui(on, |ui| {
+                            f.form_row(ui, lw, label, |f, ui| {
+                                ui.scope(|ui| {
+                                    ui.set_width(ui.available_width() - 58.0 - qt::SPACING);
+                                    f.slider(ui, key);
+                                });
+                                f.spin(ui, key, 58.0);
+                            });
+                        });
+                    };
+                    f.check(ui, "Enable Sharpen Scale", "scale");
+                    let on = f.b("scale");
+                    row(f, ui, on, "Sharpen Scale:", "sharpen");
+                    f.check(ui, "Enable Wavelet Sharpening", "wavelet");
+                    let on = f.b("wavelet");
+                    row(f, ui, on, "Wavelet Level:", "level");
+                    row(f, ui, on, "Wavelet Boost:", "boost");
+                    f.check(ui, "Enable HF Denoise", "denoise");
+                    let on = f.b("denoise");
+                    row(f, ui, on, "Denoise Strength:", "strength");
+                    row(f, ui, true, "Applied:", "passes");
+                });
+                qt::group(ui, crate::l10n::t("Layers"), |ui| {
+                    load_slot(f, ui, ctx, "lf", "Load LF (View)", "From the separation", SLOT_LOADED);
+                    load_slot(f, ui, ctx, "hf", "Load HF (View)", "From the separation", SLOT_LOADED);
+                    let loaded = ["lf", "hf"].iter().any(|k| f.values.get(*k).is_some_and(|v| !v.is_null()));
+                    let w = ui.available_width();
+                    let b = egui::Button::new(egui::RichText::new(crate::l10n::t("Use the Separation Again")).color(egui::Color32::WHITE));
+                    if ui.add_enabled_ui(loaded, |ui| ui.add_sized([w, qt::ROW_H], b)).inner.clicked() {
+                        f.set("lf", Value::Null);
+                        f.set("hf", Value::Null);
+                    }
+                });
+            });
+        });
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
+            qt::row(ui, |ui| {
+                qt::label(ui, "Show:");
+                f.combo(ui, "output", None, 180.0);
+            });
+            dialog_view(f, ui, ctx);
+            zoom_row(f, ui);
+        });
+    });
 }
 
 /// TStar `StarHaloRemovalDialog` ("Star Halo Removal", 900 x 640): "Halo removal parameters" with
@@ -5234,6 +5482,7 @@ fn named_slider(f: &mut Form, ui: &mut Ui, label: &str, key: &'static str, decim
 /// The OSC frames and the palettes beyond TStar's nine are the extras of the engine command.
 fn perfect_palette_picker(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let id = f.id;
+    f.mark("palette");
     f.ranges.push(("target", 0.10, 0.50, 0.01));
     let h = ui.available_height();
     let total = ui.available_width();
@@ -5279,11 +5528,14 @@ fn perfect_palette_picker(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     ui.add_space(room);
                 }
                 // `#2c3e50` with white bold text, 40 px high.
-                let ready = f.values.get("oiii").is_some_and(|v| !v.is_null())
-                    && (f.values.get("ha").is_some_and(|v| !v.is_null()) || f.values.get("sii").is_some_and(|v| !v.is_null()));
+                // two of the three lines, or one colour frame standing for them
+                let given = |k: &str| f.values.get(k).is_some_and(|v| !v.is_null());
+                let lines = ["ha", "oiii", "sii"].iter().filter(|k| given(k)).count();
+                let ready = lines >= 2 || given("osc1") || given("osc2");
                 let b = egui::Button::new(egui::RichText::new(crate::l10n::t("Apply to New View")).color(egui::Color32::WHITE).strong())
                     .fill(egui::Color32::from_rgb(0x2c, 0x3e, 0x50));
-                let r = ui.add_enabled(ready, b.min_size(egui::vec2(ui.available_width(), 40.0)));
+                let w = ui.available_width();
+                let r = ui.add_enabled_ui(ready, |ui| ui.add_sized([w, 40.0], b)).inner;
                 f.inner_clicked = Some(Clicked { apply: r.clicked(), rects: vec![("apply", r.rect)], ..Default::default() });
             });
         });
@@ -5842,6 +6094,25 @@ fn star_recomposition_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     });
                 }
             });
+            // the two controls of the Add Stars tool of the reference suite
+            qt::group(ui, crate::l10n::t("Blend"), |ui| {
+                let labels = ["Blend Mode:", "Blend Ratio:"];
+                let gl = Form::form_width(ui, &labels);
+                qt::row(ui, |ui| {
+                    qt::label(ui, "Blend Mode:");
+                    ui.add_space(gl - Form::form_width(ui, &["Blend Mode:"]));
+                    let w = ui.available_width() - 8.0;
+                    f.combo(ui, "blend", None, w);
+                });
+                qt::row(ui, |ui| {
+                    qt::label(ui, "Blend Ratio:");
+                    ui.add_space(gl - Form::form_width(ui, &["Blend Ratio:"]));
+                    qt::right(ui, |ui| {
+                        f.spin(ui, "ratio", 76.0);
+                        f.slider(ui, "ratio");
+                    });
+                });
+            });
             let room = ui.available_height() - qt::ROW_H - qt::SPACING;
             if room > 0.0 {
                 ui.add_space(room);
@@ -6011,9 +6282,13 @@ const ABERRATION_NAMES: [&str; 9] = ["Top-Left", "Top", "Top-Right", "Left", "Ce
 /// holding an auto-stretched crop of the image (20 % of the shorter side, at least 10 px) from the
 /// corners, the edge middles and the centre. The engine command that tiles the regions into a
 /// mosaic stays below the grid, with its two numbers.
-fn aberration_inspector_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
+fn aberration_inspector_dialog(f: &mut Form, ui: &mut Ui, _ctx: &DialogCtx) {
     let id = f.id;
-    let extras = qt::ROW_H + 2.0 * qt::SPACING;
+    // `AberrationInspectorDialog`: the nine panels and nothing else; the grid and the size of the
+    // regions belong to the script process (`aberration_inspector` of the console).
+    f.mark("grid");
+    f.mark("crop");
+    let extras = 0.0;
     let avail = ui.available_size();
     egui::Frame::NONE.inner_margin(8).show(ui, |ui| {
         let w = avail.x - 16.0;
@@ -6039,20 +6314,43 @@ fn aberration_inspector_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         }
         ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.aberr.tiles", id)), tiles));
         f.notes.push(("aberration_panels", area));
+    });
+}
+
+/// SASPro `DistortionGridDialog` ("Astrometric Distortion & Histogram"): the grid warped by the
+/// SIP polynomials and the histogram of the star residuals side by side, then the "Grid warp:"
+/// slider with its `xN` value and "Unwarp This Image...", then Close.
+fn astrometric_distortion_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
+    f.mark("grid");
+    egui::Frame::NONE.inner_margin(9).show(ui, |ui| {
+        let w = ui.available_width();
+        let h = (ui.available_height() - 2.0 * (qt::ROW_H + qt::SPACING)).max(200.0);
+        let (area, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+        f.notes.push(("distortion_view", area));
         qt::row(ui, |ui| {
-            qt::label(ui, "Grid:");
-            f.spin(ui, "grid", 56.0);
-            qt::label(ui, "Region size:");
-            f.spin(ui, "crop", 76.0);
-            qt::right(ui, |ui| {
-                let r = ui.add_enabled(
-                    ctx.target.is_some(),
-                    egui::Button::new(egui::RichText::new(crate::l10n::t("Create Mosaic")).color(egui::Color32::WHITE))
-                        .min_size(egui::vec2(110.0, qt::ROW_H)),
-                );
-                f.inner_clicked = Some(Clicked { apply: r.clicked(), rects: vec![("apply", r.rect)], ..Default::default() });
-            });
+            qt::label(ui, "Grid warp:");
+            let (value_w, unwarp_w) = (44.0, 160.0);
+            let slider_w = (ui.available_width() - value_w - unwarp_w - 16.0 - 3.0 * qt::SPACING).max(160.0);
+            ui.allocate_ui(egui::vec2(slider_w, qt::ROW_H), |ui| f.slider(ui, "amplify"));
+            let amp = f.f("amplify").round() as i64;
+            ui.add_sized(egui::vec2(value_w, qt::ROW_H), egui::Label::new(egui::RichText::new(format!("\u{d7}{amp}")).color(egui::Color32::WHITE)));
+            ui.add_space(16.0);
+            let r = ui.add_enabled(
+                ctx.target.is_some(),
+                egui::Button::new(egui::RichText::new(crate::l10n::t("Unwarp This Image\u{2026}")).color(egui::Color32::WHITE))
+                    .min_size(egui::vec2(unwarp_w, qt::ROW_H)),
+            );
+            if r.clicked() {
+                f.action = Some("distortion_unwarp");
+            }
         });
+        let close = ui.add_sized(
+            egui::vec2(ui.available_width(), qt::ROW_H),
+            egui::Button::new(egui::RichText::new(crate::l10n::t("Close")).color(egui::Color32::WHITE)),
+        );
+        if close.clicked() {
+            f.action = Some("distortion_close");
+        }
     });
 }
 
@@ -6645,6 +6943,7 @@ pub fn keeps_size(command: &str) -> bool {
             | "wavescale_hdr"
             | "clahe"
             | "star_halo_removal"
+            | "freqsep"
             | "morphology"
             | "selective_color"
             | "pm"

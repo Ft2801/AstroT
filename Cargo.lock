@@ -290,6 +290,7 @@ dependencies = [
  "astrot-stack",
  "astrot-stats",
  "astrot-stretch",
+ "base64",
  "chrono",
  "lcms2",
  "libm",

@@ -104,6 +104,52 @@ fn sum_circann_multi(data: &[f32], w: i64, h: i64, x: f64, y: f64, rmax: f64, n:
     sum
 }
 
+/// `sep.sum_circle(data, x, y, r, subpix)` for one position, without noise or mask: the flux, the
+/// pixels on the rim sampled `subpix` x `subpix` times, and the flags.
+pub fn sum_circle(data: &[f32], w: usize, h: usize, x: f64, y: f64, r: f64, subpix: i64) -> (f64, i16) {
+    let (wi, hi) = (w as i64, h as i64);
+    let mut flag = 0i16;
+    let scale = 1.0 / subpix as f64;
+    let scale2 = scale * scale;
+    let offset = 0.5 * (scale - 1.0);
+    let r2 = r * r;
+    let r_in = (r - 0.7072).max(0.0);
+    // the box is the one of the circle itself, not of its rim
+    let (r_in2, r_out) = (r_in * r_in, r + 0.7072);
+    let r_out2 = r_out * r_out;
+    let (xmin, xmax, ymin, ymax) = boxextent(x, y, r, r, wi, hi, &mut flag);
+    let mut total = 0.0f64;
+    for iy in ymin..ymax {
+        let pos = (iy % hi) * wi;
+        for ix in xmin..xmax {
+            let mut dx = ix as f64 - x;
+            let mut dy = iy as f64 - y;
+            let rpix2 = dx * dx + dy * dy;
+            if rpix2 < r_out2 {
+                let mut overlap = 1.0f64;
+                if rpix2 > r_in2 {
+                    dx += offset;
+                    dy += offset;
+                    overlap = 0.0;
+                    for _ in 0..subpix {
+                        let mut dx1 = dx;
+                        let dy2 = dy * dy;
+                        for _ in 0..subpix {
+                            if dx1 * dx1 + dy2 < r2 {
+                                overlap += scale2;
+                            }
+                            dx1 += scale;
+                        }
+                        dy += scale;
+                    }
+                }
+                total += f64::from(data[(pos + ix) as usize]) * overlap;
+            }
+        }
+    }
+    (total, flag)
+}
+
 /// `inverse`: the radius at which the cumulative profile reaches `ytarg`.
 fn inverse(xmax: f64, y: &[f64], ytarg: f64) -> f64 {
     let n = y.len();

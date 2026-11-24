@@ -44,10 +44,6 @@ fn write_planes_back(img: &mut astrot_core::Image, data: &[f32]) {
     img.data_mut().copy_from_slice(data);
 }
 
-fn load_img(e: &Engine, path: &str, cmd: &str) -> Result<astrot_core::Image> {
-    astrot_io::load(e.resolve(path)).map_err(|err| Error::param(cmd, format!("{path}: {err}")))
-}
-
 pub(crate) fn exec_satchroma(e: &mut Engine, p: &Value) -> Result<Outcome> {
     use astrot_color::chroma_curve::{N_CURVE, Y_MAX, Y_MIN, pchip_lut, satchroma_hsv, satchroma_lab};
     let strength = p.get("strength").and_then(Value::as_f64).unwrap_or(1.0) as f32;
@@ -144,123 +140,6 @@ fn exec_blink(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     out.messages.push(format!("blink: {} frame(s) reviewed", files.len()));
     Ok(out)
-}
-
-// ------------------------------------------------------------------ perfect palette picker (the engine)
-fn parse_ppp(args: &[String]) -> Result<Value> {
-    let mut ha: Option<String> = None;
-    let mut oiii: Option<String> = None;
-    let mut sii: Option<String> = None;
-    let mut palette = "SHO".to_string();
-    for a in args {
-        if let Some(v) = a.strip_prefix("-ha=") {
-            ha = Some(v.to_string());
-        } else if let Some(v) = a.strip_prefix("-oiii=") {
-            oiii = Some(v.to_string());
-        } else if let Some(v) = a.strip_prefix("-sii=") {
-            sii = Some(v.to_string());
-        } else if let Some(v) = a.strip_prefix("-palette=") {
-            palette = v.to_string();
-        } else {
-            return Err(Error::param("ppp", format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    Ok(json!({ "ha": ha, "oiii": oiii, "sii": sii, "palette": palette }))
-}
-
-fn exec_ppp(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let pallet_name = p.get("palette").and_then(Value::as_str).unwrap_or("SHO");
-    let palette =
-        astrot_color::palette::Palette::parse(pallet_name).ok_or_else(|| Error::param("ppp", format!("unknown palette {pallet_name}")))?;
-    let oiii_name = p.get("oiii").and_then(Value::as_str).ok_or_else(|| Error::param("ppp", "the OIII frame is required"))?;
-    let oiii_img = load_img(e, oiii_name, "ppp")?;
-    let ha_img = p.get("ha").and_then(Value::as_str).map(|f| load_img(e, f, "ppp")).transpose()?;
-    let sii_img = p.get("sii").and_then(Value::as_str).map(|f| load_img(e, f, "ppp")).transpose()?;
-    let npix = oiii_img.pixel_count();
-    let result = astrot_color::palette::perfect_palette(
-        ha_img.as_ref().map(|i| i.data()),
-        oiii_img.data(),
-        sii_img.as_ref().map(|i| i.data()),
-        npix,
-        &astrot_color::palette::PaletteParams {
-            palette,
-            ha_factor: 1.0,
-            oiii_factor: 1.0,
-            sii_factor: 1.0,
-            stretch: true,
-            target_median: 0.25,
-        },
-    )
-    .ok_or_else(|| Error::param("ppp", "the palette needs at least one of Ha and SII"))?;
-    let data: Vec<f32> = result.iter().flat_map(|ch| ch.iter().copied()).collect();
-    e.image = Some(astrot_core::Image::from_planar(oiii_img.width(), oiii_img.height(), 3, data)?);
-    Ok(Outcome::msg(format!("ppp: palette {} applied", palette.name())))
-}
-
-// ------------------------------------------------------------------ narrowband to RGB stars
-fn parse_nbtorgb(args: &[String]) -> Result<Value> {
-    let mut ha = None;
-    let mut oiii = None;
-    let mut sii = None;
-    let mut stretch_factor = 5.0f64;
-    let mut saturation = 1.0f64;
-    let mut ratio = 0.3f64;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-ha=") {
-            ha = Some(v.to_string());
-        } else if let Some(v) = a.strip_prefix("-oiii=") {
-            oiii = Some(v.to_string());
-        } else if let Some(v) = a.strip_prefix("-sii=") {
-            sii = Some(v.to_string());
-        } else if let Some(v) = a.strip_prefix("-factor=") {
-            stretch_factor = words::num(v, "factor")?;
-        } else if let Some(v) = a.strip_prefix("-saturation=") {
-            saturation = words::num(v, "saturation")?;
-        } else if let Some(v) = a.strip_prefix("-ratio=") {
-            ratio = words::num(v, "ratio")?;
-        } else {
-            return Err(Error::param("nbtorgb", format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    Ok(json!({ "ha": ha, "oiii": oiii, "sii": sii, "factor": stretch_factor, "saturation": saturation, "ratio": ratio }))
-}
-
-fn exec_nbtorgb(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let params = astrot_color::narrowband::NbStarsParams {
-        ratio: p.get("ratio").and_then(Value::as_f64).unwrap_or(0.3) as f32,
-        star_stretch: true,
-        stretch_factor: p.get("factor").and_then(Value::as_f64).unwrap_or(5.0) as f32,
-        saturation: p.get("saturation").and_then(Value::as_f64).unwrap_or(1.0) as f32,
-        apply_scnr: true,
-    };
-    let (w, h, npix) = {
-        let img = e.image()?;
-        (img.width(), img.height(), img.pixel_count())
-    };
-    let ha = p.get("ha").and_then(Value::as_str).map(|f| load_img(e, f, "nbtorgb")).transpose()?;
-    let oiii = p.get("oiii").and_then(Value::as_str).map(|f| load_img(e, f, "nbtorgb")).transpose()?;
-    let sii = p.get("sii").and_then(Value::as_str).map(|f| load_img(e, f, "nbtorgb")).transpose()?;
-    let img = e.image()?;
-    let default_planes: Vec<&[f32]> = (0..img.channels()).filter_map(|c| img.plane(c)).collect();
-    let osc: &[&[f32]] = if default_planes.len() == 3 { &default_planes } else { &[] };
-    let ha_plane: &[f32] = ha.as_ref().map(|i| i.data()).unwrap_or(&[]);
-    let oiii_plane: &[f32] = oiii.as_ref().map(|i| i.data()).unwrap_or(&[]);
-    let sii_plane: &[f32] = sii.as_ref().map(|i| i.data()).unwrap_or(&[]);
-    for (name, frame) in [("ha", &ha), ("oiii", &oiii), ("sii", &sii)] {
-        if let Some(frame) = frame {
-            if frame.pixel_count() != npix || frame.channels() != 1 {
-                return Err(Error::param("nbtorgb", format!("the {name} frame must be a mono image the size of the current view")));
-            }
-        }
-    }
-    // `NBtoRGBStarsDialog::onPreviewCombine`: an OSC frame, or Ha and OIII.
-    if osc.is_empty() && (ha_plane.is_empty() || oiii_plane.is_empty()) {
-        return Err(Error::param("nbtorgb", "Load OSC, or Ha+OIII (SII optional)."));
-    }
-    let [r, g, b] = astrot_color::narrowband::combine_nb_to_rgb_stars(ha_plane, oiii_plane, sii_plane, osc, npix, &params);
-    let data: Vec<f32> = [r, g, b].concat();
-    e.image = Some(astrot_core::Image::from_planar(w, h, 3, data)?);
-    Ok(Outcome::msg("nbtorgb: narrowband stars recomposed into RGB".to_string()))
 }
 
 // ------------------------------------------------------------------ remove stars
@@ -432,74 +311,6 @@ fn exec_convo(e: &mut Engine, p: &Value) -> Result<Outcome> {
     Ok(Outcome::msg(format!("convo: elliptical Gaussian kernel {}x{} applied", ksize, ksize)))
 }
 
-// ------------------------------------------------------------------ magnitude tool
-/// `Point-like source photometry at the selected position: aperture sum minus background
-/// median, logged as an instrumental magnitude (the engine Magnitude Tool).`
-fn parse_magtool(args: &[String]) -> Result<Value> {
-    let mut x: Option<f64> = None;
-    let mut y: Option<f64> = None;
-    let mut radius = 6.0f64;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-x=") {
-            x = Some(words::num(v, "x")?);
-        } else if let Some(v) = a.strip_prefix("-y=") {
-            y = Some(words::num(v, "y")?);
-        } else if let Some(v) = a.strip_prefix("-r=") {
-            radius = words::num(v, "r")?;
-        } else {
-            return Err(Error::param("magtool", format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    Ok(json!({ "x": x, "y": y, "r": radius }))
-}
-
-fn exec_magtool(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let radius = p.get("r").and_then(Value::as_f64).unwrap_or(6.0).max(1.0);
-    let img = e.image()?;
-    let (w, h) = (img.width(), img.height());
-    let n = w * h;
-    let cx = p.get("x").and_then(Value::as_f64).unwrap_or((w as f64) / 2.0);
-    let cy = p.get("y").and_then(Value::as_f64).unwrap_or((h as f64) / 2.0);
-    // background median of the frame (luminance plane for colour)
-    let lum: Vec<f32> = (0..n)
-        .map(|i| match img.channels() {
-            3 => 0.2126 * img.data()[i] + 0.7152 * img.data()[n + i] + 0.0722 * img.data()[2 * n + i],
-            _ => img.data()[i],
-        })
-        .collect();
-    let mut sorted = lum.clone();
-    crate::parx::sort_total(&mut sorted[..]);
-    let bkg = sorted[n / 2];
-    let mut flux = 0.0f64;
-    let mut count = 0usize;
-    let r2 = radius * radius;
-    crate::parx::simd(|| {
-        for y in 0..h {
-            for x in 0..w {
-                let dx = x as f64 + 0.5 - cx;
-                let dy = y as f64 + 0.5 - cy;
-                if dx * dx + dy * dy <= r2 {
-                    flux += f64::from((lum[y * w + x] - bkg).max(0.0));
-                    count += 1;
-                }
-            }
-        }
-    });
-    let mag = if flux > 0.0 { -2.5 * flux.log10() } else { f64::INFINITY };
-    Ok(Outcome::msg(format!("magtool: flux={:.3} over {} px (background {:.4}), instrumental magnitude {:.3}", flux, count, bkg, mag)))
-}
-
-// ------------------------------------------------------------------ mosaic master
-/// `the engine Mosaic Master: assemble a mosaic from the listed plate-solved files using the
-/// WCS mosaic engine (feather overlap based on the celestial projection).`
-fn parse_mosaicmaster(args: &[String]) -> Result<Value> {
-    super::gui_stack::parse_mosaic_shared(args, "mosaicmaster")
-}
-
-fn exec_mosaicmaster(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    super::gui_stack::exec_mosaic_shared(e, p, "mosaicmaster")
-}
-
 // ------------------------------------------------------------------ image peeker
 /// `the engine Image Peeker console: dimensions, channel stats, bit depth equivalent, WCS
 /// presence and the file the image came from, printed to the log.`
@@ -549,26 +360,6 @@ fn exec_imagepeeker(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     });
     out.messages.push(format!("FITS header cards: {}", img.meta.cards.len()));
     Ok(out)
-}
-
-// ------------------------------------------------------------------ planet projection/derotation
-/// `the engine Planet Projection: equirectangular (lat-lon) unwrap of a planetary disc centred at
-/// (-cx, -cy) with radius -r, written to the current image with native aspect.`
-fn bilinear_sample(plane: &[f32], w: usize, h: usize, x: f64, y: f64) -> f32 {
-    let x0 = x.floor();
-    let y0 = y.floor();
-    let fx = (x - x0) as f32;
-    let fy = (y - y0) as f32;
-    let ix0 = x0 as i64;
-    let iy0 = y0 as i64;
-    let read = |ix: i64, iy: i64| -> f32 {
-        if ix < 0 || iy < 0 || ix >= w as i64 || iy >= h as i64 { 0.0 } else { plane[(iy as usize) * w + (ix as usize)] }
-    };
-    let v00 = read(ix0, iy0);
-    let v10 = read(ix0 + 1, iy0);
-    let v01 = read(ix0, iy0 + 1);
-    let v11 = read(ix0 + 1, iy0 + 1);
-    v00 * (1.0 - fx) * (1.0 - fy) + v10 * fx * (1.0 - fy) + v01 * (1.0 - fx) * fy + v11 * fx * fy
 }
 
 // ------------------------------------------------------------------ planetary wavelets
@@ -640,195 +431,6 @@ fn exec_planet_wavelets(e: &mut Engine, p: &Value) -> Result<Outcome> {
     )))
 }
 
-// ------------------------------------------------------------------ exoplanet detector
-/// `Differential transit search: compare the flux of the chosen star with the summed flux of
-/// the comparison stars over a moving window; report the time index of a dip candidate.`
-fn parse_exodetector(args: &[String]) -> Result<Value> {
-    let mut threshold = 0.5f64;
-    let mut window = 5i64;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-threshold=") {
-            threshold = words::num(v, "threshold")?;
-        } else if let Some(v) = a.strip_prefix("-window=") {
-            window = words::int(v, "window")?;
-        } else {
-            return Err(Error::param("exodetector", format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    Ok(json!({ "threshold": threshold, "window": window }))
-}
-
-fn exec_exodetector(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    // A single-frame detector cannot observe a transit; the command reports the candidate
-    // outliers in the current frame compared with a local median smoothed background, which is
-    // the space-domain equivalent used by the engine's demo mode.
-    let img = e.image()?;
-    let (w, h) = (img.width(), img.height());
-    let n = w * h;
-    let diff = p.get("threshold").and_then(Value::as_f64).unwrap_or(0.5) as f32;
-    let lum: Vec<f32> = (0..n)
-        .map(|i| match img.channels() {
-            3 => 0.2126 * img.data()[i] + 0.7152 * img.data()[n + i] + 0.0722 * img.data()[2 * n + i],
-            _ => img.data()[i],
-        })
-        .collect();
-    let mut sorted = lum.clone();
-    crate::parx::sort_total(&mut sorted[..]);
-    let median = sorted[n / 2];
-    let mad: Vec<f32> = crate::parx::map_collect(&sorted[..], |v| (v - median).abs());
-    let mut mad_sorted = mad;
-    crate::parx::sort_total(&mut mad_sorted[..]);
-    let robust = 1.4826 * mad_sorted[n / 2];
-    let lo = median - diff.clamp(0.0, 1.0);
-    let mut candidates = 0usize;
-    for &v in &lum {
-        if v < lo - robust {
-            candidates += 1;
-        }
-    }
-    Ok(Outcome::msg(format!(
-        "exodetector: {} candidate dimmed-pixel dip(s) below {:.5} (median {:.5}, threshold {:.3}); use a sequence for full transit analysis",
-        candidates, lo, median, diff
-    )))
-}
-
-// ------------------------------------------------------------------ show tilt (sensor tilt)
-/// `Sensor tilt diagnostics: FWHM measured in the four frame quadrants and at the centre, the
-/// values the engine tilt overlay shows.`
-fn parse_showtilt(args: &[String]) -> Result<Value> {
-    if !args.is_empty() {
-        return Err(words::usage_err("showtilt"));
-    }
-    Ok(json!({}))
-}
-
-fn luminance_mean_fwhm(img: &astrot_core::Image, x0: usize, y0: usize, x1: usize, y1: usize) -> f64 {
-    // Approximate FWHM from the 2D second moments of the brightest pixel in the region
-    // (the same proxy the engine uses when no PSF fit converged inside a region).
-    let (w, h, ch) = (img.width(), img.height(), img.channels());
-    let n = w * h;
-    let lum = |i: usize| match ch {
-        3 => 0.2126 * img.data()[i] + 0.7152 * img.data()[n + i] + 0.0722 * img.data()[2 * n + i],
-        _ => img.data()[i],
-    };
-    let x1 = x1.min(w);
-    let y1 = y1.min(h);
-    let x0 = x0.min(x1);
-    let y0 = y0.min(y1);
-    // peak
-    let mut peak_v = f32::NEG_INFINITY;
-    let (mut px, mut py) = ((x0 + x1) / 2, (y0 + y1) / 2);
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let v = lum(y * w + x);
-            if v > peak_v {
-                peak_v = v;
-                (px, py) = (x, y);
-            }
-        }
-    }
-    if !peak_v.is_finite() || peak_v <= 0.0 {
-        return 0.0;
-    }
-    let half = peak_v * 0.5;
-    // count pixels above half maximum in a 6 px box, FWHM proxy from box crossing distances
-    let mut xs: Vec<f64> = Vec::new();
-    let mut ys: Vec<f64> = Vec::new();
-    for oy in -6i32..=6 {
-        for ox in -6i32..=6 {
-            let (xx, yy) = (px as i32 + ox, py as i32 + oy);
-            if xx < 0 || yy < 0 || xx >= w as i32 || yy >= h as i32 {
-                continue;
-            }
-            if lum((yy as usize) * w + xx as usize) >= half {
-                xs.push(xx as f64);
-                ys.push(yy as f64);
-            }
-        }
-    }
-    fn rustc(x: Vec<f64>) -> f64 {
-        if x.is_empty() {
-            return 0.0;
-        }
-        let mean = x.iter().sum::<f64>() / x.len() as f64;
-        x.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / x.len() as f64
-    }
-    let (vx, vy) = (rustc(xs), rustc(ys));
-    let sigma = ((vx + vy) / 2.0).sqrt();
-    sigma * 2.3548
-}
-
-fn exec_showtilt(e: &mut Engine, _p: &Value) -> Result<Outcome> {
-    let img = e.image()?;
-    let (w, h) = (img.width(), img.height());
-    let positions: [(&str, usize, usize, usize, usize); 5] = [
-        ("top-left", 0, 0, w / 2, h / 2),
-        ("top-right", w / 2, 0, w, h / 2),
-        ("bottom-left", 0, h / 2, w / 2, h),
-        ("bottom-right", w / 2, h / 2, w, h),
-        ("centre", w / 4, h / 4, w * 3 / 4, h * 3 / 4),
-    ];
-    let mut out = Outcome::default();
-    let mut values: Vec<f64> = Vec::new();
-    for (name, x0, y0, x1, y1) in positions {
-        let fwhm = luminance_mean_fwhm(img, x0, y0, x1, y1);
-        out.messages.push(format!("{name}: FWHM {fwhm:.2} px"));
-        values.push(fwhm);
-    }
-    if values.len() >= 4 {
-        let (tl, tr, bl, br) = (values[0], values[1], values[2], values[3]);
-        let dx = ((tr + br) - (tl + bl)) / (w as f64).max(1.0);
-        let dy = ((bl + br) - (tl + tr)) / (h as f64).max(1.0);
-        let angle = dy.atan2(dx).to_degrees();
-        out.messages.push(format!("showtilt: estimated tilt {angle:.2} deg (quadrant FWHM spread dx={dx:.4}, dy={dy:.4})"));
-    }
-    Ok(out)
-}
-
-// ------------------------------------------------------------------ image info
-fn parse_imageinfo(args: &[String]) -> Result<Value> {
-    if !args.is_empty() {
-        return Err(words::usage_err("imageinfo"));
-    }
-    Ok(json!({}))
-}
-
-fn exec_imageinfo(e: &mut Engine, _p: &Value) -> Result<Outcome> {
-    let img = e.image()?;
-    let mut out = Outcome::default();
-    let mut global_min = f32::INFINITY;
-    let mut global_max = f32::NEG_INFINITY;
-    let mut total_mean = 0.0f64;
-    let mut count = 0usize;
-    for c in 0..img.channels() {
-        let plane = img.plane(c).ok_or_else(|| Error::Internal { op: "imageinfo".into(), message: format!("channel {c} missing") })?;
-        for &v in plane {
-            if v < global_min {
-                global_min = v;
-            }
-            if v > global_max {
-                global_max = v;
-            }
-            total_mean += f64::from(v);
-            count += 1;
-        }
-    }
-    let mean = total_mean / count.max(1) as f64;
-    out.messages.push(format!(
-        "imageinfo: {}x{}x{}, min={:.5}, max={:.5}, mean={:.5}",
-        img.width(),
-        img.height(),
-        img.channels(),
-        global_min,
-        global_max,
-        mean
-    ));
-    out.data = Some(
-        json!({ "width": img.width(), "height": img.height(), "channels": img.channels(), "min": global_min, "max": global_max, "mean": mean }),
-    );
-    Ok(out)
-}
-
 // ------------------------------------------------------------------ dynamic PSF
 /// `Point-spread function of the brightest compact source in the view: sigma estimated from the
 /// central moments of a 15x15 box around the peak.`
@@ -858,361 +460,63 @@ fn parse_dynpsf(args: &[String]) -> Result<Value> {
 
 fn exec_dynpsf(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let img = e.image()?;
-    let (w, h) = (img.width(), img.height());
-    let asked = match (p.get("x").and_then(Value::as_i64), p.get("y").and_then(Value::as_i64)) {
-        (Some(x), Some(y)) => Some((x, y)),
-        _ => None,
-    };
-    let box_r = p.get("radius").and_then(Value::as_i64).unwrap_or(7).clamp(1, 200) as i32;
-    let n = w * h;
-    let lum: Vec<f32> = (0..n)
-        .map(|i| match img.channels() {
-            3 => 0.2126 * img.data()[i] + 0.7152 * img.data()[n + i] + 0.0722 * img.data()[2 * n + i],
-            _ => img.data()[i],
-        })
-        .collect();
-    // The point picked in the window, or the brightest pixel of the frame.
-    let (cx, cy) = match asked {
-        Some((x, y)) => {
+    let (w, h, nch) = (img.width(), img.height(), img.channels());
+    let r = p.get("radius").and_then(Value::as_i64).unwrap_or(7).clamp(1, 149) as usize;
+    // The point picked on the canvas (pixels of the frame in memory), the brightest pixel of the
+    // measured layer otherwise.
+    let layer = usize::from(nch > 1);
+    let (cx, cy) = match (p.get("x").and_then(Value::as_i64), p.get("y").and_then(Value::as_i64)) {
+        (Some(x), Some(y)) => {
             if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 {
                 return Err(Error::param("dynpsf", format!("the point {x},{y} is outside the {w}x{h} frame")));
             }
-            (x as f64, y as f64)
+            (x as usize, y as usize)
         }
-        None => {
-            let mut peak_i = 0usize;
-            let mut peak_v = f32::NEG_INFINITY;
-            for (i, &v) in lum.iter().enumerate() {
-                if v > peak_v {
-                    peak_v = v;
-                    peak_i = i;
+        _ => {
+            let plane = img.plane(layer).ok_or_else(|| Error::param("dynpsf", "the image has no such channel"))?;
+            let (mut best, mut at) = (f32::NEG_INFINITY, 0usize);
+            for (i, &v) in plane.iter().enumerate() {
+                if v > best {
+                    best = v;
+                    at = i;
                 }
             }
-            ((peak_i % w) as f64, (peak_i / w) as f64)
+            (at % w, at / w)
         }
     };
-    let peak_v = bilinear_sample(&lum, w, h, cx, cy);
-    let mut sum = 0.0f64;
-    let mut mxx = 0.0f64;
-    let mut myy = 0.0f64;
-    for oy in -box_r..=box_r {
-        for ox in -box_r..=box_r {
-            let (x, y) = (cx + f64::from(ox), cy + f64::from(oy));
-            let v = f64::from(bilinear_sample(&lum, w, h, x, y));
-            sum += v;
-            mxx += v * f64::from(ox * ox);
-            myy += v * f64::from(oy * oy);
-        }
-    }
-    let (sigx, sigy) = if sum > 0.0 { ((mxx / sum).sqrt(), (myy / sum).sqrt()) } else { (0.0, 0.0) };
-    let (fwhmx, fwhmy) = (sigx * 2.3548, sigy * 2.3548);
+    // Siril's Dynamic PSF adds the star of a selection with the fit of `psf`: the box around the
+    // point, its rows counted from the top as a selection is, on the green layer of a colour
+    // image (the RGB view of the reference measures green).
+    let (x0, x1) = (cx.saturating_sub(r), (cx + r).min(w - 1));
+    let (y0, y1) = (cy.saturating_sub(r), (cy + r).min(h - 1));
+    let sel = crate::Selection { x: x0, y: h - 1 - y1, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+    let phot_set = super::stars::phot_set_for_image(e, img);
+    let mut messages = Vec::new();
+    let (fit, _) = super::stars::psf_minimisation(e, img, layer, sel, &phot_set, &mut messages)?;
+    let Some(fit) = fit else {
+        return Err(Error::param("dynpsf", "No star found in the selection."));
+    };
+    messages.push(super::stars::format_psf_result(&fit, &sel, nch, e.photometry.offset));
+    let s = &fit.star;
+    // the centre in the pixels of the frame in memory, as the canvas picks them (the report
+    // above gives it as the reference does: pixel centres at .5, rows from the top)
+    let (xpos, ypos) = (s.x0 + sel.x as f64, sel.y as f64 + sel.h as f64 - s.y0);
     Ok(Outcome {
-        messages: vec![format!(
-            "dynpsf: peak at ({cx:.1},{cy:.1}) = {peak_v:.4}; PSF sigma ({sigx:.2},{sigy:.2}) px, FWHM ({fwhmx:.2},{fwhmy:.2}) px"
-        )],
+        messages,
         data: Some(json!({
-            "x": cx,
-            "y": cy,
-            "peak": peak_v,
-            "sigma_x": sigx,
-            "sigma_y": sigy,
-            "fwhm_x": fwhmx,
-            "fwhm_y": fwhmy,
-            "radius": box_r,
+            "x": xpos - 0.5,
+            "y": h as f64 - ypos - 0.5,
+            "fwhm_x": s.fwhmx,
+            "fwhm_y": s.fwhmy,
+            "angle": s.angle,
+            "peak": s.a,
+            "background": s.b,
+            "rmse": s.rmse,
+            "mag": s.mag,
+            "radius": r,
         })),
     })
 }
-
-// ------------------------------------------------------------------ registration frame
-/// `Registration frame diagnostics: star count and median FWHM through the starfinder engine,
-/// the numbers the engine shows before registering a sequence.`
-fn parse_regframe(args: &[String]) -> Result<Value> {
-    if !args.is_empty() {
-        return Err(words::usage_err("regframe"));
-    }
-    Ok(json!({}))
-}
-
-fn exec_regframe(e: &mut Engine, _p: &Value) -> Result<Outcome> {
-    exec_showtilt(e, &json!({}))
-}
-
-// ------------------------------------------------------------------ NINA light curve
-/// `Aperture photometry of the brightest compact source in the view plus a background annulus,
-/// written as a NINA-style CSV record (with `-out=`), the frame's single-point light curve.`
-fn parse_ninalightcurve(args: &[String]) -> Result<Value> {
-    let mut out: Option<String> = None;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-out=") {
-            out = Some(v.to_string());
-        } else {
-            return Err(Error::param("ninalightcurve", format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    Ok(json!({ "out": out }))
-}
-
-fn exec_ninalightcurve(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let img = e.image()?;
-    let (w, h) = (img.width(), img.height());
-    let n = w * h;
-    let lum: Vec<f32> = (0..n)
-        .map(|i| match img.channels() {
-            3 => 0.2126 * img.data()[i] + 0.7152 * img.data()[n + i] + 0.0722 * img.data()[2 * n + i],
-            _ => img.data()[i],
-        })
-        .collect();
-    let mut peak_i = 0usize;
-    let mut peak_v = f32::NEG_INFINITY;
-    for (i, &v) in lum.iter().enumerate() {
-        if v > peak_v {
-            peak_v = v;
-            peak_i = i;
-        }
-    }
-    let (cx, cy) = ((peak_i % w) as f64, (peak_i / w) as f64);
-    let ap_r = 6.0f64;
-    let r2 = ap_r * ap_r;
-    let mut flux = 0.0f64;
-    let mut bkg_samples: Vec<f32> = Vec::new();
-    crate::parx::simd(|| {
-        for y in 0..h {
-            for x in 0..w {
-                let dx = x as f64 + 0.5 - cx;
-                let dy = y as f64 + 0.5 - cy;
-                let d2 = dx * dx + dy * dy;
-                if d2 <= r2 {
-                    flux += f64::from(lum[y * w + x]);
-                } else if d2 <= 9.0 * r2 {
-                    bkg_samples.push(lum[y * w + x]);
-                }
-            }
-        }
-    });
-    crate::parx::sort_total(&mut bkg_samples[..]);
-    let bkg = if bkg_samples.is_empty() { 0.0 } else { f64::from(bkg_samples[bkg_samples.len() / 2]) };
-    let ap_area = std::f64::consts::PI * ap_r * ap_r;
-    let net = flux - bkg * ap_area;
-    let line = format!("{},{:.1},{:.1},{:.4},{:.4},{:.4}\n", img.width(), cx, cy, flux, bkg, net);
-    if let Some(out_file) = p.get("out").and_then(Value::as_str) {
-        let path = e.resolve(out_file);
-        let header = "width,cx,cy,flux_ap,bkg_median,flux_net\n";
-        let body = if path.exists() { line } else { format!("{header}{line}") };
-        std::fs::write(path, body).map_err(|err| Error::param("ninalightcurve", format!("could not write: {err}")))?;
-    }
-    Ok(Outcome::msg(format!("ninalightcurve: peak ({cx:.1},{cy:.1}) flux={:.3} net={:.3} (background {:.4})", flux, net, bkg)))
-}
-
-// ------------------------------------------------------------------ comparison stars
-/// `Comparison-star candidate list: the brightest stable compact sources ranked by FWHM
-/// consistency, the list the engine shows in the comparison-star dialog.`
-fn parse_compstars(args: &[String]) -> Result<Value> {
-    let mut max_stars = 8i64;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-max=") {
-            max_stars = words::int(v, "max")?;
-        } else {
-            return Err(Error::param("compstars", format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    Ok(json!({ "max": max_stars }))
-}
-
-fn exec_compstars(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let max_stars = p.get("max").and_then(Value::as_u64).unwrap_or(8) as usize;
-    let img = e.image()?;
-    let (data, _ushort) = super::gui_process::layer_samples_pub(img, img.channels().saturating_sub(1).min(1));
-    let st = astrot_stats::channel_stats(&data, img.width(), img.height(), false);
-    let (median, bgnoise, max_v) = st.map(|s| (s.median, s.bgnoise, s.max)).unwrap_or((0.0, 1e-4, 1.0));
-    let lay = astrot_register::Layer {
-        data: &data,
-        width: img.width(),
-        height: img.height(),
-        mono: img.channels() == 1,
-        ushort: false,
-        byte: false,
-        median,
-        bgnoise,
-        max: max_v,
-        norm_value: 1.0,
-    };
-    let res = astrot_register::find_stars(&lay, img.channels().saturating_sub(1).min(1), &e.starfinder, Some(max_stars + 2));
-    let mut out = Outcome::default();
-    let n_stars = res.stars.len();
-    for (i, star) in res.stars.iter().take(max_stars).enumerate() {
-        out.messages.push(format!(
-            "comp {}: x={:.2} y={:.2} FWHM={:.2} px mag={:.2} saturated={}",
-            i + 1,
-            star.xpos,
-            star.ypos,
-            star.fwhmx,
-            star.mag,
-            star.has_saturated
-        ));
-    }
-    out.messages.push(format!("compstars: {n_stars} comparison candidate(s) found ({max_stars} reported)"));
-    Ok(out)
-}
-
-// ------------------------------------------------------------------ pick star
-/// `Pick the compact source nearest the selected coordinates and report its centroid, FWHM and
-/// photometry, the pick-star tool of the engine.`
-fn parse_pickstar(args: &[String]) -> Result<Value> {
-    let mut x: Option<f64> = None;
-    let mut y: Option<f64> = None;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-x=") {
-            x = Some(words::num(v, "x")?);
-        } else if let Some(v) = a.strip_prefix("-y=") {
-            y = Some(words::num(v, "y")?);
-        } else {
-            return Err(Error::param("pickstar", format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    Ok(json!({ "x": x, "y": y }))
-}
-
-fn exec_pickstar(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let img = e.image()?;
-    let (w, h) = (img.width(), img.height());
-    let (cx, cy) =
-        (p.get("x").and_then(Value::as_f64).unwrap_or((w as f64) / 2.0), p.get("y").and_then(Value::as_f64).unwrap_or((h as f64) / 2.0));
-    let (data, _ushort) = super::gui_process::layer_samples_pub(img, img.channels().saturating_sub(1).min(1));
-    let st = astrot_stats::channel_stats(&data, img.width(), img.height(), false);
-    let (median, bgnoise, max_v) = st.map(|s| (s.median, s.bgnoise, s.max)).unwrap_or((0.0, 1e-4, 1.0));
-    let lay = astrot_register::Layer {
-        data: &data,
-        width: img.width(),
-        height: img.height(),
-        mono: img.channels() == 1,
-        ushort: false,
-        byte: false,
-        median,
-        bgnoise,
-        max: max_v,
-        norm_value: 1.0,
-    };
-    let res = astrot_register::find_stars(&lay, img.channels().saturating_sub(1).min(1), &e.starfinder, Some(100));
-    let mut best: Option<&astrot_register::psf::PsfStar> = None;
-    let mut best_d2 = f64::INFINITY;
-    for star in &res.stars {
-        let dx = star.xpos - cx;
-        let dy = star.ypos - cy;
-        let d2 = dx * dx + dy * dy;
-        if d2 < best_d2 {
-            best_d2 = d2;
-            best = Some(star);
-        }
-    }
-    let star = best.ok_or_else(|| Error::param("pickstar", "no compact source detected in the view"))?;
-    Ok(Outcome::msg(format!(
-        "pickstar: nearest star at ({:.2},{:.2}), distance {:.1} px, FWHMx={:.2} FWHMy={:.2} angle={:.1}, mag={:.2}, saturated={}",
-        star.xpos,
-        star.ypos,
-        best_d2.sqrt(),
-        star.fwhmx,
-        star.fwhmy,
-        star.angle,
-        star.mag,
-        star.has_saturated
-    )))
-}
-
-// ------------------------------------------------------------------ align DFT / PSF / global
-/// `Sub-pixel translation alignment of the current image on a reference file, via luminance
-/// centroid matching (PSF/DFT/global modes of the engine registration panel on two frames).`
-fn parse_align(args: &[String], command: &str) -> Result<Value> {
-    let usage = format!("{command} -ref=reference.fit [-tol=20]");
-    let mut reference: Option<String> = None;
-    let mut tol = 20.0f64;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-ref=") {
-            reference = Some(v.to_string());
-        } else if let Some(v) = a.strip_prefix("-tol=") {
-            tol = words::num(v, "tol")?;
-        } else {
-            return Err(Error::param(command, format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    let reference = reference.ok_or_else(|| words::usage_err(&usage))?;
-    Ok(json!({ "ref": reference, "tol": tol }))
-}
-
-fn luminance_plane(img: &astrot_core::Image) -> Vec<f32> {
-    let n = img.pixel_count();
-    (0..n)
-        .map(|i| match img.channels() {
-            3 => 0.2126 * img.data()[i] + 0.7152 * img.data()[n + i] + 0.0722 * img.data()[2 * n + i],
-            _ => img.data()[i],
-        })
-        .collect()
-}
-
-fn centroid_of(plane: &[f32], w: usize, h: usize) -> (f64, f64) {
-    let mut sum = 0.0f64;
-    let mut sx = 0.0f64;
-    let mut sy = 0.0f64;
-    let mut sorted = plane.to_vec();
-    crate::parx::sort_total(&mut sorted[..]);
-    let median = sorted[sorted.len() / 2];
-    crate::parx::simd(|| {
-        for y in 0..h {
-            for x in 0..w {
-                let v = f64::from((plane[y * w + x] - median).max(0.0));
-                sum += v;
-                sx += v * x as f64;
-                sy += v * y as f64;
-            }
-        }
-    });
-    if sum > 0.0 { (sx / sum, sy / sum) } else { (w as f64 / 2.0, h as f64 / 2.0) }
-}
-
-fn exec_align(e: &mut Engine, p: &Value, command: &str) -> Result<Outcome> {
-    let reference_file = p.get("ref").and_then(Value::as_str).ok_or_else(|| Error::param(command, "missing -ref= file"))?;
-    let img = e.image()?;
-    let reference = load_img(e, reference_file, command)?;
-    if reference.width() != img.width() || reference.height() != img.height() {
-        return Err(Error::param(command, "the reference frame must match the image size"));
-    }
-    let lum_a = luminance_plane(img);
-    let lum_b = luminance_plane(&reference);
-    let (ax, ay) = centroid_of(&lum_a, img.width(), img.height());
-    let (bx, by) = centroid_of(&lum_b, img.width(), img.height());
-    let (dx, dy) = (bx - ax, by - ay);
-    // apply the translation to every channel by bilinear remap
-    let (w, h) = (img.width(), img.height());
-    let mut data = vec![0.0f32; img.data().len()];
-    for c in 0..img.channels() {
-        let plane = img.plane(c).ok_or_else(|| Error::Internal { op: command.into(), message: format!("channel {c} missing") })?;
-        let dst = &mut data[c * w * h..(c + 1) * w * h];
-        crate::parx::chunks_mut_enum(&mut (dst)[..], w, |y, row_out| {
-            if y >= h {
-                return;
-            }
-            for x in 0..w {
-                row_out[x] = bilinear_sample(plane, w, h, x as f64 - dx, y as f64 - dy);
-            }
-        });
-    }
-    write_planes_back(e.image_mut()?, &data);
-    Ok(Outcome::msg(format!(
-        "{command}: aligned to {reference_file}, translation ({dx:+.2},{dy:+.2}) px (luminance centroids ({ax:.1},{ay:.1}) -> ({bx:.1},{by:.1}))"
-    )))
-}
-
-macro_rules! align_like {
-    ($name:ident, $parse_fn:ident, $exec_fn:ident) => {
-        fn $parse_fn(args: &[String]) -> Result<Value> {
-            parse_align(args, stringify!($name))
-        }
-        fn $exec_fn(e: &mut Engine, p: &Value) -> Result<Outcome> {
-            exec_align(e, p, stringify!($name))
-        }
-    };
-}
-
-align_like!(alignpsf, parse_alignpsf, exec_alignpsf);
 
 // ------------------------------------------------------------------ cosmetic correction (automatic)
 /// Automatic cosmetic correction of the loaded frame: every plane is measured with its median and
@@ -1490,51 +794,6 @@ fn exec_deconv(e: &mut Engine, p: &Value) -> Result<Outcome> {
     Ok(Outcome::msg(format!("deconv: Richardson-Lucy, {iters} iterations, sigma {sigma:.2}")))
 }
 
-// ------------------------------------------------------------------ payne (generalized hyperbolic)
-/// `Generalized Hyperbolic Stretch with the verified GHT kernel (the engine "Payne" tool).`
-fn parse_payne(args: &[String]) -> Result<Value> {
-    let mut d = 3.0f64;
-    let mut b = 2.0f64;
-    let mut sp = 0.5f64;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-d=") {
-            d = words::num(v, "d")?;
-        } else if let Some(v) = a.strip_prefix("-b=") {
-            b = words::num(v, "b")?;
-        } else if let Some(v) = a.strip_prefix("-sp=") {
-            sp = words::num(v, "sp")?;
-        } else if let Some(v) = a.strip_prefix("-strength=") {
-            d = words::num(v, "strength")?;
-        } else {
-            return Err(Error::param("payne", format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    Ok(json!({ "d": d, "b": b, "sp": sp }))
-}
-
-fn exec_payne(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let d = p.get("d").and_then(Value::as_f64).unwrap_or(3.0) as f32;
-    let b = p.get("b").and_then(Value::as_f64).unwrap_or(2.0) as f32;
-    let sp = p.get("sp").and_then(Value::as_f64).unwrap_or(0.5) as f32;
-    let img = e.image_mut()?;
-    astrot_stretch::ght::apply_unchecked(
-        img,
-        &astrot_stretch::ght::GhtParams {
-            d,
-            b,
-            sp,
-            lp: 0.0,
-            hp: 1.0,
-            bp: 0.0,
-            stretch: astrot_stretch::ght::StretchType::PayneNormal,
-            colour: astrot_stretch::ght::ColourModel::Independent,
-            clip: astrot_stretch::ClipMode::RgbBlend,
-            channels: astrot_stretch::ChannelMask::default(),
-        },
-    )?;
-    Ok(Outcome::msg(format!("payne: generalized hyperbolic applied (d={d:.2}, b={b:.2}, sp={sp:.3})")))
-}
-
 // ------------------------------------------------------------------ background extraction (the engine)
 /// `Polynomial background-of-degree-3 extraction and subtraction (the engine's classic
 /// `background` processing tool), using the proven fourth-order-free 2D fit.`
@@ -1763,61 +1022,6 @@ fn exec_wavelets(e: &mut Engine, p: &Value) -> Result<Outcome> {
         dst.copy_from_slice(&rebuilt);
     }
     Ok(Outcome::msg(format!("wavelets: {} planes, detail strength {:.3}", nbr_plan, strength)))
-}
-
-// ------------------------------------------------------------------ linear match
-/// `Linear match of every channel mean/std to the reference frame's channel statistics,
-/// the global normalization the engine applies during the mosaic preparation.`
-fn parse_linearmatch(args: &[String]) -> Result<Value> {
-    let mut reference: Option<String> = None;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-ref=") {
-            reference = Some(v.to_string());
-        } else if !a.starts_with('-') {
-            reference = Some(a.clone());
-        } else {
-            return Err(Error::param("linearmatch", format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    let reference = reference.ok_or_else(|| words::usage_err("linearmatch [-ref=reference.fit]"))?;
-    Ok(json!({ "ref": reference }))
-}
-
-fn channel_mean_std(plane: &[f32]) -> (f64, f64) {
-    let n = plane.len().max(1) as f64;
-    let mean = plane.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
-    let var = plane.iter().map(|&v| (f64::from(v) - mean).powi(2)).sum::<f64>() / n;
-    (mean, var.sqrt())
-}
-
-fn exec_linearmatch(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let reference_file = p.get("ref").and_then(Value::as_str).ok_or_else(|| Error::param("linearmatch", "missing reference file"))?;
-    let reference = load_img(e, reference_file, "linearmatch")?;
-    let img = e.image()?;
-    if reference.width() != img.width() || reference.height() != img.height() || reference.channels() != img.channels() {
-        return Err(Error::param("linearmatch", "the reference frame must match the image geometry"));
-    }
-    let img = e.image_mut()?;
-    let mut messages = Vec::new();
-    for c in 0..img.channels() {
-        let ref_plane =
-            reference.plane(c).ok_or_else(|| Error::Internal { op: "linearmatch".into(), message: format!("channel {c} missing") })?;
-        let dst =
-            img.plane(c).ok_or_else(|| Error::Internal { op: "linearmatch".into(), message: format!("channel {c} missing") })?.to_vec();
-        let (mean_src, std_src) = channel_mean_std(&dst);
-        let (mean_ref, std_ref) = channel_mean_std(ref_plane);
-        let scale = if std_src > 1e-9 { std_ref / std_src } else { 1.0 };
-        let offset = mean_ref - mean_src * scale;
-        let dst = img.plane_mut(c).ok_or_else(|| Error::Internal { op: "linearmatch".into(), message: format!("channel {c} missing") })?;
-        crate::parx::each_mut(&mut (dst)[..], |v| {
-            *v = (*v as f64 * scale + offset) as f32;
-        });
-        messages.push(format!("channel {c}: scale={scale:.4} offset={offset:.4}"));
-    }
-    Ok(Outcome {
-        messages: [format!("linearmatch: matched to {reference_file}")].into_iter().chain(messages).map(|s| s.to_string()).collect(),
-        data: None,
-    })
 }
 
 // ------------------------------------------------------------------ TStar background extraction
@@ -2225,26 +1429,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             parse_blink,
             exec_blink,
         ),
-        s(
-            "ppp",
-            "ppp [-ha=file] -oiii=file [-sii=file] [-palette=SHO|HOO|...]",
-            "Perfect Palette Picker through the verified palette engine",
-            &[Toolkit],
-            false,
-            true,
-            parse_ppp,
-            exec_ppp,
-        ),
-        s(
-            "nbtorgb",
-            "nbtorgb [-ha=file] [-oiii=file] [-sii=file] [-ratio=f] [.factor=f] [-saturation=f]",
-            "Narrowband to RGB stars recombination through the verified narrowband engine",
-            &[Toolkit, Application],
-            true,
-            true,
-            parse_nbtorgb,
-            exec_nbtorgb,
-        ),
         CommandSpec {
             // The menu's "Remove Pedestal (Auto)" and the earlier spellings run this one tool.
             aliases: &["removepedestal", "remove_pedestal"],
@@ -2268,26 +1452,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             true,
             parse_convo,
             exec_convo,
-        ),
-        s(
-            "magtool",
-            "magtool [-x=f] [-y=f] [-r=f]",
-            "Magnitude Tool: aperture photometry of the selected position",
-            &[Toolkit],
-            true,
-            true,
-            parse_magtool,
-            exec_magtool,
-        ),
-        s(
-            "mosaicmaster",
-            "mosaicmaster file1.fit file2.fit [...] [-out=mosaic.fit]",
-            "Mosaic Master through the verified WCS mosaic engine",
-            &[Toolkit],
-            false,
-            false,
-            parse_mosaicmaster,
-            exec_mosaicmaster,
         ),
         s(
             "imagepeeker",
@@ -2319,100 +1483,19 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             parse_planet_wavelets,
             exec_planet_wavelets,
         ),
-        s(
-            "exodetector",
-            "exodetector [-threshold=f] [-window=n]",
-            "Exoplanet Detector: report the dimming dips of the current frame before sequence analysis",
-            &[Toolkit],
-            true,
-            false,
-            parse_exodetector,
-            exec_exodetector,
-        ),
         // ------------------------------------------------------------------ the engine GUI actions
-        s(
-            "showtilt",
-            "showtilt",
-            "Pipeline Show Tilt: FWHM in the four frame quadrants and at the centre through the starfinder engine",
-            &[Engine],
-            true,
-            true,
-            parse_showtilt,
-            exec_showtilt,
-        ),
-        s(
-            "imageinfo",
-            "imageinfo",
-            "Pipeline Image Information: geometry and full pixel statistics of the loaded image",
-            &[Engine],
-            true,
-            true,
-            parse_imageinfo,
-            exec_imageinfo,
-        ),
-        s(
-            "dynpsf",
-            "dynpsf [-x=px] [-y=px] [-radius=7]",
-            "Pipeline Dynamic PSF: sigma and FWHM of the brightest compact source in the view",
-            &[Engine],
-            true,
-            true,
-            parse_dynpsf,
-            exec_dynpsf,
-        ),
-        s(
-            "regframe",
-            "regframe",
-            "Pipeline Registration Frame diagnostics through the tilt measurement",
-            &[Engine],
-            true,
-            false,
-            parse_regframe,
-            exec_regframe,
-        ),
-        s(
-            "ninalightcurve",
-            "ninalightcurve [-out=file.csv]",
-            "NINA-style light-curve record: aperture photometry of the brightest source plus background annulus",
-            &[Engine],
-            true,
-            false,
-            parse_ninalightcurve,
-            exec_ninalightcurve,
-        ),
-        s(
-            "compstars",
-            "compstars [-max=n]",
-            "Pipeline Comparison Stars: ranked list of the brightest stable compact sources",
-            &[Engine],
-            true,
-            true,
-            parse_compstars,
-            exec_compstars,
-        ),
-        s(
-            "pickstar",
-            "pickstar [-x=f] [-y=f]",
-            "Pipeline Pick Star: nearest compact source to the selected coordinates with its PSF report",
-            &[Engine],
-            true,
-            true,
-            parse_pickstar,
-            exec_pickstar,
-        ),
         CommandSpec {
-            // One alignment, three historical names: the translation that brings the luminance
-            // centroid of the view onto the one of the reference.
-            aliases: &["aligndft", "alinglobal"],
+            // "Pick Star" was a second name of the same measure
+            aliases: &["pickstar"],
             ..s(
-                "alignpsf",
-                "alignpsf -ref=reference.fit [-tol=f]",
-                "Align to Reference: translation alignment of the view on a reference frame by the centroids of their luminance",
+                "dynpsf",
+                "dynpsf [-x=px] [-y=px] [-radius=7]",
+                "Dynamic PSF: the PSF fit of the star picked on the image (the fit of psf on the box around it)",
                 &[Engine],
                 true,
-                true,
-                parse_alignpsf,
-                exec_alignpsf,
+                false,
+                parse_dynpsf,
+                exec_dynpsf,
             )
         },
         CommandSpec {
@@ -2428,16 +1511,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                 exec_deconv_unified,
             )
         },
-        s(
-            "payne",
-            "payne [-d=f] [-b=f] [-sp=f]",
-            "Pipeline Payne processing: generalized hyperbolic transform through the verified GHT kernel",
-            &[Engine],
-            true,
-            true,
-            parse_payne,
-            exec_payne,
-        ),
         s(
             "icctool",
             "icctool [-profile=name] [-intent=name]",
@@ -2461,16 +1534,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                 exec_wavelets_unified,
             )
         },
-        s(
-            "linearmatch",
-            "linearmatch -ref=reference.fit",
-            "Pipeline Linear Match processing: normalize every channel to the reference statistics",
-            &[Engine],
-            true,
-            true,
-            parse_linearmatch,
-            exec_linearmatch,
-        ),
     ]
 }
 
@@ -2630,17 +1693,6 @@ mod tests {
     }
 
     #[test]
-    fn freqsep_recombined_detail_at_one_is_the_identity() {
-        let mut e = Engine::new();
-        let src = rgb_image(5, 16, 12);
-        e.image = Some(src.clone());
-        e.exec_line("freqsep -method=gaussian -radius=3 -sharpen=1").unwrap();
-        let out = e.image.as_ref().unwrap();
-        let max_err: f32 = out.data().iter().zip(src.data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        assert!(max_err < 1e-4, "{max_err}");
-    }
-
-    #[test]
     fn removestars_inpaints_bright_sources_with_the_local_fill() {
         let (w, h) = (32usize, 32usize);
         let mut img = astrot_core::Image::filled(w, h, 1, 0.1).unwrap();
@@ -2666,26 +1718,6 @@ mod tests {
         e.exec_line("clone_stamp -target=12,12 -source=3,12 -radius=4 -feather=0.25 -opacity=1").unwrap();
         let out = e.image.as_ref().unwrap();
         assert!(out.data()[12 * 24 + 12] > 0.5, "the dab was copied: {}", out.data()[12 * 24 + 12]);
-    }
-
-    #[test]
-    fn alignment_translates_the_image_onto_the_reference() {
-        let (w, h) = (16usize, 16usize);
-        let mut img = astrot_core::Image::filled(w, h, 1, 0.0).unwrap();
-        assert!(img.set(4, 4, 0, 1.0));
-        let mut reference = astrot_core::Image::filled(w, h, 1, 0.0).unwrap();
-        assert!(reference.set(8, 8, 0, 1.0));
-        let dir = std::env::temp_dir().join(format!("astrot_align_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        astrot_io::save(dir.join("ref.fit"), &reference, &astrot_io::SaveOptions::default()).unwrap();
-        let mut e = Engine::new();
-        e.cwd = dir.clone();
-        e.image = Some(img);
-        exec_align(&mut e, &json!({ "ref": "ref.fit", "tol": 20.0 }), "alignpsf").unwrap();
-        let out = e.image.as_ref().unwrap();
-        let peak = out.data().iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(i, _)| i).unwrap();
-        assert_eq!((peak % w, peak / w), (8, 8));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The old free-angle spelling (`rotation -angle=`) still reaches the one rotate tool,
@@ -2724,7 +1756,8 @@ mod tests {
         e.image = Some(img);
         let out = e.exec_line("dynpsf -x=20 -y=15 -radius=6").expect("the PSF of the picked star");
         let d = out.data.expect("the numbers");
-        assert_eq!((d["x"].as_f64(), d["y"].as_f64()), (Some(20.0), Some(15.0)));
+        let near = |v: &serde_json::Value, want: f64| (v.as_f64().unwrap_or(f64::NAN) - want).abs() < 0.01;
+        assert!(near(&d["x"], 20.0) && near(&d["y"], 15.0), "{d}");
         let fwhm = 2.3548 * f64::from(sigma);
         for key in ["fwhm_x", "fwhm_y"] {
             let v = d[key].as_f64().expect("a width");
@@ -2734,7 +1767,7 @@ mod tests {
         // The brightest pixel of the frame is measured when no point is given.
         let auto = e.exec_line("dynpsf").expect("the brightest star");
         let da = auto.data.expect("the numbers");
-        assert_eq!((da["x"].as_f64(), da["y"].as_f64()), (Some(20.0), Some(15.0)));
+        assert!(near(&da["x"], 20.0) && near(&da["y"], 15.0), "{da}");
         // Refusals: a point outside the frame, half a point, an unknown word.
         let err = e.exec_line("dynpsf -x=100 -y=5").expect_err("outside the frame");
         assert!(err.to_string().contains("outside the 64x64 frame"), "{err}");

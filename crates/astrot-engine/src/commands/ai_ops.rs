@@ -930,11 +930,80 @@ fn parse_astap_sidecar(path: &Path, height: usize, plain_wcs: bool) -> Option<Pl
     if sol.cd1_1 == 0.0 { None } else { Some(sol) }
 }
 
+/// One coordinate of the centre given to `platesolve` (Siril `parse_wcs_image_center_coord`):
+/// decimal degrees, or sexagesimal with `:` or spaces (hours for the right ascension).
+fn centre_coordinate(text: &str, hours: bool) -> Option<f64> {
+    let text = text.trim();
+    if let Ok(v) = text.parse::<f64>() {
+        return Some(v);
+    }
+    let negative = text.starts_with('-');
+    let mut parts = text.trim_start_matches(['+', '-']).split([':', ' ', 'h', 'm', 's', 'd']).filter(|p| !p.is_empty());
+    let a: f64 = parts.next()?.parse().ok()?;
+    let b: f64 = parts.next().map_or(Some(0.0), |p| p.parse().ok())?;
+    let c: f64 = parts.next().map_or(Some(0.0), |p| p.parse().ok())?;
+    let v = a + b / 60.0 + c / 3600.0;
+    let v = if hours { v * 15.0 } else { v };
+    Some(if negative { -v } else { v })
+}
+
+/// `platesolve` takes the options of the suite (`-ra= -dec= -pixelscale= -fov= -solver=`) and the
+/// line of Siril: `platesolve [-force] [ra,dec] [-focal=] [-pixelsize=] [-noflip] [-order=]
+/// [-radius=] [-limitmag=[+-]] [-nocache]`.
 fn parse_platesolve(args: &[String]) -> Result<Value> {
-    let ra = opt_num(args, "ra", 0.0)?;
-    let dec = opt_num(args, "dec", 0.0)?;
+    let bad = |a: &str| Error::param("platesolve", format!("Invalid argument to {a}, aborting."));
+    let mut centre: Option<(f64, f64)> = None;
+    let (mut focal, mut pixel_size, mut order, mut limitmag, mut limitmag_delta) = (None, None, 1_i64, 0.0_f64, 0.0_f64);
+    let mut rest: Vec<String> = Vec::new();
+    for a in args {
+        if !a.starts_with('-') && a.contains(',') {
+            let (ra, dec) = a.split_once(',').ok_or_else(|| bad(a))?;
+            let (Some(ra), Some(dec)) = (centre_coordinate(ra, ra.contains([':', 'h', ' '])), centre_coordinate(dec, false)) else {
+                return Err(Error::param("platesolve", "Could not parse target coordinates"));
+            };
+            centre = Some((ra, dec));
+        } else if let Some(v) = a.strip_prefix("-focal=") {
+            focal = Some(v.parse::<f64>().ok().filter(|f| *f > 0.0).ok_or_else(|| bad(a))?);
+        } else if let Some(v) = a.strip_prefix("-pixelsize=") {
+            pixel_size = Some(v.parse::<f64>().ok().filter(|f| *f > 0.0).ok_or_else(|| bad(a))?);
+        } else if let Some(v) = a.strip_prefix("-order=") {
+            order = v.parse::<i64>().ok().filter(|o| (1..=5).contains(o)).ok_or_else(|| bad(a))?;
+        } else if let Some(v) = a.strip_prefix("-limitmag=") {
+            // a signed value moves the magnitude the solver would choose
+            let m: f64 = v.parse().map_err(|_| bad(a))?;
+            if v.starts_with(['+', '-']) {
+                limitmag_delta = m;
+            } else {
+                limitmag = m;
+            }
+        } else if matches!(a.as_str(), "-force" | "-noflip" | "-nocache") {
+            // every call solves anew; the frame is never flipped by the solver
+        } else if matches!(a.as_str(), "-downscale" | "-nocrop" | "-blindpos" | "-blindres" | "-localasnet")
+            || a.starts_with("-disto=")
+            || a.starts_with("-catalog=")
+        {
+            return Err(Error::unsupported(
+                "platesolve",
+                format!("the option {a} belongs to the astrometry.net or distortion backend, which AstroT does not run"),
+            ));
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    if focal.is_some() != pixel_size.is_some() {
+        return Err(Error::param("platesolve", "-focal= and -pixelsize= must be given together, aborting."));
+    }
+    let args = rest.as_slice();
+    let (ra, dec) = match centre {
+        Some(c) => c,
+        None => (opt_num(args, "ra", 0.0)?, opt_num(args, "dec", 0.0)?),
+    };
     let radius = opt_num(args, "radius", 4.0)?;
-    let pixel_scale = opt_num(args, "pixelscale", 0.0)?;
+    // `get_resolution`: RADCONV x pixel size / focal length
+    let pixel_scale = match (focal, pixel_size) {
+        (Some(f), Some(px)) => (3600.0 * 180.0 / std::f64::consts::PI) / 1.0e3 * px / f,
+        _ => opt_num(args, "pixelscale", 0.0)?,
+    };
     let fov = opt_num(args, "fov", 0.0)?;
     // The solver of the suite is the one of Siril (Gaia online); ASTAP is the alternative when it
     // is installed.
@@ -945,10 +1014,13 @@ fn parse_platesolve(args: &[String]) -> Result<Value> {
     };
     if !words::positionals(args).is_empty() {
         return Err(words::usage_err(
-            "platesolve [-ra=<deg>] [-dec=<deg>] [-radius=<deg>] [-pixelscale=<arcsec/px>] [-fov=<deg>] [-solver=astap|native]",
+            "platesolve [ra,dec] [-focal=] [-pixelsize=] [-order=] [-limitmag=[+-]] [-ra=<deg>] [-dec=<deg>] [-radius=<deg>] [-pixelscale=<arcsec/px>] [-fov=<deg>] [-solver=astap|native]",
         ));
     }
-    Ok(json!({ "ra": ra, "dec": dec, "radius": radius, "pixelscale": pixel_scale, "fov": fov, "solver": solver }))
+    Ok(json!({
+        "ra": ra, "dec": dec, "radius": radius, "pixelscale": pixel_scale, "fov": fov, "solver": solver,
+        "order": order, "limitmag": limitmag, "limitmag_delta": limitmag_delta,
+    }))
 }
 
 fn exec_platesolve(e: &mut Engine, p: &Value) -> Result<Outcome> {
@@ -1148,7 +1220,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         s(
             "platesolve",
-            "platesolve [-ra=<deg>] [-dec=<deg>] [-radius=<deg>] [-pixelscale=<arcsec/px>] [-fov=<deg>]",
+            "platesolve [ra,dec] [-focal=] [-pixelsize=] [-order=] [-limitmag=[+-]] [-ra=<deg>] [-dec=<deg>] [-radius=<deg>] [-pixelscale=<arcsec/px>] [-fov=<deg>] [-solver=astap|native]",
             "Solves the field with ASTAP and writes the solution into the header",
             true,
             parse_platesolve,
@@ -1174,14 +1246,17 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             parse_graxpert,
             exec_graxpert,
         ),
-        s(
-            "rar",
-            "rar [-model=file.onnx] [-patch=512] [-overlap=64] [-provider=CPU|CUDA|DirectML]",
-            "AstroT Residual Aberration Removal: the aberration taken away by an ONNX model run by the worker of the tool",
-            true,
-            parse_rar,
-            exec_rar,
-        ),
+        CommandSpec {
+            aliases: &["aberrationremover"],
+            ..s(
+                "rar",
+                "rar [-model=file.onnx] [-patch=512] [-overlap=64] [-provider=CPU|CUDA|DirectML]",
+                "AstroT Residual Aberration Removal: the aberration taken away by an ONNX model run by the worker of the tool",
+                true,
+                parse_rar,
+                exec_rar,
+            )
+        },
         s(
             "cosmic_clarity",
             "cosmic_clarity [-mode=sharpen|denoise|both|superres|satellite] [-sharpenmode=Both] [-psf=3] [-stellar=0.5] [-nonstellar=0.5] [-luma=0.5] [-color=0.5] [-denoisemode=full|luminance] [-scale=2x|3x|4x] [-satmode=full|luminance] [-sensitivity=0.1] [-noclip] [-cpu]",
@@ -1202,6 +1277,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch");
         dir
+    }
+
+    #[test]
+    fn platesolve_reads_the_line_of_siril() {
+        let args = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let v = parse_platesolve(&args("-force 83.82,-5.39 -focal=400 -pixelsize=3.76 -order=3 -limitmag=+1.5 -nocache")).expect("the siril line");
+        assert_eq!(v["ra"], json!(83.82));
+        assert_eq!(v["dec"], json!(-5.39));
+        let scale = v["pixelscale"].as_f64().expect("scale");
+        assert!((scale - 206.264_806_247 * 3.76 / 400.0).abs() < 1e-9, "{scale}");
+        assert_eq!(v["order"], json!(3));
+        assert_eq!(v["limitmag_delta"], json!(1.5));
+        let v = parse_platesolve(&args("05:35:16.8,-05:23:24 -limitmag=14")).expect("sexagesimal");
+        assert!((v["ra"].as_f64().expect("ra") - 83.82).abs() < 1e-9);
+        assert!((v["dec"].as_f64().expect("dec") + (5.0 + 23.0 / 60.0 + 24.0 / 3600.0)).abs() < 1e-9);
+        assert_eq!(v["limitmag"], json!(14.0));
+        let v = parse_platesolve(&args("-ra=10 -dec=20 -pixelscale=1.5")).expect("the options of the suite");
+        assert_eq!((v["ra"].clone(), v["pixelscale"].clone()), (json!(10.0), json!(1.5)));
+        assert!(parse_platesolve(&args("-focal=400")).is_err(), "the focal length alone");
+        assert!(parse_platesolve(&args("-order=9")).is_err());
+        assert!(parse_platesolve(&args("-catalog=gaia")).is_err());
     }
 
     #[test]

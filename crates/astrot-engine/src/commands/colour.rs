@@ -289,10 +289,12 @@ fn parse_three_files(args: &[String]) -> Result<Value> {
     let pos = words::positionals(args);
     let prefix = words::opt(args, "prefix").map(String::from);
     let out = words::opt(args, "out").map(String::from);
+    // the colour space the channels are taken in
+    let space = ["hsl", "hsv", "lab"].into_iter().find(|s| args.iter().any(|a| a.eq_ignore_ascii_case(&format!("-{s}")))).unwrap_or("rgb");
     match pos.as_slice() {
-        [] => Ok(json!({ "files": [], "prefix": prefix, "out": out })),
-        [r, g, b] => Ok(json!({ "files": [r, g, b], "prefix": prefix, "out": out })),
-        _ => Err(words::usage_err("split [file1 file2 file3] [-prefix=name]")),
+        [] => Ok(json!({ "files": [], "prefix": prefix, "out": out, "space": space })),
+        [r, g, b] => Ok(json!({ "files": [r, g, b], "prefix": prefix, "out": out, "space": space })),
+        _ => Err(words::usage_err("split [file1 file2 file3] [-hsl|-hsv|-lab] [-prefix=name]")),
     }
 }
 
@@ -387,13 +389,86 @@ fn exec_split(e: &mut Engine, p: &Value) -> Result<Outcome> {
         return Err(Error::param("split", format!("the image has {channels} channels: give {channels} file names, or none and a prefix")));
     }
     let mut out = Outcome::default();
+    let space = p.get("space").and_then(Value::as_str).unwrap_or("rgb");
+    let converted = if space == "rgb" { None } else { Some(colour_space(img, space)?) };
+    let words16 = super::plan_ushort(img);
+    let img = converted.as_ref().unwrap_or(img);
     for (c, f) in files.iter().take(channels).enumerate() {
         let ch = astrot_ops::extract_channel(img, c)?;
         let path = if std::path::Path::new(f).extension().is_some() { e.resolve(f) } else { e.resolve(&format!("{f}.{}", e.fits_ext)) };
-        astrot_io::save(&path, &ch, &SaveOptions { sample: e.save_format, ..Default::default() })?;
+        // the channels of a colour space keep the depth of the image, whatever the one set
+        let sample = match space {
+            "rgb" => e.save_format,
+            _ if words16 => astrot_core::SampleFormat::U16,
+            _ => astrot_core::SampleFormat::F32,
+        };
+        astrot_io::save(&path, &ch, &SaveOptions { sample, ..Default::default() })?;
         out.messages.push(format!("Saving image: {}", path.display()));
     }
     Ok(out)
+}
+
+/// `extract_channels_float` / `extract_channels_ushort`: the HSL, HSV or CIE L*a*b* planes of a
+/// colour image, L* scaled to 0..1 in float.
+fn colour_space(img: &astrot_core::Image, space: &str) -> Result<astrot_core::Image> {
+    if img.channels() != 3 {
+        return Err(Error::param("split", "the colour spaces need an image of three channels"));
+    }
+    let (w, h) = (img.width(), img.height());
+    let n = w * h;
+    let words16 = super::plan_ushort(img);
+    if space == "lab" {
+        let fail = |err: String| Error::param("split", err);
+        if words16 {
+            let mut words: Vec<u16> = img.data().iter().map(|&v| astrot_stats::robust::word_of(v)).collect();
+            astrot_color::icc::srgb_to_lab_words(&mut words).map_err(fail)?;
+            return img.with_data(w, h, 3, words.iter().map(|v| f32::from(*v) / 65535.0).collect());
+        }
+        let mut data = img.data().to_vec();
+        astrot_color::icc::srgb_to_lab(&mut data).map_err(fail)?;
+        crate::parx::each_mut(&mut data[..n], |v| *v *= 0.01);
+        return img.with_data(w, h, 3, data);
+    }
+    let src = img.data();
+    let unit = |v: f32| if words16 { f64::from(astrot_stats::robust::word_of(v)) / 65535.0 } else { f64::from(v) };
+    let triples: Vec<[f64; 3]> = crate::parx::collect_range(n, |i| {
+        let (r, g, b) = (unit(src[i]), unit(src[n + i]), unit(src[2 * n + i]));
+        let (a, b, c) = if space == "hsl" { super::misc::rgb_to_hsl(r, g, b) } else { rgb_to_hsv(r, g, b) };
+        [a, b, c]
+    });
+    let word = |v: f64| f32::from((v.round().clamp(0.0, 65535.0)) as u16) / 65535.0;
+    let mut data = vec![0.0f32; 3 * n];
+    for (c, plane) in data.chunks_exact_mut(n).enumerate() {
+        crate::parx::each_mut_enum(plane, |i, v| {
+            let x = triples[i][c];
+            *v = match (words16, c) {
+                (false, _) => x as f32,
+                (true, 0) => word(x * 360.0),
+                (true, _) => word(x * 65535.0),
+            };
+        });
+    }
+    img.with_data(w, h, 3, data)
+}
+
+/// `rgb_to_hsv` of the engine, in double.
+fn rgb_to_hsv(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
+    let (cmax, cmin) = (r.max(g).max(b), r.min(g).min(b));
+    let delta = cmax - cmin;
+    if delta == 0.0 {
+        return (0.0, 0.0, cmax);
+    }
+    let mut h = if cmax == r {
+        ((g - b) / delta) / 6.0
+    } else if cmax == g {
+        (((b - r) / delta) + 2.0) / 6.0
+    } else {
+        (((r - g) / delta) + 4.0) / 6.0
+    };
+    if h < 0.0 {
+        h += 1.0;
+    }
+    (h, delta / cmax, cmax)
 }
 
 /// One layer of the layered form of `rgbcomp`: file, colour, weight and pixel shift.
@@ -686,7 +761,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             ..s(
                 "split",
                 &["channelsplit", "extractchannels", "channel_split"],
-                "split [file1 file2 ...] [-prefix=name]",
+                "split [file1 file2 ...] [-hsl|-hsv|-lab] [-prefix=name]",
                 "Save every channel of the frame as a mono file",
                 &[Engine, Application, Toolkit],
                 parse_three_files,

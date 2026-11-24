@@ -118,7 +118,8 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "wcs_mosaic_builder",
-        aliases: &["mosaic", "build_mosaic"],
+        // the mosaic tools of the suites are this one
+        aliases: &["mosaic", "build_mosaic", "mosaicmaster", "surfacemosaic"],
         usage: "wcs_mosaic_builder file1.fit file2.fit [...] [-out=mosaic.fit] [-reference=0] [-feather=100]",
         summary: "Combine plate-solved images into one sky-correct mosaic FITS",
         origins: &[Origin::Engine, Origin::Application],

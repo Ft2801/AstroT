@@ -843,7 +843,7 @@ fn exec_light_curve(e: &mut Engine, v: &Value) -> Result<Outcome> {
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "light_curve",
-        aliases: &[],
+        aliases: &["ninalightcurve"],
         usage: "light_curve sequencename channel [-autoring] {-at=x,y | -wcs=ra,dec} {-refat=x,y | -refwcs=ra,dec} ... [-ninastars=file]",
         summary: "Pipeline light_curve: the light curve of a variable star and its comparison stars (LC-001)",
         origins: &[Origin::Engine],

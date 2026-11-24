@@ -46,71 +46,62 @@ pub const IN_FACTOR: f64 = 3.0;
 pub const OUT_FACTOR: f64 = 4.5;
 /// The subpixel sampling factor of the reference.
 const SUBPIX: i32 = 5;
-/// The relative distance under which a sample counts as lying on the boundary itself.
-const TIE: f64 = 1e-12;
 
-/// `sep.sum_circle` with `subpix = 5`: the flux of one circle, each pixel weighted by the share
-/// of its twenty-five sample points that fall strictly inside the radius.
+/// `sep.sum_circle` with `subpix = 5`: the pixels on the rim of the circle sampled five by five.
 pub fn sum_circle(plane: &[f32], w: usize, h: usize, x: f64, y: f64, r: f64) -> f64 {
-    let (r_in, r_out) = (-1.0_f64, r * r);
-    sum_ring(plane, w, h, x, y, r_in, r_out)
+    sum_ring(plane, w, h, x, y, None, r)
 }
 
-/// `sep.sum_circann` with `subpix = 5`: the same integration between two radii.
+/// `sep.sum_circann` with `subpix = 5`: the same between two radii.
 pub fn sum_circann(plane: &[f32], w: usize, h: usize, x: f64, y: f64, r_in: f64, r_out: f64) -> f64 {
-    sum_ring(plane, w, h, x, y, r_in * r_in, r_out * r_out)
+    sum_ring(plane, w, h, x, y, Some(r_in), r_out)
 }
 
-/// The number of sample points of one pixel inside the square of radius `r_out` and outside
-/// the square of radius `r_in`.
-fn sample_weight(x: f64, y: f64, px: f64, py: f64, r_in2: f64, r_out2: f64) -> u32 {
-    let n = SUBPIX;
-    let step = 1.0 / f64::from(n);
-    let mut inside = 0;
-    let mut j = 0;
-    while j < n {
-        let dy = (f64::from(j) + 0.5) * step - 0.5;
-        let mut i = 0;
-        while i < n {
-            let dx = (f64::from(i) + 0.5) * step - 0.5;
-            let d2 = (px + dx - x) * (px + dx - x) + (py + dy - y) * (py + dy - y);
-            // A sample that falls exactly on the boundary belongs to neither side; the
-            // tolerance keeps that rule when the arithmetic of the sample lands a hair short.
-            if d2 > r_in2 * (1.0 + TIE) && d2 < r_out2 * (1.0 - TIE) {
-                inside += 1;
-            }
-            i += 1;
-        }
-        j += 1;
-    }
-    inside
-}
-
-/// The common body of `sum_circle` and `sum_circann`.
-fn sum_ring(plane: &[f32], w: usize, h: usize, x: f64, y: f64, r_in2: f64, r_out2: f64) -> f64 {
-    if !x.is_finite() || !y.is_finite() || r_out2 <= 0.0 || w == 0 || h == 0 {
+/// The common body of `sep_sum_circle` and `sep_sum_circann` (`aperture.i`), with their order of
+/// operations.
+fn sum_ring(plane: &[f32], w: usize, h: usize, x: f64, y: f64, rin: Option<f64>, rout: f64) -> f64 {
+    if !x.is_finite() || !y.is_finite() || rout <= 0.0 || w == 0 || h == 0 {
         return 0.0;
     }
-    let radius = r_out2.sqrt();
-    let x0 = (x - radius).floor().max(0.0) as usize;
-    let y0 = (y - radius).floor().max(0.0) as usize;
-    let x1 = ((x + radius).ceil().max(0.0) as usize).min(w.saturating_sub(1));
-    let y1 = ((y + radius).ceil().max(0.0) as usize).min(h.saturating_sub(1));
-    if x1 < x0 || y1 < y0 {
-        return 0.0;
-    }
-    let scale = 1.0 / f64::from(SUBPIX * SUBPIX);
+    let scale = 1.0 / f64::from(SUBPIX);
+    let scale2 = scale * scale;
+    let offset = 0.5 * (scale - 1.0);
+    let square = |v: f64| if v > 0.0 { v * v } else { 0.0 };
+    let rout2 = rout * rout;
+    let (rout_in2, rout_out2) = (square(rout - 0.7072), (rout + 0.7072) * (rout + 0.7072));
+    // (the radius squared, the inner and the outer rim squared) of the inner circle
+    let inner = rin.map(|r| (r * r, square(r - 0.7072), (r + 0.7072) * (r + 0.7072)));
+    let (wi, hi) = (w as i64, h as i64);
+    let (xmin, xmax) = (((x - rout + 0.5) as i64).max(0), ((x + rout + 1.499_999_9) as i64).min(wi));
+    let (ymin, ymax) = (((y - rout + 0.5) as i64).max(0), ((y + rout + 1.499_999_9) as i64).min(hi));
     let mut total = 0.0_f64;
-    for py in y0..=y1 {
-        let row = py * w;
-        for px in x0..=x1 {
-            let k = sample_weight(x, y, px as f64, py as f64, r_in2, r_out2);
-            if k > 0 {
-                let v = plane.get(row + px).copied().unwrap_or(0.0);
-                if v.is_finite() {
-                    total += f64::from(v) * f64::from(k) * scale;
+    for iy in ymin..ymax {
+        for ix in xmin..xmax {
+            let mut dx = ix as f64 - x;
+            let mut dy = iy as f64 - y;
+            let rpix2 = dx * dx + dy * dy;
+            if rpix2 >= rout_out2 || inner.is_some_and(|(_, lo, _)| rpix2 <= lo) {
+                continue;
+            }
+            let mut overlap = 1.0_f64;
+            if rpix2 > rout_in2 || inner.is_some_and(|(_, _, hi)| rpix2 < hi) {
+                dx += offset;
+                dy += offset;
+                overlap = 0.0;
+                for _ in 0..SUBPIX {
+                    let mut dx1 = dx;
+                    let dy2 = dy * dy;
+                    for _ in 0..SUBPIX {
+                        let r2 = dx1 * dx1 + dy2;
+                        if r2 < rout2 && inner.is_none_or(|(r, ..)| r2 > r) {
+                            overlap += scale2;
+                        }
+                        dx1 += scale;
+                    }
+                    dy += scale;
                 }
             }
+            total += f64::from(plane[(iy * wi + ix) as usize]) * overlap;
         }
     }
     total
@@ -161,7 +152,8 @@ pub fn aperture_photometry_mono(
         let f_ap = sum_circle(plane, w, h, xs[i], ys[i], ap);
         let bkg = sum_circann(plane, w, h, xs[i], ys[i], inner, outer);
         let bkg_per_pix = bkg / ann_area.max(1e-8);
-        (*flux_at) = f_ap - bkg_per_pix * ap_area;
+        // the reference keeps the fluxes in single precision
+        (*flux_at) = f64::from((f_ap - bkg_per_pix * ap_area) as f32);
     });
     flux
 }
