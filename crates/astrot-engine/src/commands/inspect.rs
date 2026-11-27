@@ -190,7 +190,7 @@ fn exec_disto(e: &mut Engine, v: &Value) -> Result<Outcome> {
     e.disto = true;
     Ok(Outcome {
         messages: vec![format!(
-            "Distortion: {worst:.2} pixels at the most ({:.3}% of the frame), scale {:.3} x {:.3} arcsec/px, angle {:.2} degrees",
+            "Distortion: {worst:.2} pixels at the most ({:.3} percent of the frame), scale {:.3} x {:.3} arcsec/px, angle {:.2} degrees",
             worst / diagonal * 100.0,
             scale[0],
             scale[1],

@@ -17,243 +17,214 @@
 // -----------------------------------------------------------------------------
 // Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
-// This file is derived from or incorporates code from Siril
-// (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
-// Richard, Vincent Hourdin and the Siril contributors (team free-astro),
-// licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
-// in 2026.
+// This file is derived from or incorporates code from Seti Astro Suite
+// Pro (https://github.com/setiastro/setiastrosuitepro), Copyright (C)
+// 2024-2026 Franklin Marek (Seti Astro), licensed under GPL-3.0.  Modified
+// by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
+
+//! `psf_viewer`: the shapes of the stars of the frame (half flux radius, width, eccentricity,
+//! axes, angle, flux), their statistics, and the median star at the resolution of the pixels.
+
 use astrot_core::{Error, Image, Result};
+use astrot_register::sep;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::registry::{CommandSpec, Origin, Param, ParamKind};
-use crate::words;
-use crate::{Engine, Outcome};
+use super::focal_plane::{LADDER, waterfall};
+use super::{de, ser};
+use crate::registry::{CommandSpec, Origin};
+use crate::{Engine, Outcome, words};
 
-/// The luminance of a frame, channel by channel, so a colour frame measures its stars on the
-/// green channel the detector sees best.
-fn luminance(img: &Image) -> (Vec<f32>, usize, usize) {
-    let (w, h, c) = (img.width(), img.height(), img.channels());
-    let mut out = vec![0.0f32; w * h];
-    crate::parx::each_mut_enum(&mut (out)[..], |i, value| {
-        *value = if c >= 3 {
-            0.2126 * img.get(i % w, i / w, 0).unwrap_or(0.0)
-                + 0.7152 * img.get(i % w, i / w, 1).unwrap_or(0.0)
-                + 0.0722 * img.get(i % w, i / w, 2).unwrap_or(0.0)
-        } else {
-            img.get(i % w, i / w, 0).unwrap_or(0.0)
-        };
-    });
-    (out, w, h)
-}
-
-/// The median of a list, which for an even count is the mean of the two middle values.
-fn median(values: &mut [f32]) -> f32 {
-    if values.is_empty() {
-        return 0.0;
-    }
-    crate::parx::sort_stable(&mut values[..], |a, b| crate::parx::cmp_nan_last(a, b));
-    let n = values.len();
-    if n % 2 == 1 { values[n / 2] } else { 0.5 * (values[n / 2 - 1] + values[n / 2]) }
-}
-
-/// One square patch of the frame centred on a star, background subtracted and shifted so the flux
-/// centroid sits on the middle sample.
-fn patch(plane: &[f32], w: usize, h: usize, star: &astrot_ops::stars::HqStar, size: usize) -> Option<Vec<f32>> {
-    let half = (size / 2) as i64;
-    let (cx, cy) = (star.x.round() as i64, star.y.round() as i64);
-    if cx - half < 0 || cy - half < 0 || cx + half >= w as i64 || cy + half >= h as i64 {
-        return None;
-    }
-    let mut data = Vec::with_capacity(size * size);
-    let mut border = Vec::with_capacity(4 * size);
-    for row in 0..size {
-        for column in 0..size {
-            let x = cx - half + column as i64;
-            let y = cy - half + row as i64;
-            let value = plane[y as usize * w + x as usize];
-            data.push(value);
-            if row == 0 || row == size - 1 || column == 0 || column == size - 1 {
-                border.push(value);
-            }
-        }
-    }
-    let background = median(&mut border);
-    crate::parx::each_mut(&mut data[..], |value| {
-        *value -= background;
-    });
-    // Flux-weighted centroid of the positive samples of the patch.
-    let (mut sx, mut sy, mut total) = (0.0f64, 0.0f64, 0.0f64);
-    for row in 0..size {
-        for column in 0..size {
-            let value = data[row * size + column].max(0.0) as f64;
-            sx += value * column as f64;
-            sy += value * row as f64;
-            total += value;
-        }
-    }
-    if total <= 0.0 {
-        return None;
-    }
-    let (fx, fy) = (sx / total - half as f64, sy / total - half as f64);
-    // A centroid more than a pixel away is not a star this patch can centre.
-    if fx.abs() > 1.0 || fy.abs() > 1.0 {
-        return None;
-    }
-    // The patch is shifted by the fractional part with a bilinear interpolation of the samples.
-    let mut shifted = vec![0.0f32; size * size];
-    crate::parx::chunks_mut_enum(&mut (shifted)[..], size, |row, row_out| {
-        if row >= size {
-            return;
-        }
-        for column in 0..size {
-            let x = column as f64 - fx;
-            let y = row as f64 - fy;
-            let x0 = x.floor() as i64;
-            let y0 = y.floor() as i64;
-            let (tx, ty) = ((x - x0 as f64) as f32, (y - y0 as f64) as f32);
-            let sample = |xo: i64, yo: i64| -> f32 {
-                if xo < 0 || yo < 0 || xo >= size as i64 || yo >= size as i64 { 0.0 } else { data[yo as usize * size + xo as usize] }
-            };
-            let top = sample(x0, y0) * (1.0 - tx) + sample(x0 + 1, y0) * tx;
-            let bottom = sample(x0, y0 + 1) * (1.0 - tx) + sample(x0 + 1, y0 + 1) * tx;
-            row_out[column] = top * (1.0 - ty) + bottom * ty;
-        }
-    });
-    Some(shifted)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Params {
+    /// The threshold goes down by itself until enough stars are found.
+    auto: bool,
+    /// The threshold when it does not, in sigma of the background.
+    thresh: f64,
+    stars: usize,
+    /// Where the median star goes, empty for nowhere.
+    out: String,
+    /// Give the values of every star back.
+    list: bool,
 }
 
 fn parse(args: &[String]) -> Result<Value> {
-    let number = |key: &str| -> Result<Option<f64>> { words::opt(args, key).map(|v| words::num(v, key)).transpose() };
-    let stars = number("stars")?.unwrap_or(60.0);
-    if stars < 1.0 {
-        return Err(Error::param("stars", "at least one star is needed"));
+    let mut p = Params { auto: true, thresh: 15.0, stars: 1000, out: String::new(), list: false };
+    for a in args {
+        let (key, v) = a.trim_start_matches('-').split_once('=').unwrap_or((a.trim_start_matches('-'), ""));
+        match key {
+            "auto" => p.auto = !matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"),
+            "thresh" => {
+                p.thresh = words::num(v, "thresh")?;
+                p.auto = false;
+            }
+            "stars" => p.stars = words::uint(v, "stars")? as usize,
+            "out" => p.out = v.to_string(),
+            "list" => p.list = true,
+            _ => return Err(Error::param("psf_viewer", format!("Unknown parameter {a}, aborting."))),
+        }
     }
-    Ok(json!({
-        "stars": stars as usize,
-        "size": number("size")?.unwrap_or(0.0) as usize,
-        "out": words::opt(args, "out").unwrap_or("psf.fit"),
-    }))
+    // a threshold given with -auto=on stays the one of the manual mode
+    if args.iter().any(|a| matches!(a.to_ascii_lowercase().as_str(), "-auto=on" | "-auto=1" | "-auto=true" | "-auto")) {
+        p.auto = true;
+    }
+    if p.thresh <= 0.0 {
+        return Err(Error::param("psf_viewer", "-thresh must be positive"));
+    }
+    if p.stars == 0 {
+        return Err(Error::param("psf_viewer", "at least one star is needed"));
+    }
+    ser(&p)
 }
 
-fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let max_stars = p.get("stars").and_then(Value::as_u64).unwrap_or(60).max(1) as usize;
-    let requested = p.get("size").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let (plane, w, h) = luminance(e.image()?);
-    // The stars of Siril's findstar.
-    let stars = super::stars::findstar_hq(e.image()?, None, &e.starfinder, e.max_threads());
-    if stars.is_empty() {
-        return Err(Error::param("psf_viewer", "no star was found in the frame"));
+fn median32(v: &mut [f32]) -> f32 {
+    let n = v.len();
+    if n == 0 {
+        return f32::NAN;
     }
-    let mut widths: Vec<f32> = stars.iter().map(|s| s.radius * 2.0).filter(|v| *v > 0.5).collect();
-    let fwhm = if widths.is_empty() { 3.0 } else { median(&mut widths) };
-    let sigma = fwhm / 2.354_82;
-    let size = if requested == 0 { (2.0 * (3.0 * f64::from(sigma)).ceil() + 1.0).clamp(9.0, 33.0) as usize } else { requested | 1 };
-    // Brightest first, as the viewer lists them.
-    let mut order: Vec<usize> = (0..stars.len()).collect();
-    crate::parx::sort_stable(&mut order[..], |&a, &b| crate::parx::cmp_nan_last(stars[b].brightness, stars[a].brightness));
-    let mut patches: Vec<Vec<f32>> = Vec::new();
-    for index in order {
-        if patches.len() >= max_stars {
-            break;
+    v.sort_by(f32::total_cmp);
+    if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
+}
+
+fn median64(v: &[f64]) -> f64 {
+    let n = v.len();
+    if n == 0 {
+        return 0.0;
+    }
+    let mut s = v.to_vec();
+    s.sort_by(f64::total_cmp);
+    if n % 2 == 1 { s[n / 2] } else { (s[n / 2 - 1] + s[n / 2]) / 2.0 }
+}
+
+/// Median, smallest, largest and standard deviation.
+fn statistics(v: &[f64]) -> [f64; 4] {
+    if v.is_empty() {
+        return [0.0; 4];
+    }
+    let n = v.len() as f64;
+    let mean = astrot_cv::fops::pairwise_sum64(v) / n;
+    let d: Vec<f64> = v.iter().map(|x| (x - mean) * (x - mean)).collect();
+    let sd = (astrot_cv::fops::pairwise_sum64(&d) / n).sqrt();
+    let fold = |f: fn(f64, f64) -> f64, s: f64| v.iter().copied().fold(s, f);
+    [median64(v), fold(f64::min, f64::INFINITY), fold(f64::max, f64::NEG_INFINITY), sd]
+}
+
+/// `median_star_stamp`: the median of the cutouts around the stars, each without its background
+/// and divided by its peak.
+fn median_stamp(gray: &[f32], w: usize, h: usize, xs: &[f64], ys: &[f64], half: usize) -> Option<Vec<f32>> {
+    const MOST: usize = 500;
+    let n = xs.len();
+    let idx: Vec<usize> = if n > MOST {
+        let step = (n - 1) as f64 / (MOST - 1) as f64;
+        (0..MOST).map(|i| if i + 1 == MOST { n - 1 } else { (i as f64 * step) as usize }).collect()
+    } else {
+        (0..n).collect()
+    };
+    let side = 2 * half + 1;
+    let stamps: Vec<Vec<f32>> = crate::parx::map_collect(&idx[..], |&i| {
+        let (x0, y0) = (xs[i].round_ties_even() as i64 - half as i64, ys[i].round_ties_even() as i64 - half as i64);
+        if x0 < 0 || y0 < 0 || x0 + side as i64 > w as i64 || y0 + side as i64 > h as i64 {
+            return Vec::new();
         }
-        if let Some(values) = patch(&plane, w, h, &stars[index], size) {
-            patches.push(values);
+        let (x0, y0) = (x0 as usize, y0 as usize);
+        let mut s: Vec<f32> = (0..side).flat_map(|y| gray[(y0 + y) * w + x0..(y0 + y) * w + x0 + side].iter().copied()).collect();
+        let on_rim = |k: usize| k < side || k >= side * (side - 1) || k % side == 0 || k % side == side - 1;
+        let mut border: Vec<f32> = s.iter().enumerate().filter(|(k, _)| on_rim(*k)).map(|(_, v)| *v).collect();
+        let bg = median32(&mut border);
+        s.iter_mut().for_each(|v| *v -= bg);
+        let peak = s.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        if peak > 0.0 {
+            s.iter_mut().for_each(|v| *v /= peak);
+            s
+        } else {
+            Vec::new()
         }
+    })
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect();
+    if stamps.is_empty() {
+        return None;
     }
-    if patches.is_empty() {
-        return Err(Error::param("psf_viewer", "no star of the frame fits a patch of this size"));
-    }
-    // Median combination of the patches, sample by sample.
-    let mut combined = vec![0.0f32; size * size];
-    let mut samples: Vec<f32> = Vec::with_capacity(patches.len());
-    for i in 0..size * size {
-        samples.clear();
-        samples.extend(patches.iter().map(|p| p[i]));
-        combined[i] = median(&mut samples);
-    }
-    let total: f32 = combined.iter().sum();
-    if total <= 0.0 {
-        return Err(Error::param("psf_viewer", "the combined patch carries no flux"));
-    }
-    crate::parx::each_mut(&mut combined[..], |value| {
-        *value /= total;
+    Some(crate::parx::collect_range(side * side, |k| median32(&mut stamps.iter().map(|s| s[k]).collect::<Vec<f32>>())))
+}
+
+fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
+    let p: Params = de(v)?;
+    let img = e.image()?;
+    let (w, h) = (img.width(), img.height());
+    let planes: Vec<&[f32]> = img.planes().collect();
+    let gray: Vec<f32> = if planes.len() >= 3 {
+        crate::parx::collect_range(w * h, |i| (planes[0][i] + planes[1][i] + planes[2][i]) / 3.0)
+    } else {
+        planes[0].to_vec()
+    };
+    let (ladder, target) = if p.auto { (LADDER.to_vec(), p.stars) } else { (vec![p.thresh], usize::MAX) };
+    let found = waterfall(&gray, w, h, &ladder, |found, _, sigma| {
+        let good: Vec<sep::Source> =
+            found.iter().filter(|s| s.flag == 0 && s.npix >= 5 && s.a > 0.0 && s.b > 0.0 && s.b <= s.a).cloned().collect();
+        let enough = good.len() >= target;
+        (!good.is_empty()).then_some(((good, found.len(), sigma), enough))
     });
-    // The FWHM of the combination from its second moment: sigma^2 = sum(I r^2) / sum(I).
-    let center = (size as f64 - 1.0) / 2.0;
-    let mut moment = 0.0f64;
-    for row in 0..size {
-        for column in 0..size {
-            let (dx, dy) = (column as f64 - center, row as f64 - center);
-            moment += f64::from(combined[row * size + column].max(0.0)) * (dx * dx + dy * dy);
-        }
+    let Some((stars, raw, sigma)) = found else {
+        return Err(Error::param("psf_viewer", "No star detected."));
+    };
+    let col = |f: &dyn Fn(&sep::Source) -> f64| -> Vec<f64> { stars.iter().map(f).collect() };
+    let hfr = col(&|s| f64::from(2.0f32 * s.a));
+    let fwhm = col(&|s| f64::from(2.3548f32 * s.a));
+    let ecc = col(&|s| {
+        let q = f64::from(s.b) / f64::from(s.a).max(1e-9);
+        (1.0 - q * q).max(0.0).sqrt()
+    });
+    let (a, b) = (col(&|s| f64::from(s.a)), col(&|s| f64::from(s.b)));
+    let (theta, flux) = (col(&|s| f64::from(s.theta)), col(&|s| f64::from(s.flux)));
+    let half = (2.5 * median64(&fwhm).max(1.0)).ceil().clamp(5.0, 25.0) as usize;
+    let stamp = median_stamp(&gray, w, h, &col(&|s| s.x), &col(&|s| s.y), half);
+    let side = 2 * half + 1;
+    let mut messages = vec![format!("{} stars at {} sigma, {} detected", stars.len(), sigma, raw)];
+    let columns: [(&str, &[f64]); 7] =
+        [("HFR", &hfr), ("FWHM", &fwhm), ("eccentricity", &ecc), ("a", &a), ("b", &b), ("theta", &theta), ("flux", &flux)];
+    for (name, v) in columns {
+        let s = statistics(v);
+        messages.push(format!("{name}: median {:.3}, min {:.3}, max {:.3}, standard deviation {:.3}", s[0], s[1], s[2], s[3]));
     }
-    let sigma_psf = (moment / 2.0).max(0.0).sqrt();
-    let fwhm_psf = 2.354_82 * sigma_psf;
-    let mut psf = Image::from_planar(size, size, 1, combined.clone())?;
-    psf.meta.set("BUNIT", astrot_core::CardValue::Str("normalised".into()), "sum of the samples is one");
-    let out = e.resolve(p.get("out").and_then(Value::as_str).unwrap_or("psf.fit"));
-    astrot_io::save(&out, &psf, &astrot_io::SaveOptions { format: Some(astrot_io::FileFormat::Fits), ..Default::default() })?;
-    // The brightest sample sits on the middle of the patch, which is what a centred PSF means.
-    let peak_index = combined.iter().enumerate().max_by(|a, b| crate::parx::cmp_nan_last(a.1, b.1)).map(|(i, _)| i).unwrap_or(0);
-    let peak_at_center = peak_index == (size / 2) * size + size / 2;
-    let mut outcome = Outcome::msg(format!(
-        "psf_viewer: {} stars combined out of {} detected, patch {size}x{size}, median FWHM {fwhm:.2} px, FWHM of the combination {fwhm_psf:.2} px, written to {}",
-        patches.len(),
-        stars.len(),
-        out.display()
-    ));
-    if !peak_at_center {
-        outcome.messages.push("psf_viewer: the peak of the combination is off centre, the stars were not aligned".into());
+    if !p.out.is_empty() {
+        let Some(s) = &stamp else {
+            return Err(Error::param("psf_viewer", "No star of the frame is far enough from the borders for the median star."));
+        };
+        // the kernel of a deconvolution: the samples add up to one
+        let total: f32 = s.iter().sum();
+        let kernel: Vec<f32> = if total > 0.0 { s.iter().map(|v| v / total).collect() } else { s.clone() };
+        super::top_down::save_like_source(e, &p.out, &Image::from_planar(side, side, 1, kernel)?)?;
+        messages.push(format!("Median star written to {}", e.resolve(&p.out).display()));
     }
-    outcome.data = Some(json!({
-        "detected": stars.len(),
-        "combined": patches.len(),
-        "size": size,
-        "fwhm": fwhm_psf,
-        "fwhm_median": fwhm,
-        "peak_at_center": peak_at_center,
-        "path": out.display().to_string(),
-    }));
-    Ok(outcome)
-}
-
-pub(super) fn params() -> &'static [Param] {
-    &[
-        Param {
-            key: "stars",
-            label: "Stars",
-            kind: ParamKind::Int { min: 1, max: 500, default: 60 },
-            tooltip: "How many of the brightest stars the combination keeps",
-        },
-        Param {
-            key: "size",
-            label: "Patch",
-            kind: ParamKind::Int { min: 0, max: 65, default: 0 },
-            tooltip: "Side of the square patch in pixels; 0 follows the measured size of the stars",
-        },
-        Param {
-            key: "out",
-            label: "Output file",
-            kind: ParamKind::Path { optional: false },
-            tooltip: "Where the normalised point spread function is written",
-        },
-    ]
+    let mut data = json!({
+        "stars": stars.len(), "detected": raw, "sigma": sigma, "auto": p.auto,
+        "stats": columns.iter().map(|(name, v)| json!({ "name": name, "values": statistics(v) })).collect::<Vec<_>>(),
+        "a": median64(&a), "b": median64(&b), "theta": median64(&theta), "fwhm": median64(&fwhm), "hfr": median64(&hfr),
+        "eccentricity": median64(&ecc), "stamp_side": side, "stamp": stamp,
+    });
+    if p.list {
+        data["hfr_list"] = json!(hfr);
+        data["flux_list"] = json!(flux);
+    }
+    Ok(Outcome { messages, data: Some(data) })
 }
 
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "psf_viewer",
         aliases: &[],
-        usage: "psf_viewer [-stars=60] [-size=0] [-out=psf.fit]",
-        summary: "The point spread function of the frame: the median of the centred star patches, normalised",
+        usage: "psf_viewer [-auto=on] [-thresh=15] [-stars=1000] [-out=psf.fit] [-list]",
+        summary: "The shapes of the stars of the frame, their statistics and the median star",
         origins: &[Origin::Toolkit],
         needs_image: true,
         records_history: false,
         parse,
         exec,
-        params: params(),
+        params: &[],
     }]
 }
 
@@ -262,16 +233,22 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 mod tests {
     use super::*;
 
-    fn stars_frame(size: usize, sigma: f64, positions: &[(usize, usize)]) -> Image {
-        let mut img = Image::filled(size, size, 1, 0.02).unwrap();
-        for &(cx, cy) in positions {
-            for y in 0..size {
-                for x in 0..size {
-                    let dx = x as f64 - cx as f64;
-                    let dy = y as f64 - cy as f64;
-                    let value = (-(dx * dx + dy * dy) / (2.0 * sigma * sigma)).exp() * 0.8;
-                    let old = img.get(x, y, 0).unwrap_or(0.0);
-                    let _ = img.set(x, y, 0, (f64::from(old) + value) as f32);
+    fn stars_frame(sigma: f64) -> Image {
+        let (w, h) = (256usize, 200usize);
+        let mut img = Image::filled(w, h, 1, 0.0).unwrap();
+        let mut noise = 99u64;
+        for v in img.data_mut() {
+            noise = noise.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *v = 0.02 + ((noise >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 2e-3;
+        }
+        for j in 0..5 {
+            for i in 0..6 {
+                let (cx, cy) = (24 + 40 * i, 20 + 38 * j);
+                for y in cy - 12..=cy + 12 {
+                    for x in cx - 12..=cx + 12 {
+                        let r2 = (x as f64 - cx as f64).powi(2) + (y as f64 - cy as f64).powi(2);
+                        img.data_mut()[y * w + x] += (0.5 * (-r2 / (2.0 * sigma * sigma)).exp()) as f32;
+                    }
                 }
             }
         }
@@ -279,33 +256,41 @@ mod tests {
     }
 
     #[test]
-    fn the_psf_of_a_gaussian_star_is_a_centred_gaussian() {
-        let dir = std::env::temp_dir().join(format!("astrot_psf_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn the_statistics_and_the_median_star_of_a_frame() {
+        let dir = std::env::temp_dir().join(format!("astrot-psfview-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut e = Engine::new();
         e.cwd = dir.clone();
-        e.image = Some(stars_frame(64, 1.5, &[(16, 16), (48, 20), (24, 44), (44, 46), (32, 32)]));
-        let out = e.exec_line("psf_viewer -stars=5 -out=psf.fit").expect("the viewer runs");
-        let data = out.data.expect("a result");
+        e.image = Some(stars_frame(1.8));
+        let data = e.exec_line("psf_viewer -out=psf.fit -list").expect("the viewer runs").data.expect("a result");
+        assert_eq!(data["stars"], json!(30));
+        assert_eq!(data["hfr_list"].as_array().unwrap().len(), 30);
         let fwhm = data["fwhm"].as_f64().unwrap();
-        // A Gaussian of sigma 1.5 px has a FWHM of 3.53 px.
-        assert!((fwhm - 3.53).abs() < 0.35, "FWHM {fwhm}");
-        assert_eq!(data["peak_at_center"], json!(true));
-        let psf = astrot_io::load(dir.join("psf.fit")).expect("the PSF file");
-        let total: f32 = psf.data().iter().sum();
-        assert!((total - 1.0).abs() < 1e-4, "{total}");
-        let peak = psf.data().iter().copied().fold(0.0f32, f32::max);
-        let middle = psf.get(psf.width() / 2, psf.height() / 2, 0).unwrap_or(0.0);
-        assert!((peak - middle).abs() < 1e-6, "the peak is the middle sample");
+        assert!((fwhm - 2.3548 * 1.8).abs() < 0.5, "FWHM {fwhm}");
+        let side = data["stamp_side"].as_u64().unwrap() as usize;
+        let stamp: Vec<f64> = data["stamp"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert!((stamp[side * side / 2] - 1.0).abs() < 1e-6, "the peak is the middle sample");
+        let psf = astrot_io::load(dir.join("psf.fit")).expect("the file");
+        assert!((psf.data().iter().sum::<f32>() - 1.0).abs() < 1e-4);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_threshold_is_taken_literally_without_auto() {
+        let mut e = Engine::new();
+        e.image = Some(stars_frame(1.8));
+        let d = e.exec_line("psf_viewer -thresh=20").expect("the viewer runs").data.unwrap();
+        assert_eq!((d["sigma"].as_f64(), d["auto"].as_bool()), (Some(20.0), Some(false)));
+        let d = e.exec_line("psf_viewer -thresh=20 -auto=on").expect("the viewer runs").data.unwrap();
+        assert_eq!(d["auto"], json!(true));
     }
 
     #[test]
     fn a_frame_without_stars_is_refused() {
         let mut e = Engine::new();
-        e.image = Some(Image::filled(32, 32, 1, 0.1).unwrap());
+        e.image = Some(Image::filled(64, 64, 1, 0.1).unwrap());
         assert!(e.exec_line("psf_viewer").is_err());
         assert!(e.exec_line("psf_viewer -stars=0").is_err());
+        assert!(e.exec_line("psf_viewer -thresh=0").is_err());
     }
 }

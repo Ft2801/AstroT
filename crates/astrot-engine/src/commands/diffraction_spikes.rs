@@ -24,7 +24,8 @@
 // -----------------------------------------------------------------------------
 
 use astrot_core::{Error, Result};
-use astrot_ops::pupil_psf::{PupilSpec, SpikeConfig, detect_stars, render as render_pupil_spikes};
+use astrot_ops::pupil_psf::{self, PupilSpec, SpikeConfig, SpikeStar};
+use astrot_register::sep;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -48,6 +49,9 @@ struct SpikesParams {
     boost: f64,
     blur: f64,
     threshold: f64,
+    /// 0 circular, 1 the segmented pupil
+    #[serde(default)]
+    aperture: i64,
     out: String,
 }
 
@@ -65,6 +69,7 @@ fn parse_star_spikes(args: &[String]) -> Result<Value> {
         "boost",
         "blur",
         "threshold",
+        "aperture",
         "out",
     ];
     for a in args {
@@ -90,6 +95,7 @@ fn parse_star_spikes(args: &[String]) -> Result<Value> {
         boost: 1.5,
         blur: 2.0,
         threshold: 5.0,
+        aperture: 0,
         out: String::new(),
     };
     let num = |k: &str, p: &mut SpikesParams| -> Result<()> {
@@ -125,6 +131,13 @@ fn parse_star_spikes(args: &[String]) -> Result<Value> {
         p.shrink_min = a.trim().parse().map_err(|_| Error::param("star_spikes", "Bad number in -shrink"))?;
         p.shrink_max = b.trim().parse().map_err(|_| Error::param("star_spikes", "Bad number in -shrink"))?;
     }
+    if let Some(v) = words::opt(args, "aperture") {
+        p.aperture = match v.to_ascii_lowercase().as_str() {
+            "circular" | "0" => 0,
+            "jwst" | "segmented" | "1" => 1,
+            other => return Err(Error::param("aperture", format!("unknown aperture {other} (circular, jwst)"))),
+        };
+    }
     p.out = words::opt(args, "out").or_else(|| words::positionals(args).first().copied()).unwrap_or("").to_string();
     if p.radius < 1.0 || p.radius > 512.0 {
         return Err(Error::param("star_spikes", "The pupil radius is within 1 and 512 pixels, aborting."));
@@ -150,50 +163,102 @@ fn parse_star_spikes(args: &[String]) -> Result<Value> {
     ser(&p)
 }
 
+/// Above this many stars the field is said to be crowded.
+const WARN_LIMIT: usize = 1000;
+/// At most this many pixels over the threshold, or the detection climbs the ladder.
+const DETECT_BUDGET_PX: usize = 200_000;
+const DETECT_LADDER: [f64; 6] = [7.0, 12.0, 25.0, 50.0, 100.0, 200.0];
+
+/// `_detect_stars`: the stars of the unstretched frame and the threshold they were found at, the
+/// requested one whenever it is affordable.
+fn detect(lin: &[Vec<f32>], w: usize, h: usize, threshold: f64, flux_min: f64) -> Result<(Vec<SpikeStar>, f64)> {
+    let data = pupil_psf::detection_plane(lin);
+    let bkg = sep::Background::new(&data, w, h, None, sep::BackgroundOptions::default());
+    let back = bkg.back();
+    let sub: Vec<f32> = crate::parx::collect_range(w * h, |i| data[i] - back[i]);
+    let rms = f64::from(bkg.globalrms);
+    let over = |s: f64| {
+        let cut = (s * rms) as f32;
+        crate::parx::count(&sub[..], |v| *v > cut)
+    };
+    let mut sigma = threshold;
+    if over(threshold) > DETECT_BUDGET_PX {
+        let rungs: Vec<f64> = DETECT_LADDER.into_iter().filter(|s| *s > threshold).collect();
+        sigma = rungs.iter().copied().find(|s| over(*s) <= DETECT_BUDGET_PX).or(rungs.last().copied()).unwrap_or(threshold);
+    }
+    sep::extract::reset_rand();
+    let found = sep::extract(&sub, w, h, sigma as f32, sep::Noise::StdDev(rms), &sep::ExtractOptions::default()).map_err(|_| {
+        Error::param("star_spikes", "Star detection failed: internal pixel buffer full. Increase detection threshold or minimum flux.")
+    })?;
+    let stars = found
+        .iter()
+        .filter(|s| f64::from(s.flux) >= flux_min && s.a.max(s.b) >= 1.0)
+        .map(|s| SpikeStar { x: s.x as i64, y: s.y as i64, flux: f64::from(s.flux), a: f64::from(s.a), b: f64::from(s.b) })
+        .collect();
+    Ok((stars, sigma))
+}
+
 fn exec_star_spikes(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: SpikesParams = de(v)?;
     let img = e.image()?.clone();
     let cfg = SpikeConfig {
-        flux_min: p.flux_min as f32,
-        flux_max: p.flux_max as f32,
-        bscale_min: p.bscale_min as f32,
-        bscale_max: p.bscale_max as f32,
-        shrink_min: p.shrink_min as f32,
-        shrink_max: p.shrink_max as f32,
-        color_boost: p.boost as f32,
-        blur_sigma: p.blur as f32,
-        detect_thresh: p.threshold as f32,
+        flux_min: p.flux_min,
+        flux_max: p.flux_max,
+        bscale_min: p.bscale_min,
+        bscale_max: p.bscale_max,
+        shrink_min: p.shrink_min,
+        shrink_max: p.shrink_max,
+        color_boost: p.boost,
+        blur_sigma: p.blur,
     };
     let pupil = PupilSpec {
         size: 1024,
-        radius: p.radius as f32,
-        obstruction: p.obstruction as f32,
-        vane_width: p.vane_width as f32,
+        radius: p.radius,
+        obstruction: p.obstruction,
+        vane_width: p.vane_width,
         num_vanes: p.vanes,
-        rotation: p.rotation as f32,
+        rotation: p.rotation,
+        segmented: p.aperture == 1,
     };
-    let stars = detect_stars(&img, cfg.detect_thresh, cfg.flux_min, 1.0);
+    let lin = pupil_psf::unstretched(&img);
+    let (stars, sigma) = detect(&lin, img.width(), img.height(), p.threshold, p.flux_min)?;
     if stars.is_empty() {
         return Err(Error::param("star_spikes", "No star was found above the flux floor, aborting."));
     }
-    let out = render_pupil_spikes(&img, &stars, &pupil, &cfg)?;
+    let out = pupil_psf::render(&img, &lin, &stars, &pupil, &cfg)?;
     *e.image_mut()? = out;
     if !p.out.is_empty() {
-        let path = e.resolve(&p.out);
-        astrot_io::save(&path, e.image()?, &astrot_io::SaveOptions::default())?;
+        super::top_down::save_like_source(e, &p.out, e.image()?)?;
+    }
+    let shape = if pupil.segmented {
+        format!("segmented pupil, rotation {:.1} deg", p.rotation)
+    } else {
+        format!(
+            "pupil radius {} px, obstruction {:.2}, {} vanes of width {} px, rotation {:.1} deg",
+            p.radius, p.obstruction, p.vanes, p.vane_width, p.rotation
+        )
+    };
+    let mut messages = vec![format!("Diffraction spikes: {} star(s), {shape}", stars.len())];
+    if sigma != p.threshold {
+        messages.push(format!(
+            "The stars were detected at {sigma} sigma: this field has too much faint signal over {} sigma to detect it quickly.",
+            p.threshold
+        ));
+    }
+    if stars.len() > WARN_LIMIT {
+        // `_on_detected`: the threshold the reference suggests for a crowded field.
+        let from = p.threshold.max(sigma);
+        let suggested = (from * (stars.len() as f64 / WARN_LIMIT as f64).sqrt()).max(from + 1.0).min(50.0);
+        messages.push(format!(
+            "{} stars detected (limit {WARN_LIMIT}): a detection threshold of {suggested:.2} sigma reduces the clutter.",
+            stars.len()
+        ));
     }
     Ok(Outcome {
-        messages: vec![format!(
-            "Diffraction spikes: {} star(s), pupil radius {} px, obstruction {:.2}, {} vanes of width {} px, rotation {:.1} deg",
-            stars.len(),
-            p.radius,
-            p.obstruction,
-            p.vanes,
-            p.vane_width,
-            p.rotation
-        )],
+        messages,
         data: Some(json!({
             "stars": stars.len(),
+            "sigma": sigma,
             "radius": p.radius,
             "obstruction": p.obstruction,
             "vanes": p.vanes,
@@ -213,7 +278,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "star_spikes",
         aliases: &["diffraction_spikes"],
-        usage: "star_spikes [-radius=128] [-obstruction=0.2] [-vanes=4] [-vane_width=4] [-rotation=0] [-flux_min=30] [-flux_max=300] [-bscale=10,30] [-shrink=1,5] [-boost=1.5] [-blur=2] [-threshold=5] [-out=file.fit]",
+        usage: "star_spikes [-radius=128] [-obstruction=0.2] [-vanes=4] [-vane_width=4] [-rotation=0] [-flux_min=30] [-flux_max=300] [-bscale=10,30] [-shrink=1,5] [-boost=1.5] [-blur=2] [-threshold=5] [-aperture=circular|jwst] [-out=file.fit]",
         summary: "Diffraction Spikes: simulate the pupil of the telescope and add its spikes to every star",
         origins: &[Origin::Toolkit],
         needs_image: true,
@@ -241,15 +306,17 @@ mod tests {
         let dir = scratch("add");
         let mut e = Engine::new();
         e.cwd = dir.clone();
-        let mut img = Image::filled(48, 48, 1, 0.03).expect("the frame");
-        for y in 0..48 {
-            for x in 0..48 {
-                let d2 = (x as f32 - 24.0).powi(2) + (y as f32 - 24.0).powi(2);
-                let _ = img.set(x, y, 0, 0.03 + 0.9 * (-d2 / 6.0).exp());
+        let mut img = Image::filled(96, 96, 1, 0.1).expect("the frame");
+        for y in 0..96 {
+            for x in 0..96 {
+                let d2 = (x as f32 - 48.0).powi(2) + (y as f32 - 48.0).powi(2);
+                // a little grain, the background mesh needs a spread
+                let grain = 0.01 * (((x * 37 + y * 101) % 17) as f32 / 17.0);
+                let _ = img.set(x, y, 0, 0.1 + grain + 0.85 * (-d2 / 12.0).exp());
             }
         }
         e.image = Some(img);
-        let out = e.exec_line("star_spikes -radius=32 -vanes=4 -blur=1 -flux_min=5").expect("the spikes");
+        let out = e.exec_line("star_spikes -radius=32 -vanes=4 -blur=1 -flux_min=1").expect("the spikes");
         assert!(out.messages[0].contains("1 star(s)"), "{}", out.messages[0]);
         // The frame keeps its size and its range.
         assert!(e.image().expect("the frame").data().iter().all(|v| (0.0..=1.0).contains(v)));

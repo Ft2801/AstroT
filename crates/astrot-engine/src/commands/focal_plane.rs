@@ -119,26 +119,47 @@ fn optics(p: &Params, img: &Image) -> Optics {
     Optics { pixel, focal, aperture }
 }
 
+/// The thresholds of the detection, in sigma of the background.
+pub(super) const LADDER: [f64; 6] = [100.0, 50.0, 25.0, 12.0, 6.0, 3.0];
+
+/// The descending thresholds over one background: `keep` takes the detections of a threshold
+/// (with the noise of the background and the threshold) and gives what it keeps of them, if
+/// anything, and whether it is enough. The last thing kept is the result.
+pub(super) fn waterfall<T>(
+    gray: &[f32],
+    w: usize,
+    h: usize,
+    ladder: &[f64],
+    keep: impl Fn(&[sep::Source], f64, f64) -> Option<(T, bool)>,
+) -> Option<T> {
+    let bkg = sep::Background::new(gray, w, h, None, sep::BackgroundOptions::default());
+    let back = bkg.back();
+    let sub: Vec<f32> = crate::parx::collect_range(w * h, |i| gray[i] - back[i]);
+    let rms = f64::from(bkg.globalrms);
+    let options = sep::ExtractOptions { pixstack: 20_000_000, ..sep::ExtractOptions::default() };
+    sep::extract::reset_rand();
+    let mut best = None;
+    for &sigma in ladder {
+        let Ok(found) = sep::extract(&sub, w, h, sigma as f32, sep::Noise::StdDev(rms), &options) else { break };
+        let Some((kept, enough)) = keep(&found, rms, sigma) else { continue };
+        best = Some(kept);
+        if enough {
+            break;
+        }
+    }
+    best
+}
+
 /// `_detect_stars_waterfall`: the threshold goes down until enough stars carry a shape.
 fn detect(img: &Image, thresh: f64, target: usize) -> Option<fp::Stars> {
     let planes: Vec<&[f32]> = img.planes().collect();
     let gray = fp::to_gray(&planes);
-    let (w, h) = (img.width(), img.height());
-    let bkg = sep::Background::new(&gray, w, h, None, sep::BackgroundOptions::default());
-    let back = bkg.back();
-    let sub: Vec<f32> = crate::parx::collect_range(w * h, |i| gray[i] - back[i]);
-    let rms = f64::from(bkg.globalrms);
     let sat = fp::saturation_level(&gray);
-    let mut ladder: Vec<f64> = [100.0, 50.0, 25.0, 12.0, 6.0, 3.0].into_iter().filter(|s| *s >= thresh).collect();
+    let mut ladder: Vec<f64> = LADDER.into_iter().filter(|s| *s >= thresh).collect();
     if ladder.is_empty() {
         ladder.push(thresh);
     }
-    sep::extract::reset_rand();
-    let mut best = None;
-    for sigma in ladder {
-        let Ok(found) = sep::extract(&sub, w, h, sigma as f32, sep::Noise::StdDev(rms), &sep::ExtractOptions::default()) else {
-            break;
-        };
+    waterfall(&gray, img.width(), img.height(), &ladder, |found, rms, sigma| {
         let found: Vec<fp::Detection> = found
             .iter()
             .map(|s| fp::Detection {
@@ -154,16 +175,9 @@ fn detect(img: &Image, thresh: f64, target: usize) -> Option<fp::Stars> {
             })
             .collect();
         let stars = fp::select(&found, rms, sigma, sat);
-        if stars.is_empty() {
-            continue;
-        }
         let enough = stars.len() >= target;
-        best = Some(stars);
-        if enough {
-            break;
-        }
-    }
-    best
+        (!stars.is_empty()).then_some((stars, enough))
+    })
 }
 
 fn write_surface(e: &Engine, name: &str, data: &[f32], like: &Image) -> Result<()> {

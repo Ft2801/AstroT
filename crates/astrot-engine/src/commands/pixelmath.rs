@@ -97,7 +97,7 @@ fn tstar_expression(expr: &str) -> bool {
     }
     expr.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|tok| {
         let t = tok.to_ascii_lowercase();
-        matches!(t.as_str(), "r" | "g" | "b")
+        matches!(t.as_str(), "r" | "g" | "b" | "img")
             || (t.len() > 1 && t.len() <= 3 && t.starts_with('i') && t[1..].chars().all(|c| c.is_ascii_digit()))
     })
 }

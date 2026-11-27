@@ -29,7 +29,6 @@
 // Itseez Inc. and contributors.
 // -----------------------------------------------------------------------------
 
-use astrot_cv::linalg::{gemm33, solve3x3};
 use astrot_cv::warp::Sample;
 use astrot_cv::{Border, Interpolation, warp_perspective};
 use rayon::prelude::*;
@@ -82,23 +81,7 @@ pub fn alignment_report(h: &[f64; 9], pair_matched: i32, inliers: i32, filenum: 
 /// `cvPrepareH`: scaling about the image centre, then the Y flips between the engine's frame (row 0
 /// at the bottom, star coordinates) and OpenCV's (row 0 first).
 pub fn prepare_h(h: &[f64; 9], scale: f64, source_ry: usize, target_ry: usize) -> [f64; 9] {
-    let mut hh = *h;
-    if scale != 1.0 {
-        let mut s = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-        s[0] = scale;
-        s[4] = scale;
-        s[2] -= 0.5 * (1.0 - scale);
-        s[5] -= 0.5 * (1.0 - scale);
-        hh = gemm33(&s, &hh);
-    }
-    let mut f1 = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-    f1[4] = -1.0;
-    f1[5] = source_ry as f64 - 1.0;
-    let mut f2 = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-    f2[4] = -1.0;
-    f2[5] = target_ry as f64 - 1.0;
-    // F2.inv() * H * F1: MatOp_Solve (LU) then gemm.
-    gemm33(&solve3x3(&f2, &hh), &f1)
+    astrot_ops::drizzle::prepare_h(h, scale, source_ry, target_ry)
 }
 
 /// `CLAMPING_FACTOR`.

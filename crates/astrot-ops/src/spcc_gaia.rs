@@ -92,6 +92,39 @@ impl XpStar {
         spectrum
     }
 
+    /// The Johnson B, V and R magnitudes of the star: its spectrum through gaussian passbands,
+    /// set on the scale of the G magnitude of the catalogue.
+    pub fn johnson_bvr(&self) -> Option<[f64; 3]> {
+        let wl = wavelengths();
+        if self.xp.len() != wl.len() || !self.mag.is_finite() {
+            return None;
+        }
+        // centre, width at half maximum and limits of B, V, R and G, nanometres
+        let bands = [(440.0, 95.0, 360.0, 560.0), (550.0, 85.0, 470.0, 700.0), (700.0, 140.0, 560.0, 900.0), (600.0, 440.0, 330.0, 1050.0)];
+        let k = 2.0 * (2.0 * 2.0f64.ln()).sqrt();
+        let mut sums = [0.0f64; 4];
+        for (sum, (centre, width, lo, hi)) in sums.iter_mut().zip(bands) {
+            let sigma = width / k;
+            let t: Vec<f64> = wl
+                .iter()
+                .map(|&w| {
+                    let z = (w - centre) / sigma;
+                    if (lo..=hi).contains(&w) { (-0.5 * (z * z)).exp() } else { 0.0 }
+                })
+                .collect();
+            let top = t.iter().copied().fold(0.0, f64::max);
+            let f: Vec<f64> = self.xp.iter().zip(&t).map(|(x, t)| x * (t / top)).collect();
+            // `np.trapezoid`: the products of the steps, added pairwise as NumPy reduces
+            let parts: Vec<f64> = (1..wl.len()).map(|i| (wl[i] - wl[i - 1]) * (f[i] + f[i - 1]) / 2.0).collect();
+            *sum = astrot_cv::fops::pairwise_sum64(&parts);
+        }
+        if sums.iter().any(|s| s.is_nan() || *s <= 0.0) {
+            return None;
+        }
+        let shift = self.mag + 2.5 * sums[3].log10();
+        Some([0, 1, 2].map(|i| -2.5 * sums[i].log10() + shift))
+    }
+
     /// A row of a table of XP spectra: `ra,dec,mag` then the 343 fluxes, with the first line
     /// taken as a header when it holds no number in its first field.
     pub fn from_table_row(row: &str) -> Option<Self> {

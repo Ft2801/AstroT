@@ -58,6 +58,8 @@ pub use commands::{
     CalibrationPoint, SpccLists, display_luts as tstar_display_luts, generate_tstar_mask, lut_lookup as tstar_lut_lookup,
     parse_distribution, read_distribution, spcc_lists,
 };
+pub use commands::aavso_batch::{AavsoRow, format_extended as aavso_extended, rows_of as aavso_rows};
+pub use commands::measure::kept_region_names;
 pub use registry::{CommandSpec, InfoSource, Origin, Param, ParamKind};
 pub use script::{ScriptLine, parse_script};
 
@@ -197,6 +199,10 @@ pub struct Engine {
     /// Named mask registry (TStar `MaskManager` singleton): (data, width, height) per name.
     /// The store belongs to the engine so the session keeps it across documents.
     pub masks: std::collections::BTreeMap<String, (Vec<f32>, usize, usize)>,
+    /// The last measurement of the Magnitude Tool, for its AAVSO rows.
+    pub aavso_last: Option<serde_json::Value>,
+    /// The AAVSO rows gathered for the submission.
+    pub aavso_rows: Vec<commands::aavso_batch::AavsoRow>,
     /// Star detection parameters (the engine `com.pref.starfinder_conf`, set by `setfindstar`).
     pub starfinder: astrot_register::FinderParams,
     /// Wavelet transforms of the red, green and blue layers computed by `wavelet` (the engine keeps
@@ -369,8 +375,15 @@ const USHORT_GENERIC: &[&str] = &["mtf", "invmtf", "autostretch", "asinh"];
 
 /// The preferences the commands of the reference save at once (`writeinitfile`): the depth and the
 /// extension of the images, the memory ratio and the compression.
-const PERSISTED_PREFS: [&str; 5] =
-    ["core.mem_ratio", "core.mem_mode", "compression.enabled", "compression.method", "compression.quantization"];
+const PERSISTED_PREFS: [&str; 6] = [
+    "core.mem_ratio",
+    "core.mem_mode",
+    "compression.enabled",
+    "compression.method",
+    "compression.quantization",
+    // the AAVSO observer code of the Magnitude Tool (QSettings "AAVSO/observer_code")
+    "aavso.observer_code",
+];
 
 /// The text fields a command cannot run without: an empty one would be read as the working
 /// folder (or as `.fit`).
@@ -445,6 +458,8 @@ impl Engine {
             mask_visible: false,
             mask_bitpix: 32,
             masks: std::collections::BTreeMap::new(),
+            aavso_last: None,
+            aavso_rows: Vec::new(),
             starfinder: astrot_register::FinderParams::default(),
             kernel: None,
             stars: Vec::new(),

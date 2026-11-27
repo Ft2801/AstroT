@@ -229,8 +229,11 @@ pub(crate) fn parse_xp_answer(text: &str) -> Vec<(u64, Vec<f64>)> {
 
 fn gaia_query(adql: &str) -> std::result::Result<String, String> {
     let query: String = adql.split_whitespace().collect::<Vec<_>>().join("+");
-    let url = format!("{}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY={query}", astrot_net::server::GAIA);
-    astrot_net::fetch(&url, Duration::from_secs(120))
+    let url = |server: &str| format!("{server}?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY={query}");
+    astrot_net::fetch(&url(astrot_net::server::GAIA), Duration::from_secs(120)).or_else(|first| {
+        astrot_net::fetch(&url(astrot_net::server::GAIA_MIRROR), Duration::from_secs(120))
+            .map_err(|second| format!("{first}; the mirror: {second}"))
+    })
 }
 
 fn parse_gaia_library(args: &[String]) -> Result<Value> {

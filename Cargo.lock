@@ -305,7 +305,15 @@ dependencies = [
 name = "astrot-expr"
 version = "1.0.0"
 dependencies = [
+ "astrot-cv",
  "astrot-par",
+]
+
+[[package]]
+name = "astrot-fftw"
+version = "1.0.0"
+dependencies = [
+ "libloading",
 ]
 
 [[package]]
@@ -381,6 +389,7 @@ version = "1.0.0"
 dependencies = [
  "astrot-core",
  "astrot-cv",
+ "astrot-fftw",
  "astrot-gsl",
  "astrot-par",
  "astrot-stats",

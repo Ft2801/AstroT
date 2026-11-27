@@ -436,6 +436,80 @@ fn cubic_coeffs(x: f32) -> [f32; 4] {
     [c0, c1, c2, c3]
 }
 
+/// `cv::resize(src, dsize, INTER_LINEAR)` of a `CV_32F` plane as the IPP path of OpenCV does it
+/// (the default of the Python wheels, up and down): the source position is computed in double,
+/// its fraction rounded to f32, then each pass (rows, then columns) is `fma(t, b - a, a)`, the
+/// samples outside the plane taking the edge sample.
+pub fn resize_linear_ipp(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<f32> {
+    let tab = |ssz: usize, dsz: usize| -> Vec<(usize, usize, f32)> {
+        let scale = ssz as f64 / dsz as f64;
+        (0..dsz)
+            .map(|d| {
+                let x = (d as f64 + 0.5) * scale - 0.5;
+                let i = x.floor();
+                let t = (x - i) as f32;
+                let i = i as i64;
+                let last = ssz as i64 - 1;
+                (i.clamp(0, last) as usize, (i + 1).clamp(0, last) as usize, t)
+            })
+            .collect()
+    };
+    let (xt, yt) = (tab(sw, dw), tab(sh, dh));
+    let mut rows = vec![0f32; dw * sh];
+    crate::parx::chunks_mut_enum(&mut rows[..], dw, |y, row| {
+        let s = &src[y * sw..(y + 1) * sw];
+        for (v, &(x0, x1, t)) in row.iter_mut().zip(&xt) {
+            *v = t.mul_add(s[x1] - s[x0], s[x0]);
+        }
+    });
+    let mut out = vec![0f32; dw * dh];
+    crate::parx::chunks_mut_enum(&mut out[..], dw, |dy, line| {
+        let (y0, y1, t) = yt[dy];
+        let (r0, r1) = (&rows[y0 * dw..(y0 + 1) * dw], &rows[y1 * dw..(y1 + 1) * dw]);
+        for (x, v) in line.iter_mut().enumerate() {
+            *v = t.mul_add(r1[x] - r0[x], r0[x]);
+        }
+    });
+    out
+}
+
+/// `cv::resize(src, dsize, INTER_LINEAR)` of a `CV_64F` plane through IPP: the source position is
+/// `fma(d, scale, scale / 2 - 1 / 2)`, its fraction stays in double, and each pass (rows, then
+/// columns) is `fma(t, b - a, a)`, the samples outside the plane taking the edge sample.
+pub fn resize_linear_ipp_f64(src: &[f64], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<f64> {
+    let tab = |ssz: usize, dsz: usize| -> Vec<(usize, usize, f64)> {
+        let scale = ssz as f64 / dsz as f64;
+        let ofs = 0.5 * scale - 0.5;
+        (0..dsz)
+            .map(|d| {
+                let x = (d as f64).mul_add(scale, ofs);
+                let i = x.floor();
+                let t = x - i;
+                let i = i as i64;
+                let last = ssz as i64 - 1;
+                (i.clamp(0, last) as usize, (i + 1).clamp(0, last) as usize, t)
+            })
+            .collect()
+    };
+    let (xt, yt) = (tab(sw, dw), tab(sh, dh));
+    let mut rows = vec![0f64; dw * sh];
+    crate::parx::chunks_mut_enum(&mut rows[..], dw, |y, row| {
+        let s = &src[y * sw..(y + 1) * sw];
+        for (v, &(x0, x1, t)) in row.iter_mut().zip(&xt) {
+            *v = t.mul_add(s[x1] - s[x0], s[x0]);
+        }
+    });
+    let mut out = vec![0f64; dw * dh];
+    crate::parx::chunks_mut_enum(&mut out[..], dw, |dy, line| {
+        let (y0, y1, t) = yt[dy];
+        let (r0, r1) = (&rows[y0 * dw..(y0 + 1) * dw], &rows[y1 * dw..(y1 + 1) * dw]);
+        for (x, v) in line.iter_mut().enumerate() {
+            *v = t.mul_add(r1[x] - r0[x], r0[x]);
+        }
+    });
+    out
+}
+
 /// `cv::resize(src, dsize, interpolation = INTER_CUBIC)` of a single channel image.
 pub fn resize_cubic(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<f32> {
     let scale_x = 1.0 / (dw as f64 / sw as f64);

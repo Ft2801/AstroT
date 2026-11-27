@@ -83,10 +83,10 @@ impl MirrorCone<'_> {
             self.ra,
             self.dec.abs(),
             self.radius_arcmin,
-            columns.join(",")
+            columns.join(",").replace("'", "%27")
         );
         if let Some(limit) = self.limit {
-            url.push_str(&format!("&{}=%3C%3D{limit:.1}", self.mag_column));
+            url.push_str(&format!("&{}=%3C%3D{limit:.1}", self.mag_column.replace("'", "%27")));
         }
         url
     }
@@ -267,6 +267,9 @@ pub mod server {
     /// `GAIA_DR3_QUERY` (the reference posts asynchronously; the synchronous endpoint answers
     /// the same ADQL and is used here).
     pub const GAIA: &str = "https://gea.esac.esa.int/tap-server/tap/sync";
+    /// The Gaia mirror of the ARI Heidelberg, with the same gaiadr3 tables, asked when the ESA
+    /// archive does not answer.
+    pub const GAIA_MIRROR: &str = "https://gaia.ari.uni-heidelberg.de/tap/sync";
 }
 
 /// One catalogue the engine knows, with the table code and the columns of its TAP query.
@@ -457,6 +460,35 @@ pub const TABLES: &[Table] = &[
         teff: None,
         name_col: Some("PGC"),
     },
+    // the magnitudes of SIMBAD, B and V, then R
+    Table {
+        name: "simbad_bv",
+        // `Simbad.query_region` with the fluxes: every object of the region, with or without them
+        code: "basic+LEFT+JOIN+allfluxes+ON+oidref=oid",
+        server: server::SIMBAD,
+        ra: "ra",
+        dec: "dec",
+        mag: "V",
+        bmag: "B",
+        pmra: "",
+        pmdec: "",
+        teff: None,
+        // the spectral type rides in the name of the row
+        name_col: Some("sp_type"),
+    },
+    Table {
+        name: "simbad_r",
+        code: "basic+LEFT+JOIN+allfluxes+ON+oidref=oid",
+        server: server::SIMBAD,
+        ra: "ra",
+        dec: "dec",
+        mag: "R",
+        bmag: "",
+        pmra: "",
+        pmdec: "",
+        teff: None,
+        name_col: None,
+    },
     Table {
         name: "simbad",
         code: "basic",
@@ -535,6 +567,28 @@ pub struct Row {
     pub teff: Option<f64>,
 }
 
+/// The fields of a CSV line: a field in double quotes may hold commas, and two double quotes
+/// inside it stand for one.
+fn split_csv(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                cur.push('"');
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => out.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out
+}
+
 /// Parse a TAP CSV answer. The header names the columns with the aliases `cone_url` asks for;
 /// blank lines and lines starting with a hash are skipped, as are the rows without a position.
 pub fn parse_csv(text: &str) -> Result<Vec<Row>, String> {
@@ -545,7 +599,8 @@ pub fn parse_csv(text: &str) -> Result<Vec<Row>, String> {
         if line.trim().is_empty() || line.starts_with('#') {
             continue;
         }
-        let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        let owned = split_csv(line);
+        let fields: Vec<&str> = owned.iter().map(|f| f.trim()).collect();
         let Some(cols) = header.as_ref() else {
             let parsed: Vec<String> =
                 fields.iter().map(|f| f.trim_start_matches('\u{feff}').trim_matches('"').to_ascii_lowercase()).collect();
@@ -681,15 +736,39 @@ pub fn fetch(url: &str, timeout: Duration) -> Result<String, String> {
         .take(16 * 1024 * 1024)
         .read_to_string(&mut body)
         .map_err(|err| format!("the answer could not be read: {err}"))?;
+    // a table asked as CSV that comes back as a page or a VOTable is the error of the service
+    // (a maintenance page, a redirection, a DALI error), not an empty table
+    if url.contains("FORMAT=csv") && body.trim_start().starts_with('<') {
+        let text: String = body.split(['<', '>']).skip(1).step_by(2).collect::<Vec<_>>().join(" ");
+        let hint = text.split_whitespace().take(16).collect::<Vec<_>>().join(" ");
+        return Err(format!("the server answered a page instead of a table ({hint})"));
+    }
     Ok(body)
 }
 
 /// Query a table around a position and parse the answer.
 pub fn cone_search(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Option<f64>, max: usize) -> Result<Vec<Row>, String> {
+    cone_search_with(t, ra, dec, radius_deg, limit_mag, max, false)
+}
+
+/// The cone search with the radius written in full instead of the two decimals of the engine
+/// (the queries of the tools that send the radius as they compute it).
+pub fn cone_search_exact(t: &Table, ra: f64, dec: f64, radius_deg: f64, max: usize) -> Result<Vec<Row>, String> {
+    cone_search_with(t, ra, dec, radius_deg, None, max, true)
+}
+
+fn cone_search_with(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Option<f64>, max: usize, exact: bool) -> Result<Vec<Row>, String> {
     if !(ra.is_finite() && dec.is_finite() && radius_deg.is_finite()) || radius_deg <= 0.0 {
         return Err("the cone search needs a finite position and a positive radius".into());
     }
-    let url = cone_url(t, ra, dec, radius_deg, limit_mag, max);
+    let mut url = cone_url(t, ra, dec, radius_deg, limit_mag, max);
+    if exact {
+        // the circle of the caller, to the last digit
+        let at = url.find("CIRCLE('ICRS',").unwrap_or(url.len());
+        let end = url[at..].find("))=1").map_or(url.len(), |k| at + k);
+        let dec_text = format!("{dec:.12}").replace('+', "%2B");
+        url.replace_range(at..end, &format!("CIRCLE('ICRS',{ra:.12},{dec_text},{radius_deg:.12}"));
+    }
     let vizier = t.server == server::VIZIER;
     let answer = if vizier && primary_unreachable() {
         Err("the catalogue server did not answer a few minutes ago, the mirrors are asked instead".to_string())
@@ -721,9 +800,11 @@ pub fn cone_search(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Opt
             None => Err(err),
         },
         Err(err) if vizier => {
-            // The mirrors carry the same tables under the same names.
+            // The mirrors carry the same tables under the same names, but for the Sloan magnitudes: the
+            // TAP server writes the prime of r' as an underscore.
+            let asu = |name: &'static str| if name == "r_mag" { "r'mag" } else { name };
             let mut columns: Vec<(&str, &str)> =
-                vec![(t.ra, "ra"), (t.dec, "dec"), (t.mag, "mag"), (t.bmag, "bmag"), (t.pmra, "pmra"), (t.pmdec, "pmdec")];
+                vec![(t.ra, "ra"), (t.dec, "dec"), (asu(t.mag), "mag"), (t.bmag, "bmag"), (t.pmra, "pmra"), (t.pmdec, "pmdec")];
             if let Some(teff) = t.teff {
                 columns.push((teff, "teff"));
             }
@@ -734,7 +815,7 @@ pub fn cone_search(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Opt
             let cone = MirrorCone {
                 source: t.code.trim_matches('"'),
                 columns: &columns,
-                mag_column: t.mag,
+                mag_column: asu(t.mag),
                 limit: limit_mag.filter(|m| m.is_finite() && !t.mag.is_empty()),
                 ra,
                 dec,
@@ -962,6 +1043,9 @@ mod tests {
     fn an_answer_without_position_columns_is_refused() {
         let err = parse_csv("name,mag\nM1,8.0\n").expect_err("no ra/dec");
         assert!(err.contains("ra and dec"), "{err}");
+        // a quoted field may hold the separator
+        let rows = parse_csv("ra,dec,name,mag\n1.0,2.0,\"B0.5V,e\",7.5\n").expect("the answer");
+        assert_eq!((rows[0].name.as_str(), rows[0].mag), ("B0.5V,e", Some(7.5)));
     }
 
     #[test]

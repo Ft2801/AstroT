@@ -371,7 +371,9 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
             for _ in 0..3 {
                 data.extend_from_slice(&plane);
             }
+            let meta = img.meta.clone();
             *img = Image::from_planar(w, h, 3, data)?;
+            img.meta = meta;
         }
         let channels = img.channels();
         if !colorize(img.data_mut(), w, h, channels, weights) {

@@ -85,12 +85,6 @@ pub enum Weighting {
     Wfwhm,
     Noise,
     NbStack,
-    /// TStar `WeightingType::Quality` (`src/stacking/Weighting.cpp`): weight by the
-    /// composite quality score of the frame. Ported under GPL-3.0 for the TSS `stack
-    /// --weighting=quality` form and TStar StackingForm Weighting combo.
-    Quality,
-    /// TStar `WeightingType::Roundness`: weight by the star roundness of the frame.
-    Roundness,
 }
 
 /// Rejection maps (`-rejmap`, `-rejmaps`).
@@ -262,8 +256,6 @@ fn history_line(cfg: &StackConfig, p: &Plan, seq: &Sequence) -> String {
         Weighting::NbStack => ", image weighting from image count",
         Weighting::Wfwhm => ", image weighting from weighted FWHM",
         Weighting::NbStars => ", image weighting from star count",
-        Weighting::Quality => ", image weighting from quality score",
-        Weighting::Roundness => ", image weighting from star roundness",
         Weighting::None => ", no image weighting",
     });
     if seq.nb_layers > 1 {
@@ -348,8 +340,6 @@ fn summary(cfg: &StackConfig, p: &Plan, seq: &Sequence) -> Vec<String> {
             Weighting::NbStack => "Image weighting ........... from image count",
             Weighting::Wfwhm => "Image weighting ........... from weighted FWHM",
             Weighting::NbStars => "Image weighting ........... from star count",
-            Weighting::Quality => "Image weighting ........... from quality score",
-            Weighting::Roundness => "Image weighting ........... from star roundness",
             Weighting::None => "Image weighting ........... disabled",
         }
         .into(),
@@ -409,8 +399,14 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
             }
         }
     }
-    // Reframing and upscale (`process_stackone`).
-    let can_reframe = reglayer.is_some();
+    // Reframing and upscale (`process_stackone`): `layer_has_usable_registration`, false when
+    // every matrix is an identity or null (the output of a registration carries identities).
+    let can_reframe = reglayer.is_some_and(|l| {
+        seq.regparam
+            .get(l)
+            .and_then(Option::as_ref)
+            .is_some_and(|regs| regs.iter().any(|r| astrot_seq::seqfile::guess_transform_from_h(&r.h) > -1))
+    });
     let can_upscale = can_reframe && !seq.is_variable && !seq.is_drizzle;
     let must_reframe = can_reframe && seq.is_variable;
     let mut maximize = cfg.maximize;
@@ -1053,7 +1049,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                                 let (fw, fh) = p.sizes[f];
                                 // Drizzle sequences are never upscaled at stacking (`can_upscale`).
                                 v.push(read_shifted(fh * p.scale, fw * p.scale, w, y0, bh, p.shifts[f].1, |a, b| {
-                                    wf.read_rows_f32(c, a, b)
+                                    wf.read_rows_stored(c, a, b)
                                 })?);
                             }
                             Some(v)
@@ -1158,7 +1154,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
                             for (f, wf) in wfs.iter_mut().enumerate() {
                                 let (fw, fh) = p.sizes[f];
                                 v.push(read_shifted(fh * p.scale, fw * p.scale, w, y0, bh, p.shifts[f].1, |a, b| {
-                                    wf.read_rows_f32(c, a, b)
+                                    wf.read_rows_stored(c, a, b)
                                 })?);
                             }
                             Some(v)
@@ -1638,7 +1634,7 @@ fn stack_sum(seq: &Sequence, p: &Plan) -> Result<MethodResult> {
                             let mut wf = Frame::open(&drizzle_weight_path(seq, p.indices[f + k]))?;
                             let mut v = vec![0.0f32; fnb * layers];
                             for l in 0..layers {
-                                let rows = wf.read_rows_f32(l, 0, fh)?;
+                                let rows = wf.read_rows_stored(l, 0, fh)?;
                                 v[l * fnb..(l + 1) * fnb].copy_from_slice(&rows);
                             }
                             Some(v)

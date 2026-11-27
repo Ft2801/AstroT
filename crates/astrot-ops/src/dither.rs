@@ -63,7 +63,6 @@ pub fn parse_dither_set(text: &str) -> DitherSet {
             let name = std::path::Path::new(&file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(file);
             out.files.push(name);
             out.transforms.push(parse_matrix(kind, rows));
-            rows.clear();
         }
     };
     for line in text.lines() {
@@ -78,6 +77,8 @@ pub fn parse_dither_set(text: &str) -> DitherSet {
         } else if let Some(rest) = s.strip_prefix("FILE:") {
             flush(&mut current, &kind, &mut rows, &mut out);
             current = Some(rest.trim().to_string());
+            kind = String::from("affine");
+            rows.clear();
             in_matrix = false;
         } else if let Some(rest) = s.strip_prefix("KIND:") {
             kind = rest.trim().to_ascii_lowercase();
@@ -250,12 +251,13 @@ pub struct DitherStats {
 }
 
 fn mean(values: &[f64]) -> f64 {
-    if values.is_empty() { 0.0 } else { values.iter().sum::<f64>() / values.len() as f64 }
+    if values.is_empty() { 0.0 } else { astrot_cv::fops::pairwise_sum64(values) / values.len() as f64 }
 }
 
 fn std(values: &[f64]) -> f64 {
     let m = mean(values);
-    if values.is_empty() { 0.0 } else { (values.iter().map(|v| (v - m) * (v - m)).sum::<f64>() / values.len() as f64).sqrt() }
+    let squares: Vec<f64> = values.iter().map(|v| (v - m) * (v - m)).collect();
+    mean(&squares).sqrt()
 }
 
 /// The clustering of the pointing positions: how many frames stayed on the same position.
@@ -270,7 +272,8 @@ fn cluster_stats(dx: &[f64], steps: &[f64]) -> (usize, f64, usize, f64, f64, boo
         let mut best_gap = 0.0f64;
         let mut gap_idx = 0usize;
         let upper = (sorted.len() as f64 * 0.85) as usize;
-        for i in 0..upper.saturating_sub(1) {
+        // the gaps under the top fifteen per cent of the steps
+        for i in 0..upper.min(sorted.len() - 1) {
             let gap = sorted[i + 1] - sorted[i];
             if gap > best_gap {
                 best_gap = gap;
@@ -386,10 +389,55 @@ pub fn stats(dx: &[f64], dy: &[f64], flips: &[bool]) -> DitherStats {
     }
 }
 
-/// The whole analysis of a `.sasd` file.
-pub fn analyze(sasd: &DitherSet) -> DitherStats {
-    let (dx, dy, flips) = center_offsets(&sasd.transforms, sasd.ref_shape);
-    stats(&dx, &dy, &flips)
+/// The analysis of a set of frames: the statistics of the ones that were registered, with their
+/// offsets and their steps.
+#[derive(Debug, Clone, Default)]
+pub struct DitherAnalysis {
+    pub stats: DitherStats,
+    /// The registered frames, as places in the set.
+    pub index: Vec<usize>,
+    pub dx: Vec<f64>,
+    pub dy: Vec<f64>,
+    /// Whether the step after each registered frame crosses a meridian flip.
+    pub flips: Vec<bool>,
+    pub steps: Vec<f64>,
+    /// The directions of the steps, degrees.
+    pub angles: Vec<f64>,
+    pub n_total: usize,
+    pub n_failed: usize,
+}
+
+/// The whole analysis of a set of frames; nothing under two registered frames. Without the size of
+/// the reference the offsets are the translations of the transforms.
+pub fn analyze(set: &DitherSet) -> Option<DitherAnalysis> {
+    let (dx, dy, flips) = if set.ref_shape == (0, 0) {
+        let t = |k: usize| set.transforms.iter().map(|m| m.map_or(f64::NAN, |m| m[k][2])).collect::<Vec<f64>>();
+        (t(0), t(1), detect_flips(&set.transforms))
+    } else {
+        center_offsets(&set.transforms, set.ref_shape)
+    };
+    let index: Vec<usize> = (0..dx.len()).filter(|&i| !dx[i].is_nan() && !dy[i].is_nan()).collect();
+    if index.len() < 2 {
+        return None;
+    }
+    let pick = |v: &[f64]| index.iter().map(|&i| v[i]).collect::<Vec<f64>>();
+    let (x, y) = (pick(&dx), pick(&dy));
+    let flips: Vec<bool> = flips.into_iter().take(index.len() - 1).collect();
+    let keep: Vec<usize> = (0..index.len() - 1).filter(|&i| !flips[i]).collect();
+    let keep = if keep.is_empty() { (0..index.len() - 1).collect() } else { keep };
+    let steps = keep.iter().map(|&i| (x[i + 1] - x[i]).hypot(y[i + 1] - y[i])).collect();
+    let angles = keep.iter().map(|&i| (y[i + 1] - y[i]).atan2(x[i + 1] - x[i]).to_degrees().rem_euclid(360.0)).collect();
+    Some(DitherAnalysis {
+        stats: stats(&x, &y, &flips),
+        n_total: set.transforms.len(),
+        n_failed: set.transforms.len() - index.len(),
+        index,
+        dx: x,
+        dy: y,
+        flips,
+        steps,
+        angles,
+    })
 }
 
 #[cfg(test)]
@@ -462,7 +510,24 @@ mod tests {
     fn an_empty_file_is_refused_by_the_caller() {
         let sasd = parse_dither_set("nothing here");
         assert!(sasd.transforms.is_empty());
-        let empty = analyze(&sasd);
-        assert_eq!(empty.n, 0);
+        assert!(analyze(&sasd).is_none());
+    }
+
+    #[test]
+    fn a_frame_that_failed_does_not_spoil_the_statistics() {
+        let frame = |x: f64, y: f64| Some([[1.0, 0.0, x], [0.0, 1.0, y]]);
+        let set = DitherSet {
+            files: vec![String::new(); 5],
+            transforms: vec![frame(0.0, 0.0), frame(3.0, 4.0), None, frame(6.0, 0.0), frame(0.0, 8.0)],
+            ref_shape: (100, 200),
+        };
+        let a = analyze(&set).unwrap();
+        assert_eq!((a.n_total, a.n_failed, a.stats.n), (5, 1, 4));
+        assert_eq!(a.index, vec![0, 1, 3, 4]);
+        assert!(a.stats.rms_offset.is_finite());
+        assert_eq!(a.steps[0], 5.0);
+        // without the size of the reference the translations are taken as they are
+        let raw = analyze(&DitherSet { ref_shape: (0, 0), ..set }).unwrap();
+        assert_eq!(raw.dx, a.dx);
     }
 }

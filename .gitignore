@@ -54,7 +54,6 @@ AstrotLog-*.txt
 
 # Root-level defaults written by image-analysis commands. They are generated outputs,
 # not source fixtures. Use an explicit output path when an artifact must be preserved.
-/finder_chart.svg
 /plot.svg
 /psf.fit
 

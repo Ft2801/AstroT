@@ -390,7 +390,8 @@ fn exec_merge(e: &mut Engine, v: &Value) -> Result<Outcome> {
             // the engine's report writes the directory of the sequence as it was given, then the
             // file name (`g_build_filename(dir, filename)` in `process_merge`).
             let shown = match pth.file_name().map(|n| n.to_string_lossy().into_owned()) {
-                Some(f) => format!("{}/{}", dir.display(), f),
+                // g_build_filename joins with G_DIR_SEPARATOR (a backslash on Windows)
+                Some(f) => format!("{}{}{}", dir.display(), std::path::MAIN_SEPARATOR, f),
                 None => pth.display().to_string(),
             };
             files.push(pth);
@@ -591,9 +592,7 @@ fn parse_stack_words(seq: Option<String>, rest: &[String], out_allowed: bool) ->
                 p.notes.push("Weighting is allowed only with mean stacking, ignoring.".into());
             } else {
                 p.weight = match v {
-                    // TStar's Roundness/Quality weightings are TStar-only weightings
-                    // (src/stacking/Weighting.cpp, GPL-3.0 port), the others are Pipeline's own.
-                    "noise" | "nbstars" | "nbstack" | "wfwhm" | "quality" | "roundness" => v.into(),
+                    "noise" | "nbstars" | "nbstack" | "wfwhm" => v.into(),
                     _ => return Err(Error::param("-weight", format!("Unknown argument to {cur}, aborting."))),
                 };
             }
@@ -704,8 +703,6 @@ fn to_config(p: &StackParams) -> Result<StackConfig> {
         "nbstars" => Weighting::NbStars,
         "nbstack" => Weighting::NbStack,
         "wfwhm" => Weighting::Wfwhm,
-        "quality" => Weighting::Quality,
-        "roundness" => Weighting::Roundness,
         w => return Err(Error::param("weight", format!("unknown weighting {w}"))),
     };
     let rejmaps = match p.rejmaps.as_str() {

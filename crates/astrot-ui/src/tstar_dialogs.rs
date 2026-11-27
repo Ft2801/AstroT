@@ -142,7 +142,7 @@ impl<'a> Form<'a> {
         self.params.iter().find(|p| p.key == key)
     }
 
-    fn mark(&mut self, key: &'static str) {
+    pub(crate) fn mark(&mut self, key: &'static str) {
         if !self.shown.contains(&key) {
             self.shown.push(key);
         }
@@ -676,6 +676,7 @@ pub fn layout_for(command: &str) -> Option<Layout> {
             ("Statistical Stretch", [500.0, 550.0], false, stat_stretch, &[Width(100.0), PreviewButton, Stretch, Cancel, Apply(true)])
         }
         "planet_wavelets" => ("Planetary Wavelets", [470.0, 680.0], false, planet_wavelets, RESET_CANCEL_APPLY),
+        "wavelets" => ("Wavelets Processing", [470.0, 330.0], true, wavelets, &[PreviewCheck, Stretch, Reset, Cancel, Apply(false)]),
         "saturation" => ("Color Saturation", [506.0, 286.0], true, saturation, &[PreviewCheck, Stretch, Reset, Cancel, Apply(false)]),
         "temperature_tint" => (
             "Temperature / Tint",
@@ -712,6 +713,12 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         "star_recomposition" => ("Star Recomposition", [906.0, 536.0], false, star_recomposition_dialog, &[]),
         "blend" => ("Image Blending", [1006.0, 636.0], false, image_blending_dialog, &[]),
         "astrometric_distortion" => ("Astrometric Distortion & Histogram", [1000.0, 620.0], false, astrometric_distortion_dialog, &[]),
+        "focal_plane" => ("Focal Plane Analysis", [1120.0, 660.0], false, crate::opticsview::focal_plane_dialog, &[Stretch, Close]),
+        "tilt_analysis" => ("Sensor Tilt Analysis", [1060.0, 620.0], false, crate::opticsview::tilt_dialog, &[Stretch, Close]),
+        "dither_analysis" => ("Dither Analysis", [1080.0, 680.0], false, crate::ditherpanel::dither_dialog, &[Stretch, Close]),
+        "snr_tool" => ("SNR Tool", [1080.0, 660.0], false, crate::regioncanvas::snr_dialog, &[Stretch, Close]),
+        "magnitude_measure" => ("Magnitude Tool", [1100.0, 800.0], false, crate::regioncanvas::magnitude_dialog, &[Stretch, Close]),
+        "psf_viewer" => ("PSF Viewer", [860.0, 600.0], false, crate::psfpanel::psf_viewer_dialog, &[Stretch, Close]),
         "aberration_inspector" => ("Aberration Inspector", [460.0, 560.0], false, aberration_inspector_dialog, &[]),
         "convert_raw_fits" => {
             ("Convert RAW Files to FITS", [606.0, 560.0], false, convert_raw_dialog, &[Stretch, Close, Btn::Run("Convert")])
@@ -739,6 +746,7 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         ),
         "star_analysis" => ("Star Analysis", [606.0, 536.0], false, star_analysis_dialog, &[Stretch, Close]),
         "perfectpalette" => ("Perfect Palette Picker", [1006.0, 686.0], false, perfect_palette_picker, &[]),
+        "star_spikes" => ("Diffraction Spikes", [470.0, 640.0], true, star_spikes, &[PreviewCheck, Stretch, Reset, Cancel, Apply(false)]),
         "astrospike" => ("AstroSpike", [1306.0, 736.0], false, astrospike, &[]),
         "raw_editor" => ("RawEditor (Light and Color)", [1206.0, 786.0], false, raw_editor, &[Stretch, Cancel, Btn::ApplyGreen]),
         "blink_comparator" => ("Blink Comparator", [906.0, 636.0], false, blink_comparator, &[]),
@@ -746,7 +754,7 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         "annotate" => ("Annotation Tool", [540.0, 436.0], false, annotate, &[]),
         "correction_brush" => ("Correction Brush", [906.0, 686.0], false, correction_brush, &[]),
         "multiscale_decomp" => ("Multiscale Decomposition", [1156.0, 686.0], false, multiscale, &[]),
-        "pm" => ("Pixel Math (Pro)", [726.0, 556.0], false, pixel_math, &[Stretch, Cancel, Apply(false)]),
+        "pm" => ("Pixel Math (Pro)", [760.0, 710.0], false, pixel_math, &[Stretch, Cancel, Apply(false)]),
         "selective_color" => ("Selective Color Correction", [956.0, 736.0], false, selective_color, &[]),
         "clahe" => (
             "CLAHE (Contrast Limited Adaptive Histogram Equalization)",
@@ -1100,7 +1108,7 @@ fn denoise(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
 /// TStar `DeconvolutionDialog`: the "Deconvolution" tab (PSF, algorithm and the rows of the kernel
 /// it names) and the "PSF Estimator" tab, which builds the kernel of the session from the stars of
 /// the image with the engine `makepsf`.
-fn deconvolution(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
+fn deconvolution(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     for key in [
         "method",
         "psf_source",
@@ -1121,6 +1129,8 @@ fn deconvolution(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
         "ls_radial",
         "ls_angular",
         "ls_op",
+        "ls_blend",
+        "strength",
     ] {
         f.mark(key);
     }
@@ -1145,10 +1155,12 @@ fn deconvolution(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
             raw_spin(f, ui, lw, "Aspect Ratio:", "cv_aspect", (0.1, 10.0), 1, 0.1, 1.0);
             raw_spin(f, ui, lw, "Rotation:", "cv_rotation", (0.0, 360.0), 0, 1.0, 0.0);
         });
+        strength_row(f, ui, lw);
         return;
     }
     if tab == 3 {
         classical_denoise_tab(f, ui, lw);
+        strength_row(f, ui, lw);
         return;
     }
     if tab == 4 {
@@ -1166,6 +1178,9 @@ fn deconvolution(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
             qt::row(ui, |ui| {
                 if qt::button(ui, "Estimate PSF from Stars", true).clicked() {
                     f.action = Some("deconv_psf_stars");
+                }
+                if qt::button(ui, "Save PSF...", false).clicked() {
+                    f.action = Some("deconv_psf_save");
                 }
                 if qt::button(ui, "Clear PSF", false).clicked() {
                     f.action = Some("deconv_psf_clear");
@@ -1199,6 +1214,20 @@ fn deconvolution(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
                 f.form_spin(ui, lw, "Radial Step (px):", "ls_radial");
                 f.form_spin(ui, lw, "Angular Step (deg):", "ls_angular");
                 f.form_combo(ui, lw, "LS Operator:", "ls_op");
+                f.form_combo(ui, lw, "Blend Mode:", "ls_blend");
+                let (w, h) = ctx.image_size.unwrap_or((0, 0));
+                if let Some([x, y]) = ls_center(f.values) {
+                    f.set("ls_cx", json!(x));
+                    f.set("ls_cy", json!(y));
+                    for k in ["left", "top", "width", "height"] {
+                        f.set(k, json!(0));
+                    }
+                }
+                raw_spin(f, ui, lw, "Center X:", "ls_cx", (0.0, w as f64), 1, 1.0, w as f64 / 2.0);
+                raw_spin(f, ui, lw, "Center Y:", "ls_cy", (0.0, h as f64), 1, 1.0, h as f64 / 2.0);
+                ui.label(
+                    egui::RichText::new(crate::l10n::t("Shift + click on the image, or draw a rectangle, to set the centre.")).color(egui::Color32::GRAY),
+                );
             }
             "gaussian" => {
                 f.form_spin(ui, lw, "Iterations:", "iters");
@@ -1213,6 +1242,21 @@ fn deconvolution(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
             }
         }
     });
+    strength_row(f, ui, lw);
+}
+
+/// The Strength of the window, shared by its tabs.
+fn strength_row(f: &mut Form, ui: &mut Ui, lw: f32) {
+    f.form_row(ui, lw, "Strength:", |f, ui| {
+        f.spin(ui, "strength", 70.0);
+        f.slider(ui, "strength");
+    });
+}
+
+/// The centre of the rectangle drawn on the image, when there is one.
+fn ls_center(values: &Value) -> Option<[f64; 2]> {
+    let n = |k: &str| values.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    (n("width") > 0.0 && n("height") > 0.0).then(|| [n("left") + n("width") / 2.0, n("top") + n("height") / 2.0])
 }
 
 /// A numeric row of a tab whose values live in the window under their own names.
@@ -1322,10 +1366,15 @@ pub fn deconv_tab_request(values: &Value) -> Option<(String, Value)> {
         return Some((
             "larsen".to_string(),
             json!({
-                "center": Value::Null,
+                "center": match (values.get("ls_cx").and_then(Value::as_f64), values.get("ls_cy").and_then(Value::as_f64)) {
+                    (Some(x), Some(y)) => json!([x, y]),
+                    _ => Value::Null,
+                },
                 "radial": num("ls_radial", 0.0),
                 "angular": num("ls_angular", 1.0),
                 "divide": values.get("ls_op").and_then(Value::as_str) == Some("divide"),
+                "blend": values.get("ls_blend").and_then(Value::as_str).unwrap_or("softlight"),
+                "strength": num("strength", 1.0),
             }),
         ));
     }
@@ -1337,6 +1386,7 @@ pub fn deconv_tab_request(values: &Value) -> Option<(String, Value)> {
                 "kurtosis": num("cv_kurtosis", 2.0),
                 "aspect": num("cv_aspect", 1.0),
                 "rotation": num("cv_rotation", 0.0),
+                "strength": num("strength", 1.0),
             }),
         )),
         Some(3) => {
@@ -1359,6 +1409,7 @@ pub fn deconv_tab_request(values: &Value) -> Option<(String, Value)> {
                     "wav_sigma": num("dn_wav_sigma", 0.0),
                     "wav_wavelet": text("dn_wav_wavelet", "db2"),
                     "wav_mode": text("dn_wav_mode", "soft"),
+                    "strength": num("strength", 1.0),
                 }),
             ))
         }
@@ -1675,6 +1726,80 @@ fn planet_wavelets(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
             }
             f.set("noise_mode", json!(1));
         }
+    });
+}
+
+/// Wavelets Processing: the transform ("Compute wavelets": type and number of layers) and one gain
+/// per layer ("Adjust"), as many rows as the layers of the decomposition.
+fn wavelets(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
+    qt::group(ui, "Compute wavelets", |ui| {
+        let w = Form::form_width(ui, &["Type:", "Nb of layers:"]);
+        f.form_row(ui, w, "Type:", |f, ui| {
+            f.combo(ui, "type", None, 160.0);
+        });
+        f.form_row(ui, w, "Nb of layers:", |f, ui| {
+            f.spin(ui, "layers", 70.0);
+        });
+    });
+    qt::group(ui, "Adjust", |ui| {
+        let labels = ["Layer 1", "Layer 2", "Layer 3", "Layer 4", "Layer 5", "Layer 6"];
+        let w = Form::form_width(ui, &labels);
+        let layers = (f.f("layers") as usize).clamp(2, 6);
+        for (i, (label, key)) in labels.iter().zip(["w1", "w2", "w3", "w4", "w5", "w6"]).enumerate() {
+            if i >= layers {
+                f.mark(key);
+                continue;
+            }
+            f.form_row(ui, w, label, |f, ui| {
+                f.spin(ui, key, 80.0);
+                // The slider covers the useful gains, the spin box the whole range.
+                let mut v = f.f(key).min(10.0);
+                if qt::slider(ui, &mut v, 0.0, 10.0).changed() {
+                    f.set(key, json!((v * 100.0).round() / 100.0));
+                }
+            });
+        }
+    });
+}
+
+/// Diffraction Spikes: the detection of the stars, the aperture of the telescope and the pattern.
+/// The segmented pupil has only its rotation.
+fn star_spikes(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
+    let labels =
+        ["Detection Threshold (σ):", "Number of Vanes:", "Smallest Shrink:", "Largest Shrink:", "Aperture Type:", "PSF Blur Sigma:"];
+    let w = Form::form_width(ui, &labels);
+    let spin = |f: &mut Form, ui: &mut Ui, label: &str, key: &'static str| {
+        f.form_row(ui, w, label, |f, ui| {
+            f.spin(ui, key, 90.0);
+            f.slider(ui, key);
+        });
+    };
+    qt::group(ui, "Star Detection", |ui| {
+        f.form_row(ui, w, "Flux Min:", |f, ui| f.spin(ui, "flux_min", 110.0));
+        spin(f, ui, "Detection Threshold (σ):", "threshold");
+    });
+    qt::group(ui, "Aperture", |ui| {
+        f.form_row(ui, w, "Aperture Type:", |f, ui| f.combo(ui, "aperture", None, 160.0));
+        if f.f("aperture") as i64 == 1 {
+            for key in ["radius", "obstruction", "vanes", "vane_width"] {
+                f.mark(key);
+            }
+        } else {
+            spin(f, ui, "Pupil Radius:", "radius");
+            spin(f, ui, "Obstruction:", "obstruction");
+            spin(f, ui, "Number of Vanes:", "vanes");
+            spin(f, ui, "Vane Width:", "vane_width");
+        }
+        spin(f, ui, "Rotation (deg):", "rotation");
+    });
+    qt::group(ui, "PSF & Synthesis", |ui| {
+        spin(f, ui, "Spike Boost:", "boost");
+        spin(f, ui, "PSF Blur Sigma:", "blur");
+        f.form_row(ui, w, "Flux Max:", |f, ui| f.spin(ui, "flux_max", 110.0));
+        spin(f, ui, "Smallest Gain:", "bscale_min");
+        spin(f, ui, "Largest Gain:", "bscale_max");
+        spin(f, ui, "Smallest Shrink:", "shrink_min");
+        spin(f, ui, "Largest Shrink:", "shrink_max");
     });
 }
 
@@ -2643,9 +2768,10 @@ fn ghs(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     // four decimals.
     // The count of the whole stretched frame (`computeClippingStats`) once the worker has it; the
     // ends of the transformed histogram meanwhile, as the dialog reads them while it is moved.
-    let (lo, hi) = ctx.clip.map(|(l, h)| (l * 100.0, h * 100.0)).unwrap_or_else(|| {
-        ctx.ghs.as_ref().map_or((0.0, 0.0), |d| (d.stretched_clip.0 * 100.0, d.stretched_clip.1 * 100.0))
-    });
+    let (lo, hi) = ctx
+        .clip
+        .map(|(l, h)| (l * 100.0, h * 100.0))
+        .unwrap_or_else(|| ctx.ghs.as_ref().map_or((0.0, 0.0), |d| (d.stretched_clip.0 * 100.0, d.stretched_clip.1 * 100.0)));
     let r = qt::row(ui, |ui| {
         ui.label(egui::RichText::new(format!("{}: {lo:.4}%", crate::l10n::t("Low"))).color(egui::Color32::from_rgb(0xff, 0x88, 0x88)));
         ui.add_space(10.0);
@@ -3158,6 +3284,7 @@ fn spcc_footer(_: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 pub struct SolveHints {
     pub focal_mm: Option<f64>,
     pub pixel_um: Option<f64>,
+    pub aperture_mm: Option<f64>,
     pub ra: Option<f64>,
     pub dec: Option<f64>,
 }
@@ -4012,7 +4139,15 @@ fn pixel_math(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         rich_line(ui, &[("Operators:", true), (" + - * / ^ % ~(invert) ! < <= > >= == != && ||", false)]);
         rich_line(ui, &[("Functions:", true), (" mtf(m,x) gamma(x,g) clamp(x,lo,hi) iif(cond,t,f) min max pow", false)]);
         rich_line(ui, &[("      abs sqrt log log10 ln log2 exp sin cos tan asin acos atan atan2", false)]);
-        rich_line(ui, &[("      sinh cosh tanh floor ceil trunc sign", false)]);
+        rich_line(ui, &[("      sinh cosh tanh asinh arcsin floor ceil trunc sign avg(a,b,...) minimum maximum pow_safe", false)]);
+        rich_line(ui, &[("      rescale(x,a,b[,lo,hi]) sigmoid(x[,k,mid]) smoothstep(e0,e1,x) lerp(a,b,t)", false)]);
+        rich_line(ui, &[("Channel statistics:", true), (" med mean std mad min max percentile(x,p) normalize01 zscore", false)]);
+        rich_line(ui, &[("Filters:", true), (" boxblur(x[,k]) gauss(x[,sigma]) median(x[,k]) unsharp(x[,sigma,amount])", false)]);
+        rich_line(
+            ui,
+            &[("Colour and mask:", true), (" luma(x) ch(x,i) compose(r,g,b) lumarecom(rgb,L) mask() apply_mask(base,out,m)", false)],
+        );
+        rich_line(ui, &[("Variables:", true), (" img (the channel being computed), x y (0 to 1), w h", false)]);
         rich_line(ui, &[("Examples:", true), ("   R = r + I2.r * 0.5;  |  R = I1.r;  |  r + I2 * 0.3", false)]);
     });
     qt::group(ui, crate::l10n::t("Image References"), |ui| {
@@ -6333,7 +6468,10 @@ fn astrometric_distortion_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             let slider_w = (ui.available_width() - value_w - unwarp_w - 16.0 - 3.0 * qt::SPACING).max(160.0);
             ui.allocate_ui(egui::vec2(slider_w, qt::ROW_H), |ui| f.slider(ui, "amplify"));
             let amp = f.f("amplify").round() as i64;
-            ui.add_sized(egui::vec2(value_w, qt::ROW_H), egui::Label::new(egui::RichText::new(format!("\u{d7}{amp}")).color(egui::Color32::WHITE)));
+            ui.add_sized(
+                egui::vec2(value_w, qt::ROW_H),
+                egui::Label::new(egui::RichText::new(format!("\u{d7}{amp}")).color(egui::Color32::WHITE)),
+            );
             ui.add_space(16.0);
             let r = ui.add_enabled(
                 ctx.target.is_some(),

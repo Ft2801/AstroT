@@ -821,13 +821,11 @@ fn detect_and_store(
     messages: &mut Vec<String>,
 ) -> Result<Vec<PsfStar>> {
     let cache = star_list_path(e, seq, i);
-    let det = crate::commands::stars::detect_frame(e, img, layer, max_stars, if save { cache.as_deref() } else { None })?;
+    let held = seq_cached_stats(seq, layer, i, stats_norm);
+    let det =
+        crate::commands::stars::detect_frame_cached(e, img, layer, max_stars, if save { cache.as_deref() } else { None }, None, None, held)?;
     messages.extend(det.messages);
-    let st = match (det.stats, stats_norm) {
-        (Some(st), Some(n)) => Some(scaled_stats(st, n)),
-        (st, _) => st,
-    };
-    store_stats(seq, layer, i, st);
+    store_stats(seq, layer, i, seq_units(det.stats, stats_norm, held.is_some()));
     Ok(det.stars)
 }
 
@@ -865,13 +863,28 @@ pub(super) fn frame_stars_pure(
         return Ok((stars, None));
     }
     let cache = star_list_path(e, seq, i);
-    let det = crate::commands::stars::detect_frame(e, img, layer, max_stars, if save { cache.as_deref() } else { None })?;
+    let held = seq_cached_stats(seq, layer, i, stats_norm);
+    let det =
+        crate::commands::stars::detect_frame_cached(e, img, layer, max_stars, if save { cache.as_deref() } else { None }, None, None, held)?;
     messages.extend(det.messages);
-    let st = match (det.stats, stats_norm) {
+    Ok((det.stars, seq_units(det.stats, stats_norm, held.is_some())))
+}
+
+/// `seq->stats[layer][i]` when the sequence holds it, with the `normvalue` of
+/// `compute_threshold` (the frame is float, the sequence integer: `1 / 65535`).
+fn seq_cached_stats(seq: &Sequence, layer: usize, i: usize, stats_norm: Option<f64>) -> Option<crate::commands::stars::CachedStats> {
+    let st = seq.stats.get(layer).and_then(|v| v.get(i)).and_then(|s| s.clone())?;
+    Some(crate::commands::stars::CachedStats { stats: st, norm_value: stats_norm.map_or(1.0, |n| 1.0 / n) })
+}
+
+/// The statistics a detection gives back, in the units the sequence keeps: the cached ones are
+/// already there, fresh ones of a float frame of an integer sequence are scaled.
+fn seq_units(st: Option<SeqStats>, stats_norm: Option<f64>, held: bool) -> Option<SeqStats> {
+    match (st, stats_norm) {
+        (st, _) if held => st,
         (Some(st), Some(n)) => Some(scaled_stats(st, n)),
         (st, _) => st,
-    };
-    Ok((det.stars, st))
+    }
 }
 
 /// `findstar_image_worker`: the cached star list of frame `i` when it is valid, a fresh
@@ -1489,10 +1502,10 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
     messages.push(format!("Total: {failed} failed, {new_total} registered."));
 
     if o.drizzle && !o.two_pass {
-        // Persist the registration data (and the sequence-level drizzle flag on the S line, as
-        // the engine does in register.c) first, then run the drizzle output stage through the
-        // identical code path `seqapplyreg -drizzle` exercises.
-        seq.is_drizzle = true;
+        // Persist the registration data first, then run the drizzle output stage through the
+        // identical code path `seqapplyreg -drizzle` exercises, on the sequence held in memory
+        // (its values are not the six digits of the .seq). Only the output sequence carries the
+        // drizzle flag (create_output_sequence_for_registration).
         // input sequence keeps its D line for seqapplyreg (global.c:447)
         if let Some(ds) = &disto_setup {
             seq.set_distoparam(layer, Some(ds.param.clone()));
@@ -1520,7 +1533,12 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
         }
         words2.push(format!("-prefix={}", o.prefix));
         let v2 = super::seqreg::parse_seqapplyreg(&words2)?;
-        let mut out2 = super::seqreg::exec_seqapplyreg(e, &v2)?;
+        // global.c: the frames are drizzled in the same pass, relative to the reference the
+        // registration used (`regargs->reference_image`), not to the best frame the sequence
+        // file now names
+        let mut held = seq.clone();
+        held.reference_image = reference as i32;
+        let mut out2 = super::seqreg::seqapplyreg_on(e, &v2, Some(held), true)?;
         messages.append(&mut out2.messages);
         return Ok(Outcome { messages, data: out2.data });
     }
@@ -2185,7 +2203,6 @@ fn register_two_pass(
     // the input of the drizzle stage, which rebuilds the outputs exactly as `-drizzle` does after
     // a single-pass registration. Without this the flag would be silently ignored.
     if o.drizzle {
-        seq.is_drizzle = true;
         if let Some(ds) = &disto_setup {
             seq.set_distoparam(layer, Some(ds.param.clone()));
         }
@@ -2202,7 +2219,7 @@ fn register_two_pass(
         }
         words2.push(format!("-prefix={}", o.prefix));
         let v2 = super::seqreg::parse_seqapplyreg(&words2)?;
-        let mut out2 = super::seqreg::exec_seqapplyreg(e, &v2)?;
+        let mut out2 = super::seqreg::seqapplyreg_on(e, &v2, Some(seq.clone()), false)?;
         messages.append(&mut out2.messages);
         return Ok(Outcome { messages, data: out2.data });
     }
@@ -2760,9 +2777,10 @@ mod tests {
         let plane = out_img.plane(0).unwrap();
         let (nz, sum) = plane.iter().fold((0usize, 0f64), |(n, s), &v| (n + usize::from(v != 0.0), s + f64::from(v)));
         assert!(nz > (w * h) / 2 && sum > 0.0, "drizzle output is not an empty frame: nz={nz} sum={sum}");
-        // the input sequence received the registration data and the drizzle flag
+        // the input sequence received the registration data; the drizzle flag is the output's
         let seq = load_sequence(&e, "stars").unwrap();
-        assert!(seq.is_drizzle, "the S line of the .seq must carry the drizzle flag");
+        assert!(!seq.is_drizzle, "the input sequence keeps drizzle 0 on its S line");
+        assert!(load_sequence(&e, "r_stars").unwrap().is_drizzle, "the output sequence carries the drizzle flag");
         assert!(seq.regparam[0].is_some());
         // outputs: r_ frames + drizztmp weight maps
         assert!(dir.join("drizztmp").is_dir(), "drizztmp weight folder missing");
@@ -2830,7 +2848,8 @@ mod tests {
         assert!(dir.join("r_stars_00001.fit").is_file(), "the drizzled frame is written");
         assert!(dir.join("drizztmp").is_dir(), "the weight maps are written");
         let seq = load_sequence(&e, "stars").unwrap();
-        assert!(seq.is_drizzle, "the S line carries the drizzle flag");
+        assert!(!seq.is_drizzle, "the input sequence keeps drizzle 0 on its S line");
+        assert!(load_sequence(&e, "r_stars").unwrap().is_drizzle, "the output sequence carries the drizzle flag");
         assert!(seq.regparam[0].is_some(), "the registration data of the two-pass flow is kept");
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -35,6 +35,7 @@
 // -----------------------------------------------------------------------------
 
 mod aavso;
+pub(crate) mod aavso_batch;
 mod ai_ops;
 mod annotate_objects;
 pub(crate) mod top_down;
@@ -68,7 +69,6 @@ mod fft;
 mod fieldrot;
 mod fileops;
 mod filters;
-mod finder_chart;
 mod flythrough;
 mod gaia_library;
 mod geometry;
@@ -90,7 +90,7 @@ mod io;
 mod isophote;
 mod lightcurve;
 mod masks;
-mod measure;
+pub(crate) mod measure;
 mod misc;
 mod models;
 mod mpp;
@@ -117,7 +117,7 @@ mod proof;
 mod psfview;
 mod raw_editor;
 mod rcastro;
-mod regions;
+mod region;
 mod registration;
 mod regshift;
 mod rgbalign;
@@ -131,8 +131,8 @@ mod seqwrap;
 mod settings;
 mod settings_table;
 mod signature_insert;
-mod sky_tools;
 mod slap;
+mod snr;
 mod spcc_options;
 mod spectral;
 mod stars;
@@ -173,35 +173,24 @@ pub(crate) const ALIAS_WORDS: &[(&str, &[&str])] = &[
     ("flip_horizontal", &["-axis=y"]),
     // The historical spellings of the consolidated tools carry the settings they always had, so
     // a script written before the merge keeps running the same kernel with the same defaults.
-    ("monochrome", &["-mode=copy"]),
     ("deconvolution", &["-method=tstar"]),
-    ("rldeconv", &["-method=rldeconv"]),
     ("rl", &["-method=rl"]),
     ("sb", &["-method=sb"]),
     ("wiener", &["-method=wiener"]),
     ("vancittert", &["-method=vancittert"]),
-    ("removestars", &["-method=inpaint"]),
     ("seqstarnet", &["-method=sequence"]),
     ("atrous", &["-mode=atrous"]),
     ("wavelet", &["-mode=layers"]),
     ("wrecons", &["-mode=reconstruct"]),
-    ("waveletdecomp", &["-mode=decompose"]),
-    ("waveletdetail", &["-mode=detail"]),
-    ("backgroundextr", &["-method=const"]),
     ("pixel_math", &["-mode=tstar"]),
     ("image_blend", &[]),
     ("clone_stamp", &["-mode=stamp"]),
     ("clone_dab", &["-mode=stamp"]),
     // Siril `satu amount [background_factor [hue_range_index]]`: the HSL model of Siril.
     ("satu", &["-mode=pipeline"]),
-    ("lumsat", &["-mode=luminance"]),
-    ("selectivesat", &["-mode=selective"]),
     ("satchroma", &["-mode=chroma"]),
-    ("saturation_img", &["-mode=factor"]),
     ("threshlo", &["-mode=clip-low"]),
-    ("threshlow", &["-mode=zero-low"]),
     ("threshhi", &["-mode=clip-high"]),
-    ("threshold", &["-mode=binary"]),
     ("imgstats", &["-full"]),
     ("histo", &["-dat"]),
     ("project_new", &["-mode=workspace"]),
@@ -270,19 +259,19 @@ pub(crate) fn all() -> Vec<CommandSpec> {
     v.extend(streaks::specs());
     v.extend(lightcurve::specs());
     v.extend(measure::specs());
+    v.extend(aavso_batch::specs());
     v.extend(narrowband::specs());
     v.extend(signature_insert::specs());
     v.extend(slap::specs());
     v.extend(diffraction_spikes::specs());
     v.extend(blemish_tools::specs());
     v.extend(catalogue::specs());
-    v.extend(finder_chart::specs());
     v.extend(hunter::specs());
-    v.extend(sky_tools::specs());
     v.extend(pcc::specs());
     v.extend(pcc_distribution::specs());
     v.extend(plot::specs());
     v.extend(focal_plane::specs());
+    v.extend(snr::specs());
     v.extend(freqsep::specs());
     v.extend(nbextract::specs());
     v.extend(palette::specs());
@@ -323,7 +312,6 @@ pub(crate) fn all() -> Vec<CommandSpec> {
     v.extend(ai_ops::specs());
     v.extend(annotate_objects::specs());
     v.extend(annotate::specs());
-    v.extend(regions::specs());
 
     v.extend(psfview::specs());
 

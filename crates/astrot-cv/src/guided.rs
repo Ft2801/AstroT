@@ -34,6 +34,29 @@
 // -----------------------------------------------------------------------------
 
 pub fn box_blur_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, ksize: usize) {
+    box_blur_border(src, dst, width, height, ksize, replicate);
+}
+
+/// `cv::blur(src, (k, k))` of one `CV_32F` plane, with the default border (`BORDER_REFLECT_101`).
+pub fn box_blur_32f_101(src: &[f32], dst: &mut [f32], width: usize, height: usize, ksize: usize) {
+    box_blur_border(src, dst, width, height, ksize, |p, n| {
+        if n == 1 {
+            return 0;
+        }
+        let m = 2 * (n as i64 - 1);
+        let q = p.rem_euclid(m);
+        (if q < n as i64 { q } else { m - q }) as usize
+    });
+}
+
+fn box_blur_border(
+    src: &[f32],
+    dst: &mut [f32],
+    width: usize,
+    height: usize,
+    ksize: usize,
+    border: impl Fn(i64, usize) -> usize + Sync + Send,
+) {
     assert!(ksize > 0, "the box filter needs a kernel");
     let n = width * height;
     assert!(src.len() >= n && dst.len() >= n, "the planes are too short");
@@ -52,7 +75,7 @@ pub fn box_blur_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, k
     }
     crate::parx::chunks_mut_enum(&mut rows[..], width, |y, out| {
         let base = y * width;
-        let line: Vec<f64> = crate::parx::collect_range(pad, |i| f64::from(src[base + replicate(i as i64 - anchor as i64, width)]));
+        let line: Vec<f64> = crate::parx::collect_range(pad, |i| f64::from(src[base + border(i as i64 - anchor as i64, width)]));
         match ksize {
             1 => out.copy_from_slice(&line[..width]),
             3 => {
@@ -82,11 +105,11 @@ pub fn box_blur_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, k
     crate::parx::chunks_mut_enum(&mut cols[..], height, |x, col| {
         let mut sum = 0.0_f64;
         for j in 0..ksize - 1 {
-            sum += rows[replicate(j as i64 - anchor as i64, height) * width + x];
+            sum += rows[border(j as i64 - anchor as i64, height) * width + x];
         }
         for (y, out) in col.iter_mut().enumerate() {
-            let incoming = replicate(y as i64 + ksize as i64 - 1 - anchor as i64, height);
-            let outgoing = replicate(y as i64 - anchor as i64, height);
+            let incoming = border(y as i64 + ksize as i64 - 1 - anchor as i64, height);
+            let outgoing = border(y as i64 - anchor as i64, height);
             sum += rows[incoming * width + x];
             *out = (sum * scale) as f32;
             sum -= rows[outgoing * width + x];

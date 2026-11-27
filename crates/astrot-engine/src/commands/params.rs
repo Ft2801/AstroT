@@ -1439,86 +1439,92 @@ pub(crate) const TABLES: &[ParamTable] = &[
         defaults: "-bscale=10,30 -shrink=1,5",
         params: &[
             Param {
+                key: "aperture",
+                label: "Aperture Type:",
+                kind: ParamKind::IntChoice { options: &[(0, "Circular"), (1, "JWST")], default: 0 },
+                tooltip: "Circular aperture, or the segmented pupil of the JWST.",
+            },
+            Param {
                 key: "radius",
-                label: "Pupil radius",
+                label: "Pupil Radius:",
                 kind: ParamKind::Float { min: 1.0, max: 512.0, default: 128.0, step: 1.0, decimals: 1 },
                 tooltip: "Radius of the telescope pupil in pixels of the simulation.",
             },
             Param {
                 key: "obstruction",
-                label: "Obstruction",
+                label: "Obstruction:",
                 kind: ParamKind::Float { min: 0.0, max: 0.99, default: 0.2, step: 0.01, decimals: 2 },
                 tooltip: "Central obstruction as a share of the pupil radius.",
             },
             Param {
                 key: "vanes",
-                label: "Number of vanes",
+                label: "Number of Vanes:",
                 kind: ParamKind::Int { min: 2, max: 8, default: 4 },
                 tooltip: "Spider vanes of the telescope, from two to eight.",
             },
             Param {
                 key: "vane_width",
-                label: "Vane width",
+                label: "Vane Width:",
                 kind: ParamKind::Float { min: 0.0, max: 50.0, default: 4.0, step: 0.5, decimals: 2 },
                 tooltip: "Thickness of a vane in pixels of the simulation.",
             },
             Param {
                 key: "rotation",
-                label: "Rotation (deg)",
+                label: "Rotation (deg):",
                 kind: ParamKind::Float { min: 0.0, max: 360.0, default: 0.0, step: 1.0, decimals: 1 },
                 tooltip: "Rotation of the vanes in degrees.",
             },
             Param {
                 key: "flux_min",
-                label: "Flux min",
+                label: "Flux Min:",
                 kind: ParamKind::Float { min: 0.0, max: 999999.0, default: 30.0, step: 10.0, decimals: 1 },
                 tooltip: "Faintest star that receives spikes.",
             },
             Param {
                 key: "flux_max",
-                label: "Flux max",
+                label: "Flux Max:",
                 kind: ParamKind::Float { min: 0.0, max: 999999.0, default: 300.0, step: 10.0, decimals: 1 },
                 tooltip: "Flux at which a star gets the smallest shrink and the largest gain.",
             },
             Param {
                 key: "bscale_min",
-                label: "Smallest gain",
+                label: "Smallest Gain:",
                 kind: ParamKind::Float { min: 1.0, max: 200.0, default: 10.0, step: 1.0, decimals: 1 },
                 tooltip: "Gain of the spikes of the faintest star.",
             },
             Param {
                 key: "bscale_max",
-                label: "Largest gain",
+                label: "Largest Gain:",
                 kind: ParamKind::Float { min: 1.0, max: 200.0, default: 30.0, step: 1.0, decimals: 1 },
                 tooltip: "Gain of the spikes of the brightest star.",
             },
             Param {
                 key: "shrink_min",
-                label: "Smallest shrink",
+                label: "Smallest Shrink:",
                 kind: ParamKind::Float { min: 0.1, max: 20.0, default: 1.0, step: 0.1, decimals: 2 },
                 tooltip: "Shrink of the pattern for the brightest stars.",
             },
             Param {
                 key: "shrink_max",
-                label: "Largest shrink",
+                label: "Largest Shrink:",
                 kind: ParamKind::Float { min: 0.1, max: 20.0, default: 5.0, step: 0.1, decimals: 2 },
                 tooltip: "Shrink of the pattern for the faintest stars.",
             },
             Param {
                 key: "boost",
-                label: "Spike boost",
+                label: "Spike Boost:",
                 kind: ParamKind::Float { min: 0.1, max: 10.0, default: 1.5, step: 0.1, decimals: 2 },
                 tooltip: "Multiplier of the whole pattern.",
             },
             Param {
                 key: "blur",
-                label: "PSF blur sigma",
+                label: "PSF Blur Sigma:",
                 kind: ParamKind::Float { min: 0.1, max: 10.0, default: 2.0, step: 0.1, decimals: 2 },
                 tooltip: "Blur applied to the simulated point spread function.",
             },
             Param {
                 key: "threshold",
-                label: "Detection threshold",
+                label: "Detection Threshold (σ):",
                 kind: ParamKind::Float { min: 0.5, max: 50.0, default: 5.0, step: 0.5, decimals: 2 },
                 tooltip: "Sigma threshold of the star detection.",
             },
@@ -1552,19 +1558,14 @@ pub(crate) const TABLES: &[ParamTable] = &[
     // the engine Dither Analysis: the alignment file of the sequence.
     ParamTable {
         command: "dither_analysis",
-        defaults: "alignment.sasd",
-        params: &[Param {
-            key: "file",
-            label: "Alignment file",
-            kind: ParamKind::Text { default: "", multiline: false },
-            tooltip: "The .sasd file written by the registration.",
-        }],
+        defaults: "alignment.seq",
+        params: &[path("file", "Sequence:", false, "The registered sequence (.seq), or an alignment file (.sasd)")],
     },
     // the engine Magnitude Tool: a frame and its catalogue
     // measured.
     ParamTable {
         command: "magnitude_measure",
-        defaults: "-band=L -sigma=5 -clip=2.5 -sys=0.10 -cat=apass -region= -bg= -bgbox=50",
+        defaults: "-band=L -sigma=5 -clip=2.5 -sys=0.10 -cat=auto -region= -bg= -bgbox=50",
         params: &[
             Param {
                 key: "band",
@@ -1593,8 +1594,8 @@ pub(crate) const TABLES: &[ParamTable] = &[
             Param {
                 key: "cat",
                 label: "Catalogue",
-                kind: ParamKind::Text { default: "apass", multiline: false },
-                tooltip: "apass for the APASS stars of the field, or a CSV of x, y in pixels (ra, dec in degrees) and vmag, bmag, rmag or mag; empty for instrumental fluxes only.",
+                kind: ParamKind::Text { default: "auto", multiline: false },
+                tooltip: "auto for the local Gaia XP spectra completed by SIMBAD and APASS, gaia, simbad or apass for one of them, or a CSV of x, y in pixels (ra, dec in degrees) and vmag, bmag, rmag or mag; empty for instrumental fluxes only.",
             },
             Param {
                 key: "region",
@@ -1614,6 +1615,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
                 kind: ParamKind::Int { min: 10, max: 1000, default: 50 },
                 tooltip: "Side of the background box looked for when no region is given",
             },
+            b("quadrants", "Check the four quadrants", false, "Measure the object against a background box of each quadrant too"),
         ],
     },
     // the engine PSF kernel of the convo/deconvo tool.
@@ -1883,10 +1885,11 @@ pub(crate) const TABLES: &[ParamTable] = &[
     // picked on the image.
     ParamTable {
         command: "snr_tool",
-        defaults: "-roi=0,0,0,0 -bg=0,0,0,0",
+        defaults: "",
         params: &[
-            text("roi", "Target Region:", "0,0,0,0", false, "The target, as x,y,width,height in pixels"),
-            text("bg", "Background Region:", "0,0,0,0", false, "A region of empty sky, as x,y,width,height in pixels"),
+            text("roi", "Target:", "", false, "The target, as x,y,width,height in pixels, or drawn on the image"),
+            text("bg", "Background:", "", false, "A region of empty sky, as x,y,width,height in pixels; empty looks for the darkest box"),
+            i("bgbox", "Background box:", 5, 500, 50, "Side of the background box looked for when no region is given"),
         ],
     },
     // The Narrowband Extraction window: the filter, the calibration of the mixing matrix on the
@@ -2477,10 +2480,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
                     options: &[
                         ("Dialog", "Dialog: hue window weighted by luminance"),
                         ("Pipeline", "Pipeline: HSL with a hue range index"),
-                        ("Luminance", "Scaled by the local luminance"),
-                        ("Selective", "One hue band, soft edges"),
                         ("Chroma", "Saturation or chroma by hue curve"),
-                        ("Factor", "One factor about the Rec. 709 luminance"),
                     ],
                     default: "Dialog",
                 },
@@ -2492,7 +2492,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
             f("huewidth", "Hue Width:", 0.0, 360.0, 360.0, 1.0, 0, ""),
             f("huesmooth", "Hue Smooth:", 0.0, 180.0, 30.0, 1.0, 0, ""),
             i("huerange", "Hue Range Index:", 0, 6, 6, "Pipeline hue range 0..6 (6 is the whole wheel)"),
-            f("range", "Selective Range:", 0.0, 360.0, 30.0, 1.0, 1, "Half width of the selective hue band, in degrees"),
             f("strength", "Curve Strength:", 0.0, 4.0, 1.0, 0.01, 2, "Strength of the chroma curve"),
             i("chromamode", "Curve Space:", 0, 1, 0, "0 saturation (HSV), 1 chroma (Lab)"),
             text("curve", "Hue Curve:", "", false, "Points as hue:multiplier, hue in 0..1"),
@@ -2764,6 +2763,8 @@ pub(crate) const TABLES: &[ParamTable] = &[
         ],
     },
     // The tool windows of the analysis suite: each one has a single panel of options.
+    // the AAVSO batch of the Magnitude Tool (its rows live in the window)
+    ParamTable { command: "aavso_batch", defaults: "list", params: &[] },
     ParamTable {
         command: "aavso_export",
         defaults: "light_curve.dat -target=TARGET -ra=0 -dec=0 -obscode=XXX -filter=CV -chart=na -kname=na -kmag=0 -out=aavso_report.txt",
@@ -2817,11 +2818,12 @@ pub(crate) const TABLES: &[ParamTable] = &[
     },
     ParamTable {
         command: "psf_viewer",
-        defaults: "-stars=60 -size=0 -out=psf.fit",
+        defaults: "-auto=on",
         params: &[
-            i("stars", "Stars:", 1, 500, 60, "How many of the brightest stars are combined"),
-            i("size", "Patch:", 0, 65, 0, "Side of the patch in pixels; 0 follows the stars"),
-            Param { key: "out", label: "Output file", kind: ParamKind::Path { optional: false }, tooltip: "" },
+            b("auto", "Auto", true, "The threshold goes down by itself until enough stars are found"),
+            f("thresh", "Detection threshold:", 1.0, 50.0, 15.0, 1.0, 0, "Threshold of the detection, in sigma of the background"),
+            i("stars", "Stars wanted:", 1, 100000, 1000, "The threshold goes down until this many stars are found"),
+            path("out", "Output file", true, "Where the median star is written as a kernel, empty for nowhere"),
         ],
     },
     ParamTable {
@@ -2874,18 +2876,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
                 kind: ParamKind::Choice { options: &[("off", "Off"), ("proof", "Proof")], default: "off" },
                 tooltip: "Paint the pixels the medium cannot hold",
             },
-        ],
-    },
-    ParamTable {
-        command: "measurement_regions",
-        defaults: "-corners=0,0;10,0;10,10 -load= -name=region -radius=6 -out=regions.txt -measure=regions.csv",
-        params: &[
-            text("corners", "Corners (px):", "0,0;10,0;10,10", false, "x,y pairs of the corners on this frame"),
-            Param { key: "load", label: "Stored regions", kind: ParamKind::Path { optional: true }, tooltip: "" },
-            text("name", "Name:", "region", false, ""),
-            f("radius", "Aperture radius (px):", 0.5, 100.0, 6.0, 0.5, 2, ""),
-            Param { key: "out", label: "Region file", kind: ParamKind::Path { optional: false }, tooltip: "" },
-            Param { key: "measure", label: "Measurement table", kind: ParamKind::Path { optional: false }, tooltip: "" },
         ],
     },
     ParamTable {
@@ -3096,69 +3086,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
             text("dir", "Data folder", "", false, "Left empty for the bundled folder"),
         ],
     },
-    // "What's in my image": the catalogue objects inside the solved field.
-    ParamTable {
-        command: "whats_in_my_image",
-        defaults: "-catalog=all -max=500",
-        params: &[
-            Param {
-                key: "catalog",
-                label: "Catalogue",
-                kind: ParamKind::Choice {
-                    options: &[
-                        ("all", "All catalogues"),
-                        ("messier", "Messier"),
-                        ("ngc", "NGC"),
-                        ("ic", "IC"),
-                        ("ldn", "LDN"),
-                        ("sh2", "Sharpless 2"),
-                        ("stars", "Named stars"),
-                        ("constellations", "Constellation lines"),
-                        ("celestial", "astrometric object list"),
-                    ],
-                    default: "all",
-                },
-                tooltip: "",
-            },
-            f("mag", "Magnitude limit", 0.0, 30.0, 20.0, 0.1, 1, "Faintest object tagged, empty for no limit"),
-            i("max", "Maximum objects", 1, 100000, 500, ""),
-            f("radius", "Field radius (arcmin)", 0.0, 600.0, 0.0, 1.0, 1, "Empty for the diagonal of the frame"),
-            text("dir", "Data folder", "", false, "Left empty for the bundled folder"),
-            text("out", "CSV output", "", false, "Written when not empty"),
-        ],
-    },
-    // "What's in my sky": the catalogue objects above the horizon.
-    ParamTable {
-        command: "whats_in_my_sky",
-        defaults: "-catalog=celestial -lat=45.46 -lon=9.19 -minalt=10 -mag=6",
-        params: &[
-            Param {
-                key: "catalog",
-                label: "Catalogue",
-                kind: ParamKind::Choice {
-                    options: &[
-                        ("celestial", "astrometric object list"),
-                        ("all", "All catalogues"),
-                        ("messier", "Messier"),
-                        ("ngc", "NGC"),
-                        ("ic", "IC"),
-                        ("sh2", "Sharpless 2"),
-                        ("stars", "Named stars"),
-                    ],
-                    default: "celestial",
-                },
-                tooltip: "",
-            },
-            f("lat", "Latitude (deg)", -90.0, 90.0, 45.46, 0.01, 2, "Observer latitude, north positive"),
-            f("lon", "Longitude (deg)", -180.0, 180.0, 9.19, 0.01, 2, "Observer longitude, east positive"),
-            i("time", "Unix time", 0, 4_102_444_800, 0, "Empty for now"),
-            f("minalt", "Minimum altitude (deg)", -90.0, 90.0, 10.0, 1.0, 1, "Objects below this altitude are not listed"),
-            f("mag", "Magnitude limit", 0.0, 30.0, 6.0, 0.1, 1, "Faintest object listed"),
-            i("max", "Maximum objects", 1, 100000, 200, ""),
-            text("dir", "Data folder", "", false, "Left empty for the bundled folder"),
-            text("out", "CSV output", "", false, "Written when not empty"),
-        ],
-    },
     // TStar PCCDistributionDialog: the two scatter panels of the last calibration.
     ParamTable {
         command: "pcc_distribution",
@@ -3166,38 +3093,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
         params: &[
             view("dist", "Distribution CSV", false, "Written by `pcc -dist=file.csv`"),
             text("out", "SVG output", "pcc_distribution.svg", true, ""),
-        ],
-    },
-    // Finder chart: the catalogue overlay drawn as an SVG.
-    ParamTable {
-        command: "finder_chart",
-        defaults: "-ra=0 -dec=0 -fov=2 -mag=12",
-        params: &[
-            f("ra", "Right ascension (deg)", 0.0, 360.0, 0.0, 0.01, 4, "Centre of the chart"),
-            f("dec", "Declination (deg)", -90.0, 90.0, 0.0, 0.01, 4, "Centre of the chart"),
-            f("fov", "Field of view (deg)", 0.001, 180.0, 2.0, 0.01, 3, "Side of the square field"),
-            f("mag", "Magnitude limit", 0.0, 30.0, 12.0, 0.1, 1, "Faintest object drawn"),
-            i("size", "Image size (px)", 128, 8192, 800, ""),
-            Param {
-                key: "catalog",
-                label: "Catalogue",
-                kind: ParamKind::Choice {
-                    options: &[
-                        ("all", "All catalogues"),
-                        ("messier", "Messier"),
-                        ("ngc", "NGC"),
-                        ("ic", "IC"),
-                        ("ldn", "LDN"),
-                        ("sh2", "Sharpless 2"),
-                        ("stars", "Named stars"),
-                        ("celestial", "astrometric object list"),
-                    ],
-                    default: "all",
-                },
-                tooltip: "",
-            },
-            text("dir", "Data folder", "", false, "Left empty for the bundled folder"),
-            text("out", "SVG output", "finder_chart.svg", true, ""),
         ],
     },
     ParamTable {
@@ -3433,7 +3328,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
     },
     ParamTable {
         command: "deconv",
-        defaults: "-method=rl -psf_source=parametric -psf_radius=3 -psf_kurtosis=2 -psf_aspect=1 -psf_rotation=0 -iters=10 -sigma=2 -alpha=3000 -reg=none -gdstep=0.0003 -sb_iters=1 -wiener_alpha=500 -vc_iters=10 -relax=1 -ls_radial=0 -ls_angular=1 -ls_op=subtract",
+        defaults: "-method=rl -psf_source=parametric -psf_radius=3 -psf_kurtosis=2 -psf_aspect=1 -psf_rotation=0 -iters=10 -sigma=2 -alpha=3000 -reg=none -gdstep=0.0003 -sb_iters=1 -wiener_alpha=500 -vc_iters=10 -relax=1 -ls_radial=0 -ls_angular=1 -ls_op=divide -ls_blend=softlight -strength=1",
         params: &[
             Param {
                 key: "method",
@@ -3496,9 +3391,16 @@ pub(crate) const TABLES: &[ParamTable] = &[
             Param {
                 key: "ls_op",
                 label: "LS Operator:",
-                kind: ParamKind::Choice { options: &[("divide", "Divide"), ("subtract", "Subtract")], default: "subtract" },
+                kind: ParamKind::Choice { options: &[("divide", "Divide"), ("subtract", "Subtract")], default: "divide" },
                 tooltip: "How the rotated copy is combined with the image",
             },
+            Param {
+                key: "ls_blend",
+                label: "Blend Mode:",
+                kind: ParamKind::Choice { options: &[("softlight", "SoftLight"), ("screen", "Screen")], default: "softlight" },
+                tooltip: "How the gradient meets the image",
+            },
+            f("strength", "Strength:", 0.0, 1.0, 1.0, 0.01, 2, "Share of the result over the original image"),
         ],
     },
     // SASPro Classical Denoise tab.
@@ -3607,10 +3509,21 @@ pub(crate) const TABLES: &[ParamTable] = &[
     },
     ParamTable {
         command: "wavelets",
-        defaults: "-layers=3 -strength=1",
+        defaults: "",
         params: &[
-            i("layers", "Layers:", 2, 6, 3, "Wavelet planes of the decomposition"),
-            f("strength", "Detail strength:", 0.0, 3.0, 1.0, 0.05, 2, "Multiplier of the detail planes at reconstruction"),
+            Param {
+                key: "type",
+                label: "Type:",
+                kind: ParamKind::IntChoice { options: &[(1, "Linear"), (2, "BSpline")], default: 2 },
+                tooltip: "",
+            },
+            i("layers", "Nb of layers:", 2, 6, 6, "Wavelet planes of the decomposition"),
+            f("w1", "Layer 1", 0.0, 99.0, 1.0, 0.01, 2, "Gain of the detail plane at reconstruction"),
+            f("w2", "Layer 2", 0.0, 99.0, 1.0, 0.01, 2, "Gain of the detail plane at reconstruction"),
+            f("w3", "Layer 3", 0.0, 99.0, 1.0, 0.01, 2, "Gain of the detail plane at reconstruction"),
+            f("w4", "Layer 4", 0.0, 99.0, 1.0, 0.01, 2, "Gain of the detail plane at reconstruction"),
+            f("w5", "Layer 5", 0.0, 99.0, 1.0, 0.01, 2, "Gain of the detail plane at reconstruction"),
+            f("w6", "Layer 6", 0.0, 99.0, 1.0, 0.01, 2, "Gain of the detail plane at reconstruction"),
         ],
     },
     // ------------------------------------------------------------------ Extended stacking front-ends
@@ -3989,22 +3902,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
                 tooltip: "Data class the engine settings are tuned for",
             },
             text("out", "Output file:", "", false, "The stacked FITS written (empty: the sequence name)"),
-        ],
-    },
-    ParamTable {
-        command: "background",
-        defaults: "-method=median -radius=32",
-        params: &[
-            Param {
-                key: "method",
-                label: "Method:",
-                kind: ParamKind::Choice {
-                    options: &[("median", "Median estimate"), ("polynomial", "Polynomial of degree 2")],
-                    default: "median",
-                },
-                tooltip: "Model of the extracted background",
-            },
-            f("radius", "Radius:", 8.0, 512.0, 32.0, 1.0, 0, "Radius of the background estimation window"),
         ],
     },
     // TStar ABEDialog: the form of the dialog, at the values it opens on. The exclusion polygons
@@ -5382,36 +5279,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
             b("selected", "Selected frames only", false, "Register only the frames of the sequence that are selected"),
         ],
     },
-    ParamTable {
-        command: "extractchannel",
-        defaults: "-channel=0",
-        params: &[i("channel", "Channel:", 0, 2, 0, "0 red, 1 green, 2 blue (the plane kept and replicated)")],
-    },
-    ParamTable { command: "abs", defaults: "", params: &[] },
-    ParamTable { command: "autocontrast", defaults: "", params: &[] },
-    ParamTable { command: "autolevels", defaults: "", params: &[f("pct", "Pct:", 0.0, 100.0, 1.0, 0.01, 2, "stretch to percentiles")] },
-    ParamTable { command: "autowb", defaults: "", params: &[] },
-    ParamTable { command: "avgproj", defaults: "", params: &[] },
-    ParamTable {
-        command: "bgequalize",
-        defaults: "",
-        params: &[i("radius", "Radius:", 0, 1000, 50, "background equalization via local median")],
-    },
-    ParamTable {
-        command: "bitand",
-        defaults: "",
-        params: &[f("threshold", "Threshold:", -1000.0, 1000.0, 0.5, 0.01, 2, "bitwise AND of first two channels as binary masks")],
-    },
-    ParamTable {
-        command: "bitnot",
-        defaults: "",
-        params: &[f("threshold", "Threshold:", -1000.0, 1000.0, 0.5, 0.01, 2, "bitwise NOT (invert binary mask)")],
-    },
-    ParamTable {
-        command: "bitor",
-        defaults: "",
-        params: &[f("threshold", "Threshold:", -1000.0, 1000.0, 0.5, 0.01, 2, "bitwise OR of first two channels as binary masks")],
-    },
     // The one blend tool. The window is TStar Image Blending dialog; the linear blend of the
     // first two channels keeps its single alpha row and is reached with the empty file.
     ParamTable {
@@ -5442,100 +5309,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
             },
         ],
     },
-    ParamTable {
-        command: "borderfill",
-        defaults: "",
-        params: &[
-            i("width", "Width:", 1, 10000, 1, "fill border pixels with constant value"),
-            f("value", "Value:", -1000000.0, 1000000.0, 0.0, 0.01, 2, "fill border pixels with constant value"),
-        ],
-    },
-    ParamTable { command: "boxblur", defaults: "", params: &[i("radius", "Radius:", 0, 1000, 1, "simple box blur")] },
-    ParamTable {
-        command: "bricon",
-        defaults: "",
-        params: &[
-            f("brightness", "Brightness:", 0.0, 1000.0, 0.0, 0.01, 2, "brightness and contrast adjustment"),
-            f("contrast", "Contrast:", 0.0, 1000.0, 1.0, 0.01, 2, "brightness and contrast adjustment"),
-        ],
-    },
     ParamTable { command: "catsearch", defaults: "1", params: &[text("name", "Name:", "", false, "catalog search")] },
-    ParamTable {
-        command: "ccmapply",
-        defaults: "",
-        params: &[text(
-            "m",
-            "M:",
-            "1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000",
-            false,
-            "apply 3x3 color correction matrix",
-        )],
-    },
-    ParamTable {
-        command: "chandiff",
-        defaults: "",
-        params: &[
-            i("ch1", "Ch1:", 0, 2, 0, "absolute difference between channels"),
-            i("ch2", "Ch2:", 0, 2, 1, "absolute difference between channels"),
-        ],
-    },
-    ParamTable {
-        command: "chanratio",
-        defaults: "",
-        params: &[i("ch1", "Ch1:", 0, 2, 0, "ratio between channels"), i("ch2", "Ch2:", 0, 2, 1, "ratio between channels")],
-    },
-    ParamTable { command: "chanstats", defaults: "", params: &[] },
-    ParamTable {
-        command: "checkerboard",
-        defaults: "",
-        params: &[
-            i("size", "Size:", 1, 255, 8, "fill with checkerboard pattern"),
-            f("v0", "V0:", 0.0, 1000.0, 0.0, 0.01, 2, "fill with checkerboard pattern"),
-            f("v1", "V1:", 0.0, 1000.0, 1.0, 0.01, 2, "fill with checkerboard pattern"),
-        ],
-    },
-    ParamTable {
-        command: "clampimg",
-        defaults: "",
-        params: &[
-            f("lo", "Lo:", 0.0, 1.0, 0.0, 0.01, 2, "clamp pixel values to a range"),
-            f("hi", "Hi:", 0.0, 1.0, 1.0, 0.01, 2, "clamp pixel values to a range"),
-        ],
-    },
-    ParamTable { command: "clearroi", defaults: "", params: &[] },
-    ParamTable {
-        command: "clip",
-        defaults: "",
-        params: &[
-            f("lo", "Lo:", 0.0, 1.0, 0.0, 0.01, 2, "clip pixel values to a range"),
-            f("hi", "Hi:", 0.0, 1.0, 1.0, 0.01, 2, "clip pixel values to a range"),
-        ],
-    },
-    ParamTable {
-        command: "closing",
-        defaults: "",
-        params: &[i("radius", "Radius:", 0, 1000, 1, "morphological closing (dilation + erosion)")],
-    },
-    ParamTable {
-        command: "colorbalance",
-        defaults: "",
-        params: &[
-            f("r", "R:", 0.0, 1000.0, 1.0, 0.01, 2, "per-channel gain adjustment"),
-            f("g", "G:", 0.0, 1000.0, 1.0, 0.01, 2, "per-channel gain adjustment"),
-            f("b", "B:", 0.0, 1000.0, 1.0, 0.01, 2, "per-channel gain adjustment"),
-        ],
-    },
-    ParamTable {
-        command: "colortemp",
-        defaults: "",
-        params: &[f("temp", "Temp:", 1000.0, 40000.0, 6500.0, 0.01, 2, "adjust color temperature")],
-    },
-    ParamTable {
-        command: "compare",
-        defaults: "1",
-        params: &[text("filename", "Filename:", "", false, "pixel-by-pixel comparison with a FITS file")],
-    },
-    ParamTable { command: "complement", defaults: "", params: &[] },
     ParamTable {
         command: "conesearch",
         defaults: "",
@@ -5559,106 +5333,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
             text("out", "Out:", "", false, "cone search"),
         ],
     },
-    ParamTable { command: "contraststretch", defaults: "", params: &[] },
-    ParamTable {
-        command: "convolve",
-        defaults: "",
-        params: &[
-            text("kernel", "Kernel:", "1,1,1,1,1,1,1,1,1", false, "convolve with custom kernel"),
-            i("size", "Size:", 1, 255, 3, "convolve with custom kernel"),
-        ],
-    },
-    ParamTable {
-        command: "correlation",
-        defaults: "",
-        params: &[
-            i("ch1", "Ch1:", 0, 2, 0, "Pearson correlation between two channels"),
-            i("ch2", "Ch2:", 0, 2, 1, "Pearson correlation between two channels"),
-        ],
-    },
-    ParamTable {
-        command: "countabove",
-        defaults: "",
-        params: &[f("threshold", "Threshold:", -1000.0, 1000.0, 0.5, 0.01, 2, "count pixels above threshold")],
-    },
-    ParamTable {
-        command: "countrange",
-        defaults: "",
-        params: &[
-            f("lo", "Lo:", 0.0, 1.0, 0.0, 0.01, 2, "count pixels within a value range"),
-            f("hi", "Hi:", 0.0, 1.0, 1.0, 0.01, 2, "count pixels within a value range"),
-        ],
-    },
-    ParamTable { command: "createdark", defaults: "", params: &[] },
-    ParamTable { command: "createflat", defaults: "", params: &[] },
-    ParamTable {
-        command: "cropregion",
-        defaults: "",
-        params: &[
-            i("x", "X:", 0, 100000, 0, "shift crop origin to image start"),
-            i("y", "Y:", 0, 100000, 0, "shift crop origin to image start"),
-            i("width", "Width:", 1, 10000, 1, "shift crop origin to image start"),
-            i("height", "Height:", 1, 10000, 1, "shift crop origin to image start"),
-        ],
-    },
-    ParamTable { command: "darksub", defaults: "1", params: &[text("filename", "Filename:", "", false, "dark frame subtraction")] },
-    ParamTable {
-        command: "decontaminate",
-        defaults: "",
-        params: &[f("strength", "Strength:", -10.0, 10.0, 0.5, 0.01, 2, "reduce color cast")],
-    },
-    ParamTable {
-        command: "deskew",
-        defaults: "",
-        params: &[f("angle", "Angle:", -180.0, 180.0, 0.0, 0.01, 2, "correct rotational skew row by row")],
-    },
-    ParamTable {
-        command: "detectcr",
-        defaults: "",
-        params: &[
-            text("out", "Out:", "", false, "cosmic ray detection via median filter"),
-            i("sigma", "Sigma:", 1, 20, 6, "cosmic ray detection via median filter"),
-            i("iters", "Iters:", 0, 100, 3, "cosmic ray detection via median filter"),
-        ],
-    },
-    ParamTable {
-        command: "dilation",
-        defaults: "",
-        params: &[i("radius", "Radius:", 0, 1000, 1, "morphological dilation"), i("iters", "Iters:", 0, 100, 1, "morphological dilation")],
-    },
-    ParamTable { command: "dimensions", defaults: "", params: &[] },
-    ParamTable {
-        command: "emboss",
-        defaults: "",
-        params: &[f("angle", "Angle:", -180.0, 180.0, 45.0, 0.01, 2, "emboss effect with directional gradient")],
-    },
-    ParamTable {
-        command: "erosion",
-        defaults: "",
-        params: &[i("radius", "Radius:", 0, 1000, 1, "morphological erosion"), i("iters", "Iters:", 0, 100, 1, "morphological erosion")],
-    },
-    ParamTable { command: "exp", defaults: "", params: &[] },
-    ParamTable {
-        command: "extractbackground",
-        defaults: "",
-        params: &[i("degree", "Degree:", 1, 3, 1, "extract and subtract background")],
-    },
-    ParamTable { command: "fillbg", defaults: "", params: &[i("radius", "Radius:", 0, 1000, 50, "subtract border-median background")] },
-    ParamTable {
-        command: "fillconst",
-        defaults: "",
-        params: &[f("value", "Value:", -1000000.0, 1000000.0, 0.0, 0.01, 2, "fill image with a constant value")],
-    },
-    ParamTable {
-        command: "fillgradient",
-        defaults: "",
-        params: &[
-            f("x0", "X0:", 0.0, 1000.0, 0.0, 0.01, 2, "fill image with a linear gradient"),
-            f("y0", "Y0:", 0.0, 1000.0, 0.0, 0.01, 2, "fill image with a linear gradient"),
-            f("x1", "X1:", 0.0, 1000.0, 1.0, 0.01, 2, "fill image with a linear gradient"),
-            f("y1", "Y1:", 0.0, 1000.0, 1.0, 0.01, 2, "fill image with a linear gradient"),
-        ],
-    },
     ParamTable {
         command: "findcompstars",
         defaults: "1",
@@ -5677,272 +5351,11 @@ pub(crate) const TABLES: &[ParamTable] = &[
         ],
     },
     ParamTable {
-        command: "fixcr",
-        defaults: "",
-        params: &[
-            i("radius", "Radius:", 0, 1000, 2, "cosmic ray correction (replace with local median)"),
-            f("sigma", "Sigma:", 0.0, 100.0, 5.0, 0.01, 2, "cosmic ray correction (replace with local median)"),
-        ],
-    },
-    ParamTable {
-        command: "flatcorrect",
-        defaults: "1",
-        params: &[text("filename", "Filename:", "", false, "flat-field correction (normalized division)")],
-    },
-    ParamTable {
-        command: "flatvignette",
-        defaults: "",
-        params: &[f("strength", "Strength:", -10.0, 10.0, 1.0, 0.01, 2, "vignetting correction (cos^4 law)")],
-    },
-    ParamTable { command: "gammacorr", defaults: "", params: &[f("gamma", "Gamma:", 0.0, 10.0, 2.2, 0.01, 2, "gamma correction")] },
-    ParamTable {
-        command: "gradient",
-        defaults: "",
-        params: &[
-            text("out", "Out:", "", false, "polynomial gradient model fitting and removal"),
-            i("degree", "Degree:", 1, 3, 1, "polynomial gradient model fitting and removal"),
-        ],
-    },
-    ParamTable {
-        command: "grayscale",
-        defaults: "",
-        params: &[
-            f("wr", "Wr:", 0.0, 1.0, 0.2126, 0.01, 2, "weighted RGB to grayscale"),
-            f("wg", "Wg:", 0.0, 1.0, 0.7152, 0.01, 2, "weighted RGB to grayscale"),
-            f("wb", "Wb:", 0.0, 1.0, 0.0722, 0.01, 2, "weighted RGB to grayscale"),
-        ],
-    },
-    ParamTable { command: "greyworld", defaults: "", params: &[] },
-    ParamTable { command: "histeq", defaults: "", params: &[] },
-    ParamTable { command: "histmatch", defaults: "", params: &[] },
-    ParamTable {
         command: "histogram",
         defaults: "",
         params: &[text("out", "Out:", "", false, "image histogram as SVG"), i("bins", "Bins:", 2, 4096, 256, "image histogram as SVG")],
     },
-    ParamTable { command: "histspread", defaults: "", params: &[] },
-    ParamTable {
-        command: "hshift",
-        defaults: "",
-        params: &[
-            i("shift", "Shift:", -10000, 10000, 0, "horizontal pixel shift"),
-            f("fill", "Fill:", -1000000.0, 1000000.0, 0.0, 0.01, 2, "horizontal pixel shift"),
-        ],
-    },
-    ParamTable {
-        command: "hstretch",
-        defaults: "",
-        params: &[
-            f("midpoint", "Midpoint:", 0.0, 1.0, 0.5, 0.01, 2, "histogram stretch"),
-            f("stretch", "Stretch:", 0.0, 1000.0, 1.0, 0.01, 2, "histogram stretch"),
-        ],
-    },
-    ParamTable {
-        command: "huerotate",
-        defaults: "",
-        params: &[f("degrees", "Degrees:", -180.0, 180.0, 0.0, 0.01, 2, "rotate hue of color image")],
-    },
-    ParamTable {
-        command: "imagearith",
-        defaults: "1 2",
-        params: &[text("operand", "Operand:", "", false, "pixel arithmetic with scalar or file")],
-    },
-    ParamTable { command: "imdiff", defaults: "1", params: &[] },
-    ParamTable { command: "infcount", defaults: "", params: &[] },
-    ParamTable { command: "laplacian", defaults: "", params: &[] },
-    ParamTable {
-        command: "levels",
-        defaults: "",
-        params: &[
-            f("black", "Black:", 0.0, 1.0, 0.0, 0.01, 2, "black/white point and gamma adjustment"),
-            f("white", "White:", 0.0, 1.0, 1.0, 0.01, 2, "black/white point and gamma adjustment"),
-            f("gamma", "Gamma:", 0.0, 10.0, 1.0, 0.01, 2, "black/white point and gamma adjustment"),
-        ],
-    },
     ParamTable { command: "livestack", defaults: "1", params: &[text("filename", "Filename:", "", false, "live stack")] },
-    ParamTable { command: "ln", defaults: "", params: &[] },
-    ParamTable {
-        command: "localcontrast",
-        defaults: "",
-        params: &[
-            i("radius", "Radius:", 0, 1000, 10, "local contrast enhancement"),
-            f("strength", "Strength:", -10.0, 10.0, 0.5, 0.01, 2, "local contrast enhancement"),
-        ],
-    },
-    ParamTable { command: "logstretch", defaults: "", params: &[f("gamma", "Gamma:", 0.0, 10.0, 1.0, 0.01, 2, "logarithmic stretch")] },
-    ParamTable {
-        command: "luminosity",
-        defaults: "",
-        params: &[f("amount", "Amount:", 0.0, 10.0, 0.5, 0.01, 2, "luminosity enhancement with S-curve")],
-    },
-    ParamTable { command: "maskblur", defaults: "", params: &[f("sigma", "Sigma:", 0.0, 100.0, 1.0, 0.01, 2, "blur only masked regions")] },
-    ParamTable {
-        command: "masksmooth",
-        defaults: "",
-        params: &[f("sigma", "Sigma:", 0.0, 100.0, 2.0, 0.01, 2, "smooth mask edges with Gaussian")],
-    },
-    ParamTable {
-        command: "matchhist",
-        defaults: "-ref=image.fit",
-        params: &[text("ref", "Ref:", "image.fit", false, "match histogram to reference image")],
-    },
-    ParamTable {
-        command: "maximum",
-        defaults: "",
-        params: &[i("radius", "Radius:", 0, 1000, 1, "maximum filter (morphological dilation)")],
-    },
-    ParamTable { command: "maxproj", defaults: "", params: &[] },
-    ParamTable { command: "mean", defaults: "", params: &[] },
-    ParamTable { command: "medianfilter", defaults: "", params: &[i("radius", "Radius:", 0, 1000, 1, "median filter")] },
-    ParamTable { command: "medianval", defaults: "", params: &[] },
-    ParamTable {
-        command: "midtones",
-        defaults: "",
-        params: &[f("midpoint", "Midpoint:", 0.0, 1.0, 0.5, 0.01, 2, "midtones transfer function")],
-    },
-    ParamTable {
-        command: "minimum",
-        defaults: "",
-        params: &[i("radius", "Radius:", 0, 1000, 1, "minimum filter (morphological erosion)")],
-    },
-    ParamTable { command: "minproj", defaults: "", params: &[] },
-    ParamTable {
-        command: "morphogradient",
-        defaults: "",
-        params: &[i("radius", "Radius:", 0, 1000, 1, "morphological gradient (dilation - erosion)")],
-    },
-    ParamTable { command: "nancount", defaults: "", params: &[] },
-    ParamTable { command: "nchannels", defaults: "", params: &[] },
-    ParamTable {
-        command: "normalize",
-        defaults: "",
-        params: &[Param {
-            key: "method",
-            label: "Method:",
-            kind: ParamKind::Choice { options: &[("mean", "mean"), ("median", "median")], default: "mean" },
-            tooltip: "normalize channel levels to match the first channel",
-        }],
-    },
-    ParamTable {
-        command: "offset_add",
-        defaults: "",
-        params: &[f("value", "Value:", -1000000.0, 1000000.0, 0.0, 0.01, 2, "add a constant to all pixels")],
-    },
-    ParamTable {
-        command: "offsetsub",
-        defaults: "1",
-        params: &[text("filename", "Filename:", "", false, "offset/bias frame subtraction")],
-    },
-    ParamTable {
-        command: "opening",
-        defaults: "",
-        params: &[i("radius", "Radius:", 0, 1000, 1, "morphological opening (erosion + dilation)")],
-    },
-    ParamTable {
-        command: "pctstretch",
-        defaults: "",
-        params: &[i("lo", "Lo:", 0, 255, 1, "stretch to percentile range"), i("hi", "Hi:", 0, 255, 99, "stretch to percentile range")],
-    },
-    ParamTable {
-        command: "percentile",
-        defaults: "",
-        params: &[f("pct", "Pct:", 0.0, 1000.0, 50.0, 0.01, 2, "compute pixel value at given percentile")],
-    },
-    ParamTable {
-        command: "pixelget",
-        defaults: "",
-        params: &[
-            i("x", "X:", 0, 100000, 0, "get pixel value at coordinates"),
-            i("y", "Y:", 0, 100000, 0, "get pixel value at coordinates"),
-            i("channel", "Channel:", 0, 2, 2, "get pixel value at coordinates"),
-        ],
-    },
-    ParamTable {
-        command: "pixelset",
-        defaults: "",
-        params: &[
-            i("x", "X:", 0, 100000, 0, "set pixel value at coordinates"),
-            i("y", "Y:", 0, 100000, 0, "set pixel value at coordinates"),
-            f("value", "Value:", -1000000.0, 1000000.0, 0.0, 0.01, 2, "set pixel value at coordinates"),
-            i("channel", "Channel:", 0, 2, 2, "set pixel value at coordinates"),
-        ],
-    },
-    ParamTable {
-        command: "pixval",
-        defaults: "1 2",
-        params: &[
-            text("x", "X:", "", false, "pixel value at (x, y) with WCS coordinates"),
-            text("y", "Y:", "", false, "pixel value at (x, y) with WCS coordinates"),
-        ],
-    },
-    ParamTable {
-        command: "power",
-        defaults: "",
-        params: &[f("exponent", "Exponent:", 0.0, 1000.0, 2.0, 0.01, 2, "raise pixels to a given power")],
-    },
-    ParamTable { command: "powstretch", defaults: "", params: &[f("gamma", "Gamma:", 0.0, 10.0, 1.0, 0.01, 2, "power (gamma) stretch")] },
-    ParamTable {
-        command: "pseudocolor",
-        defaults: "",
-        params: &[text("scheme", "Scheme:", "viridis", false, "apply false color to grayscale")],
-    },
-    ParamTable {
-        command: "radialgradient",
-        defaults: "",
-        params: &[
-            f("cx", "Cx:", 0.0, 1.0, 0.5, 0.01, 2, "fill with radial gradient"),
-            f("cy", "Cy:", 0.0, 1.0, 0.5, 0.01, 2, "fill with radial gradient"),
-            f("v0", "V0:", 0.0, 1000.0, 1.0, 0.01, 2, "fill with radial gradient"),
-            f("v1", "V1:", 0.0, 1000.0, 0.0, 0.01, 2, "fill with radial gradient"),
-        ],
-    },
-    ParamTable { command: "range", defaults: "", params: &[] },
-    ParamTable {
-        command: "rank",
-        defaults: "",
-        params: &[
-            i("radius", "Radius:", 0, 1000, 1, "rank-order filter"),
-            f("rank", "Rank:", 0.0, 100.0, 50.0, 0.01, 2, "rank-order filter"),
-        ],
-    },
-    ParamTable { command: "reciprocal", defaults: "", params: &[] },
-    ParamTable {
-        command: "regionsum",
-        defaults: "",
-        params: &[
-            i("x0", "X0:", 0, 100000, 0, "sum pixel values in a rectangular region"),
-            i("y0", "Y0:", 0, 100000, 0, "sum pixel values in a rectangular region"),
-            i("x1", "X1:", 0, 100000, 10, "sum pixel values in a rectangular region"),
-            i("y1", "Y1:", 0, 100000, 10, "sum pixel values in a rectangular region"),
-        ],
-    },
-    ParamTable {
-        command: "replace",
-        defaults: "",
-        params: &[
-            f("old", "Old:", 0.0, 1000.0, 0.0, 0.01, 2, "replace pixel values within tolerance"),
-            f("new", "New:", 0.0, 1000.0, 0.0, 0.01, 2, "replace pixel values within tolerance"),
-            f("tol", "Tol:", 0.0, 1.0, 1e-06, 0.01, 2, "replace pixel values within tolerance"),
-        ],
-    },
-    ParamTable {
-        command: "replacenans",
-        defaults: "",
-        params: &[f("replacement", "Replacement:", 0.0, 1000.0, 0.0, 0.01, 2, "replace NaN/Inf pixels")],
-    },
-    ParamTable {
-        command: "satmask",
-        defaults: "",
-        params: &[
-            text("out", "Out:", "", false, "saturation mask generation"),
-            i("sigma", "Sigma:", 1, 20, 3, "saturation mask generation"),
-        ],
-    },
-    ParamTable {
-        command: "scircle",
-        defaults: "",
-        params: &[f("strength", "Strength:", -10.0, 10.0, 0.5, 0.01, 2, "S-curve contrast enhancement")],
-    },
     ParamTable {
         command: "seqrl",
         defaults: "1",
@@ -5978,43 +5391,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
         ],
     },
     ParamTable {
-        command: "setroi",
-        defaults: "1 1 1 1",
-        params: &[
-            text("x", "X:", "", false, "set the Region of Interest"),
-            text("y", "Y:", "", false, "set the Region of Interest"),
-            text("w", "W:", "", false, "set the Region of Interest"),
-            text("h", "H:", "", false, "set the Region of Interest"),
-        ],
-    },
-    ParamTable {
-        command: "sigmaclip",
-        defaults: "",
-        params: &[
-            f("sigma", "Sigma:", 0.0, 100.0, 3.0, 0.01, 2, "iterative sigma clipping"),
-            i("iters", "Iters:", 0, 100, 3, "iterative sigma clipping"),
-        ],
-    },
-    ParamTable { command: "sobel", defaults: "", params: &[] },
-    ParamTable { command: "sqrt", defaults: "", params: &[] },
-    ParamTable { command: "square", defaults: "", params: &[] },
-    ParamTable {
-        command: "starlist",
-        defaults: "",
-        params: &[
-            text("out", "Out:", "", false, "detect stars and export positions/magnitudes"),
-            f("threshold", "Threshold:", 0.0, 100.0, 3.0, 0.01, 2, "detect stars and export positions/magnitudes"),
-        ],
-    },
-    ParamTable {
-        command: "starmask",
-        defaults: "",
-        params: &[
-            f("sigma", "Sigma:", 0.0, 100.0, 3.0, 0.01, 2, "star mask generation"),
-            i("radius", "Radius:", 0, 1000, 2, "star mask generation"),
-        ],
-    },
-    ParamTable {
         command: "start_ls",
         defaults: "",
         params: &[
@@ -6024,30 +5400,8 @@ pub(crate) const TABLES: &[ParamTable] = &[
             b("32bits", "32bits:", false, "start live stacking"),
         ],
     },
-    ParamTable { command: "stddev", defaults: "", params: &[] },
     ParamTable { command: "stop_ls", defaults: "", params: &[] },
-    ParamTable {
-        command: "stretchhistogram",
-        defaults: "",
-        params: &[text("out", "Out:", "stretch_histogram.svg", false, "SVG histogram of pixel values")],
-    },
-    ParamTable { command: "sum", defaults: "", params: &[] },
-    ParamTable {
-        command: "swapchannels",
-        defaults: "",
-        params: &[i("ch1", "Ch1:", 0, 2, 0, "swap two color channels"), i("ch2", "Ch2:", 0, 2, 1, "swap two color channels")],
-    },
-    ParamTable { command: "trim", defaults: "", params: &[f("tol", "Tol:", 0.0, 1.0, 1e-06, 0.01, 2, "remove constant-value borders")] },
     ParamTable { command: "trixel", defaults: "", params: &[b("p", "P:", false, "HTM trixel")] },
-    ParamTable { command: "unique", defaults: "", params: &[f("tol", "Tol:", 0.0, 1.0, 1e-06, 0.01, 2, "count distinct pixel values")] },
-    ParamTable {
-        command: "vshift",
-        defaults: "",
-        params: &[
-            i("shift", "Shift:", -10000, 10000, 0, "vertical pixel shift"),
-            f("fill", "Fill:", -1000000.0, 1000000.0, 0.0, 0.01, 2, "vertical pixel shift"),
-        ],
-    },
     ParamTable {
         command: "wcs_grid",
         defaults: "",
@@ -6056,8 +5410,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
             text("step", "Step:", "", false, "WCS coordinate grid overlay as SVG"),
         ],
     },
-    ParamTable { command: "wcsinfo", defaults: "", params: &[] },
-    ParamTable { command: "zerocount", defaults: "", params: &[] },
     ParamTable {
         command: "addmax",
         defaults: "1",
@@ -6152,7 +5504,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
                 key: "levels",
                 label: "Levels:",
                 kind: ParamKind::IntChoice { options: &[(4095, "12-bit"), (16_777_215, "24-bit")], default: 16_777_215 },
-                tooltip: "The tables of the display stretch: the 12-bit LUT or the 24-bit direct computation (TStar's default)",
+                tooltip: "The tables of the display stretch: the 12-bit LUT or the 24-bit direct computation (the default)",
             },
             b("linked", "Linked:", false, "One stretch for the three channels instead of one per channel"),
             b("no_black_clip", "No black clip:", false, "Leave the black point where the data has it"),
@@ -7930,8 +7282,6 @@ pub(crate) const TABLES: &[ParamTable] = &[
                         ("Clamp", "Clamp to a range"),
                         ("ClipLow", "Clip the low side"),
                         ("ClipHigh", "Clip the high side"),
-                        ("ZeroLow", "Zero below a level"),
-                        ("Binary", "Binarise inside a range"),
                     ],
                     default: "Clamp",
                 },
@@ -8775,160 +8125,35 @@ fn word_number(n: &serde_json::Number) -> String {
 /// The templates that render the rows of a window back into the line of the command, for the
 /// commands whose only parameter is that line (see [`row_line`]).
 const ROW_LINES: &[(&str, &str)] = &[
-    ("abs", ""),
-    ("autocontrast", ""),
-    ("autolevels", "-pct={pct}"),
-    ("autowb", ""),
-    ("avgproj", ""),
-    ("background", "-method={method} -radius={radius}"),
-    ("bgequalize", "-radius={radius}"),
-    ("bitand", "-threshold={threshold}"),
-    ("bitnot", "-threshold={threshold}"),
-    ("bitor", "-threshold={threshold}"),
-    ("blend", "-mode={mode} -opacity={opacity} -low={low} -high={high} -feather={feather} -channel={channel} -alpha={alpha}"),
-    ("borderfill", "-width={width} -value={value}"),
-    ("boxblur", "-radius={radius}"),
-    ("bricon", "-brightness={brightness} -contrast={contrast}"),
+    ("blend", "-mode={mode} -opacity={opacity} -low={low} -high={high} -feather={feather} -channel={channel}"),
     ("catsearch", "{name}"),
-    ("ccmapply", "-m={m}"),
-    ("chandiff", "-ch1={ch1} -ch2={ch2}"),
     ("channelsplit", "-prefix={prefix}"),
-    ("chanratio", "-ch1={ch1} -ch2={ch2}"),
-    ("chanstats", ""),
-    ("checkerboard", "-size={size} -v0={v0} -v1={v1}"),
-    ("clampimg", "-lo={lo} -hi={hi}"),
-    ("clearroi", ""),
-    ("clip", "-lo={lo} -hi={hi}"),
-    ("closing", "-radius={radius}"),
-    ("colorbalance", "-r={r} -g={g} -b={b}"),
-    ("colortemp", "-temp={temp}"),
-    ("compare", "{filename}"),
-    ("complement", ""),
     ("conesearch", "-cat={cat} [{phot}] -obscode={obscode} -tag={tag} -log={log} -trix={trix} -out={out}"),
-    ("contraststretch", ""),
-    ("convolve", "-kernel={kernel} -size={size}"),
-    ("correlation", "-ch1={ch1} -ch2={ch2}"),
-    ("countabove", "-threshold={threshold}"),
-    ("countrange", "-lo={lo} -hi={hi}"),
-    ("createdark", ""),
-    ("createflat", ""),
-    ("cropregion", "-x={x} -y={y} -width={width} -height={height}"),
-    ("darksub", "{filename}"),
-    ("decontaminate", "-strength={strength}"),
     // The rows of the deconvolution window carry the settings of every kernel it selects and the
     // four rows of the parametric PSF, so the line keeps what the window shows.
     (
         "deconv",
-        "-method={method} -psf_source={psf_source} -psf_radius={psf_radius} -psf_kurtosis={psf_kurtosis} -psf_aspect={psf_aspect} -psf_rotation={psf_rotation} -iters={iters} -sigma={sigma} -alpha={alpha} -reg={reg} -gdstep={gdstep} -sb_iters={sb_iters} -wiener_alpha={wiener_alpha} -vc_iters={vc_iters} -relax={relax} -ls_radial={ls_radial} -ls_angular={ls_angular} -ls_op={ls_op} [-{mul}]",
+        "-method={method} -psf_source={psf_source} -psf_radius={psf_radius} -psf_kurtosis={psf_kurtosis} -psf_aspect={psf_aspect} -psf_rotation={psf_rotation} -iters={iters} -sigma={sigma} -alpha={alpha} -reg={reg} -gdstep={gdstep} -sb_iters={sb_iters} -wiener_alpha={wiener_alpha} -vc_iters={vc_iters} -relax={relax} -ls_radial={ls_radial} -ls_angular={ls_angular} -ls_op={ls_op} -ls_blend={ls_blend} -strength={strength} [-{mul}]",
     ),
-    ("deskew", "-angle={angle}"),
-    ("detectcr", "-out={out} -sigma={sigma} -iters={iters}"),
-    ("dilation", "-radius={radius} -iters={iters}"),
-    ("dimensions", ""),
-    ("emboss", "-angle={angle}"),
-    ("erosion", "-radius={radius} -iters={iters}"),
-    ("exp", ""),
-    ("extractbackground", "-degree={degree}"),
-    ("extractchannel", "-channel={channel}"),
-    ("fillbg", "-radius={radius}"),
-    ("fillconst", "-value={value}"),
-    ("fillgradient", "-x0={x0} -y0={y0} -x1={x1} -y1={y1}"),
     ("findcompstars", "{star_name} -catalog={catalog} -dvmag={dvmag} -dbv={dbv} -emag={emag} -out={out}"),
-    ("fixcr", "-radius={radius} -sigma={sigma}"),
-    ("flatcorrect", "{filename}"),
-    ("flatvignette", "-strength={strength}"),
-    ("gammacorr", "-gamma={gamma}"),
-    ("gradient", "-out={out} -degree={degree}"),
-    ("grayscale", "-wr={wr} -wg={wg} -wb={wb}"),
-    ("greyworld", ""),
-    ("histeq", ""),
-    ("histmatch", ""),
     ("histogram", "-out={out} -bins={bins}"),
-    ("histspread", ""),
-    ("hshift", "-shift={shift} -fill={fill}"),
-    ("hstretch", "-midpoint={midpoint} -stretch={stretch}"),
-    ("huerotate", "-degrees={degrees}"),
-    ("imagearith", "{operand}"),
-    ("imdiff", ""),
     ("imgstats", ""),
-    ("infcount", ""),
-    ("laplacian", ""),
-    ("levels", "-black={black} -white={white} -gamma={gamma}"),
     ("livestack", "{filename}"),
-    ("ln", ""),
-    ("localcontrast", "-radius={radius} -strength={strength}"),
-    ("logstretch", "-gamma={gamma}"),
-    ("luminosity", "-amount={amount}"),
-    ("maskblur", "-sigma={sigma}"),
-    ("masksmooth", "-sigma={sigma}"),
-    ("matchhist", "-ref={ref}"),
-    ("maximum", "-radius={radius}"),
-    ("maxproj", ""),
-    ("mean", ""),
-    ("medianfilter", "-radius={radius}"),
-    ("medianval", ""),
-    ("midtones", "-midpoint={midpoint}"),
-    ("minimum", "-radius={radius}"),
-    ("minproj", ""),
-    ("monochrome", ""),
-    ("morphogradient", "-radius={radius}"),
-    ("nancount", ""),
-    ("nchannels", ""),
     ("newproject", "-mode={mode} -width={width} -height={height} -channels={channels}"),
     ("noiseest", ""),
-    ("normalize", "-method={method}"),
-    ("offset_add", "-value={value}"),
-    ("offsetsub", "{filename}"),
-    ("opening", "-radius={radius}"),
     ("pad", "-left={left} -right={right} -top={top} -bottom={bottom} -fill={fill}"),
-    ("pctstretch", "-lo={lo} -hi={hi}"),
-    ("percentile", "-pct={pct}"),
-    ("pixelget", "-x={x} -y={y} -channel={channel}"),
-    ("pixelset", "-x={x} -y={y} -value={value} -channel={channel}"),
-    ("pixval", "{x} {y}"),
     ("pm", "-expression={expression} -{rescale}"),
-    ("power", "-exponent={exponent}"),
-    ("powstretch", "-gamma={gamma}"),
-    ("pseudocolor", "-scheme={scheme}"),
-    ("radialgradient", "-cx={cx} -cy={cy} -v0={v0} -v1={v1}"),
-    ("range", ""),
-    ("rank", "-radius={radius} -rank={rank}"),
-    ("reciprocal", ""),
-    ("regionsum", "-x0={x0} -y0={y0} -x1={x1} -y1={y1}"),
-    ("replace", "-old={old} -new={new} -tol={tol}"),
-    ("replacenans", "-replacement={replacement}"),
     ("resizecanvas", "-width={width} -height={height} -anchor={anchor} -fill={fill}"),
-    ("rldeconv", "-iters={iters} -sigma={sigma}"),
-    ("satmask", "-out={out} -sigma={sigma}"),
-    ("scircle", "-strength={strength}"),
     ("seqrl", "{sequencename} -loadpsf={loadpsf} -alpha={alpha} -iters={iters} -stop={stop} -gdstep={gdstep} [{tv}] [{fh}] [{mul}]"),
     ("seqsb", "{sequencename} -loadpsf={loadpsf} -alpha={alpha} -iters={iters}"),
     ("seqwiener", "{sequencename} -loadpsf={loadpsf} -alpha={alpha}"),
-    ("setroi", "{x} {y} {w} {h}"),
-    ("sigmaclip", "-sigma={sigma} -iters={iters}"),
-    ("sobel", ""),
-    ("sqrt", ""),
-    ("square", ""),
-    ("starlist", "-out={out} -threshold={threshold}"),
-    ("starmask", "-sigma={sigma} -radius={radius}"),
     ("starnet", "-stride={stride} -upsample={upsample}"),
     ("start_ls", "-dark={dark} -flat={flat} [{rotate}] [{32bits}]"),
-    ("stddev", ""),
     ("stop_ls", ""),
-    ("stretchhistogram", "-out={out}"),
-    ("sum", ""),
-    ("swapchannels", "-ch1={ch1} -ch2={ch2}"),
     ("threshold", "-lo={lo} -hi={hi}"),
-    ("trim", "-tol={tol}"),
     ("trixel", "[{p}]"),
-    ("unique", "-tol={tol}"),
-    ("vshift", "-shift={shift} -fill={fill}"),
-    ("waveletdecomp", "-layers={layers}"),
-    ("waveletdetail", "-layer={layer}"),
-    ("wavelets", "-layers={layers} -strength={strength}"),
+    ("wavelets", "-type={type} -layers={layers} -w1={w1} -w2={w2} -w3={w3} -w4={w4} -w5={w5} -w6={w6}"),
     ("wcs_grid", "-out={out} -step={step}"),
-    ("wcsinfo", ""),
-    ("zerocount", ""),
 ];
 
 /// Dialog schema of a canonical command name.
@@ -9020,21 +8245,12 @@ mod tests {
         // shows is what the line gets, and the line the user completes parses.
         let filled: &[(&str, &str)] = &[
             ("catsearch", "M31"),
-            ("compare", "image.fit"),
-            ("darksub", "dark.fit"),
             ("findcompstars", "M31"),
-            ("flatcorrect", "flat.fit"),
-            ("imagearith", "image.fit add"),
-            ("imdiff", "image.fit"),
             ("livestack", "image.fit"),
-            ("matchhist", "-ref=image.fit"),
-            ("offsetsub", "image.fit"),
-            ("pixval", "1 2"),
             ("resizecanvas", "-width=100 -height=100"),
             ("seqrl", "lights_"),
             ("seqsb", "lights_"),
             ("seqwiener", "lights_"),
-            ("setroi", "0 0 10 10"),
         ];
         for t in TABLES {
             let Some(template) = row_line(t.command) else { continue };
@@ -9099,18 +8315,16 @@ mod tests {
         let mut img = astrot_core::Image::filled(8, 4, 1, 0.5).expect("the image");
         img.set(0, 0, 0, 0.05);
         e.image = Some(img);
-        // `clip -lo=0.2 -hi=0.8` on a frame of 0.5 and one sample of 0.05.
-        e.exec_json("clip", &serde_json::json!({ "lo": 0.2, "hi": 0.8 })).expect("the rows of the window run clip");
+        e.exec_json("fmul", &serde_json::json!({ "factor": 2.0 })).expect("the rows of the window run fmul");
         let img = e.image.as_ref().expect("the image");
-        assert!((img.get(0, 0, 0).unwrap_or(0.0) - 0.2).abs() < 1e-6, "the low row did not reach the command");
-        assert!((img.get(3, 3, 0).unwrap_or(0.0) - 0.5).abs() < 1e-6);
-        // The radius of the blur is a row too.
-        let mut img = astrot_core::Image::filled(9, 9, 1, 0.0).expect("the image");
-        img.set(4, 4, 0, 1.0);
+        assert!((img.get(0, 0, 0).unwrap_or(0.0) - 0.1).abs() < 1e-6, "the factor did not reach the command");
+        // The gains of the wavelet layers are rows too.
+        let mut img = astrot_core::Image::filled(64, 64, 1, 0.0).expect("the image");
+        img.set(32, 32, 0, 0.5);
         e.image = Some(img);
-        e.exec_json("boxblur", &serde_json::json!({ "radius": 2 })).expect("the rows of the window run boxblur");
+        e.exec_json("wavelets", &serde_json::json!({ "type": 2, "layers": 4, "w1": 1.5 })).expect("the rows of the window run wavelets");
         let img = e.image.as_ref().expect("the image");
-        assert!(img.get(2, 4, 0).unwrap_or(0.0) > 0.0, "a radius of two reaches the samples around the centre");
+        assert!(img.get(32, 32, 0).unwrap_or(0.0) > 0.6, "the gain of the first layer lifts the point");
     }
 
     /// Audit helper (run with `--nocapture`): for every command without a dialog, a line that
@@ -9154,7 +8368,6 @@ mod tests {
             ("mask_from_channel", "-channel=0"),
             ("mask_from_color", "-cr=0.5 -cg=0.5 -cb=0.5 -tol=0.1"),
             ("mask_from_stars", "0 -r=3"),
-            ("matchhist", "-ref=image.fit"),
             ("merge_cfa", "image.fit image.fit image.fit image.fit RGGB"),
             ("resizecanvas", "-width=100 -height=100"),
             ("seqccm", "lights_ 1 0 0 0 1 0 0 0 1"),
@@ -9276,13 +8489,11 @@ mod tests {
         let svg = out_svg.to_string_lossy().to_string();
         let lines = [
             "thresh -tss -lo=0.1 -hi=0.9".to_string(),
-            "thresh -mode=binary -value=0.5".to_string(),
             "resizecanvas -width=80 -height=80 -anchor=center -fill=0".to_string(),
             "fmul -factor=1.2".to_string(),
             "fmul 1.2".to_string(),
             "scale_img 1.2".to_string(),
             "saturation -mode=pipeline -amount=1.2".to_string(),
-            "saturation -mode=selective -huecenter=120 -strength=0.5".to_string(),
             "saturation -mode=chroma -curve=0:1,1:1.3".to_string(),
             "stat -full".to_string(),
             format!("histogram -bins=64 -out={svg}"),
@@ -9290,18 +8501,12 @@ mod tests {
             "cosme -hot=0.9 -cold=0.05".to_string(),
             "wavelets -mode=layers -layers=3 -strength=1".to_string(),
             "wavelets -mode=atrous -layers=3 -type=1".to_string(),
-            "wavelets -mode=decompose".to_string(),
-            "wavelets -mode=detail".to_string(),
-            "grayscale -wr=0.3 -wg=0.6 -wb=0.1".to_string(),
-            "monochrome".to_string(),
-            "background -method=poly -degree=1".to_string(),
             "deconv -method=rl -iters=2 -sigma=1".to_string(),
             "pm \"$T*0.5\"".to_string(),
             "pm \"$T*0.5\" -rescale".to_string(),
             "newproject -width=32 -height=32 -channels=3".to_string(),
             "resample 2".to_string(),
             "rescale 2".to_string(),
-            "extractchannel -channel=1".to_string(),
             "spot_heal -x=10 -y=10 -radius=3".to_string(),
         ];
         let mut problems: Vec<String> = Vec::new();

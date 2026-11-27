@@ -208,6 +208,10 @@ fn parse_seqresample(args: &[String]) -> Result<Value> {
     let (prefix, rest) = take_prefix(rest)?;
     let mut size = Size::Scale(1.0);
     let (mut interp, mut clamp) = (Interpolation::Area, false);
+    // process_seq_resample tests -height=, -width= and -maxdim= on word[1], the sequence name,
+    // and reads the value from the current word: with a real sequence name they are never
+    // recognised and the scale stays 1 ("Scale is 1.0, nothing to do.")
+    let tail = |a: &str, n: usize| a.get(n..).unwrap_or("").to_string();
     for a in &rest {
         if let Some(v) = a.strip_prefix("-scale=") {
             let s = super::misc::strtod_prefix(v)
@@ -216,20 +220,20 @@ fn parse_seqresample(args: &[String]) -> Result<Value> {
                 return Err(Error::param("scale", "Error: scale cannot be less than 0.01, aborting."));
             }
             size = Size::Scale(s);
-        } else if let Some(v) = a.strip_prefix("-width=") {
-            let x = super::misc::strtod_prefix(v).unwrap_or(0.0);
-            if x < 10.0 {
-                return Err(Error::param("width", "Error: width cannot be less than 10, aborting."));
-            }
-            size = Size::Width(x);
-        } else if let Some(v) = a.strip_prefix("-height=") {
-            let x = super::misc::strtod_prefix(v).unwrap_or(0.0);
+        } else if seq.starts_with("-height=") {
+            let x = super::misc::strtod_prefix(&tail(a, 8)).unwrap_or(0.0);
             if x < 10.0 {
                 return Err(Error::param("height", "Error: height cannot be less than 10, aborting."));
             }
             size = Size::Height(x);
-        } else if let Some(v) = a.strip_prefix("-maxdim=") {
-            let x = words::uint(v, "maxdim").map(|u| u as f64).unwrap_or(0.0);
+        } else if seq.starts_with("-width=") {
+            let x = super::misc::strtod_prefix(&tail(a, 7)).unwrap_or(0.0);
+            if x < 10.0 {
+                return Err(Error::param("width", "Error: width cannot be less than 10, aborting."));
+            }
+            size = Size::Width(x);
+        } else if seq.starts_with("-maxdim=") {
+            let x = words::uint(&tail(a, 8), "maxdim").map(|u| u as f64).unwrap_or(0.0);
             if x < 10.0 {
                 return Err(Error::param("maxdim", "Error: max dimension cannot be less than 10, aborting."));
             }

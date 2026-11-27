@@ -92,106 +92,155 @@ struct DitherParams {
     /// `-out=`: where to write the text report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     out: Option<String>,
+    /// List the offset of every frame.
+    #[serde(default)]
+    frames: bool,
 }
 
 fn parse_dither_analysis(args: &[String]) -> Result<Value> {
     let pos = words::positionals(args);
     let [file] = pos.as_slice() else {
-        return Err(words::usage_err("dither_analysis <file.sasd> [-out=report.txt]"));
+        return Err(words::usage_err("dither_analysis <sequence.seq|file.sasd> [-out=report.txt] [-frames]"));
     };
     for a in args {
-        if a.starts_with('-') && !a.starts_with("-out=") {
+        if a.starts_with('-') && !a.starts_with("-out=") && a != "-frames" {
             return Err(Error::param("dither_analysis", format!("Unknown parameter {a}, aborting.")));
         }
         if *a == "-out=" {
             return Err(Error::param("dither_analysis", "Missing argument to -out=, aborting."));
         }
     }
-    ser(&DitherParams { file: (*file).to_string(), out: words::opt(args, "out").map(str::to_string) })
+    ser(&DitherParams { file: (*file).to_string(), out: words::opt(args, "out").map(str::to_string), frames: words::flag(args, "frames") })
 }
 
-fn dither_report(p: &DitherParams, stats: &astrot_ops::dither::DitherStats) -> String {
+/// The eight directions of the frame.
+fn dir_label(deg: f64) -> &'static str {
+    ["right", "up right", "up", "up left", "left", "down left", "down", "down right"][((deg + 22.5).rem_euclid(360.0) / 45.0) as usize % 8]
+}
+
+fn dither_report(p: &DitherParams, a: &astrot_ops::dither::DitherAnalysis, files: &[String], scale: Option<f64>) -> Vec<String> {
+    let s = &a.stats;
+    // a length in pixels, and on the sky when the scale is known
+    let px = |v: f64| scale.map_or(format!("{v:.2} px"), |k| format!("{v:.2} px ({:.2} arcsec)", v * k));
     let mut lines = vec![
         format!("Dither analysis of {}", p.file),
-        format!("  frames                 : {}", stats.n),
-        format!("  RMS offset (px)        : {:.3}", stats.rms_offset),
-        format!("  mean / max radius (px) : {:.3} / {:.3}", stats.mean_radius, stats.max_radius),
-        format!("  mean / max step (px)   : {:.3} / {:.3}", stats.mean_step, stats.max_step),
-        format!("  spread x / y (px)      : {:.3} / {:.3}", stats.span_x, stats.span_y),
-        format!("  standard deviation     : {:.3} / {:.3}", stats.std_dx, stats.std_dy),
-        format!("  coverage (px^2)        : {:.1}", stats.coverage_px),
-        format!("  preferred direction    : {:.1} deg", stats.pref_dir),
-        format!("  flip transitions       : {}", stats.n_flip_transitions),
-        format!(
-            "  linearity / drift / direction : {:.2} / {:.2} / {:.2}",
-            stats.linearity_ratio, stats.temporal_drift_corr, stats.dir_consistency
-        ),
-        format!("  walking noise          : {}", if stats.is_walking { "detected" } else { "not detected" }),
-        format!(
-            "  clusters               : {} (mean {:.2} frames, largest {}, threshold {:.2} px)",
-            stats.n_clusters, stats.mean_cluster_size, stats.max_cluster_size, stats.step_threshold
-        ),
-        format!("  clustered frames share : {:.1}%", stats.clustered_frac * 100.0),
-        format!("  clustering             : {}", if stats.is_clustered { "detected" } else { "not detected" }),
+        format!("Frames analysed: {} of {}, failed {}", s.n, a.n_total, a.n_failed),
+        format!("Meridian flips: {}", s.n_flip_transitions),
+        format!("RMS offset: {}", px(s.rms_offset)),
+        format!("Mean offset: {}, largest {}", px(s.mean_radius), px(s.max_radius)),
+        format!("Span: {} in x, {} in y", px(s.span_x), px(s.span_y)),
+        format!("Standard deviation: {} in x, {} in y", px(s.std_dx), px(s.std_dy)),
+        format!("Mean step: {}, largest {}", px(s.mean_step), px(s.max_step)),
+        format!("Preferred direction: {:.1} degrees ({})", s.pref_dir, dir_label(s.pref_dir)),
+        format!("Coverage: {:.1} px2", s.coverage_px),
+        format!("Distinct positions: {}, {:.1} frames each, largest {}", s.n_clusters, s.mean_cluster_size, s.max_cluster_size),
+        format!("Clustered fraction: {:.1} per cent, step threshold {:.2} px", 100.0 * s.clustered_frac, s.step_threshold),
+        format!("Scatter linearity: {:.2}", s.linearity_ratio),
+        format!("Temporal drift correlation: {:.3}", s.temporal_drift_corr),
+        format!("Directional consistency: {:.1} per cent", 100.0 * s.dir_consistency),
     ];
-    if stats.is_walking {
-        lines.push("  The dither offsets form a near-linear track: fixed pattern noise will walk.".to_string());
+    if s.is_walking {
+        lines.push("Walking noise pattern detected: the dither offsets form a near-linear track.".to_string());
     }
-    lines.push(String::new());
-    lines.join("\n")
+    if s.is_clustered {
+        lines.push("Dither clustering detected: too many frames share their position with their neighbours.".to_string());
+    }
+    if !s.is_walking && !s.is_clustered {
+        lines.push("Dither quality looks good".to_string());
+    }
+    if p.frames {
+        for (k, &i) in a.index.iter().enumerate() {
+            let flip = if a.flips.get(k).copied().unwrap_or(false) { " flip" } else { "" };
+            let name = files.get(i).map_or("", String::as_str);
+            lines.push(format!("{i}: {name} {:+.2} {:+.2}{flip}", a.dx[k], a.dy[k]));
+        }
+    }
+    lines
+}
+
+/// The transforms of the frames: an alignment file, or the registration of a sequence.
+fn dither_set(e: &Engine, name: &str) -> Result<(astrot_ops::dither::DitherSet, Option<f64>)> {
+    let path = e.resolve(name);
+    let is = |ext: &str| path.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext));
+    if path.is_file() && !is("seq") {
+        let text = std::fs::read_to_string(&path).map_err(|err| Error::io(&path, err))?;
+        return Ok((astrot_ops::dither::parse_dither_set(&text), None));
+    }
+    let mut seq = if is("seq") { astrot_seq::Sequence::read(&path)? } else { super::sequence::load_sequence(e, name)? };
+    let Some(regs) = seq.regparam.iter().flatten().next().cloned() else {
+        return Err(Error::param("dither_analysis", "The sequence has no registration data."));
+    };
+    seq.check_basic_data()?;
+    let mut set = astrot_ops::dither::DitherSet { ref_shape: (seq.ry, seq.rx), ..Default::default() };
+    for (i, (reg, img)) in regs.iter().zip(&seq.imgparam).enumerate() {
+        let h = &reg.h;
+        // a frame left out, or one the registration could not place
+        let placed = img.incl && h[8] != 0.0 && (h[0] != 0.0 || h[1] != 0.0);
+        set.files.push(format!("{} {}", seq.name, i + 1));
+        set.transforms.push(placed.then(|| [[h[0] / h[8], h[1] / h[8], h[2] / h[8]], [h[3] / h[8], h[4] / h[8], h[5] / h[8]]]));
+    }
+    let reference = seq.reference_image.max(0) as usize;
+    let scale = astrot_seq::frames::Frame::open_sequence(&seq, reference).ok().and_then(|f| {
+        let meta = f.fits_reader()?.metadata();
+        let get = |k: &str| meta.get_f64(k).filter(|v| *v > 0.0);
+        Some(206.264_806 * get("XPIXSZ")? / get("FOCALLEN")?)
+    });
+    Ok((set, scale))
 }
 
 fn exec_dither_analysis(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: DitherParams = de(v)?;
-    let path = e.resolve(&p.file);
-    let text = std::fs::read_to_string(&path).map_err(|err| Error::io(&path, err))?;
-    let sasd = astrot_ops::dither::parse_dither_set(&text);
-    if sasd.transforms.is_empty() {
-        return Err(Error::param("dither_analysis", format!("No frame transform found in {}", path.display())));
+    let (set, scale) = dither_set(e, &p.file)?;
+    if set.transforms.is_empty() {
+        return Err(Error::param("dither_analysis", format!("No frame transform found in {}", e.resolve(&p.file).display())));
     }
-    let stats = astrot_ops::dither::analyze(&sasd);
-    let report = dither_report(&p, &stats);
+    let Some(a) = astrot_ops::dither::analyze(&set) else {
+        return Err(Error::param("dither_analysis", "At least two registered frames are needed."));
+    };
+    let messages = dither_report(&p, &a, &set.files, scale);
     if let Some(out) = &p.out {
         let out_path = e.resolve(out);
         if let Some(parent) = out_path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
         }
-        astrot_io::export::write_bytes(&out_path, report.as_bytes())?;
+        astrot_io::export::write_bytes(&out_path, (messages.join("\n") + "\n").as_bytes())?;
     }
-    let mut messages: Vec<String> = report.lines().map(str::to_string).collect();
-    messages.push(format!(
-        "{} frames, RMS offset {:.3} px, mean step {:.3} px, {}",
-        stats.n,
-        stats.rms_offset,
-        stats.mean_step,
-        if stats.is_walking { "walking noise detected" } else { "no walking noise" }
-    ));
+    let s = &a.stats;
     Ok(Outcome {
         messages,
         data: Some(json!({
-            "frames": stats.n,
-            "rms_offset": stats.rms_offset,
-            "mean_radius": stats.mean_radius,
-            "max_radius": stats.max_radius,
-            "mean_step": stats.mean_step,
-            "max_step": stats.max_step,
-            "std_dx": stats.std_dx,
-            "std_dy": stats.std_dy,
-            "coverage_px": stats.coverage_px,
-            "pref_dir": stats.pref_dir,
-            "span_x": stats.span_x,
-            "span_y": stats.span_y,
-            "n_flip_transitions": stats.n_flip_transitions,
-            "linearity_ratio": stats.linearity_ratio,
-            "temporal_drift_corr": stats.temporal_drift_corr,
-            "dir_consistency": stats.dir_consistency,
-            "is_walking": stats.is_walking,
-            "n_clusters": stats.n_clusters,
-            "mean_cluster_size": stats.mean_cluster_size,
-            "max_cluster_size": stats.max_cluster_size,
-            "clustered_frac": stats.clustered_frac,
-            "step_threshold": stats.step_threshold,
-            "is_clustered": stats.is_clustered,
+            "frames": s.n,
+            "total": a.n_total,
+            "failed": a.n_failed,
+            "scale": scale,
+            "index": a.index,
+            "dx": a.dx,
+            "dy": a.dy,
+            "flips": a.flips,
+            "steps": a.steps,
+            "angles": a.angles,
+            "rms_offset": s.rms_offset,
+            "mean_radius": s.mean_radius,
+            "max_radius": s.max_radius,
+            "mean_step": s.mean_step,
+            "max_step": s.max_step,
+            "std_dx": s.std_dx,
+            "std_dy": s.std_dy,
+            "coverage_px": s.coverage_px,
+            "pref_dir": s.pref_dir,
+            "span_x": s.span_x,
+            "span_y": s.span_y,
+            "n_flip_transitions": s.n_flip_transitions,
+            "linearity_ratio": s.linearity_ratio,
+            "temporal_drift_corr": s.temporal_drift_corr,
+            "dir_consistency": s.dir_consistency,
+            "is_walking": s.is_walking,
+            "n_clusters": s.n_clusters,
+            "mean_cluster_size": s.mean_cluster_size,
+            "max_cluster_size": s.max_cluster_size,
+            "clustered_frac": s.clustered_frac,
+            "step_threshold": s.step_threshold,
+            "is_clustered": s.is_clustered,
         })),
     })
 }
@@ -243,7 +292,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec {
             name: "dither_analysis",
             aliases: &["dithering_analysis"],
-            usage: "dither_analysis <file.sasd> [-out=report.txt]",
+            usage: "dither_analysis <sequence.seq|file.sasd> [-out=report.txt] [-frames]",
             summary: "Dither analysis of a registered sequence: where the centre of every frame went, the size of the steps, meridian flips, walking noise and clusters",
             origins: &[Origin::Toolkit],
             needs_image: false,
@@ -317,10 +366,10 @@ mod tests {
         let data = out.data.clone().expect("the data");
         assert_eq!(data["frames"], 6);
         assert_eq!(data["n_flip_transitions"], 1);
-        assert!(out.messages.iter().any(|m| m.contains("6 frames, RMS offset")), "{out:?}");
+        assert!(out.messages.iter().any(|m| m.contains("Frames analysed: 6 of 6")), "{out:?}");
         let report = std::fs::read_to_string(dir.join("report.txt")).expect("the report");
         assert!(report.contains("Dither analysis of run.sasd"), "{report}");
-        assert!(report.contains("flip transitions       : 1"), "{report}");
+        assert!(report.contains("Meridian flips: 1"), "{report}");
         // A file without a transform is refused, and so is an unknown word.
         std::fs::write(dir.join("empty.sasd"), "REF_SHAPE: 10, 10\n").expect("the empty file");
         let err = e.exec_line("dither_analysis empty.sasd").expect_err("no transform");

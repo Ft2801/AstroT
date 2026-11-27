@@ -143,77 +143,6 @@ fn exec_blink(e: &mut Engine, p: &Value) -> Result<Outcome> {
 }
 
 // ------------------------------------------------------------------ remove stars
-/// `the engine Remove Stars: detect bright compact sources, build a feathered exclusion mask and
-/// inpaint the masked pixels with the local Gaussian interior, mixed by `strength`.`
-pub(crate) fn parse_removestars(args: &[String]) -> Result<Value> {
-    let mut strength = 1.0f64;
-    let mut radius = 6.0f64;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-strength=") {
-            strength = words::num(v, "strength")?;
-        } else if let Some(v) = a.strip_prefix("-radius=") {
-            radius = words::num(v, "radius")?;
-        } else {
-            return Err(Error::param("removestars", format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    Ok(json!({ "strength": strength, "radius": radius }))
-}
-
-pub(crate) fn exec_removestars(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let strength = p.get("strength").and_then(Value::as_f64).unwrap_or(1.0) as f32;
-    let radius = p.get("radius").and_then(Value::as_f64).unwrap_or(6.0);
-    let img = e.image()?;
-    let (w, h) = (img.width(), img.height());
-    let n = w * h;
-    // bright-source mask on the luminance
-    let lum: Vec<f32> = (0..n)
-        .map(|i| match img.channels() {
-            3 => 0.2126 * img.data()[i] + 0.7152 * img.data()[n + i] + 0.0722 * img.data()[2 * n + i],
-            _ => img.data()[i],
-        })
-        .collect();
-    let mut sorted = lum.clone();
-    crate::parx::sort_total(&mut sorted[..]);
-    let median = sorted[n / 2];
-    let mad = crate::parx::map_collect(&sorted[..], |v| (v - median).abs());
-    let mut mad_sorted = mad;
-    crate::parx::sort_total(&mut mad_sorted[..]);
-    let sigma = 1.4826 * mad_sorted[n / 2];
-    let thresh = median + 5.0 * sigma.max(1e-4);
-    let mut mask: Vec<f32> = crate::parx::map_collect(&lum[..], |&v| if v > thresh { 1.0 } else { 0.0 });
-    // grow the mask by a max filter of `radius`, then feather it with a Gaussian of half radius
-    let rxf = radius.clamp(1.0, 32.0) as i32;
-    let mut grown = vec![0.0f32; w * h];
-    for y in 0..h as i32 {
-        for x in 0..w as i32 {
-            let mut mx = 0.0f32;
-            for dy in -rxf..=rxf {
-                for dx in -rxf..=rxf {
-                    if dx * dx + dy * dy > rxf * rxf {
-                        continue;
-                    }
-                    let (xx, yy) = ((x + dx).clamp(0, w as i32 - 1), (y + dy).clamp(0, h as i32 - 1));
-                    mx = f32::max(mx, mask[(yy as usize) * w + (xx as usize)]);
-                }
-            }
-            grown[(y as usize) * w + (x as usize)] = mx;
-        }
-    }
-    mask = astrot_color::wavescale::gauss_blur(&grown, w, h, (radius * 0.5).clamp(0.7, 30.0));
-    let mut out = img.data().to_vec();
-    for c in 0..img.channels() {
-        let plane = img.plane(c).ok_or_else(|| Error::Internal { op: "removestars".into(), message: format!("channel {c} missing") })?;
-        let fill = astrot_color::wavescale::gauss_blur(plane, w, h, (radius * 2.0).clamp(2.0, 60.0));
-        for i in 0..n {
-            let m = (mask[i] * strength).clamp(0.0, 1.0);
-            out[c * n + i] = (1.0 - m) * plane[i] + m * fill[i];
-        }
-    }
-    write_planes_back(e.image_mut()?, &out);
-    let count = mask.iter().filter(|&&m| m > 0.5).count();
-    Ok(Outcome::msg(format!("removestars: {} pixels masked (threshold {:.4}), strength {:.3}", count, thresh, strength)))
-}
 
 // ------------------------------------------------------------------ pedestal (the engine Setiastro's own)
 /// Pedestal Removal: `-mode=min|percentile|first_nonzero`, `-pct=` (the percentile of the
@@ -270,8 +199,11 @@ fn parse_convo(args: &[String]) -> Result<Value> {
     let mut kurtosis = 2.0f64;
     let mut aspect = 1.0f64;
     let mut rotation = 0.0f64;
+    let mut strength = 1.0f64;
     for a in args {
-        if let Some(v) = a.strip_prefix("-radius=") {
+        if let Some(v) = a.strip_prefix("-strength=") {
+            strength = words::num(v, "strength")?;
+        } else if let Some(v) = a.strip_prefix("-radius=") {
             radius = words::num(v, "radius")?;
         } else if let Some(v) = a.strip_prefix("-kurtosis=") {
             kurtosis = words::num(v, "kurtosis")?;
@@ -285,7 +217,7 @@ fn parse_convo(args: &[String]) -> Result<Value> {
             return Err(Error::param("convo", format!("Unknown parameter {a}, aborting.")));
         }
     }
-    Ok(json!({ "radius": radius, "kurtosis": kurtosis, "aspect": aspect, "rotation": rotation }))
+    Ok(json!({ "radius": radius, "kurtosis": kurtosis, "aspect": aspect, "rotation": rotation, "strength": strength }))
 }
 
 fn exec_convo(e: &mut Engine, p: &Value) -> Result<Outcome> {
@@ -307,7 +239,10 @@ fn exec_convo(e: &mut Engine, p: &Value) -> Result<Outcome> {
             *dst = v.clamp(0.0, 1.0);
         }
     }
-    write_planes_back(e.image_mut()?, &out);
+    let img = e.image_mut()?;
+    let before = img.data().to_vec();
+    write_planes_back(img, &out);
+    super::convo_extra::apply_strength(img, &before, p.get("strength").and_then(Value::as_f64).unwrap_or(1.0));
     Ok(Outcome::msg(format!("convo: elliptical Gaussian kernel {}x{} applied", ksize, ksize)))
 }
 
@@ -583,12 +518,11 @@ fn parse_deconv_unified(args: &[String]) -> Result<Value> {
                 "gaussian" | "dialog" => "gaussian",
                 "tstar" | "deconvolution" => "tstar",
                 "rl" | "richardson-lucy" | "lucy" => "rl",
-                "rldeconv" | "local" => "rldeconv",
                 "sb" | "split-bregman" | "splitbregman" => "sb",
                 "wiener" => "wiener",
                 "vancittert" | "van-cittert" => "vancittert",
                 other => {
-                    return Err(Error::param("method", format!("unknown method {other} (gaussian, rl, rldeconv, sb, wiener, vancittert)")));
+                    return Err(Error::param("method", format!("unknown method {other} (gaussian, rl, sb, wiener, vancittert)")));
                 }
             };
         } else {
@@ -598,7 +532,6 @@ fn parse_deconv_unified(args: &[String]) -> Result<Value> {
     let words = method_words(method, &rest);
     let sub = match method {
         "rl" => super::sequence_tools::parse_rl(&words)?,
-        "rldeconv" => super::sequence_tools::parse_rldeconv(&words)?,
         "sb" => super::sequence_tools::parse_sb(&words)?,
         "wiener" => super::sequence_tools::parse_wiener(&words)?,
         "vancittert" => super::convo_extra::parse_vancittert(&words)?,
@@ -671,12 +604,16 @@ fn parse_deconv_window(args: &[String]) -> Result<Value> {
                 "divide" | "subtract" => json!(value),
                 other => return Err(Error::param("ls_op", format!("unknown operator {other} (divide, subtract)"))),
             },
+            "ls_blend" => match value {
+                "softlight" | "screen" => json!(value),
+                other => return Err(Error::param("ls_blend", format!("unknown blend {other} (softlight, screen)"))),
+            },
             "reg" => match value {
                 "none" | "tv" | "fh" => json!(value),
                 other => return Err(Error::param("reg", format!("unknown regularization {other} (none, tv, fh)"))),
             },
             "iters" | "sb_iters" | "vc_iters" => json!(words::int(value, key)?),
-            "psf_radius" | "psf_kurtosis" | "psf_aspect" | "psf_rotation" | "sigma" | "alpha" | "gdstep" | "wiener_alpha" | "relax"
+            "strength" | "psf_radius" | "psf_kurtosis" | "psf_aspect" | "psf_rotation" | "sigma" | "alpha" | "gdstep" | "wiener_alpha" | "relax"
             | "ls_radial" | "ls_angular" => {
                 json!(words::num(value, key)?)
             }
@@ -722,7 +659,7 @@ fn deconv_window_request(e: &mut Engine, p: &Value) -> Result<Value> {
         "wiener" => json!({ "alpha": num("wiener_alpha", 500.0) }),
         "vancittert" => json!({ "iterations": num("vc_iters", 10.0).round().max(1.0) as u64, "relax": num("relax", 1.0) }),
         "ls" => {
-            json!({ "center": Value::Null, "radial": num("ls_radial", 0.0), "angular": num("ls_angular", 1.0), "divide": p.get("ls_op").and_then(Value::as_str) == Some("divide") })
+            json!({ "center": Value::Null, "radial": num("ls_radial", 0.0), "angular": num("ls_angular", 1.0), "divide": p.get("ls_op").and_then(Value::as_str) == Some("divide"), "blend": p.get("ls_blend").and_then(Value::as_str).unwrap_or("softlight") })
         }
         _ => json!({ "iters": num("iters", 20.0).round().max(1.0) as u64, "sigma": num("sigma", 2.0) }),
     };
@@ -740,11 +677,22 @@ fn deconv_window_request(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn exec_deconv_unified(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let strength = p.get("strength").and_then(Value::as_f64).unwrap_or(1.0);
+    if strength >= 1.0 {
+        return exec_deconv_method(e, p);
+    }
+    let before = e.image()?.data().to_vec();
+    let out = exec_deconv_method(e, p)?;
+    super::convo_extra::apply_strength(e.image_mut()?, &before, strength);
+    Ok(out)
+}
+
+fn exec_deconv_method(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let built;
     let p = if p.get("psf_source").is_some() {
         built = deconv_window_request(e, p)?;
         &built
-    } else if p.get("args").is_some() && !matches!(p.get("method").and_then(Value::as_str), Some("rldeconv" | "tstar")) {
+    } else if p.get("args").is_some() && !matches!(p.get("method").and_then(Value::as_str), Some("tstar")) {
         // The line the window rows render into is the window's own; a command line carries its
         // settings in the dictionary the parser built, which the kernels read directly.
         let mut plain = p.clone();
@@ -759,7 +707,6 @@ fn exec_deconv_unified(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let method = p.get("method").and_then(Value::as_str).unwrap_or("gaussian");
     match method {
         "rl" => super::sequence_tools::exec_rl(e, p),
-        "rldeconv" => super::sequence_tools::exec_rldeconv(e, p),
         "sb" => super::sequence_tools::exec_sb(e, p),
         "wiener" => super::sequence_tools::exec_wiener(e, p),
         "vancittert" => super::convo_extra::exec_vancittert(e, p),
@@ -795,60 +742,6 @@ fn exec_deconv(e: &mut Engine, p: &Value) -> Result<Outcome> {
 }
 
 // ------------------------------------------------------------------ background extraction (the engine)
-/// `Polynomial background-of-degree-3 extraction and subtraction (the engine's classic
-/// `background` processing tool), using the proven fourth-order-free 2D fit.`
-pub(crate) fn parse_backgroundextr(args: &[String]) -> Result<Value> {
-    let mut method = "median".to_string();
-    let mut radius = 32.0f64;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-method=") {
-            match v {
-                "median" | "const" | "constant" => method = v.to_string(),
-                _ => return Err(Error::param("backgroundextr", format!("Unknown method {v} (median, const)"))),
-            }
-        } else if let Some(v) = a.strip_prefix("-radius=") {
-            radius = words::num(v, "radius")?;
-        } else {
-            return Err(Error::param("backgroundextr", format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    Ok(json!({ "method": method, "radius": radius }))
-}
-
-pub(crate) fn exec_backgroundextr(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let method = p.get("method").and_then(Value::as_str).unwrap_or("median").to_string();
-    let radius = p.get("radius").and_then(Value::as_f64).unwrap_or(32.0) as usize;
-    let img = e.image()?;
-    let (w, h) = (img.width(), img.height());
-    let n = w * h;
-    let mut out = img.data().to_vec();
-    for c in 0..img.channels() {
-        let plane = img.plane(c).ok_or_else(|| Error::Internal { op: "backgroundextr".into(), message: format!("channel {c} missing") })?;
-        match method.as_str() {
-            "median" => {
-                let ksize = (radius / 2) | 1;
-                let bg = astrot_filters::median::median_filter_f32(plane, w, h, ksize.max(3), 1.0);
-                crate::parx::each_mut_enum(&mut out[c * n..c * n + n], |i, o| {
-                    *o = (plane[i] - bg[i]).max(0.0);
-                });
-            }
-            // A constant model takes away one level, the median of the sky of the channel, and
-            // leaves the spread of the frame alone. Nothing is clamped: a gradient that a
-            // constant cannot model has to survive in full, and half of it lives below the median.
-            "const" | "constant" => {
-                let mut sorted: Vec<f32> = plane.to_vec();
-                crate::parx::sort_total(&mut sorted[..]);
-                let bg_level = sorted[sorted.len() / 2];
-                crate::parx::each_mut_enum(&mut out[c * n..c * n + n], |i, o| {
-                    *o = plane[i] - bg_level;
-                });
-            }
-            other => return Err(Error::param("backgroundextr", format!("Unknown method {other} (median, const)"))),
-        }
-    }
-    write_planes_back(e.image_mut()?, &out);
-    Ok(Outcome::msg(format!("backgroundextr: method={}, radius={}", method, radius)))
-}
 
 // ------------------------------------------------------------------ icc tool
 /// `ICC profile conversion of an RGB image with the built-in sRGB profile: assign, convert to
@@ -915,26 +808,22 @@ fn exec_icctool(e: &mut Engine, p: &Value) -> Result<Outcome> {
 }
 
 // ------------------------------------------------------------------ wavelets processing
-/// `A trous wavelet decomposition with detail enhancement on the higher planes (the engine's
-/// wavelet processing action), using the verified B-spline wavelet engine.`
-/// The five wavelet tools of the suite behind one selector. Each mode re-parses its own words and
+/// The wavelet tools of the suite behind one selector. Each mode re-parses its own words and
 /// runs the kernel it always had, so nothing of the mathematics moves.
 fn parse_wavelets_unified(args: &[String]) -> Result<Value> {
-    let mut mode = "enhance";
+    let mut mode = "dialog";
     let mut rest: Vec<String> = Vec::new();
     for a in args {
         if let Some(v) = a.strip_prefix("-mode=") {
             mode = match v.to_ascii_lowercase().as_str() {
-                "enhance" | "sharpen" => "enhance",
+                "dialog" => "dialog",
                 "layers" | "planes" | "linear" => "layers",
                 "atrous" | "atrouss" | "transform" => "atrous",
-                "decompose" | "decomp" | "smooth" => "decompose",
-                "detail" => "detail",
                 "reconstruct" | "recons" => "reconstruct",
                 other => {
                     return Err(Error::param(
                         "mode",
-                        format!("unknown mode {other} (enhance, layers, atrous, decompose, detail, reconstruct)"),
+                        format!("unknown mode {other} (dialog, layers, atrous, reconstruct)"),
                     ));
                 }
             };
@@ -946,8 +835,6 @@ fn parse_wavelets_unified(args: &[String]) -> Result<Value> {
     let sub = match mode {
         "atrous" => super::atrous::parse_atrous(&rest)?,
         "layers" => super::filters::parse_wavelet(&rest)?,
-        "decompose" => super::sequence_tools::parse_waveletdecomp(&rest)?,
-        "detail" => super::sequence_tools::parse_waveletdetail(&rest)?,
         "reconstruct" => super::filters::parse_wrecons(&rest)?,
         _ => parse_wavelets(&rest)?,
     };
@@ -955,10 +842,8 @@ fn parse_wavelets_unified(args: &[String]) -> Result<Value> {
 }
 
 fn exec_wavelets_unified(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    match p.get("mode").and_then(Value::as_str).unwrap_or("enhance") {
+    match p.get("mode").and_then(Value::as_str).unwrap_or("dialog") {
         "atrous" => super::atrous::exec_atrous(e, p),
-        "decompose" => super::sequence_tools::exec_waveletdecomp(e, p),
-        "detail" => super::sequence_tools::exec_waveletdetail(e, p),
         "reconstruct" => super::filters::exec_wrecons(e, p),
         "layers" => super::filters::exec_wavelet(e, p),
         _ => exec_wavelets(e, p),
@@ -987,100 +872,64 @@ fn leading_layers(rest: Vec<String>) -> Vec<String> {
     out
 }
 
+/// The rows of the window: the transform, the number of planes and the gain of each one.
 fn parse_wavelets(args: &[String]) -> Result<Value> {
-    let mut layers = 3i64;
-    let mut strength = 1.0f64;
+    let mut v = json!({ "type": 2, "layers": 6 });
+    for k in 1..=6 {
+        v[format!("w{k}")] = json!(1.0);
+    }
     for a in args {
-        if let Some(v) = a.strip_prefix("-layers=") {
-            layers = words::int(v, "layers")?;
-        } else if let Some(v) = a.strip_prefix("-strength=") {
-            strength = words::num(v, "strength")?;
-        } else {
+        let Some((key, value)) = a.strip_prefix('-').and_then(|r| r.split_once('=')) else {
             return Err(Error::param("wavelets", format!("Unknown parameter {a}, aborting.")));
+        };
+        match key {
+            "type" => {
+                v["type"] = match value.to_ascii_lowercase().as_str() {
+                    "linear" => json!(1),
+                    "bspline" => json!(2),
+                    n => json!(words::int(n, "type")?),
+                }
+            }
+            "layers" => v["layers"] = json!(words::int(value, "layers")?),
+            "w1" | "w2" | "w3" | "w4" | "w5" | "w6" => {
+                let w = words::num(value, key)?;
+                if !(0.0..=99.0).contains(&w) {
+                    return Err(Error::param(key, "the gain of a layer runs from 0 to 99"));
+                }
+                v[key] = json!(w);
+            }
+            _ => return Err(Error::param("wavelets", format!("Unknown parameter {a}, aborting."))),
         }
     }
-    Ok(json!({ "layers": layers, "strength": strength }))
+    Ok(v)
 }
 
+/// `on_button_compute_w_clicked` and `update_wavelets`: the transform of every channel at its
+/// own depth, rebuilt with the gains of the layers.
 fn exec_wavelets(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let layers = p.get("layers").and_then(Value::as_u64).unwrap_or(3) as usize;
-    let strength = p.get("strength").and_then(Value::as_f64).unwrap_or(1.0) as f32;
-    let img = e.image_mut()?;
-    let (w, h) = (img.width(), img.height());
-    let nbr_plan = (astrot_filters::wavelets::max_plans(h, w) as usize).clamp(2, layers.max(2));
-    for c in 0..img.channels() {
-        let plane =
-            img.plane(c).ok_or_else(|| Error::Internal { op: "wavelets".into(), message: format!("channel {c} missing") })?.to_vec();
-        let xf = astrot_filters::wavelets::transform(&plane, h, w, nbr_plan, astrot_filters::wavelets::TO_PAVE_BSPLINE)
-            .ok_or_else(|| Error::param("wavelets", "the wavelet transform failed (frame too small for the requested planes)"))?;
-        let mut coef = vec![1.0f32; nbr_plan];
-        for slot in coef.iter_mut().take(nbr_plan.saturating_sub(1)) {
-            *slot = strength;
-        }
-        let rebuilt = astrot_filters::wavelets::build(&xf, &coef);
-        let dst = img.plane_mut(c).ok_or_else(|| Error::Internal { op: "wavelets".into(), message: format!("channel {c} missing") })?;
-        dst.copy_from_slice(&rebuilt);
+    use astrot_filters::wavelets;
+    let kind = p.get("type").and_then(Value::as_i64).unwrap_or(2);
+    if kind != i64::from(wavelets::TO_PAVE_LINEAR) && kind != i64::from(wavelets::TO_PAVE_BSPLINE) {
+        return Err(Error::param(
+            "type",
+            format!("Wavelet: type must be {} or {}", wavelets::TO_PAVE_LINEAR, wavelets::TO_PAVE_BSPLINE),
+        ));
     }
-    Ok(Outcome::msg(format!("wavelets: {} planes, detail strength {:.3}", nbr_plan, strength)))
+    let img = e.image()?;
+    let mut messages = Vec::new();
+    let max = wavelets::max_plans(img.width(), img.height()).clamp(1, 6);
+    let mut planes = p.get("layers").and_then(Value::as_i64).unwrap_or(6).clamp(1, 6);
+    if planes > max {
+        messages.push(format!("Wavelet: maximum number of plans for this image size is {max}"));
+        planes = max;
+    }
+    let coef: Vec<f32> = (1..=6).map(|k| p.get(format!("w{k}")).and_then(Value::as_f64).unwrap_or(1.0) as f32).collect();
+    super::filters::wavelet_rebuild(e, planes as usize, kind as i32, &coef)?;
+    messages.push(format!("Wavelets Transformation: {planes} layers, gains {:?}", &coef[..planes as usize]));
+    Ok(Outcome { messages, data: None })
 }
 
 // ------------------------------------------------------------------ TStar background extraction
-/// `Background extraction with a median-filter estimate or a polynomial of degree 2 (TStar
-/// background tool), subtracting the model from the current image.`
-pub(crate) fn parse_background(args: &[String]) -> Result<Value> {
-    let mut method = "median".to_string();
-    let mut radius = 32.0f64;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-method=") {
-            match v {
-                "median" | "polynomial" => method = v.to_string(),
-                _ => return Err(Error::param("background", format!("Unknown method {v}"))),
-            }
-        } else if let Some(v) = a.strip_prefix("-radius=") {
-            radius = words::num(v, "radius")?;
-        } else {
-            return Err(Error::param("background", format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    Ok(json!({ "method": method, "radius": radius }))
-}
-
-pub(crate) fn exec_background(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let method = p.get("method").and_then(Value::as_str).unwrap_or("median").to_string();
-    let radius = p.get("radius").and_then(Value::as_f64).unwrap_or(32.0).clamp(8.0, 512.0) as usize;
-    let img = e.image()?;
-    let (w, h) = (img.width(), img.height());
-    let n = w * h;
-    let mut out = img.data().to_vec();
-    for c in 0..img.channels() {
-        let plane = img.plane(c).ok_or_else(|| Error::Internal { op: "background".into(), message: format!("channel {c} missing") })?;
-        if method == "median" {
-            let ksize = (radius / 2).max(3) | 1;
-            let bg = astrot_filters::median::median_filter_f32(plane, w, h, ksize, 1.0);
-            crate::parx::each_mut_enum(&mut out[c * n..c * n + n], |i, o| {
-                *o = (plane[i] - bg[i]).max(0.0);
-            });
-        } else {
-            // polynomial: mean of the grid samples of the frame
-            let mut sorted = plane.to_vec();
-            crate::parx::sort_total(&mut sorted[..]);
-            let level = sorted[sorted.len() / 2];
-            let step = radius.max(8);
-            let mut fas: Vec<f64> = Vec::new();
-            for y in (0..h).step_by(step) {
-                for x in (0..w).step_by(step) {
-                    fas.push(f64::from(plane[y * w + x]));
-                }
-            }
-            let mean = if fas.is_empty() { f64::from(level) } else { fas.iter().sum::<f64>() / fas.len() as f64 };
-            crate::parx::each_mut_enum(&mut out[c * n..c * n + n], |i, o| {
-                *o = (plane[i] - (mean as f32)).max(0.0);
-            });
-        }
-    }
-    write_planes_back(e.image_mut()?, &out);
-    Ok(Outcome::msg(format!("background: method={}, radius={}", method, radius)))
-}
 
 // ------------------------------------------------------------------ the engine export fits
 /// `Export the current image to a FITS file with the requested sample format (the engine export
@@ -1499,7 +1348,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             )
         },
         CommandSpec {
-            aliases: &["deconvolution", "rl", "sb", "wiener", "vancittert", "rldeconv"],
+            aliases: &["deconvolution", "rl", "sb", "wiener", "vancittert"],
             ..s(
                 "deconv",
                 "deconv [-method=gaussian|rl|sb|wiener|vancittert] [-iters=n] [-sigma=f]",
@@ -1522,11 +1371,11 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             exec_icctool,
         ),
         CommandSpec {
-            aliases: &["wavelet", "atrous", "wrecons", "waveletdecomp", "waveletdetail"],
+            aliases: &["wavelet", "atrous", "wrecons"],
             ..s(
                 "wavelets",
-                "wavelets [-mode=enhance|atrous|decompose|detail|reconstruct] [-layers=n] [-strength=f] [...]",
-                "Wavelets: a trous decomposition with detail enhancement, or its transform steps",
+                "wavelets [-type=1|2] [-layers=6] [-w1=1] ... [-w6=1] | wavelets -mode=layers|atrous|reconstruct [...]",
+                "Wavelets: a trous decomposition and reconstruction with one gain per layer, or its transform steps",
                 &[Engine, Application, Toolkit],
                 true,
                 true,
@@ -1690,18 +1539,6 @@ mod tests {
             .expect("parses");
         assert_eq!(p["points"], json!([[0.0, 1.0], [1.0, 1.2]]));
         assert_eq!(p["mode"], json!("Chroma"));
-    }
-
-    #[test]
-    fn removestars_inpaints_bright_sources_with_the_local_fill() {
-        let (w, h) = (32usize, 32usize);
-        let mut img = astrot_core::Image::filled(w, h, 1, 0.1).unwrap();
-        assert!(img.set(16, 16, 0, 1.0));
-        let mut e = Engine::new();
-        e.image = Some(img);
-        exec_removestars(&mut e, &json!({ "strength": 1.0, "radius": 3.0 })).unwrap();
-        let out = e.image.as_ref().unwrap();
-        assert!(out.data()[16 * 32 + 16] < 0.9, "the bright star is suppressed: {}", out.data()[16 * 32 + 16]);
     }
 
     #[test]

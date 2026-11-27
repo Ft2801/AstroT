@@ -105,7 +105,16 @@ mod tests {
 
     #[test]
     fn jpeg_roundtrip_rgb_is_close_for_unsharp_content() {
-        let img = make_rgb(3);
+        // a gentle gradient: the encoder halves the colour like the engine, so content that
+        // changes from a pixel to the next would lose it
+        let (w, h) = (11usize, 7usize);
+        let data: Vec<f32> = (0..3 * w * h)
+            .map(|i| {
+                let (c, y, x) = (i / (w * h), (i % (w * h)) / w, i % w);
+                0.2 + 0.02 * x as f32 + 0.03 * y as f32 + 0.1 * c as f32
+            })
+            .collect();
+        let img = Image::from_planar(w, h, 3, data).unwrap();
         let bytes = crate::export::jpeg_bytes(&img, 100, false).unwrap();
         let tmp = std::env::temp_dir().join("astrot-jpeg-rt.jpg");
         std::fs::write(&tmp, &bytes).unwrap();

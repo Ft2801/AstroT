@@ -199,6 +199,15 @@ impl Frame {
     }
 
     /// Rows `y0 .. y0 + h` of `channel` as the engine `float` values.
+    /// Rows of a FITS frame as the file stores them (`fits_read_subset` in `TFLOAT`): the
+    /// physical values, without the normalisation of integer samples (drizzle weights).
+    pub fn read_rows_stored(&mut self, channel: usize, y0: usize, h: usize) -> Result<Vec<f32>> {
+        match &mut self.source {
+            FrameSource::Fits(r) => r.read_rows(channel, y0, h),
+            FrameSource::Ser { .. } => self.read_rows_f32(channel, y0, h),
+        }
+    }
+
     pub fn read_rows_f32(&mut self, channel: usize, y0: usize, h: usize) -> Result<Vec<f32>> {
         let mut v = match &mut self.source {
             FrameSource::Fits(r) => {

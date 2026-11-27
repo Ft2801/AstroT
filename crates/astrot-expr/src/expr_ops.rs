@@ -23,6 +23,8 @@
 // under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
+use crate::frame_ops::{Channel, FrameFn};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op {
     Add,
@@ -67,6 +69,19 @@ pub enum Op {
     And,
     Or,
     Not,
+    Avg,
+    Asinh,
+    ArcSin,
+    Rescale,
+    Sigmoid,
+    Smoothstep,
+    Lerp,
+    PowSafe,
+    Luma,
+    Ch,
+    Compose,
+    LumaRecom,
+    ApplyMask,
 }
 
 /// A parsed expression.
@@ -76,6 +91,17 @@ pub enum Node {
     R,
     G,
     B,
+    /// The target channel of the current image.
+    Cur,
+    /// The normalised coordinates of the pixel and the size of the frame.
+    X,
+    Y,
+    W,
+    H,
+    /// The active mask (0 without one).
+    Mask,
+    /// The result of a frame function (index into the program).
+    Frame(usize),
     /// 1-based image index, channel (`None`: the target channel).
     Img(usize, Option<usize>),
     Call(Op, Vec<Node>),
@@ -100,7 +126,7 @@ impl ImgRef<'_> {
 }
 
 /// Per-pixel evaluation context (`PMEvalCtx`).
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Ctx<'a> {
     pub r: f64,
     pub g: f64,
@@ -109,6 +135,29 @@ pub struct Ctx<'a> {
     pub imgs: &'a [ImgRef<'a>],
     pub px: usize,
     pub py: usize,
+    /// The channels and the size of the current image.
+    pub cur: &'a [Vec<f32>],
+    pub width: usize,
+    pub height: usize,
+    /// The first row is the bottom of the image.
+    pub bottom_up: bool,
+    pub mask: Option<&'a [f32]>,
+    /// The frame functions of the program, one result per channel.
+    pub frames: &'a [Vec<Channel>],
+}
+
+/// `np.linspace(0, 1, n)[i]`.
+fn unit(i: usize, n: usize) -> f64 {
+    if n < 2 {
+        return 0.0;
+    }
+    if i + 1 == n { 1.0 } else { f64::from((i as f64 * (1.0 / (n - 1) as f64)) as f32) }
+}
+
+/// Rec. 709 luminance of a node: its value in the three channels.
+fn luma(n: &Node, ctx: &Ctx) -> f64 {
+    let at = |target: usize| n.eval(&Ctx { target, ..*ctx });
+    0.2126 * at(0) + 0.7152 * at(1) + 0.0722 * at(2)
 }
 
 /// libstdc++ `std::min` / `std::max` / `std::clamp` (argument order matters for NaN).
@@ -140,6 +189,23 @@ impl Node {
             Node::R => ctx.r,
             Node::G => ctx.g,
             Node::B => ctx.b,
+            Node::Cur => match ctx.cur.len() {
+                0 => [ctx.r, ctx.g, ctx.b][ctx.target.min(2)],
+                n => f64::from(ctx.cur[ctx.target.min(n - 1)][ctx.py * ctx.width + ctx.px]),
+            },
+            Node::X => unit(ctx.px, ctx.width),
+            Node::Y => {
+                let y = if ctx.bottom_up { ctx.height - 1 - ctx.py } else { ctx.py };
+                unit(y, ctx.height)
+            }
+            Node::W => ctx.width as f64,
+            Node::H => ctx.height as f64,
+            Node::Mask => ctx.mask.and_then(|m| m.get(ctx.py * ctx.width + ctx.px)).map_or(0.0, |v| f64::from(*v)),
+            Node::Frame(k) => match ctx.frames.get(*k).and_then(|f| f.get(ctx.target.min(f.len().saturating_sub(1)))) {
+                Some(Channel::Level(v)) => *v,
+                Some(Channel::Plane(p)) => f64::from(p[ctx.py * ctx.width + ctx.px]),
+                None => 0.0,
+            },
             Node::Img(i, chan) => {
                 if *i < 1 || *i > ctx.imgs.len() {
                     return 0.0;
@@ -215,10 +281,54 @@ impl Node {
                     Op::And => truth(m(0) != 0.0 && m(1) != 0.0),
                     Op::Or => truth(m(0) != 0.0 || m(1) != 0.0),
                     Op::Not => truth(m(0) == 0.0),
+                    Op::Avg => (0..c.len()).map(m).sum::<f64>() / c.len() as f64,
+                    Op::Asinh => m(0).asinh(),
+                    Op::ArcSin => std_clamp(m(0), -1.0, 1.0).asin(),
+                    Op::Rescale => {
+                        let (lo, hi) = if c.len() > 4 { (m(3), m(4)) } else { (0.0, 1.0) };
+                        (m(0) - m(1)) / std_max(m(2) - m(1), 1e-12) * (hi - lo) + lo
+                    }
+                    Op::Sigmoid => {
+                        let k = if c.len() > 1 { m(1) } else { 10.0 };
+                        let mid = if c.len() > 2 { m(2) } else { 0.5 };
+                        1.0 / (1.0 + (-k * (m(0) - mid)).exp())
+                    }
+                    Op::Smoothstep => {
+                        let (e0, e1) = (m(0), m(1));
+                        let t = std_clamp((m(2) - e0) / std_max(e1 - e0, 1e-12), 0.0, 1.0);
+                        t * t * (3.0 - 2.0 * t)
+                    }
+                    Op::Lerp => {
+                        let t = m(2);
+                        m(0) * (1.0 - t) + m(1) * t
+                    }
+                    Op::PowSafe => std_max(m(0), 1e-8).powf(m(1)),
+                    Op::Luma => c.first().map_or(0.0, |n| luma(n, ctx)),
+                    Op::Ch => {
+                        let target = m(1).clamp(0.0, 2.0) as usize;
+                        c.first().map_or(0.0, |n| n.eval(&Ctx { target, ..*ctx }))
+                    }
+                    Op::Compose => m(ctx.target.min(2)),
+                    Op::LumaRecom => {
+                        let (Some(rgb), Some(l)) = (c.first(), c.get(1)) else { return 0.0 };
+                        let v = rgb.eval(ctx) * (luma(l, ctx) / (luma(rgb, ctx) + 1e-6));
+                        if c.len() > 2 && m(2) == 0.0 { v } else { std_clamp(v, 0.0, 1.0) }
+                    }
+                    Op::ApplyMask => {
+                        let k = std_clamp(m(2), 0.0, 1.0);
+                        std_clamp(m(0) * (1.0 - k) + m(1) * k, 0.0, 1.0)
+                    }
                 }
             }
         }
     }
+}
+
+/// A frame function of a program: the node of the image it reads and its numbers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameCall {
+    pub f: FrameFn,
+    pub args: Vec<Node>,
 }
 
 /// `PMParser`.
@@ -226,6 +336,8 @@ struct Parser {
     s: Vec<char>,
     pos: usize,
     error: Option<String>,
+    /// The frame functions met so far, the inner ones first.
+    frames: Vec<FrameCall>,
 }
 
 /// `QString::toDouble` on a numeric token: the whole token must convert, else 0.
@@ -447,6 +559,12 @@ impl Parser {
                 "r" => return Node::R,
                 "g" => return Node::G,
                 "b" => return Node::B,
+                "img" => return Node::Cur,
+                "x" => return Node::X,
+                "y" => return Node::Y,
+                "w" => return Node::W,
+                "h" => return Node::H,
+                "eps" => return Node::Const(1e-8),
                 _ => {}
             }
             if name.chars().count() >= 2 && name.starts_with('i') {
@@ -492,6 +610,13 @@ impl Parser {
                 }
                 // The closing character is skipped whatever it is.
                 self.pos += 1;
+                if name == "mask" && args.is_empty() {
+                    return Node::Mask;
+                }
+                if let Some(f) = FrameFn::resolve(&name, args.len()) {
+                    self.frames.push(FrameCall { f, args });
+                    return Node::Frame(self.frames.len() - 1);
+                }
                 return match resolve_function(&name, args.len()) {
                     Ok(op) => Node::Call(op, args),
                     Err(e) => {
@@ -536,6 +661,24 @@ fn resolve_function(name: &str, n: usize) -> Result<Op, String> {
         (1, "ceil") => Some(Op::Ceil),
         (1, "trunc") => Some(Op::Trunc),
         (1, "sign") => Some(Op::Sign),
+        (n, "avg") if n > 0 => Some(Op::Avg),
+        (2, "minimum") => Some(Op::Min),
+        (2, "maximum") => Some(Op::Max),
+        (1, "asinh") => Some(Op::Asinh),
+        (1, "arcsin") => Some(Op::ArcSin),
+        (1, "absf") => Some(Op::Abs),
+        (1, "expf") => Some(Op::Exp),
+        (1, "sqrtf") => Some(Op::Sqrt),
+        (3 | 5, "rescale") => Some(Op::Rescale),
+        (1..=3, "sigmoid") => Some(Op::Sigmoid),
+        (3, "smoothstep") => Some(Op::Smoothstep),
+        (3, "lerp" | "mix") => Some(Op::Lerp),
+        (2, "pow_safe") => Some(Op::PowSafe),
+        (1, "luma") => Some(Op::Luma),
+        (2, "ch") => Some(Op::Ch),
+        (3, "compose") => Some(Op::Compose),
+        (2 | 3, "lumarecom") => Some(Op::LumaRecom),
+        (3, "apply_mask") => Some(Op::ApplyMask),
         _ => None,
     };
     op.ok_or_else(|| {
@@ -545,8 +688,13 @@ fn resolve_function(name: &str, n: usize) -> Result<Op, String> {
 
 /// Parse one expression (`PMParser(s).parse()`); `Err` carries the last error message.
 pub fn parse(s: &str) -> Result<Node, String> {
-    let mut p = Parser { s: s.chars().collect(), pos: 0, error: None };
+    parse_with(s, &mut Vec::new())
+}
+
+fn parse_with(s: &str, frames: &mut Vec<FrameCall>) -> Result<Node, String> {
+    let mut p = Parser { s: s.chars().collect(), pos: 0, error: None, frames: std::mem::take(frames) };
     let n = p.logical_or();
+    *frames = p.frames;
     match p.error {
         Some(e) => Err(e),
         None => Ok(n),
@@ -557,6 +705,7 @@ pub fn parse(s: &str) -> Result<Node, String> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Program {
     pub channels: [Option<Node>; 3],
+    pub frames: Vec<FrameCall>,
 }
 
 /// `\s` of PCRE2 without Unicode properties (QRegularExpression's default).
@@ -614,59 +763,99 @@ fn assignments(expr: &str) -> Vec<(usize, String)> {
 /// Parse an input like `evaluateExpression`.
 pub fn compile(expr: &str) -> Result<Program, String> {
     let mut channels: [Option<Node>; 3] = [None, None, None];
+    let mut frames = Vec::new();
     for (t, part) in assignments(expr) {
-        let node = parse(part.trim()).map_err(|e| format!("Parse error in {} expression: {e}", ['R', 'G', 'B'][t]))?;
+        let node = parse_with(part.trim(), &mut frames).map_err(|e| format!("Parse error in {} expression: {e}", ['R', 'G', 'B'][t]))?;
         channels[t] = Some(node);
     }
     if channels.iter().all(Option::is_none) {
-        let node = parse(expr.trim()).map_err(|e| format!("Parse error: {e}"))?;
+        let node = parse_with(expr.trim(), &mut frames).map_err(|e| format!("Parse error: {e}"))?;
         channels = [Some(node.clone()), Some(node.clone()), Some(node)];
     }
-    Ok(Program { channels })
+    Ok(Program { channels, frames })
+}
+
+/// What an evaluation reads besides the image: the other images, the active mask and the order of
+/// the rows.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Inputs<'a> {
+    pub refs: &'a [ImgRef<'a>],
+    pub mask: Option<&'a [f32]>,
+    pub bottom_up: bool,
+}
+
+/// One node over the frame, for one target channel.
+fn plane_of(node: &Node, base: &Ctx, target: usize) -> Vec<f64> {
+    let (w, h) = (base.width, base.height);
+    let mut out = vec![0.0f64; w * h];
+    let src = base.cur;
+    crate::parx::chunks_mut_enum(&mut out[..], w.max(1), |py, row| {
+        for (px, v) in row.iter_mut().enumerate() {
+            let i = py * w + px;
+            let at = |c: usize| src.get(c).map_or(0.0, |p| f64::from(p[i]));
+            *v = node.eval(&Ctx { r: at(0), g: at(1), b: at(2), target, px, py, ..*base });
+        }
+    });
+    out
 }
 
 /// `evaluateExpression` on planar data (TStar row order) of `width` x `height`.
-pub fn evaluate(prog: &Program, planes: &mut [Vec<f32>], width: usize, height: usize, refs: &[ImgRef], rescale: bool) {
-    let nchans = planes.len();
-    let max_chan = nchans.min(3);
+pub fn evaluate(prog: &Program, planes: &mut [Vec<f32>], width: usize, height: usize, inputs: &Inputs, rescale: bool) {
+    let max_chan = planes.len().min(3);
     let src: Vec<Vec<f32>> = planes.to_vec();
+    let base = Ctx {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        target: 0,
+        imgs: inputs.refs,
+        px: 0,
+        py: 0,
+        cur: &src,
+        width,
+        height,
+        bottom_up: inputs.bottom_up,
+        mask: inputs.mask,
+        frames: &[],
+    };
+    // The frame functions first, the inner ones before the ones that read them: a channel of the
+    // image, or three when another image brings its colours.
+    let want = if prog.frames.is_empty() { 0 } else { 3 };
+    let mut frames: Vec<Vec<Channel>> = Vec::new();
+    for call in &prog.frames {
+        let mut out = Vec::new();
+        for c in 0..want {
+            let ctx = Ctx { frames: &frames, ..base };
+            let Some(image) = call.args.first() else { continue };
+            let plane: Vec<f32> = crate::parx::map_collect(&plane_of(image, &ctx, c)[..], |v| *v as f32);
+            let numbers: Vec<f64> = call.args[1..].iter().map(|n| n.eval(&Ctx { target: c, ..ctx })).collect();
+            out.push(call.f.run(&plane, width, height, &numbers, inputs.bottom_up));
+        }
+        frames.push(out);
+    }
+    let base = Ctx { frames: &frames, ..base };
     let (mut gmin, mut gmax) = (1e30f64, -1e30f64);
-    crate::parx::simd(|| {
-        for py in 0..height {
-            for px in 0..width {
-                let i = py * width + px;
-                let mut ctx = Ctx {
-                    r: if nchans > 0 { f64::from(src[0][i]) } else { 0.0 },
-                    g: if nchans > 1 { f64::from(src[1][i]) } else { 0.0 },
-                    b: if nchans > 2 { f64::from(src[2][i]) } else { 0.0 },
-                    target: 0,
-                    imgs: refs,
-                    px,
-                    py,
-                };
-                for (c, slot) in prog.channels.iter().enumerate().take(max_chan) {
-                    let Some(node) = slot.as_ref() else { continue };
-                    ctx.target = c;
-                    let res = node.eval(&ctx);
-                    if rescale {
-                        if res < gmin {
-                            gmin = res;
-                        }
-                        if res > gmax {
-                            gmax = res;
-                        }
-                        planes[c][i] = res as f32;
-                    } else {
-                        planes[c][i] = std_clamp(res, 0.0, 1.0) as f32;
-                    }
+    for (c, slot) in prog.channels.iter().enumerate().take(max_chan) {
+        let Some(node) = slot.as_ref() else { continue };
+        let values = plane_of(node, &base, c);
+        if rescale {
+            for res in &values {
+                if *res < gmin {
+                    gmin = *res;
+                }
+                if *res > gmax {
+                    gmax = *res;
                 }
             }
+            crate::parx::each_mut_zip(&mut planes[c][..], &values[..], |v, r| *v = *r as f32);
+        } else {
+            crate::parx::each_mut_zip(&mut planes[c][..], &values[..], |v, r| *v = std_clamp(*r, 0.0, 1.0) as f32);
         }
-    });
+    }
     if rescale && gmax > gmin {
         let den = gmax - gmin;
-        for v in planes.iter_mut().flatten() {
-            *v = ((f64::from(*v) - gmin) / den) as f32;
+        for plane in planes.iter_mut() {
+            crate::parx::each_mut(&mut plane[..], |v| *v = ((f64::from(*v) - gmin) / den) as f32);
         }
     }
 }
@@ -678,7 +867,21 @@ mod tests {
 
     fn ev(s: &str) -> f64 {
         let n = parse(s).unwrap();
-        n.eval(&Ctx { r: 0.25, g: 0.5, b: 0.75, target: 0, imgs: &[], px: 0, py: 0 })
+        n.eval(&Ctx {
+            r: 0.25,
+            g: 0.5,
+            b: 0.75,
+            target: 0,
+            imgs: &[],
+            px: 0,
+            py: 0,
+            cur: &[],
+            width: 1,
+            height: 1,
+            bottom_up: false,
+            mask: None,
+            frames: &[],
+        })
     }
 
     #[test]
@@ -706,7 +909,7 @@ mod tests {
     #[test]
     fn errors_keep_the_last_message() {
         assert_eq!(parse("foo + bar"), Err("Unknown variable 'bar'. Use r, g, b, or I1..I10 (with optional .r/.g/.b).".into()));
-        assert_eq!(parse("min(r)"), Err("Unknown function 'min' with 1 arguments".into()));
+        assert_eq!(parse("mtf(r)"), Err("Unknown function 'mtf' with 1 arguments".into()));
         assert_eq!(parse("(r"), Err("Missing closing parenthesis".into()));
         assert_eq!(parse("sqrt(r"), Err("Unclosed function call: sqrt".into()));
     }
@@ -725,13 +928,38 @@ mod tests {
     #[test]
     fn evaluation_clamps_or_rescales() {
         let mut planes = vec![vec![0.2f32, 0.4], vec![0.6, 0.8], vec![0.1, 0.9]];
-        evaluate(&compile("r * 3").unwrap(), &mut planes, 2, 1, &[], false);
+        evaluate(&compile("r * 3").unwrap(), &mut planes, 2, 1, &Inputs::default(), false);
         assert_eq!(planes[0], vec![(f64::from(0.2f32) * 3.0) as f32, 1.0]);
         let mut planes = vec![vec![0.2f32, 0.4]];
-        evaluate(&compile("r * 3").unwrap(), &mut planes, 2, 1, &[], true);
+        evaluate(&compile("r * 3").unwrap(), &mut planes, 2, 1, &Inputs::default(), true);
         // TStar rescales the float-rounded results with the double minimum and maximum.
         let lo = f64::from(0.2f32) * 3.0;
         let hi = f64::from(0.4f32) * 3.0;
         assert_eq!(planes[0], vec![((f64::from(lo as f32) - lo) / (hi - lo)) as f32, ((f64::from(hi as f32) - lo) / (hi - lo)) as f32]);
+    }
+
+    #[test]
+    fn the_frame_functions_read_the_whole_channel() {
+        let run = |e: &str| {
+            let mut planes: Vec<Vec<f32>> = (0..3).map(|c| (0..25).map(|i| (i + c) as f32 / 50.0).collect()).collect();
+            evaluate(&compile(e).unwrap(), &mut planes, 5, 5, &Inputs::default(), false);
+            planes
+        };
+        assert_eq!(run("med(img)")[0], vec![12.0 / 50.0; 25]);
+        assert_eq!(run("med(img)")[2], vec![14.0 / 50.0; 25]);
+        assert_eq!(run("max(img) - min(img)")[1][0], (25.0f32 / 50.0) - 1.0 / 50.0);
+        assert_eq!(run("normalize01(img)")[0][24], 1.0);
+        // a constant is the fixed point of every filter, nested or not
+        for f in ["boxblur(0.3*1)", "gauss(0.3+0*img, 2)", "median(gauss(0.3+0*img), 5)", "unsharp(0.3+0*img)"] {
+            for v in &run(f)[0] {
+                assert!((v - 0.3).abs() < 1e-6, "{f}: {v}");
+            }
+        }
+        let l = run("luma(img)");
+        assert_eq!(l[0], l[2]);
+        assert_eq!(run("ch(img, 2)")[0][3], run("b")[0][3]);
+        assert_eq!(run("compose(b, g, r)")[0][3], run("b")[0][3]);
+        assert!(run("x")[0][4] == 1.0 && run("y")[0][20] == 1.0 && run("w/10")[0][0] == 0.5);
+        assert_eq!(run("mask()")[0], vec![0.0; 25]);
     }
 }

@@ -214,9 +214,8 @@ fn log_tail(lines: &[String]) -> String {
 /// TStar `JSStarNetProcess`: star removal with StarNet++. `-nostretch` sends the data as it is
 /// instead of applying the auto-stretch on linear input, `-mask` and `-upsample` are the two
 /// reserved parameters of TStar dialog, and `-cpu` disables GPU inference.
-/// The one star-removal tool. `-method=net` runs the external StarNet++ binary, `-method=inpaint`
-/// the in-process feathered inpainting, and `-method=sequence` the same removal over a whole
-/// sequence: the three spellings it replaces keep their own kernels untouched.
+/// The one star-removal tool. `-method=net` runs the external StarNet++ binary and
+/// `-method=sequence` the same removal over a whole sequence.
 fn parse_starnet_unified(args: &[String]) -> Result<Value> {
     let mut method = "net";
     let mut rest: Vec<String> = Vec::new();
@@ -224,10 +223,9 @@ fn parse_starnet_unified(args: &[String]) -> Result<Value> {
         if let Some(v) = a.strip_prefix("-method=") {
             method = match v.to_ascii_lowercase().as_str() {
                 "net" | "starnet" | "external" => "net",
-                "inpaint" | "local" | "remove" => "inpaint",
                 "sequence" | "seq" => "sequence",
                 other => {
-                    return Err(Error::param("method", format!("unknown method {other} (net, inpaint, sequence)")));
+                    return Err(Error::param("method", format!("unknown method {other} (net, sequence)")));
                 }
             };
         } else {
@@ -240,7 +238,6 @@ fn parse_starnet_unified(args: &[String]) -> Result<Value> {
         return Ok(flatten(json!({ "method": "sequence" }), sub));
     }
     let sub = match method {
-        "inpaint" => super::gui_tools::parse_removestars(&rest)?,
         "sequence" => super::seqwrap::parse_seqstarnet(&rest)?,
         _ => parse_starnet(&rest)?,
     };
@@ -249,7 +246,6 @@ fn parse_starnet_unified(args: &[String]) -> Result<Value> {
 
 fn exec_starnet_unified(e: &mut Engine, p: &Value) -> Result<Outcome> {
     match p.get("method").and_then(Value::as_str).unwrap_or("net") {
-        "inpaint" => super::gui_tools::exec_removestars(e, p),
         "sequence" => super::seqwrap::exec_seqstarnet(e, p),
         _ => exec_starnet(e, p),
     }
@@ -1231,8 +1227,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             needs_image: false,
             ..s(
                 "starnet",
-                "starnet [-method=net|inpaint|sequence] [-nostretch] [-stride=256] [-upsample=1] [-mask] [-cpu] | starnet seqname",
-                "Star removal: the external StarNet++ engine, the in-process inpainting, or a whole sequence",
+                "starnet [-method=net|sequence] [-nostretch] [-stride=256] [-upsample=1] [-mask] [-cpu] | starnet seqname",
+                "Star removal: the external StarNet++ engine on the image or on a whole sequence",
                 true,
                 parse_starnet_unified,
                 exec_starnet_unified,

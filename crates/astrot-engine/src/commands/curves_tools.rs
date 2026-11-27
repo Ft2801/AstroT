@@ -88,10 +88,9 @@ fn exec_magenta(e: &mut Engine, p: &Value) -> Result<Outcome> {
 
 // ---- saturation ------------------------------------------------------------------------
 
-/// The six saturation models of the suite in one tool. Each mode runs the kernel it always had,
-/// unchanged: the engine `satu` (HSL with a hue range index and a background level), TStar
-/// dialog (amount, background factor and a smooth hue window), the luminance-weighted scale, the
-/// selective hue band, the chroma curve and the plain factor.
+/// The three saturation models of the suite in one tool, one kernel each: the engine `satu` (HSL
+/// with a hue range index and a background level), the TStar dialog (amount, background factor and
+/// a smooth hue window) and the chroma curve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 enum SaturationMode {
     /// TStar saturation window, the one of the house dialog.
@@ -99,14 +98,8 @@ enum SaturationMode {
     Dialog,
     /// the engine `satu`: HSL, hue range 0..6, background level.
     Pipeline,
-    /// Chrominance scaled by the local luminance.
-    Luminance,
-    /// A hue band scaled by its distance from the centre.
-    Selective,
     /// Saturation or chroma moved by a hue curve.
     Chroma,
-    /// One factor about the Rec. 709 luminance.
-    Factor,
 }
 
 impl SaturationMode {
@@ -114,10 +107,7 @@ impl SaturationMode {
         match self {
             Self::Dialog => "dialog",
             Self::Pipeline => "pipeline",
-            Self::Luminance => "luminance",
-            Self::Selective => "selective",
             Self::Chroma => "chroma",
-            Self::Factor => "factor",
         }
     }
 
@@ -125,10 +115,7 @@ impl SaturationMode {
         match w.to_ascii_lowercase().as_str() {
             "dialog" | "tstar" | "default" => Some(Self::Dialog),
             "pipeline" | "satu" | "hsl" => Some(Self::Pipeline),
-            "luminance" | "lum" | "lumsat" => Some(Self::Luminance),
-            "selective" | "hue" | "band" => Some(Self::Selective),
             "chroma" | "curve" => Some(Self::Chroma),
-            "factor" | "global" | "scale" => Some(Self::Factor),
             _ => None,
         }
     }
@@ -165,7 +152,6 @@ pub(crate) fn parse_saturation_unified(args: &[String]) -> Result<Value> {
         "huewidth": 360.0,
         "huesmooth": 30.0,
         "huerange": 6,
-        "range": 30.0,
         "strength": 1.0,
         "chromamode": 0,
         "points": [],
@@ -176,7 +162,7 @@ pub(crate) fn parse_saturation_unified(args: &[String]) -> Result<Value> {
     for a in args {
         if let Some(x) = a.strip_prefix("-mode=") {
             mode = SaturationMode::parse(x).ok_or_else(|| {
-                Error::param("mode", format!("unknown mode {x} (dialog, pipeline, luminance, selective, chroma, factor)"))
+                Error::param("mode", format!("unknown mode {x} (dialog, pipeline, chroma)"))
             })?;
             v["mode"] = json!(mode);
         } else if a.starts_with("-amount=") || a.starts_with("-factor=") {
@@ -195,8 +181,6 @@ pub(crate) fn parse_saturation_unified(args: &[String]) -> Result<Value> {
                 return Err(Error::param("huerange", "Hue range must be [0, 6]"));
             }
             v["huerange"] = json!(i);
-        } else if let Some(x) = a.strip_prefix("-range=") {
-            v["range"] = json!(words::num(x, "range")?);
         } else if let Some(x) = a.strip_prefix("-strength=") {
             v["strength"] = json!(words::num(x, "strength")?);
         } else if let Some(x) = a.strip_prefix("-chromamode=") {
@@ -254,17 +238,6 @@ fn exec_saturation_unified(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 "hue_range": p.get("huerange").and_then(Value::as_u64).unwrap_or(6),
             }),
         ),
-        SaturationMode::Luminance => {
-            super::sequence_tools::exec_lumsat(e, &json!({ "args": [format!("-amount={}", get_f(p, "amount", 1.0))] }))
-        }
-        SaturationMode::Selective => super::sequence_tools::exec_selectivesat(
-            e,
-            &json!({ "args": [
-                format!("-hue={}", get_f(p, "huecenter", 0.0)),
-                format!("-range={}", get_f(p, "range", 30.0)),
-                format!("-amount={}", get_f(p, "amount", 1.0)),
-            ] }),
-        ),
         SaturationMode::Chroma => {
             // The window writes the curve as text; a script may hand the points over directly.
             let (points, given) = match p.get("curve").and_then(Value::as_str).filter(|c| !c.trim().is_empty()) {
@@ -283,9 +256,6 @@ fn exec_saturation_unified(e: &mut Engine, p: &Value) -> Result<Outcome> {
                     "curve_given": given,
                 }),
             )
-        }
-        SaturationMode::Factor => {
-            super::sequence_tools::exec_saturation_img(e, &json!({ "args": [format!("-factor={}", get_f(p, "amount", 1.0))] }))
         }
     }
     .map(|out| {
@@ -573,9 +543,9 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         ),
         s(
             "saturation",
-            &["satu", "saturation_img", "lumsat", "selectivesat", "satchroma"],
-            "saturation [-mode=dialog|pipeline|luminance|selective|chroma|factor] [-amount=1] [-bgfactor=1]              [-huecenter=] [-huewidth=] [-huesmooth=] [-huerange=0..6] [-range=] [-strength=] [-curve=h:m,...]",
-            "Saturation: six models of the suite behind one selector, one kernel each",
+            &["satu", "satchroma"],
+            "saturation [-mode=dialog|pipeline|chroma] [-amount=1] [-bgfactor=1]              [-huecenter=] [-huewidth=] [-huesmooth=] [-huerange=0..6] [-strength=] [-curve=h:m,...]",
+            "Saturation: three models of the suite behind one selector, one kernel each",
             parse_saturation_unified,
             exec_saturation_unified,
         ),
@@ -597,7 +567,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         ),
         s(
             "extract_luminance",
-            &["extractlum", "extract_lum"],
+            &["extractlum", "extract_lum", "rgb_to_mono", "grayscale", "monochrome"],
             "extract_luminance [-method=rec709|rec601|rec2020|average|max|median|snr|custom] [-weights=r,g,b] [-noise=r,g,b]",
             "AstroT Extract Luminance: replaces the image by its luminance",
             parse_extract_luminance,

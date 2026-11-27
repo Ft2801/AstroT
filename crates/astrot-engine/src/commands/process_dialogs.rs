@@ -645,8 +645,7 @@ fn exec_wavescale(e: &mut Engine, p: &Value) -> Result<Outcome> {
 // ---- image_blend -----------------------------------------------------------------------
 
 /// The one blend tool. `-with=<file>` (or a positional file) is the layered blend of TStar
-/// dialog with its nine modes; without a file the command is the linear blend of the first two
-/// channels of the frame, which is what the word list called `blend`.
+/// dialog with its nine modes.
 fn parse_blend(args: &[String]) -> Result<Value> {
     let pos = words::positionals(args);
     if pos.len() > 1 && words::opt(args, "with").is_none() {
@@ -669,17 +668,13 @@ fn parse_blend(args: &[String]) -> Result<Value> {
         "high": opt_num(args, "high", 1.0)?,
         "feather": opt_num(args, "feather", 0.0)?,
         "channel": channel,
-        "alpha": opt_num(args, "alpha", 0.5)?,
     }))
 }
 
 fn exec_blend(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let file = p.get("file").and_then(Value::as_str).unwrap_or("").trim().to_string();
     if file.is_empty() {
-        let alpha = p.get("alpha").and_then(Value::as_f64).unwrap_or(0.5);
-        let words = vec![format!("-alpha={alpha}")];
-        let sub = super::sequence_tools::parse_blend(&words)?;
-        return super::sequence_tools::exec_blend(e, &sub);
+        return Err(Error::param("blend", "choose the image to blend"));
     }
     let mode_word = p.get("mode").and_then(Value::as_str).unwrap_or("normal");
     let mode = BlendMode::parse(mode_word).ok_or_else(|| Error::param("mode", BlendMode::NAMES.join("|")))?;
@@ -1030,10 +1025,16 @@ pub(crate) fn exec_pixel_math(e: &mut Engine, p: &Value) -> Result<Outcome> {
         .zip(&ref_planes)
         .map(|(r, pl)| astrot_expr::expr_ops::ImgRef { planes: pl, width: r.width(), height: r.height() })
         .collect();
+    let mask = e.mask.clone();
     let img = e.image_mut()?;
     let (w, h) = (img.width(), img.height());
     let mut planes: Vec<Vec<f32>> = img.planes().map(<[f32]>::to_vec).collect();
-    astrot_expr::expr_ops::evaluate(&prog, &mut planes, w, h, &img_refs, rescale);
+    let inputs = astrot_expr::expr_ops::Inputs {
+        refs: &img_refs,
+        mask: mask.as_deref().filter(|m| m.len() == w * h),
+        bottom_up: !img.meta.display_top_down,
+    };
+    astrot_expr::expr_ops::evaluate(&prog, &mut planes, w, h, &inputs, rescale);
     for (dst, src) in img.planes_mut().zip(&planes) {
         dst.copy_from_slice(src);
     }
@@ -3273,7 +3274,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             origins: &[Application, Engine],
             ..s(
                 "blend",
-                "blend -with=file [-mode=normal|multiply|screen|overlay|add|subtract|difference|softlight|hardlight] [-opacity=1] [-low=0] [-high=1] [-feather=0] [-channel=all] | blend [-alpha=0.5]",
+                "blend -with=file [-mode=normal|multiply|screen|overlay|add|subtract|difference|softlight|hardlight] [-opacity=1] [-low=0] [-high=1] [-feather=0] [-channel=all]",
                 "AstroT Image Blending: blend modes with intensity range mask",
                 true,
                 parse_blend,

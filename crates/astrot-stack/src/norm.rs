@@ -213,74 +213,6 @@ mod overlap_tests {
     }
 }
 
-#[cfg(test)]
-mod weights_tests {
-    use astrot_seq::seqfile::{RegParam, Sequence};
-
-    use super::{Coeffs, compute_weights};
-    use crate::Weighting;
-
-    fn seq3(noise: &[f64; 3]) -> (Sequence, Coeffs, [f64; 3]) {
-        let mut seq = Sequence::new_regular("/tmp/tstar_weights", "w", 1, 3, 1);
-        seq.nb_layers = 1;
-        let fwhm = [2.0_f32, 3.0, 4.0];
-        let roundness = [0.8_f32, 0.9, 0.7];
-        let stars = [10_i32, 20, 5];
-        seq.regparam = vec![Some(
-            (0..3)
-                .map(|i| RegParam {
-                    fwhm: fwhm[i],
-                    weighted_fwhm: fwhm[i],
-                    roundness: roundness[i],
-                    number_of_stars: stars[i],
-                    ..Default::default()
-                })
-                .collect(),
-        )];
-        seq.stats = vec![(0..3).map(|i| Some(astrot_stats::imstats::ImStats { bgnoise: noise[i], ..Default::default() })).collect()];
-        (seq, Coeffs::identity(1, 3), [1.0; 3])
-    }
-
-    fn probe(seq: &Sequence, weighting: Weighting, stackcnt: &[f64; 3]) -> Vec<f64> {
-        compute_weights(seq, &[0, 1, 2], weighting, &Coeffs::identity(1, 3), Some(0), stackcnt)
-            .expect("weights")
-            .expect("a weighting is produced")[0]
-            .clone()
-    }
-
-    fn expect_proportional(a: &[f64], b: &[f64]) {
-        let k = a[0] / b[0];
-        for i in 1..a.len() {
-            assert!((a[i] - k * b[i]).abs() < 1e-5, "{a:?} vs {b:?}");
-        }
-    }
-
-    #[test]
-    fn tstar_weightings_follow_the_reference_formulas() {
-        let noise = [0.01_f64, 0.02, 0.03];
-        let (seq, _, stackcnt) = seq3(&noise);
-
-        // TStar `Weighting.cpp` Roundness: weight = max(0.1, roundness), mean-1 normalised.
-        let w = probe(&seq, Weighting::Roundness, &stackcnt);
-        expect_proportional(&w, &[0.8, 0.9, 0.7]);
-
-        // TStar `Weighting.cpp` Quality with the composite score of
-        // `StackingSequence::computeImageQuality`:
-        // wFWHM(TStar) = fwhm / max(0.05, roundness);
-        // quality = max(1, stars) / (max(0.05, wFWHM) * max(0.01, noise)); weight >= 0.01.
-        let w = probe(&seq, Weighting::Quality, &stackcnt);
-        let raw: Vec<f64> = [(2.0_f64, 0.8_f64, 10.0_f64, noise[0]), (3.0, 0.9, 20.0, noise[1]), (4.0, 0.7, 5.0, noise[2])]
-            .iter()
-            .map(|&(fwhm, rnd, stars, bg): &(f64, f64, f64, f64)| {
-                let wf = fwhm / rnd.max(0.05);
-                let q = stars.max(1.0) / (wf.max(0.05) * bg.max(0.01));
-                q.max(0.01)
-            })
-            .collect();
-        expect_proportional(&w, &raw);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Overlap statistics (`compute_normalization_overlaps`, `solve_overlap_coeffs`)
 // ---------------------------------------------------------------------------
@@ -866,9 +798,10 @@ pub fn compute_weights(
             for wl in w.iter_mut() {
                 let mut norm = 0.0f64;
                 for (i, &idx) in indices.iter().enumerate() {
-                    let f = f64::from(regs[idx].weighted_fwhm);
+                    let f = regs[idx].weighted_fwhm;
                     if f > 0.0 {
-                        wl[i] = (1.0 / (f * f) - invfwhmax2) * invdenom;
+                        // `weighted_fwhm * weighted_fwhm` is a product of two floats
+                        wl[i] = (1.0 / f64::from(f * f) - invfwhmax2) * invdenom;
                         norm += wl[i];
                     } else {
                         wl[i] = 0.0;
@@ -877,53 +810,6 @@ pub fn compute_weights(
                 norm /= n as f64;
                 if norm == 0.0 {
                     return Err(Error::param("weight", "wFWHM weights are all null"));
-                }
-                wl.iter_mut().for_each(|v| *v /= norm);
-            }
-            Ok(Some(w))
-        }
-        Weighting::Quality | Weighting::Roundness => {
-            // The weighting stage (`Weighting.cpp`, GPL-3.0): the per-frame quality score of
-            // `StackingSequence::computeImageQuality` is
-            //   quality = max(1, starCount) / (max(0.05, wFWHM) * max(0.01, noise)),
-            // with the composite ``wFWHM = avgFWHM / max(0.05, roundness)`` computed
-            // from the 50 brightest stars; the weight is then max(0.01, quality), mean-1
-            // normalised. Roundness weighting is max(0.1, roundness) with the same layout.
-            let regs = reglayer.and_then(|l| seq.regparam.get(l).cloned().flatten()).ok_or_else(|| {
-                Error::param("weight", "Sequence does not have registration info, cannot weigh by quality or roundness, aborting")
-            })?;
-            let mut w = vec![vec![0.0; n]; layers];
-            for (layer, wl) in w.iter_mut().enumerate() {
-                let mut norm = 0.0f64;
-                for (i, &idx) in indices.iter().enumerate() {
-                    let r = &regs[idx];
-                    wl[i] = match weighting {
-                        Weighting::Roundness => {
-                            if r.weighted_fwhm <= 0.0 {
-                                0.0
-                            } else {
-                                f64::from(r.roundness).max(0.1)
-                            }
-                        }
-                        _ => {
-                            if r.weighted_fwhm <= 0.0 || r.number_of_stars <= 0 {
-                                0.0
-                            } else {
-                                let noise =
-                                    seq.stats.get(layer).and_then(|v| v.get(idx)).copied().flatten().map(|s| s.bgnoise).ok_or_else(
-                                        || Error::param("weight", "quality weighting needs the frame statistics (enable normalisation)"),
-                                    )?;
-                                let wfwhm_ratio = f64::from(r.fwhm) / f64::from(r.roundness).max(0.05);
-                                let q = (r.number_of_stars as f64).max(1.0) / (wfwhm_ratio.max(0.05) * noise.max(0.01));
-                                q.max(0.01)
-                            }
-                        }
-                    };
-                    norm += wl[i];
-                }
-                norm /= n as f64;
-                if norm == 0.0 {
-                    return Err(Error::param("weight", "weights are all null"));
                 }
                 wl.iter_mut().for_each(|v| *v /= norm);
             }

@@ -81,6 +81,7 @@ pub(crate) fn paint_compass(
     h: usize,
     position: &str,
     flip: bool,
+    pen: f32,
 ) {
     let (wf, hf) = (w as f64, h as f64);
     let margin = hf / 13.0;
@@ -111,12 +112,12 @@ pub(crate) fn paint_compass(
     let font = FontId::proportional((len / 3.0) * 4.0 / 3.0);
     let perp = |d: Vec2| Vec2::new(-d.y, d.x);
     let red = Color32::RED;
-    p.line_segment([c, c + dir_n * len], Stroke::new(3.0, red));
+    p.line_segment([c, c + dir_n * len], Stroke::new(pen, red));
     let tip = c + dir_n * len;
     let head = vec![tip, c + dir_n * (0.75 * len) - perp(dir_n) * (0.15 * len), c + dir_n * (0.75 * len) + perp(dir_n) * (0.15 * len)];
-    p.add(egui::Shape::convex_polygon(head, red, Stroke::new(3.0, red)));
+    p.add(egui::Shape::convex_polygon(head, red, Stroke::new(pen, red)));
     p.text(c + dir_n * (1.3 * len) + perp(dir_n) * (0.1 * len), Align2::CENTER_CENTER, "N", font.clone(), red);
-    p.line_segment([c, c + dir_e * (len / 2.0)], Stroke::new(3.0, Color32::WHITE));
+    p.line_segment([c, c + dir_e * (len / 2.0)], Stroke::new(pen, Color32::WHITE));
     p.text(c + dir_e * len - perp(dir_e) * (0.1 * len), Align2::CENTER_CENTER, "E", font, Color32::WHITE);
 }
 
@@ -1443,13 +1444,33 @@ impl AstroTApp {
         // Ctrl + drag pans as usual, and the rectangle stays on the image while the tool is open.
         let region_tool = self.state.windows.iter().rev().find_map(|w| match &w.kind {
             WindowKind::Tool { command, target: Some(t), values, .. }
-                if *t == doc && matches!(command.as_str(), "background_neutralization" | "ghs") =>
+                if *t == doc
+                    && (matches!(command.as_str(), "background_neutralization" | "ghs")
+                        || (command == "deconv" && values.get("method").and_then(serde_json::Value::as_str) == Some("ls"))) =>
             {
                 Some((w.id, values.clone()))
             }
             _ => None,
         });
         let mut selecting = false;
+        // Larson-Sekanina: Shift + click on the image is the centre of the rotation
+        if let Some((tool, values)) = &region_tool
+            && values.get("method").and_then(serde_json::Value::as_str) == Some("ls")
+            && resp.clicked()
+            // the held key, or the modifiers the click itself carries
+            && ui.input(|i| {
+                i.modifiers.shift || i.events.iter().any(|e| matches!(e, egui::Event::PointerButton { modifiers, .. } if modifiers.shift))
+            })
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            let at = to_pixels(pos);
+            if let Some(w) = self.state.window_mut(*tool)
+                && let WindowKind::Tool { values, .. } = &mut w.kind
+            {
+                values["ls_cx"] = serde_json::json!(at.x.round());
+                values["ls_cy"] = serde_json::json!(at.y.round());
+            }
+        }
         if let Some((tool, values)) = &region_tool {
             let n = |k: &str| values.get(k).and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
             // The crop of the Rotate & Crop tool is turned by its angle about the centre of the box.
@@ -1624,7 +1645,7 @@ impl AstroTApp {
                 && let Some(w) = wcs.as_ref()
             {
                 let pos = v.get("compass_pos").and_then(serde_json::Value::as_str).unwrap_or("Center");
-                paint_compass(&p, img_rect, zoom, w, iw, ih, pos, flip);
+                paint_compass(&p, img_rect, zoom, w, iw, ih, pos, flip, 3.0);
             }
             let to_screen = |q: [f32; 2]| to_view(q[0], q[1]);
             if let Some(layer) = self.annot.get(&doc) {
@@ -2076,7 +2097,17 @@ impl AstroTApp {
     /// held to the ratio), a drag on an edge or a corner resizes it, a drag inside moves it; the
     /// box is the yellow dashed rectangle filled at 30 alpha with the yellow cross at its centre.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn crop_mode(&mut self, ui: &egui::Ui, resp: &egui::Response, p: &egui::Painter, window: u64, tool: u64, origin: Pos2, zoom: f32, panning: bool) {
+    pub(crate) fn crop_mode(
+        &mut self,
+        ui: &egui::Ui,
+        resp: &egui::Response,
+        p: &egui::Painter,
+        window: u64,
+        tool: u64,
+        origin: Pos2,
+        zoom: f32,
+        panning: bool,
+    ) {
         let Some(values) = self.state.window(tool).and_then(|w| match &w.kind {
             WindowKind::Tool { values, .. } => Some(values.clone()),
             _ => None,
@@ -2094,7 +2125,12 @@ impl AstroTApp {
         let ratio_id = egui::Id::unique(("crop.ratio", tool));
         let last_ratio: Option<f64> = ui.data(|d| d.get_temp(ratio_id));
         if last_ratio.is_some_and(|r| r != ratio) {
-            if let Some(d) = self.session.docs.iter().find(|d| self.state.window(window).is_some_and(|w| matches!(w.kind, WindowKind::Image { doc } if doc == d.id))) {
+            if let Some(d) = self
+                .session
+                .docs
+                .iter()
+                .find(|d| self.state.window(window).is_some_and(|w| matches!(w.kind, WindowKind::Image { doc } if doc == d.id)))
+            {
                 b.constrain(ratio, d.image.width() as f64, d.image.height() as f64);
             }
         }
@@ -2161,8 +2197,10 @@ impl AstroTApp {
             return;
         }
         // the yellow box (pen 2 and the cross 4 wide, in pixels of the frame), filled at 30 alpha
-        let corners: Vec<Pos2> =
-            [(-b.w / 2.0, -b.h / 2.0), (b.w / 2.0, -b.h / 2.0), (b.w / 2.0, b.h / 2.0), (-b.w / 2.0, b.h / 2.0)].iter().map(|l| to_screen(b.frame(*l))).collect();
+        let corners: Vec<Pos2> = [(-b.w / 2.0, -b.h / 2.0), (b.w / 2.0, -b.h / 2.0), (b.w / 2.0, b.h / 2.0), (-b.w / 2.0, b.h / 2.0)]
+            .iter()
+            .map(|l| to_screen(b.frame(*l)))
+            .collect();
         p.add(egui::Shape::convex_polygon(corners.clone(), Color32::from_rgba_unmultiplied(255, 255, 0, 30), Stroke::NONE));
         let pen = (2.0 * zoom).max(1.0);
         let mut outline = corners;

@@ -42,6 +42,10 @@ pub enum Answer {
     Discard,
     Cancel,
     Ok,
+    /// "Open WebObs" of the AAVSO export.
+    OpenWebObs,
+    /// "Close" of a question that can only be declined.
+    Close,
 }
 
 impl Answer {
@@ -53,6 +57,8 @@ impl Answer {
             Answer::Discard => "Discard",
             Answer::Cancel => "Cancel",
             Answer::Ok => "OK",
+            Answer::OpenWebObs => "Open WebObs",
+            Answer::Close => "Close",
         }
     }
 }
@@ -74,6 +80,8 @@ pub enum Topic {
     ExitImages(Vec<u64>),
     /// Run the command line on a worker once the user agrees (the downloads).
     RunLine(String),
+    /// Open the page in the browser of the system once the user agrees.
+    OpenUrl(String),
 }
 
 /// The question a download entry of the menus asks before it runs, if `command` is one.
@@ -192,6 +200,18 @@ impl AstroTApp {
         match (topic, answer) {
             (Topic::RunLine(line), Answer::Yes) => {
                 self.pending.push(crate::app::Pending::ExecLine(line));
+            }
+            (Topic::OpenUrl(url), Answer::OpenWebObs) => {
+                // webbrowser.open: the browser of the system
+                #[cfg(windows)]
+                let opened = std::process::Command::new("explorer").arg(&url).spawn();
+                #[cfg(target_os = "macos")]
+                let opened = std::process::Command::new("open").arg(&url).spawn();
+                #[cfg(all(unix, not(target_os = "macos")))]
+                let opened = std::process::Command::new("xdg-open").arg(&url).spawn();
+                if let Err(e) = opened {
+                    self.session.log(crate::session::LogLevel::Warning, format!("Could not open {url}: {e}"));
+                }
             }
             (Topic::CloseImage(id), Answer::Yes) => {
                 self.closing.entry(id).or_insert(self.time);

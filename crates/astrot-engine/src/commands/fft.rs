@@ -30,7 +30,7 @@
 // -----------------------------------------------------------------------------
 
 use astrot_core::{Error, Image, Result, SampleFormat};
-use astrot_ops::fft::{self, Complex};
+use astrot_ops::fftwf::{self, C32, Dir};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -79,22 +79,29 @@ fn roll(v: &[f32], width: usize, height: usize, forward: bool) -> Vec<f32> {
     out
 }
 
+/// `hypotf` of the C runtime of the reference: the double `_hypot` of the two values, rounded.
+fn hypotf(x: f32, y: f32) -> f32 {
+    f64::from(x).hypot(f64::from(y)) as f32
+}
+
 /// `fft_to_spectra` and `normalisation_spectra_float`: the modulus of every sample, its angle
 /// moved into the range of the image, and the greatest modulus of the plane, which the modulus
 /// is divided by.
-fn spectra(plane: &[Complex]) -> (Vec<f32>, Vec<f32>, f32) {
+fn spectra(plane: &[C32]) -> (Vec<f32>, Vec<f32>, f32) {
     let mut maxi = 0.0f32;
     let (mut modulus, mut phase) = (Vec::with_capacity(plane.len()), Vec::with_capacity(plane.len()));
     for s in plane {
-        let m = s.norm() as f32;
-        maxi = maxi.max(m);
+        let m = hypotf(s.re, s.im);
+        // `max(as[i], *maxi)`
+        maxi = if m > maxi { m } else { maxi };
         modulus.push(m);
-        phase.push(s.arg() as f32);
+        phase.push(s.im.atan2(s.re));
     }
-    let (pi, two_pi) = (std::f64::consts::PI as f32, std::f64::consts::TAU as f32);
+    let pi = std::f32::consts::PI;
+    let two_pi = 2.0f32 * pi;
     for i in 0..modulus.len() {
-        modulus[i] /= maxi;
         phase[i] = (phase[i] + pi) / two_pi;
+        modulus[i] /= maxi;
     }
     (modulus, phase, maxi)
 }
@@ -103,8 +110,11 @@ fn save_spectrum(e: &Engine, name: &str, planes: Vec<Vec<f32>>, width: usize, he
     let mut img = Image::from_planar(width, height, planes.len(), planes.concat())?;
     img.meta.set(DFT_TYPE, astrot_core::CardValue::Str(what.to_string()), "Module/Phase of a Discrete Fourier Transform");
     img.meta.set(DFT_ORD, astrot_core::CardValue::Str("CENTERED".to_string()), "Low/High spatial freq. are located at image center");
-    for (k, key) in DFT_NORM.iter().enumerate().take(planes.len()) {
-        img.meta.set(key, astrot_core::CardValue::Real(f64::from(norm[k])), "Normalisation value for channel #1");
+    // the three keywords are always written, at zero for the channels the file has no norm of
+    // (the phase file has none)
+    for (k, key) in DFT_NORM.iter().enumerate() {
+        let v = norm.get(k).map_or(0.0, |&n| f64::from(n));
+        img.meta.set(key, astrot_core::CardValue::Real(v), &format!("Normalisation value for channel #{}", k + 1));
     }
     astrot_fits::write_image(super::io::with_ext(e, name, &e.fits_ext), &img, SampleFormat::F32)
 }
@@ -116,17 +126,19 @@ fn exec_fftd(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut modulus_planes = Vec::with_capacity(channels);
     let mut phase_planes = Vec::with_capacity(channels);
     let mut norm = Vec::with_capacity(channels);
+    // `fourier_transform`: the threads of the engine, the wisdom, plans estimated
+    let _session = fftwf::Session::begin(e.max_threads());
     for c in 0..channels {
         let plane = img.plane(c).ok_or_else(|| Error::Internal { op: "fftd".into(), message: format!("channel {c} is missing") })?;
-        let mut data: Vec<Complex> = crate::parx::map_collect(plane, |&re| Complex::new(f64::from(re), 0.0));
-        fft::fft2(&mut data, width, height);
+        let data: Vec<C32> = crate::parx::map_collect(plane, |&re| C32::new(re, 0.0));
+        let data = fftwf::dft_2d(&data, height, width, Dir::Forward);
         let (modulus, phase, maxi) = spectra(&data);
         norm.push(maxi);
         modulus_planes.push(roll(&modulus, width, height, true));
         phase_planes.push(roll(&phase, width, height, true));
     }
     save_spectrum(e, &p.modulus, modulus_planes.clone(), width, height, "SPECTRUM", &norm)?;
-    save_spectrum(e, &p.phase, phase_planes, width, height, "PHASE", &norm)?;
+    save_spectrum(e, &p.phase, phase_planes, width, height, "PHASE", &[])?;
     // the engine shows the modulus of the transform in the window of the image it was taken of.
     let shown = Image::from_planar(width, height, channels, modulus_planes.concat())?;
     *e.image_mut()? = shown;
@@ -162,18 +174,25 @@ fn exec_ffti(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let centered = order_of(&modulus)?;
     let mut planes = Vec::with_capacity(channels);
     let mut norm = Vec::with_capacity(channels);
+    let _session = fftwf::Session::begin(e.max_threads());
     for c in 0..channels {
         let missing = || Error::Internal { op: "ffti".into(), message: format!("channel {c} is missing") };
         let (a, b) = (modulus.plane(c).ok_or_else(missing)?, phase.plane(c).ok_or_else(missing)?);
         let (a, b) = if centered { (roll(a, width, height, false), roll(b, width, height, false)) } else { (a.to_vec(), b.to_vec()) };
         let scale = DFT_NORM.get(c).and_then(|key| modulus.meta.get_f64(key)).unwrap_or(1.0);
         norm.push(scale);
-        let two_pi = std::f64::consts::TAU;
-        let mut data: Vec<Complex> = crate::parx::collect_range(a.len(), |i| {
-            Complex::from_polar(f64::from(a[i]) * scale, f64::from(b[i]) * two_pi - std::f64::consts::PI)
+        // `FFTI_float`: the modulus times the double norm, the phase back to radians in single
+        // precision, `as (cos p + i sin p)`, the backward transform divided by the sample count
+        let pi = std::f32::consts::PI;
+        let two_pi = 2.0f32 * pi;
+        let data: Vec<C32> = crate::parx::collect_range(a.len(), |i| {
+            let m = (f64::from(a[i]) * scale) as f32;
+            let ph = b[i] * two_pi - pi;
+            C32::new(m * ph.cos(), m * ph.sin())
         });
-        fft::ifft2(&mut data, width, height);
-        planes.push(crate::parx::map_collect(&data[..], |s| s.re as f32));
+        let data = fftwf::dft_2d(&data, height, width, Dir::Backward);
+        let n = (width * height) as f32;
+        planes.push(crate::parx::map_collect(&data[..], |s| s.re / n));
     }
     // `new_fit_image`: the result starts with every keyword at zero.
     let mut out = Image::from_planar(width, height, channels, planes.concat())?;

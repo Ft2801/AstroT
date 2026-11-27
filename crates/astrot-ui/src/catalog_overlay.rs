@@ -283,7 +283,12 @@ pub(crate) fn draw_screen(
                 pos + Vec2::new(-lw / 2.0, offset + lh),
             ];
             let rect_of = |o: Pos2| Rect::from_min_size(Pos2::new(o.x, o.y - lh + 2.0), Vec2::new(lw, lh));
-            let inside = |r: Rect| r.left() >= widget.left() + 5.0 && r.right() <= widget.right() - 5.0 && r.top() >= widget.top() + 5.0 && r.bottom() <= widget.bottom() - 5.0;
+            let inside = |r: Rect| {
+                r.left() >= widget.left() + 5.0
+                    && r.right() <= widget.right() - 5.0
+                    && r.top() >= widget.top() + 5.0
+                    && r.bottom() <= widget.bottom() - 5.0
+            };
             let chosen = candidates.iter().copied().find(|o| {
                 let r = rect_of(*o);
                 inside(r) && !occupied.iter().any(|q| q.intersects(r))
@@ -439,6 +444,94 @@ pub(crate) fn draw_export(
     }
 }
 
+/// `AnnotationOverlay::drawWCSGridToImage`: the RA / Dec lines of the export, dashed in
+/// (100, 150, 255, 170) at `max(1, 1.2 scaleM)`, a step chosen from the half diagonal of the
+/// field, 73 points per line between the extremes of the corners, the label of a line at its
+/// first point inside the frame (20 px in, 100 px from the right) in 8 points times `scaleM`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_grid_export(p: &Painter, origin: (f64, f64), wcs: &astrot_core::wcs::Wcs, width: usize, height: usize, flip: bool, scale_m: f64) {
+    let (wf, hf) = (width as f64, height as f64);
+    // the frame of the reference is top-down: its rows are the ones the viewer shows
+    let to_mem = |x: f64, y: f64| if flip { [x, hf - y] } else { [x, y] };
+    let from_mem = |q: [f64; 2]| if flip { (q[0], hf - q[1]) } else { (q[0], q[1]) };
+    let world = |x: f64, y: f64| wcs.pixel_to_world(to_mem(x, y));
+    // WCSUtils::getFieldOfView with pixelScale = mean of the two column norms of CD
+    let cd = wcs.cd;
+    let scale = ((cd[0] * cd[0] + cd[2] * cd[2]).sqrt() + (cd[1] * cd[1] + cd[3] * cd[3]).sqrt()) / 2.0 * 3600.0;
+    let (fov_x, fov_y) = (wf * scale / 3600.0, hf * scale / 3600.0);
+    let range = (fov_x * fov_x + fov_y * fov_y).sqrt() * 0.5;
+    let step = if range > 16.0 {
+        8.0
+    } else if range > 8.0 {
+        4.0
+    } else if range > 4.0 {
+        2.0
+    } else if range > 2.0 {
+        1.0
+    } else if range > 1.0 {
+        0.5
+    } else if range > 0.5 {
+        0.25
+    } else if range > 0.3 {
+        1.0 / 6.0
+    } else {
+        1.0 / 12.0
+    };
+    let corners = [world(0.0, 0.0), world(wf, 0.0), world(wf, hf), world(0.0, hf)];
+    let Some(first) = corners[0] else { return };
+    let (mut min_ra, mut max_ra, mut min_dec, mut max_dec) = (first[0], first[0], first[1], first[1]);
+    for c in corners.iter().skip(1).flatten() {
+        min_ra = min_ra.min(c[0]);
+        max_ra = max_ra.max(c[0]);
+        min_dec = min_dec.min(c[1]);
+        max_dec = max_dec.max(c[1]);
+    }
+    if max_ra - min_ra > 180.0 {
+        (min_ra, max_ra) = (0.0, 360.0);
+    }
+    let at = |x: f64, y: f64| Pos2::new((x - origin.0) as f32, (y - origin.1) as f32);
+    let frame = Rect::from_min_size(at(0.0, 0.0), Vec2::new(wf as f32, hf as f32));
+    let p = p.with_clip_rect(frame.intersect(p.clip_rect()));
+    let width_px = (1.2 * scale_m).max(1.0) as f32;
+    let pen = Stroke::new(width_px, Color32::from_rgba_unmultiplied(100, 150, 255, 170));
+    let label_colour = Color32::from_rgba_unmultiplied(150, 200, 255, 215);
+    // 8 points at 96 dpi
+    let font = FontId::proportional((8.0 * scale_m * 4.0 / 3.0) as f32);
+    let draw_path = |is_ra: bool, constant: f64, start: f64, end: f64| {
+        let mut points: Vec<Pos2> = Vec::new();
+        let mut label: Option<(f64, f64)> = None;
+        for i in 0..=72 {
+            let v = start + (end - start) * (f64::from(i) / 72.0);
+            let (ra, dec) = if is_ra { (constant, v) } else { (v, constant) };
+            let Some(q) = wcs.world_to_pixel(ra, dec) else { continue };
+            let (x, y) = from_mem(q);
+            points.push(at(x, y));
+            // imageRect.adjusted(20, 20, -100, -20).contains(p)
+            if label.is_none() && (20.0..=wf - 100.0).contains(&x) && (20.0..=hf - 20.0).contains(&y) {
+                label = Some((x, y));
+            }
+        }
+        if points.len() > 1 {
+            // Qt::DashLine: dashes of 4 pen widths, gaps of 2
+            p.extend(egui::Shape::dashed_line(&points, pen, 4.0 * width_px, 2.0 * width_px));
+        }
+        if let Some((x, y)) = label {
+            let text = if is_ra { format!("{:.1}h", constant / 15.0) } else { format!("{constant:.1}\u{00B0}") };
+            text_at_baseline(&p, at(x + 5.0 * scale_m, y + 5.0 * scale_m), &text, &font, label_colour);
+        }
+    };
+    let mut ra = (min_ra / step).floor() * step;
+    while ra <= max_ra {
+        draw_path(true, (ra + 360.0) % 360.0, min_dec, max_dec);
+        ra += step;
+    }
+    let mut dec = (min_dec / step).floor() * step;
+    while dec <= max_dec {
+        draw_path(false, dec, min_ra, max_ra);
+        dec += step;
+    }
+}
+
 /// Burn [`draw_export`] into an 8-bit RGBA frame, tile by tile so a large frame never needs a
 /// second full-size float buffer.
 #[allow(clippy::too_many_arguments)]
@@ -450,6 +543,7 @@ pub(crate) fn burn(
     flip: bool,
     scale_m: f64,
     compass: Option<(&astrot_core::wcs::Wcs, &str)>,
+    grid: Option<&astrot_core::wcs::Wcs>,
 ) {
     const TILE: usize = 1024;
     let (w, h) = (base.width, base.height);
@@ -458,11 +552,16 @@ pub(crate) fn burn(
             let (tw, th) = (TILE.min(w - tx), TILE.min(h - ty));
             let mut host = crate::snapshot::Headless::new(tw as f32, th as f32, 1.0);
             host.frame_ui(|ui| {
+                // renderToPainter: the grid first, then the objects, the compass, the shapes
+                if let Some(wcs) = grid {
+                    draw_grid_export(ui.painter(), (tx as f64, ty as f64), wcs, w, h, flip, scale_m);
+                }
                 draw_export(ui.painter(), (tx as f64, ty as f64), objects, drawn, look, w, h, flip, scale_m);
-                // the compass of the viewer (`drawCompass`), on the frame at zoom 1
+                // `drawCompassToImage`: the compass of the viewer on the frame at zoom 1, its pens
+                // 3 scaleM wide
                 if let Some((wcs, position)) = compass {
                     let frame = Rect::from_min_size(Pos2::new(-(tx as f32), -(ty as f32)), Vec2::new(w as f32, h as f32));
-                    crate::mdi::paint_compass(ui.painter(), frame, 1.0, wcs, w, h, position, flip);
+                    crate::mdi::paint_compass(ui.painter(), frame, 1.0, wcs, w, h, position, flip, (3.0 * scale_m) as f32);
                 }
             });
             let overlay = host.render_with_clear(Color32::TRANSPARENT);
@@ -495,7 +594,8 @@ mod tests {
 
     #[test]
     fn stars_are_labelled_by_their_common_name_or_designation() {
-        let star = |name: &str, alias: &str| CatalogObject { name: name.into(), alias: alias.into(), kind: "Star".into(), ..Default::default() };
+        let star =
+            |name: &str, alias: &str| CatalogObject { name: name.into(), alias: alias.into(), kind: "Star".into(), ..Default::default() };
         assert_eq!(label_of(&star("Alp Lyr", "Vega/HR 7001")), "Vega");
         assert_eq!(label_of(&star("Alp Lyr", "")), "\u{03B1} Lyr");
         assert_eq!(label_of(&star("3 Lyr", "")), "3 Lyr");

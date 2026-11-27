@@ -39,6 +39,7 @@ libm.workspace = true
 astrot-core.workspace = true
 astrot-cv.workspace = true
 astrot-gsl.workspace = true
+astrot-fftw.workspace = true
 rayon.workspace = true
 serde.workspace = true
 

@@ -107,6 +107,22 @@ pub fn sincos_f32(x: f32, cos: bool) -> f32 {
     if iq & 2 == 2 { 0.0 - v } else { v }
 }
 
+/// `np.abs` of a complex64 sample: the SIMD kernel of NumPy, `larger * sqrt(fma(q, q, 1))` with
+/// `q = smaller / larger`; an infinite part gives infinity, a NaN part NaN, zero gives zero.
+#[inline]
+pub fn cabsf(re: f32, im: f32) -> f32 {
+    let (re, im) = (re.abs(), im.abs());
+    if re == f32::INFINITY || im == f32::INFINITY {
+        return f32::INFINITY;
+    }
+    if re.is_nan() || im.is_nan() {
+        return f32::NAN;
+    }
+    let (larger, smaller) = (re.max(im), re.min(im));
+    let q = if larger == 0.0 { 0.0 } else { smaller / larger };
+    fma(q, q, 1.0).sqrt() * larger
+}
+
 /// The `asinhf` of the Microsoft C runtime NumPy calls on Windows:
 /// `log1pf(x + x^2 / (1 + sqrt(1 + x^2)))` in single precision, `logf(x) + ln 2` above 2^26,
 /// the sign put back (both measured against `ucrtbase.dll`).

@@ -656,6 +656,20 @@ pub(crate) fn exec_wavelet(e: &mut Engine, v: &Value) -> Result<Outcome> {
     Ok(Outcome { messages, data: Some(json!({ "planes": planes, "type": kind })) })
 }
 
+/// The wavelet window in one step: transform and reconstruction of every channel.
+pub(crate) fn wavelet_rebuild(e: &mut Engine, planes: usize, kind: i32, coef: &[f32]) -> Result<()> {
+    let img = e.image_mut()?;
+    let (w, h) = (img.width(), img.height());
+    for c in 0..img.channels().min(3) {
+        let (data, ushort) = wavelet_input(img, c);
+        let t = wavelets::transform(&data, h, w, planes, kind)
+            .ok_or_else(|| Error::param("layers", "wavelet_transform_data: bad plane number"))?;
+        let rec = wavelets::build(&t, coef);
+        cfa::set_plan_plane(img, c, &if ushort { Samples::Words(wavelets::reget_rawdata(&rec)) } else { Samples::Floats(rec) });
+    }
+    Ok(())
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct WreconsParams {
     coef: Vec<f64>,
@@ -1375,9 +1389,6 @@ fn exec_epf(e: &mut Engine, v: &Value) -> Result<Outcome> {
 // deconvolution kernel of the session, made from the stars of the image or from the parameters
 // of the line, kept as the engine keeps `com.kernel`, and written to or read from a file.
 
-/// the engine `_2_SQRT_2_LOG2`: 2 sqrt(2 ln 2), the width of a Gaussian in sigmas.
-const TWO_SQRT_2_LOG2: f64 = 2.354_820_045_030_949_3;
-
 /// The six forms of the command, as `process_makepsf` reads them.
 const MAKEPSF_FORMS: [&str; 6] = ["clear", "load", "save", "blind", "stars", "manual"];
 
@@ -1586,59 +1597,6 @@ fn parse_makepsf(args: &[String]) -> Result<Value> {
     ser(&p)
 }
 
-/// `makegaussian`: an elliptical Gaussian of the given full width at half maximum, its major
-/// axis `ratio` times the minor one and turned by `angle` degrees. `lum` is one, as the engine calls
-/// it, and the offsets it passes (+0.5, -0.5) put the whole pixel of the centre at the origin.
-// Signature kept as the reference writes it, argument for argument.
-#[allow(clippy::too_many_arguments)]
-fn make_gaussian(psf: &mut [f32], size: usize, fwhm: f64, lum: f64, xoff: f64, yoff: f64, ratio: f64, angle: f64) {
-    let half = (size - 1) / 2;
-    let rad = angle.to_radians();
-    let (sin, cos) = (rad.sin(), rad.cos());
-    let sigmax = fwhm / TWO_SQRT_2_LOG2;
-    let sigmay = fwhm / (ratio * TWO_SQRT_2_LOG2);
-    let tssx = 2.0 * sigmax * sigmax;
-    let tssy = 2.0 * sigmay * sigmay;
-    let a = cos * cos / tssx + sin * sin / tssy;
-    let b = (2.0 * rad).sin() / (2.0 * tssx) - (2.0 * rad).sin() / (2.0 * tssy);
-    let c = sin * sin / tssx + cos * cos / tssy;
-    crate::parx::chunks_mut_enum(&mut (psf)[..], size, |y, row_out| {
-        if y >= size {
-            return;
-        }
-        for x in 0..size {
-            let xf = x as f64 - half as f64 - xoff + 0.5;
-            let yf = y as f64 - half as f64 - yoff - 0.5;
-            row_out[x] = (lum * (-(a * xf * xf + 2.0 * b * xf * yf + c * yf * yf)).exp()) as f32;
-        }
-    });
-}
-
-/// `makemoffat`: the same ellipse, with the wings of a Moffat of the given beta. the engine takes
-/// `alpha` as two thirds of the full width at half maximum.
-// Signature kept as the reference writes it, argument for argument.
-#[allow(clippy::too_many_arguments)]
-fn make_moffat(psf: &mut [f32], size: usize, fwhm: f64, lum: f64, xoff: f64, yoff: f64, beta: f64, ratio: f64, angle: f64) {
-    let half = (size - 1) / 2;
-    let rad = angle.to_radians();
-    let (sin, cos) = (rad.sin(), rad.cos());
-    let alpha = 0.666_7 * fwhm;
-    let (alphax, alphay) = (alpha, alpha / ratio);
-    let a = (cos / alphax).powi(2) + (sin / alphay).powi(2);
-    let b = (sin / alphax).powi(2) + (cos / alphay).powi(2);
-    let c = 2.0 * sin * cos * (1.0 / (alphax * alphax) - 1.0 / (alphay * alphay));
-    crate::parx::chunks_mut_enum(&mut (psf)[..], size, |y, row_out| {
-        if y >= size {
-            return;
-        }
-        for x in 0..size {
-            let xf = x as f64 - half as f64 - xoff + 0.5;
-            let yf = y as f64 - half as f64 - yoff - 0.5;
-            row_out[x] = (lum * (1.0 + a * xf * xf + b * yf * yf + c * xf * yf).powf(-beta)) as f32;
-        }
-    });
-}
-
 /// `makedisc`: a disc of the given width, one inside, nothing outside, and on the ring between
 /// the two the share of the pixel the disc covers. the engine draws ten thousand points inside each
 /// pixel of that ring and counts; AstroT draws the same ten thousand points from a fixed
@@ -1793,7 +1751,7 @@ fn makepsf_kernel(
     }
     let mut data = vec![0f32; ks * ks];
     match profile {
-        "moffat" => make_moffat(&mut data, ks, fwhm, 1.0, 0.5, -0.5, beta, ratio, -angle),
+        "moffat" => make_moffat(&mut data, ks, fwhm as f32, 1.0, 0.5, -0.5, beta as f32, ratio as f32, -(angle as f32)),
         "disc" => make_disc(&mut data, ks, fwhm),
         "airy" => make_airy(
             &mut data,
@@ -1804,7 +1762,7 @@ fn makepsf_kernel(
             p.pixelsize.unwrap_or(0.1),
             p.obstruct.unwrap_or(0.0),
         ),
-        _ => make_gaussian(&mut data, ks, fwhm, 1.0, 0.5, -0.5, ratio, -angle),
+        _ => make_gaussian(&mut data, ks, fwhm as f32, 1.0, 0.5, -0.5, ratio as f32, -(angle as f32)),
     }
     e.kernel = Some(crate::Kernel { size: ks, channels: 1, orientation: image_orientation(e), data });
     messages.push("Deconvolution PSF generated.".to_string());
@@ -1927,9 +1885,9 @@ pub(super) fn kernel_from_stars(
     }
     let mut data = vec![0f32; size * size];
     if profile == "moffat" {
-        make_moffat(&mut data, size, fwhmx, 1.0, 0.5, -0.5, beta, ratio, -angle);
+        make_moffat(&mut data, size, fwhmx as f32, 1.0, 0.5, -0.5, beta as f32, ratio as f32, -(angle as f32));
     } else {
-        make_gaussian(&mut data, size, fwhmx, 1.0, 0.5, -0.5, ratio, -angle);
+        make_gaussian(&mut data, size, fwhmx as f32, 1.0, 0.5, -0.5, ratio as f32, -(angle as f32));
     }
     let messages = vec![format!("Using the PSF of the stars the session measured: {} averaged, width {fwhmx:.3}, kernel size {size}.", n)];
     Ok(Some((crate::Kernel { size, channels: 1, orientation: RowOrder::Unspecified, data }, messages)))
@@ -2322,13 +2280,7 @@ fn exec_unclipstars(e: &mut Engine, _v: &Value) -> Result<Outcome> {
         messages.push(format!("Star synthesis: desaturating stars in channel {chan}..."));
         let mut fixed_here = 0usize;
         for star in &stars {
-            let mut lum = star.a;
-            let bg = star.b;
-            let sat = star.sat;
-            if lum < 0.0 {
-                lum = 0.0;
-            }
-            let (lum, bg, sat) = (lum * invnorm, bg * invnorm, sat * invnorm);
+            let sat = star.sat * invnorm;
             if sat <= 0.0 {
                 continue;
             }
@@ -2343,9 +2295,22 @@ fn exec_unclipstars(e: &mut Engine, _v: &Value) -> Result<Outcome> {
                 continue;
             }
             let size = size as usize;
-            let ratio = star.fwhmx / star.fwhmy;
             let mut psf = vec![0f32; size * size];
-            make_gaussian(&mut psf, size, star.fwhmx, lum - bg, star.xpos.fract(), star.ypos.fract(), ratio, star.angle);
+            // the float arguments of the reference: `(float) xpos - (int) xpos`, the amplitudes
+            // in float times the float inverse norm
+            let inv32 = 1.0f32 / norm as f32;
+            let (lum32, bg32) = ((star.a as f32).max(0.0) * inv32, star.b as f32 * inv32);
+            let off = |v: f64| v as f32 - (v as i32) as f32;
+            make_gaussian(
+                &mut psf,
+                size,
+                star.fwhmx as f32,
+                lum32 - bg32,
+                off(star.xpos),
+                off(star.ypos),
+                (star.fwhmx / star.fwhmy) as f32,
+                star.angle as f32,
+            );
             let img = e.image_mut()?;
             let (w, h) = (img.width(), img.height());
             let top_down = img.meta.display_top_down;
@@ -2430,10 +2395,12 @@ fn add_star_to_buffer(
     }
 }
 
-/// `makegaussian` of `synthstar.c`: the same ellipse as [`make_gaussian`], computed in float as
-/// the engine does there (`powf`, `cosf`, `sinf`, `expf`; the angle in double then float).
+/// `makegaussian` of `synthstar.c`: an elliptical Gaussian of the given full width at half
+/// maximum, its major axis `ratio` times the minor one and turned by `angle` degrees, computed in
+/// float as the engine does (`powf`, `cosf`, `sinf`, `expf`; the angle in double then float). The
+/// offsets makepsf passes (+0.5, -0.5) put the whole pixel of the centre at the origin.
 #[allow(clippy::too_many_arguments)]
-fn synth_gaussian(psf: &mut [f32], size: usize, fwhm: f32, lum: f32, xoffset: f32, yoffset: f32, ratio: f32, angle: f32) {
+fn make_gaussian(psf: &mut [f32], size: usize, fwhm: f32, lum: f32, xoffset: f32, yoffset: f32, ratio: f32, angle: f32) {
     let half = ((size - 1) / 2) as i32;
     let anglerad = (f64::from(angle) * std::f64::consts::PI / 180.0) as f32;
     let sigmax = (f64::from(fwhm) / 2.354_820_045_03) as f32;
@@ -2453,9 +2420,10 @@ fn synth_gaussian(psf: &mut [f32], size: usize, fwhm: f32, lum: f32, xoffset: f3
     }
 }
 
-/// `makemoffat` of `synthstar.c`, in float.
+/// `makemoffat` of `synthstar.c`, in float: the same ellipse with the wings of a Moffat of the
+/// given beta, `alpha` being two thirds of the full width at half maximum.
 #[allow(clippy::too_many_arguments)]
-fn synth_moffat(psf: &mut [f32], size: usize, fwhm: f32, lum: f32, xoff: f32, yoff: f32, beta: f32, ratio: f32, angle: f32) {
+fn make_moffat(psf: &mut [f32], size: usize, fwhm: f32, lum: f32, xoff: f32, yoff: f32, beta: f32, ratio: f32, angle: f32) {
     let anglerad = (f64::from(angle) * std::f64::consts::PI / 180.0) as f32;
     let alpha = 0.6667f32 * fwhm;
     let (alphax, alphay) = (alpha, alpha / ratio);
@@ -2579,9 +2547,9 @@ fn exec_synthstar(e: &mut Engine, _v: &Value) -> Result<Outcome> {
         };
         let mut psf = vec![0f32; size * size];
         if star.has_saturated || gaussian {
-            synth_gaussian(&mut psf, size, minfwhm, lum, xoff, yoff, 1.0, 0.0);
+            make_gaussian(&mut psf, size, minfwhm, lum, xoff, yoff, 1.0, 0.0);
         } else {
-            synth_moffat(&mut psf, size, minfwhm, lum, xoff, yoff, beta, 1.0, 0.0);
+            make_moffat(&mut psf, size, minfwhm, lum, xoff, yoff, beta, 1.0, 0.0);
         }
         // the positions are passed as floats to the `int x, int y` of add_star_to_*_buffer.
         add_star_to_buffer(&mut lsynth, &mut hue, &mut sat, w, h, top_down, &psf, size, f64::from((star.xpos as f32) as i32), f64::from((star.ypos as f32) as i32));
@@ -2857,7 +2825,7 @@ mod tests {
         let mut e = Engine::new();
         e.image = Some(Image::filled(2, 2, 1, 0.5).expect("the image"));
         let err = e.exec_line("clahe 2 270").expect_err("the huge LUT is refused before allocation");
-        assert!(err.to_string().contains("safe limit"), "{err}");
+        assert!(err.to_string().contains("16384 tiles"), "{err}");
         assert_eq!(e.image.as_ref().expect("the image").data(), &[0.5; 4]);
     }
 
@@ -2938,7 +2906,7 @@ mod makepsf_tests {
         let (size, k) = kernel_of(&e);
         assert_eq!(size, 15);
         assert!((k[7 * 15 + 7] - 1.0).abs() < 1e-6, "the centre is one");
-        let sigma = 4.0 / TWO_SQRT_2_LOG2;
+        let sigma = 4.0 / 2.354_820_045_03;
         let expected = (-(2.0 * 2.0) / (2.0 * sigma * sigma)).exp() as f32;
         assert!((k[7 * 15 + 9] - expected).abs() < 1e-6, "two pixels out is {}", expected);
         assert!((k[7 * 15 + 9] - k[9 * 15 + 7]).abs() < 1e-6, "the two axes agree");

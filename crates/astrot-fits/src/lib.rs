@@ -346,13 +346,15 @@ pub fn header_keyvals(bytes: &[u8]) -> Vec<(String, String)> {
     out
 }
 
-/// TStar `selectNormalisationDivisor` (src/io/FitsLoader.cpp), verbatim semantics.
+/// TStar `selectNormalisationDivisor` (src/io/FitsLoader.cpp), except that a float frame is only
+/// on another scale above 10 (the limit of Siril): a processed frame that overshoots 1 by a little
+/// keeps its values, as it does when it is opened as an image.
 pub fn normalisation_divisor(bitpix: i64, global_max: f32) -> Option<f32> {
     match bitpix {
         8 => Some(255.0),
         16 => Some(65535.0),
         32 => Some(4_294_967_295.0),
-        b if b < 0 && global_max > 1.0 => {
+        b if b < 0 && global_max > 10.0 => {
             if global_max <= 255.5 {
                 Some(255.0)
             } else if global_max <= 66000.0 {
@@ -1162,6 +1164,7 @@ mod tests {
         assert_eq!(normalisation_divisor(-32, 200.0), Some(255.0));
         assert_eq!(normalisation_divisor(-32, 1e6), None);
         assert_eq!(normalisation_divisor(-32, 0.9), None);
+        assert_eq!(normalisation_divisor(-32, 1.07), None, "an overshoot is not another scale");
     }
 
     #[test]

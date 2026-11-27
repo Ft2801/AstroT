@@ -109,8 +109,8 @@ pub fn clahe_16u(
     tiles_y: usize,
     hist: usize,
 ) -> std::result::Result<(), &'static str> {
-    const MAX_LUT_BYTES: usize = 128 * 1024 * 1024;
-    const MAX_GRID_TILES: usize = 4096;
+    // a grid of 128 by 128, the largest of the dialogs
+    const MAX_GRID_TILES: usize = 128 * 128;
     let hist = hist.max(2);
     let (tiles_x, tiles_y) = (tiles_x.max(1), tiles_y.max(1));
     let pixels = width.checked_mul(height).ok_or("image dimensions overflow")?;
@@ -119,12 +119,7 @@ pub fn clahe_16u(
     }
     let grid_tiles = tiles_x.checked_mul(tiles_y).ok_or("tile grid is too large")?;
     if grid_tiles > MAX_GRID_TILES {
-        return Err("tile grid exceeds the safe limit of 4096 tiles");
-    }
-    let lut_bytes =
-        grid_tiles.checked_mul(hist).and_then(|n| n.checked_mul(std::mem::size_of::<u16>())).ok_or("histogram table size overflows")?;
-    if lut_bytes > MAX_LUT_BYTES {
-        return Err("histogram tables exceed the safe 128 MiB limit");
+        return Err("tile grid exceeds the limit of 16384 tiles");
     }
 
     let (pad_w, pad_h) = if width % tiles_x == 0 && height % tiles_y == 0 {
@@ -156,14 +151,6 @@ pub fn clahe_16u(
 
     let clip = if clip_limit > 0.0 { ((clip_limit * (tw * th) as f64 / hist as f64) as i32).max(1) } else { 0 };
 
-    // The tiles have a table each and every output row its own pixels: both loops run on every
-    // core, as OpenCV splits them over its threads, with the same arithmetic.
-    let mut lut = vec![0u16; tiles_x * tiles_y * hist];
-    crate::parx::chunks_mut_enum(&mut lut[..], hist, |t, table| {
-        let (tx, ty) = (t % tiles_x, t / tiles_x);
-        tile_lut(&padded, pad_w, tx * tw, ty * th, tw, th, clip, hist, table);
-    });
-
     // Interpolation weights: `x / tileWidth - 0.5` split into the tile below and the tile
     // above, with the fractional part kept as the weight of the upper one.
     let inv_tw = 1.0f32 / tw as f32;
@@ -178,24 +165,49 @@ pub fn clahe_16u(
         x_lo[x] = t1.max(0) as usize;
         x_hi[x] = (t1 + 1).min(tiles_x as i64 - 1) as usize;
     }
-    crate::parx::chunks_mut_enum(&mut dst[..], width, |y, out| {
-        let tyf = y as f32 * inv_th - 0.5f32;
-        let t1 = cv_floor(tyf);
-        let ya = tyf - t1 as f32;
-        let ya1 = 1.0f32 - ya;
-        let (ty1, ty2) = (t1.max(0) as usize, (t1 + 1).min(tiles_y as i64 - 1) as usize);
-        let row1 = ty1 * tiles_x;
-        let row2 = ty2 * tiles_x;
-        for x in 0..width {
-            let v = src[y * width + x] as usize;
-            let (a1, a2) = (x_lo[x], x_hi[x]);
-            let (p11, p12) = (lut[(row1 + a1) * hist + v], lut[(row1 + a2) * hist + v]);
-            let (p21, p22) = (lut[(row2 + a1) * hist + v], lut[(row2 + a2) * hist + v]);
-            let xa1 = 1.0f32 - xa[x];
-            let res = (f32::from(p11) * xa1 + f32::from(p12) * xa[x]) * ya1 + (f32::from(p21) * xa1 + f32::from(p22) * xa[x]) * ya;
-            out[x] = saturate_word(res);
+    // The tables of two rows of tiles at a time are enough for the rows of the picture between
+    // them; the tiles and the rows run on every core, with the arithmetic of OpenCV.
+    let tables = |ty: usize| -> Vec<u16> {
+        let mut lut = vec![0u16; tiles_x * hist];
+        crate::parx::chunks_mut_enum(&mut lut[..], hist, |tx, table| {
+            tile_lut(&padded, pad_w, tx * tw, ty * th, tw, th, clip, hist, table);
+        });
+        lut
+    };
+    let band_of = |y: usize| cv_floor(y as f32 * inv_th - 0.5f32);
+    let mut kept: Vec<(usize, Vec<u16>)> = Vec::new();
+    let mut y0 = 0usize;
+    while y0 < height {
+        let t1 = band_of(y0);
+        let mut y1 = y0 + 1;
+        while y1 < height && band_of(y1) == t1 {
+            y1 += 1;
         }
-    });
+        let (ty1, ty2) = (t1.max(0) as usize, (t1 + 1).min(tiles_y as i64 - 1) as usize);
+        kept.retain(|(k, _)| *k == ty1 || *k == ty2);
+        for ty in [ty1, ty2] {
+            if !kept.iter().any(|(k, _)| *k == ty) {
+                kept.push((ty, tables(ty)));
+            }
+        }
+        let find = |ty: usize| kept.iter().find(|(k, _)| *k == ty).map_or(&[][..], |(_, l)| &l[..]);
+        let (l1, l2) = (find(ty1), find(ty2));
+        crate::parx::chunks_mut_enum(&mut dst[y0 * width..y1 * width], width, |r, out| {
+            let y = y0 + r;
+            let ya = y as f32 * inv_th - 0.5f32 - t1 as f32;
+            let ya1 = 1.0f32 - ya;
+            for x in 0..width {
+                let v = src[y * width + x] as usize;
+                let (a1, a2) = (x_lo[x], x_hi[x]);
+                let (p11, p12) = (l1[a1 * hist + v], l1[a2 * hist + v]);
+                let (p21, p22) = (l2[a1 * hist + v], l2[a2 * hist + v]);
+                let xa1 = 1.0f32 - xa[x];
+                let res = (f32::from(p11) * xa1 + f32::from(p12) * xa[x]) * ya1 + (f32::from(p21) * xa1 + f32::from(p22) * xa[x]) * ya;
+                out[x] = saturate_word(res);
+            }
+        });
+        y0 = y1;
+    }
     Ok(())
 }
 
@@ -231,6 +243,6 @@ mod tests {
         let src = [0_u16];
         let mut dst = [0_u16];
         let err = clahe_16u(&src, &mut dst, 1, 1, 2.0, 270, 270, 65_536).expect_err("the grid exceeds the memory bound");
-        assert!(err.contains("safe limit") || err.contains("128 MiB"), "{err}");
+        assert!(err.contains("16384 tiles"), "{err}");
     }
 }

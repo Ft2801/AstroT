@@ -311,7 +311,7 @@ impl crate::app::AstroTApp {
         changed
     }
 
-    fn defect_canvas_bg(
+    pub(crate) fn defect_canvas_bg(
         &mut self,
         ui: &egui::Ui,
         window_id: u64,

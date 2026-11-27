@@ -119,7 +119,8 @@ fn ellipse_handle_points(cx: f32, cy: f32, rx: f32, ry: f32, rot: f32) -> Vec<([
 pub struct CanvasEntry {
     pub mode: Mode,
     pub shapes: Vec<Shape>,
-    pub zoom: f32,
+    /// Zoom and pan of the canvas, as in the image windows.
+    pub view: crate::viewzoom::ViewZoom,
     pub selected: Option<usize>,
     /// Freehand points collected while the pointer is down in polygon mode.
     freehand: Vec<[f32; 2]>,
@@ -140,7 +141,7 @@ impl std::fmt::Debug for CanvasEntry {
         f.debug_struct("CanvasEntry")
             .field("mode", &self.mode)
             .field("shapes", &self.shapes.len())
-            .field("zoom", &self.zoom)
+            .field("view", &self.view)
             .finish_non_exhaustive()
     }
 }
@@ -148,7 +149,7 @@ impl std::fmt::Debug for CanvasEntry {
 impl CanvasEntry {
     /// New canvas (TStar opens the dialog with the polygon "free" mode active).
     pub fn new() -> Self {
-        Self { mode: Mode::Polygon, zoom: 1.0, ..Self::default() }
+        Self { mode: Mode::Polygon, ..Self::default() }
     }
 }
 
@@ -199,8 +200,8 @@ pub struct MaskCanvases {
     pub preview_tex: HashMap<u64, egui::TextureHandle>,
     /// Hash of the (params, shapes, size, stretch, doc revision) the preview texture was baked from.
     pub preview_keys: HashMap<u64, u64>,
-    /// (zoom, pan, fitted) of each open Live Mask Preview window.
-    pub preview_view: HashMap<u64, (f32, egui::Vec2, bool)>,
+    /// Zoom and pan of each open Live Mask Preview window.
+    pub preview_view: HashMap<u64, crate::viewzoom::ViewZoom>,
     /// Apply Mask dialog previews: (selection string the texture was baked for).
     pub applymask_tex: HashMap<u64, (String, egui::TextureHandle)>,
 }
@@ -404,6 +405,7 @@ impl crate::app::AstroTApp {
         let entry = self.mask_canvases.inner.entry(id).or_default();
 
         // Toolbar: the four mode buttons + the zoom buttons of the reference.
+        let mut zoom_button: Option<f32> = None;
         ui.horizontal(|ui| {
             // TStar labels: Freehand / Ellipse / Select Entire Image / Move/Select.
             for (label, m) in [
@@ -422,13 +424,13 @@ impl crate::app::AstroTApp {
             }
             ui.separator();
             if ui.button(crate::l10n::t("Zoom Out")).clicked() {
-                entry.zoom = (entry.zoom / 1.25).max(0.05);
+                zoom_button = Some(1.0 / 1.25);
             }
             if ui.button(crate::l10n::t("Zoom In")).clicked() {
-                entry.zoom = (entry.zoom * 1.25).min(32.0);
+                zoom_button = Some(1.25);
             }
             if ui.button(crate::l10n::t("Fit")).clicked() {
-                entry.zoom = 1.0;
+                zoom_button = Some(0.0);
             }
             ui.separator();
             ui.label(RichText::new(crate::l10n::t_dyn(&format!("{} shape(s)", entry.shapes.len()))).small());
@@ -449,9 +451,20 @@ impl crate::app::AstroTApp {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::BLACK);
 
-        let fit_zoom = (rect.width() / pw).min(rect.height() / ph);
-        let zoom = (entry.zoom * fit_zoom).max(0.01);
-        let origin = rect.center() - Vec2::new(pw * zoom, ph * zoom) / 2.0;
+        // The view of the image windows: fitted until the user zooms, the wheel zooms by 1.25 a
+        // notch about the cursor, Ctrl or the middle or right button drags the view.
+        let size = Vec2::new(pw, ph);
+        match zoom_button {
+            Some(f) if f > 0.0 => entry.view.step(rect, size, f),
+            Some(_) => entry.view = crate::viewzoom::ViewZoom::default(),
+            None => {}
+        }
+        let panning = ui.input(|i| i.modifiers.ctrl)
+            || resp.dragged_by(egui::PointerButton::Middle)
+            || resp.dragged_by(egui::PointerButton::Secondary);
+        entry.view.interact(ui, &resp, rect, size, panning);
+        let zoom = entry.view.scale(rect, size);
+        let origin = entry.view.image_rect(rect, size).min;
         let to_screen = |p: [f32; 2]| Pos2::new(origin.x + p[0] * zoom, origin.y + (if flip { ph - p[1] } else { p[1] }) * zoom);
         let to_image = |p: Pos2| -> Option<[f32; 2]> {
             let x = (p.x - origin.x) / zoom;
@@ -469,7 +482,7 @@ impl crate::app::AstroTApp {
                 Shape::Polygon { points } => {
                     let pts: Vec<Pos2> = crate::parx::map_collect(&points[..], |p| to_screen(*p));
                     if pts.len() > 2 {
-                        painter.add(egui::Shape::convex_polygon(pts.clone(), FILL_GREEN, Stroke::NONE));
+                        crate::viewzoom::fill_polygon(painter, &pts, FILL_GREEN);
                     }
                     let mut closed = pts;
                     if let (Some(&first), Some(&last)) = (closed.first(), closed.last()) {
@@ -522,169 +535,164 @@ impl crate::app::AstroTApp {
         }
 
         // Interactions, one to one with the reference mouse handlers.
-        if resp.drag_started()
-            && let Some(pos) = resp.interact_pointer_pos().and_then(to_image)
-        {
-            match entry.mode {
-                Mode::Polygon => {
-                    entry.freehand.clear();
-                    entry.freehand.push(pos);
-                    // Like mode select in TStar: starting a new path drops the current selection.
-                    entry.selected = None;
-                }
-                Mode::Ellipse => {
-                    entry.ellipse_drag = Some((pos, pos));
-                    entry.selected = None;
-                }
-                Mode::Select => {
-                    // A click over a shape selects it (last drawn wins, like QGraphicsScene).
-                    entry.selected = entry.shapes.iter().rposition(|sh| sh.contains(pos));
-                }
-                Mode::Move => {
-                    // A drag starting on an ellipse handle resizes/rotates instead of moving
-                    // (HandleItem::mousePressEvent of the reference).
-                    let grab = entry.selected.and_then(|i| entry.shapes.get(i)).and_then(|sh| {
-                        if let Shape::Ellipse { cx, cy, rx, ry, rot } = *sh {
-                            ellipse_handle_points(cx, cy, rx, ry, rot)
-                                .into_iter()
-                                .find(|(hp, _)| (hp[0] - pos[0]).hypot(hp[1] - pos[1]) < 7.0 / zoom)
-                                .map(|(_, role)| role)
-                        } else {
-                            None
-                        }
-                    });
-                    if let Some(role) = grab {
-                        entry.handle_drag = Some((
-                            role,
-                            pos,
-                            entry
-                                .shapes
-                                .get(entry.selected.unwrap_or(0))
-                                .map(|sh| match sh {
-                                    Shape::Ellipse { rot, .. } => *rot,
-                                    Shape::Polygon { .. } => 0.0,
-                                })
-                                .unwrap_or(0.0),
-                        ));
-                        entry.move_last = None;
-                    } else {
-                        entry.move_last = entry.shapes.iter().rposition(|sh| sh.contains(pos)).map(|i| {
-                            entry.selected = Some(i);
-                            pos
-                        });
-                    }
-                }
-            }
-        }
-        if resp.dragged()
-            && let Some(pos) = resp.interact_pointer_pos().and_then(to_image)
-        {
-            match entry.mode {
-                Mode::Polygon => {
-                    if entry.freehand.last().map(|p| (p[0] - pos[0]).hypot(p[1] - pos[1]) > 1.5).unwrap_or(true) {
-                        entry.freehand.push(pos);
-                    }
-                }
-                Mode::Ellipse => {
-                    if let Some((a, _)) = entry.ellipse_drag {
-                        entry.ellipse_drag = Some((a, pos));
-                    }
-                }
-                Mode::Move => {
-                    if entry.handle_drag.is_some()
-                        && let Some((role, anchor_pt, srot)) = entry.handle_drag
-                        && let Some(i) = entry.selected
-                        && let Some((ecx, ecy)) = entry.shapes.get(i).map(|sh| match sh {
-                            Shape::Ellipse { cx, cy, .. } => (*cx, *cy),
-                            Shape::Polygon { .. } => (0.0, 0.0),
-                        })
-                    {
-                        if role == "rotate" {
-                            // Rotation angle from drag start to current pointer around the centre
-                            // (HandleItem: m_startRotation + angle - m_startAngle).
-                            let a0 = (anchor_pt[1] - ecy).atan2(anchor_pt[0] - ecx).to_degrees();
-                            let a1 = (pos[1] - ecy).atan2(pos[0] - ecx).to_degrees();
-                            if let Some(Shape::Ellipse { rot: r0, .. }) = entry.shapes.get_mut(i) {
-                                *r0 = srot + (a1 - a0);
-                            }
-                        } else {
-                            // interactiveResize of the reference: one rect edge in local (unrotated)
-                            // space moves with the drag, the opposite edge stays put. The half
-                            // delta moves the local centre, the scene centre rotates with it.
-                            let [anchor_x, anchor_y] = anchor_pt;
-                            let th = srot.to_radians();
-                            let (ct, st) = (th.cos(), th.sin());
-                            let (dx, dy) = (pos[0] - anchor_x, pos[1] - anchor_y);
-                            let (lx, ly) = (dx * ct + dy * st, -dx * st + dy * ct);
-                            let (drx, dry, dcx, dcy) = match role {
-                                "top" => (0.0, -ly / 2.0, 0.0, ly / 2.0),
-                                "bottom" => (0.0, ly / 2.0, 0.0, ly / 2.0),
-                                "left" => (-lx / 2.0, 0.0, lx / 2.0, 0.0),
-                                _ => (lx / 2.0, 0.0, lx / 2.0, 0.0),
-                            };
-                            if let Some(Shape::Ellipse { cx, cy, rx, ry, .. }) = entry.shapes.get_mut(i) {
-                                *rx = (*rx + drx).max(0.5);
-                                *ry = (*ry + dry).max(0.5);
-                                *cx += dcx * ct - dcy * st;
-                                *cy += dcx * st + dcy * ct;
-                            }
-                        }
-                        if let Some((role, _a, srot)) = entry.handle_drag {
-                            entry.handle_drag = Some((role, pos, srot));
-                        }
-                    } else if entry.handle_drag.is_none()
-                        && let (Some(last), Some(i)) = (entry.move_last, entry.selected)
-                    {
-                        let (dx, dy) = (pos[0] - last[0], pos[1] - last[1]);
-                        if dx != 0.0 || dy != 0.0 {
-                            entry.shapes[i].translate(dx, dy);
-                            entry.move_last = Some(pos);
-                        }
-                    }
-                }
-                Mode::Select => {}
-            }
-        }
-        if resp.drag_stopped() {
-            match entry.mode {
-                Mode::Polygon => {
-                    // A valid polygon needs at least three points; fewer is an accidental click.
-                    if entry.freehand.len() > 2 {
-                        entry.shapes.push(Shape::Polygon { points: std::mem::take(&mut entry.freehand) });
-                        entry.selected = Some(entry.shapes.len() - 1);
-                    } else {
+        if !panning {
+            if resp.drag_started()
+                && let Some(pos) = resp.interact_pointer_pos().and_then(to_image)
+            {
+                match entry.mode {
+                    Mode::Polygon => {
                         entry.freehand.clear();
+                        entry.freehand.push(pos);
+                        // Like mode select in TStar: starting a new path drops the current selection.
+                        entry.selected = None;
                     }
-                }
-                Mode::Ellipse => {
-                    if let Some((a, b)) = entry.ellipse_drag.take() {
-                        let (x0, y0) = (a[0].min(b[0]), a[1].min(b[1]));
-                        let (x1, y1) = (a[0].max(b[0]), a[1].max(b[1]));
-                        // TStar discards ellipses with a side of 4 px or less (accidental clicks).
-                        if x1 - x0 > 4.0 && y1 - y0 > 4.0 {
-                            entry.shapes.push(Shape::Ellipse {
-                                cx: (x0 + x1) / 2.0,
-                                cy: (y0 + y1) / 2.0,
-                                rx: (x1 - x0) / 2.0,
-                                ry: (y1 - y0) / 2.0,
-                                rot: 0.0,
+                    Mode::Ellipse => {
+                        entry.ellipse_drag = Some((pos, pos));
+                        entry.selected = None;
+                    }
+                    Mode::Select => {
+                        // A click over a shape selects it (last drawn wins, like QGraphicsScene).
+                        entry.selected = entry.shapes.iter().rposition(|sh| sh.contains(pos));
+                    }
+                    Mode::Move => {
+                        // A drag starting on an ellipse handle resizes/rotates instead of moving
+                        // (HandleItem::mousePressEvent of the reference).
+                        let grab = entry.selected.and_then(|i| entry.shapes.get(i)).and_then(|sh| {
+                            if let Shape::Ellipse { cx, cy, rx, ry, rot } = *sh {
+                                ellipse_handle_points(cx, cy, rx, ry, rot)
+                                    .into_iter()
+                                    .find(|(hp, _)| (hp[0] - pos[0]).hypot(hp[1] - pos[1]) < 7.0 / zoom)
+                                    .map(|(_, role)| role)
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some(role) = grab {
+                            entry.handle_drag = Some((
+                                role,
+                                pos,
+                                entry
+                                    .shapes
+                                    .get(entry.selected.unwrap_or(0))
+                                    .map(|sh| match sh {
+                                        Shape::Ellipse { rot, .. } => *rot,
+                                        Shape::Polygon { .. } => 0.0,
+                                    })
+                                    .unwrap_or(0.0),
+                            ));
+                            entry.move_last = None;
+                        } else {
+                            entry.move_last = entry.shapes.iter().rposition(|sh| sh.contains(pos)).map(|i| {
+                                entry.selected = Some(i);
+                                pos
                             });
-                            entry.selected = Some(entry.shapes.len() - 1);
                         }
                     }
                 }
-                Mode::Move => {
-                    entry.move_last = None;
-                    entry.handle_drag = None;
-                }
-                Mode::Select => {}
             }
-        }
-        // Wheel zoom (QGraphicsView wheelEvent zooms the scene; buttons give exact steps).
-        if resp.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll.abs() > 0.1 {
-                entry.zoom = (entry.zoom * if scroll > 0.0 { 1.1 } else { 1.0 / 1.1 }).clamp(0.05, 32.0);
+            if resp.dragged()
+                && let Some(pos) = resp.interact_pointer_pos().and_then(to_image)
+            {
+                match entry.mode {
+                    Mode::Polygon => {
+                        if entry.freehand.last().map(|p| (p[0] - pos[0]).hypot(p[1] - pos[1]) > 1.5).unwrap_or(true) {
+                            entry.freehand.push(pos);
+                        }
+                    }
+                    Mode::Ellipse => {
+                        if let Some((a, _)) = entry.ellipse_drag {
+                            entry.ellipse_drag = Some((a, pos));
+                        }
+                    }
+                    Mode::Move => {
+                        if entry.handle_drag.is_some()
+                            && let Some((role, anchor_pt, srot)) = entry.handle_drag
+                            && let Some(i) = entry.selected
+                            && let Some((ecx, ecy)) = entry.shapes.get(i).map(|sh| match sh {
+                                Shape::Ellipse { cx, cy, .. } => (*cx, *cy),
+                                Shape::Polygon { .. } => (0.0, 0.0),
+                            })
+                        {
+                            if role == "rotate" {
+                                // Rotation angle from drag start to current pointer around the centre
+                                // (HandleItem: m_startRotation + angle - m_startAngle).
+                                let a0 = (anchor_pt[1] - ecy).atan2(anchor_pt[0] - ecx).to_degrees();
+                                let a1 = (pos[1] - ecy).atan2(pos[0] - ecx).to_degrees();
+                                if let Some(Shape::Ellipse { rot: r0, .. }) = entry.shapes.get_mut(i) {
+                                    *r0 = srot + (a1 - a0);
+                                }
+                            } else {
+                                // interactiveResize of the reference: one rect edge in local (unrotated)
+                                // space moves with the drag, the opposite edge stays put. The half
+                                // delta moves the local centre, the scene centre rotates with it.
+                                let [anchor_x, anchor_y] = anchor_pt;
+                                let th = srot.to_radians();
+                                let (ct, st) = (th.cos(), th.sin());
+                                let (dx, dy) = (pos[0] - anchor_x, pos[1] - anchor_y);
+                                let (lx, ly) = (dx * ct + dy * st, -dx * st + dy * ct);
+                                let (drx, dry, dcx, dcy) = match role {
+                                    "top" => (0.0, -ly / 2.0, 0.0, ly / 2.0),
+                                    "bottom" => (0.0, ly / 2.0, 0.0, ly / 2.0),
+                                    "left" => (-lx / 2.0, 0.0, lx / 2.0, 0.0),
+                                    _ => (lx / 2.0, 0.0, lx / 2.0, 0.0),
+                                };
+                                if let Some(Shape::Ellipse { cx, cy, rx, ry, .. }) = entry.shapes.get_mut(i) {
+                                    *rx = (*rx + drx).max(0.5);
+                                    *ry = (*ry + dry).max(0.5);
+                                    *cx += dcx * ct - dcy * st;
+                                    *cy += dcx * st + dcy * ct;
+                                }
+                            }
+                            if let Some((role, _a, srot)) = entry.handle_drag {
+                                entry.handle_drag = Some((role, pos, srot));
+                            }
+                        } else if entry.handle_drag.is_none()
+                            && let (Some(last), Some(i)) = (entry.move_last, entry.selected)
+                        {
+                            let (dx, dy) = (pos[0] - last[0], pos[1] - last[1]);
+                            if dx != 0.0 || dy != 0.0 {
+                                entry.shapes[i].translate(dx, dy);
+                                entry.move_last = Some(pos);
+                            }
+                        }
+                    }
+                    Mode::Select => {}
+                }
+            }
+            if resp.drag_stopped() {
+                match entry.mode {
+                    Mode::Polygon => {
+                        // A valid polygon needs at least three points; fewer is an accidental click.
+                        if entry.freehand.len() > 2 {
+                            entry.shapes.push(Shape::Polygon { points: std::mem::take(&mut entry.freehand) });
+                            entry.selected = Some(entry.shapes.len() - 1);
+                        } else {
+                            entry.freehand.clear();
+                        }
+                    }
+                    Mode::Ellipse => {
+                        if let Some((a, b)) = entry.ellipse_drag.take() {
+                            let (x0, y0) = (a[0].min(b[0]), a[1].min(b[1]));
+                            let (x1, y1) = (a[0].max(b[0]), a[1].max(b[1]));
+                            // TStar discards ellipses with a side of 4 px or less (accidental clicks).
+                            if x1 - x0 > 4.0 && y1 - y0 > 4.0 {
+                                entry.shapes.push(Shape::Ellipse {
+                                    cx: (x0 + x1) / 2.0,
+                                    cy: (y0 + y1) / 2.0,
+                                    rx: (x1 - x0) / 2.0,
+                                    ry: (y1 - y0) / 2.0,
+                                    rot: 0.0,
+                                });
+                                entry.selected = Some(entry.shapes.len() - 1);
+                            }
+                        }
+                    }
+                    Mode::Move => {
+                        entry.move_last = None;
+                        entry.handle_drag = None;
+                    }
+                    Mode::Select => {}
+                }
             }
         }
     }
@@ -717,19 +725,30 @@ impl crate::app::AstroTApp {
         let luts = astrot_engine::tstar_display_luts(stretch, &planes);
         let sx = (w as f32 / pw).max(1.0);
         let sy = (h as f32 / ph).max(1.0);
-        let mut rgb = Vec::with_capacity(iw * ih * 3);
-        for y in 0..ih {
+        // The reference paints the whole frame scaled down smoothly: every cell of the canvas is
+        // the mean of the samples it covers, after the display stretch, so a star stays visible.
+        let mut rgb = vec![0u8; iw * ih * 3];
+        crate::parx::chunks_mut_enum(&mut rgb[..], iw * 3, |y, row| {
+            let (y0, y1) = (((y as f32 * sy) as usize).min(h - 1), (((y + 1) as f32 * sy) as usize).clamp(1, h));
             for x in 0..iw {
-                let px = ((x as f32 * sx) as usize).min(w - 1);
-                let py = ((y as f32 * sy) as usize).min(h - 1);
-                let i = py * w + px;
-                let (r, g, b) =
-                    if planes.len() >= 3 { (planes[0][i], planes[1][i], planes[2][i]) } else { (planes[0][i], planes[0][i], planes[0][i]) };
-                rgb.push((astrot_engine::tstar_lut_lookup(&luts[0], r).clamp(0.0, 1.0) * 255.0) as u8);
-                rgb.push((astrot_engine::tstar_lut_lookup(&luts[1], g).clamp(0.0, 1.0) * 255.0) as u8);
-                rgb.push((astrot_engine::tstar_lut_lookup(&luts[2], b).clamp(0.0, 1.0) * 255.0) as u8);
+                let (x0, x1) = (((x as f32 * sx) as usize).min(w - 1), (((x + 1) as f32 * sx) as usize).clamp(1, w));
+                let mut acc = [0.0f32; 3];
+                let mut n = 0.0f32;
+                for yy in y0..y1.max(y0 + 1) {
+                    for xx in x0..x1.max(x0 + 1) {
+                        let i = yy * w + xx;
+                        for (c, a) in acc.iter_mut().enumerate() {
+                            let v = planes[c.min(planes.len() - 1)][i];
+                            *a += astrot_engine::tstar_lut_lookup(&luts[c], v).clamp(0.0, 1.0);
+                        }
+                        n += 1.0;
+                    }
+                }
+                for c in 0..3 {
+                    row[x * 3 + c] = (acc[c] / n * 255.0) as u8;
+                }
             }
-        }
+        });
         let img = egui::ColorImage::from_rgb([iw, ih], &rgb);
         // The handle must outlive the frame: a dropped TextureHandle frees the texture.
         let tex = ui.ctx().load_texture(format!("maskcanvas.{window_id}.{stretch}"), img, TextureOptions::NEAREST);
@@ -791,42 +810,31 @@ impl crate::app::AstroTApp {
             return;
         };
 
-        // Zoom buttons row of the reference (+, -, Fit).
-        let (mut zoom, mut pan, mut fitted) = *self.mask_canvases.preview_view.get(&id).unwrap_or(&(1.0, Vec2::ZERO, false));
+        // Zoom buttons row of the reference (+, -, Fit), the zoom of the image windows.
+        let mut view = self.mask_canvases.preview_view.get(&id).copied().unwrap_or_default();
+        let mut button: Option<f32> = None;
         ui.horizontal(|ui| {
             if ui.add(egui::Button::new("+").min_size(Vec2::new(28.0, 0.0))).clicked() {
-                zoom = (zoom * 1.25).clamp(0.05, 16.0);
-                fitted = true;
+                button = Some(1.25);
             }
             if ui.add(egui::Button::new("--").min_size(Vec2::new(28.0, 0.0))).clicked() {
-                zoom = (zoom / 1.25).clamp(0.05, 16.0);
-                fitted = true;
+                button = Some(1.0 / 1.25);
             }
             if ui.button(crate::l10n::t("Fit")).clicked() {
-                zoom = 1.0;
-                pan = Vec2::ZERO;
-                fitted = true;
+                button = Some(0.0);
             }
         });
-        let size = ui.available_size();
-        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::drag());
-        let fit = (rect.width() / sw as f32).min(rect.height() / sh as f32);
-        // Drag pan (ScrollHandDrag of the QGraphicsView).
-        if resp.dragged() {
-            pan += resp.drag_delta();
+        let avail = ui.available_size();
+        let (rect, resp) = ui.allocate_exact_size(avail, egui::Sense::drag());
+        let size = Vec2::new(sw as f32, sh as f32);
+        match button {
+            Some(f) if f > 0.0 => view.step(rect, size, f),
+            Some(_) => view = crate::viewzoom::ViewZoom::default(),
+            None => {}
         }
-        if resp.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll.abs() > 0.1 {
-                let factor = if scroll > 0.0 { 1.15 } else { 1.0 / 1.15 };
-                zoom = (zoom * factor).clamp(0.05, 16.0);
-                fitted = true;
-            }
-        }
-        let mag = if fitted { zoom * fit } else { fit };
-        let draw_size = Vec2::new(sw as f32 * mag, sh as f32 * mag);
-        let center = rect.center() + pan;
-        let img_rect = egui::Rect::from_center_size(center, draw_size);
+        // Drag pan (ScrollHandDrag of the QGraphicsView) and the wheel.
+        view.interact(ui, &resp, rect, size, true);
+        let img_rect = view.image_rect(rect, size);
         ui.painter_at(rect).rect_filled(rect, egui::CornerRadius::same(3), CANVAS_DARK);
         ui.painter_at(rect).image(
             tex,
@@ -834,9 +842,7 @@ impl crate::app::AstroTApp {
             crate::theme::image_uv(self.session.doc(target).is_none_or(|d| d.image.meta.display_top_down)),
             Color32::WHITE,
         );
-        // Persist the view state (zoom/pan/fitted).
-        let _ = fitted;
-        self.mask_canvases.preview_view.insert(id, (if fitted { zoom } else { 1.0 }, pan, fitted));
+        self.mask_canvases.preview_view.insert(id, view);
     }
 }
 

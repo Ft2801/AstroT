@@ -212,7 +212,7 @@ fn the_javascript_console_reaches_every_command_of_the_engine() {
     );
     assert!(out.iter().any(|l| l.starts_with("count ") && l.ends_with(" true true")), "{out:?}");
     let count: usize = out.iter().find_map(|l| l.strip_prefix("count ")?.split(' ').next()?.parse().ok()).unwrap_or(0);
-    assert!(count > 400, "every command of the engine is listed: {count}");
+    assert!(count > 350, "every command of the engine is listed: {count}");
     assert!(
         out.iter().any(|l| l == "ran") && out.iter().any(|l| l == "error caught") && out.iter().any(|l| l == "empty refused"),
         "{out:?}"

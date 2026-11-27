@@ -110,8 +110,10 @@ pub(crate) struct AnnotShape {
 #[derive(Default)]
 pub(crate) struct Analysis {
     pub(crate) key: String,
-    pub(crate) value: Option<Result<serde_json::Value, String>>,
+    pub(crate) value: Option<Result<std::sync::Arc<serde_json::Value>, String>>,
     pub(crate) pending: Option<(String, std::sync::mpsc::Receiver<Result<serde_json::Value, String>>)>,
+    /// The pictures of the outcome, each with the key it was made for.
+    pub(crate) textures: HashMap<String, (String, egui::TextureHandle)>,
 }
 
 impl std::fmt::Debug for Analysis {
@@ -2933,7 +2935,9 @@ impl AstroTApp {
             return Ok(existing);
         }
         let title = crate::dialogs::tool_title(&canon);
-        self.session.log(LogLevel::Action, format!("Opening {title} Tool..."));
+        // a title that already names the tool does not get the word twice
+        let line = if title.ends_with("Tool") { format!("Opening {title}...") } else { format!("Opening {title} Tool...") };
+        self.session.log(LogLevel::Action, line);
         let size = crate::dialogs::tool_size(&canon, spec_params.len());
         // The dialogs of TStar whose Preview box starts checked.
         let preview = matches!(canon.as_str(), "ghs" | "clahe") || crate::tstar_dialogs::layout_for(&canon).is_some_and(|l| l.preview);
@@ -3601,12 +3605,8 @@ impl AstroTApp {
             rgba.data = flipped;
         }
         let wcs = astrot_core::wcs::Wcs::from_meta(&image.meta);
-        // the grid alone; the compass is the movable one of the tool, painted with the objects
-        if let Some(wcs) = wcs.as_ref()
-            && flag("wcs_grid")
-        {
-            crate::snapshot::draw_wcs_grid_overlay(&mut rgba, wcs, w, h, (0.0, 0.0, w as f32, h as f32), 0);
-        }
+        // `drawWCSGridToImage` of the annotator, painted with the objects
+        let grid = wcs.as_ref().filter(|_| flag("wcs_grid"));
         let compass_pos = values.get("compass_pos").and_then(serde_json::Value::as_str).unwrap_or("Center").to_string();
         let compass = wcs.as_ref().filter(|_| flag("show_compass")).map(|wcs| (wcs, compass_pos.as_str()));
         // `fittedZoom`: the zoom that fits the frame in the viewer of the image, 0.98 of it
@@ -3644,8 +3644,8 @@ impl AstroTApp {
         let look = wcs.as_ref().map_or(crate::catalog_overlay::Look { scale: 1.0, pa: 0.0, flipped: false }, |wcs| {
             crate::catalog_overlay::Look::of(wcs, flip)
         });
-        if !objects.is_empty() || !drawn.is_empty() || compass.is_some() {
-            crate::catalog_overlay::burn(&mut rgba, &objects, &drawn, look, flip, 1.0 / fitted, compass);
+        if !objects.is_empty() || !drawn.is_empty() || compass.is_some() || grid.is_some() {
+            crate::catalog_overlay::burn(&mut rgba, &objects, &drawn, look, flip, 1.0 / fitted, compass, grid);
         }
         // an 8-bit RGB frame, top row first, written in the format of the extension
         let n = w * h;
@@ -4078,6 +4078,7 @@ impl AstroTApp {
         self.sample_canvases.drop_window(id);
         self.defect_canvases.drop_window(id);
         self.peeker_panels.drop_window(id);
+        self.analyses.remove(&id);
         self.drop_dark_mask(id);
         if self.state.window(id).is_some_and(|w| w.linked) {
             self.unlink_view(id);
@@ -5241,6 +5242,23 @@ mod tests {
         assert_eq!(other_green, 0, "annotations from one open image do not leak onto another");
     }
 
+    /// The burnt export of the Annotation Tool on the plate-solved Orion crop (local check).
+    #[test]
+    #[ignore]
+    fn burnt_export_of_orion() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut app = AstroTApp::new().without_splash();
+        let doc = app.open_path(&root.join("local/orion/orion_sip.fit").display().to_string()).expect("Orion");
+        let window = app.show_doc(doc);
+        app.state.activate(window);
+        app.state.add_window(
+            "Annotation Tool",
+            WindowKind::Tool { command: "annotate".into(), target: Some(doc), values: serde_json::json!({"wcs_grid": true, "show_compass": true, "compass_pos": "Top Left"}), preview: false },
+            [400.0, 300.0],
+        );
+        app.save_burnt(doc, &root.join("local/shots/annot_burn.png").display().to_string()).expect("burnt");
+    }
+
     #[test]
     fn wcs_grid_menu_action_toggles_the_same_layer_in_snapshot() {
         let mut image = astrot_core::Image::filled(64, 64, 1, 0.1).unwrap();
@@ -5761,7 +5779,16 @@ mod tests {
         let mut app = AstroTApp::new();
         let (w, h) = (400usize, 300usize);
         let mut img = astrot_core::Image::from_planar(w, h, 3, vec![0.05; w * h * 3]).unwrap();
-        for (k, v) in [("CRVAL1", 83.82), ("CRVAL2", -5.39), ("CRPIX1", 200.5), ("CRPIX2", 150.5), ("CD1_1", -0.001), ("CD1_2", 0.0), ("CD2_1", 0.0), ("CD2_2", 0.001)] {
+        for (k, v) in [
+            ("CRVAL1", 83.82),
+            ("CRVAL2", -5.39),
+            ("CRPIX1", 200.5),
+            ("CRPIX2", 150.5),
+            ("CD1_1", -0.001),
+            ("CD1_2", 0.0),
+            ("CD2_1", 0.0),
+            ("CD2_2", 0.001),
+        ] {
             img.meta.set(k, astrot_core::CardValue::Real(v), "");
         }
         let doc = app.session.add_image("annot.fit", img, None);
@@ -5777,7 +5804,13 @@ mod tests {
             ..Default::default()
         }];
         app.annotation_doc = Some(doc);
-        app.annot.entry(doc).or_default().shapes.push(AnnotShape { kind: 3, a: [20.0, 20.0], b: [120.0, 60.0], color: [255, 0, 0], text: String::new() });
+        app.annot.entry(doc).or_default().shapes.push(AnnotShape {
+            kind: 3,
+            a: [20.0, 20.0],
+            b: [120.0, 60.0],
+            color: [255, 0, 0],
+            text: String::new(),
+        });
         let dir = std::env::temp_dir().join(format!("astrot_burn_view_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (burnt, plain) = (dir.join("burnt.png"), dir.join("plain.png"));

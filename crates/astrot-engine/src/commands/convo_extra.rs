@@ -24,7 +24,7 @@
 // -----------------------------------------------------------------------------
 
 use astrot_core::{Error, Image, Result};
-use astrot_ops::convo::{LarsonOperator, elliptical_gaussian_psf, larson_sekanina, van_cittert};
+use astrot_ops::convo::{LarsonOperator, larson_sekanina, psf_kernel_image, van_cittert};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -75,9 +75,8 @@ fn parse_psf_kernel(args: &[String]) -> Result<Value> {
 
 fn exec_psf_kernel(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: PsfParams = de(v)?;
-    let (psf, size) = elliptical_gaussian_psf(p.radius, p.kurtosis, p.aspect, p.rotation);
-    let mut img = Image::new(size, size, 1)?;
-    img.data_mut().copy_from_slice(&psf);
+    let img = psf_kernel_image(p.radius, p.kurtosis, p.aspect, p.rotation)?;
+    let (psf, size) = (img.data(), img.width());
     let path = e.resolve(&p.out);
     astrot_io::save(&path, &img, &astrot_io::SaveOptions { format: Some(astrot_io::FileFormat::Fits), ..Default::default() })?;
     let total: f64 = psf.iter().map(|v| f64::from(*v)).sum();
@@ -148,14 +147,36 @@ struct LarsonParams {
     radial: f64,
     angular: f64,
     divide: bool,
+    /// How the gradient meets the image: `softlight`, `screen` or `none` (the gradient alone)
+    #[serde(default = "softlight")]
+    blend: String,
+    #[serde(default = "full")]
+    strength: f64,
+}
+
+fn softlight() -> String {
+    "softlight".into()
+}
+
+fn full() -> f64 {
+    1.0
+}
+
+/// The Strength of the window: the share of the result over the frame it started from.
+pub(super) fn apply_strength(img: &mut Image, before: &[f32], strength: f64) {
+    if strength >= 1.0 || img.data().len() != before.len() {
+        return;
+    }
+    let (s, k) = (strength.max(0.0) as f32, (1.0 - strength.max(0.0)) as f32);
+    crate::parx::each_mut_zip(img.data_mut(), before, |v, b| *v = *v * s + k * *b);
 }
 
 fn parse_larsen(args: &[String]) -> Result<Value> {
-    let mut p = LarsonParams { center: None, radial: 0.0, angular: 1.0, divide: false };
+    let mut p = LarsonParams { center: None, radial: 0.0, angular: 1.0, divide: false, blend: softlight(), strength: 1.0 };
     for a in args {
         if a.starts_with('-') {
             let key = a.trim_start_matches('-').split('=').next().unwrap_or("");
-            if !matches!(key, "center" | "radial" | "angular" | "divide") {
+            if !matches!(key, "center" | "radial" | "angular" | "divide" | "blend" | "strength") {
                 return Err(Error::param("larsen", format!("Unknown parameter {a}, aborting.")));
             }
         }
@@ -174,6 +195,15 @@ fn parse_larsen(args: &[String]) -> Result<Value> {
         p.angular = v.parse().map_err(|_| Error::param("larsen", "Bad value for -angular"))?;
     }
     p.divide = words::flag(args, "divide");
+    if let Some(v) = words::opt(args, "blend") {
+        p.blend = match v.to_ascii_lowercase().as_str() {
+            b @ ("softlight" | "screen" | "none") => b.to_string(),
+            other => return Err(Error::param("blend", format!("unknown blend {other} (softlight, screen, none)"))),
+        };
+    }
+    if let Some(v) = words::opt(args, "strength") {
+        p.strength = words::num(v, "strength")?;
+    }
     if p.angular <= 0.0 || p.angular > 360.0 {
         return Err(Error::param("larsen", "The angular step must be within 0 and 360 degrees, aborting."));
     }
@@ -189,7 +219,21 @@ pub(super) fn exec_larsen(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let center = (cy, cx);
     let operator = if p.divide { LarsonOperator::Divide } else { LarsonOperator::Subtract };
     let out = larson_sekanina(&img, center, if p.radial > 0.0 { Some(p.radial) } else { None }, p.angular, operator)?;
-    *e.image_mut()? = out;
+    if p.blend == "none" {
+        *e.image_mut()? = out;
+    } else {
+        // The gradient of the luminance over every channel of the image.
+        let grad = out.plane(0).unwrap_or(&[]).to_vec();
+        let screen = p.blend == "screen";
+        let dst = e.image_mut()?;
+        for plane in dst.planes_mut() {
+            crate::parx::each_mut_zip(plane, &grad[..], |a, b| {
+                let c = if screen { *a + *b - *a * *b } else { (1.0 - 2.0 * *b) * (*a * *a) + 2.0 * *b * *a };
+                *a = c.clamp(0.0, 1.0);
+            });
+        }
+        apply_strength(dst, img.data(), p.strength);
+    }
     Ok(Outcome {
         messages: vec![format!(
             "Larson-Sekanina gradient: centre ({:.1}, {:.1}), step {:.2} deg, radial {:.2} px, {}",
@@ -220,7 +264,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec {
             name: "larsen",
             aliases: &["larson_sekanina"],
-            usage: "larsen [-center=x,y] [-radial=0] [-angular=1] [-divide]",
+            usage: "larsen [-center=x,y] [-radial=0] [-angular=1] [-divide] [-blend=softlight|screen|none] [-strength=1]",
             summary: "convo/deconvo: Larson-Sekanina rotational gradient about a centre",
             origins: &[Origin::Toolkit],
             needs_image: true,

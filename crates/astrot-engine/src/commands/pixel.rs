@@ -100,7 +100,7 @@ fn threshhi(img: &mut Image, l: f32) {
     });
 }
 
-/// Which pixels a threshold touches: the five behaviours the suite had under five names.
+/// Which pixels a threshold touches: the three behaviours of the suite.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 enum ThreshMode {
     /// Push everything into `[lo, hi]` (the engine `thresh`, TStar threshold of a range).
@@ -110,10 +110,6 @@ enum ThreshMode {
     ClipLow,
     /// Lower the values above the level down to the level (the engine `threshhi`).
     ClipHigh,
-    /// Zero the values below the level (the old `threshlow`).
-    ZeroLow,
-    /// Binarise inside the range: one inside, zero outside (the old `threshold`).
-    Binary,
 }
 
 impl ThreshMode {
@@ -122,8 +118,6 @@ impl ThreshMode {
             "clamp" | "both" | "range" => Some(Self::Clamp),
             "clip-low" | "low" | "threshlo" => Some(Self::ClipLow),
             "clip-high" | "high" | "threshhi" => Some(Self::ClipHigh),
-            "zero-low" | "zero" | "threshlow" => Some(Self::ZeroLow),
-            "binary" | "binarise" | "binarize" | "threshold" => Some(Self::Binary),
             _ => None,
         }
     }
@@ -137,14 +131,14 @@ struct ThreshParams {
     lo: u64,
     #[serde(default)]
     hi: u64,
-    /// The float levels of TStar dialect and of the binary and zero-low modes.
+    /// The float levels of the TStar dialect.
     #[serde(default)]
     values: Option<(f64, f64)>,
     #[serde(default)]
     tss: bool,
 }
 
-/// `thresh [lo [hi]] [-mode=clamp|clip-low|clip-high|zero-low|binary] [-lo=] [-hi=] [-level=]
+/// `thresh [lo [hi]] [-mode=clamp|clip-low|clip-high] [-lo=] [-hi=] [-level=]
 /// [-value=] [-tss]`. The word form of the engine keeps the ADU levels it always had; the modes
 /// that came from the image-value dialects take their levels in the 0..1 range of the pixels.
 fn parse_thresh(args: &[String]) -> Result<Value> {
@@ -159,7 +153,7 @@ fn parse_thresh(args: &[String]) -> Result<Value> {
             tss = true;
         } else if let Some(v) = a.strip_prefix("-mode=") {
             mode = ThreshMode::parse(v)
-                .ok_or_else(|| Error::param("mode", format!("unknown mode {v} (clamp, clip-low, clip-high, zero-low, binary)")))?;
+                .ok_or_else(|| Error::param("mode", format!("unknown mode {v} (clamp, clip-low, clip-high)")))?;
         } else if let Some(v) = a.strip_prefix("-lo=") {
             lo_flag = Some(words::num(v, "lo")?);
         } else if let Some(v) = a.strip_prefix("-hi=") {
@@ -220,24 +214,6 @@ fn parse_thresh(args: &[String]) -> Result<Value> {
                 p.lo = v;
                 p.hi = v;
             }
-        }
-        ThreshMode::ZeroLow => {
-            if !positional.is_empty() {
-                return Err(words::usage_err("thresh [-mode=zero-low] [-value=f]"));
-            }
-            let v = level_flag.unwrap_or(0.0);
-            p.values = Some((v, v));
-        }
-        ThreshMode::Binary => {
-            if !positional.is_empty() {
-                return Err(words::usage_err("thresh [-mode=binary] [-lo=f] [-hi=f]"));
-            }
-            let lo = lo_flag.unwrap_or(0.0);
-            let hi = hi_flag.unwrap_or(1.0);
-            if lo >= hi {
-                return Err(Error::param("lo", "lo must be strictly smaller than hi"));
-            }
-            p.values = Some((lo, hi));
         }
     }
     ser(&p)
@@ -300,25 +276,6 @@ fn exec_thresh(e: &mut Engine, p: &Value) -> Result<Outcome> {
             let l = check_level(img, pp.hi)?;
             threshhi(img, l);
             img.meta.push_history(format!("Image clamped to [min, {}]", pp.hi));
-        }
-        ThreshMode::ZeroLow => {
-            let l = pp.values.map(|v| v.0).unwrap_or(0.0) as f32;
-            let mut count = 0usize;
-            for v in img.data_mut() {
-                if *v < l {
-                    *v = 0.0;
-                    count += 1;
-                }
-            }
-            img.meta.push_history(format!("{count} pixels below {l} zeroed"));
-        }
-        ThreshMode::Binary => {
-            let (lo, hi) = pp.values.unwrap_or((0.0, 1.0));
-            let (lo, hi) = (lo as f32, hi as f32);
-            crate::parx::each_mut(&mut img.data_mut()[..], |v| {
-                *v = if *v >= lo && *v <= hi { 1.0 } else { 0.0 };
-            });
-            img.meta.push_history(format!("Image binarised to [{lo}, {hi}]"));
         }
     }
     Ok(Outcome::default())
@@ -574,11 +531,11 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         s("nozero", "nozero level", "Replace null (and negative) values by level", true, true, parse_level, exec_nozero),
         CommandSpec {
-            aliases: &["threshlo", "threshhi", "threshlow", "threshold"],
+            aliases: &["threshlo", "threshhi"],
             origins: &[Origin::Engine, Origin::Application, Origin::Toolkit],
             ..s(
                 "thresh",
-                "thresh [lo [hi]] [-mode=clamp|clip-low|clip-high|zero-low|binary] [-lo=] [-hi=] [-level=] [-tss]",
+                "thresh [lo [hi]] [-mode=clamp|clip-low|clip-high] [-lo=] [-hi=] [-level=] [-tss]",
                 "Threshold: clamp to a range, clip one side, zero below a level or binarise",
                 true,
                 true,

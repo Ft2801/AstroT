@@ -129,7 +129,9 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
         for _ in 0..3 {
             data.extend_from_slice(&plane);
         }
+        let meta = img.meta.clone();
         *img = Image::from_planar(w, h, 3, data)?;
+        img.meta = meta;
     }
     let channels = img.channels();
     let report = composite(img.data_mut(), w, h, channels, &src, iw, ih, &placed.transform, p.opacity / 100.0);
@@ -196,7 +198,8 @@ mod tests {
         let out = e.exec_line("signature_insert -image=sig.png -anchor=bottom_right -margin=20,20").expect("the insert");
         assert!(out.messages[0].contains("4x2"), "{}", out.messages[0]);
         let img = e.image().expect("the frame");
-        let i = 8 * 40 + 16;
+        // a frame held bottom up: the eighth row of the picture from the top, counted from below
+        let i = (30 - 1 - 8) * 40 + 16;
         assert!((img.data()[i] - 0.9).abs() < 0.01, "{}", img.data()[i]);
         assert!((img.data()[40 * 30 + i] - 0.1).abs() < 0.01);
         assert!((img.data()[0] - 0.2).abs() < 1e-9);
@@ -209,7 +212,25 @@ mod tests {
         e.exec_line("signature_insert -image=sig.png -margin=0,0 -anchor=top_left").expect("the insert");
         let img = e.image().expect("the frame");
         assert_eq!(img.channels(), 3);
-        assert!((img.data()[0] - 0.5).abs() < 0.01, "{}", img.data()[0]);
+        let top_left = 19 * 20;
+        assert!((img.data()[top_left] - 0.5).abs() < 0.01, "{}", img.data()[top_left]);
+        assert!(!img.meta.display_top_down, "the frame keeps its orientation");
+    }
+
+    #[test]
+    fn the_signature_is_upright_on_both_orientations() {
+        for top_down in [false, true] {
+            let mut e = engine("upright", 10, 10, 3, 0.0);
+            e.image_mut().expect("the frame").meta.display_top_down = top_down;
+            // a raster whose first row is white and second black
+            let data: Vec<f32> = [[1.0, 1.0, 1.0, 1.0]; 2].iter().chain(&[[0.0, 0.0, 0.0, 1.0]; 2]).flatten().copied().collect();
+            astrot_io::write_png_rgba(e.cwd.join("two.png"), 2, 2, &data).expect("the raster");
+            e.exec_line("signature_insert -image=two.png -margin=0,0 -anchor=top_left").expect("the insert");
+            let img = e.image().expect("the frame");
+            let row = |y: usize| if top_down { y } else { 9 - y };
+            assert!((img.data()[row(0) * 10] - 1.0).abs() < 0.01, "top row, top down {top_down}");
+            assert!(img.data()[row(1) * 10].abs() < 0.01, "second row, top down {top_down}");
+        }
     }
 
     #[test]

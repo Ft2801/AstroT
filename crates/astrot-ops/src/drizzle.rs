@@ -149,6 +149,11 @@ pub struct CfaPattern {
 
 /// `FC_array` of the engine (`algos/demosaicing.c`): the colour channel at (row, col).
 #[inline]
+/// `FC_array` on a compiled pattern: the channel of the pixel at (row, col).
+pub fn fc(row: i32, col: i32, cfa: &CfaPattern) -> i32 {
+    fc_array(row, col, &cfa.pattern, cfa.dim)
+}
+
 fn fc_array(row: i32, col: i32, pattern: &[u8; 36], size: usize) -> i32 {
     if size == 2 {
         pattern[((row & 1) as usize) << 1 | (col & 1) as usize] as i32
@@ -244,69 +249,28 @@ impl ImgMap {
     }
 }
 
-/// 3x3 matrix helpers matching the `opencv.cpp` `Mat` arithmetic used by
-/// `cvPrepareH` / `cvPrepareDrizzleH`.
-mod mat3 {
-    pub fn mul(a: &[f64; 9], b: &[f64; 9]) -> [f64; 9] {
-        let mut r = [0.0_f64; 9];
-        crate::parx::chunks_mut_enum(&mut (r)[..], 3, |i, row_out| {
-            if i >= 3 {
-                return;
-            }
-            for j in 0..3 {
-                row_out[j] = a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j];
-            }
-        });
-        r
-    }
-
-    pub fn det(m: &[f64; 9]) -> f64 {
-        m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6])
-    }
-
-    pub fn inv(m: &[f64; 9]) -> [f64; 9] {
-        let d = det(m);
-        let inv_d = 1.0 / d;
-        let mut r = [0.0_f64; 9];
-        r[0] = (m[4] * m[8] - m[5] * m[7]) * inv_d;
-        r[1] = (m[2] * m[7] - m[1] * m[8]) * inv_d;
-        r[2] = (m[1] * m[5] - m[2] * m[4]) * inv_d;
-        r[3] = (m[5] * m[6] - m[3] * m[8]) * inv_d;
-        r[4] = (m[0] * m[8] - m[2] * m[6]) * inv_d;
-        r[5] = (m[2] * m[3] - m[0] * m[5]) * inv_d;
-        r[6] = (m[3] * m[7] - m[4] * m[6]) * inv_d;
-        r[7] = (m[1] * m[6] - m[0] * m[7]) * inv_d;
-        r[8] = (m[0] * m[4] - m[1] * m[3]) * inv_d;
-        r
-    }
-}
-
 /// `cvPrepareH` of `opencv.cpp`: pre-multiply by the scale matrix and apply the
 /// source/target Y-axis flips. Used for both warping and drizzle pixmap creation.
 pub fn prepare_h(h: &[f64; 9], scale: f64, source_ry: usize, target_ry: usize) -> [f64; 9] {
-    let mut h = *h;
+    use astrot_cv::linalg::{gemm33, solve3x3};
+    let mut hh = *h;
     if scale != 1.0 {
-        let mut s = [0.0_f64; 9];
+        let mut s = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
         s[0] = scale;
         s[4] = scale;
-        s[8] = 1.0;
-        // Corrections so scaling is about the image centre (0.5 * (1 - scale)).
+        // the scaling about the image centre (0.5 * (1 - scale))
         s[2] -= 0.5 * (1.0 - scale);
         s[5] -= 0.5 * (1.0 - scale);
-        h = mat3::mul(&s, &h);
+        hh = gemm33(&s, &hh);
     }
-    let mut f1 = [0.0_f64; 9];
-    f1[0] = 1.0;
+    let mut f1 = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
     f1[4] = -1.0;
-    f1[5] = (source_ry as f64) - 1.0;
-    f1[8] = 1.0;
-    let mut f2 = [0.0_f64; 9];
-    f2[0] = 1.0;
+    f1[5] = source_ry as f64 - 1.0;
+    let mut f2 = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
     f2[4] = -1.0;
-    f2[5] = (target_ry as f64) - 1.0;
-    f2[8] = 1.0;
-    let fh = mat3::mul(&h, &f1);
-    mat3::mul(&mat3::inv(&f2), &fh)
+    f2[5] = target_ry as f64 - 1.0;
+    // `F2.inv() * H * F1` of OpenCV: MatOp_Solve (LU) then gemm
+    gemm33(&solve3x3(&f2, &hh), &f1)
 }
 
 /// `map_image_coordinates_h` (`cdrizzlemap.c`): fill the pixmap for a homography.
@@ -328,7 +292,8 @@ pub fn map_image_coordinates_h(rx: i32, ry: i32, h: &[f64; 9], _target_rx: i32, 
         let y3 = y0 * harr[4] + harr[5];
         for x in 0..rx {
             let x0 = x as f32;
-            let z = 1.0 / (x0 * harr[6] + y1);
+            // `float z = 1. / (...)`: a double quotient stored in a float
+            let z = (1.0 / f64::from(x0 * harr[6] + y1)) as f32;
             xmap[index] = (x0 * harr[0] + y2) * z;
             ymap[index] = (x0 * harr[3] + y3) * z;
             index += 1;
@@ -802,7 +767,8 @@ fn init_edge(v1: Vertex, v2: Vertex, position: i32) -> Edge {
     } else {
         let m = (v2.x - v1.x) / (v2.y - v1.y);
         let b = (v1.x * v2.y - v1.y * v2.x) / (v2.y - v1.y);
-        let c = b - (0.5 + 0.5 * m.abs()).copysign(position as f32);
+        // `e->b - copysign(0.5 + 0.5 * fabs(e->m), position)`: double, rounded once to float
+        let c = (f64::from(b) - (0.5 + 0.5 * f64::from(m.abs())).copysign(f64::from(position))) as f32;
         (m, c)
     };
     Edge { v1, v2, m, c }
@@ -890,6 +856,11 @@ fn init_scanner(p: &Polygon, par: &DrizParam<'_>, s: &mut Scanner) -> Result<i32
 
 /// `get_scanline_limits` (cdrizzlemap.c): x range of pixels on row `y` inside the
 /// polygon traced by the scanner.
+/// `v2.y + 0.5 + MAX_INV_ERR`: the double sum of the C code, stored in a float.
+fn edge_top(y: f32) -> f32 {
+    (f64::from(y) + 0.5 + f64::from(MAX_INV_ERR)) as f32
+}
+
 fn get_scanline_limits(s: &mut Scanner, y: i32) -> (i32, i32, i32) {
     let el_max = s.left_edges.len().wrapping_sub(1);
     let er_max = s.right_edges.len().wrapping_sub(1);
@@ -922,7 +893,7 @@ fn get_scanline_limits(s: &mut Scanner, y: i32) -> (i32, i32, i32) {
     }
     let xlb = s.left_edges[left].m * (y as f32) + s.left_edges[left].c - MAX_INV_ERR;
     let xrb = s.right_edges[right].m * (y as f32) + s.right_edges[right].c + MAX_INV_ERR;
-    let mut edge_ymax = s.left_edges[left].v2.y + 0.5 + MAX_INV_ERR;
+    let mut edge_ymax = edge_top(s.left_edges[left].v2.y);
     while pyt > edge_ymax {
         if left == el_max {
             s.left = None;
@@ -930,9 +901,9 @@ fn get_scanline_limits(s: &mut Scanner, y: i32) -> (i32, i32, i32) {
             return (SCANLINE_ENDED, 0, 0);
         }
         left += 1;
-        edge_ymax = s.left_edges[left].v2.y + 0.5 + MAX_INV_ERR;
+        edge_ymax = edge_top(s.left_edges[left].v2.y);
     }
-    let mut edge_ymax_r = s.right_edges[right].v2.y + 0.5 + MAX_INV_ERR;
+    let mut edge_ymax_r = edge_top(s.right_edges[right].v2.y);
     while pyt > edge_ymax_r {
         if right == er_max {
             s.left = None;
@@ -940,7 +911,7 @@ fn get_scanline_limits(s: &mut Scanner, y: i32) -> (i32, i32, i32) {
             return (SCANLINE_ENDED, 0, 0);
         }
         right += 1;
-        edge_ymax_r = s.right_edges[right].v2.y + 0.5 + MAX_INV_ERR;
+        edge_ymax_r = edge_top(s.right_edges[right].v2.y);
     }
     s.left = Some(left);
     s.right = Some(right);
@@ -1057,8 +1028,9 @@ fn init_image_scanner(par: &DrizParam<'_>, s: &mut Scanner, ymin_out: &mut i32, 
         orient_ccw(&mut inpq);
     }
     let n = init_scanner(&inpq, par, s)?;
-    *ymin_out = 0.max((s.min_y + 0.5 + 2.0 * MAX_INV_ERR) as i32);
-    *ymax_out = s.ymax.min((s.max_y + 2.0 * MAX_INV_ERR) as i32);
+    // `(int)(s->min_y + 0.5 + 2.0 * MAX_INV_ERR)`: double arithmetic
+    *ymin_out = 0.max((f64::from(s.min_y) + 0.5 + 2.0 * f64::from(MAX_INV_ERR)) as i32);
+    *ymax_out = s.ymax.min((f64::from(s.max_y) + 2.0 * f64::from(MAX_INV_ERR)) as i32);
     if n != 0 {
         return Err(Error::param("drizzle", "invalid polygon in drizzle scanner"));
     }
@@ -1119,17 +1091,24 @@ fn sgarea(x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
     }
     if ylo <= 1.0 {
         if yhi <= 1.0 {
-            return sgn_dx * 0.5 * (xhi - xlo) * (yhi + ylo);
+            // double arithmetic (the 0.5 literal), rounded once to the float result
+            return (f64::from(sgn_dx) * 0.5 * f64::from(xhi - xlo) * f64::from(yhi + ylo)) as f32;
         }
         let xtop = (dx + det) / dy;
-        return sgn_dx * (0.5 * (xtop - xlo) * (1.0 + ylo) + xhi - xtop);
+        return (f64::from(sgn_dx) * (0.5 * f64::from(xtop - xlo) * (1.0 + f64::from(ylo)) + f64::from(xhi) - f64::from(xtop))) as f32;
     }
     let xtop = (dx + det) / dy;
-    sgn_dx * (0.5 * (xhi - xtop) * (1.0 + yhi) + xtop - xlo)
+    (f64::from(sgn_dx) * (0.5 * f64::from(xhi - xtop) * (1.0 + f64::from(yhi)) + f64::from(xtop) - f64::from(xlo))) as f32
 }
 
 /// `boxer` (cdrizzlebox.c): the overlap area between the clockwise quadrilateral
 /// (x, y) and the unit square centred on (is, js).
+/// [`boxer`] for the local comparison with the reference build.
+#[doc(hidden)]
+pub fn boxer_check(is: f32, js: f32, x: &[f32; 4], y: &[f32; 4]) -> f32 {
+    boxer(is, js, x, y)
+}
+
 fn boxer(is: f32, js: f32, x: &[f32; 4], y: &[f32; 4]) -> f32 {
     let is = is - 0.5;
     let js = js - 0.5;
@@ -1415,7 +1394,7 @@ fn do_kernel_lanczos(p: &mut DrizParam<'_>, kernel_order: i32) -> Result<()> {
 
 /// `do_kernel_turbo` (cdrizzlebox.c).
 fn do_kernel_turbo(p: &mut DrizParam<'_>) -> Result<()> {
-    let ac = 1.0 / (p.pixel_fraction * p.pixel_fraction);
+    let ac = (1.0 / f64::from(p.pixel_fraction * p.pixel_fraction)) as f32;
     let pfo = p.pixel_fraction / p.scale / 2.0;
     let scale2 = p.scale * p.scale;
     let mut s = Scanner {
@@ -1580,7 +1559,8 @@ fn do_kernel_square(p: &mut DrizParam<'_>) -> Result<()> {
             let d = p.get_data(i, j) * scale2;
             let w = match p.weights {
                 Some(wg) => wg[(i + j * p.data_rx) as usize] * p.weight_scale / jaco,
-                None => 1.0 / jaco,
+                // `w = 1.0 / jaco`: a double quotient stored in a float
+                None => (1.0 / f64::from(jaco)) as f32,
             };
             let min_jj = (min_floats(&yout).floor() as i32).max(0);
             let max_jj = (max_floats(&yout).ceil() as i32).min(osize1 - 1);

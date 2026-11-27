@@ -140,7 +140,8 @@ const METHODS: &[&str] = &["Mean", "Median", "Sum", "Maximum", "Minimum"];
 const REJECTIONS: &[&str] =
     &["None", "Percentile", "Sigma Clipping", "MAD Clipping", "Sigma-Median", "Winsorized Sigma", "Linear Fit", "Generalized ESD"];
 const NORMS: &[&str] = &["None", "Additive", "Multiplicative", "Additive + Scaling", "Multiplicative + Scaling"];
-const WEIGHTS: &[&str] = &["None", "Star Count", "FWHM", "Noise", "Roundness", "Quality", "Stack Count"];
+// the weightings of the reference engine (`-weight=nbstars|wfwhm|noise|nbstack`)
+const WEIGHTS: &[&str] = &["None", "Star Count", "FWHM", "Noise", "Stack Count"];
 const FILTERS: &[&str] =
     &["All Images", "Selected", "Best FWHM", "Best Weighted FWHM", "Best Roundness", "Best Background", "Best Star Count", "Best Quality"];
 
@@ -407,9 +408,7 @@ impl StackingForm {
                 1 => w.push_str(" -weight=nbstars"),
                 2 => w.push_str(" -weight=wfwhm"),
                 3 => w.push_str(" -weight=noise"),
-                4 => w.push_str(" -weight=roundness"),
-                5 => w.push_str(" -weight=quality"),
-                6 => w.push_str(" -weight=nbstack"),
+                4 => w.push_str(" -weight=nbstack"),
                 _ => {}
             }
             if self.rejmaps && self.rejection != 0 {

@@ -216,6 +216,8 @@ fn exec_hunter(e: &mut Engine, p: &Value) -> Result<Outcome> {
             let mut d = Image::from_planar(w, h, 1, diff.clone())?;
             if bottom_up {
                 astrot_ops::mirror_x(&mut d);
+                d.meta.display_top_down = false;
+                d.meta.set("ROWORDER", astrot_core::CardValue::Str("BOTTOM-UP".into()), "Order of the rows in image array");
             }
             let mut path = e.resolve(&diff_out);
             if path.extension().is_none() {

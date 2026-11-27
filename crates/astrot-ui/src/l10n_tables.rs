@@ -1707,13 +1707,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Hintergrund erfolgreich extrahiert.",
     ),
     ("Background Extraction", "Estrazione Fondo", "Extracción Fondo", "Extraction du Fond", "Hintergrundextraktion"),
-    (
-        "Background extraction applied to current image",
-        "Estrazione del fondo applicata all'immagine corrente",
-        "Extracción de fondo aplicada a la imagen actual",
-        "Extraction du fond appliquée à l'image actuelle",
-        "Hintergrundextraktion auf das aktuelle Bild angewendet",
-    ),
     ("Background Level (CLI)", "Background Level (CLI)", "Background Level (CLI)", "Background Level (CLI)", "Background Level (CLI)"),
     ("Background Method:", "Metodo Sfondo:", "Método de Fondo:", "Méthode de Fond :", "Hintergrundmethode:"),
     ("Background Neutralization", "Neutralizzazione Fondo", "Neutralización Fondo", "Neutralisation du Fond", "Hintergrundneutralisierung"),
@@ -1759,13 +1752,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Grundlegende Pixelmathematik",
     ),
     (
-        "Batch background extraction: processing %1 files",
-        "Estrazione background batch: elaborazione di %1 file",
-        "Extracción de fondo por lotes: procesando %1 archivos",
-        "Extraction de fond par lot: traitement de %1 fichiers",
-        "Batch-Hintergrundextraktion: %1 Dateien werden verarbeitet",
-    ),
-    (
         "Batch converts camera RAW files to FITS format:",
         "Converte in batch i file RAW della fotocamera in formato FITS:",
         "Convierte en lote archivos RAW de cámara al formato FITS:",
@@ -1795,13 +1781,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "FITS-Header stapelweise ändern...",
     ),
     ("Batch Processing:", "Elaborazione Batch:", "Procesamiento por Lotes:", "Traitement par lot :", "Batch-Verarbeitung:"),
-    (
-        "Batch removal complete: %1 of %2 files processed",
-        "Rimozione batch completata: %1 di %2 file elaborati",
-        "Eliminación por lotes completada: %1 de %2 archivos procesados",
-        "Suppression par lot terminée : %1 sur %2 fichiers traités",
-        "Batch-Entfernung abgeschlossen: %1 von %2 Dateien verarbeitet",
-    ),
     (
         "Batch Rename FITS Files...",
         "Rinomina in blocco i file FITS...",
@@ -5284,7 +5263,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Find Stars Overlay (findstar)",
         "Find Stars Overlay (findstar)",
     ),
-    ("Finder Chart...", "Carta di puntamento...", "Carta de búsqueda...", "Carte de repérage...", "Aufsuchkarte..."),
     ("Fine Rotation:", "Rotazione Fine:", "Rotación Fina:", "Rotation Fine :", "Feinrotation:"),
     (
         "First image in sequence used as reference (or manually selected)",
@@ -13439,20 +13417,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Bienvenue sur AstroT ! Ce guide couvre toutes les fonctionnalités et tous les outils disponibles dans l'application.",
         "Willkommen bei AstroT! Diese Anleitung beschreibt alle Funktionen und Werkzeuge der Anwendung.",
     ),
-    (
-        "What's In My Image...",
-        "Cosa c'è nella mia immagine...",
-        "Qué hay en mi imagen...",
-        "Que contient mon image...",
-        "Was ist in meinem Bild...",
-    ),
-    (
-        "What's In My Sky...",
-        "Cosa c'è nel mio cielo...",
-        "Qué hay en mi cielo...",
-        "Que contient mon ciel...",
-        "Was ist an meinem Himmel...",
-    ),
     ("What's New:", "Novità:", "Novedades:", "Nouveautés :", "Was ist neu:"),
     (
         "When enabled, near-black and near-white pixels are protected from colour casts",
@@ -13648,4 +13612,4 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of translated labels (informational; asserted by a test).
 #[allow(dead_code)]
-pub(crate) const TABLE_LEN: usize = 3371;
+pub(crate) const TABLE_LEN: usize = 3365;

@@ -44,15 +44,6 @@ fn run(e: &mut Engine, line: &str) {
     e.exec_line(line).unwrap_or_else(|err| panic!("`{line}`: {err}"));
 }
 
-fn mean(v: &[f32]) -> f64 {
-    v.iter().map(|x| f64::from(*x)).sum::<f64>() / v.len().max(1) as f64
-}
-
-fn std_dev(v: &[f32]) -> f64 {
-    let m = mean(v);
-    (v.iter().map(|x| (f64::from(*x) - m).powi(2)).sum::<f64>() / v.len().max(1) as f64).sqrt()
-}
-
 fn peak(v: &[f32]) -> f32 {
     v.iter().copied().fold(f32::MIN, f32::max)
 }
@@ -99,7 +90,7 @@ fn width(v: &[f32], size: usize) -> f64 {
 
 // ------------------------------------------------------------------ deconvolution
 
-/// The seven methods of the one deconvolution tool, on the same blurred star and the same PSF
+/// The six methods of the one deconvolution tool, on the same blurred star and the same PSF
 /// the engine made: each one must make the star narrower and brighter, which is the whole point
 /// of a deconvolution, and it must leave nothing non finite behind. The star is wider than the
 /// PSF it is blurred by, so a deconvolution has a profile to recover rather than a point, and the
@@ -107,7 +98,7 @@ fn width(v: &[f32], size: usize) -> f64 {
 #[test]
 fn every_deconvolution_method_sharpens_a_blurred_star() {
     const SIZE: usize = 48;
-    let methods = ["gaussian", "tstar", "rl", "rldeconv", "sb", "wiener", "vancittert"];
+    let methods = ["gaussian", "tstar", "rl", "sb", "wiener", "vancittert"];
     for method in methods {
         let mut e = frame(SIZE, SIZE, 1, blurred_star(SIZE, 4.0, 0.8));
         // The PSF of the blur that the star carries, made by the engine itself.
@@ -165,8 +156,7 @@ fn the_wavelet_modes_keep_a_flat_field_and_the_unit_transform() {
     for line in [
         "wavelets -mode=layers -layers=2 -strength=1",
         "wavelets -mode=atrous -layers=2 -type=1",
-        "wavelets -mode=enhance -layers=2 -strength=1",
-        "wavelets -mode=decompose -layers=2",
+        "wavelets -layers=2 -w1=1.5",
     ] {
         let mut e = frame(32, 32, 1, vec![0.3; 32 * 32]);
         run(&mut e, line);
@@ -175,12 +165,11 @@ fn the_wavelet_modes_keep_a_flat_field_and_the_unit_transform() {
         let worst = p.iter().map(|v| (v - 0.3).abs()).fold(0.0_f32, f32::max);
         assert!(worst < 2e-3, "`{line}` moved a flat field by {worst}");
     }
-    // The detail layer of a flat field is nothing: the mode hands back the high pass it is asked
-    // for, which on a constant frame is zero.
-    let mut e = frame(32, 32, 1, vec![0.3; 32 * 32]);
-    run(&mut e, "wavelets -mode=detail -layer=1");
-    let worst = plane(&e, 0).iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
-    assert!(worst < 2e-3, "the detail layer of a flat field is not zero: {worst}");
+    // The gain of a layer of a flat field changes nothing; on a star it lifts the peak.
+    let data = blurred_star(64, 2.0, 0.6);
+    let mut e = frame(64, 64, 1, data.clone());
+    run(&mut e, "wavelets -layers=4 -w1=3 -w2=2");
+    assert!(peak(&plane(&e, 0)) > peak(&data), "the gains of the detail layers lift the star");
     // The unit a trous transform of a frame with detail is the frame itself.
     let data = blurred_star(32, 2.0, 0.6);
     let mut e = frame(32, 32, 1, data.clone());
@@ -188,63 +177,6 @@ fn the_wavelet_modes_keep_a_flat_field_and_the_unit_transform() {
     let p = plane(&e, 0);
     let worst = p.iter().zip(data.iter()).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
     assert!(worst < 5e-3, "a unit a trous transform changed the frame by {worst}");
-}
-
-// ------------------------------------------------------------------ background
-
-/// A frame made of a flat level and a strong linear gradient: the background extraction must take
-/// the gradient away. The constant model takes away the level only, so its spread must survive.
-#[test]
-fn the_background_methods_remove_the_gradient_they_are_asked_for() {
-    // A frame with room for the sample boxes of the grid models: a box is 25 pixels wide, so a
-    // 64 pixel frame only holds a handful of samples and the interpolation between them, not the
-    // models, is what would be measured.
-    const SIZE: usize = 256;
-    let graded: Vec<f32> = (0..SIZE * SIZE)
-        .map(|i| {
-            let (x, y) = ((i % SIZE) as f32, (i / SIZE) as f32);
-            0.2 + 0.3 * x / SIZE as f32 + 0.2 * y / SIZE as f32
-        })
-        .collect();
-    let before = std_dev(&graded);
-    for method in ["auto", "poly", "rbf", "median", "adaptive"] {
-        let mut e = frame(SIZE, SIZE, 1, graded.clone());
-        run(&mut e, &format!("background -method={method}"));
-        assert_finite(&e, method);
-        let after = std_dev(&plane(&e, 0));
-        assert!(after < before / 5.0, "`{method}` left the gradient: {before:.3} -> {after:.3}");
-    }
-    // The constant model removes one level: the mean falls to zero, the spread stays.
-    let mut e = frame(SIZE, SIZE, 1, graded.clone());
-    run(&mut e, "background -method=const");
-    let p = plane(&e, 0);
-    assert!(mean(&p).abs() < 1e-2, "the constant model left a level: {}", mean(&p));
-    assert!(std_dev(&p) > before / 2.0, "the constant model flattened a gradient it cannot model");
-}
-
-/// A flat frame has no background to take away: every model must hand it back nearly untouched,
-/// without carving the noise of the estimator into it.
-#[test]
-fn the_background_of_a_flat_frame_is_zero() {
-    // The models that anchor the result at the sky level hand the frame back where it was: there
-    // is nothing to take away from a flat field.
-    for method in ["auto", "poly", "rbf", "adaptive"] {
-        let mut e = frame(64, 64, 1, vec![0.4; 64 * 64]);
-        run(&mut e, &format!("background -method={method}"));
-        assert_finite(&e, method);
-        let p = plane(&e, 0);
-        let worst = p.iter().map(|v| (v - 0.4).abs()).fold(0.0_f32, f32::max);
-        assert!(worst < 5e-3, "`{method}` moved a flat frame by {worst}");
-    }
-    // The two black point models put the level of the sky at zero.
-    for method in ["median", "const"] {
-        let mut e = frame(64, 64, 1, vec![0.4; 64 * 64]);
-        run(&mut e, &format!("background -method={method}"));
-        assert_finite(&e, method);
-        let p = plane(&e, 0);
-        let worst = p.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
-        assert!(worst < 5e-3, "`{method}` invented a background on a flat frame: {worst}");
-    }
 }
 
 // ------------------------------------------------------------------ cosmetic

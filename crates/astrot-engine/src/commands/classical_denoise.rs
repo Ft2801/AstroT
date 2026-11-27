@@ -60,6 +60,30 @@ fn reflect(i: isize, n: usize) -> usize {
 type Tile = (usize, usize, usize, usize, Vec<f32>);
 
 pub(super) fn convolve_reflect(plane: &[f32], w: usize, h: usize, kernel: &[f32], ks: usize) -> Vec<f32> {
+    // `_convolve_image`: `np.pad(mode="reflect")` of half the kernel, the `same` convolution of
+    // the padded plane, the window of the frame
+    let pad = ks / 2;
+    let (pw, ph) = (w + 2 * pad, h + 2 * pad);
+    let mut padded = vec![0.0f32; pw * ph];
+    crate::parx::chunks_mut_enum(&mut padded[..], pw, |y, row| {
+        let sy = reflect(y as isize - pad as isize, h);
+        for (x, v) in row.iter_mut().enumerate() {
+            *v = plane[sy * w + reflect(x as isize - pad as isize, w)];
+        }
+    });
+    if let Some(conv) = astrot_ops::pocketfft::scipy_fftconvolve_same(&padded, pw, ph, kernel, ks, ks) {
+        let mut out = vec![0.0f32; w * h];
+        crate::parx::chunks_mut_enum(&mut out[..], w, |y, row| {
+            row.copy_from_slice(&conv[(y + pad) * pw + pad..(y + pad) * pw + pad + w]);
+        });
+        return out;
+    }
+    convolve_reflect_tiled(plane, w, h, kernel, ks)
+}
+
+/// The tiled double precision convolution, for the frames whose transform lengths the exact
+/// path does not cover (past 10000 samples).
+fn convolve_reflect_tiled(plane: &[f32], w: usize, h: usize, kernel: &[f32], ks: usize) -> Vec<f32> {
     let pad = ks / 2;
     let tile = 256usize.max(2 * pad);
     let size = (tile + 2 * pad).next_power_of_two().max(16);
@@ -420,6 +444,12 @@ struct DenoiseParams {
     wav_sigma: f64,
     wav_wavelet: String,
     wav_mode: String,
+    #[serde(default = "full")]
+    strength: f64,
+}
+
+fn full() -> f64 {
+    1.0
 }
 
 impl Default for DenoiseParams {
@@ -440,6 +470,7 @@ impl Default for DenoiseParams {
             wav_sigma: 0.0,
             wav_wavelet: "db2".into(),
             wav_mode: "soft".into(),
+            strength: 1.0,
         }
     }
 }
@@ -479,6 +510,7 @@ fn parse_classical_denoise(args: &[String]) -> Result<Value> {
                 other => return Err(Error::param("wmode", format!("unknown mode {other} (soft, hard)"))),
             },
             "lumonly" => p.lum_only = v == "1" || v == "true",
+            "strength" => p.strength = words::num(v, k)?,
             "weight" => p.tv_weight = words::num(v, k)?,
             "iters" => p.tv_iter = words::int(v, k)?,
             "h" => p.nlm_h = words::num(v, k)?,
@@ -547,6 +579,7 @@ fn exec_classical_denoise(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let img = e.image_mut()?;
     let (w, h) = (img.width(), img.height());
     let color = img.channels() == 3;
+    let before = (p.strength < 1.0).then(|| img.data().to_vec());
     if color && p.lum_only {
         // L* alone: the chroma stays, as the reference converts to Lab and back.
         let n = w * h;
@@ -583,6 +616,10 @@ fn exec_classical_denoise(e: &mut Engine, v: &Value) -> Result<Outcome> {
             }
         }
     }
+    if let Some(before) = &before {
+        crate::parx::each_mut(img.data_mut(), |v| *v = v.clamp(0.0, 1.0));
+        super::convo_extra::apply_strength(img, before, p.strength);
+    }
     Ok(Outcome::msg(format!("Classical denoise ({}) applied{}", p.method, if color && p.lum_only { " on L*" } else { "" })))
 }
 
@@ -590,7 +627,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "classical_denoise",
         aliases: &["tv_denoise"],
-        usage: "classical_denoise [-method=tv|nlmeans|bilateral|gaussian|median|wavelet] [-allchannels] [-weight=] [-iters=] [-h=] [-patch=] [-dist=] [-d=] [-sigmacolor=] [-sigmaspace=] [-sigma=] [-size=] [-wavelet=db1|db2|db4|db8|sym4|sym8|coif1|bior1.3] [-wmode=soft|hard]",
+        usage: "classical_denoise [-method=tv|nlmeans|bilateral|gaussian|median|wavelet] [-allchannels] [-weight=] [-iters=] [-h=] [-patch=] [-dist=] [-d=] [-sigmacolor=] [-sigmaspace=] [-sigma=] [-size=] [-wavelet=db1|db2|db4|db8|sym4|sym8|coif1|bior1.3] [-wmode=soft|hard] [-strength=1]",
         summary: "convo/deconvo: TV Chambolle, non-local means, bilateral, Gaussian, median or wavelet denoising, on L* or per channel",
         origins: &[Origin::Toolkit],
         needs_image: true,

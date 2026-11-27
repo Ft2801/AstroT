@@ -790,7 +790,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         params: &[],
     };
     vec![
-        s("mtf", &[], "mtf low mid high [channels]", "Midtones transfer function", &[Engine, Application], parse_mtf, exec_mtf),
+        s("mtf", &["levels"], "mtf low mid high [channels]", "Midtones transfer function", &[Engine, Application], parse_mtf, exec_mtf),
         s("invmtf", &[], "invmtf low mid high [channels]", "Inverse midtones transfer function", &[Engine], parse_mtf, exec_invmtf),
         s(
             "autostretch",

@@ -287,9 +287,9 @@ fn t_dyn_in(lang: Lang, text: &str) -> std::borrow::Cow<'_, str> {
         // A message that opens with a value takes a number there ("12 files") or a label of the
         // tables (a tool name: "Rotate & Crop Tool Applied to x.fit"), not any words.
         if tpl.pieces[0].is_empty()
-            && !values.first().is_some_and(|v| {
-                v.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | ',')) || !std::ptr::eq(tr(lang, v), *v)
-            })
+            && !values
+                .first()
+                .is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | ',')) || !std::ptr::eq(tr(lang, v), *v))
         {
             continue;
         }

@@ -792,8 +792,9 @@ pub fn sb_deconvolve_plane(
     let mut dy = Img::new(3, 3, 1);
     dy.set(1, 1, 0, -1.0);
     dy.set(1, 2, 0, 1.0);
-    let dx_otf = psf2otf(&dx, width, height).data;
-    let dy_otf = psf2otf(&dy, width, height).data;
+    let wide = |v: Vec<crate::fftwf::C32>| -> Vec<Complex> { v.iter().map(|c| Complex::new(f64::from(c.re), f64::from(c.im))).collect() };
+    let dx_otf = wide(psf2otf(&dx, width, height).data);
+    let dy_otf = wide(psf2otf(&dy, width, height).data);
     let kf: Vec<Complex> = transfer.iter().zip(&observed).map(|(k, f)| k.conj() * *f).collect();
     let ksq: Vec<f64> = crate::parx::map_collect(&transfer[..], |k| k.norm_sq());
     let dxdysq: Vec<f64> = dx_otf.iter().zip(&dy_otf).map(|(a, b)| a.norm_sq() + b.norm_sq()).collect();

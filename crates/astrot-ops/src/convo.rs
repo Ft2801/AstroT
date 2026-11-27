@@ -258,11 +258,14 @@ pub fn larson_sekanina_plane(
     }
 }
 
-/// The same three operations on a whole image, channel by channel.
+/// The elliptical kernel as an image, its rows bottom up like those of a kernel file.
 pub fn psf_kernel_image(radius: f64, kurtosis: f64, aspect: f64, rotation_deg: f64) -> Result<Image> {
     let (psf, size) = elliptical_gaussian_psf(radius, kurtosis, aspect, rotation_deg);
     let mut img = Image::new(size, size, 1)?;
-    img.data_mut().copy_from_slice(&psf);
+    // The kernel is computed top down; a kernel file is read bottom up.
+    for (dst, src) in img.data_mut().chunks_mut(size).zip(psf.chunks(size).rev()) {
+        dst.copy_from_slice(src);
+    }
     Ok(img)
 }
 

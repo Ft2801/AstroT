@@ -159,7 +159,7 @@ fn parse_extended_args(cmd: &str, args: &[String], allowed: &[&str], need_seq: b
                 _ => return Err(Error::param(cmd, format!("Unknown normalization {x}"))),
             },
             ("-weight", Some(x)) => match x.as_str() {
-                "noise" | "nbstars" | "wfwhm" | "roundness" | "quality" | "nbstack" => v["weight"] = json!(x),
+                "noise" | "nbstars" | "wfwhm" | "nbstack" => v["weight"] = json!(x),
                 _ => return Err(Error::param(cmd, format!("Unknown weighting {x}"))),
             },
             ("-siglo", Some(x)) => v["siglo"] = json!(words::num(&x, "siglo")?),
@@ -1408,6 +1408,11 @@ mod tests {
     /// exclusion, with a few isolated hot pixels that widen the dynamic range so no blob
     /// star trips the saturation check (a > dynrange) like a real noisy frame.
     fn write_blob_frames(dir: &std::path::Path, prefix: &str, amps: &[f64]) {
+        write_blob_frames_shifted(dir, prefix, amps, 0.0);
+    }
+
+    /// The blob frames, frame `f` moved by `f * step` pixels along x.
+    fn write_blob_frames_shifted(dir: &std::path::Path, prefix: &str, amps: &[f64], step: f64) {
         let (w, h) = (64usize, 64usize);
         let blobs = [
             (8.0f64, 8.0f64),
@@ -1430,7 +1435,7 @@ mod tests {
                 for x in 0..w {
                     let mut v = 0.02f64;
                     for (bx, by) in blobs {
-                        let d2 = (x as f64 - bx).powi(2) + (y as f64 - by).powi(2);
+                        let d2 = (x as f64 - bx - f as f64 * step).powi(2) + (y as f64 - by).powi(2);
                         v += amp * (-d2 / (2.0 * sigma * sigma)).exp();
                     }
                     if x % 37 == 0 && y % 29 == 0 {
@@ -1462,7 +1467,8 @@ mod tests {
     #[test]
     fn stackextended_runs_feather_and_upscale_through_the_verified_engine() {
         let dir = scratch("stackextended");
-        write_blob_frames(&dir, "light_", &[0.9, 0.9, 0.9]);
+        // the frames move: identities only would be no registration, and the upscale ignored
+        write_blob_frames_shifted(&dir, "light_", &[0.9, 0.9, 0.9], 1.0);
         let mut e = engine_in(&dir);
         e.exec_line("convert light_").expect("the conversion runs");
         // Shift-only registration keeps the native stacker happy (it refuses full homographies).

@@ -83,6 +83,29 @@ impl Default for RegParam {
     }
 }
 
+/// `guess_transform_from_H`: the `transformation_type` of a homography (null -2, identity -1,
+/// shift 0, similarity 1, affine 2, homography 3).
+pub fn guess_transform_from_h(h: &[f64; 9]) -> i32 {
+    let eps = f64::EPSILON;
+    let s = h[0] + h[1] + h[2] + h[3] + h[4] + h[5] + h[6] + h[7] + h[8];
+    if s.abs() < eps {
+        return -2;
+    }
+    if h[6].abs() > eps || h[7].abs() > eps {
+        return 3;
+    }
+    if (h[0] - 1.0).abs() < eps && (h[4] - 1.0).abs() < eps && h[3].abs() < eps && h[1].abs() < eps {
+        if h[2].abs() > eps || h[5].abs() > eps {
+            return 0;
+        }
+        return -1;
+    }
+    if (h[3] - h[0] + h[1] + h[4]).abs() < eps {
+        return 1;
+    }
+    2
+}
+
 impl RegParam {
     /// the engine `translation_from_H`: `(h02, h12)`.
     pub fn translation(&self) -> (f64, f64) {

@@ -502,24 +502,7 @@ enum Framing {
 
 /// `transformation_type` values (the engine order: identity -1, shift 0 ... homography 3).
 pub(crate) fn guess_transform_from_h(h: &[f64; 9]) -> i32 {
-    let eps = f64::EPSILON;
-    let s = h[0] + h[1] + h[2] + h[3] + h[4] + h[5] + h[6] + h[7] + h[8];
-    if s.abs() < eps {
-        return -2;
-    }
-    if h[6].abs() > eps || h[7].abs() > eps {
-        return 3;
-    }
-    if (h[0] - 1.0).abs() < eps && (h[4] - 1.0).abs() < eps && h[3].abs() < eps && h[1].abs() < eps {
-        if h[2].abs() > eps || h[5].abs() > eps {
-            return 0;
-        }
-        return -1;
-    }
-    if (h[3] - h[0] + h[1] + h[4]).abs() < eps {
-        return 1;
-    }
-    2
+    astrot_seq::seqfile::guess_transform_from_h(h)
 }
 
 /// `cv::determinant` of a 3x3 matrix.
@@ -734,6 +717,159 @@ fn compute_framing(
 }
 
 /// `compute_Hmax`: the in-place warp of one frame for `-framing=max`, its residual shift and
+
+/// `map_image_coordinates_h` (cdrizzlemap.c:306-363): the pixel map of a frame, through its
+/// distortion first when it has one (the S2D-undistorted grid, then `H`).
+fn drizzle_pixmap(w: usize, h: usize, hh: &[f64; 9], dw: usize, dh: usize, scale: f32, fr_disto: Option<&DistoData>) -> astrot_ops::drizzle::ImgMap {
+    match fr_disto {
+        Some(d) if d.dtype != DistoType::None => {
+            let (mut xm, mut ym): (Vec<f32>, Vec<f32>);
+            let mut d2 = d.clone();
+            if !(d.dtype == DistoType::MapS2D && d.xmap.is_some()) {
+                d2.dtype = DistoType::S2D;
+                init_disto_map(w, h, &mut d2);
+            }
+            let dm = if d.dtype == DistoType::MapS2D && d.xmap.is_some() { d } else { &d2 };
+            xm = dm.xmap.clone().unwrap_or_else(|| crate::parx::collect_range(w * h, |p| (p % w) as f32));
+            ym = dm.ymap.clone().unwrap_or_else(|| crate::parx::collect_range(w * h, |p| (p / w) as f32));
+            let hp = astrot_register::global::prepare_h(hh, f64::from(scale), h, dh);
+            let harr: [f32; 9] = [
+                hp[0] as f32,
+                hp[1] as f32,
+                hp[2] as f32,
+                hp[3] as f32,
+                hp[4] as f32,
+                hp[5] as f32,
+                hp[6] as f32,
+                hp[7] as f32,
+                hp[8] as f32,
+            ];
+            let mut idx = 0usize;
+            crate::parx::simd(|| {
+                for _y in 0..h {
+                    for _x in 0..w {
+                        let (x0, y0) = (xm[idx], ym[idx]);
+                        let z = (1.0 / f64::from(x0 * harr[6] + y0 * harr[7] + harr[8])) as f32;
+                        xm[idx] = (x0 * harr[0] + y0 * harr[1] + harr[2]) * z;
+                        ym[idx] = (x0 * harr[3] + y0 * harr[4] + harr[5]) * z;
+                        idx += 1;
+                    }
+                }
+            });
+            astrot_ops::drizzle::ImgMap { rx: w as i32, ry: h as i32, xmap: xm, ymap: ym }
+        }
+        _ => map_image_coordinates_h(w as i32, h as i32, hh, dw as i32, dh as i32, f64::from(scale)),
+    }
+}
+
+/// `compute_max_drizzle_weights` (applyreg.c:896-1097): a frame of ones (the whole reference
+/// with patches at the corners and the centre when there is distortion, else a tile of
+/// `extent` pixels) drizzled through the identity, with the flat as a tiny weight map; the
+/// largest hit count of each output channel. The weights saved per frame are divided by it.
+fn compute_max_drizzle_weights(
+    params: &DrizzleAlgParams,
+    cfa: Option<&CfaPattern>,
+    flat: Option<(&[f32], usize, usize)>,
+    disto: Option<&DistoData>,
+    ref_size: (usize, usize),
+    messages: &mut Vec<String>,
+) -> Result<[f32; 3]> {
+    let cfadim = cfa.map_or(0, |c| c.dim);
+    let patch_size_in = 20usize.max(cfadim) * 2;
+    let extent = if params.scale >= 1.0 { patch_size_in } else { (patch_size_in as f32 / params.scale) as usize };
+    let with_disto = disto.is_some_and(|d| d.dtype != DistoType::None);
+    let (src_rx, src_ry) = if with_disto { ref_size } else { (extent, extent) };
+    let mut buffer = vec![0.0f32; src_rx * src_ry];
+    if with_disto {
+        for y in 0..extent.min(src_ry) {
+            for x in 0..extent.min(src_rx) {
+                buffer[y * src_rx + x] = 1.0;
+                buffer[y * src_rx + (src_rx - extent + x)] = 1.0;
+                buffer[(src_ry - extent + y) * src_rx + x] = 1.0;
+                buffer[(src_ry - extent + y) * src_rx + (src_rx - extent + x)] = 1.0;
+            }
+        }
+        let (cx, cy) = (src_rx as i64 / 2 - extent as i64, src_ry as i64 / 2 - extent as i64);
+        for y in 0..2 * extent as i64 {
+            let yy = cy + y;
+            if yy < 0 || yy >= src_ry as i64 {
+                continue;
+            }
+            for x in 0..2 * extent as i64 {
+                let xx = cx + x;
+                if xx < 0 || xx >= src_rx as i64 {
+                    continue;
+                }
+                buffer[yy as usize * src_rx + xx as usize] = 1.0;
+            }
+        }
+    } else {
+        buffer.iter_mut().for_each(|v| *v = 1.0);
+    }
+    // `(int)(src_rx * driz->scale)`
+    let dst_rx = (src_rx as f32 * params.scale) as usize;
+    let dst_ry = (src_ry as f32 * params.scale) as usize;
+    let pixmap = drizzle_pixmap(src_rx, src_ry, &EYE, dst_rx, dst_ry, params.scale, if with_disto { disto } else { None });
+    // the flat: the whole frame with distortion, else a tiny flat of its maxima
+    let mut tiny: Option<Vec<f32>> = None;
+    let weights: Option<&[f32]> = match flat {
+        Some((f, _, _)) if with_disto => Some(f),
+        Some((f, fw, fh)) => {
+            let mut buf = vec![0.0f32; src_rx * src_ry];
+            match cfa {
+                None => {
+                    let m = f.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    if !(m > 1e-3) {
+                        messages.push("Drizzle: Statistics for drizzle flat on layer 0 is invalid.".into());
+                        return Err(Error::param("seqapplyreg", "Could not init drizzle"));
+                    }
+                    buf.iter_mut().for_each(|v| *v = m);
+                }
+                Some(c) => {
+                    // statistics(-(c + 1)): the maximum of each CFA channel of the flat
+                    let mut max = [f32::NEG_INFINITY; 3];
+                    for y in 0..fh {
+                        for x in 0..fw {
+                            let ch = astrot_ops::drizzle::fc(y as i32, x as i32, c) as usize;
+                            max[ch] = max[ch].max(f[y * fw + x]);
+                        }
+                    }
+                    for (k, m) in max.iter().enumerate() {
+                        if !(*m > 1e-3) {
+                            messages.push(format!("Drizzle: Statistics for drizzle flat on layer {} is invalid.", k as i64 - 1));
+                            return Err(Error::param("seqapplyreg", "Could not init drizzle"));
+                        }
+                    }
+                    // flatbuf[i * src_rx + j] = max[FC_array(j, i)]
+                    for i in 0..extent {
+                        for j in 0..extent {
+                            buf[i * src_rx + j] = max[astrot_ops::drizzle::fc(j as i32, i as i32, c) as usize];
+                        }
+                    }
+                }
+            }
+            tiny = Some(buf);
+            tiny.as_deref()
+        }
+        None => None,
+    };
+    let res = drizzle_frame(&buffer, src_rx as i32, src_ry as i32, weights, &pixmap, params, dst_rx as i32, dst_ry as i32, cfa)
+        .map_err(|err| Error::param("seqapplyreg", format!("Could not init drizzle: {err}")))?;
+    let _ = &tiny;
+    let n = res.rx as usize * res.ry as usize;
+    let mut max = [1.0f32; 3];
+    for c in 0..res.channels {
+        let m = res.counts[c * n..(c + 1) * n].iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        if m <= 1e-3 {
+            messages.push(format!("Max drizzle weight for layer {c} is invalid."));
+            return Err(Error::param("seqapplyreg", "Could not init drizzle"));
+        }
+        messages.push(format!("Max drizzle weight for layer {c}: {:.6}", m));
+        max[c] = m;
+    }
+    Ok(max)
+}
+
 /// its own output size.
 fn compute_hmax(himg: &[f64; 9], href: &[f64; 9], rx: usize, ry: usize, scale: f64) -> ([f64; 9], [f64; 9], usize, usize) {
     let (mut xmin, mut xmax, mut ymin, mut ymax) = (f64::MAX, -f64::MAX, f64::MAX, -f64::MAX);
@@ -757,13 +893,25 @@ fn compute_hmax(himg: &[f64; 9], href: &[f64; 9], rx: usize, ry: usize, scale: f
 }
 
 pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
+    seqapplyreg_on(e, v, None, false)
+}
+
+/// `seqapplyreg` on the sequence of the words, or on `held` when the caller already has it in
+/// memory (the drizzle stage of `register`, which keeps its registration data unrounded).
+/// With `global`, the output stage of a single-pass `register` (global.c): the reference of
+/// the output sequence and of the input one is then the best frame (`sequence_find_refimage`
+/// on the new registration data), not the frame the outputs are aligned on.
+pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, global: bool) -> Result<Outcome> {
     let params: ApplyRegParams = de(v)?;
     let words = params.args();
     let Some(first) = words.first() else {
         return Err(Error::param("seqapplyreg", "a sequence name is required"));
     };
     let t_start = std::time::Instant::now();
-    let mut seq = load_sequence(e, first)?;
+    let mut seq = match held {
+        Some(s) => s,
+        None => load_sequence(e, first)?,
+    };
     astrot_core::live::progress("Registration: Applying existing data", 0.0);
     let p = WordsParams { words };
     let drizzle_sel = parse_drizzle_options(&p.words)?;
@@ -1071,15 +1219,13 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
         if let Some(path) = seq.image_path(reference) {
             let meta = astrot_io::load(&path)?;
             if meta.channels() == 1 {
-                if let Some(pat) = meta.meta.bayer_pattern() {
-                    match astrot_demosaic::cfarray3(pat) {
-                        Some(cf) => {
+                if meta.meta.bayer_pattern().is_some() {
+                    // get_compiled_pattern: the pattern of the header adjusted to the row order
+                    // (a bottom-up frame swaps the rows) and to the Bayer offsets
+                    match super::cfa::validated_bayer(&meta) {
+                        Some(b) => {
                             let mut pattern = [0u8; 36];
-                            for (r, row) in cf.iter().enumerate() {
-                                for (c, v) in row.iter().enumerate() {
-                                    pattern[r * 2 + c] = *v as u8;
-                                }
-                            }
+                            pattern[..4].copy_from_slice(&b.compiled());
                             driz_cfa = Some(CfaPattern { pattern, dim: 2 });
                         }
                         None => return fail(messages, "Cannot use drizzle on non-bayer sensors, aborting."),
@@ -1217,6 +1363,22 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
             }
         }
     }
+    // initialize_drizzle_params: the largest weight of each channel, unless the weights are
+    // saved in 32 bits (`drizz_weight_match_bitpix` and a float or 16-bit-forced sequence)
+    let match_bitpix = super::settings::pref_bool(e, "drizz_weight_match_bitpix");
+    let force16_pref = e.save_format == astrot_core::SampleFormat::U16;
+    let mut max_weight = [1.0f32; 3];
+    if let Some(sel) = &drizzle_sel {
+        if !(match_bitpix && !force16_pref) {
+            let rdisto: Option<&DistoData> = disto_setup.as_ref().and_then(|ds| match (&ds.map, &ds.per_frame) {
+                (Some(m), _) => Some(m),
+                (None, Some(pf)) => pf.get(reference).and_then(|x| x.as_ref()),
+                _ => None,
+            });
+            let flat = driz_flat.as_deref().map(|f| (f, seq.rx, seq.ry));
+            max_weight = compute_max_drizzle_weights(&sel.params, driz_cfa.as_ref(), flat, rdisto, (seq.rx, seq.ry), &mut messages)?;
+        }
+    }
     // could not init the map as apply_reg_prepare_hook does (drizzle uses the per-frame maps)
     let disto_setup = disto_setup.map(|mut ds| {
         if ds.map.is_some() && drizzle_sel.is_none() {
@@ -1318,45 +1480,7 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
             // apply_reg_image_hook, drizzle path: per-frame dobox instead of warpPerspective.
             // map_image_coordinates_h of cdrizzlemap.c:324-346: with distortion the source grid
             // is the S2D-undistorted one first, then H is applied on top of it.
-            let pixmap = match fr_disto {
-                Some(d) if d.dtype != DistoType::None => {
-                    let (mut xm, mut ym): (Vec<f32>, Vec<f32>);
-                    let mut d2 = d.clone();
-                    if !(d.dtype == DistoType::MapS2D && d.xmap.is_some()) {
-                        d2.dtype = DistoType::S2D;
-                        init_disto_map(w, h, &mut d2);
-                    }
-                    let dm = if d.dtype == DistoType::MapS2D && d.xmap.is_some() { d } else { &d2 };
-                    xm = dm.xmap.clone().unwrap_or_else(|| crate::parx::collect_range(w * h, |p| (p % w) as f32));
-                    ym = dm.ymap.clone().unwrap_or_else(|| crate::parx::collect_range(w * h, |p| (p / w) as f32));
-                    let hp = astrot_register::global::prepare_h(&hh, f64::from(scale), h, dh);
-                    let harr: [f32; 9] = [
-                        hp[0] as f32,
-                        hp[1] as f32,
-                        hp[2] as f32,
-                        hp[3] as f32,
-                        hp[4] as f32,
-                        hp[5] as f32,
-                        hp[6] as f32,
-                        hp[7] as f32,
-                        hp[8] as f32,
-                    ];
-                    let mut idx = 0usize;
-                    crate::parx::simd(|| {
-                        for _y in 0..h {
-                            for _x in 0..w {
-                                let (x0, y0) = (xm[idx], ym[idx]);
-                                let z = 1.0 / (x0 * harr[6] + y0 * harr[7] + harr[8]);
-                                xm[idx] = (x0 * harr[0] + y0 * harr[1] + harr[2]) * z;
-                                ym[idx] = (x0 * harr[3] + y0 * harr[4] + harr[5]) * z;
-                                idx += 1;
-                            }
-                        }
-                    });
-                    astrot_ops::drizzle::ImgMap { rx: w as i32, ry: h as i32, xmap: xm, ymap: ym }
-                }
-                _ => map_image_coordinates_h(w as i32, h as i32, &hh, dw as i32, dh as i32, f64::from(scale)),
-            };
+            let pixmap = drizzle_pixmap(w, h, &hh, dw, dh, scale, fr_disto);
             let res = drizzle_frame(
                 &frm.planes[0],
                 w as i32,
@@ -1382,8 +1506,20 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
             }
             // Save the drizzle weights in the drizztmp folder (float32).
             let wname = super::seqproc::prefixed_name(seq, &prefix, seq.imgparam[i].filenum, ".fit");
-            let wimg = Image::from_planar(ow, oh, res.channels, res.counts.clone())?;
-            astrot_fits::write_image(e.cwd.join("drizztmp").join(&wname), &wimg, astrot_core::SampleFormat::F32)
+            // applyreg.c:617-633: renormed to [0, 1] by the largest weight and saved in 8 bits,
+            // unless the weights match the bit depth of the sequence
+            let mut counts = res.counts.clone();
+            let byte_seq = seq.bitpix == 8;
+            if !match_bitpix {
+                let np = ow * oh;
+                for c in 0..res.channels {
+                    let factor = 1.0f32 / max_weight[c];
+                    counts[c * np..(c + 1) * np].iter_mut().for_each(|v| *v *= factor);
+                }
+            }
+            let wformat = if !match_bitpix || byte_seq { astrot_core::SampleFormat::U8 } else { astrot_core::SampleFormat::F32 };
+            let wimg = Image::from_planar(ow, oh, res.channels, counts)?;
+            astrot_fits::write_image(e.cwd.join("drizztmp").join(&wname), &wimg, wformat)
                 .map_err(|err| Error::param("seqapplyreg", format!("Error saving the drizzle weights for image {}: {err}", i + 1)))?;
             (img, ow, oh)
         } else {
@@ -1533,17 +1669,22 @@ pub(crate) fn exec_seqapplyreg(e: &mut Engine, v: &Value) -> Result<Outcome> {
     rseq.nb_layers = if drizzle_sel.is_some() && driz_cfa.is_some() { 3 } else { seq.nb_layers };
     rseq.is_drizzle = drizzle_sel.is_some();
     rseq.selnum = new_total as i32;
-    let mut rregs: Vec<Option<Vec<RegParam>>> = vec![None; seq.nb_layers.max(1) as usize];
-    rregs[layer] = Some(out_reg);
+    // a Bayer drizzle writes RGB frames: their registration data go to the green layer
+    let mut rregs: Vec<Option<Vec<RegParam>>> = vec![None; rseq.nb_layers.max(1) as usize];
+    let out_layer = if drizzle_sel.is_some() && driz_cfa.is_some() { 1 } else { layer };
+    rregs[out_layer] = Some(out_reg);
     rseq.regparam = rregs;
     let first = (rseq.imgparam[0].rx, rseq.imgparam[0].ry);
     rseq.is_variable = rseq.imgparam.iter().any(|q| (q.rx, q.ry) != first);
     rseq.reference_image = -1;
-    rseq.reference_image = if new_ref_index >= 0 { new_ref_index } else { rseq.find_refimage() as i32 };
+    rseq.reference_image = if new_ref_index >= 0 && !global { new_ref_index } else { rseq.find_refimage() as i32 };
     let _ = std::fs::remove_file(e.cwd.join(format!("{rname}.seq")));
     rseq.write()?;
 
     // register_thread_func
+    if global {
+        seq.reference_image = -1;
+    }
     if seq.reference_image == -1 {
         seq.reference_image = seq.find_refimage() as i32;
     }

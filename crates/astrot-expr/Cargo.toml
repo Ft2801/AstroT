@@ -33,6 +33,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+astrot-cv.workspace = true
 astrot-par.workspace = true
 
 [lints]

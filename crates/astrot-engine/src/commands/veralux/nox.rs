@@ -195,40 +195,6 @@ fn resize_cubic_f64(src: &[f64], sw: usize, sh: usize, dw: usize, dh: usize) -> 
     out
 }
 
-/// `cv::resize(src, dsize, INTER_LINEAR)` of a `CV_32F` plane as the IPP path of OpenCV 4.11 does it:
-/// the source position is computed in double, its fraction rounded to f32, then each pass (rows,
-/// then columns) is `fma(t, b - a, a)`, the samples outside the plane taking the edge sample.
-fn resize_linear(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<f32> {
-    let tab = |ssz: usize, dsz: usize| -> Vec<(usize, usize, f32)> {
-        let scale = ssz as f64 / dsz as f64;
-        (0..dsz)
-            .map(|d| {
-                let x = (d as f64 + 0.5) * scale - 0.5;
-                let i = x.floor();
-                let t = (x - i) as f32;
-                let i = i as i64;
-                let last = ssz as i64 - 1;
-                (i.clamp(0, last) as usize, (i + 1).clamp(0, last) as usize, t)
-            })
-            .collect()
-    };
-    let (xt, yt) = (tab(sw, dw), tab(sh, dh));
-    let rows: Vec<Vec<f32>> = (0..sh)
-        .map(|y| {
-            let s = &src[y * sw..(y + 1) * sw];
-            xt.iter().map(|&(x0, x1, t)| t.mul_add(s[x1] - s[x0], s[x0])).collect()
-        })
-        .collect();
-    let mut out = vec![0f32; dw * dh];
-    for (dy, &(y0, y1, t)) in yt.iter().enumerate() {
-        let (r0, r1) = (&rows[y0], &rows[y1]);
-        for x in 0..dw {
-            out[dy * dw + x] = t.mul_add(r1[x] - r0[x], r0[x]);
-        }
-    }
-    out
-}
-
 /// `cv::copyMakeBorder(src, p, p, q, q, BORDER_REPLICATE)`.
 fn replicate<T: Copy>(v: &[T], w: usize, h: usize, py: usize, px: usize) -> Vec<T> {
     let (nw, nh) = (w + 2 * px, h + 2 * py);
@@ -268,7 +234,7 @@ fn pyramid_variance(img: &[f32], w: usize, h: usize, grid_w: usize, grid_h: usiz
         let wts = sigmoid_weights(&small, side, side, 3, 9.0, &[m * 1.4826], 1e-9);
         let mut er = vec![0f32; wts.len()];
         astrot_cv::morph::morph_32f(&wts, &mut er, side, side, 1, k, 1, true);
-        resize_linear(&er, side, side, wp, hp)
+        astrot_cv::fops::resize_linear_ipp(&er, side, side, wp, hp)
     };
     let m1 = macro_layer(128, 1.0, 5);
     let m2 = macro_layer(64, 0.70, 7);

@@ -39,5 +39,6 @@
 // The serial engines run through the widest instruction set of the processor.
 use astrot_par as parx;
 pub mod expr_ops;
+pub mod frame_ops;
 pub mod libm64;
 pub mod tinyexpr;

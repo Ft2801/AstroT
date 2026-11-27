@@ -38,6 +38,7 @@ use serde_json::{Value, json};
 pub(crate) const TOP_DOWN_VIEW: &[&str] = &[
     "banding_reduction",
     "classical_denoise",
+    "convo",
     "derotate",
     "focal_plane",
     "freqsep",
@@ -45,7 +46,10 @@ pub(crate) const TOP_DOWN_VIEW: &[&str] = &[
     "larsen",
     "linear_defect",
     "planetproj",
+    "psf_viewer",
+    "signature_insert",
     "spot_heal",
+    "star_spikes",
     "tilt_analysis",
     "whitebalance",
 ];

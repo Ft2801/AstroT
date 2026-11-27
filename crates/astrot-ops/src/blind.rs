@@ -33,7 +33,9 @@
 
 use astrot_core::{Error, Result};
 
+use crate::deconvolution::{cdiv_real, cmul, conj};
 use crate::fft::{self, Complex};
+use crate::fftwf::{AlignedBuf, C32, Dir, Planning};
 
 /// The side of the kernel a blind estimation starts from, the `-ks=` option of `makepsf`
 /// (`args->ks`, 15 by default).
@@ -91,19 +93,21 @@ impl Img {
         });
     }
 
-    /// `img_t::max`.
+    /// `img_t::max`: the fold of `a > b ? a : b` from zero, so a plane of negative samples
+    /// has the maximum zero.
     pub fn max(&self) -> f32 {
-        self.data.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+        self.data.iter().fold(0.0f32, |a, &b| if a > b { a } else { b })
     }
 
-    /// `img_t::min`.
+    /// `img_t::min`: the fold of `a < b ? a : b` from zero, so a plane of positive samples has
+    /// the minimum zero.
     pub fn min(&self) -> f32 {
-        self.data.iter().copied().fold(f32::INFINITY, f32::min)
+        self.data.iter().fold(0.0f32, |a, &b| if a < b { a } else { b })
     }
 
-    /// `img_t::sum`.
+    /// `img_t::sum`: `std::accumulate` from zero, in the order of the samples.
     pub fn sum(&self) -> f32 {
-        self.data.iter().copied().sum()
+        self.data.iter().fold(0.0f32, |a, &b| a + b)
     }
 
     /// `img_t::padcirc`: the kernel is written into the plane as if its centre sat on the
@@ -164,59 +168,58 @@ impl Img {
     }
 }
 
-/// A complex plane, the `img_t<std::complex<T>>` of the reference.
+/// A complex plane, the `img_t<std::complex<float>>` of the reference.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CImg {
     pub width: usize,
     pub height: usize,
     pub depth: usize,
-    pub data: Vec<Complex>,
+    pub data: Vec<C32>,
 }
 
 impl CImg {
     /// A complex plane of the given size, zero everywhere.
     pub fn new(width: usize, height: usize, depth: usize) -> Self {
-        Self { width, height, depth, data: vec![Complex::default(); width * height * depth] }
+        Self { width, height, depth, data: vec![C32::default(); width * height * depth] }
     }
 }
 
-/// The forward transform of one channel plane, with no scaling: the `fft::c2c` of the
-/// reference, which is what `fft::r2c` also walks once the real plane has been made complex.
+/// `std::norm` of a `std::complex<float>` as the reference compiles it: `re re + im im`.
+#[inline]
+fn norm(c: C32) -> f32 {
+    c.re * c.re + c.im * c.im
+}
+
+/// `std::max(T(0), x)`: `0 < x ? x : 0`.
+#[inline]
+fn max0(x: f32) -> f32 {
+    if 0.0 < x { x } else { 0.0 }
+}
+
+/// `fft::c2c` of a complex plane: the unscaled forward transform, planned with `FFTW_ESTIMATE`
+/// (`make_plan` of the reference, one plan per size).
+fn c2c(mut buf: AlignedBuf, w: usize, h: usize, d: usize) -> AlignedBuf {
+    crate::fftwf::many_2d(&mut buf, h, w, d, Dir::Forward, Planning::Estimate);
+    buf
+}
+
+/// The forward transform of a real plane, with no scaling: `fft::r2c`, the plane made complex
+/// and handed to `fft::c2c`.
 fn forward(img: &Img) -> CImg {
-    let mut out = CImg::new(img.width, img.height, img.depth);
-    let n = img.width * img.height;
-    for l in 0..img.depth {
-        let mut plane: Vec<Complex> = crate::parx::collect_range(n, |i| Complex::new(f64::from(img.data[i * img.depth + l]), 0.0));
-        fft::fft2(&mut plane, img.width, img.height);
-        for (i, v) in plane.into_iter().enumerate() {
-            out.data[i * img.depth + l] = v;
-        }
-    }
-    out
+    let mut buf = AlignedBuf::zeroed(img.data.len());
+    crate::parx::each_mut_zip(&mut buf[..], &img.data[..], |c, &v| *c = C32::new(v, 0.0));
+    let buf = c2c(buf, img.width, img.height, img.depth);
+    CImg { width: img.width, height: img.height, depth: img.depth, data: buf.to_vec() }
 }
 
-/// The inverse transform of one channel plane of a complex image, divided by its number of
-/// samples: the `ifft::c2c` of the reference.
-fn backward(freq: &CImg) -> CImg {
-    let mut out = freq.clone();
-    let n = freq.width * freq.height;
-    for l in 0..freq.depth {
-        let mut plane: Vec<Complex> = crate::parx::collect_range(n, |i| freq.data[i * freq.depth + l]);
-        fft::ifft2(&mut plane, freq.width, freq.height);
-        for (i, v) in plane.into_iter().enumerate() {
-            out.data[i * freq.depth + l] = v;
-        }
-    }
-    out
-}
-
-/// The real part of the inverse transform: the `ifft::c2r` of the reference.
+/// `ifft::c2r`: the backward transform (estimated), every sample divided by `w h` afterwards,
+/// the real part kept.
 fn backward_real(freq: &CImg) -> Img {
-    let done = backward(freq);
-    let mut out = Img::new(done.width, done.height, done.depth);
-    crate::parx::each_mut_zip(&mut (out.data)[..], &(done.data)[..], |dst, src| {
-        *dst = src.re as f32;
-    });
+    let mut buf = AlignedBuf::from_slice(&freq.data);
+    crate::fftwf::many_2d(&mut buf, freq.height, freq.width, freq.depth, Dir::Backward, Planning::Estimate);
+    let norm = (freq.width * freq.height) as i32 as f32;
+    let mut out = Img::new(freq.width, freq.height, freq.depth);
+    crate::parx::each_mut_zip(&mut out.data[..], &buf[..], |dst, src| *dst = cdiv_real(*src, norm).re);
     out
 }
 
@@ -300,16 +303,26 @@ fn center_kernel(kernel: &mut Img) {
     if sum == 0.0 {
         return;
     }
-    let mut dx = 0.0f64;
-    let mut dy = 0.0f64;
-    for y in 0..kernel.height {
-        for x in 0..kernel.width {
-            dx += f64::from(kernel.at(x, y, 0)) * x as f64;
-            dy += f64::from(kernel.at(x, y, 0)) * y as f64;
+    // every thread sums its static share of the rows, the shares added together after
+    let threads = std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(1).saturating_sub(1).max(1);
+    let (rows, t) = (kernel.height, threads);
+    let (q, r) = (rows / t, rows % t);
+    let (mut dx, mut dy) = (0.0f32, 0.0f32);
+    for i in 0..t {
+        let start = i * q + i.min(r);
+        let end = start + q + usize::from(i < r);
+        let (mut ldx, mut ldy) = (0.0f32, 0.0f32);
+        for y in start..end {
+            for x in 0..kernel.width {
+                ldx += kernel.at(x, y, 0) * x as f32;
+                ldy += kernel.at(x, y, 0) * y as f32;
+            }
         }
+        dx += ldx;
+        dy += ldy;
     }
-    let shift_x = (dx / f64::from(sum)).round() as i64;
-    let shift_y = (dy / f64::from(sum)).round() as i64;
+    let shift_x = (dx / sum).round() as i64;
+    let shift_y = (dy / sum).round() as i64;
     let copy = kernel.clone();
     let (cx, cy) = (kernel.width as i64 / 2, kernel.height as i64 / 2);
     for y in 0..kernel.height as i64 {
@@ -637,61 +650,81 @@ pub struct BlindReport {
 /// Fourier domain, `beta` growing until the split becomes the prior again.
 struct L0ImagePredictor {
     fourier_v: CImg,
-    dtd: Img,
+    dtd: Vec<f32>,
     width: usize,
     height: usize,
+}
+
+/// The transfers of the two forward differences and `|F(dx)|^2 + |F(dy)|^2`.
+fn dtd(width: usize, height: usize) -> Vec<f32> {
+    let mut dx = Img::new(3, 3, 1);
+    dx.set(1, 1, 0, -1.0);
+    dx.set(2, 1, 0, 1.0);
+    let mut dy = Img::new(3, 3, 1);
+    dy.set(1, 1, 0, -1.0);
+    dy.set(1, 2, 0, 1.0);
+    let dx_otf = psf2otf(&dx, width, height);
+    let dy_otf = psf2otf(&dy, width, height);
+    crate::parx::collect_range(width * height, |i| norm(dx_otf.data[i]) + norm(dy_otf.data[i]))
 }
 
 impl L0ImagePredictor {
     /// Precomputes the transform of the blurry image and `|F(dx)|^2 + |F(dy)|^2`.
     fn new(v: &Img) -> Self {
         let fourier_v = forward(v);
-        let mut dx = Img::new(3, 3, 1);
-        dx.set(1, 1, 0, -1.0);
-        dx.set(2, 1, 0, 1.0);
-        let mut dy = Img::new(3, 3, 1);
-        dy.set(1, 1, 0, -1.0);
-        dy.set(1, 2, 0, 1.0);
-        let dx_otf = psf2otf(&dx, v.width, v.height);
-        let dy_otf = psf2otf(&dy, v.width, v.height);
-        let mut dtd = Img::new(v.width, v.height, 1);
-        for i in 0..dtd.data.len() {
-            dtd.data[i] = (dx_otf.data[i].norm_sq() + dy_otf.data[i].norm_sq()) as f32;
-        }
-        Self { fourier_v, dtd, width: v.width, height: v.height }
+        Self { fourier_v, dtd: dtd(v.width, v.height), width: v.width, height: v.height }
     }
 
     /// One solve of the sharp image for a fixed kernel.
     fn solve(&self, u: &mut Img, kernel: &Img, lambda: f32, beta_init: f32, beta_rate: f32, beta_max: f32) {
         let k_otf = psf2otf(kernel, self.width, self.height);
-        let mut ktf = CImg::new(self.width, self.height, 1);
-        let mut ktk = Img::new(self.width, self.height, 1);
-        for i in 0..ktf.data.len() {
-            ktf.data[i] = k_otf.data[i].conj() * self.fourier_v.data[i];
-            ktk.data[i] = k_otf.data[i].norm_sq() as f32;
-        }
+        let ktf: Vec<C32> = crate::parx::collect_range(k_otf.data.len(), |i| cmul(conj(k_otf.data[i]), self.fourier_v.data[i]));
+        let ktk: Vec<f32> = crate::parx::map_collect(&k_otf.data[..], |&c| norm(c));
         let mut beta = beta_init;
         while beta < beta_max {
             let (mut gx, mut gy) = circular_gradients(u);
-            for i in 0..gx.data.len() {
-                let n = gx.data[i] * gx.data[i] + gy.data[i] * gy.data[i];
-                if n < lambda / beta {
-                    gx.data[i] = 0.0;
-                    gy.data[i] = 0.0;
+            // `pow(g, 2)` with a constant exponent: the compiler makes it a product
+            let threshold = lambda / beta;
+            crate::parx::each_mut_enum2(&mut gx.data[..], &mut gy.data[..], |_, a, b| {
+                let n = *a * *a + *b * *b;
+                if n < threshold {
+                    *a = 0.0;
+                    *b = 0.0;
                 }
-            }
+            });
             let divergence = circular_divergence(&gx, &gy);
             let adjoint = forward(&divergence);
             let mut solved = CImg::new(self.width, self.height, 1);
-            for i in 0..solved.data.len() {
-                let numerator = ktf.data[i] - adjoint.data[i] * f64::from(beta);
-                let denominator = f64::from(ktk.data[i]) + f64::from(beta) * f64::from(self.dtd.data[i]);
-                solved.data[i] = numerator * (1.0 / denominator);
-            }
+            crate::parx::each_mut_enum(&mut solved.data[..], |i, s| {
+                let a = adjoint.data[i];
+                let num = C32::new(ktf[i].re - beta * a.re, ktf[i].im - beta * a.im);
+                let denom = ktk[i] + beta * self.dtd[i];
+                *s = cdiv_real(num, denom);
+            });
             *u = backward_real(&solved);
             beta *= beta_rate;
         }
     }
+}
+
+/// The kernel cropped from the middle of the shifted inverse transform.
+fn crop_otf(k: &mut Img, solved: &CImg) {
+    let otf = shift(&backward_real(solved));
+    let left = otf.width / 2 - k.width / 2;
+    let top = otf.height / 2 - k.height / 2;
+    for y in 0..k.height {
+        for x in 0..k.width {
+            k.set(x, y, 0, otf.at(left + x, top + y, 0));
+        }
+    }
+}
+
+fn gradients(u: &Img) -> (Img, Img) {
+    let mut gx = Img::new(u.width, u.height, 1);
+    let mut gy = Img::new(u.width, u.height, 1);
+    gx.gradientx(u);
+    gy.gradienty(u);
+    (gx, gy)
 }
 
 /// Algorithm 3 (`FourierKernelEstimator`): the kernel that best explains the ratio of the
@@ -704,48 +737,29 @@ struct FourierKernelEstimator {
 
 impl FourierKernelEstimator {
     fn new(v: &Img, kernel_size: usize) -> Self {
-        let mut gx = Img::new(v.width, v.height, 1);
-        let mut gy = Img::new(v.width, v.height, 1);
-        gx.gradientx(v);
-        gy.gradienty(v);
+        let (gx, gy) = gradients(v);
         Self { kernel_size, fourier_gvx: forward(&gx), fourier_gvy: forward(&gy) }
     }
 
     fn solve(&self, k: &mut Img, u: &Img, opts: &BlindL0Options) {
         k.resize(self.kernel_size, self.kernel_size, 1);
-        let mut gux = Img::new(u.width, u.height, 1);
-        let mut guy = Img::new(u.width, u.height, 1);
-        gux.gradientx(u);
-        guy.gradienty(u);
-        let fourier_gux = forward(&gux);
-        let fourier_guy = forward(&guy);
+        let (gux, guy) = gradients(u);
+        let fx = forward(&gux);
+        let fy = forward(&guy);
         let mut solved = CImg::new(u.width, u.height, 1);
-        for i in 0..solved.data.len() {
-            let numerator = fourier_gux.data[i].conj() * self.fourier_gvx.data[i] + fourier_guy.data[i].conj() * self.fourier_gvy.data[i];
-            let denominator = fourier_gux.data[i].norm_sq() + fourier_guy.data[i].norm_sq() + f64::from(opts.gamma);
-            solved.data[i] = numerator * (1.0 / denominator);
-        }
-        let otf = shift(&backward_real(&solved));
-        let left = otf.width / 2 - k.width / 2;
-        let top = otf.height / 2 - k.height / 2;
-        for y in 0..k.height {
-            for x in 0..k.width {
-                k.set(x, y, 0, otf.at(left + x, top + y, 0));
-            }
-        }
-        self.finish(k, opts);
-    }
-
-    /// The tail both kernel estimators share: positivity, the threshold, the components, the
-    /// centring and the normalisation.
-    fn finish(&self, k: &mut Img, opts: &BlindL0Options) {
-        crate::parx::each_mut(&mut (k.data)[..], |v| {
-            *v = v.max(0.0);
+        crate::parx::each_mut_enum(&mut solved.data[..], |i, s| {
+            let a = cmul(conj(fx.data[i]), self.fourier_gvx.data[i]);
+            let b = cmul(conj(fy.data[i]), self.fourier_gvy.data[i]);
+            let num = C32::new(a.re + b.re, a.im + b.im);
+            let denom = norm(fx.data[i]) + norm(fy.data[i]) + opts.gamma;
+            *s = cdiv_real(num, denom);
         });
+        crop_otf(k, &solved);
+        crate::parx::each_mut(&mut k.data[..], |v| *v = max0(*v));
         if opts.kernel_threshold_max > 0.0 {
-            let threshold = k.max() * opts.kernel_threshold_max;
-            crate::parx::each_mut(&mut (k.data)[..], |v| {
-                if *v < threshold {
+            let th = k.max() * opts.kernel_threshold_max;
+            crate::parx::each_mut(&mut k.data[..], |v| {
+                if *v < th {
                     *v = 0.0;
                 }
             });
@@ -756,37 +770,26 @@ impl FourierKernelEstimator {
         center_kernel(k);
         let sum = k.sum();
         if sum > 0.0 {
-            crate::parx::each_mut(&mut (k.data)[..], |v| {
-                *v /= sum;
-            });
+            crate::parx::each_mut(&mut k.data[..], |v| *v /= sum);
         }
     }
 }
 
 /// Algorithm 3 with the l1 proximal step (`IterativeFourierKernelEstimator`), the one the
-/// default `better_kernel` selects.
+/// default `better_kernel` selects; `use_filters` is always false, so the transform of `u`
+/// alone is solved against the one of `v`.
 struct IterativeFourierKernelEstimator {
     kernel_size: usize,
-    dtd: Img,
+    dtd: Vec<f32>,
     fourier_v: CImg,
 }
 
 impl IterativeFourierKernelEstimator {
     fn new(v: &Img, kernel_size: usize) -> Self {
-        let mut dx = Img::new(3, 3, 1);
-        dx.set(1, 1, 0, -1.0);
-        dx.set(2, 1, 0, 1.0);
-        let mut dy = Img::new(3, 3, 1);
-        dy.set(1, 1, 0, -1.0);
-        dy.set(1, 2, 0, 1.0);
-        let dx_otf = psf2otf(&dx, v.width, v.height);
-        let dy_otf = psf2otf(&dy, v.width, v.height);
-        let mut dtd = Img::new(v.width, v.height, 1);
-        for i in 0..dtd.data.len() {
-            dtd.data[i] = (dx_otf.data[i].norm_sq() + dy_otf.data[i].norm_sq()) as f32;
-        }
-        // The gradients of `v` are not read by `solve`, which uses the transform of `u` alone (see
-        // the note there), so the estimator keeps only what it reads.
+        let dtd = dtd(v.width, v.height);
+        // the constructor also transforms the gradients of `v` (unused): the same plans
+        let (gx, gy) = gradients(v);
+        let _ = (forward(&gx), forward(&gy));
         Self { kernel_size, dtd, fourier_v: forward(v) }
     }
 
@@ -794,43 +797,30 @@ impl IterativeFourierKernelEstimator {
         if k.width != self.kernel_size || k.height != self.kernel_size {
             k.resize(self.kernel_size, self.kernel_size, 1);
         }
-        k.set_value(1.0 / (opts.kernel_size * opts.kernel_size) as f32);
-        let mut gux = Img::new(u.width, u.height, 1);
-        let mut guy = Img::new(u.width, u.height, 1);
-        gux.gradientx(u);
-        guy.gradienty(u);
-        let fourier_u = forward(u);
-        // The reference builds the transforms of the gradients of `u` too, but with
-        // `use_filters` always false (`estimate_kernel.cpp`) it then solves with the transform
-        // of `u` alone; they are kept here so the two branches stay visible.
-        let _fourier_gux = forward(&gux);
-        let _fourier_guy = forward(&guy);
-        let mut gamma = 1.0f64;
+        k.set_value((1.0f64 / (opts.kernel_size * opts.kernel_size) as f64) as f32);
+        let (gux, guy) = gradients(u);
+        let fu = forward(u);
+        let _ = (forward(&gux), forward(&guy));
+        let mut gamma = 1.0f32;
         while gamma < 1e3 {
             let k_otf = psf2otf(k, u.width, u.height);
             let mut solved = CImg::new(u.width, u.height, 1);
-            for i in 0..solved.data.len() {
-                let numerator = fourier_u.data[i].conj() * self.fourier_v.data[i] + k_otf.data[i] * gamma;
-                let denominator = fourier_u.data[i].norm_sq() + gamma + f64::from(self.dtd.data[i]) * f64::from(opts.gamma);
-                solved.data[i] = numerator * (1.0 / denominator);
-            }
-            let otf = shift(&backward_real(&solved));
-            let left = otf.width / 2 - k.width / 2;
-            let top = otf.height / 2 - k.height / 2;
-            for y in 0..k.height {
-                for x in 0..k.width {
-                    k.set(x, y, 0, otf.at(left + x, top + y, 0));
-                }
-            }
-            crate::parx::each_mut(&mut (k.data)[..], |v| {
-                *v = (v.max(0.0) - (opts.k_l1 / gamma as f32)).max(0.0);
+            crate::parx::each_mut_enum(&mut solved.data[..], |i, s| {
+                let a = cmul(conj(fu.data[i]), self.fourier_v.data[i]);
+                let kk = k_otf.data[i];
+                let num = C32::new(a.re + gamma * kk.re, a.im + gamma * kk.im);
+                let denum = norm(fu.data[i]) + gamma + self.dtd[i] * opts.gamma;
+                *s = cdiv_real(num, denum);
             });
+            crop_otf(k, &solved);
+            let l1 = opts.k_l1 / gamma;
+            crate::parx::each_mut(&mut k.data[..], |v| *v = max0(*v - l1));
             gamma *= 2.0;
         }
         if opts.kernel_threshold_max > 0.0 {
-            let threshold = k.max() * opts.kernel_threshold_max;
-            crate::parx::each_mut(&mut (k.data)[..], |v| {
-                if *v < threshold {
+            let th = k.max() * opts.kernel_threshold_max;
+            crate::parx::each_mut(&mut k.data[..], |v| {
+                if *v < th {
                     *v = 0.0;
                 }
             });
@@ -840,63 +830,20 @@ impl IterativeFourierKernelEstimator {
         }
         center_kernel(k);
         let sum = k.sum();
-        if sum > 1e-6 {
-            crate::parx::each_mut(&mut (k.data)[..], |v| {
-                *v /= sum;
-            });
+        if f64::from(sum) > 1e-6 {
+            crate::parx::each_mut(&mut k.data[..], |v| *v /= sum);
         } else {
-            // The reference resets a kernel that lost every sample to a delta in its centre.
+            // a kernel that lost every sample becomes a delta in its centre
             k.set_value(0.0);
             k.set(k.width / 2, k.height / 2, 0, 1.0);
         }
     }
 }
 
-/// `edgetaper` of `edgetaper.hpp`: the borders are blended with the image convolved with the
-/// kernel, the window being a Tukey one as wide as the kernel.
+/// `edgetaper(out, in, kernel)` with its default single iteration, on a one channel plane.
 pub(crate) fn edgetaper(input: &Img, kernel: &Img) -> Img {
-    let (w, h) = (input.width, input.height);
-    let mut weights = vec![0.0f32; w * h];
-    crate::parx::chunks_mut_enum(&mut (weights)[..], w, |y, row_out| {
-        if y >= h {
-            return;
-        }
-        for x in 0..w {
-            let wy = if y < kernel.height {
-                (std::f64::consts::PI * y as f64 / (kernel.height as f64 * 2.0 - 1.0)).sin().powi(2) as f32
-            } else if y > h - kernel.height {
-                (std::f64::consts::PI * (h as f64 - 1.0 - y as f64) / (kernel.height as f64 * 2.0 - 1.0)).sin().powi(2) as f32
-            } else {
-                1.0
-            };
-            let wx = if x < kernel.width {
-                (std::f64::consts::PI * x as f64 / (kernel.width as f64 * 2.0 - 1.0)).sin().powi(2) as f32
-            } else if x > w - kernel.width {
-                (std::f64::consts::PI * (w as f64 - 1.0 - x as f64) / (kernel.width as f64 * 2.0 - 1.0)).sin().powi(2) as f32
-            } else {
-                1.0
-            };
-            row_out[x] = wx * wy;
-        }
-    });
-    let kernel_ft = psf2otf(kernel, w, h);
     let mut out = input.clone();
-    let fourier_out = forward(&out);
-    let mut product = CImg::new(w, h, 1);
-    for i in 0..product.data.len() {
-        product.data[i] = fourier_out.data[i] * kernel_ft.data[i];
-    }
-    let blurred = backward_real(&product);
-    crate::parx::simd(|| {
-        for y in 0..h {
-            for x in 0..w {
-                let weight = weights[y * w + x];
-                for l in 0..out.depth {
-                    out.set(x, y, l, weight * out.at(x, y, l) + (1.0 - weight) * blurred.at(x, y, l));
-                }
-            }
-        }
-    });
+    crate::deconvolution::edgetaper(&mut out.data, input.width, input.height, &kernel.data, kernel.width, 1);
     out
 }
 
@@ -958,7 +905,7 @@ fn preprocess_image(input: &Img, kernel_size: usize) -> Result<(Img, Vec<String>
     v = cropped;
     if std::env::var_os("NOEDGETAPER").is_none() {
         let mut k = Img::new(kernel_size, kernel_size, 1);
-        k.set_value(1.0 / (kernel_size * kernel_size) as f32);
+        k.set_value((1.0f64 / (kernel_size * kernel_size) as f64) as f32);
         v = edgetaper(&v, &k);
     }
     Ok((v, messages))
@@ -970,7 +917,7 @@ fn l0_kernel_estimation(v: &Img, initial_u: &Img, opts: &mut BlindL0Options, mes
     let predictor = L0ImagePredictor::new(v);
     let mut u = initial_u.clone();
     // The reference makes sure lambda is not below its floor before the first solve.
-    opts.lambda = opts.lambda.max(opts.lambda_min);
+    opts.lambda = if opts.lambda < opts.lambda_min { opts.lambda_min } else { opts.lambda };
     let mut k = Img::new(opts.kernel_size, opts.kernel_size, 1);
     {
         let estimator = if opts.better_kernel { None } else { Some(FourierKernelEstimator::new(v, opts.kernel_size)) };
@@ -993,7 +940,8 @@ fn l0_kernel_estimation(v: &Img, initial_u: &Img, opts: &mut BlindL0Options, mes
             Some(estimator) => estimator.solve(&mut k, &u, opts),
             None => FourierKernelEstimator::new(v, opts.kernel_size).solve(&mut k, &u, opts),
         }
-        opts.lambda = (opts.lambda * opts.lambda_ratio).max(opts.lambda_min);
+        let next = opts.lambda * opts.lambda_ratio;
+        opts.lambda = if next < opts.lambda_min { opts.lambda_min } else { next };
     }
     (k, u)
 }
@@ -1062,12 +1010,10 @@ pub fn estimate_kernel_l0(
     if opts.kernel_size > width.min(height) {
         return Err(Error::param("blind_psf", "the kernel is larger than the image"));
     }
-    let mut interleaved = Img::new(width, height, channels);
-    for (i, plane) in planes.chunks_exact(width * height).enumerate() {
-        for (j, &v) in plane.iter().enumerate() {
-            interleaved.data[j * channels + i] = v;
-        }
-    }
+    // `img_t<float> v(rx, ry, nchans, fdata)`: the planes of the frame handed over as they are,
+    // although `img_t` reads its channels interleaved (so a colour frame is mixed as the
+    // reference mixes it)
+    let interleaved = Img { width, height, depth: channels, data: planes.to_vec() };
     let (prepared, mut messages) = preprocess_image(&interleaved, opts.kernel_size)?;
     if prepared.max() == 0.0 {
         let mut report = BlindReport { kernel_size: opts.kernel_size, messages };
@@ -1246,10 +1192,11 @@ mod tests {
     }
 
     #[test]
-    fn a_flat_frame_is_reported_and_not_estimated() {
+    fn a_black_frame_is_reported_and_not_estimated() {
+        // `img_t::min` and `max` fold from zero: only a black frame has a zero maximum
         let w = 32;
         let h = 32;
-        let planes = vec![0.25f32; w * h];
+        let planes = vec![0.0f32; w * h];
         let (kernel, report) = estimate_kernel_l0(&planes, w, h, 1, &BlindL0Options::default()).unwrap();
         assert_eq!(kernel.len(), 15 * 15);
         assert!(kernel.iter().all(|&v| v == 0.0));

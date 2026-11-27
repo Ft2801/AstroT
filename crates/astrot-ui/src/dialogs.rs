@@ -220,12 +220,9 @@ pub fn tool_title(command: &str) -> String {
         "pm" => "Pixel Math (Pro)",
         "catalog_search" => "Catalogue Search",
         "catalog_query" => "Online Catalogue Query",
-        "whats_in_my_image" => "What's In My Image",
         "supernova_scan" => "Supernova Hunter",
-        "whats_in_my_sky" => "What's In My Sky",
         "healpix" => "Sky Map Projection",
         "pcc_distribution" => "PCC Distribution",
-        "finder_chart" => "Finder Chart",
         "plot" => "Intensity Plot",
         // RegistrationDialog.cpp: DialogBase(this, "Registration (Star Alignment)").
         "register" => "Registration (Star Alignment)",
@@ -452,7 +449,9 @@ fn format_tick(v: f64) -> String {
 pub(crate) fn completion_notice(command: &str, data: Option<&Value>) -> Option<(String, String)> {
     let num = |v: &Value, i: usize| v.get(i).and_then(Value::as_f64).unwrap_or(0.0);
     match command {
-        "platesolve" => Some((crate::l10n::t("Success").to_string(), crate::l10n::t("Plate solving successful.\nSolution applied.").to_string())),
+        "platesolve" => {
+            Some((crate::l10n::t("Success").to_string(), crate::l10n::t("Plate solving successful.\nSolution applied.").to_string()))
+        }
         "pcc" => {
             let d = data?;
             let (k, bg, off) = (d.get("k")?, d.get("background")?, d.get("offset")?);
@@ -480,12 +479,13 @@ pub(crate) fn completion_notice(command: &str, data: Option<&Value>) -> Option<(
             let (r, b) = if g != 0.0 { (num(k, 0) / g, num(k, 2) / g) } else { (num(k, 0), num(k, 2)) };
             let sigma = |key: &str| d.get(key).and_then(|f| f.get("sigma")).and_then(Value::as_f64).unwrap_or(0.0);
             let rms = (sigma("rg") + sigma("bg")) / 2.0;
-            let text = crate::l10n::t("Calibration applied using %1 stars.\nModel: %2\nR scale @ x=1: %3\nB scale @ x=1: %4\nRMS residual: %5")
-                .replace("%5", &format!("{rms:.4}"))
-                .replace("%4", &format!("{b:.4}"))
-                .replace("%3", &format!("{r:.4}"))
-                .replace("%2", "affine")
-                .replace("%1", &stars.to_string());
+            let text =
+                crate::l10n::t("Calibration applied using %1 stars.\nModel: %2\nR scale @ x=1: %3\nB scale @ x=1: %4\nRMS residual: %5")
+                    .replace("%5", &format!("{rms:.4}"))
+                    .replace("%4", &format!("{b:.4}"))
+                    .replace("%3", &format!("{r:.4}"))
+                    .replace("%2", "affine")
+                    .replace("%1", &stars.to_string());
             Some((crate::l10n::t("SPCC Complete").to_string(), text))
         }
         _ => None,
@@ -1103,10 +1103,17 @@ impl AstroTApp {
             None
         };
         // `updateScaleFromMetadata`: FOCALLEN, XPIXSZ and the pointing of the header.
-        let hints = (command == "platesolve").then(|| {
+        let hints = matches!(command.as_str(), "platesolve" | "focal_plane" | "tilt_analysis").then(|| {
             let meta = target.and_then(|d| self.session.doc(d)).map(|d| &d.image.meta);
             let get = |k: &str| meta.and_then(|m| m.get_f64(k));
-            crate::tstar_dialogs::SolveHints { focal_mm: get("FOCALLEN"), pixel_um: get("XPIXSZ"), ra: get("RA"), dec: get("DEC") }
+            let aperture_mm = get("APTDIA").filter(|v| *v > 0.0).or_else(|| Some(get("FOCALLEN")? / get("FOCRATIO").filter(|v| *v > 0.0)?));
+            crate::tstar_dialogs::SolveHints {
+                focal_mm: get("FOCALLEN"),
+                pixel_um: get("XPIXSZ"),
+                aperture_mm,
+                ra: get("RA"),
+                dec: get("DEC"),
+            }
         });
         // The names resolved since the last frame (`SimbadSearcher::objectFound`).
         let (done, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.lookups).into_iter().partition(|(w, _)| *w == id);
@@ -1280,8 +1287,33 @@ impl AstroTApp {
             nb_action = form.action.filter(|a| a.starts_with("nb_"));
             match form.action {
                 // `DistortionGridDialog._open_unwarp` and its Close
+                Some(a @ ("aavso_add" | "aavso_delete" | "aavso_clear" | "aavso_export")) => {
+                    self.aavso_action(ui, id, target, a, &mut form);
+                    changed = true;
+                }
+                Some("region_forget") => {
+                    if let Some(name) = form.arg.clone() {
+                        self.pending.push(Pending::ExecLine(format!("magnitude_measure \"-forget={name}\"")));
+                    }
+                }
+                Some("psf_save") => {
+                    let v = |k: &str| form.values.get(k).cloned().unwrap_or(Value::Null);
+                    let out = v("out").as_str().unwrap_or("").to_string();
+                    let detection = if v("auto").as_bool().unwrap_or(true) {
+                        format!("-auto=on -stars={}", v("stars").as_f64().unwrap_or(1000.0))
+                    } else {
+                        format!("-thresh={}", v("thresh").as_f64().unwrap_or(15.0))
+                    };
+                    self.pending.push(Pending::ExecLine(format!("psf_viewer {detection} \"-out={out}\"")));
+                }
                 Some("distortion_unwarp") => self.pending.push(Pending::OpenTool("unwarp".into())),
                 Some("distortion_close") => self.pending.push(Pending::CloseWindow(id)),
+                Some("deconv_psf_save") => {
+                    let title = target.and_then(|t| self.session.doc(t)).map(|d| d.title.clone()).unwrap_or_default();
+                    let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    let name = if stem.is_empty() { "psf.fit".to_string() } else { format!("{stem}_psf.fit") };
+                    self.pending.push(Pending::ExecLine(format!("makepsf save \"{name}\"")));
+                }
                 Some("deconv_psf_stars") => self.pending.push(Pending::ExecLine("makepsf stars".into())),
                 Some("deconv_psf_clear") => self.pending.push(Pending::ExecLine("makepsf clear".into())),
                 Some("deconv_mf_run") => {
@@ -2073,13 +2105,35 @@ impl AstroTApp {
         if let Some(tex) = self.textures.get(&id) {
             let [iw, ih] = tex.image_size;
             if iw > 0 && ih > 0 && src_w > 0.0 && src_h > 0.0 {
-                // The zoom counts screen pixels per image pixel; the fit is the start.
-                let fit = (rect.width() / src_w).min(rect.height() / src_h);
+                // The zoom counts screen pixels per image pixel; the fit is the start. The canvases
+                // of TStar fit, step and bound the zoom each their own way.
+                let style = CanvasStyle::of(command, src_w.max(src_h));
+                let fit = ((rect.width() - 2.0 * style.margin) / src_w).min((rect.height() - 2.0 * style.margin) / src_h) * style.fit_scale;
+                let fit = match style.fit_bounds {
+                    Some((lo, hi)) => fit.clamp(lo, hi),
+                    None => fit,
+                };
                 let (mut zoom, mut pan) = (fit, Vec2::ZERO);
                 if zoomable {
                     let (zk, pk) = (egui::Id::unique(("tstar.view.zoom", id)), egui::Id::unique(("tstar.view.pan", id)));
                     zoom = ui.data(|d| d.get_temp::<f32>(zk)).unwrap_or(fit);
+                    if let Some((lo, hi)) = style.zoom_bounds
+                        && ui.data(|d| d.get_temp::<f32>(zk)).is_some()
+                    {
+                        zoom = zoom.clamp(lo, hi);
+                    }
                     pan = ui.data(|d| d.get_temp::<Vec2>(pk)).unwrap_or_default();
+                    // a zoom the buttons changed is about the centre of the canvas: the pan follows
+                    let last: Option<f32> = ui.data(|d| d.get_temp(egui::Id::unique(("tstar.view.zoom_now", id))));
+                    if let Some(last) = last
+                        && style.at_cursor
+                        && last > 0.0
+                        && (zoom - last).abs() > f32::EPSILON * zoom
+                        && ui.data(|d| d.get_temp::<f32>(zk)).is_some()
+                    {
+                        pan *= zoom / last;
+                        ui.data_mut(|d| d.insert_temp(pk, pan));
+                    }
                     let resp = ui.interact(rect, egui::Id::unique(("tstar.view.drag", id)), egui::Sense::drag());
                     let plain_wheel = ui.data(|d| d.get_temp::<bool>(egui::Id::unique(("tstar.view.plain_wheel", id)))).unwrap_or(false);
                     // `eventFilter`: Ctrl + wheel zooms by 1.15, from 0.10 to 10.
@@ -2099,7 +2153,20 @@ impl AstroTApp {
                                 .sum()
                         });
                         if wheel != 0.0 {
-                            zoom = (zoom * if wheel > 0.0 { 1.15 } else { 1.0 / 1.15 }).clamp(0.10, 10.0);
+                            let old = zoom;
+                            zoom *= if wheel > 0.0 { style.wheel } else { 1.0 / style.wheel };
+                            if let Some((lo, hi)) = style.zoom_bounds {
+                                zoom = zoom.clamp(lo, hi);
+                            }
+                            // `zoomToPoint` / AnchorUnderMouse: the pixel under the cursor stays there
+                            if style.at_cursor
+                                && let Some(at) = resp.hover_pos()
+                            {
+                                let centre = rect.center() + pan;
+                                let moved = at + (centre - at) * (zoom / old);
+                                pan = moved - rect.center();
+                                ui.data_mut(|d| d.insert_temp(pk, pan));
+                            }
                             ui.data_mut(|d| d.insert_temp(zk, zoom));
                         }
                     }
@@ -2170,6 +2237,19 @@ impl AstroTApp {
                 "palette_thumbs" => self.palette_thumbs(ui, id, command, values),
                 "aberration_panels" => self.aberration_panels(ui, id, target),
                 "distortion_view" => self.distortion_view(ui, *rect, id, target, values),
+                "optics_report" => self.optics_report(ui, *rect, id, target),
+                "optics_map" => self.optics_map(ui, *rect, id, target),
+                "region_canvas" => {
+                    let key = if command == "snr_tool" { "roi" } else { "region" };
+                    self.region_canvas(ui, *rect, id, target, values, [key, "bg"]);
+                }
+                "dither_report" => self.dither_report(ui, *rect, id),
+                "dither_plots" => self.dither_plots(ui, *rect, id),
+                "snr_report" => self.snr_report(ui, *rect, id, target),
+                "magnitude_report" => self.magnitude_report(ui, *rect, id, target),
+                "psf_histogram" => self.psf_histogram(ui, *rect, id, target),
+                "psf_star" => self.psf_star(ui, *rect, id, target),
+                "psf_table" => self.psf_table(ui, *rect, id, target),
                 "blink_canvas" => self.blink_canvas(ui, *rect, id, values),
                 "luminance_mask" => {
                     let gamma = values.get("mask_gamma").and_then(Value::as_f64).unwrap_or(5.0) as f32;
@@ -2934,15 +3014,163 @@ impl AstroTApp {
     /// least 10 px, clamped inside the image, auto-stretched and fitted in their 140 px panels.
     /// The outcome of `command` on the document `doc`, computed once per revision of the image
     /// and per `line` on a worker thread; `None` while it runs.
-    fn analysis(&mut self, ui: &egui::Ui, id: u64, doc: u64, line: String) -> Option<Result<Value, String>> {
-        let revision = self.session.doc(doc)?.revision;
-        let key = format!("{line}:doc={doc}:rev={revision}");
+    /// The AAVSO batch of the Magnitude Tool: rows of the last measurement, deletion, export.
+    fn aavso_action(&mut self, ui: &egui::Ui, id: u64, target: Option<u64>, action: &str, form: &mut crate::tstar_dialogs::Form) {
+        let text = |form: &crate::tstar_dialogs::Form, k: &str| form.values.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
+        let mut rows: Vec<Value> = form.values.get("av_rows").and_then(Value::as_array).cloned().unwrap_or_default();
+        let report = |msg: String, ok: bool| (if ok { LogLevel::Info } else { LogLevel::Warning }, msg);
+        let (level, msg) = match action {
+            "aavso_add" => {
+                let last = ui
+                    .data(|d| d.get_temp::<String>(crate::regioncanvas::line_id(id)))
+                    .zip(target)
+                    .and_then(|(line, doc)| self.analysis(ui, id, doc, line))
+                    .and_then(Result::ok)
+                    .map(|d| d["object"]["aavso"].clone())
+                    .filter(|v| !v.is_null());
+                match last {
+                    None => report("AAVSO: measure a region first.".into(), false),
+                    Some(last) if !last["ra"].as_f64().is_some_and(f64::is_finite) => {
+                        report("AAVSO: no target coordinates (need a WCS). Plate-solve the image first.".into(), false)
+                    }
+                    Some(last) => {
+                        let num = |s: String| s.parse::<f64>().ok();
+                        let jd = num(text(form, "av_jd")).or(last["jd"].as_f64());
+                        let star = text(form, "av_starid");
+                        let kname = Some(text(form, "av_kname")).filter(|s| !s.is_empty()).or(last["check"]["name"].as_str().map(str::to_string));
+                        let kmag = num(text(form, "av_kmag")).or(last["check"]["vmag"].as_f64());
+                        let amass = num(text(form, "av_airmass")).or(last["amass"].as_f64());
+                        let filt = Some(text(form, "av_filter")).filter(|s| !s.is_empty());
+                        if star.is_empty() {
+                            report("AAVSO: give the STARID of the target.".into(), false)
+                        } else if let Some(jd) = jd {
+                            match astrot_engine::aavso_rows(&last, &star, filt.as_deref(), kname.as_deref().unwrap_or("na"), kmag, amass, jd) {
+                                Ok(new) => {
+                                    let n = new.len();
+                                    rows.extend(new.into_iter().map(|r| serde_json::to_value(r).unwrap_or(Value::Null)));
+                                    // the fields show what the rows carry
+                                    for (k, v) in [("av_kname", kname.unwrap_or_default()), ("av_jd", format!("{jd:.5}"))] {
+                                        form.set(k, json!(v));
+                                    }
+                                    if let Some(m) = kmag {
+                                        form.set("av_kmag", json!(format!("{m:.3}")));
+                                    }
+                                    report(format!("Added {n} row(s) for {star}. Batch now has {} row(s).", rows.len()), true)
+                                }
+                                Err(e) => report(format!("AAVSO: {e}"), false),
+                            }
+                        } else {
+                            report("AAVSO: no DATE-OBS in the header: give the Julian Date of mid-exposure.".into(), false)
+                        }
+                    }
+                }
+            }
+            "aavso_delete" => {
+                let sel: Vec<bool> = form.values.get("av_sel").and_then(Value::as_array).map(|a| a.iter().map(|v| v.as_bool().unwrap_or(false)).collect()).unwrap_or_default();
+                let mut k = 0;
+                rows.retain(|_| {
+                    k += 1;
+                    !sel.get(k - 1).copied().unwrap_or(false)
+                });
+                form.set("av_sel", json!([]));
+                (LogLevel::Info, format!("Batch now has {} row(s).", rows.len()))
+            }
+            "aavso_clear" => {
+                rows.clear();
+                (LogLevel::Info, "Batch cleared.".to_string())
+            }
+            _ => {
+                let parsed: Vec<astrot_engine::AavsoRow> = rows.iter().filter_map(|r| serde_json::from_value(r.clone()).ok()).collect();
+                let mut names: Vec<&str> = parsed.iter().map(|r| r.name.as_str()).collect();
+                names.sort_unstable();
+                names.dedup();
+                // the observer code of the last export when the field is empty
+                let remembered = self.session.engine.prefs.get("aavso.observer_code").cloned().unwrap_or_default();
+                let code = Some(text(form, "av_obscode")).filter(|s| !s.is_empty()).unwrap_or(remembered).to_uppercase();
+                let default_out = format!("{}_aavso.txt", names.first().copied().unwrap_or("target").replace(' ', "_"));
+                let typed = Some(text(form, "av_out")).filter(|s| !s.is_empty());
+                // QFileDialog.getSaveFileName("Save AAVSO File", "Text files (*.txt *.dat *.csv)") in the
+                // application; the File field for the headless host and the tests
+                let out = if self.native_dialogs && typed.is_none() && !parsed.is_empty() && names.len() == 1 && !code.is_empty() {
+                    let picked = rfd::FileDialog::new()
+                        .set_title(crate::l10n::t("Save AAVSO File"))
+                        .set_file_name(&default_out)
+                        .add_filter(crate::l10n::t("Text files"), &["txt", "dat", "csv"])
+                        .save_file();
+                    match picked {
+                        Some(p) => p.to_string_lossy().into_owned(),
+                        None => {
+                            form.set("av_rows", Value::Array(rows));
+                            return;
+                        }
+                    }
+                } else {
+                    typed.unwrap_or(default_out)
+                };
+                if parsed.is_empty() {
+                    report("Batch is empty.".into(), false)
+                } else if names.len() > 1 {
+                    report(format!("This batch mixes STARIDs: {}. AAVSO Extended files are per-target. Export one target at a time (delete the others first).", names.join(", ")), false)
+                } else if code.is_empty() {
+                    report("AAVSO: give the observer code.".into(), false)
+                } else {
+                    match astrot_engine::aavso_extended(&parsed, &code) {
+                        Ok(body) => {
+                            self.session.engine.prefs.insert("aavso.observer_code".into(), code.clone());
+                            self.session.engine.save_preferences();
+                            form.set("av_obscode", json!(code));
+                            let path = self.session.engine.resolve(&out);
+                            // open(path, "w"): text mode, CRLF line ends on Windows
+                            let body = if cfg!(windows) { body.replace('\n', "\r\n") } else { body };
+                            match std::fs::write(&path, body) {
+                                Ok(()) => {
+                                    let text = crate::l10n::t("Wrote %1 row(s) \u{2192}\n%2\n\nOpen the AAVSO WebObs upload page now?")
+                                        .replace("%1", &parsed.len().to_string())
+                                        .replace("%2", &path.display().to_string());
+                                    self.message_box = Some(crate::msgbox::MessageBox {
+                                        title: crate::l10n::t("Export AAVSO").to_string(),
+                                        text,
+                                        buttons: vec![crate::msgbox::Answer::OpenWebObs, crate::msgbox::Answer::Close],
+                                        topic: crate::msgbox::Topic::OpenUrl("https://apps.aavso.org/v2/data/submit/photometry/".into()),
+                                    });
+                                    report(format!("Wrote {} row(s) to {}", parsed.len(), path.display()), true)
+                                }
+                                Err(e) => report(format!("Failed to write file: {e}"), false),
+                            }
+                        }
+                        Err(e) => report(format!("AAVSO: {e}"), false),
+                    }
+                }
+            }
+        };
+        form.set("av_rows", Value::Array(rows));
+        self.session.log(level, msg);
+        self.show_console_temporarily(2.0);
+    }
+
+    pub(crate) fn analysis(&mut self, ui: &egui::Ui, id: u64, doc: u64, line: String) -> Option<Result<std::sync::Arc<Value>, String>> {
+        self.analysis_of(ui, id, Some(doc), line)
+    }
+
+    /// [`Self::analysis`] for a command that may need no image.
+    pub(crate) fn analysis_of(
+        &mut self,
+        ui: &egui::Ui,
+        id: u64,
+        doc: Option<u64>,
+        line: String,
+    ) -> Option<Result<std::sync::Arc<Value>, String>> {
+        let revision = match doc {
+            Some(d) => self.session.doc(d)?.revision,
+            None => 0,
+        };
+        let key = format!("{line}:doc={doc:?}:rev={revision}");
         let entry = self.analyses.entry(id).or_default();
         if let Some((pending_key, rx)) = entry.pending.as_ref() {
             match rx.try_recv() {
                 Ok(value) => {
                     entry.key = pending_key.clone();
-                    entry.value = Some(value);
+                    entry.value = Some(value.map(std::sync::Arc::new));
                     entry.pending = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => entry.pending = None,
@@ -2950,12 +3178,15 @@ impl AstroTApp {
             }
         }
         if entry.key != key && entry.pending.is_none() {
-            let image = self.session.doc(doc)?.image.clone();
+            let image = match doc {
+                Some(d) => Some(self.session.doc(d)?.image.clone()),
+                None => None,
+            };
             let (tx, rx) = std::sync::mpsc::channel();
             let job = line.clone();
             std::thread::spawn(move || {
                 let mut engine = astrot_engine::Engine::new();
-                engine.image = Some(image);
+                engine.image = image;
                 let value = engine.exec_line(&job).map(|out| out.data.unwrap_or(Value::Null)).map_err(|e| e.to_string());
                 let _ = tx.send(value);
             });
@@ -2995,12 +3226,24 @@ impl AstroTApp {
         p.rect_filled(scene_rect, 0.0, Color32::from_rgb(30, 30, 30));
         let d = match outcome {
             None => {
-                p.text(scene_rect.center(), egui::Align2::CENTER_CENTER, crate::l10n::t("Analysing\u{2026}"), egui::FontId::proportional(14.0), Color32::LIGHT_GRAY);
+                p.text(
+                    scene_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    crate::l10n::t("Analysing\u{2026}"),
+                    egui::FontId::proportional(14.0),
+                    Color32::LIGHT_GRAY,
+                );
                 return;
             }
             Some(Err(e)) => {
                 let msg = e.rsplit("invalid parameter `astrometric_distortion`: ").next().unwrap_or(&e).to_string();
-                p.text(scene_rect.center(), egui::Align2::CENTER_CENTER, crate::l10n::t(&msg), egui::FontId::proportional(14.0), Color32::from_rgb(255, 160, 160));
+                p.text(
+                    scene_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    crate::l10n::t(&msg),
+                    egui::FontId::proportional(14.0),
+                    Color32::from_rgb(255, 160, 160),
+                );
                 return;
             }
             Some(Ok(d)) => d,
@@ -3024,12 +3267,8 @@ impl AstroTApp {
             y1 = y1.max(y);
         };
         for line in d["lines"].as_array().into_iter().flatten() {
-            let pts: Vec<(f64, f64)> = line
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|q| place(num(&q[0]), num(&q[1]), num(&q[2]), num(&q[3])))
-                .collect();
+            let pts: Vec<(f64, f64)> =
+                line.as_array().into_iter().flatten().map(|q| place(num(&q[0]), num(&q[1]), num(&q[2]), num(&q[3]))).collect();
             for &(x, y) in &pts {
                 grow(x, y);
             }
@@ -3047,10 +3286,7 @@ impl AstroTApp {
         if x1 > x0 && y1 > y0 {
             // `fitInView(sceneRect, KeepAspectRatio)`
             let s = (f64::from(scene_rect.width()) / (x1 - x0)).min(f64::from(scene_rect.height()) / (y1 - y0));
-            let off = egui::vec2(
-                (scene_rect.width() - ((x1 - x0) * s) as f32) / 2.0,
-                (scene_rect.height() - ((y1 - y0) * s) as f32) / 2.0,
-            );
+            let off = egui::vec2((scene_rect.width() - ((x1 - x0) * s) as f32) / 2.0, (scene_rect.height() - ((y1 - y0) * s) as f32) / 2.0);
             let to = |(x, y): (f64, f64)| scene_rect.min + off + egui::vec2(((x - x0) * s) as f32, ((y - y0) * s) as f32);
             let pen = egui::Stroke::new(1.0, Color32::from_rgb(255, 100, 100));
             for pts in &paths {
@@ -3068,12 +3304,27 @@ impl AstroTApp {
         let axes = egui::Rect::from_min_max(right.min + egui::vec2(62.0, 34.0), right.max - egui::vec2(16.0, 48.0));
         let black = Color32::BLACK;
         let tick_font = egui::FontId::proportional(11.0);
-        p.text(egui::pos2(axes.center().x, right.min.y + 16.0), egui::Align2::CENTER_CENTER, crate::l10n::t("Residual histogram"), egui::FontId::proportional(14.0), black);
-        p.text(egui::pos2(axes.center().x, right.max.y - 14.0), egui::Align2::CENTER_CENTER, crate::l10n::t("Distortion (\u{2033})"), egui::FontId::proportional(12.0), black);
+        p.text(
+            egui::pos2(axes.center().x, right.min.y + 16.0),
+            egui::Align2::CENTER_CENTER,
+            crate::l10n::t("Residual histogram"),
+            egui::FontId::proportional(14.0),
+            black,
+        );
+        p.text(
+            egui::pos2(axes.center().x, right.max.y - 14.0),
+            egui::Align2::CENTER_CENTER,
+            crate::l10n::t("Distortion (\u{2033})"),
+            egui::FontId::proportional(12.0),
+            black,
+        );
         let ylabel = crate::l10n::t("Number of stars");
         let galley = p.layout_no_wrap(ylabel.to_string(), egui::FontId::proportional(12.0), black);
         let gs = galley.size();
-        p.add(egui::epaint::TextShape::new(egui::pos2(right.min.x + 6.0, axes.center().y + gs.x / 2.0), galley, black).with_angle(-std::f32::consts::FRAC_PI_2));
+        p.add(
+            egui::epaint::TextShape::new(egui::pos2(right.min.x + 6.0, axes.center().y + gs.x / 2.0), galley, black)
+                .with_angle(-std::f32::consts::FRAC_PI_2),
+        );
         if edges.len() == counts.len() + 1 && !counts.is_empty() {
             // `margins(x=0.05)` of the axes, the counts from zero with 5% above the tallest bar
             let (lo, hi) = (edges[0], edges[edges.len() - 1]);
@@ -3584,7 +3835,8 @@ impl AstroTApp {
                     .filter(|(key, ..)| values.get(*key).and_then(Value::as_bool).unwrap_or(false))
                     .map(|(.., name)| *name)
                     .collect();
-                let line = format!("annotate_objects -catalog={}", if catalogs.is_empty() { "none".to_string() } else { catalogs.join(",") });
+                let line =
+                    format!("annotate_objects -catalog={}", if catalogs.is_empty() { "none".to_string() } else { catalogs.join(",") });
                 // the overlay of the tool replaces the tags a `show` or a search left
                 self.session.engine.annotations.clear();
                 let status = if catalogs.is_empty() {
@@ -5241,5 +5493,50 @@ mod tests {
         assert_eq!(out.plane(1).unwrap()[0], 1.0);
         assert!((out.plane(2).unwrap()[0] - 2.0 / 3.0).abs() < 1e-6);
         assert!(new_view_command("perfectpalette"));
+    }
+}
+
+/// How a TStar preview canvas fits, steps and bounds its zoom (screen pixels per image pixel).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CanvasStyle {
+    /// Margin kept on every side by the fit.
+    margin: f32,
+    /// Factor applied to the fit.
+    fit_scale: f32,
+    /// Bounds of the fit.
+    fit_bounds: Option<(f32, f32)>,
+    /// Factor of one wheel notch.
+    wheel: f32,
+    /// Bounds of the zoom.
+    zoom_bounds: Option<(f32, f32)>,
+    /// The wheel zooms about the cursor, the buttons about the centre.
+    at_cursor: bool,
+}
+
+impl CanvasStyle {
+    pub(crate) fn of(command: &str, longest_side: f32) -> Self {
+        match command {
+            // RawEditorCanvas: fitToView (20 px margin, capped at 1:1 on the preview of at most
+            // 2048 px), zoomToPoint by 1.15 per notch, from 0.05 to 20 (preview pixels)
+            "raw_editor" => {
+                let sf = if longest_side > 2048.0 { 2048.0 / longest_side } else { 1.0 };
+                Self {
+                    margin: 10.0,
+                    fit_scale: 1.0,
+                    fit_bounds: Some((0.05 * sf, sf)),
+                    wheel: 1.15,
+                    zoom_bounds: Some((0.05 * sf, 20.0 * sf)),
+                    at_cursor: true,
+                }
+            }
+            // QGraphicsView::fitInView (2 px margin), AnchorUnderMouse, 1.15 per notch
+            "multiscale" | "multiscale_decomp" => {
+                Self { margin: 2.0, fit_scale: 1.0, fit_bounds: None, wheel: 1.15, zoom_bounds: None, at_cursor: true }
+            }
+            // AstroSpikeCanvas: 0.95 of the fit, 1.2 per notch about the cursor
+            "astrospike" => Self { margin: 0.0, fit_scale: 0.95, fit_bounds: None, wheel: 1.2, zoom_bounds: None, at_cursor: true },
+            // the eventFilter of the other dialogs: Ctrl + wheel by 1.15, from 0.10 to 10
+            _ => Self { margin: 0.0, fit_scale: 1.0, fit_bounds: None, wheel: 1.15, zoom_bounds: Some((0.10, 10.0)), at_cursor: false },
+        }
     }
 }

@@ -387,6 +387,33 @@ pub(crate) fn detect_frame_equatorial(
     sigma: Option<f64>,
     eq: Option<&Equatorial>,
 ) -> Result<FrameStars> {
+    detect_frame_cached(e, img, layer, max_stars, starfile, sigma, eq, None)
+}
+
+/// The statistics a sequence already holds for a frame (`seq->stats`, read back from the `M`
+/// lines of the `.seq` with their six digits) and the factor `compute_threshold` turns them into
+/// the units of the frame with (`normvalue`: 1 for a float sequence, `1 / 65535` for the float
+/// frame of a 16-bit one).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CachedStats {
+    pub stats: astrot_stats::imstats::ImStats,
+    pub norm_value: f64,
+}
+
+/// The detection of a sequence frame: `statistics(seq, index, ...)` takes the cached fields as
+/// they are and computes only the missing ones, so the threshold and the background guess of
+/// the fits come from the rounded values of a `.seq` written by an earlier run.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn detect_frame_cached(
+    e: &Engine,
+    img: &Image,
+    layer: usize,
+    max_stars: usize,
+    starfile: Option<&std::path::Path>,
+    sigma: Option<f64>,
+    eq: Option<&Equatorial>,
+    cached: Option<CachedStats>,
+) -> Result<FrameStars> {
     let threads = e.max_threads();
     let mut messages = Vec::new();
     let (mut data, ushort) = layer_samples(img, layer);
@@ -403,11 +430,39 @@ pub(crate) fn detect_frame_equatorial(
     let stat_img = work_img.as_ref().unwrap_or(img);
     let stat_layer = if work_img.is_some() { 0 } else { layer };
     messages.push(format!("Findstar: processing for channel {layer}..."));
-    let (st, _) = image_statistics(stat_img, stat_layer as i32, None, STATS_BASIC, threads)?;
-    let Some(st) = st else {
-        messages.push("Error: statistics computation failed.".into());
-        return Ok(FrameStars { stars: Vec::new(), messages, stats: None });
+    use astrot_stats::robust::NULL_STATS;
+    let have = |v: f64| v != NULL_STATS;
+    // the fields compute_threshold reads: all cached, or the missing ones computed
+    let full = cached.filter(|c| [c.stats.median, c.stats.bgnoise, c.stats.max, c.stats.norm_value].into_iter().all(have));
+    let (st, from_cache) = if let Some(c) = full {
+        (c.stats, Some(c.norm_value))
+    } else {
+        let (st, _) = image_statistics(stat_img, stat_layer as i32, None, STATS_BASIC, threads)?;
+        let Some(mut st) = st else {
+            messages.push("Error: statistics computation failed.".into());
+            return Ok(FrameStars { stars: Vec::new(), messages, stats: None });
+        };
+        let mut nv = None;
+        if let Some(c) = cached {
+            // the computed fields in the units of the sequence, the cached ones kept
+            let back = 1.0 / c.norm_value;
+            let k = |v: f64| if have(v) { v * back } else { v };
+            st = astrot_stats::imstats::ImStats {
+                median: if have(c.stats.median) { c.stats.median } else { k(st.median) },
+                bgnoise: if have(c.stats.bgnoise) { c.stats.bgnoise } else { k(st.bgnoise) },
+                max: if have(c.stats.max) { c.stats.max } else { k(st.max) },
+                min: if have(c.stats.min) { c.stats.min } else { k(st.min) },
+                mean: if have(c.stats.mean) { c.stats.mean } else { k(st.mean) },
+                sigma: if have(c.stats.sigma) { c.stats.sigma } else { k(st.sigma) },
+                norm_value: if have(c.stats.norm_value) { c.stats.norm_value } else { st.norm_value * back },
+                ..c.stats
+            };
+            nv = Some(c.norm_value);
+        }
+        (st, nv)
     };
+    // compute_threshold: `stat->x * normvalue`
+    let f = from_cache.unwrap_or(1.0);
     let lay = Layer {
         data: &data,
         width: img.width(),
@@ -415,10 +470,10 @@ pub(crate) fn detect_frame_equatorial(
         mono: img.channels() == 1,
         ushort,
         byte: depth == Depth::Byte,
-        median: st.median,
-        bgnoise: st.bgnoise,
-        max: st.max,
-        norm_value: st.norm_value,
+        median: if from_cache.is_some() { st.median * f } else { st.median },
+        bgnoise: if from_cache.is_some() { st.bgnoise * f } else { st.bgnoise },
+        max: if from_cache.is_some() { st.max * f } else { st.max },
+        norm_value: if from_cache.is_some() { st.norm_value * f } else { st.norm_value },
     };
     let mut sf = e.starfinder;
     if let Some(sigma) = sigma.filter(|s| s.is_finite() && *s > 0.0) {
@@ -3031,16 +3086,13 @@ mod findstar_tools_tests {
     }
 
     #[test]
-    fn the_psf_viewer_and_the_star_list_see_the_stars() {
+    fn the_psf_viewer_sees_the_stars() {
         let dir = std::env::temp_dir().join(format!("astrot_findstar_tools_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let mut e = engine();
         e.cwd = dir.clone();
         e.exec_line("psf_viewer -stars=6 -out=psf.fit").expect("psf");
         assert!(dir.join("psf.fit").is_file());
-        e.exec_line("starlist -out=stars.csv").expect("starlist");
-        let csv = std::fs::read_to_string(dir.join("stars.csv")).expect("csv");
-        assert!(csv.lines().count() >= 6, "{csv}");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
