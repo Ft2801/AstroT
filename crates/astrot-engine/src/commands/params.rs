@@ -3865,7 +3865,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
             Param {
                 key: "engine",
                 label: "Engine:",
-                kind: ParamKind::Choice { options: &[("lucky", "Lucky"), ("warp", "Warp"), ("patch", "Patch")], default: "lucky" },
+                kind: ParamKind::Choice { options: &[("warp", "Warp"), ("patch", "Patch")], default: "warp" },
                 tooltip: "How the aligned frames are warped onto the reference",
             },
             Param {

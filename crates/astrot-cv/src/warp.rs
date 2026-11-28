@@ -460,6 +460,29 @@ fn kernel_nxn<T: Sample, const K: usize>(
                 }
             }
         }
+        if cn == 1 {
+            if let Some(data) = T::as_f32(src.data) {
+                let mut sum = 0f32;
+                for r in 0..K {
+                    let row = &data[base + r * stride..base + r * stride + K];
+                    let wr = &w[r * K..r * K + K];
+                    let mut p0 = 0f32;
+                    let mut p1 = 0f32;
+                    let mut c = 0usize;
+                    while c + 1 < K {
+                        p0 += row[c] * wr[c];
+                        p1 += row[c + 1] * wr[c + 1];
+                        c += 2;
+                    }
+                    if c < K {
+                        p0 += row[c] * wr[c];
+                    }
+                    sum += p0 + p1;
+                }
+                d[0] = T::cast(sum);
+                return;
+            }
+        }
         for (k, dk) in d.iter_mut().enumerate().take(cn) {
             let mut sum = 0f32;
             for r in 0..K {

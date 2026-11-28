@@ -591,32 +591,38 @@ pub fn gaussian_blur_16u_ksize(src: &[u16], dst: &mut [u16], width: usize, heigh
     let k = gaussian_kernel_fixed(kw, sigma);
     let half = kw / 2;
     let mut buf = vec![0_u32; src.len()];
-    crate::parx::simd(|| {
-        for y in 0..height {
-            let row = &src[y * width..y * width + width];
-            let out = &mut buf[y * width..y * width + width];
-            crate::parx::each_mut_enum(&mut out[..width], |i, out_at| {
-                let mut s = 0_u32;
-                for (j, tap) in k.iter().enumerate().take(kw) {
-                    let p = row[reflect101(i as i64 + j as i64 - half as i64, width)];
-                    s = s.saturating_add(tap.saturating_mul(u32::from(p)));
-                }
-                (*out_at) = s;
-            });
+    crate::parx::chunks_mut_enum(&mut buf[..], width, |y, out| {
+        if y >= height {
+            return;
+        }
+        let row = &src[y * width..y * width + width];
+        for i in 0..width {
+            let mut s = 0_u32;
+            for (j, tap) in k.iter().enumerate().take(kw) {
+                let p = row[reflect101(i as i64 + j as i64 - half as i64, width)];
+                s = s.saturating_add(tap.saturating_mul(u32::from(p)));
+            }
+            out[i] = s;
         }
     });
-    crate::parx::simd(|| {
-        for y in 0..height {
-            let out = &mut dst[y * width..y * width + width];
-            crate::parx::each_mut_enum(&mut out[..width], |i, out_at| {
-                let mut acc = 0_u64;
-                for (j, tap) in k.iter().enumerate().take(kw) {
-                    let r = reflect101(y as i64 + j as i64 - half as i64, height);
-                    acc = acc.saturating_add(u64::from(*tap) * u64::from(buf[r * width + i]));
-                }
-                let v = acc.saturating_add(1_u64 << 31) >> 32;
-                (*out_at) = v.min(u64::from(u16::MAX)) as u16;
-            });
+    crate::parx::chunks_mut_enum(&mut dst[..], width, |y, out| {
+        if y >= height {
+            return;
+        }
+        let mut row_ptrs = [0usize; 32];
+        let use_stack = kw <= 32;
+        let mut row_heap = if use_stack { Vec::new() } else { vec![0usize; kw] };
+        let rows_idx: &mut [usize] = if use_stack { &mut row_ptrs[..kw] } else { &mut row_heap[..] };
+        for (j, slot) in rows_idx.iter_mut().enumerate() {
+            *slot = reflect101(y as i64 + j as i64 - half as i64, height) * width;
+        }
+        for i in 0..width {
+            let mut acc = 0_u64;
+            for (j, tap) in k.iter().enumerate().take(kw) {
+                acc = acc.saturating_add(u64::from(*tap) * u64::from(buf[rows_idx[j] + i]));
+            }
+            let v = acc.saturating_add(1_u64 << 31) >> 32;
+            out[i] = v.min(u64::from(u16::MAX)) as u16;
         }
     });
 }

@@ -130,6 +130,22 @@ pub(crate) struct MppArgs {
     /// rotation period of the body and the cadence of the capture.
     pub(crate) derot_period: Option<f64>,
     pub(crate) derot_interval: Option<f64>,
+    /// `-ap-select=auto|disc|prominences|roi`: AP placement filter after Stage A.
+    pub(crate) ap_select: Option<String>,
+    /// `-roi=x,y,w,h`: pixel ROI when `ap_select == Some("roi")`.
+    pub(crate) roi: Option<(usize, usize, usize, usize)>,
+    /// `-prom-margin=F`: limb annulus width fraction for prominence APs.
+    pub(crate) prom_margin: Option<f64>,
+    /// `-prom-ratio=F`: minimum prominence signal relative to disc threshold.
+    pub(crate) prom_ratio: Option<f64>,
+    /// `-keeps=5,10,20,40`: stack several percentage shares from one Stage A+B run.
+    #[serde(default)]
+    pub(crate) keeps: Vec<f64>,
+    /// `-ap-map=file`: save an RGB reference image with AP boxes drawn over it.
+    pub(crate) ap_map: Option<String>,
+    /// `-ap-only`: run Stage A + AP map only and skip registration/stacking.
+    #[serde(default)]
+    pub(crate) ap_only: bool,
 }
 
 impl MppArgs {
@@ -414,6 +430,68 @@ fn apply_mpp_flag(arg: &str, a: &mut MppArgs, accept_register: bool, accept_stac
             _ => return FlagStatus::InvalidValue,
         }
     }
+    if accept_register && arg.starts_with("-ap-select=") {
+        let v = arg[11..].to_ascii_lowercase();
+        match v.as_str() {
+            "auto" | "disc" | "prominences" | "roi" => {
+                a.ap_select = Some(v);
+                return FlagStatus::Ok;
+            }
+            _ => return FlagStatus::InvalidValue,
+        }
+    }
+    if accept_register && arg.starts_with("-roi=") {
+        let nums: Vec<usize> = match arg[5..].split(',').map(|s| s.trim().parse::<usize>()).collect() {
+            Ok(v) => v,
+            Err(_) => return FlagStatus::InvalidValue,
+        };
+        if let [x, y, w, h] = nums[..] {
+            if w >= 16 && h >= 16 {
+                a.roi = Some((x, y, w, h));
+                return FlagStatus::Ok;
+            }
+        }
+        return FlagStatus::InvalidValue;
+    }
+    if accept_register && arg.starts_with("-prom-margin=") {
+        let Some(v) = strtod(&arg[13..]) else {
+            return FlagStatus::InvalidValue;
+        };
+        if !(0.0..=2.0).contains(&v) {
+            return FlagStatus::InvalidValue;
+        }
+        a.prom_margin = Some(v);
+        return FlagStatus::Ok;
+    }
+    if accept_register && arg.starts_with("-prom-ratio=") {
+        let Some(v) = strtod(&arg[12..]) else {
+            return FlagStatus::InvalidValue;
+        };
+        if !(0.0..=1.0).contains(&v) {
+            return FlagStatus::InvalidValue;
+        }
+        a.prom_ratio = Some(v);
+        return FlagStatus::Ok;
+    }
+    if accept_stack && arg.starts_with("-keeps=") {
+        let ks: Vec<f64> = match arg[7..].split(',').map(|s| s.trim().parse::<f64>()).collect() {
+            Ok(v) => v,
+            Err(_) => return FlagStatus::InvalidValue,
+        };
+        if ks.is_empty() || ks.iter().any(|k| !(0.1..=100.0).contains(k)) {
+            return FlagStatus::InvalidValue;
+        }
+        a.keeps = ks;
+        return FlagStatus::Ok;
+    }
+    if (accept_register || accept_stack) && arg.starts_with("-ap-map=") {
+        a.ap_map = Some(arg[8..].to_string());
+        return FlagStatus::Ok;
+    }
+    if accept_register && arg == "-ap-only" {
+        a.ap_only = true;
+        return FlagStatus::Ok;
+    }
     FlagStatus::NotForMode
 }
 
@@ -551,41 +629,150 @@ fn de<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T> {
 // Sequence frame bridge (the engine mpp_frames / read_analysis_frame / read_full_frame).
 // ---------------------------------------------------------------------------
 
-/// Raw u16 planes (the engine WORD domain) of sequence frame `i`, planar layout.
-/// SER sequences are read with exact integer semantics (no f32 round-trip);
-/// FITS-class sequences go through the engine's image loader (0..1 domain,
-/// scaled back to WORD).
-fn read_frame_raw_u16(seq: &Sequence, i: usize) -> Option<Vec<Vec<u16>>> {
-    match seq.seq_type {
-        SeqType::Ser => {
-            let path = seq.image_path(i)?;
-            let mut r = astrot_io::ser::SerReader::open(&path).ok()?;
-            let (h, c) = {
-                let hd = r.header();
-                (hd.height, hd.color.planes())
-            };
-            let mut planes = Vec::with_capacity(c);
-            for p in 0..c {
-                planes.push(r.read_rows_u16(i, p, 0, h).ok()?);
-            }
-            Some(planes)
+/// Pooled reader for a single SER file: opens the header once and keeps a pool
+/// of lightweight `File` handles so parallel frame reads never contend on locks
+/// or re-parse the 178-byte header per frame.
+struct SerSource {
+    path: std::path::PathBuf,
+    pool: std::sync::Mutex<Vec<std::fs::File>>,
+    header: astrot_io::ser::SerHeader,
+    data_offset: u64,
+    frame_bytes: usize,
+}
+
+impl SerSource {
+    fn open(seq: &Sequence) -> Option<Self> {
+        if seq.seq_type != SeqType::Ser {
+            return None;
         }
-        _ => {
-            let img = seq.load_image(i).ok()?;
-            let mut planes = Vec::with_capacity(img.channels());
-            for c in 0..img.channels() {
-                let p = img.plane(c)?;
-                planes.push(crate::parx::map_collect(p, |&v| (v * 65535.0).round().clamp(0.0, 65535.0) as u16));
+        let path = seq.image_path(0)?;
+        let reader = astrot_io::ser::SerReader::open(&path).ok()?;
+        let header = reader.header().clone();
+        let (data_offset, frame_bytes) = reader.frame_span(0);
+        let file = std::fs::File::open(&path).ok()?;
+        Some(Self { path, pool: std::sync::Mutex::new(vec![file]), header, data_offset, frame_bytes })
+    }
+
+    fn acquire_file(&self) -> Option<std::fs::File> {
+        if let Ok(mut guard) = self.pool.lock() {
+            if let Some(f) = guard.pop() {
+                return Some(f);
             }
-            Some(planes)
         }
+        std::fs::File::open(&self.path).ok()
+    }
+
+    fn release_file(&self, f: std::fs::File) {
+        if let Ok(mut guard) = self.pool.lock() {
+            if guard.len() < 32 {
+                guard.push(f);
+            }
+        }
+    }
+
+    fn read_planes(&self, i: usize) -> Option<Vec<Vec<u16>>> {
+        use astrot_io::ser::{SerColor, SerDepth};
+        use std::io::{Read, Seek, SeekFrom};
+        if i >= self.header.frame_count as usize || self.frame_bytes == 0 {
+            return None;
+        }
+        let mut f = self.acquire_file()?;
+        let off = self.data_offset + (self.frame_bytes as u64) * (i as u64);
+        let mut raw = vec![0u8; self.frame_bytes];
+        let res = f.seek(SeekFrom::Start(off)).and_then(|_| f.read_exact(&mut raw));
+        self.release_file(f);
+        res.ok()?;
+
+        let (w, h) = (self.header.width, self.header.height);
+        let c = self.header.color.planes();
+        let bgr = self.header.color == SerColor::Bgr;
+        let big = self.header.big_endian;
+        let mut planes = vec![vec![0u16; w * h]; c];
+        match self.header.depth {
+            SerDepth::U8 => {
+                if c == 1 {
+                    let plane = &mut planes[0];
+                    for y in 0..h {
+                        let fy = h - 1 - y;
+                        let src = &raw[fy * w..(fy + 1) * w];
+                        let dst = &mut plane[y * w..(y + 1) * w];
+                        for (d, &s) in dst.iter_mut().zip(src.iter()) {
+                            *d = u16::from(s);
+                        }
+                    }
+                } else {
+                    for y in 0..h {
+                        let fy = h - 1 - y;
+                        let row = &raw[fy * w * c..(fy + 1) * w * c];
+                        for x in 0..w {
+                            for p in 0..c {
+                                let tp = if bgr && c == 3 { 2 - p } else { p };
+                                planes[tp][y * w + x] = u16::from(row[x * c + p]);
+                            }
+                        }
+                    }
+                }
+            }
+            SerDepth::U16 => {
+                if c == 1 {
+                    let plane = &mut planes[0];
+                    for y in 0..h {
+                        let fy = h - 1 - y;
+                        let row = &raw[fy * w * 2..(fy + 1) * w * 2];
+                        let dst = &mut plane[y * w..(y + 1) * w];
+                        if big {
+                            for (x, d) in dst.iter_mut().enumerate() {
+                                *d = u16::from_be_bytes([row[x * 2], row[x * 2 + 1]]);
+                            }
+                        } else {
+                            for (x, d) in dst.iter_mut().enumerate() {
+                                *d = u16::from_le_bytes([row[x * 2], row[x * 2 + 1]]);
+                            }
+                        }
+                    }
+                } else {
+                    for y in 0..h {
+                        let fy = h - 1 - y;
+                        let row = &raw[fy * w * c * 2..(fy + 1) * w * c * 2];
+                        for x in 0..w {
+                            for p in 0..c {
+                                let o = (x * c + p) * 2;
+                                let val = if big { u16::from_be_bytes([row[o], row[o + 1]]) } else { u16::from_le_bytes([row[o], row[o + 1]]) };
+                                let tp = if bgr && c == 3 { 2 - p } else { p };
+                                planes[tp][y * w + x] = val;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(planes)
     }
 }
 
+/// Raw u16 planes (in MPP integer domain: `0..255` for 8-bit captures, `0..65535`
+/// for 16-bit captures), planar layout, bottom-up FITS row order.
+fn read_frame_raw_u16(seq: &Sequence, ser: Option<&SerSource>, i: usize) -> Option<Vec<Vec<u16>>> {
+    if let Some(ser) = ser {
+        return ser.read_planes(i);
+    }
+    let img = seq.load_image(i).ok()?;
+    let scale = if seq.bitpix == 8 { 255.0 } else { 65535.0 };
+    let mut planes = Vec::with_capacity(img.channels());
+    for c in 0..img.channels() {
+        let p = img.plane(c)?;
+        planes.push(crate::parx::map_collect(p, |&v| (v * scale).round().clamp(0.0, scale) as u16));
+    }
+    Some(planes)
+}
+
 /// Bayer pattern of frame `i` when single-plane CFA; None otherwise.
-fn frame_bayer_pattern(seq: &Sequence, i: usize) -> Option<String> {
+fn frame_bayer_pattern(seq: &Sequence, ser: Option<&SerSource>, i: usize) -> Option<String> {
     if seq.nb_layers > 1 {
         return None;
+    }
+    if let Some(ser) = ser {
+        return ser.header.color.bayer_pattern().map(str::to_string);
     }
     match seq.seq_type {
         SeqType::Ser => {
@@ -626,12 +813,12 @@ fn gray_from_planes(planes: &[Vec<u16>], w: usize, h: usize) -> Vec<u16> {
     gray
 }
 
-/// `read_analysis_frame`: mono luminance in the analysis container (u16; with
-/// bitdepth==8 narrowed to 0..255, exactly like the C++ CV_8U final convertTo).
-fn read_analysis_frame(seq: &Sequence, i: usize, cfg: &MppConfig, pattern: Option<&str>) -> Option<Vec<u16>> {
-    let planes = read_frame_raw_u16(seq, i)?;
+/// `read_analysis_frame`: mono luminance in the analysis container (`0..255` for
+/// 8-bit captures, `0..65535` for 16-bit).
+fn read_analysis_frame(seq: &Sequence, ser: Option<&SerSource>, i: usize, cfg: &MppConfig, pattern: Option<&str>) -> Option<Vec<u16>> {
+    let mut planes = read_frame_raw_u16(seq, ser, i)?;
     let (w, h) = (seq.rx, seq.ry);
-    let mono: Vec<u16> = if planes.len() == 1 {
+    let mut mono: Vec<u16> = if planes.len() == 1 {
         match pattern {
             Some(pat) => {
                 let code = bayer_code(pat)?;
@@ -640,24 +827,23 @@ fn read_analysis_frame(seq: &Sequence, i: usize, cfg: &MppConfig, pattern: Optio
                 astrot_cv::ocv::rgb_to_gray_u16(&rgb, w, h, true, &mut gray);
                 gray
             }
-            None => planes[0].clone(),
+            None => std::mem::take(&mut planes[0]),
         }
     } else {
         gray_from_planes(&planes, w, h)
     };
-    if cfg.bitdepth == 8 {
-        // cv::Mat::convertTo(CV_8U) - saturate_cast over integral input clamps.
-        return Some(mono.into_iter().map(|v| v.min(255)).collect());
+    if cfg.bitdepth == 8 && mono.iter().any(|&v| v > 255) {
+        crate::parx::each_mut(&mut mono[..], |v| {
+            *v = (*v).min(255);
+        });
     }
     Some(mono)
 }
 
 /// `read_full_frame`: all channels as interleaved u16; CFA mosaics are
-/// demosaiced (cv bilinear for FITS-class inputs - the engine's exact behaviour in
-/// mpp - and the cfg-selected algorithm via astrot-demosaic for SER, which
-/// the engine pushes through ser_read_frame's forced debayer).
-fn read_full_frame(seq: &Sequence, i: usize, cfg: &MppConfig, pattern: Option<&str>) -> Option<Vec<u16>> {
-    let planes = read_frame_raw_u16(seq, i)?;
+/// demosaiced via the selected algorithm for SER or bilinear for FITS.
+fn read_full_frame(seq: &Sequence, ser: Option<&SerSource>, i: usize, cfg: &MppConfig, pattern: Option<&str>) -> Option<Vec<u16>> {
+    let mut planes = read_frame_raw_u16(seq, ser, i)?;
     let (w, h) = (seq.rx, seq.ry);
     if planes.len() != 1 {
         let c = planes.len();
@@ -671,9 +857,8 @@ fn read_full_frame(seq: &Sequence, i: usize, cfg: &MppConfig, pattern: Option<&s
         }
         return Some(inter);
     }
-    // A single plane frame with no colour pattern comes from a mono camera: the engine stacks
-    // it as it is, one channel, instead of dropping it.
-    let Some(pat) = pattern else { return Some(planes[0].clone()) };
+    let Some(pat) = pattern else { return Some(std::mem::take(&mut planes[0])) };
+    let max_val = if cfg.bitdepth == 8 { 255.0 } else { 65535.0 };
     match seq.seq_type {
         SeqType::Ser => {
             let raw: Vec<f32> = planes[0].iter().map(|&v| f32::from(v)).collect();
@@ -688,13 +873,14 @@ fn read_full_frame(seq: &Sequence, i: usize, cfg: &MppConfig, pattern: Option<&s
                 MppDebayer::Igv => astrot_demosaic::Method::Igv,
                 MppDebayer::Bilinear | MppDebayer::SuperPixel => astrot_demosaic::Method::Bilinear,
             };
-            let out = astrot_demosaic::demosaic_plan(m, w, h, &raw, pat, 65535.0).ok()?;
+            let out = astrot_demosaic::demosaic_plan(m, w, h, &raw, pat, max_val).ok()?;
             let mut inter = vec![0u16; w * h * 3];
+            let hi = max_val as u16;
             crate::parx::simd(|| {
                 for x in 0..w * h {
-                    inter[x * 3] = astrot_stats::robust::roundf_to_word(out.red[x]);
-                    inter[x * 3 + 1] = astrot_stats::robust::roundf_to_word(out.green[x]);
-                    inter[x * 3 + 2] = astrot_stats::robust::roundf_to_word(out.blue[x]);
+                    inter[x * 3] = astrot_stats::robust::roundf_to_word(out.red[x]).min(hi);
+                    inter[x * 3 + 1] = astrot_stats::robust::roundf_to_word(out.green[x]).min(hi);
+                    inter[x * 3 + 2] = astrot_stats::robust::roundf_to_word(out.blue[x]).min(hi);
                 }
             });
             Some(inter)
@@ -707,16 +893,10 @@ fn read_full_frame(seq: &Sequence, i: usize, cfg: &MppConfig, pattern: Option<&s
 }
 
 /// `mpp_analysis_in_flight_slots`'s peak_bpp: 8 mono / 14 CFA / 18 RGB.
-fn peak_bpp(seq: &Sequence, is_cfa: bool) -> i32 {
-    let rgb = match seq.seq_type {
-        SeqType::Ser => {
-            // Bayer SER is CFA, RGB/BGR SER is colour; open the file once.
-            seq.image_path(0)
-                .and_then(|p| astrot_io::ser::SerReader::open(&p).ok())
-                .map(|r| r.header().color.planes() == 3)
-                .unwrap_or(false)
-        }
-        _ => seq.nb_layers > 1,
+fn peak_bpp(seq: &Sequence, ser: Option<&SerSource>, is_cfa: bool) -> i32 {
+    let rgb = match ser {
+        Some(s) => s.header.color.planes() == 3,
+        None => seq.nb_layers > 1,
     };
     if is_cfa {
         14
@@ -728,11 +908,11 @@ fn peak_bpp(seq: &Sequence, is_cfa: bool) -> i32 {
 }
 
 /// mpp C++: `fits_seq_is_cfa` + the SER/AVI equivalents.
-fn seq_is_cfa(seq: &Sequence) -> bool {
+fn seq_is_cfa(seq: &Sequence, ser: Option<&SerSource>) -> bool {
     if seq.nb_layers > 1 {
         return false;
     }
-    frame_bayer_pattern(seq, 0).is_some()
+    frame_bayer_pattern(seq, ser, 0).is_some()
 }
 
 // ---------------------------------------------------------------------------
@@ -777,15 +957,16 @@ struct AnalyzeCtx<'a> {
     _marker: std::marker::PhantomData<&'a Sequence>,
 }
 
-fn analyze_ctx<'a>(seq: &'a Sequence) -> AnalyzeCtx<'a> {
-    let is_cfa = seq_is_cfa(seq);
-    let pat = frame_bayer_pattern(seq, 0);
+fn analyze_ctx<'a>(seq: &'a Sequence, ser: Option<&SerSource>) -> AnalyzeCtx<'a> {
+    let is_cfa = seq_is_cfa(seq, ser);
+    let pat = frame_bayer_pattern(seq, ser, 0);
     AnalyzeCtx { is_cfa, pat, _marker: std::marker::PhantomData }
 }
 
 /// Stage A (`mpp_analyze`) of `mpp` / `register_mpp`.
 fn mpp_analyze_pipeline(
     seq: &Sequence,
+    ser: Option<&SerSource>,
     cfg: &MppConfig,
     included: &[u8],
     seed: &[f64],
@@ -795,9 +976,9 @@ fn mpp_analyze_pipeline(
     let n = seq.number.max(0) as usize;
     let (w, h) = (seq.rx, seq.ry);
     let nlayers = seq.nb_layers.max(1) as usize;
-    let c = analyze_ctx(seq);
-    let pb = peak_bpp(seq, c.is_cfa);
-    let read_analysis = |i: usize| -> Option<Vec<u16>> { read_analysis_frame(seq, i, cfg, c.pat.as_deref()) };
+    let c = analyze_ctx(seq, ser);
+    let pb = peak_bpp(seq, ser, c.is_cfa);
+    let read_analysis = |i: usize| -> Option<Vec<u16>> { read_analysis_frame(seq, ser, i, cfg, c.pat.as_deref()) };
     let mut log = |m: &str| messages.push(m.to_string());
     let mut progress = |_p: f64, _s: Option<&str>| {};
     mpp_analyze(n, cfg, included, w, h, nlayers, pb, mem_budget(), max_threads, read_analysis, &mut progress, &mut log, seed)
@@ -806,11 +987,11 @@ fn mpp_analyze_pipeline(
 
 /// Stage B entry (`mpp_recompute_qualities`) + per-AP shift compute - runs
 /// after Stage A's quality has been published, exactly like the C++ command.
-fn mpp_stages_b(seq: &Sequence, run: &mut MppRun, max_threads: usize, messages: &mut Vec<String>) -> Result<()> {
+fn mpp_stages_b(seq: &Sequence, ser: Option<&SerSource>, run: &mut MppRun, max_threads: usize, messages: &mut Vec<String>) -> Result<()> {
     let cfg = run.cfg.clone();
-    let c = analyze_ctx(seq);
-    let pb = peak_bpp(seq, c.is_cfa);
-    let read_analysis = |i: usize| -> Option<Vec<u16>> { read_analysis_frame(seq, i, &cfg, c.pat.as_deref()) };
+    let c = analyze_ctx(seq, ser);
+    let pb = peak_bpp(seq, ser, c.is_cfa);
+    let read_analysis = |i: usize| -> Option<Vec<u16>> { read_analysis_frame(seq, ser, i, &cfg, c.pat.as_deref()) };
     let mut log = |m: &str| messages.push(m.to_string());
     let mut progress = |_p: f64, _s: Option<&str>| {};
     mpp_recompute_qualities(run, read_analysis, mem_budget(), max_threads, pb, &mut progress, &mut log)
@@ -823,19 +1004,20 @@ fn mpp_stages_b(seq: &Sequence, run: &mut MppRun, max_threads: usize, messages: 
 /// Stage C (stack) on an existing run, derotating the disc when the caller asked for it.
 fn run_stage_c(
     seq: &Sequence,
+    ser: Option<&SerSource>,
     run: &mut MppRun,
     cfg_stack: Option<&MppConfig>,
     derot: Option<DiscDerot>,
     max_threads: usize,
     messages: &mut Vec<String>,
 ) -> Result<StackOutput> {
-    let pat = frame_bayer_pattern(seq, 0);
-    let is_cfa = seq_is_cfa(seq);
+    let pat = frame_bayer_pattern(seq, ser, 0);
+    let is_cfa = seq_is_cfa(seq, ser);
     let n = seq.number.max(0) as usize;
     let live: Vec<u8> = crate::parx::collect_range(n, |i| u8::from(seq.imgparam[i].incl));
     let live_ref: Option<&[u8]> = Some(&live);
     let run_cfg_clone = run.cfg.clone();
-    let read_full = |i: usize| -> Option<Vec<u16>> { read_full_frame(seq, i, cfg_stack.unwrap_or(&run_cfg_clone), pat.as_deref()) };
+    let read_full = |i: usize| -> Option<Vec<u16>> { read_full_frame(seq, ser, i, cfg_stack.unwrap_or(&run_cfg_clone), pat.as_deref()) };
     if let Some(d) = derot {
         messages.push(format!(
             "Derotating the disc: centre ({:.1}, {:.1}), radius {:.1} px, {:.4} degrees per frame",
@@ -892,6 +1074,182 @@ fn max_threads(e: &Engine) -> usize {
     e.threads.or_else(|| std::thread::available_parallelism().ok().map(std::num::NonZero::get)).unwrap_or(1)
 }
 
+fn ensure_fit_ext(e: &Engine, path: &str) -> String {
+    if std::path::Path::new(path).extension().is_none() {
+        format!("{path}.{}", e.fits_ext)
+    } else {
+        path.to_string()
+    }
+}
+
+fn share_path(base: &str, keep: f64) -> String {
+    let path = std::path::Path::new(base);
+    let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = base.strip_suffix(&format!(".{ext}")).unwrap_or(base);
+    let share = if keep.fract() == 0.0 { format!("{}", keep as i64) } else { format!("{keep}") };
+    if ext.is_empty() { format!("{stem}_{share}pct") } else { format!("{stem}_{share}pct.{ext}") }
+}
+
+/// Filter `run.aps.records` according to `-ap-select=auto|disc|prominences|roi`.
+fn filter_aps(run: &mut MppRun, p: &MppArgs) -> Result<()> {
+    let mode = p.ap_select.as_deref().unwrap_or("auto");
+    if mode == "auto" || run.aps.records.is_empty() {
+        return Ok(());
+    }
+    let mw = (run.intersection[3] - run.intersection[2]).max(0) as usize;
+    let mh = (run.intersection[1] - run.intersection[0]).max(0) as usize;
+    let (ox, oy) = (run.intersection[2], run.intersection[0]);
+    match mode {
+        "roi" => {
+            let (rx, ry, rw, rh) = p.roi.ok_or_else(|| Error::param("-roi", "-ap-select=roi needs the rectangle: -roi=x,y,width,height"))?;
+            run.aps.records.retain(|ap| {
+                let fx = ox + ap.x;
+                let fy = oy + ap.y;
+                fx >= rx as i32 && fx < (rx + rw) as i32 && fy >= ry as i32 && fy < (ry + rh) as i32
+            });
+        }
+        "disc" | "prominences" => {
+            if mw == 0 || mh == 0 || run.mean_frame_i32.len() < mw * mh {
+                return Err(Error::param("mpp", "empty reference frame for disc AP selection"));
+            }
+            let mut min_v = i32::MAX;
+            let mut max_v = i32::MIN;
+            for &v in &run.mean_frame_i32[..mw * mh] {
+                min_v = min_v.min(v);
+                max_v = max_v.max(v);
+            }
+            if max_v <= min_v {
+                return Err(Error::param("mpp", "flat reference frame: cannot segment disc"));
+            }
+            let mut hist = [0u64; 256];
+            let span = (max_v - min_v) as f64;
+            for &v in run.mean_frame_i32[..mw * mh].iter().step_by(2) {
+                let bin = (((v - min_v) as f64 / span) * 255.0).clamp(0.0, 255.0) as usize;
+                hist[bin] += 1;
+            }
+            let total: u64 = hist.iter().sum();
+            let pct = |q: f64| -> f64 {
+                let target = (total as f64 * q).ceil() as u64;
+                let mut acc = 0u64;
+                for (b, &cnt) in hist.iter().enumerate() {
+                    acc += cnt;
+                    if acc >= target {
+                        return f64::from(min_v) + (b as f64 / 255.0) * span;
+                    }
+                }
+                f64::from(max_v)
+            };
+            let bg = pct(0.05);
+            let peak = pct(0.99);
+            let disc_thr = bg + 0.15 * (peak - bg);
+            let mut sum_x = 0.0f64;
+            let mut sum_y = 0.0f64;
+            let mut count = 0usize;
+            for y in 0..mh {
+                let row = &run.mean_frame_i32[y * mw..(y + 1) * mw];
+                for (x, &v) in row.iter().enumerate() {
+                    if f64::from(v) >= disc_thr {
+                        sum_x += x as f64;
+                        sum_y += y as f64;
+                        count += 1;
+                    }
+                }
+            }
+            if count == 0 {
+                return Err(Error::param("mpp", "cannot find solar/planetary disc for AP selection"));
+            }
+            let cx = sum_x / count as f64;
+            let cy = sum_y / count as f64;
+            let radius = (count as f64 / std::f64::consts::PI).sqrt().max(4.0);
+            if mode == "disc" {
+                run.aps.records.retain(|ap| {
+                    let ax = (ap.x as usize).min(mw - 1);
+                    let ay = (ap.y as usize).min(mh - 1);
+                    let val = f64::from(run.mean_frame_i32[ay * mw + ax]);
+                    let d = (f64::from(ap.x) - cx).hypot(f64::from(ap.y) - cy);
+                    val >= disc_thr || d <= radius * 1.02
+                });
+            } else {
+                let margin = p.prom_margin.unwrap_or(0.15).clamp(0.01, 2.0);
+                let ratio = p.prom_ratio.unwrap_or(0.25).clamp(0.0, 1.0);
+                let prom_thr = bg + ratio * (disc_thr - bg);
+                run.aps.records.retain(|ap| {
+                    let ax = (ap.x as usize).min(mw - 1);
+                    let ay = (ap.y as usize).min(mh - 1);
+                    let val = f64::from(run.mean_frame_i32[ay * mw + ax]);
+                    let d = (f64::from(ap.x) - cx).hypot(f64::from(ap.y) - cy);
+                    d >= radius * 0.90 && d <= radius * (1.0 + margin) && val >= prom_thr
+                });
+            }
+        }
+        _ => {}
+    }
+    if run.aps.records.is_empty() {
+        return Err(Error::param("mpp", format!("no alignment points remain after -ap-select={mode}")));
+    }
+    Ok(())
+}
+
+/// Build an RGB image of the reference frame (`run.frame_cols x run.frame_rows`,
+/// bottom-up FITS row order) with AP boxes drawn in green and optional ROI in red.
+fn render_ap_map(run: &MppRun, roi: Option<(usize, usize, usize, usize)>) -> Result<astrot_core::Image> {
+    let (w, h) = (run.frame_cols, run.frame_rows);
+    let mw = (run.intersection[3] - run.intersection[2]).max(0) as usize;
+    let mh = (run.intersection[1] - run.intersection[0]).max(0) as usize;
+    let (ox, oy) = (run.intersection[2].max(0) as usize, run.intersection[0].max(0) as usize);
+    let norm = if run.bitdepth == 8 { 255.0 } else { 65535.0 };
+    let mut base = vec![0f32; w * h];
+    for y in 0..mh {
+        let fy = oy + y;
+        if fy >= h {
+            continue;
+        }
+        for x in 0..mw {
+            let fx = ox + x;
+            if fx >= w {
+                continue;
+            }
+            base[fy * w + fx] = (run.mean_frame_i32[y * mw + x] as f32 / norm).clamp(0.0, 1.0);
+        }
+    }
+    let mut planes = [base.clone(), base.clone(), base];
+    let put = |planes: &mut [Vec<f32>; 3], x: usize, y: usize, rgb: [f32; 3]| {
+        if x < w && y < h {
+            for (c, &v) in rgb.iter().enumerate() {
+                planes[c][y * w + x] = v;
+            }
+        }
+    };
+    let rect = |planes: &mut [Vec<f32>; 3], x0: usize, y0: usize, x1: usize, y1: usize, rgb: [f32; 3]| {
+        for x in x0..=x1.min(w.saturating_sub(1)) {
+            put(planes, x, y0, rgb);
+            put(planes, x, y1, rgb);
+        }
+        for y in y0..=y1.min(h.saturating_sub(1)) {
+            put(planes, x0, y, rgb);
+            put(planes, x1, y, rgb);
+        }
+    };
+    for ap in &run.aps.records {
+        let x0 = (ox as i32 + ap.box_x_low).max(0) as usize;
+        let x1 = (ox as i32 + ap.box_x_high).max(0) as usize;
+        let y0 = (oy as i32 + ap.box_y_low).max(0) as usize;
+        let y1 = (oy as i32 + ap.box_y_high).max(0) as usize;
+        rect(&mut planes, x0, y0, x1, y1, [0.2, 1.0, 0.2]);
+        let cx = (ox as i32 + ap.x).max(0) as usize;
+        let cy = (oy as i32 + ap.y).max(0) as usize;
+        put(&mut planes, cx, cy, [0.2, 1.0, 0.2]);
+    }
+    if let Some((rx, ry, rw, rh)) = roi {
+        rect(&mut planes, rx, ry, (rx + rw).saturating_sub(1), (ry + rh).saturating_sub(1), [1.0, 0.2, 0.2]);
+    }
+    let mut data = Vec::with_capacity(w * h * 3);
+    for p in &planes {
+        data.extend_from_slice(p);
+    }
+    astrot_core::Image::from_planar(w, h, 3, data).map_err(|err| Error::param("mpp", format!("invalid AP map: {err}")))
+}
+
 fn save_stacked(e: &Engine, path: &str, out: &StackOutput) -> Result<usize> {
     let data: Vec<f32> = crate::parx::map_collect(&out.data_u16[..], |&v| f32::from(v) * (1.0 / 65535.0));
     let img = astrot_core::Image::from_interleaved(out.width, out.height, out.channels, &data)
@@ -918,13 +1276,24 @@ fn exec_mpp(e: &mut Engine, v: &Value) -> Result<Outcome> {
     run_mpp_with(e, &p, "mpp")
 }
 
-/// The whole multipoint pipeline on `p`: Stage A, the quality of every frame published to the
-/// sequence, Stage B, Stage C with the derotation when it was asked for, and the stack saved.
-/// `label` is the name the messages carry, so `mpp` and `planetarystacker` share one flow.
+/// The whole multipoint pipeline on `p`: Stage A, optional AP filtering / AP map,
+/// quality publishing, Stage B, and one or more Stage C stacks (`-keeps=`), with
+/// optional disc derotation. `label` is the prefix emitted in progress messages.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn run_mpp_with(e: &mut Engine, p: &MppArgs, label: &str) -> Result<Outcome> {
     let mut seq = load_sequence(e, &p.seqname)?;
     seq.check_basic_data()?;
-    let cfg = build_cfg(&seq, p, true, true);
+    let ser = SerSource::open(&seq);
+    let mut cfg = build_cfg(&seq, p, true, true);
+    let shares = &p.keeps;
+    if p.register_percent.is_none() && p.stack_frames.is_none() {
+        if !shares.is_empty() {
+            let max_keep = shares.iter().copied().fold(0.0_f64, f64::max).ceil().clamp(1.0, 100.0) as i32;
+            cfg.alignment_points_frame_percent = max_keep;
+        } else if let Some(sp) = p.stack_percent {
+            cfg.alignment_points_frame_percent = sp.clamp(1, 100);
+        }
+    }
     let mut messages: Vec<String> = Vec::new();
     messages.push(format!(
         "{label}: {} frames, {}x{}, bitdepth={}{}",
@@ -934,42 +1303,107 @@ pub(crate) fn run_mpp_with(e: &mut Engine, p: &MppArgs, label: &str) -> Result<O
         cfg.bitdepth,
         if cfg.output_scale > 1.001 { " (upscaled)" } else { "" }
     ));
+    let t0 = std::time::Instant::now();
     let n = seq.number.max(0) as usize;
     let included: Vec<u8> = crate::parx::collect_range(n, |i| u8::from(seq.imgparam[i].incl));
     let seed = if cfg.align_frames_seed_from_regdata { seed_from_regdata(&seq) } else { Vec::new() };
-    let mut run = mpp_analyze_pipeline(&seq, &cfg, &included, &seed, max_threads(e), &mut messages)?;
+    let mut run = mpp_analyze_pipeline(&seq, ser.as_ref(), &cfg, &included, &seed, max_threads(e), &mut messages)?;
+    filter_aps(&mut run, p)?;
+    let analysed = t0.elapsed().as_secs_f64();
     messages.push(format!(
         "{label}: Stage A done - best={}, {} APs, stack_size={}",
         run.best_frame_idx,
         run.aps.records.len(),
         run.stack_size
     ));
+    let map_path = if let Some(m) = &p.ap_map {
+        Some(ensure_fit_ext(e, m))
+    } else if p.ap_only {
+        Some(format!("{}_aps.{}", seq.name, e.fits_ext))
+    } else {
+        None
+    };
+    if let Some(map) = &map_path {
+        let img = render_ap_map(&run, p.roi)?;
+        let target = e.cwd.join(map);
+        if let Some(dir) = target.parent() {
+            std::fs::create_dir_all(dir).map_err(|err| Error::io(dir, err))?;
+        }
+        astrot_fits::write_image(&target, &img, astrot_core::SampleFormat::U16)?;
+        messages.push(format!("{label}: map of the {} alignment points saved to {map}", run.aps.records.len()));
+    }
+    if p.ap_only {
+        messages.insert(0, format!("{label}: {} alignment points on the first frame", run.aps.records.len()));
+        return Ok(Outcome {
+            messages,
+            data: Some(serde_json::json!({
+                "outputs": Vec::<String>::new(),
+                "ap_map": map_path,
+                "ap_count": run.aps.records.len(),
+            })),
+        });
+    }
     publish_quality(&mut seq, &run)?;
-    mpp_stages_b(&seq, &mut run, max_threads(e), &mut messages)?;
+    mpp_stages_b(&seq, ser.as_ref(), &mut run, max_threads(e), &mut messages)?;
     messages.push(format!("{label}: Stage B done - {} shift failures", run.shifts.as_ref().map_or(0, |s| s.failure_counter)));
     let derot = p.derot_geometry(seq.rx, seq.ry, cfg.output_scale)?;
-    let out = run_stage_c(&seq, &mut run, None, derot, max_threads(e), &mut messages)?;
-    messages.push(format!("{label}: Stage C done - {}x{} stack", out.width, out.height));
-    let out_path = p.out.clone().unwrap_or_else(|| format!("{}_stacked.fit", seq.name));
-    save_stacked(e, &out_path, &out)?;
-    messages.push(format!("{label}: stacked image saved to {out_path} ({}x{})", out.width, out.height));
-    if out.output_32bit {
-        messages.push("Stacking result will be stored as a 32-bit image".into());
+    let base = ensure_fit_ext(e, p.out.as_deref().unwrap_or(&format!("{}_stacked", seq.name)));
+    let mut outputs = Vec::new();
+    if shares.is_empty() {
+        let out = run_stage_c(&seq, ser.as_ref(), &mut run, None, derot, max_threads(e), &mut messages)?;
+        messages.push(format!("{label}: Stage C done - {}x{} stack ({} frames)", out.width, out.height, run.stack_size));
+        save_stacked(e, &base, &out)?;
+        messages.push(format!("{label}: stacked image saved to {base} ({}x{})", out.width, out.height));
+        if out.output_32bit {
+            messages.push("Stacking result will be stored as a 32-bit image".into());
+        }
+        outputs.push(base);
+    } else {
+        for &keep in shares {
+            let mut step_cfg = cfg.clone();
+            let frac_frames = ((run.num_frames as f64 * keep / 100.0).ceil() as i32).max(1);
+            if keep.fract() == 0.0 && keep >= 1.0 {
+                step_cfg.stack_frame_percent = keep.clamp(1.0, 100.0) as i32;
+                step_cfg.stack_frame_number = -1;
+            } else {
+                step_cfg.stack_frame_number = frac_frames;
+            }
+            let out = run_stage_c(&seq, ser.as_ref(), &mut run, Some(&step_cfg), derot.clone(), max_threads(e), &mut messages)?;
+            let out_path = if shares.len() > 1 { share_path(&base, keep) } else { base.clone() };
+            save_stacked(e, &out_path, &out)?;
+            messages.push(format!("{label}: {keep}% - {} frames stacked ({}x{})", run.stack_size, out.width, out.height));
+            messages.push(format!("{label}: stacked image saved to {out_path} ({}x{})", out.width, out.height));
+            if out.output_32bit && outputs.is_empty() {
+                messages.push("Stacking result will be stored as a 32-bit image".into());
+            }
+            outputs.push(out_path);
+        }
     }
-    Ok(Outcome { messages, data: None })
+    let total = t0.elapsed().as_secs_f64();
+    messages.push(format!("{label}: analysis {analysed:.2} s, total {total:.2} s"));
+    let data = (outputs.len() > 1 || map_path.is_some()).then(|| {
+        serde_json::json!({
+            "outputs": outputs,
+            "ap_map": map_path,
+            "ap_count": run.aps.records.len(),
+        })
+    });
+    Ok(Outcome { messages, data })
 }
 
 fn exec_register_mpp(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: MppArgs = de(v)?;
     let mut seq = load_sequence(e, &p.seqname)?;
     seq.check_basic_data()?;
+    let ser = SerSource::open(&seq);
     let cfg = build_cfg(&seq, &p, true, false);
     let mut messages: Vec<String> = Vec::new();
     messages.push(format!("register_mpp: {} frames, {}x{}, bitdepth={}", seq.number, seq.rx, seq.ry, cfg.bitdepth));
     let n = seq.number.max(0) as usize;
     let included: Vec<u8> = crate::parx::collect_range(n, |i| u8::from(seq.imgparam[i].incl));
     let seed = if cfg.align_frames_seed_from_regdata { seed_from_regdata(&seq) } else { Vec::new() };
-    let mut run = mpp_analyze_pipeline(&seq, &cfg, &included, &seed, max_threads(e), &mut messages)?;
+    let mut run = mpp_analyze_pipeline(&seq, ser.as_ref(), &cfg, &included, &seed, max_threads(e), &mut messages)?;
+    filter_aps(&mut run, &p)?;
     messages.push(format!(
         "register_mpp: Stage A done - best={}, {} APs, stack_size={}",
         run.best_frame_idx,
@@ -977,7 +1411,7 @@ fn exec_register_mpp(e: &mut Engine, v: &Value) -> Result<Outcome> {
         run.stack_size
     ));
     publish_quality(&mut seq, &run)?;
-    mpp_stages_b(&seq, &mut run, max_threads(e), &mut messages)?;
+    mpp_stages_b(&seq, ser.as_ref(), &mut run, max_threads(e), &mut messages)?;
     messages.push(format!("register_mpp: Stage B done - {} shift failures", run.shifts.as_ref().map_or(0, |s| s.failure_counter)));
     let sidecar_path = e.cwd.join(format!("{}.mpp", seq.name));
     let bytes = sidecar::serialize(&run)
@@ -991,6 +1425,7 @@ fn exec_stack_mpp(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: MppArgs = de(v)?;
     let mut seq = load_sequence(e, &p.seqname)?;
     seq.check_basic_data()?;
+    let ser = SerSource::open(&seq);
     let sidecar_path = e.cwd.join(format!("{}.mpp", seq.name));
     let bytes = std::fs::read(&sidecar_path).map_err(|_| {
         Error::param("stack_mpp", format!("cannot read sidecar {} - did you run `register_mpp` first?", sidecar_path.display()))
@@ -1010,8 +1445,8 @@ fn exec_stack_mpp(e: &mut Engine, v: &Value) -> Result<Outcome> {
         if cfg.output_scale > 1.001 { " (upscaled)" } else { "" }
     ));
     let derot = p.derot_geometry(seq.rx, seq.ry, cfg.output_scale)?;
-    let out = run_stage_c(&seq, &mut run, Some(&cfg), derot, max_threads(e), &mut messages)?;
-    let out_path = p.out.clone().unwrap_or_else(|| format!("{}_mpp_stacked.fit", seq.name));
+    let out = run_stage_c(&seq, ser.as_ref(), &mut run, Some(&cfg), derot, max_threads(e), &mut messages)?;
+    let out_path = ensure_fit_ext(e, p.out.as_deref().unwrap_or(&format!("{}_mpp_stacked.fit", seq.name)));
     save_stacked(e, &out_path, &out)?;
     messages.push(format!("stack_mpp: stacked image saved to {out_path} ({}x{})", out.width, out.height));
     if out.output_32bit {
@@ -1057,7 +1492,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         CommandSpec {
             name: "mpp",
             aliases: &[],
-            usage: "mpp seqname [-out=file] [-scale=N (1.0..3.0)] [-stack-percent=N] [-stack-frames=N] [-bg-fraction=F] [-bg-blend=F] [-skip-failed-aps] [-engine={patch|warp}] [-debayer={rcd|bilinear|vng|ahd|amaze|dcb|hphd|igv|lmmse}] [-align={planet|surface}] [-half-box=N] [-search-width=N] [-search-global=N] [-register-percent=N] [-ref-percent=N] [-fast-changing] [-min-brightness=N] [-min-contrast=N] [-min-structure=F] [-no-shifts] [-no-normalize] [-no-float-rank] [-noseed] [-zero-mean] [-no-refine] [-refine-frames=N] [-ap-step=N] [-shift-smooth=F] [-32b] [-avi-bayer={auto|none|rggb|bggr|gbrg|grbg}] [-derot] [-derot-cx=N] [-derot-cy=N] [-derot-r=N] [-derot-pole=D] [-derot-sublat=D] [-derot-step=D] [-derot-period=H [-derot-interval=S]]",
+            usage: "mpp seqname [-out=file] [-scale=N (1.0..3.0)] [-stack-percent=N] [-stack-frames=N] [-keeps=5,10,20,40] [-bg-fraction=F] [-bg-blend=F] [-skip-failed-aps] [-engine={patch|warp}] [-debayer={rcd|bilinear|vng|ahd|amaze|dcb|hphd|igv|lmmse}] [-align={planet|surface}] [-half-box=N] [-search-width=N] [-search-global=N] [-register-percent=N] [-ref-percent=N] [-fast-changing] [-min-brightness=N] [-min-contrast=N] [-min-structure=F] [-no-shifts] [-no-normalize] [-no-float-rank] [-noseed] [-zero-mean] [-no-refine] [-refine-frames=N] [-ap-step=N] [-shift-smooth=F] [-ap-select={auto|disc|prominences|roi}] [-roi=x,y,w,h] [-prom-margin=F] [-prom-ratio=F] [-ap-map=file] [-ap-only] [-32b] [-avi-bayer={auto|none|rggb|bggr|gbrg|grbg}] [-derot] [-derot-cx=N] [-derot-cy=N] [-derot-r=N] [-derot-pole=D] [-derot-sublat=D] [-derot-step=D] [-derot-period=H [-derot-interval=S]]",
             summary: "Multipoint (PSS-style) registration and stacking of a sequence (stages A+B+C)",
             origins: &[Engine],
             needs_image: false,

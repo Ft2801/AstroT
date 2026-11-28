@@ -25,6 +25,7 @@
 // -----------------------------------------------------------------------------
 
 use astrot_cv::ocv::{match_template_ccoeff_normed_f32, match_template_ccorr_normed_f32};
+use rayon::prelude::*;
 
 use super::config::{MppAlignMode, MppConfig};
 use super::rank::stride_subsample_u16;
@@ -361,19 +362,12 @@ pub fn multilevel_correlation(
     if y_lo1 < 0 || x_lo1 < 0 || y_hi1 > h || x_hi1 > w {
         return result;
     }
-    let _ = slice_u16_as_f32(frame_mono_blurred, frame_w, y_lo1 as usize, y_hi1 as usize, x_lo1 as usize, x_hi1 as usize);
-    // stride_subsample of the u16 window - OpenCV keeps u16, blurs, then f32.
-    let fwin_u16: Vec<u16> = frame_mono_blurred
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| {
-            let y = i / frame_w;
-            let x = i % frame_w;
-            y >= y_lo1 as usize && y < y_hi1 as usize && x >= x_lo1 as usize && x < x_hi1 as usize
-        })
-        .map(|(_, &v)| v)
-        .collect();
     let (fw, fh) = ((x_hi1 - x_lo1) as usize, (y_hi1 - y_lo1) as usize);
+    let mut fwin_u16 = Vec::with_capacity(fw * fh);
+    for y in y_lo1 as usize..y_hi1 as usize {
+        let off = y * frame_w + x_lo1 as usize;
+        fwin_u16.extend_from_slice(&frame_mono_blurred[off..off + fw]);
+    }
     let (fwin_strided, fsw, fsh) = stride_subsample_u16(&fwin_u16, fw, fh, 2);
     let mut fwin_blurred = vec![0u16; fwin_strided.len()];
     astrot_cv::smooth::gaussian_blur_16u_ksize(&fwin_strided, &mut fwin_blurred, fsw, fsh, gauss_width.max(1) as usize, 0.0);
@@ -533,7 +527,7 @@ pub struct AlignGlobalResult {
 /// `align_global_from_provider`. The provider returns the blurred mono frame
 /// for an index; `quality` ranks frames; `seed` (when sized N) re-centres each
 /// frame's search window bypassing the cumulative chain.
-pub fn align_global_from_provider<P: Fn(usize) -> Option<Vec<u16>>>(
+pub fn align_global_from_provider<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
     provider: &P,
     n: usize,
     frame_w: usize,
@@ -563,16 +557,19 @@ pub fn align_global_from_provider<P: Fn(usize) -> Option<Vec<u16>>>(
         };
         let cog_ref = center_of_gravity(&best_blurred, frame_w, frame_h);
         out.patch_yxyx = [0, 0, 0, 0];
-        out.shifts = vec![(0.0, 0.0); n];
-        for idx in 0..n {
-            if idx == best {
-                continue;
-            }
-            if let Some(frame) = provider(idx) {
-                let cog = center_of_gravity(&frame, frame_w, frame_h);
-                out.shifts[idx] = (cog_ref.0 - cog.0, cog_ref.1 - cog.1);
-            }
-        }
+        out.shifts = (0..n)
+            .into_par_iter()
+            .map(|idx| {
+                if idx == best {
+                    (0.0, 0.0)
+                } else if let Some(frame) = provider(idx) {
+                    let cog = center_of_gravity(&frame, frame_w, frame_h);
+                    (cog_ref.0 - cog.0, cog_ref.1 - cog.1)
+                } else {
+                    (0.0, 0.0)
+                }
+            })
+            .collect();
         return out;
     }
 
@@ -589,119 +586,81 @@ pub fn align_global_from_provider<P: Fn(usize) -> Option<Vec<u16>>>(
         return out;
     }
 
-    let (best_f32, _, _) = {
-        let v: Vec<f32> = crate::parx::map_collect(&best_blurred[..], |&x| f32::from(x));
-        (v, frame_w, frame_h)
-    };
+    let best_f32: Vec<f32> = crate::parx::map_collect(&best_blurred[..], |&x| f32::from(x));
     let (ref_window, rw, rh) = slice_f32(&best_f32, frame_w, py_lo as usize, py_hi as usize, px_lo as usize, px_hi as usize);
-    // First-phase reference = stride-2 subsample of the f32 window - but the engine
-    // sub-samples the FP16... reference_port: ref_window come from best_frame
-    // f32 then stride. We operate on f32 directly.
     let (ref_first, rfw, rfh) = {
-        if 2 > 1 {
-            let nr = rh.div_ceil(2);
-            let nc = rw.div_ceil(2);
-            let mut r = vec![0f32; nr * nc];
-            crate::parx::chunks_mut_enum(&mut (r)[..], nc, |y, row_out| {
-                if y >= nr {
-                    return;
-                }
-                for x in 0..nc {
-                    row_out[x] = ref_window[(y * 2) * rw + x * 2];
-                }
-            });
-            (r, nc, nr)
-        } else {
-            (ref_window.clone(), rw, rh)
-        }
+        let nr = rh.div_ceil(2);
+        let nc = rw.div_ceil(2);
+        let mut r = vec![0f32; nr * nc];
+        crate::parx::chunks_mut_enum(&mut (r)[..], nc, |y, row_out| {
+            if y >= nr {
+                return;
+            }
+            for x in 0..nc {
+                row_out[x] = ref_window[(y * 2) * rw + x * 2];
+            }
+        });
+        (r, nc, nr)
     };
 
     out.shifts = vec![(0.0, 0.0); n];
-    let seed_slice = seed.filter(|s| s.len() == n);
-    let use_seed = seed_slice.is_some();
-    let seed_base = seed_slice.map_or((0.0, 0.0), |s| s[best]);
-
-    // Backward sweep: idx from best-1 down to 0.
-    let mut dy_int_cum: i32 = 0;
-    let mut dx_int_cum: i32 = 0;
-    out.shifts[best] = (0.0, 0.0);
-    for idx in (0..best).rev() {
-        let Some(frame) = provider(idx) else {
-            out.best_frame_idx = -1;
-            out.oom = true;
-            return out;
-        };
-        if use_seed {
-            let s = seed_slice.map_or((0.0, 0.0), |seed| seed[idx]);
-            let sdy = (s.0 - seed_base.0).round() as i32;
-            let sdx = (s.1 - seed_base.1).round() as i32;
-            let rs = align_shift_one_frame(
-                &ref_window,
-                rw,
-                rh,
-                &ref_first,
-                rfw,
-                rfh,
-                &frame,
-                frame_w,
-                frame_h,
-                py_lo - sdy,
-                py_hi - sdy,
-                px_lo - sdx,
-                px_hi - sdx,
-                cfg,
-            );
-            let (mut dy_s, mut dx_s) = (sdy as f64, sdx as f64);
-            if rs.success {
-                dy_s = sdy as f64 + rs.dy;
-                dx_s = sdx as f64 + rs.dx;
-            }
-            out.shifts[idx] = (dy_s, dx_s);
-            continue;
+    if let Some(seed_slice) = seed.filter(|s| s.len() == n) {
+        let seed_base = seed_slice[best];
+        let par_shifts: Vec<Option<(f64, f64)>> = (0..n)
+            .into_par_iter()
+            .map(|idx| {
+                if idx == best {
+                    return Some((0.0, 0.0));
+                }
+                let frame = provider(idx)?;
+                let s = seed_slice[idx];
+                let sdy = (s.0 - seed_base.0).round() as i32;
+                let sdx = (s.1 - seed_base.1).round() as i32;
+                let rs = align_shift_one_frame(
+                    &ref_window,
+                    rw,
+                    rh,
+                    &ref_first,
+                    rfw,
+                    rfh,
+                    &frame,
+                    frame_w,
+                    frame_h,
+                    py_lo - sdy,
+                    py_hi - sdy,
+                    px_lo - sdx,
+                    px_hi - sdx,
+                    cfg,
+                );
+                let mut dy_s = sdy as f64;
+                let mut dx_s = sdx as f64;
+                if rs.success {
+                    dy_s = sdy as f64 + rs.dy;
+                    dx_s = sdx as f64 + rs.dx;
+                }
+                Some((dy_s, dx_s))
+            })
+            .collect();
+        for (idx, val) in par_shifts.into_iter().enumerate() {
+            let Some(v) = val else {
+                out.best_frame_idx = -1;
+                out.oom = true;
+                return out;
+            };
+            out.shifts[idx] = v;
         }
-        let r = align_shift_one_frame(
-            &ref_window,
-            rw,
-            rh,
-            &ref_first,
-            rfw,
-            rfh,
-            &frame,
-            frame_w,
-            frame_h,
-            py_lo - dy_int_cum,
-            py_hi - dy_int_cum,
-            px_lo - dx_int_cum,
-            px_hi - dx_int_cum,
-            cfg,
-        );
-        let mut dy_store = dy_int_cum as f64;
-        let mut dx_store = dx_int_cum as f64;
-        if r.success {
-            let dy_int = r.dy.round() as i32;
-            let dx_int = r.dx.round() as i32;
-            dy_int_cum += dy_int;
-            dx_int_cum += dx_int;
-            dy_store = dy_int_cum as f64 + (r.dy - dy_int as f64);
-            dx_store = dx_int_cum as f64 + (r.dx - dx_int as f64);
-        }
-        out.shifts[idx] = (dy_store, dx_store);
+        return out;
     }
 
-    // Forward sweep: idx from best+1 up to n-1.
-    let mut dy_int_cum: i32 = 0;
-    let mut dx_int_cum: i32 = 0;
-    for idx in best + 1..n {
-        let Some(frame) = provider(idx) else {
-            out.best_frame_idx = -1;
-            out.oom = true;
-            return out;
-        };
-        if use_seed {
-            let s = seed_slice.map_or((0.0, 0.0), |seed| seed[idx]);
-            let sdy = (s.0 - seed_base.0).round() as i32;
-            let sdx = (s.1 - seed_base.1).round() as i32;
-            let rs = align_shift_one_frame(
+    let sweep = |indices: &[usize]| -> Result<Vec<(usize, (f64, f64))>, ()> {
+        let mut dy_int_cum: i32 = 0;
+        let mut dx_int_cum: i32 = 0;
+        let mut res = Vec::with_capacity(indices.len());
+        for &idx in indices {
+            let Some(frame) = provider(idx) else {
+                return Err(());
+            };
+            let r = align_shift_one_frame(
                 &ref_window,
                 rw,
                 rh,
@@ -711,47 +670,37 @@ pub fn align_global_from_provider<P: Fn(usize) -> Option<Vec<u16>>>(
                 &frame,
                 frame_w,
                 frame_h,
-                py_lo - sdy,
-                py_hi - sdy,
-                px_lo - sdx,
-                px_hi - sdx,
+                py_lo - dy_int_cum,
+                py_hi - dy_int_cum,
+                px_lo - dx_int_cum,
+                px_hi - dx_int_cum,
                 cfg,
             );
-            let (mut dy_s, mut dx_s) = (sdy as f64, sdx as f64);
-            if rs.success {
-                dy_s = sdy as f64 + rs.dy;
-                dx_s = sdx as f64 + rs.dx;
+            let mut dy_store = dy_int_cum as f64;
+            let mut dx_store = dx_int_cum as f64;
+            if r.success {
+                let dy_int = r.dy.round() as i32;
+                let dx_int = r.dx.round() as i32;
+                dy_int_cum += dy_int;
+                dx_int_cum += dx_int;
+                dy_store = dy_int_cum as f64 + (r.dy - dy_int as f64);
+                dx_store = dx_int_cum as f64 + (r.dx - dx_int as f64);
             }
-            out.shifts[idx] = (dy_s, dx_s);
-            continue;
+            res.push((idx, (dy_store, dx_store)));
         }
-        let r = align_shift_one_frame(
-            &ref_window,
-            rw,
-            rh,
-            &ref_first,
-            rfw,
-            rfh,
-            &frame,
-            frame_w,
-            frame_h,
-            py_lo - dy_int_cum,
-            py_hi - dy_int_cum,
-            px_lo - dx_int_cum,
-            px_hi - dx_int_cum,
-            cfg,
-        );
-        let mut dy_store = dy_int_cum as f64;
-        let mut dx_store = dx_int_cum as f64;
-        if r.success {
-            let dy_int = r.dy.round() as i32;
-            let dx_int = r.dx.round() as i32;
-            dy_int_cum += dy_int;
-            dx_int_cum += dx_int;
-            dy_store = dy_int_cum as f64 + (r.dy - dy_int as f64);
-            dx_store = dx_int_cum as f64 + (r.dx - dx_int as f64);
-        }
-        out.shifts[idx] = (dy_store, dx_store);
+        Ok(res)
+    };
+    let bwd_idx: Vec<usize> = (0..best).rev().collect();
+    let fwd_idx: Vec<usize> = (best + 1..n).collect();
+    let (bwd_res, fwd_res) = rayon::join(|| sweep(&bwd_idx), || sweep(&fwd_idx));
+    let (Ok(bwd), Ok(fwd)) = (bwd_res, fwd_res) else {
+        out.best_frame_idx = -1;
+        out.oom = true;
+        return out;
+    };
+    out.shifts[best] = (0.0, 0.0);
+    for (idx, sh) in bwd.into_iter().chain(fwd) {
+        out.shifts[idx] = sh;
     }
     out
 }
@@ -792,7 +741,7 @@ pub struct AlignAverageResult {
 /// `align_average_frame_streamed`: build the aligned averaged reference.
 /// `included` empty = all. Frames are raw u16 mono planes.
 #[allow(clippy::too_many_arguments, clippy::needless_range_loop)] // the streaming contract and the index walks
-pub fn align_average_frame_streamed<P: Fn(usize) -> Option<Vec<u16>>>(
+pub fn align_average_frame_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
     provider: &P,
     n: usize,
     frame_h: usize,
@@ -852,29 +801,39 @@ pub fn align_average_frame_streamed<P: Fn(usize) -> Option<Vec<u16>>>(
 
     let oh = (int_y_hi - int_y_lo) as usize;
     let ow = (int_x_hi - int_x_lo) as usize;
-    let mut accum = vec![0f64; oh * ow];
-    for &idx in &indices {
-        let sy = shifts[idx].0.round() as i32;
-        let sx = shifts[idx].1.round() as i32;
-        let Some(frame) = provider(idx) else {
-            continue;
-        };
-        crate::parx::chunks_mut_enum(&mut (accum)[..], ow, |y, row_out| {
-            if y >= oh {
-                return;
-            }
-            let src_y = (y as i32 + int_y_lo - sy) as usize;
-            if src_y >= frame_h {
-                return;
-            }
-            for x in 0..ow {
-                let src_x = (x as i32 + int_x_lo - sx) as usize;
-                if src_x >= frame_w {
+    let nt = rayon::current_num_threads().max(1);
+    let chunk = indices.len().div_ceil(nt).max(1);
+    let parts: Vec<Vec<u64>> = indices
+        .par_chunks(chunk)
+        .map(|sl| {
+            let mut local = vec![0u64; oh * ow];
+            for &idx in sl {
+                let sy = shifts[idx].0.round() as i32;
+                let sx = shifts[idx].1.round() as i32;
+                let Some(frame) = provider(idx) else {
                     continue;
+                };
+                for y in 0..oh {
+                    let src_y = (y as i32 + int_y_lo - sy) as usize;
+                    if src_y >= frame_h {
+                        continue;
+                    }
+                    let src_row = &frame[src_y * frame_w..src_y * frame_w + frame_w];
+                    let dst_row = &mut local[y * ow..(y + 1) * ow];
+                    for x in 0..ow {
+                        let src_x = (x as i32 + int_x_lo - sx) as usize;
+                        if src_x < frame_w {
+                            dst_row[x] += u64::from(src_row[src_x]);
+                        }
+                    }
                 }
-                row_out[x] += f64::from(frame[src_y * frame_w + src_x]);
             }
-        });
+            local
+        })
+        .collect();
+    let mut accum = vec![0u64; oh * ow];
+    for part in parts {
+        crate::parx::each_mut_zip(&mut accum[..], &part[..], |a, &p| *a += p);
     }
 
     let scale = (if cfg.bitdepth == 8 { 256.0 } else { 1.0 }) / indices.len() as f64;
@@ -882,7 +841,7 @@ pub fn align_average_frame_streamed<P: Fn(usize) -> Option<Vec<u16>>>(
     let trunc_to_i32 = |v: f64| v as i32;
     out.width = ow;
     out.height = oh;
-    out.mean_frame = crate::parx::map_collect(&accum[..], |&v| trunc_to_i32(v * scale) as f32);
+    out.mean_frame = crate::parx::map_collect(&accum[..], |&v| trunc_to_i32(v as f64 * scale) as f32);
     out
 }
 

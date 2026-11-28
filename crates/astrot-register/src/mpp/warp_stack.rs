@@ -25,6 +25,7 @@
 // -----------------------------------------------------------------------------
 
 use super::ap::MppAps;
+use rayon::prelude::*;
 use super::config::MppConfig;
 use super::shift::{FrameOffset, MppShifts};
 use super::stack::{ApQualities, dc_gray_planes, dc_signal_floor, dc_signal_ramp_f32};
@@ -229,16 +230,22 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
         let mut dx_c = vec![0f32; gy_n * gx_n];
         let mut sup = vec![0u8; gy_n * gx_n];
         let mut supn = vec![0u8; gy_n * gx_n];
+        let mut dmx = if derot.is_some() { vec![0f32; d_y * d_x] } else { Vec::new() };
+        let mut dmy = if derot.is_some() { vec![0f32; d_y * d_x] } else { Vec::new() };
+        let mut dmu = if derot.is_some() { vec![0f32; d_y * d_x] } else { Vec::new() };
+        let mut mapy = vec![0f32; d_y * d_x];
+        let mut mapx = vec![0f32; d_y * d_x];
+        let mut vf = vec![0f32; d_y * d_x];
+        let mut warped = vec![0f32; d_y * d_x * c_ch];
         let trust_failed = cfg.alignment_points_smooth_radius > 0.0;
 
         for &f in fs {
             let Some(frame_raw) = provider(f) else { continue };
             let frame_f32: Vec<f32> = if cfg.frames_normalization && f < frame_brightness.len() {
                 let sc = (median_brightness / (frame_brightness[f] + 1e-7)) as f32;
-
-                crate::parx::map_collect(&frame_raw[..], |&v| f32::from(v) * sc)
+                frame_raw.iter().map(|&v| f32::from(v) * sc).collect()
             } else {
-                crate::parx::map_collect(&frame_raw[..], |&v| f32::from(v))
+                frame_raw.iter().map(|&v| f32::from(v)).collect()
             };
             let (fw_s, fh_s) = if s_scale != 1.0 {
                 ((frame_src_w as f64 * s_scale).round() as usize, (frame_src_h as f64 * s_scale).round() as usize)
@@ -388,32 +395,23 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
             let dxd = astrot_cv::ocv::resize_cubic_f32(&dx_c, gx_n, gy_n, d_x, d_y);
 
             // Derotation provider.
-            let mut dmx = vec![0f32; d_y * d_x];
-            let mut dmy = vec![0f32; d_y * d_x];
-            let mut dmu = vec![0f32; d_y * d_x];
             let have_derot = derot.is_some_and(|p| p(f, d_y, d_x, &mut dmx, &mut dmy, &mut dmu));
 
             let oy = (offsets[f].dy * s_scale) as f32;
             let ox = (offsets[f].dx * s_scale) as f32;
             let s32 = s_scale as f32;
-            let mut mapy = vec![0f32; d_y * d_x];
-            let mut mapx = vec![0f32; d_y * d_x];
-            crate::parx::each_mut_enum2(&mut mapy[..d_y * d_x], &mut mapx[..d_y * d_x], |i, mapy_at, mapx_at| {
+            let h_max = (hd - 1) as f32;
+            let w_max = (wd_f - 1) as f32;
+            for i in 0..d_y * d_x {
                 let by = if have_derot { dmy[i] } else { row_idx[i] };
                 let bx = if have_derot { dmx[i] } else { col_idx[i] };
-                (*mapy_at) = by + oy - dyd[i] * s32;
-                (*mapx_at) = bx + ox - dxd[i] * s32;
-            });
-
-            // Zero the weight where the sample leaves the source frame.
-            let mut vf = vec![0f32; d_y * d_x];
-            crate::parx::each_mut_enum(&mut vf[..d_y * d_x], |i, vf_at| {
-                if mapy[i] >= 0.0 && mapy[i] <= (hd - 1) as f32 && mapx[i] >= 0.0 && mapx[i] <= (wd_f - 1) as f32 {
-                    (*vf_at) = 1.0;
-                }
-            });
-            for i in 0..wd.len() {
-                wd[i] *= vf[i];
+                let my = by + oy - dyd[i] * s32;
+                let mx = bx + ox - dxd[i] * s32;
+                mapy[i] = my;
+                mapx[i] = mx;
+                let inside = if my >= 0.0 && my <= h_max && mx >= 0.0 && mx <= w_max { 1.0f32 } else { 0.0f32 };
+                vf[i] = inside;
+                wd[i] *= inside;
             }
 
             if have_derot {
@@ -424,8 +422,7 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
                 }
             }
 
-            // Warp the frame once.
-            let mut warped = vec![0f32; d_y * d_x * c_ch];
+            // Warp the frame once into worker-reused buffer.
             astrot_cv::warp::remap(
                 &frame_scaled,
                 fw_s,
@@ -464,7 +461,7 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
         (lacc, lbg, lwsum, lbgw)
     };
 
-    // Split frames across threads in contiguous slices (serde-order stable).
+    // Split frames across Rayon workers in contiguous slices so nested `parx` calls stay in one pool.
     let mut acc = vec![0f32; d_y * d_x * c_ch];
     let mut bgc = vec![0f32; d_y * d_x * c_ch];
     let mut wsum = vec![0f32; d_y * d_x];
@@ -476,36 +473,20 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
         wsum = w;
         bgw = bw;
     } else {
-        let chunk = work.len().div_ceil(nt);
-        let slices: Vec<&[usize]> = work.chunks(chunk).collect();
-        let mut parts: Vec<WorkerSums> = Vec::with_capacity(slices.len());
-        let mut worker_panicked = false;
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = crate::parx::map_collect(&slices[..], |sl| scope.spawn(|| worker(sl)));
-            for h in handles {
-                match h.join() {
-                    Ok(part) => parts.push(part),
-                    Err(_) => worker_panicked = true,
-                }
-            }
-        });
-        if worker_panicked {
-            // A worker aborted, so the accumulation is partial: no stack goes back to the
-            // caller, which reports the empty image as an interrupted run.
-            return out;
-        }
+        let chunk = work.len().div_ceil(nt).max(1);
+        let parts: Vec<WorkerSums> = work.par_chunks(chunk).map(worker).collect();
         for (a, b, w, bw) in parts {
-            for i in 0..acc.len() {
-                acc[i] += a[i];
+            for (d, &s) in acc.iter_mut().zip(a.iter()) {
+                *d += s;
             }
-            for i in 0..bgc.len() {
-                bgc[i] += b[i];
+            for (d, &s) in bgc.iter_mut().zip(b.iter()) {
+                *d += s;
             }
-            for i in 0..wsum.len() {
-                wsum[i] += w[i];
+            for (d, &s) in wsum.iter_mut().zip(w.iter()) {
+                *d += s;
             }
-            for i in 0..bgw.len() {
-                bgw[i] += bw[i];
+            for (d, &s) in bgw.iter_mut().zip(bw.iter()) {
+                *d += s;
             }
         }
     }

@@ -25,10 +25,11 @@
 // -----------------------------------------------------------------------------
 
 use astrot_cv::ocv::mean_std_dev;
+use rayon::prelude::*;
 
 use super::ap::MppAps;
 use super::config::MppConfig;
-use super::rank::{RankLaplacian, blur_mono_for_align, rank_blurred_laplacian};
+use super::rank::{RankLaplacian, rank_blurred_laplacian};
 use super::shift::{FrameOffset, MppShifts};
 
 /// `stack_selection_weight(rank, stack_size, taper)`.
@@ -390,15 +391,63 @@ pub fn ap_compute_frame_qualities_streamed<P: Sync + Fn(usize) -> Option<Vec<u16
     .min(n_included);
     out.qualities = vec![vec![0.0; n]; m];
 
+    fn rect_std_dev_f32(buf: &[f32], stride: usize, xx: usize, yy: usize, ww: usize, hh: usize) -> f64 {
+        let cnt = (ww * hh) as f64;
+        if cnt == 0.0 {
+            return 0.0;
+        }
+        let mut sum = 0.0f64;
+        for y in 0..hh {
+            let row = &buf[(yy + y) * stride + xx..(yy + y) * stride + xx + ww];
+            for &v in row {
+                sum += f64::from(v);
+            }
+        }
+        let mean = sum / cnt;
+        let mut var = 0.0f64;
+        for y in 0..hh {
+            let row = &buf[(yy + y) * stride + xx..(yy + y) * stride + xx + ww];
+            for &v in row {
+                let d = f64::from(v) - mean;
+                var += d * d;
+            }
+        }
+        (var / cnt).sqrt()
+    }
+
+    fn rect_std_dev_u8(buf: &[u8], stride: usize, xx: usize, yy: usize, ww: usize, hh: usize) -> f64 {
+        let cnt = (ww * hh) as f64;
+        if cnt == 0.0 {
+            return 0.0;
+        }
+        let mut sum = 0.0f64;
+        for y in 0..hh {
+            let row = &buf[(yy + y) * stride + xx..(yy + y) * stride + xx + ww];
+            for &v in row {
+                sum += f64::from(v);
+            }
+        }
+        let mean = sum / cnt;
+        let mut var = 0.0f64;
+        for y in 0..hh {
+            let row = &buf[(yy + y) * stride + xx..(yy + y) * stride + xx + ww];
+            for &v in row {
+                let d = f64::from(v) - mean;
+                var += d * d;
+            }
+        }
+        (var / cnt).sqrt()
+    }
+
     // Parallel over frames (provider must be reentrant; it is Fn+Sync here).
-    let laplan = |frame: &[u16]| -> (RankLaplacian, usize, usize) { rank_blurred_laplacian(frame, frame_w, frame_h, cfg) };
     let results: Vec<Option<Vec<f64>>> = (0..n)
+        .into_par_iter()
         .map(|f| {
             if !is_included(f) {
                 return Some(vec![-1.0; m]);
             }
             let frame = provider(f)?;
-            let (lap, lap_w, lap_h) = laplan(&frame);
+            let (lap, lap_w, lap_h) = rank_blurred_laplacian(&frame, frame_w, frame_h, cfg);
             let dy = offsets[f].dy.round() as i32;
             let dx = offsets[f].dx.round() as i32;
             let mut col = vec![0.0f64; m];
@@ -416,20 +465,8 @@ pub fn ap_compute_frame_qualities_streamed<P: Sync + Fn(usize) -> Option<Vec<u16
                     let (yy, xx) = (yl as usize, xl as usize);
                     let (hh, ww) = ((yh - yl) as usize, (xh - xl) as usize);
                     sigma = match &lap {
-                        RankLaplacian::F32(lap) => {
-                            let mut region = vec![0f32; hh * ww];
-                            for y in 0..hh {
-                                region[y * ww..y * ww + ww].copy_from_slice(&lap[(yy + y) * lap_w + xx..(yy + y) * lap_w + xx + ww]);
-                            }
-                            mean_std_dev(&region).1
-                        }
-                        RankLaplacian::U8(lap) => {
-                            let mut region = vec![0u8; hh * ww];
-                            for y in 0..hh {
-                                region[y * ww..y * ww + ww].copy_from_slice(&lap[(yy + y) * lap_w + xx..(yy + y) * lap_w + xx + ww]);
-                            }
-                            mean_std_dev(&region).1
-                        }
+                        RankLaplacian::F32(lap) => rect_std_dev_f32(lap, lap_w, xx, yy, ww, hh),
+                        RankLaplacian::U8(lap) => rect_std_dev_u8(lap, lap_w, xx, yy, ww, hh),
                     };
                 }
                 col[a] = if normalise { sigma / frame_brightness[f] } else { sigma };
@@ -437,6 +474,7 @@ pub fn ap_compute_frame_qualities_streamed<P: Sync + Fn(usize) -> Option<Vec<u16
             Some(col)
         })
         .collect();
+    let _ = mean_std_dev(&[0.0f32]);
     for (f, col) in results.iter().enumerate() {
         if let Some(col) = col {
             for (a, &v) in col.iter().enumerate() {
@@ -739,7 +777,7 @@ pub struct StackLoopOutput {
 
 /// `stack_compute_shifts_streamed`.
 #[allow(clippy::too_many_arguments)]
-pub fn stack_compute_shifts_streamed<P: Fn(usize) -> Option<Vec<u16>>>(
+pub fn stack_compute_shifts_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
     provider: &P,
     n: usize,
     frame_w: usize,
@@ -766,68 +804,45 @@ pub fn stack_compute_shifts_streamed<P: Fn(usize) -> Option<Vec<u16>>>(
     let wm_retry = super::align::stack_build_first_phase_weight_matrix(cfg_retry.alignment_points_search_width, pen).map(|(m2, _)| m2);
     let _ = (sw1,);
 
-    let mut out_failure_counter = 0i32;
-    let mut retried = 0i32;
-    let mut recovered = 0i32;
+    let ref_boxes = super::shift::shift_prepare_ref_boxes(mean_frame_f32, mean_w, aps);
 
-    let mut blurred_cache: Vec<Option<Vec<u16>>> = vec![None; n];
-    for f in 0..n {
-        if let Some(inc) = included {
-            if f < inc.len() && inc[f] == 0 {
-                continue;
+    type FrameShiftItem = (usize, f64, f64, u8);
+    let per_frame: Vec<Option<(Vec<FrameShiftItem>, i32, i32, i32)>> = (0..n)
+        .into_par_iter()
+        .map(|f| {
+            if let Some(inc) = included {
+                if f < inc.len() && inc[f] == 0 {
+                    return Some((Vec::new(), 0, 0, 0));
+                }
             }
-        }
-        let used = &apq.used_alignment_points[f];
-        if used.is_empty() {
-            continue;
-        }
-        if blurred_cache[f].is_none() {
-            // The caller passes raw u16 frames; blur on first use per the
-            // streamed contract (Stage B works on blurred mono planes).
-            let raw = provider(f)?;
-            blurred_cache[f] = Some(blur_mono_for_align(&raw, frame_w, frame_h, cfg));
-        }
-        let frame = blurred_cache[f].as_ref()?;
-        let dy_full = offsets[f].dy;
-        let dx_full = offsets[f].dx;
-        let dy = dy_full.round() as i32;
-        let dx = dx_full.round() as i32;
-        let sub_y = dy_full - f64::from(dy);
-        let sub_x = dx_full - f64::from(dx);
-        for u in used {
-            let a = u.ap;
-            let ap = aps.records[a];
-            let rb = &shift_fix_ref_boxes_impl(mean_frame_f32, mean_w, &ap);
-            let mut r = super::align::multilevel_correlation(
-                &rb.second_phase,
-                rb.sp_w,
-                rb.sp_h,
-                &rb.first_phase,
-                rb.fp_w,
-                rb.fp_h,
-                frame,
-                frame_w,
-                frame_h,
-                ap.box_y_low + dy,
-                ap.box_y_high + dy,
-                ap.box_x_low + dx,
-                ap.box_x_high + dx,
-                cfg.frames_gauss_width,
-                cfg.alignment_points_search_width,
-                true,
-                wm.as_deref(),
-                cfg.alignment_points_zero_mean,
-            );
-            if !r.success {
-                retried += 1;
-                let r2 = super::align::multilevel_correlation(
+            let used = &apq.used_alignment_points[f];
+            if used.is_empty() {
+                return Some((Vec::new(), 0, 0, 0));
+            }
+            // `provider` returns already-blurred analysis frames per the Stage B contract.
+            let frame = provider(f)?;
+            let dy_full = offsets[f].dy;
+            let dx_full = offsets[f].dx;
+            let dy = dy_full.round() as i32;
+            let dx = dx_full.round() as i32;
+            let sub_y = dy_full - f64::from(dy);
+            let sub_x = dx_full - f64::from(dx);
+            let mut items = Vec::with_capacity(used.len());
+            let mut l_retried = 0i32;
+            let mut l_recovered = 0i32;
+            let mut l_failed = 0i32;
+            for u in used {
+                let a = u.ap;
+                let ap = aps.records[a];
+                let rb = &ref_boxes[a];
+                let mut r = super::align::multilevel_correlation(
                     &rb.second_phase,
                     rb.sp_w,
                     rb.sp_h,
                     &rb.first_phase,
                     rb.fp_w,
                     rb.fp_h,
-                    frame,
+                    &frame,
                     frame_w,
                     frame_h,
                     ap.box_y_low + dy,
@@ -835,26 +850,63 @@ pub fn stack_compute_shifts_streamed<P: Fn(usize) -> Option<Vec<u16>>>(
                     ap.box_x_low + dx,
                     ap.box_x_high + dx,
                     cfg.frames_gauss_width,
-                    cfg_retry.alignment_points_search_width,
+                    cfg.alignment_points_search_width,
                     true,
-                    wm_retry.as_deref(),
+                    wm.as_deref(),
                     cfg.alignment_points_zero_mean,
                 );
-                let r2_useless = !r2.success && r2.dy == 0.0 && r2.dx == 0.0 && (r.dy != 0.0 || r.dx != 0.0);
-                if !r2_useless {
-                    r = r2;
+                if !r.success {
+                    l_retried += 1;
+                    let r2 = super::align::multilevel_correlation(
+                        &rb.second_phase,
+                        rb.sp_w,
+                        rb.sp_h,
+                        &rb.first_phase,
+                        rb.fp_w,
+                        rb.fp_h,
+                        &frame,
+                        frame_w,
+                        frame_h,
+                        ap.box_y_low + dy,
+                        ap.box_y_high + dy,
+                        ap.box_x_low + dx,
+                        ap.box_x_high + dx,
+                        cfg.frames_gauss_width,
+                        cfg_retry.alignment_points_search_width,
+                        true,
+                        wm_retry.as_deref(),
+                        cfg.alignment_points_zero_mean,
+                    );
+                    let r2_useless = !r2.success && r2.dy == 0.0 && r2.dx == 0.0 && (r.dy != 0.0 || r.dx != 0.0);
+                    if !r2_useless {
+                        r = r2;
+                    }
+                    if r.success {
+                        l_recovered += 1;
+                    }
                 }
-                if r.success {
-                    recovered += 1;
+                items.push((a, r.dy + sub_y, r.dx + sub_x, u8::from(r.success)));
+                if !r.success {
+                    l_failed += 1;
                 }
             }
+            Some((items, l_retried, l_recovered, l_failed))
+        })
+        .collect();
+
+    let mut out_failure_counter = 0i32;
+    let mut retried = 0i32;
+    let mut recovered = 0i32;
+    for (f, entry) in per_frame.into_iter().enumerate() {
+        let (items, lr, lrec, lf) = entry?;
+        retried += lr;
+        recovered += lrec;
+        out_failure_counter += lf;
+        for (a, sy, sx, ok) in items {
             let off = (f * m + a) * 2;
-            out.shifts[off] = r.dy + sub_y;
-            out.shifts[off + 1] = r.dx + sub_x;
-            out.success[f * m + a] = u8::from(r.success);
-            if !r.success {
-                out_failure_counter += 1;
-            }
+            out.shifts[off] = sy;
+            out.shifts[off + 1] = sx;
+            out.success[f * m + a] = ok;
         }
     }
     out.failure_counter = out_failure_counter;
@@ -867,38 +919,11 @@ pub fn stack_compute_shifts_streamed<P: Fn(usize) -> Option<Vec<u16>>>(
     Some(out)
 }
 
-/// Lazy per-AP ref-box builder used by the streamed shift pass: slices the
-/// blurred mean frame on demand to avoid building ApRefBoxes for all APs.
-fn shift_fix_ref_boxes_impl(mean_frame_f32: &[f32], width: usize, ap: &super::ap::ApRecord) -> super::shift::ApRefBoxes {
-    let (y_lo, y_hi) = (ap.box_y_low as usize, ap.box_y_high as usize);
-    let (x_lo, x_hi) = (ap.box_x_low as usize, ap.box_x_high as usize);
-    let (w, h) = (x_hi - x_lo, y_hi - y_lo);
-    let mut second = vec![0f32; w * h];
-    crate::parx::simd(|| {
-        for y in 0..h {
-            let off = (y_lo + y) * width + x_lo;
-            second[y * w..y * w + w].copy_from_slice(&mean_frame_f32[off..off + w]);
-        }
-    });
-    let nw = w.div_ceil(2);
-    let nh = h.div_ceil(2);
-    let mut first = vec![0f32; nw * nh];
-    crate::parx::chunks_mut_enum(&mut (first)[..], nw, |y, row_out| {
-        if y >= nh {
-            return;
-        }
-        for x in 0..nw {
-            row_out[x] = second[(y * 2) * w + x * 2];
-        }
-    });
-    super::shift::ApRefBoxes { second_phase: second, sp_w: w, sp_h: h, first_phase: first, fp_w: nw, fp_h: nh }
-}
-
 /// `stack_apply_shifts_streamed` - the Stage C accumulation loop. `provider`
 /// returns raw u16 planes (one per channel for RGB, interleaved); `num_layers`
 /// selects the channel count.
 #[allow(clippy::too_many_arguments)]
-pub fn stack_apply_shifts_streamed<P: Fn(usize) -> Option<Vec<u16>>>(
+pub fn stack_apply_shifts_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
     provider: &P,
     n: usize,
     frame_w: usize,
@@ -1027,97 +1052,136 @@ pub fn stack_apply_shifts_streamed<P: Fn(usize) -> Option<Vec<u16>>>(
     let top_for_bg: std::collections::HashSet<usize> = quality_sorted_idx.iter().take(apq.stack_size).copied().collect();
     let work: Vec<usize> = (0..n).filter(|&f| included.is_none_or(|inc| f >= inc.len() || inc[f] != 0)).collect();
     let holes = out.state.number_stacking_holes > 0;
+    let buf_lens: Vec<usize> = out.state.stacking_buffers.iter().map(Vec::len).collect();
+    let bg_len = if holes { out.state.averaged_background.len() } else { 0 };
+    let patch_scaled = &out.state.patch_scaled;
+    let patch_ext = &out.state.patch_extension;
+    let dim_x = out.state.dim_x;
+    let dim_y = out.state.dim_y;
+    let bg_patches = &out.state.background_patches;
 
-    for &f in &work {
-        let Some(frame_raw) = provider(f) else { continue };
-        // u16 → f32 with optional brightness equalisation.
-        let frame_f32: Vec<f32> = if cfg.frames_normalization && f < frame_brightness.len() {
-            let sc = (median_brightness / (frame_brightness[f] + 1e-7)) as f32;
+    let worker = |slice: &[usize]| -> (Vec<Vec<f32>>, Vec<f32>, RemapBorder) {
+        let mut local_bufs: Vec<Vec<f32>> = buf_lens.iter().map(|&l| vec![0.0f32; l]).collect();
+        let mut local_bg = vec![0.0f32; bg_len];
+        let mut local_border = RemapBorder::default();
 
-            crate::parx::map_collect(&frame_raw[..], |&v| f32::from(v) * sc)
-        } else {
-            crate::parx::map_collect(&frame_raw[..], |&v| f32::from(v))
-        };
-        let (fw_s, fh_s) = if s_scale != 1.0 {
-            ((frame_w as f64 * s_scale).round() as usize, (frame_h as f64 * s_scale).round() as usize)
-        } else {
-            (frame_w, frame_h)
-        };
-        let frame_scaled: Vec<f32> = if s_scale != 1.0 {
-            astrot_cv::ocv::resize_linear_channels_f32(&frame_f32, frame_w, frame_h, num_layers, fw_s, fh_s)
-        } else {
-            frame_f32.clone()
-        };
-        let dy = offsets[f].dy.round() as i32;
-        let dx = offsets[f].dx.round() as i32;
+        for &f in slice {
+            let Some(frame_raw) = provider(f) else { continue };
+            let frame_f32: Vec<f32> = if cfg.frames_normalization && f < frame_brightness.len() {
+                let sc = (median_brightness / (frame_brightness[f] + 1e-7)) as f32;
+                frame_raw.iter().map(|&v| f32::from(v) * sc).collect()
+            } else {
+                frame_raw.iter().map(|&v| f32::from(v)).collect()
+            };
+            let (fw_s, fh_s) = if s_scale != 1.0 {
+                ((frame_w as f64 * s_scale).round() as usize, (frame_h as f64 * s_scale).round() as usize)
+            } else {
+                (frame_w, frame_h)
+            };
+            let frame_scaled: Vec<f32> = if s_scale != 1.0 {
+                astrot_cv::ocv::resize_linear_channels_f32(&frame_f32, frame_w, frame_h, num_layers, fw_s, fh_s)
+            } else {
+                frame_f32.clone()
+            };
+            let dy = offsets[f].dy.round() as i32;
+            let dx = offsets[f].dx.round() as i32;
 
-        for u in &apq.used_alignment_points[f] {
-            let a = u.ap;
-            if skip_failed && ap_skip_enabled[a] {
-                if let Some(sh) = shifts {
-                    if sh.success[f * m + a] == 0 {
-                        continue;
+            for u in &apq.used_alignment_points[f] {
+                let a = u.ap;
+                if skip_failed && ap_skip_enabled[a] {
+                    if let Some(sh) = shifts {
+                        if sh.success[f * m + a] == 0 {
+                            continue;
+                        }
                     }
                 }
-            }
-            let soff = (f * m + a) * 2;
-            let (mut shift_y, mut shift_x) = match shifts {
-                Some(s) => (s.shifts[soff], s.shifts[soff + 1]),
-                None => (0.0, 0.0),
-            };
-            if let Some(sh) = shifts {
-                if sh.success[f * m + a] == 0 && shift_y == offsets[f].dy - f64::from(dy) && shift_x == offsets[f].dx - f64::from(dx) {
-                    interpolated_shift(f, a, &mut shift_y, &mut shift_x);
+                let soff = (f * m + a) * 2;
+                let (mut shift_y, mut shift_x) = match shifts {
+                    Some(s) => (s.shifts[soff], s.shifts[soff + 1]),
+                    None => (0.0, 0.0),
+                };
+                if let Some(sh) = shifts {
+                    if sh.success[f * m + a] == 0 && shift_y == offsets[f].dy - f64::from(dy) && shift_x == offsets[f].dx - f64::from(dx) {
+                        interpolated_shift(f, a, &mut shift_y, &mut shift_x);
+                    }
                 }
+                let p = patch_scaled[a];
+                let bw = (p[3] - p[2]).max(0) as usize;
+                let buf = &mut local_bufs[a];
+                let mut pb = RemapBorder::default();
+                stack_remap_subpixel(
+                    &frame_scaled,
+                    fw_s,
+                    fh_s,
+                    num_layers,
+                    buf,
+                    bw,
+                    (offsets[f].dy - shift_y) * s_scale,
+                    (offsets[f].dx - shift_x) * s_scale,
+                    p[0],
+                    p[1],
+                    p[2],
+                    p[3],
+                    &mut pb,
+                    u.weight,
+                );
+                let e = patch_ext[a];
+                local_border.y_low = local_border.y_low.max(pb.y_low - e[0]);
+                local_border.y_high = local_border.y_high.max(pb.y_high - e[1]);
+                local_border.x_low = local_border.x_low.max(pb.x_low - e[2]);
+                local_border.x_high = local_border.x_high.max(pb.x_high - e[3]);
             }
-            let p = out.state.patch_scaled[a];
-            let (bw, bh) = ((p[3] - p[2]).max(0) as usize, (p[1] - p[0]).max(0) as usize);
-            let _ = bh;
-            let buf = &mut out.state.stacking_buffers[a];
-            let mut pb = RemapBorder::default();
-            stack_remap_subpixel(
-                &frame_scaled,
-                fw_s,
-                fh_s,
-                num_layers,
-                buf,
-                bw,
-                (offsets[f].dy - shift_y) * s_scale,
-                (offsets[f].dx - shift_x) * s_scale,
-                p[0],
-                p[1],
-                p[2],
-                p[3],
-                &mut pb,
-                u.weight,
-            );
-            let e = out.state.patch_extension[a];
-            out.border.y_low = out.border.y_low.max(pb.y_low - e[0]);
-            out.border.y_high = out.border.y_high.max(pb.y_high - e[1]);
-            out.border.x_low = out.border.x_low.max(pb.x_low - e[2]);
-            out.border.x_high = out.border.x_high.max(pb.x_high - e[3]);
-        }
 
-        if holes && top_for_bg.contains(&f) {
-            let bg = &mut out.state.averaged_background;
-            if !out.state.background_patches.is_empty() {
-                for bp in &out.state.background_patches {
-                    blit_add(
-                        &frame_f32,
-                        frame_w,
-                        frame_h,
-                        num_layers,
-                        bg,
-                        out.state.dim_x,
-                        (bp[1] - bp[0]).max(0) as usize,
-                        (bp[3] - bp[2]).max(0) as usize,
-                        bp[0] + dy,
-                        bp[1] + dx,
-                    );
+            if holes && top_for_bg.contains(&f) {
+                if !bg_patches.is_empty() {
+                    for bp in bg_patches {
+                        blit_add(
+                            &frame_f32,
+                            frame_w,
+                            frame_h,
+                            num_layers,
+                            &mut local_bg,
+                            dim_x,
+                            (bp[1] - bp[0]).max(0) as usize,
+                            (bp[3] - bp[2]).max(0) as usize,
+                            bp[0] + dy,
+                            bp[1] + dx,
+                        );
+                    }
+                } else {
+                    blit_add(&frame_f32, frame_w, frame_h, num_layers, &mut local_bg, dim_x, dim_y, dim_x, dy, dx);
                 }
-            } else {
-                blit_add(&frame_f32, frame_w, frame_h, num_layers, bg, out.state.dim_x, out.state.dim_y, out.state.dim_x, dy, dx);
             }
+        }
+        (local_bufs, local_bg, local_border)
+    };
+
+    let nt = rayon::current_num_threads().max(1);
+    if nt <= 1 || work.len() < 4 {
+        let (bufs, bg, brd) = worker(&work);
+        out.state.stacking_buffers = bufs;
+        if holes {
+            out.state.averaged_background = bg;
+        }
+        out.border = brd;
+    } else {
+        let chunk = work.len().div_ceil(nt).max(1);
+        let parts: Vec<(Vec<Vec<f32>>, Vec<f32>, RemapBorder)> = work.par_chunks(chunk).map(worker).collect();
+        for (bufs, bg, brd) in parts {
+            for (dst, src) in out.state.stacking_buffers.iter_mut().zip(bufs.iter()) {
+                for (d, &s) in dst.iter_mut().zip(src.iter()) {
+                    *d += s;
+                }
+            }
+            if holes {
+                for (d, &s) in out.state.averaged_background.iter_mut().zip(bg.iter()) {
+                    *d += s;
+                }
+            }
+            out.border.y_low = out.border.y_low.max(brd.y_low);
+            out.border.y_high = out.border.y_high.max(brd.y_high);
+            out.border.x_low = out.border.x_low.max(brd.x_low);
+            out.border.x_high = out.border.x_high.max(brd.x_high);
         }
     }
 

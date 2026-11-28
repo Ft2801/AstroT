@@ -43,7 +43,6 @@ pub mod gsl;
 pub mod mpp;
 use astrot_par as parx;
 pub mod photometry;
-pub mod planet;
 pub mod psf;
 pub mod rtgauss;
 pub mod sep;

@@ -24,6 +24,8 @@
 // in 2026.
 // -----------------------------------------------------------------------------
 
+use rayon::prelude::*;
+
 use super::align::{align_average_frame_streamed, align_global_from_provider};
 use super::ap::{MppAps, ap_create_grid, blur_mean_frame_for_ap};
 use super::config::MppConfig;
@@ -368,7 +370,7 @@ pub fn mpp_analyze(
     peak_bpp: i32,
     max_mem_bytes: u64,
     max_threads: usize,
-    mut read_analysis: impl FnMut(usize) -> Option<Vec<u16>> + Send,
+    read_analysis: impl FnMut(usize) -> Option<Vec<u16>> + Send,
     progress: &mut ProgressFn,
     log: &mut LogFn,
     seed: &[f64],
@@ -442,21 +444,42 @@ pub fn mpp_analyze(
         };
     }
 
-    // Pass 1 - read + (slotted blur) + rank + brightness.
-    let mut blur_tmp_w = frame_cols;
-    let mut blur_tmp_h = frame_rows;
-    let _ = (&mut blur_tmp_w, &mut blur_tmp_h);
-    for i in 0..n {
-        let mono = read_analysis(i).ok_or("EIO")?;
-        if any_blur && i < blurred_count {
-            blurred_frames[i] = Some(blur_mono_for_align(&mono, frame_cols, frame_rows, cfg));
+    // Pass 1 - parallel read + (slotted blur) + rank + brightness in deterministic batches.
+    let reader_pass1 = std::sync::Mutex::new(read_analysis);
+    let batch = (max_threads.max(1) * 4).clamp(8, 64);
+    for start in (0..n).step_by(batch) {
+        let end = (start + batch).min(n);
+        let chunk_res: Vec<Option<(usize, Vec<u16>, Option<Vec<u16>>, f64, f64)>> = (start..end)
+            .into_par_iter()
+            .map(|i| {
+                let mono = read_locked(&reader_pass1, i)?;
+                let blur = if any_blur && i < blurred_count {
+                    Some(blur_mono_for_align(&mono, frame_cols, frame_rows, cfg))
+                } else {
+                    None
+                };
+                let q = rank_score_normalized(&mono, frame_cols, frame_rows, cfg);
+                let b = rank_average_brightness(&mono, cfg);
+                Some((i, mono, blur, q, b))
+            })
+            .collect();
+        for item in chunk_res {
+            let Some((i, mono, blur, q, b)) = item else {
+                return Err("EIO".into());
+            };
+            if let Some(bf) = blur {
+                blurred_frames[i] = Some(bf);
+            }
+            q_rank[i] = q;
+            frame_brightness[i] = b;
+            offer_to_cache!(i, q, mono);
         }
-        let q = rank_score_normalized(&mono, frame_cols, frame_rows, cfg);
-        q_rank[i] = q;
-        frame_brightness[i] = rank_average_brightness(&mono, cfg);
-        offer_to_cache!(i, q, mono);
-        progress(MPP_PROG_READ_END * (i + 1) as f64 / n as f64, None);
+        progress(MPP_PROG_READ_END * end as f64 / n as f64, None);
     }
+    let read_analysis = match reader_pass1.into_inner() {
+        Ok(r) => r,
+        Err(p) => p.into_inner(),
+    };
 
     // Unified providers for passes 2/3. The C++ provider closure re-reads
     // frames on cache miss; the reader is FnMut so it sits behind a Mutex,
@@ -698,14 +721,33 @@ pub fn mpp_compute_shifts(
     // stack_compute_shifts_streamed: provider hands out blurred frames).
     let cache_ptr = run.cache.as_ref();
     let reader = std::sync::Mutex::new(read_analysis);
+    // Cache blurred frames for Stage B when refining reference so Pass 2 never re-blurs or re-reads.
+    let blur_slots: Vec<std::sync::Mutex<Option<Vec<u16>>>> = if cfg.alignment_points_refine_reference {
+        (0..n).map(|_| std::sync::Mutex::new(None)).collect()
+    } else {
+        Vec::new()
+    };
     let blurred_provider = |f: usize| -> Option<Vec<u16>> {
+        if !blur_slots.is_empty() && f < blur_slots.len() {
+            if let Ok(guard) = blur_slots[f].lock() {
+                if let Some(cached) = &*guard {
+                    return Some(cached.clone());
+                }
+            }
+        }
         let mono =
             if let Some(cache) = cache_ptr { if f < cache.raw_frames.len() { cache.raw_frames[f].clone() } else { None } } else { None };
         let mono = match mono {
             Some(m) => Some(m),
             None => read_locked(&reader, f),
         };
-        mono.map(|m| blur_mono_for_align(&m, w, h, &cfg))
+        let blurred = mono.map(|m| blur_mono_for_align(&m, w, h, &cfg))?;
+        if !blur_slots.is_empty() && f < blur_slots.len() {
+            if let Ok(mut guard) = blur_slots[f].lock() {
+                *guard = Some(blurred.clone());
+            }
+        }
+        Some(blurred)
     };
 
     let shifts = stack_compute_shifts_streamed(&blurred_provider, n, w, h, &mean_f32, mw, &run.aps, &apq, &offsets, &cfg, Some(&incl))
@@ -942,16 +984,20 @@ pub fn mpp_stack_apply(
         }
     }
 
-    // Stack-tab per-AP top-K overrides.
+    // Stack-tab per-AP top-K overrides. Compare against `selected_per_ap`
+    // (the baked row stride of `best_frame_indices`), not `stack_size`, so
+    // multiple Stage C passes on one `MppRun` (e.g. `-keeps=5,10,20,40`) can
+    // step through increasing shares without truncating against the prior run.
     let n = run.num_frames;
     if n > 0 {
         let target = stack_size_from_cfg(&cfg, n);
-        if target > run.stack_size {
+        let max_baked = run.selected_per_ap.max(run.stack_size);
+        if target > max_baked {
             log(&format!(
-                "Stack (mpp): requested {target} top-quality frames per AP but registration baked {} - keeping {}. Re-register with a higher Register percent to raise the ceiling.",
-                run.stack_size, run.stack_size
+                "Stack (mpp): requested {target} top-quality frames per AP but registration baked {max_baked} - keeping {max_baked}. Re-register with a higher Register percent to raise the ceiling."
             ));
-        } else if target < run.stack_size {
+            run.stack_size = max_baked;
+        } else {
             run.stack_size = target;
         }
         if run.stack_size < n {

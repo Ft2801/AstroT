@@ -92,11 +92,6 @@ pub const DEBAYER_ALGOS: [&str; 3] = ["Bilinear", "VNG", "Super Pixel"];
 /// Debayering methods of the multipoint engine (`mpp -demosaic` values the command accepts,
 /// the enumeration of the reference planetary stacking stage).
 pub const PLANET_DEBAYER: [&str; 10] = ["none", "bilinear", "vng", "ahd", "amaze", "dcb", "hphd", "igv", "lmmse", "rcd"];
-/// The demosaic of the frames the lucky engine stacks (`-debayer=`): `cfa` stacks the samples of
-/// the sensor in their colour, without interpolation.
-pub const LUCKY_DEBAYER: [&str; 6] = ["lmmse", "rcd", "vng", "amaze", "bilinear", "cfa"];
-/// The sharpness measure of the lucky engine (`-quality=`).
-pub const LUCKY_QUALITY: [&str; 2] = ["Laplacian", "Classic"];
 
 /// Drizzle kernels of the registration stage (`register -kernel=`, the reference enumeration
 /// in the same order as the command's `DrizzleKernel`).
@@ -513,9 +508,9 @@ impl StackingForm {
 /// Alignment modes of the multipoint engine (`planetarystacker -align=`).
 pub const PLANET_ALIGN: [&str; 2] = ["planet", "surface"];
 /// Stacking engines of the multipoint stage (`planetarystacker -engine=`).
-pub const PLANET_ENGINES: [&str; 3] = ["lucky", "warp", "patch"];
+pub const PLANET_ENGINES: [&str; 2] = ["warp", "patch"];
 /// The profiles of the window (`planetarystacker -profile=`): the planetary defaults, or the
-/// solar ones (surface, exact grid, the four shares).
+/// solar ones (surface and the four shares).
 pub const PLANET_PROFILES: [&str; 2] = ["Planetary", "Solar"];
 /// Where the alignment points go (`planetarystacker -ap-select=`): its labels and its values.
 pub const AP_SELECT: [&str; 4] = ["Automatic", "Disc", "Disc + prominences", "Manual ROI"];
@@ -531,7 +526,7 @@ fn default_prom_ratio() -> f64 {
 }
 
 /// State of the Planet Stacking window (menu Stacking). It writes the `planetarystacker` line of
-/// the multipoint engine: alignment points, per-point searches, lucky-frame percentage, the
+/// the multipoint engine: alignment points, per-point searches, kept-frame percentage, the
 /// rotation of the disc and the output. Every control is one documented option of the command,
 /// so the window cannot express anything the engine does not run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -548,25 +543,6 @@ pub struct PlanetForm {
     pub debayer: usize,
     /// Percentage of the frames the engine keeps for the stack (`-keep=`).
     pub keep: i32,
-    /// Side of the window of an alignment point (`-ap-size=`, lucky engine).
-    pub ap_size: i32,
-    /// Spacing of the grid of alignment points (`-ap-spacing=`, lucky engine).
-    pub ap_spacing: i32,
-    /// Mean brightness a window needs to become a point (`-ap-min=`, lucky engine).
-    pub ap_min: f64,
-    /// Brightness above which a pixel belongs to the disc (`-disc-threshold=`, lucky engine).
-    pub disc_threshold: f64,
-    /// Centre the disc in the frame (`-center`, lucky engine).
-    pub center: bool,
-    /// Index of [`LUCKY_QUALITY`] (`-quality=`).
-    pub quality: usize,
-    /// Side of the box that smooths the frames before the Laplacian (`-noise=`).
-    pub noise: i32,
-    /// Every alignment point keeps its own best frames (`-local`; off, the default: the frames
-    /// ranked over the whole frame).
-    pub local: bool,
-    /// Index of [`LUCKY_DEBAYER`].
-    pub lucky_debayer: usize,
     /// Frames kept by the stack itself (`-stack-frames=`, negative: every kept frame).
     pub stack_frames: i32,
     /// Spacing of the alignment point grid in pixels (`-ap-step=`, 0: engine default).
@@ -592,7 +568,7 @@ pub struct PlanetForm {
     /// Index of [`PLANET_PROFILES`].
     #[serde(default)]
     pub profile: usize,
-    /// Index of [`AP_SELECT`] (lucky engine).
+    /// Index of [`AP_SELECT`].
     #[serde(default)]
     pub ap_select: usize,
     /// The rectangle of the manual selection: x, y, width, height.
@@ -603,9 +579,6 @@ pub struct PlanetForm {
     pub prom_margin: f64,
     #[serde(default = "default_prom_ratio")]
     pub prom_ratio: f64,
-    /// The surface grid with the size and spacing given (`-exact-grid`).
-    #[serde(default)]
-    pub exact_grid: bool,
     /// Several shares stacked from one analysis (`-keeps=`), empty: the Keep share only.
     #[serde(default)]
     pub keeps: String,
@@ -625,15 +598,6 @@ impl PlanetForm {
             engine: 0,
             debayer: 0,
             keep: 20,
-            ap_size: 48,
-            ap_spacing: 28,
-            ap_min: 0.118,
-            disc_threshold: 0.05,
-            center: false,
-            quality: 0,
-            noise: 6,
-            local: false,
-            lucky_debayer: 0,
             stack_frames: -1,
             ap_step: 0,
             half_box: 24,
@@ -658,7 +622,6 @@ impl PlanetForm {
             roi: [0, 0, 0, 0],
             prom_margin: default_prom_margin(),
             prom_ratio: default_prom_ratio(),
-            exact_grid: false,
             keeps: String::new(),
             log: Vec::new(),
             done: false,
@@ -667,18 +630,16 @@ impl PlanetForm {
         f
     }
 
-    /// The profile of the window: the solar one aligns on the surface, keeps the grid it is
-    /// given and stacks the four shares; the planetary one goes back to the planetary defaults.
+    /// The profile of the window: the solar one aligns on the surface and stacks the four shares;
+    /// the planetary one goes back to the planetary defaults.
     pub fn set_profile(&mut self, profile: usize) {
         self.profile = profile;
         if profile == 1 {
             self.engine = 0;
             self.align = 1;
-            self.exact_grid = true;
             self.keeps = SOLAR_SHARES.into();
         } else {
             self.align = 0;
-            self.exact_grid = false;
             self.keeps.clear();
             self.ap_select = 0;
         }
@@ -688,7 +649,7 @@ impl PlanetForm {
     pub fn output_paths(&self) -> Vec<String> {
         let base = self.output_path();
         let shares: Vec<&str> = self.keeps.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-        if self.engine != 0 || shares.len() < 2 {
+        if shares.len() < 2 {
             return vec![base];
         }
         let path = std::path::Path::new(&base);
@@ -762,58 +723,6 @@ impl PlanetForm {
 
     /// Options of the `planetarystacker` line, one per control of the window.
     pub fn command_words(&self) -> String {
-        if self.engine == 0 {
-            let mut w = vec![
-                format!("-align={}", PLANET_ALIGN[self.align.min(PLANET_ALIGN.len() - 1)]),
-                "-engine=lucky".to_string(),
-                format!("-keep={}", self.keep),
-                format!("-ap-size={}", self.ap_size),
-                format!("-ap-spacing={}", self.ap_spacing),
-                format!("-ap-min={}", self.ap_min),
-                format!("-disc-threshold={}", self.disc_threshold),
-            ];
-            if self.center {
-                w.push("-center".into());
-            }
-            if self.quality == 1 {
-                w.push("-quality=classic".into());
-            } else if self.noise != 6 {
-                w.push(format!("-noise={}", self.noise));
-            }
-            if self.local {
-                w.push("-local".into());
-            }
-            if self.lucky_debayer != 0 {
-                w.push(format!("-debayer={}", LUCKY_DEBAYER[self.lucky_debayer.min(LUCKY_DEBAYER.len() - 1)]));
-            }
-            if self.force32 {
-                w.push("-32b".into());
-            }
-            // the options of the solar workflow: none of them on the planetary defaults
-            if self.profile == 1 {
-                w.push("-profile=solar".into());
-            }
-            match self.ap_select.min(AP_SELECT_VALUES.len() - 1) {
-                0 => {}
-                s => w.push(format!("-ap-select={}", AP_SELECT_VALUES[s])),
-            }
-            if self.ap_select == 2 {
-                w.push(format!("-prom-margin={}", self.prom_margin));
-                w.push(format!("-prom-ratio={}", self.prom_ratio));
-            }
-            if self.ap_select == 3 {
-                let [x, y, rw, rh] = self.roi;
-                w.push(format!("-roi={x},{y},{rw},{rh}"));
-            }
-            if self.exact_grid {
-                w.push("-exact-grid".into());
-            }
-            let shares: Vec<&str> = self.keeps.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-            if !shares.is_empty() {
-                w.push(format!("-keeps={}", shares.join(",")));
-            }
-            return w.join(" ");
-        }
         let mut w: Vec<String> = vec![
             format!("-align={}", PLANET_ALIGN[self.align.min(PLANET_ALIGN.len() - 1)]),
             format!("-engine={}", PLANET_ENGINES[self.engine.min(PLANET_ENGINES.len() - 1)]),
@@ -844,6 +753,25 @@ impl PlanetForm {
         if self.force32 {
             w.push("-32b".into());
         }
+        if self.profile == 1 {
+            w.push("-profile=solar".into());
+        }
+        match self.ap_select.min(AP_SELECT_VALUES.len() - 1) {
+            0 => {}
+            s => w.push(format!("-ap-select={}", AP_SELECT_VALUES[s])),
+        }
+        if self.ap_select == 2 {
+            w.push(format!("-prom-margin={}", self.prom_margin));
+            w.push(format!("-prom-ratio={}", self.prom_ratio));
+        }
+        if self.ap_select == 3 {
+            let [x, y, rw, rh] = self.roi;
+            w.push(format!("-roi={x},{y},{rw},{rh}"));
+        }
+        let shares: Vec<&str> = self.keeps.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        if !shares.is_empty() {
+            w.push(format!("-keeps={}", shares.join(",")));
+        }
         if self.derot {
             w.push("-derot".into());
             if self.derot_cx > 0.0 {
@@ -873,8 +801,8 @@ impl PlanetForm {
         if !(1..=100).contains(&self.keep) {
             return Some("-keep must run from 1 to 100".into());
         }
-        if self.engine == 0 && self.derot {
-            return Some("the disc is derotated by the warp and patch engines".into());
+        if self.engine != 0 && self.derot {
+            return Some("the disc is derotated by the warp engine".into());
         }
         if self.derot && self.derot_step == 0.0 && !(self.derot_period > 0.0 && self.derot_interval > 0.0) {
             return Some(
@@ -884,11 +812,11 @@ impl PlanetForm {
         if self.half_box <= 0 || self.search_width <= 0 || self.search_global <= 0 {
             return Some("The box and search sizes must be positive".into());
         }
-        if self.engine == 0 && self.ap_select == 3 && (self.roi[2] < 16 || self.roi[3] < 16 || self.roi[0] < 0 || self.roi[1] < 0) {
+        if self.ap_select == 3 && (self.roi[2] < 16 || self.roi[3] < 16 || self.roi[0] < 0 || self.roi[1] < 0) {
             return Some("The manual ROI needs its corner and a size of 16 pixels at least".into());
         }
         let shares: Vec<&str> = self.keeps.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-        if self.engine == 0 && shares.iter().any(|s| !s.parse::<f64>().is_ok_and(|v| (0.1..=100.0).contains(&v))) {
+        if shares.iter().any(|s| !s.parse::<f64>().is_ok_and(|v| (0.1..=100.0).contains(&v))) {
             return Some("Every share of the stacks must run from 0.1 to 100".into());
         }
         None
@@ -2190,100 +2118,47 @@ impl AstroTApp {
                 }
                 combo(ui, ("planet_align", id), "Alignment", &PLANET_ALIGN, &mut f.align, PLANET_ALIGN.len());
                 combo(ui, ("planet_engine", id), "Engine", &PLANET_ENGINES, &mut f.engine, PLANET_ENGINES.len());
-                if f.engine == 0 {
+                combo(ui, ("planet_select", id), "AP selection", &AP_SELECT, &mut f.ap_select, AP_SELECT.len());
+                if f.ap_select == 2 {
                     ui.horizontal(|ui| {
-                        ui.label(crate::l10n::t("AP size:"));
-                        ui.add(egui::DragValue::new(&mut f.ap_size).range(16..=256).speed(1.0).fixed_decimals(0))
-                            .on_hover_text(crate::l10n::t("side of the window around each alignment point, in pixels"));
-                        ui.label(crate::l10n::t("Spacing:"));
-                        ui.add(egui::DragValue::new(&mut f.ap_spacing).range(4..=1024).speed(1.0).fixed_decimals(0))
-                            .on_hover_text(crate::l10n::t("distance between the alignment points, in pixels"));
+                        ui.label(crate::l10n::t("Ring:"));
+                        ui.add(egui::DragValue::new(&mut f.prom_margin).range(0.0..=2.0).speed(0.01).fixed_decimals(2))
+                            .on_hover_text(crate::l10n::t("width of the ring beyond the limb, a share of the radius of the disc"));
+                        ui.label(crate::l10n::t("Ring brightness:"));
+                        ui.add(egui::DragValue::new(&mut f.prom_ratio).range(0.0..=1.0).speed(0.01).fixed_decimals(2))
+                            .on_hover_text(crate::l10n::t("brightness a point of the ring needs, a share of the minimum on the disc"));
                     });
+                }
+                if f.ap_select == 3 {
                     ui.horizontal(|ui| {
-                        ui.label(crate::l10n::t("Min brightness:"));
-                        ui.add(egui::DragValue::new(&mut f.ap_min).range(0.0..=1.0).speed(0.005).fixed_decimals(3))
-                            .on_hover_text(crate::l10n::t("mean brightness a window needs to become an alignment point"));
-                        ui.label(crate::l10n::t("Disc threshold:"));
-                        ui.add(egui::DragValue::new(&mut f.disc_threshold).range(0.0..=1.0).speed(0.005).fixed_decimals(2))
-                            .on_hover_text(crate::l10n::t("Pixels above this brightness are used to find the centre of the disc"));
-                        ui.checkbox(&mut f.center, crate::l10n::t("Center the disc"));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(crate::l10n::t("Quality:"));
-                        egui::ComboBox::from_id_salt(("lucky_quality", id))
-                            .selected_text(crate::l10n::t(LUCKY_QUALITY[f.quality.min(LUCKY_QUALITY.len() - 1)]))
-                            .width(110.0)
-                            .show_ui(ui, |ui| {
-                                for (i, name) in LUCKY_QUALITY.iter().enumerate() {
-                                    ui.selectable_value(&mut f.quality, i, crate::l10n::t(name));
-                                }
-                            });
-                        ui.add_enabled_ui(f.quality == 0, |ui| {
-                            ui.label(crate::l10n::t("Noise robust:"));
-                            ui.add(egui::DragValue::new(&mut f.noise).range(1..=32).speed(1.0).fixed_decimals(0)).on_hover_text(
-                                crate::l10n::t("side of the box that smooths the frames before their sharpness is measured"),
-                            );
-                        });
-                        ui.checkbox(&mut f.local, crate::l10n::t("Local (AP) quality"))
-                            .on_hover_text(crate::l10n::t("every alignment point stacks its own best frames"));
-                    });
-                    combo(ui, ("planet_select", id), "AP selection", &AP_SELECT, &mut f.ap_select, AP_SELECT.len());
-                    if f.ap_select == 2 {
-                        ui.horizontal(|ui| {
-                            ui.label(crate::l10n::t("Ring:"));
-                            ui.add(egui::DragValue::new(&mut f.prom_margin).range(0.0..=2.0).speed(0.01).fixed_decimals(2))
-                                .on_hover_text(crate::l10n::t("width of the ring beyond the limb, a share of the radius of the disc"));
-                            ui.label(crate::l10n::t("Ring brightness:"));
-                            ui.add(egui::DragValue::new(&mut f.prom_ratio).range(0.0..=1.0).speed(0.01).fixed_decimals(2))
-                                .on_hover_text(crate::l10n::t("brightness a point of the ring needs, a share of the minimum on the disc"));
-                        });
-                    }
-                    if f.ap_select == 3 {
-                        ui.horizontal(|ui| {
-                            ui.label(crate::l10n::t("ROI:"));
-                            for (i, tip) in ["x", "y", "width", "height"].iter().enumerate() {
-                                ui.add(egui::DragValue::new(&mut f.roi[i]).range(0..=100000).speed(1.0).fixed_decimals(0))
-                                    .on_hover_text(crate::l10n::t(tip));
-                            }
-                        });
-                    }
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut f.exact_grid, crate::l10n::t("Exact grid"))
-                            .on_hover_text(crate::l10n::t("the surface alignment uses the AP size and spacing as they are"));
-                        ui.label(crate::l10n::t("Stacks (%):"));
-                        ui.add(egui::TextEdit::singleline(&mut f.keeps).desired_width(110.0).hint_text("5,10,20,40"))
-                            .on_hover_text(crate::l10n::t("several shares stacked from one analysis, one file each (empty: Keep)"));
-                        let r = ui.button(crate::l10n::t("Show Alignment Points"));
-                        self.note_rect(&format!("window.{id}.show_aps"), r.rect);
-                        if r.clicked() {
-                            show_aps = true;
+                        ui.label(crate::l10n::t("ROI:"));
+                        for (i, tip) in ["x", "y", "width", "height"].iter().enumerate() {
+                            ui.add(egui::DragValue::new(&mut f.roi[i]).range(0..=100000).speed(1.0).fixed_decimals(0))
+                                .on_hover_text(crate::l10n::t(tip));
                         }
                     });
-                    ui.horizontal(|ui| {
-                        ui.label(crate::l10n::t("Debayer:"));
-                        egui::ComboBox::from_id_salt(("lucky_debayer", id))
-                            .selected_text(crate::l10n::t(LUCKY_DEBAYER[f.lucky_debayer.min(LUCKY_DEBAYER.len() - 1)]))
-                            .width(110.0)
-                            .show_ui(ui, |ui| {
-                                for (i, name) in LUCKY_DEBAYER.iter().enumerate() {
-                                    ui.selectable_value(&mut f.lucky_debayer, i, crate::l10n::t(name));
-                                }
-                            });
-                    });
                 }
-                if f.engine != 0 {
-                    ui.horizontal(|ui| {
-                        ui.label(crate::l10n::t("Debayer:"));
-                        egui::ComboBox::from_id_salt(("planet_debayer", id))
-                            .selected_text(crate::l10n::t(PLANET_DEBAYER[f.debayer.min(PLANET_DEBAYER.len() - 1)]))
-                            .width(110.0)
-                            .show_ui(ui, |ui| {
-                                for (i, name) in PLANET_DEBAYER.iter().enumerate() {
-                                    ui.selectable_value(&mut f.debayer, i, crate::l10n::t(name));
-                                }
-                            });
-                    });
-                }
+                ui.horizontal(|ui| {
+                    ui.label(crate::l10n::t("Stacks (%):"));
+                    ui.add(egui::TextEdit::singleline(&mut f.keeps).desired_width(110.0).hint_text("5,10,20,40"))
+                        .on_hover_text(crate::l10n::t("several shares stacked from one analysis, one file each (empty: Keep)"));
+                    let r = ui.button(crate::l10n::t("Show Alignment Points"));
+                    self.note_rect(&format!("window.{id}.show_aps"), r.rect);
+                    if r.clicked() {
+                        show_aps = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(crate::l10n::t("Debayer:"));
+                    egui::ComboBox::from_id_salt(("planet_debayer", id))
+                        .selected_text(crate::l10n::t(PLANET_DEBAYER[f.debayer.min(PLANET_DEBAYER.len() - 1)]))
+                        .width(110.0)
+                        .show_ui(ui, |ui| {
+                            for (i, name) in PLANET_DEBAYER.iter().enumerate() {
+                                ui.selectable_value(&mut f.debayer, i, crate::l10n::t(name));
+                            }
+                        });
+                });
                 ui.horizontal(|ui| {
                     ui.label(crate::l10n::t("Keep:"));
                     ui.add(egui::DragValue::new(&mut f.keep).range(1..=100).speed(1.0).fixed_decimals(0))
@@ -2291,54 +2166,52 @@ impl AstroTApp {
                     ui.label("%");
                     ui.checkbox(&mut f.force32, crate::l10n::t("32-bit output"));
                 });
-                if f.engine != 0 {
-                    ui.horizontal(|ui| {
-                        ui.label(crate::l10n::t("AP step:"));
-                        ui.add(egui::DragValue::new(&mut f.ap_step).range(0..=512).speed(1.0).fixed_decimals(0))
-                            .on_hover_text(crate::l10n::t("spacing of the alignment point grid in pixels (0: engine default)"));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(crate::l10n::t("Half box:"));
-                        ui.add(egui::DragValue::new(&mut f.half_box).range(1..=256).speed(1.0).fixed_decimals(0));
-                        ui.label(crate::l10n::t("Search:"));
-                        ui.add(egui::DragValue::new(&mut f.search_width).range(1..=128).speed(1.0).fixed_decimals(0))
-                            .on_hover_text(crate::l10n::t("search half-width of every alignment point in pixels"));
-                        ui.label(crate::l10n::t("global:"));
-                        ui.add(egui::DragValue::new(&mut f.search_global).range(1..=256).speed(1.0).fixed_decimals(0))
-                            .on_hover_text(crate::l10n::t("search width of the global pass that seeds the points"));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(crate::l10n::t("Min structure:"));
-                        ui.add(egui::DragValue::new(&mut f.min_structure).range(0.0..=1.0).speed(0.005).fixed_decimals(3));
-                        ui.label(crate::l10n::t("Min brightness:"));
-                        ui.add(egui::DragValue::new(&mut f.min_brightness).range(0..=65535).speed(1.0).fixed_decimals(0));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(crate::l10n::t("Min contrast:"));
-                        ui.add(egui::DragValue::new(&mut f.min_contrast).range(0..=65535).speed(1.0).fixed_decimals(0));
-                        ui.label(crate::l10n::t("Shift smooth:"));
-                        ui.add(egui::DragValue::new(&mut f.shift_smooth).range(0.0..=64.0).speed(0.1).fixed_decimals(1))
-                            .on_hover_text(crate::l10n::t("smoothing of the shift field over the alignment points, in ap steps"));
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut f.skip_failed_aps, crate::l10n::t("Skip failed APs")).on_hover_text(crate::l10n::t(
-                            "alignment points whose search fails are dropped instead of shrinking the stack",
-                        ));
-                        ui.checkbox(&mut f.no_normalize, crate::l10n::t("No normalization"));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(crate::l10n::t("Stack frames:"));
-                        ui.add(egui::DragValue::new(&mut f.stack_frames).range(-1..=100000).speed(1.0).fixed_decimals(0))
-                            .on_hover_text(crate::l10n::t("frames the stack itself integrates (-1: every frame the engine keeps)"));
-                    });
-                }
+                ui.horizontal(|ui| {
+                    ui.label(crate::l10n::t("AP step:"));
+                    ui.add(egui::DragValue::new(&mut f.ap_step).range(0..=512).speed(1.0).fixed_decimals(0))
+                        .on_hover_text(crate::l10n::t("spacing of the alignment point grid in pixels (0: engine default)"));
+                });
+                ui.horizontal(|ui| {
+                    ui.label(crate::l10n::t("Half box:"));
+                    ui.add(egui::DragValue::new(&mut f.half_box).range(1..=256).speed(1.0).fixed_decimals(0));
+                    ui.label(crate::l10n::t("Search:"));
+                    ui.add(egui::DragValue::new(&mut f.search_width).range(1..=128).speed(1.0).fixed_decimals(0))
+                        .on_hover_text(crate::l10n::t("search half-width of every alignment point in pixels"));
+                    ui.label(crate::l10n::t("global:"));
+                    ui.add(egui::DragValue::new(&mut f.search_global).range(1..=256).speed(1.0).fixed_decimals(0))
+                        .on_hover_text(crate::l10n::t("search width of the global pass that seeds the points"));
+                });
+                ui.horizontal(|ui| {
+                    ui.label(crate::l10n::t("Min structure:"));
+                    ui.add(egui::DragValue::new(&mut f.min_structure).range(0.0..=1.0).speed(0.005).fixed_decimals(3));
+                    ui.label(crate::l10n::t("Min brightness:"));
+                    ui.add(egui::DragValue::new(&mut f.min_brightness).range(0..=65535).speed(1.0).fixed_decimals(0));
+                });
+                ui.horizontal(|ui| {
+                    ui.label(crate::l10n::t("Min contrast:"));
+                    ui.add(egui::DragValue::new(&mut f.min_contrast).range(0..=65535).speed(1.0).fixed_decimals(0));
+                    ui.label(crate::l10n::t("Shift smooth:"));
+                    ui.add(egui::DragValue::new(&mut f.shift_smooth).range(0.0..=64.0).speed(0.1).fixed_decimals(1))
+                        .on_hover_text(crate::l10n::t("smoothing of the shift field over the alignment points, in ap steps"));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut f.skip_failed_aps, crate::l10n::t("Skip failed APs")).on_hover_text(crate::l10n::t(
+                        "alignment points whose search fails are dropped instead of shrinking the stack",
+                    ));
+                    ui.checkbox(&mut f.no_normalize, crate::l10n::t("No normalization"));
+                });
+                ui.horizontal(|ui| {
+                    ui.label(crate::l10n::t("Stack frames:"));
+                    ui.add(egui::DragValue::new(&mut f.stack_frames).range(-1..=100000).speed(1.0).fixed_decimals(0))
+                        .on_hover_text(crate::l10n::t("frames the stack itself integrates (-1: every frame the engine keeps)"));
+                });
             });
             let ui = &mut cols[1];
             group(ui, crate::l10n::t("Rotation of the Disc"), |ui| {
-                if f.engine == 0 {
+                if f.engine != 0 {
                     f.derot = false;
                 }
-                ui.add_enabled(f.engine != 0, egui::Checkbox::new(&mut f.derot, crate::l10n::t("Derotate the disc")))
+                ui.add_enabled(f.engine == 0, egui::Checkbox::new(&mut f.derot, crate::l10n::t("Derotate the disc")))
                     .on_hover_text(crate::l10n::t("turns every frame back by the rotation of the planet before stacking"));
                 ui.add_enabled_ui(f.derot, |ui| {
                     ui.horizontal(|ui| {
@@ -2749,7 +2622,7 @@ mod tests {
         assert_eq!(
             *line,
             format!(
-                "planetarystacker astrot_planet_ -align=planet -engine=lucky -keep=20 -ap-size=48 -ap-spacing=28 -ap-min=0.118 -disc-threshold=0.05 -32b \
+                "planetarystacker astrot_planet_ -align=planet -engine=warp -debayer=none -keep=20 -half-box=24 -search-width=14 -search-global=34 -min-structure=0.04 -min-brightness=10 -shift-smooth=2.5 -32b \
                  \"-out={}\"",
                 j("/nonexistent", "planet_stack.fit")
             )
@@ -2759,9 +2632,10 @@ mod tests {
 
         // The rotation of the disc is expressed by a step, or by a period with its interval.
         f.derot = true;
-        assert!(f.script_error().is_some(), "the lucky engine does not derotate");
-        f.engine = 1;
         assert!(f.script_error().is_some(), "a derotation without a rotation is refused");
+        f.engine = 1;
+        assert!(f.script_error().is_some(), "the patch engine does not derotate");
+        f.engine = 0;
         f.derot_step = 0.25;
         f.derot_r = 120.0;
         let line = f.script().into_iter().find(|l| l.starts_with("planetarystacker ")).expect("the engine line");
@@ -2775,7 +2649,7 @@ mod tests {
         // Every other control is one option of the command.
         let mut f = PlanetForm::new("/data".into());
         f.align = 1;
-        f.engine = 2;
+        f.engine = 1;
         f.debayer = 8;
         f.keep = 20;
         f.ap_step = 32;
@@ -2849,7 +2723,7 @@ mod tests {
         assert!(!planetary.contains("-profile") && !planetary.contains("-keeps") && !planetary.contains("-ap-select"), "{planetary}");
         f.set_profile(1);
         let words = f.command_words();
-        for opt in ["-align=surface", "-engine=lucky", "-profile=solar", "-exact-grid", "-keeps=5,10,20,40"] {
+        for opt in ["-align=surface", "-engine=warp", "-profile=solar", "-keeps=5,10,20,40"] {
             assert!(words.contains(opt), "{opt} in {words}");
         }
         let outs = f.output_paths();

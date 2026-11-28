@@ -338,12 +338,60 @@ impl IntoMinMax for i32 {
 pub fn match_template_ccorr_normed_f32(img: &[f32], w: usize, h: usize, tpl: &[f32], tw: usize, th: usize) -> Vec<f32> {
     let rw = w + 1 - tw;
     let rh = h + 1 - th;
+    if tw * th > 4096 && rw * rh > 512 {
+        return crate::phasecorr::match_template_ccorr_normed(img, w, h, tpl, tw, th);
+    }
     let mut result = vec![0f32; rw * rh];
     let mut tpl_denum = 0f64;
     for &t in tpl {
         tpl_denum += f64::from(t) * f64::from(t);
     }
     tpl_denum = tpl_denum.sqrt();
+    if rw * rh > 16 {
+        let sw = w + 1;
+        let mut sat2 = vec![0f64; sw * (h + 1)];
+        for y in 0..h {
+            let mut run2 = 0f64;
+            let row = &img[y * w..(y + 1) * w];
+            for x in 0..w {
+                let v = f64::from(row[x]);
+                run2 += v * v;
+                sat2[(y + 1) * sw + x + 1] = sat2[y * sw + x + 1] + run2;
+            }
+        }
+        let eval_row = |y: usize, row_out: &mut [f32]| {
+            for x in 0..rw {
+                let mut num = 0f64;
+                for yy in 0..th {
+                    let srow = &img[(y + yy) * w + x..(y + yy) * w + x + tw];
+                    let trow = &tpl[yy * tw..(yy + 1) * tw];
+                    let mut rsum = 0f32;
+                    for xx in 0..tw {
+                        rsum += srow[xx] * trow[xx];
+                    }
+                    num += f64::from(rsum);
+                }
+                let isq = (sat2[(y + th) * sw + x + tw] - sat2[y * sw + x + tw] - sat2[(y + th) * sw + x] + sat2[y * sw + x]).max(0.0);
+                let mut r = (num / (tpl_denum * isq.sqrt())) as f32;
+                if !r.is_finite() {
+                    r = 0.0;
+                }
+                row_out[x] = r.clamp(-1.0, 1.0);
+            }
+        };
+        if rw * rh >= 2048 {
+            crate::parx::chunks_mut_enum(&mut result[..], rw, |y, row_out| {
+                if y < rh {
+                    eval_row(y, row_out);
+                }
+            });
+        } else {
+            for y in 0..rh {
+                eval_row(y, &mut result[y * rw..(y + 1) * rw]);
+            }
+        }
+        return result;
+    }
     crate::parx::chunks_mut_enum(&mut (result)[..], rw, |y, row_out| {
         if y >= rh {
             return;
@@ -372,10 +420,13 @@ pub fn match_template_ccorr_normed_f32(img: &[f32], w: usize, h: usize, tpl: &[f
 
 /// Zero-mean variant `TM_CCOEFF_NORMED`: template and patch are mean-subtracted
 /// (means computed on the templ image itself and on the summed-area-table patch
-/// as OpenCV does; all in double).
+/// as OpenCV does; all in double). Uses 2D FFT when template & search exceed small patch sizes.
 pub fn match_template_ccoeff_normed_f32(img: &[f32], w: usize, h: usize, tpl: &[f32], tw: usize, th: usize) -> Vec<f32> {
     let rw = w + 1 - tw;
     let rh = h + 1 - th;
+    if tw * th > 4096 && rw * rh > 512 {
+        return crate::phasecorr::match_template_ccoeff_normed(img, w, h, tpl, tw, th).0;
+    }
     let mut result = vec![0f32; rw * rh];
     let n = (tw * th) as f64;
 
@@ -412,23 +463,21 @@ pub fn match_template_ccoeff_normed_f32(img: &[f32], w: usize, h: usize, tpl: &[
     }
     tnorm = tnorm.sqrt();
 
-    crate::parx::chunks_mut_enum(&mut (result)[..], rw, |y, row_out| {
-        if y >= rh {
-            return;
-        }
+    let eval_ccoeff_row = |y: usize, row_out: &mut [f32]| {
         for x in 0..rw {
             let isum = sat[(y + th) * sw + x + tw] - sat[y * sw + x + tw] - sat[(y + th) * sw + x] + sat[y * sw + x];
             let isq = sat2[(y + th) * sw + x + tw] - sat2[y * sw + x + tw] - sat2[(y + th) * sw + x] + sat2[y * sw + x];
             let imean = isum / n;
             let numerat2 = isq - isum * imean; // sum I^2 - n*mean^2
-            // num = sum( I*T ) - mean_I * sum(T)
             let mut cross = 0f64;
             for yy in 0..th {
-                let row = (y + yy) * w + x;
-                let trow = yy * tw;
+                let srow = &img[(y + yy) * w + x..(y + yy) * w + x + tw];
+                let trow = &tpl[yy * tw..(yy + 1) * tw];
+                let mut rsum = 0f32;
                 for xx in 0..tw {
-                    cross += f64::from(img[row + xx]) * f64::from(tpl[trow + xx]);
+                    rsum += srow[xx] * trow[xx];
                 }
+                cross += f64::from(rsum);
             }
             let num = cross - imean * tmean * n;
             let inorm = if numerat2 > 0.0 { numerat2.sqrt() } else { 0.0 };
@@ -438,7 +487,18 @@ pub fn match_template_ccoeff_normed_f32(img: &[f32], w: usize, h: usize, tpl: &[
             }
             row_out[x] = r.clamp(-1.0, 1.0);
         }
-    });
+    };
+    if rw * rh >= 2048 {
+        crate::parx::chunks_mut_enum(&mut result[..], rw, |y, row_out| {
+            if y < rh {
+                eval_ccoeff_row(y, row_out);
+            }
+        });
+    } else {
+        for y in 0..rh {
+            eval_ccoeff_row(y, &mut result[y * rw..(y + 1) * rw]);
+        }
+    }
     result
 }
 
@@ -502,105 +562,95 @@ fn resize_f32_generic(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize, c
     if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
         return dst;
     }
-    let inv_scale_x = dw as f64 / sw as f64;
-    let inv_scale_y = dh as f64 / sh as f64;
-    let scale_x = 1.0 / inv_scale_x;
-    let scale_y = 1.0 / inv_scale_y;
+    let scale_x = sw as f64 / dw as f64;
+    let scale_y = sh as f64 / dh as f64;
     let ksize = if cubic { 4 } else { 2 };
 
-    // OpenCV interpolateCubic: A = -0.75
-    fn cubic_coeffs(mut fx: f32) -> [f32; 4] {
+    // OpenCV interpolateCubic: Catmull-Rom spline with A = -0.75 over 4 taps at
+    // (sx - 1, sx, sx + 1, sx + 2) for fractional offset `x in [0, 1]`.
+    fn cubic_coeffs(x: f32) -> [f32; 4] {
         const A: f32 = -0.75;
-        fx += 1.0;
-        let mut c = [0f32; 4];
-        c[0] = ((A * (fx + 1.0) - 5.0 * A) * fx + 8.0 * A) * fx - 4.0 * A;
-        c[1] = ((A + 2.0) * fx - (A + 3.0)) * fx * fx + 1.0;
-        c[2] = ((-(A + 2.0)) * fx + 3.0 * A) * fx * fx + (-2.0 * A) * fx + (-A);
-        c[3] = A * fx * fx * fx - 2.0 * A * fx * fx + A * fx;
-        c
+        let c0 = ((A * (x + 1.0) - 5.0 * A) * (x + 1.0) + 8.0 * A) * (x + 1.0) - 4.0 * A;
+        let c1 = ((A + 2.0) * x - (A + 3.0)) * x * x + 1.0;
+        let c2 = ((A + 2.0) * (1.0 - x) - (A + 3.0)) * (1.0 - x) * (1.0 - x) + 1.0;
+        let c3 = 1.0 - c0 - c1 - c2;
+        [c0, c1, c2, c3]
     }
 
-    let build = |ssz: usize, dsz: usize, scale: f64| -> (Vec<i32>, Vec<f32>) {
-        let mut ofs = vec![0i32; dsz];
+    let build = |ssz: usize, dsz: usize, scale: f64| -> (Vec<[usize; 4]>, Vec<f32>) {
+        let mut idx = vec![[0usize; 4]; dsz];
         let mut alpha = vec![0f32; dsz * ksize];
+        let m = ssz as i32;
         for dx in 0..dsz {
             let mut fx = ((dx as f64 + 0.5) * scale - 0.5) as f32;
-            let mut sx = cv_floor_f32(fx);
-            fx -= sx as f32;
-            let ki = ksize as i32;
-            let m = ssz as i32;
+            let sx = cv_floor_f32(fx);
+            fx = (fx - sx as f32).clamp(0.0, 1.0);
             if cubic {
-                if sx < 0 {
-                    fx = 0.0;
-                    sx = 0;
-                }
-                if sx + ki > m {
-                    sx = m - ki;
-                    fx = 1.0; // OpenCV clamps: c[0]=0..c[3]=0 handling below
-                }
+                idx[dx] = [
+                    (sx - 1).clamp(0, m - 1) as usize,
+                    sx.clamp(0, m - 1) as usize,
+                    (sx + 1).clamp(0, m - 1) as usize,
+                    (sx + 2).clamp(0, m - 1) as usize,
+                ];
+                let c = cubic_coeffs(fx);
+                alpha[dx * 4..dx * 4 + 4].copy_from_slice(&c);
             } else {
-                if sx < 0 {
-                    fx = 0.0;
-                    sx = 0;
-                }
-                if sx + ki >= m {
-                    sx = m - ki;
-                }
-            }
-            fx = fx.clamp(0.0, 1.0);
-            ofs[dx] = sx;
-            if cubic {
-                if sx <= 0 && fx == 0.0 {
-                    alpha[dx * ksize] = 0.0;
-                    alpha[dx * ksize + 1] = 1.0;
-                    alpha[dx * ksize + 2] = 0.0;
-                    alpha[dx * ksize + 3] = 0.0;
-                } else if sx + ksize as i32 >= ssz as i32 && fx == 1.0 {
-                    alpha[dx * ksize] = 0.0;
-                    alpha[dx * ksize + 1] = 0.0;
-                    alpha[dx * ksize + 2] = 1.0;
-                    alpha[dx * ksize + 3] = 0.0;
-                } else {
-                    let c = cubic_coeffs(fx);
-                    alpha[dx * ksize..dx * ksize + 4].copy_from_slice(&c);
-                }
-            } else {
-                alpha[dx * ksize] = 1.0 - fx;
-                alpha[dx * ksize + 1] = fx;
+                idx[dx] = [sx.clamp(0, m - 1) as usize, (sx + 1).clamp(0, m - 1) as usize, 0, 0];
+                alpha[dx * 2] = 1.0 - fx;
+                alpha[dx * 2 + 1] = fx;
             }
         }
-        (ofs, alpha)
+        (idx, alpha)
     };
 
-    let (xofs, xalpha) = build(sw, dw, scale_x);
-    let (yofs, yalpha) = build(sh, dh, scale_y);
+    let (xidx, xalpha) = build(sw, dw, scale_x);
+    let (yidx, yalpha) = build(sh, dh, scale_y);
 
     // Separable two-pass: rows first then columns (OpenCV order).
     let mut tmp = vec![0f32; dw * sh];
-    for y in 0..sh {
+    crate::parx::chunks_mut_enum(&mut tmp[..], dw, |y, trow| {
+        if y >= sh {
+            return;
+        }
         let srow = &src[y * sw..(y + 1) * sw];
-        let trow = &mut tmp[y * dw..(y + 1) * dw];
-        for dx in 0..dw {
-            let sx = xofs[dx] as usize;
-            let mut acc = 0f32;
-            for k in 0..ksize {
-                let si = (sx + k).min(sw - 1);
-                acc += srow[si] * xalpha[dx * ksize + k];
+        if cubic {
+            for dx in 0..dw {
+                let ix = xidx[dx];
+                let a = &xalpha[dx * 4..dx * 4 + 4];
+                trow[dx] = srow[ix[0]] * a[0] + srow[ix[1]] * a[1] + srow[ix[2]] * a[2] + srow[ix[3]] * a[3];
             }
-            trow[dx] = acc;
-        }
-    }
-    for dy in 0..dh {
-        let sy = yofs[dy] as usize;
-        for x in 0..dw {
-            let mut acc = 0f32;
-            for k in 0..ksize {
-                let si = (sy + k).min(sh - 1);
-                acc += tmp[si * dw + x] * yalpha[dy * ksize + k];
+        } else {
+            for dx in 0..dw {
+                let ix = xidx[dx];
+                let a = &xalpha[dx * 2..dx * 2 + 2];
+                trow[dx] = srow[ix[0]] * a[0] + srow[ix[1]] * a[1];
             }
-            dst[dy * dw + x] = acc;
         }
-    }
+    });
+    crate::parx::chunks_mut_enum(&mut dst[..], dw, |dy, drow| {
+        if dy >= dh {
+            return;
+        }
+        let iy = yidx[dy];
+        if cubic {
+            let a = &yalpha[dy * 4..dy * 4 + 4];
+            let (r0, r1, r2, r3) = (
+                &tmp[iy[0] * dw..(iy[0] + 1) * dw],
+                &tmp[iy[1] * dw..(iy[1] + 1) * dw],
+                &tmp[iy[2] * dw..(iy[2] + 1) * dw],
+                &tmp[iy[3] * dw..(iy[3] + 1) * dw],
+            );
+            for x in 0..dw {
+                drow[x] = r0[x] * a[0] + r1[x] * a[1] + r2[x] * a[2] + r3[x] * a[3];
+            }
+        } else {
+            let a = &yalpha[dy * 2..dy * 2 + 2];
+            let (r0, r1) = (&tmp[iy[0] * dw..(iy[0] + 1) * dw], &tmp[iy[1] * dw..(iy[1] + 1) * dw]);
+            for x in 0..dw {
+                drow[x] = r0[x] * a[0] + r1[x] * a[1];
+            }
+        }
+    });
     dst
 }
 
@@ -830,6 +880,22 @@ mod tests {
         let src = vec![3.0f32; 16];
         let out = resize_area_f32(&src, 4, 4, 2, 2);
         assert!(out.iter().all(|&v| v == 3.0));
+    }
+
+    #[test]
+    fn resize_cubic_preserves_constant_and_matches_opencv_bicubic() {
+        let src: Vec<f32> = (0..64).map(|i| 1.5 + 0.25 * (i % 8) as f32 + 0.5 * (i / 8) as f32).collect();
+        let out = resize_cubic_f32(&src, 8, 8, 32, 32);
+        let c = resize_cubic_f32(&vec![2.25f32; 64], 8, 8, 32, 32);
+        assert!(c.iter().all(|&v| (v - 2.25).abs() < 1e-5));
+        // OpenCV INTER_CUBIC (A = -0.75): exact value at midpoint (fx = 0.5, e.g. x=0,4,8.. doesn't hit 0.5,
+        // wait: (x+0.5)*0.25 - 0.5 == 1.5 at x=7.5; adjacent pixels stay monotonic within ramp bounds).
+        assert!((out[6 * 32 + 6] - 2.374_511_7).abs() < 1e-4, "{}", out[6 * 32 + 6]);
+        for y in 6..26 {
+            for x in 6..26 {
+                assert!(out[y * 32 + x] >= 1.5 && out[y * 32 + x] <= 7.5);
+            }
+        }
     }
 }
 

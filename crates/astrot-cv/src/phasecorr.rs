@@ -894,10 +894,7 @@ pub fn phase_correlate(a: &[f32], b: &[f32], w: usize, h: usize, window: Option<
     (n as f64 / 2.0 - cx / s, m as f64 / 2.0 - cy / s, response)
 }
 
-/// `cv::matchTemplate(image, template, TM_CCOEFF_NORMED)`: the correlation runs in the frequency
-/// domain, the sums of the windows on integral images. Returns the result with its size.
-pub fn match_template_ccoeff_normed(img: &[f32], w: usize, h: usize, tpl: &[f32], tw: usize, th: usize) -> (Vec<f32>, usize, usize) {
-    let (rw, rh) = (w + 1 - tw, h + 1 - th);
+fn dft_cross_corr(img: &[f32], w: usize, h: usize, tpl: &[f32], tw: usize, th: usize) -> (Vec<f32>, usize, usize) {
     let m = optimal_dft_size(h);
     let n = optimal_dft_size(w);
     let pad = |src: &[f32], sw: usize, sh: usize| -> Vec<f32> {
@@ -907,13 +904,10 @@ pub fn match_template_ccoeff_normed(img: &[f32], w: usize, h: usize, tpl: &[f32]
         }
         out
     };
-    let tmean = tpl.iter().map(|v| f64::from(*v)).sum::<f64>() / tpl.len() as f64;
-    let zero: Vec<f32> = crate::parx::map_collect(tpl, |v| (f64::from(*v) - tmean) as f32);
-    let tnorm: f64 = tpl.iter().map(|v| (f64::from(*v) - tmean).powi(2)).sum();
     let (row, col) = (Plan::new(n), Plan::new(m));
     let (mut fa, mut fb) = (vec![0f32; m * n], vec![0f32; m * n]);
     dft_real_2d(&pad(img, w, h), n, m, &mut fa, &row, &col);
-    dft_real_2d(&pad(&zero, tw, th), n, m, &mut fb, &row, &col);
+    dft_real_2d(&pad(tpl, tw, th), n, m, &mut fb, &row, &col);
     let mut c = vec![0f32; m * n];
     for_each_slot(n, m, |o0, o1| match o1 {
         None => c[o0] = fa[o0] * fb[o0],
@@ -924,8 +918,11 @@ pub fn match_template_ccoeff_normed(img: &[f32], w: usize, h: usize, tpl: &[f32]
         }
     });
     idft_ccs_2d(&mut c, n, m, &row, &col);
-    let scale = 1.0 / (m * n) as f64;
-    let mut sum = vec![0f64; (w + 1) * (h + 1)];
+    (c, m, n)
+}
+
+fn summed_areas_f64(img: &[f32], w: usize, h: usize, need_sum: bool) -> (Vec<f64>, Vec<f64>) {
+    let mut sum = if need_sum { vec![0f64; (w + 1) * (h + 1)] } else { Vec::new() };
     let mut sq = vec![0f64; (w + 1) * (h + 1)];
     crate::parx::simd(|| {
         for y in 0..h {
@@ -934,11 +931,27 @@ pub fn match_template_ccoeff_normed(img: &[f32], w: usize, h: usize, tpl: &[f32]
                 let v = f64::from(img[y * w + x]);
                 rs += v;
                 rq += v * v;
-                sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + rs;
-                sq[(y + 1) * (w + 1) + x + 1] = sq[y * (w + 1) + x + 1] + rq;
+                let idx = (y + 1) * (w + 1) + x + 1;
+                let up_idx = y * (w + 1) + x + 1;
+                if need_sum {
+                    sum[idx] = sum[up_idx] + rs;
+                }
+                sq[idx] = sq[up_idx] + rq;
             }
         }
     });
+    (sum, sq)
+}
+
+/// OpenCV `TM_CCOEFF_NORMED` computed via 2D FFT cross-correlation + summed-area tables.
+pub fn match_template_ccoeff_normed(img: &[f32], w: usize, h: usize, tpl: &[f32], tw: usize, th: usize) -> (Vec<f32>, usize, usize) {
+    let (rw, rh) = (w + 1 - tw, h + 1 - th);
+    let tmean = tpl.iter().map(|v| f64::from(*v)).sum::<f64>() / tpl.len() as f64;
+    let zero: Vec<f32> = crate::parx::map_collect(tpl, |v| (f64::from(*v) - tmean) as f32);
+    let tnorm: f64 = tpl.iter().map(|v| (f64::from(*v) - tmean).powi(2)).sum();
+    let (c, m, n) = dft_cross_corr(img, w, h, &zero, tw, th);
+    let scale = 1.0 / (m * n) as f64;
+    let (sum, sq) = summed_areas_f64(img, w, h, true);
     let area = (tw * th) as f64;
     let mut out = vec![0f32; rw * rh];
     crate::parx::chunks_mut_enum(&mut (out)[..], rw, |y, row_out| {
@@ -962,6 +975,32 @@ pub fn match_template_ccoeff_normed(img: &[f32], w: usize, h: usize, tpl: &[f32]
         }
     });
     (out, rw, rh)
+}
+
+/// OpenCV `TM_CCORR_NORMED` computed via 2D FFT cross-correlation + summed-area table.
+pub fn match_template_ccorr_normed(img: &[f32], w: usize, h: usize, tpl: &[f32], tw: usize, th: usize) -> Vec<f32> {
+    let (rw, rh) = (w + 1 - tw, h + 1 - th);
+    let tnorm: f64 = tpl.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
+    let (c, m, n) = dft_cross_corr(img, w, h, tpl, tw, th);
+    let scale = 1.0 / (m * n) as f64;
+    let (_, sq) = summed_areas_f64(img, w, h, false);
+    let mut out = vec![0f32; rw * rh];
+    crate::parx::chunks_mut_enum(&mut (out)[..], rw, |y, row_out| {
+        if y >= rh {
+            return;
+        }
+        for x in 0..rw {
+            let isq = (sq[(y + th) * (w + 1) + x + tw] - sq[y * (w + 1) + x + tw] - sq[(y + th) * (w + 1) + x] + sq[y * (w + 1) + x]).max(0.0);
+            let denom = (isq * tnorm).sqrt();
+            let num = f64::from(c[y * n + x]) * scale;
+            let mut r = if denom > 0.0 { (num / denom) as f32 } else { 0.0 };
+            if !r.is_finite() {
+                r = 0.0;
+            }
+            row_out[x] = r.clamp(-1.0, 1.0);
+        }
+    });
+    out
 }
 
 #[cfg(test)]
