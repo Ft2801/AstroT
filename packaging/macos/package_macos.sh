@@ -141,6 +141,30 @@ for arch in "${ARCHES[@]}"; do
     cp -R "$src" "${CONTENTS}/Resources/python-${arch}"
 done
 
+# FFTW for the Fourier transforms (packaging/scripts/build_fftw.sh), in Contents/Frameworks where
+# crates/astrot-fftw looks for it: one build per triple, joined with lipo for a universal bundle.
+mkdir -p "${CONTENTS}/Frameworks" "${CONTENTS}/Resources/docs/licenses"
+# (an empty array is not expanded under `set -u` by the bash 3.2 of macOS)
+if [ "${#TRIPLES[@]}" -eq 0 ]; then
+    FFTW_TRIPLES=("${HOST_ARCH}-apple-darwin")
+else
+    FFTW_TRIPLES=("${TRIPLES[@]}")
+fi
+for lib in libfftw3f.3.dylib libfftw3f_threads.3.dylib; do
+    inputs=()
+    for triple in "${FFTW_TRIPLES[@]}"; do
+        path="deps/fftw/${triple}/lib/${lib}"
+        [ -f "$path" ] || { echo "error: ${path} is missing; run packaging/scripts/build_fftw.sh ${triple} first" >&2; exit 1; }
+        inputs+=("$path")
+    done
+    if [ "${#inputs[@]}" -gt 1 ]; then
+        lipo -create "${inputs[@]}" -output "${CONTENTS}/Frameworks/${lib}"
+    else
+        cp "${inputs[0]}" "${CONTENTS}/Frameworks/${lib}"
+    fi
+done
+cp -R "deps/fftw/${FFTW_TRIPLES[0]}/licenses/fftw" "${CONTENTS}/Resources/docs/licenses/"
+
 sed -e "s/__VERSION__/${VERSION}/g" packaging/macos/Info.plist.in > "${CONTENTS}/Info.plist"
 printf 'APPL????' > "${CONTENTS}/PkgInfo"
 

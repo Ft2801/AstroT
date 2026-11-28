@@ -97,6 +97,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; this .iss file, not to the shell that invoked the compiler.
 Source: "..\stage\windows\bin\astrot.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "..\stage\windows\bin\astrot-cli.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
+; FFTW 3.3.11 single precision with its OpenMP threads (x86_64 only), loaded at run time from the
+; folder of the executable; without it the application uses its own transforms.
+Source: "..\stage\windows\bin\*.dll"; DestDir: "{app}\bin"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\stage\windows\licenses\*"; DestDir: "{app}\docs\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 ; The lookup of the application reads `..\data` from the executable, so the catalogues sit
 ; next to `bin`, exactly as in the portable archive.
 Source: "..\stage\windows\share\astrot\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs createallsubdirs

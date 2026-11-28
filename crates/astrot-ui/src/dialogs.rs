@@ -280,6 +280,11 @@ pub fn tool_size(command: &str, n_params: usize) -> [f32; 2] {
         // CBEDialog.cpp: minimum width 380, four form rows and the Apply row.
         "cbe" => [420.0, 300.0],
         "hips_fetch" => [460.0, 180.0],
+        // the label of the JSON file row is long in every language, then its Browse button
+        "jsonmetadata" => [640.0, 230.0],
+        // rcastro.py: the three product panels in two columns; the Italian and German rows are the
+        // longest.
+        "rcastro" => [1320.0, 800.0],
         // HeaderEditorDialog.cpp: 700x600 for the card table and the Set row.
         "header_edit" => [620.0, 300.0],
         "header_import" => [520.0, 180.0],
@@ -354,6 +359,81 @@ impl AstroTApp {
         self.hist_cache = Some((doc, d.revision, hist.clone()));
         Some(hist)
     }
+
+    /// The histogram of Solar Post-Processing before its tone curve: the stack after the
+    /// normalisation, the deconvolution and the unsharp masks of `values`, counted on the proxy.
+    pub(crate) fn solar_histogram(&mut self, doc: u64, values: &Value) -> Option<crate::app::Histogram> {
+        let d = self.session.doc(doc)?;
+        let mut v = if values.is_object() { values.clone() } else { json!({}) };
+        if let Some(map) = v.as_object_mut() {
+            for k in ["curve", "smooth", "gamma_mode", "gamma", "palette"] {
+                map.remove(k);
+            }
+            map.insert("stage".into(), json!("masked"));
+            map.insert("preset".into(), json!(""));
+            map.insert("save_preset".into(), json!(""));
+        }
+        let key = format!("{doc}:{}:{v}", d.revision);
+        if let Some((k, h)) = &self.solar_hist_cache
+            && *k == key
+        {
+            return Some(h.clone());
+        }
+        let proxy = crate::mdi::proxy_image(&d.image, 1024)?;
+        let mut engine = astrot_engine::Engine::new();
+        engine.image = Some(proxy);
+        engine.exec_json("solar_process", &v).ok()?;
+        let out = engine.image.take()?;
+        const BINS: usize = 1024;
+        let hist: Vec<Vec<f32>> = out
+            .planes()
+            .map(|plane| {
+                crate::parx::histogram(plane, BINS, |v| v.is_finite().then(|| (v.clamp(0.0, 1.0) * (BINS - 1) as f32) as usize))
+                    .into_iter()
+                    .map(|c| c as f32)
+                    .collect()
+            })
+            .collect();
+        let hist = std::sync::Arc::new(hist);
+        self.solar_hist_cache = Some((key, hist.clone()));
+        Some(hist)
+    }
+
+    /// "Load..." and "Save..." of Solar Post-Processing: a settings file read into the rows of
+    /// the window, or the rows written to one. The image is not touched.
+    pub(crate) fn solar_preset_file(&mut self, window: u64, key: &str, path: &str) {
+        let Some(values) = self.state.window(window).and_then(|w| match &w.kind {
+            WindowKind::Tool { values, .. } => Some(values.clone()),
+            _ => None,
+        }) else {
+            return;
+        };
+        if key == "solar_preset_save" {
+            let path = if std::path::Path::new(path).extension().is_none() { format!("{path}.xml") } else { path.to_string() };
+            let written = astrot_engine::solar_preset_xml(&values)
+                .map_err(|e| e.to_string())
+                .and_then(|xml| std::fs::write(&path, xml).map_err(|e| e.to_string()));
+            match written {
+                Ok(()) => self.session.log(LogLevel::Info, format!("Settings saved to {path}")),
+                Err(e) => self.session.log(LogLevel::Error, format!("Cannot save the settings to {path}: {e}")),
+            }
+            return;
+        }
+        let read = std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| astrot_engine::solar_preset_values(&text, &values).map_err(|e| e.to_string()));
+        match read {
+            Ok(new) => {
+                if let Some(w) = self.state.window_mut(window)
+                    && let WindowKind::Tool { values, .. } = &mut w.kind
+                {
+                    *values = new;
+                }
+                self.session.log(LogLevel::Info, format!("Settings read from {path}"));
+            }
+            Err(e) => self.session.log(LogLevel::Error, format!("Cannot read the settings of {path}: {e}")),
+        }
+    }
 }
 
 impl AstroTApp {
@@ -419,6 +499,8 @@ impl AstroTApp {
 /// ten, at most `n` + 1 of them inside `[lo, hi]`.
 fn nice_ticks(lo: f64, hi: f64, n: usize) -> Vec<f64> {
     let span = hi - lo;
+    // a NaN span is no span either
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     if !(span > 0.0) || !span.is_finite() {
         return vec![lo];
     }
@@ -676,10 +758,11 @@ pub(crate) fn param_row(
             qt::row(ui, |ui| {
                 qt::label(ui, &form_label(p.label));
                 qt::right(ui, |ui| {
+                    let w = spin_width(min, max, decimals as usize);
                     let r = if percent {
-                        qt::spin_suffix(ui, &mut v, (min, max, decimals as usize, step), 80.0, "%")
+                        qt::spin_suffix(ui, &mut v, (min, max, decimals as usize, step), w, "%")
                     } else {
-                        qt::spin(ui, &mut v, min, max, decimals as usize, step, 80.0)
+                        qt::spin(ui, &mut v, min, max, decimals as usize, step, w)
                     };
                     changed |= r.changed();
                     if sliding {
@@ -705,7 +788,7 @@ pub(crate) fn param_row(
                 qt::label(ui, &if clahe_grid { "Grid Size:".to_string() } else { form_label(p.label) });
                 qt::right(ui, |ui| {
                     let mut f = v as f64;
-                    if qt::spin(ui, &mut f, min as f64, max as f64, 0, 1.0, 80.0).changed() {
+                    if qt::spin(ui, &mut f, min as f64, max as f64, 0, 1.0, spin_width(min as f64, max as f64, 0)).changed() {
                         v = f.round() as i64;
                         changed = true;
                     }
@@ -914,6 +997,7 @@ impl AstroTApp {
                             changed |= ui
                                 .add_enabled_ui(enabled, |ui| match p.kind {
                                     ParamKind::Path { .. } => self.path_row_ui(ui, id, &command, p, &mut values),
+                                    _ if file_role(&command, p).is_some() => self.path_row_ui(ui, id, &command, p, &mut values),
                                     _ => param_row(&command, ui, p, &mut values, &docs, &infos),
                                 })
                                 .inner;
@@ -1075,7 +1159,16 @@ impl AstroTApp {
             .and_then(|d| self.session.doc(d))
             .map(|d| info_text(InfoSource::BayerPattern, Some(&d.image)))
             .filter(|s| !s.starts_with('('));
-        let hist = if crate::tstar_dialogs::draws_histogram(&command) { target.and_then(|d| self.histogram_of(d)) } else { None };
+        let hist = if command == "solar_process" {
+            // the histogram before the curve follows the rows of the last "Update Preview"
+            let shown: Value =
+                ui.data(|d| d.get_temp::<Value>(egui::Id::unique(("tstar.preview.values", id)))).unwrap_or_else(|| values.clone());
+            target.and_then(|d| self.solar_histogram(d, &shown))
+        } else if crate::tstar_dialogs::draws_histogram(&command) {
+            target.and_then(|d| self.histogram_of(d))
+        } else {
+            None
+        };
         let reserve_id = egui::Id::unique(("tstar.reserve", id));
         let reserve: f32 = ui.data(|d| d.get_temp(reserve_id)).unwrap_or(0.0);
         let ghs = match (command.as_str(), target) {
@@ -1390,6 +1483,7 @@ impl AstroTApp {
                             changed |= ui
                                 .add_enabled_ui(enabled, |ui| match p.kind {
                                     ParamKind::Path { .. } => self.path_row_ui(ui, id, &command, p, &mut values),
+                                    _ if file_role(&command, p).is_some() => self.path_row_ui(ui, id, &command, p, &mut values),
                                     _ => param_row(&command, ui, p, &mut values, &docs, &[]),
                                 })
                                 .inner;
@@ -1691,7 +1785,7 @@ impl AstroTApp {
 
     /// A file row of a tool window: the path as typed, and Browse which opens the file browser in
     /// pick mode (the chosen file lands in this row of this window).
-    fn path_row_ui(&mut self, ui: &mut egui::Ui, id: u64, command: &str, p: &Param, values: &mut Value) -> bool {
+    pub(crate) fn path_row_ui(&mut self, ui: &mut egui::Ui, id: u64, command: &str, p: &Param, values: &mut Value) -> bool {
         let mut changed = false;
         crate::qt::row(ui, |ui| {
             crate::qt::label(ui, &form_label(p.label));
@@ -2076,7 +2170,8 @@ impl AstroTApp {
         };
         // The dialogs that call `getDisplayImage()` with its defaults show the samples as they are
         // (`Display_Linear`, the identity), whatever the viewer shows.
-        let identity = matches!(command, "raw_editor" | "astrospike" | "clahe" | "morphology" | "selective_color" | "star_halo_removal");
+        let identity =
+            matches!(command, "raw_editor" | "astrospike" | "clahe" | "morphology" | "selective_color" | "star_halo_removal" | "solar_process");
         let cache_key = format!("{command}-dialog:{doc}:{revision}:{preview_key}:{options:?}:{identity}");
         let top_down = preview.as_ref().map_or(source_top_down, |p| p.meta.display_top_down);
         let needs_render = self.textures.get(&id).is_none_or(|tex| tex.key != cache_key);
@@ -2327,7 +2422,7 @@ impl AstroTApp {
             let line = data["lines"][k].as_str().unwrap_or_default();
             match astrot_io::load(std::path::Path::new(file)) {
                 Ok(image) => {
-                    let doc = self.session.add_image(&format!("{line} (NBExtract)"), image, None);
+                    let doc = self.session.add_image(format!("{line} (NBExtract)"), image, None);
                     self.show_doc(doc);
                 }
                 Err(e) => self.session.log(LogLevel::Error, e.to_string()),
@@ -4612,7 +4707,9 @@ impl AstroTApp {
                 }
             }
             BrowserMode::Home => self.pending.push(Pending::SetHome(path)),
-            BrowserMode::Pick | BrowserMode::PickDir | BrowserMode::PickMany => {
+            BrowserMode::ProjectOpen | BrowserMode::ProjectSave => self.project_file_chosen(mode, path),
+            BrowserMode::ProjectRelink => self.project_relink_chosen(Some(path)),
+            BrowserMode::Pick | BrowserMode::PickSave | BrowserMode::PickDir | BrowserMode::PickMany => {
                 // The row that asked for the file: read once, then forgotten.
                 if let Some((window, key)) = self.state.pick_target.take() {
                     self.pending.push(Pending::ToolFilePicked { browser: browser.unwrap_or(0), window, key, path });
@@ -4728,7 +4825,7 @@ impl AstroTApp {
                     }
                 });
         });
-        if !matches!(mode, BrowserMode::Home | BrowserMode::PickDir) {
+        if !matches!(mode, BrowserMode::Home | BrowserMode::PickDir | BrowserMode::ProjectRelink) {
             ui.horizontal(|ui| {
                 ui.label(crate::l10n::t("File name:"));
                 ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY));
@@ -4744,19 +4841,29 @@ impl AstroTApp {
                     BrowserMode::JsEdit => "Open",
                     BrowserMode::JsSave => "Save",
                     BrowserMode::Pick => "Select",
+                    BrowserMode::PickSave => "Save",
                     BrowserMode::PickDir => "Select Folder",
                     BrowserMode::PickMany => "Select",
+                    BrowserMode::ProjectOpen => "Open",
+                    BrowserMode::ProjectSave => "Save",
+                    BrowserMode::ProjectRelink => "Select Folder",
                 };
                 let r = ui.add(egui::Button::new(RichText::new(crate::l10n::t(ok)).color(Color32::WHITE)));
                 self.note_rect(&format!("window.{id}.ok"), r.rect);
                 if r.clicked() {
-                    choose = Some(if matches!(mode, BrowserMode::Home | BrowserMode::PickDir) {
+                    choose = Some(if matches!(mode, BrowserMode::Home | BrowserMode::PickDir | BrowserMode::ProjectRelink) {
                         dir.clone()
                     } else {
                         std::path::Path::new(&dir).join(&name).display().to_string()
                     });
                 }
                 if ui.button(crate::l10n::t("Cancel")).clicked() {
+                    if matches!(mode, BrowserMode::ProjectOpen | BrowserMode::ProjectSave) {
+                        self.project_dialog_cancelled();
+                    }
+                    if mode == BrowserMode::ProjectRelink {
+                        self.project_relink_chosen(None);
+                    }
                     self.pending.push(Pending::CloseWindow(id));
                 }
             });
@@ -5208,6 +5315,68 @@ impl AstroTApp {
     }
 }
 
+/// The width of a spin box: the 80 px of the dialogs, wider when the longest number of the range
+/// (sign, integer digits, point, decimals) would not fit in it with the arrows.
+fn spin_width(min: f64, max: f64, decimals: usize) -> f32 {
+    let digits = |x: f64| if x.abs() < 1.0 { 1 } else { x.abs().log10().floor() as usize + 1 };
+    let sign = usize::from(min < 0.0);
+    let chars = sign + digits(min).max(digits(max)) + if decimals > 0 { decimals + 1 } else { 0 };
+    (chars as f32 * 8.5 + 30.0).max(80.0)
+}
+
+/// What the Browse button of a text row chooses: a file to read, where to write, or a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileRole {
+    Open,
+    Save,
+    Folder,
+}
+
+/// The text rows that name a file or a folder get the Browse button of TStar's file rows (its
+/// dialogs pair every path with a `QFileDialog`). The row says what it is through its key, its
+/// label and its tooltip: names, prefixes, sequences, coordinates and patterns stay plain text.
+pub(crate) fn file_role(command: &str, p: &Param) -> Option<FileRole> {
+    let ParamKind::Text { default, multiline: false } = p.kind else { return None };
+    let key = p.key;
+    let label = p.label.to_ascii_lowercase();
+    let tip = p.tooltip.to_ascii_lowercase();
+    if default.contains(',')
+        || matches!(key, "prefix" | "mask" | "pattern" | "name" | "mode" | "source")
+        || label.contains("prefix")
+        || label.contains("sequence")
+        || label.contains("pattern")
+        || label.contains("mask")
+        || tip.starts_with("name of the new")
+    {
+        return None;
+    }
+    let folder_key = matches!(key, "dir" | "folder" | "dest" | "outdir") || key.ends_with("_dir");
+    if folder_key || label.contains("folder") || label.contains("directory") || tip.contains("of a directory") {
+        return Some(FileRole::Folder);
+    }
+    let named_file = matches!(
+        key,
+        "file" | "path" | "from" | "ref" | "reference" | "ref_image" | "catfile" | "dat" | "disto_file" | "model" | "filename" | "out" | "output" | "profile"
+    ) || label.contains("file")
+        || label.contains("csv");
+    if !named_file {
+        return None;
+    }
+    let writes = command.starts_with("save")
+        || command.starts_with("export")
+        || matches!(key, "out" | "output")
+        || label.contains("output")
+        || label.contains("save")
+        || tip.contains("written")
+        || tip.contains("writes")
+        || tip.starts_with("save as")
+        || tip.starts_with("where ")
+        || tip.contains(" into a ");
+    // "File the command reads or writes": a file to read, unless the command is a save.
+    let reads = tip.contains("reads") && !command.starts_with("save");
+    Some(if writes && !reads { FileRole::Save } else { FileRole::Open })
+}
+
 /// Extension accepted by the built-in file browser for the given mode.
 /// Mirrors TStar `MainWindow::openFile` (FITS/XISF/TIFF/PNG/JPG/RAW) and
 /// `MainWindow::saveFile` filters (FITS/XISF/TIFF/PNG/JPG).
@@ -5220,8 +5389,9 @@ pub fn save_file_accept(mode: BrowserMode, ext: &str) -> bool {
         BrowserMode::Script => ["ssf", "tss"].contains(&ext),
         BrowserMode::JsEdit | BrowserMode::JsSave => ext == "js",
         // A pick row takes any file the browser shows: the command decides what it can read.
-        BrowserMode::Pick | BrowserMode::PickMany => true,
-        BrowserMode::Home | BrowserMode::PickDir => false,
+        BrowserMode::Pick | BrowserMode::PickSave | BrowserMode::PickMany => true,
+        BrowserMode::ProjectOpen | BrowserMode::ProjectSave => ext == "astrotproj",
+        BrowserMode::Home | BrowserMode::PickDir | BrowserMode::ProjectRelink => false,
     }
 }
 
@@ -5260,6 +5430,32 @@ fn solve_log_head(values: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The file rows of the tool windows and what their Browse chooses.
+    #[test]
+    fn text_rows_that_name_files_get_their_browse_role() {
+        let engine = astrot_engine::Engine::new();
+        let role = |c: &str, k: &str| {
+            let spec = engine.find(c).expect(c);
+            let p = spec.params.iter().find(|p| p.key == k).expect(k);
+            file_role(c, p)
+        };
+        assert_eq!(role("jsonmetadata", "out"), Some(FileRole::Save));
+        assert_eq!(role("copy_astrometry", "from"), Some(FileRole::Open));
+        assert_eq!(role("hips_fetch", "out"), Some(FileRole::Save));
+        assert_eq!(role("catalog_search", "dir"), Some(FileRole::Folder));
+        // a name or the coordinates of a line are not files
+        assert_eq!(role("flythrough", "prefix"), None);
+        if std::env::var_os("ASTROT_DUMP_ROLES").is_some() {
+            for spec in engine.commands() {
+                for p in spec.params {
+                    if let Some(r) = file_role(spec.name, p) {
+                        eprintln!("{:<28} {:<12} {:<8?} {:<40} {}", spec.name, p.key, r, p.label, p.tooltip);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_calibration_and_solve_boxes_are_the_ones_of_tstar() {

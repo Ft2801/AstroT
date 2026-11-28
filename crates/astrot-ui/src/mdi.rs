@@ -1114,7 +1114,8 @@ impl AstroTApp {
             }
             self.preview_debounce.remove(&tool_id);
         }
-        let (input, mask) = if command == "clahe" {
+        // the sharpening of a solar stack works in pixels of the stack: the whole frame
+        let (input, mask) = if command == "clahe" || command == "solar_process" {
             let Some(source_doc) = self.session.doc(doc) else { return (None, false) };
             (source_doc.image.clone(), mask)
         } else if command.starts_with("veralux_") {

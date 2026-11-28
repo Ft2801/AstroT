@@ -334,54 +334,49 @@ pub(crate) fn tr(lang: Lang, origin: &str) -> &str {
     });
     let found = if origin.bytes().any(|b| b.is_ascii_uppercase()) { index.get(&origin.to_ascii_lowercase()) } else { index.get(origin) };
     if let Some(row) = found {
-        return match col {
-            1 => row.1,
-            2 => row.2,
-            3 => row.3,
-            _ => row.4,
-        };
+        // A row found under another case that keeps its text ("b" for the channel "B") leaves
+        // the label as it was written.
+        return keep_case(row, col, origin);
     }
 
     let spaced = matches!(lang, Lang::Fr) || (lang == Lang::System && system_lang() == Lang::Fr);
     if let Some(stem) = origin.strip_suffix("...") {
         let lower = stem.to_ascii_lowercase();
         if let Some(row) = index.get(&lower) {
-            let translated = match col {
-                1 => row.1,
-                2 => row.2,
-                3 => row.3,
-                _ => row.4,
-            };
+            let translated = keep_case(row, col, stem);
             return remember(format!("{translated}...")).unwrap_or(origin);
         }
     } else if let Some(stem) = origin.strip_suffix(':') {
         let lower = stem.to_ascii_lowercase();
         if let Some(row) = index.get(&lower) {
             let tail = if spaced { " :" } else { ":" };
-            let translated = match col {
-                1 => row.1,
-                2 => row.2,
-                3 => row.3,
-                _ => row.4,
-            };
+            let translated = keep_case(row, col, stem);
             return remember(format!("{translated}{tail}")).unwrap_or(origin);
         }
     } else {
         let mut with_colon = origin.to_ascii_lowercase();
         with_colon.push(':');
         if let Some(row) = index.get(&with_colon) {
-            let translated = match col {
-                1 => row.1,
-                2 => row.2,
-                3 => row.3,
-                _ => row.4,
-            };
+            let written = format!("{origin}:");
+            let translated = keep_case(row, col, &written);
             let bare = translated.trim_end_matches(':').trim_end();
             return remember(bare.to_string()).unwrap_or(origin);
         }
     }
 
     origin
+}
+
+/// The text of `row` in column `col`, or `written` itself when the row only keeps its text and
+/// was found under another case (the row "b" must not turn the label "B" into "b").
+fn keep_case<'a>(row: &'static (&'static str, &'static str, &'static str, &'static str, &'static str), col: usize, written: &'a str) -> &'a str {
+    let text = match col {
+        1 => row.1,
+        2 => row.2,
+        3 => row.3,
+        _ => row.4,
+    };
+    if text == row.0 && row.0 != written { written } else { text }
 }
 
 /// Every row of every table (english, italian, spanish, french, german).
@@ -394,6 +389,20 @@ pub(crate) fn all_rows() -> impl Iterator<Item = &'static (&'static str, &'stati
 mod tests {
     use super::*;
     use crate::l10n_tables::TABLE_LEN;
+
+    #[test]
+    fn a_row_that_keeps_its_text_keeps_the_case_of_the_label() {
+        // the table has the row "b" -> "b": the channel button "B" stays "B"
+        for lang in [Lang::It, Lang::Es, Lang::Fr, Lang::De] {
+            assert_eq!(tr(lang, "B"), "B");
+            assert_eq!(tr(lang, "b"), "b");
+        }
+        assert_eq!(tr(Lang::It, "Blue:"), "Blu:");
+        set_current(Lang::It);
+        let shown = t("B");
+        set_current(Lang::System);
+        assert_eq!(shown, "B");
+    }
 
     #[test]
     fn every_sentence_of_the_guide_has_its_translations() {

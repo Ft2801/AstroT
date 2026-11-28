@@ -613,6 +613,8 @@ pub struct BlindL0Options {
     pub downscale_blur: f32,
     /// `args->k_l1`: the l1 weight of the iterative kernel estimation.
     pub k_l1: f32,
+    /// The threads of the transforms (`com.fftw_max_thread`).
+    pub threads: usize,
 }
 
 impl Default for BlindL0Options {
@@ -632,6 +634,7 @@ impl Default for BlindL0Options {
             upscale_blur: 0.0,
             downscale_blur: 1.6,
             k_l1: 0.5,
+            threads: std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(1),
         }
     }
 }
@@ -985,6 +988,25 @@ fn multiscale_l0_kernel_estimation(v: &Img, opts: &mut BlindL0Options, messages:
     (k, u)
 }
 
+/// The stages of the l0 estimation on a one channel plane, for the comparison with the
+/// reference's own functions: `preprocess_image` (`stage == 0`), then `l0_kernel_estimation`
+/// from the preprocessed plane (`1`, the kernel then the sharp image appended).
+#[doc(hidden)]
+pub fn stage_check(plane: &[f32], width: usize, height: usize, ks: usize, stage: u32) -> Vec<f32> {
+    let input = Img { width, height, depth: 1, data: plane.to_vec() };
+    let _session = crate::fftwf::Session::begin(std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(1));
+    if stage == 0 {
+        return preprocess_image(&input, ks).map(|(v, _)| v.data).unwrap_or_default();
+    }
+    let input = if stage == 2 { preprocess_image(&input, ks).map(|(v, _)| v).unwrap_or_default() } else { input };
+    let mut opts = BlindL0Options { kernel_size: ks, ..BlindL0Options::default() };
+    let mut messages = Vec::new();
+    let (k, u) = l0_kernel_estimation(&input, &input, &mut opts, &mut messages);
+    let mut out = k.data;
+    out.extend_from_slice(&u.data);
+    out
+}
+
 /// the engine's l0 blind PSF estimation (`makepsf blind -l0`, and the estimator `rl`, `sb` and
 /// `wiener` fall back on when no PSF is loaded).
 ///
@@ -1014,6 +1036,8 @@ pub fn estimate_kernel_l0(
     // although `img_t` reads its channels interleaved (so a colour frame is mixed as the
     // reference mixes it)
     let interleaved = Img { width, height, depth: channels, data: planes.to_vec() };
+    // `img_t<float>::use_threading(max_threads)` and the wisdom of the session
+    let _session = crate::fftwf::Session::begin(opts.threads);
     let (prepared, mut messages) = preprocess_image(&interleaved, opts.kernel_size)?;
     if prepared.max() == 0.0 {
         let mut report = BlindReport { kernel_size: opts.kernel_size, messages };

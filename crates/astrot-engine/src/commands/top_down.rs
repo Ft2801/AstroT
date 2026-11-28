@@ -173,6 +173,33 @@ fn flip_mask(mask: &mut [f32], w: usize) {
     }
 }
 
+/// The commands of [`TOP_DOWN_VIEW`] that draw something with an up and a down (a signature, the
+/// spikes): they run turned over whenever the application shows the frame with its first row
+/// at the bottom, so what they draw stands upright on the screen.
+pub(crate) const DISPLAY_BOUND: &[&str] = &["signature_insert", "star_spikes"];
+
+/// Whether a command of [`TOP_DOWN_VIEW`] runs on the frame turned over: the drawing ones as the
+/// frame is shown, the others as the reference holds it ([`reference_flips`]).
+pub(crate) fn runs_turned(canon: &str, img: &Image) -> bool {
+    !img.meta.display_top_down && (DISPLAY_BOUND.contains(&canon) || reference_flips(img))
+}
+
+/// Whether the reference turns the frame over when it loads it (`_apply_roworder_flip` of
+/// `legacy/image_manager.py`): `ROWORDER = BOTTOM-UP`, or no `ROWORDER` and a file written by
+/// Siril or IRIS (`PROGRAM`, `CREATOR`, `SWCREATE`). A frame tagged `TOP-DOWN`, or untagged from
+/// another writer, is used as it is stored.
+pub(crate) fn reference_flips(img: &Image) -> bool {
+    match img.meta.get_str("ROWORDER").map(|s| s.trim().to_ascii_uppercase()) {
+        Some(order) if !order.is_empty() => order == "BOTTOM-UP",
+        _ => ["PROGRAM", "CREATOR", "SWCREATE"].iter().any(|k| {
+            img.meta.get_str(k).is_some_and(|v| {
+                let v = v.trim().to_ascii_uppercase();
+                v.starts_with("SIRIL") || v.starts_with("IRIS")
+            })
+        }),
+    }
+}
+
 /// Turns a frame held bottom up over, with its world coordinates and its mask.
 pub(crate) fn enter(img: &mut Image, mask: Option<&mut Vec<f32>>) -> View {
     let h = img.height();

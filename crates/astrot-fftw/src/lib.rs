@@ -242,6 +242,12 @@ fn directories() -> Vec<PathBuf> {
         dirs.push(PathBuf::from(d));
     }
     if let Some(d) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+        // the packages: beside the executables on Windows, `usr/lib/astrot` of the AppImage and
+        // of the Debian package, `Contents/Frameworks` of the macOS bundle
+        #[cfg(all(unix, not(target_os = "macos")))]
+        dirs.push(d.join("..").join("lib").join("astrot"));
+        #[cfg(target_os = "macos")]
+        dirs.push(d.join("..").join("Frameworks"));
         dirs.push(d);
     }
     dirs

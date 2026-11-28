@@ -69,15 +69,32 @@ packaging\windows\build_release.bat
 ```
 
 The script checks the tools, builds the `dist` binaries for `x86_64-pc-windows-msvc`, verifies them,
-prepares the Python runtime of the AI tools, builds `dist\AstroT_Setup_<version>.exe` and the portable
-archive, and writes `dist\windows.SHA256SUMS.txt`. The version is read from `Cargo.toml`; a version can
-be given as the first argument, and `/clean-python` rebuilds the Python runtime from scratch. The
-release workflow runs the same script.
+prepares the Python runtime of the AI tools and the FFTW libraries, builds
+`dist\AstroT_Setup_<version>.exe` and the portable archive, and writes `dist\windows.SHA256SUMS.txt`.
+The version is read from `Cargo.toml`; a version can be given as the first argument, and
+`/clean-python` rebuilds the Python runtime from scratch. The release workflow runs the same script.
 
 The executables link the C runtime statically (`.cargo/config.toml`), so they need no Visual C++
 Redistributable, and they are built for the x86-64 baseline of the target, so they run on every 64-bit
 processor. The Python runtime carries the Visual C++ runtime its native modules load next to
 `python.exe`.
+
+The x86_64 packages also carry FFTW 3.3.11 next to the executables (`libfftw3f-3.dll`,
+`libfftw3f_omp-3.dll`, `libgomp-1.dll`, `libwinpthread-1.dll`). `python packaging\windows\fetch_fftw.py`
+downloads the pinned MSYS2 UCRT64 packages into `deps\fftw\x86_64` and checks every file by SHA-256: the
+two FFTW libraries and `libgomp` are byte for byte the ones Siril 1.4.4 ships, which is what makes the
+Fourier tools (`fftd`, `ffti`, `wiener`, `rl`, `sb`, the blind PSF estimators) give Siril's numbers.
+`--check` only verifies an existing folder. For tests, `ASTROT_FFTW_DIR` points the application at a
+folder holding these files; without them AstroT uses its own transforms. The ARM64 packages carry the
+build of MSYS2 CLANGARM64 (`fetch_fftw.py --target aarch64`: the library and its POSIX threads
+variant; there is no Siril build for that architecture to match).
+
+On Linux and macOS, `bash packaging/scripts/build_fftw.sh <target triple>` builds FFTW 3.3.11 from the
+official source (pinned by SHA-256) into `deps/fftw/<triple>`: single precision, POSIX threads, the
+SIMD kernels of the architecture, `$ORIGIN` run path on Linux, macOS 11 and `@loader_path` install
+names on macOS. `package_linux.sh` puts the libraries in `usr/lib/astrot` and `package_macos.sh` in
+`Contents/Frameworks`, where the application looks for them; the release workflow runs the build
+before packaging.
 
 ## macOS (Apple Silicon and Intel)
 

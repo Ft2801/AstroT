@@ -873,7 +873,7 @@ pub(super) fn frame_stars_pure(
 /// `seq->stats[layer][i]` when the sequence holds it, with the `normvalue` of
 /// `compute_threshold` (the frame is float, the sequence integer: `1 / 65535`).
 fn seq_cached_stats(seq: &Sequence, layer: usize, i: usize, stats_norm: Option<f64>) -> Option<crate::commands::stars::CachedStats> {
-    let st = seq.stats.get(layer).and_then(|v| v.get(i)).and_then(|s| s.clone())?;
+    let st = seq.stats.get(layer).and_then(|v| v.get(i)).and_then(|s| *s)?;
     Some(crate::commands::stars::CachedStats { stats: st, norm_value: stats_norm.map_or(1.0, |n| 1.0 / n) })
 }
 

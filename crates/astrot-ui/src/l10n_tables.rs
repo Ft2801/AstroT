@@ -6664,7 +6664,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("Linear Fit", "Fit Lineare", "Ajuste Lineal", "Ajustement linéaire", "Lineare Anpassung"),
     (
         "Linear Fit (Match medians)",
-        "Linear Fit (Match medians)",
+        "Fit lineare (allinea le mediane)",
         "Ajuste Lineal (Ajustar medianas)",
         "Ajustement Linéaire (Ajuster médianes)",
         "Linearer Abgleich (Mediane anpassen)",

@@ -60,6 +60,7 @@ pub use commands::{
 };
 pub use commands::aavso_batch::{AavsoRow, format_extended as aavso_extended, rows_of as aavso_rows};
 pub use commands::measure::kept_region_names;
+pub use commands::solar::{preset_values as solar_preset_values, preset_xml as solar_preset_xml};
 pub use registry::{CommandSpec, InfoSource, Origin, Param, ParamKind};
 pub use script::{ScriptLine, parse_script};
 
@@ -602,7 +603,7 @@ impl Engine {
         // The ported tools that depend on where a pixel is run on the frame as their reference
         // holds it, top down (`commands::top_down`).
         let view = (commands::top_down::TOP_DOWN_VIEW.contains(&canon)
-            && self.image.as_ref().is_some_and(|img| !img.meta.display_top_down))
+            && self.image.as_ref().is_some_and(|img| commands::top_down::runs_turned(canon, img)))
         .then(|| {
             let mask = self.mask.as_mut();
             self.image.as_mut().map(|img| commands::top_down::enter(img, mask))

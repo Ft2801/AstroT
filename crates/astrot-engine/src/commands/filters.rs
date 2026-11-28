@@ -1812,7 +1812,7 @@ fn blind_kernel(e: &mut Engine, p: &MakePsfParams) -> Result<Outcome> {
     let (data, size) = if p.blind_si {
         // `-lambda=` sets both the intermediate and the final deconvolution weight, `-comp=`
         // the compensation factor of the projections.
-        let mut opts = astrot_ops::blind_si::BlindSiOptions { kernel_size: ks, ..Default::default() };
+        let mut opts = astrot_ops::blind_si::BlindSiOptions { kernel_size: ks, threads: e.max_threads(), ..Default::default() };
         if let Some(lambda) = p.blind_lambda {
             opts.intermediate_weight = lambda;
             opts.final_weight = lambda;
@@ -1824,7 +1824,8 @@ fn blind_kernel(e: &mut Engine, p: &MakePsfParams) -> Result<Outcome> {
         messages.extend(report.messages);
         (kernel, report.kernel_size)
     } else {
-        let mut opts = astrot_ops::blind::BlindL0Options { kernel_size: ks, multiscale: p.blind_multiscale, ..Default::default() };
+        let mut opts =
+            astrot_ops::blind::BlindL0Options { kernel_size: ks, multiscale: p.blind_multiscale, threads: e.max_threads(), ..Default::default() };
         if let Some(lambda) = p.blind_lambda {
             opts.lambda = lambda as f32;
         }
@@ -2906,7 +2907,7 @@ mod makepsf_tests {
         let (size, k) = kernel_of(&e);
         assert_eq!(size, 15);
         assert!((k[7 * 15 + 7] - 1.0).abs() < 1e-6, "the centre is one");
-        let sigma = 4.0 / 2.354_820_045_03;
+        let sigma = 4.0f64 / 2.354_820_045_03;
         let expected = (-(2.0 * 2.0) / (2.0 * sigma * sigma)).exp() as f32;
         assert!((k[7 * 15 + 9] - expected).abs() < 1e-6, "two pixels out is {}", expected);
         assert!((k[7 * 15 + 9] - k[9 * 15 + 7]).abs() < 1e-6, "the two axes agree");

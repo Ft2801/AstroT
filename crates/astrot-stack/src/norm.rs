@@ -132,87 +132,6 @@ pub fn compute_normalization(
     Ok((c, updated))
 }
 
-#[cfg(test)]
-mod overlap_tests {
-    use super::*;
-    use astrot_core::Image;
-    use astrot_fits::write_image;
-    use astrot_seq::seqfile::{RegParam, SeqType};
-
-    fn frame(dir: &std::path::Path, name: &str, off: f64) {
-        let (w, h) = (16usize, 16usize);
-        // A flat level: any common area of the frames measures it, wherever the shifts put it.
-        let data = vec![(0.2 + off) as f32; w * h];
-        let mut img = Image::from_planar(w, h, 1, data).expect("frame");
-        img.meta.source_format = Some(SampleFormat::F32);
-        write_image(dir.join(name), &img, SampleFormat::F32).expect("written");
-    }
-
-    fn moved(dx: f64, dy: f64) -> RegParam {
-        let mut r = RegParam::default();
-        r.h[2] = dx;
-        r.h[5] = dy;
-        r
-    }
-
-    /// `compute_normalization_overlaps`: three registered frames with additive level
-    /// differences; the least-squares fit must recover exactly those levels.
-    #[test]
-    fn overlap_fit_recovers_additive_levels() {
-        let dir = std::env::temp_dir().join(format!("astrot_overlap_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch");
-        frame(&dir, "s_00001.fit", 0.0);
-        frame(&dir, "s_00002.fit", 0.05);
-        frame(&dir, "s_00003.fit", -0.02);
-        let mut seq = Sequence::new_regular(dir.clone(), "s_", 1, 3, 5);
-        seq.seq_type = SeqType::Regular;
-        seq.rx = 16;
-        seq.ry = 16;
-        seq.regparam = vec![Some(vec![moved(0.0, 0.0), moved(2.0, 0.0), moved(0.0, 3.0)])];
-        let indices = vec![0, 1, 2];
-        let (c, _) = compute_normalization_overlaps(&mut seq, &indices, 0, Normalization::Additive, true, Some(1))
-            .expect("the overlap system solves");
-        // Application form `val*scale - offset`: frame2 loses 0.05, frame3 gains 0.02.
-        assert!((c.offset[0][0]).abs() < 1e-4, "reference offset {}", c.offset[0][0]);
-        assert!((c.offset[0][1] - 0.05).abs() < 5e-3, "frame2 offset {}", c.offset[0][1]);
-        assert!((c.offset[0][2] + 0.02).abs() < 5e-3, "frame3 offset {}", c.offset[0][2]);
-        assert!(c.scale.iter().all(|l| l.iter().all(|&v| (v - 1.0).abs() < 1e-9)), "scales identity {:?}", c.scale);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// `compute_normalization_overlaps`, multiplicative variant: gains recovered by the fit.
-    #[test]
-    fn overlap_fit_recovers_multiplicative_gains() {
-        let dir = std::env::temp_dir().join(format!("astrot_overlap_mul_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch");
-        let scaled = |dir: &std::path::Path, name: &str, gain: f64| {
-            let (w, h) = (16usize, 16usize);
-            let data = vec![(0.2 * gain) as f32; w * h];
-            let mut img = Image::from_planar(w, h, 1, data).expect("frame");
-            img.meta.source_format = Some(SampleFormat::F32);
-            write_image(dir.join(name), &img, SampleFormat::F32).expect("written");
-        };
-        scaled(&dir, "s_00001.fit", 1.0);
-        scaled(&dir, "s_00002.fit", 1.2);
-        scaled(&dir, "s_00003.fit", 0.9);
-        let mut seq = Sequence::new_regular(dir.clone(), "s_", 1, 3, 5);
-        seq.seq_type = SeqType::Regular;
-        seq.rx = 16;
-        seq.ry = 16;
-        seq.regparam = vec![Some(vec![moved(0.0, 0.0), moved(2.0, 0.0), moved(0.0, 3.0)])];
-        let indices = vec![0, 1, 2];
-        let (c, _) = compute_normalization_overlaps(&mut seq, &indices, 0, Normalization::Multiplicative, true, Some(1))
-            .expect("the overlap system solves");
-        // Application form `val*scale*mul` against the reference frame: 1/1.2 and 1/0.9.
-        assert!((c.mul[0][0] - 1.0).abs() < 5e-3, "reference gain {}", c.mul[0][0]);
-        assert!((c.mul[0][1] - 1.0 / 1.2).abs() < 5e-3, "frame2 gain {}", c.mul[0][1]);
-        assert!((c.mul[0][2] - 1.0 / 0.9).abs() < 5e-3, "frame3 gain {}", c.mul[0][2]);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Overlap statistics (`compute_normalization_overlaps`, `solve_overlap_coeffs`)
 // ---------------------------------------------------------------------------
@@ -843,5 +762,86 @@ pub fn compute_weights(
             }
             Ok(Some(w))
         }
+    }
+}
+
+#[cfg(test)]
+mod overlap_tests {
+    use super::*;
+    use astrot_core::Image;
+    use astrot_fits::write_image;
+    use astrot_seq::seqfile::{RegParam, SeqType};
+
+    fn frame(dir: &std::path::Path, name: &str, off: f64) {
+        let (w, h) = (16usize, 16usize);
+        // A flat level: any common area of the frames measures it, wherever the shifts put it.
+        let data = vec![(0.2 + off) as f32; w * h];
+        let mut img = Image::from_planar(w, h, 1, data).expect("frame");
+        img.meta.source_format = Some(SampleFormat::F32);
+        write_image(dir.join(name), &img, SampleFormat::F32).expect("written");
+    }
+
+    fn moved(dx: f64, dy: f64) -> RegParam {
+        let mut r = RegParam::default();
+        r.h[2] = dx;
+        r.h[5] = dy;
+        r
+    }
+
+    /// `compute_normalization_overlaps`: three registered frames with additive level
+    /// differences; the least-squares fit must recover exactly those levels.
+    #[test]
+    fn overlap_fit_recovers_additive_levels() {
+        let dir = std::env::temp_dir().join(format!("astrot_overlap_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        frame(&dir, "s_00001.fit", 0.0);
+        frame(&dir, "s_00002.fit", 0.05);
+        frame(&dir, "s_00003.fit", -0.02);
+        let mut seq = Sequence::new_regular(dir.clone(), "s_", 1, 3, 5);
+        seq.seq_type = SeqType::Regular;
+        seq.rx = 16;
+        seq.ry = 16;
+        seq.regparam = vec![Some(vec![moved(0.0, 0.0), moved(2.0, 0.0), moved(0.0, 3.0)])];
+        let indices = vec![0, 1, 2];
+        let (c, _) = compute_normalization_overlaps(&mut seq, &indices, 0, Normalization::Additive, true, Some(1))
+            .expect("the overlap system solves");
+        // Application form `val*scale - offset`: frame2 loses 0.05, frame3 gains 0.02.
+        assert!((c.offset[0][0]).abs() < 1e-4, "reference offset {}", c.offset[0][0]);
+        assert!((c.offset[0][1] - 0.05).abs() < 5e-3, "frame2 offset {}", c.offset[0][1]);
+        assert!((c.offset[0][2] + 0.02).abs() < 5e-3, "frame3 offset {}", c.offset[0][2]);
+        assert!(c.scale.iter().all(|l| l.iter().all(|&v| (v - 1.0).abs() < 1e-9)), "scales identity {:?}", c.scale);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `compute_normalization_overlaps`, multiplicative variant: gains recovered by the fit.
+    #[test]
+    fn overlap_fit_recovers_multiplicative_gains() {
+        let dir = std::env::temp_dir().join(format!("astrot_overlap_mul_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        let scaled = |dir: &std::path::Path, name: &str, gain: f64| {
+            let (w, h) = (16usize, 16usize);
+            let data = vec![(0.2 * gain) as f32; w * h];
+            let mut img = Image::from_planar(w, h, 1, data).expect("frame");
+            img.meta.source_format = Some(SampleFormat::F32);
+            write_image(dir.join(name), &img, SampleFormat::F32).expect("written");
+        };
+        scaled(&dir, "s_00001.fit", 1.0);
+        scaled(&dir, "s_00002.fit", 1.2);
+        scaled(&dir, "s_00003.fit", 0.9);
+        let mut seq = Sequence::new_regular(dir.clone(), "s_", 1, 3, 5);
+        seq.seq_type = SeqType::Regular;
+        seq.rx = 16;
+        seq.ry = 16;
+        seq.regparam = vec![Some(vec![moved(0.0, 0.0), moved(2.0, 0.0), moved(0.0, 3.0)])];
+        let indices = vec![0, 1, 2];
+        let (c, _) = compute_normalization_overlaps(&mut seq, &indices, 0, Normalization::Multiplicative, true, Some(1))
+            .expect("the overlap system solves");
+        // Application form `val*scale*mul` against the reference frame: 1/1.2 and 1/0.9.
+        assert!((c.mul[0][0] - 1.0).abs() < 5e-3, "reference gain {}", c.mul[0][0]);
+        assert!((c.mul[0][1] - 1.0 / 1.2).abs() < 5e-3, "frame2 gain {}", c.mul[0][1]);
+        assert!((c.mul[0][2] - 1.0 / 0.9).abs() < 5e-3, "frame3 gain {}", c.mul[0][2]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

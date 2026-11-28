@@ -54,6 +54,21 @@ pub enum QualityMode {
     Saspro,
 }
 
+/// Where the alignment points of the grid go.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum ApSelect {
+    /// Every window of the grid bright enough (the planetary and lunar default).
+    #[default]
+    Auto,
+    /// The windows bright enough whose centre lies on the disc.
+    Disc,
+    /// The disc and a ring around it out to `margin` times its radius, where a window needs only
+    /// `ratio` times the minimum brightness: the faint prominences beyond the solar limb.
+    Prominences { margin: f32, ratio: f32 },
+    /// The windows bright enough that lie inside a rectangle of the frame.
+    Roi { x: usize, y: usize, w: usize, h: usize },
+}
+
 /// The settings of the stack.
 #[derive(Debug, Clone)]
 pub struct PlanetConfig {
@@ -77,6 +92,12 @@ pub struct PlanetConfig {
     /// the region reader gives the samples of the sensor instead of a demosaiced frame: every
     /// sample enters only its own colour at the place the alignment gives it, no interpolation.
     pub cfa: Option<[usize; 4]>,
+    /// Where the alignment points go.
+    pub select: ApSelect,
+    /// The surface mode places its grid with the size and the spacing given, instead of the
+    /// 64 pixel windows 48 apart it is tuned on (the solar profile); the tracking windows stay
+    /// 64 pixels at least.
+    pub exact_grid: bool,
 }
 
 impl Default for PlanetConfig {
@@ -92,6 +113,8 @@ impl Default for PlanetConfig {
             quality: QualityMode::Laplace(6),
             local: true,
             cfa: None,
+            select: ApSelect::Auto,
+            exact_grid: false,
         }
     }
 }
@@ -512,6 +535,16 @@ fn refine_shift(rgc: &[f32], cur: &[f32], w: usize, h: usize, c: Crop, dx0: f64,
 
 /// The grid of alignment points that fall on the disc.
 fn place_points(m: &[f32], w: usize, h: usize, size: usize, spacing: usize, min_mean: f32) -> Vec<(usize, usize)> {
+    let mut pts = grid_points(m, w, h, size, spacing, |_, _, mean| mean >= min_mean);
+    if pts.is_empty() {
+        pts.push((w / 2, h / 2));
+    }
+    pts
+}
+
+/// The centres of the windows of the grid that `keep` accepts (centre x, centre y, mean of the
+/// window), row by row.
+fn grid_points(m: &[f32], w: usize, h: usize, size: usize, spacing: usize, keep: impl Fn(usize, usize, f32) -> bool) -> Vec<(usize, usize)> {
     let s = size.max(16);
     let step = spacing.max(4);
     let half = s / 2;
@@ -523,7 +556,7 @@ fn place_points(m: &[f32], w: usize, h: usize, size: usize, spacing: usize, min_
             let mut cx = half;
             while cx < (half + 1).max(w.saturating_sub(half)) {
                 let x0 = cx - half;
-                if x0 + s <= w && fops::np_mean_window(m, w, x0, y0, s, s) >= min_mean {
+                if x0 + s <= w && keep(cx, cy, fops::np_mean_window(m, w, x0, y0, s, s)) {
                     pts.push((cx, cy));
                 }
                 cx += step;
@@ -531,10 +564,81 @@ fn place_points(m: &[f32], w: usize, h: usize, size: usize, spacing: usize, min_
         }
         cy += step;
     }
-    if pts.is_empty() {
-        pts.push((w / 2, h / 2));
-    }
     pts
+}
+
+/// The centre and the radius of the disc of `m`: the pixels of the smoothed frame above
+/// `threshold`, their centroid and the radius of a disc of their area.
+pub fn disc_geometry(m: &[f32], w: usize, h: usize, threshold: f32) -> Option<(f64, f64, f64)> {
+    let mut g = vec![0f32; w * h];
+    gaussian_blur_32f(m, &mut g, w, h, 1.5);
+    let (mut sx, mut sy, mut n) = (0f64, 0f64, 0usize);
+    for (i, v) in g.iter().enumerate() {
+        if *v >= threshold {
+            sx += (i % w) as f64;
+            sy += (i / w) as f64;
+            n += 1;
+        }
+    }
+    // fewer than 4 pixels: no disc
+    (n >= 4).then(|| (sx / n as f64, sy / n as f64, (n as f64 / std::f64::consts::PI).sqrt()))
+}
+
+/// The alignment points of the reference `ref_m` and the side of their windows, as the analysis
+/// places them: the grid of the settings, the minimum brightness (a share of the bright end of
+/// the reference for a disc, as it is for the surface) and the selection of the settings.
+pub fn alignment_points(ref_m: &[f32], w: usize, h: usize, cfg: &PlanetConfig) -> (Vec<(usize, usize)>, usize) {
+    // The surface tracking keeps the grid it was tuned on (64 pixel windows, 48 apart at least).
+    let (ap_size, ap_spacing) =
+        if cfg.surface && !cfg.exact_grid { (cfg.ap_size.max(64), cfg.ap_spacing.max(48)) } else { (cfg.ap_size, cfg.ap_spacing) };
+    // The minimum brightness of a point is a share of the bright end of the reference (its 99.9th
+    // percentile), as the reference stacker reads it on its automatic display range: a faint
+    // planet gets as many points as a bright one.
+    let min_mean = if cfg.surface {
+        cfg.ap_min_mean
+    } else {
+        let mut sorted: Vec<f32> = ref_m.iter().copied().filter(|v| v.is_finite()).collect();
+        crate::parx::sort_total(&mut sorted[..]);
+        let top = sorted.get(((sorted.len() as f64 * 0.999) as usize).min(sorted.len().saturating_sub(1))).copied().unwrap_or(1.0);
+        cfg.ap_min_mean * top.max(1e-6)
+    };
+    let pts = match cfg.select {
+        ApSelect::Auto => place_points(ref_m, w, h, ap_size, ap_spacing, min_mean),
+        ApSelect::Disc | ApSelect::Prominences { .. } => {
+            let (margin, ratio) = match cfg.select {
+                ApSelect::Prominences { margin, ratio } => (f64::from(margin.max(0.0)), ratio.max(0.0)),
+                _ => (0.0, 1.0),
+            };
+            match disc_geometry(ref_m, w, h, cfg.disc_threshold) {
+                Some((dx, dy, r)) => {
+                    let mut pts = grid_points(ref_m, w, h, ap_size, ap_spacing, |cx, cy, mean| {
+                        let d = ((cx as f64 - dx).powi(2) + (cy as f64 - dy).powi(2)).sqrt();
+                        if d <= r {
+                            mean >= min_mean
+                        } else {
+                            d <= r * (1.0 + margin) && mean >= min_mean * ratio
+                        }
+                    });
+                    if pts.is_empty() {
+                        pts.push((dx.round() as usize, dy.round() as usize));
+                    }
+                    pts
+                }
+                None => place_points(ref_m, w, h, ap_size, ap_spacing, min_mean),
+            }
+        }
+        ApSelect::Roi { x, y, w: rw, h: rh } => {
+            let half = ap_size.max(16) / 2;
+            let mut pts = grid_points(ref_m, w, h, ap_size, ap_spacing, |cx, cy, mean| {
+                cx >= x + half && cy >= y + half && cx + half <= x + rw && cy + half <= y + rh && mean >= min_mean
+            });
+            if pts.is_empty() {
+                pts.push(((x + rw / 2).min(w.saturating_sub(1)), (y + rh / 2).min(h.saturating_sub(1))));
+            }
+            pts
+        }
+    };
+    (pts, ap_size)
 }
 
 fn window(m: &[f32], stride: usize, x0: usize, y0: usize, s: usize) -> Vec<f32> {
@@ -735,7 +839,11 @@ where
     const SEARCH: f64 = 96.0;
     const STRIDE: usize = 16;
     let (first, w, h) = coarse_image(&frame(0)?);
-    let ts = 256usize.min(w.min(h).saturating_sub(4)).max(64);
+    // the window never runs past a small frame (it used to, and the analysis stopped)
+    let ts = 256usize.min(w.min(h).saturating_sub(4)).max(64).min(w.min(h));
+    if ts < 16 {
+        return Err("the frames are too small for the surface alignment (32 pixels at least)".into());
+    }
     let half = ts / 2;
     let rx0 = (w / 2).saturating_sub(half).min(w.saturating_sub(ts));
     let ry0 = (h / 2).saturating_sub(half).min(h.saturating_sub(ts));
@@ -880,20 +988,7 @@ where
     let reference = frame(reference_index)?;
     let (w, h) = (reference.width, reference.height);
     let ref_m = to_mono(&reference);
-    // The surface tracking keeps the grid it was tuned on (64 pixel windows, 48 apart at least).
-    let (ap_size, ap_spacing) = if cfg.surface { (cfg.ap_size.max(64), cfg.ap_spacing.max(48)) } else { (cfg.ap_size, cfg.ap_spacing) };
-    // The minimum brightness of a point is a share of the bright end of the reference (its 99.9th
-    // percentile), as the reference stacker reads it on its automatic display range: a faint
-    // planet gets as many points as a bright one.
-    let min_mean = if cfg.surface {
-        cfg.ap_min_mean
-    } else {
-        let mut sorted: Vec<f32> = ref_m.iter().copied().filter(|v| v.is_finite()).collect();
-        crate::parx::sort_total(&mut sorted[..]);
-        let top = sorted.get(((sorted.len() as f64 * 0.999) as usize).min(sorted.len().saturating_sub(1))).copied().unwrap_or(1.0);
-        cfg.ap_min_mean * top.max(1e-6)
-    };
-    let ap_centers = place_points(&ref_m, w, h, ap_size, ap_spacing, min_mean);
+    let (ap_centers, _) = alignment_points(&ref_m, w, h, cfg);
     log(&format!("Alignment points: {}", ap_centers.len()));
     let rg = grad_img(&ref_m, w, h);
     let crop = crop_of(w, h);
@@ -911,7 +1006,7 @@ where
                     // repeating pattern.
                     let s = surface_shift(&f, coarse[i], &ref_m, &rgc, crop, &ap_centers, cfg.ap_size.max(64));
                     let local = if cfg.local {
-                        point_quality(&to_mono(&f), w, h, noise, &ap_centers, cfg.ap_size, -f64::from(s.0), -f64::from(s.1))
+                        point_quality(&to_mono(&f), w, h, noise, &ap_centers, cfg.ap_size, f64::from(s.0), f64::from(s.1))
                     } else {
                         Vec::new()
                     };
@@ -1278,6 +1373,23 @@ where
                         m[m.len() / 2]
                     };
                     let (mdx, mdy) = (median(&dx), median(&dy));
+                    // The points of this frame as one smooth field (as the global stack warps), read once on the
+                    // region: patches moved each by its own noisy shift blur where neighbours disagree.
+                    if cfg.cfa.is_none() && !good.is_empty() {
+                        let pts: Vec<(usize, usize)> = good.iter().map(|&j| pts_roi[j]).collect();
+                        let pick = |v: &[f32]| -> Vec<f32> { good.iter().map(|&j| v[j]).collect() };
+                        let (fx, fy) = dense_field(rw, rh, &pts, &pick(&dx), &pick(&dy), &pick(&cf), s as f64 * 3.0);
+                        let mx: Vec<f32> = crate::parx::collect_range(rw * rh, |o| (o % rw) as f32 + ox - fx[o]);
+                        let my: Vec<f32> = crate::parx::collect_range(rw * rh, |o| (o / rw) as f32 + oy - fy[o]);
+                        let warped = remap_cubic(&f.data, f.width, f.height, cn, &mx, &my, rw);
+                        let patches: Vec<Vec<f32>> = chosen_by[i].iter().map(|&j| {
+                            let (wr, _) = &windows[j];
+                            let mut p = Vec::with_capacity(wr.w * wr.h * cn);
+                            for y in 0..wr.h { let o = ((wr.y0 + y) * rw + wr.x0) * cn; p.extend_from_slice(&warped[o..o + wr.w * cn]); }
+                            p
+                        }).collect();
+                        return Ok((bg, Some(patches)));
+                    }
                     let patches: Vec<Vec<f32>> = chosen_by[i]
                         .iter()
                         .map(|&j| {
@@ -1446,6 +1558,32 @@ mod tests {
         }
         // The reference of the surface mode is the first frame, whatever scores best.
         assert_eq!(a.reference.data, frame(0).unwrap().data);
+    }
+
+    #[test]
+    fn the_selection_keeps_the_points_on_the_disc_its_ring_or_the_rectangle() {
+        let f = disc(160, 120, 80.0, 60.0);
+        let m = to_mono(&f);
+        let base = PlanetConfig { ap_size: 16, ap_spacing: 8, ap_min_mean: 0.0, surface: true, ..PlanetConfig::default() };
+        // the grid of the surface mode is the tuned one unless the exact grid is asked
+        let (tuned, s) = alignment_points(&m, 160, 120, &base);
+        assert_eq!(s, 64);
+        let exact = PlanetConfig { exact_grid: true, ..base.clone() };
+        let (all, s) = alignment_points(&m, 160, 120, &exact);
+        assert_eq!(s, 16);
+        assert!(all.len() > tuned.len());
+        let inside = |p: &(usize, usize), r: f64| ((p.0 as f64 - 80.0).powi(2) + (p.1 as f64 - 60.0).powi(2)).sqrt() <= r;
+        let (disc_pts, _) = alignment_points(&m, 160, 120, &PlanetConfig { select: ApSelect::Disc, ..exact.clone() });
+        assert!(!disc_pts.is_empty() && disc_pts.len() < all.len());
+        assert!(disc_pts.iter().all(|p| inside(p, 44.0)), "{disc_pts:?}");
+        let prom = PlanetConfig { select: ApSelect::Prominences { margin: 0.5, ratio: 0.0 }, ..exact.clone() };
+        let (ring_pts, _) = alignment_points(&m, 160, 120, &prom);
+        assert!(ring_pts.len() > disc_pts.len());
+        assert!(ring_pts.iter().all(|p| inside(p, 64.0)));
+        let roi = PlanetConfig { select: ApSelect::Roi { x: 0, y: 0, w: 80, h: 60 }, ..exact };
+        let (roi_pts, _) = alignment_points(&m, 160, 120, &roi);
+        assert!(!roi_pts.is_empty());
+        assert!(roi_pts.iter().all(|p| p.0 + 8 <= 80 && p.1 + 8 <= 60));
     }
 
     #[test]

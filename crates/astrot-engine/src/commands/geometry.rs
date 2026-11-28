@@ -29,7 +29,7 @@
 // under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-use astrot_core::{Error, Rect, Result};
+use astrot_core::{Error, Image, Rect, Result};
 use astrot_ops::Interpolation;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -199,6 +199,29 @@ fn free_aspect() -> String {
     "-1".to_string()
 }
 
+/// The world coordinates `ImageBuffer::cropRotated` gives the cut frame, in double from the
+/// float cosine and sine of the pixels: the reference pixel turned about the centre of the
+/// rectangle, `CD = CD R(theta)`.
+fn crop_rotated_wcs(img: &mut Image, cx: f64, cy: f64, crop_w: f64, crop_h: f64, angle: f64) {
+    let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&img.meta) else { return };
+    let theta = angle as f32 * std::f32::consts::PI / 180.0;
+    let (ct, st) = (f64::from(theta.cos()), f64::from(theta.sin()));
+    let (half_w, half_h) = (f64::from(crop_w as f32 / 2.0), f64::from(crop_h as f32 / 2.0));
+    let (cx, cy) = (f64::from(cx as f32), f64::from(cy as f32));
+    let u = wcs.crpix[0] - 1.0 - cx;
+    let v = wcs.crpix[1] - 1.0 - cy;
+    let new_u = u * ct + v * st;
+    let new_v = -u * st + v * ct;
+    let cd = wcs.cd;
+    let set = |img: &mut Image, key: &str, value: f64| img.meta.set(key, astrot_core::CardValue::Real(value), "");
+    set(img, "CRPIX1", new_u + half_w + 1.0);
+    set(img, "CRPIX2", new_v + half_h + 1.0);
+    set(img, "CD1_1", cd[0] * ct + cd[1] * st);
+    set(img, "CD1_2", cd[0] * (-st) + cd[1] * ct);
+    set(img, "CD2_1", cd[2] * ct + cd[3] * st);
+    set(img, "CD2_2", cd[2] * (-st) + cd[3] * ct);
+}
+
 /// TStar `CropRotate` (`JSCropRotateProcess`): every parameter is optional.
 fn parse_crop_rotate(args: &[String]) -> Result<Value> {
     let int = |name: &str| -> Result<i64> {
@@ -242,29 +265,63 @@ fn exec_crop_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
             return Err(Error::param("crop_rotate", "Please draw a crop rectangle first."));
         }
         let top_down = img.meta.display_top_down;
+        let (sw, sh) = (img.width(), img.height());
         let mut src = img.clone();
-        if !top_down {
-            astrot_ops::mirror_x(&mut src);
-        }
-        let mut out = astrot_ops::crop_rotated(&src, cx, cy, cw as usize, ch as usize, c.angle)?;
-        if !top_down {
-            astrot_ops::mirror_x(&mut out);
+        let mut mask = e.mask.clone().filter(|m| m.len() == sw * sh);
+        // the frame and its world coordinates as the viewer shows them, row 0 at the top
+        let view = (!top_down).then(|| super::top_down::enter(&mut src, mask.as_mut()));
+        let mut out = astrot_ops::crop_rotated(&src, cx, cy, cw, ch, c.angle)?;
+        crop_rotated_wcs(&mut out, cx, cy, cw, ch, c.angle);
+        // `ImageBuffer::cropRotated` gives the mask the same transform
+        let mask = match mask {
+            Some(m) => Some(astrot_ops::crop_rotated(&Image::from_planar(sw, sh, 1, m)?, cx, cy, cw, ch, c.angle)?),
+            None => None,
+        };
+        let mut mask = mask.map(|m| m.data().to_vec());
+        if let Some(view) = view {
+            super::top_down::leave(&mut out, mask.as_mut(), view);
         }
         let (w, h) = (out.width(), out.height());
         e.image = Some(out);
+        if e.mask.is_some() {
+            e.mask = mask;
+        }
         return Ok(Outcome::msg(format!("Crop applied: {w}x{h} (angle {})", c.angle)));
     }
     if c.rotated && c.width > 0 && c.height > 0 {
         // the rectangle is centred on the middle of the box the dialog gives.
         let (cx, cy) = (c.left as f64 + c.width as f64 / 2.0, c.top as f64 + c.height as f64 / 2.0);
-        let out = astrot_ops::crop_rotated(img, cx, cy, c.width as usize, c.height as usize, c.angle)?;
+        let (cw, ch) = (c.width as f64, c.height as f64);
+        let (sw, sh) = (img.width(), img.height());
+        let mut out = astrot_ops::crop_rotated(img, cx, cy, cw, ch, c.angle)?;
+        crop_rotated_wcs(&mut out, cx, cy, cw, ch, c.angle);
+        let mask = match e.mask.clone().filter(|m| m.len() == sw * sh) {
+            Some(m) => Some(astrot_ops::crop_rotated(&Image::from_planar(sw, sh, 1, m)?, cx, cy, cw, ch, c.angle)?.data().to_vec()),
+            None => None,
+        };
         let (w, h) = (out.width(), out.height());
         e.image = Some(out);
+        if e.mask.is_some() {
+            e.mask = mask;
+        }
         return Ok(Outcome::msg(format!("Crop applied: {w}x{h} (angle {})", c.angle)));
     }
-    let mut out = if c.width > 0 && c.height > 0 { astrot_ops::crop_clamped(img, c.left, c.top, c.width, c.height)? } else { img.clone() };
-    if c.angle.abs() > 0.001 {
-        out = astrot_ops::rotate_bilinear(&out, c.angle as f32)?;
+    // `JSCropRotateProcess::executeOn`: `crop` then `rotate`, the mask following both
+    let (sw, sh) = (img.width(), img.height());
+    let transform = |src: &Image| -> Result<Image> {
+        let mut out = if c.width > 0 && c.height > 0 { astrot_ops::crop_clamped(src, c.left, c.top, c.width, c.height)? } else { src.clone() };
+        if c.angle.abs() > 0.001 {
+            out = astrot_ops::rotate_bilinear(&out, c.angle as f32)?;
+        }
+        Ok(out)
+    };
+    let out = transform(img)?;
+    let mask = match e.mask.clone().filter(|m| m.len() == sw * sh) {
+        Some(m) => Some(transform(&Image::from_planar(sw, sh, 1, m)?)?.data().to_vec()),
+        None => None,
+    };
+    if e.mask.is_some() {
+        e.mask = mask;
     }
     let (w, h) = (out.width(), out.height());
     e.image = Some(out);

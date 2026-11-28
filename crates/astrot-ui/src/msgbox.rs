@@ -74,8 +74,20 @@ pub enum Topic {
     Exit,
     /// "Color Profile Mismatch" of a document just opened.
     ProfileMismatch(u64),
-    /// "Workspace project modified" while exiting.
-    ExitProject,
+    /// "Workspace project modified" before a step of the Project menu (or the exit).
+    ProjectSave(crate::workspace::ProjectStep),
+    /// "Unsaved Changes" of the images still to ask about before the workspace closes.
+    ProjectCloseImages(crate::workspace::ProjectStep, Vec<u64>),
+    /// "Project is Empty": the project file and the step that waits for the save.
+    ProjectSaveEmpty(String, Option<crate::workspace::ProjectStep>),
+    /// "Select a project to delete:" with the names of the projects.
+    ProjectDeletePick(Vec<String>),
+    /// "Confirm Deletion" of a project (its name, the file of the project that was open).
+    ProjectDelete(String, String),
+    /// The project files that point to the deleted project.
+    ProjectDeleteFiles(String, Vec<String>),
+    /// "Missing source images" of the project being opened (its file).
+    ProjectRelink(String),
     /// "Unsaved Changes" of the images still to ask about while exiting.
     ExitImages(Vec<u64>),
     /// Run the command line on a worker once the user agrees (the downloads).
@@ -167,6 +179,10 @@ impl AstroTApp {
     }
 
     /// The images still to ask about while exiting, in the order they were opened.
+    pub(crate) fn exit_after_project(&mut self, left: Vec<u64>) {
+        self.exit_images(left);
+    }
+
     fn exit_images(&mut self, mut left: Vec<u64>) {
         while let Some(id) = left.first().copied() {
             left.remove(0);
@@ -218,37 +234,22 @@ impl AstroTApp {
             }
             (Topic::Exit, Answer::Yes) => {
                 // `maybeSaveWorkspaceProject`: only an open project with changes asks.
-                if self.project_pref("active") == "1" && self.project_pref("dirty") == "1" {
-                    let name = match self.project_pref("name") {
-                        n if n.is_empty() => self.tr("Untitled").to_string(),
-                        n => n,
-                    };
-                    self.message_box = Some(MessageBox {
-                        title: self.tr("Workspace project modified").to_string(),
-                        text: crate::l10n::t("The workspace project '%1' has unsaved changes (%2). Do you want to save it?")
-                            .replace("%1", &name)
-                            .replace("%2", crate::l10n::t("before exiting the application")),
-                        buttons: vec![Answer::Save, Answer::Discard, Answer::Cancel],
-                        topic: Topic::ExitProject,
-                    });
-                } else {
-                    let ids = self.state.image_windows();
-                    self.exit_images(ids);
+                self.project_menu(crate::workspace::ProjectStep::Exit);
+            }
+            (Topic::ProjectSave(step), answer) => self.project_save_answered(step, answer),
+            (Topic::ProjectCloseImages(step, left), Answer::Yes) => self.project_close_all(step, left),
+            (Topic::ProjectSaveEmpty(file, after), answer) => self.project_save_empty_answered(file, after, answer),
+            (Topic::ProjectDeletePick(names), Answer::Ok) => {
+                if let Some(name) = names.get(self.project_pick).cloned() {
+                    self.project_delete_picked(name);
                 }
             }
-            (Topic::ExitProject, Answer::Save) => {
-                if self.exec_console_line("project_save").is_ok() {
-                    let ids = self.state.image_windows();
-                    self.exit_images(ids);
-                }
-            }
-            (Topic::ExitProject, Answer::Discard) => {
-                let ids = self.state.image_windows();
-                self.exit_images(ids);
-            }
+            (Topic::ProjectDelete(name, file), Answer::Yes) => self.project_delete_confirmed(name, file),
+            (Topic::ProjectDeleteFiles(name, files), answer) => self.project_delete_files_answered(name, files, answer),
+            (Topic::ProjectRelink(file), answer) => self.project_relink_answered(file, answer),
             (Topic::ExitImages(left), Answer::Yes) => self.exit_images(left),
             // Staying in AstroT also leaves the update for later.
-            (Topic::Exit | Topic::ExitProject | Topic::ExitImages(_), Answer::No | Answer::Cancel) => self.installer_on_exit = None,
+            (Topic::Exit | Topic::ExitImages(_), Answer::No | Answer::Cancel) => self.installer_on_exit = None,
             (Topic::ProfileMismatch(doc), Answer::Yes) => self.convert_to_workspace(doc),
             _ => {}
         }
@@ -370,6 +371,16 @@ impl AstroTApp {
             ui.label(RichText::new(&mb.title).strong().color(Color32::WHITE));
             ui.add_space(8.0);
             ui.label(RichText::new(&mb.text).color(Color32::WHITE));
+            // `QInputDialog::getItem`: the list of the projects.
+            if let Topic::ProjectDeletePick(names) = &mb.topic {
+                ui.add_space(6.0);
+                let shown = names.get(self.project_pick).cloned().unwrap_or_default();
+                egui::ComboBox::from_id_salt("astrot.project_pick").width(ui.available_width()).selected_text(shown).show_ui(ui, |ui| {
+                    for (i, n) in names.iter().enumerate() {
+                        ui.selectable_value(&mut self.project_pick, i, n);
+                    }
+                });
+            }
             ui.add_space(12.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 for answer in mb.buttons.iter().rev() {

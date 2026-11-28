@@ -1156,7 +1156,8 @@ fn sequence_kernel(
     }
     messages.push("Blind kernel estimation:".to_string());
     messages.push("ℓ0 descent prior method".to_string());
-    let (data, report) = astrot_ops::blind::estimate_kernel_l0(&planes, width, height, channels, &Default::default())?;
+    let opts = astrot_ops::blind::BlindL0Options { threads: e.max_threads(), ..Default::default() };
+    let (data, report) = astrot_ops::blind::estimate_kernel_l0(&planes, width, height, channels, &opts)?;
     messages.extend(report.messages);
     messages.push("Kernel estimation complete.".to_string());
     Ok((crate::Kernel { data, size: report.kernel_size, channels: 1, orientation: RowOrder::Unspecified }, messages))
@@ -3603,7 +3604,8 @@ mod tests {
     #[test]
     fn a_flat_frame_cannot_give_a_blind_psf() {
         let mut engine = Engine::new();
-        engine.image = Some(astrot_core::Image::filled(96, 96, 1, 0.2).expect("the frame"));
+        // `img_t::min` and `max` fold from zero: only a black frame has nothing to estimate from
+        engine.image = Some(astrot_core::Image::filled(96, 96, 1, 0.0).expect("the frame"));
         let err = engine.exec_line("rl").expect_err("no PSF");
         assert!(err.to_string().contains("empty PSF"), "{err}");
     }

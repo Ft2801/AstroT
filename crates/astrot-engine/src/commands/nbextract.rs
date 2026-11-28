@@ -50,9 +50,12 @@ const USAGE: &str = "nbextract [-preset=ha_oiii|sii_oiii|sii_hb|custom] [-line1=
 [-bw1=nm] [-bw2=nm] [-maxstars=300] [-sigma=5] [-matrix=r1,r2,g1,g2,b1,b2] [-q1=0..1] [-q2=0..1] [-nomatch] [-fallback] \
 [-calibrate] [-out=prefix]";
 
+/// The key, the names of the two lines, their centres and bandwidths in nm.
+type Preset = (&'static str, [&'static str; 2], [f64; 2], [f64; 2]);
+
 /// `FILTER_PRESETS`, `LINE_CENTERS_NM` and `DEFAULT_BW_NM`: the key, the names of the two lines,
 /// their centres and their bandwidths.
-const PRESETS: [(&str, [&str; 2], [f64; 2], [f64; 2]); 4] = [
+const PRESETS: [Preset; 4] = [
     ("ha_oiii", ["Ha", "OIII"], [656.28, 500.70], [7.0, 6.5]),
     ("sii_oiii", ["SII", "OIII"], [671.64, 500.70], [7.0, 6.5]),
     ("sii_hb", ["SII", "Hb"], [671.64, 486.13], [7.0, 6.5]),

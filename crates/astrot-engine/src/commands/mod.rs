@@ -132,6 +132,7 @@ mod settings;
 mod settings_table;
 mod signature_insert;
 mod slap;
+pub(crate) mod solar;
 mod snr;
 mod spcc_options;
 mod spectral;
@@ -263,6 +264,7 @@ pub(crate) fn all() -> Vec<CommandSpec> {
     v.extend(narrowband::specs());
     v.extend(signature_insert::specs());
     v.extend(slap::specs());
+    v.extend(solar::specs());
     v.extend(diffraction_spikes::specs());
     v.extend(blemish_tools::specs());
     v.extend(catalogue::specs());

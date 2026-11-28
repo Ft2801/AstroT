@@ -396,10 +396,15 @@ struct PlanetParams {
     /// The side of the box that smooths the frames before the Laplacian.
     #[serde(default = "planet_noise")]
     noise: i64,
-    /// Every frame stacks whole (the best share overall) instead of each alignment point taking
-    /// its own best share.
+    /// `-global`: the frames ranked over the whole frame, the default since the comparison with the
+    /// reference stacker (kept for the lines written before).
     #[serde(default)]
     global: bool,
+    /// `-local`: every alignment point takes its own best share. Measured against the reference
+    /// stacker on solar and planetary captures it ranked worse than the whole frame, so it is an
+    /// option now.
+    #[serde(default)]
+    local: bool,
     #[serde(default = "minus_one")]
     stack_frames: i64,
     #[serde(default)]
@@ -442,6 +447,47 @@ struct PlanetParams {
     derot_period: f64,
     #[serde(default)]
     derot_interval: f64,
+    /// `-profile=`: `planet` (the defaults above) or `solar`, which starts from the surface
+    /// alignment, the exact grid of the points and the four shares 5, 10, 20 and 40 percent.
+    #[serde(default = "planet_profile")]
+    profile: String,
+    /// Where the alignment points go (lucky engine): `auto`, `disc`, `prominences`, `roi`.
+    #[serde(default = "planet_select")]
+    ap_select: String,
+    /// The rectangle of `-ap-select=roi`: x, y, width, height in pixels of the frame.
+    #[serde(default)]
+    roi: String,
+    /// The ring of `-ap-select=prominences` beyond the limb, a share of the radius of the disc.
+    #[serde(default = "planet_prom_margin")]
+    prom_margin: f64,
+    /// The minimum brightness of a point of that ring, a share of the minimum on the disc.
+    #[serde(default = "planet_prom_ratio")]
+    prom_ratio: f64,
+    /// The surface mode places the grid with the size and spacing given.
+    #[serde(default)]
+    exact_grid: bool,
+    /// Several shares of the frames stacked from one analysis (`5,10,20,40`): one file each.
+    #[serde(default)]
+    keeps: String,
+    /// The reference frame with the alignment points drawn over it, written to this file.
+    #[serde(default)]
+    ap_map: String,
+    /// Only place the alignment points on the first frame and write their map: no stack.
+    #[serde(default)]
+    ap_only: bool,
+}
+
+fn planet_profile() -> String {
+    "planet".into()
+}
+fn planet_select() -> String {
+    "auto".into()
+}
+fn planet_prom_margin() -> f64 {
+    0.15
+}
+fn planet_prom_ratio() -> f64 {
+    0.25
 }
 
 fn planet_align() -> String {
@@ -540,7 +586,7 @@ fn parse_planetarystacker(args: &[String]) -> Result<Value> {
     let pos = positionals(args);
     if pos.len() != 1 {
         return Err(words::usage_err(
-            "planetarystacker sequencename [-out=file] [-keep=percent] [-stack-frames=N] [-align={planet|surface}] [-engine={lucky|warp|patch}] [-ap-size=N] [-ap-spacing=N] [-ap-min=F] [-disc-threshold=F] [-center] [-quality={lapl|classic}] [-noise=N] [-global] [-debayer={none|bilinear|vng|ahd|amaze|dcb|hphd|igv|lmmse|rcd}] [-ap-step=N] [-half-box=N] [-search-width=N] [-search-global=N] [-min-structure=F] [-min-brightness=N] [-min-contrast=N] [-shift-smooth=F] [-skip-failed-aps] [-no-normalize] [-32b] [-derot ...]",
+            "planetarystacker sequencename [-out=file] [-keep=percent] [-stack-frames=N] [-align={planet|surface}] [-engine={lucky|warp|patch}] [-ap-size=N] [-ap-spacing=N] [-ap-min=F] [-disc-threshold=F] [-center] [-quality={lapl|classic}] [-noise=N] [-global|-local] [-debayer={none|bilinear|vng|ahd|amaze|dcb|hphd|igv|lmmse|rcd}] [-ap-step=N] [-half-box=N] [-search-width=N] [-search-global=N] [-min-structure=F] [-min-brightness=N] [-min-contrast=N] [-shift-smooth=F] [-skip-failed-aps] [-no-normalize] [-32b] [-derot ...] [-profile={planet|solar}] [-ap-select={auto|disc|prominences|roi}] [-roi=x,y,w,h] [-prom-margin=F] [-prom-ratio=F] [-exact-grid] [-keeps=5,10,20,40] [-ap-map=file] [-ap-only]",
         ));
     }
     let mut p = PlanetParams {
@@ -558,6 +604,7 @@ fn parse_planetarystacker(args: &[String]) -> Result<Value> {
         quality: planet_quality(),
         noise: planet_noise(),
         global: false,
+        local: false,
         stack_frames: minus_one(),
         ap_step: 0,
         half_box: planet_half_box(),
@@ -579,7 +626,29 @@ fn parse_planetarystacker(args: &[String]) -> Result<Value> {
         derot_step: 0.0,
         derot_period: 0.0,
         derot_interval: 0.0,
+        profile: planet_profile(),
+        ap_select: planet_select(),
+        roi: String::new(),
+        prom_margin: planet_prom_margin(),
+        prom_ratio: planet_prom_ratio(),
+        exact_grid: false,
+        keeps: String::new(),
+        ap_map: String::new(),
+        ap_only: false,
     };
+    // The solar profile sets its defaults first: the options of the line come after it.
+    if let Some(v) = args.iter().find_map(|a| a.strip_prefix("-profile=")) {
+        match v {
+            "planet" => {}
+            "solar" => {
+                p.profile = "solar".into();
+                p.align = "surface".into();
+                p.exact_grid = true;
+                p.keeps = SOLAR_KEEPS.into();
+            }
+            _ => return Err(Error::param("-profile", format!("Unknown argument to -profile={v}, aborting."))),
+        }
+    }
     let num = |a: &str, key: &str| -> Result<f64> {
         a.strip_prefix(key)
             .and_then(|v| v.parse::<f64>().ok())
@@ -644,6 +713,8 @@ fn parse_planetarystacker(args: &[String]) -> Result<Value> {
             }
         } else if a == "-global" {
             p.global = true;
+        } else if a == "-local" {
+            p.local = true;
         } else if a.starts_with("-ap-step=") {
             p.ap_step = num(a, "-ap-step=")? as i64;
         } else if a.starts_with("-half-box=") {
@@ -684,11 +755,71 @@ fn parse_planetarystacker(args: &[String]) -> Result<Value> {
             p.derot_period = num(a, "-derot-period=")?;
         } else if a.starts_with("-derot-interval=") {
             p.derot_interval = num(a, "-derot-interval=")?;
+        } else if a.starts_with("-profile=") {
+            // read before the other options
+        } else if let Some(v) = a.strip_prefix("-ap-select=") {
+            match v {
+                "auto" | "disc" | "prominences" | "roi" => p.ap_select = v.to_string(),
+                _ => return Err(Error::param("-ap-select", format!("Unknown argument to {a}, aborting."))),
+            }
+        } else if let Some(v) = a.strip_prefix("-roi=") {
+            roi_of(v)?;
+            p.roi = v.to_string();
+        } else if a.starts_with("-prom-margin=") {
+            p.prom_margin = num(a, "-prom-margin=")?;
+            if !(0.0..=2.0).contains(&p.prom_margin) {
+                return Err(Error::param("-prom-margin", "-prom-margin must run from 0 to 2"));
+            }
+        } else if a.starts_with("-prom-ratio=") {
+            p.prom_ratio = num(a, "-prom-ratio=")?;
+            if !(0.0..=1.0).contains(&p.prom_ratio) {
+                return Err(Error::param("-prom-ratio", "-prom-ratio must run from 0 to 1"));
+            }
+        } else if a == "-exact-grid" {
+            p.exact_grid = true;
+        } else if let Some(v) = a.strip_prefix("-keeps=") {
+            keeps_of(v)?;
+            p.keeps = v.to_string();
+        } else if let Some(v) = a.strip_prefix("-ap-map=") {
+            p.ap_map = v.to_string();
+        } else if a == "-ap-only" {
+            p.ap_only = true;
         } else {
             return Err(Error::param("planetarystacker", format!("Unknown parameter {a}, aborting.")));
         }
     }
+    if args.iter().any(|a| a.starts_with("-keep=") || a.starts_with("-pct=")) && !args.iter().any(|a| a.starts_with("-keeps=")) {
+        p.keeps.clear();
+    }
+    if p.ap_select == "roi" && p.roi.is_empty() {
+        return Err(Error::param("-roi", "-ap-select=roi needs the rectangle: -roi=x,y,width,height"));
+    }
     ser(&p)
+}
+
+/// The four shares of the frames of the solar profile, percent.
+const SOLAR_KEEPS: &str = "5,10,20,40";
+
+/// The rectangle of `-roi=x,y,w,h`.
+fn roi_of(v: &str) -> Result<(usize, usize, usize, usize)> {
+    let n: Vec<usize> = v.split(',').map(|s| s.trim().parse::<usize>()).collect::<std::result::Result<_, _>>().map_err(|_| {
+        Error::param("-roi", format!("Invalid argument to -roi={v}: four whole numbers x,y,width,height"))
+    })?;
+    match n[..] {
+        [x, y, w, h] if w >= 16 && h >= 16 => Ok((x, y, w, h)),
+        _ => Err(Error::param("-roi", format!("Invalid argument to -roi={v}: x,y,width,height, 16 pixels wide and high at least"))),
+    }
+}
+
+/// The shares of `-keeps=5,10,20,40`, percent.
+fn keeps_of(v: &str) -> Result<Vec<f64>> {
+    let k: Vec<f64> = v.split(',').map(|s| s.trim().parse::<f64>()).collect::<std::result::Result<_, _>>().map_err(|_| {
+        Error::param("-keeps", format!("Invalid argument to -keeps={v}: percentages separated by commas"))
+    })?;
+    if k.is_empty() || k.iter().any(|p| !(0.1..=100.0).contains(p)) {
+        return Err(Error::param("-keeps", "every share of -keeps must run from 0.1 to 100"));
+    }
+    Ok(k)
 }
 
 fn exec_planetarystacker(e: &mut Engine, v: &Value) -> Result<Outcome> {
@@ -712,8 +843,14 @@ fn exec_planetarystacker(e: &mut Engine, v: &Value) -> Result<Outcome> {
         }
         return run_lucky(e, &p);
     }
-    if p.quality != planet_quality() || p.noise != planet_noise() || p.global {
-        return Err(Error::param("-engine", "-quality, -noise and -global belong to the lucky engine: drop -engine or set -engine=lucky"));
+    if p.quality != planet_quality() || p.noise != planet_noise() || p.global || p.local {
+        return Err(Error::param("-engine", "-quality, -noise, -global and -local belong to the lucky engine: drop -engine or set -engine=lucky"));
+    }
+    if p.ap_select != planet_select() || !p.keeps.is_empty() || !p.ap_map.is_empty() || p.ap_only || p.exact_grid || p.profile == "solar" {
+        return Err(Error::param(
+            "-engine",
+            "-profile=solar, -ap-select, -keeps, -ap-map, -ap-only and -exact-grid belong to the lucky engine: drop -engine or set -engine=lucky",
+        ));
     }
     let args = p.to_mpp();
     super::mpp::run_mpp_with(e, &args, "planetarystacker")
@@ -885,9 +1022,22 @@ fn run_lucky(e: &mut Engine, p: &PlanetParams) -> Result<Outcome> {
         disc_threshold: p.disc_threshold as f32,
         center_on_planet: p.center,
         quality: if p.quality == "classic" { planet::QualityMode::Saspro } else { planet::QualityMode::Laplace(p.noise.max(1) as usize) },
-        local: !p.global,
+        local: p.local && !p.global,
         cfa: None,
+        select: match p.ap_select.as_str() {
+            "disc" => planet::ApSelect::Disc,
+            "prominences" => planet::ApSelect::Prominences { margin: p.prom_margin as f32, ratio: p.prom_ratio as f32 },
+            "roi" => {
+                let (x, y, w, h) = roi_of(&p.roi)?;
+                planet::ApSelect::Roi { x, y, w, h }
+            }
+            _ => planet::ApSelect::Auto,
+        },
+        exact_grid: p.exact_grid,
     };
+    // One analysis, then a stack for every share: the solar profile compares 5, 10, 20 and 40
+    // percent of the same capture.
+    let keeps: Vec<f64> = if p.keeps.is_empty() { vec![p.keep] } else { keeps_of(&p.keeps)? };
     let log = |line: &str| {
         if astrot_core::live::active() {
             astrot_core::live::log(line);
@@ -904,14 +1054,36 @@ fn run_lucky(e: &mut Engine, p: &PlanetParams) -> Result<Outcome> {
     type PartFn<'a> = dyn Fn(usize, planet::Rect) -> std::result::Result<Frame, String> + Sync + 'a;
     let run = |cfg: &PlanetConfig, frame: &FrameFn, stacked: &FrameFn, part: &PartFn| {
         pool.install(|| {
+            if p.ap_only {
+                // the points on the first frame, as the analysis places them, and no stack
+                let reference = frame(0)?;
+                let m = planet::to_mono(&reference);
+                let (ap_centers, _) = planet::alignment_points(&m, reference.width, reference.height, cfg);
+                let analysis = planet::Analysis {
+                    quality: Vec::new(),
+                    dx: Vec::new(),
+                    dy: Vec::new(),
+                    conf: Vec::new(),
+                    order: vec![0],
+                    reference,
+                    ap_centers,
+                    local_quality: Vec::new(),
+                };
+                return Ok::<_, String>((Vec::new(), analysis, started.elapsed().as_secs_f64()));
+            }
             let analysis = planet::analyze(n, &frame, cfg, &log)?;
             let analysed = started.elapsed().as_secs_f64();
-            let (image, kept) = if cfg.local && !analysis.ap_centers.is_empty() && analysis.local_quality.len() == n {
-                planet::stack_local(n, &frame, &part, cfg, &analysis, selection, &log)?
-            } else {
-                planet::stack(n, &stacked, cfg, &analysis, selection, &log)?
-            };
-            Ok::<_, String>((image, kept, analysis, analysed))
+            let mut stacks = Vec::with_capacity(keeps.len());
+            for &keep in &keeps {
+                let cfg = PlanetConfig { keep_percent: keep, ..cfg.clone() };
+                let (image, kept) = if cfg.local && !analysis.ap_centers.is_empty() && analysis.local_quality.len() == n {
+                    planet::stack_local(n, &frame, &part, &cfg, &analysis, selection, &log)?
+                } else {
+                    planet::stack(n, &stacked, &cfg, &analysis, selection, &log)?
+                };
+                stacks.push((keep, image, kept));
+            }
+            Ok::<_, String>((stacks, analysis, analysed))
         })
     };
     let outcome = if seq.seq_type == astrot_seq::SeqType::Ser {
@@ -972,36 +1144,131 @@ fn run_lucky(e: &mut Engine, p: &PlanetParams) -> Result<Outcome> {
         let part = |i: usize, r: planet::Rect| -> std::result::Result<Frame, String> { Ok(planet::crop_frame(&frame(i)?, r)) };
         run(&cfg, &frame, &frame, &part)
     };
-    let (image, kept, analysis, analysed) = outcome.map_err(|err| Error::param("planetarystacker", err))?;
+    let (stacks, analysis, analysed) = outcome.map_err(|err| Error::param("planetarystacker", err))?;
     let total = started.elapsed().as_secs_f64();
-    // Row 0 of the stack is the top of the view: the file holds the bottom row first.
-    let (w, h, c) = (image.width, image.height, image.channels);
-    let mut rows = Vec::with_capacity(image.data.len());
-    for y in (0..h).rev() {
-        rows.extend_from_slice(&image.data[y * w * c..(y + 1) * w * c]);
-    }
-    let img = astrot_core::Image::from_interleaved(w, h, c, &rows)
-        .map_err(|err| Error::param("planetarystacker", format!("invalid stacked image: {err}")))?;
-    let mut out_path = p.out.clone().unwrap_or_else(|| format!("{}_stacked", seq.name));
-    if std::path::Path::new(&out_path).extension().is_none() {
-        out_path = format!("{out_path}.{}", e.fits_ext);
-    }
-    let target = e.cwd.join(&out_path);
-    if let Some(dir) = target.parent() {
-        std::fs::create_dir_all(dir).map_err(|err| Error::io(dir, err))?;
-    }
     let format = if p.out_32b || e.save_format == astrot_core::SampleFormat::F32 {
         astrot_core::SampleFormat::F32
     } else {
         astrot_core::SampleFormat::U16
     };
-    astrot_fits::write_image(&target, &img, format)?;
-    let messages = vec![
-        format!("planetarystacker: {n} frames, reference {}, {} alignment points", analysis.order[0] + 1, analysis.ap_centers.len()),
-        format!("planetarystacker: {kept} frames stacked, analysis {analysed:.2} s, total {total:.2} s"),
-        format!("planetarystacker: stacked image saved to {out_path} ({w}x{h})"),
-    ];
-    Ok(Outcome { messages, data: None })
+    let mut messages = Vec::new();
+    let mut outputs = Vec::new();
+    if p.ap_only {
+        messages.push(format!("planetarystacker: {} alignment points on the first frame", analysis.ap_centers.len()));
+    } else {
+        messages.push(format!(
+            "planetarystacker: {n} frames, reference {}, {} alignment points",
+            analysis.order[0] + 1,
+            analysis.ap_centers.len()
+        ));
+    }
+    let mut base = p.out.clone().unwrap_or_else(|| format!("{}_stacked", seq.name));
+    if std::path::Path::new(&base).extension().is_none() {
+        base = format!("{base}.{}", e.fits_ext);
+    }
+    for (keep, image, kept) in &stacks {
+        // Row 0 of the stack is the top of the view: the file holds the bottom row first.
+        let (w, h, c) = (image.width, image.height, image.channels);
+        let mut rows = Vec::with_capacity(image.data.len());
+        for y in (0..h).rev() {
+            rows.extend_from_slice(&image.data[y * w * c..(y + 1) * w * c]);
+        }
+        let img = astrot_core::Image::from_interleaved(w, h, c, &rows)
+            .map_err(|err| Error::param("planetarystacker", format!("invalid stacked image: {err}")))?;
+        // several shares: one file each, the share in its name
+        let out_path = if stacks.len() > 1 { share_path(&base, *keep) } else { base.clone() };
+        let target = e.cwd.join(&out_path);
+        if let Some(dir) = target.parent() {
+            std::fs::create_dir_all(dir).map_err(|err| Error::io(dir, err))?;
+        }
+        astrot_fits::write_image(&target, &img, format)?;
+        if stacks.len() > 1 {
+            messages.push(format!("planetarystacker: {keep}% - {kept} frames stacked"));
+        } else {
+            messages.push(format!("planetarystacker: {kept} frames stacked, analysis {analysed:.2} s, total {total:.2} s"));
+        }
+        messages.push(format!("planetarystacker: stacked image saved to {out_path} ({w}x{h})"));
+        outputs.push(out_path);
+    }
+    if stacks.len() > 1 {
+        messages.push(format!("planetarystacker: analysis {analysed:.2} s, total {total:.2} s"));
+    }
+    let map = if !p.ap_map.is_empty() {
+        Some(if std::path::Path::new(&p.ap_map).extension().is_none() { format!("{}.{}", p.ap_map, e.fits_ext) } else { p.ap_map.clone() })
+    } else {
+        p.ap_only.then(|| format!("{}_aps.{}", seq.name, e.fits_ext))
+    };
+    if let Some(map) = &map {
+        let size = if p.align == "surface" && !p.exact_grid { p.ap_size.max(64) } else { p.ap_size } as usize;
+        let roi = if p.ap_select == "roi" { Some(roi_of(&p.roi)?) } else { None };
+        let img = ap_map_image(&analysis.reference, &analysis.ap_centers, size.max(16), roi)?;
+        let target = e.cwd.join(map);
+        if let Some(dir) = target.parent() {
+            std::fs::create_dir_all(dir).map_err(|err| Error::io(dir, err))?;
+        }
+        astrot_fits::write_image(&target, &img, astrot_core::SampleFormat::U16)?;
+        messages.push(format!("planetarystacker: map of the {} alignment points saved to {map}", analysis.ap_centers.len()));
+    }
+    let data = (!stacks.is_empty() && stacks.len() > 1 || map.is_some()).then(|| {
+        serde_json::json!({
+            "outputs": outputs,
+            "ap_map": map,
+            "ap_count": analysis.ap_centers.len(),
+        })
+    });
+    Ok(Outcome { messages, data })
+}
+
+/// The file of one share of several: `name_5pct.fit`.
+fn share_path(base: &str, keep: f64) -> String {
+    let path = std::path::Path::new(base);
+    let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = base.strip_suffix(&format!(".{ext}")).unwrap_or(base);
+    let share = if keep.fract() == 0.0 { format!("{}", keep as i64) } else { format!("{keep}") };
+    format!("{stem}_{share}pct.{ext}")
+}
+
+/// The reference frame in grey with the windows of the alignment points drawn in green and the
+/// rectangle of the selection in red, as an RGB image (the bottom row first, as FITS stores it).
+fn ap_map_image(
+    reference: &astrot_register::planet::Frame,
+    points: &[(usize, usize)],
+    size: usize,
+    roi: Option<(usize, usize, usize, usize)>,
+) -> Result<astrot_core::Image> {
+    let (w, h) = (reference.width, reference.height);
+    let m = astrot_register::planet::to_mono(reference);
+    let mut planes = [m.clone(), m.clone(), m];
+    fn put(planes: &mut [Vec<f32>; 3], w: usize, h: usize, x: usize, y: usize, rgb: [f32; 3]) {
+        if x < w && y < h {
+            for (c, v) in rgb.iter().enumerate() {
+                planes[c][y * w + x] = *v;
+            }
+        }
+    }
+    let rect = |planes: &mut [Vec<f32>; 3], x0: usize, y0: usize, x1: usize, y1: usize, rgb: [f32; 3]| {
+        for x in x0..=x1 {
+            put(planes, w, h, x, y0, rgb);
+            put(planes, w, h, x, y1, rgb);
+        }
+        for y in y0..=y1 {
+            put(planes, w, h, x0, y, rgb);
+            put(planes, w, h, x1, y, rgb);
+        }
+    };
+    let half = size / 2;
+    for &(cx, cy) in points {
+        let (x0, y0) = (cx.saturating_sub(half), cy.saturating_sub(half));
+        rect(&mut planes, x0, y0, (x0 + size).saturating_sub(1), (y0 + size).saturating_sub(1), [0.2, 1.0, 0.2]);
+        put(&mut planes, w, h, cx, cy, [0.2, 1.0, 0.2]);
+    }
+    if let Some((x, y, rw, rh)) = roi {
+        rect(&mut planes, x, y, (x + rw).saturating_sub(1), (y + rh).saturating_sub(1), [1.0, 0.2, 0.2]);
+    }
+    // the rows of the frame run from the top: the file holds the bottom row first
+    let flip = |p: &Vec<f32>| -> Vec<f32> { (0..h).rev().flat_map(|y| p[y * w..(y + 1) * w].iter().copied()).collect() };
+    let data: Vec<f32> = planes.iter().flat_map(flip).collect();
+    astrot_core::Image::from_planar(w, h, 3, data).map_err(|err| Error::param("planetarystacker", format!("invalid map: {err}")))
 }
 
 // -------------------------------------------------------------------------- stackingsuite
@@ -1049,6 +1316,7 @@ fn exec_stackingsuite(e: &mut Engine, v: &Value) -> Result<Outcome> {
             quality: planet_quality(),
             noise: planet_noise(),
             global: false,
+            local: false,
             stack_frames: -1,
             ap_step: 0,
             half_box: if mode == "lunar" { 32 } else { planet_half_box() },
@@ -1070,6 +1338,15 @@ fn exec_stackingsuite(e: &mut Engine, v: &Value) -> Result<Outcome> {
             derot_step: 0.0,
             derot_period: 0.0,
             derot_interval: 0.0,
+            profile: planet_profile(),
+            ap_select: planet_select(),
+            roi: String::new(),
+            prom_margin: planet_prom_margin(),
+            prom_ratio: planet_prom_ratio(),
+            exact_grid: false,
+            keeps: String::new(),
+            ap_map: String::new(),
+            ap_only: false,
         };
         let mut out = super::mpp::run_mpp_with(e, &planet.to_mpp(), &format!("stackingsuite ({mode})"))?;
         out.messages.insert(0, format!("stackingsuite ({mode}): multipoint registration and stacking"));
@@ -1278,6 +1555,27 @@ mod tests {
         assert_eq!((img.width(), img.height(), img.channels()), (w, h, 1));
         // The option of the other engine is refused, not dropped.
         assert!(e.exec_line("planetarystacker cap -half-box=12").is_err());
+        // The solar profile: one analysis, the four shares in four files, the map of the points.
+        let out = e.exec_line("planetarystacker cap -profile=solar -ap-size=16 -ap-spacing=8 -ap-min=0.2 -out=sun -ap-map=aps").unwrap();
+        for share in ["5", "10", "20", "40"] {
+            let img = astrot_io::load(dir.join(format!("sun_{share}pct.fit"))).unwrap();
+            assert_eq!((img.width(), img.height()), (w, h), "{share}%");
+        }
+        assert_eq!(out.data.as_ref().and_then(|d| d["outputs"].as_array()).map(Vec::len), Some(4), "{:?}", out.data);
+        let map = astrot_io::load(dir.join("aps.fit")).unwrap();
+        assert_eq!((map.width(), map.height(), map.channels()), (w, h, 3));
+        // An explicit share keeps one file; the points only, on the first frame.
+        e.exec_line("planetarystacker cap -profile=solar -keep=50 -out=one").unwrap();
+        assert!(dir.join("one.fit").exists());
+        let out = e.exec_line("planetarystacker cap -ap-select=disc -ap-only").unwrap();
+        assert!(out.messages[0].contains("alignment points on the first frame"), "{:?}", out.messages);
+        assert!(dir.join("cap_aps.fit").exists());
+        e.exec_line("planetarystacker cap -ap-select=roi -roi=10,10,60,50 -ap-only -ap-map=roi").unwrap();
+        // The options of the lucky engine are refused by the other engines, and checked.
+        assert!(e.exec_line("planetarystacker cap -engine=warp -profile=solar").is_err());
+        assert!(e.exec_line("planetarystacker cap -ap-select=roi").is_err());
+        assert!(e.exec_line("planetarystacker cap -roi=1,2,3").is_err());
+        assert!(e.exec_line("planetarystacker cap -keeps=0,10").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

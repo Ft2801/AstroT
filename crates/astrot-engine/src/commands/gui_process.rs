@@ -126,8 +126,10 @@ mod tests {
 
     #[test]
     fn deconvolution_sharpens_a_point_spread() {
+        // a sky background: on a black one the reference's naive solver divides zero by zero
+        // and gives NaN, which the port reproduces
         let (w, h) = (32usize, 32usize);
-        let mut img = astrot_core::Image::new(w, h, 1).unwrap();
+        let mut img = astrot_core::Image::filled(w, h, 1, 0.05).unwrap();
         assert!(img.set(16, 16, 0, 1.0));
         assert!(img.set(15, 16, 0, 0.4));
         assert!(img.set(17, 16, 0, 0.4));

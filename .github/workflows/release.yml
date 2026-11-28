@@ -197,6 +197,9 @@ jobs:
           target/${{ matrix.target }}/dist/astrot-cli --version
       - name: Build and self-test the Python runtime of the AI tools
         run: python packaging/python/setup_python.py
+      - name: Build FFTW for the Fourier transforms (macOS 11, Contents/Frameworks)
+        shell: bash
+        run: bash packaging/scripts/build_fftw.sh "${{ matrix.target }}"
       - name: Build the archive and the disk image
         run: |
           dev/scripts/package_release.sh "${{ needs.validate-release.outputs.tag }}" "${{ matrix.target }}"
@@ -304,6 +307,9 @@ jobs:
           target/${{ matrix.target }}/dist/astrot-cli --version
       - name: Build and self-test the Python runtime of the AI tools
         run: python3 packaging/python/setup_python.py
+      - name: Build FFTW for the Fourier transforms (glibc 2.31, usr/lib/astrot)
+        shell: bash
+        run: bash packaging/scripts/build_fftw.sh "${{ matrix.target }}"
       - name: Build the archive, the AppImage and the Debian package
         shell: bash
         run: |

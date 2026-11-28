@@ -51,6 +51,8 @@ pub trait Real:
     const ZERO: Self;
     /// The value rounded from double precision.
     fn from_f64(x: f64) -> Self;
+    /// `T(1) / T(n)`, divided in this precision.
+    fn recip(n: usize) -> Self;
 }
 
 impl Real for f32 {
@@ -60,11 +62,19 @@ impl Real for f32 {
     fn from_f64(x: f64) -> Self {
         x as f32
     }
+    #[inline]
+    fn recip(n: usize) -> Self {
+        1.0 / n as f32
+    }
 }
 
 impl Real for f64 {
     const ONE: Self = 1.0;
     const ZERO: Self = 0.0;
+    #[inline]
+    fn recip(n: usize) -> Self {
+        1.0 / n as f64
+    }
     #[inline]
     fn from_f64(x: f64) -> Self {
         x
@@ -122,7 +132,8 @@ fn rot90<T: Real, const FWD: bool>(a: Cx<T>) -> Cx<T> {
     if FWD { Cx::new(a.i, -a.r) } else { Cx::new(-a.i, a.r) }
 }
 
-const HSQT2: f64 = 0.707_106_781_186_547_524_400_844_362_104_849;
+/// `sqrt(0.5)` of ducc0 (the same double as its literal `0.707106781186547524400844362104849`).
+const HSQT2: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
 #[inline]
 fn rot45<T: Real, const FWD: bool>(a: Cx<T>) -> Cx<T> {
@@ -243,6 +254,8 @@ struct Fact<T> {
     fct: usize,
     tw: Vec<Cx<T>>,
     tws: Vec<Cx<T>>,
+    /// A prime factor of 110 or more in a plan of ducc0 is a Bluestein pass (`cfftpblue`).
+    blue: Option<Box<BluePass<T>>>,
 }
 
 /// The factors of a complex length: the eights, the fours, a two moved to the front, the odd
@@ -285,6 +298,8 @@ fn cfft_factors(length: usize) -> Vec<usize> {
 pub struct Cfftp<T> {
     length: usize,
     fact: Vec<Fact<T>>,
+    /// The two packets ducc0 splits a length past 10000 into (`cfft_multipass`).
+    packets: Option<Box<Packets<T>>>,
 }
 
 impl<T: Real> Cfftp<T> {
@@ -292,37 +307,50 @@ impl<T: Real> Cfftp<T> {
     pub fn new(length: usize) -> Self {
         assert!(length > 0, "zero-length FFT requested");
         let fct = cfft_factors(length);
-        Self::with_roots(length, &SinCos::new(length), 1, fct)
+        Self::with_roots(length, &SinCos::new(length), 1, fct, false)
     }
 
     /// The plan of SciPy's ducc0, with its roots.
     pub fn new_ducc(length: usize) -> Self {
-        Self::with_roots(length, &SinCos::new_ducc(length), 1, cfft_factors(length))
+        Self::with_roots_ducc(length, &SinCos::new_ducc(length), 1)
     }
 
-    /// The plan of a length on the roots of a multiple of it (`rfct` roots apart).
-    fn with_roots(length: usize, twiddle: &SinCos, rfct: usize, fct: Vec<usize>) -> Self {
+    /// `cfftpass::make_pass(1, 1, length, roots)` of ducc0: the chain of the factors, or past
+    /// 10000 samples the two packets of `cfft_multipass` (see [`ducc_cfft_supported`]).
+    fn with_roots_ducc(length: usize, twiddle: &SinCos, rfct: usize) -> Self {
+        if length > 10_000 && prime_factors(length).len() > 1 {
+            return Self { length, fact: Vec::new(), packets: Some(Box::new(Packets::new(length, twiddle, rfct))) };
+        }
+        Self::with_roots(length, twiddle, rfct, cfft_factors(length), true)
+    }
+
+    /// The plan of a length on the roots of a multiple of it (`rfct` roots apart); `ducc` makes
+    /// the prime factors of 110 or more Bluestein passes (pocketfft keeps its generic pass).
+    fn with_roots(length: usize, twiddle: &SinCos, rfct: usize, fct: Vec<usize>, ducc: bool) -> Self {
         let mut l1 = 1;
         let fact = fct
             .into_iter()
             .map(|ip| {
                 let ido = length / (l1 * ip);
-                let mut tw = vec![Cx::default(); (ip - 1) * (ido - 1)];
-                for j in 1..ip {
-                    for i in 1..ido {
-                        tw[(j - 1) * (ido - 1) + i - 1] = twiddle.at(rfct * j * l1 * i);
-                    }
-                }
-                let tws = if ip > 11 { (0..ip).map(|j| twiddle.at(rfct * j * l1 * ido)).collect() } else { Vec::new() };
+                let f = make_fact(ip, l1, ido, twiddle, rfct, ducc);
                 l1 *= ip;
-                Fact { fct: ip, tw, tws }
+                f
             })
             .collect();
-        Self { length, fact }
+        Self { length, fact, packets: None }
     }
 
     /// `exec`: the transform in place, scaled by `fct`.
     pub fn exec(&self, c: &mut [Cx<T>], fct: T, fwd: bool) {
+        if let Some(p) = &self.packets {
+            if fwd { p.exec::<true>(c) } else { p.exec::<false>(c) }
+            if fct != T::ONE {
+                for a in c.iter_mut() {
+                    *a = a.scale(fct);
+                }
+            }
+            return;
+        }
         if fwd { self.pass_all::<true>(c, fct) } else { self.pass_all::<false>(c, fct) }
     }
 
@@ -341,18 +369,9 @@ impl<T: Real> Cfftp<T> {
             let l2 = ip * l1;
             let ido = n / l2;
             let (src, dst): (&mut [Cx<T>], &mut [Cx<T>]) = if in_c { (&mut *c, &mut ch[..]) } else { (&mut ch[..], &mut *c) };
-            match ip {
-                4 => pass4::<T, FWD>(ido, l1, src, dst, &f.tw),
-                8 => pass8::<T, FWD>(ido, l1, src, dst, &f.tw),
-                2 => pass2::<T, FWD>(ido, l1, src, dst, &f.tw),
-                3 | 5 | 7 | 11 => pass_odd::<T, FWD>(ido, ip, l1, src, dst, &f.tw),
-                _ => {
-                    passg::<T, FWD>(ido, ip, l1, src, dst, &f.tw, &f.tws);
-                    // the result is back in the source
-                    in_c = !in_c;
-                }
+            if run_fact::<T, FWD>(f, ido, l1, src, dst) {
+                in_c = !in_c;
             }
-            in_c = !in_c;
             l1 = l2;
         }
         if !in_c {
@@ -367,6 +386,434 @@ impl<T: Real> Cfftp<T> {
             for a in c.iter_mut() {
                 *a = a.scale(fct);
             }
+        }
+    }
+}
+
+/// The twiddles of one pass of `ip` over `l1` blocks of `ido` samples, `rfct` roots apart.
+fn make_fact<T: Real>(ip: usize, l1: usize, ido: usize, twiddle: &SinCos, rfct: usize, ducc: bool) -> Fact<T> {
+    let mut tw = vec![Cx::default(); (ip - 1) * (ido - 1)];
+    for j in 1..ip {
+        for i in 1..ido {
+            tw[(j - 1) * (ido - 1) + i - 1] = twiddle.at(rfct * j * l1 * i);
+        }
+    }
+    // `cfftpass::make_pass`: a factor past 110 is not a pass of its own but a Bluestein pass
+    if ducc && ip >= 110 {
+        let blue = BluePass::new(ip, l1, ido, twiddle, rfct, tw);
+        return Fact { fct: ip, tw: Vec::new(), tws: Vec::new(), blue: Some(Box::new(blue)) };
+    }
+    let tws = if ip > 11 { (0..ip).map(|j| twiddle.at(rfct * j * l1 * ido)).collect() } else { Vec::new() };
+    Fact { fct: ip, tw, tws, blue: None }
+}
+
+/// One radix pass from `src` into `dst`; true when the result is in `dst` (the generic pass
+/// leaves it in the source).
+fn run_fact<T: Real, const FWD: bool>(f: &Fact<T>, ido: usize, l1: usize, src: &mut [Cx<T>], dst: &mut [Cx<T>]) -> bool {
+    if let Some(b) = &f.blue {
+        return b.exec::<FWD>(src, dst);
+    }
+    match f.fct {
+        4 => pass4::<T, FWD>(ido, l1, src, dst, &f.tw),
+        8 => pass8::<T, FWD>(ido, l1, src, dst, &f.tw),
+        2 => pass2::<T, FWD>(ido, l1, src, dst, &f.tw),
+        3 | 5 | 7 | 11 => pass_odd::<T, FWD>(ido, f.fct, l1, src, dst, &f.tw),
+        _ => {
+            passg::<T, FWD>(ido, f.fct, l1, src, dst, &f.tw, &f.tws);
+            return false;
+        }
+    }
+    true
+}
+
+/// `util1d::largest_prime_factor`.
+fn largest_prime_factor(mut n: usize) -> usize {
+    let mut res = 1;
+    while n & 1 == 0 && n > 0 {
+        res = 2;
+        n >>= 1;
+    }
+    let mut x = 3;
+    while x * x <= n {
+        while n % x == 0 {
+            res = x;
+            n /= x;
+        }
+        x += 2;
+    }
+    if n > 1 { n } else { res }
+}
+
+/// `util1d::cost_guess`: the operations of the chain of factors, the larger primes penalised.
+fn cost_guess(mut n: usize) -> f64 {
+    const LFP: f64 = 1.1;
+    let ni = n;
+    let mut result = 0.0;
+    while n & 1 == 0 && n > 0 {
+        result += 2.0;
+        n >>= 1;
+    }
+    let mut x = 3;
+    while x * x <= n {
+        while n % x == 0 {
+            result += if x <= 5 { x as f64 } else { LFP * x as f64 };
+            n /= x;
+        }
+        x += 2;
+    }
+    if n > 1 {
+        result += if n <= 5 { n as f64 } else { LFP * n as f64 };
+    }
+    result * ni as f64
+}
+
+/// `util1d::good_size_cmplx`: the smallest product of 2, 3, 5, 7 and 11 not below `n`.
+pub fn good_size_cmplx(n: usize) -> usize {
+    if n <= 12 {
+        return n;
+    }
+    let mut best = 2 * n;
+    let mut f11 = 1;
+    while f11 < best {
+        let mut f117 = f11;
+        while f117 < best {
+            let mut f1175 = f117;
+            while f1175 < best {
+                let mut x = f1175;
+                while x < n {
+                    x *= 2;
+                }
+                loop {
+                    if x < n {
+                        x *= 3;
+                    } else if x > n {
+                        if x < best {
+                            best = x;
+                        }
+                        if x & 1 == 1 {
+                            break;
+                        }
+                        x >>= 1;
+                    } else {
+                        return n;
+                    }
+                }
+                f1175 *= 5;
+            }
+            f117 *= 7;
+        }
+        f11 *= 11;
+    }
+    best
+}
+
+/// The chirp of Bluestein: `b_k = exp(i pi k^2 / n)` from the `2 n` roots (`coeff` runs over
+/// `k^2 mod 2n`), and its zero-padded transform scaled by `1 / n2`.
+fn chirp<T: Real>(n: usize, n2: usize, root: impl Fn(usize) -> Cx<T>, fft: impl Fn(&mut [Cx<T>])) -> (Vec<Cx<T>>, Vec<Cx<T>>) {
+    let mut bk = vec![Cx::default(); n];
+    bk[0] = Cx::new(T::ONE, T::ZERO);
+    let mut coeff = 0usize;
+    for (m, b) in bk.iter_mut().enumerate().skip(1) {
+        coeff += 2 * m - 1;
+        if coeff >= 2 * n {
+            coeff -= 2 * n;
+        }
+        *b = root(coeff);
+    }
+    let xn2 = T::recip(n2);
+    let mut tbkf = vec![Cx::default(); n2];
+    tbkf[0] = bk[0].scale(xn2);
+    for m in 1..n {
+        let v = bk[m].scale(xn2);
+        tbkf[m] = v;
+        tbkf[n2 - m] = v;
+    }
+    fft(&mut tbkf);
+    tbkf.truncate(n2 / 2 + 1);
+    (bk, tbkf)
+}
+
+/// The convolution of Bluestein in the transformed domain: every sample by the transformed
+/// chirp, the two halves sharing it.
+fn chirp_convolve<T: Real, const FWD: bool>(akf: &mut [Cx<T>], bkf: &[Cx<T>]) {
+    let n2 = akf.len();
+    let m = |a: Cx<T>, b: Cx<T>| if FWD { smul::<T, false>(a, b) } else { smul::<T, true>(a, b) };
+    akf[0] = m(akf[0], bkf[0]);
+    for i in 1..n2.div_ceil(2) {
+        akf[i] = m(akf[i], bkf[i]);
+        akf[n2 - i] = m(akf[n2 - i], bkf[i]);
+    }
+    if n2 & 1 == 0 {
+        akf[n2 / 2] = m(akf[n2 / 2], bkf[n2 / 2]);
+    }
+}
+
+/// `fftblue` of pocketfft (NumPy): a length with a large prime factor as a convolution of
+/// length `n2` (a product of 2, 3, 5, 7 and 11), on the roots of `2 n` and a plain plan of `n2`.
+#[derive(Debug)]
+pub struct BlueNp<T> {
+    n: usize,
+    n2: usize,
+    plan: Cfftp<T>,
+    bk: Vec<Cx<T>>,
+    bkf: Vec<Cx<T>>,
+}
+
+impl<T: Real> BlueNp<T> {
+    fn new(n: usize) -> Self {
+        let n2 = good_size_cmplx(2 * n - 1);
+        let plan = Cfftp::new(n2);
+        let roots = SinCos::new(2 * n);
+        let (bk, bkf) = chirp(n, n2, |k| roots.at(k), |v| plan.exec(v, T::ONE, true));
+        Self { n, n2, plan, bk, bkf }
+    }
+
+    fn exec<const FWD: bool>(&self, c: &mut [Cx<T>], fct: T) {
+        let mut akf = vec![Cx::<T>::default(); self.n2];
+        for m in 0..self.n {
+            akf[m] = smul::<T, FWD>(c[m], self.bk[m]);
+        }
+        self.plan.exec(&mut akf, T::ONE, true);
+        chirp_convolve::<T, FWD>(&mut akf, &self.bkf);
+        self.plan.exec(&mut akf, T::ONE, false);
+        for m in 0..self.n {
+            c[m] = smul::<T, FWD>(akf[m], self.bk[m]).scale(fct);
+        }
+    }
+}
+
+/// `pocketfft_c` of NumPy: the plan of the factors, or Bluestein when the largest prime factor is
+/// large and the convolution costs less (with the fudge factor 1.5 of pocketfft).
+#[derive(Debug)]
+pub enum PocketC<T> {
+    Pack(Cfftp<T>),
+    Blue(Box<BlueNp<T>>),
+}
+
+impl<T: Real> PocketC<T> {
+    pub fn new(length: usize) -> Self {
+        assert!(length > 0, "zero-length FFT requested");
+        let lpf = if length < 50 { 0 } else { largest_prime_factor(length) };
+        if lpf * lpf <= length {
+            return Self::Pack(Cfftp::new(length));
+        }
+        let comp1 = cost_guess(length);
+        let comp2 = 2.0 * cost_guess(good_size_cmplx(2 * length - 1)) * 1.5;
+        if comp2 < comp1 { Self::Blue(Box::new(BlueNp::new(length))) } else { Self::Pack(Cfftp::new(length)) }
+    }
+
+    pub fn exec(&self, c: &mut [Cx<T>], fct: T, fwd: bool) {
+        match self {
+            Self::Pack(p) => p.exec(c, fct, fwd),
+            Self::Blue(b) => {
+                if fwd {
+                    b.exec::<true>(c, fct)
+                } else {
+                    b.exec::<false>(c, fct)
+                }
+            }
+        }
+    }
+}
+
+/// `cfftpblue` of ducc0: a prime factor of 110 or more as a pass over `l1` blocks of `ido`
+/// samples, each line a Bluestein convolution on a ducc0 plan of `ip2`, with the twiddles of the
+/// pass applied after it.
+#[derive(Debug)]
+struct BluePass<T> {
+    l1: usize,
+    ido: usize,
+    ip: usize,
+    ip2: usize,
+    sub: Box<CPlan<T>>,
+    wa: Vec<Cx<T>>,
+    bk: Vec<Cx<T>>,
+    bkf: Vec<Cx<T>>,
+}
+
+impl<T: Real> BluePass<T> {
+    fn new(ip: usize, l1: usize, ido: usize, roots: &SinCos, rfct: usize, wa: Vec<Cx<T>>) -> Self {
+        let ip2 = good_size_cmplx(2 * ip - 1);
+        // `make_pass(ip2, vectorize)`: a plan of its own (the passes inside a chain do not
+        // vectorise, and a prime length never takes the vectorised plan of four)
+        let sub = Box::new(CPlan::new(ip2, false));
+        // the roots of `2 ip`: those of the plan when its length is a multiple of it
+        let size = roots.n;
+        let own;
+        let (roots2, rfct2) = if size % (2 * ip) == 0 {
+            (roots, size / (2 * ip))
+        } else {
+            own = SinCos::new_ducc(2 * ip);
+            (&own, 1)
+        };
+        let _ = rfct;
+        let (bk, bkf) = chirp(ip, ip2, |k| roots2.at(k * rfct2), |v| sub.exec(v, T::ONE, true));
+        Self { l1, ido, ip, ip2, sub, wa, bk, bkf }
+    }
+
+    /// True when the result is in `dst` (`l1 > 1`), false when it is back in `src`.
+    fn exec<const FWD: bool>(&self, cc: &mut [Cx<T>], ch: &mut [Cx<T>]) -> bool {
+        let (l1, ido, ip, ip2) = (self.l1, self.ido, self.ip, self.ip2);
+        let ccx = |a: usize, b: usize, c: usize| a + ido * (b + ip * c);
+        let chx = |a: usize, b: usize, c: usize| a + ido * (b + l1 * c);
+        let mut akf = vec![Cx::<T>::default(); ip2];
+        for k in 0..l1 {
+            for i in 0..ido {
+                for m in 0..ip {
+                    akf[m] = smul::<T, FWD>(cc[ccx(i, m, k)], self.bk[m]);
+                }
+                for v in &mut akf[ip..] {
+                    *v = Cx::default();
+                }
+                self.sub.exec(&mut akf, T::ONE, true);
+                chirp_convolve::<T, FWD>(&mut akf, &self.bkf);
+                self.sub.exec(&mut akf, T::ONE, false);
+                // `res[m].special_mul<fwd>(bk[m] * WA(m-1, i))`
+                let out = |m: usize| -> Cx<T> {
+                    if i == 0 || m == 0 {
+                        smul::<T, FWD>(akf[m], self.bk[m])
+                    } else {
+                        let (b, w) = (self.bk[m], self.wa[(m - 1) * (ido - 1) + i - 1]);
+                        smul::<T, FWD>(akf[m], Cx::new(b.r * w.r - b.i * w.i, b.r * w.i + b.i * w.r))
+                    }
+                };
+                for m in 0..ip {
+                    if l1 > 1 {
+                        ch[chx(i, k, m)] = out(m);
+                    } else {
+                        cc[ccx(i, m, 0)] = out(m);
+                    }
+                }
+            }
+        }
+        l1 > 1
+    }
+}
+
+/// `util1d::prime_factors` of ducc0: the twos, then the odd primes in increasing order.
+fn prime_factors(mut n: usize) -> Vec<usize> {
+    let mut f = Vec::new();
+    while n % 2 == 0 && n > 0 {
+        n /= 2;
+        f.push(2);
+    }
+    let mut d = 3;
+    while d * d <= n {
+        while n % d == 0 {
+            f.push(d);
+            n /= d;
+        }
+        d += 2;
+    }
+    if n > 1 {
+        f.push(n);
+    }
+    f
+}
+
+/// The two packets of `cfft_multipass` for a length past 10000: the prime factors from the
+/// largest down, each one multiplied into the smaller packet.
+fn packet_sizes(n: usize) -> (usize, usize) {
+    let mut factors = prime_factors(n);
+    factors.sort_unstable_by(|a, b| b.cmp(a));
+    let (mut p0, mut p1) = (1usize, 1usize);
+    for f in factors {
+        if p0 > p1 {
+            p1 *= f;
+        } else {
+            p0 *= f;
+        }
+    }
+    (p0, p1)
+}
+
+/// One packet of [`Packets`]: a prime packet is one radix pass over the whole length; a
+/// composite one gathers its samples, runs its own chain of factors on the roots of the whole
+/// length, and puts them back.
+#[derive(Debug)]
+enum PacketPass<T> {
+    Radix(Fact<T>),
+    Gather(Cfftp<T>),
+}
+
+/// `cfft_multipass` of ducc0 past 10000 samples: `p0` (`l1 = 1`, `ido = p1`, then the twiddle
+/// of the whole length) and `p1` (`l1 = p0`, `ido = 1`).
+#[derive(Debug)]
+struct Packets<T> {
+    n: usize,
+    p0: usize,
+    p1: usize,
+    first: PacketPass<T>,
+    second: PacketPass<T>,
+    /// `roots[rfct m i]` for `0 < m < p0`, `0 < i < p1` (the twiddle of the first packet).
+    tw: Vec<Cx<T>>,
+}
+
+impl<T: Real> Packets<T> {
+    fn new(n: usize, roots: &SinCos, rfct: usize) -> Self {
+        let (p0, p1) = packet_sizes(n);
+        let pass = |ip: usize, l1: usize, ido: usize| -> PacketPass<T> {
+            // `make_pass`: one factor of `factorize` (a prime, 4 or 8) is a pass of its own
+            if cfft_factors(ip).len() == 1 {
+                PacketPass::Radix(make_fact(ip, l1, ido, roots, rfct, true))
+            } else {
+                // the inner passes see the roots of the whole length, `n / ip` apart
+                PacketPass::Gather(Cfftp::with_roots(ip, roots, rfct * (n / ip), cfft_factors(ip), true))
+            }
+        };
+        let mut tw = vec![Cx::default(); (p0 - 1) * (p1 - 1)];
+        for m in 1..p0 {
+            for i in 1..p1 {
+                tw[(m - 1) * (p1 - 1) + i - 1] = roots.at(rfct * m * i);
+            }
+        }
+        Self { n, p0, p1, first: pass(p0, 1, p1), second: pass(p1, p0, 1), tw }
+    }
+
+    fn exec<const FWD: bool>(&self, c: &mut [Cx<T>]) {
+        let (n, p0, p1) = (self.n, self.p0, self.p1);
+        let mut ch = vec![Cx::<T>::default(); n];
+        // the first packet: l1 = 1, ido = p1
+        let mut in_c = true;
+        match &self.first {
+            PacketPass::Radix(f) => {
+                if run_fact::<T, FWD>(f, p1, 1, c, &mut ch) {
+                    in_c = false;
+                }
+            }
+            PacketPass::Gather(inner) => {
+                let mut v = vec![Cx::<T>::default(); p0];
+                for i in 0..p1 {
+                    for (m, x) in v.iter_mut().enumerate() {
+                        *x = c[i + p1 * m];
+                    }
+                    inner.pass_all::<FWD>(&mut v, T::ONE);
+                    for (m, x) in v.iter().enumerate() {
+                        c[i + p1 * m] = if i == 0 || m == 0 { *x } else { smul::<T, FWD>(*x, self.tw[(m - 1) * (p1 - 1) + i - 1]) };
+                    }
+                }
+            }
+        }
+        let (src, dst): (&mut [Cx<T>], &mut [Cx<T>]) = if in_c { (&mut *c, &mut ch[..]) } else { (&mut ch[..], &mut *c) };
+        // the second packet: l1 = p0, ido = 1, into the other buffer
+        let out_in_dst = match &self.second {
+            PacketPass::Radix(f) => run_fact::<T, FWD>(f, 1, p0, src, dst),
+            PacketPass::Gather(inner) => {
+                let mut v = vec![Cx::<T>::default(); p1];
+                for k in 0..p0 {
+                    v.copy_from_slice(&src[p1 * k..p1 * (k + 1)]);
+                    inner.pass_all::<FWD>(&mut v, T::ONE);
+                    for (m, x) in v.iter().enumerate() {
+                        dst[k + p0 * m] = *x;
+                    }
+                }
+                true
+            }
+        };
+        // the result ends in `c`
+        let result_in_c = in_c != out_in_dst;
+        if !result_in_c {
+            c.copy_from_slice(&ch);
         }
     }
 }
@@ -651,10 +1098,10 @@ fn passg<T: Real, const FWD: bool>(ido: usize, ip: usize, l1: usize, cc: &mut [C
 /// The transform of a plane of `h` rows of `w` samples in the precision of `T` (`ifft2`
 /// with `fwd == false`, scaled by `1 / (w h)`): the rows first, then the columns.
 pub fn fft2<T: Real>(data: &mut [Cx<T>], w: usize, h: usize, fwd: bool) {
-    let row = Cfftp::new(w);
+    let row = PocketC::new(w);
     let fr = if fwd { T::ONE } else { T::from_f64(1.0 / w as f64) };
     crate::parx::chunks_mut_enum(data, w, |_, line| row.exec(line, fr, fwd));
-    let col = Cfftp::new(h);
+    let col = PocketC::new(h);
     let fc = if fwd { T::ONE } else { T::from_f64(1.0 / h as f64) };
     by_columns(data, w, h, |_, line| col.exec(line, fc, fwd));
 }
@@ -666,16 +1113,16 @@ pub fn fft2<T: Real>(data: &mut [Cx<T>], w: usize, h: usize, fwd: bool) {
 pub fn numpy_fft2(data: &mut [C32], w: usize, h: usize, fwd: bool) {
     if !fwd {
         // `fct = reciprocal(n, dtype=float32)` on each axis
-        let row = Cfftp::<f32>::new(w);
-        let col = Cfftp::<f32>::new(h);
+        let row = PocketC::<f32>::new(w);
+        let col = PocketC::<f32>::new(h);
         let (fr, fc) = (1.0f32 / w as f32, 1.0f32 / h as f32);
         crate::parx::chunks_mut_enum(data, w, |_, line| row.exec(line, fr, false));
         by_columns(data, w, h, |_, line| col.exec(line, fc, false));
         return;
     }
-    let row = Cfftp::<f64>::new(w);
-    let col = Cfftp::<f64>::new(h);
-    let wide = |line: &mut [C32], plan: &Cfftp<f64>| {
+    let row = PocketC::<f64>::new(w);
+    let col = PocketC::<f64>::new(h);
+    let wide = |line: &mut [C32], plan: &PocketC<f64>| {
         let mut d: Vec<C64> = line.iter().map(|v| C64::new(f64::from(v.r), f64::from(v.i))).collect();
         plan.exec(&mut d, 1.0, true);
         for (a, b) in line.iter_mut().zip(&d) {
@@ -735,6 +1182,7 @@ fn ang80(n: usize) -> f64 {
 
 /// `cfftp_vecpass<4>`: a pass of four on the whole length, then the four quarters as transforms
 /// of their own on the roots of the whole length, the outputs interleaved.
+#[derive(Debug)]
 struct VecPass<T> {
     ip: usize,
     tw4: Vec<Cx<T>>,
@@ -751,7 +1199,7 @@ impl<T: Real> VecPass<T> {
                 tw4[(j - 1) * (m - 1) + i - 1] = roots.at(j * i);
             }
         }
-        Self { ip, tw4, sub: Cfftp::with_roots(m, &roots, 4, cfft_factors(m)) }
+        Self { ip, tw4, sub: Cfftp::with_roots_ducc(m, &roots, 4) }
     }
 
     fn exec(&self, c: &mut [Cx<T>], fct: T, fwd: bool) {
@@ -779,6 +1227,7 @@ impl<T: Real> VecPass<T> {
 }
 
 /// The complex plan ducc0 runs on a line: the vectorised one or the plain one.
+#[derive(Debug)]
 enum CPlan<T> {
     Plain(Cfftp<T>),
     Vec(VecPass<T>),
@@ -819,10 +1268,15 @@ struct RPass<T> {
     l1: usize,
     ido: usize,
     wa: Vec<T>,
+    /// `rfftpg` (an odd prime factor below 135): the cosines and sines of the factor.
+    csarr: Vec<T>,
+    /// `rfftpblue` (an odd prime factor from 135): the complex plan of the factor on the roots
+    /// of the whole length, a Bluestein pass.
+    blue: Option<Cfftp<T>>,
 }
 
-/// The real transform of ducc0 (`rfftp2` .. `rfftp5` in a multipass) for lengths whose
-/// factors are 2, 3 and 5.
+/// The real transform of ducc0 (`rfftp2` .. `rfftp5`, `rfftpg` and `rfftpblue` in a multipass,
+/// or `rfftp_complexify`).
 #[derive(Debug)]
 pub struct Rfftp<T> {
     n: usize,
@@ -831,10 +1285,16 @@ pub struct Rfftp<T> {
     complexify: Option<(Vec<Cx<T>>, Cfftp<T>)>,
 }
 
-/// A complex length ducc0 runs with the passes here: factors of the hard-coded passes, or
-/// below 110 for the generic one (larger primes go to Bluestein).
+/// A complex length ducc0 runs with the passes here: the hard-coded factors, the generic pass
+/// below 110, Bluestein above, the two packets past 10000 samples.
 fn ducc_cfft_supported(n: usize) -> bool {
-    n <= 10_000 && cfft_factors(n).iter().all(|&f| matches!(f, 2 | 3 | 4 | 5 | 7 | 8 | 11) || f < 110)
+    // every factor has a pass here: the hard-coded ones, the generic one below 110 and Bluestein
+    // above; past 10000 samples the two packets must stay within one pass of passes each
+    if n <= 10_000 || prime_factors(n).len() < 2 {
+        return n > 0;
+    }
+    let (p0, p1) = packet_sizes(n);
+    p0 <= 10_000 && p1 <= 10_000
 }
 
 impl<T: Real> Rfftp<T> {
@@ -877,9 +1337,6 @@ impl<T: Real> Rfftp<T> {
             let w: Vec<Cx<T>> = (0..n / 2).map(|i| roots.at(i)).collect();
             return Some(Self { n, passes: Vec::new(), complexify: Some((w, Cfftp::new_ducc(n / 2))) });
         }
-        if fct.iter().any(|&f| f > 5) {
-            return None;
-        }
         let roots = SinCos::new_ducc(n);
         let mut l1 = 1;
         let passes = fct
@@ -894,7 +1351,27 @@ impl<T: Real> Rfftp<T> {
                         wa[(j - 1) * (ido - 1) + 2 * i - 1] = v.i;
                     }
                 }
-                let p = RPass { ip, l1, ido, wa };
+                // `rfftpass::make_pass`: the generic pass below 135, Bluestein from there
+                let mut csarr = Vec::new();
+                let mut blue = None;
+                if ip > 5 && ip < 135 {
+                    csarr = vec![T::ZERO; 2 * ip];
+                    csarr[0] = T::ONE;
+                    let (mut i, mut ic) = (2, 2 * ip - 2);
+                    while i <= ic {
+                        let v: Cx<T> = roots.at(i / 2 * (n / ip));
+                        csarr[i] = v.r;
+                        csarr[i + 1] = v.i;
+                        csarr[ic] = v.r;
+                        csarr[ic + 1] = -v.i;
+                        i += 2;
+                        ic -= 2;
+                    }
+                } else if ip >= 135 {
+                    // `cfftpass::make_pass(1, 1, ip, roots)` on the roots of the whole length
+                    blue = Some(Cfftp::with_roots(ip, &roots, n / ip, vec![ip], true));
+                }
+                let p = RPass { ip, l1, ido, wa, csarr, blue };
                 l1 *= ip;
                 p
             })
@@ -968,6 +1445,25 @@ impl<T: Real> Rfftp<T> {
         let mut b = vec![T::ZERO; self.n];
         let order: Vec<&RPass<T>> = if fwd { self.passes.iter().rev().collect() } else { self.passes.iter().collect() };
         for p in order {
+            if let Some(plan) = &p.blue {
+                if fwd {
+                    radf_blue(p.ido, p.l1, p.ip, &a, &mut b, &p.wa, plan);
+                } else {
+                    radb_blue(p.ido, p.l1, p.ip, &a, &mut b, &p.wa, plan);
+                }
+                std::mem::swap(&mut a, &mut b);
+                continue;
+            }
+            if !p.csarr.is_empty() {
+                if fwd {
+                    // `rfftpg` forward leaves its result in the source
+                    radfg(p.ido, p.ip, p.l1, &mut a, &mut b, &p.wa, &p.csarr);
+                } else {
+                    radbg(p.ido, p.ip, p.l1, &mut a, &mut b, &p.wa, &p.csarr);
+                    std::mem::swap(&mut a, &mut b);
+                }
+                continue;
+            }
             match (p.ip, fwd) {
                 (2, true) => radf2(p.ido, p.l1, &a, &mut b, &p.wa),
                 (3, true) => radf3(p.ido, p.l1, &a, &mut b, &p.wa),
@@ -992,6 +1488,364 @@ impl<T: Real> Rfftp<T> {
 
 fn lit<T: Real>(x: f64) -> T {
     T::from_f64(x)
+}
+
+/// `rfftpg::exec_<true>`: the generic real pass of an odd prime `ip` (below 135), in place in
+/// `cc` with `ch` as the work area.
+fn radfg<T: Real>(ido: usize, ip: usize, l1: usize, cc: &mut [T], ch: &mut [T], wa: &[T], csarr: &[T]) {
+    let ipph = ip.div_ceil(2);
+    let idl1 = ido * l1;
+    let ccx = |a: usize, b: usize, c: usize| a + ido * (b + ip * c);
+    let chx = |a: usize, b: usize, c: usize| a + ido * (b + l1 * c);
+    let c1 = |a: usize, b: usize, c: usize| a + ido * (b + l1 * c);
+    let c2 = |a: usize, b: usize| a + idl1 * b;
+    if ido > 1 {
+        for (j, jc) in (1..ipph).map(|j| (j, ip - j)) {
+            let (is, is2) = ((j - 1) * (ido - 1), (jc - 1) * (ido - 1));
+            for k in 0..l1 {
+                let (mut idij, mut idij2) = (is, is2);
+                let mut i = 1;
+                while i + 2 <= ido {
+                    let (t1, t2, t3, t4) = (cc[c1(i, k, j)], cc[c1(i + 1, k, j)], cc[c1(i, k, jc)], cc[c1(i + 1, k, jc)]);
+                    let x1 = wa[idij] * t1 + wa[idij + 1] * t2;
+                    let x2 = wa[idij] * t2 - wa[idij + 1] * t1;
+                    let x3 = wa[idij2] * t3 + wa[idij2 + 1] * t4;
+                    let x4 = wa[idij2] * t4 - wa[idij2 + 1] * t3;
+                    cc[c1(i, k, j)] = x3 + x1;
+                    cc[c1(i + 1, k, jc)] = x3 - x1;
+                    cc[c1(i + 1, k, j)] = x2 + x4;
+                    cc[c1(i, k, jc)] = x2 - x4;
+                    idij += 2;
+                    idij2 += 2;
+                    i += 2;
+                }
+            }
+        }
+    }
+    for (j, jc) in (1..ipph).map(|j| (j, ip - j)) {
+        for k in 0..l1 {
+            // MPINPLACE(a, b): a -= b, b += old a
+            let (a, b) = (cc[c1(0, k, jc)], cc[c1(0, k, j)]);
+            cc[c1(0, k, jc)] = a - b;
+            cc[c1(0, k, j)] = a + b;
+        }
+    }
+    for (l, lc) in (1..ipph).map(|l| (l, ip - l)) {
+        for ik in 0..idl1 {
+            ch[c2(ik, l)] = cc[c2(ik, 0)] + csarr[2 * l] * cc[c2(ik, 1)] + csarr[4 * l] * cc[c2(ik, 2)];
+            ch[c2(ik, lc)] = csarr[2 * l + 1] * cc[c2(ik, ip - 1)] + csarr[4 * l + 1] * cc[c2(ik, ip - 2)];
+        }
+        let mut iang = 2 * l;
+        let step = |iang: &mut usize| {
+            *iang += l;
+            if *iang >= ip {
+                *iang -= ip;
+            }
+            (csarr[2 * *iang], csarr[2 * *iang + 1])
+        };
+        let (mut j, mut jc) = (3, ip - 3);
+        while j + 3 < ipph {
+            let (ar1, ai1) = step(&mut iang);
+            let (ar2, ai2) = step(&mut iang);
+            let (ar3, ai3) = step(&mut iang);
+            let (ar4, ai4) = step(&mut iang);
+            for ik in 0..idl1 {
+                let s = ar1 * cc[c2(ik, j)] + ar2 * cc[c2(ik, j + 1)] + ar3 * cc[c2(ik, j + 2)] + ar4 * cc[c2(ik, j + 3)];
+                ch[c2(ik, l)] += s;
+                let t = ai1 * cc[c2(ik, jc)] + ai2 * cc[c2(ik, jc - 1)] + ai3 * cc[c2(ik, jc - 2)] + ai4 * cc[c2(ik, jc - 3)];
+                ch[c2(ik, lc)] += t;
+            }
+            j += 4;
+            jc -= 4;
+        }
+        while j + 1 < ipph {
+            let (ar1, ai1) = step(&mut iang);
+            let (ar2, ai2) = step(&mut iang);
+            for ik in 0..idl1 {
+                let s = ar1 * cc[c2(ik, j)] + ar2 * cc[c2(ik, j + 1)];
+                ch[c2(ik, l)] += s;
+                let t = ai1 * cc[c2(ik, jc)] + ai2 * cc[c2(ik, jc - 1)];
+                ch[c2(ik, lc)] += t;
+            }
+            j += 2;
+            jc -= 2;
+        }
+        while j < ipph {
+            let (ar, ai) = step(&mut iang);
+            for ik in 0..idl1 {
+                let s = ar * cc[c2(ik, j)];
+                ch[c2(ik, l)] += s;
+                let t = ai * cc[c2(ik, jc)];
+                ch[c2(ik, lc)] += t;
+            }
+            j += 1;
+            jc -= 1;
+        }
+    }
+    for ik in 0..idl1 {
+        ch[c2(ik, 0)] = cc[c2(ik, 0)];
+    }
+    for j in 1..ipph {
+        for ik in 0..idl1 {
+            let v = cc[c2(ik, j)];
+            ch[c2(ik, 0)] += v;
+        }
+    }
+    for k in 0..l1 {
+        for i in 0..ido {
+            cc[ccx(i, 0, k)] = ch[chx(i, k, 0)];
+        }
+    }
+    for (j, jc) in (1..ipph).map(|j| (j, ip - j)) {
+        let j2 = 2 * j - 1;
+        for k in 0..l1 {
+            cc[ccx(ido - 1, j2, k)] = ch[chx(0, k, j)];
+            cc[ccx(0, j2 + 1, k)] = ch[chx(0, k, jc)];
+        }
+    }
+    if ido == 1 {
+        return;
+    }
+    for (j, jc) in (1..ipph).map(|j| (j, ip - j)) {
+        let j2 = 2 * j - 1;
+        for k in 0..l1 {
+            let mut i = 1;
+            while i + 2 <= ido {
+                let ic = ido - i - 2;
+                cc[ccx(i, j2 + 1, k)] = ch[chx(i, k, j)] + ch[chx(i, k, jc)];
+                cc[ccx(ic, j2, k)] = ch[chx(i, k, j)] - ch[chx(i, k, jc)];
+                cc[ccx(i + 1, j2 + 1, k)] = ch[chx(i + 1, k, j)] + ch[chx(i + 1, k, jc)];
+                cc[ccx(ic + 1, j2, k)] = ch[chx(i + 1, k, jc)] - ch[chx(i + 1, k, j)];
+                i += 2;
+            }
+        }
+    }
+}
+
+/// `rfftpg::exec_<false>`: the generic real pass back, from `cc` (also the work area) into `ch`.
+fn radbg<T: Real>(ido: usize, ip: usize, l1: usize, cc: &mut [T], ch: &mut [T], wa: &[T], csarr: &[T]) {
+    let ipph = ip.div_ceil(2);
+    let idl1 = ido * l1;
+    let two = T::ONE + T::ONE;
+    let ccx = |a: usize, b: usize, c: usize| a + ido * (b + ip * c);
+    let chx = |a: usize, b: usize, c: usize| a + ido * (b + l1 * c);
+    let c1 = |a: usize, b: usize, c: usize| a + ido * (b + l1 * c);
+    let c2 = |a: usize, b: usize| a + idl1 * b;
+    for k in 0..l1 {
+        for i in 0..ido {
+            ch[chx(i, k, 0)] = cc[ccx(i, 0, k)];
+        }
+    }
+    for (j, jc) in (1..ipph).map(|j| (j, ip - j)) {
+        let j2 = 2 * j - 1;
+        for k in 0..l1 {
+            ch[chx(0, k, j)] = two * cc[ccx(ido - 1, j2, k)];
+            ch[chx(0, k, jc)] = two * cc[ccx(0, j2 + 1, k)];
+        }
+    }
+    if ido != 1 {
+        for (j, jc) in (1..ipph).map(|j| (j, ip - j)) {
+            let j2 = 2 * j - 1;
+            for k in 0..l1 {
+                let mut i = 1;
+                while i + 2 <= ido {
+                    let ic = ido - i - 2;
+                    ch[chx(i, k, j)] = cc[ccx(i, j2 + 1, k)] + cc[ccx(ic, j2, k)];
+                    ch[chx(i, k, jc)] = cc[ccx(i, j2 + 1, k)] - cc[ccx(ic, j2, k)];
+                    ch[chx(i + 1, k, j)] = cc[ccx(i + 1, j2 + 1, k)] - cc[ccx(ic + 1, j2, k)];
+                    ch[chx(i + 1, k, jc)] = cc[ccx(i + 1, j2 + 1, k)] + cc[ccx(ic + 1, j2, k)];
+                    i += 2;
+                }
+            }
+        }
+    }
+    for (l, lc) in (1..ipph).map(|l| (l, ip - l)) {
+        for ik in 0..idl1 {
+            cc[c2(ik, l)] = ch[c2(ik, 0)] + csarr[2 * l] * ch[c2(ik, 1)] + csarr[4 * l] * ch[c2(ik, 2)];
+            cc[c2(ik, lc)] = csarr[2 * l + 1] * ch[c2(ik, ip - 1)] + csarr[4 * l + 1] * ch[c2(ik, ip - 2)];
+        }
+        let mut iang = 2 * l;
+        // the backward pass of ducc0 wraps on `>` (the angle never reaches `ip` for a prime)
+        let step = |iang: &mut usize| {
+            *iang += l;
+            if *iang > ip {
+                *iang -= ip;
+            }
+            (csarr[2 * *iang], csarr[2 * *iang + 1])
+        };
+        let (mut j, mut jc) = (3, ip - 3);
+        while j + 3 < ipph {
+            let (ar1, ai1) = step(&mut iang);
+            let (ar2, ai2) = step(&mut iang);
+            let (ar3, ai3) = step(&mut iang);
+            let (ar4, ai4) = step(&mut iang);
+            for ik in 0..idl1 {
+                let s = ar1 * ch[c2(ik, j)] + ar2 * ch[c2(ik, j + 1)] + ar3 * ch[c2(ik, j + 2)] + ar4 * ch[c2(ik, j + 3)];
+                cc[c2(ik, l)] += s;
+                let t = ai1 * ch[c2(ik, jc)] + ai2 * ch[c2(ik, jc - 1)] + ai3 * ch[c2(ik, jc - 2)] + ai4 * ch[c2(ik, jc - 3)];
+                cc[c2(ik, lc)] += t;
+            }
+            j += 4;
+            jc -= 4;
+        }
+        while j + 1 < ipph {
+            let (ar1, ai1) = step(&mut iang);
+            let (ar2, ai2) = step(&mut iang);
+            for ik in 0..idl1 {
+                let s = ar1 * ch[c2(ik, j)] + ar2 * ch[c2(ik, j + 1)];
+                cc[c2(ik, l)] += s;
+                let t = ai1 * ch[c2(ik, jc)] + ai2 * ch[c2(ik, jc - 1)];
+                cc[c2(ik, lc)] += t;
+            }
+            j += 2;
+            jc -= 2;
+        }
+        while j < ipph {
+            let (war, wai) = step(&mut iang);
+            for ik in 0..idl1 {
+                let s = war * ch[c2(ik, j)];
+                cc[c2(ik, l)] += s;
+                let t = wai * ch[c2(ik, jc)];
+                cc[c2(ik, lc)] += t;
+            }
+            j += 1;
+            jc -= 1;
+        }
+    }
+    for j in 1..ipph {
+        for ik in 0..idl1 {
+            let v = ch[c2(ik, j)];
+            ch[c2(ik, 0)] += v;
+        }
+    }
+    for (j, jc) in (1..ipph).map(|j| (j, ip - j)) {
+        for k in 0..l1 {
+            // PM(CH(0,k,jc), CH(0,k,j), C1(0,k,j), C1(0,k,jc))
+            let (a, b) = (cc[c1(0, k, j)], cc[c1(0, k, jc)]);
+            ch[chx(0, k, jc)] = a + b;
+            ch[chx(0, k, j)] = a - b;
+        }
+    }
+    if ido == 1 {
+        return;
+    }
+    for (j, jc) in (1..ipph).map(|j| (j, ip - j)) {
+        for k in 0..l1 {
+            let mut i = 1;
+            while i + 2 <= ido {
+                ch[chx(i, k, j)] = cc[c1(i, k, j)] - cc[c1(i + 1, k, jc)];
+                ch[chx(i, k, jc)] = cc[c1(i, k, j)] + cc[c1(i + 1, k, jc)];
+                ch[chx(i + 1, k, j)] = cc[c1(i + 1, k, j)] + cc[c1(i, k, jc)];
+                ch[chx(i + 1, k, jc)] = cc[c1(i + 1, k, j)] - cc[c1(i, k, jc)];
+                i += 2;
+            }
+        }
+    }
+    for j in 1..ip {
+        let is = (j - 1) * (ido - 1);
+        for k in 0..l1 {
+            let mut idij = is;
+            let mut i = 1;
+            while i + 2 <= ido {
+                let (t1, t2) = (ch[chx(i, k, j)], ch[chx(i + 1, k, j)]);
+                ch[chx(i, k, j)] = wa[idij] * t1 - wa[idij + 1] * t2;
+                ch[chx(i + 1, k, j)] = wa[idij] * t2 + wa[idij + 1] * t1;
+                idij += 2;
+                i += 2;
+            }
+        }
+    }
+}
+
+/// `rfftpblue::exec_<true>`: a real pass of an odd prime from 135 through the complex
+/// transform (Bluestein) of the factor.
+#[allow(clippy::too_many_arguments)]
+fn radf_blue<T: Real>(ido: usize, l1: usize, ip: usize, cc: &[T], ch: &mut [T], wa: &[T], plan: &Cfftp<T>) {
+    let ccx = |a: usize, b: usize, c: usize| a + ido * (b + l1 * c);
+    let chx = |a: usize, b: usize, c: usize| a + ido * (b + ip * c);
+    let w = |x: usize, i: usize| wa[i + x * (ido - 1)];
+    let mut buf = vec![Cx::<T>::default(); ip];
+    for k in 0..l1 {
+        for (m, v) in buf.iter_mut().enumerate() {
+            *v = Cx::new(cc[ccx(0, k, m)], T::ZERO);
+        }
+        plan.exec(&mut buf, T::ONE, true);
+        ch[chx(0, 0, k)] = buf[0].r;
+        for m in 1..=ip / 2 {
+            ch[chx(ido - 1, 2 * m - 1, k)] = buf[m].r;
+            ch[chx(0, 2 * m, k)] = buf[m].i;
+        }
+    }
+    if ido == 1 {
+        return;
+    }
+    let ipph = ip.div_ceil(2);
+    for k in 0..l1 {
+        let mut i = 2;
+        while i < ido {
+            let ic = ido - i;
+            buf[0] = Cx::new(cc[ccx(i - 1, k, 0)], cc[ccx(i, k, 0)]);
+            for m in 1..ipph {
+                let (r, im) = mulpm(w(m - 1, i - 2), w(m - 1, i - 1), cc[ccx(i - 1, k, m)], cc[ccx(i, k, m)]);
+                buf[m] = Cx::new(r, im);
+                let (r, im) = mulpm(w(ip - m - 1, i - 2), w(ip - m - 1, i - 1), cc[ccx(i - 1, k, ip - m)], cc[ccx(i, k, ip - m)]);
+                buf[ip - m] = Cx::new(r, im);
+            }
+            plan.exec(&mut buf, T::ONE, true);
+            ch[chx(i - 1, 0, k)] = buf[0].r;
+            ch[chx(i, 0, k)] = buf[0].i;
+            for m in 1..ipph {
+                ch[chx(i - 1, 2 * m, k)] = buf[m].r;
+                ch[chx(ic - 1, 2 * m - 1, k)] = buf[ip - m].r;
+                ch[chx(i, 2 * m, k)] = buf[m].i;
+                ch[chx(ic, 2 * m - 1, k)] = -buf[ip - m].i;
+            }
+            i += 2;
+        }
+    }
+}
+
+/// `rfftpblue::exec_<false>`: the real pass of a large prime back, through Bluestein.
+#[allow(clippy::too_many_arguments)]
+fn radb_blue<T: Real>(ido: usize, l1: usize, ip: usize, cc: &[T], ch: &mut [T], wa: &[T], plan: &Cfftp<T>) {
+    let ccx = |a: usize, b: usize, c: usize| a + ido * (b + ip * c);
+    let chx = |a: usize, b: usize, c: usize| a + ido * (b + l1 * c);
+    let w = |x: usize, i: usize| wa[i + x * (ido - 1)];
+    let mut buf = vec![Cx::<T>::default(); ip];
+    for k in 0..l1 {
+        buf[0] = Cx::new(cc[ccx(0, 0, k)], T::ZERO);
+        for m in 1..=ip / 2 {
+            buf[m] = Cx::new(cc[ccx(ido - 1, 2 * m - 1, k)], cc[ccx(0, 2 * m, k)]);
+            buf[ip - m] = Cx::new(cc[ccx(ido - 1, 2 * m - 1, k)], -cc[ccx(0, 2 * m, k)]);
+        }
+        plan.exec(&mut buf, T::ONE, false);
+        for m in 0..ip {
+            ch[chx(0, k, m)] = buf[m].r;
+        }
+    }
+    if ido == 1 {
+        return;
+    }
+    for k in 0..l1 {
+        let mut i = 2;
+        while i < ido {
+            let ic = ido - i;
+            buf[0] = Cx::new(cc[ccx(i - 1, 0, k)], cc[ccx(i, 0, k)]);
+            for m in 1..=ip / 2 {
+                buf[m] = Cx::new(cc[ccx(i - 1, 2 * m, k)], cc[ccx(i, 2 * m, k)]);
+                buf[ip - m] = Cx::new(cc[ccx(ic - 1, 2 * m - 1, k)], -cc[ccx(ic, 2 * m - 1, k)]);
+            }
+            plan.exec(&mut buf, T::ONE, false);
+            ch[chx(i - 1, k, 0)] = buf[0].r;
+            ch[chx(i, k, 0)] = buf[0].i;
+            for m in 1..ip {
+                let (r, im) = mulpm(w(m - 1, i - 2), -w(m - 1, i - 1), buf[m].r, buf[m].i);
+                ch[chx(i - 1, k, m)] = r;
+                ch[chx(i, k, m)] = im;
+            }
+            i += 2;
+        }
+    }
 }
 
 fn radf2<T: Real>(ido: usize, l1: usize, cc: &[T], ch: &mut [T], wa: &[T]) {
@@ -1303,11 +2157,45 @@ fn radb5<T: Real>(ido: usize, l1: usize, cc: &[T], ch: &mut [T], wa: &[T]) {
 /// and the lines left over take the vectorised plan.
 pub const DUCC_VLEN: usize = 4;
 
+/// The column heights [`ducc_columns`] reproduces: the plain plan of `h` and, for the columns of
+/// the vectorised plan, the quarter of [`VecPass`].
+fn ducc_columns_supported(h: usize) -> bool {
+    ducc_cfft_supported(h) && (!(h > 300 && h <= 100_000 && h % 4 == 0) || ducc_cfft_supported(h / 4))
+}
+
+/// `pocketfft_c::bufsize` of the plain plan of a length (in complex samples): the copy of the
+/// line, the guard of the lengths multiple of 1024 and, past 10000 samples, the bunch buffer of
+/// each packet run as a pass of passes.
+fn ducc_plain_bufsize(n: usize) -> usize {
+    let fct = cfft_factors(n);
+    // only a lone pass of eight (`l1 == 1`) or of one works in place
+    let copy = if n == 1 || fct == [8] { 0 } else { n };
+    let critbuf = if n % 1024 == 0 { 16 } else { 0 };
+    let packets = if n > 10_000 && prime_factors(n).len() > 1 {
+        let (p0, p1) = packet_sizes(n);
+        [p0, p1].iter().filter(|&&p| cfft_factors(p).len() > 1).map(|&p| 9 * p).max().unwrap_or(0)
+    } else {
+        0
+    };
+    copy + 2 * critbuf + packets
+}
+
+/// `general_nd` sees a "long" transform when one line and its buffer pass 512 KiB: it then runs
+/// the lines one at a time, all with the vectorised plan.
+fn ducc_long_line(n: usize) -> bool {
+    std::mem::size_of::<C32>() * (2 * n + ducc_plain_bufsize(n)) > 2 * 262_144
+}
+
 /// `c2c` of ducc0 along the columns of a plane of `h` rows of `w` complex samples: the plain
-/// plan on the first columns, the vectorised plan on the `w % DUCC_VLEN` last ones.
+/// plan on the first columns, the vectorised plan on the `w % DUCC_VLEN` last ones, or on all of
+/// them for a long column.
 fn ducc_columns(data: &mut [C32], w: usize, h: usize, fwd: bool) {
-    let plain = CPlan::<f32>::new(h, false);
     let vec = CPlan::<f32>::new(h, h >= 300 && h % 4 == 0);
+    if ducc_long_line(h) {
+        by_columns(data, w, h, |_, line| vec.exec(line, 1.0, fwd));
+        return;
+    }
+    let plain = CPlan::<f32>::new(h, false);
     let split = w - w % DUCC_VLEN;
     by_columns(data, w, h, |x, line| if x < split { plain.exec(line, 1.0, fwd) } else { vec.exec(line, 1.0, fwd) });
 }
@@ -1392,7 +2280,7 @@ pub fn scipy_fftconvolve_same(x: &[f32], w: usize, h: usize, k: &[f32], kw: usiz
 /// `None` when a length is outside what [`Rfftp`] reproduces.
 pub fn scipy_rfft2(x: &[f32], w: usize, h: usize) -> Option<Vec<C32>> {
     let rp = Rfftp::<f32>::new_ducc(w)?;
-    if h > 10_000 {
+    if !ducc_columns_supported(h) {
         return None;
     }
     let wc = w / 2 + 1;
@@ -1419,7 +2307,7 @@ pub fn scipy_rfft2(x: &[f32], w: usize, h: usize) -> Option<Vec<C32>> {
 /// transform of the rows, scaled by `1 / (h w)`.
 pub fn scipy_irfft2(spec: &[C32], w: usize, h: usize) -> Option<Vec<f32>> {
     let rp = Rfftp::<f32>::new_ducc(w)?;
-    if h > 10_000 {
+    if !ducc_columns_supported(h) {
         return None;
     }
     let wc = w / 2 + 1;
@@ -1473,5 +2361,76 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Bluestein (NumPy's choice by cost, the passes of ducc0 for primes from 110, the real
+    /// passes of ducc0 for primes from 135) gives the transform of the plain chain of factors.
+    #[test]
+    fn bluestein_matches_the_chain() {
+        assert_eq!(good_size_cmplx(2017), 2025);
+        assert!(matches!(PocketC::<f64>::new(1009), PocketC::Blue(_)));
+        assert!(matches!(PocketC::<f64>::new(1024), PocketC::Pack(_)));
+        for n in [113usize, 226, 1009, 2036, 10_007] {
+            let x: Vec<C64> = (0..n).map(|k| C64::new(((k * 7 % 13) as f64) / 13.0, ((k * 5 % 11) as f64) / 11.0 - 0.5)).collect();
+            for fwd in [true, false] {
+                let mut want = x.clone();
+                Cfftp::<f64>::new(n).exec(&mut want, 1.0, fwd);
+                let mut a = x.clone();
+                PocketC::<f64>::new(n).exec(&mut a, 1.0, fwd);
+                let mut b = x.clone();
+                CPlan::<f64>::new(n, n % 4 == 0).exec(&mut b, 1.0, fwd);
+                for (k, w) in want.iter().enumerate() {
+                    for g in [a[k], b[k]] {
+                        assert!((g.r - w.r).abs() < 1e-8 && (g.i - w.i).abs() < 1e-8, "n {n} k {k} fwd {fwd}: {g:?} vs {w:?}");
+                    }
+                }
+            }
+        }
+        // the real passes: generic (7, 113) and Bluestein (137, 1009) against the complex chain
+        for n in [7usize, 113, 137, 274, 1009, 19_043] {
+            let plan = Rfftp::<f64>::new_ducc(n).expect("every length has a real plan");
+            let x: Vec<f64> = (0..n).map(|k| ((k * 7 % 13) as f64) / 13.0 - 0.3).collect();
+            let mut r = x.clone();
+            plan.exec(&mut r, 1.0, true);
+            let mut z: Vec<C64> = x.iter().map(|&v| C64::new(v, 0.0)).collect();
+            Cfftp::<f64>::new(n).exec(&mut z, 1.0, true);
+            assert!((r[0] - z[0].r).abs() < 1e-8, "n {n}");
+            for k in 1..n.div_ceil(2) {
+                assert!((r[2 * k - 1] - z[k].r).abs() < 1e-8 && (r[2 * k] - z[k].i).abs() < 1e-8, "n {n} k {k}");
+            }
+            let mut back = r.clone();
+            plan.exec(&mut back, 1.0 / n as f64, false);
+            for (a, b) in back.iter().zip(&x) {
+                assert!((a - b).abs() < 1e-10, "n {n} round trip");
+            }
+        }
+    }
+
+    /// The packets of ducc0 past 10000 samples (gathered chains, prime packets, the quarter of
+    /// the vectorised plan) give the transform of the plain chain of factors.
+    #[test]
+    fn packets_match_the_chain() {
+        assert_eq!(packet_sizes(12_000), (100, 120));
+        assert_eq!(packet_sizes(40_000), (200, 200));
+        assert_eq!(packet_sizes(10_403), (103, 101));
+        for n in [10_403usize, 12_000, 15_015, 40_000, 44_100] {
+            assert!(ducc_cfft_supported(n), "{n}");
+            let x: Vec<C64> = (0..n).map(|k| C64::new(((k * 7 % 13) as f64) / 13.0, ((k * 5 % 11) as f64) / 11.0 - 0.5)).collect();
+            let plans = [CPlan::<f64>::new(n, false), CPlan::<f64>::new(n, true)];
+            for fwd in [true, false] {
+                let mut want = x.clone();
+                Cfftp::<f64>::new(n).exec(&mut want, 1.0, fwd);
+                for plan in &plans {
+                    let mut got = x.clone();
+                    plan.exec(&mut got, 1.0, fwd);
+                    for (k, (a, b)) in got.iter().zip(&want).enumerate() {
+                        assert!((a.r - b.r).abs() < 1e-8 && (a.i - b.i).abs() < 1e-8, "n {n} k {k} fwd {fwd}: {a:?} vs {b:?}");
+                    }
+                }
+            }
+        }
+        // a prime past 110 is a Bluestein pass, past 10000 too
+        assert!(ducc_cfft_supported(10_007) && ducc_cfft_supported(1_009));
+        assert!(ducc_long_line(40_000) && !ducc_long_line(20_000));
     }
 }

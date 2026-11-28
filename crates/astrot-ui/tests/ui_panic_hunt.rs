@@ -130,6 +130,8 @@ fn hostile_control_requests_and_input_never_panic() {
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
     app.session.engine.cwd = scratch.clone();
+    // the projects the commands write go to the scratch folder, not to the user's project root
+    app.session.engine.prefs.insert("paths/project_root".into(), scratch.join("projects").display().to_string());
     let mut host = Headless::new(900.0, 640.0, 1.0);
     synthetic(&mut app, 3);
     synthetic(&mut app, 1);
@@ -177,6 +179,8 @@ fn tour_applies_tstar_tools_through_menus() {
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
     app.session.engine.cwd = scratch.clone();
+    // the projects the commands write go to the scratch folder, not to the user's project root
+    app.session.engine.prefs.insert("paths/project_root".into(), scratch.join("projects").display().to_string());
     let mut host = Headless::new(1100.0, 720.0, 1.0);
     let doc = synthetic(&mut app, 3);
     host.frame(&mut app);

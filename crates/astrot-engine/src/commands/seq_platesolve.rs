@@ -588,6 +588,9 @@ pub(super) fn automatic_limit(img: &Image, centre: (f64, f64), scale: f64) -> f6
     limit_magnitude(centre.0, centre.1, field_arcmin(img, scale) / 60.0, BRIGHTEST_STARS)
 }
 
+/// What a solve of one frame gives: the WCS cards it writes, then the two numbers of its report.
+pub(super) type SolveOutcome = (Vec<(String, CardValue, String)>, f64, f64);
+
 pub(super) fn solve_single(
     e: &Engine,
     img: &Image,
@@ -596,7 +599,7 @@ pub(super) fn solve_single(
     limitmag: Option<f64>,
     order: usize,
     log: &mut Vec<String>,
-) -> Result<Option<(Vec<(String, CardValue, String)>, f64, f64)>> {
+) -> Result<Option<SolveOutcome>> {
     let (rx, ry) = (img.width(), img.height());
     let fov = field_arcmin(img, scale);
     let limit = limitmag.unwrap_or_else(|| limit_magnitude(centre.0, centre.1, fov / 60.0, BRIGHTEST_STARS));

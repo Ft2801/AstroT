@@ -242,7 +242,7 @@ pub fn check(ui: &mut Ui, value: &mut bool, text: &str) -> Response {
 pub fn button(ui: &mut Ui, text: &str, _default: bool) -> Response {
     let text = crate::l10n::t(text);
     ui.add(
-        egui::Button::new(egui::RichText::new(crate::l10n::t(text)).color(Color32::WHITE))
+        egui::Button::new(egui::RichText::new(text).color(Color32::WHITE))
             .min_size(Vec2::new(75.0, ROW_H))
             .corner_radius(CornerRadius::same(RADIUS)),
     )

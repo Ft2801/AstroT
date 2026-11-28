@@ -36,6 +36,9 @@ rem  3. verifies that the executables import no Visual C++ runtime DLL and that 
 rem  4. builds the Python runtime of the AI tools in deps\python (kept when it passes its self
 rem     test, rebuilt with /clean-python), with the Visual C++ runtime it needs next to python.exe;
 rem  5. builds dist\AstroT_Setup_<version>.exe and the portable archive, and writes their SHA-256.
+rem The packages carry the FFTW libraries next to astrot.exe (packaging\windows\fetch_fftw.py, pinned
+rem by SHA-256): on x86_64 the build Siril 1.4.4 ships, so the Fourier tools give Siril's numbers; on
+rem ARM64 the build of MSYS2 CLANGARM64.
 rem
 rem The version defaults to the one of Cargo.toml.
 setlocal enabledelayedexpansion
@@ -51,7 +54,7 @@ for %%A in (%*) do (
     if /i "%%~A"=="/clean-python" (set "CLEAN_PYTHON=1") else (set "VERSION=%%~A")
 )
 
-echo [1/6] Checking the tools
+echo [1/7] Checking the tools
 where cargo >nul 2>&1 || (echo error: cargo was not found, install Rust from https://rustup.rs & goto fail)
 where python >nul 2>&1 || (echo error: python was not found, install Python 3 from https://www.python.org & goto fail)
 rustup target list --installed | findstr /x "%TRIPLE%" >nul || (
@@ -73,14 +76,14 @@ if "%VERSION%"=="" (
 if "%VERSION%"=="" (echo error: the version could not be read from Cargo.toml & goto fail)
 echo AstroT %VERSION% for %TRIPLE%
 
-echo [2/6] Building the dist binaries (fat LTO, static C runtime)
+echo [2/7] Building the dist binaries (fat LTO, static C runtime)
 cargo build --profile dist --locked -p astrot-app -p astrot-cli --target %TRIPLE% || goto fail
 
-echo [3/6] Verifying the executables
+echo [3/7] Verifying the executables
 python packaging\scripts\check_binaries.py windows "%OUT%" || goto fail
 "%OUT%\astrot-cli.exe" --version || goto fail
 
-echo [4/6] Preparing the Python runtime of the AI tools
+echo [4/7] Preparing the Python runtime of the AI tools
 set "PY_OK=0"
 if "%CLEAN_PYTHON%"=="0" if exist "deps\python\python.exe" (
     python packaging\python\setup_python.py --check >nul 2>&1 && set "PY_OK=1"
@@ -91,10 +94,17 @@ if "%PY_OK%"=="1" (
     python packaging\python\setup_python.py || goto fail
 )
 
-echo [5/6] Building the installer
+echo [5/7] Preparing the FFTW libraries
+set "FFTW_ARCH=x86_64"
+if /i "%TRIPLE%"=="aarch64-pc-windows-msvc" set "FFTW_ARCH=aarch64"
+python packaging\windows\fetch_fftw.py --target %FFTW_ARCH% --check >nul 2>&1 && (echo deps\fftw\%FFTW_ARCH% passes its check, kept) || (
+    python packaging\windows\fetch_fftw.py --target %FFTW_ARCH% || goto fail
+)
+
+echo [6/7] Building the installer
 call packaging\windows\build_installer.bat %VERSION% %TRIPLE% || goto fail
 
-echo [6/6] Building the portable archive and the checksums
+echo [7/7] Building the portable archive and the checksums
 powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\portable_zip.ps1 -Version "v%VERSION%" -Target %TRIPLE% || goto fail
 
 echo.

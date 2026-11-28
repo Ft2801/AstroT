@@ -33,13 +33,15 @@ of `packaging/python/setup_python.py`. From the root of the repository:
 
 ```bash
 # Windows: everything in one command (tools check, dist build, verification, Python runtime,
-# installer, portable archive, checksums)
+# FFTW libraries of packaging/windows/fetch_fftw.py, installer, portable archive, checksums)
 packaging\windows\build_release.bat
 
-# macOS, one disk image per architecture, after the dist build of that triple
+# macOS, one disk image per architecture, after the dist build of that triple and of FFTW
+bash packaging/scripts/build_fftw.sh aarch64-apple-darwin
 packaging/macos/package_macos.sh 1.0.0 aarch64-apple-darwin
 
-# Linux, after the dist build of that triple
+# Linux, after the dist build of that triple and of FFTW
+bash packaging/scripts/build_fftw.sh x86_64-unknown-linux-gnu
 packaging/linux/package_linux.sh 1.0.0 x86_64 x86_64-unknown-linux-gnu
 ```
 

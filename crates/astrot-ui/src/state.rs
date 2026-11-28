@@ -70,6 +70,14 @@ pub enum BrowserMode {
     /// Pick a file already on disk for a file row of a tool window (the mono frames of a
     /// composition, the file a command reads). `pick_target` says which row receives it.
     Pick,
+    /// Choose where a file row of a tool window writes (the save dialog).
+    PickSave,
+    /// Open Workspace Project (`*.astrotproj`).
+    ProjectOpen,
+    /// Save Workspace Project As (`*.astrotproj`).
+    ProjectSave,
+    /// The folder searched for the source images of a project that moved.
+    ProjectRelink,
 }
 
 /// What a sub-window shows.

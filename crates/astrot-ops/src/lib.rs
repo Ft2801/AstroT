@@ -71,6 +71,7 @@ pub mod halos;
 pub mod heal;
 pub mod healpix;
 pub mod hunter;
+pub mod imppg;
 pub mod isophote;
 pub mod mask;
 pub mod minpack;

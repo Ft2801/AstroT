@@ -125,6 +125,13 @@ pub enum UiAction {
     PdfViewer,
     /// The JavaScript console page of the right sidebar (TStar creates its tab hidden).
     ScriptConsole,
+    /// The workspace project of the Project menu (TStar `newWorkspaceProject` and the others).
+    ProjectNew,
+    ProjectOpen,
+    ProjectSave,
+    ProjectSaveAs,
+    ProjectClose,
+    ProjectDelete,
 }
 
 /// One menu entry; `path` is `"Button/Submenu/Label"`.
@@ -170,12 +177,12 @@ pub fn groups() -> Vec<&'static str> {
 /// The full catalogue, in display order.
 pub const MENU: &[MenuItem] = &[
     // --- Project: the TStar entries in TStar order, then the other tools ---
-    m("Project/New Workspace Project...", Action::Run("project_new")),
-    m("Project/Open Workspace Project...", Tool("project_open")),
-    sep("Project/Save Workspace Project", Action::Run("project_save")),
-    m("Project/Save Workspace Project As...", Tool("project_save_as")),
-    sep("Project/Close Workspace Project", Action::Run("project_close")),
-    m("Project/Delete Workspace Project...", Tool("project_delete")),
+    m("Project/New Workspace Project...", Ui(UiAction::ProjectNew)),
+    m("Project/Open Workspace Project...", Ui(UiAction::ProjectOpen)),
+    sep("Project/Save Workspace Project", Ui(UiAction::ProjectSave)),
+    m("Project/Save Workspace Project As...", Ui(UiAction::ProjectSaveAs)),
+    sep("Project/Close Workspace Project", Ui(UiAction::ProjectClose)),
+    m("Project/Delete Workspace Project...", Ui(UiAction::ProjectDelete)),
     sep("Project/Save Checkpoint...", Tool("checkpoint_save")),
     m("Project/Export Metadata as JSON", Tool("jsonmetadata")),
     m("Project/Export Picture as WebP...", Tool("save_webp")),
@@ -189,7 +196,6 @@ pub const MENU: &[MenuItem] = &[
     m("Process/Stretch Tools/Histogram Transformation", Tool("mtf")),
     m("Process/Stretch Tools/GHS (Generalized Hyperbolic)", Tool("ghs")),
     m("Process/Stretch Tools/Star Stretch", Tool("star_stretch")),
-    sep("Process/Stretch Tools/Wavelets Processing", Tool("wavelets")),
     sep("Process/Stretch Tools/Bake Display Stretch...", Tool("bake_display_stretch")),
     // --- Process/Color Management: the TStar entries in TStar order, then the other tools ---
     m("Process/Color Management/Auto Background Extraction (ABE)", Tool("abe")),
@@ -303,7 +309,10 @@ pub const MENU: &[MenuItem] = &[
     m("Process/More Utilities/Combination and Matching/Linear Fit Channels...", Tool("linear_fit")),
     m("Process/More Utilities/Planetary/Solar Lunar and Planetary (SLaP)...", Tool("slap")),
     m("Process/More Utilities/Planetary/Planet Derotation...", Tool("derotate")),
+    // wavelets are no stretch: with the other wavelet and solar tools
+    m("Process/More Utilities/Planetary/Wavelets Processing", Tool("wavelets")),
     m("Process/More Utilities/Planetary/Planetary Wavelets...", Tool("planet_wavelets")),
+    m("Process/More Utilities/Planetary/Solar Post-Processing...", Tool("solar_process")),
     m("Process/More Utilities/Planetary/Planet Projection", Tool("planetproj")),
     // `mpp` (the multipoint engine) runs from Stacking/Planet Stacking (-engine=warp|patch) and
     // from scripts (mpp, register_mpp, stack_mpp): no menu entry of its own.

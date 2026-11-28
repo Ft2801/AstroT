@@ -152,6 +152,12 @@ pub fn load_plan(path: impl AsRef<Path>) -> Result<Image> {
     load_plan_with(path, raw::RawOptions::default())
 }
 
+/// A snapshot of a workspace project read back as it was in memory: a float FITS whose samples
+/// keep their range (no normalisation), like TStar's `.tsnap` buffers.
+pub fn load_snapshot(path: impl AsRef<Path>) -> Result<Image> {
+    astrot_fits::read_image(path.as_ref(), astrot_fits::ReadOptions { raw_values: true, ..Default::default() })
+}
+
 /// [`load_plan`] with explicit RAW decoder options; every other format ignores them.
 pub fn load_plan_with(path: impl AsRef<Path>, raw_opts: raw::RawOptions) -> Result<Image> {
     let path = path.as_ref();

@@ -514,6 +514,21 @@ impl StackingForm {
 pub const PLANET_ALIGN: [&str; 2] = ["planet", "surface"];
 /// Stacking engines of the multipoint stage (`planetarystacker -engine=`).
 pub const PLANET_ENGINES: [&str; 3] = ["lucky", "warp", "patch"];
+/// The profiles of the window (`planetarystacker -profile=`): the planetary defaults, or the
+/// solar ones (surface, exact grid, the four shares).
+pub const PLANET_PROFILES: [&str; 2] = ["Planetary", "Solar"];
+/// Where the alignment points go (`planetarystacker -ap-select=`): its labels and its values.
+pub const AP_SELECT: [&str; 4] = ["Automatic", "Disc", "Disc + prominences", "Manual ROI"];
+const AP_SELECT_VALUES: [&str; 4] = ["auto", "disc", "prominences", "roi"];
+/// The shares of the frames the solar profile stacks from one analysis.
+pub const SOLAR_SHARES: &str = "5,10,20,40";
+
+fn default_prom_margin() -> f64 {
+    0.15
+}
+fn default_prom_ratio() -> f64 {
+    0.25
+}
 
 /// State of the Planet Stacking window (menu Stacking). It writes the `planetarystacker` line of
 /// the multipoint engine: alignment points, per-point searches, lucky-frame percentage, the
@@ -547,7 +562,8 @@ pub struct PlanetForm {
     pub quality: usize,
     /// Side of the box that smooths the frames before the Laplacian (`-noise=`).
     pub noise: i32,
-    /// Every alignment point keeps its own best frames (off: `-global`).
+    /// Every alignment point keeps its own best frames (`-local`; off, the default: the frames
+    /// ranked over the whole frame).
     pub local: bool,
     /// Index of [`LUCKY_DEBAYER`].
     pub lucky_debayer: usize,
@@ -573,6 +589,26 @@ pub struct PlanetForm {
     pub derot_step: f64,
     pub derot_period: f64,
     pub derot_interval: f64,
+    /// Index of [`PLANET_PROFILES`].
+    #[serde(default)]
+    pub profile: usize,
+    /// Index of [`AP_SELECT`] (lucky engine).
+    #[serde(default)]
+    pub ap_select: usize,
+    /// The rectangle of the manual selection: x, y, width, height.
+    #[serde(default)]
+    pub roi: [i32; 4],
+    /// The ring beyond the limb, a share of the radius, and the brightness its points need.
+    #[serde(default = "default_prom_margin")]
+    pub prom_margin: f64,
+    #[serde(default = "default_prom_ratio")]
+    pub prom_ratio: f64,
+    /// The surface grid with the size and spacing given (`-exact-grid`).
+    #[serde(default)]
+    pub exact_grid: bool,
+    /// Several shares stacked from one analysis (`-keeps=`), empty: the Keep share only.
+    #[serde(default)]
+    pub keeps: String,
     pub output: String,
     pub log: Vec<String>,
     pub done: bool,
@@ -596,7 +632,7 @@ impl PlanetForm {
             center: false,
             quality: 0,
             noise: 6,
-            local: true,
+            local: false,
             lucky_debayer: 0,
             stack_frames: -1,
             ap_step: 0,
@@ -617,11 +653,64 @@ impl PlanetForm {
             derot_step: 0.0,
             derot_period: 0.0,
             derot_interval: 0.0,
+            profile: 0,
+            ap_select: 0,
+            roi: [0, 0, 0, 0],
+            prom_margin: default_prom_margin(),
+            prom_ratio: default_prom_ratio(),
+            exact_grid: false,
+            keeps: String::new(),
             log: Vec::new(),
             done: false,
         };
         f.scan();
         f
+    }
+
+    /// The profile of the window: the solar one aligns on the surface, keeps the grid it is
+    /// given and stacks the four shares; the planetary one goes back to the planetary defaults.
+    pub fn set_profile(&mut self, profile: usize) {
+        self.profile = profile;
+        if profile == 1 {
+            self.engine = 0;
+            self.align = 1;
+            self.exact_grid = true;
+            self.keeps = SOLAR_SHARES.into();
+        } else {
+            self.align = 0;
+            self.exact_grid = false;
+            self.keeps.clear();
+            self.ap_select = 0;
+        }
+    }
+
+    /// The files Start writes: one per share when several are stacked.
+    pub fn output_paths(&self) -> Vec<String> {
+        let base = self.output_path();
+        let shares: Vec<&str> = self.keeps.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        if self.engine != 0 || shares.len() < 2 {
+            return vec![base];
+        }
+        let path = std::path::Path::new(&base);
+        let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "fit".into());
+        let stem = base.strip_suffix(&format!(".{ext}")).unwrap_or(&base).to_string();
+        shares.iter().map(|s| format!("{stem}_{s}pct.{ext}")).collect()
+    }
+
+    /// The map of the alignment points "Show Alignment Points" writes.
+    pub fn ap_map_path(&self) -> String {
+        abs_from(&self.folder, "planet_aps.fit")
+    }
+
+    /// The lines of "Show Alignment Points": the sequence as Start builds it, then the points of
+    /// the first frame and their map, without a stack.
+    pub fn ap_script(&self) -> Vec<String> {
+        let mut lines = self.script();
+        if let Some(l) = lines.iter_mut().find(|l| l.starts_with("planetarystacker ")) {
+            let seq = l.split_whitespace().nth(1).unwrap_or_default().to_string();
+            *l = format!("planetarystacker {seq} {} -ap-only {}", self.command_words(), q(&format!("-ap-map={}", self.ap_map_path())));
+        }
+        lines
     }
 
     /// Folder receiving the links of the sequence.
@@ -638,7 +727,11 @@ impl PlanetForm {
                     .filter_map(|e| e.file_name().to_str().map(str::to_string))
                     .filter(|n| {
                         let l = n.to_ascii_lowercase();
+                        // the files the window writes itself (the imported capture, the map of
+                        // the points) are not frames: a second run would read them as frames
                         !n.starts_with('.')
+                            && !l.starts_with(&format!("{PLANET_SEQ}."))
+                            && l != "planet_aps.fit"
                             && (l.ends_with(".fit")
                                 || l.ends_with(".fits")
                                 || l.ends_with(".fts")
@@ -687,14 +780,37 @@ impl PlanetForm {
             } else if self.noise != 6 {
                 w.push(format!("-noise={}", self.noise));
             }
-            if !self.local {
-                w.push("-global".into());
+            if self.local {
+                w.push("-local".into());
             }
             if self.lucky_debayer != 0 {
                 w.push(format!("-debayer={}", LUCKY_DEBAYER[self.lucky_debayer.min(LUCKY_DEBAYER.len() - 1)]));
             }
             if self.force32 {
                 w.push("-32b".into());
+            }
+            // the options of the solar workflow: none of them on the planetary defaults
+            if self.profile == 1 {
+                w.push("-profile=solar".into());
+            }
+            match self.ap_select.min(AP_SELECT_VALUES.len() - 1) {
+                0 => {}
+                s => w.push(format!("-ap-select={}", AP_SELECT_VALUES[s])),
+            }
+            if self.ap_select == 2 {
+                w.push(format!("-prom-margin={}", self.prom_margin));
+                w.push(format!("-prom-ratio={}", self.prom_ratio));
+            }
+            if self.ap_select == 3 {
+                let [x, y, rw, rh] = self.roi;
+                w.push(format!("-roi={x},{y},{rw},{rh}"));
+            }
+            if self.exact_grid {
+                w.push("-exact-grid".into());
+            }
+            let shares: Vec<&str> = self.keeps.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+            if !shares.is_empty() {
+                w.push(format!("-keeps={}", shares.join(",")));
             }
             return w.join(" ");
         }
@@ -767,6 +883,13 @@ impl PlanetForm {
         }
         if self.half_box <= 0 || self.search_width <= 0 || self.search_global <= 0 {
             return Some("The box and search sizes must be positive".into());
+        }
+        if self.engine == 0 && self.ap_select == 3 && (self.roi[2] < 16 || self.roi[3] < 16 || self.roi[0] < 0 || self.roi[1] < 0) {
+            return Some("The manual ROI needs its corner and a size of 16 pixels at least".into());
+        }
+        let shares: Vec<&str> = self.keeps.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        if self.engine == 0 && shares.iter().any(|s| !s.parse::<f64>().is_ok_and(|v| (0.1..=100.0).contains(&v))) {
+            return Some("Every share of the stacks must run from 0.1 to 100".into());
         }
         None
     }
@@ -2010,6 +2133,7 @@ impl AstroTApp {
         let Some(WindowKind::PlanetStacking(mut f)) = self.state.window(id).map(|w| w.kind.clone()) else { return };
         let mut start = false;
         let mut open_result = false;
+        let mut show_aps = false;
         ui.columns(2, |cols| {
             let ui = &mut cols[0];
             group(ui, crate::l10n::t("Image Sequence"), |ui| {
@@ -2059,6 +2183,11 @@ impl AstroTApp {
                 });
             });
             group(ui, crate::l10n::t("Alignment Points"), |ui| {
+                let mut profile = f.profile;
+                combo(ui, ("planet_profile", id), "Profile", &PLANET_PROFILES, &mut profile, PLANET_PROFILES.len());
+                if profile != f.profile {
+                    f.set_profile(profile);
+                }
                 combo(ui, ("planet_align", id), "Alignment", &PLANET_ALIGN, &mut f.align, PLANET_ALIGN.len());
                 combo(ui, ("planet_engine", id), "Engine", &PLANET_ENGINES, &mut f.engine, PLANET_ENGINES.len());
                 if f.engine == 0 {
@@ -2097,6 +2226,38 @@ impl AstroTApp {
                         });
                         ui.checkbox(&mut f.local, crate::l10n::t("Local (AP) quality"))
                             .on_hover_text(crate::l10n::t("every alignment point stacks its own best frames"));
+                    });
+                    combo(ui, ("planet_select", id), "AP selection", &AP_SELECT, &mut f.ap_select, AP_SELECT.len());
+                    if f.ap_select == 2 {
+                        ui.horizontal(|ui| {
+                            ui.label(crate::l10n::t("Ring:"));
+                            ui.add(egui::DragValue::new(&mut f.prom_margin).range(0.0..=2.0).speed(0.01).fixed_decimals(2))
+                                .on_hover_text(crate::l10n::t("width of the ring beyond the limb, a share of the radius of the disc"));
+                            ui.label(crate::l10n::t("Ring brightness:"));
+                            ui.add(egui::DragValue::new(&mut f.prom_ratio).range(0.0..=1.0).speed(0.01).fixed_decimals(2))
+                                .on_hover_text(crate::l10n::t("brightness a point of the ring needs, a share of the minimum on the disc"));
+                        });
+                    }
+                    if f.ap_select == 3 {
+                        ui.horizontal(|ui| {
+                            ui.label(crate::l10n::t("ROI:"));
+                            for (i, tip) in ["x", "y", "width", "height"].iter().enumerate() {
+                                ui.add(egui::DragValue::new(&mut f.roi[i]).range(0..=100000).speed(1.0).fixed_decimals(0))
+                                    .on_hover_text(crate::l10n::t(tip));
+                            }
+                        });
+                    }
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut f.exact_grid, crate::l10n::t("Exact grid"))
+                            .on_hover_text(crate::l10n::t("the surface alignment uses the AP size and spacing as they are"));
+                        ui.label(crate::l10n::t("Stacks (%):"));
+                        ui.add(egui::TextEdit::singleline(&mut f.keeps).desired_width(110.0).hint_text("5,10,20,40"))
+                            .on_hover_text(crate::l10n::t("several shares stacked from one analysis, one file each (empty: Keep)"));
+                        let r = ui.button(crate::l10n::t("Show Alignment Points"));
+                        self.note_rect(&format!("window.{id}.show_aps"), r.rect);
+                        if r.clicked() {
+                            show_aps = true;
+                        }
                     });
                     ui.horizontal(|ui| {
                         ui.label(crate::l10n::t("Debayer:"));
@@ -2270,8 +2431,9 @@ impl AstroTApp {
                         f.done = !out.iter().any(|l| l.starts_with("error"));
                         f.log.extend(out);
                         if f.done {
-                            let path = f.output_path();
-                            app.pending.push(Pending::OpenPath(path));
+                            for path in f.output_paths() {
+                                app.pending.push(Pending::OpenPath(path));
+                            }
                         }
                     });
                     if let Some(WindowKind::PlanetStacking(now)) = self.state.window(id).map(|w| w.kind.clone()) {
@@ -2281,8 +2443,35 @@ impl AstroTApp {
             }
         }
         if open_result {
-            let path = f.output_path();
-            self.pending.push(Pending::OpenPath(path));
+            for path in f.output_paths() {
+                self.pending.push(Pending::OpenPath(path));
+            }
+        }
+        if show_aps {
+            match f.script_error() {
+                Some(err) => f.log = vec![format!("error: {err}")],
+                None => {
+                    clear_links_of(std::path::Path::new(&f.folder), PLANET_SEQ);
+                    let lines = f.ap_script();
+                    f.log = crate::parx::map_collect(&lines[..], |l| format!("> {l}"));
+                    if let Some(w) = self.state.window_mut(id) {
+                        w.kind = WindowKind::PlanetStacking(f.clone());
+                    }
+                    self.run_lines_then(id, lines, move |app, out| {
+                        let Some(w) = app.state.window_mut(id) else { return };
+                        let WindowKind::PlanetStacking(f) = &mut w.kind else { return };
+                        let ok = !out.iter().any(|l| l.starts_with("error"));
+                        f.log.extend(out);
+                        if ok {
+                            let path = f.ap_map_path();
+                            app.pending.push(Pending::OpenPath(path));
+                        }
+                    });
+                    if let Some(WindowKind::PlanetStacking(now)) = self.state.window(id).map(|w| w.kind.clone()) {
+                        f = now;
+                    }
+                }
+            }
         }
         if let Some(w) = self.state.window_mut(id) {
             w.kind = WindowKind::PlanetStacking(f);
@@ -2651,6 +2840,34 @@ mod tests {
         f.files.push(("b.avi".into(), true));
         assert_eq!(f.capture(), None, "two captures are ambiguous and go through the links");
         assert!(f.script().iter().any(|l| l.starts_with("link ")));
+    }
+
+    #[test]
+    fn planet_form_solar_profile_stacks_four_shares_from_one_analysis() {
+        let mut f = PlanetForm::new("/data".into());
+        let planetary = f.command_words();
+        assert!(!planetary.contains("-profile") && !planetary.contains("-keeps") && !planetary.contains("-ap-select"), "{planetary}");
+        f.set_profile(1);
+        let words = f.command_words();
+        for opt in ["-align=surface", "-engine=lucky", "-profile=solar", "-exact-grid", "-keeps=5,10,20,40"] {
+            assert!(words.contains(opt), "{opt} in {words}");
+        }
+        let outs = f.output_paths();
+        assert_eq!(outs.len(), 4);
+        assert!(outs[0].ends_with("planet_stack_5pct.fit") && outs[3].ends_with("planet_stack_40pct.fit"), "{outs:?}");
+        f.ap_select = 3;
+        f.roi = [10, 20, 300, 200];
+        assert!(f.command_words().contains("-ap-select=roi -roi=10,20,300,200"), "{}", f.command_words());
+        f.files = vec![("sun.ser".into(), true)];
+        let aps = f.ap_script();
+        let line = aps.iter().find(|l| l.starts_with("planetarystacker ")).expect("the engine line");
+        assert!(line.contains(" -ap-only ") && line.contains("-ap-map=") && !line.contains("-out="), "{line}");
+        f.roi = [10, 20, 8, 200];
+        assert!(f.script_error().is_some());
+        // back to the planetary profile: the line of before
+        f.set_profile(0);
+        f.files.clear();
+        assert_eq!(f.command_words(), planetary);
     }
 
     #[test]

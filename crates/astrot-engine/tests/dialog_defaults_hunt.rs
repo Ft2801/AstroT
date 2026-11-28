@@ -61,6 +61,8 @@ fn no_command_fails_internally_with_its_window_defaults() {
             let mut e = astrot_engine::Engine::new();
             e.online = false;
             e.cwd = dir.clone();
+            // the projects the commands write go to the scratch folder, not to the user's project root
+            e.prefs.insert("paths/project_root".into(), dir.join("projects").display().to_string());
             e.image = Some(img.clone());
             let values = defaults.clone();
             let outcome = catch_unwind(AssertUnwindSafe(move || e.exec_json(name, &values).err().map(|x| x.to_string())));
@@ -121,6 +123,8 @@ fn every_window_sends_values_its_command_reads() {
         let mut e = astrot_engine::Engine::new();
         e.online = false;
         e.cwd = dir.clone();
+        // the projects the commands write go to the scratch folder, not to the user's project root
+        e.prefs.insert("paths/project_root".into(), dir.join("projects").display().to_string());
         e.image = Some(img.clone());
         let outcome = catch_unwind(AssertUnwindSafe(move || e.exec_json(name, &values).err().map(|x| x.to_string())));
         let m = match outcome {

@@ -86,6 +86,7 @@ pub mod theme;
 pub mod tstar_dialogs;
 pub mod updates_ui;
 pub mod widgets;
+mod workspace;
 
 pub use app::AstroTApp;
 pub use control::{Dispatch, HostRequest, Request, Response};

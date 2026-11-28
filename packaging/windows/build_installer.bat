@@ -84,6 +84,17 @@ for %%S in (cosmic_bridge graxpert_bridge rar_worker starnet_converter) do (
 )
 copy /y "scripts\*.tss" "%STAGE%\scripts\" >nul || exit /b 1
 xcopy /e /i /q /y "deps\python" "%STAGE%\python" >nul || exit /b 1
+rem The FFTW libraries of the target (packaging\windows\fetch_fftw.py) go next to the
+rem executables, where crates\astrot-fftw looks for them, and their licences with the others.
+set "FFTW_ARCH=x86_64"
+if /i "%TRIPLE%"=="aarch64-pc-windows-msvc" set "FFTW_ARCH=aarch64"
+set "FFTW=deps\fftw\%FFTW_ARCH%"
+python packaging\windows\fetch_fftw.py --target %FFTW_ARCH% --check || (
+    echo error: %FFTW% is missing or altered, run python packaging\windows\fetch_fftw.py --target %FFTW_ARCH% first
+    popd & exit /b 1
+)
+copy /y "%FFTW%\*.dll" "%STAGE%\bin\" >nul || exit /b 1
+xcopy /e /i /q /y "%FFTW%\licenses" "%STAGE%\licenses" >nul || exit /b 1
 for %%D in (README.md CHANGELOG.md BUILDING.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md) do (
     if exist "%%D" copy /y "%%D" "%STAGE%\" >nul
 )

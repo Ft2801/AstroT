@@ -128,8 +128,15 @@ impl std::fmt::Debug for Analysis {
 pub(crate) struct ClipStats {
     pub(crate) key: String,
     pub(crate) value: Option<(f64, f64)>,
-    pub(crate) pending: Option<(String, std::sync::mpsc::Receiver<Option<(f64, f64)>>)>,
+    pub(crate) pending: Option<(String, SesameReply)>,
 }
+
+/// The answer of a name lookup on its worker: the coordinates, or nothing.
+pub(crate) type SesameReply = std::sync::mpsc::Receiver<Option<(f64, f64)>>;
+
+/// A crop being drawn: the image window, the handle (0 a new box, 1..8 the corners and the
+/// edges, 9 the move), the pointer where it started and where it is, in the pixels shown.
+pub(crate) type CropDrag = (u64, u8, (f64, f64), (f64, f64));
 
 impl std::fmt::Debug for ClipStats {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -376,7 +383,7 @@ pub struct AstroTApp {
     /// The drag of the crop box of the Rotate & Crop tool (TStar `ImageViewer` crop mode): its
     /// image window, the handle (0 drawing a new box, 1..8 the corners and the edges, 9 the move)
     /// and the last pointer position in the pixels of the frame as shown.
-    pub(crate) crop_drag: Option<(u64, u8, (f64, f64), (f64, f64))>,
+    pub(crate) crop_drag: Option<CropDrag>,
     /// The exclusion polygon being drawn on an image window (image pixels).
     pub(crate) lasso: Option<(u64, Vec<Pos2>)>,
     /// The "Rename View" dialog: the window and the name being typed.
@@ -394,6 +401,12 @@ pub struct AstroTApp {
     /// The workspace project signature (documents and their revisions, windows and their
     /// geometry) the project file holds, and whether a change since has been marked.
     pub(crate) project_baseline: Option<(u64, bool)>,
+    /// A step of the Project menu waiting for the project to be saved through Save As.
+    pub(crate) project_after_save: Option<crate::workspace::ProjectStep>,
+    /// The row picked in the list of Delete Workspace Project.
+    pub(crate) project_pick: usize,
+    /// The project waiting for the folder of "Missing source images".
+    pub(crate) project_relink: Option<String>,
     /// Tool Apply runs on a worker thread (the desktop window); the headless renderer and the
     /// tests apply in the same frame.
     pub background_jobs: bool,
@@ -407,6 +420,8 @@ pub struct AstroTApp {
     pub(crate) repaint: Option<egui::Context>,
     /// The histogram of the last document a dialog drew one for (document, revision, bins).
     pub(crate) hist_cache: Option<(u64, u64, Histogram)>,
+    /// The histogram before the curve of Solar Post-Processing (document, revision and rows).
+    pub(crate) solar_hist_cache: Option<(String, Histogram)>,
     /// The last run of the dialogs that stay open after it, per window.
     pub(crate) tool_results: HashMap<u64, crate::tstar_dialogs::ToolResult>,
     /// Object names resolving on a worker thread, per window ("Search Simbad").
@@ -601,12 +616,16 @@ impl AstroTApp {
             exit_confirmed: false,
             installer_on_exit: None,
             project_baseline: None,
+            project_after_save: None,
+            project_pick: 0,
+            project_relink: None,
             background_jobs: false,
             job: None,
             line_job: None,
             live_progress: None,
             repaint: None,
             hist_cache: None,
+            solar_hist_cache: None,
             tool_results: HashMap::new(),
             lookups: Vec::new(),
             spcc_lists: None,
@@ -2805,9 +2824,21 @@ impl AstroTApp {
         }
         let chosen = crate::filedlg::run(mode, title, &dir, &name);
         if chosen.is_empty()
-            && matches!(mode, crate::state::BrowserMode::Pick | crate::state::BrowserMode::PickDir | crate::state::BrowserMode::PickMany)
+            && matches!(
+                mode,
+                crate::state::BrowserMode::Pick
+                    | crate::state::BrowserMode::PickSave
+                    | crate::state::BrowserMode::PickDir
+                    | crate::state::BrowserMode::PickMany
+            )
         {
             self.state.pick_target = None;
+        }
+        if chosen.is_empty() && matches!(mode, crate::state::BrowserMode::ProjectOpen | crate::state::BrowserMode::ProjectSave) {
+            self.project_dialog_cancelled();
+        }
+        if chosen.is_empty() && mode == crate::state::BrowserMode::ProjectRelink {
+            self.project_relink_chosen(None);
         }
         if mode == crate::state::BrowserMode::PickMany {
             if let Some((window, key)) = self.state.pick_target.take() {
@@ -2899,6 +2930,15 @@ impl AstroTApp {
         if needs && target.is_none() {
             self.session.log(LogLevel::Warning, "Please select an image first.");
             return Err("No Image: please select an image first".into());
+        }
+        // A window with a single image to choose opens on the active one (TStar's view combos
+        // start on `currentViewer()`); an empty combo asked for a choice that was already made.
+        let required: Vec<&'static str> =
+            spec_params.iter().filter(|p| matches!(p.kind, astrot_engine::ParamKind::View { optional: false })).map(|p| p.key).collect();
+        if let ([key], Some(doc)) = (required.as_slice(), target)
+            && values.get(*key).is_none_or(Value::is_null)
+        {
+            values[*key] = serde_json::json!(doc);
         }
         // A command without options has nothing to ask: its menu entry is an action, and the
         // reference runs it at once instead of opening a window with an empty form.
@@ -3095,8 +3135,12 @@ impl AstroTApp {
                     BrowserMode::JsEdit => "Load JavaScript",
                     BrowserMode::JsSave => "Save JavaScript",
                     BrowserMode::Pick => "Select File",
+                    BrowserMode::PickSave => "Save File",
                     BrowserMode::PickDir => "Select Folder",
                     BrowserMode::PickMany => "Select RAW Files",
+                    BrowserMode::ProjectOpen => "Open Workspace Project",
+                    BrowserMode::ProjectSave => "Save Workspace Project As",
+                    BrowserMode::ProjectRelink => "Select relink root folder",
                 };
                 let dir = self.session.engine.cwd.display().to_string();
                 self.browse(mode, title, dir, name);
@@ -3295,8 +3339,32 @@ impl AstroTApp {
                         form.keep = self.settings.planet_stack_percent.clamp(1, 100) as i32;
                         form
                     })),
-                    [980.0, 660.0],
+                    [1000.0, 760.0],
                 );
+                Ok(())
+            }
+            UiAction::ProjectNew => {
+                self.project_menu(crate::workspace::ProjectStep::New);
+                Ok(())
+            }
+            UiAction::ProjectOpen => {
+                self.project_menu(crate::workspace::ProjectStep::Open);
+                Ok(())
+            }
+            UiAction::ProjectSave => {
+                self.project_save();
+                Ok(())
+            }
+            UiAction::ProjectSaveAs => {
+                self.project_save_as();
+                Ok(())
+            }
+            UiAction::ProjectClose => {
+                self.project_menu(crate::workspace::ProjectStep::Close);
+                Ok(())
+            }
+            UiAction::ProjectDelete => {
+                self.project_menu(crate::workspace::ProjectStep::Delete(String::new()));
                 Ok(())
             }
             UiAction::Preprocessing => {
@@ -3864,15 +3932,31 @@ impl AstroTApp {
                     start.parent().map(|p| p.display().to_string()).unwrap_or_else(|| self.session.engine.cwd.display().to_string())
                 };
                 let name = start.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let folder = key.ends_with("_dir");
+                // The role of a text row of the tool (`file_role`): a file to write, or a folder.
+                let role = self
+                    .state
+                    .window(window)
+                    .and_then(|w| match &w.kind {
+                        WindowKind::Tool { command, .. } => Some(command.clone()),
+                        _ => None,
+                    })
+                    .and_then(|c| {
+                        self.session.engine.find(&c).and_then(|s| s.params.iter().find(|p| p.key == key).and_then(|p| crate::dialogs::file_role(&c, p)))
+                    });
+                let folder = key.ends_with("_dir") || role == Some(crate::dialogs::FileRole::Folder);
                 let many = key.ends_with("_files");
                 let for_prep = key.starts_with("prep_");
+                let project_location = key == "path_dir";
+                let key_saves = key == "solar_preset_save";
                 self.state.pick_target = Some((window, key));
                 if many {
                     let title = if for_prep { "Select Frames" } else { "Select RAW Files" };
                     self.browse(BrowserMode::PickMany, title, dir, String::new());
                 } else if folder {
-                    self.browse(BrowserMode::PickDir, "Select Project Location", dir, String::new());
+                    let title = if project_location { "Select Project Location" } else { "Select Folder" };
+                    self.browse(BrowserMode::PickDir, title, dir, String::new());
+                } else if role == Some(crate::dialogs::FileRole::Save) || key_saves {
+                    self.browse(BrowserMode::PickSave, "Save File", dir, name);
                 } else {
                     self.browse(BrowserMode::Pick, "Select File", dir, name);
                 }
@@ -3951,6 +4035,11 @@ impl AstroTApp {
                             }
                         }
                     }
+                    self.close_window(browser);
+                    return Ok(());
+                }
+                if key == "solar_preset_load" || key == "solar_preset_save" {
+                    self.solar_preset_file(window, &key, &path);
                     self.close_window(browser);
                     return Ok(());
                 }

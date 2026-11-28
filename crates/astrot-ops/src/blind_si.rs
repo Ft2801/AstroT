@@ -34,8 +34,8 @@
 
 use astrot_core::{Error, Result};
 
-use crate::blind::{Img, edgetaper, psf2otf};
-use crate::fft::{self, Complex};
+use crate::blind::Img;
+use crate::fftwf::{AlignedBuf, C32, Dir, Planning};
 
 /// One of the directions the image is projected along (`angle_t`), together with the smallest
 /// lattice vector that points that way, which is the one the power spectrum is sampled on.
@@ -67,9 +67,12 @@ pub struct BlindSiOptions {
     /// `args->finaldeconvolutionweight`, unused by `gf_estimate_kernel` as the reference has
     /// it, and kept so `-lambda=` sets both as `process_makepsf` does.
     pub final_weight: f64,
-    /// The seed of the draws. the engine seeds them from the system entropy, so the port fixes one to
-    /// make the command reproducible; this is the only number that has no counterpart there.
-    pub seed: u64,
+    /// The seed of the generator (`gsl_rng_set`). The reference seeds it from the system
+    /// entropy at start-up; AstroT fixes one so the command gives the same kernel every time,
+    /// and with the reference's seed it gives the reference's kernel.
+    pub seed: u32,
+    /// The threads of the transforms (`com.fftw_max_thread`).
+    pub threads: usize,
 }
 
 impl Default for BlindSiOptions {
@@ -83,7 +86,8 @@ impl Default for BlindSiOptions {
             median_filter: true,
             intermediate_weight: 3000.0,
             final_weight: 3000.0,
-            seed: 0x005E_ED0F_A51D_2026,
+            seed: 0x5EED_2026,
+            threads: std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(1),
         }
     }
 }
@@ -99,42 +103,50 @@ pub struct BlindSiReport {
     pub messages: Vec<String>,
 }
 
-/// A xoshiro256** generator, the draws of `random()` of the reference in a fixed sequence.
+/// The generator of the reference: GSL's `mt19937` (`siril_random.cpp`), seeded by
+/// `gsl_rng_set`, its draws `gsl_rng_uniform` (`get / 2^32`) cast to the type asked for.
 #[derive(Debug)]
 pub struct Rng {
-    state: [u64; 4],
+    mt: [u32; 624],
+    mti: usize,
 }
 
 impl Rng {
-    fn new(seed: u64) -> Self {
-        // splitmix64 spreads the seed over the four words.
-        let mut state = [0u64; 4];
-        let mut z = seed;
-        for word in state.iter_mut() {
-            z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut x = z;
-            x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            *word = x ^ (x >> 31);
+    /// `mt19937_set`: a zero seed becomes 4357.
+    pub fn new(seed: u32) -> Self {
+        let mut mt = [0u32; 624];
+        mt[0] = if seed == 0 { 4357 } else { seed };
+        for i in 1..624 {
+            mt[i] = 1_812_433_253u32.wrapping_mul(mt[i - 1] ^ (mt[i - 1] >> 30)).wrapping_add(i as u32);
         }
-        Self { state }
+        Self { mt, mti: 624 }
     }
 
-    fn next_u64(&mut self) -> u64 {
-        let result = self.state[1].wrapping_mul(5).rotate_left(7).wrapping_mul(9);
-        let t = self.state[1] << 17;
-        self.state[2] ^= self.state[0];
-        self.state[3] ^= self.state[1];
-        self.state[1] ^= self.state[2];
-        self.state[0] ^= self.state[3];
-        self.state[2] ^= t;
-        self.state[3] = self.state[3].rotate_left(45);
-        result
+    /// `mt19937_get`.
+    pub fn next_u32(&mut self) -> u32 {
+        const UPPER: u32 = 0x8000_0000;
+        const LOWER: u32 = 0x7fff_ffff;
+        let magic = |y: u32| if y & 1 == 1 { 0x9908_b0df } else { 0 };
+        if self.mti >= 624 {
+            for k in 0..624 {
+                let y = (self.mt[k] & UPPER) | (self.mt[(k + 1) % 624] & LOWER);
+                self.mt[k] = self.mt[(k + 397) % 624] ^ (y >> 1) ^ magic(y);
+            }
+            self.mti = 0;
+        }
+        let mut k = self.mt[self.mti];
+        self.mti += 1;
+        k ^= k >> 11;
+        k ^= (k << 7) & 0x9d2c_5680;
+        k ^= (k << 15) & 0xefc6_0000;
+        k ^= k >> 18;
+        k
     }
 
-    /// A draw in `[0, 1)`, the `templated_random<T>() / max` of the reference.
-    fn unit(&mut self) -> f64 {
-        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+    /// `siril_templated_random<float>() / siril_templated_random_max<float>()`: the uniform
+    /// draw in double, cast to float, divided by one.
+    pub fn unit_f32(&mut self) -> f32 {
+        (f64::from(self.next_u32()) / 4_294_967_296.0) as f32
     }
 }
 
@@ -214,7 +226,9 @@ pub fn project_gradients(gx: &Img, gy: &Img, angles: &[ProjectionAngle]) -> Img 
                     let offset = start + (factor * y as f64).round() as i32;
                     for x in 0..w {
                         let index = (x as i32 + offset) as usize;
-                        accumulation[index] += (f64::from(gx.at(x, y, 0)) * cos + f64::from(gy.at(x, y, 0)) * sin) as f32;
+                        // `float += double`: the sum in double, rounded once
+                        accumulation[index] =
+                            (f64::from(accumulation[index]) + (f64::from(gx.at(x, y, 0)) * cos + f64::from(gy.at(x, y, 0)) * sin)) as f32;
                         count[index] += 1;
                     }
                 }
@@ -226,8 +240,9 @@ pub fn project_gradients(gx: &Img, gy: &Img, angles: &[ProjectionAngle]) -> Img 
                 crate::parx::simd(|| {
                     for y in 0..h {
                         let index = (y as i32 + offset) as usize;
-                        accumulation[index] +=
-                            (f64::from(transposed_x.at(y, x, 0)) * cos + f64::from(transposed_y.at(y, x, 0)) * sin) as f32;
+                        accumulation[index] = (f64::from(accumulation[index])
+                            + (f64::from(transposed_x.at(y, x, 0)) * cos + f64::from(transposed_y.at(y, x, 0)) * sin))
+                            as f32;
                         count[index] += 1;
                     }
                 });
@@ -292,18 +307,20 @@ pub fn project_intensity(image: &Img, angles: &[ProjectionAngle]) -> Img {
 /// `whitenImage`: the nine tap differentiation filter of the paper, applied along the rows and
 /// along the columns.
 pub fn whiten_image(image: &Img) -> (Img, Img) {
-    const FILTER: [f32; 9] =
-        [3.0 / 840.0, -32.0 / 840.0, 168.0 / 840.0, -672.0 / 840.0, 0.0, 672.0 / 840.0, -168.0 / 840.0, 32.0 / 840.0, -3.0 / 840.0];
+    // `const T filter[] = { 3/840., ... }`: the quotients in double, each cast to float
+    const TAPS: [f64; 9] = [3.0, -32.0, 168.0, -672.0, 0.0, 672.0, -168.0, 32.0, -3.0];
+    let filter: [f32; 9] = TAPS.map(|t| (t / 840.0) as f32);
+    const FILTER_LEN: usize = 9;
     let (w, h) = (image.width, image.height);
     let mut along_x = Img::new(w, h, 1);
     let mut along_y = Img::new(w, h, 1);
-    let half = FILTER.len() as i32 / 2;
+    let half = FILTER_LEN as i32 / 2;
     for y in half as usize..h - half as usize {
         for x in half as usize..w - half as usize {
             let mut sum_x = 0.0f32;
             let mut sum_y = 0.0f32;
-            for i in 0..FILTER.len() {
-                let weight = FILTER[FILTER.len() - 1 - i];
+            for i in 0..FILTER_LEN {
+                let weight = filter[FILTER_LEN - 1 - i];
                 sum_x += weight * image.at(x + i - half as usize, y, 0);
                 sum_y += weight * image.at(x, y + i - half as usize, 0);
             }
@@ -318,25 +335,23 @@ pub fn whiten_image(image: &Img) -> (Img, Img) {
 /// within a window of the borders left out.
 pub fn compute_autocorrelation(data: &[f32], window_radius: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; window_radius * 2 + 1];
-    let len = data.len();
-    let used = len.saturating_sub(window_radius * 2 + 1);
-    if used == 0 {
-        return out;
-    }
+    // the length less the window, which the reference divides by even when it is not positive
+    let used = data.len() as i32 - (window_radius as i32 * 2 + 1);
     for i in 0..=window_radius {
         let mut sum_a = 0.0f32;
         let mut sum_b = 0.0f32;
-        for j in 0..used {
+        for j in 0..used.max(0) as usize {
             sum_a += data[window_radius + j] * data[window_radius - i + j];
             sum_b += data[window_radius + j] * data[window_radius + i + j];
         }
-        let res = (sum_a + sum_b) / 2.0;
+        let res = (f64::from(sum_a + sum_b) / 2.0) as f32;
         out[window_radius - i] = res;
         out[window_radius + i] = res;
     }
-    crate::parx::each_mut(&mut (out)[..], |value| {
-        *value /= used as f32;
-    });
+    let divisor = used as f32;
+    for value in out.iter_mut() {
+        *value /= divisor;
+    }
     out
 }
 
@@ -372,6 +387,11 @@ fn convolve_filter(y: &mut [f32], x: &[f32], filter: &[f32]) {
     }
 }
 
+/// `scalar_product` of `conjugate_gradient.hpp`: the sum in order from zero.
+fn scalar_product(x: &[f32], y: &[f32]) -> f32 {
+    x.iter().zip(y).fold(0.0f32, |r, (a, b)| r + a * b)
+}
+
 /// `conjugate_gradient` of `conjugate_gradient.hpp`: the solution of `A x = b` where the map is
 /// the convolution with a filter, at most as many iterations as unknowns.
 pub fn conjugate_gradient(b: &[f32], filter: &[f32]) -> Vec<f32> {
@@ -382,8 +402,8 @@ pub fn conjugate_gradient(b: &[f32], filter: &[f32]) -> Vec<f32> {
     let mut work = vec![0.0f32; n];
     for _ in 0..n {
         convolve_filter(&mut work, &direction, filter);
-        let app: f32 = work.iter().zip(&direction).map(|(a, d)| a * d).sum();
-        let rr_old: f32 = residual.iter().map(|r| r * r).sum();
+        let app = scalar_product(&work, &direction);
+        let rr_old = scalar_product(&residual, &residual);
         if app == 0.0 {
             break;
         }
@@ -392,7 +412,7 @@ pub fn conjugate_gradient(b: &[f32], filter: &[f32]) -> Vec<f32> {
             (*x_at) += alpha * direction[i];
             (*residual_at) -= alpha * work[i];
         });
-        let rr_new: f32 = residual.iter().map(|r| r * r).sum();
+        let rr_new = scalar_product(&residual, &residual);
         if rr_new.sqrt() < 1e-10 || rr_old == 0.0 {
             break;
         }
@@ -423,35 +443,33 @@ pub fn compute_projections_autocorrelation(grey: &Img, angles: &[ProjectionAngle
     let width = ps_size * 2 + 1;
     let mut ac_projections = Img::new(width, projections.height, 1);
     let mut compensation_filter = vec![0.0f32; width];
-    if compensation_factor > 0.0 {
-        let centre = width / 2;
-        let mut sum = 0.0f64;
+    // `T compensationFactor`: the option is a float in the reference
+    let factor = f64::from(compensation_factor as f32);
+    if factor > 0.0 {
+        let centre = (width / 2) as i32;
+        let mut sum = 0.0f32;
         for (i, value) in compensation_filter.iter_mut().enumerate() {
-            let distance = ((i as i64 - centre as i64).abs() as f64) + 1.0;
-            *value = (1.0 / distance.powf(compensation_factor)) as f32;
-            sum += f64::from(*value);
+            // `1. / std::pow(std::abs(i - center) + 1, compensationFactor)` in double
+            *value = (1.0 / f64::from((i as i32 - centre).abs() + 1).powf(factor)) as f32;
+            sum += *value;
         }
-        crate::parx::each_mut(&mut (compensation_filter)[..], |value| {
-            *value = (f64::from(*value) / sum) as f32;
-        });
+        for value in compensation_filter.iter_mut() {
+            *value /= sum;
+        }
     }
     for j in 0..projections.height {
         let mut line: Vec<f32> = (0..projections.width).map(|i| projections.at(i, j, 0)).filter(|v| !v.is_nan()).collect();
-        if line.is_empty() {
-            continue;
-        }
-        let mean: f32 = line.iter().sum::<f32>() / line.len() as f32;
-        crate::parx::each_mut(&mut (line)[..], |value| {
+        let mut mean = line.iter().fold(0.0f32, |a, &v| a + v);
+        mean /= line.len() as f32;
+        for value in line.iter_mut() {
             *value -= mean;
-        });
-        let norm: f32 = line.iter().map(|v| v * v).sum::<f32>().sqrt();
-        if norm > 0.0 {
-            crate::parx::each_mut(&mut (line)[..], |value| {
-                *value /= norm;
-            });
+        }
+        let norm = line.iter().fold(0.0f32, |a, &v| a + v * v).sqrt();
+        for value in line.iter_mut() {
+            *value /= norm;
         }
         let mut autocorrelation = compute_autocorrelation(&line, ps_size);
-        if compensation_factor > 0.0 {
+        if factor > 0.0 {
             autocorrelation = deconvolve_autocorrelation(&autocorrelation, &compensation_filter);
         }
         let start = autocorrelation.len() / 2 - width / 2;
@@ -496,14 +514,13 @@ pub fn adjust_autocorrelations(ac_projections: &Img, support: &[i32], median_fil
             let cut_value = ac_projections.at(cut, y, 0);
             let mut sum = 0.0f32;
             for x in 0..width {
-                let value = if x <= cut || x >= width - 1 - cut { 0.0 } else { (ac_projections.at(x, y, 0) - cut_value).max(0.0) };
+                let d = ac_projections.at(x, y, 0) - cut_value;
+                let value = if x <= cut || x >= width - 1 - cut { 0.0 } else if 0.0 < d { d } else { 0.0 };
                 corrected.set(x, y, 0, value);
                 sum += value;
             }
-            if sum != 0.0 {
-                for x in 0..width {
-                    corrected.set(x, y, 0, corrected.at(x, y, 0) / sum);
-                }
+            for x in 0..width {
+                corrected.set(x, y, 0, corrected.at(x, y, 0) / sum);
             }
         }
     });
@@ -518,35 +535,34 @@ pub fn adjust_autocorrelations(ac_projections: &Img, support: &[i32], median_fil
 /// every autocorrelation and then the Lipschitz constraint of the paper smooths it.
 pub fn initial_support_estimation(ac_projections: &Img) -> Vec<i32> {
     let (width, height) = (ac_projections.width, ac_projections.height);
-    let max_slope = 20.0 / 700.0;
+    // `T maxSlope = 20./700.`
+    let max_slope = (20.0f64 / 700.0) as f32;
     let mut support = vec![0i32; height];
     crate::parx::each_mut_enum(&mut (support)[..], |j, slot| {
-        let mut best = f32::INFINITY;
-        let mut best_index = width as i32 / 2;
-        for offset in 0..width / 2 {
-            let value = ac_projections.at(width / 2 + offset, j, 0);
-            if value < best {
-                best = value;
-                best_index = offset as i32;
+        // `std::min_element`: the first of the smallest
+        let mut best_index = 0usize;
+        for offset in 1..width / 2 {
+            if ac_projections.at(width / 2 + offset, j, 0) < ac_projections.at(width / 2 + best_index, j, 0) {
+                best_index = offset;
             }
         }
-        *slot = best_index;
+        *slot = best_index as i32;
     });
-    let mut current: Vec<f64> = vec![width as f64 / 2.0; height];
-    crate::parx::simd(|| {
-        for j in 0..height {
-            if f64::from(support[j]) < current[j] {
-                current[j] = f64::from(support[j]);
-                for yy in 1..=(height / 2) {
-                    let minimum_value = f64::from(support[j]) + yy as f64 * max_slope;
-                    let previous = (j + height - yy) % height;
-                    current[previous] = current[previous].min(minimum_value);
-                    let next = (j + yy) % height;
-                    current[next] = current[next].min(minimum_value);
-                }
+    // `std::vector<T> currentMinimums`, filled with `w / 2`
+    let mut current: Vec<f32> = vec![(width / 2) as f32; height];
+    let min = |a: f32, b: f32| if b < a { b } else { a };
+    for j in 0..height {
+        if (support[j] as f32) < current[j] {
+            current[j] = support[j] as f32;
+            for yy in 1..=(height / 2) {
+                let minimum_value = support[j] as f32 + yy as f32 * max_slope;
+                let previous = (j + height - yy) % height;
+                current[previous] = min(current[previous], minimum_value);
+                let next = (j + yy) % height;
+                current[next] = min(current[next], minimum_value);
             }
         }
-    });
+    }
     crate::parx::each_mut_zip(&mut (support)[..], &(current)[..], |value, minimum| {
         *value = minimum.ceil() as i32;
     });
@@ -560,15 +576,16 @@ pub fn reconstruct_power_spectrum(ac_projections: &Img, angles: &[ProjectionAngl
     let width = ps_size * 2 + 1;
     let mut power_spectrum = Img::new(width, width, 1);
     for (j, direction) in angles.iter().enumerate() {
-        let mut row: Vec<Complex> =
-            crate::parx::collect_range(ac_projections.width, |x| Complex::new(f64::from(ac_projections.at(x, j, 0)), 0.0));
-        fft::fft(&mut row);
-        let mut slice: Vec<f32> = crate::parx::map_collect(&row[..], |c| c.norm() as f32);
+        // `img_t<std::complex<T>> ftAutocorrelation(w, 1)` and its `fft`
+        let mut row = AlignedBuf::zeroed(ac_projections.width);
+        for (x, c) in row.iter_mut().enumerate() {
+            *c = C32::new(ac_projections.at(x, j, 0), 0.0);
+        }
+        crate::fftwf::many_2d(&mut row, 1, ac_projections.width, 1, Dir::Forward, Planning::WisdomOrMeasure);
+        let mut slice: Vec<f32> = row.iter().map(|c| f64::from(c.re).hypot(f64::from(c.im)) as f32).collect();
         let normalizer = slice[0];
-        if normalizer != 0.0 {
-            crate::parx::each_mut(&mut (slice)[..], |value| {
-                *value /= normalizer;
-            });
+        for value in slice.iter_mut() {
+            *value /= normalizer;
         }
         // fftshift
         slice = shift_forward(&slice, ac_projections.width);
@@ -618,57 +635,73 @@ fn shift_backward(line: &[f32], width: usize) -> Vec<f32> {
 /// separates the kernel from its mirror.
 pub fn single_phase_retrieval(magnitude: &Img, kernel_size: usize, iterations: usize, rng: &mut Rng) -> Img {
     let (w, h) = (magnitude.width, magnitude.height);
-    let alpha = 0.95f64;
-    let beta_start = 0.75f64;
-    let mut spectrum: Vec<Complex> = (0..w * h)
-        .map(|i| {
-            let phase = (rng.unit() * 2.0 - 1.0) * std::f64::consts::PI;
-            let m = f64::from(magnitude.data[i]);
-            Complex::new(m * phase.cos(), m * phase.sin())
-        })
-        .collect();
-    fft::ifft2(&mut spectrum, w, h);
-    let mut g: Vec<f64> = crate::parx::map_collect(&spectrum[..], |c| c.re);
+    let n = w * h;
+    let alpha = 0.95f64 as f32;
+    let beta0 = 0.75f64 as f32;
+    // `exp(I * p)` of `std::complex<float>`: cexpf of `(0, p)`, `(cosf p, sinf p)`
+    let cis = |p: f32| C32::new(p.cos(), p.sin());
+    let mut ftkernel = AlignedBuf::zeroed(n);
+    for i in 0..n {
+        let phase = (f64::from(rng.unit_f32()) * std::f64::consts::PI * 2.0 - std::f64::consts::PI) as f32;
+        let e = cis(phase);
+        ftkernel[i] = C32::new(magnitude.data[i] * e.re, magnitude.data[i] * e.im);
+    }
+    member_ifft(&mut ftkernel, w, h);
+    let mut g: Vec<f32> = ftkernel.iter().map(|c| c.re).collect();
     let mut g2 = g.clone();
+    let mut gft = AlignedBuf::zeroed(n);
+    let three = std::hint::black_box(3.0f32);
     for m in 0..iterations {
-        let step = m as f64 / 7.0;
-        let beta = beta_start + (1.0 - beta_start) * (1.0 - (-step.powi(3)).exp());
-        let mut transformed: Vec<Complex> = crate::parx::map_collect(&g[..], |&v| Complex::new(v, 0.0));
-        fft::fft2(&mut transformed, w, h);
-        crate::parx::each_mut_enum(&mut (transformed)[..], |i, value| {
-            let magnitude_i = f64::from(magnitude.data[i]);
-            let module = alpha * magnitude_i + (1.0 - alpha) * value.norm();
-            let phase = value.arg();
-            *value = Complex::new(module * phase.cos(), module * phase.sin());
-        });
-        fft::ifft2(&mut transformed, w, h);
-        for (i, value) in transformed.iter().enumerate() {
-            g2[i] = value.re;
+        let beta = beta0 + (1.0f32 - beta0) * (1.0f32 - (-(m as f32 / 7.0f32).powf(three)).exp());
+        for (c, &v) in gft.iter_mut().zip(&g) {
+            *c = C32::new(v, 0.0);
         }
-        let relaxed: Vec<f64> = g2.iter().zip(&g).map(|(a, b)| 2.0 * a - b).collect();
+        crate::fftwf::many_2d(&mut gft, h, w, 1, Dir::Forward, Planning::WisdomOrMeasure);
+        crate::parx::each_mut_enum(&mut gft[..], |i, c| {
+            let modulus = f64::from(c.re).hypot(f64::from(c.im)) as f32;
+            let s = alpha * magnitude.data[i] + (1.0f32 - alpha) * modulus;
+            let e = cis(c.im.atan2(c.re));
+            *c = C32::new(s * e.re, s * e.im);
+        });
+        member_ifft(&mut gft, w, h);
+        for (o, c) in g2.iter_mut().zip(gft.iter()) {
+            *o = c.re;
+        }
         for y in 0..h {
             for x in 0..w {
-                let index = y * w + x;
-                let outside = x >= kernel_size || y >= kernel_size;
-                let constraint = relaxed[index] < 0.0 || outside;
-                g[index] = if constraint { beta * g[index] + (1.0 - 2.0 * beta) * g2[index] } else { g2[index] };
+                let i = y * w + x;
+                let r = 2.0f32 * g2[i] - g[i];
+                let omega = r < 0.0 || x >= kernel_size || y >= kernel_size;
+                g[i] = if omega { beta * g[i] + (1.0f32 - 2.0f32 * beta) * g2[i] } else { g2[i] };
             }
         }
     }
     let mut kernel = Img::new(kernel_size, kernel_size, 1);
     for y in 0..kernel_size {
         for x in 0..kernel_size {
-            kernel.set(x, y, 0, g2[y * w + x].max(0.0) as f32);
+            let v = g2[y * w + x];
+            kernel.set(x, y, 0, if v >= 0.0 { v } else { 0.0 });
         }
     }
     normalize_plane(&mut kernel);
-    crate::parx::each_mut(&mut (kernel.data)[..], |value| {
-        if *value < 1.0 / 255.0 {
+    let floor = (1.0f64 / 255.0) as f32;
+    for value in kernel.data.iter_mut() {
+        if *value < floor {
             *value = 0.0;
         }
-    });
+    }
     normalize_plane(&mut kernel);
     kernel
+}
+
+/// `img_t<std::complex<float>>::ifft`: every sample divided by `w h`, then the backward
+/// transform in place.
+fn member_ifft(buf: &mut AlignedBuf, w: usize, h: usize) {
+    let norm = (w * h) as i32 as f32;
+    for c in buf.iter_mut() {
+        *c = C32::new(c.re / norm, c.im / norm);
+    }
+    crate::fftwf::many_2d(buf, h, w, 1, Dir::Backward, Planning::WisdomOrMeasure);
 }
 
 /// `img_t::normalize`: every sample divided by the sum.
@@ -764,134 +797,15 @@ pub fn sb_deconvolve_plane(
     height: usize,
     kernel: &[f32],
     kernel_size: usize,
-    lambda: f64,
-    beta_0: f64,
-    beta_factor: f64,
-    max_beta: f64,
+    lambda: f32,
+    beta_0: f32,
+    beta_factor: f32,
+    max_beta: f32,
     iters: usize,
 ) -> Vec<f32> {
-    let kernel_image = Img { width: kernel_size, height: kernel_size, depth: 1, data: kernel.to_vec() };
-    let kernel_sum: f32 = kernel.iter().sum();
-    let mut estimate: Vec<f64> = crate::parx::map_collect(image, |&v| f64::from(v));
-    if kernel_sum == 0.0 {
-        return image.to_vec();
-    }
-    // `K_otf.padcirc(K); K_otf.map(K_otf * K.d / K.sum()); K_otf.fft(K_otf);`
-    let mut plane = Img::new(width, height, 1);
-    plane.padcirc(&kernel_image);
-    crate::parx::each_mut(&mut (plane.data)[..], |value| {
-        *value /= kernel_sum;
-    });
-    let mut transfer: Vec<Complex> = crate::parx::map_collect(&plane.data[..], |&v| Complex::new(f64::from(v), 0.0));
-    fft::fft2(&mut transfer, width, height);
-    let mut observed: Vec<Complex> = crate::parx::map_collect(&estimate[..], |&v| Complex::new(v, 0.0));
-    fft::fft2(&mut observed, width, height);
-    let mut dx = Img::new(3, 3, 1);
-    dx.set(1, 1, 0, -1.0);
-    dx.set(2, 1, 0, 1.0);
-    let mut dy = Img::new(3, 3, 1);
-    dy.set(1, 1, 0, -1.0);
-    dy.set(1, 2, 0, 1.0);
-    let wide = |v: Vec<crate::fftwf::C32>| -> Vec<Complex> { v.iter().map(|c| Complex::new(f64::from(c.re), f64::from(c.im))).collect() };
-    let dx_otf = wide(psf2otf(&dx, width, height).data);
-    let dy_otf = wide(psf2otf(&dy, width, height).data);
-    let kf: Vec<Complex> = transfer.iter().zip(&observed).map(|(k, f)| k.conj() * *f).collect();
-    let ksq: Vec<f64> = crate::parx::map_collect(&transfer[..], |k| k.norm_sq());
-    let dxdysq: Vec<f64> = dx_otf.iter().zip(&dy_otf).map(|(a, b)| a.norm_sq() + b.norm_sq()).collect();
-    let mut beta = beta_0;
-    let mut work: Vec<f64> = vec![0.0f64; width * height];
-    while beta < max_beta {
-        let gamma = beta / lambda;
-        let denom: Vec<f64> = ksq.iter().zip(&dxdysq).map(|(a, b)| a + gamma * b).collect();
-        for _ in 0..iters {
-            let gradient_x = forward_difference_x(&estimate, width, height);
-            let gradient_y = forward_difference_y(&estimate, width, height);
-            let mut wx = vec![0.0f64; width * height];
-            let mut wy = vec![0.0f64; width * height];
-            crate::parx::each_mut_enum2(&mut wx[..width * height], &mut wy[..width * height], |i, wx_at, wy_at| {
-                let magnitude = gradient_x[i].hypot(gradient_y[i]);
-                let shrink = 1.0 - 1.0 / (beta * magnitude).max(1.0);
-                (*wx_at) = gradient_x[i] * shrink;
-                (*wy_at) = gradient_y[i] * shrink;
-            });
-            let adjoint = divergence_backward(&wx, &wy, width, height);
-            crate::parx::each_mut_zip(&mut (work)[..], &(adjoint)[..], |value, &a| {
-                *value = -a;
-            });
-            let mut spectrum: Vec<Complex> = crate::parx::map_collect(&work[..], |&v| Complex::new(v, 0.0));
-            fft::fft2(&mut spectrum, width, height);
-            crate::parx::each_mut_enum(&mut spectrum[..width * height], |i, spectrum_at| {
-                let numerator = kf[i] + (*spectrum_at) * gamma;
-                let d = denom[i];
-                (*spectrum_at) = Complex::new(numerator.re / d, numerator.im / d);
-            });
-            fft::ifft2(&mut spectrum, width, height);
-            crate::parx::each_mut_zip(&mut (estimate)[..], &(spectrum)[..], |value, sample| {
-                *value = sample.re;
-            });
-        }
-        beta *= beta_factor;
-    }
-
-    crate::parx::map_collect(&estimate[..], |&v| v as f32)
-}
-
-/// The forward difference along the rows, the `gradient_x` of the crate's Bregman solver.
-fn forward_difference_x(image: &[f64], width: usize, height: usize) -> Vec<f64> {
-    let mut out = vec![0.0f64; width * height];
-    crate::parx::chunks_mut_enum(&mut (out)[..], width, |y, row_out| {
-        if y >= height {
-            return;
-        }
-        for x in 0..width.saturating_sub(1) {
-            row_out[x] = image[y * width + x + 1] - image[y * width + x];
-        }
-    });
-    out
-}
-
-/// The forward difference along the columns, the `gradient_y` of the crate's Bregman solver.
-fn forward_difference_y(image: &[f64], width: usize, height: usize) -> Vec<f64> {
-    let mut out = vec![0.0f64; width * height];
-    for y in 0..height.saturating_sub(1) {
-        for x in 0..width {
-            out[y * width + x] = image[(y + 1) * width + x] - image[y * width + x];
-        }
-    }
-    out
-}
-
-/// The adjoint of the two differences above, the `divergence` of the crate's Bregman solver.
-fn divergence_backward(gx: &[f64], gy: &[f64], width: usize, height: usize) -> Vec<f64> {
-    let mut out = vec![0.0f64; width * height];
-    if width < 2 || height < 2 {
-        return out;
-    }
-    crate::parx::chunks_mut_enum(&mut (out)[..], width, |y, row_out| {
-        if y >= height {
-            return;
-        }
-        for x in 0..width {
-            let mut value = 0.0;
-            if x > 0 {
-                value -= gx[y * width + x];
-            }
-            if x + 1 < width {
-                value += gx[y * width + x + 1];
-            }
-            if y > 0 {
-                value -= gy[y * width + x];
-            }
-            if y + 1 < height {
-                value += gy[(y + 1) * width + x];
-            }
-            row_out[x] = value;
-        }
-    });
-    crate::parx::each_mut(&mut (out)[..], |value| {
-        *value = -*value;
-    });
-    out
+    let mut x = image.to_vec();
+    crate::deconvolution::sb_deconvolve(&mut x, width, height, kernel, kernel_size, lambda, beta_0, beta_factor, max_beta, iters);
+    x
 }
 
 /// `evaluateKernel`, Algorithm 5: the patch is padded, tapered, deconvolved with the candidate
@@ -900,49 +814,45 @@ pub fn evaluate_kernel(kernel: &Img, blurred_patch: &Img, deconvolution_weight: 
     let half_w = kernel.width / 2;
     let half_h = kernel.height / 2;
     let padded = add_padding(blurred_patch, half_w, half_h);
-    // `edgetaper(padded, intermediate, kernel, 4)`: the blend, four times over.
-    let mut tapered = padded.clone();
-    for _ in 0..4 {
-        tapered = edgetaper(&tapered, kernel);
-    }
-    // deconvBregman(u, f, K, numIter, lambda, beta = 400) for a single plane.
+    // `edgetaper(padded, intermediate, kernel, 4)`
+    let mut tapered = padded;
+    crate::deconvolution::edgetaper(&mut tapered.data, tapered.width, tapered.height, &kernel.data, kernel.width, 4);
+    // `deconvBregman(u, f, K, 10, lambda)`: `sb_deconvolve(.., 2 / lambda, 400, 2 sqrt 2, 2^8, 1)`
+    let lambda = deconvolution_weight as f32;
     let deconvolved = sb_deconvolve_plane(
         &tapered.data,
         tapered.width,
         tapered.height,
         &kernel.data,
         kernel.width,
-        2.0 / deconvolution_weight,
+        2.0f32 / lambda,
         400.0,
-        2.0 * std::f64::consts::SQRT_2,
-        2f64.powf(8.0),
+        2.0f32 * 2.0f32.sqrt(),
+        256.0,
         1,
     );
     let deconvolved = Img { width: tapered.width, height: tapered.height, depth: 1, data: deconvolved };
     let deconv = remove_padding(&deconvolved, half_w, half_h);
-    let mut norm_l1 = 0.0f64;
-    let mut norm_l2_squared = 0.0f64;
+    let mut norm_l1 = 0.0f32;
+    let mut norm_l2_squared = 0.0f32;
     for y in 1..deconv.height {
         for x in 1..deconv.width {
-            let dx = f64::from(deconv.at(x, y, 0)) - f64::from(deconv.at(x - 1, y, 0));
-            let dy = f64::from(deconv.at(x, y, 0)) - f64::from(deconv.at(x, y - 1, 0));
+            let dx = deconv.at(x, y, 0) - deconv.at(x - 1, y, 0);
+            let dy = deconv.at(x, y, 0) - deconv.at(x, y - 1, 0);
             let norm = (dx * dx + dy * dy).sqrt();
             norm_l1 += norm;
             norm_l2_squared += norm * norm;
         }
     }
-    if norm_l2_squared == 0.0 {
-        return f32::INFINITY;
-    }
-    (norm_l1 / norm_l2_squared.sqrt()) as f32
+    norm_l1 / norm_l2_squared.sqrt()
 }
 
 /// `phaseRetrieval`, Algorithm 5: `tries` kernels are drawn from the power spectrum and the one
 /// that scores best, and its mirror, is kept.
-pub fn phase_retrieval(blurred_patch: &Img, power_spectrum: &Img, kernel_size: usize, opts: &BlindSiOptions) -> Img {
+pub fn phase_retrieval(blurred_patch: &Img, power_spectrum: &Img, kernel_size: usize, opts: &BlindSiOptions, rng: &mut Rng) -> Img {
     let mut magnitude = Img::new(power_spectrum.width, power_spectrum.height, 1);
     crate::parx::each_mut_zip(&mut (magnitude.data)[..], &(power_spectrum.data)[..], |m, p| {
-        *m = p.max(0.0).sqrt();
+        *m = p.sqrt();
     });
     // magnitude.ifftshift(): each row of a square plane, then each column.
     let mut unshifted = Img::new(magnitude.width, magnitude.height, 1);
@@ -963,11 +873,11 @@ pub fn phase_retrieval(blurred_patch: &Img, power_spectrum: &Img, kernel_size: u
             }
         }
     }
-    let mut rng = Rng::new(opts.seed);
-    let mut best_score = f32::INFINITY;
+    // `std::numeric_limits<T>::max()`
+    let mut best_score = f32::MAX;
     let mut best_kernel = Img::new(kernel_size, kernel_size, 1);
     for _ in 0..opts.tries {
-        let mut kernel = single_phase_retrieval(&unshifted, kernel_size, opts.inner_iterations, &mut rng);
+        let mut kernel = single_phase_retrieval(&unshifted, kernel_size, opts.inner_iterations, rng);
         center_kernel_wrapping(&mut kernel);
         let mut mirrored = Img::new(kernel.width, kernel.height, 1);
         for y in 0..kernel.height {
@@ -994,7 +904,7 @@ pub fn reestimate_kernel_support(kernel: &Img, angles: &[ProjectionAngle], ac_ra
     let projections = project_intensity(kernel, angles);
     let transposed = transpose(&projections);
     let mut support = vec![0i32; angles.len()];
-    let threshold = 5e-2f32;
+    let threshold = 5e-2f64 as f32;
     crate::parx::each_mut_enum(&mut (support)[..], |j, slot| {
         let mut projection = vec![0.0f32; transposed.height];
         crate::parx::each_mut_enum(&mut (projection)[..], |i, value| {
@@ -1002,7 +912,8 @@ pub fn reestimate_kernel_support(kernel: &Img, angles: &[ProjectionAngle], ac_ra
             *value = if sample.is_nan() { 0.0 } else { sample };
         });
         let autocorrelation = compute_autocorrelation_small_support(&projection, ac_radius);
-        let max = autocorrelation.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        // `std::max_element`: the first of the largest
+        let max = autocorrelation.iter().copied().fold(autocorrelation[0], |m, v| if m < v { v } else { m });
         let mut cursor = autocorrelation.len() - 1;
         while cursor > autocorrelation.len() / 2 && autocorrelation[cursor] < max * threshold {
             cursor -= 1;
@@ -1020,26 +931,27 @@ pub fn reestimate_kernel_support(kernel: &Img, angles: &[ProjectionAngle], ac_ra
 /// window; the port uses the smaller of the two as the window so a small frame keeps working.
 pub fn search_blurred_patch(blurred: &Img, window_size: usize, samples: usize, rng: &mut Rng) -> Img {
     let window_size = window_size.min(blurred.width).min(blurred.height).max(1);
-    let mut best = 0.0f64;
+    let mut best = 0.0f32;
     let (mut best_x, mut best_y) = (0usize, 0usize);
+    let area = (window_size * window_size) as i32 as f32;
     for _ in 0..samples {
-        let x = ((blurred.width - window_size) as f64 * rng.unit()) as usize;
-        let y = ((blurred.height - window_size) as f64 * rng.unit()) as usize;
-        let mut mean = 0.0f64;
+        let x = ((blurred.width - window_size) as i32 as f32 * rng.unit_f32()) as i32 as usize;
+        let y = ((blurred.height - window_size) as i32 as f32 * rng.unit_f32()) as i32 as usize;
+        let mut mean = 0.0f32;
         for yy in 0..window_size {
             for xx in 0..window_size {
-                mean += f64::from(blurred.at(x + xx, y + yy, 0));
+                mean += blurred.at(x + xx, y + yy, 0);
             }
         }
-        mean /= (window_size * window_size) as f64;
-        let mut variance = 0.0f64;
+        mean /= area;
+        let mut variance = 0.0f32;
         for yy in 0..window_size {
             for xx in 0..window_size {
-                let delta = f64::from(blurred.at(x + xx, y + yy, 0)) - mean;
+                let delta = blurred.at(x + xx, y + yy, 0) - mean;
                 variance += delta * delta;
             }
         }
-        variance /= (window_size * window_size) as f64;
+        variance /= area;
         if variance > best {
             best = variance;
             best_x = x;
@@ -1083,7 +995,7 @@ pub fn gf_kernel(image: &Img, opts: &BlindSiOptions, messages: &mut Vec<String>)
         messages.push(format!("Starting iter {} of {}: ", i, opts.outer_iterations));
         let corrected = adjust_autocorrelations(&ac_projections, &support, opts.median_filter);
         let power_spectrum = reconstruct_power_spectrum(&corrected, &angles, ac_radius);
-        kernel = phase_retrieval(&patch, &power_spectrum, kernel_size, opts);
+        kernel = phase_retrieval(&patch, &power_spectrum, kernel_size, opts, &mut rng);
         support = reestimate_kernel_support(&kernel, &angles, ac_radius);
         messages.push(format!("Finished iter {} of {}", i, opts.outer_iterations));
     }
@@ -1118,6 +1030,8 @@ pub fn estimate_kernel_si(
     if opts.tries == 0 || opts.outer_iterations == 0 {
         return Err(Error::param("blind_psf", "the estimation needs at least one round and one try"));
     }
+    // `img_t<float>::use_threading(max_threads)` and the wisdom of the session
+    let _session = crate::fftwf::Session::begin(opts.threads);
     let mut interleaved = Img::new(width, height, channels);
     for (i, plane) in planes.chunks_exact(width * height).enumerate() {
         for (j, &v) in plane.iter().enumerate() {
@@ -1292,7 +1206,7 @@ mod tests {
         // leaning on the support constraint and on a negative block, so the test uses the
         // number the command uses.
         let opts = BlindSiOptions { kernel_size: 7, inner_iterations: 200, tries: 2, ..BlindSiOptions::default() };
-        let kernel = phase_retrieval(&patch, &spectrum, 7, &opts);
+        let kernel = phase_retrieval(&patch, &spectrum, 7, &opts, &mut Rng::new(opts.seed));
         assert_eq!((kernel.width, kernel.height), (7, 7));
         assert!(kernel.data.iter().all(|v| v.is_finite() && *v >= 0.0));
         let sum: f32 = kernel.data.iter().sum();
@@ -1313,7 +1227,7 @@ mod tests {
                 patch.set(x, y, 0, ((x * 7 + y * 3) % 5) as f32 * 0.1);
             }
         }
-        let untouched = sb_deconvolve_plane(&patch.data, 8, 8, &[1.0], 1, 2.0 / 3000.0, 400.0, 2.0 * std::f64::consts::SQRT_2, 256.0, 1);
+        let untouched = sb_deconvolve_plane(&patch.data, 8, 8, &[1.0], 1, 2.0 / 3000.0, 400.0, 2.0 * std::f32::consts::SQRT_2, 256.0, 1);
         assert_eq!(untouched, patch.data, "a beta above the ceiling leaves the estimate alone");
 
         let mut kernel = Img::new(3, 3, 1);
@@ -1326,7 +1240,7 @@ mod tests {
         let padded = add_padding(&patch, 1, 1);
         let mut tapered = padded.clone();
         for _ in 0..4 {
-            tapered = edgetaper(&tapered, &kernel);
+            tapered = crate::blind::edgetaper(&tapered, &kernel);
         }
         let deconv = remove_padding(&tapered, 1, 1);
         let mut norm_l1 = 0.0f64;
@@ -1403,9 +1317,9 @@ mod tests {
         let mut image = vec![0.2f32; w * h];
         image[w * 8 + 8] = 1.0;
         let kernel = [0.0f32, 0.25, 0.0, 0.25, 0.0, 0.25, 0.0, 0.25, 0.0];
-        let untouched = sb_deconvolve_plane(&image, w, h, &kernel, 3, 2.0 / 3000.0, 400.0, 2.0 * std::f64::consts::SQRT_2, 256.0, 1);
+        let untouched = sb_deconvolve_plane(&image, w, h, &kernel, 3, 2.0 / 3000.0, 400.0, 2.0 * std::f32::consts::SQRT_2, 256.0, 1);
         assert_eq!(untouched, image);
-        let deconvolved = sb_deconvolve_plane(&image, w, h, &kernel, 3, 2.0 / 3000.0, 1.0, 2.0 * std::f64::consts::SQRT_2, 256.0, 1);
+        let deconvolved = sb_deconvolve_plane(&image, w, h, &kernel, 3, 2.0 / 3000.0, 1.0, 2.0 * std::f32::consts::SQRT_2, 256.0, 1);
         assert!(deconvolved.iter().all(|v| v.is_finite()));
         assert!(deconvolved.iter().zip(&image).any(|(a, b)| (a - b).abs() > 1e-6), "the solver does change the estimate when it runs");
     }

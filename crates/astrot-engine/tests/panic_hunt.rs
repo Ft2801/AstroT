@@ -181,6 +181,8 @@ fn no_command_panics_on_hostile_input() {
                 }
                 let mut e = Engine::new();
                 e.cwd = dir.clone();
+                // the projects the commands write go to the scratch folder, not to the user's project root
+                e.prefs.insert("paths/project_root".into(), dir.join("projects").display().to_string());
                 e.image = Some(img.clone());
                 let w2 = words.clone();
                 let r = catch_unwind(AssertUnwindSafe(move || {
@@ -213,6 +215,8 @@ fn json_params_garbage_does_not_panic() {
         for g in &garbage {
             let mut e = Engine::new();
             e.cwd = std::env::temp_dir();
+            // the projects the commands write go to the scratch folder, not to the user's project root
+            e.prefs.insert("paths/project_root".into(), std::env::temp_dir().join("astrot-panic-hunt-projects").display().to_string());
             e.image = Some(Image::filled(4, 3, 3, rng.f()).unwrap());
             let g2 = g.clone();
             let n = name.to_string();

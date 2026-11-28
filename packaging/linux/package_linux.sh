@@ -81,6 +81,16 @@ cp -R deps/python "${APPDIR}/${PREFIX}/share/astrot/python"
 if [ -d data ]; then
     cp -R data "${APPDIR}/${PREFIX}/share/astrot/data"
 fi
+# FFTW for the Fourier transforms (packaging/scripts/build_fftw.sh), in usr/lib/astrot where
+# crates/astrot-fftw looks for it, with its licence.
+FFTW="deps/fftw/${TRIPLE:-$(uname -m)-unknown-linux-gnu}"
+if [ ! -f "${FFTW}/lib/libfftw3f.so.3" ]; then
+    echo "error: ${FFTW} is missing; run packaging/scripts/build_fftw.sh ${TRIPLE:-<triple>} first" >&2
+    exit 1
+fi
+mkdir -p "${APPDIR}/${PREFIX}/lib/astrot" "${APPDIR}/${PREFIX}/share/doc/astrot/licenses"
+cp "${FFTW}"/lib/libfftw3f*.so.3 "${APPDIR}/${PREFIX}/lib/astrot/"
+cp -R "${FFTW}/licenses/fftw" "${APPDIR}/${PREFIX}/share/doc/astrot/licenses/"
 for doc in README.md CHANGELOG.md BUILDING.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md LICENSE NOTICE ATTRIBUTION.md LICENSE-THIRD-PARTY.md data.lock; do
     [ -f "$doc" ] && cp "$doc" "${APPDIR}/${PREFIX}/share/doc/astrot/"
 done

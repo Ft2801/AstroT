@@ -716,8 +716,6 @@ fn compute_framing(
     if ok { Ok(FramingResult { htransf, w, h }) } else { Err(()) }
 }
 
-/// `compute_Hmax`: the in-place warp of one frame for `-framing=max`, its residual shift and
-
 /// `map_image_coordinates_h` (cdrizzlemap.c:306-363): the pixel map of a frame, through its
 /// distortion first when it has one (the S2D-undistorted grid, then `H`).
 fn drizzle_pixmap(w: usize, h: usize, hh: &[f64; 9], dw: usize, dh: usize, scale: f32, fr_disto: Option<&DistoData>) -> astrot_ops::drizzle::ImgMap {
@@ -819,6 +817,8 @@ fn compute_max_drizzle_weights(
             match cfa {
                 None => {
                     let m = f.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    // `!(m > 1e-3)` of the reference: a NaN statistic is invalid too
+                    #[allow(clippy::neg_cmp_op_on_partial_ord)]
                     if !(m > 1e-3) {
                         messages.push("Drizzle: Statistics for drizzle flat on layer 0 is invalid.".into());
                         return Err(Error::param("seqapplyreg", "Could not init drizzle"));
@@ -835,6 +835,8 @@ fn compute_max_drizzle_weights(
                         }
                     }
                     for (k, m) in max.iter().enumerate() {
+                        // a NaN statistic is invalid too, as in the reference
+                        #[allow(clippy::neg_cmp_op_on_partial_ord)]
                         if !(*m > 1e-3) {
                             messages.push(format!("Drizzle: Statistics for drizzle flat on layer {} is invalid.", k as i64 - 1));
                             return Err(Error::param("seqapplyreg", "Could not init drizzle"));
@@ -1218,18 +1220,16 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
         // drizzle-debayered (3 output channels); X-Trans patterns are refused.
         if let Some(path) = seq.image_path(reference) {
             let meta = astrot_io::load(&path)?;
-            if meta.channels() == 1 {
-                if meta.meta.bayer_pattern().is_some() {
-                    // get_compiled_pattern: the pattern of the header adjusted to the row order
-                    // (a bottom-up frame swaps the rows) and to the Bayer offsets
-                    match super::cfa::validated_bayer(&meta) {
-                        Some(b) => {
-                            let mut pattern = [0u8; 36];
-                            pattern[..4].copy_from_slice(&b.compiled());
-                            driz_cfa = Some(CfaPattern { pattern, dim: 2 });
-                        }
-                        None => return fail(messages, "Cannot use drizzle on non-bayer sensors, aborting."),
+            if meta.channels() == 1 && meta.meta.bayer_pattern().is_some() {
+                // get_compiled_pattern: the pattern of the header adjusted to the row order
+                // (a bottom-up frame swaps the rows) and to the Bayer offsets
+                match super::cfa::validated_bayer(&meta) {
+                    Some(b) => {
+                        let mut pattern = [0u8; 36];
+                        pattern[..4].copy_from_slice(&b.compiled());
+                        driz_cfa = Some(CfaPattern { pattern, dim: 2 });
                     }
+                    None => return fail(messages, "Cannot use drizzle on non-bayer sensors, aborting."),
                 }
             }
         }

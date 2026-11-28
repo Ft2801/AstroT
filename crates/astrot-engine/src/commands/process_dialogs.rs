@@ -2178,10 +2178,18 @@ pub fn generate_tstar_mask(img: &Image, shapes: &Value, params: &Value, tw: usiz
             }
         }
         "lightness" | "chrominance" => {
-            let mut comp = if mask_type == "lightness" { luma_601(&planes, w, h) } else { chroma_mask(&planes, w, h) };
-            if preview {
-                comp = area_downsample(&comp, w, h, tw, th);
-            }
+            let comp = if mask_type == "lightness" {
+                let comp = luma_601(&planes, w, h);
+                if preview { area_downsample(&comp, w, h, tw, th) } else { comp }
+            } else if preview && planes.len() >= 3 {
+                // `getChrominance(w, h)`: the colour frame is resized first, the chroma taken after
+                let small: Vec<Vec<f32>> = planes.iter().take(3).map(|p| area_downsample(p, w, h, tw, th)).collect();
+                let refs: Vec<&[f32]> = small.iter().map(Vec::as_slice).collect();
+                chroma_mask(&refs, tw, th)
+            } else {
+                let comp = chroma_mask(&planes, w, h);
+                if preview { area_downsample(&comp, w, h, tw, th) } else { comp }
+            };
             final_mask = vec![0.0; tw * th];
             crate::parx::each_mut_enum(&mut final_mask[..tw * th], |i, final_mask_at| {
                 if base[i] > 0.0 {
@@ -2661,6 +2669,14 @@ fn project_root(e: &Engine) -> PathBuf {
         return PathBuf::from(configured);
     }
     astrot_core::dirs::data_home().unwrap_or_default().join("astrot").join("projects")
+}
+
+impl Engine {
+    /// TStar `MainWindow::getWorkspaceProjectsDir`: where the `<name>_data` folders of the
+    /// workspace projects live (the interface saves its projects there too).
+    pub fn workspace_projects_dir(&self) -> PathBuf {
+        project_root(self)
+    }
 }
 
 /// TStar `sanitizeProjectComponent`: anything that is not a letter, a digit, an underscore or

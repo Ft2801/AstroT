@@ -149,6 +149,18 @@ const fn path(key: &'static str, label: &'static str, optional: bool, tooltip: &
     Param { key, label, kind: ParamKind::Path { optional }, tooltip }
 }
 
+/// The palettes of the finish of the solar post-processing (none first): value, label.
+const SOLAR_PALETTES: &[(&str, &str)] = &[
+    ("", "None (mono)"),
+    ("White Light Solar (warm yellow)", "White Light Solar"),
+    ("Hα Solar (deep red)", "Hα Solar"),
+    ("Ca-K Solar (violet)", "Ca-K Solar"),
+    ("He I 10830 (teal)", "He I 10830"),
+    ("Lunar (natural grey)", "Lunar natural"),
+];
+/// The result kept by the solar post-processing: value, label.
+const SOLAR_STAGES: &[(&str, &str)] = &[("final", "Final"), ("sharpened", "After deconvolution"), ("masked", "After unsharp masks")];
+
 const SLAP_PALETTES: &[(&str, &str)] = &[
     ("White Light Solar (warm yellow)", "White Light Solar"),
     ("Hα Solar (deep red)", "Ha Solar"),
@@ -239,7 +251,6 @@ const ALIGN_CHANNELS: &[(i64, &str)] = &[(0, "Red"), (1, "Green"), (2, "Blue")];
 const BLINK_MODES: &[(i64, &str)] = &[(0, "Difference"), (1, "Absolute difference"), (2, "Ratio")];
 
 /// TStar GraXpertDialog: the AI model of the denoising pass.
-
 const GRAXPERT_AI_VERSIONS: &[(&str, &str)] = &[("Latest (auto)", "Latest (auto)"), ("3.0.2", "3.0.2"), ("2.0.0", "2.0.0")];
 
 /// TStar CosmicClarityDialog: the four processing modes of the combo box.
@@ -1228,6 +1239,38 @@ pub(crate) const TABLES: &[ParamTable] = &[
                 label: "Guidance",
                 kind: ParamKind::Choice { options: SLAP_MODES, default: "Solar - Surface" },
                 tooltip: "Recommended settings of every tool for this kind of data.",
+            },
+        ],
+    },
+    // Solar post-processing: the deconvolution, the unsharp masks and the tone curve of the
+    // stack, then the palette of the finish. The masks and the points are lists in text; the
+    // window edits them with its own rows and its curve editor.
+    ParamTable {
+        command: "solar_process",
+        defaults: "",
+        params: &[
+            b("normalize", "Normalize brightness", false, "Map the darkest and the brightest samples to the levels below first"),
+            f("norm_min", "Normalization min:", 0.0, 1.0, 0.0, 0.01, 3, "The level of the darkest sample"),
+            f("norm_max", "Normalization max:", 0.0, 1.0, 1.0, 0.01, 3, "The level of the brightest sample"),
+            f("lr_sigma", "Lucy-Richardson sigma:", 0.5, 100.0, 1.0, 0.05, 2, "Sigma of the Gaussian the stack is blurred by"),
+            i("lr_iters", "Iterations:", 0, 1000, 0, "Iterations of the deconvolution (0 turns it off)"),
+            b("deringing", "Prevent ringing around overexposed areas", false, "Blur the edges of the saturated areas before the deconvolution"),
+            text("masks", "Unsharp masks:", "0,1.3,1,1,0.01,0.1", false, "adaptive,sigma,min,max,threshold,width for each mask, separated by ;"),
+            text("curve", "Tone curve:", "0,0;1,1", false, "x,y for each point of the curve, separated by ;"),
+            b("smooth", "Smooth curve (spline)", true, "Catmull-Rom spline through the points; off: straight segments"),
+            b("gamma_mode", "Gamma curve", false, "A gamma between the first and the last point"),
+            f("gamma", "Gamma:", 0.05, 20.0, 1.0, 0.05, 2, "Gamma of the gamma curve"),
+            Param {
+                key: "palette",
+                label: "Colourise:",
+                kind: ParamKind::Choice { options: SOLAR_PALETTES, default: "" },
+                tooltip: "Palette of the finish (none keeps the stack mono)",
+            },
+            Param {
+                key: "stage",
+                label: "Result:",
+                kind: ParamKind::Choice { options: SOLAR_STAGES, default: "final" },
+                tooltip: "Keep the result of every step or the one of a step",
             },
         ],
     },

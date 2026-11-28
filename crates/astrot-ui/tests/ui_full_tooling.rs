@@ -135,6 +135,12 @@ fn every_menu_entry_runs_and_representative_tools_apply() {
     for id in tool_ids {
         app.close_window(id);
     }
+    // New and Close Workspace Project close every window (TStar `closeAllWorkspaceWindows`): the
+    // images of the next phase are opened again when the menus left none.
+    if app.session.docs.is_empty() {
+        synthetic_rgb(&mut app);
+        synthetic_mono(&mut app);
+    }
     host.frame(&mut app);
 
     // ---- representative generated dialogs: defaults applied, honest outputs ----
@@ -143,7 +149,7 @@ fn every_menu_entry_runs_and_representative_tools_apply() {
         ("Process/Stretch Tools/GHS (Generalized Hyperbolic)", "ghs"),
         ("Process/Stretch Tools/Histogram Transformation", "mtf"),
         ("Process/Stretch Tools/Auto Stretch", "stat_stretch"),
-        ("Process/Stretch Tools/Wavelets Processing", "wavelets"),
+        ("Process/More Utilities/Planetary/Wavelets Processing", "wavelets"),
         ("Process/Stretch Tools/Star Stretch", "star_stretch"),
         ("Process/More Utilities/Filters and Enhancement/Unsharp Mask", "unsharp"),
         ("Process/Color Management/Background Neutralization", "background_neutralization"),

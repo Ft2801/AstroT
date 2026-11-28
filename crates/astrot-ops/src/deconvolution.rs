@@ -875,7 +875,13 @@ fn rl_naive_tile(x: &mut [f32], w: usize, h: usize, k: &[f32], ks: usize, lambda
 
 /// `deconvolve::sb_deconvolve(x, f, K, lambda, 1, 2 sqrt 2, 256, iters)` on one slice.
 fn sb_tile(x: &mut [f32], w: usize, h: usize, k: &[f32], ks: usize, lambda: f32, iters: usize) {
-    let (b_0, b_factor, max_beta) = (1.0f32, 2.0f32 * 2.0f32.sqrt(), 256.0f32);
+    sb_deconvolve(x, w, h, k, ks, lambda, 1.0, 2.0f32 * 2.0f32.sqrt(), 256.0, iters);
+}
+
+/// `deconvolve::sb_deconvolve(x, f, K, lambda, b_0, b_factor, max_beta, iters)` on a plane that
+/// is both the observation and the estimate (`x = f` on entry).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sb_deconvolve(x: &mut [f32], w: usize, h: usize, k: &[f32], ks: usize, lambda: f32, b_0: f32, b_factor: f32, max_beta: f32, iters: usize) {
     let mut f_ft = complex_of(x);
     fft(&mut f_ft, w, h);
     let mut dxk = vec![0.0f32; 9];
@@ -1068,6 +1074,7 @@ fn driver(
 /// The stages of the solvers on one slice, for the comparison with the reference's own
 /// functions: `edgetaper(x, x, K, 3)` (`stage == 0`) or that and `wiener_deconvolve` (`1`).
 #[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
 pub fn stage_check(x: &mut [f32], w: usize, h: usize, k: &[f32], ks: usize, sigma: f32, stage: u32, threads: usize) {
     let _session = fftwf::Session::begin(threads);
     edgetaper(x, w, h, k, ks, 3);

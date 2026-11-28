@@ -40,6 +40,8 @@ pub const LAYERS: &[(&str, u8)] = &[
     ("astrot-core", 0),
     ("astrot-par", 0),
     ("astrot-stats", 0),
+    ("astrot-fftw", 0),
+    ("astrot-lcmsff", 0),
     ("astrot-fits", 1),
     ("astrot-xisf", 1),
     ("astrot-expr", 1),
@@ -76,6 +78,9 @@ const SAME_LAYER_OK: &[(&str, &str)] = &[
     ("astrot-background", "astrot-ops"),
     ("astrot-color", "astrot-filters"),
     ("astrot-register", "astrot-filters"),
+    // The functions of Pixel Math (boxblur, gauss, median, the statistics) are the kernels of the
+    // OpenCV ports.
+    ("astrot-expr", "astrot-cv"),
 ];
 
 /// GUI toolkits: only layers >= 5 may depend on them.

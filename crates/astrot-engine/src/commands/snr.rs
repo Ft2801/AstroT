@@ -128,7 +128,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
             let refs: Vec<&[f32]> = if take == 1 { vec![&planes[0]; 3] } else { planes.iter().map(Vec::as_slice).collect() };
             let lum = astrot_color::color_ops::auto_rect_luminance(&refs);
             let (x, y, bw, bh) = astrot_color::color_ops::auto_rect_box(&lum, w, h, p.bgbox.max(1), 100);
-            Region::Box([x as i64, y as i64, bw as i64, bh as i64])
+            Region::Box([x, y, bw, bh])
         }
     };
     let bg = bg_region.samples(w, h);

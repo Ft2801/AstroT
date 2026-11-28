@@ -88,7 +88,7 @@ pub(crate) fn run(mode: BrowserMode, title: &str, dir: &str, name: &str) -> Vec<
             }
             dialog.save_file().map(|p| with_extension(p, SAVE_FILTERS[0].1[0])).into_iter().collect()
         }
-        BrowserMode::Home | BrowserMode::PickDir => one(dialog.pick_folder()),
+        BrowserMode::Home | BrowserMode::PickDir | BrowserMode::ProjectRelink => one(dialog.pick_folder()),
         BrowserMode::PickMany => dialog
             .add_filter(crate::l10n::t("RAW Files"), RAW_EXT)
             .add_filter(crate::l10n::t("FITS Files"), &["fits", "fit", "fts"])
@@ -113,6 +113,16 @@ pub(crate) fn run(mode: BrowserMode, title: &str, dir: &str, name: &str) -> Vec<
         BrowserMode::Pick => {
             let dialog = if name.is_empty() { dialog } else { dialog.set_file_name(name) };
             one(dialog.pick_file())
+        }
+        BrowserMode::PickSave => {
+            let dialog = if name.is_empty() { dialog } else { dialog.set_file_name(name) };
+            one(dialog.save_file())
+        }
+        BrowserMode::ProjectOpen => one(dialog.add_filter(crate::l10n::t("AstroT Workspace Project"), &["astrotproj"]).pick_file()),
+        BrowserMode::ProjectSave => {
+            let dialog = dialog.add_filter(crate::l10n::t("AstroT Workspace Project"), &["astrotproj"]);
+            let dialog = if name.is_empty() { dialog } else { dialog.set_file_name(name) };
+            dialog.save_file().map(|p| with_extension(p, "astrotproj")).into_iter().collect()
         }
     }
 }

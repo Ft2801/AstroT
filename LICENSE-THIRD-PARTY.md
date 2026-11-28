@@ -27,6 +27,7 @@ repeated here. None of the crates below conflicts with the GPL-3.0 licensing of 
 4. [Bundled fonts](#4-bundled-fonts)
 5. [System libraries used at runtime](#5-system-libraries-used-at-runtime)
 6. [Python runtime of the AI bridges](#6-python-runtime-of-the-ai-bridges)
+7. [FFTW libraries (installers and archives)](#7-fftw-libraries-installers-and-archives)
 
 ---
 
@@ -143,3 +144,37 @@ aggregated with AstroT, not linked into it.
 | pip                                                | 26.2.2              | MIT                                     |
 
 Each package keeps its licence file in its `*.dist-info` directory inside the runtime.
+
+---
+
+## 7. FFTW libraries (installers and archives)
+
+Every package carries the FFTW libraries AstroT loads at run time for the Fourier transforms of
+its Siril-compatible tools (`crates/astrot-fftw`); without them AstroT uses its own transforms.
+
+- Windows x86_64 (installer and portable archive, next to `astrot.exe`): the binaries of the MSYS2
+  UCRT64 repository, unmodified, fetched and checked by `packaging/windows/fetch_fftw.py` (pinned
+  versions and SHA-256); the FFTW files are the very build Siril 1.4.4 ships.
+- Windows ARM64: `libfftw3f-3.dll` and `libfftw3f_threads-3.dll` of the MSYS2 CLANGARM64 repository
+  (`mingw-w64-clang-aarch64-fftw` 3.3.11-2), unmodified, fetched the same way.
+- Linux (AppImage, Debian package: `usr/lib/astrot`) and macOS (`Contents/Frameworks`):
+  `libfftw3f` and `libfftw3f_threads` built from the official FFTW 3.3.11 source (SHA-256 pinned) by
+  `packaging/scripts/build_fftw.sh`, unmodified, configured for single precision, POSIX threads and
+  the SIMD kernels of the architecture.
+
+The licence texts are installed with the documentation (`docs/licenses` on Windows, `licenses/` in
+the portable archive, `share/doc/astrot/licenses` on Linux, `Contents/Resources/docs/licenses` on
+macOS).
+
+| File | Package | Licence |
+| ---- | ------- | ------- |
+| `libfftw3f-3.dll`, `libfftw3f_omp-3.dll` | FFTW 3.3.11 (`mingw-w64-ucrt-x86_64-fftw` 3.3.11-1), Copyright (c) 2003, 2007-14 Matteo Frigo and the Massachusetts Institute of Technology | GPL-2.0-or-later |
+| `libfftw3f-3.dll`, `libfftw3f_threads-3.dll` (ARM64) | FFTW 3.3.11 (`mingw-w64-clang-aarch64-fftw` 3.3.11-2), same copyright | GPL-2.0-or-later |
+| `libfftw3f.so.3`, `libfftw3f_threads.so.3`, `libfftw3f.3.dylib`, `libfftw3f_threads.3.dylib` | FFTW 3.3.11 built from <https://www.fftw.org/fftw-3.3.11.tar.gz>, same copyright | GPL-2.0-or-later |
+| `libgomp-1.dll` | GNU OpenMP runtime of GCC 16.1.0 (`mingw-w64-ucrt-x86_64-gcc-libs` 16.1.0-5) | GPL-3.0-or-later WITH GCC-exception-3.1 |
+| `libwinpthread-1.dll` | mingw-w64 winpthreads (`mingw-w64-ucrt-x86_64-libwinpthread` 14.0.0.r598) | MIT AND BSD-3-Clause |
+
+The corresponding sources are those of the MSYS2 packages above (<https://packages.msys2.org>,
+source packages and PKGBUILDs) and of FFTW 3.3.11 (<https://www.fftw.org>,
+<https://github.com/FFTW/fftw3/releases/tag/fftw-3.3.11>).
+

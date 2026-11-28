@@ -194,16 +194,20 @@ pub fn rotate_bilinear(img: &Image, angle_degrees: f32) -> Result<Image> {
 /// precision steps): each output pixel `(x, y)` maps back through `x - w/2`, `y - h/2` and the
 /// rotation to `cx + dx cos - dy sin`, `cy + dx sin + dy cos`, sampled bilinearly; a sample whose
 /// position falls outside `[0, w - 1) x [0, h - 1)` of the source is zero.
-pub fn crop_rotated(img: &Image, cx: f64, cy: f64, width: usize, height: usize, angle_degrees: f64) -> Result<Image> {
-    if width <= 1 || height <= 1 {
+pub fn crop_rotated(img: &Image, cx: f64, cy: f64, crop_w: f64, crop_h: f64, angle_degrees: f64) -> Result<Image> {
+    // `cropRotated(float cx, float cy, float w, float h, float angle)`: the size is a float, the
+    // output takes its integer part and the half sizes keep the fraction
+    let (fw, fh) = (crop_w as f32, crop_h as f32);
+    if fw <= 1.0 || fh <= 1.0 {
         return Err(Error::param("width", "the crop has no area"));
     }
+    let (width, height) = (fw as i32 as usize, fh as i32 as usize);
     let (w, h, c) = (img.width(), img.height(), img.channels());
     let (cx, cy, angle) = (cx as f32, cy as f32, angle_degrees as f32);
     // `3.14159265f` of the reference is the nearest float to pi.
     let theta = angle * std::f32::consts::PI / 180.0;
     let (cos_t, sin_t) = (theta.cos(), theta.sin());
-    let (half_w, half_h) = (width as f32 / 2.0, height as f32 / 2.0);
+    let (half_w, half_h) = (fw / 2.0, fh / 2.0);
     let (lim_x, lim_y) = ((w as i64 - 1) as f32, (h as i64 - 1) as f32);
     let planes: Vec<&[f32]> = img.planes().collect();
     let np = width * height;
@@ -649,11 +653,11 @@ mod crop_rotated_tests {
         let (w, h) = (64usize, 64usize);
         let data: Vec<f32> = (0..w * h).map(|i| (i % w) as f32).collect();
         let img = Image::from_planar(w, h, 1, data).unwrap();
-        let out = crop_rotated(&img, 32.0, 32.0, 20, 20, 90.0).unwrap();
+        let out = crop_rotated(&img, 32.0, 32.0, 20.0, 20.0, 90.0).unwrap();
         let p = out.planes().next().unwrap();
         assert!(p[0] > 0.0 && (p[19 * 20] - p[0]).abs() > 10.0, "the ramp runs down the columns: {} {}", p[0], p[19 * 20]);
         assert!((p[0] - p[19]).abs() < 1.0, "and is flat along a row");
-        let flat = crop_rotated(&img, 32.0, 32.0, 20, 20, 0.0).unwrap();
+        let flat = crop_rotated(&img, 32.0, 32.0, 20.0, 20.0, 0.0).unwrap();
         assert_eq!((flat.width(), flat.height()), (20, 20));
     }
 }

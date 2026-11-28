@@ -150,7 +150,7 @@ fn exec_hunter(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // the reference reads every frame top down; places and the difference go back to the rows of
     // the reference frame
     let prep = |mut img: Image| -> Image {
-        if !img.meta.display_top_down {
+        if !img.meta.display_top_down && super::top_down::reference_flips(&img) {
             super::top_down::enter(&mut img, None);
         }
         let mut out = bin_image(&img, bin);
@@ -160,7 +160,7 @@ fn exec_hunter(e: &mut Engine, p: &Value) -> Result<Outcome> {
         out
     };
     let reference = load_aux(e, &ref_path)?;
-    let bottom_up = !reference.meta.display_top_down;
+    let bottom_up = !reference.meta.display_top_down && super::top_down::reference_flips(&reference);
     let mut reference = prep(reference);
     // Without search files the current image is the frame searched.
     let mut frames: Vec<(String, Image)> = Vec::new();

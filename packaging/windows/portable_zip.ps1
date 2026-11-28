@@ -47,6 +47,12 @@ $stage = "dist\.work\$name"
 if (Test-Path "dist\.work") { Remove-Item -Recurse -Force "dist\.work" }
 New-Item -ItemType Directory -Force -Path "$stage\bin", "$stage\share\astrot\scripts" | Out-Null
 Copy-Item "$bin\astrot.exe", "$bin\astrot-cli.exe" "$stage\bin\"
+# FFTW next to the executables, checked against the pinned build of the target first.
+$fftwArch = if ($Target -like "aarch64-*") { "aarch64" } else { "x86_64" }
+python packaging\windows\fetch_fftw.py --target $fftwArch --check
+if ($LASTEXITCODE -ne 0) { throw "deps\fftw\$fftwArch is missing or altered; run python packaging\windows\fetch_fftw.py --target $fftwArch" }
+Copy-Item "deps\fftw\$fftwArch\*.dll" "$stage\bin\"
+Copy-Item -Recurse "deps\fftw\$fftwArch\licenses" "$stage\licenses"
 foreach ($doc in @("README.md", "CHANGELOG.md", "BUILDING.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md", "LICENSE", "ATTRIBUTION.md", "NOTICE", "LICENSE-THIRD-PARTY.md", "data.lock")) {
     Copy-Item $doc "$stage\"
 }

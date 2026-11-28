@@ -448,11 +448,12 @@ impl Form<'_> {
     pub fn form_row(&mut self, ui: &mut Ui, label_w: f32, label: &str, field: impl FnOnce(&mut Self, &mut Ui)) {
         qt::row(ui, |ui| {
             let (r, _) = ui.allocate_exact_size(egui::vec2(label_w, qt::ROW_H), egui::Sense::hover());
+            // translated once: the column was measured on this text
             let label = crate::l10n::t(label);
             ui.painter().text(
                 r.left_center(),
                 egui::Align2::LEFT_CENTER,
-                crate::l10n::t(label),
+                label,
                 egui::FontId::proportional(13.0),
                 egui::Color32::WHITE,
             );
@@ -512,17 +513,24 @@ impl Form<'_> {
     pub fn grid_slider(&mut self, ui: &mut Ui, label_w: f32, label: &str, key: &'static str, format: fn(f64) -> String) {
         qt::row(ui, |ui| {
             let (r, _) = ui.allocate_exact_size(egui::vec2(label_w, qt::ROW_H), egui::Sense::hover());
+            // translated once: the column was measured on this text
             let label = crate::l10n::t(label);
             ui.painter().text(
                 r.left_center(),
                 egui::Align2::LEFT_CENTER,
-                crate::l10n::t(label),
+                label,
                 egui::FontId::proportional(13.0),
                 egui::Color32::WHITE,
             );
             let text = format(self.f(key));
+            // the value column is as wide as the longest value of the range ("360 deg"), so the
+            // sliders of the rows stay aligned and no value is cut
+            let (min, max, ..) = self.numeric(key);
+            let font = egui::FontId::proportional(13.0);
+            let width = |s: String| ui.painter().layout_no_wrap(s, font.clone(), egui::Color32::WHITE).size().x;
+            let value_w = width(format(min)).max(width(format(max))).max(34.0) + 6.0;
             qt::right(ui, |ui| {
-                let (vr, _) = ui.allocate_exact_size(egui::vec2(40.0, qt::ROW_H), egui::Sense::hover());
+                let (vr, _) = ui.allocate_exact_size(egui::vec2(value_w, qt::ROW_H), egui::Sense::hover());
                 ui.painter().text(
                     vr.left_center(),
                     egui::Align2::LEFT_CENTER,
@@ -670,17 +678,17 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         "scnr" => ("SCNR", [356.0, 196.0], false, scnr, CLOSE_APPLY),
         "magenta_correction" => ("Magenta Correction", [386.0, 216.0], false, magenta, CLOSE_APPLY),
         "binning" => ("Image Binning", [206.0, 116.0], false, binning, CLOSE_APPLY_WIDE),
-        "resample" => ("Image Upscale", [306.0, 156.0], false, upscale, CLOSE_APPLY_WIDE),
+        "resample" => ("Image Upscale", [366.0, 156.0], false, upscale, CLOSE_APPLY_WIDE),
         "star_stretch" => ("Star Stretch", [456.0, 236.0], true, star_stretch, &[Reset, Stretch, Cancel, Stretch, Apply(false)]),
         "stat_stretch" => {
             ("Statistical Stretch", [500.0, 550.0], false, stat_stretch, &[Width(100.0), PreviewButton, Stretch, Cancel, Apply(true)])
         }
         "planet_wavelets" => ("Planetary Wavelets", [470.0, 680.0], false, planet_wavelets, RESET_CANCEL_APPLY),
         "wavelets" => ("Wavelets Processing", [470.0, 330.0], true, wavelets, &[PreviewCheck, Stretch, Reset, Cancel, Apply(false)]),
-        "saturation" => ("Color Saturation", [506.0, 286.0], true, saturation, &[PreviewCheck, Stretch, Reset, Cancel, Apply(false)]),
+        "saturation" => ("Color Saturation", [546.0, 286.0], true, saturation, &[PreviewCheck, Stretch, Reset, Cancel, Apply(false)]),
         "temperature_tint" => (
             "Temperature / Tint",
-            [426.0, 156.0],
+            [686.0, 156.0],
             true,
             temperature_tint,
             &[PreviewCheck, Btn::Check("Protect Shadows/Highlights", "protect"), Stretch, Reset, Cancel, Apply(false)],
@@ -694,7 +702,7 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         "recombine_luminance" => ("Recombine Luminance", [450.0, 200.0], false, recombine_luminance, CLOSE_APPLY),
         "spcc" => (
             "Spectrophotometric Color Calibration",
-            [900.0, 560.0],
+            [1040.0, 560.0],
             false,
             spcc,
             &[Close, Stretch, Reset, Btn::Idle("Cancel"), Btn::RunBold("Step 2: Run Calibration")],
@@ -712,7 +720,7 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         "nb_rgb_stars" => ("NB -> RGB Stars", [906.0, 556.0], false, nb_rgb_stars_dialog, &[]),
         "star_recomposition" => ("Star Recomposition", [906.0, 536.0], false, star_recomposition_dialog, &[]),
         "blend" => ("Image Blending", [1006.0, 636.0], false, image_blending_dialog, &[]),
-        "astrometric_distortion" => ("Astrometric Distortion & Histogram", [1000.0, 620.0], false, astrometric_distortion_dialog, &[]),
+        "astrometric_distortion" => ("Astrometric Distortion & Histogram", [1100.0, 620.0], false, astrometric_distortion_dialog, &[]),
         "focal_plane" => ("Focal Plane Analysis", [1120.0, 660.0], false, crate::opticsview::focal_plane_dialog, &[Stretch, Close]),
         "tilt_analysis" => ("Sensor Tilt Analysis", [1060.0, 620.0], false, crate::opticsview::tilt_dialog, &[Stretch, Close]),
         "dither_analysis" => ("Dither Analysis", [1080.0, 680.0], false, crate::ditherpanel::dither_dialog, &[Stretch, Close]),
@@ -733,7 +741,7 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         ),
         "continuum_subtract" => (
             "Continuum Subtraction",
-            [736.0, 646.0],
+            [736.0, 736.0],
             false,
             continuum_dialog,
             &[
@@ -753,7 +761,7 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         // `setMinimumWidth(400)`: the rows of the translations need a little more.
         "annotate" => ("Annotation Tool", [540.0, 436.0], false, annotate, &[]),
         "correction_brush" => ("Correction Brush", [906.0, 686.0], false, correction_brush, &[]),
-        "multiscale_decomp" => ("Multiscale Decomposition", [1156.0, 686.0], false, multiscale, &[]),
+        "multiscale_decomp" => ("Multiscale Decomposition", [1256.0, 686.0], false, multiscale, &[]),
         "pm" => ("Pixel Math (Pro)", [760.0, 710.0], false, pixel_math, &[Stretch, Cancel, Apply(false)]),
         "selective_color" => ("Selective Color Correction", [956.0, 736.0], false, selective_color, &[]),
         "clahe" => (
@@ -792,13 +800,14 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         "morphology" => {
             ("Morphological Operations", [906.0, 676.0], true, morphology, &[PreviewCheck, Stretch, Reset, Cancel, Apply(false)])
         }
-        "wavescale_hdr" => ("Wavescale HDR", [1106.0, 586.0], false, wavescale_hdr, &[]),
+        "wavescale_hdr" => ("Wavescale HDR", [1106.0, 746.0], false, wavescale_hdr, &[]),
+        "solar_process" => ("Solar Post-Processing", [1300.0, 820.0], false, solar_process_dialog, &[]),
         "pcc" => ("Photometric Color Calibration", [400.0, 150.0], false, pcc, &[Cancel, Btn::RunWide("Run PCC")]),
         "denoise" => ("Denoise", [420.0, 330.0], false, denoise, &[Stretch, Close, Apply(false)]),
         // HeaderEditorDialog: 700 x 600, the Add/Update row, the table of the cards and its buttons.
         "header_edit" => (
             "Header Editor",
-            [706.0, 640.0],
+            [776.0, 640.0],
             false,
             header_editor,
             &[
@@ -981,7 +990,8 @@ fn header_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     ui.painter().with_clip_rect(cell).text(
                         cell.left_center(),
                         egui::Align2::LEFT_CENTER,
-                        crate::l10n::t(text),
+                        // the cards are data of the file: keywords, values and comments as written
+                        text.as_str(),
                         egui::FontId::proportional(12.0),
                         egui::Color32::WHITE,
                     );
@@ -3596,6 +3606,451 @@ fn wavescale_hdr(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     });
 }
 
+/// The view state of the tone curve of Solar Post-Processing: the point dragged, the point under
+/// the pointer, the pointer in curve units, the logarithmic histogram.
+#[derive(Debug, Clone, Copy, Default)]
+struct SolarCurveView {
+    drag: Option<usize>,
+    hover: Option<usize>,
+    pointer: Option<(f32, f32)>,
+    log: bool,
+}
+
+/// A number of a row written back as text, without the noise of the binary fraction.
+fn solar_num(v: f64) -> String {
+    let r = (v * 1e5).round() / 1e5;
+    if r == 0.0 { "0".into() } else { format!("{r}") }
+}
+
+/// The unsharp masks of the "masks" row: adaptive, sigma, amount min, amount max, threshold,
+/// transition width.
+fn solar_masks(f: &Form) -> Vec<[f64; 6]> {
+    let mut out: Vec<[f64; 6]> = f
+        .s("masks")
+        .split(';')
+        .filter_map(|m| {
+            let v: Vec<f64> = m.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            (v.len() == 6).then(|| [v[0], v[1], v[2], v[3], v[4], v[5]])
+        })
+        .collect();
+    if out.is_empty() {
+        out.push([0.0, 1.3, 1.0, 1.0, 0.01, 0.1]);
+    }
+    out
+}
+
+fn store_solar_masks(f: &mut Form, masks: &[[f64; 6]]) {
+    let text: Vec<String> = masks.iter().map(|m| m.iter().map(|v| solar_num(*v)).collect::<Vec<_>>().join(",")).collect();
+    f.set("masks", json!(text.join(";")));
+}
+
+/// The points of the "curve" row (the identity when the row holds no curve).
+fn solar_points(f: &Form) -> Vec<(f32, f32)> {
+    let pts: Vec<(f32, f32)> = f
+        .s("curve")
+        .split(';')
+        .filter_map(|p| {
+            let mut it = p.split(',').map(|v| v.trim().parse::<f32>());
+            match (it.next(), it.next(), it.next()) {
+                (Some(Ok(x)), Some(Ok(y)), None) => Some((x, y)),
+                _ => None,
+            }
+        })
+        .collect();
+    if pts.len() < 2 { vec![(0.0, 0.0), (1.0, 1.0)] } else { pts }
+}
+
+fn store_solar_points(f: &mut Form, pts: &[(f32, f32)]) {
+    let text: Vec<String> = pts.iter().map(|(x, y)| format!("{},{}", solar_num(*x as f64), solar_num(*y as f64))).collect();
+    f.set("curve", json!(text.join(";")));
+}
+
+/// The tone curve of the rows, as the engine applies it.
+fn solar_curve(f: &Form, pts: &[(f32, f32)]) -> Option<astrot_ops::imppg::ToneCurve> {
+    let mut c = astrot_ops::imppg::ToneCurve::from_points(pts, f.b("smooth")).ok()?;
+    if f.b("gamma_mode") && f.f("gamma") > 0.0 {
+        c.set_gamma(true, f.f("gamma") as f32);
+    }
+    Some(c)
+}
+
+/// Solar Post-Processing (1300 x 820): the viewer of the stack on the left, with its zoom row;
+/// on the right the steps of the processing in their order (brightness normalisation,
+/// Lucy-Richardson deconvolution, the list of unsharp masks, the free tone curve drawn over the
+/// histogram of the stack before it), the finish (palette, the step shown), the settings files,
+/// then "Compare (Show Original)", "Update Preview", the progress bar, Close and Apply. The
+/// settings files change the rows only: the image changes on Apply.
+fn solar_process_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
+    let id = f.id;
+    preview_snapshot(f, ui, false);
+    for (k, d) in [("norm_min", 3), ("norm_max", 3), ("lr_sigma", 2), ("gamma", 2)] {
+        f.decimals.push((k, d));
+    }
+    let right_w = 430.0;
+    let h = ui.available_height();
+    ui.horizontal_top(|ui| {
+        let left_w = (ui.available_width() - right_w - qt::SPACING).max(400.0);
+        ui.vertical(|ui| {
+            ui.set_width(left_w);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(left_w, h - qt::ROW_H - qt::SPACING), egui::Sense::hover());
+            f.notes.push(("embedded_preview", rect));
+            zoom_row(f, ui);
+        });
+        ui.add_space(10.0 - qt::SPACING);
+        ui.vertical(|ui| {
+            ui.set_width(right_w - 10.0);
+            ui.set_min_height(h);
+            let bottom = 4.0 * qt::ROW_H + 5.0 * qt::SPACING;
+            egui::ScrollArea::vertical().id_salt(("solar.scroll", id)).max_height(h - bottom).auto_shrink([false, true]).show(ui, |ui| {
+                ui.set_width(right_w - 24.0);
+                solar_steps(f, ui, ctx);
+            });
+            let room = ui.available_height() - bottom;
+            if room > 0.0 {
+                ui.add_space(room);
+            }
+            let compare_key = egui::Id::unique(("tstar.compare", id));
+            let mut compare = ui.data(|d| d.get_temp::<bool>(compare_key)).unwrap_or(false);
+            let r = qt::check(ui, &mut compare, "Compare (Show Original)");
+            f.notes.push(("compare", r.rect));
+            if r.changed() {
+                ui.data_mut(|d| d.insert_temp(compare_key, compare));
+            }
+            let w = ui.available_width();
+            let r = ui.add_sized(
+                [w, qt::ROW_H],
+                egui::Button::new(egui::RichText::new(crate::l10n::t("Update Preview")).color(egui::Color32::WHITE)),
+            );
+            f.notes.push(("update_preview", r.rect));
+            if r.clicked() {
+                preview_snapshot(f, ui, true);
+            }
+            let pending = ui.data(|d| d.get_temp::<bool>(egui::Id::unique(("tstar.preview.pending", id)))).unwrap_or(true);
+            progress_bar(ui, if pending { 0.0 } else { 1.0 });
+            f.inner_clicked = Some(f.buttons(ui, &[Stretch, Close, Apply(false)], ctx.target.is_some()));
+        });
+    });
+}
+
+/// The groups of the steps of Solar Post-Processing.
+fn solar_steps(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
+    let id = f.id;
+    let small = |ui: &mut Ui, text: &str| {
+        ui.add(egui::Button::new(egui::RichText::new(crate::l10n::t(text)).color(egui::Color32::WHITE)).min_size(egui::vec2(70.0, qt::ROW_H)))
+    };
+    // --- normalisation ---
+    f.group_check(ui, "Normalize brightness levels", "normalize", |f, ui| {
+        let lw = Form::form_width(ui, &["Min:", "Max:"]);
+        f.form_row(ui, lw, "Min:", |f, ui| f.spin(ui, "norm_min", 90.0));
+        f.form_row(ui, lw, "Max:", |f, ui| f.spin(ui, "norm_max", 90.0));
+    });
+    // --- deconvolution ---
+    qt::group(ui, crate::l10n::t("Lucy-Richardson Deconvolution"), |ui| {
+        let lw = Form::form_width(ui, &["Sigma:", "Iterations:"]);
+        f.form_row(ui, lw, "Sigma:", |f, ui| {
+            f.spin(ui, "lr_sigma", 80.0);
+            ui.scope(|ui| {
+                ui.set_width(ui.available_width() - 8.0);
+                f.slider(ui, "lr_sigma");
+            });
+        });
+        f.form_row(ui, lw, "Iterations:", |f, ui| {
+            f.spin(ui, "lr_iters", 80.0);
+            qt::label(ui, if f.f("lr_iters") < 0.5 { "(off)" } else { "" });
+        });
+        f.check(ui, "Prevent ringing around overexposed areas", "deringing");
+    });
+    // --- unsharp masks ---
+    f.mark("masks");
+    let sel_key = egui::Id::unique(("solar.mask", id));
+    let mut masks = solar_masks(f);
+    let mut sel: usize = ui.data(|d| d.get_temp(sel_key)).unwrap_or(0).min(masks.len() - 1);
+    let mut changed = false;
+    qt::group(ui, crate::l10n::t("Unsharp Masking"), |ui| {
+        qt::row(ui, |ui| {
+            qt::label(ui, "Mask:");
+            let options: Vec<(String, String)> = (0..masks.len()).map(|i| (i.to_string(), format!("{}", i + 1))).collect();
+            let mut current = sel.to_string();
+            if qt::combo(ui, ("solar.mask.combo", id), &mut current, &options, 70.0) {
+                sel = current.parse().unwrap_or(0);
+            }
+            let add = small(ui, "Add");
+            f.notes.push(("mask_add", add.rect));
+            if add.clicked() {
+                masks.insert(sel + 1, [0.0, 1.3, 1.0, 1.0, 0.01, 0.1]);
+                sel += 1;
+                changed = true;
+            }
+            let remove = ui.add_enabled_ui(masks.len() > 1, |ui| small(ui, "Remove")).inner;
+            f.notes.push(("mask_remove", remove.rect));
+            if remove.clicked() && masks.len() > 1 {
+                masks.remove(sel);
+                sel = sel.min(masks.len() - 1);
+                changed = true;
+            }
+        });
+        let m = &mut masks[sel];
+        let mut adaptive = m[0] != 0.0;
+        if qt::check(ui, &mut adaptive, "Adaptive (amount follows the brightness)").changed() {
+            m[0] = if adaptive { 1.0 } else { 0.0 };
+            changed = true;
+        }
+        let rows: &[(&str, usize, f64, f64, usize, f64)] = if adaptive {
+            &[
+                ("Sigma:", 1, 0.1, 100.0, 2, 0.05),
+                ("Amount min:", 2, 0.0, 100.0, 2, 0.05),
+                ("Amount max:", 3, 0.0, 100.0, 2, 0.05),
+                ("Threshold:", 4, 0.0, 1.0, 3, 0.005),
+                ("Transition width:", 5, 0.001, 1.0, 3, 0.005),
+            ]
+        } else {
+            &[("Sigma:", 1, 0.1, 100.0, 2, 0.05), ("Amount:", 3, 0.0, 100.0, 2, 0.05)]
+        };
+        let labels: Vec<&str> = rows.iter().map(|r| r.0).collect();
+        let lw = Form::form_width(ui, &labels);
+        for &(label, k, min, max, decimals, step) in rows {
+            f.form_row(ui, lw, label, |_, ui| {
+                if qt::spin(ui, &mut m[k], min, max, decimals, step, 90.0).changed() {
+                    changed = true;
+                }
+            });
+        }
+        if !adaptive {
+            qt::label(ui, "1 leaves the stack as it is, above 1 sharpens");
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(sel_key, sel));
+    if changed {
+        store_solar_masks(f, &masks);
+    }
+    // --- tone curve ---
+    qt::group(ui, crate::l10n::t("Tone Curve"), |ui| solar_curve_editor(f, ui, ctx));
+    // --- finish ---
+    qt::group(ui, crate::l10n::t("Finish"), |ui| {
+        let lw = Form::form_width(ui, &["Colourise:", "Show:"]);
+        f.form_row(ui, lw, "Colourise:", |f, ui| {
+            let w = ui.available_width() - 8.0;
+            f.combo(ui, "palette", None, w);
+        });
+        f.form_row(ui, lw, "Show:", |f, ui| {
+            let w = ui.available_width() - 8.0;
+            f.combo(ui, "stage", None, w);
+        });
+        qt::label(ui, "Crop the result with Rotate & Crop");
+    });
+    // --- settings files ---
+    qt::group(ui, crate::l10n::t("Settings File"), |ui| {
+        qt::row(ui, |ui| {
+            let load = small(ui, "Load...");
+            f.notes.push(("preset_load", load.rect));
+            if load.clicked() {
+                f.pick = Some("solar_preset_load");
+            }
+            let save = small(ui, "Save...");
+            f.notes.push(("preset_save", save.rect));
+            if save.clicked() {
+                f.pick = Some("solar_preset_save");
+            }
+            let reset = small(ui, "Reset");
+            f.notes.push(("preset_reset", reset.rect));
+            if reset.clicked() {
+                for (k, v) in [
+                    ("normalize", json!(false)),
+                    ("norm_min", json!(0.0)),
+                    ("norm_max", json!(1.0)),
+                    ("lr_sigma", json!(1.0)),
+                    ("lr_iters", json!(0)),
+                    ("deringing", json!(false)),
+                    ("masks", json!("0,1.3,1,1,0.01,0.1")),
+                    ("curve", json!("0,0;1,1")),
+                    ("smooth", json!(true)),
+                    ("gamma_mode", json!(false)),
+                    ("gamma", json!(1.0)),
+                ] {
+                    f.set(k, v);
+                }
+            }
+        });
+    });
+}
+
+/// The free tone curve: the points over the histogram of the stack before the curve. A click
+/// adds a point, a drag moves it between its neighbours, a right click removes it (two stay).
+fn solar_curve_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
+    f.mark("curve");
+    let mem_id = egui::Id::unique(("solar.curve.view", f.id));
+    let mut view: SolarCurveView = ui.data(|d| d.get_temp(mem_id)).unwrap_or_default();
+    let mut pts = solar_points(f);
+    let gamma = f.b("gamma_mode");
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 220.0), egui::Sense::click_and_drag());
+    f.notes.push(("curve_graph", rect));
+    let p = ui.painter_at(rect);
+    let (w, hh) = (rect.width(), rect.height());
+    let to_screen = |x: f32, y: f32| egui::pos2(rect.min.x + x * w, rect.max.y - y * hh);
+    p.rect_filled(rect, egui::CornerRadius::ZERO, egui::Color32::BLACK);
+    // the histogram of the stack before the curve
+    let mut range = None;
+    if let Some(hist) = &ctx.hist {
+        let n = hist.iter().map(Vec::len).max().unwrap_or(0);
+        if n > 1 {
+            let sum: Vec<f32> = (0..n).map(|i| hist.iter().map(|b| b.get(i).copied().unwrap_or(0.0)).sum()).collect();
+            let first = sum.iter().position(|c| *c > 0.0);
+            let last = sum.iter().rposition(|c| *c > 0.0);
+            if let (Some(a), Some(b)) = (first, last) {
+                range = Some((a as f32 / (n - 1) as f32, b as f32 / (n - 1) as f32));
+            }
+            let scale = |v: f32| if view.log { (1.0 + v).ln() } else { v };
+            let cols = w.max(1.0) as usize;
+            let heights: Vec<f32> = (0..cols)
+                .map(|px| {
+                    let a = px * n / cols;
+                    let b = ((px + 1) * n / cols).max(a + 1).min(n);
+                    scale(sum[a..b].iter().copied().fold(0.0f32, f32::max))
+                })
+                .collect();
+            let max = heights.iter().copied().fold(0.0f32, f32::max);
+            if max > 0.0 {
+                for (px, v) in heights.iter().enumerate() {
+                    let x = rect.min.x + px as f32;
+                    let top = rect.max.y - v / max * hh;
+                    p.rect_filled(
+                        egui::Rect::from_min_max(egui::pos2(x, top), egui::pos2(x + 1.0, rect.max.y)),
+                        egui::CornerRadius::ZERO,
+                        egui::Color32::from_gray(70),
+                    );
+                }
+            }
+        }
+    }
+    for i in 1..4 {
+        let (x, y) = (rect.min.x + i as f32 * w / 4.0, rect.min.y + i as f32 * hh / 4.0);
+        let s = egui::Stroke::new(1.0, egui::Color32::from_gray(45));
+        p.line_segment([egui::pos2(x, rect.min.y), egui::pos2(x, rect.max.y)], s);
+        p.line_segment([egui::pos2(rect.min.x, y), egui::pos2(rect.max.x, y)], s);
+    }
+    if let Some(c) = solar_curve(f, &pts) {
+        let line: Vec<egui::Pos2> = (0..=w as usize).map(|i| i as f32 / w).map(|x| to_screen(x, c.value(x).clamp(0.0, 1.0))).collect();
+        p.add(egui::Shape::line(line, egui::Stroke::new(2.0, egui::Color32::from_rgb(250, 128, 114))));
+    }
+    // --- the mouse ---
+    let to_curve = |pos: egui::Pos2| (((pos.x - rect.min.x) / w).clamp(0.0, 1.0), (1.0 - (pos.y - rect.min.y) / hh).clamp(0.0, 1.0));
+    let nearest = |pts: &[(f32, f32)], (mx, my): (f32, f32)| {
+        pts.iter()
+            .enumerate()
+            .map(|(i, (x, y))| (i, ((x - mx).powi(2) + (y - my).powi(2)).sqrt()))
+            .filter(|(_, d)| *d < 0.04)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    };
+    let mut moved = false;
+    if let Some(pos) = resp.hover_pos() {
+        let m = to_curve(pos);
+        view.pointer = Some(m);
+        if view.drag.is_none() {
+            view.hover = nearest(&pts, m);
+        }
+    }
+    if resp.secondary_clicked()
+        && let Some(pos) = resp.interact_pointer_pos()
+        && let Some(i) = nearest(&pts, to_curve(pos)).filter(|_| pts.len() > 2)
+    {
+        pts.remove(i);
+        moved = true;
+    }
+    if ui.input(|i| i.pointer.primary_pressed())
+        && resp.hovered()
+        && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+    {
+        let m = to_curve(pos);
+        match nearest(&pts, m) {
+            Some(i) => view.drag = Some(i),
+            // the gamma curve runs between its two end points only
+            None if !gamma && pts.iter().all(|q| (q.0 - m.0).abs() > 1e-3) => {
+                pts.push(m);
+                pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                view.drag = pts.iter().position(|q| (q.0 - m.0).abs() < 1e-6);
+                moved = true;
+            }
+            None => {}
+        }
+    }
+    if let Some(i) = view.drag {
+        if ui.input(|i| i.pointer.primary_down()) {
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+                && i < pts.len()
+            {
+                let (mut mx, my) = to_curve(pos);
+                if i > 0 {
+                    mx = mx.max(pts[i - 1].0 + 0.001);
+                }
+                if i + 1 < pts.len() {
+                    mx = mx.min(pts[i + 1].0 - 0.001);
+                }
+                if pts[i] != (mx, my) {
+                    pts[i] = (mx, my);
+                    moved = true;
+                }
+            }
+        } else {
+            view.drag = None;
+        }
+    }
+    if moved {
+        store_solar_points(f, &pts);
+    }
+    for (i, (x, y)) in pts.iter().enumerate() {
+        let r = egui::Rect::from_center_size(to_screen(*x, *y), egui::vec2(7.0, 7.0));
+        if Some(i) == view.drag || Some(i) == view.hover {
+            p.rect_filled(r, egui::CornerRadius::ZERO, egui::Color32::GREEN);
+        }
+        p.rect_stroke(r, egui::CornerRadius::ZERO, egui::Stroke::new(1.0, egui::Color32::GREEN), egui::StrokeKind::Middle);
+    }
+    let (px, py) = view.pointer.unwrap_or((0.0, 0.0));
+    qt::label(ui, &format!("Point: x={px:.3}, y={py:.3}"));
+    // --- the buttons of the curve ---
+    qt::row(ui, |ui| {
+        let button = |ui: &mut Ui, text: &str| {
+            ui.add(egui::Button::new(egui::RichText::new(crate::l10n::t(text)).color(egui::Color32::WHITE)).min_size(egui::vec2(60.0, qt::ROW_H)))
+        };
+        let reset = button(ui, "Reset");
+        f.notes.push(("curve_reset", reset.rect));
+        if reset.clicked() {
+            store_solar_points(f, &[(0.0, 0.0), (1.0, 1.0)]);
+        }
+        let invert = button(ui, "Invert");
+        f.notes.push(("curve_invert", invert.rect));
+        if invert.clicked()
+            && let Ok(mut c) = astrot_ops::imppg::ToneCurve::from_points(&solar_points(f), f.b("smooth"))
+        {
+            c.invert();
+            store_solar_points(f, c.points());
+        }
+        let stretch = ui.add_enabled_ui(range.is_some(), |ui| button(ui, "Stretch")).inner;
+        f.notes.push(("curve_stretch", stretch.rect));
+        if stretch.clicked()
+            && let Some((a, b)) = range.filter(|(a, b)| b > a)
+            && let Ok(mut c) = astrot_ops::imppg::ToneCurve::from_points(&solar_points(f), f.b("smooth"))
+        {
+            c.stretch(a, b);
+            store_solar_points(f, c.points());
+        }
+        let mut log = view.log;
+        if qt::check(ui, &mut log, "Log").changed() {
+            view.log = log;
+        }
+    });
+    qt::row(ui, |ui| {
+        f.check(ui, "Smooth", "smooth");
+        ui.add_space(12.0);
+        f.check(ui, "Gamma:", "gamma_mode");
+        ui.add_enabled_ui(f.b("gamma_mode"), |ui| f.spin(ui, "gamma", 80.0));
+    });
+    if f.b("gamma_mode") && pts.len() > 2 {
+        qt::label(ui, "The gamma curve uses the first and the last point");
+    }
+    ui.data_mut(|d| d.insert_temp(mem_id, view));
+}
+
 /// The dialogs whose preview is the viewer inside the dialog, not the image window.
 pub fn previews_inside(command: &str) -> bool {
     matches!(
@@ -3604,6 +4059,7 @@ pub fn previews_inside(command: &str) -> bool {
             | "freqsep"
             | "morphology"
             | "wavescale_hdr"
+            | "solar_process"
             | "clahe"
             | "selective_color"
             | "multiscale_decomp"
@@ -3669,8 +4125,11 @@ fn dialog_view(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     f.notes.push(("embedded_preview", rect));
 }
 
+/// A filter of Narrowband Extraction: its key, its two lines, their centres and passbands in nm.
+type NbFilter = (&'static str, [&'static str; 2], [f64; 2], [f64; 2]);
+
 /// The lines and the passbands of the filters of Narrowband Extraction.
-const NB_FILTERS: [(&str, [&str; 2], [f64; 2], [f64; 2]); 3] = [
+const NB_FILTERS: [NbFilter; 3] = [
     ("ha_oiii", ["Ha", "OIII"], [656.28, 500.70], [7.0, 6.5]),
     ("sii_oiii", ["SII", "OIII"], [671.64, 500.70], [7.0, 6.5]),
     ("sii_hb", ["SII", "H\u{3b2}"], [671.64, 486.13], [7.0, 6.5]),
@@ -6868,6 +7327,10 @@ fn align_channels_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 });
             }
         });
+        // The three rows are drawn here: they are not options to repeat under the dialog.
+        for key in ["rotation", "scale", "sigma"] {
+            f.mark(key);
+        }
         qt::group(ui, crate::l10n::t("Registration Parameters"), |ui| {
             for (key, label, default) in [("rotation", "Allow Rotation", true), ("scale", "Allow Scale", false)] {
                 let mut v = f.values.get(key).and_then(Value::as_bool).unwrap_or(default);
