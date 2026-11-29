@@ -327,6 +327,8 @@ pub fn stack_build_first_phase_weight_matrix(search_width: i32, penalty: f64) ->
 /// correlation surface before the argmax (penalty matrix from
 /// stack_build_first_phase_weight_matrix).
 #[allow(clippy::too_many_arguments)]
+// called millions of times by Stage B: compiled for the widest instruction set of the processor
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
 pub fn multilevel_correlation(
     ref_full_f32: &[f32],
     ref_w: usize,
@@ -652,7 +654,8 @@ pub fn align_global_from_provider<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
         return out;
     }
 
-    let sweep = |indices: &[usize]| -> Result<Vec<(usize, (f64, f64))>, ()> {
+    type Shifts = Vec<(usize, (f64, f64))>;
+    let sweep = |indices: &[usize]| -> Result<Shifts, ()> {
         let mut dy_int_cum: i32 = 0;
         let mut dx_int_cum: i32 = 0;
         let mut res = Vec::with_capacity(indices.len());
@@ -845,6 +848,195 @@ pub fn align_average_frame_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
     out
 }
 
+/// The reference box of one alignment point prepared for [`gradient_local_shift`]: the samples
+/// normalised to zero mean and unit deviation, their gradients and the inverse of the 2 x 2
+/// normal matrix, at half and at full resolution. Built once per point, used for every frame.
+#[derive(Debug, Clone, Default)]
+pub struct GradientRef {
+    levels: Vec<GradientLevel>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct GradientLevel {
+    /// The scale of the level (2 half resolution, 1 full).
+    step: usize,
+    w: usize,
+    /// Template samples (normalised) on the interior of the level, row by row.
+    t: Vec<f32>,
+    gx: Vec<f32>,
+    gy: Vec<f32>,
+    /// Inverse normal matrix [a b; b c].
+    inv: [f64; 3],
+    ok: bool,
+}
+
+impl GradientRef {
+    /// `box_f32` is the reference box (`w` x `h`) blurred like the frames are.
+    pub fn new(box_f32: &[f32], w: usize, h: usize) -> Self {
+        let (nw, nh) = (w / 2, h / 2);
+        let mut half = vec![0f32; nw * nh];
+        for y in 0..nh {
+            for x in 0..nw {
+                let o = 2 * y * w + 2 * x;
+                half[y * nw + x] = 0.25 * (box_f32[o] + box_f32[o + 1] + box_f32[o + w] + box_f32[o + w + 1]);
+            }
+        }
+        Self { levels: vec![Self::level(&half, nw, nh, 2), Self::level(box_f32, w, h, 1)] }
+    }
+
+    fn level(src: &[f32], w: usize, h: usize, step: usize) -> GradientLevel {
+        if w < 5 || h < 5 {
+            return GradientLevel::default();
+        }
+        // interior samples: central differences need one sample on each side
+        let mut t = Vec::with_capacity((w - 2) * (h - 2));
+        let mut gx = Vec::with_capacity(t.capacity());
+        let mut gy = Vec::with_capacity(t.capacity());
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                t.push(src[y * w + x]);
+                gx.push(0.5 * (src[y * w + x + 1] - src[y * w + x - 1]));
+                gy.push(0.5 * (src[(y + 1) * w + x] - src[(y - 1) * w + x]));
+            }
+        }
+        let n = t.len() as f64;
+        let mean = t.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
+        let var = t.iter().map(|&v| (f64::from(v) - mean).powi(2)).sum::<f64>() / n;
+        let sd = var.sqrt();
+        if sd.is_nan() || sd <= 1e-9 {
+            return GradientLevel::default();
+        }
+        let k = (1.0 / sd) as f32;
+        for v in &mut t {
+            *v = ((f64::from(*v) - mean) as f32) * k;
+        }
+        for v in gx.iter_mut().chain(gy.iter_mut()) {
+            *v *= k;
+        }
+        let (mut a, mut b, mut c) = (0f64, 0f64, 0f64);
+        for i in 0..gx.len() {
+            let (x, y) = (f64::from(gx[i]), f64::from(gy[i]));
+            a += x * x;
+            b += x * y;
+            c += y * y;
+        }
+        let det = a * c - b * b;
+        // a box without structure along some direction cannot be aligned along it
+        let ok = det > 1e-6 * (a + c).powi(2) && a + c > 1e-3 * n;
+        let inv = if ok { [c / det, -b / det, a / det] } else { [0.0; 3] };
+        GradientLevel { step, w, t, gx, gy, inv, ok }
+    }
+}
+
+/// The local shift of one alignment point by the gradients of its reference box (Lucas-Kanade,
+/// inverse compositional), coarse to fine: the frame `frame` (blurred like the reference) holds
+/// the content of the reference point `p` at `p - d`; `y_low`, `x_low` place the box on the frame.
+/// The result follows the convention of [`multilevel_correlation`]; `max_shift` bounds it.
+#[allow(clippy::too_many_arguments)]
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+pub fn gradient_local_shift(
+    r: &GradientRef,
+    frame: &[u16],
+    frame_w: usize,
+    frame_h: usize,
+    y_low: i32,
+    x_low: i32,
+    max_shift: f64,
+) -> MultilevelShiftResult {
+    let mut res = MultilevelShiftResult::default();
+    let (fw, fh) = (frame_w as f64, frame_h as f64);
+    let (mut dy, mut dx) = (0f64, 0f64);
+    let mut samples: Vec<f32> = Vec::new();
+    let mut last_corr = 0f64;
+    for lv in &r.levels {
+        if !lv.ok {
+            return res;
+        }
+        let s = lv.step as f64;
+        // the centre of level sample (x, y) on the frame, before the shift
+        let ox = f64::from(x_low) + (s - 1.0) * 0.5;
+        let oy = f64::from(y_low) + (s - 1.0) * 0.5;
+        let iw = lv.w - 2;
+        let iters = if lv.step > 1 { 6 } else { 4 };
+        for _ in 0..iters {
+            // the frame at p - d (bilinear): the shift is the same for the whole box, so are the
+            // bilinear weights; every row of the level is a blend of two rows of the frame
+            let (bx0, by0) = (ox + s - dx, oy + s - dy);
+            let (x0, y0) = (bx0.floor(), by0.floor());
+            let (ax, ay) = ((bx0 - x0) as f32, (by0 - y0) as f32);
+            let ih = lv.t.len() / iw;
+            let last_x = x0 + ((iw - 1) * lv.step) as f64 + 1.0;
+            let last_y = y0 + ((ih - 1) * lv.step) as f64 + 1.0;
+            if !(x0 >= 0.0 && y0 >= 0.0 && last_x < fw && last_y < fh) {
+                return res;
+            }
+            let (x0, y0, st) = (x0 as usize, y0 as usize, lv.step);
+            samples.clear();
+            samples.resize(lv.t.len(), 0.0);
+            let (mut sum, mut sum2) = (0f64, 0f64);
+            for ly in 0..ih {
+                let r0 = &frame[(y0 + ly * st) * frame_w..];
+                let r1 = &frame[(y0 + ly * st + 1) * frame_w..];
+                let out = &mut samples[ly * iw..(ly + 1) * iw];
+                let (mut rs, mut rs2) = (0f32, 0f32);
+                for (lx, o) in out.iter_mut().enumerate() {
+                    let c = x0 + lx * st;
+                    let top = f32::from(r0[c]) + (f32::from(r0[c + 1]) - f32::from(r0[c])) * ax;
+                    let bot = f32::from(r1[c]) + (f32::from(r1[c + 1]) - f32::from(r1[c])) * ax;
+                    let v = top + (bot - top) * ay;
+                    *o = v;
+                    rs += v;
+                    rs2 += v * v;
+                }
+                sum += f64::from(rs);
+                sum2 += f64::from(rs2);
+            }
+            let n = samples.len() as f64;
+            let mean = sum / n;
+            let var = sum2 / n - mean * mean;
+            if var.is_nan() || var <= 1e-12 {
+                return res;
+            }
+            let k = (1.0 / var.sqrt()) as f32;
+            let m = mean as f32;
+            // f32 sums along each row (they vectorise), carried in f64 from row to row
+            let (mut bx, mut by, mut corr) = (0f64, 0f64, 0f64);
+            for ((((sr, tr), gxr), gyr), _) in
+                samples.chunks_exact(iw).zip(lv.t.chunks_exact(iw)).zip(lv.gx.chunks_exact(iw)).zip(lv.gy.chunks_exact(iw)).zip(0..ih)
+            {
+                let (mut rbx, mut rby, mut rc) = (0f32, 0f32, 0f32);
+                for i in 0..iw {
+                    let iv = (sr[i] - m) * k;
+                    let e = iv - tr[i];
+                    rbx += gxr[i] * e;
+                    rby += gyr[i] * e;
+                    rc += iv * tr[i];
+                }
+                bx += f64::from(rbx);
+                by += f64::from(rby);
+                corr += f64::from(rc);
+            }
+            last_corr = corr / n;
+            // the step in level samples, then in frame pixels
+            let ddx = (lv.inv[0] * bx + lv.inv[1] * by) * s;
+            let ddy = (lv.inv[1] * bx + lv.inv[2] * by) * s;
+            dx += ddx;
+            dy += ddy;
+            if !(dx.abs() <= max_shift && dy.abs() <= max_shift) {
+                return res;
+            }
+            if ddx.abs() < 0.02 && ddy.abs() < 0.02 {
+                break;
+            }
+        }
+    }
+    res.dy = dy;
+    res.dx = dx;
+    // a match whose normalised correlation stays low locked on noise, not on the structure
+    res.success = last_corr > 0.5;
+    res
+}
+
 #[cfg(test)]
 #[allow(clippy::field_reassign_with_default)] // the assertions read the fixtures field by field
 mod tests {
@@ -922,5 +1114,23 @@ mod tests {
         );
         assert!(r.success);
         assert!(r.dy.abs() <= 1.0 && r.dx.abs() <= 1.0);
+    }
+
+    #[test]
+    fn the_gradient_shift_finds_known_sub_pixel_shifts() {
+        // a smooth texture; the frame holds the reference point p at p - d
+        let tex = |x: f64, y: f64| -> f64 {
+            2000.0 + 900.0 * (x * 0.21).sin() * (y * 0.17).cos() + 600.0 * (x * 0.07 + y * 0.11).sin() + 400.0 * ((x - y) * 0.13).cos()
+        };
+        let (fw, fh) = (160usize, 140usize);
+        let (bx, by, bw, bh) = (50usize, 45usize, 48usize, 48usize);
+        let refb: Vec<f32> = (0..bw * bh).map(|i| tex((bx + i % bw) as f64, (by + i / bw) as f64) as f32).collect();
+        let g = super::GradientRef::new(&refb, bw, bh);
+        for &(dy, dx) in &[(0.0, 0.0), (0.3, -0.45), (-1.7, 2.2), (4.6, -3.9), (-7.2, 6.4)] {
+            let frame: Vec<u16> = (0..fw * fh).map(|i| tex((i % fw) as f64 + dx, (i / fw) as f64 + dy).round() as u16).collect();
+            let r = super::gradient_local_shift(&g, &frame, fw, fh, by as i32, bx as i32, 12.0);
+            assert!(r.success, "{dy} {dx}");
+            assert!((r.dy - dy).abs() < 0.08 && (r.dx - dx).abs() < 0.08, "want ({dy}, {dx}) got ({}, {})", r.dy, r.dx);
+        }
     }
 }

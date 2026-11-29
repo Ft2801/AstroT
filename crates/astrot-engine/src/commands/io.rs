@@ -293,7 +293,10 @@ fn save_fits(e: &mut Engine, p: &Value) -> Result<Outcome> {
             ..Default::default()
         };
         astrot_io::save(&path, &out, &opts)?;
-        return Ok(Outcome { messages: vec![format!("Saving image: {}", path.display())], data: Some(json!({ "file": path.to_string_lossy() })) });
+        return Ok(Outcome {
+            messages: vec![format!("Saving image: {}", path.display())],
+            data: Some(json!({ "file": path.to_string_lossy() })),
+        });
     }
     save_exact(
         e,

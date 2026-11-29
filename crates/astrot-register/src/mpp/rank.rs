@@ -71,8 +71,10 @@ fn brightness_threshold(cfg: &MppConfig) -> f64 {
 /// astrot-cv::smooth (window frames_gauss_width x frames_gauss_width, sigma 0).
 pub fn blur_mono_for_align(mono_u16: &[u16], w: usize, h: usize, cfg: &MppConfig) -> Vec<u16> {
     if cfg.bitdepth == 8 {
-        let upscaled: Vec<u16> = crate::parx::map_collect(mono_u16, |&v| v << 8);
-        blur_u16_ksize(&upscaled, w, h, cfg.frames_gauss_width)
+        // the 8-bit samples on the 16-bit scale (v << 8), shifted inside the blur
+        let mut dst = vec![0u16; mono_u16.len()];
+        astrot_cv::smooth::gaussian_blur_16u_ksize_shl(mono_u16, &mut dst, w, h, cfg.frames_gauss_width.max(1) as usize, 0.0, 8);
+        dst
     } else {
         blur_u16_ksize(mono_u16, w, h, cfg.frames_gauss_width)
     }
@@ -96,8 +98,12 @@ pub enum RankLaplacian {
 }
 
 pub fn rank_blurred_laplacian(mono_u16: &[u16], w: usize, h: usize, cfg: &MppConfig) -> (RankLaplacian, usize, usize) {
-    let blurred = blur_mono_for_align(mono_u16, w, h, cfg);
-    let (sub, sw, sh) = stride_subsample(&blurred, w, h, cfg.align_frames_sampling_stride as usize);
+    rank_laplacian_of_blurred(&blur_mono_for_align(mono_u16, w, h, cfg), w, h, cfg)
+}
+
+/// [`rank_blurred_laplacian`] of a frame already through [`blur_mono_for_align`].
+pub fn rank_laplacian_of_blurred(blurred: &[u16], w: usize, h: usize, cfg: &MppConfig) -> (RankLaplacian, usize, usize) {
+    let (sub, sw, sh) = stride_subsample(blurred, w, h, cfg.align_frames_sampling_stride as usize);
     let mut lap = vec![0f32; sw * sh];
     laplacian_1_u16_f32(&sub, sw, sh, &mut lap);
     let alpha = cfg.rank_laplacian_alpha as f32;
@@ -112,7 +118,11 @@ pub fn rank_blurred_laplacian(mono_u16: &[u16], w: usize, h: usize, cfg: &MppCon
 }
 
 pub fn rank_score_mat(mono_u16: &[u16], w: usize, h: usize, cfg: &MppConfig) -> f64 {
-    let (lap, _lw, _lh) = rank_blurred_laplacian(mono_u16, w, h, cfg);
+    rank_sigma(rank_blurred_laplacian(mono_u16, w, h, cfg).0)
+}
+
+/// The sigma of the rank Laplacian (`cv::meanStdDev`).
+fn rank_sigma(lap: RankLaplacian) -> f64 {
     match lap {
         RankLaplacian::U8(v) => mean_std_dev(&v).1,
         RankLaplacian::F32(v) => {
@@ -132,14 +142,10 @@ pub fn rank_score_mat(mono_u16: &[u16], w: usize, h: usize, cfg: &MppConfig) -> 
 /// raw (unblurred) mono frame.
 pub fn rank_average_brightness(mono_u16: &[u16], cfg: &MppConfig) -> f64 {
     let thr = brightness_threshold(cfg);
-    let mut sum = 0.0f64;
-    for &v in mono_u16 {
-        let x = v as f64;
-        if x > thr {
-            sum += x;
-        }
-    }
-    sum / mono_u16.len().max(1) as f64 + 1e-10
+    // whole samples summed in 64 bits: below 2^53 the f64 sum of the reference is exact too, so
+    // the value is the same, and the integer loop vectorises
+    let sum: u64 = mono_u16.iter().map(|&v| if f64::from(v) > thr { u64::from(v) } else { 0 }).sum();
+    sum as f64 / mono_u16.len().max(1) as f64 + 1e-10
 }
 
 pub fn rank_score_normalized(mono_u16: &[u16], w: usize, h: usize, cfg: &MppConfig) -> f64 {
@@ -148,4 +154,14 @@ pub fn rank_score_normalized(mono_u16: &[u16], w: usize, h: usize, cfg: &MppConf
         return sigma;
     }
     sigma / rank_average_brightness(mono_u16, cfg)
+}
+
+/// [`rank_score_normalized`] from the frame already blurred and its brightness already measured
+/// ([`rank_average_brightness`] of the raw frame): the same value without a second blur.
+pub fn rank_score_normalized_blurred(blurred: &[u16], w: usize, h: usize, brightness: f64, cfg: &MppConfig) -> f64 {
+    let sigma = rank_sigma(rank_laplacian_of_blurred(blurred, w, h, cfg).0);
+    if !cfg.frames_normalization {
+        return sigma;
+    }
+    sigma / brightness
 }

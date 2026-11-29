@@ -177,6 +177,41 @@ pub fn bayer_to_rgb_u16(src: &[u16], width: usize, height: usize, pattern: [usiz
 pub fn laplacian_1_u16_f32(src: &[u16], width: usize, height: usize, dst: &mut [f32]) {
     assert_eq!(src.len(), width * height);
     assert_eq!(dst.len(), width * height);
+    // l + r + u + d - 4c of 16-bit samples is an integer below 2^19: i32 holds it, and so does
+    // f32 exactly, so the integer sum is the same value the reference computes in f64. The
+    // mirrored border (BORDER_REFLECT_101) concerns the first and last row and column only.
+    if width < 3 || height < 3 {
+        laplacian_1_u16_f32_reference(src, width, height, dst);
+        return;
+    }
+    crate::parx::chunks_mut_enum(&mut dst[..], width, |y, row_out| {
+        if y >= height {
+            return;
+        }
+        let yu = if y > 0 { y - 1 } else { 1 };
+        let yd = if y + 1 < height { y + 1 } else { height - 2 };
+        let (row, up, down) = (&src[y * width..(y + 1) * width], &src[yu * width..(yu + 1) * width], &src[yd * width..(yd + 1) * width]);
+        let px = |x: usize, l: usize, r: usize| -> f32 {
+            (i32::from(row[l]) + i32::from(row[r]) + i32::from(up[x]) + i32::from(down[x]) - 4 * i32::from(row[x])) as f32
+        };
+        row_out[0] = px(0, 1, 1);
+        row_out[width - 1] = px(width - 1, width - 2, width - 2);
+        laplacian_row_inner(row, up, down, row_out);
+    });
+}
+
+/// The inside of a row of [`laplacian_1_u16_f32`], compiled for the widest instruction set.
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn laplacian_row_inner(row: &[u16], up: &[u16], down: &[u16], out: &mut [f32]) {
+    let n = row.len();
+    for x in 1..n - 1 {
+        out[x] = (i32::from(row[x - 1]) + i32::from(row[x + 1]) + i32::from(up[x]) + i32::from(down[x]) - 4 * i32::from(row[x])) as f32;
+    }
+}
+
+/// The reference form of [`laplacian_1_u16_f32`] (every sample through the border tests, the
+/// sum in f64): the small frames, and the test that the fast form matches it.
+fn laplacian_1_u16_f32_reference(src: &[u16], width: usize, height: usize, dst: &mut [f32]) {
     // OpenCV processes filter borders separately (RowFilter with BORDER_REFLECT_101
     // and ColumnFilter likewise). Scalar closed form:
     crate::parx::chunks_mut_enum(&mut (dst)[..], width, |y, row_out| {
@@ -335,10 +370,13 @@ impl IntoMinMax for i32 {
 /// (the spatial crossCorr path; OpenCV's DFT path rounds at ~1e-6 rel - allowed
 /// tolerance, since it only shifts the argmax at ties of identical patches which
 /// exactly-rounding can't resolve anyway).
+// compiled for the widest instruction set of the processor (same results on every one)
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
 pub fn match_template_ccorr_normed_f32(img: &[f32], w: usize, h: usize, tpl: &[f32], tw: usize, th: usize) -> Vec<f32> {
     let rw = w + 1 - tw;
     let rh = h + 1 - th;
-    if tw * th > 4096 && rw * rh > 512 {
+    // the FFT only pays where the direct sums (vectorised, on every core) would be very long
+    if tw * th * rw * rh > 1 << 26 {
         return crate::phasecorr::match_template_ccorr_normed(img, w, h, tpl, tw, th);
     }
     let mut result = vec![0f32; rw * rh];
@@ -359,37 +397,17 @@ pub fn match_template_ccorr_normed_f32(img: &[f32], w: usize, h: usize, tpl: &[f
                 sat2[(y + 1) * sw + x + 1] = sat2[y * sw + x + 1] + run2;
             }
         }
-        let eval_row = |y: usize, row_out: &mut [f32]| {
-            for x in 0..rw {
-                let mut num = 0f64;
-                for yy in 0..th {
-                    let srow = &img[(y + yy) * w + x..(y + yy) * w + x + tw];
-                    let trow = &tpl[yy * tw..(yy + 1) * tw];
-                    let mut rsum = 0f32;
-                    for xx in 0..tw {
-                        rsum += srow[xx] * trow[xx];
-                    }
-                    num += f64::from(rsum);
-                }
-                let isq = (sat2[(y + th) * sw + x + tw] - sat2[y * sw + x + tw] - sat2[(y + th) * sw + x] + sat2[y * sw + x]).max(0.0);
-                let mut r = (num / (tpl_denum * isq.sqrt())) as f32;
-                if !r.is_finite() {
-                    r = 0.0;
-                }
-                row_out[x] = r.clamp(-1.0, 1.0);
+        let eval = |y: usize, x: usize| -> f32 {
+            let mut num = 0f64;
+            for yy in 0..th {
+                let srow = &img[(y + yy) * w + x..(y + yy) * w + x + tw];
+                num += f64::from(dot_lanes(srow, &tpl[yy * tw..(yy + 1) * tw]));
             }
+            let isq = (sat2[(y + th) * sw + x + tw] - sat2[y * sw + x + tw] - sat2[(y + th) * sw + x] + sat2[y * sw + x]).max(0.0);
+            let r = (num / (tpl_denum * isq.sqrt())) as f32;
+            if r.is_finite() { r.clamp(-1.0, 1.0) } else { 0.0 }
         };
-        if rw * rh >= 2048 {
-            crate::parx::chunks_mut_enum(&mut result[..], rw, |y, row_out| {
-                if y < rh {
-                    eval_row(y, row_out);
-                }
-            });
-        } else {
-            for y in 0..rh {
-                eval_row(y, &mut result[y * rw..(y + 1) * rw]);
-            }
-        }
+        fill_positions(&mut result, rw, tw * th, eval);
         return result;
     }
     crate::parx::chunks_mut_enum(&mut (result)[..], rw, |y, row_out| {
@@ -421,10 +439,12 @@ pub fn match_template_ccorr_normed_f32(img: &[f32], w: usize, h: usize, tpl: &[f
 /// Zero-mean variant `TM_CCOEFF_NORMED`: template and patch are mean-subtracted
 /// (means computed on the templ image itself and on the summed-area-table patch
 /// as OpenCV does; all in double). Uses 2D FFT when template & search exceed small patch sizes.
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
 pub fn match_template_ccoeff_normed_f32(img: &[f32], w: usize, h: usize, tpl: &[f32], tw: usize, th: usize) -> Vec<f32> {
     let rw = w + 1 - tw;
     let rh = h + 1 - th;
-    if tw * th > 4096 && rw * rh > 512 {
+    // the FFT only pays where the direct sums (vectorised, on every core) would be very long
+    if tw * th * rw * rh > 1 << 26 {
         return crate::phasecorr::match_template_ccoeff_normed(img, w, h, tpl, tw, th).0;
     }
     let mut result = vec![0f32; rw * rh];
@@ -463,43 +483,56 @@ pub fn match_template_ccoeff_normed_f32(img: &[f32], w: usize, h: usize, tpl: &[
     }
     tnorm = tnorm.sqrt();
 
-    let eval_ccoeff_row = |y: usize, row_out: &mut [f32]| {
-        for x in 0..rw {
-            let isum = sat[(y + th) * sw + x + tw] - sat[y * sw + x + tw] - sat[(y + th) * sw + x] + sat[y * sw + x];
-            let isq = sat2[(y + th) * sw + x + tw] - sat2[y * sw + x + tw] - sat2[(y + th) * sw + x] + sat2[y * sw + x];
-            let imean = isum / n;
-            let numerat2 = isq - isum * imean; // sum I^2 - n*mean^2
-            let mut cross = 0f64;
-            for yy in 0..th {
-                let srow = &img[(y + yy) * w + x..(y + yy) * w + x + tw];
-                let trow = &tpl[yy * tw..(yy + 1) * tw];
-                let mut rsum = 0f32;
-                for xx in 0..tw {
-                    rsum += srow[xx] * trow[xx];
-                }
-                cross += f64::from(rsum);
-            }
-            let num = cross - imean * tmean * n;
-            let inorm = if numerat2 > 0.0 { numerat2.sqrt() } else { 0.0 };
-            let mut r = (num / (tnorm * inorm)) as f32;
-            if !r.is_finite() {
-                r = 0.0;
-            }
-            row_out[x] = r.clamp(-1.0, 1.0);
+    let eval = |y: usize, x: usize| -> f32 {
+        let isum = sat[(y + th) * sw + x + tw] - sat[y * sw + x + tw] - sat[(y + th) * sw + x] + sat[y * sw + x];
+        let isq = sat2[(y + th) * sw + x + tw] - sat2[y * sw + x + tw] - sat2[(y + th) * sw + x] + sat2[y * sw + x];
+        let imean = isum / n;
+        let numerat2 = isq - isum * imean; // sum I^2 - n*mean^2
+        let mut cross = 0f64;
+        for yy in 0..th {
+            let srow = &img[(y + yy) * w + x..(y + yy) * w + x + tw];
+            cross += f64::from(dot_lanes(srow, &tpl[yy * tw..(yy + 1) * tw]));
         }
+        let num = cross - imean * tmean * n;
+        let inorm = if numerat2 > 0.0 { numerat2.sqrt() } else { 0.0 };
+        let r = (num / (tnorm * inorm)) as f32;
+        if r.is_finite() { r.clamp(-1.0, 1.0) } else { 0.0 }
     };
-    if rw * rh >= 2048 {
-        crate::parx::chunks_mut_enum(&mut result[..], rw, |y, row_out| {
-            if y < rh {
-                eval_ccoeff_row(y, row_out);
-            }
-        });
-    } else {
-        for y in 0..rh {
-            eval_ccoeff_row(y, &mut result[y * rw..(y + 1) * rw]);
+    fill_positions(&mut result, rw, tw * th, eval);
+    result
+}
+
+/// The dot product of two rows in eight independent lanes (vectorised; the order of the sums is
+/// the lanes', not the sequential one, so the last bits differ from a plain loop).
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn dot_lanes(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len().min(b.len());
+    let mut acc = [0f32; 8];
+    let (ca, cb) = (a[..n].chunks_exact(8), b[..n].chunks_exact(8));
+    let (ra, rb) = (ca.remainder(), cb.remainder());
+    for (x, y) in ca.zip(cb) {
+        for l in 0..8 {
+            acc[l] += x[l] * y[l];
         }
     }
-    result
+    let mut tail = 0f32;
+    for (x, y) in ra.iter().zip(rb) {
+        tail += x * y;
+    }
+    ((acc[0] + acc[4]) + (acc[1] + acc[5])) + ((acc[2] + acc[6]) + (acc[3] + acc[7])) + tail
+}
+
+/// Every position of a correlation surface of width `rw`: on all the cores when the work (the
+/// positions times the `taps` products of each) is large enough to pay for it, else in place.
+fn fill_positions(result: &mut [f32], rw: usize, taps: usize, eval: impl Fn(usize, usize) -> f32 + Sync) {
+    use rayon::prelude::*;
+    if result.len() * taps >= 1 << 18 && result.len() > 1 {
+        result.par_iter_mut().enumerate().for_each(|(i, o)| *o = eval(i / rw, i % rw));
+    } else {
+        for (i, o) in result.iter_mut().enumerate() {
+            *o = eval(i / rw, i % rw);
+        }
+    }
 }
 
 /// `cv::resize` INTER_LINEAR on CV_32F, single channel, with an explicit output
@@ -557,30 +590,36 @@ pub fn resize_area_f32(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) 
     dst
 }
 
-fn resize_f32_generic(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize, cubic: bool) -> Vec<f32> {
-    let mut dst = vec![0f32; dw * dh];
-    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
-        return dst;
-    }
-    let scale_x = sw as f64 / dw as f64;
-    let scale_y = sh as f64 / dh as f64;
-    let ksize = if cubic { 4 } else { 2 };
+// OpenCV interpolateCubic: Catmull-Rom spline with A = -0.75 over 4 taps at
+// (sx - 1, sx, sx + 1, sx + 2) for fractional offset `x in [0, 1]`.
+fn resize_cubic_coeffs(x: f32) -> [f32; 4] {
+    const A: f32 = -0.75;
+    let c0 = ((A * (x + 1.0) - 5.0 * A) * (x + 1.0) + 8.0 * A) * (x + 1.0) - 4.0 * A;
+    let c1 = ((A + 2.0) * x - (A + 3.0)) * x * x + 1.0;
+    let c2 = ((A + 2.0) * (1.0 - x) - (A + 3.0)) * (1.0 - x) * (1.0 - x) + 1.0;
+    let c3 = 1.0 - c0 - c1 - c2;
+    [c0, c1, c2, c3]
+}
 
-    // OpenCV interpolateCubic: Catmull-Rom spline with A = -0.75 over 4 taps at
-    // (sx - 1, sx, sx + 1, sx + 2) for fractional offset `x in [0, 1]`.
-    fn cubic_coeffs(x: f32) -> [f32; 4] {
-        const A: f32 = -0.75;
-        let c0 = ((A * (x + 1.0) - 5.0 * A) * (x + 1.0) + 8.0 * A) * (x + 1.0) - 4.0 * A;
-        let c1 = ((A + 2.0) * x - (A + 3.0)) * x * x + 1.0;
-        let c2 = ((A + 2.0) * (1.0 - x) - (A + 3.0)) * (1.0 - x) * (1.0 - x) + 1.0;
-        let c3 = 1.0 - c0 - c1 - c2;
-        [c0, c1, c2, c3]
-    }
+/// The source samples and weights of every destination position along one axis of
+/// `cv::resize` (INTER_LINEAR: 2 taps, INTER_CUBIC: 4), from `ssz` samples to `dsz`.
+#[derive(Debug, Clone)]
+pub struct ResizeTaps {
+    /// The source samples of each destination position (the first `k` are used).
+    pub idx: Vec<[usize; 4]>,
+    /// The `k` weights of each destination position.
+    pub alpha: Vec<f32>,
+    /// 2 (linear) or 4 (cubic).
+    pub k: usize,
+}
 
-    let build = |ssz: usize, dsz: usize, scale: f64| -> (Vec<[usize; 4]>, Vec<f32>) {
+impl ResizeTaps {
+    pub fn new(ssz: usize, dsz: usize, cubic: bool) -> Self {
+        let ksize = if cubic { 4 } else { 2 };
+        let scale = ssz as f64 / dsz.max(1) as f64;
         let mut idx = vec![[0usize; 4]; dsz];
         let mut alpha = vec![0f32; dsz * ksize];
-        let m = ssz as i32;
+        let m = ssz.max(1) as i32;
         for dx in 0..dsz {
             let mut fx = ((dx as f64 + 0.5) * scale - 0.5) as f32;
             let sx = cv_floor_f32(fx);
@@ -592,7 +631,7 @@ fn resize_f32_generic(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize, c
                     (sx + 1).clamp(0, m - 1) as usize,
                     (sx + 2).clamp(0, m - 1) as usize,
                 ];
-                let c = cubic_coeffs(fx);
+                let c = resize_cubic_coeffs(fx);
                 alpha[dx * 4..dx * 4 + 4].copy_from_slice(&c);
             } else {
                 idx[dx] = [sx.clamp(0, m - 1) as usize, (sx + 1).clamp(0, m - 1) as usize, 0, 0];
@@ -600,11 +639,76 @@ fn resize_f32_generic(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize, c
                 alpha[dx * 2 + 1] = fx;
             }
         }
-        (idx, alpha)
-    };
+        Self { idx, alpha, k: ksize }
+    }
+}
 
-    let (xidx, xalpha) = build(sw, dw, scale_x);
-    let (yidx, yalpha) = build(sh, dh, scale_y);
+/// The rectangle `x0..x1` x `y0..y1` of [`resize_linear_f32`] / [`resize_cubic_f32`] (the taps
+/// `xt`, `yt` say which) written row by row into `out`, on the calling thread: every sample
+/// takes the value the whole resize gives it. `tmp` is a scratch buffer kept between calls.
+#[allow(clippy::too_many_arguments)]
+pub fn resize_rect_f32(
+    src: &[f32],
+    sw: usize,
+    sh: usize,
+    xt: &ResizeTaps,
+    yt: &ResizeTaps,
+    x0: usize,
+    x1: usize,
+    y0: usize,
+    y1: usize,
+    tmp: &mut Vec<f32>,
+    out: &mut [f32],
+) {
+    let rw = x1 - x0;
+    tmp.clear();
+    tmp.resize(rw * sh, 0.0);
+    for y in 0..sh {
+        let srow = &src[y * sw..(y + 1) * sw];
+        let trow = &mut tmp[y * rw..(y + 1) * rw];
+        for (o, dx) in (x0..x1).enumerate() {
+            let ix = xt.idx[dx];
+            trow[o] = if xt.k == 4 {
+                let a = &xt.alpha[dx * 4..dx * 4 + 4];
+                srow[ix[0]] * a[0] + srow[ix[1]] * a[1] + srow[ix[2]] * a[2] + srow[ix[3]] * a[3]
+            } else {
+                let a = &xt.alpha[dx * 2..dx * 2 + 2];
+                srow[ix[0]] * a[0] + srow[ix[1]] * a[1]
+            };
+        }
+    }
+    for (r, dy) in (y0..y1).enumerate() {
+        let iy = yt.idx[dy];
+        let drow = &mut out[r * rw..(r + 1) * rw];
+        if yt.k == 4 {
+            let a = &yt.alpha[dy * 4..dy * 4 + 4];
+            let (r0, r1, r2, r3) = (
+                &tmp[iy[0] * rw..(iy[0] + 1) * rw],
+                &tmp[iy[1] * rw..(iy[1] + 1) * rw],
+                &tmp[iy[2] * rw..(iy[2] + 1) * rw],
+                &tmp[iy[3] * rw..(iy[3] + 1) * rw],
+            );
+            for x in 0..rw {
+                drow[x] = r0[x] * a[0] + r1[x] * a[1] + r2[x] * a[2] + r3[x] * a[3];
+            }
+        } else {
+            let a = &yt.alpha[dy * 2..dy * 2 + 2];
+            let (r0, r1) = (&tmp[iy[0] * rw..(iy[0] + 1) * rw], &tmp[iy[1] * rw..(iy[1] + 1) * rw]);
+            for x in 0..rw {
+                drow[x] = r0[x] * a[0] + r1[x] * a[1];
+            }
+        }
+    }
+}
+
+fn resize_f32_generic(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize, cubic: bool) -> Vec<f32> {
+    let mut dst = vec![0f32; dw * dh];
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+        return dst;
+    }
+    let (xt, yt) = (ResizeTaps::new(sw, dw, cubic), ResizeTaps::new(sh, dh, cubic));
+    let (xidx, xalpha) = (&xt.idx, &xt.alpha);
+    let (yidx, yalpha) = (&yt.idx, &yt.alpha);
 
     // Separable two-pass: rows first then columns (OpenCV order).
     let mut tmp = vec![0f32; dw * sh];
@@ -780,6 +884,44 @@ pub fn connected_components_labels_8(mask: &[bool], width: usize, height: usize)
 mod tests {
     use super::BayerCode;
     use super::mpp_bayer_to_rgb_u16;
+
+    #[test]
+    fn a_rectangle_of_the_resize_is_the_resize_bit_for_bit() {
+        let (sw, sh, dw, dh) = (23usize, 17usize, 1013usize, 746usize);
+        let src: Vec<f32> = (0..sw * sh).map(|i| ((i * 2_654_435_761usize) % 1000) as f32 * 0.0137 - 4.0).collect();
+        for cubic in [false, true] {
+            let full = if cubic { super::resize_cubic_f32(&src, sw, sh, dw, dh) } else { super::resize_linear_f32(&src, sw, sh, dw, dh) };
+            let (xt, yt) = (super::ResizeTaps::new(sw, dw, cubic), super::ResizeTaps::new(sh, dh, cubic));
+            let mut tmp = Vec::new();
+            for &(x0, x1, y0, y1) in &[(0, dw, 0, dh), (17, 402, 333, 745), (900, 1013, 0, 5)] {
+                let mut out = vec![0f32; (x1 - x0) * (y1 - y0)];
+                super::resize_rect_f32(&src, sw, sh, &xt, &yt, x0, x1, y0, y1, &mut tmp, &mut out);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        assert_eq!(out[(y - y0) * (x1 - x0) + x - x0].to_bits(), full[y * dw + x].to_bits(), "cubic {cubic} ({x}, {y})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_16_bit_laplacian_matches_its_reference_bit_for_bit() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 48) as u16
+        };
+        for (w, h) in [(1, 1), (2, 5), (3, 3), (4, 7), (64, 33), (513, 129)] {
+            let src: Vec<u16> = (0..w * h).map(|_| next()).collect();
+            let (mut a, mut b) = (vec![0f32; w * h], vec![0f32; w * h]);
+            super::laplacian_1_u16_f32(&src, w, h, &mut a);
+            super::laplacian_1_u16_f32_reference(&src, w, h, &mut b);
+            assert_eq!(a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), b.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), "{w}x{h}");
+        }
+    }
 
     #[test]
     fn mpp_bayer_constant_fields_are_exact() {

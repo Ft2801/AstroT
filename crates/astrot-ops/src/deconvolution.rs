@@ -151,11 +151,7 @@ fn mulsc3(x: C32, y: C32) -> C32 {
         d = zero_if_nan(d);
         recalc = true;
     }
-    if recalc {
-        C32::new(f32::INFINITY * (a * c - b * d), f32::INFINITY * (a * d + b * c))
-    } else {
-        C32::new(ac - bd, ad + bc)
-    }
+    if recalc { C32::new(f32::INFINITY * (a * c - b * d), f32::INFINITY * (a * d + b * c)) } else { C32::new(ac - bd, ad + bc) }
 }
 
 /// `__divsc3` of the libgcc the reference ships: the quotient worked out in double precision
@@ -676,7 +672,6 @@ fn available_memory_bytes() -> Option<u64> {
     astrot_core::host::available_memory_bytes()
 }
 
-
 // -----------------------------------------------------------------------------
 // Wiener filter
 // -----------------------------------------------------------------------------
@@ -881,7 +876,18 @@ fn sb_tile(x: &mut [f32], w: usize, h: usize, k: &[f32], ks: usize, lambda: f32,
 /// `deconvolve::sb_deconvolve(x, f, K, lambda, b_0, b_factor, max_beta, iters)` on a plane that
 /// is both the observation and the estimate (`x = f` on entry).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn sb_deconvolve(x: &mut [f32], w: usize, h: usize, k: &[f32], ks: usize, lambda: f32, b_0: f32, b_factor: f32, max_beta: f32, iters: usize) {
+pub(crate) fn sb_deconvolve(
+    x: &mut [f32],
+    w: usize,
+    h: usize,
+    k: &[f32],
+    ks: usize,
+    lambda: f32,
+    b_0: f32,
+    b_factor: f32,
+    max_beta: f32,
+    iters: usize,
+) {
     let mut f_ft = complex_of(x);
     fft(&mut f_ft, w, h);
     let mut dxk = vec![0.0f32; 9];
@@ -1251,7 +1257,11 @@ pub fn rl_plane_with_report(
     };
     driver(image, width, height, kernel, kernel_size, pad, copies, options.max_slice_size, threads, true, |tile, tw, th, k| {
         edgetaper(tile, tw, th, k, kernel_size, 3);
-        if use_fft { rl_fft_tile(tile, tw, th, k, kernel_size, lambda, &o) } else { rl_naive_tile(tile, tw, th, k, kernel_size, lambda, &o) }
+        if use_fft {
+            rl_fft_tile(tile, tw, th, k, kernel_size, lambda, &o)
+        } else {
+            rl_naive_tile(tile, tw, th, k, kernel_size, lambda, &o)
+        }
     })
 }
 

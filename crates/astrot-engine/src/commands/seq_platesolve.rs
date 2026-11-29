@@ -623,7 +623,8 @@ pub(super) fn solve_single(
         s.xpos -= x0;
         s.ypos = y0 - s.ypos;
     }
-    Ok(match_catalog(&stars, &cat, (cone.ra, cone.dec), scale, order).map(|(trans, ra, dec)| (solution_cards(&trans, ra, dec, rx, ry), ra, dec)))
+    Ok(match_catalog(&stars, &cat, (cone.ra, cone.dec), scale, order)
+        .map(|(trans, ra, dec)| (solution_cards(&trans, ra, dec, rx, ry), ra, dec)))
 }
 
 /// What `seqplatesolve` was asked.

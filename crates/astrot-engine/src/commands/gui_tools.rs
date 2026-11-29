@@ -613,8 +613,8 @@ fn parse_deconv_window(args: &[String]) -> Result<Value> {
                 other => return Err(Error::param("reg", format!("unknown regularization {other} (none, tv, fh)"))),
             },
             "iters" | "sb_iters" | "vc_iters" => json!(words::int(value, key)?),
-            "strength" | "psf_radius" | "psf_kurtosis" | "psf_aspect" | "psf_rotation" | "sigma" | "alpha" | "gdstep" | "wiener_alpha" | "relax"
-            | "ls_radial" | "ls_angular" => {
+            "strength" | "psf_radius" | "psf_kurtosis" | "psf_aspect" | "psf_rotation" | "sigma" | "alpha" | "gdstep" | "wiener_alpha"
+            | "relax" | "ls_radial" | "ls_angular" => {
                 json!(words::num(value, key)?)
             }
             "mul" => json!(value == "true" || value == "1"),
@@ -821,10 +821,7 @@ fn parse_wavelets_unified(args: &[String]) -> Result<Value> {
                 "atrous" | "atrouss" | "transform" => "atrous",
                 "reconstruct" | "recons" => "reconstruct",
                 other => {
-                    return Err(Error::param(
-                        "mode",
-                        format!("unknown mode {other} (dialog, layers, atrous, reconstruct)"),
-                    ));
+                    return Err(Error::param("mode", format!("unknown mode {other} (dialog, layers, atrous, reconstruct)")));
                 }
             };
         } else {
@@ -910,10 +907,7 @@ fn exec_wavelets(e: &mut Engine, p: &Value) -> Result<Outcome> {
     use astrot_filters::wavelets;
     let kind = p.get("type").and_then(Value::as_i64).unwrap_or(2);
     if kind != i64::from(wavelets::TO_PAVE_LINEAR) && kind != i64::from(wavelets::TO_PAVE_BSPLINE) {
-        return Err(Error::param(
-            "type",
-            format!("Wavelet: type must be {} or {}", wavelets::TO_PAVE_LINEAR, wavelets::TO_PAVE_BSPLINE),
-        ));
+        return Err(Error::param("type", format!("Wavelet: type must be {} or {}", wavelets::TO_PAVE_LINEAR, wavelets::TO_PAVE_BSPLINE)));
     }
     let img = e.image()?;
     let mut messages = Vec::new();

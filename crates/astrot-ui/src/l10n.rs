@@ -369,7 +369,11 @@ pub(crate) fn tr(lang: Lang, origin: &str) -> &str {
 
 /// The text of `row` in column `col`, or `written` itself when the row only keeps its text and
 /// was found under another case (the row "b" must not turn the label "B" into "b").
-fn keep_case<'a>(row: &'static (&'static str, &'static str, &'static str, &'static str, &'static str), col: usize, written: &'a str) -> &'a str {
+fn keep_case<'a>(
+    row: &'static (&'static str, &'static str, &'static str, &'static str, &'static str),
+    col: usize,
+    written: &'a str,
+) -> &'a str {
     let text = match col {
         1 => row.1,
         2 => row.2,

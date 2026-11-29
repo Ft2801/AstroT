@@ -515,7 +515,13 @@ pub fn adjust_autocorrelations(ac_projections: &Img, support: &[i32], median_fil
             let mut sum = 0.0f32;
             for x in 0..width {
                 let d = ac_projections.at(x, y, 0) - cut_value;
-                let value = if x <= cut || x >= width - 1 - cut { 0.0 } else if 0.0 < d { d } else { 0.0 };
+                let value = if x <= cut || x >= width - 1 - cut {
+                    0.0
+                } else if 0.0 < d {
+                    d
+                } else {
+                    0.0
+                };
                 corrected.set(x, y, 0, value);
                 sum += value;
             }

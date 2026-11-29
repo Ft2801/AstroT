@@ -269,9 +269,8 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
         (Some(lf), Some(hf)) => (lf, hf),
         (lf_file, hf_file) => {
             let low = low_frequencies(&src, w, h, &p);
-            let high = hf_file.unwrap_or_else(|| {
-                src.iter().zip(&low).map(|(s, l)| crate::parx::collect_range(s.len(), |i| s[i] - l[i])).collect()
-            });
+            let high = hf_file
+                .unwrap_or_else(|| src.iter().zip(&low).map(|(s, l)| crate::parx::collect_range(s.len(), |i| s[i] - l[i])).collect());
             (lf_file.unwrap_or(low), high)
         }
     };

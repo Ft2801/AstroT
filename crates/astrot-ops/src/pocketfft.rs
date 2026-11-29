@@ -343,7 +343,11 @@ impl<T: Real> Cfftp<T> {
     /// `exec`: the transform in place, scaled by `fct`.
     pub fn exec(&self, c: &mut [Cx<T>], fct: T, fwd: bool) {
         if let Some(p) = &self.packets {
-            if fwd { p.exec::<true>(c) } else { p.exec::<false>(c) }
+            if fwd {
+                p.exec::<true>(c)
+            } else {
+                p.exec::<false>(c)
+            }
             if fct != T::ONE {
                 for a in c.iter_mut() {
                     *a = a.scale(fct);

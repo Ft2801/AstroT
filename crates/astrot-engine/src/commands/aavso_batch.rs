@@ -109,19 +109,77 @@ pub fn format_extended(rows: &[AavsoRow], obscode: &str) -> Result<String> {
 /// `filter_to_aavso`: the AAVSO code of a FITS FILTER value and how sure the guess is.
 pub fn filter_to_aavso(raw: &str) -> (Option<&'static str>, &'static str) {
     const JUNK: [&str; 19] = [
-        "astrodon", "baader", "chroma", "optolong", "antlia", "svbony", "zwo", "playerone", "player one", "bessell", "bessel", "johnson",
-        "cousins", "sloan", "photometric", "filter", "generic", "nm", "",
+        "astrodon",
+        "baader",
+        "chroma",
+        "optolong",
+        "antlia",
+        "svbony",
+        "zwo",
+        "playerone",
+        "player one",
+        "bessell",
+        "bessel",
+        "johnson",
+        "cousins",
+        "sloan",
+        "photometric",
+        "filter",
+        "generic",
+        "nm",
+        "",
     ];
     const HIGH: [(&str, &str); 30] = [
-        ("u", "U"), ("b", "B"), ("v", "V"), ("rc", "R"), ("ic", "I"), ("u'", "SU"), ("g'", "SG"), ("r'", "SR"), ("i'", "SI"),
-        ("z'", "SZ"), ("up", "SU"), ("gp", "SG"), ("rp", "SR"), ("ip", "SI"), ("zp", "SZ"), ("su", "SU"), ("sg", "SG"), ("sr", "SR"),
-        ("si", "SI"), ("sz", "SZ"), ("cv", "CV"), ("cr", "CR"), ("tg", "TG"), ("tb", "TB"), ("tr", "TR"), ("j", "J"), ("k", "K"),
-        ("", ""), ("", ""), ("", ""),
+        ("u", "U"),
+        ("b", "B"),
+        ("v", "V"),
+        ("rc", "R"),
+        ("ic", "I"),
+        ("u'", "SU"),
+        ("g'", "SG"),
+        ("r'", "SR"),
+        ("i'", "SI"),
+        ("z'", "SZ"),
+        ("up", "SU"),
+        ("gp", "SG"),
+        ("rp", "SR"),
+        ("ip", "SI"),
+        ("zp", "SZ"),
+        ("su", "SU"),
+        ("sg", "SG"),
+        ("sr", "SR"),
+        ("si", "SI"),
+        ("sz", "SZ"),
+        ("cv", "CV"),
+        ("cr", "CR"),
+        ("tg", "TG"),
+        ("tb", "TB"),
+        ("tr", "TR"),
+        ("j", "J"),
+        ("k", "K"),
+        ("", ""),
+        ("", ""),
+        ("", ""),
     ];
     const LOW: [(&str, &str); 18] = [
-        ("r", "R"), ("i", "I"), ("g", "SG"), ("z", "SZ"), ("l", "CV"), ("lum", "CV"), ("luminance", "CV"), ("clear", "CV"),
-        ("c", "CV"), ("cls", "CV"), ("uvir", "CV"), ("uvircut", "CV"), ("h", "H"), ("red", "TR"), ("green", "TG"), ("grn", "TG"),
-        ("blue", "TB"), ("blu", "TB"),
+        ("r", "R"),
+        ("i", "I"),
+        ("g", "SG"),
+        ("z", "SZ"),
+        ("l", "CV"),
+        ("lum", "CV"),
+        ("luminance", "CV"),
+        ("clear", "CV"),
+        ("c", "CV"),
+        ("cls", "CV"),
+        ("uvir", "CV"),
+        ("uvircut", "CV"),
+        ("h", "H"),
+        ("red", "TR"),
+        ("green", "TG"),
+        ("grn", "TG"),
+        ("blue", "TB"),
+        ("blu", "TB"),
     ];
     const CODES: [&str; 18] = ["U", "B", "V", "R", "I", "SU", "SG", "SR", "SI", "SZ", "CV", "CR", "TG", "TB", "TR", "J", "H", "K"];
     const CODES_HIGH: [&str; 8] = ["U", "B", "V", "CV", "CR", "TG", "TB", "TR"];
@@ -220,7 +278,15 @@ pub fn airmass(meta: &Meta, ra: f64, dec: f64) -> Option<f64> {
 
 /// The rows of the last measurement: TB, TG, TR for a colour frame (B, G, R order), one row in
 /// the filter of the frame for a mono one.
-pub fn rows_of(last: &Value, star: &str, filt: Option<&str>, kname: &str, kmag: Option<f64>, amass: Option<f64>, jd: f64) -> Result<Vec<AavsoRow>> {
+pub fn rows_of(
+    last: &Value,
+    star: &str,
+    filt: Option<&str>,
+    kname: &str,
+    kmag: Option<f64>,
+    amass: Option<f64>,
+    jd: f64,
+) -> Result<Vec<AavsoRow>> {
     let (ra, dec) = (last["ra"].as_f64().unwrap_or(f64::NAN), last["dec"].as_f64().unwrap_or(f64::NAN));
     let row = |mag: f64, merr: Option<f64>, f: &str, kmag: Option<f64>| AavsoRow {
         name: star.to_string(),
@@ -285,9 +351,10 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
             if !last["ra"].as_f64().is_some_and(f64::is_finite) {
                 return Err(Error::param("aavso_batch", "No target coordinates (need a WCS): plate-solve the image first."));
             }
-            let jd = p["jd"].as_f64().or(last["jd"].as_f64()).ok_or_else(|| {
-                Error::param("jd", "No DATE-OBS in the header: give the Julian Date of mid-exposure with -jd=")
-            })?;
+            let jd = p["jd"]
+                .as_f64()
+                .or(last["jd"].as_f64())
+                .ok_or_else(|| Error::param("jd", "No DATE-OBS in the header: give the Julian Date of mid-exposure with -jd="))?;
             let star = s("starid").ok_or_else(|| Error::param("starid", "give the AAVSO STARID of the target with -starid="))?;
             let check_name = last["check"]["name"].as_str().map(str::to_string);
             let kname = s("kname").or(check_name).unwrap_or_else(|| "na".into());
@@ -311,7 +378,10 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
                     e.aavso_rows.remove(i);
                 }
             }
-            Ok(Outcome { messages: vec![format!("Batch now has {} row(s).", e.aavso_rows.len())], data: Some(json!({ "rows": e.aavso_rows })) })
+            Ok(Outcome {
+                messages: vec![format!("Batch now has {} row(s).", e.aavso_rows.len())],
+                data: Some(json!({ "rows": e.aavso_rows })),
+            })
         }
         "clear" => {
             e.aavso_rows.clear();
@@ -343,7 +413,9 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 data: Some(json!({ "file": path.display().to_string(), "rows": e.aavso_rows })),
             })
         }
-        _ => Ok(Outcome { messages: vec![format!("Batch has {} row(s).", e.aavso_rows.len())], data: Some(json!({ "rows": e.aavso_rows })) }),
+        _ => {
+            Ok(Outcome { messages: vec![format!("Batch has {} row(s).", e.aavso_rows.len())], data: Some(json!({ "rows": e.aavso_rows })) })
+        }
     }
 }
 
@@ -382,7 +454,10 @@ mod tests {
             ra: 83.8221,
             dec: -5.3911,
         };
-        assert_eq!(row.fields(), "V1 Ori,2460000.12346,12.346,0.021,TG,NO,STD,ENSEMBLE,na,na,na,na,na,na,MAG via ensemble ZP: m = m_inst + ZP");
+        assert_eq!(
+            row.fields(),
+            "V1 Ori,2460000.12346,12.346,0.021,TG,NO,STD,ENSEMBLE,na,na,na,na,na,na,MAG via ensemble ZP: m = m_inst + ZP"
+        );
         let text = format_extended(&[row], "ABC").unwrap_or_default();
         assert!(text.starts_with("#TYPE=EXTENDED\n#OBSCODE=ABC\n"), "{text}");
         assert!(text.contains("#RA=05:35:17.30\n#DEC=-05:23:28.0\n"));

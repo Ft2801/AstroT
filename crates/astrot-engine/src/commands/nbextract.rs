@@ -496,15 +496,7 @@ struct Calibration {
 fn planes_top_down(img: &Image) -> Vec<Vec<f32>> {
     let (w, h) = (img.width(), img.height());
     let flip = !img.meta.display_top_down;
-    img.planes()
-        .map(|p| {
-            if flip {
-                crate::parx::collect_range(w * h, |k| p[(h - 1 - k / w) * w + k % w])
-            } else {
-                p.to_vec()
-            }
-        })
-        .collect()
+    img.planes().map(|p| if flip { crate::parx::collect_range(w * h, |k| p[(h - 1 - k / w) * w + k % w]) } else { p.to_vec() }).collect()
 }
 
 /// `_calibrate_mixing_matrix`: the stars of the frame with an XP spectrum, their photometry and
@@ -523,9 +515,8 @@ fn calibrate(img: &Image, p: &NbParams, l: &Lines) -> Result<Calibration> {
     let bottom_up = !img.meta.display_top_down;
     // `_make_working_base_for_sep` and the mask of the borders
     let raw = planes_top_down(img);
-    let invalid: Vec<bool> = crate::parx::collect_range(w * h, |i| {
-        !raw.iter().all(|c| c[i].is_finite()) || raw.iter().all(|c| c[i] == 0.0)
-    });
+    let invalid: Vec<bool> =
+        crate::parx::collect_range(w * h, |i| !raw.iter().all(|c| c[i].is_finite()) || raw.iter().all(|c| c[i] == 0.0));
     let base: Vec<Vec<f32>> = raw.iter().map(|c| crate::parx::map_collect(&c[..], |v| v.clamp(0.0, 1.0))).collect();
     let gray: Vec<f32> = crate::parx::collect_range(w * h, |i| {
         if invalid[i] {
@@ -545,8 +536,7 @@ fn calibrate(img: &Image, p: &NbParams, l: &Lines) -> Result<Calibration> {
     let radii: Vec<f64> = crate::parx::map_collect(&sources[..], |s| {
         sep::flux_radius(&gray, w, h, s.x, s.y, f64::from(2.0f32 * s.a), 0.5, Some(f64::from(s.flux)), 5).0
     });
-    let sources: Vec<sep::Source> =
-        sources.into_iter().zip(&radii).filter(|(_, r)| **r > 0.2 && **r <= 10.0).map(|(s, _)| s).collect();
+    let sources: Vec<sep::Source> = sources.into_iter().zip(&radii).filter(|(_, r)| **r > 0.2 && **r <= 10.0).map(|(s, _)| s).collect();
     if sources.is_empty() {
         return Err(fail("no star was detected on the image".into()));
     }
@@ -724,7 +714,15 @@ fn fallback(e: &mut Engine, p: &NbParams, l: &Lines) -> Result<([Vec<f32>; 2], S
         Ok(o) => o.messages.join("; "),
         Err(err) => format!("white balance failed ({err}), raw channels used"),
     };
-    let channel = |nm: f64| if nm < 520.0 { 2 } else if nm > 600.0 { 0 } else { 1 };
+    let channel = |nm: f64| {
+        if nm < 520.0 {
+            2
+        } else if nm > 600.0 {
+            0
+        } else {
+            1
+        }
+    };
     let mut out: [Vec<f32>; 2] = [Vec::new(), Vec::new()];
     for (k, slot) in out.iter_mut().enumerate() {
         let c = channel(l.center[k]);

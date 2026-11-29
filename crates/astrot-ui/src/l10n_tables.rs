@@ -1870,7 +1870,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("Black Point", "Punto Nero", "Punto Negro", "Point Noir", "Schwarzpunkt"),
     ("Black Point (BP):", "Punto Nero (BP):", "Punto Negro (BP):", "Point Noir (BP) :", "Schwarzpunkt (BP):"),
     ("Black Point Sigma:", "Sigma Punto Nero:", "Sigma Punto Negro:", "Sigma Point Noir :", "Schwarzpunkt Sigma:"),
-    ("Black Point:", "Punto Nero:", "Punto Negro:", "Point Noir :", "Schwarzpunkt:"),
+    ("Black Point:", "Punto di nero:", "Punto Negro:", "Point Noir :", "Schwarzpunkt:"),
     (
         "Blackpoint (Min -> Med):",
         "Punto di nero (Min -> Med):",

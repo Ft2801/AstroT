@@ -218,11 +218,7 @@ pub fn fetch_from_mirrors(cone: &MirrorCone, timeout: Duration) -> Result<(Strin
             }
         }
     }
-    if failures.is_empty() {
-        Err("no VizieR mirror accepts a connection at the moment".to_string())
-    } else {
-        Err(failures.join("; "))
-    }
+    if failures.is_empty() { Err("no VizieR mirror accepts a connection at the moment".to_string()) } else { Err(failures.join("; ")) }
 }
 
 /// Whether the server of the reference or any mirror of VizieR accepts a connection in time.
@@ -659,6 +655,7 @@ pub fn download_to_file(
     let partial = dest.with_file_name(format!(".{name}.part-{}-{nonce}", std::process::id()));
     let result = (|| {
         let agent = ureq::AgentBuilder::new()
+            .timeout_connect(timeout.min(Duration::from_secs(30)))
             .timeout(timeout)
             .user_agent(concat!("AstroT/", env!("CARGO_PKG_VERSION"), " (package downloader)"))
             .build();
@@ -708,8 +705,19 @@ fn describe_error(url: &str, err: ureq::Error) -> String {
     match err {
         ureq::Error::Status(code, response) => {
             let text = response.into_string().unwrap_or_default();
-            let first = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('<')).unwrap_or("").chars().take(200).collect::<String>();
-            if first.is_empty() { format!("{host} answered with the error {code}") } else { format!("{host} answered with the error {code}: {first}") }
+            let first = text
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.starts_with('<'))
+                .unwrap_or("")
+                .chars()
+                .take(200)
+                .collect::<String>();
+            if first.is_empty() {
+                format!("{host} answered with the error {code}")
+            } else {
+                format!("{host} answered with the error {code}: {first}")
+            }
         }
         ureq::Error::Transport(t) => match t.kind() {
             ureq::ErrorKind::Dns => format!("the name of {host} cannot be resolved (no network, or the DNS does not answer)"),
@@ -757,7 +765,15 @@ pub fn cone_search_exact(t: &Table, ra: f64, dec: f64, radius_deg: f64, max: usi
     cone_search_with(t, ra, dec, radius_deg, None, max, true)
 }
 
-fn cone_search_with(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Option<f64>, max: usize, exact: bool) -> Result<Vec<Row>, String> {
+fn cone_search_with(
+    t: &Table,
+    ra: f64,
+    dec: f64,
+    radius_deg: f64,
+    limit_mag: Option<f64>,
+    max: usize,
+    exact: bool,
+) -> Result<Vec<Row>, String> {
     if !(ra.is_finite() && dec.is_finite() && radius_deg.is_finite()) || radius_deg <= 0.0 {
         return Err("the cone search needs a finite position and a positive radius".into());
     }
@@ -796,7 +812,9 @@ fn cone_search_with(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Op
         // Gaia DR3 of the ESA archive: the same release is table I/355 of VizieR, on its own TAP
         // server and on the mirrors.
         Err(err) if t.server == server::GAIA => match table("gaiadr3") {
-            Some(vizier_gaia) => cone_search(vizier_gaia, ra, dec, radius_deg, limit_mag, max).map_err(|second| format!("{err}; VizieR: {second}")),
+            Some(vizier_gaia) => {
+                cone_search(vizier_gaia, ra, dec, radius_deg, limit_mag, max).map_err(|second| format!("{err}; VizieR: {second}"))
+            }
             None => Err(err),
         },
         Err(err) if vizier => {

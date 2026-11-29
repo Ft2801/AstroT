@@ -413,6 +413,13 @@ impl UiState {
         // dialog.
         let (win_w, win_h) =
             if matches!(kind, WindowKind::Image { .. }) { (size[0].max(300.0), size[1].max(200.0)) } else { (size[0], size[1]) };
+        // No window opens larger than 90 % of the workspace (small screens, 150-200 % scaling): the
+        // windows scroll what they cannot show.
+        let (win_w, win_h) = if self.mdi_size[0] > 0.0 && self.mdi_size[1] > 0.0 {
+            (win_w.min((self.mdi_size[0] * 0.9).floor()), win_h.min((self.mdi_size[1] * 0.9).floor()))
+        } else {
+            (win_w, win_h)
+        };
         let (start_x, start_y) = (((self.mdi_size[0] - win_w) / 2.0).max(0.0), ((self.mdi_size[1] - win_h) / 2.0).max(0.0));
         let step = 25.0f32;
         let available = self.mdi_size[1] - win_h - start_y;

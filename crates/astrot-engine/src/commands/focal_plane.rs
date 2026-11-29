@@ -23,7 +23,6 @@
 // by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-
 //! The optics of the frame from the shapes of its stars: `tilt_analysis` (sensor tilt and field
 //! curvature) and `focal_plane` (maps of width, ellipticity and orientation, with the diagnosis).
 
@@ -348,16 +347,17 @@ fn exec_focal_plane(e: &mut Engine, v: &Value) -> Result<Outcome> {
         }
         Err((n, sigma)) => {
             data["no_orientation"] = json!({ "stars": n, "sigma_deg": sigma });
-            messages.push(format!("No orientation map: only {n} of {} stars are elongated enough for their axis to mean anything.", stars.len()));
+            messages.push(format!(
+                "No orientation map: only {n} of {} stars are elongated enough for their axis to mean anything.",
+                stars.len()
+            ));
         }
     }
     if p.maps > 0 {
         let size = picture_size(w, h, p.maps);
         let of = |m: &fp::Map, c: fp::Palette| picture(w, h, size, |i| c.colour(m.norm[i], m.confidence[i]));
-        let mut maps = BTreeMap::from([
-            ("fwhm", of(&plane.fwhm, fp::Palette::Viridis)),
-            ("ellipticity", of(&plane.ellipticity, fp::Palette::Magma)),
-        ]);
+        let mut maps =
+            BTreeMap::from([("fwhm", of(&plane.fwhm, fp::Palette::Viridis)), ("ellipticity", of(&plane.ellipticity, fp::Palette::Magma))]);
         if let Ok((_, map)) = &plane.orientation {
             maps.insert("orientation", of(map, fp::Palette::Hue));
             // the frame behind the axis ticks: stretched between two percentiles and dimmed
@@ -466,7 +466,10 @@ mod tests {
     fn the_optics_come_from_the_header() {
         let mut e = Engine::new();
         let mut img = tilted(5.0);
-        assert!(optics(&Params { pixel: 0.0, focal: 0.0, aperture: 0.0, thresh: 3.0, stars: 100, prefix: String::new(), maps: 0 }, &img).pixel == 0.0);
+        assert!(
+            optics(&Params { pixel: 0.0, focal: 0.0, aperture: 0.0, thresh: 3.0, stars: 100, prefix: String::new(), maps: 0 }, &img).pixel
+                == 0.0
+        );
         e.image = Some(img.clone());
         assert!(e.exec_line("tilt_analysis").is_err());
         for (k, v) in [("XPIXSZ", 1.0), ("FOCALLEN", 500.0), ("FOCRATIO", 5.0)] {

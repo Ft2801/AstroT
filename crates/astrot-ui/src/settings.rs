@@ -49,6 +49,10 @@ pub struct AppSettings {
     pub check_updates: bool,
     /// TStar `general/show_welcome`.
     pub show_welcome: bool,
+    /// No time limit on the long operations (AI tools, plate solving, model and database
+    /// downloads): on by default, a slow computer or connection needs more than any fixed
+    /// limit; off brings the limits back (`core.no_time_limits`).
+    pub no_time_limits: bool,
     // Display (TStar)
     /// TStar `display/default_stretch` (used for documents opened after the change).
     pub default_stretch: DisplayMode,
@@ -139,6 +143,7 @@ impl Default for AppSettings {
             language: Lang::System,
             check_updates: true,
             show_welcome: true,
+            no_time_limits: true,
             // The applied default of the display toolbar: images open in linked Auto Stretch.
             // (TStar's Settings combo prefills "Linear" only for a missing key; every stored
             // value wins here and the combo defaults to the live application default.)
@@ -269,6 +274,7 @@ impl AppSettings {
         push("rcastro.sxt_key", &self.rcastro_sxt_key);
         push("rcastro.nxt_email", &self.rcastro_nxt_email);
         push("rcastro.nxt_key", &self.rcastro_nxt_key);
+        engine.prefs.insert(astrot_engine::limits::PREF.into(), if self.no_time_limits { "1" } else { "0" }.into());
     }
 }
 

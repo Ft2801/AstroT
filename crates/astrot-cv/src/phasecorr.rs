@@ -990,7 +990,8 @@ pub fn match_template_ccorr_normed(img: &[f32], w: usize, h: usize, tpl: &[f32],
             return;
         }
         for x in 0..rw {
-            let isq = (sq[(y + th) * (w + 1) + x + tw] - sq[y * (w + 1) + x + tw] - sq[(y + th) * (w + 1) + x] + sq[y * (w + 1) + x]).max(0.0);
+            let isq =
+                (sq[(y + th) * (w + 1) + x + tw] - sq[y * (w + 1) + x + tw] - sq[(y + th) * (w + 1) + x] + sq[y * (w + 1) + x]).max(0.0);
             let denom = (isq * tnorm).sqrt();
             let num = f64::from(c[y * n + x]) * scale;
             let mut r = if denom > 0.0 { (num / denom) as f32 } else { 0.0 };

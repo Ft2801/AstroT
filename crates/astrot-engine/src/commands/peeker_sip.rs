@@ -23,7 +23,6 @@
 // by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-
 //! `astrometric_distortion`: the "Astrometric Distortion & Histogram" view of the Image Peeker
 //! (`DistortionGridDialog`). The stars of the frame (SEP at 50 sigma, 10 when none is found, the
 //! thousand brightest), their SIP displacement in arc seconds and its histogram, and the grid of

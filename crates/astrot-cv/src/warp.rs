@@ -742,9 +742,290 @@ pub fn remap_linear_replicate(src: &[f32], w: usize, h: usize, cn: usize, map_x:
     });
 }
 
+/// [`remap`] with Lanczos4 and replicated borders for mono `f32` frames, the products of the
+/// 8 x 8 kernel summed on eight lanes (one per kernel column) instead of the order of the
+/// reference library: same sample positions, same weights and fractions of `1/32`, only the last
+/// bits of the sum differ. Several times faster where the vector unit is wide.
+#[allow(clippy::too_many_arguments)]
+pub fn remap_lanczos4_lanes_f32(
+    src: &[f32],
+    sw: usize,
+    sh: usize,
+    cn: usize,
+    dst: &mut [f32],
+    dw: usize,
+    dh: usize,
+    map_x: &[f32],
+    map_y: &[f32],
+) {
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 || cn == 0 {
+        return;
+    }
+    let tab = lanczos4_tab();
+    if cn == 1 {
+        crate::parx::chunks_mut_enum(&mut dst[..dw * dh], dw, |y, row| {
+            lanczos_lanes_row(src, sw, sh, row, &map_x[y * dw..(y + 1) * dw], &map_y[y * dw..(y + 1) * dw], tab);
+        });
+        return;
+    }
+    // interleaved channels: every channel as a plane of its own (the taps of a kernel row are then
+    // contiguous), warped on the lanes and written back interleaved
+    let mut plane = vec![0f32; sw * sh];
+    let mut out = vec![0f32; dw * dh];
+    for c in 0..cn {
+        crate::parx::each_mut_enum(&mut plane[..], |i, v| *v = src[i * cn + c]);
+        crate::parx::chunks_mut_enum(&mut out[..], dw, |y, row| {
+            lanczos_lanes_row(&plane, sw, sh, row, &map_x[y * dw..(y + 1) * dw], &map_y[y * dw..(y + 1) * dw], tab);
+        });
+        crate::parx::chunks_mut_enum(&mut dst[..dw * dh * cn], dw * cn, |y, row| {
+            for x in 0..dw {
+                row[x * cn + c] = out[y * dw + x];
+            }
+        });
+    }
+}
+
+/// `acc + p * w` on eight lanes (one vector multiply and add where the unit is 256 bits wide).
+#[inline(always)]
+fn mul_add8(acc: [f32; 8], p: &[f32; 8], w: &[f32; 8]) -> [f32; 8] {
+    [
+        acc[0] + p[0] * w[0],
+        acc[1] + p[1] * w[1],
+        acc[2] + p[2] * w[2],
+        acc[3] + p[3] * w[3],
+        acc[4] + p[4] * w[4],
+        acc[5] + p[5] * w[5],
+        acc[6] + p[6] * w[6],
+        acc[7] + p[7] * w[7],
+    ]
+}
+
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn lanczos_lanes_row(src: &[f32], sw: usize, sh: usize, row: &mut [f32], mx: &[f32], my: &[f32], tab: &[f32]) {
+    let s = Src { data: src, w: sw as i32, h: sh as i32, cn: 1 };
+    let t = INTER_TAB_SIZE as f32;
+    for (x, (&fx, &fy)) in mx.iter().zip(my).enumerate() {
+        if !fx.is_finite() || !fy.is_finite() {
+            row[x] = 0.0;
+            continue;
+        }
+        let (sx0, sy0) = (fx.floor(), fy.floor());
+        let mut ix = cv_round(f64::from((fx - sx0) * t));
+        let mut iy = cv_round(f64::from((fy - sy0) * t));
+        let (mut sx, mut sy) = (sx0 as i32, sy0 as i32);
+        if ix >= INTER_TAB_SIZE {
+            ix = 0;
+            sx += 1;
+        }
+        if iy >= INTER_TAB_SIZE {
+            iy = 0;
+            sy += 1;
+        }
+        let alpha = ((iy * INTER_TAB_SIZE + ix) as usize).min(INTER_TAB_SIZE as usize * INTER_TAB_SIZE as usize - 1);
+        let (kx, ky) = (sx - 3, sy - 3);
+        if kx >= 0 && ky >= 0 && (kx as usize) + 8 <= sw && (ky as usize) + 8 <= sh {
+            let mut acc = [0f32; 8];
+            for r in 0..8 {
+                let o = (ky as usize + r) * sw + kx as usize;
+                let wo = alpha * 64 + r * 8;
+                let (Ok(p), Ok(wr)) = (<&[f32; 8]>::try_from(&src[o..o + 8]), <&[f32; 8]>::try_from(&tab[wo..wo + 8])) else {
+                    continue;
+                };
+                acc = mul_add8(acc, p, wr);
+            }
+            row[x] = ((acc[0] + acc[4]) + (acc[2] + acc[6])) + ((acc[1] + acc[5]) + (acc[3] + acc[7]));
+        } else {
+            sample_pixel(
+                &s,
+                &mut row[x..x + 1],
+                sx.clamp(-32768, 32767),
+                sy.clamp(-32768, 32767),
+                alpha,
+                Interpolation::Lanczos4,
+                Border::Replicate,
+            );
+        }
+    }
+}
+
+/// The four weights of the Catmull-Rom cubic (a = -0.5) for the samples at `-1, 0, 1, 2` around
+/// a point `t` (0..1) past sample 0. They add up to one for every `t`.
+#[inline]
+pub fn catmull_rom_weights(t: f32) -> [f32; 4] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2]
+}
+
+/// `remap` of `f32` samples with the separable Catmull-Rom cubic (4 x 4 samples, a quarter of the
+/// Lanczos4 kernel) and replicated borders: `dst(x, y) = src(map_x(x, y), map_y(x, y))`. On
+/// frames blurred by the seeing the cubic stays closer to the exact shift than the eight lobes
+/// of Lanczos4, which lift the weak high frequencies; a sample that is not finite gives 0.
+#[allow(clippy::too_many_arguments)]
+pub fn remap_catmull_rom_f32(
+    src: &[f32],
+    sw: usize,
+    sh: usize,
+    cn: usize,
+    dst: &mut [f32],
+    dw: usize,
+    dh: usize,
+    map_x: &[f32],
+    map_y: &[f32],
+) {
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+        return;
+    }
+    crate::parx::chunks_mut_enum(&mut dst[..dw * dh * cn], dw * cn, |y, row| {
+        catmull_rom_row(src, sw, sh, cn, row, &map_x[y * dw..(y + 1) * dw], &map_y[y * dw..(y + 1) * dw]);
+    });
+}
+
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn catmull_rom_row(src: &[f32], sw: usize, sh: usize, cn: usize, row: &mut [f32], mx: &[f32], my: &[f32]) {
+    let (max_x, max_y) = (sw as i64 - 1, sh as i64 - 1);
+    for (x, (&fx, &fy)) in mx.iter().zip(my).enumerate() {
+        let out = &mut row[x * cn..(x + 1) * cn];
+        if !fx.is_finite() || !fy.is_finite() {
+            out.iter_mut().for_each(|v| *v = 0.0);
+            continue;
+        }
+        let (x0, y0) = (fx.floor(), fy.floor());
+        let (wx, wy) = (catmull_rom_weights(fx - x0), catmull_rom_weights(fy - y0));
+        let (x0, y0) = (x0 as i64, y0 as i64);
+        let xs = [(x0 - 1).clamp(0, max_x), x0.clamp(0, max_x), (x0 + 1).clamp(0, max_x), (x0 + 2).clamp(0, max_x)].map(|v| v as usize);
+        let ys = [(y0 - 1).clamp(0, max_y), y0.clamp(0, max_y), (y0 + 1).clamp(0, max_y), (y0 + 2).clamp(0, max_y)].map(|v| v as usize);
+        for (c, o) in out.iter_mut().enumerate() {
+            let mut acc = 0f32;
+            for (j, &yy) in ys.iter().enumerate() {
+                let r = &src[yy * sw * cn..(yy + 1) * sw * cn];
+                let h = wx[0] * r[xs[0] * cn + c] + wx[1] * r[xs[1] * cn + c] + wx[2] * r[xs[2] * cn + c] + wx[3] * r[xs[3] * cn + c];
+                acc += wy[j] * h;
+            }
+            *o = acc;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lane_lanczos_remap_matches_the_reference_order_to_the_last_bits() {
+        let (w, h) = (97usize, 61usize);
+        let src: Vec<f32> = (0..w * h).map(|i| ((i * 2_654_435_761usize) % 65536) as f32 / 65535.0).collect();
+        let (dw, dh) = (90usize, 57usize);
+        let mx: Vec<f32> =
+            (0..dw * dh).map(|i| (i % dw) as f32 + 2.37 + 0.013 * (i / dw) as f32 - 4.0 * ((i % 7) == 0) as u8 as f32).collect();
+        let my: Vec<f32> = (0..dw * dh).map(|i| (i / dw) as f32 - 1.71 + 0.007 * (i % dw) as f32).collect();
+        let mut want = vec![0f32; dw * dh];
+        let mut got = vec![0f32; dw * dh];
+        remap(&src, w, h, 1, &mut want, dw, dh, &mx, &my, Interpolation::Lanczos4, Border::Replicate);
+        remap_lanczos4_lanes_f32(&src, w, h, 1, &mut got, dw, dh, &mx, &my);
+        for i in 0..dw * dh {
+            assert!((want[i] - got[i]).abs() <= 2e-6 * want[i].abs().max(1.0), "{i}: {} {}", want[i], got[i]);
+        }
+    }
+
+    #[test]
+    fn the_lane_lanczos_remap_of_colour_frames_matches_the_reference() {
+        let (w, h, cn) = (53usize, 41usize, 3usize);
+        let src: Vec<f32> = (0..w * h * cn).map(|i| ((i * 2_654_435_761usize) % 65536) as f32 / 65535.0).collect();
+        let (dw, dh) = (49usize, 37usize);
+        let mx: Vec<f32> = (0..dw * dh).map(|i| (i % dw) as f32 + 1.37 - 0.011 * (i / dw) as f32).collect();
+        let my: Vec<f32> = (0..dw * dh).map(|i| (i / dw) as f32 + 0.83 + 0.005 * (i % dw) as f32).collect();
+        let mut want = vec![0f32; dw * dh * cn];
+        let mut got = vec![0f32; dw * dh * cn];
+        remap(&src, w, h, cn, &mut want, dw, dh, &mx, &my, Interpolation::Lanczos4, Border::Replicate);
+        remap_lanczos4_lanes_f32(&src, w, h, cn, &mut got, dw, dh, &mx, &my);
+        for i in 0..dw * dh * cn {
+            assert!((want[i] - got[i]).abs() <= 2e-6 * want[i].abs().max(1.0), "{i}: {} {}", want[i], got[i]);
+        }
+    }
+
+    #[test]
+    #[ignore = "timing (local work)"]
+    fn time_lane_lanczos_remap() {
+        let (w, h) = (1024usize, 768usize);
+        let src: Vec<f32> = (0..w * h).map(|i| ((i * 2_654_435_761) % 65536) as f32).collect();
+        let (dw, dh) = (1013usize, 746usize);
+        let mx: Vec<f32> = (0..dw * dh).map(|i| (i % dw) as f32 + 5.37).collect();
+        let my: Vec<f32> = (0..dw * dh).map(|i| (i / dw) as f32 + 9.71).collect();
+        let mut dst = vec![0f32; dw * dh];
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        pool.install(|| {
+            let t = std::time::Instant::now();
+            for _ in 0..10 {
+                remap_lanczos4_lanes_f32(&src, w, h, 1, &mut dst, dw, dh, &mx, &my);
+            }
+            eprintln!("lanes lanczos remap: {:.1} ms per frame", t.elapsed().as_secs_f64() * 100.0);
+        });
+    }
+
+    #[test]
+    fn catmull_rom_weights_sum_to_one_and_match_the_kernel() {
+        let cr = |d: f32| {
+            let d = d.abs();
+            if d <= 1.0 {
+                1.5 * d.powi(3) - 2.5 * d.powi(2) + 1.0
+            } else if d < 2.0 {
+                -0.5 * d.powi(3) + 2.5 * d.powi(2) - 4.0 * d + 2.0
+            } else {
+                0.0
+            }
+        };
+        for k in 0..=100 {
+            let t = k as f32 / 100.0;
+            let w = catmull_rom_weights(t);
+            assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-6, "t={t}");
+            let want = [cr(t + 1.0), cr(t), cr(1.0 - t), cr(2.0 - t)];
+            for i in 0..4 {
+                assert!((w[i] - want[i]).abs() < 1e-6, "t={t} tap {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn catmull_rom_remap_keeps_constants_and_shifts_whole_samples() {
+        let (w, h) = (23usize, 17usize);
+        let src: Vec<f32> = (0..w * h).map(|i| ((i % w) * 7 + (i / w) * 31) as f32).collect();
+        // a constant stays constant at every fraction
+        let flat = vec![1000f32; w * h];
+        let mx: Vec<f32> = (0..w * h).map(|i| (i % w) as f32 + 0.37).collect();
+        let my: Vec<f32> = (0..w * h).map(|i| (i / w) as f32 - 0.61).collect();
+        let mut out = vec![0f32; w * h];
+        remap_catmull_rom_f32(&flat, w, h, 1, &mut out, w, h, &mx, &my);
+        assert!(out.iter().all(|v| (v - 1000.0).abs() < 1e-3));
+        // a whole shift on both axes is the translation, sample for sample
+        let mx: Vec<f32> = (0..w * h).map(|i| (i % w) as f32 - 1.0).collect();
+        let my: Vec<f32> = (0..w * h).map(|i| (i / w) as f32 - 2.0).collect();
+        remap_catmull_rom_f32(&src, w, h, 1, &mut out, w, h, &mx, &my);
+        for y in 2..h {
+            for x in 1..w {
+                assert_eq!(out[y * w + x], src[(y - 2) * w + x - 1], "({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "timing (local work)"]
+    fn time_lanczos_remap() {
+        let (w, h) = (1024usize, 768usize);
+        let src: Vec<f32> = (0..w * h).map(|i| ((i * 2_654_435_761) % 65536) as f32).collect();
+        let (dw, dh) = (1013usize, 746usize);
+        let mx: Vec<f32> = (0..dw * dh).map(|i| (i % dw) as f32 + 5.37).collect();
+        let my: Vec<f32> = (0..dw * dh).map(|i| (i / dw) as f32 + 9.71).collect();
+        let mut dst = vec![0f32; dw * dh];
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        pool.install(|| {
+            let t = std::time::Instant::now();
+            for _ in 0..10 {
+                remap(&src, w, h, 1, &mut dst, dw, dh, &mx, &my, Interpolation::Lanczos4, Border::Replicate);
+            }
+            eprintln!("lanczos remap: {:.2} ms per frame", t.elapsed().as_secs_f64() * 100.0);
+        });
+    }
 
     #[test]
     fn identity_is_exact() {

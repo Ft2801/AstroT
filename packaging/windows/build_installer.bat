@@ -115,6 +115,8 @@ set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
 if not exist "%ProgramFiles%\Inno Setup 6\ISCC.exe" goto run
 if "%ISCC%"=="ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
 :run
+rem the per-user install of Inno Setup (winget without administrator rights)
+if "%ISCC%"=="ISCC.exe" if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
 
 if not exist "dist" mkdir "dist"
 "%ISCC%" /DAppVersion=%VERSION% /Qp packaging\windows\astrot.iss || (

@@ -23,7 +23,6 @@
 // by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-
 //! `psf_viewer`: the shapes of the stars of the frame (half flux radius, width, eccentricity,
 //! axes, angle, flux), their statistics, and the median star at the resolution of the pixels.
 

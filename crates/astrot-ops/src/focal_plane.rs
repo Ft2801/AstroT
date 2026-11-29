@@ -322,8 +322,7 @@ pub fn lstsq(columns: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
         }
         reflect(&mut y[k..]);
     }
-    let mut r: Vec<Vec<f64>> =
-        (0..n).map(|j| (0..n).map(|i| if i <= j && i < m { q[j][i] } else { 0.0 }).collect()).collect();
+    let mut r: Vec<Vec<f64>> = (0..n).map(|j| (0..n).map(|i| if i <= j && i < m { q[j][i] } else { 0.0 }).collect()).collect();
     let qtb: Vec<f64> = (0..n).map(|i| if i < m { y[i] } else { 0.0 }).collect();
     // one sided Jacobi on the triangle: R V = U S
     let mut v: Vec<Vec<f64>> = (0..n).map(|j| (0..n).map(|i| if i == j { 1.0 } else { 0.0 }).collect()).collect();
@@ -625,8 +624,7 @@ fn zones(x: &[f64], y: &[f64], e1: &[f64], e2: &[f64], sig: &[f64], w: usize, h:
             let (m1, m2) = (sum2(&wt, &v1) / sw, sum2(&wt, &v2) / sw);
             let emag = m1.hypot(m2);
             let n_eff = (sw * sw) / sum2(&wt, &wt).max(1e-30);
-            let d: Vec<f64> =
-                (0..n).map(|i| wt[i] * ((v1[i] - m1) * (v1[i] - m1) + (v2[i] - m2) * (v2[i] - m2))).collect();
+            let d: Vec<f64> = (0..n).map(|i| wt[i] * ((v1[i] - m1) * (v1[i] - m1) + (v2[i] - m2) * (v2[i] - m2))).collect();
             let var = (pairwise_sum64(&d) / sw) / 2.0;
             let se = if n_eff > 1.0 { (var.max(0.0) / n_eff.max(1.0)).sqrt() } else { f64::INFINITY };
             Zone {

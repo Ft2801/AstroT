@@ -300,6 +300,8 @@ pub fn tool_size(command: &str, n_params: usize) -> [f32; 2] {
         "recombine_luminance" => [450.0, 200.0],
         // the canvas and its row of buttons
         "dynpsf" => [640.0, 520.0],
+        // The point toolbar (Start, End, Mid, Undo, Clear All, Zoom In, Zoom Out, Fit) on one row.
+        "linear_defect" => [940.0, 720.0],
         "veralux_hms" => [470.0, 490.0],
         "blend" => [1000.0, 600.0],
         "nb_normalization" => [1100.0, 600.0],
@@ -1070,7 +1072,7 @@ impl AstroTApp {
                 if let Some(w) = self.state.window_mut(id) {
                     // The window takes the height its rows ask for, up to the workspace: when it
                     // would pass the bottom edge it moves up instead of hiding rows.
-                    w.rect[3] = (w.rect[3] - excess).clamp(120.0, (mdi_h - 10.0).max(120.0));
+                    w.rect[3] = (w.rect[3] - excess).clamp(120.0, (mdi_h * 0.9).floor().max(120.0));
                     if w.rect[1] + w.rect[3] > mdi_h - 10.0 {
                         w.rect[1] = (mdi_h - 10.0 - w.rect[3]).max(0.0).floor();
                     }
@@ -1525,7 +1527,7 @@ impl AstroTApp {
                 if let Some(w) = self.state.window_mut(id) {
                     // Up to the height of the workspace: a window that would pass the bottom
                     // edge moves up instead of hiding rows.
-                    w.rect[3] = (w.rect[3] - room).clamp(100.0, (mdi_h - 10.0).max(100.0));
+                    w.rect[3] = (w.rect[3] - room).clamp(100.0, (mdi_h * 0.9).floor().max(100.0));
                     if w.rect[1] + w.rect[3] > mdi_h - 10.0 {
                         w.rect[1] = (mdi_h - 10.0 - w.rect[3]).max(0.0).floor();
                     }
@@ -2170,8 +2172,10 @@ impl AstroTApp {
         };
         // The dialogs that call `getDisplayImage()` with its defaults show the samples as they are
         // (`Display_Linear`, the identity), whatever the viewer shows.
-        let identity =
-            matches!(command, "raw_editor" | "astrospike" | "clahe" | "morphology" | "selective_color" | "star_halo_removal" | "solar_process");
+        let identity = matches!(
+            command,
+            "raw_editor" | "astrospike" | "clahe" | "morphology" | "selective_color" | "star_halo_removal" | "solar_process"
+        );
         let cache_key = format!("{command}-dialog:{doc}:{revision}:{preview_key}:{options:?}:{identity}");
         let top_down = preview.as_ref().map_or(source_top_down, |p| p.meta.display_top_down);
         let needs_render = self.textures.get(&id).is_none_or(|tex| tex.key != cache_key);
@@ -3111,7 +3115,9 @@ impl AstroTApp {
     /// and per `line` on a worker thread; `None` while it runs.
     /// The AAVSO batch of the Magnitude Tool: rows of the last measurement, deletion, export.
     fn aavso_action(&mut self, ui: &egui::Ui, id: u64, target: Option<u64>, action: &str, form: &mut crate::tstar_dialogs::Form) {
-        let text = |form: &crate::tstar_dialogs::Form, k: &str| form.values.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
+        let text = |form: &crate::tstar_dialogs::Form, k: &str| {
+            form.values.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("").to_string()
+        };
         let mut rows: Vec<Value> = form.values.get("av_rows").and_then(Value::as_array).cloned().unwrap_or_default();
         let report = |msg: String, ok: bool| (if ok { LogLevel::Info } else { LogLevel::Warning }, msg);
         let (level, msg) = match action {
@@ -3132,14 +3138,23 @@ impl AstroTApp {
                         let num = |s: String| s.parse::<f64>().ok();
                         let jd = num(text(form, "av_jd")).or(last["jd"].as_f64());
                         let star = text(form, "av_starid");
-                        let kname = Some(text(form, "av_kname")).filter(|s| !s.is_empty()).or(last["check"]["name"].as_str().map(str::to_string));
+                        let kname =
+                            Some(text(form, "av_kname")).filter(|s| !s.is_empty()).or(last["check"]["name"].as_str().map(str::to_string));
                         let kmag = num(text(form, "av_kmag")).or(last["check"]["vmag"].as_f64());
                         let amass = num(text(form, "av_airmass")).or(last["amass"].as_f64());
                         let filt = Some(text(form, "av_filter")).filter(|s| !s.is_empty());
                         if star.is_empty() {
                             report("AAVSO: give the STARID of the target.".into(), false)
                         } else if let Some(jd) = jd {
-                            match astrot_engine::aavso_rows(&last, &star, filt.as_deref(), kname.as_deref().unwrap_or("na"), kmag, amass, jd) {
+                            match astrot_engine::aavso_rows(
+                                &last,
+                                &star,
+                                filt.as_deref(),
+                                kname.as_deref().unwrap_or("na"),
+                                kmag,
+                                amass,
+                                jd,
+                            ) {
                                 Ok(new) => {
                                     let n = new.len();
                                     rows.extend(new.into_iter().map(|r| serde_json::to_value(r).unwrap_or(Value::Null)));
@@ -3161,7 +3176,12 @@ impl AstroTApp {
                 }
             }
             "aavso_delete" => {
-                let sel: Vec<bool> = form.values.get("av_sel").and_then(Value::as_array).map(|a| a.iter().map(|v| v.as_bool().unwrap_or(false)).collect()).unwrap_or_default();
+                let sel: Vec<bool> = form
+                    .values
+                    .get("av_sel")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().map(|v| v.as_bool().unwrap_or(false)).collect())
+                    .unwrap_or_default();
                 let mut k = 0;
                 rows.retain(|_| {
                     k += 1;
@@ -3205,7 +3225,13 @@ impl AstroTApp {
                 if parsed.is_empty() {
                     report("Batch is empty.".into(), false)
                 } else if names.len() > 1 {
-                    report(format!("This batch mixes STARIDs: {}. AAVSO Extended files are per-target. Export one target at a time (delete the others first).", names.join(", ")), false)
+                    report(
+                        format!(
+                            "This batch mixes STARIDs: {}. AAVSO Extended files are per-target. Export one target at a time (delete the others first).",
+                            names.join(", ")
+                        ),
+                        false,
+                    )
                 } else if code.is_empty() {
                     report("AAVSO: give the observer code.".into(), false)
                 } else {
@@ -5083,6 +5109,9 @@ impl AstroTApp {
                 crate::qt::group(ui, self.tr("Updates"), |ui| {
                 ui.checkbox(&mut d.check_updates, self.tr("Check for updates on startup"));
                 ui.checkbox(&mut d.show_welcome, self.tr("Show welcome screen"));
+                ui.checkbox(&mut d.no_time_limits, self.tr("No time limit on long operations")).on_hover_text(crate::l10n::t(
+                    "AI tools, plate solving and large downloads run as long as they need (slow computers and connections); off, they stop after a fixed time",
+                ));
                 // The reference only checks at start-up; the button opens the update window on
                 // demand, which is the same command the console runs (`check_updates`).
                 ui.horizontal(|ui| {
@@ -5356,7 +5385,20 @@ pub(crate) fn file_role(command: &str, p: &Param) -> Option<FileRole> {
     }
     let named_file = matches!(
         key,
-        "file" | "path" | "from" | "ref" | "reference" | "ref_image" | "catfile" | "dat" | "disto_file" | "model" | "filename" | "out" | "output" | "profile"
+        "file"
+            | "path"
+            | "from"
+            | "ref"
+            | "reference"
+            | "ref_image"
+            | "catfile"
+            | "dat"
+            | "disto_file"
+            | "model"
+            | "filename"
+            | "out"
+            | "output"
+            | "profile"
     ) || label.contains("file")
         || label.contains("csv");
     if !named_file {

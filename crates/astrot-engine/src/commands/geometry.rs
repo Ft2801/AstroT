@@ -309,7 +309,8 @@ fn exec_crop_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
     // `JSCropRotateProcess::executeOn`: `crop` then `rotate`, the mask following both
     let (sw, sh) = (img.width(), img.height());
     let transform = |src: &Image| -> Result<Image> {
-        let mut out = if c.width > 0 && c.height > 0 { astrot_ops::crop_clamped(src, c.left, c.top, c.width, c.height)? } else { src.clone() };
+        let mut out =
+            if c.width > 0 && c.height > 0 { astrot_ops::crop_clamped(src, c.left, c.top, c.width, c.height)? } else { src.clone() };
         if c.angle.abs() > 0.001 {
             out = astrot_ops::rotate_bilinear(&out, c.angle as f32)?;
         }
@@ -970,7 +971,7 @@ mod tests {
         for top_down in [true, false] {
             let (mx, my) = if top_down { (55, 30) } else { (55, 80 - 1 - 30) };
             // a box centred on the mark (integer centres sample the pixels exactly): the mark lands
-        // in its middle
+            // in its middle
             let out = crop(marked(top_down, mx, my), 55.0, 30.0, 0.0);
             assert_eq!((out.width(), out.height()), (20, 10));
             assert_eq!(shown_peak(&out), (10, 5), "top_down {top_down}");

@@ -439,8 +439,8 @@ fn parse_seqcosme_cfa(args: &[String]) -> Result<Value> {
 fn exec_seqcosme(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: SeqCosmeParams = de(v)?;
     let seq = load_sequence(e, &p.seq)?;
-    let text =
-        std::fs::read_to_string(defect_list_path(e, &p.file)).map_err(|_| Error::param("seqcosme", format!("File [{}] does not exist.", p.file)))?;
+    let text = std::fs::read_to_string(defect_list_path(e, &p.file))
+        .map_err(|_| Error::param("seqcosme", format!("File [{}] does not exist.", p.file)))?;
     let job = SeqJob {
         description: "Cosmetic Correction",
         prefixes: vec![p.prefix.clone()],
@@ -1824,8 +1824,12 @@ fn blind_kernel(e: &mut Engine, p: &MakePsfParams) -> Result<Outcome> {
         messages.extend(report.messages);
         (kernel, report.kernel_size)
     } else {
-        let mut opts =
-            astrot_ops::blind::BlindL0Options { kernel_size: ks, multiscale: p.blind_multiscale, threads: e.max_threads(), ..Default::default() };
+        let mut opts = astrot_ops::blind::BlindL0Options {
+            kernel_size: ks,
+            multiscale: p.blind_multiscale,
+            threads: e.max_threads(),
+            ..Default::default()
+        };
         if let Some(lambda) = p.blind_lambda {
             opts.lambda = lambda as f32;
         }
@@ -2553,7 +2557,18 @@ fn exec_synthstar(e: &mut Engine, _v: &Value) -> Result<Outcome> {
             make_moffat(&mut psf, size, minfwhm, lum, xoff, yoff, beta, 1.0, 0.0);
         }
         // the positions are passed as floats to the `int x, int y` of add_star_to_*_buffer.
-        add_star_to_buffer(&mut lsynth, &mut hue, &mut sat, w, h, top_down, &psf, size, f64::from((star.xpos as f32) as i32), f64::from((star.ypos as f32) as i32));
+        add_star_to_buffer(
+            &mut lsynth,
+            &mut hue,
+            &mut sat,
+            w,
+            h,
+            top_down,
+            &psf,
+            size,
+            f64::from((star.xpos as f32) as i32),
+            f64::from((star.ypos as f32) as i32),
+        );
         drawn += 1;
     }
 

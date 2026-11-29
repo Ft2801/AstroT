@@ -212,6 +212,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "(sans cible) : s'applique à tous les canaux avec le contexte automatique des canaux.",
         "(kein Ziel): gilt für alle Kanäle mit dem automatischen Kanalkontext.",
     ),
+    ("(Same as input)", "(Come l'ingresso)", "(Igual que la entrada)", "(Comme l'entrée)", "(Wie die Eingabe)"),
     ("-amount runs from 0 to 4", "-amount va da 0 a 4", "-amount va de 0 a 4", "-amount va de 0 à 4", "-amount reicht von 0 bis 4"),
     (
         "-mix takes three values: R,G,B",
@@ -517,28 +518,10 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "A-Kombat alignement et empilement",
         "A-Kombat Registrierung und Stacking",
     ),
-    (
-        "AAVSO Batch...",
-        "Lotto AAVSO...",
-        "Lote AAVSO...",
-        "Lot AAVSO...",
-        "AAVSO-Stapel...",
-    ),
+    ("AAVSO Batch...", "Lotto AAVSO...", "Lote AAVSO...", "Lot AAVSO...", "AAVSO-Stapel..."),
     ("AAVSO Export", "Esportazione AAVSO", "Exportación AAVSO", "Export AAVSO", "AAVSO-Export"),
-    (
-        "AAVSO observer code",
-        "Codice osservatore AAVSO",
-        "Código de observador AAVSO",
-        "Code observateur AAVSO",
-        "AAVSO-Beobachtercode",
-    ),
-    (
-        "AAVSO Submission",
-        "Invio AAVSO",
-        "Envío AAVSO",
-        "Soumission AAVSO",
-        "AAVSO-Meldung",
-    ),
+    ("AAVSO observer code", "Codice osservatore AAVSO", "Código de observador AAVSO", "Code observateur AAVSO", "AAVSO-Beobachtercode"),
+    ("AAVSO Submission", "Invio AAVSO", "Envío AAVSO", "Soumission AAVSO", "AAVSO-Meldung"),
     (
         "AAVSO submission of the Magnitude Tool: the last measurement as AAVSO rows, a batch per target, an AAVSO Extended file",
         "Invio AAVSO del Magnitude Tool: l'ultima misura come righe AAVSO, un lotto per bersaglio, un file AAVSO Extended",
@@ -694,6 +677,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("AI Tools and Models", "Strumenti AI e modelli", "Herramientas de IA y modelos", "Outils IA et modèles", "KI-Werkzeuge und Modelle"),
     (
+        "AI tools, plate solving and large downloads run as long as they need (slow computers and connections); off, they stop after a fixed time",
+        "Strumenti IA, risoluzione astrometrica e download grandi durano quanto serve (PC e connessioni lente); disattivato, si fermano dopo un tempo fisso",
+        "Las herramientas de IA, la resolución astrométrica y las descargas grandes duran lo que necesiten (equipos y conexiones lentos); desactivado, se detienen tras un tiempo fijo",
+        "Les outils IA, la résolution astrométrique et les gros téléchargements durent le temps nécessaire (ordinateurs et connexions lents) ; désactivé, ils s'arrêtent après un temps fixe",
+        "KI-Werkzeuge, astrometrische Lösung und große Downloads laufen so lange wie nötig (langsame Rechner und Verbindungen); aus, sie stoppen nach einer festen Zeit",
+    ),
+    (
         "AI-powered background extraction and advanced noise reduction.",
         "Estrazione del fondo e riduzione avanzata del rumore con AI.",
         "Extracción del fondo y reducción avanzada de ruido con IA.",
@@ -721,13 +711,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Réseau IA de suppression des étoiles qui sépare les étoiles du fond.",
         "KI-Netz zur Sternentfernung, das Sterne vom Hintergrund trennt.",
     ),
-    (
-        "Airmass:",
-        "Massa d'aria:",
-        "Masa de aire:",
-        "Masse d'air :",
-        "Luftmasse:",
-    ),
+    ("Airmass:", "Massa d'aria:", "Masa de aire:", "Masse d'air :", "Luftmasse:"),
     (
         "Align Channels: %1 channel(s) aligned with channel %2",
         "Allinea canali: %1 canali allineati sul canale %2",
@@ -907,6 +891,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Une autre commande est en cours : attendez qu'elle se termine.",
         "Ein anderer Befehl läuft: warten Sie, bis er endet.",
     ),
+    ("Anscombe transform", "Trasformata di Anscombe", "Transformada de Anscombe", "Transformée d'Anscombe", "Anscombe-Transformation"),
     ("apass", "APASS", "APASS", "APASS", "APASS"),
     ("Aperture (mm):", "Apertura (mm):", "Apertura (mm):", "Ouverture (mm) :", "Öffnung (mm):"),
     (
@@ -1653,13 +1638,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "FWHM de base : %1 um, %2 étoiles, résidu RMS %3 um",
         "Grund-FWHM: %1 um, %2 Sterne, RMS-Residuum %3 um",
     ),
-    (
-        "Batch cleared.",
-        "Lotto svuotato.",
-        "Lote vaciado.",
-        "Lot vidé.",
-        "Stapel geleert.",
-    ),
+    ("Batch cleared.", "Lotto svuotato.", "Lote vaciado.", "Lot vidé.", "Stapel geleert."),
     (
         "Batch Crop applied to %1 images.",
         "Ritaglio in serie applicato a %1 immagini.",
@@ -1668,13 +1647,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Stapelzuschnitt auf %1 Bilder angewendet.",
     ),
     ("Batch Crop: %1", "Ritaglio in serie: %1", "Recorte por lotes: %1", "Recadrage par lot : %1", "Stapelzuschnitt: %1"),
-    (
-        "Batch is empty.",
-        "Il lotto è vuoto.",
-        "El lote está vacío.",
-        "Le lot est vide.",
-        "Der Stapel ist leer.",
-    ),
+    ("Batch is empty.", "Il lotto è vuoto.", "El lote está vacío.", "Le lot est vide.", "Der Stapel ist leer."),
     (
         "Batch Modify FITS Headers",
         "Modifica in blocco delle intestazioni FITS",
@@ -2133,20 +2106,8 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Vérifier les mises à jour...",
         "Nach Updates suchen...",
     ),
-    (
-        "Check mag:",
-        "Mag di controllo:",
-        "Mag de control:",
-        "Mag de contrôle :",
-        "Kontroll-Mag:",
-    ),
-    (
-        "Check star:",
-        "Stella di controllo:",
-        "Estrella de control:",
-        "Étoile de contrôle :",
-        "Kontrollstern:",
-    ),
+    ("Check mag:", "Mag di controllo:", "Mag de control:", "Mag de contrôle :", "Kontroll-Mag:"),
+    ("Check star:", "Stella di controllo:", "Estrella de control:", "Étoile de contrôle :", "Kontrollstern:"),
     (
         "Check the four quadrants",
         "Verifica i quattro quadranti",
@@ -2239,13 +2200,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Ouverture libre du télescope en millimètres, zéro pour l'en-tête.",
         "Freie Öffnung des Teleskops in Millimetern, null für den Header.",
     ),
-    (
-        "Clear Batch",
-        "Svuota lotto",
-        "Vaciar lote",
-        "Vider le lot",
-        "Stapel leeren",
-    ),
+    ("Clear Batch", "Svuota lotto", "Vaciar lote", "Vider le lot", "Stapel leeren"),
     ("Clear Layers", "Svuota i livelli", "Vaciar las capas", "Vider les calques", "Ebenen leeren"),
     ("Clear Output", "Svuota l'output", "Vaciar la salida", "Vider la sortie", "Ausgabe leeren"),
     (
@@ -3655,6 +3610,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Selbst wörtlich genommen kostet diese Verkippung am schlechtesten Rand etwa %1 Prozent FWHM: nicht der Mühe wert.",
     ),
     (
+        "every alignment point searched by exhaustive correlation, with a second pass on a refined reference: several times slower, the result of the classic method",
+        "ogni punto di allineamento cercato per correlazione esaustiva, con una seconda passata su un riferimento raffinato: più volte più lento, il risultato del metodo classico",
+        "cada punto de alineación buscado por correlación exhaustiva, con una segunda pasada sobre una referencia refinada: varias veces más lento, el resultado del método clásico",
+        "chaque point d'alignement cherché par corrélation exhaustive, avec une seconde passe sur une référence affinée : plusieurs fois plus lent, le résultat de la méthode classique",
+        "jeder Ausrichtungspunkt per erschöpfender Korrelation gesucht, mit einem zweiten Durchlauf auf einer verfeinerten Referenz: mehrfach langsamer, das Ergebnis der klassischen Methode",
+    ),
+    (
         "every alignment point stacks its own best frames",
         "ogni punto di allineamento impila i propri fotogrammi migliori",
         "cada punto de alineación apila sus propios mejores fotogramas",
@@ -3718,6 +3680,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Exécuter le script (Ctrl+Entrée)",
         "Skript ausführen (Strg+Eingabe)",
     ),
+    (
+        "Exhaustive registration (slower)",
+        "Registrazione esaustiva (più lenta)",
+        "Registro exhaustivo (más lento)",
+        "Alignement exhaustif (plus lent)",
+        "Erschöpfende Registrierung (langsamer)",
+    ),
     ("Exiting AstroT...", "Uscita da AstroT...", "Saliendo de AstroT...", "Fermeture d'AstroT...", "AstroT wird beendet..."),
     (
         "Export a light curve in the AAVSO Extended file format",
@@ -3726,13 +3695,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Exporte une courbe de lumière au format étendu AAVSO",
         "Exportiert eine Lichtkurve im erweiterten AAVSO-Dateiformat",
     ),
-    (
-        "Export AAVSO",
-        "Esporta AAVSO",
-        "Exportar AAVSO",
-        "Exporter AAVSO",
-        "AAVSO exportieren",
-    ),
+    ("Export AAVSO", "Esporta AAVSO", "Exportar AAVSO", "Exporter AAVSO", "AAVSO exportieren"),
     (
         "Export AAVSO File...",
         "Esporta file AAVSO...",
@@ -3935,13 +3898,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Felddrehung einer azimutalen Montierung und maximale Belichtungszeit für punktförmige Ecken",
     ),
     ("File", "File", "Archivo", "Fichier", "Datei"),
-    (
-        "File:",
-        "File:",
-        "Archivo:",
-        "Fichier :",
-        "Datei:",
-    ),
+    ("File:", "File:", "Archivo:", "Fichier :", "Datei:"),
     (
         "Files searched for transient or moving objects (empty: the current image)",
         "File in cui cercare oggetti transitori o in movimento (vuoto: l'immagine corrente)",
@@ -4139,13 +4096,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "De DATE-OBS, mi-pose",
         "Aus DATE-OBS, Belichtungsmitte",
     ),
-    (
-        "From the catalogue",
-        "Dal catalogo",
-        "Del catálogo",
-        "Du catalogue",
-        "Aus dem Katalog",
-    ),
+    ("From the catalogue", "Dal catalogo", "Del catálogo", "Du catalogue", "Aus dem Katalog"),
     (
         "From the FILTER card (mono frames)",
         "Dalla chiave FILTER (immagini mono)",
@@ -4153,13 +4104,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "De la carte FILTER (images mono)",
         "Aus der FILTER-Karte (Monobilder)",
     ),
-    (
-        "From the header",
-        "Dall'intestazione",
-        "De la cabecera",
-        "De l'en-tête",
-        "Aus dem Header",
-    ),
+    ("From the header", "Dall'intestazione", "De la cabecera", "De l'en-tête", "Aus dem Header"),
     ("From the separation", "Dalla separazione", "De la separación", "De la séparation", "Aus der Trennung"),
     ("Function Bundles", "Pacchetti di funzioni", "Paquetes de funciones", "Lots de fonctions", "Funktionsbündel"),
     ("Functions:", "Funzioni:", "Funciones:", "Fonctions :", "Funktionen:"),
@@ -4966,13 +4911,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Isophote Modeler", "Modellatore di isofote", "Modelador de isofotas", "Modélisateur d'isophotes", "Isophoten-Modellierer"),
     ("JavaScript Console", "Console JavaScript", "Consola JavaScript", "Console JavaScript", "JavaScript-Konsole"),
-    (
-        "JD:",
-        "JD:",
-        "JD:",
-        "JD :",
-        "JD:",
-    ),
+    ("JD:", "JD:", "JD:", "JD :", "JD:"),
     (
         "JS function called when clicked.",
         "Funzione JS chiamata al clic.",
@@ -5010,6 +4949,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("JWST", "JWST", "JWST", "JWST", "JWST"),
     ("K", "K", "K", "K", "K"),
+    ("K-sigma:", "K-sigma:", "K-sigma:", "K-sigma :", "K-Sigma:"),
     ("Keep", "Conserva", "Conservar", "Conserver", "Behalten"),
     (
         "Keeps the star cores white with an energy-based star mask.",
@@ -5150,6 +5090,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ("Layer 4", "Livello 4", "Capa 4", "Couche 4", "Ebene 4"),
     ("Layer 5", "Livello 5", "Capa 5", "Couche 5", "Ebene 5"),
     ("Layer 6", "Livello 6", "Capa 6", "Couche 6", "Ebene 6"),
+    (
+        "Layer coefficients:",
+        "Coefficienti dei livelli:",
+        "Coeficientes de las capas:",
+        "Coefficients des couches :",
+        "Ebenenkoeffizienten:",
+    ),
     (
         "Layers (one to eight frames)",
         "Livelli (da una a otto immagini)",
@@ -5787,6 +5734,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Retournements au méridien : %1",
         "Meridianumschläge: %1",
     ),
+    (
+        "Method (0 threshold, 1 BiShrink):",
+        "Metodo (0 soglia, 1 BiShrink):",
+        "Método (0 umbral, 1 BiShrink):",
+        "Méthode (0 seuil, 1 BiShrink) :",
+        "Methode (0 Schwelle, 1 BiShrink):",
+    ),
     ("Methods", "Metodi", "Métodos", "Méthodes", "Methoden"),
     (
         "Micro-contrast of the two finest wavelet scales.",
@@ -6031,18 +5985,18 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Multiplikator der OIII-Amplitude (100 = 1,0x).",
     ),
     (
-        "Multipoint (PSS-style) registration and stacking of a sequence (stages A+B+C)",
-        "Registrazione e stacking multipunto (stile PSS) di una sequenza (fasi A+B+C)",
-        "Alineación y apilado multipunto (estilo PSS) de una secuencia (fases A+B+C)",
-        "Alignement et empilement multipoint (type PSS) d'une séquence (étapes A+B+C)",
-        "Multipoint-Registrierung und -Stacking (PSS-Stil) einer Sequenz (Stufen A+B+C)",
-    ),
-    (
         "Multipoint Registration and Stacking",
         "Registrazione e integrazione multipunto",
         "Registro y apilado multipunto",
         "Alignement et empilement multipoint",
         "Mehrpunkt-Registrierung und -Stacking",
+    ),
+    (
+        "Multipoint registration and stacking of a sequence (stages A+B+C)",
+        "Registrazione e stacking multipunto di una sequenza (fasi A+B+C)",
+        "Alineación y apilado multipunto de una secuencia (fases A+B+C)",
+        "Alignement et empilement multipoint d'une séquence (étapes A+B+C)",
+        "Multipoint-Registrierung und -Stacking einer Sequenz (Stufen A+B+C)",
     ),
     (
         "Multipoint registration Stages A+B, persisting the <seqname>.mpp sidecar",
@@ -6108,13 +6062,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Nom de la seconde raie d'un filtre personnalisé",
         "Name der zweiten Linie eines eigenen Filters",
     ),
-    (
-        "Name of the target",
-        "Nome del bersaglio",
-        "Nombre del objetivo",
-        "Nom de la cible",
-        "Name des Ziels",
-    ),
+    ("Name of the target", "Nome del bersaglio", "Nombre del objetivo", "Nom de la cible", "Name des Ziels"),
     (
         "Name, summary, command syntax, defaults and the description of every parameter.",
         "Nome, sintesi, sintassi del comando, default e descrizione di ogni parametro.",
@@ -6355,6 +6303,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Keine Streifen gefunden.",
     ),
     (
+        "No time limit on long operations",
+        "Nessun limite di tempo per le operazioni lunghe",
+        "Sin límite de tiempo para las operaciones largas",
+        "Aucune limite de temps pour les opérations longues",
+        "Keine Zeitbegrenzung für lange Vorgänge",
+    ),
+    (
         "No workspace project is open.",
         "Nessun progetto di lavoro aperto.",
         "No hay ningún proyecto de trabajo abierto.",
@@ -6587,13 +6542,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Objet { min, max, mean, median }, chacun un tableau avec une valeur par canal, dans [0..1].",
         "Objekt { min, max, mean, median }, jeweils ein Array mit einem Wert pro Kanal, in [0..1].",
     ),
-    (
-        "Observer code:",
-        "Codice osservatore:",
-        "Código de observador:",
-        "Code observateur :",
-        "Beobachtercode:",
-    ),
+    ("Observer code:", "Codice osservatore:", "Código de observador:", "Code observateur :", "Beobachtercode:"),
     ("Obstruction:", "Ostruzione:", "Obstrucción:", "Obstruction :", "Obstruktion:"),
     ("Offset ADU", "Offset ADU", "Desplazamiento ADU", "Décalage ADU", "Offset ADU"),
     ("Offsets", "Spostamenti", "Desplazamientos", "Décalages", "Versätze"),
@@ -6708,13 +6657,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Open the folder", "Apri la cartella", "Abrir la carpeta", "Ouvrir le dossier", "Ordner öffnen"),
     ("Open the minigame", "Apri il minigioco", "Abrir el minijuego", "Ouvrir le mini-jeu", "Minispiel öffnen"),
-    (
-        "Open WebObs",
-        "Apri WebObs",
-        "Abrir WebObs",
-        "Ouvrir WebObs",
-        "WebObs öffnen",
-    ),
+    ("Open WebObs", "Apri WebObs", "Abrir WebObs", "Ouvrir WebObs", "WebObs öffnen"),
     ("Opened %1", "Aperto %1", "Abierto %1", "Ouvert %1", "Geöffnet: %1"),
     (
         "Opening %1 Tool...",
@@ -8190,6 +8133,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Renomme les fichiers FITS d'après les mots-clés de l'en-tête (`{KEY}`, `{KEY:fmt}`, `{#03}`, `{ext}`, filtres après une barre verticale)",
         "Benennt FITS-Dateien nach ihren Header-Schlüsselwörtern um (`{KEY}`, `{KEY:fmt}`, `{#03}`, `{ext}`, Filter nach einem senkrechten Strich)",
     ),
+    ("Rename the files", "Rinomina i file", "Renombrar los archivos", "Renommer les fichiers", "Dateien umbenennen"),
     (
         "Render a camera path across the frame into a numbered sequence",
         "Renderizza un percorso di telecamera attraverso l'immagine generando una sequenza numerata",
@@ -8524,13 +8468,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Saturne : dessine les anneaux devant et derrière le disque",
         "Saturn: zeichnet die Ringe vor und hinter der Scheibe",
     ),
-    (
-        "Save AAVSO File",
-        "Salva file AAVSO",
-        "Guardar archivo AAVSO",
-        "Enregistrer le fichier AAVSO",
-        "AAVSO-Datei speichern",
-    ),
+    ("Save AAVSO File", "Salva file AAVSO", "Guardar archivo AAVSO", "Enregistrer le fichier AAVSO", "AAVSO-Datei speichern"),
     ("Save as Kernel", "Salva come kernel", "Guardar como kernel", "Enregistrer comme noyau", "Als Kern speichern"),
     ("Save Checkpoint", "Salva punto di ripristino", "Guardar punto de control", "Enregistrer un point de contrôle", "Prüfpunkt speichern"),
     (
@@ -8608,6 +8546,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Échelle du détail fin que la bande haute rehausse",
         "Skala des feinen Details, das das hohe Band anhebt",
     ),
+    ("Scale strengths:", "Forza delle scale:", "Fuerza de las escalas:", "Force des échelles :", "Stärke der Skalen:"),
     (
         "Scaling a sequence with -2pass has no effect, ignoring",
         "Il ridimensionamento di una sequenza con -2pass non ha effetto: opzione ignorata",
@@ -9005,6 +8944,8 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Maj + clic sur l'image, ou tracez un rectangle, pour fixer le centre.",
         "Umschalt + Klick ins Bild oder ein Rechteck zeichnen, um die Mitte festzulegen.",
     ),
+    ("Shift X", "Spostamento X", "Desplazamiento X", "Décalage X", "Verschiebung X"),
+    ("Shift Y", "Spostamento Y", "Desplazamiento Y", "Décalage Y", "Verschiebung Y"),
     (
         "Shift: dx=%1 dy=%2",
         "Spostamento: dx=%1 dy=%2",
@@ -9070,6 +9011,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Suppression des valeurs aberrantes (sigma clip)",
         "Ausreißer entfernen (Sigma-Clip)",
     ),
+    ("Sigma per scale", "Sigma per scala", "Sigma por escala", "Sigma par échelle", "Sigma pro Skala"),
     (
         "Sigma threshold for black point. Default: 5.0.",
         "Soglia sigma per il punto del nero. Default: 5.0.",
@@ -9238,6 +9180,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Prozentsatz der weichen Obergrenze.",
     ),
     ("Soft Proofing", "Prova colore a video", "Prueba de color en pantalla", "Épreuvage à l'écran", "Softproof"),
+    ("Soft thresholding", "Soglia morbida", "Umbral suave", "Seuillage doux", "Weiche Schwelle"),
     (
         "Soft-clip rolloff.",
         "Attenuazione del taglio morbido.",
@@ -9357,6 +9300,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Kalibrierung mit spektrophotometrischen Standardsternen (SSSC)",
     ),
     ("Spike Boost:", "Intensità dei raggi:", "Intensidad de los picos:", "Intensité des aigrettes :", "Strahlenverstärkung:"),
+    ("Spikes", "Raggi", "Picos", "Aigrettes", "Spikes"),
     (
         "Split a CFA image into its four Bayer sub-images CFA0_ to CFA3_ (half size)",
         "Divide un'immagine CFA nelle sue quattro sotto-immagini Bayer da CFA0_ a CFA3_ (metà dimensione)",
@@ -9569,6 +9513,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Facteur d'étirement des étoiles.",
         "Streckungsfaktor der Sterne.",
     ),
+    (
+        "Star synthesis (full star mask creation): processing...",
+        "Sintesi stellare (creazione maschera stelle completa): elaborazione...",
+        "Síntesis estelar (creación de la máscara de estrellas completa): procesando...",
+        "Synthèse d'étoiles (création du masque d'étoiles complet) : traitement...",
+        "Sternsynthese (Erstellung der vollständigen Sternmaske): Verarbeitung...",
+    ),
     ("Star-Based", "Basato sulle stelle", "Basado en estrellas", "Basé sur les étoiles", "Sternbasiert"),
     (
         "Star-Based: the median detected star becomes grey; Manual: the gains below; Auto: the grey-world estimate",
@@ -9577,13 +9528,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Basé sur les étoiles : l'étoile médiane détectée devient grise ; Manuel : les gains ci-dessous ; Auto : l'estimation grey-world",
         "Sternbasiert: der mittlere erkannte Stern wird grau; Manuell: die Verstärkungen unten; Auto: die Grey-World-Schätzung",
     ),
-    (
-        "STARID:",
-        "STARID:",
-        "STARID:",
-        "STARID :",
-        "STARID:",
-    ),
+    ("STARID:", "STARID:", "STARID:", "STARID :", "STARID:"),
     ("Starless Base", "Base senza stelle", "Base sin estrellas", "Base sans étoiles", "Sternlose Basis"),
     ("Stars and PSF", "Stelle e PSF", "Estrellas y PSF", "Étoiles et PSF", "Sterne und PSF"),
     (
@@ -9978,13 +9923,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ("Target: box", "Bersaglio: riquadro", "Objetivo: recuadro", "Cible : rectangle", "Ziel: Rechteck"),
     ("Target: ellipse", "Bersaglio: ellisse", "Objetivo: elipse", "Cible : ellipse", "Ziel: Ellipse"),
     ("Target: freehand", "Bersaglio: a mano libera", "Objetivo: a mano alzada", "Cible : à main levée", "Ziel: Freihand"),
-    (
-        "target_aavso.txt",
-        "target_aavso.txt",
-        "target_aavso.txt",
-        "target_aavso.txt",
-        "target_aavso.txt",
-    ),
+    ("target_aavso.txt", "target_aavso.txt", "target_aavso.txt", "target_aavso.txt", "target_aavso.txt"),
     ("Templates...", "Modelli...", "Plantillas...", "Modèles...", "Vorlagen..."),
     ("Temporal drift", "Deriva nel tempo", "Deriva temporal", "Dérive temporelle", "Zeitliche Drift"),
     (
@@ -9994,13 +9933,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Corrélation de dérive temporelle : %1",
         "Zeitliche Driftkorrelation: %1",
     ),
-    (
-        "Text files",
-        "File di testo",
-        "Archivos de texto",
-        "Fichiers texte",
-        "Textdateien",
-    ),
+    ("Text files", "File di testo", "Archivos de texto", "Fichiers texte", "Textdateien"),
     (
         "Text of the currently selected item (read-only).",
         "Testo della voce selezionata (sola lettura).",
@@ -10587,6 +10520,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Pas assez d'étoiles dans l'image de référence pour aligner",
         "Zu wenige Sterne im Referenzbild für die Ausrichtung",
     ),
+    (
+        "there is no mask, create one first",
+        "non c'è nessuna maschera, creane prima una",
+        "no hay ninguna máscara, cree una primero",
+        "il n'y a pas de masque, créez-en un d'abord",
+        "es gibt keine Maske, erstellen Sie zuerst eine",
+    ),
     ("Thickness of spikes.", "Spessore degli spike.", "Grosor de los picos.", "Épaisseur des aigrettes.", "Dicke der Spikes."),
     (
         "This control needs an open image",
@@ -10866,6 +10806,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "True, wenn aktiviert. Standard: false.",
     ),
     ("Try again", "Riprova", "Intentar de nuevo", "Réessayer", "Erneut versuchen"),
+    (
+        "Type (1 linear, 2 B3-spline):",
+        "Tipo (1 lineare, 2 B3-spline):",
+        "Tipo (1 lineal, 2 B3-spline):",
+        "Type (1 linéaire, 2 B3-spline) :",
+        "Typ (1 linear, 2 B3-Spline):",
+    ),
     ("Type a command", "Digita un comando", "Escribe un comando", "Saisissez une commande", "Befehl eingeben"),
     (
         "Type or paste a script above, then click Run.",
@@ -11866,4 +11813,4 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of rows, checked by the tests of `l10n` against the table itself.
 #[cfg(test)]
-pub(crate) const EXTRA_LEN: usize = 2261;
+pub(crate) const EXTRA_LEN: usize = 2280;

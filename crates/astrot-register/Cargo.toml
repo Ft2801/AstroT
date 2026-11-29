@@ -35,6 +35,7 @@ rust-version.workspace = true
 
 [dependencies]
 astrot-par.workspace = true
+multiversion.workspace = true
 astrot-ops = { path = "../astrot-ops" }
 astrot-core.workspace = true
 astrot-cv.workspace = true

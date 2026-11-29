@@ -25,10 +25,10 @@
 // -----------------------------------------------------------------------------
 
 use super::ap::MppAps;
-use rayon::prelude::*;
 use super::config::MppConfig;
 use super::shift::{FrameOffset, MppShifts};
 use super::stack::{ApQualities, dc_gray_planes, dc_signal_floor, dc_signal_ramp_f32};
+use rayon::prelude::*;
 
 /// Down-weight floor for foreshortened (near-limb) samples.
 const DEROT_MU_FLOOR: f32 = 0.2;
@@ -216,6 +216,9 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
     // single-thread path we run serially when max_threads == 1).
     let nt = max_threads.max(1);
 
+    // The taps of the coarse grid on the canvas: linear for the weights, cubic for the field.
+    let (xt_c, yt_c) = (astrot_cv::ocv::ResizeTaps::new(gx_n, d_x, true), astrot_cv::ocv::ResizeTaps::new(gy_n, d_y, true));
+    let (xt_l, yt_l) = (astrot_cv::ocv::ResizeTaps::new(gx_n, d_x, false), astrot_cv::ocv::ResizeTaps::new(gy_n, d_y, false));
     let worker = |fs: &[usize]| -> WorkerSums {
         let mut lacc = vec![0f32; d_y * d_x * c_ch];
         let mut lbg = vec![0f32; d_y * d_x * c_ch];
@@ -233,13 +236,25 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
         let mut dmx = if derot.is_some() { vec![0f32; d_y * d_x] } else { Vec::new() };
         let mut dmy = if derot.is_some() { vec![0f32; d_y * d_x] } else { Vec::new() };
         let mut dmu = if derot.is_some() { vec![0f32; d_y * d_x] } else { Vec::new() };
-        let mut mapy = vec![0f32; d_y * d_x];
-        let mut mapx = vec![0f32; d_y * d_x];
+        let mut wd = vec![0f32; d_y * d_x];
+        let mut dyd = vec![0f32; d_y * d_x];
+        let mut dxd = vec![0f32; d_y * d_x];
+        let mut rtmp: Vec<f32> = Vec::new();
+        let mut col_on = vec![false; gx_n];
+        let mut row_on = vec![false; gy_n];
         let mut vf = vec![0f32; d_y * d_x];
         let mut warped = vec![0f32; d_y * d_x * c_ch];
+        let mut sub_mx = vec![0f32; d_y * d_x];
+        let mut sub_my = vec![0f32; d_y * d_x];
         let trust_failed = cfg.alignment_points_smooth_radius > 0.0;
 
         for &f in fs {
+            // A frame no point stacks and the background does not take adds only zeros: it is
+            // neither read nor warped (the sums inside the slice keep their order, so the result
+            // is the same bit for bit).
+            if apq.used_alignment_points.get(f).is_none_or(Vec::is_empty) && !(holes && top_for_bg.contains(&f)) {
+                continue;
+            }
             let Some(frame_raw) = provider(f) else { continue };
             let frame_f32: Vec<f32> = if cfg.frames_normalization && f < frame_brightness.len() {
                 let sc = (median_brightness / (frame_brightness[f] + 1e-7)) as f32;
@@ -389,73 +404,136 @@ pub fn stack_warp_apply_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
                 ok_a[u.ap] = 0;
             }
 
-            // Dense weight + displacement fields.
-            let mut wd = astrot_cv::ocv::resize_linear_f32(&w_c, gx_n, gy_n, d_x, d_y);
-            let dyd = astrot_cv::ocv::resize_cubic_f32(&dy_c, gx_n, gy_n, d_x, d_y);
-            let dxd = astrot_cv::ocv::resize_cubic_f32(&dx_c, gx_n, gy_n, d_x, d_y);
-
             // Derotation provider.
             let have_derot = derot.is_some_and(|p| p(f, d_y, d_x, &mut dmx, &mut dmy, &mut dmu));
+
+            // Only the rectangle where this frame weighs (or feeds the background) is computed,
+            // warped and added: the canvas samples whose interpolation stencil holds a node of
+            // non-zero weight (the whole canvas for a background frame). Outside it the sums
+            // received zeros, so the stack is the same bit for bit.
+            let in_bg = holes && top_for_bg.contains(&f);
+            col_on.iter_mut().for_each(|v| *v = false);
+            row_on.iter_mut().for_each(|v| *v = false);
+            let mut any_w = false;
+            for (i, &v) in w_c.iter().enumerate() {
+                if v != 0.0 {
+                    col_on[i % gx_n] = true;
+                    row_on[i / gx_n] = true;
+                    any_w = true;
+                }
+            }
+            if !any_w && !in_bg {
+                continue;
+            }
+            let reach = |t: &astrot_cv::ocv::ResizeTaps, on: &[bool], n: usize| -> (usize, usize) {
+                let hit = |x: usize| t.idx[x][..t.k].iter().any(|&s| on[s]);
+                let lo = (0..n).find(|&x| hit(x)).unwrap_or(n);
+                let hi = (0..n).rev().find(|&x| hit(x)).map_or(0, |x| x + 1);
+                (lo, hi)
+            };
+            let ((bx0, bx1), (by0, by1)) =
+                if in_bg || have_derot { ((0, d_x), (0, d_y)) } else { (reach(&xt_l, &col_on, d_x), reach(&yt_l, &row_on, d_y)) };
+            if bx1 <= bx0 || by1 <= by0 {
+                continue;
+            }
+            let (bw, bh) = (bx1 - bx0, by1 - by0);
+            let rpx = bw * bh;
+
+            // Dense weight + displacement fields on the rectangle.
+            astrot_cv::ocv::resize_rect_f32(&w_c, gx_n, gy_n, &xt_l, &yt_l, bx0, bx1, by0, by1, &mut rtmp, &mut wd[..rpx]);
+            astrot_cv::ocv::resize_rect_f32(&dy_c, gx_n, gy_n, &xt_c, &yt_c, bx0, bx1, by0, by1, &mut rtmp, &mut dyd[..rpx]);
+            astrot_cv::ocv::resize_rect_f32(&dx_c, gx_n, gy_n, &xt_c, &yt_c, bx0, bx1, by0, by1, &mut rtmp, &mut dxd[..rpx]);
 
             let oy = (offsets[f].dy * s_scale) as f32;
             let ox = (offsets[f].dx * s_scale) as f32;
             let s32 = s_scale as f32;
             let h_max = (hd - 1) as f32;
             let w_max = (wd_f - 1) as f32;
-            for i in 0..d_y * d_x {
-                let by = if have_derot { dmy[i] } else { row_idx[i] };
-                let bx = if have_derot { dmx[i] } else { col_idx[i] };
-                let my = by + oy - dyd[i] * s32;
-                let mx = bx + ox - dxd[i] * s32;
-                mapy[i] = my;
-                mapx[i] = mx;
-                let inside = if my >= 0.0 && my <= h_max && mx >= 0.0 && mx <= w_max { 1.0f32 } else { 0.0f32 };
-                vf[i] = inside;
-                wd[i] *= inside;
+            for y in 0..bh {
+                for x in 0..bw {
+                    let q = y * bw + x;
+                    let i = (by0 + y) * d_x + bx0 + x;
+                    let by = if have_derot { dmy[i] } else { row_idx[i] };
+                    let bx = if have_derot { dmx[i] } else { col_idx[i] };
+                    let my = by + oy - dyd[q] * s32;
+                    let mx = bx + ox - dxd[q] * s32;
+                    sub_my[q] = my;
+                    sub_mx[q] = mx;
+                    let inside = if my >= 0.0 && my <= h_max && mx >= 0.0 && mx <= w_max { 1.0f32 } else { 0.0f32 };
+                    vf[q] = inside;
+                    wd[q] *= inside;
+                }
             }
 
             if have_derot {
-                for i in 0..wd.len() {
+                for q in 0..rpx {
+                    let i = (by0 + q / bw) * d_x + bx0 + q % bw;
                     let wmu = dmu[i].max(DEROT_MU_FLOOR);
                     let onf = if dmu[i] > 0.0 { 1.0 } else { 0.0 };
-                    wd[i] *= wmu * onf;
+                    wd[q] *= wmu * onf;
                 }
             }
-
-            // Warp the frame once into worker-reused buffer.
-            astrot_cv::warp::remap(
-                &frame_scaled,
-                fw_s,
-                fh_s,
-                c_ch,
-                &mut warped,
-                d_x,
-                d_y,
-                &mapx,
-                &mapy,
-                astrot_cv::warp::Interpolation::Lanczos4,
-                astrot_cv::warp::Border::Replicate,
-            );
-
-            let in_bg = holes && top_for_bg.contains(&f);
-            for i in 0..d_y * d_x {
-                let w = wd[i];
-                for ch in 0..c_ch {
-                    lacc[i * c_ch + ch] += warped[i * c_ch + ch] * w;
-                }
-                if in_bg {
+            let (mx_used, my_used): (&[f32], &[f32]) = (&sub_mx[..rpx], &sub_my[..rpx]);
+            if cfg.stack_warp_interp == 0 && cfg.alignment_points_method == 1 {
+                // the fast profile: the same Lanczos4 samples summed on vector lanes
+                astrot_cv::warp::remap_lanczos4_lanes_f32(
+                    &frame_scaled,
+                    fw_s,
+                    fh_s,
+                    c_ch,
+                    &mut warped[..bw * bh * c_ch],
+                    bw,
+                    bh,
+                    mx_used,
+                    my_used,
+                );
+            } else if cfg.stack_warp_interp == 3 {
+                astrot_cv::warp::remap_catmull_rom_f32(
+                    &frame_scaled,
+                    fw_s,
+                    fh_s,
+                    c_ch,
+                    &mut warped[..bw * bh * c_ch],
+                    bw,
+                    bh,
+                    mx_used,
+                    my_used,
+                );
+            } else {
+                astrot_cv::warp::remap(
+                    &frame_scaled,
+                    fw_s,
+                    fh_s,
+                    c_ch,
+                    &mut warped[..bw * bh * c_ch],
+                    bw,
+                    bh,
+                    mx_used,
+                    my_used,
+                    match cfg.stack_warp_interp {
+                        1 => astrot_cv::warp::Interpolation::Cubic,
+                        2 => astrot_cv::warp::Interpolation::Linear,
+                        _ => astrot_cv::warp::Interpolation::Lanczos4,
+                    },
+                    astrot_cv::warp::Border::Replicate,
+                );
+            }
+            for y in 0..bh {
+                for x in 0..bw {
+                    let i = (by0 + y) * d_x + bx0 + x;
+                    let q = y * bw + x;
+                    let w = wd[q];
                     for ch in 0..c_ch {
-                        lbg[i * c_ch + ch] += warped[i * c_ch + ch] * vf[i];
+                        lacc[i * c_ch + ch] += warped[q * c_ch + ch] * w;
                     }
+                    if in_bg {
+                        for ch in 0..c_ch {
+                            lbg[i * c_ch + ch] += warped[q * c_ch + ch] * vf[q];
+                        }
+                        lbgw[i] += vf[q];
+                    }
+                    lwsum[i] += w;
                 }
-            }
-            if in_bg {
-                for i in 0..lbgw.len() {
-                    lbgw[i] += vf[i];
-                }
-            }
-            for i in 0..lwsum.len() {
-                lwsum[i] += wd[i];
             }
         }
         (lacc, lbg, lwsum, lbgw)

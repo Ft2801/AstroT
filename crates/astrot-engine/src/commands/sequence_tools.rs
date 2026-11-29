@@ -2842,7 +2842,6 @@ mod kernel_semantics_tests {
             }
         }
     }
-
 }
 
 #[cfg(test)]

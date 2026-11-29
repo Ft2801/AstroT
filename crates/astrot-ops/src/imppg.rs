@@ -195,7 +195,11 @@ pub fn convolve_separable_transpose(input: &[f32], w: usize, h: usize, kernel: &
 
 /// `CalculateYvVCoefficients`: `(b0inv, b1, b2, b3, B)` of the recursive Gaussian.
 fn yvv_coefficients(sigma: f32) -> (f32, f32, f32, f32, f32) {
-    let q = if (0.5..=2.5).contains(&sigma) { 3.97156f32 - 4.14554f32 * (1.0f32 - 0.26891f32 * sigma).sqrt() } else { 0.98711f32 * sigma - 0.9633f32 };
+    let q = if (0.5..=2.5).contains(&sigma) {
+        3.97156f32 - 4.14554f32 * (1.0f32 - 0.26891f32 * sigma).sqrt()
+    } else {
+        0.98711f32 * sigma - 0.9633f32
+    };
     let b0 = 1.57825f32 + 2.44413f32 * q + 1.4281f32 * q * q + 0.422205f32 * q * q * q;
     let b1 = 2.44413f32 * q + 2.85619f32 * q * q + 1.26661f32 * q * q * q;
     let b2 = -1.4281f32 * q * q - 1.26661f32 * q * q * q;
@@ -255,13 +259,7 @@ pub fn gaussian_blur(input: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> 
 }
 
 fn clamp01(plane: &mut [f32]) {
-    parx::each_mut(plane, |v| {
-        if *v < 0.0 {
-            *v = 0.0;
-        } else if *v > 1.0 {
-            *v = 1.0;
-        }
-    });
+    parx::each_mut(plane, |v| *v = v.clamp(0.0, 1.0));
 }
 
 // ------------------------------------------------------------------ Lucy-Richardson
@@ -300,7 +298,14 @@ fn vicinity_mask(input: &[f32], w: usize, h: usize, threshold: f32, sigma: f32) 
             if input[(y * wi + x) as usize] < threshold {
                 for j in -1..=1 {
                     for i in -1..=1 {
-                        if i != 0 && j != 0 && x + i >= 0 && x + i < wi && y + j >= 0 && y + j < hi && input[((y + j) * wi + x + i) as usize] >= threshold {
+                        if i != 0
+                            && j != 0
+                            && x + i >= 0
+                            && x + i < wi
+                            && y + j >= 0
+                            && y + j < hi
+                            && input[((y + j) * wi + x + i) as usize] >= threshold
+                        {
                             border.push((x + i, y + j));
                         }
                     }
@@ -480,8 +485,10 @@ impl ToneCurve {
         let n = p.len();
         self.spline.clear();
         for i in 0..n.saturating_sub(1) {
-            let (dxs, dys) = if i == 0 { (p[i + 1].0 - p[i].0, p[i + 1].1 - p[i].1) } else { (p[i + 1].0 - p[i - 1].0, p[i + 1].1 - p[i - 1].1) };
-            let (dxe, dye) = if i == n - 2 { (p[i + 1].0 - p[i].0, p[i + 1].1 - p[i].1) } else { (p[i + 2].0 - p[i].0, p[i + 2].1 - p[i].1) };
+            let (dxs, dys) =
+                if i == 0 { (p[i + 1].0 - p[i].0, p[i + 1].1 - p[i].1) } else { (p[i + 1].0 - p[i - 1].0, p[i + 1].1 - p[i - 1].1) };
+            let (dxe, dye) =
+                if i == n - 2 { (p[i + 1].0 - p[i].0, p[i + 1].1 - p[i].1) } else { (p[i + 2].0 - p[i].0, p[i + 2].1 - p[i].1) };
             let dx = p[i + 1].0 - p[i].0;
             let mut tan1 = dys / dxs;
             let mut tan2 = dye / dxe;
@@ -590,7 +597,14 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { normalization: None, lr_sigma: 1.0, lr_iterations: 0, deringing: false, masks: vec![UnsharpMask::default()], curve: ToneCurve::default() }
+        Self {
+            normalization: None,
+            lr_sigma: 1.0,
+            lr_iterations: 0,
+            deringing: false,
+            masks: vec![UnsharpMask::default()],
+            curve: ToneCurve::default(),
+        }
     }
 }
 
@@ -800,7 +814,9 @@ fn parse_xml(src: &str) -> Result<Elem> {
 
 /// `NumFormatter::Parse`: a comma is taken as the decimal point.
 fn num(s: Option<&str>) -> Result<f32> {
-    s.map(|v| v.trim().replace(',', ".")).and_then(|v| v.parse::<f32>().ok()).ok_or_else(|| Error::param("settings", "a number of the settings file is not valid"))
+    s.map(|v| v.trim().replace(',', "."))
+        .and_then(|v| v.parse::<f32>().ok())
+        .ok_or_else(|| Error::param("settings", "a number of the settings file is not valid"))
 }
 
 fn boolean(s: Option<&str>) -> Result<bool> {
@@ -830,7 +846,10 @@ pub fn from_xml(src: &str) -> Result<Settings> {
         match e.name.as_str() {
             "lucy-richardson" => {
                 s.lr_sigma = num(e.attr("sigma"))?;
-                s.lr_iterations = e.attr("iterations").and_then(|v| v.trim().parse::<u32>().ok()).ok_or_else(|| Error::param("settings", "iterations"))?;
+                s.lr_iterations = e
+                    .attr("iterations")
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+                    .ok_or_else(|| Error::param("settings", "iterations"))?;
                 s.deringing = boolean(e.attr("deringing"))?;
             }
             // the files of the versions with one mask
@@ -936,7 +955,10 @@ mod tests {
     #[test]
     fn the_settings_file_reads_back() {
         let mut s = Settings { lr_sigma: 1.3, lr_iterations: 50, deringing: true, ..Default::default() };
-        s.masks = vec![UnsharpMask { adaptive: true, sigma: 2.0, amount_min: 1.0, amount_max: 3.5, threshold: 0.05, width: 0.02 }, UnsharpMask::default()];
+        s.masks = vec![
+            UnsharpMask { adaptive: true, sigma: 2.0, amount_min: 1.0, amount_max: 3.5, threshold: 0.05, width: 0.02 },
+            UnsharpMask::default(),
+        ];
         s.curve = ToneCurve::from_points(&[(0.0, 0.0), (0.25, 0.6), (1.0, 1.0)], true).unwrap();
         s.normalization = Some((0.0, 0.9));
         let x = to_xml(&s);

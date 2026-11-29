@@ -372,6 +372,8 @@ pub struct AstroTApp {
     header_doc: Option<u64>,
     /// Windows the user resized by hand: they keep their size instead of following the content.
     pub(crate) user_sized: std::collections::HashSet<u64>,
+    /// The size the content of a window asked for beyond the window (see `fit_to_content`).
+    pub(crate) content_need: std::collections::HashMap<u64, [f32; 2]>,
     /// Content fitting passes done per window (see `fit_to_content`).
     pub(crate) fit_passes: HashMap<u64, u8>,
     /// The strip drag in progress: what it does and the window it started from.
@@ -603,6 +605,7 @@ impl AstroTApp {
             header_selected: std::collections::BTreeSet::new(),
             header_doc: None,
             user_sized: std::collections::HashSet::new(),
+            content_need: std::collections::HashMap::new(),
             fit_passes: HashMap::new(),
             strip_drag: None,
             roi_drag: None,
@@ -1129,51 +1132,54 @@ impl AstroTApp {
                     [Pos2::new(r.min.x - 6.0, r.max.y + 3.0), Pos2::new(r.max.x + 6.0, r.max.y + 3.0)],
                     Stroke::new(1.0, t.toolbar_border),
                 );
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
-                    let has_doc = self.state.active_doc().is_some();
-                    let tb: Vec<(&str, &str, Action)> = menus::TOOLBAR.to_vec();
-                    for (i, (icon, tip, action)) in tb.iter().enumerate() {
-                        // TStar groups: home/open/save | project | undo redo | zoom | geometry
-                        if *icon == "undo" {
-                            self.text_menu_button(ui, "Project");
-                            ui.add_space(2.0);
+                // A narrow screen or a large scaling scrolls the toolbar instead of cutting the menus off.
+                egui::ScrollArea::horizontal().id_salt("toolbar.scroll").auto_shrink([false, true]).show(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        let has_doc = self.state.active_doc().is_some();
+                        let tb: Vec<(&str, &str, Action)> = menus::TOOLBAR.to_vec();
+                        for (i, (icon, tip, action)) in tb.iter().enumerate() {
+                            // TStar groups: home/open/save | project | undo redo | zoom | geometry
+                            if *icon == "undo" {
+                                self.text_menu_button(ui, "Project");
+                                ui.add_space(2.0);
+                            }
+                            if matches!(*icon, "zoom_in" | "rotate_left") {
+                                ui.add_space(2.0);
+                            }
+                            let needs_doc = !matches!(action, Action::Ui(UiAction::SetHome | UiAction::OpenFile));
+                            let enabled = !needs_doc || has_doc;
+                            // Open and Save are framed text buttons, in the style of Project.
+                            let pressed = match *icon {
+                                "open" | "save" => self.text_tool_button(ui, icon, tip, enabled),
+                                _ => self.icon_button(ui, icon, tip, enabled, false),
+                            };
+                            if pressed {
+                                self.pending.push(match action {
+                                    Action::Ui(a) => Pending::Ui(*a),
+                                    Action::Run(c) => Pending::Run((*c).to_string()),
+                                    Action::Tool(c) => Pending::OpenTool((*c).to_string()),
+                                    Action::Missing => continue,
+                                });
+                            }
+                            let _ = i;
                         }
-                        if matches!(*icon, "zoom_in" | "rotate_left") {
-                            ui.add_space(2.0);
+                        ui.add_space(2.0);
+                        self.channel_view_button(ui);
+                        ui.add_space(4.0);
+                        self.median_button(ui);
+                        ui.add_space(3.0);
+                        self.display_combo(ui);
+                        ui.add_space(5.0);
+                        let linked = self.state.display.linked;
+                        if self.icon_button(ui, if linked { "linked" } else { "unlinked" }, "Link channels for Auto Stretch", true, false) {
+                            self.state.display.linked = !linked;
                         }
-                        let needs_doc = !matches!(action, Action::Ui(UiAction::SetHome | UiAction::OpenFile));
-                        let enabled = !needs_doc || has_doc;
-                        // Open and Save are framed text buttons, in the style of Project.
-                        let pressed = match *icon {
-                            "open" | "save" => self.text_tool_button(ui, icon, tip, enabled),
-                            _ => self.icon_button(ui, icon, tip, enabled, false),
-                        };
-                        if pressed {
-                            self.pending.push(match action {
-                                Action::Ui(a) => Pending::Ui(*a),
-                                Action::Run(c) => Pending::Run((*c).to_string()),
-                                Action::Tool(c) => Pending::OpenTool((*c).to_string()),
-                                Action::Missing => continue,
-                            });
-                        }
-                        let _ = i;
-                    }
-                    ui.add_space(2.0);
-                    self.channel_view_button(ui);
-                    ui.add_space(4.0);
-                    self.median_button(ui);
-                    ui.add_space(3.0);
-                    self.display_combo(ui);
-                    ui.add_space(5.0);
-                    let linked = self.state.display.linked;
-                    if self.icon_button(ui, if linked { "linked" } else { "unlinked" }, "Link channels for Auto Stretch", true, false) {
-                        self.state.display.linked = !linked;
-                    }
-                    ui.add_space(5.0);
-                    // Burn, invert and false colour sit at the foot of the right sidebar (see
-                    // `right_strip_bottom_actions`), facing the actions of the left one.
-                    self.toolbar_menu_buttons(ui);
+                        ui.add_space(5.0);
+                        // Burn, invert and false colour sit at the foot of the right sidebar (see
+                        // `right_strip_bottom_actions`), facing the actions of the left one.
+                        self.toolbar_menu_buttons(ui);
+                    });
                 });
             });
     }
@@ -3941,7 +3947,10 @@ impl AstroTApp {
                         _ => None,
                     })
                     .and_then(|c| {
-                        self.session.engine.find(&c).and_then(|s| s.params.iter().find(|p| p.key == key).and_then(|p| crate::dialogs::file_role(&c, p)))
+                        self.session
+                            .engine
+                            .find(&c)
+                            .and_then(|s| s.params.iter().find(|p| p.key == key).and_then(|p| crate::dialogs::file_role(&c, p)))
                     });
                 let folder = key.ends_with("_dir") || role == Some(crate::dialogs::FileRole::Folder);
                 let many = key.ends_with("_files");
@@ -5342,7 +5351,12 @@ mod tests {
         app.state.activate(window);
         app.state.add_window(
             "Annotation Tool",
-            WindowKind::Tool { command: "annotate".into(), target: Some(doc), values: serde_json::json!({"wcs_grid": true, "show_compass": true, "compass_pos": "Top Left"}), preview: false },
+            WindowKind::Tool {
+                command: "annotate".into(),
+                target: Some(doc),
+                values: serde_json::json!({"wcs_grid": true, "show_compass": true, "compass_pos": "Top Left"}),
+                preview: false,
+            },
             [400.0, 300.0],
         );
         app.save_burnt(doc, &root.join("local/shots/annot_burn.png").display().to_string()).expect("burnt");

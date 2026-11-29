@@ -511,35 +511,36 @@ impl AstroTApp {
             // sub-window frame.
             p.rect_filled(content, CornerRadius::ZERO, crate::qt::WINDOW);
             let kind = w.kind.clone();
-            let used = ui
-                .scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-                    ui.set_clip_rect(content.intersect(ui.clip_rect()));
-                    match kind {
-                        WindowKind::Image { .. } => {}
-                        WindowKind::Tool { .. } => self.tool_ui(ui, id),
-                        WindowKind::Browser { .. } => self.browser_ui(ui, id),
-                        WindowKind::SaveOptions { .. } => self.save_options_ui(ui, id),
-                        WindowKind::Combine { .. } => self.combine_ui(ui, id),
-                        WindowKind::Stacking(_) => self.stacking_ui(ui, id),
-                        WindowKind::PlanetStacking(_) => self.planet_ui(ui, id),
-                        WindowKind::Preprocessing(_) => self.preprocessing_ui(ui, id),
-                        WindowKind::Registration(_) => self.registration_ui(ui, id),
-                        WindowKind::ScriptRunner(_) => self.script_runner_ui(ui, id),
-                        WindowKind::ScriptBrowser(_) => self.script_browser_window_ui(ui, id),
-                        WindowKind::LiveStack(_) => self.live_stacking_window_ui(ui, id),
-                        WindowKind::Bundles(_) => self.bundles_window_ui(ui, id),
-                        WindowKind::About => self.about_ui(ui, id),
-                        WindowKind::Help => self.help_ui(ui, id),
-                        WindowKind::Welcome => self.welcome_ui(ui, id),
-                        WindowKind::Update => self.update_ui(ui, id),
-                        WindowKind::Pdf { .. } => self.pdf_ui(ui, id),
-                        WindowKind::Palette { .. } => self.palette_ui(ui, id),
-                        WindowKind::Settings { .. } => self.settings_ui(ui, id),
-                        WindowKind::MaskPreview { source, target } => self.mask_preview_ui(ui, id, source, target),
-                    }
-                })
-                .response
-                .rect;
+            // A content larger than the window (a small screen, a large scaling) is laid out on
+            // the size it asked for in the frame before and scrolls: its rows keep their layout and
+            // the buttons at the bottom stay within reach.
+            let virt = self.content_need.get(&id).copied().filter(|n| n[0] > area.width() + 1.0 || n[1] > area.height() + 1.0);
+            let used = match virt {
+                None => {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                        ui.set_clip_rect(content.intersect(ui.clip_rect()));
+                        self.window_content(ui, id, kind);
+                    })
+                    .response
+                    .rect
+                }
+                Some(n) => {
+                    let size = Vec2::new(n[0].max(area.width()), n[1].max(area.height()));
+                    let mut inner = Rect::from_min_size(area.min, size);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                        ui.set_clip_rect(content.intersect(ui.clip_rect()));
+                        egui::ScrollArea::both().id_salt(("window.scroll", id)).auto_shrink([false, false]).show(ui, |ui| {
+                            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                            let r = ui
+                                .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| self.window_content(ui, id, kind))
+                                .response
+                                .rect;
+                            inner = Rect::from_min_size(area.min, r.size().max(Vec2::ZERO));
+                        });
+                    });
+                    inner
+                }
+            };
             self.fit_to_content(id, area, used, mdi);
         }
         // Resize zones (TStar CustomMdiSubWindow::getResizeEdge: an 8 px margin on every
@@ -600,8 +601,48 @@ impl AstroTApp {
     /// than it has grows to the size the content asks for (inside the MDI area) when it opens.
     fn fit_to_content(&mut self, id: u64, area: Rect, used: Rect, mdi: Rect) {
         // Subwindows keep the size assigned at creation. Layout measurements must never resize
-        // a tool after it opens: only direct edge/corner dragging may change a window.
-        let _ = (id, area, used, mdi);
+        // a tool after it opens: only direct edge/corner dragging may change a window. What the
+        // content needs beyond the window is remembered: the next frame lays it out on that size
+        // in a scroll area (see `draw_window`); a window large enough again drops the scrolling.
+        let _ = mdi;
+        // The tool windows grow to their rows and scroll them on their own (`tool_ui`).
+        if matches!(self.state.window(id).map(|w| &w.kind), Some(WindowKind::Tool { .. })) {
+            self.content_need.remove(&id);
+            return;
+        }
+        let need = [used.width(), used.height()];
+        if need[0] > area.width() + 1.0 || need[1] > area.height() + 1.0 {
+            self.content_need.insert(id, need);
+        } else {
+            self.content_need.remove(&id);
+        }
+    }
+
+    /// The content of a window that is not an image: the dialog of its kind.
+    fn window_content(&mut self, ui: &mut egui::Ui, id: u64, kind: WindowKind) {
+        match kind {
+            WindowKind::Image { .. } => {}
+            WindowKind::Tool { .. } => self.tool_ui(ui, id),
+            WindowKind::Browser { .. } => self.browser_ui(ui, id),
+            WindowKind::SaveOptions { .. } => self.save_options_ui(ui, id),
+            WindowKind::Combine { .. } => self.combine_ui(ui, id),
+            WindowKind::Stacking(_) => self.stacking_ui(ui, id),
+            WindowKind::PlanetStacking(_) => self.planet_ui(ui, id),
+            WindowKind::Preprocessing(_) => self.preprocessing_ui(ui, id),
+            WindowKind::Registration(_) => self.registration_ui(ui, id),
+            WindowKind::ScriptRunner(_) => self.script_runner_ui(ui, id),
+            WindowKind::ScriptBrowser(_) => self.script_browser_window_ui(ui, id),
+            WindowKind::LiveStack(_) => self.live_stacking_window_ui(ui, id),
+            WindowKind::Bundles(_) => self.bundles_window_ui(ui, id),
+            WindowKind::About => self.about_ui(ui, id),
+            WindowKind::Help => self.help_ui(ui, id),
+            WindowKind::Welcome => self.welcome_ui(ui, id),
+            WindowKind::Update => self.update_ui(ui, id),
+            WindowKind::Pdf { .. } => self.pdf_ui(ui, id),
+            WindowKind::Palette { .. } => self.palette_ui(ui, id),
+            WindowKind::Settings { .. } => self.settings_ui(ui, id),
+            WindowKind::MaskPreview { source, target } => self.mask_preview_ui(ui, id, source, target),
+        }
     }
 
     /// TStar `CustomMdiSubWindow::mouseMoveEvent`: resize the active window against the

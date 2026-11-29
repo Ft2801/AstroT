@@ -305,12 +305,10 @@ type Pair = ((f64, f64), (f64, f64));
 /// star of `to` when the two are mutual nearest neighbours closer than `tol` pixels.
 fn pairs_under(h: &[f64; 9], from: &[astrot_register::PsfStar], to: &[astrot_register::PsfStar], tol: f64) -> Vec<Pair> {
     let carried: Vec<(f64, f64)> = from.iter().map(|s| apply_h(h, s.xpos, s.ypos)).collect();
-    let nearest_to = |x: f64, y: f64| {
-        to.iter().enumerate().map(|(i, s)| (i, (s.xpos - x).hypot(s.ypos - y))).min_by(|a, b| a.1.total_cmp(&b.1))
-    };
-    let nearest_carried = |x: f64, y: f64| {
-        carried.iter().enumerate().map(|(k, c)| (k, (c.0 - x).hypot(c.1 - y))).min_by(|a, b| a.1.total_cmp(&b.1))
-    };
+    let nearest_to =
+        |x: f64, y: f64| to.iter().enumerate().map(|(i, s)| (i, (s.xpos - x).hypot(s.ypos - y))).min_by(|a, b| a.1.total_cmp(&b.1));
+    let nearest_carried =
+        |x: f64, y: f64| carried.iter().enumerate().map(|(k, c)| (k, (c.0 - x).hypot(c.1 - y))).min_by(|a, b| a.1.total_cmp(&b.1));
     let mut out = Vec::new();
     for (i, &(x, y)) in carried.iter().enumerate() {
         let Some((j, d)) = nearest_to(x, y) else { continue };
@@ -364,7 +362,12 @@ fn umeyama_2d(pairs: &[Pair], model: AlignModel) -> Option<[f64; 9]> {
 /// The rotation-only or scale-only fit of a similarity match: the pairs the similarity found are
 /// fitted again with the constrained model, then the farthest ones (beyond three times the median
 /// residual and one pixel) are dropped and the model is fitted once more.
-fn constrain(h: &[f64; 9], img: &[astrot_register::PsfStar], refs: &[astrot_register::PsfStar], model: AlignModel) -> Option<([f64; 9], usize)> {
+fn constrain(
+    h: &[f64; 9],
+    img: &[astrot_register::PsfStar],
+    refs: &[astrot_register::PsfStar],
+    model: AlignModel,
+) -> Option<([f64; 9], usize)> {
     let pairs = pairs_under(h, img, refs, 3.0);
     let first = umeyama_2d(&pairs, model)?;
     let res: Vec<f64> = pairs
@@ -1556,7 +1559,9 @@ fn exec_star_halo_script(e: &mut Engine, p: &Value) -> Result<Outcome> {
 fn parse_star_recomposition(args: &[String]) -> Result<Value> {
     let pos = words::positionals(args);
     let [file] = pos.as_slice() else {
-        return Err(words::usage_err("star_recomposition star_layer [-stretch=0] [-b=0.5] [-sp=0] [-mode=ghs] [-blend=screen|add] [-ratio=1]"));
+        return Err(words::usage_err(
+            "star_recomposition star_layer [-stretch=0] [-b=0.5] [-sp=0] [-mode=ghs] [-blend=screen|add] [-ratio=1]",
+        ));
     };
     let mode = match words::opt(args, "mode").unwrap_or("ghs").to_ascii_lowercase().as_str() {
         "ghs" | "normal" | "generalizedhyperbolic" => 0,

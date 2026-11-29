@@ -581,8 +581,137 @@ pub fn gaussian_col_pass_32f(src: &[f32], dst: &mut [f32], width: usize, height:
 /// [`gaussian_blur_plane_16u`]; needed by the engine MPP, which passes an explicit
 /// `frames_gauss_width`.
 pub fn gaussian_blur_16u_ksize(src: &[u16], dst: &mut [u16], width: usize, height: usize, ksize: usize, sigma: f64) {
+    gaussian_blur_16u_ksize_shl(src, dst, width, height, ksize, sigma, 0);
+}
+
+thread_local! {
+    static BLUR16_SCRATCH: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// [`gaussian_blur_16u_ksize`] of the samples `src << shl` (an 8-bit frame on the 16-bit scale
+/// is `shl = 8`) without the shifted copy: the taps are whole numbers, so a row sum of shifted
+/// samples is the row sum of the samples shifted, bit for bit, as long as `src << shl` fits in
+/// sixteen bits.
+#[allow(clippy::too_many_arguments)]
+pub fn gaussian_blur_16u_ksize_shl(src: &[u16], dst: &mut [u16], width: usize, height: usize, ksize: usize, sigma: f64, shl: u32) {
     assert_eq!(src.len(), width * height);
     assert_eq!(dst.len(), width * height);
+    let kw = (ksize.max(1)) | 1;
+    if kw == 1 {
+        for (d, &s) in dst.iter_mut().zip(src) {
+            *d = s << shl;
+        }
+        return;
+    }
+    let k = gaussian_kernel_fixed(kw, sigma);
+    let half = kw / 2;
+    // The taps are non-negative and sum to 65536 (sixteen fractional bits): a row sum stays below
+    // 65536 * 65535 < 2^32 and a column sum below 2^48, so the saturating arithmetic of the
+    // reference never saturates and plain integer sums give the same samples, bit for bit. The
+    // mirrored border only concerns the first and last `half` samples; the inside reads straight
+    // through, which lets the compiler vectorise both passes.
+    // A scratch kept by the thread between calls (a frame of a sequence after another): every
+    // sample of it is written by the row pass, so a used one gives the same result as a new one,
+    // without asking the system for fresh pages each time.
+    let mut scratch = BLUR16_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    if scratch.len() < src.len() {
+        scratch.resize(src.len(), 0);
+    }
+    let buf = &mut scratch[..src.len()];
+    crate::parx::chunks_mut_enum(&mut buf[..], width, |y, out| {
+        if y >= height {
+            return;
+        }
+        let row = &src[y * width..y * width + width];
+        let edge = |i: usize| -> u32 {
+            let mut s = 0_u32;
+            for (j, tap) in k.iter().enumerate() {
+                s += tap * u32::from(row[reflect101(i as i64 + j as i64 - half as i64, width)]);
+            }
+            s
+        };
+        if width <= 2 * half {
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = edge(i) << shl;
+            }
+            return;
+        }
+        for i in 0..half {
+            out[i] = edge(i) << shl;
+            out[width - 1 - i] = edge(width - 1 - i) << shl;
+        }
+        blur16_row_inner(row, &mut out[half..width - half], &k);
+        if shl > 0 {
+            for o in &mut out[half..width - half] {
+                *o <<= shl;
+            }
+        }
+    });
+    crate::parx::chunks_mut_enum(&mut dst[..], width, |y, out| {
+        if y >= height {
+            return;
+        }
+        // a product stays below 2^48 and a sum below 2^51: f64 holds them exactly, and its
+        // multiplies vectorise where 64-bit integer ones do not; the rounding (half up, then the
+        // 32 fractional bits dropped) is a power-of-two scale and a floor, exact as well
+        let mut rows = [0usize; 64];
+        let rows = &mut rows[..kw.min(64)];
+        for (j, r) in rows.iter_mut().enumerate() {
+            *r = reflect101(y as i64 + j as i64 - half as i64, height) * width;
+        }
+        if kw <= 64 {
+            blur16_col_row(out, buf, rows, &k, width);
+        } else {
+            let mut acc = vec![0_f64; width];
+            for (j, &tap) in k.iter().enumerate() {
+                let r = reflect101(y as i64 + j as i64 - half as i64, height) * width;
+                for (a, &v) in acc.iter_mut().zip(&buf[r..r + width]) {
+                    *a += f64::from(tap) * f64::from(v);
+                }
+            }
+            for (o, &a) in out.iter_mut().zip(&acc) {
+                *o = ((a + 2_147_483_648.0) * (1.0 / 4_294_967_296.0)).floor().min(f64::from(u16::MAX)) as u16;
+            }
+        }
+    });
+    BLUR16_SCRATCH.with(|c| *c.borrow_mut() = scratch);
+}
+
+/// One output row of the column pass: the taps on the rows `rows` of `buf`, rounded back to 16
+/// bits. Compiled for the widest instruction set of the processor (the parallel row loop does
+/// not carry it into a closure).
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn blur16_col_row(out: &mut [u16], buf: &[u32], rows: &[usize], k: &[u32], width: usize) {
+    let mut acc = vec![0_f64; width];
+    for (&r, &tap) in rows.iter().zip(k) {
+        let tap = f64::from(tap);
+        for (a, &v) in acc.iter_mut().zip(&buf[r..r + width]) {
+            *a += tap * f64::from(v);
+        }
+    }
+    const HALF: f64 = 2_147_483_648.0; // 2^31
+    const SCALE: f64 = 1.0 / 4_294_967_296.0; // 2^-32
+    for (o, &a) in out.iter_mut().zip(&acc) {
+        *o = ((a + HALF) * SCALE).floor().min(f64::from(u16::MAX)) as u16;
+    }
+}
+
+/// The inside of a row of the 16-bit blur (no border), compiled for the widest instruction set.
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn blur16_row_inner(row: &[u16], inner: &mut [u32], k: &[u32]) {
+    inner.fill(0);
+    for (j, &tap) in k.iter().enumerate() {
+        let src_j = &row[j..j + inner.len()];
+        for (o, &p) in inner.iter_mut().zip(src_j) {
+            *o += tap * u32::from(p);
+        }
+    }
+}
+
+/// The reference form of [`gaussian_blur_16u_ksize`] (every sample through `reflect101`, the
+/// saturating sums of OpenCV), kept for the test that the fast form matches it bit for bit.
+#[cfg(test)]
+fn gaussian_blur_16u_ksize_reference(src: &[u16], dst: &mut [u16], width: usize, height: usize, ksize: usize, sigma: f64) {
     let kw = (ksize.max(1)) | 1;
     if kw == 1 {
         dst.copy_from_slice(src);
@@ -985,6 +1114,53 @@ pub fn box_blur_32f_reflect(src: &[f32], width: usize, height: usize, k: usize) 
 #[cfg(test)]
 mod tests {
     use super::{bilateral_32f_interleaved, gaussian_kernel, kernel_size, median_blur_32f, reflect101};
+
+    #[test]
+    #[ignore = "timing (local work)"]
+    fn time_16_bit_blur() {
+        let (w, h) = (1024, 768);
+        let src: Vec<u16> = (0..w * h).map(|i| ((i * 2_654_435_761_usize) >> 16) as u16).collect();
+        let mut dst = vec![0u16; w * h];
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        pool.install(|| {
+            for (name, f) in [
+                ("fast", super::gaussian_blur_16u_ksize as fn(&[u16], &mut [u16], usize, usize, usize, f64)),
+                ("reference", super::gaussian_blur_16u_ksize_reference),
+            ] {
+                let t = std::time::Instant::now();
+                for _ in 0..50 {
+                    f(&src, &mut dst, w, h, 7, 0.0);
+                }
+                eprintln!("{name}: {:.2} ms per frame", t.elapsed().as_secs_f64() * 1000.0 / 50.0);
+            }
+        });
+    }
+
+    #[test]
+    fn the_16_bit_blur_matches_its_reference_bit_for_bit() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 48) as u16
+        };
+        for (w, h) in [(1, 1), (3, 2), (5, 9), (6, 6), (7, 3), (40, 31), (257, 129)] {
+            let src: Vec<u16> = (0..w * h).map(|_| next()).collect();
+            for ksize in [1, 3, 5, 7, 9, 15] {
+                let (mut a, mut b) = (vec![0u16; w * h], vec![0u16; w * h]);
+                super::gaussian_blur_16u_ksize(&src, &mut a, w, h, ksize, 0.0);
+                super::gaussian_blur_16u_ksize_reference(&src, &mut b, w, h, ksize, 0.0);
+                assert_eq!(a, b, "{w}x{h} ksize {ksize}");
+            }
+        }
+        // the brightest frame: the sums at their largest
+        let src = vec![u16::MAX; 64 * 48];
+        let (mut a, mut b) = (vec![0u16; src.len()], vec![0u16; src.len()]);
+        super::gaussian_blur_16u_ksize(&src, &mut a, 64, 48, 7, 0.0);
+        super::gaussian_blur_16u_ksize_reference(&src, &mut b, 64, 48, 7, 0.0);
+        assert_eq!(a, b);
+    }
 
     #[test]
     fn the_kernel_is_symmetric_and_normalised() {

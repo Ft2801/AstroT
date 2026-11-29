@@ -893,11 +893,7 @@ pub fn da3d(noisy: &[f32], guide: &[f32], size: Da3dSize, sigma: f32, threads: u
     // the tiles of the reference run one per thread
     let blocks: Vec<(Img, Img, usize)> = {
         use rayon::prelude::*;
-        noisy_t
-            .par_iter()
-            .zip(guide_t.par_iter())
-            .map(|(tn, tg)| crate::parx::simd(|| da3d_block(tn, tg, sigma, &o)))
-            .collect()
+        noisy_t.par_iter().zip(guide_t.par_iter()).map(|(tn, tg)| crate::parx::simd(|| da3d_block(tn, tg, sigma, &o))).collect()
     };
     let mut results = Vec::with_capacity(blocks.len());
     for (out, weights, patches) in blocks {

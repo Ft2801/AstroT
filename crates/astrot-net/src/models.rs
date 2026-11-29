@@ -356,6 +356,9 @@ pub trait Transport {
     fn fetch(&self, url: &str, from: u64, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<Fetched, String>;
 }
 
+/// How long the connection to a server may take, whatever the limit of the whole transfer.
+const CONNECT_LIMIT: Duration = Duration::from_secs(30);
+
 /// The HTTP transport: `ureq` with a timeout per request, no redirect downgrades and the version
 /// of the suite in the user agent, so a server operator can see who is asking.
 #[derive(Debug, Clone)]
@@ -380,6 +383,7 @@ impl Default for Http {
 impl Transport for Http {
     fn size(&self, url: &str) -> Result<Option<u64>, String> {
         let response = ureq::builder()
+            .timeout_connect(self.timeout.min(CONNECT_LIMIT))
             .timeout(self.timeout)
             .user_agent(&self.agent)
             .build()
@@ -391,7 +395,8 @@ impl Transport for Http {
 
     fn fetch(&self, url: &str, from: u64, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<Fetched, String> {
         use std::io::Read;
-        let mut request = ureq::builder().timeout(self.timeout).user_agent(&self.agent).build().get(url);
+        let mut request =
+            ureq::builder().timeout_connect(self.timeout.min(CONNECT_LIMIT)).timeout(self.timeout).user_agent(&self.agent).build().get(url);
         if from > 0 {
             request = request.set("Range", &format!("bytes={from}-"));
         }

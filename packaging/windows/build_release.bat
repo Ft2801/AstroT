@@ -66,6 +66,7 @@ if not exist "%VSWHERE%" (echo error: the Visual Studio Build Tools are missing,
 set "ISCC="
 if exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
 if exist "%ProgramFiles%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
+if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
 if "%ISCC%"=="" (
     where ISCC.exe >nul 2>&1 || (echo error: Inno Setup 6 is missing, install it from https://jrsoftware.org/isdl.php & goto fail)
 )

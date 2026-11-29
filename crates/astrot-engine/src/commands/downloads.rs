@@ -55,7 +55,7 @@ fn verified_bundle_file(e: &mut Engine, bundle_id: &str, messages: &mut Vec<Stri
     if store.is_installed(bundle) {
         messages.push(format!("{bundle_id}: the verified copy in {} is used", store.dir_of(bundle).display()));
     } else {
-        let transport = models::Http::default();
+        let transport = models::Http::new(crate::limits::transfer_limit(std::time::Duration::from_secs(30)));
         let policy = models::Policy::default();
         models::download(&store, bundle, &transport, &policy, &mut |_| {})
             .map_err(|err| Error::param("download_models", format!("Failed to download {bundle_id}: {err}")))?;
@@ -198,7 +198,7 @@ fn exec_download_astap(e: &mut Engine, _p: &Value) -> Result<Outcome> {
         format!("Downloading the ASTAP D50 star database ({url}) ..."),
         "This is a large download and may take several minutes.".into(),
     ];
-    let bytes = astrot_net::download_to_file(&url, &dest, NET_TIMEOUT, ASTAP_MAX, |_, _| {})
+    let bytes = astrot_net::download_to_file(&url, &dest, crate::limits::transfer_limit(NET_TIMEOUT), ASTAP_MAX, |_, _| {})
         .map_err(|err| Error::param("download_astap", format!("Failed to download ASTAP D50 Database: {err}")))?;
     messages.push(format!("Downloaded the installer ({bytes} bytes) to {}", dest.display()));
 

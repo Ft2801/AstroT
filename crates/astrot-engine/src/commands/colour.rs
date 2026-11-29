@@ -600,8 +600,11 @@ fn exec_lrgbcomp(e: &mut Engine, p: &Value) -> Result<Outcome> {
         astrot_io::load(&path)
     };
     let lum_name = p.get("lum").and_then(Value::as_str).unwrap_or_default();
-    let colours: Vec<String> =
-        p.get("colours").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+    let colours: Vec<String> = p
+        .get("colours")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default();
     let lum = load(e, lum_name)?;
     let first = load(e, colours.first().map(String::as_str).unwrap_or_default())?;
     let planes: Vec<Vec<f32>> = if first.channels() == 3 {
@@ -638,9 +641,16 @@ fn exec_lrgbcomp(e: &mut Engine, p: &Value) -> Result<Outcome> {
     img.meta = lum.meta.clone();
     img.meta.push_history("LRGB composition");
     let out_name = p.get("out").and_then(Value::as_str).unwrap_or("composed_lrgb");
-    let path = if std::path::Path::new(out_name).extension().is_some() { e.resolve(out_name) } else { e.resolve(&format!("{out_name}.{}", e.fits_ext)) };
+    let path = if std::path::Path::new(out_name).extension().is_some() {
+        e.resolve(out_name)
+    } else {
+        e.resolve(&format!("{out_name}.{}", e.fits_ext))
+    };
     astrot_io::save(&path, &img, &SaveOptions { sample: e.save_format, ..Default::default() })?;
-    Ok(Outcome { messages: vec!["Successful RGB composition with metadata accumulate option enable.".into()], data: Some(json!({ "file": path.display().to_string() })) })
+    Ok(Outcome {
+        messages: vec!["Successful RGB composition with metadata accumulate option enable.".into()],
+        data: Some(json!({ "file": path.display().to_string() })),
+    })
 }
 
 fn exec_rgbcomp(e: &mut Engine, p: &Value) -> Result<Outcome> {

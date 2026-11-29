@@ -279,7 +279,17 @@ mod tests {
     #[test]
     fn the_round_trip_gives_the_frame_and_its_header_back() {
         let mut img = Image::from_planar(3, 4, 1, (0..12).map(|v| v as f32).collect()).expect("the frame");
-        for (k, v) in [("CRPIX2", 2.25), ("CD1_2", 1e-4), ("CD2_2", 2e-4), ("CD1_1", 3e-4), ("A_ORDER", 2.0), ("A_1_1", 5e-6), ("A_2_0", 7e-6), ("B_ORDER", 2.0), ("B_0_2", -3e-6)] {
+        for (k, v) in [
+            ("CRPIX2", 2.25),
+            ("CD1_2", 1e-4),
+            ("CD2_2", 2e-4),
+            ("CD1_1", 3e-4),
+            ("A_ORDER", 2.0),
+            ("A_1_1", 5e-6),
+            ("A_2_0", 7e-6),
+            ("B_ORDER", 2.0),
+            ("B_0_2", -3e-6),
+        ] {
             img.meta.cards.push(Card::new(k, CardValue::Real(v), ""));
         }
         let before = img.clone();

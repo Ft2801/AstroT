@@ -92,12 +92,14 @@ fn spawn_capture(program: &str, args: &[String], cwd: &Path, timeout_ms: u64) ->
     let mut cmd = Command::new(program);
     cmd.args(args).current_dir(cwd).stdout(Stdio::from(file.try_clone().map_err(|e| Error::io(&log, e))?)).stderr(Stdio::from(file));
     let mut child = cmd.spawn().map_err(|e| Error::param("rcastro", format!("could not start '{program}': {e}")))?;
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    // the probes keep their short limit; a run has none when the limits are removed
+    let limit = Duration::from_millis(timeout_ms);
+    let deadline = if timeout_ms > PROBE_TIMEOUT { crate::limits::process_limit(limit) } else { Some(limit) }.map(|d| Instant::now() + d);
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) => {
-                if Instant::now() > deadline {
+                if deadline.is_some_and(|d| Instant::now() > d) {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(Error::param("rcastro", format!("rc-astro timed out after {} seconds.", timeout_ms / 1000)));

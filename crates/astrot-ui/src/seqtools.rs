@@ -556,6 +556,9 @@ pub struct PlanetForm {
     pub shift_smooth: f64,
     pub skip_failed_aps: bool,
     pub no_normalize: bool,
+    /// The exhaustive registration of the reference (`-exhaustive`): slower, the result of the
+    /// reference planetary stacker; off, the fast profile.
+    pub exhaustive: bool,
     pub force32: bool,
     /// Derotation of the disc: needs a step, or a period with its interval.
     pub derot: bool,
@@ -609,6 +612,7 @@ impl PlanetForm {
             shift_smooth: 2.5,
             skip_failed_aps: false,
             no_normalize: false,
+            exhaustive: false,
             force32: true,
             derot: false,
             derot_cx: 0.0,
@@ -749,6 +753,9 @@ impl PlanetForm {
         }
         if self.no_normalize {
             w.push("-no-normalize".into());
+        }
+        if self.exhaustive {
+            w.push("-exhaustive".into());
         }
         if self.force32 {
             w.push("-32b".into());
@@ -1470,167 +1477,174 @@ impl AstroTApp {
         let Some(WindowKind::Stacking(mut f)) = self.state.window(id).map(|w| w.kind.clone()) else { return };
         let mut start = false;
         let mut open_result = false;
-        ui.columns(2, |cols| {
-            let ui = &mut cols[0];
-            ui.horizontal(|ui| {
-                for (i, name) in ["Images", "Analysis", "Comet"].iter().enumerate() {
-                    if ui.selectable_label(f.tab == i, crate::l10n::t(name)).clicked() {
-                        f.tab = i;
+        // The two columns scroll when they are taller than the window: the progress log and the
+        // Start button under them always keep their room on the bottom edge.
+        let columns_h = (ui.available_height() - 170.0).max(120.0);
+        egui::ScrollArea::vertical().id_salt(("stack_cols", id)).max_height(columns_h).auto_shrink([false, true]).show(ui, |ui| {
+            ui.columns(2, |cols| {
+                let ui = &mut cols[0];
+                ui.horizontal(|ui| {
+                    for (i, name) in ["Images", "Analysis", "Comet"].iter().enumerate() {
+                        if ui.selectable_label(f.tab == i, crate::l10n::t(name)).clicked() {
+                            f.tab = i;
+                        }
                     }
+                });
+                if f.tab == 1 {
+                    analysis_tab(ui, &mut f, id);
                 }
-            });
-            if f.tab == 1 {
-                analysis_tab(ui, &mut f, id);
-            }
-            if f.tab == 2 {
-                self.comet_tab_ui(ui, &mut f, id);
-            }
-            if f.tab == 0 {
-                group(ui, crate::l10n::t("Image Sequence"), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(crate::l10n::t("Folder:"));
-                        ui.add(egui::TextEdit::singleline(&mut f.folder).desired_width(ui.available_width() - 110.0));
-                        if ui.button(crate::l10n::t("Load Folder...")).clicked() {
-                            f.scan();
-                        }
+                if f.tab == 2 {
+                    self.comet_tab_ui(ui, &mut f, id);
+                }
+                if f.tab == 0 {
+                    group(ui, crate::l10n::t("Image Sequence"), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(crate::l10n::t("Folder:"));
+                            ui.add(egui::TextEdit::singleline(&mut f.folder).desired_width(ui.available_width() - 110.0));
+                            if ui.button(crate::l10n::t("Load Folder...")).clicked() {
+                                f.scan();
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(crate::l10n::t("Select All")).clicked() {
+                                f.files.iter_mut().for_each(|x| x.1 = true);
+                            }
+                            if ui.button(crate::l10n::t("Deselect All")).clicked() {
+                                f.files.iter_mut().for_each(|x| x.1 = false);
+                            }
+                        });
+                        egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
+                            egui::ScrollArea::vertical().id_salt(("stack_files", id)).max_height(260.0).auto_shrink([false, false]).show(
+                                ui,
+                                |ui| {
+                                    let mut set_ref = None;
+                                    for (i, (name, sel)) in f.files.iter_mut().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            ui.checkbox(sel, "");
+                                            let is_ref = f.reference == Some(i);
+                                            let mut label = if is_ref { format!("{name}  (reference)") } else { name.clone() };
+                                            if f.table_sel == Some(i) {
+                                                label = format!("» {label}");
+                                            }
+                                            if ui
+                                                .selectable_label(is_ref, RichText::new(label).color(t.console_text))
+                                                .on_hover_text(crate::l10n::t("click to set the reference image"))
+                                                .clicked()
+                                            {
+                                                set_ref = Some(i);
+                                            }
+                                        });
+                                    }
+                                    if let Some(i) = set_ref {
+                                        f.reference = Some(i);
+                                    }
+                                },
+                            );
+                        });
+                        combo(ui, ("stack_filter", id), "Filter", FILTERS, &mut f.filter, 2);
+                        let n_sel = f.files.iter().filter(|x| x.1).count();
+                        ui.label(if f.files.is_empty() {
+                            crate::l10n::t("No sequence loaded").to_string()
+                        } else {
+                            format!("{} images, {} selected", f.files.len(), n_sel)
+                        });
                     });
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button(crate::l10n::t("Select All")).clicked() {
-                            f.files.iter_mut().for_each(|x| x.1 = true);
-                        }
-                        if ui.button(crate::l10n::t("Deselect All")).clicked() {
-                            f.files.iter_mut().for_each(|x| x.1 = false);
-                        }
-                    });
-                    egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
-                        egui::ScrollArea::vertical().id_salt(("stack_files", id)).max_height(260.0).auto_shrink([false, false]).show(
-                            ui,
-                            |ui| {
-                                let mut set_ref = None;
-                                for (i, (name, sel)) in f.files.iter_mut().enumerate() {
-                                    ui.horizontal(|ui| {
-                                        ui.checkbox(sel, "");
-                                        let is_ref = f.reference == Some(i);
-                                        let mut label = if is_ref { format!("{name}  (reference)") } else { name.clone() };
-                                        if f.table_sel == Some(i) {
-                                            label = format!("» {label}");
-                                        }
-                                        if ui
-                                            .selectable_label(is_ref, RichText::new(label).color(t.console_text))
-                                            .on_hover_text(crate::l10n::t("click to set the reference image"))
-                                            .clicked()
-                                        {
-                                            set_ref = Some(i);
+                }
+                let ui = &mut cols[1];
+                if f.tab == 0 {
+                    group(ui, crate::l10n::t("Stacking Parameters"), |ui| {
+                        combo(ui, ("stack_method", id), "Method", METHODS, &mut f.method, METHODS.len());
+                        ui.add_enabled_ui(f.method == 0, |ui| {
+                            combo(ui, ("stack_rej", id), "Rejection", REJECTIONS, &mut f.rejection, REJECTIONS.len());
+                            f.sync_rejection_values();
+                            let (low, high, max) = f.rejection_rows();
+                            let speed = if max <= 1.0 { 0.01 } else { 0.1 };
+                            ui.add_enabled_ui(f.rejection != 0, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(crate::l10n::t(low));
+                                    ui.add(egui::DragValue::new(&mut f.sig_low).range(0.0..=max).speed(speed).fixed_decimals(2));
+                                    ui.label(crate::l10n::t(high));
+                                    ui.add(egui::DragValue::new(&mut f.sig_high).range(0.0..=max).speed(speed).fixed_decimals(2));
+                                });
+                            });
+                        });
+                        ui.add_enabled_ui(f.method <= 1, |ui| {
+                            combo(ui, ("stack_norm", id), "Normalization", NORMS, &mut f.norm, NORMS.len())
+                        });
+                        ui.add_enabled_ui(f.method == 0, |ui| {
+                            combo(ui, ("stack_weight", id), "Weighting", WEIGHTS, &mut f.weighting, WEIGHTS.len())
+                        });
+                        ui.checkbox(&mut f.force32, crate::l10n::t("32-bit output"));
+                        ui.checkbox(&mut f.output_norm, crate::l10n::t("Normalize output to [0,1]"));
+                        ui.checkbox(&mut f.equalize_rgb, crate::l10n::t("Equalize RGB channels"));
+                        ui.checkbox(&mut f.maximize, crate::l10n::t("Maximize framing"));
+                        ui.checkbox(&mut f.rejmaps, crate::l10n::t("Create rejection maps"));
+                        ui.checkbox(&mut f.fastnorm, crate::l10n::t("Fast normalization"));
+                        ui.add_enabled_ui(f.method == 0, |ui| {
+                            ui.checkbox(&mut f.overlap_norm, crate::l10n::t("Normalize on overlaps"));
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut f.feather_enabled, crate::l10n::t("Feather blending:"));
+                                ui.add_enabled(
+                                    f.feather_enabled,
+                                    egui::DragValue::new(&mut f.feather).range(1..=2000).speed(1.0).fixed_decimals(0),
+                                );
+                            });
+                        });
+                        ui.checkbox(&mut f.drizzle, crate::l10n::t("Enable Drizzle")).on_hover_text(crate::l10n::t(
+                            "registers the sequence with -drizzle at the scale below and integrates the weight maps",
+                        ));
+                        ui.add_enabled_ui(f.drizzle, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(crate::l10n::t("Scale:"));
+                                ui.add(egui::DragValue::new(&mut f.drizzle_scale).range(0.1..=3.0).speed(0.1).fixed_decimals(2))
+                                    .on_hover_text(crate::l10n::t("output scale of the drizzle (register -scale=)"));
+                                ui.label(crate::l10n::t("Pixfrac:"));
+                                ui.add(egui::DragValue::new(&mut f.drizzle_pixfrac).range(0.1..=10.0).speed(0.05).fixed_decimals(2))
+                                    .on_hover_text(crate::l10n::t(
+                                        "fraction of the input pixel that reaches the output grid (register -pixfrac=)",
+                                    ));
+                                egui::ComboBox::from_id_salt(("stack_drizzle_kernel", id))
+                                    .selected_text(crate::l10n::t(DRIZZLE_KERNELS[f.drizzle_kernel.min(DRIZZLE_KERNELS.len() - 1)]))
+                                    .width(100.0)
+                                    .show_ui(ui, |ui| {
+                                        for (i, name) in DRIZZLE_KERNELS.iter().enumerate() {
+                                            ui.selectable_value(&mut f.drizzle_kernel, i, crate::l10n::t(name));
                                         }
                                     });
-                                }
-                                if let Some(i) = set_ref {
-                                    f.reference = Some(i);
-                                }
-                            },
-                        );
+                            });
+                        });
+                        ui.checkbox(&mut f.upscale, crate::l10n::t("Upscale 2x at stacking"))
+                            .on_hover_text(crate::l10n::t("stack -upscale: doubles the integrated frame without a drizzle kernel"));
+                        ui.checkbox(&mut f.debayer, crate::l10n::t("Debayer (CFA Images)"));
+                        ui.checkbox(&mut f.fix_banding, crate::l10n::t("Fix banding"));
+                        ui.checkbox(&mut f.fix_bad_lines, crate::l10n::t("Fix bad lines"));
                     });
-                    combo(ui, ("stack_filter", id), "Filter", FILTERS, &mut f.filter, 2);
-                    let n_sel = f.files.iter().filter(|x| x.1).count();
-                    ui.label(if f.files.is_empty() {
-                        crate::l10n::t("No sequence loaded").to_string()
-                    } else {
-                        format!("{} images, {} selected", f.files.len(), n_sel)
-                    });
-                });
-            }
-            let ui = &mut cols[1];
-            if f.tab == 0 {
-                group(ui, crate::l10n::t("Stacking Parameters"), |ui| {
-                    combo(ui, ("stack_method", id), "Method", METHODS, &mut f.method, METHODS.len());
-                    ui.add_enabled_ui(f.method == 0, |ui| {
-                        combo(ui, ("stack_rej", id), "Rejection", REJECTIONS, &mut f.rejection, REJECTIONS.len());
-                        f.sync_rejection_values();
-                        let (low, high, max) = f.rejection_rows();
-                        let speed = if max <= 1.0 { 0.01 } else { 0.1 };
-                        ui.add_enabled_ui(f.rejection != 0, |ui| {
+                    group(ui, crate::l10n::t("Quality Filters"), |ui| {
+                        ui.checkbox(&mut f.q_enabled, crate::l10n::t("Drop frames outside the bounds"));
+                        ui.add_enabled_ui(f.q_enabled, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(crate::l10n::t(low));
-                                ui.add(egui::DragValue::new(&mut f.sig_low).range(0.0..=max).speed(speed).fixed_decimals(2));
-                                ui.label(crate::l10n::t(high));
-                                ui.add(egui::DragValue::new(&mut f.sig_high).range(0.0..=max).speed(speed).fixed_decimals(2));
+                                ui.label(crate::l10n::t("FWHM max:"));
+                                ui.add(egui::DragValue::new(&mut f.q_fwhm).range(0.0..=50.0).speed(0.05).fixed_decimals(2))
+                                    .on_hover_text(crate::l10n::t("0 leaves the bound off"));
+                                ui.label(crate::l10n::t("Roundness min:"));
+                                ui.add(egui::DragValue::new(&mut f.q_round).range(0.0..=1.0).speed(0.01).fixed_decimals(2));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(crate::l10n::t("Background max:"));
+                                ui.add(egui::DragValue::new(&mut f.q_bkg).range(0.0..=1.0).speed(0.005).fixed_decimals(3));
+                                ui.label(crate::l10n::t("Stars min:"));
+                                ui.add(egui::DragValue::new(&mut f.q_nbstars).range(0..=5000).speed(1.0).fixed_decimals(0));
                             });
                         });
                     });
-                    ui.add_enabled_ui(f.method <= 1, |ui| combo(ui, ("stack_norm", id), "Normalization", NORMS, &mut f.norm, NORMS.len()));
-                    ui.add_enabled_ui(f.method == 0, |ui| {
-                        combo(ui, ("stack_weight", id), "Weighting", WEIGHTS, &mut f.weighting, WEIGHTS.len())
-                    });
-                    ui.checkbox(&mut f.force32, crate::l10n::t("32-bit output"));
-                    ui.checkbox(&mut f.output_norm, crate::l10n::t("Normalize output to [0,1]"));
-                    ui.checkbox(&mut f.equalize_rgb, crate::l10n::t("Equalize RGB channels"));
-                    ui.checkbox(&mut f.maximize, crate::l10n::t("Maximize framing"));
-                    ui.checkbox(&mut f.rejmaps, crate::l10n::t("Create rejection maps"));
-                    ui.checkbox(&mut f.fastnorm, crate::l10n::t("Fast normalization"));
-                    ui.add_enabled_ui(f.method == 0, |ui| {
-                        ui.checkbox(&mut f.overlap_norm, crate::l10n::t("Normalize on overlaps"));
+                    group(ui, crate::l10n::t("Output"), |ui| {
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut f.feather_enabled, crate::l10n::t("Feather blending:"));
-                            ui.add_enabled(
-                                f.feather_enabled,
-                                egui::DragValue::new(&mut f.feather).range(1..=2000).speed(1.0).fixed_decimals(0),
-                            );
+                            ui.label(crate::l10n::t("Save to:"));
+                            ui.add(egui::TextEdit::singleline(&mut f.output).desired_width(f32::INFINITY));
                         });
                     });
-                    ui.checkbox(&mut f.drizzle, crate::l10n::t("Enable Drizzle")).on_hover_text(crate::l10n::t(
-                        "registers the sequence with -drizzle at the scale below and integrates the weight maps",
-                    ));
-                    ui.add_enabled_ui(f.drizzle, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(crate::l10n::t("Scale:"));
-                            ui.add(egui::DragValue::new(&mut f.drizzle_scale).range(0.1..=3.0).speed(0.1).fixed_decimals(2))
-                                .on_hover_text(crate::l10n::t("output scale of the drizzle (register -scale=)"));
-                            ui.label(crate::l10n::t("Pixfrac:"));
-                            ui.add(egui::DragValue::new(&mut f.drizzle_pixfrac).range(0.1..=10.0).speed(0.05).fixed_decimals(2))
-                                .on_hover_text(crate::l10n::t(
-                                    "fraction of the input pixel that reaches the output grid (register -pixfrac=)",
-                                ));
-                            egui::ComboBox::from_id_salt(("stack_drizzle_kernel", id))
-                                .selected_text(crate::l10n::t(DRIZZLE_KERNELS[f.drizzle_kernel.min(DRIZZLE_KERNELS.len() - 1)]))
-                                .width(100.0)
-                                .show_ui(ui, |ui| {
-                                    for (i, name) in DRIZZLE_KERNELS.iter().enumerate() {
-                                        ui.selectable_value(&mut f.drizzle_kernel, i, crate::l10n::t(name));
-                                    }
-                                });
-                        });
-                    });
-                    ui.checkbox(&mut f.upscale, crate::l10n::t("Upscale 2x at stacking"))
-                        .on_hover_text(crate::l10n::t("stack -upscale: doubles the integrated frame without a drizzle kernel"));
-                    ui.checkbox(&mut f.debayer, crate::l10n::t("Debayer (CFA Images)"));
-                    ui.checkbox(&mut f.fix_banding, crate::l10n::t("Fix banding"));
-                    ui.checkbox(&mut f.fix_bad_lines, crate::l10n::t("Fix bad lines"));
-                });
-                group(ui, crate::l10n::t("Quality Filters"), |ui| {
-                    ui.checkbox(&mut f.q_enabled, crate::l10n::t("Drop frames outside the bounds"));
-                    ui.add_enabled_ui(f.q_enabled, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(crate::l10n::t("FWHM max:"));
-                            ui.add(egui::DragValue::new(&mut f.q_fwhm).range(0.0..=50.0).speed(0.05).fixed_decimals(2))
-                                .on_hover_text(crate::l10n::t("0 leaves the bound off"));
-                            ui.label(crate::l10n::t("Roundness min:"));
-                            ui.add(egui::DragValue::new(&mut f.q_round).range(0.0..=1.0).speed(0.01).fixed_decimals(2));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label(crate::l10n::t("Background max:"));
-                            ui.add(egui::DragValue::new(&mut f.q_bkg).range(0.0..=1.0).speed(0.005).fixed_decimals(3));
-                            ui.label(crate::l10n::t("Stars min:"));
-                            ui.add(egui::DragValue::new(&mut f.q_nbstars).range(0..=5000).speed(1.0).fixed_decimals(0));
-                        });
-                    });
-                });
-                group(ui, crate::l10n::t("Output"), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(crate::l10n::t("Save to:"));
-                        ui.add(egui::TextEdit::singleline(&mut f.output).desired_width(f32::INFINITY));
-                    });
-                });
-            }
+                }
+            });
         });
         // The log takes what the rows above leave, so the buttons sit on the bottom edge.
         let log_h = (ui.available_height() - 84.0).max(60.0);
@@ -1877,7 +1891,7 @@ impl AstroTApp {
                 ui.add(
                     egui::TextEdit::singleline(&mut f.output_dir)
                         .desired_width(ui.available_width() - 40.0)
-                        .hint_text(format!("(Same as input)/{STACK_WORKDIR}")),
+                        .hint_text(format!("{}/{STACK_WORKDIR}", crate::l10n::t("(Same as input)"))),
                 );
                 if ui.button("...").clicked() {
                     pick = Some("prep_output_dir".into());
@@ -2064,6 +2078,9 @@ impl AstroTApp {
         let mut show_aps = false;
         ui.columns(2, |cols| {
             let ui = &mut cols[0];
+            // the parameters scroll when the window is shorter than they are (small screens,
+            // large scaling): the progress and the Start button of the other column stay in view
+            egui::ScrollArea::vertical().id_salt(("planet_left", id)).auto_shrink([false, false]).show(ui, |ui| {
             group(ui, crate::l10n::t("Image Sequence"), |ui| {
                 ui.horizontal(|ui| {
                     ui.label(crate::l10n::t("Folder:"));
@@ -2195,16 +2212,19 @@ impl AstroTApp {
                         .on_hover_text(crate::l10n::t("smoothing of the shift field over the alignment points, in ap steps"));
                 });
                 ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut f.skip_failed_aps, crate::l10n::t("Skip failed APs")).on_hover_text(crate::l10n::t(
-                        "alignment points whose search fails are dropped instead of shrinking the stack",
-                    ));
+                    ui.checkbox(&mut f.skip_failed_aps, crate::l10n::t("Skip failed APs"))
+                        .on_hover_text(crate::l10n::t("alignment points whose search fails are dropped instead of shrinking the stack"));
                     ui.checkbox(&mut f.no_normalize, crate::l10n::t("No normalization"));
+                    ui.checkbox(&mut f.exhaustive, crate::l10n::t("Exhaustive registration (slower)")).on_hover_text(crate::l10n::t(
+                        "every alignment point searched by exhaustive correlation, with a second pass on a refined reference: several times slower, the result of the classic method",
+                    ));
                 });
                 ui.horizontal(|ui| {
                     ui.label(crate::l10n::t("Stack frames:"));
                     ui.add(egui::DragValue::new(&mut f.stack_frames).range(-1..=100000).speed(1.0).fixed_decimals(0))
                         .on_hover_text(crate::l10n::t("frames the stack itself integrates (-1: every frame the engine keeps)"));
                 });
+            });
             });
             let ui = &mut cols[1];
             group(ui, crate::l10n::t("Rotation of the Disc"), |ui| {
@@ -2363,7 +2383,9 @@ impl AstroTApp {
         let mut load = false;
         let mut set_ref = false;
         let mut auto_ref = false;
-        let table_h = (ui.available_height() - 360.0).max(80.0);
+        // The rows under the table (parameters, progress, summary, buttons) keep their room, so the
+        // Start button stays on the bottom edge of the window.
+        let table_h = (ui.available_height() - 410.0).max(80.0);
         group(ui, crate::l10n::t("Image Sequence"), |ui| {
             ui.horizontal(|ui| {
                 if ui.button(crate::l10n::t("Load Images...")).clicked() {
@@ -2657,6 +2679,7 @@ mod tests {
         f.min_contrast = 4;
         f.skip_failed_aps = true;
         f.no_normalize = true;
+        f.exhaustive = true;
         f.force32 = false;
         let words = f.command_words();
         for opt in [
@@ -2669,6 +2692,7 @@ mod tests {
             "-min-contrast=4",
             "-skip-failed-aps",
             "-no-normalize",
+            "-exhaustive",
         ] {
             assert!(words.contains(opt), "`{opt}` is written: {words}");
         }

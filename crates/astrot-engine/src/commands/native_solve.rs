@@ -93,7 +93,10 @@ pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
         super::seq_platesolve::solve_single(e, img, (ra, dec), scale, limitmag, order, &mut messages)?
     };
     let Some((cards, sol_ra, sol_dec)) = solution else {
-        return Err(Error::param("platesolve", format!("{}\nPlate solving failed: the image could not be matched with the catalogue.", messages.join("\n"))));
+        return Err(Error::param(
+            "platesolve",
+            format!("{}\nPlate solving failed: the image could not be matched with the catalogue.", messages.join("\n")),
+        ));
     };
     let _ = (w, h);
     {

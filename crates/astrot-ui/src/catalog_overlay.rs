@@ -449,7 +449,15 @@ pub(crate) fn draw_export(
 /// field, 73 points per line between the extremes of the corners, the label of a line at its
 /// first point inside the frame (20 px in, 100 px from the right) in 8 points times `scaleM`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_grid_export(p: &Painter, origin: (f64, f64), wcs: &astrot_core::wcs::Wcs, width: usize, height: usize, flip: bool, scale_m: f64) {
+pub(crate) fn draw_grid_export(
+    p: &Painter,
+    origin: (f64, f64),
+    wcs: &astrot_core::wcs::Wcs,
+    width: usize,
+    height: usize,
+    flip: bool,
+    scale_m: f64,
+) {
     let (wf, hf) = (width as f64, height as f64);
     // the frame of the reference is top-down: its rows are the ones the viewer shows
     let to_mem = |x: f64, y: f64| if flip { [x, hf - y] } else { [x, y] };

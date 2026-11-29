@@ -208,6 +208,10 @@ pub fn analysis_in_flight_slots(peak_bpp: i32, bitdepth: i32) -> usize {
 pub struct RunCache {
     pub raw_frames: Vec<Option<Vec<u16>>>,
     pub populated_count: usize,
+    /// The frames through [`blur_mono_for_align`] that the analysis already made for the global
+    /// alignment: the per-AP qualities and the shifts of Stage B read them instead of blurring
+    /// the same frames twice more (same samples, so the same results bit for bit).
+    pub blurred_frames: Vec<Option<Vec<u16>>>,
 }
 
 /// Fully populated MPP run (mirror of mpp_run_t, owned). Frame geometry
@@ -370,7 +374,7 @@ pub fn mpp_analyze(
     peak_bpp: i32,
     max_mem_bytes: u64,
     max_threads: usize,
-    read_analysis: impl FnMut(usize) -> Option<Vec<u16>> + Send,
+    read_analysis: impl Fn(usize) -> Option<Vec<u16>> + Sync + Send,
     progress: &mut ProgressFn,
     log: &mut LogFn,
     seed: &[f64],
@@ -445,21 +449,22 @@ pub fn mpp_analyze(
     }
 
     // Pass 1 - parallel read + (slotted blur) + rank + brightness in deterministic batches.
-    let reader_pass1 = std::sync::Mutex::new(read_analysis);
+    // the reader is reentrant (a pool of open files): every core reads its own frames
     let batch = (max_threads.max(1) * 4).clamp(8, 64);
     for start in (0..n).step_by(batch) {
         let end = (start + batch).min(n);
-        let chunk_res: Vec<Option<(usize, Vec<u16>, Option<Vec<u16>>, f64, f64)>> = (start..end)
+        type FrameRead = (usize, Vec<u16>, Option<Vec<u16>>, f64, f64);
+        let chunk_res: Vec<Option<FrameRead>> = (start..end)
             .into_par_iter()
             .map(|i| {
-                let mono = read_locked(&reader_pass1, i)?;
-                let blur = if any_blur && i < blurred_count {
-                    Some(blur_mono_for_align(&mono, frame_cols, frame_rows, cfg))
-                } else {
-                    None
-                };
-                let q = rank_score_normalized(&mono, frame_cols, frame_rows, cfg);
+                let mono = read_analysis(i)?;
+                let blur = if any_blur && i < blurred_count { Some(blur_mono_for_align(&mono, frame_cols, frame_rows, cfg)) } else { None };
+                // the rank reuses the blur of the alignment when there is one (same samples)
                 let b = rank_average_brightness(&mono, cfg);
+                let q = match &blur {
+                    Some(bl) => super::rank::rank_score_normalized_blurred(bl, frame_cols, frame_rows, b, cfg),
+                    None => rank_score_normalized(&mono, frame_cols, frame_rows, cfg),
+                };
                 Some((i, mono, blur, q, b))
             })
             .collect();
@@ -476,17 +481,12 @@ pub fn mpp_analyze(
         }
         progress(MPP_PROG_READ_END * end as f64 / n as f64, None);
     }
-    let read_analysis = match reader_pass1.into_inner() {
-        Ok(r) => r,
-        Err(p) => p.into_inner(),
-    };
 
     // Unified providers for passes 2/3. The C++ provider closure re-reads
     // frames on cache miss; the reader is FnMut so it sits behind a Mutex,
     // which makes both closures Fn + Sync (sequential access is all the
     // Rust port uses them for, but the stack/align APIs declare Sync
     // bounds because the engine calls them from OpenMP workers).
-    let reader = std::sync::Mutex::new(read_analysis);
     let analysis_frames_ref = &analysis_frames;
     let blurred_frames_ref = &blurred_frames;
     let raw_provider = |i: usize| -> Option<Vec<u16>> {
@@ -495,7 +495,7 @@ pub fn mpp_analyze(
                 return Some(m.clone());
             }
         }
-        read_locked(&reader, i)
+        read_analysis(i)
     };
     let blurred_provider = |i: usize| -> Option<Vec<u16>> {
         if any_blur && i < blurred_frames_ref.len() {
@@ -508,7 +508,7 @@ pub fn mpp_analyze(
                 return Some(blur_mono_for_align(m, frame_cols, frame_rows, cfg));
             }
         }
-        read_locked(&reader, i).map(|m| blur_mono_for_align(&m, frame_cols, frame_rows, cfg))
+        read_analysis(i).map(|m| blur_mono_for_align(&m, frame_cols, frame_rows, cfg))
     };
 
     progress(MPP_PROG_READ_END, Some("Analyze: aligning frames globally"));
@@ -533,8 +533,9 @@ pub fn mpp_analyze(
         None
     };
     let align = align_global_from_provider(&blurred_provider, n, frame_cols, frame_rows, &q_rank_sel, cfg, seed_opt);
-    blurred_frames.clear();
-    blurred_frames.shrink_to_fit();
+    // Stage B reads these blurs again: they stay with the run (no new peak of memory, the
+    // analysis held them all until here).
+    let kept_blur = std::mem::take(&mut blurred_frames);
     if align.oom {
         return Err("ENOMEM".into());
     }
@@ -586,11 +587,11 @@ pub fn mpp_analyze(
         cache: None,
         user_edited: 0,
     };
-    if any_cache {
-        let populated = analysis_frames.iter().filter(|m| m.is_some()).count();
-        if populated > 0 {
-            run.cache = Some(RunCache { raw_frames: analysis_frames, populated_count: populated });
-        }
+    let populated = if any_cache { analysis_frames.iter().filter(|m| m.is_some()).count() } else { 0 };
+    let has_blur = kept_blur.iter().any(Option::is_some);
+    if populated > 0 || has_blur {
+        let raw_frames = if populated > 0 { analysis_frames } else { Vec::new() };
+        run.cache = Some(RunCache { raw_frames, populated_count: populated, blurred_frames: kept_blur });
     }
     Ok(run)
 }
@@ -643,7 +644,7 @@ pub fn mpp_recompute_qualities(
                 *slot = Some(mono);
                 progress(0.5 * (i + 1) as f64 / fresh_count as f64, None);
             }
-            run.cache = Some(RunCache { raw_frames: vec, populated_count: fresh_count });
+            run.cache = Some(RunCache { raw_frames: vec, populated_count: fresh_count, blurred_frames: Vec::new() });
         }
     } else {
         let populated = run.cache.as_ref().map(|c| c.populated_count).unwrap_or(0);
@@ -668,7 +669,8 @@ pub fn mpp_recompute_qualities(
             }
             read_locked(&reader, i)
         };
-        ap_compute_frame_qualities_streamed(&provider, n, w, h, &run.frame_brightness, &aps_snapshot, &offsets, &run_cfg, &incl)
+        let blurred = cache_ptr.map(|c| &c.blurred_frames[..]);
+        ap_compute_frame_qualities_streamed(&provider, blurred, n, w, h, &run.frame_brightness, &aps_snapshot, &offsets, &run_cfg, &incl)
     };
     progress(1.0, None);
     if apq.stack_size == 0 {
@@ -722,12 +724,12 @@ pub fn mpp_compute_shifts(
     let cache_ptr = run.cache.as_ref();
     let reader = std::sync::Mutex::new(read_analysis);
     // Cache blurred frames for Stage B when refining reference so Pass 2 never re-blurs or re-reads.
-    let blur_slots: Vec<std::sync::Mutex<Option<Vec<u16>>>> = if cfg.alignment_points_refine_reference {
-        (0..n).map(|_| std::sync::Mutex::new(None)).collect()
-    } else {
-        Vec::new()
-    };
+    let blur_slots: Vec<std::sync::Mutex<Option<Vec<u16>>>> =
+        if cfg.alignment_points_refine_reference { (0..n).map(|_| std::sync::Mutex::new(None)).collect() } else { Vec::new() };
     let blurred_provider = |f: usize| -> Option<Vec<u16>> {
+        if let Some(b) = cache_ptr.and_then(|c| c.blurred_frames.get(f)).and_then(Option::as_ref) {
+            return Some(b.clone());
+        }
         if !blur_slots.is_empty() && f < blur_slots.len() {
             if let Ok(guard) = blur_slots[f].lock() {
                 if let Some(cached) = &*guard {
@@ -761,6 +763,9 @@ pub fn mpp_compute_shifts(
         log(&format!("Register: smoothing the per-AP shift field (radius {:.1} grid steps)", cfg.alignment_points_smooth_radius));
     }
     shift_field_smooth(&mut shifts, &run.aps, &cfg, Some(&incl));
+    if cfg.alignment_points_fill_failed {
+        super::shift::shift_field_fill_failed(&mut shifts, &run.aps, &cfg, Some(&incl));
+    }
 
     // Optional pass 2 against the refined reference.
     if cfg.alignment_points_refine_reference {
@@ -1026,7 +1031,7 @@ pub fn mpp_stack_apply(
         super::config::MppStackMethod::Warp => "warp-field",
         _ => "patch-mosaic",
     };
-    log(&format!("Stack (mpp): {engine_name} engine, {max_threads} thread(s), serial frame reads"));
+    log(&format!("Stack (mpp): {engine_name} engine, {max_threads} thread(s), parallel frame reads"));
     progress(0.0, Some("Stack: accumulating frames"));
 
     let w = frame_src_w;
@@ -1095,6 +1100,80 @@ pub fn mpp_stack_apply(
             Ok(StackOutput { width: ow, height: oh, channels: oc, data_u16: img, output_32bit: cfg.output_32bit })
         }
     }
+}
+
+/// Stage C of several shares in one pass (the fast profile, warp engine): one configuration per
+/// share, each frame read and warped once ([`super::warp_multi::stack_warp_apply_multi`]).
+/// Returns, per share, the frames per point and the stack.
+#[allow(clippy::too_many_arguments)]
+pub fn mpp_stack_apply_multi(
+    run: &mut MppRun,
+    is_cfa: bool,
+    cfgs: &[MppConfig],
+    live_included: Option<&[u8]>,
+    read_full: impl Fn(usize) -> Option<Vec<u16>> + Sync,
+    frame_src_w: usize,
+    frame_src_h: usize,
+    num_channels_full: usize,
+    derot: Option<DerotMapProvider>,
+    max_threads: usize,
+    log: &mut LogFn,
+) -> Result<Vec<(usize, StackOutput)>, String> {
+    if run.shifts.is_none() || run.best_frame_indices.is_none() || cfgs.is_empty() {
+        return Err("EINVAL".into());
+    }
+    run.cache = None;
+    if let Some(live) = live_included {
+        if live.len() == run.num_frames {
+            for (i, keep) in run.included.iter_mut().enumerate().take(run.num_frames) {
+                *keep = (*keep).min(live[i]);
+            }
+        }
+    }
+    let n = run.num_frames;
+    let max_baked = run.selected_per_ap.max(run.stack_size);
+    let mut apqs = Vec::with_capacity(cfgs.len());
+    let mut sizes = Vec::with_capacity(cfgs.len());
+    for cfg in cfgs {
+        let target = stack_size_from_cfg(cfg, n);
+        run.stack_size = target.min(max_baked);
+        sizes.push(run.stack_size);
+        apqs.push(run.apq());
+    }
+    let offsets = run.offsets();
+    let mut sorted_idx: Vec<usize> = (0..n).filter(|&i| run.included[i] != 0).collect();
+    crate::parx::sort_stable(&mut sorted_idx[..], |&a, &b| crate::parx::cmp_nan_last(run.quality[b], run.quality[a]));
+    let channels = if is_cfa { 3 } else { num_channels_full.max(1) };
+    log(&format!("Stack (mpp): warp-field engine, {} shares in one pass, {max_threads} thread(s)", cfgs.len()));
+    let results = super::warp_multi::stack_warp_apply_multi(
+        &read_full,
+        n,
+        frame_src_w,
+        frame_src_h,
+        channels,
+        &run.aps,
+        &apqs,
+        run.shifts.as_deref(),
+        &offsets,
+        &run.frame_brightness,
+        &sorted_idx,
+        run.intersection,
+        &cfgs[0],
+        Some(&run.included.clone()),
+        max_threads,
+        derot,
+    );
+    let mut out = Vec::with_capacity(results.len());
+    for ((wr, cfg), size) in results.into_iter().zip(cfgs).zip(sizes) {
+        if wr.image.is_empty() {
+            return Err("EINTR".into());
+        }
+        out.push((
+            size,
+            StackOutput { width: wr.width, height: wr.height, channels: wr.num_layers, data_u16: wr.image, output_32bit: cfg.output_32bit },
+        ));
+    }
+    Ok(out)
 }
 
 /// write_quality_to_regdata equivalent: publish run.quality to the caller.

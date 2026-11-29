@@ -200,6 +200,73 @@ fn solve_sym3(a: &[f64; 6], rhs: &[f64; 3]) -> Option<[f64; 3]> {
     Some(p)
 }
 
+/// The failed points of every frame take the median shift (per axis) of the points within two
+/// grid steps that succeeded on that frame, when there are at least three: the field of the
+/// atmosphere is correlated on that scale, so the median of the neighbours is close to the true
+/// shift. The measured shifts are not touched; the neighbours are read before any fill.
+pub fn shift_field_fill_failed(shifts: &mut MppShifts, aps: &MppAps, cfg: &MppConfig, included: Option<&[u8]>) {
+    let m = shifts.num_aps;
+    if m != aps.records.len() || shifts.num_frames == 0 || m < 4 {
+        return;
+    }
+    let r = 2.0 * f64::from(cfg.step_size()) + 0.5;
+    let nbrs: Vec<Vec<usize>> = (0..m)
+        .map(|a| {
+            (0..m)
+                .filter(|&b| {
+                    b != a && {
+                        let dy = f64::from(aps.records[b].y - aps.records[a].y);
+                        let dx = f64::from(aps.records[b].x - aps.records[a].x);
+                        dy.hypot(dx) <= r
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    use rayon::prelude::*;
+    type Fills = Vec<(usize, f64, f64)>;
+    let rows: Vec<(usize, Fills)> = (0..shifts.num_frames)
+        .into_par_iter()
+        .filter(|&f| included.is_none_or(|inc| inc.len() != shifts.num_frames || inc[f] != 0))
+        .map(|f| {
+            let ok = &shifts.success[f * m..(f + 1) * m];
+            let s = &shifts.shifts[f * m * 2..(f + 1) * m * 2];
+            let mut fills = Vec::new();
+            let (mut vy, mut vx) = (Vec::new(), Vec::new());
+            for a in 0..m {
+                if ok[a] != 0 {
+                    continue;
+                }
+                vy.clear();
+                vx.clear();
+                for &b in &nbrs[a] {
+                    if ok[b] != 0 {
+                        vy.push(s[b * 2]);
+                        vx.push(s[b * 2 + 1]);
+                    }
+                }
+                if vy.len() >= 3 {
+                    fills.push((a, median_of(&mut vy), median_of(&mut vx)));
+                }
+            }
+            (f, fills)
+        })
+        .collect();
+    for (f, fills) in rows {
+        for (a, dy, dx) in fills {
+            shifts.shifts[(f * m + a) * 2] = dy;
+            shifts.shifts[(f * m + a) * 2 + 1] = dx;
+            shifts.success[f * m + a] = 1;
+        }
+    }
+}
+
+fn median_of(v: &mut [f64]) -> f64 {
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    if n % 2 == 1 { v[n / 2] } else { 0.5 * (v[n / 2 - 1] + v[n / 2]) }
+}
+
 /// `shift_field_smooth`: tricube-weighted local plane fit with Tukey
 /// bisquare reweighting, applied per frame with commit-after semantics.
 pub fn shift_field_smooth(shifts: &mut MppShifts, aps: &MppAps, cfg: &MppConfig, included: Option<&[u8]>) {
@@ -243,105 +310,116 @@ pub fn shift_field_smooth(shifts: &mut MppShifts, aps: &MppAps, cfg: &MppConfig,
         })
         .collect();
 
-    for f in 0..shifts.num_frames {
-        if let Some(inc) = included {
-            if inc.len() == shifts.num_frames && inc[f] == 0 {
-                continue;
-            }
-        }
-        let s_row: Vec<f64> = shifts.shifts[f * m * 2..f * m * 2 + m * 2].to_vec();
-        let ok_row: Vec<u8> = shifts.success[f * m..f * m + m].to_vec();
-
-        let mut out = vec![0.0f64; m * 2];
-        let mut have = vec![false; m];
-        let mut w = Vec::new();
-        let mut absr = Vec::new();
-
-        for a in 0..m {
-            let nb = &nbrs[a];
-            let n_ok = nb.iter().filter(|v| ok_row[v.b] != 0).count();
-            if n_ok < MIN_OK {
-                continue;
-            }
-            for c in 0..2 {
-                w.clear();
-                w.resize(nb.len(), 0.0);
-                for (i, v) in nb.iter().enumerate() {
-                    if ok_row[v.b] != 0 {
-                        w[i] = v.w_dist;
-                    }
+    // Every frame is smoothed on its own (its row is read whole before anything is written), so
+    // the frames run on every core and the result is the one of the sequential loop.
+    use rayon::prelude::*;
+    let shifts_ro = &*shifts;
+    type Smoothed = (usize, Vec<f64>, Vec<bool>);
+    let rows: Vec<Option<Smoothed>> = (0..shifts_ro.num_frames)
+        .into_par_iter()
+        .map(|f| {
+            let shifts = shifts_ro;
+            if let Some(inc) = included {
+                if inc.len() == shifts.num_frames && inc[f] == 0 {
+                    return None;
                 }
-                let mut p = [0.0f64; 3];
-                for iter in 0..3 {
-                    let mut a_mat = [0.0f64; 6];
-                    let mut rhs = [0.0f64; 3];
-                    let mut wsum = 0.0f64;
-                    let mut wval = 0.0f64;
-                    for (i, v) in nb.iter().enumerate() {
-                        let wi = w[i];
-                        if wi <= 0.0 {
-                            continue;
-                        }
-                        let val = s_row[v.b * 2 + c];
-                        let (b1, b2) = (v.dy, v.dx);
-                        a_mat[0] += wi;
-                        a_mat[1] += wi * b1;
-                        a_mat[2] += wi * b2;
-                        a_mat[3] += wi * b1 * b1;
-                        a_mat[4] += wi * b1 * b2;
-                        a_mat[5] += wi * b2 * b2;
-                        rhs[0] += wi * val;
-                        rhs[1] += wi * b1 * val;
-                        rhs[2] += wi * b2 * val;
-                        wsum += wi;
-                        wval += wi * val;
-                    }
-                    if wsum <= 0.0 {
-                        p = [s_row[a * 2 + c], 0.0, 0.0];
-                        break;
-                    }
-                    p = match solve_sym3(&a_mat, &rhs) {
-                        Some(sol) => sol,
-                        None => [wval / wsum, 0.0, 0.0],
-                    };
-                    if iter == 2 {
-                        break;
-                    }
-                    absr.clear();
-                    for (i, v) in nb.iter().enumerate() {
-                        if ok_row[v.b] == 0 {
-                            continue;
-                        }
-                        let val = s_row[v.b * 2 + c];
-                        let residual = (val - (p[0] + p[1] * v.dy + p[2] * v.dx)).abs();
-                        let _ = i;
-                        absr.push(residual);
-                    }
-                    if absr.is_empty() {
-                        break;
-                    }
-                    let h = absr.len() / 2;
-                    absr.select_nth_unstable_by(h, |a, b| crate::parx::cmp_nan_last(a, b));
-                    let s = 1.4826 * absr[h];
-                    if s < 1e-3 {
-                        break;
-                    }
-                    let cs = 4.685 * s;
-                    for (i, v) in nb.iter().enumerate() {
-                        if ok_row[v.b] == 0 {
-                            w[i] = 0.0;
-                            continue;
-                        }
-                        let val = s_row[v.b * 2 + c];
-                        let rr = (val - (p[0] + p[1] * v.dy + p[2] * v.dx)) / cs;
-                        w[i] = if rr.abs() < 1.0 { v.w_dist * (1.0 - rr * rr).powi(2) } else { 0.0 };
-                    }
-                }
-                out[a * 2 + c] = p[0];
             }
-            have[a] = true;
-        }
+            let s_row: Vec<f64> = shifts.shifts[f * m * 2..f * m * 2 + m * 2].to_vec();
+            let ok_row: Vec<u8> = shifts.success[f * m..f * m + m].to_vec();
 
+            let mut out = vec![0.0f64; m * 2];
+            let mut have = vec![false; m];
+            let mut w = Vec::new();
+            let mut absr = Vec::new();
+
+            for a in 0..m {
+                let nb = &nbrs[a];
+                let n_ok = nb.iter().filter(|v| ok_row[v.b] != 0).count();
+                if n_ok < MIN_OK {
+                    continue;
+                }
+                for c in 0..2 {
+                    w.clear();
+                    w.resize(nb.len(), 0.0);
+                    for (i, v) in nb.iter().enumerate() {
+                        if ok_row[v.b] != 0 {
+                            w[i] = v.w_dist;
+                        }
+                    }
+                    let mut p = [0.0f64; 3];
+                    for iter in 0..3 {
+                        let mut a_mat = [0.0f64; 6];
+                        let mut rhs = [0.0f64; 3];
+                        let mut wsum = 0.0f64;
+                        let mut wval = 0.0f64;
+                        for (i, v) in nb.iter().enumerate() {
+                            let wi = w[i];
+                            if wi <= 0.0 {
+                                continue;
+                            }
+                            let val = s_row[v.b * 2 + c];
+                            let (b1, b2) = (v.dy, v.dx);
+                            a_mat[0] += wi;
+                            a_mat[1] += wi * b1;
+                            a_mat[2] += wi * b2;
+                            a_mat[3] += wi * b1 * b1;
+                            a_mat[4] += wi * b1 * b2;
+                            a_mat[5] += wi * b2 * b2;
+                            rhs[0] += wi * val;
+                            rhs[1] += wi * b1 * val;
+                            rhs[2] += wi * b2 * val;
+                            wsum += wi;
+                            wval += wi * val;
+                        }
+                        if wsum <= 0.0 {
+                            p = [s_row[a * 2 + c], 0.0, 0.0];
+                            break;
+                        }
+                        p = match solve_sym3(&a_mat, &rhs) {
+                            Some(sol) => sol,
+                            None => [wval / wsum, 0.0, 0.0],
+                        };
+                        if iter == 2 {
+                            break;
+                        }
+                        absr.clear();
+                        for (i, v) in nb.iter().enumerate() {
+                            if ok_row[v.b] == 0 {
+                                continue;
+                            }
+                            let val = s_row[v.b * 2 + c];
+                            let residual = (val - (p[0] + p[1] * v.dy + p[2] * v.dx)).abs();
+                            let _ = i;
+                            absr.push(residual);
+                        }
+                        if absr.is_empty() {
+                            break;
+                        }
+                        let h = absr.len() / 2;
+                        absr.select_nth_unstable_by(h, |a, b| crate::parx::cmp_nan_last(a, b));
+                        let s = 1.4826 * absr[h];
+                        if s < 1e-3 {
+                            break;
+                        }
+                        let cs = 4.685 * s;
+                        for (i, v) in nb.iter().enumerate() {
+                            if ok_row[v.b] == 0 {
+                                w[i] = 0.0;
+                                continue;
+                            }
+                            let val = s_row[v.b * 2 + c];
+                            let rr = (val - (p[0] + p[1] * v.dy + p[2] * v.dx)) / cs;
+                            w[i] = if rr.abs() < 1.0 { v.w_dist * (1.0 - rr * rr).powi(2) } else { 0.0 };
+                        }
+                    }
+                    out[a * 2 + c] = p[0];
+                }
+                have[a] = true;
+            }
+            Some((f, out, have))
+        })
+        .collect();
+    for (f, out, have) in rows.into_iter().flatten() {
         for a in 0..m {
             if !have[a] {
                 continue;

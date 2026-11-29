@@ -216,8 +216,22 @@ fn parse_magnitude_measure(args: &[String]) -> Result<Value> {
             let key = a.trim_start_matches('-').split('=').next().unwrap_or("");
             if !matches!(
                 key,
-                "band" | "sigma" | "clip" | "sys" | "cat" | "at" | "region" | "bg" | "bgbox" | "pixscale" | "out" | "quadrants" | "save" | "named"
-                    | "forget" | "library"
+                "band"
+                    | "sigma"
+                    | "clip"
+                    | "sys"
+                    | "cat"
+                    | "at"
+                    | "region"
+                    | "bg"
+                    | "bgbox"
+                    | "pixscale"
+                    | "out"
+                    | "quadrants"
+                    | "save"
+                    | "named"
+                    | "forget"
+                    | "library"
             ) {
                 return Err(Error::param("magnitude_measure", format!("Unknown parameter {a}, aborting.")));
             }
@@ -269,11 +283,8 @@ fn read_catalog(path: &std::path::Path, wcs: Option<&astrot_core::wcs::Wcs>) -> 
         let fields: Vec<&str> = line.split([',', ';', '\t']).map(|f| f.trim().trim_matches('"')).collect();
         if names.is_empty() {
             let header = fields.iter().any(|f| f.parse::<f64>().is_err() && !f.is_empty());
-            names = if header {
-                fields.iter().map(|f| f.to_ascii_lowercase()).collect()
-            } else {
-                ["x", "y", "mag"].map(String::from).to_vec()
-            };
+            names =
+                if header { fields.iter().map(|f| f.to_ascii_lowercase()).collect() } else { ["x", "y", "mag"].map(String::from).to_vec() };
             if header {
                 continue;
             }
@@ -601,19 +612,24 @@ fn quadrant_boxes(lum: &[f32], w: usize, h: usize, side: usize, taken: Rect) -> 
         let near = |v: usize, at: usize, len: usize| v + side >= at && v < at + len + side;
         near(x, taken.0, taken.2) && near(y, taken.1, taken.3)
     };
-    [("top left", 0, 0, hw, hh), ("top right", hw, 0, w - hw, hh), ("bottom left", 0, hh, hw, h - hh), ("bottom right", hw, hh, w - hw, h - hh)]
-        .into_iter()
-        .filter(|(_, _, _, qw, qh)| *qw > 2 * side && *qh > 2 * side)
-        .map(|(name, qx, qy, qw, qh)| {
-            let crop: Vec<f32> = crate::parx::collect_range(qw * qh, |k| {
-                let (x, y) = (qx + k % qw, qy + k / qw);
-                if keep(x, y) { f32::INFINITY } else { lum[y * w + x] }
-            });
-            let margin = 100usize.min((qw.min(qh) / 2).saturating_sub(side + 1));
-            let (x, y, bw, bh) = astrot_color::color_ops::auto_rect_box(&crop, qw, qh, side, margin);
-            (name, (qx + x.max(0) as usize, qy + y.max(0) as usize, bw.max(0) as usize, bh.max(0) as usize))
-        })
-        .collect()
+    [
+        ("top left", 0, 0, hw, hh),
+        ("top right", hw, 0, w - hw, hh),
+        ("bottom left", 0, hh, hw, h - hh),
+        ("bottom right", hw, hh, w - hw, h - hh),
+    ]
+    .into_iter()
+    .filter(|(_, _, _, qw, qh)| *qw > 2 * side && *qh > 2 * side)
+    .map(|(name, qx, qy, qw, qh)| {
+        let crop: Vec<f32> = crate::parx::collect_range(qw * qh, |k| {
+            let (x, y) = (qx + k % qw, qy + k / qw);
+            if keep(x, y) { f32::INFINITY } else { lum[y * w + x] }
+        });
+        let margin = 100usize.min((qw.min(qh) / 2).saturating_sub(side + 1));
+        let (x, y, bw, bh) = astrot_color::color_ops::auto_rect_box(&crop, qw, qh, side, margin);
+        (name, (qx + x.max(0) as usize, qy + y.max(0) as usize, bw.max(0) as usize, bh.max(0) as usize))
+    })
+    .collect()
 }
 
 fn exec_magnitude_measure(e: &mut Engine, v: &Value) -> Result<Outcome> {
@@ -623,7 +639,8 @@ fn exec_magnitude_measure(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let bottom_up = !img.meta.display_top_down;
     let wcs = astrot_core::wcs::Wcs::from_meta(&img.meta);
     let library = library_path(e, p.library.as_deref());
-    let solved = || wcs.as_ref().ok_or_else(|| Error::param("magnitude_measure", "A region on the sky needs a plate solved image, aborting."));
+    let solved =
+        || wcs.as_ref().ok_or_else(|| Error::param("magnitude_measure", "A region on the sky needs a plate solved image, aborting."));
     if let Some(name) = &p.forget {
         let mut all = read_library(&library);
         let before = all.len();
@@ -636,8 +653,10 @@ fn exec_magnitude_measure(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     if let Some(name) = &p.named {
         let all = read_library(&library);
-        let entry =
-            all.iter().find(|r| r["name"].as_str() == Some(name)).ok_or_else(|| Error::param("magnitude_measure", format!("No region is called {name}.")))?;
+        let entry = all
+            .iter()
+            .find(|r| r["name"].as_str() == Some(name))
+            .ok_or_else(|| Error::param("magnitude_measure", format!("No region is called {name}.")))?;
         let region = region_on_frame(entry, solved()?).filter(|r| !r.samples(w, h).is_empty());
         p.region = Some(region.ok_or_else(|| Error::param("magnitude_measure", format!("The region {name} is outside the frame.")))?);
     }
@@ -659,19 +678,10 @@ fn exec_magnitude_measure(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let planes: Vec<Vec<f32>> = img
         .planes()
         .take(take)
-        .map(|pl| {
-            if bottom_up {
-                crate::parx::collect_range(w * h, |k| pl[(h - 1 - k / w) * w + k % w])
-            } else {
-                pl.to_vec()
-            }
-        })
+        .map(|pl| if bottom_up { crate::parx::collect_range(w * h, |k| pl[(h - 1 - k / w) * w + k % w]) } else { pl.to_vec() })
         .collect();
-    let gray: Vec<f32> = if mono {
-        planes[0].clone()
-    } else {
-        crate::parx::collect_range(w * h, |i| (planes[0][i] + planes[1][i] + planes[2][i]) / 3.0)
-    };
+    let gray: Vec<f32> =
+        if mono { planes[0].clone() } else { crate::parx::collect_range(w * h, |i| (planes[0][i] + planes[1][i] + planes[2][i]) / 3.0) };
 
     // `_detect_sources`
     let bkg = sep::Background::new(&gray, w, h, None, sep::BackgroundOptions::default());
@@ -691,15 +701,17 @@ fn exec_magnitude_measure(e: &mut Engine, v: &Value) -> Result<Outcome> {
         None => Vec::new(),
         Some(name) if name.eq_ignore_ascii_case("apass") || name.eq_ignore_ascii_case("simbad") => {
             let source = if name.eq_ignore_ascii_case("apass") { APASS } else { SIMBAD };
-            let wcs =
-                wcs.as_ref().ok_or_else(|| Error::param("magnitude_measure", "The stars of a catalogue need a plate solved image, aborting."))?;
+            let wcs = wcs
+                .as_ref()
+                .ok_or_else(|| Error::param("magnitude_measure", "The stars of a catalogue need a plate solved image, aborting."))?;
             let stars = fetch_online(e, img, wcs, source)?;
             messages.push(format!("Catalogue: {} {} stars in the field", stars.len(), source.2));
             stars
         }
         Some(name) if name.eq_ignore_ascii_case("gaia") || name.eq_ignore_ascii_case("auto") => {
-            let wcs =
-                wcs.as_ref().ok_or_else(|| Error::param("magnitude_measure", "The stars of a catalogue need a plate solved image, aborting."))?;
+            let wcs = wcs
+                .as_ref()
+                .ok_or_else(|| Error::param("magnitude_measure", "The stars of a catalogue need a plate solved image, aborting."))?;
             let mut stars = gaia_stars(img, wcs);
             messages.push(format!("Catalogue: {} Gaia XP stars in the field", stars.len()));
             if name.eq_ignore_ascii_case("auto") {
@@ -788,9 +800,12 @@ fn exec_magnitude_measure(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let labels: &[&str] = if mono { &[p.band.label()] } else { &["R", "G", "B"] };
     for (z, name) in zps.iter().zip(labels) {
         match z.zp {
-            Some(value) => {
-                messages.push(format!("Zero point ({name}): {value:.4} from {} of {} stars, std {:.4}", z.n, z.used, z.std.unwrap_or(f64::NAN)))
-            }
+            Some(value) => messages.push(format!(
+                "Zero point ({name}): {value:.4} from {} of {} stars, std {:.4}",
+                z.n,
+                z.used,
+                z.std.unwrap_or(f64::NAN)
+            )),
             None => messages.push(format!("Zero point ({name}): no star with a magnitude")),
         }
     }
@@ -808,8 +823,7 @@ fn exec_magnitude_measure(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let back_y = |y: f64| if bottom_up { h as f64 - 1.0 - y } else { y };
 
     // the photometry of every star
-    let fluxes: Vec<Vec<f64>> =
-        refs.iter().map(|pl| phot::aperture_photometry_mono(pl, w, h, &xs, &ys, &r_ap, &r_in, &r_out)).collect();
+    let fluxes: Vec<Vec<f64>> = refs.iter().map(|pl| phot::aperture_photometry_mono(pl, w, h, &xs, &ys, &r_ap, &r_in, &r_out)).collect();
     let mut table = String::from("x,y,flux,mag\n");
     for i in 0..stars.len() {
         let mag = phot::mag_from_flux(fluxes[main][i], zp_of(main));
@@ -825,7 +839,9 @@ fn exec_magnitude_measure(e: &mut Engine, v: &Value) -> Result<Outcome> {
     // the object (`measure_object_region`)
     let mut object = Value::Null;
     let mut last = None;
-    if let Some(r) = p.region.clone().or_else(|| p.at.map(|(x, y)| Region::Box([x.round().max(0.0) as i64, y.round().max(0.0) as i64, 1, 1]))) {
+    if let Some(r) =
+        p.region.clone().or_else(|| p.at.map(|(x, y)| Region::Box([x.round().max(0.0) as i64, y.round().max(0.0) as i64, 1, 1])))
+    {
         let inside = if bottom_up { r.turned(h) } else { r.clone() }.samples(w, h);
         let obj: Vec<Vec<f32>> = planes.iter().map(|pl| inside.iter().map(|&i| pl[i]).collect()).collect();
         let area = obj[0].len();
@@ -915,7 +931,8 @@ fn exec_magnitude_measure(e: &mut Engine, v: &Value) -> Result<Outcome> {
         }
         // `_record_measurement`: the flux-weighted centroid of the region on the sky, the time and
         // the airmass of the header, the filter card, and a check star of similar brightness
-        let mean: Vec<f64> = (0..area).map(|k| obj.iter().take(3).map(|pl| f64::from(pl[k])).sum::<f64>() / obj.len().min(3) as f64).collect();
+        let mean: Vec<f64> =
+            (0..area).map(|k| obj.iter().take(3).map(|pl| f64::from(pl[k])).sum::<f64>() / obj.len().min(3) as f64).collect();
         let floor = mean.iter().copied().fold(f64::INFINITY, f64::min);
         let weights: Vec<f64> = mean.iter().map(|v| v - floor).collect();
         let wsum: f64 = weights.iter().sum();
@@ -931,15 +948,13 @@ fn exec_magnitude_measure(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let target_mag = if mono { mag[0] } else { mag[1] };
         let check = wcs.as_ref().and_then(|wc| {
             let scale = wc.pixel_scale()[0].abs() * 3600.0;
-            let cands: Vec<&CatalogStar> = catalog
-                .iter()
-                .filter(|s| s.vmag.is_some_and(f64::is_finite) && (s.x - cx).hypot(s.y - cy) * scale >= 10.0)
-                .collect();
+            let cands: Vec<&CatalogStar> =
+                catalog.iter().filter(|s| s.vmag.is_some_and(f64::is_finite) && (s.x - cx).hypot(s.y - cy) * scale >= 10.0).collect();
             let by_v = |a: &&&CatalogStar, b: &&&CatalogStar| a.vmag.unwrap_or(f64::MAX).total_cmp(&b.vmag.unwrap_or(f64::MAX));
             let chosen = match target_mag {
-                Some(t) => [Some(1.0), Some(2.0), Some(3.0), None]
-                    .iter()
-                    .find_map(|win| cands.iter().filter(|s| win.is_none_or(|wv| (s.vmag.unwrap_or(f64::MAX) - t).abs() <= wv)).min_by(by_v)),
+                Some(t) => [Some(1.0), Some(2.0), Some(3.0), None].iter().find_map(|win| {
+                    cands.iter().filter(|s| win.is_none_or(|wv| (s.vmag.unwrap_or(f64::MAX) - t).abs() <= wv)).min_by(by_v)
+                }),
                 None => cands.iter().min_by(by_v),
             }?;
             let [ra, _] = wc.pixel_to_world([chosen.x + 1.0, back_y(chosen.y) + 1.0])?;
@@ -1027,9 +1042,37 @@ fn narrowband_like(img: &Image) -> bool {
         }
     }
     [
-        "HA", "H-A", "H\u{391}", "HALPHA", "H_ALPHA", "H-ALPHA", "OIII", "O3", "[OIII]", "O-III", "O_III", "SII", "S2", "[SII]", "S-II",
-        "S_II", "HBETA", "H-BETA", "H_BETA", "NARROW", "NB", "DUOBAND", "TRIBAND", "QUADBAND", "L-ENHANCE", "L-EXTREME", "L-ULTIMATE",
-        "ALP-T", "ALPT", "ALP", "ANTLIA",
+        "HA",
+        "H-A",
+        "H\u{391}",
+        "HALPHA",
+        "H_ALPHA",
+        "H-ALPHA",
+        "OIII",
+        "O3",
+        "[OIII]",
+        "O-III",
+        "O_III",
+        "SII",
+        "S2",
+        "[SII]",
+        "S-II",
+        "S_II",
+        "HBETA",
+        "H-BETA",
+        "H_BETA",
+        "NARROW",
+        "NB",
+        "DUOBAND",
+        "TRIBAND",
+        "QUADBAND",
+        "L-ENHANCE",
+        "L-EXTREME",
+        "L-ULTIMATE",
+        "ALP-T",
+        "ALPT",
+        "ALP",
+        "ANTLIA",
     ]
     .iter()
     .any(|t| probe.contains(t))
@@ -1086,7 +1129,16 @@ mod tests {
     fn a_region_of_the_library_is_found_again_on_a_shifted_frame() {
         let dir = scratch("sky");
         let (mut img, _) = frame();
-        for (k, v) in [("CRVAL1", 83.8), ("CRVAL2", -5.4), ("CRPIX1", 48.5), ("CRPIX2", 48.5), ("CD1_1", -5e-4), ("CD1_2", 0.0), ("CD2_1", 0.0), ("CD2_2", 5e-4)] {
+        for (k, v) in [
+            ("CRVAL1", 83.8),
+            ("CRVAL2", -5.4),
+            ("CRPIX1", 48.5),
+            ("CRPIX2", 48.5),
+            ("CD1_1", -5e-4),
+            ("CD1_2", 0.0),
+            ("CD2_1", 0.0),
+            ("CD2_2", 5e-4),
+        ] {
             img.meta.set(k, astrot_core::CardValue::Real(v), "");
         }
         for (k, v) in [("CTYPE1", "RA---TAN"), ("CTYPE2", "DEC--TAN")] {

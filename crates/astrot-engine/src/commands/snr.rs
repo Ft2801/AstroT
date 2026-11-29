@@ -23,7 +23,6 @@
 // by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-
 //! `snr_tool`: the signal to noise ratio of a target against a region of empty sky.
 
 use astrot_core::{Error, Result};
@@ -108,13 +107,7 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let planes: Vec<Vec<f32>> = img
         .planes()
         .take(take)
-        .map(|pl| {
-            if bottom_up {
-                crate::parx::collect_range(w * h, |k| pl[(h - 1 - k / w) * w + k % w])
-            } else {
-                pl.to_vec()
-            }
-        })
+        .map(|pl| if bottom_up { crate::parx::collect_range(w * h, |k| pl[(h - 1 - k / w) * w + k % w]) } else { pl.to_vec() })
         .collect();
     let held = |r: &Region| if bottom_up { r.turned(h) } else { r.clone() };
     let roi = p.roi.as_ref().map(held).map(|r| r.samples(w, h)).unwrap_or_default();
@@ -150,7 +143,9 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
         ratios.push(snr);
         decibels.push(db);
         // more digits than the window shows, so that they can be compared
-        messages.push(format!("{name}: Stotal(med)={stotal:.6}  B(med)={bmed:.6}  noise(std)={bstd:.6}  So={so:.6}  SNR={snr:.6e}  {db:.4} dB"));
+        messages.push(format!(
+            "{name}: Stotal(med)={stotal:.6}  B(med)={bmed:.6}  noise(std)={bstd:.6}  So={so:.6}  SNR={snr:.6e}  {db:.4} dB"
+        ));
         // the distributions of the two regions
         let mut all: Vec<f32> = obj.iter().chain(&sky).copied().collect();
         let lo = f64::from(astrot_ops::focal_plane::percentile_f32(&mut all, 0.5));

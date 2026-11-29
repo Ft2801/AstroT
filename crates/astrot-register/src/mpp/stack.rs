@@ -360,6 +360,7 @@ pub struct ApUse {
 #[allow(clippy::needless_range_loop)] // the loop walks a numeric kernel by index
 pub fn ap_compute_frame_qualities_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
     provider: &P,
+    blurred: Option<&[Option<Vec<u16>>]>,
     n: usize,
     frame_w: usize,
     frame_h: usize,
@@ -446,8 +447,11 @@ pub fn ap_compute_frame_qualities_streamed<P: Sync + Fn(usize) -> Option<Vec<u16
             if !is_included(f) {
                 return Some(vec![-1.0; m]);
             }
-            let frame = provider(f)?;
-            let (lap, lap_w, lap_h) = rank_blurred_laplacian(&frame, frame_w, frame_h, cfg);
+            // the blur the analysis kept, else the frame blurred here (the same samples)
+            let (lap, lap_w, lap_h) = match blurred.and_then(|b| b.get(f)).and_then(Option::as_ref) {
+                Some(bl) => super::rank::rank_laplacian_of_blurred(bl, frame_w, frame_h, cfg),
+                None => rank_blurred_laplacian(&provider(f)?, frame_w, frame_h, cfg),
+            };
             let dy = offsets[f].dy.round() as i32;
             let dx = offsets[f].dx.round() as i32;
             let mut col = vec![0.0f64; m];
@@ -805,9 +809,32 @@ pub fn stack_compute_shifts_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
     let _ = (sw1,);
 
     let ref_boxes = super::shift::shift_prepare_ref_boxes(mean_frame_f32, mean_w, aps);
+    // the gradient method compares the frames with the reference blurred the same way
+    let gradient_refs: Vec<super::align::GradientRef> = if cfg.alignment_points_method == 1 && mean_w > 0 {
+        let mean_h = mean_frame_f32.len() / mean_w;
+        // the mean frame is already on the scale of the blurred frames (8-bit data upscaled): the
+        // same Gaussian, without the upscale
+        let mean_u16: Vec<u16> = mean_frame_f32.iter().map(|&v| v.round().clamp(0.0, 65535.0) as u16).collect();
+        let mut blurred_u16 = vec![0u16; mean_u16.len()];
+        astrot_cv::smooth::gaussian_blur_16u_ksize(
+            &mean_u16,
+            &mut blurred_u16,
+            mean_w,
+            mean_h,
+            cfg.frames_gauss_width.max(1) as usize,
+            0.0,
+        );
+        let blurred: Vec<f32> = blurred_u16.iter().map(|&v| f32::from(v)).collect();
+        let boxes = super::shift::shift_prepare_ref_boxes(&blurred, mean_w, aps);
+        boxes.iter().map(|b| super::align::GradientRef::new(&b.second_phase, b.sp_w, b.sp_h)).collect()
+    } else {
+        Vec::new()
+    };
+    let gradient_reach = f64::from(cfg.alignment_points_search_width + 4);
 
     type FrameShiftItem = (usize, f64, f64, u8);
-    let per_frame: Vec<Option<(Vec<FrameShiftItem>, i32, i32, i32)>> = (0..n)
+    type FrameShifts = (Vec<FrameShiftItem>, i32, i32, i32);
+    let per_frame: Vec<Option<FrameShifts>> = (0..n)
         .into_par_iter()
         .map(|f| {
             if let Some(inc) = included {
@@ -835,6 +862,22 @@ pub fn stack_compute_shifts_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
                 let a = u.ap;
                 let ap = aps.records[a];
                 let rb = &ref_boxes[a];
+                if !gradient_refs.is_empty() {
+                    let r = super::align::gradient_local_shift(
+                        &gradient_refs[a],
+                        &frame,
+                        frame_w,
+                        frame_h,
+                        ap.box_y_low + dy,
+                        ap.box_x_low + dx,
+                        gradient_reach,
+                    );
+                    items.push((a, r.dy + sub_y, r.dx + sub_x, u8::from(r.success)));
+                    if !r.success {
+                        l_failed += 1;
+                    }
+                    continue;
+                }
                 let mut r = super::align::multilevel_correlation(
                     &rb.second_phase,
                     rb.sp_w,
@@ -855,7 +898,7 @@ pub fn stack_compute_shifts_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
                     wm.as_deref(),
                     cfg.alignment_points_zero_mean,
                 );
-                if !r.success {
+                if !r.success && cfg.alignment_points_retry {
                     l_retried += 1;
                     let r2 = super::align::multilevel_correlation(
                         &rb.second_phase,

@@ -718,7 +718,15 @@ fn compute_framing(
 
 /// `map_image_coordinates_h` (cdrizzlemap.c:306-363): the pixel map of a frame, through its
 /// distortion first when it has one (the S2D-undistorted grid, then `H`).
-fn drizzle_pixmap(w: usize, h: usize, hh: &[f64; 9], dw: usize, dh: usize, scale: f32, fr_disto: Option<&DistoData>) -> astrot_ops::drizzle::ImgMap {
+fn drizzle_pixmap(
+    w: usize,
+    h: usize,
+    hh: &[f64; 9],
+    dw: usize,
+    dh: usize,
+    scale: f32,
+    fr_disto: Option<&DistoData>,
+) -> astrot_ops::drizzle::ImgMap {
     match fr_disto {
         Some(d) if d.dtype != DistoType::None => {
             let (mut xm, mut ym): (Vec<f32>, Vec<f32>);

@@ -31,8 +31,8 @@
 use astrot_core::{Error, Image, Result};
 use astrot_ops::imppg::{self, Settings, ToneCurve, UnsharpMask};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use serde_json::Value;
+use serde_json::json;
 
 use super::{de, ser};
 use crate::registry::{CommandSpec, Origin};
@@ -173,7 +173,7 @@ pub(crate) fn settings_of(p: &SolarParams) -> Result<Settings> {
     }
     let mut curve = ToneCurve::from_points(&points_of(&p.curve)?, p.smooth)?;
     if p.gamma_mode {
-        if !(p.gamma > 0.0) {
+        if p.gamma.is_nan() || p.gamma <= 0.0 {
             return Err(Error::param("gamma", "the gamma must be positive"));
         }
         curve.set_gamma(true, p.gamma as f32);
@@ -379,7 +379,8 @@ mod tests {
     #[test]
     fn a_preset_written_is_the_preset_read() {
         let mut e = engine("preset");
-        e.exec_line("solar_process -lr_sigma=1.3 -lr_iters=5 -deringing -masks=1,2,1,3,0.4,0.1 -curve=0,0;0.4,0.7;1,1 -save_preset=p.xml").expect("save");
+        e.exec_line("solar_process -lr_sigma=1.3 -lr_iters=5 -deringing -masks=1,2,1,3,0.4,0.1 -curve=0,0;0.4,0.7;1,1 -save_preset=p.xml")
+            .expect("save");
         let a = e.image().expect("frame").data().to_vec();
         let mut e2 = engine("preset2");
         std::fs::copy(e.cwd.join("p.xml"), e2.cwd.join("p.xml")).expect("copy");

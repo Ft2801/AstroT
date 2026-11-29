@@ -172,12 +172,13 @@ fn run_tool(program: &str, args: &[String], timeout_ms: u64, label: &str) -> Res
         .stdout(Stdio::from(file.try_clone().map_err(|e| Error::io(&log, e))?))
         .stderr(Stdio::from(file));
     let mut child = cmd.spawn().map_err(|e| Error::param(label, format!("could not start '{program}': {e}")))?;
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    // no deadline when the time limits of the long operations are removed (the default)
+    let deadline = crate::limits::process_limit(Duration::from_millis(timeout_ms)).map(|d| Instant::now() + d);
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) => {
-                if Instant::now() > deadline {
+                if deadline.is_some_and(|d| Instant::now() > d) {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(Error::param(label, format!("{label} process timed out after {} minutes.", timeout_ms / MINUTE)));
@@ -1278,7 +1279,8 @@ mod tests {
     #[test]
     fn platesolve_reads_the_line_of_siril() {
         let args = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
-        let v = parse_platesolve(&args("-force 83.82,-5.39 -focal=400 -pixelsize=3.76 -order=3 -limitmag=+1.5 -nocache")).expect("the siril line");
+        let v = parse_platesolve(&args("-force 83.82,-5.39 -focal=400 -pixelsize=3.76 -order=3 -limitmag=+1.5 -nocache"))
+            .expect("the siril line");
         assert_eq!(v["ra"], json!(83.82));
         assert_eq!(v["dec"], json!(-5.39));
         let scale = v["pixelscale"].as_f64().expect("scale");

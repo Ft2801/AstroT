@@ -29,7 +29,7 @@ use astrot_register::mpp::config::{MppAlignMode, MppAviBayer, MppConfig, MppDeba
 use astrot_register::mpp::derot::DiscDerot;
 use astrot_register::mpp::driver::{
     MppRun, StackOutput, mpp_analyze, mpp_bitdepth_from_fits_bitpix, mpp_compute_shifts, mpp_recompute_qualities, mpp_stack_apply,
-    seed_from_translations,
+    mpp_stack_apply_multi, seed_from_translations,
 };
 use astrot_register::mpp::sidecar;
 use astrot_register::mpp::warp_stack::DerotMapProvider;
@@ -104,6 +104,19 @@ pub(crate) struct MppArgs {
     pub(crate) zero_mean: Option<bool>,
     /// `-no-refine`.
     pub(crate) no_refine: bool,
+    /// `-no-retry`: no second, wider search for the failed alignment points.
+    #[serde(default)]
+    pub(crate) no_retry: bool,
+    /// `-fill-failed`: a failed alignment point takes the median shift of its neighbours.
+    #[serde(default)]
+    pub(crate) fill_failed: bool,
+    /// `-gradient`: the points are registered by their gradients (fast) instead of the exhaustive
+    /// correlation of the reference.
+    #[serde(default)]
+    pub(crate) gradient: bool,
+    /// `-warp-interp=lanczos|cubic|linear|catmull`: the kernel the warp engine reads the frames with.
+    #[serde(default)]
+    pub(crate) warp_interp: Option<u8>,
     /// `-refine-frames=` (0 = auto).
     pub(crate) refine_frames: Option<i32>,
     /// `-ap-step=` (0 = auto; != 0 must be >= 8).
@@ -353,6 +366,28 @@ fn apply_mpp_flag(arg: &str, a: &mut MppArgs, accept_register: bool, accept_stac
         a.no_refine = true;
         return FlagStatus::Ok;
     }
+    if accept_register && arg == "-gradient" {
+        a.gradient = true;
+        return FlagStatus::Ok;
+    }
+    if accept_register && arg == "-no-retry" {
+        a.no_retry = true;
+        return FlagStatus::Ok;
+    }
+    if accept_register && arg == "-fill-failed" {
+        a.fill_failed = true;
+        return FlagStatus::Ok;
+    }
+    if accept_stack && let Some(v) = arg.strip_prefix("-warp-interp=") {
+        a.warp_interp = match v {
+            "lanczos" => Some(0),
+            "cubic" => Some(1),
+            "linear" => Some(2),
+            "catmull" => Some(3),
+            _ => return FlagStatus::InvalidValue,
+        };
+        return FlagStatus::Ok;
+    }
     if accept_register && arg.starts_with("-refine-frames=") {
         let v = atoi(&arg[15..]);
         if v < 0 {
@@ -545,6 +580,9 @@ impl MppArgs {
             if self.out_32b {
                 cfg.output_32bit = true;
             }
+            if let Some(v) = self.warp_interp {
+                cfg.stack_warp_interp = v;
+            }
         }
         if accept_register {
             if let Some(v) = self.half_box {
@@ -591,6 +629,15 @@ impl MppArgs {
             }
             if self.no_refine {
                 cfg.alignment_points_refine_reference = false;
+            }
+            if self.no_retry {
+                cfg.alignment_points_retry = false;
+            }
+            if self.fill_failed {
+                cfg.alignment_points_fill_failed = true;
+            }
+            if self.gradient {
+                cfg.alignment_points_method = 1;
             }
             if let Some(v) = self.refine_frames {
                 cfg.alignment_points_reference_frames = v;
@@ -737,7 +784,8 @@ impl SerSource {
                         for x in 0..w {
                             for p in 0..c {
                                 let o = (x * c + p) * 2;
-                                let val = if big { u16::from_be_bytes([row[o], row[o + 1]]) } else { u16::from_le_bytes([row[o], row[o + 1]]) };
+                                let val =
+                                    if big { u16::from_be_bytes([row[o], row[o + 1]]) } else { u16::from_le_bytes([row[o], row[o + 1]]) };
                                 let tp = if bgr && c == 3 { 2 - p } else { p };
                                 planes[tp][y * w + x] = val;
                             }
@@ -771,14 +819,30 @@ fn frame_bayer_pattern(seq: &Sequence, ser: Option<&SerSource>, i: usize) -> Opt
     if seq.nb_layers > 1 {
         return None;
     }
+    // The header of a SER names the mosaic of its rows as stored (top down); the frames are read
+    // bottom up (the FITS row order), and on an even number of rows that order swaps the parity
+    // of every row: the pattern of the frames is the one of the header flipped upside down.
+    let flipped = |pat: &str, h: usize| -> String {
+        if h % 2 == 1 {
+            return pat.to_string();
+        }
+        match pat {
+            "RGGB" => "GBRG",
+            "GBRG" => "RGGB",
+            "BGGR" => "GRBG",
+            "GRBG" => "BGGR",
+            other => other,
+        }
+        .to_string()
+    };
     if let Some(ser) = ser {
-        return ser.header.color.bayer_pattern().map(str::to_string);
+        return ser.header.color.bayer_pattern().map(|p| flipped(p, ser.header.height));
     }
     match seq.seq_type {
         SeqType::Ser => {
             let path = seq.image_path(i)?;
             let r = astrot_io::ser::SerReader::open(&path).ok()?;
-            r.header().color.bayer_pattern().map(str::to_string)
+            r.header().color.bayer_pattern().map(|p| flipped(p, r.header().height))
         }
         _ => seq.load_image(i).ok()?.meta.get_str("BAYERPAT").map(str::to_string),
     }
@@ -1049,6 +1113,50 @@ fn run_stage_c(
     .map_err(|e| Error::param("mpp", format!("Stage C failed (code {e})")))
 }
 
+/// The configuration of one share of `-keeps=` (as the loop of the shares builds it).
+fn share_cfg(cfg: &MppConfig, keep: f64, num_frames: usize) -> MppConfig {
+    let mut step_cfg = cfg.clone();
+    if keep.fract() == 0.0 && keep >= 1.0 {
+        step_cfg.stack_frame_percent = keep.clamp(1.0, 100.0) as i32;
+        step_cfg.stack_frame_number = -1;
+    } else {
+        step_cfg.stack_frame_number = ((num_frames as f64 * keep / 100.0).ceil() as i32).max(1);
+    }
+    step_cfg
+}
+
+/// Stage C of every share in one pass (fast profile, warp engine, no derotation).
+fn run_stage_c_multi(
+    seq: &Sequence,
+    ser: Option<&SerSource>,
+    run: &mut MppRun,
+    cfgs: &[MppConfig],
+    max_threads: usize,
+    messages: &mut Vec<String>,
+) -> Result<Vec<(usize, StackOutput)>> {
+    let pat = frame_bayer_pattern(seq, ser, 0);
+    let is_cfa = seq_is_cfa(seq, ser);
+    let n = seq.number.max(0) as usize;
+    let live: Vec<u8> = crate::parx::collect_range(n, |i| u8::from(seq.imgparam[i].incl));
+    let first = cfgs.first().cloned().unwrap_or_else(|| run.cfg.clone());
+    let read_full = |i: usize| -> Option<Vec<u16>> { read_full_frame(seq, ser, i, &first, pat.as_deref()) };
+    let mut log = |m: &str| messages.push(m.to_string());
+    mpp_stack_apply_multi(
+        run,
+        is_cfa,
+        cfgs,
+        Some(&live),
+        read_full,
+        seq.rx,
+        seq.ry,
+        usize::try_from(seq.nb_layers.max(1)).unwrap_or(1),
+        None,
+        max_threads,
+        &mut log,
+    )
+    .map_err(|e| Error::param("mpp", format!("Stage C failed (code {e})")))
+}
+
 /// Build the runtime cfg from defaults + flags + the sequence bitdepth.
 fn build_cfg(seq: &Sequence, a: &MppArgs, accept_register: bool, accept_stack: bool) -> MppConfig {
     let mut cfg = MppConfig { bitdepth: mpp_bitdepth_from_fits_bitpix(seq.bitpix as i32), ..MppConfig::default() };
@@ -1075,11 +1183,7 @@ fn max_threads(e: &Engine) -> usize {
 }
 
 fn ensure_fit_ext(e: &Engine, path: &str) -> String {
-    if std::path::Path::new(path).extension().is_none() {
-        format!("{path}.{}", e.fits_ext)
-    } else {
-        path.to_string()
-    }
+    if std::path::Path::new(path).extension().is_none() { format!("{path}.{}", e.fits_ext) } else { path.to_string() }
 }
 
 fn share_path(base: &str, keep: f64) -> String {
@@ -1101,7 +1205,8 @@ fn filter_aps(run: &mut MppRun, p: &MppArgs) -> Result<()> {
     let (ox, oy) = (run.intersection[2], run.intersection[0]);
     match mode {
         "roi" => {
-            let (rx, ry, rw, rh) = p.roi.ok_or_else(|| Error::param("-roi", "-ap-select=roi needs the rectangle: -roi=x,y,width,height"))?;
+            let (rx, ry, rw, rh) =
+                p.roi.ok_or_else(|| Error::param("-roi", "-ap-select=roi needs the rectangle: -roi=x,y,width,height"))?;
             run.aps.records.retain(|ap| {
                 let fx = ox + ap.x;
                 let fy = oy + ap.y;
@@ -1284,16 +1389,12 @@ pub(crate) fn run_mpp_with(e: &mut Engine, p: &MppArgs, label: &str) -> Result<O
     let mut seq = load_sequence(e, &p.seqname)?;
     seq.check_basic_data()?;
     let ser = SerSource::open(&seq);
-    let mut cfg = build_cfg(&seq, p, true, true);
+    // The share of the frames every point registers stays the one of the reference (100 % unless
+    // -register-percent says otherwise): cutting it to the largest stacked share saved 15 % of the
+    // time on a 2464-frame capture but lost detail at 5 to 20 pixels (measured against the
+    // reference lucky-imaging stacker).
+    let cfg = build_cfg(&seq, p, true, true);
     let shares = &p.keeps;
-    if p.register_percent.is_none() && p.stack_frames.is_none() {
-        if !shares.is_empty() {
-            let max_keep = shares.iter().copied().fold(0.0_f64, f64::max).ceil().clamp(1.0, 100.0) as i32;
-            cfg.alignment_points_frame_percent = max_keep;
-        } else if let Some(sp) = p.stack_percent {
-            cfg.alignment_points_frame_percent = sp.clamp(1, 100);
-        }
-    }
     let mut messages: Vec<String> = Vec::new();
     messages.push(format!(
         "{label}: {} frames, {}x{}, bitdepth={}{}",
@@ -1311,7 +1412,7 @@ pub(crate) fn run_mpp_with(e: &mut Engine, p: &MppArgs, label: &str) -> Result<O
     filter_aps(&mut run, p)?;
     let analysed = t0.elapsed().as_secs_f64();
     messages.push(format!(
-        "{label}: Stage A done - best={}, {} APs, stack_size={}",
+        "{label}: Stage A done - best={}, {} APs, stack_size={} ({analysed:.2} s)",
         run.best_frame_idx,
         run.aps.records.len(),
         run.stack_size
@@ -1345,7 +1446,11 @@ pub(crate) fn run_mpp_with(e: &mut Engine, p: &MppArgs, label: &str) -> Result<O
     }
     publish_quality(&mut seq, &run)?;
     mpp_stages_b(&seq, ser.as_ref(), &mut run, max_threads(e), &mut messages)?;
-    messages.push(format!("{label}: Stage B done - {} shift failures", run.shifts.as_ref().map_or(0, |s| s.failure_counter)));
+    messages.push(format!(
+        "{label}: Stage B done - {} shift failures ({:.2} s)",
+        run.shifts.as_ref().map_or(0, |s| s.failure_counter),
+        t0.elapsed().as_secs_f64()
+    ));
     let derot = p.derot_geometry(seq.rx, seq.ry, cfg.output_scale)?;
     let base = ensure_fit_ext(e, p.out.as_deref().unwrap_or(&format!("{}_stacked", seq.name)));
     let mut outputs = Vec::new();
@@ -1358,6 +1463,25 @@ pub(crate) fn run_mpp_with(e: &mut Engine, p: &MppArgs, label: &str) -> Result<O
             messages.push("Stacking result will be stored as a 32-bit image".into());
         }
         outputs.push(base);
+    } else if cfg.alignment_points_method == 1 && cfg.stack_method == MppStackMethod::Warp && shares.len() > 1 && derot.is_none() {
+        // the fast profile: every frame read and warped once for all the shares
+        let step_cfgs: Vec<MppConfig> = shares.iter().map(|&keep| share_cfg(&cfg, keep, run.num_frames)).collect();
+        let outs = run_stage_c_multi(&seq, ser.as_ref(), &mut run, &step_cfgs, max_threads(e), &mut messages)?;
+        for (&keep, (size, out)) in shares.iter().zip(outs) {
+            let out_path = share_path(&base, keep);
+            save_stacked(e, &out_path, &out)?;
+            messages.push(format!(
+                "{label}: {keep}% - {size} frames stacked ({}x{}, {:.2} s)",
+                out.width,
+                out.height,
+                t0.elapsed().as_secs_f64()
+            ));
+            messages.push(format!("{label}: stacked image saved to {out_path} ({}x{})", out.width, out.height));
+            if out.output_32bit && outputs.is_empty() {
+                messages.push("Stacking result will be stored as a 32-bit image".into());
+            }
+            outputs.push(out_path);
+        }
     } else {
         for &keep in shares {
             let mut step_cfg = cfg.clone();
@@ -1368,10 +1492,16 @@ pub(crate) fn run_mpp_with(e: &mut Engine, p: &MppArgs, label: &str) -> Result<O
             } else {
                 step_cfg.stack_frame_number = frac_frames;
             }
-            let out = run_stage_c(&seq, ser.as_ref(), &mut run, Some(&step_cfg), derot.clone(), max_threads(e), &mut messages)?;
+            let out = run_stage_c(&seq, ser.as_ref(), &mut run, Some(&step_cfg), derot, max_threads(e), &mut messages)?;
             let out_path = if shares.len() > 1 { share_path(&base, keep) } else { base.clone() };
             save_stacked(e, &out_path, &out)?;
-            messages.push(format!("{label}: {keep}% - {} frames stacked ({}x{})", run.stack_size, out.width, out.height));
+            messages.push(format!(
+                "{label}: {keep}% - {} frames stacked ({}x{}, {:.2} s)",
+                run.stack_size,
+                out.width,
+                out.height,
+                t0.elapsed().as_secs_f64()
+            ));
             messages.push(format!("{label}: stacked image saved to {out_path} ({}x{})", out.width, out.height));
             if out.output_32bit && outputs.is_empty() {
                 messages.push("Stacking result will be stored as a 32-bit image".into());
@@ -1493,7 +1623,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             name: "mpp",
             aliases: &[],
             usage: "mpp seqname [-out=file] [-scale=N (1.0..3.0)] [-stack-percent=N] [-stack-frames=N] [-keeps=5,10,20,40] [-bg-fraction=F] [-bg-blend=F] [-skip-failed-aps] [-engine={patch|warp}] [-debayer={rcd|bilinear|vng|ahd|amaze|dcb|hphd|igv|lmmse}] [-align={planet|surface}] [-half-box=N] [-search-width=N] [-search-global=N] [-register-percent=N] [-ref-percent=N] [-fast-changing] [-min-brightness=N] [-min-contrast=N] [-min-structure=F] [-no-shifts] [-no-normalize] [-no-float-rank] [-noseed] [-zero-mean] [-no-refine] [-refine-frames=N] [-ap-step=N] [-shift-smooth=F] [-ap-select={auto|disc|prominences|roi}] [-roi=x,y,w,h] [-prom-margin=F] [-prom-ratio=F] [-ap-map=file] [-ap-only] [-32b] [-avi-bayer={auto|none|rggb|bggr|gbrg|grbg}] [-derot] [-derot-cx=N] [-derot-cy=N] [-derot-r=N] [-derot-pole=D] [-derot-sublat=D] [-derot-step=D] [-derot-period=H [-derot-interval=S]]",
-            summary: "Multipoint (PSS-style) registration and stacking of a sequence (stages A+B+C)",
+            summary: "Multipoint registration and stacking of a sequence (stages A+B+C)",
             origins: &[Engine],
             needs_image: false,
             records_history: false,

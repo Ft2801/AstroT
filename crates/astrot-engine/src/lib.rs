@@ -43,24 +43,25 @@
 #![allow(clippy::needless_range_loop)]
 
 mod commands;
+pub mod limits;
 use astrot_par as parx;
 mod registry;
 mod script;
 pub mod words;
 
+pub use commands::aavso_batch::{AavsoRow, format_extended as aavso_extended, rows_of as aavso_rows};
 pub use commands::annotate::{BurnOptions as BurnAnnotations, burn as burn_annotations, items_of as annotation_items};
 pub use commands::debayer::detect_pattern_from_header;
+pub use commands::measure::kept_region_names;
 pub use commands::panelstats::{PanelStats, PanelStatus, tstar_panel_stats};
 pub use commands::params::normalize_lists;
 pub use commands::process_dialogs::resize_bilinear as mask_resize_bilinear;
 pub use commands::shapes_mask as mask_preview_from_shapes;
+pub use commands::solar::{preset_values as solar_preset_values, preset_xml as solar_preset_xml};
 pub use commands::{
     CalibrationPoint, SpccLists, display_luts as tstar_display_luts, generate_tstar_mask, lut_lookup as tstar_lut_lookup,
     parse_distribution, read_distribution, spcc_lists,
 };
-pub use commands::aavso_batch::{AavsoRow, format_extended as aavso_extended, rows_of as aavso_rows};
-pub use commands::measure::kept_region_names;
-pub use commands::solar::{preset_values as solar_preset_values, preset_xml as solar_preset_xml};
 pub use registry::{CommandSpec, InfoSource, Origin, Param, ParamKind};
 pub use script::{ScriptLine, parse_script};
 
@@ -539,6 +540,7 @@ impl Engine {
 
     /// Execute a command given canonical JSON parameters.
     pub fn exec_json(&mut self, name: &str, params: &Value) -> Result<Outcome> {
+        limits::publish(&self.prefs);
         let spec = self.find(name).ok_or_else(|| Error::UnknownCommand(name.to_string()))?;
         let (canon, needs, records, exec) = (spec.name, spec.needs_image, spec.records_history, spec.exec);
         if needs && self.image.is_none() {

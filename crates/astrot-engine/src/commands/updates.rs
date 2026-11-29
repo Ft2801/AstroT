@@ -134,7 +134,7 @@ fn exec_download_update(e: &mut Engine, p: &Value) -> Result<Outcome> {
     messages.push(format!("Downloading {} ...", asset.name));
     // Only a package whose SHA-256 is the one the release publishes is kept and handed to an
     // installer; a release without the digest is refused before the download.
-    let package = update::download_verified(&release, asset, &dir, PACKAGE_TIMEOUT, PACKAGE_MAX, |_, _| {})
+    let package = update::download_verified(&release, asset, &dir, crate::limits::transfer_limit(PACKAGE_TIMEOUT), PACKAGE_MAX, |_, _| {})
         .map_err(|err| Error::param("download_update", err))?;
     let (path, bytes) = (package.path, package.bytes);
     messages.push(format!("Checksum verified against the release: {}", package.sha256));

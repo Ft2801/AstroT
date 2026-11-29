@@ -150,6 +150,20 @@ pub struct MppConfig {
 
     pub alignment_points_zero_mean: bool,
     pub alignment_points_refine_reference: bool,
+    /// A failed local search is measured again with a wider phase-1 window (the reference does;
+    /// `-no-retry` keeps the first answer and lets the neighbours fill it in).
+    pub alignment_points_retry: bool,
+    /// A failed point takes the median shift of the points around it that succeeded on the same
+    /// frame (at least three within two grid steps) instead of being left out of that frame; the
+    /// shifts that were measured stay as they are (`-fill-failed`).
+    pub alignment_points_fill_failed: bool,
+    /// How a point is registered on a frame: 0 the reference's exhaustive normalised
+    /// correlation, 1 the gradients of the point (Lucas-Kanade, coarse to fine), much cheaper.
+    pub alignment_points_method: u8,
+    /// The kernel the warp engine reads the frames with: 0 Lanczos4 (64 samples, the reference),
+    /// 1 bicubic (16), 2 bilinear (4), 3 separable Catmull-Rom (16, no fixed point table);
+    /// `-warp-interp=`.
+    pub stack_warp_interp: u8,
     pub alignment_points_reference_frames: i32,
     pub alignment_points_smooth_radius: f64,
     pub alignment_points_step: i32,
@@ -211,6 +225,10 @@ impl Default for MppConfig {
 
             alignment_points_zero_mean: false,
             alignment_points_refine_reference: true,
+            alignment_points_retry: true,
+            alignment_points_fill_failed: false,
+            alignment_points_method: 0,
+            stack_warp_interp: 0,
             alignment_points_reference_frames: 0,
             alignment_points_smooth_radius: 2.5,
             alignment_points_step: 0,

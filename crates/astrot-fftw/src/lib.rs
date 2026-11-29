@@ -225,9 +225,7 @@ fn open(path: &Path) -> Option<libloading::Library> {
     #[cfg(windows)]
     unsafe {
         // the dependencies of the library are found next to it
-        libloading::os::windows::Library::load_with_flags(path, libloading::os::windows::LOAD_WITH_ALTERED_SEARCH_PATH)
-            .ok()
-            .map(Into::into)
+        libloading::os::windows::Library::load_with_flags(path, libloading::os::windows::LOAD_WITH_ALTERED_SEARCH_PATH).ok().map(Into::into)
     }
     // SAFETY: as above.
     #[cfg(not(windows))]
@@ -295,11 +293,8 @@ fn load() -> Option<Api> {
         let plan_with_nthreads: Option<unsafe extern "C" fn(c_int)> =
             threaded.as_ref().and_then(|t| t.get(b"fftwf_plan_with_nthreads\0").ok().map(|s| *s));
         let version_ptr: *const c_char = *main.get::<*const c_char>(b"fftwf_version\0").ok()?;
-        let version = if version_ptr.is_null() {
-            String::new()
-        } else {
-            std::ffi::CStr::from_ptr(version_ptr).to_string_lossy().into_owned()
-        };
+        let version =
+            if version_ptr.is_null() { String::new() } else { std::ffi::CStr::from_ptr(version_ptr).to_string_lossy().into_owned() };
         let api = Api {
             plan_with_nthreads: None,
             set_timelimit: sym!(main, "fftwf_set_timelimit"),

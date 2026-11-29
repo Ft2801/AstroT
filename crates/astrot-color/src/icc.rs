@@ -235,7 +235,13 @@ fn scatter_planes<T: Copy + Send + Sync>(data: &mut [T], triples: &[[T; 3]]) {
 /// of the library is used by one thread at a time: a large frame is cut into a block per core,
 /// each converted by a transform of its own built from the same two profiles (the result of a
 /// pixel does not depend on the transform that converts it).
-fn transform_pixels<T: Copy + Send + lcms2::Pod>(pixels: &mut [T], source: &Profile, target: &Profile, format: PixelFormat, rendering: Intent) -> Result<(), String> {
+fn transform_pixels<T: Copy + Send + lcms2::Pod>(
+    pixels: &mut [T],
+    source: &Profile,
+    target: &Profile,
+    format: PixelFormat,
+    rendering: Intent,
+) -> Result<(), String> {
     transform_formats(pixels, source, target, format, format, rendering)
 }
 
@@ -249,8 +255,8 @@ fn transform_formats<T: Copy + Send + lcms2::Pod>(
     rendering: Intent,
 ) -> Result<(), String> {
     fast_float();
-    let transform: Transform<T, T> =
-        Transform::new(source, format, target, out_format, rendering).map_err(|e| format!("the colour transform could not be created: {e}"))?;
+    let transform: Transform<T, T> = Transform::new(source, format, target, out_format, rendering)
+        .map_err(|e| format!("the colour transform could not be created: {e}"))?;
     let (src_bytes, dst_bytes) = (to_bytes(source), to_bytes(target));
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let (Some(src_bytes), Some(dst_bytes)) = (src_bytes, dst_bytes) else {

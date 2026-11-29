@@ -161,9 +161,7 @@ pub(crate) fn parse_saturation_unified(args: &[String]) -> Result<Value> {
     let mut positional: Vec<&String> = Vec::new();
     for a in args {
         if let Some(x) = a.strip_prefix("-mode=") {
-            mode = SaturationMode::parse(x).ok_or_else(|| {
-                Error::param("mode", format!("unknown mode {x} (dialog, pipeline, chroma)"))
-            })?;
+            mode = SaturationMode::parse(x).ok_or_else(|| Error::param("mode", format!("unknown mode {x} (dialog, pipeline, chroma)")))?;
             v["mode"] = json!(mode);
         } else if a.starts_with("-amount=") || a.starts_with("-factor=") {
             v["amount"] = json!(opt_num(std::slice::from_ref(a), "amount", 1.0)?);

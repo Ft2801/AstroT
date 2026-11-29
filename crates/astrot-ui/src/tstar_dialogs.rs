@@ -450,13 +450,7 @@ impl Form<'_> {
             let (r, _) = ui.allocate_exact_size(egui::vec2(label_w, qt::ROW_H), egui::Sense::hover());
             // translated once: the column was measured on this text
             let label = crate::l10n::t(label);
-            ui.painter().text(
-                r.left_center(),
-                egui::Align2::LEFT_CENTER,
-                label,
-                egui::FontId::proportional(13.0),
-                egui::Color32::WHITE,
-            );
+            ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.0), egui::Color32::WHITE);
             field(self, ui);
         });
     }
@@ -515,13 +509,7 @@ impl Form<'_> {
             let (r, _) = ui.allocate_exact_size(egui::vec2(label_w, qt::ROW_H), egui::Sense::hover());
             // translated once: the column was measured on this text
             let label = crate::l10n::t(label);
-            ui.painter().text(
-                r.left_center(),
-                egui::Align2::LEFT_CENTER,
-                label,
-                egui::FontId::proportional(13.0),
-                egui::Color32::WHITE,
-            );
+            ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.0), egui::Color32::WHITE);
             let text = format(self.f(key));
             // the value column is as wide as the longest value of the range ("360 deg"), so the
             // sliders of the rows stay aligned and no value is cut
@@ -1236,7 +1224,8 @@ fn deconvolution(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 raw_spin(f, ui, lw, "Center X:", "ls_cx", (0.0, w as f64), 1, 1.0, w as f64 / 2.0);
                 raw_spin(f, ui, lw, "Center Y:", "ls_cy", (0.0, h as f64), 1, 1.0, h as f64 / 2.0);
                 ui.label(
-                    egui::RichText::new(crate::l10n::t("Shift + click on the image, or draw a rectangle, to set the centre.")).color(egui::Color32::GRAY),
+                    egui::RichText::new(crate::l10n::t("Shift + click on the image, or draw a rectangle, to set the centre."))
+                        .color(egui::Color32::GRAY),
                 );
             }
             "gaussian" => {
@@ -3736,7 +3725,9 @@ fn solar_process_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 fn solar_steps(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let id = f.id;
     let small = |ui: &mut Ui, text: &str| {
-        ui.add(egui::Button::new(egui::RichText::new(crate::l10n::t(text)).color(egui::Color32::WHITE)).min_size(egui::vec2(70.0, qt::ROW_H)))
+        ui.add(
+            egui::Button::new(egui::RichText::new(crate::l10n::t(text)).color(egui::Color32::WHITE)).min_size(egui::vec2(70.0, qt::ROW_H)),
+        )
     };
     // --- normalisation ---
     f.group_check(ui, "Normalize brightness levels", "normalize", |f, ui| {
@@ -4010,7 +4001,10 @@ fn solar_curve_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     // --- the buttons of the curve ---
     qt::row(ui, |ui| {
         let button = |ui: &mut Ui, text: &str| {
-            ui.add(egui::Button::new(egui::RichText::new(crate::l10n::t(text)).color(egui::Color32::WHITE)).min_size(egui::vec2(60.0, qt::ROW_H)))
+            ui.add(
+                egui::Button::new(egui::RichText::new(crate::l10n::t(text)).color(egui::Color32::WHITE))
+                    .min_size(egui::vec2(60.0, qt::ROW_H)),
+            )
         };
         let reset = button(ui, "Reset");
         f.notes.push(("curve_reset", reset.rect));

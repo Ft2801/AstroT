@@ -201,7 +201,8 @@ fn exec_palette(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let inputs: Vec<Option<Vec<Vec<f32>>>> = frames
         .iter()
         .map(|f| {
-            f.as_ref().map(|img| if p.stretch { stretch_input(img, p.target) } else { (0..img.channels()).map(|c| plane(img, c)).collect() })
+            f.as_ref()
+                .map(|img| if p.stretch { stretch_input(img, p.target) } else { (0..img.channels()).map(|c| plane(img, c)).collect() })
         })
         .collect();
     let mono = |i: usize| inputs[i].as_ref().map(|planes| planes[0].clone());

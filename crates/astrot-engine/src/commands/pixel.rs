@@ -152,8 +152,7 @@ fn parse_thresh(args: &[String]) -> Result<Value> {
         if a == "-tss" {
             tss = true;
         } else if let Some(v) = a.strip_prefix("-mode=") {
-            mode = ThreshMode::parse(v)
-                .ok_or_else(|| Error::param("mode", format!("unknown mode {v} (clamp, clip-low, clip-high)")))?;
+            mode = ThreshMode::parse(v).ok_or_else(|| Error::param("mode", format!("unknown mode {v} (clamp, clip-low, clip-high)")))?;
         } else if let Some(v) = a.strip_prefix("-lo=") {
             lo_flag = Some(words::num(v, "lo")?);
         } else if let Some(v) = a.strip_prefix("-hi=") {

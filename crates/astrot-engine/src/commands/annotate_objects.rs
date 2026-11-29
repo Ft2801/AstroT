@@ -236,7 +236,8 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
         deduplicate(&mut objects, load_constellation_names(&read("constellationsnames.csv"), &wcs, w, h), RADIUS);
     }
     let count = objects.len();
-    let list: Vec<Value> = objects.iter().filter(|o| !o.is_line).map(|o| json!({ "name": o.name, "type": o.kind, "ra": o.ra, "dec": o.dec })).collect();
+    let list: Vec<Value> =
+        objects.iter().filter(|o| !o.is_line).map(|o| json!({ "name": o.name, "type": o.kind, "ra": o.ra, "dec": o.dec })).collect();
     e.catalog_objects = objects;
     Ok(Outcome {
         messages: vec![format!("Annotations updated. Found {count} unique objects.")],
@@ -272,7 +273,16 @@ mod tests {
     fn m42_engine() -> Engine {
         let mut e = Engine::new();
         let mut img = Image::new(1500, 1000, 1).expect("the image");
-        for (k, v) in [("CRVAL1", 83.82), ("CRVAL2", -5.39), ("CRPIX1", 750.5), ("CRPIX2", 500.5), ("CD1_1", -0.00028), ("CD1_2", 0.0), ("CD2_1", 0.0), ("CD2_2", 0.00028)] {
+        for (k, v) in [
+            ("CRVAL1", 83.82),
+            ("CRVAL2", -5.39),
+            ("CRPIX1", 750.5),
+            ("CRPIX2", 500.5),
+            ("CD1_1", -0.00028),
+            ("CD1_2", 0.0),
+            ("CD2_1", 0.0),
+            ("CD2_2", 0.00028),
+        ] {
             img.meta.set(k, CardValue::Real(v), "");
         }
         e.image = Some(img);
@@ -295,7 +305,15 @@ mod tests {
     fn the_dedup_keeps_the_first_name_and_takes_the_ellipse() {
         let mut current = vec![CatalogObject { name: "M1".into(), ra: 10.0, dec: 20.0, diameter: 6.0, ..CatalogObject::default() }];
         let incoming = vec![
-            CatalogObject { name: "PGC 1".into(), ra: 10.001, dec: 20.001, diameter: 7.0, minor_diameter: 3.0, angle_pa: 45.0, ..CatalogObject::default() },
+            CatalogObject {
+                name: "PGC 1".into(),
+                ra: 10.001,
+                dec: 20.001,
+                diameter: 7.0,
+                minor_diameter: 3.0,
+                angle_pa: 45.0,
+                ..CatalogObject::default()
+            },
             CatalogObject { name: "far".into(), ra: 10.1, dec: 20.0, ..CatalogObject::default() },
         ];
         deduplicate(&mut current, incoming, 10.0 / 3600.0);

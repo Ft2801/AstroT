@@ -822,8 +822,16 @@ fn detect_and_store(
 ) -> Result<Vec<PsfStar>> {
     let cache = star_list_path(e, seq, i);
     let held = seq_cached_stats(seq, layer, i, stats_norm);
-    let det =
-        crate::commands::stars::detect_frame_cached(e, img, layer, max_stars, if save { cache.as_deref() } else { None }, None, None, held)?;
+    let det = crate::commands::stars::detect_frame_cached(
+        e,
+        img,
+        layer,
+        max_stars,
+        if save { cache.as_deref() } else { None },
+        None,
+        None,
+        held,
+    )?;
     messages.extend(det.messages);
     store_stats(seq, layer, i, seq_units(det.stats, stats_norm, held.is_some()));
     Ok(det.stars)
@@ -864,8 +872,16 @@ pub(super) fn frame_stars_pure(
     }
     let cache = star_list_path(e, seq, i);
     let held = seq_cached_stats(seq, layer, i, stats_norm);
-    let det =
-        crate::commands::stars::detect_frame_cached(e, img, layer, max_stars, if save { cache.as_deref() } else { None }, None, None, held)?;
+    let det = crate::commands::stars::detect_frame_cached(
+        e,
+        img,
+        layer,
+        max_stars,
+        if save { cache.as_deref() } else { None },
+        None,
+        None,
+        held,
+    )?;
     messages.extend(det.messages);
     Ok((det.stars, seq_units(det.stats, stats_norm, held.is_some())))
 }

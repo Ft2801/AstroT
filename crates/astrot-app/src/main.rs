@@ -347,6 +347,11 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             astrot_ui::assets::install_fonts(&cc.egui_ctx);
+            // A test aid: `ASTROT_ZOOM=1.5` (or 2) shows the interface as a 1280 x 720 screen or a
+            // scaling of 150 % (200 %) would; without it the scale is the one of the system.
+            if let Some(z) = std::env::var("ASTROT_ZOOM").ok().and_then(|v| v.parse::<f32>().ok()).filter(|z| (0.5..=4.0).contains(z)) {
+                cc.egui_ctx.set_zoom_factor(z);
+            }
             let mut app = AstroTApp::new();
             if let Some(prev) = astrot_core::logger::previous_session_crashed() {
                 app.session.log(
@@ -354,8 +359,11 @@ fn main() -> eframe::Result {
                     format!("The previous session ended unexpectedly; its log is {}", prev.display()),
                 );
             }
-            // The window of the desktop shows the file dialogs of the system, as TStar does.
-            app.native_dialogs = true;
+            // The window of the desktop shows the file dialogs of the system, as TStar does; a
+            // window driven through the control channel keeps the in-app browser, which the
+            // channel can drive (a dialog of the system would hold the window until a person
+            // closed it).
+            app.native_dialogs = port.is_none();
             // The tools run on a worker thread, so the window keeps answering while they work.
             app.background_jobs = true;
             // The preferences the commands save outlive the run, and win over the defaults.

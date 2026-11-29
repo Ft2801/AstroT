@@ -639,8 +639,8 @@ fn tool_windows_fit(width: f32, height: f32) {
         let opened: Vec<u64> = app.state.windows.iter().map(|w| w.id).filter(|id| !before.contains(id)).collect();
         for id in &opened {
             let hidden: f32 = host.ctx.data(|d| d.get_temp(egui::Id::unique(("tool.hidden", *id)))).unwrap_or(0.0);
-            // A window as tall as the workspace has no more room to give: its rows scroll.
-            let full = app.state.window(*id).is_some_and(|w| w.rect[3] >= app.state.mdi_size[1] - 11.0);
+            // A window at its cap (90 % of the workspace) has no more room to give: its rows scroll.
+            let full = app.state.window(*id).is_some_and(|w| w.rect[3] >= (app.state.mdi_size[1] * 0.9).floor() - 1.0);
             if hidden > 1.0 && !full {
                 let r = app.state.window(*id).map(|w| w.rect).unwrap_or_default();
                 hidden_rows.push(format!("{} ({cmd}): {hidden:.0} px hidden, window {r:?}, workspace {:?}", item.path, app.state.mdi_size));

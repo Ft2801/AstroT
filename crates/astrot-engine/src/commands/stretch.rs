@@ -1084,7 +1084,10 @@ mod tests {
         let mut e = Engine::new();
         e.image = Some(ramp_image(1.0));
         let run = |e: &mut Engine, levels: u32, sigma: f64, target: f64| {
-            e.exec_json("bake_display_stretch", &serde_json::json!({"levels": levels, "sigma": sigma, "target": target, "linked": false, "no_black_clip": false}))
+            e.exec_json(
+                "bake_display_stretch",
+                &serde_json::json!({"levels": levels, "sigma": sigma, "target": target, "linked": false, "no_black_clip": false}),
+            )
         };
         assert!(run(&mut e, 4095, 3.0, 0.25).is_ok());
         assert!(run(&mut e, 16_777_215, 3.0, 0.25).is_ok());

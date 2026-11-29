@@ -33,6 +33,7 @@ pub mod rank;
 pub mod shift;
 pub mod sidecar;
 pub mod stack;
+pub mod warp_multi;
 pub mod warp_stack;
 
 pub use config::{MppConfig, MppStackMethod};

@@ -256,6 +256,7 @@ version = "1.0.0"
 dependencies = [
  "astrot-par",
  "libm",
+ "multiversion",
  "rayon",
 ]
 
@@ -416,6 +417,7 @@ dependencies = [
  "astrot-ops",
  "astrot-par",
  "astrot-stats",
+ "multiversion",
  "rayon",
 ]
 

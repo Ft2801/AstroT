@@ -400,12 +400,18 @@ impl AstroTApp {
         if !base_dir.as_os_str().is_empty()
             && let Err(e) = std::fs::create_dir_all(&base_dir)
         {
-            self.project_error("Project Save Error", &format!("{}: {e}", crate::l10n::t("Cannot create project directory: %1").replace("%1", &base_dir.display().to_string())));
+            self.project_error(
+                "Project Save Error",
+                &format!("{}: {e}", crate::l10n::t("Cannot create project directory: %1").replace("%1", &base_dir.display().to_string())),
+            );
             return;
         }
         let data_dir = self.session.engine.workspace_projects_dir().join(format!("{stem}_data"));
         if let Err(e) = std::fs::create_dir_all(&data_dir) {
-            self.project_error("Project Save Error", &format!("{}: {e}", crate::l10n::t("Cannot create projects directory: %1").replace("%1", &data_dir.display().to_string())));
+            self.project_error(
+                "Project Save Error",
+                &format!("{}: {e}", crate::l10n::t("Cannot create projects directory: %1").replace("%1", &data_dir.display().to_string())),
+            );
             return;
         }
 
@@ -477,7 +483,9 @@ impl AstroTApp {
                 }
                 result = layer.and_then(|l| write_snapshot(&data_dir.join(mask_file(f)), &l));
             }
-            result.err().map(|e| crate::l10n::t("Failed to save project snapshot for '%1': %2").replace("%1", title).replace("%2", &e.to_string()))
+            result
+                .err()
+                .map(|e| crate::l10n::t("Failed to save project snapshot for '%1': %2").replace("%1", title).replace("%2", &e.to_string()))
         })
         .into_iter()
         .flatten()
@@ -532,7 +540,10 @@ impl AstroTApp {
         let tmp = file.with_extension("astrotproj.tmp");
         if let Err(e) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, file)) {
             let _ = std::fs::remove_file(&tmp);
-            self.project_error("Project Save Error", &format!("{}: {e}", crate::l10n::t("Cannot open project file for writing: %1").replace("%1", &file.display().to_string())));
+            self.project_error(
+                "Project Save Error",
+                &format!("{}: {e}", crate::l10n::t("Cannot open project file for writing: %1").replace("%1", &file.display().to_string())),
+            );
             return;
         }
 
@@ -556,12 +567,8 @@ impl AstroTApp {
 
     fn project_error(&mut self, title: &str, text: &str) {
         self.session.log(LogLevel::Error, text.to_string());
-        self.message_box = Some(MessageBox {
-            title: self.tr(title).to_string(),
-            text: text.to_string(),
-            buttons: vec![Answer::Ok],
-            topic: Topic::Notice,
-        });
+        self.message_box =
+            Some(MessageBox { title: self.tr(title).to_string(), text: text.to_string(), buttons: vec![Answer::Ok], topic: Topic::Notice });
     }
 
     // ------------------------------------------------------------------ open
@@ -602,7 +609,10 @@ impl AstroTApp {
                 }
             },
             Err(_) => {
-                self.project_error("Project Load Error", &crate::l10n::t("Cannot open project file: %1").replace("%1", &file.display().to_string()));
+                self.project_error(
+                    "Project Load Error",
+                    &crate::l10n::t("Cannot open project file: %1").replace("%1", &file.display().to_string()),
+                );
                 return;
             }
         };
@@ -665,7 +675,10 @@ impl AstroTApp {
         }
         // Every snapshot is read on every core (`QtConcurrent::map(loadJobs, ...)`).
         let strings = |v: &Value, key: &str| -> Vec<String> {
-            v.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default()
+            v.get(key)
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
+                .unwrap_or_default()
         };
         let mut wanted: Vec<String> = Vec::new();
         for v in &views {
@@ -846,7 +859,10 @@ impl AstroTApp {
         if let Err(e) = std::fs::remove_dir_all(&data_dir) {
             self.project_error(
                 "Deletion Error",
-                &format!("{} ({e})", crate::l10n::t("Failed to delete project snapshots directory: %1").replace("%1", &data_dir.display().to_string())),
+                &format!(
+                    "{} ({e})",
+                    crate::l10n::t("Failed to delete project snapshots directory: %1").replace("%1", &data_dir.display().to_string())
+                ),
             );
             return;
         }
@@ -915,7 +931,8 @@ impl AstroTApp {
         } else {
             text.push_str(&crate::l10n::t("Deleted project files: %1").replace("%1", &deleted.join(", ")));
         }
-        self.message_box = Some(MessageBox { title: self.tr("Project Deleted").to_string(), text, buttons: vec![Answer::Ok], topic: Topic::Notice });
+        self.message_box =
+            Some(MessageBox { title: self.tr("Project Deleted").to_string(), text, buttons: vec![Answer::Ok], topic: Topic::Notice });
     }
 }
 
