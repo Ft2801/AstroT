@@ -24,23 +24,34 @@
 // Edit FILTER to narrow the list.
 // =============================================================================
 
-var FILTER = "stretch";   // "" lists everything
+var FILTER = "stretch"; // "" lists everything
 
 var names = Tools.list();
 var shown = 0;
 for (var i = 0; i < names.length; i++) {
-    var info = Tools.info(names[i]);
-    var text = (info.name + " " + info.summary).toLowerCase();
-    if (FILTER && text.indexOf(FILTER.toLowerCase()) < 0) { continue; }
-    shown++;
-    Console.info(info.name + ": " + info.summary);
-    var params = info.params;
-    for (var p = 0; p < params.length; p++) {
-        var q = params[p];
-        var range = q.options ? q.options.map(function (o) { return o.value; }).join(" | ")
-                  : (q.min !== undefined ? q.min + " .. " + q.max : "");
-        Console.log("  " + q.key + " (" + q.type + ")  " + range + "  default " + JSON.stringify(q.default));
-    }
+  var info = Tools.info(names[i]);
+  var text = (info.name + " " + info.summary).toLowerCase();
+  if (FILTER && text.indexOf(FILTER.toLowerCase()) < 0) {
+    continue;
+  }
+  shown++;
+  Console.info(info.name + ": " + info.summary);
+  var params = info.params;
+  for (var p = 0; p < params.length; p++) {
+    var q = params[p];
+    var range = q.options
+      ? q.options
+          .map(function (o) {
+            return o.value;
+          })
+          .join(" | ")
+      : q.min !== undefined
+        ? q.min + " .. " + q.max
+        : "";
+    Console.log(
+      "  " + q.key + " (" + q.type + ")  " + range + "  default " + JSON.stringify(q.default)
+    );
+  }
 }
 Console.log(shown + " of " + names.length + " tools listed.");
 

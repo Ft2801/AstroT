@@ -92,6 +92,8 @@ pub struct Form<'a> {
     pub shown: Vec<&'static str>,
     pub changed: bool,
     pub id: u64,
+    /// Canonical command name; used with the parameter key for field-specific help lookup.
+    pub command: String,
     /// The Preview checkbox of the window.
     pub preview: bool,
     /// Where the layout put its Preview checkbox.
@@ -117,13 +119,14 @@ pub struct Form<'a> {
 }
 
 impl<'a> Form<'a> {
-    pub fn new(id: u64, values: &'a mut Value, params: &'static [Param]) -> Self {
+    pub fn new(id: u64, command: &str, values: &'a mut Value, params: &'static [Param]) -> Self {
         Self {
             values,
             params,
             shown: Vec::new(),
             changed: false,
             id,
+            command: command.to_owned(),
             preview: false,
             preview_rect: None,
             pick: None,
@@ -140,6 +143,13 @@ impl<'a> Form<'a> {
 
     fn spec(&self, key: &str) -> Option<&'static Param> {
         self.params.iter().find(|p| p.key == key)
+    }
+
+    fn with_tooltip(&self, response: egui::Response, key: &str) -> egui::Response {
+        match self.spec(key).and_then(|p| crate::tooltips::for_param(&self.command, p)) {
+            Some(text) => crate::tooltips::attach(response, &text),
+            None => response,
+        }
     }
 
     pub(crate) fn mark(&mut self, key: &'static str) {
@@ -213,7 +223,9 @@ impl<'a> Form<'a> {
         self.mark(key);
         let (min, max, decimals, step, int) = self.numeric(key);
         let mut v = self.f(key);
-        if qt::spin(ui, &mut v, min, max, decimals, step, width).changed() {
+        let response = qt::spin(ui, &mut v, min, max, decimals, step, width);
+        let response = self.with_tooltip(response, key);
+        if response.changed() {
             self.store_number(key, v, int);
         }
     }
@@ -223,7 +235,9 @@ impl<'a> Form<'a> {
         self.mark(key);
         let (min, max, _, _, int) = self.numeric(key);
         let mut v = self.f(key);
-        if qt::slider(ui, &mut v, min, max).changed() {
+        let response = qt::slider(ui, &mut v, min, max);
+        let response = self.with_tooltip(response, key);
+        if response.changed() {
             self.store_number(key, v, int);
         }
     }
@@ -251,7 +265,9 @@ impl<'a> Form<'a> {
     pub fn check(&mut self, ui: &mut Ui, text: &str, key: &'static str) {
         self.mark(key);
         let mut v = self.b(key);
-        if qt::check(ui, &mut v, text).changed() {
+        let response = qt::check(ui, &mut v, text);
+        let response = self.with_tooltip(response, key);
+        if response.changed() {
             self.set(key, json!(v));
         }
     }
@@ -269,7 +285,9 @@ impl<'a> Form<'a> {
         };
         let int = matches!(self.spec(key).map(|p| p.kind), Some(ParamKind::IntChoice { .. }));
         let mut current = if int { (self.f(key) as i64).to_string() } else { self.s(key) };
-        if qt::combo(ui, ("tstar.combo", self.id, key), &mut current, &options, width) {
+        let (selected, response) = qt::combo_with_response(ui, ("tstar.combo", self.id, key), &mut current, &options, width);
+        self.with_tooltip(response, key);
+        if selected {
             let v = if int { json!(current.parse::<i64>().unwrap_or(0)) } else { json!(current) };
             self.set(key, v);
         }
@@ -496,8 +514,9 @@ impl Form<'_> {
         // goes on below the group.
         let mut title_ui =
             ui.new_child(egui::UiBuilder::new().max_rect(title_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        let changed = qt::check(&mut title_ui, &mut on, title).changed();
-        if changed {
+        let response = qt::check(&mut title_ui, &mut on, title);
+        let response = self.with_tooltip(response, key);
+        if response.changed() {
             self.set(key, json!(on));
         }
     }
@@ -1869,7 +1888,9 @@ impl Form<'_> {
             self.values.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
         list.resize(len.max(list.len()), default);
         let mut v = list[index];
-        if qt::spin(ui, &mut v, range.0, range.1, decimals, step, width).changed() {
+        let response = qt::spin(ui, &mut v, range.0, range.1, decimals, step, width);
+        let response = self.with_tooltip(response, key);
+        if response.changed() {
             list[index] = v;
             self.set(key, json!(list));
         }
@@ -1886,7 +1907,9 @@ impl Form<'_> {
             current = first.clone();
             self.set(key, json!(first.parse::<u64>().unwrap_or(0)));
         }
-        if qt::combo(ui, ("tstar.view", self.id, key), &mut current, &options, width) {
+        let (selected, response) = qt::combo_with_response(ui, ("tstar.view", self.id, key), &mut current, &options, width);
+        self.with_tooltip(response, key);
+        if selected {
             self.set(key, json!(current.parse::<u64>().unwrap_or(0)));
         }
     }
@@ -2008,6 +2031,7 @@ impl Form<'_> {
             [width, qt::ROW_H],
             egui::TextEdit::singleline(&mut text).hint_text(crate::l10n::t(hint)).margin(egui::Margin::symmetric(4, 3)),
         );
+        let r = self.with_tooltip(r, key);
         if r.changed() {
             self.set(key, json!(text));
         }
@@ -2028,7 +2052,9 @@ impl Form<'_> {
     /// A `QRadioButton` of a boolean parameter: checked when `key` has the value `on`.
     pub fn radio(&mut self, ui: &mut Ui, text: &str, key: &'static str, on: bool) {
         self.mark(key);
-        if ui.radio(self.b(key) == on, crate::l10n::t(text)).clicked() {
+        let response = ui.radio(self.b(key) == on, crate::l10n::t(text));
+        let response = self.with_tooltip(response, key);
+        if response.clicked() {
             self.set(key, json!(on));
         }
     }
@@ -2665,6 +2691,7 @@ impl Form<'_> {
         let rich = egui::RichText::new(crate::l10n::t(text)).color(if on && colored { egui::Color32::BLACK } else { egui::Color32::WHITE });
         let rich = if on && colored { rich.strong() } else { rich };
         let r = ui.add(egui::Button::new(rich).fill(if on { fill } else { qt::BUTTON_FACE }).min_size(egui::vec2(size, size)));
+        let r = self.with_tooltip(r, key);
         if r.clicked() {
             self.set(key, json!(!on));
         }
@@ -3141,21 +3168,24 @@ fn spcc_extras(f: &mut Form, ui: &mut Ui) {
                     "obs_height" | "pressure_hpa" | "pressure_is_slp" => !mono && f.b("atmos"),
                     _ => true,
                 };
-            ui.add_enabled_ui(enabled, |ui| match p.kind {
-                ParamKind::Bool { .. } => f.check(ui, p.label, p.key),
-                ParamKind::Choice { .. } | ParamKind::IntChoice { .. } => f.label_combo(ui, p.label, p.key, None, true),
-                ParamKind::Float { .. } | ParamKind::Int { .. } => {
-                    f.mark(p.key);
-                    f.label_spin(ui, p.label, p.key);
-                }
-                _ => {
-                    f.mark(p.key);
-                    let changed = crate::dialogs::param_row("spcc", ui, p, f.values, &[], &[]);
-                    f.changed |= changed;
-                }
-            })
-            .response
-            .on_hover_text(p.tooltip);
+            let response = ui
+                .add_enabled_ui(enabled, |ui| match p.kind {
+                    ParamKind::Bool { .. } => f.check(ui, p.label, p.key),
+                    ParamKind::Choice { .. } | ParamKind::IntChoice { .. } => f.label_combo(ui, p.label, p.key, None, true),
+                    ParamKind::Float { .. } | ParamKind::Int { .. } => {
+                        f.mark(p.key);
+                        f.label_spin(ui, p.label, p.key);
+                    }
+                    _ => {
+                        f.mark(p.key);
+                        let changed = crate::dialogs::param_row("spcc", ui, p, f.values, &[], &[]);
+                        f.changed |= changed;
+                    }
+                })
+                .response;
+            if let Some(text) = crate::tooltips::for_param("spcc", p) {
+                crate::tooltips::attach(response, &text);
+            }
         }
     });
 }

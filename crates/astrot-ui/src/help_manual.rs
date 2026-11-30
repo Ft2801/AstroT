@@ -26,14 +26,14 @@
 //! The manual of the Help & Tutorial window: one text, in a plain markup the window draws
 //! (`# `, `## ` and `### ` headings, `- ` bullets, `**bold**` and `` `code` `` spans).
 
-pub const MANUAL: &str = r#"# AstroT - Astrophotography Processing
-Welcome to AstroT! This guide covers all features and tools available in the application.
+pub const MANUAL: &str = r#"# Astrophotography Processing Guide
+Welcome! This guide covers the tools and workflows available in this application.
 This single guide explains the whole application from the first start to the final image. Scroll through it, or use the Tool Search panel to reach a tool directly.
 ## Before You Start
-- **AI models:** open Settings, Models, and download the GraXpert and Cosmic Clarity bundles with the Update and Models buttons.
-- **Star catalog:** download the ASTAP star database from Settings to enable plate solving and photometric calibration.
-- **External tools:** set the execution paths of the AI tools in Settings so the AI dialogs can launch them.
-- **Online catalogues:** plate solving and photometric tools query the VizieR servers. When they cannot be reached the console says so at startup: the tools work again as soon as the servers are back.
+- **Optional models:** manage downloadable AI models in Settings; configure any required external processing tool there.
+- **Star catalogue:** make a supported local star catalogue available in Settings for plate solving and photometric calibration.
+- **External processing tools:** set their locations in Settings when a model or workflow requires them.
+- **Online catalogues:** some astrometric and photometric tools query remote services; the console reports connection problems, and the tools are available again when service resumes.
 ## Recommended Workflow
 Follow these steps in order. The order matters: every step prepares the data for the next one, and some tools only work on linear data, before the stretch.
 ### 1. From Frames to a Stacked Image
@@ -44,12 +44,12 @@ Follow these steps in order. The order matters: every step prepares the data for
 - **Or run a script:** the scripts of the Script Runner chain these four steps in one click, for color cameras, mono cameras and mosaics.
 ### 2. On the Linear Image
 - **Crop:** remove the dark or uneven edges that the alignment leaves around the image.
-- **Remove the gradient:** take out the light pollution with Background Extraction or GraXpert, before any color work.
+- **Remove gradients:** correct the uneven sky background before color calibration, using a background-extraction or gradient-removal tool.
 - **Solve the field:** Plate Solving writes the sky coordinates in the header. The color calibration and the annotations need them.
 - **Calibrate the color:** use SPCC or PCC for a color based on the real spectra of the stars, then remove any residual green with SCNR.
 - **Sharpen and denoise:** run the deconvolution and the first noise reduction now, while the data is still linear.
 ### 3. The Stretch
-- **Separate the stars (optional):** StarNet++ divides the image into nebula and stars, so each one can be stretched at its own pace.
+- **Separate the stars (optional):** create starless and stars-only layers so the background object and stars can be processed separately, then recombine them.
 - **Stretch:** make the image visible for good with Histogram or GHS. The Auto Stretch of the display never changes the pixels: it only shows them.
 ### 4. On the Stretched Image
 - **Refine:** adjust contrast and color with Curves and Saturation, using masks to work only where it is needed.
@@ -59,7 +59,7 @@ Follow these steps in order. The order matters: every step prepares the data for
 ## Consoles and Logs
 The console on the left shows the messages of the application and of the commands you type there. Conversion, calibration, registration, stacking, planetary stacking, scripts and the other tools with a console of their own keep their log in their own window, line by line while they work.
 ## Getting Started
-AstroT supports FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, BMP and (when LibRaw support is available) major camera RAW formats such as CR2/CR3/NEF/ARW/DNG/ORF/RW2/RAF and others.
+Supported inputs and outputs include FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, BMP, plus common camera RAW formats when the necessary decoder is available.
 - **Open Image:** Click Open or press Ctrl+O
 - **Save Image:** Click Save or press Ctrl+S
 - **Drag & Drop:** Drag files directly onto the workspace
@@ -79,7 +79,7 @@ To create a new workspace project:
 - All subsequent Open and Save operations default to the project directory
 ### Opening an Existing Project
 To work with an existing project:
-- Open the Project menu, choose Open Workspace Project... and select the project file (.astrot_project.json)
+- Open the Project menu, choose Open Workspace Project..., and select the saved project file.
 - Opening another project closes the current one and makes the new folder the working directory
 - The project's working directory automatically becomes the default location for file operations
 ### Project Benefits
@@ -91,6 +91,7 @@ To work with an existing project:
 - Multiple Projects: Open only one project at a time; closing a project resets working directory to AppData
 - Project Info: View current project name and directory path in the window title and statusbar
 - Auto-save: Project state is automatically preserved between sessions
+- Save and Delete: Save the current project or create a named copy; deleting a project removes its snapshots, and the project file may need separate cleanup
 - Closing Project: Use Project > Close Workspace Project to deactivate the current project
 ### History Panel
 The History panel, located in the sidebar, shows the complete undo/redo stack for the currently active image window:
@@ -169,10 +170,10 @@ Scientific color calibration based on spectral response curves and stellar photo
 ### Saturation
 Adjust color saturation with protection for highlights and shadows.
 ### Workspace Color Management
-AstroT includes workspace-level color management to keep display and processing behavior consistent across tools and sessions.
+Workspace-level color management keeps display and processing behavior consistent across tools and sessions.
 ### Catalog Background Extraction (CBE)
 Advanced background extraction using catalog reference images:
-- Downloads a reference image from online surveys (e.g., DSS2) based on the image's WCS coordinates
+- Retrieves a reference image from an online sky survey using the image's WCS coordinates.
 - Analyzes the difference between your image and the reference to build a highly accurate gradient model
 - Requires a plate-solved image to accurately determine the sky region
 ### Temperature / Tint
@@ -190,26 +191,12 @@ Adjust colors within a specific hue range without affecting other colors:
 - Adjust Cyan/Magenta/Yellow, RGB, Luminance, Saturation, and Contrast for the selected range
 - Use Smoothness to feather the selection edges
 ## AI Processing
-### Cosmic Clarity
-AI-powered deconvolution and noise reduction:
-- Sharpens stars and details
-- Reduces noise without losing detail
-- Requires external Cosmic Clarity installation
-### GraXpert
-AI-based gradient removal:
-- Automatically detects and removes gradients
-- Includes dedicated Denoise operation for AI noise cleanup
-- More powerful than traditional ABE
-- Requires external GraXpert installation
-### StarNet++
-AI star removal for starless processing:
-- Creates a starless version of your image
-- Optionally creates a star-only mask
-- Requires external StarNet installation
+### AI-Assisted Processing
+Optional model-based tools support deconvolution, denoising, gradient removal, and star separation. Manage compatible model packages in Settings; availability depends on the selected model and platform.
 ### Aberration Remover (RAR)
 Removes chromatic aberration and optical artifacts.
 ## Image Pipeline
-AstroT includes a comprehensive pipeline for preprocessing and stacking astronomical images. Follow these steps in order: Conversion -> Calibration -> Registration -> Stacking.
+The image pipeline moves from preprocessing to stacking in this order: Conversion -> Calibration -> Registration -> Stacking.
 ### Image Conversion
 Convert raw images to a standardized format before processing:
 - **RAW to FITS:** Converts camera RAW (CR2, NEF, ARW, etc.) to FITS format with metadata preservation
@@ -280,7 +267,7 @@ Equalizes the intensity of RGB channels by matching their medians. This is essen
 ### Star Recomposition
 Blends starless and star-only images with adjustable parameters.
 ### Image Blending
-Advanced tool to blend two images (Base and Top) with various Photoshop-style blending modes and range masking:
+Advanced tool to blend two images (Base and Top) with common layer-blending modes and range masking:
 - **Supported Modes:** Normal, Multiply, Screen, Overlay, Add, Subtract, Difference, Soft Light, Hard Light.
 - **Range Masking:** Control the range of pixels from the top image that are applied using Low/High range and feathering.
 - **Channel Choice:** Select specific channels (R, G, B, or All) when blending a monochrome image onto a color one.
@@ -327,7 +314,7 @@ Decomposes the image into multiple wavelet layers for local editing:
 Identifies the exact sky coordinates of your image:
 - Adds WCS (World Coordinate System) metadata
 - Required for PCC and annotation tools
-- Supports ASTAP integration for professional solving and automatic database path handling
+- Can use a compatible local solver and catalogue data when available.
 - Can use bundled/local solver resources and catalog data for robust plate solutions
 ### Pixel Math
 Apply mathematical expressions to images:
@@ -397,13 +384,37 @@ Tool to detect and subtract halos around bright stars, improving image clarity a
 Applies morphological operations (Erosion, Dilation, Opening, Closing) to modify the shape and size of structures in the image, such as stars. Useful for star reduction or enhancing fine details.
 ### RAW to FITS Converter
 Batch converts camera RAW files to FITS format:
-- Supports all major RAW formats (Canon, Nikon, Sony, etc.)
+- Supports common camera RAW formats
 - Preserves capture metadata in FITS headers
 ### WCS Mosaic Builder
 Assembles multiple plate-solved images into a single seamless mosaic:
 - Select two or more open images - all must carry valid WCS astrometric solutions
 - Choose a reference anchor image that defines the output projection plane and pixel scale
 - Set the feathering distance (pixels) to control the width of the blending transition between panels
+## More Tools by Task
+Use the full command list to find tools by name. These summaries cover additional capabilities without repeating the main workflows or detailing individual controls.
+### Exports and Views
+Save Checkpoint preserves a restorable working state; metadata export records image information as JSON. Export images as WebP or PSB, or export FITS files and multi-extension bundles.
+The View menu offers a coordinate grid and compass, display-only PNG snapshots (save or copy), a PDF viewer, and a script console.
+### Color and Reference Tools
+Additional color tools provide selective luminance correction, ICC-profile management, dark-structure enhancement, white balance, and RGB composition from separate files. Online sky-survey references can be fetched or cleared from the local cache.
+Channel operations also include red/blue swapping, monochrome-to-RGB conversion, and narrowband extraction.
+### Astrometry and Sky Views
+Copy, add, or remove astrometric solutions; inspect or correct field distortion, remove SIP distortion, create sky-map projections, explore object positions, and calculate field rotation for alt-az mounts.
+### Catalogues and Photometry
+Search, query, and export catalogues; manage local catalogue data; compare or offset magnitudes; measure stars, find comparison stars, estimate signal-to-noise, build light curves, screen for transient objects, and export observations.
+### Stars, Optics and Diagnostics
+Star tools synthesize stars, fit and inspect point-spread functions, display kernels and profiles, and analyze dithering. Optical diagnostics cover sensor tilt, focal-plane quality, intensity plots, image-region inspection, and trail detection.
+### Filters and Enhancement
+Other filters cover deconvolution, denoising, unsharp sharpening, digital development, frequency separation, edge-preserving and threshold filtering, banding and line-defect correction, cosmetic correction, isophote modeling, negative processing, and glow, bloom, or vignette effects.
+Specialist processing also includes narrowband mixing, curve and stretch adjustments, background and gradient correction, structure enhancement, star-layer composition, and color grading.
+### Combining and Planetary Work
+Combine narrowband data, merge exposures, match an image to a reference, and fit channel levels. Planetary tools add solar, lunar, and planetary processing, derotation, wavelets, projections, and solar post-processing.
+### Sequences, Files and Geometry
+Sequence and file utilities apply wavelets to whole sequences, browse frames in a blink list, batch-edit headers or rename files, inspect GPS metadata, and organize tables, bundles, and workflows. Finishing tools add soft proofing and signatures; an additional exporter prepares images for online sharing or analysis.
+Image utilities resize the canvas, generate flythrough sequences, crop to an equatorial rectangle, and convert images, RAW captures, or entire folders into sequences. Live stacking incorporates incoming frames, while a combined registration-and-stacking workflow aligns and combines a sequence in one run.
+### Updates and Diagnostics
+For troubleshooting, use the Help menu to check update information or open the session log folder.
 ## Masks
 Create and apply masks for selective processing:
 - **Create Mask:** Generate masks using Binary, Range Selection, Lightness, Chrominance, Star Mask, and Color-based workflows
@@ -439,14 +450,14 @@ Global light and color adjustments on one view, with a live preview:
 - White balance, saturation, vibrance, HSL per color band and color grading
 - Tone curves, sharpness, clarity, structure, dehaze, noise reduction, vignette and grain
 ## Scripting & Automation
-AstroT supports scripting for automating processing workflows:
+Scripts automate repeatable processing workflows:
 ### Scripts
 Browse and execute built-in processing scripts:
 - Pre-built workflows for common astrophotography tasks
 - Preview script content before executing
 - Double-click to run a script on the active image
 ### Script Runner
-Write and run custom AstroT scripts (.tss):
+Write and run custom processing scripts (.tss):
 - Define named variables to parameterize script execution
 - Automate complex multi-step image processing workflows
 ## Keyboard Shortcuts

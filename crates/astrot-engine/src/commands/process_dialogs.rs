@@ -3285,7 +3285,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "star_stretch",
             "star_stretch [-amount=5] [-boost=1] [-scnr]",
-            "AstroT Star Stretch: rational stretch, colour boost, SCNR",
+            "Rational star stretch with a colour boost and optional green suppression.",
             true,
             parse_star_stretch,
             exec_star_stretch,

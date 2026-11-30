@@ -710,7 +710,11 @@ pub(crate) fn param_row(
 ) -> bool {
     use crate::qt;
     let mut changed = false;
-    let tip = |r: egui::Response| if p.tooltip.is_empty() { r } else { r.on_hover_text(crate::l10n::t(p.tooltip)) };
+    let tooltip = crate::tooltips::for_param(command, p);
+    let tip = |r: egui::Response| match tooltip.as_deref() {
+        Some(text) => crate::tooltips::attach(r, text),
+        None => r,
+    };
     match p.kind {
         // TStar's read-only labels ("Detected:" beside the Bayer pattern combo), grey.
         ParamKind::Info { .. } => {
@@ -732,7 +736,9 @@ pub(crate) fn param_row(
             qt::row(ui, |ui| {
                 qt::label(ui, &form_label(p.label));
                 let w = ui.available_width() - 8.0;
-                if qt::combo(ui, ("generic.view", command, p.key), &mut current, &options, w) {
+                let (selected, response) = qt::combo_with_response(ui, ("generic.view", command, p.key), &mut current, &options, w);
+                tip(response);
+                if selected {
                     values[p.key] = if current.is_empty() { Value::Null } else { json!(current.parse::<u64>().unwrap_or(0)) };
                     changed = true;
                 }
@@ -766,6 +772,7 @@ pub(crate) fn param_row(
                     } else {
                         qt::spin(ui, &mut v, min, max, decimals as usize, step, w)
                     };
+                    let r = tip(r);
                     changed |= r.changed();
                     if sliding {
                         let mut moved = v;
@@ -790,7 +797,9 @@ pub(crate) fn param_row(
                 qt::label(ui, &if clahe_grid { "Grid Size:".to_string() } else { form_label(p.label) });
                 qt::right(ui, |ui| {
                     let mut f = v as f64;
-                    if qt::spin(ui, &mut f, min as f64, max as f64, 0, 1.0, spin_width(min as f64, max as f64, 0)).changed() {
+                    let r = qt::spin(ui, &mut f, min as f64, max as f64, 0, 1.0, spin_width(min as f64, max as f64, 0));
+                    let r = tip(r);
+                    if r.changed() {
                         v = f.round() as i64;
                         changed = true;
                     }
@@ -829,7 +838,9 @@ pub(crate) fn param_row(
             qt::row(ui, |ui| {
                 qt::label(ui, &form_label(p.label));
                 let w = ui.available_width() - 8.0;
-                if qt::combo(ui, ("generic.choice", command, p.key), &mut cur, &list, w) {
+                let (selected, response) = qt::combo_with_response(ui, ("generic.choice", command, p.key), &mut cur, &list, w);
+                tip(response);
+                if selected {
                     values[p.key] = json!(cur);
                     changed = true;
                 }
@@ -859,7 +870,9 @@ pub(crate) fn param_row(
             qt::row(ui, |ui| {
                 qt::label(ui, &form_label(p.label));
                 let w = ui.available_width() - 8.0;
-                if qt::combo(ui, ("generic.ichoice", command, p.key), &mut cur, &list, w) {
+                let (selected, response) = qt::combo_with_response(ui, ("generic.ichoice", command, p.key), &mut cur, &list, w);
+                tip(response);
+                if selected {
                     values[p.key] = json!(cur.parse::<i64>().unwrap_or(0));
                     changed = true;
                 }
@@ -1318,7 +1331,7 @@ impl AstroTApp {
         let nb_action;
         let inner_clicked: Option<crate::tstar_dialogs::Clicked>;
         {
-            let mut form = crate::tstar_dialogs::Form::new(id, &mut values, params);
+            let mut form = crate::tstar_dialogs::Form::new(id, &command, &mut values, params);
             form.preview = preview;
             (layout.body)(&mut form, ui, &ctx);
             changed = form.changed || resolved;
@@ -1543,7 +1556,7 @@ impl AstroTApp {
         } else if layout.buttons.is_empty() {
             crate::tstar_dialogs::Clicked::default()
         } else {
-            let mut form = crate::tstar_dialogs::Form::new(id, &mut values, params);
+            let mut form = crate::tstar_dialogs::Form::new(id, &command, &mut values, params);
             form.preview = preview;
             let ready = match command.as_str() {
                 "newproject" => self.new_project_ready(&form),
@@ -1562,7 +1575,7 @@ impl AstroTApp {
             self.note_rect(&format!("window.{id}.{name}"), *r);
         }
         if let Some((footer, _)) = layout.footer {
-            let mut form = crate::tstar_dialogs::Form::new(id, &mut values, params);
+            let mut form = crate::tstar_dialogs::Form::new(id, &command, &mut values, params);
             footer(&mut form, ui, &ctx);
         }
         if clicked.apply && command == "newproject" {
@@ -1789,6 +1802,7 @@ impl AstroTApp {
     /// pick mode (the chosen file lands in this row of this window).
     pub(crate) fn path_row_ui(&mut self, ui: &mut egui::Ui, id: u64, command: &str, p: &Param, values: &mut Value) -> bool {
         let mut changed = false;
+        let tooltip = crate::tooltips::for_param(command, p);
         crate::qt::row(ui, |ui| {
             crate::qt::label(ui, &form_label(p.label));
             let mut text = values.get(p.key).and_then(Value::as_str).unwrap_or_default().to_string();
@@ -1799,13 +1813,16 @@ impl AstroTApp {
                 values[p.key] = json!(text);
                 changed = true;
             }
+            if let Some(text) = tooltip.as_deref() {
+                crate::tooltips::attach(r, text);
+            }
             let browse = crate::qt::button(ui, self.tr("Browse..."), false);
             self.note_rect(&format!("window.{id}.{}.browse", p.key), browse.rect);
             if browse.clicked() {
                 self.pending.push(Pending::PickToolFile { window: id, key: p.key.to_string() });
             }
-            if !p.tooltip.is_empty() {
-                browse.on_hover_text(p.tooltip);
+            if let Some(text) = tooltip.as_deref() {
+                crate::tooltips::attach(browse, text);
             }
         });
         // The composition window edits its layers under the three file rows.

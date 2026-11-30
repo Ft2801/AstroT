@@ -26,24 +26,24 @@
 
 var view = App.activeWindow();
 if (!view) {
-    Console.error("Open an image first.");
+  Console.error("Open an image first.");
 } else if (!view.filePath) {
-    Console.error("Save the image to a file first: the copy is written next to it.");
+  Console.error("Save the image to a file first: the copy is written next to it.");
 } else {
-    // A standalone copy: processes run on it, the window stays as it is.
-    var copy = view.image.clone();
+  // A standalone copy: processes run on it, the window stays as it is.
+  var copy = view.image.clone();
 
-    new Stretch().executeOn(copy);
+  new Stretch().executeOn(copy);
 
-    // Any tool works on the copy too, with the parameters of its window.
-    var wav = new Tool("wavelets");
-    Console.log("wavelets parameters: " + Object.keys(wav.parameters()).join(", "));
-    wav.executeOn(copy);
+  // Any tool works on the copy too, with the parameters of its window.
+  var wav = new Tool("wavelets");
+  Console.log("wavelets parameters: " + Object.keys(wav.parameters()).join(", "));
+  wav.executeOn(copy);
 
-    var out = view.filePath.replace(/\.[^.\\/]+$/, "") + "_web.tif";
-    copy.save(out, "tiff", 1);   // bits: 0=8, 1=16, 2=32 int, 3=32 float
-    Console.log("Saved " + out);
+  var out = view.filePath.replace(/\.[^.\\/]+$/, "") + "_web.tif";
+  copy.save(out, "tiff", 1); // bits: 0=8, 1=16, 2=32 int, 3=32 float
+  Console.log("Saved " + out);
 
-    // Open the result in a window of its own.
-    App.open(out);
+  // Open the result in a window of its own.
+  App.open(out);
 }

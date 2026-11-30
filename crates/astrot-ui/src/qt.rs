@@ -256,11 +256,22 @@ pub fn combo(
     options: &[(String, String)],
     width: f32,
 ) -> bool {
+    combo_with_response(ui, id, current, options, width).0
+}
+
+/// A combo box that also returns its selected-value response for a field-specific tooltip.
+pub fn combo_with_response(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    current: &mut String,
+    options: &[(String, String)],
+    width: f32,
+) -> (bool, Response) {
     let shown = options.iter().find(|(v, _)| v == current).map(|(_, l)| crate::l10n::t(l).to_string()).unwrap_or_else(|| current.clone());
     let mut changed = false;
     // The list shows every option up to 400 px (egui stops at 200 and scrolls the rest).
     let list_h = (options.len() as f32 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y) + 12.0).clamp(200.0, 400.0);
-    egui::ComboBox::from_id_salt(id).width(width).height(list_h).selected_text(shown).show_ui(ui, |ui| {
+    let response = egui::ComboBox::from_id_salt(id).width(width).height(list_h).selected_text(shown).show_ui(ui, |ui| {
         for (v, l) in options {
             if ui.selectable_label(v == current, crate::l10n::t(l)).clicked() && v != current {
                 *current = v.clone();
@@ -268,7 +279,7 @@ pub fn combo(
             }
         }
     });
-    changed
+    (changed, response.response)
 }
 
 /// A `QGroupBox`: the title over the top line of a 1 px frame, the content inside with the

@@ -26,35 +26,42 @@
 
 var view = App.activeWindow();
 if (!view) {
-    Console.error("Open an image first.");
+  Console.error("Open an image first.");
 } else if (view.image.channels !== 3) {
-    Console.warn("This workflow is meant for colour images.");
+  Console.warn("This workflow is meant for colour images.");
 } else {
-    var img = view.image;
+  var img = view.image;
 
-    // 1. Automatic background extraction: degree 2 polynomial, 20 samples per row.
-    var abe = new ABE();
-    abe.degree = 2;
-    abe.samples = 20;
-    Console.log(abe.executeOn(view));
+  // 1. Automatic background extraction: degree 2 polynomial, 20 samples per row.
+  var abe = new ABE();
+  abe.degree = 2;
+  abe.samples = 20;
+  Console.log(abe.executeOn(view));
 
-    // 2. Neutralize the background on a corner region (no stars expected there).
-    var bn = new BackgroundNeutralization();
-    bn.left = 0;
-    bn.top = 0;
-    bn.width = Math.max(16, Math.floor(img.width / 8));
-    bn.height = Math.max(16, Math.floor(img.height / 8));
-    bn.executeOn(view);
+  // 2. Neutralize the background on a corner region (no stars expected there).
+  var bn = new BackgroundNeutralization();
+  bn.left = 0;
+  bn.top = 0;
+  bn.width = Math.max(16, Math.floor(img.width / 8));
+  bn.height = Math.max(16, Math.floor(img.height / 8));
+  bn.executeOn(view);
 
-    // 3. SCNR: average neutral protection, full strength.
-    var scnr = new SCNR();
-    scnr.method = 0;
-    scnr.amount = 1.0;
-    scnr.executeOn(view);
+  // 3. SCNR: average neutral protection, full strength.
+  var scnr = new SCNR();
+  scnr.method = 0;
+  scnr.amount = 1.0;
+  scnr.executeOn(view);
 
-    // 4. Stretch to inspect the result.
-    new Stretch().executeOn(view);
+  // 4. Stretch to inspect the result.
+  new Stretch().executeOn(view);
 
-    var st = img.getStatistics();
-    Console.log("Median R/G/B: " + st.median.map(function (m) { return m.toFixed(4); }).join(" / "));
+  var st = img.getStatistics();
+  Console.log(
+    "Median R/G/B: " +
+      st.median
+        .map(function (m) {
+          return m.toFixed(4);
+        })
+        .join(" / ")
+  );
 }

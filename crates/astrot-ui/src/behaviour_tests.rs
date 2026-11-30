@@ -185,6 +185,9 @@ fn undo_and_redo_with_a_tool_open_never_burn_its_preview() {
 fn run_js(h: &mut Headless, app: &mut AstroTApp, src: &str) -> Vec<String> {
     app.js_rt.start(src.to_string());
     for _ in 0..600 {
+        // The JS runtime is a worker thread. Yield between headless frames so fast test loops do
+        // not starve it on platforms with a less eager scheduler (notably Windows).
+        std::thread::sleep(std::time::Duration::from_millis(1));
         h.frame(app);
         if !app.js_rt.is_running() {
             break;
@@ -465,7 +468,8 @@ fn a_script_invokes_any_menu_entry() {
         &mut app,
         "Console.log(App.menus().length > 100); Console.log(App.menu('Process/Stretch Tools/Auto Stretch'));          try { App.menu('No/Such/Entry'); } catch (e) { Console.log('refused'); }",
     );
-    assert_eq!(out[..3], ["true", "Process/Stretch Tools/Auto Stretch", "refused"], "{out:?}");
+    assert!(out.len() >= 3, "the script produced three log lines: {out:?}");
+    assert_eq!(&out[..3], &["true", "Process/Stretch Tools/Auto Stretch", "refused"], "{out:?}");
     assert_eq!(app.state.windows.len(), n + 1, "the tool window opened");
 }
 

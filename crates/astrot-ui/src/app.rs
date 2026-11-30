@@ -2706,7 +2706,7 @@ impl AstroTApp {
                                                     ui.label(egui::RichText::new(default).size(9.0).monospace());
                                                     // The row of the window and what it does.
                                                     let label = crate::l10n::t(p.label.trim().trim_end_matches(':')).to_string();
-                                                    let tip = crate::l10n::t(p.tooltip).to_string();
+                                                    let tip = crate::tooltips::for_param(spec.name, p).unwrap_or_default();
                                                     let text = match (label.is_empty(), tip.is_empty()) {
                                                         (false, false) => format!("{label}: {tip}"),
                                                         (false, true) => label,

@@ -114,6 +114,14 @@ pub(crate) fn set_current(lang: Lang) {
     }
 }
 
+/// The effective language of the current interface frame, resolving System to the detected locale.
+pub(crate) fn current_lang() -> Lang {
+    match CURRENT.lock().map_or(Lang::System, |c| *c) {
+        Lang::System => system_lang(),
+        lang => lang,
+    }
+}
+
 /// Translate into the current language. A label that ends with a colon finds its translation
 /// under the text without it, and a menu label that ends with "..." under the text without the
 /// dots, so one entry serves every form.

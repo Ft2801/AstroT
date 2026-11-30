@@ -7,23 +7,23 @@ desktop entry, the icon and the uninstaller of the system.
 
 ## What is here
 
-| Path                          | Role                                                                                                        |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `scripts/make_assets.py`      | renders every icon and bitmap from `assets/images/logo.png` and the Space Grotesk font of the application   |
-| `scripts/make_text_assets.py` | writes `generated/LICENSE.txt` and `generated/CHANGELOG.txt`, the plain text the Windows wizard shows       |
-| `assets/AstroT.ico`           | multi-size icon of Windows (16 to 256 px)                                                                   |
-| `assets/AstroT.icns`          | icon bundle of macOS (16 to 1024 px)                                                                        |
-| `assets/astrot-*.png`         | hicolor icons of Linux (16 to 512 px)                                                                       |
-| `assets/WizardImage.bmp`      | left panel of the Windows wizard, 164 x 314                                                                 |
-| `assets/WizardSmallImage.bmp` | small picture of the pages of the wizard, 55 x 55                                                           |
-| `assets/dmg-background.png`   | background of the macOS disk image, 660 x 430                                                               |
-| `windows/astrot.iss`          | Inno Setup script: wizard picture, icon, licence page, changelog page, English and Italian                  |
-| `windows/build_installer.bat` | stages the binaries and runs Inno Setup                                                                     |
-| `macos/Info.plist.in`         | property list of the bundle: identifier, version, icon, document types                                      |
-| `macos/package_macos.sh`      | bundles, signs, notarises and packs the disk image                                                          |
-| `linux/astrot.desktop`        | desktop entry, in the five languages of the suite                                                           |
-| `linux/AppRun`                | entry point of the AppImage, points the data lookup at the share directory                                  |
-| `linux/package_linux.sh`      | builds the AppImage and the Debian package                                                                  |
+| Path                          | Role                                                                                                      |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `scripts/make_assets.py`      | renders every icon and bitmap from `assets/images/logo.png` and the Space Grotesk font of the application |
+| `scripts/make_text_assets.py` | writes `generated/LICENSE.txt` and `generated/CHANGELOG.txt`, the plain text the Windows wizard shows     |
+| `assets/AstroT.ico`           | multi-size icon of Windows (16 to 256 px)                                                                 |
+| `assets/AstroT.icns`          | icon bundle of macOS (16 to 1024 px)                                                                      |
+| `assets/astrot-*.png`         | hicolor icons of Linux (16 to 512 px)                                                                     |
+| `assets/WizardImage.bmp`      | left panel of the Windows wizard, 164 x 314                                                               |
+| `assets/WizardSmallImage.bmp` | small picture of the pages of the wizard, 55 x 55                                                         |
+| `assets/dmg-background.png`   | background of the macOS disk image, 660 x 430                                                             |
+| `windows/astrot.iss`          | Inno Setup script: wizard picture, icon, licence page, changelog page, English and Italian                |
+| `windows/build_installer.bat` | stages the binaries and runs Inno Setup                                                                   |
+| `macos/Info.plist.in`         | property list of the bundle: identifier, version, icon, document types                                    |
+| `macos/package_macos.sh`      | bundles, signs, notarises and packs the disk image                                                        |
+| `linux/astrot.desktop`        | desktop entry, in the five languages of the suite                                                         |
+| `linux/AppRun`                | entry point of the AppImage, points the data lookup at the share directory                                |
+| `linux/package_linux.sh`      | builds the AppImage and the Debian package                                                                |
 
 ## Build
 

@@ -382,6 +382,50 @@ impl AstroTApp {
         Rect::from_min_size(min, Vec2::new(w.rect[2], h))
     }
 
+    fn tool_help_text(&self, command: &str, title: &str) -> Option<String> {
+        let spec = self.session.engine.find(command)?;
+        let mut help = format!("## {}\n\n{}", self.tr(title), self.tr(spec.summary));
+        let mut fields = Vec::new();
+        for param in spec.params {
+            if let Some(text) = crate::tooltips::for_param(command, param) {
+                let label = param.label.trim().trim_end_matches(':');
+                fields.push(format!("- **{}**: {text}", self.tr(label)));
+            }
+        }
+        if !fields.is_empty() {
+            help.push_str("\n\n### ");
+            help.push_str(self.tr("Parameters"));
+            help.push_str("\n\n");
+            help.push_str(&fields.join("\n"));
+        }
+        Some(help)
+    }
+
+    fn image_help_text(&self) -> String {
+        format!(
+            "## {}\n\n### {}\n\n- **{}**: {}\n- **{} / {}**: {}\n- **{}**: {}\n- **{}**: {}\n\n### {}\n\n- **{}**: {}\n- **{}**: {}\n- {}",
+            self.tr("Image window"),
+            self.tr("Left strip"),
+            self.tr("NAME"),
+            self.tr("Double-click to rename the view; drag it to an empty workspace area to make an independent copy."),
+            self.tr("LINK"),
+            self.tr("LINKED"),
+            self.tr(
+                "Drag the link label onto another image window to synchronize pan and zoom; click the linked label to unlink this view."
+            ),
+            self.tr("ADAPT"),
+            self.tr("Drag this label onto another window to give it the same dimensions as this one."),
+            self.tr("Bottom resize button"),
+            self.tr("Resize this window to match the image at its current zoom; if it exceeds workspace limits, zoom is adjusted to fit."),
+            self.tr("Zoom and selection"),
+            self.tr("Mouse wheel"),
+            self.tr("Use the wheel over the image to zoom in or out around the pointer."),
+            self.tr("Shift + drag"),
+            self.tr("Hold Shift and drag a rectangle over the image to open the selected crop as a new image."),
+            self.tr("The percentage beside the image name shows the current zoom."),
+        )
+    }
+
     fn window_button(&mut self, ui: &mut egui::Ui, rect: Rect, icon: &str, hover: Color32, name: String) -> bool {
         let resp = ui.interact(rect, egui::Id::unique(&name), Sense::click());
         self.note_rect(&name, rect);
@@ -419,13 +463,34 @@ impl AstroTApp {
         // Title bar
         let title = Rect::from_min_size(inner.min, Vec2::new(inner.width(), t.title_bar_height));
         p.rect_filled(title, CornerRadius::ZERO, if active { t.title_active } else { t.title_inactive });
-        let tr = ui.interact(title, wid.with("title"), Sense::click_and_drag());
+        let help_text = match &w.kind {
+            WindowKind::Tool { command, .. } => self.tool_help_text(command, &w.title),
+            WindowKind::Image { .. } => Some(self.image_help_text()),
+            _ => None,
+        };
+        let help_rect = help_text.as_ref().map(|_| {
+            let side = (t.title_bar_height - 4.0).min(20.0).max(16.0);
+            Rect::from_center_size(Pos2::new(title.min.x + 5.0 + side / 2.0, title.center().y), Vec2::splat(side))
+        });
+        let title_drag_area = help_rect.map_or(title, |rect| Rect::from_min_max(Pos2::new(rect.max.x, title.min.y), title.max));
+        let tr = ui.interact(title_drag_area, wid.with("title"), Sense::click_and_drag());
         self.note_rect(&format!("window.{id}.title"), title);
         if tr.drag_started() || tr.clicked() {
             self.state.activate(id);
         }
-        // TStar `CustomTitleBar::mouseDoubleClickEvent` emits minimizeClicked: a double click
-        // on the title shades the window (or unshades it).
+        let bs = t.sub_button_size;
+        // TStar title bar layout: margins (5, 0, 0, 2), widget spacing 4 px.
+        // A shaded window hides its maximize button (`setMaximizeButtonVisible(!shaded)`), and
+        // the layout moves the shade button next to the close button.
+        let close_r = Rect::from_min_size(Pos2::new(title.max.x - bs, title.min.y), Vec2::splat(bs));
+        let max_r = close_r.translate(Vec2::new(-bs - 4.0, 0.0));
+        let shade_r = if w.shaded { max_r } else { max_r.translate(Vec2::new(-bs - 4.0, 0.0)) };
+        let zoom_text = match &w.kind {
+            WindowKind::Image { .. } => Some(format!("{:.0}%", self.current_zoom(id) * 100.0)),
+            _ => None,
+        };
+        // TStar `CustomTitleBar::mouseDoubleClickEvent` shades the window. The help button is a
+        // separate titlebar action and is excluded from `tr`, so it cannot move or shade the window.
         if tr.double_clicked() {
             self.state.toggle_shade(id);
         }
@@ -436,43 +501,83 @@ impl AstroTApp {
                 win.rect[1] = (win.rect[1] + d.y).clamp(0.0, mdi.height() - 30.0);
             }
         }
-        let bs = t.sub_button_size;
-        // TStar title bar layout: margins (5, 0, 0, 2), widget spacing 4 px.
-        // A shaded window hides its maximize button (`setMaximizeButtonVisible(!shaded)`), and
-        // the layout moves the shade button next to the close button.
-        let close_r = Rect::from_min_size(Pos2::new(title.max.x - bs, title.min.y), Vec2::splat(bs));
-        let max_r = close_r.translate(Vec2::new(-bs - 4.0, 0.0));
-        let shade_r = if w.shaded { max_r } else { max_r.translate(Vec2::new(-bs - 4.0, 0.0)) };
-        let zoom_text = match w.kind {
-            WindowKind::Image { .. } => Some(format!("{:.0}%", self.current_zoom(id) * 100.0)),
-            _ => None,
-        };
-        let title_clip = Rect::from_min_max(title.min, Pos2::new(shade_r.min.x - 4.0, title.max.y));
+        let title_text_x = help_rect.map_or(title.min.x + 5.0, |rect| rect.max.x + 5.0);
+        let title_clip = Rect::from_min_max(Pos2::new(title_text_x, title.min.y), Pos2::new(shade_r.min.x - 4.0, title.max.y));
         let tp = ui.painter_at(title_clip);
+
+        // A native question-mark button on tool windows. Hover opens a rich egui tooltip; clicking
+        // pins the same content in an in-app popup, and Escape or another click closes it.
+        if let (Some(rect), Some(help)) = (help_rect, help_text.as_ref()) {
+            let help_id = wid.with("window-help-open");
+            let mut help_open = ui.ctx().data(|data| data.get_temp::<bool>(help_id).unwrap_or(false));
+            if help_open && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                help_open = false;
+                ui.ctx().data_mut(|data| data.insert_temp(help_id, help_open));
+            }
+            let response = ui.interact(rect, wid.with("window-help-button"), Sense::click());
+            self.note_rect(&format!("window.{id}.help"), rect);
+            if response.hovered() || help_open {
+                p.rect_filled(rect, CornerRadius::same(2), t.btn_hover_window);
+            }
+            p.text(rect.center(), Align2::CENTER_CENTER, "?", FontId::proportional(13.0), t.title_text);
+            let response = if help_open {
+                response
+            } else {
+                response.on_hover_ui(|ui| {
+                    ui.set_max_width(440.0);
+                    egui::ScrollArea::vertical().id_salt(("window.help.hover", id)).max_height(420.0).auto_shrink([false, true]).show(
+                        ui,
+                        |ui| {
+                            crate::tooltips::render_markdown(ui, help);
+                        },
+                    );
+                })
+            };
+            if response.clicked() {
+                help_open = !help_open;
+                ui.ctx().data_mut(|data| data.insert_temp(help_id, help_open));
+            }
+            if help_open {
+                let popup_id = wid.with("window-help-popup");
+                egui::Area::new(popup_id)
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(rect.left_bottom() + Vec2::new(0.0, 4.0))
+                    .constrain(true)
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.set_min_width(280.0);
+                            ui.set_max_width(440.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt(("window.help.pinned", id))
+                                .max_height(420.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    crate::tooltips::render_markdown(ui, help);
+                                });
+                        });
+                    });
+            }
+        }
+
         // TStar title label: Segoe UI 11 px bold (#ddd); the zoom label is 10 px (#aaa).
         // Shaded, the title is elided to the narrow width (`CustomTitleBar::setTitle`).
         let full_title = self.tr(&w.title).to_string();
+        let left_overhang = title_text_x - (title.min.x + 5.0);
         let shown_title = if w.shaded {
             crate::widgets::elide(
                 &tp,
                 &full_title,
                 FontId::proportional(11.0),
-                (crate::state::SHADED_WIDTH - (3.0 * bs + 20.0) - 16.0).max(20.0),
+                (crate::state::SHADED_WIDTH - (3.0 * bs + 20.0) - 16.0 - left_overhang).max(20.0),
             )
         } else {
             full_title
         };
         let galley = tp.layout_no_wrap(shown_title, FontId::proportional(11.0), t.title_text);
         let gw = galley.size().x;
-        tp.galley(Pos2::new(title.min.x + 5.0, title.center().y - galley.size().y / 2.0), galley, t.title_text);
+        tp.galley(Pos2::new(title_text_x, title.center().y - galley.size().y / 2.0), galley, t.title_text);
         if let Some(z) = zoom_text {
-            tp.text(
-                Pos2::new(title.min.x + 5.0 + gw + 4.0, title.center().y),
-                Align2::LEFT_CENTER,
-                z,
-                FontId::proportional(10.0),
-                t.zoom_text,
-            );
+            tp.text(Pos2::new(title_text_x + gw + 4.0, title.center().y), Align2::LEFT_CENTER, z, FontId::proportional(10.0), t.zoom_text);
         }
         if self.window_button(
             ui,

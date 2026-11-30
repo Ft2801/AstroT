@@ -1636,9 +1636,11 @@ mod tests {
         let responses = broad_responses();
         let peaks = peaks(&teffs, &responses, [1.0, 1.0, 1.0]);
         let mut stars: Vec<(f64, f64, [f64; 3])> = positions.iter().zip(&peaks).map(|(&(x, y), peak)| (x, y, *peak)).collect();
-        // a star the blue channel does not see at all: its aperture has no flux to measure
+        // A star the blue channel does not see at all: its aperture has no flux to measure.
         stars.push((120.0, 160.0, [peaks[0][0], peaks[0][1], 0.0]));
-        let img = star_field(200, 200, &stars, [0.05, 0.05, 0.05]);
+        // A zero blue pedestal makes its net blue flux exactly zero, independent of small
+        // floating-point summation differences between CPU architectures.
+        let img = star_field(200, 200, &stars, [0.05, 0.05, 0.0]);
         let wcs = astrot_core::wcs::Wcs::from_meta(&img.meta).unwrap();
         let mut rows: Vec<astrot_net::Row> = positions.iter().zip(teffs).map(|(&(x, y), teff)| row_at(&wcs, x, y, teff)).collect();
         rows.push(row_at(&wcs, 5.0, 5.0, 6000.0));

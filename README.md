@@ -82,11 +82,11 @@ The project checks its crate dependency rules with `cargo xtask layers`. Read [A
 
 ### Desktop packages
 
-| Platform | Supported target | Notes |
-| --- | --- | --- |
-| Windows | Windows 10 or later, x86_64 | Requires a graphics driver with OpenGL 2.0 or later. |
-| macOS | macOS 11 or later, Apple Silicon or Intel | Packages are produced per architecture unless a universal bundle is assembled. |
-| Linux | x86_64 or AArch64 with glibc 2.31 or later | The desktop application uses host OpenGL and window-system libraries. |
+| Platform | Supported target                           | Notes                                                                          |
+| -------- | ------------------------------------------ | ------------------------------------------------------------------------------ |
+| Windows  | Windows 10 or later, x86_64                | Requires a graphics driver with OpenGL 2.0 or later.                           |
+| macOS    | macOS 11 or later, Apple Silicon or Intel  | Packages are produced per architecture unless a universal bundle is assembled. |
+| Linux    | x86_64 or AArch64 with glibc 2.31 or later | The desktop application uses host OpenGL and window-system libraries.          |
 
 Always verify a downloaded package against the checksum published with its release before installation.
 
@@ -198,19 +198,19 @@ cargo xtask pretty
 
 ## Documentation
 
-| Document | Purpose |
-| --- | --- |
-| [BUILDING.md](BUILDING.md) | Source builds, verification, runtime data, and package production. |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution process, review expectations, testing, documentation, and licensing hygiene. |
-| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | Community standards and enforcement process. |
-| [SECURITY.md](SECURITY.md) | Supported versions and responsible vulnerability reporting. |
-| [docs/architecture.md](docs/architecture.md) | Workspace layers, command model, data flow, and extension boundaries. |
-| [docs/control-protocol.md](docs/control-protocol.md) | Local JSON Lines automation protocol. |
-| [docs/models.md](docs/models.md) | AI model manifest, storage, integrity controls, and licenses. |
-| [packaging/README.md](packaging/README.md) | Windows, macOS, and Linux package assembly. |
-| [CHANGELOG.md](CHANGELOG.md) | Versioned release history. |
-| [ATTRIBUTION.md](ATTRIBUTION.md) | Provenance and licensing records for copied code, data, and assets. |
-| [LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md) | Third-party dependency and bundled component notices. |
+| Document                                             | Purpose                                                                                   |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| [BUILDING.md](BUILDING.md)                           | Source builds, verification, runtime data, and package production.                        |
+| [CONTRIBUTING.md](CONTRIBUTING.md)                   | Contribution process, review expectations, testing, documentation, and licensing hygiene. |
+| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)             | Community standards and enforcement process.                                              |
+| [SECURITY.md](SECURITY.md)                           | Supported versions and responsible vulnerability reporting.                               |
+| [docs/architecture.md](docs/architecture.md)         | Workspace layers, command model, data flow, and extension boundaries.                     |
+| [docs/control-protocol.md](docs/control-protocol.md) | Local JSON Lines automation protocol.                                                     |
+| [docs/models.md](docs/models.md)                     | AI model manifest, storage, integrity controls, and licenses.                             |
+| [packaging/README.md](packaging/README.md)           | Windows, macOS, and Linux package assembly.                                               |
+| [CHANGELOG.md](CHANGELOG.md)                         | Versioned release history.                                                                |
+| [ATTRIBUTION.md](ATTRIBUTION.md)                     | Provenance and licensing records for copied code, data, and assets.                       |
+| [LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md)     | Third-party dependency and bundled component notices.                                     |
 
 ## Contributing and support
 

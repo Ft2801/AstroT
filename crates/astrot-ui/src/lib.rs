@@ -64,6 +64,8 @@ pub mod maskcanvas;
 pub mod mdi;
 pub mod menus;
 pub mod msgbox;
+mod tooltip_data;
+mod tooltips;
 pub mod viewzoom;
 use astrot_par as parx;
 mod ditherpanel;

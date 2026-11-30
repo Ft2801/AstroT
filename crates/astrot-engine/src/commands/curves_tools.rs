@@ -551,7 +551,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "temperature_tint",
             &[],
             "temperature_tint [-temperature=0] [-tint=0] [-noprotect] | -kelvin=K [-tint=0]",
-            "AstroT Temperature / Tint white balance (dialog sliders, or the scripting API kelvin form)",
+            "White balance with temperature and tint controls, or Kelvin input in scripts.",
             parse_temptint,
             exec_temptint,
         ),

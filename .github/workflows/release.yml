@@ -250,6 +250,17 @@ jobs:
     steps:
       - name: Install the build tools of the container
         run: |
+          # Bullseye is archived; the live security mirror no longer retains every old package revision.
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+            if [ -f "$source" ]; then
+              sed -i \
+                -e 's|security.debian.org/debian-security|archive.debian.org/debian-security|g' \
+                -e 's|deb.debian.org/debian-security|archive.debian.org/debian-security|g' \
+                -e 's|deb.debian.org/debian|archive.debian.org/debian|g' \
+                "$source"
+            fi
+          done
+          printf 'Acquire::Check-Valid-Until "false";\n' > /etc/apt/apt.conf.d/99bullseye-archive
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config \
             libxkbcommon-dev libwayland-dev python3 python3-pip file dpkg-dev binutils xz-utils

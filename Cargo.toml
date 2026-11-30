@@ -59,8 +59,6 @@ edition = "2024"
 rust-version = "1.85"
 license = "GPL-3.0-or-later"
 authors = ["Fabio Tempera"]
-repository = "https://github.com/Ft2801/AstroT"
-description = "AstroT: a professional astrophotography processing suite in Rust, from calibration to scripting"
 
 [workspace.dependencies]
 # glibc 2.36 compatible float maths (the libm bundled with the pinned Pipeline AppImage).
