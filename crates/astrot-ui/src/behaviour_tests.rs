@@ -341,6 +341,11 @@ fn the_tstar_histogram_script_runs_as_in_tstar() {
     assert_ne!(low_label(&app), low_before, "the clipping label is live");
     // Release: the preview is drawn again with the new tables.
     press(&mut h, &mut app, (sliders[0], "sliderReleased", 500.0));
+    // the script redraws the preview on its own thread: a loaded machine takes a few frames more
+    let t_rel = std::time::Instant::now();
+    while app.session.doc(doc).unwrap().revision <= rev_before && t_rel.elapsed().as_secs() < 30 {
+        h.frame(&mut app);
+    }
     assert!(app.session.doc(doc).unwrap().revision > rev_before, "the preview follows the release");
     assert_eq!(pixels(&app, doc).0, before, "nothing reaches the pixels before Apply");
     // OK: the stretch is applied and the dialog closes.

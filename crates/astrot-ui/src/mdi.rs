@@ -469,7 +469,7 @@ impl AstroTApp {
             _ => None,
         };
         let help_rect = help_text.as_ref().map(|_| {
-            let side = (t.title_bar_height - 4.0).min(20.0).max(16.0);
+            let side = (t.title_bar_height - 4.0).clamp(16.0, 20.0);
             Rect::from_center_size(Pos2::new(title.min.x + 5.0 + side / 2.0, title.center().y), Vec2::splat(side))
         });
         let title_drag_area = help_rect.map_or(title, |rect| Rect::from_min_max(Pos2::new(rect.max.x, title.min.y), title.max));

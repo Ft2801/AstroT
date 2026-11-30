@@ -79,6 +79,127 @@ pub fn rgb_to_gray_u16(src: &[u16], width: usize, height: usize, swap_blue: bool
     });
 }
 
+/// The luminance (0.299 R + 0.587 G + 0.114 B) of the bilinear demosaic of a Bayer mosaic,
+/// straight from the mosaic in one pass: at every site the two missing colours are the means of
+/// the nearest sites of that colour (replicated borders). `pattern` names the colours of the
+/// 2 x 2 cell at the origin (`RGGB`, `BGGR`, `GRBG`, `GBRG`). It is the bilinear demosaic followed
+/// by `rgb_to_gray`, without the rounding of the intermediate colours: a fast analysis frame.
+pub fn bayer_luma_bilinear_u16(src: &[u16], w: usize, h: usize, pattern: &str) -> Option<Vec<u16>> {
+    let p = pattern.as_bytes();
+    if p.len() != 4 || w < 2 || h < 2 || src.len() < w * h {
+        return None;
+    }
+    let mut dst = vec![0u16; w * h];
+    crate::parx::chunks_mut_enum(&mut dst[..], w, |y, row| bayer_luma_row(src, w, h, p, y, row));
+    Some(dst)
+}
+
+/// The bilinear demosaic of a Bayer mosaic (the colours of [`bayer_luma_bilinear_u16`],
+/// unrounded) on the rectangle `[x0, x0 + rw) x [y0, y0 + rh)` of the frame, written as channel
+/// rows: row `y` of the rectangle holds its red, green and blue rows one after the other
+/// (`out[(y * 3 + c) * rw + x]`). False when the pattern or the sizes do not fit.
+#[allow(clippy::too_many_arguments)]
+pub fn bayer_bilinear_rows_f32(
+    src: &[u16],
+    w: usize,
+    h: usize,
+    pattern: &str,
+    x0: usize,
+    y0: usize,
+    rw: usize,
+    rh: usize,
+    out: &mut [f32],
+) -> bool {
+    let p = pattern.as_bytes();
+    if p.len() != 4 || w < 2 || h < 2 || src.len() < w * h || x0 + rw > w || y0 + rh > h || out.len() < rw * rh * 3 {
+        return false;
+    }
+    crate::parx::chunks_mut_enum(&mut out[..rw * rh * 3], rw * 3, |y, rows| bayer_rgb_rows(src, w, h, p, x0, y0 + y, rows));
+    true
+}
+
+/// The bilinear colours of the site `x` of the row `r1` (rows `r0` above and `r2` below).
+#[inline(always)]
+fn bilinear_site(r0: &[u16], r1: &[u16], r2: &[u16], p: &[u8], y: usize, x: usize, w: usize) -> (f32, f32, f32) {
+    let v = |r: &[u16], x: usize| f32::from(r[x]);
+    let xm = x.saturating_sub(1);
+    let xp = (x + 1).min(w - 1);
+    let c = p[(y & 1) * 2 + (x & 1)];
+    let centre = v(r1, x);
+    let cross = 0.25 * (v(r0, x) + v(r2, x) + v(r1, xm) + v(r1, xp));
+    let diag = 0.25 * (v(r0, xm) + v(r0, xp) + v(r2, xm) + v(r2, xp));
+    let horiz = 0.5 * (v(r1, xm) + v(r1, xp));
+    let vert = 0.5 * (v(r0, x) + v(r2, x));
+    match c {
+        b'R' => (centre, cross, diag),
+        b'B' => (diag, cross, centre),
+        // a green site: the colour of its row sits left and right of it
+        _ => {
+            if p[(y & 1) * 2 + ((x + 1) & 1)] == b'R' {
+                (horiz, centre, vert)
+            } else {
+                (vert, centre, horiz)
+            }
+        }
+    }
+}
+
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn bayer_rgb_rows(src: &[u16], w: usize, h: usize, p: &[u8], x0: usize, y: usize, rows: &mut [f32]) {
+    let ym = y.saturating_sub(1);
+    let yp = (y + 1).min(h - 1);
+    let (r0, r1, r2) = (&src[ym * w..ym * w + w], &src[y * w..y * w + w], &src[yp * w..yp * w + w]);
+    let rw = rows.len() / 3;
+    let (red, rest) = rows.split_at_mut(rw);
+    let (green, blue) = rest.split_at_mut(rw);
+    for x in 0..rw {
+        let (r, g, b) = bilinear_site(r0, r1, r2, p, y, x0 + x, w);
+        red[x] = r;
+        green[x] = g;
+        blue[x] = b;
+    }
+}
+
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn bayer_luma_row(src: &[u16], w: usize, h: usize, p: &[u8], y: usize, row: &mut [u16]) {
+    let ym = y.saturating_sub(1);
+    let yp = (y + 1).min(h - 1);
+    let (r0, r1, r2) = (&src[ym * w..ym * w + w], &src[y * w..y * w + w], &src[yp * w..yp * w + w]);
+    let luma = |r: f32, g: f32, b: f32| (0.299 * r + 0.587 * g + 0.114 * b + 0.5).clamp(0.0, 65535.0) as u16;
+    // the first and last columns replicate their neighbours
+    for x in [0, w - 1] {
+        let (r, g, b) = bilinear_site(r0, r1, r2, p, y, x, w);
+        row[x] = luma(r, g, b);
+    }
+    // inside the row the colour of a column depends only on its parity: one run of the same
+    // formula per parity, with the operations of `bilinear_site` in the same order
+    for par in 0..2 {
+        let c = p[(y & 1) * 2 + par];
+        let red_row = p[(y & 1) * 2 + (1 - par)] == b'R';
+        let first = if par == 1 { 1 } else { 2 };
+        let v = |r: &[u16], x: usize| f32::from(r[x]);
+        let mut x = first;
+        while x + 1 < w {
+            let centre = v(r1, x);
+            let (xm, xp) = (x - 1, x + 1);
+            let (r, g, b) = match c {
+                b'R' => {
+                    (centre, 0.25 * (v(r0, x) + v(r2, x) + v(r1, xm) + v(r1, xp)), 0.25 * (v(r0, xm) + v(r0, xp) + v(r2, xm) + v(r2, xp)))
+                }
+                b'B' => {
+                    (0.25 * (v(r0, xm) + v(r0, xp) + v(r2, xm) + v(r2, xp)), 0.25 * (v(r0, x) + v(r2, x) + v(r1, xm) + v(r1, xp)), centre)
+                }
+                _ => {
+                    let (horiz, vert) = (0.5 * (v(r1, xm) + v(r1, xp)), 0.5 * (v(r0, x) + v(r2, x)));
+                    if red_row { (horiz, centre, vert) } else { (vert, centre, horiz) }
+                }
+            };
+            row[x] = luma(r, g, b);
+            x += 2;
+        }
+    }
+}
+
 /// `cvtColor(COLOR_RGB2GRAY)` on a CV_32F interleaved RGB image (coeffs 0.299/0.587/0.114,
 /// swap when blueIdx==0). Matches RGB2Gray<float>: saturate_cast<float> is identity.
 pub fn rgb_to_gray_f32(src: &[f32], width: usize, height: usize, swap_blue: bool, dst: &mut [f32]) {
@@ -886,6 +1007,94 @@ mod tests {
     use super::mpp_bayer_to_rgb_u16;
 
     #[test]
+    fn every_bayer_code_gives_back_the_colours_of_a_flat_scene() {
+        let (w, h) = (8usize, 8usize);
+        let (r, g, b) = (1000u16, 2000u16, 3000u16);
+        for (pat, code) in [("RGGB", BayerCode::Rggb), ("BGGR", BayerCode::Bggr), ("GRBG", BayerCode::Grbg), ("GBRG", BayerCode::Gbrg)] {
+            let p = pat.as_bytes();
+            let src: Vec<u16> = (0..w * h)
+                .map(|i| match p[((i / w) & 1) * 2 + ((i % w) & 1)] {
+                    b'R' => r,
+                    b'B' => b,
+                    _ => g,
+                })
+                .collect();
+            let rgb = mpp_bayer_to_rgb_u16(&src, w, h, code);
+            let at = (3 * w + 3) * 3;
+            assert_eq!((rgb[at], rgb[at + 1], rgb[at + 2]), (r, g, b), "{pat}");
+        }
+    }
+
+    #[test]
+    fn the_luma_by_columns_is_the_luma_site_by_site() {
+        for (w, h) in [(37usize, 29usize), (2, 2), (3, 5), (64, 48)] {
+            let src: Vec<u16> = (0..w * h).map(|i| ((i * 2_654_435_761usize) % 60000) as u16).collect();
+            for pat in ["RGGB", "BGGR", "GRBG", "GBRG"] {
+                let p = pat.as_bytes();
+                let got = super::bayer_luma_bilinear_u16(&src, w, h, pat).unwrap_or_default();
+                for y in 0..h {
+                    let (ym, yp) = (y.saturating_sub(1), (y + 1).min(h - 1));
+                    let (r0, r1, r2) = (&src[ym * w..ym * w + w], &src[y * w..y * w + w], &src[yp * w..yp * w + w]);
+                    for x in 0..w {
+                        let (r, g, b) = super::bilinear_site(r0, r1, r2, p, y, x, w);
+                        let want = (0.299 * r + 0.587 * g + 0.114 * b + 0.5).clamp(0.0, 65535.0) as u16;
+                        assert_eq!(got[y * w + x], want, "{pat} {w}x{h} ({x}, {y})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_luma_of_the_mosaic_is_the_luma_of_the_bilinear_demosaic() {
+        let (w, h) = (37usize, 29usize);
+        let src: Vec<u16> = (0..w * h).map(|i| ((i * 2_654_435_761usize) % 60000) as u16).collect();
+        for (pat, code) in [("RGGB", BayerCode::Rggb), ("BGGR", BayerCode::Bggr), ("GRBG", BayerCode::Grbg), ("GBRG", BayerCode::Gbrg)] {
+            let rgb = mpp_bayer_to_rgb_u16(&src, w, h, code);
+            let mut want = vec![0u16; w * h];
+            super::rgb_to_gray_u16(&rgb, w, h, true, &mut want);
+            let got = super::bayer_luma_bilinear_u16(&src, w, h, pat).unwrap();
+            let mut bad = 0;
+            for y in 1..h - 1 {
+                for x in 1..w - 1 {
+                    let (a, b) = (i32::from(want[y * w + x]), i32::from(got[y * w + x]));
+                    if (a - b).abs() > 2 {
+                        bad += 1;
+                    }
+                }
+            }
+            assert_eq!(bad, 0, "{pat}");
+        }
+    }
+
+    #[test]
+    fn the_bilinear_colours_of_the_mosaic_are_the_bilinear_demosaic() {
+        let (w, h) = (37usize, 29usize);
+        let src: Vec<u16> = (0..w * h).map(|i| ((i * 2_654_435_761usize) % 60000) as u16).collect();
+        // the whole frame and a rectangle inside it
+        for (x0, y0, rw, rh) in [(0usize, 0usize, w, h), (5, 3, 20, 17)] {
+            for (pat, code) in [("RGGB", BayerCode::Rggb), ("BGGR", BayerCode::Bggr), ("GRBG", BayerCode::Grbg), ("GBRG", BayerCode::Gbrg)]
+            {
+                let want = mpp_bayer_to_rgb_u16(&src, w, h, code);
+                let mut got = vec![0f32; rw * rh * 3];
+                assert!(super::bayer_bilinear_rows_f32(&src, w, h, pat, x0, y0, rw, rh, &mut got));
+                for y in 0..rh {
+                    for x in 0..rw {
+                        let (fx, fy) = (x0 + x, y0 + y);
+                        if fx == 0 || fy == 0 || fx == w - 1 || fy == h - 1 {
+                            continue;
+                        }
+                        for c in 0..3 {
+                            let v = f32::from(want[(fy * w + fx) * 3 + c]);
+                            assert!((v - got[(y * 3 + c) * rw + x]).abs() <= 1.0, "{pat} {fx} {fy} {c}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_rectangle_of_the_resize_is_the_resize_bit_for_bit() {
         let (sw, sh, dw, dh) = (23usize, 17usize, 1013usize, 746usize);
         let src: Vec<f32> = (0..sw * sh).map(|i| ((i * 2_654_435_761usize) % 1000) as f32 * 0.0137 - 4.0).collect();
@@ -1154,8 +1363,11 @@ impl BayerCode {
         match self {
             BayerCode::Rggb => (1, false),
             BayerCode::Bggr => (-1, false),
-            BayerCode::Gbrg => (1, true),
-            BayerCode::Grbg => (-1, true),
+            // cvtColor: `blue = -1` for the BG and GB codes, negated for the RGB outputs, and
+            // `start_with_green` for GB and GR; GRBG is COLOR_BayerGB2RGB, GBRG COLOR_BayerGR2RGB
+            // (checked against cv2 on mosaics of known colours)
+            BayerCode::Grbg => (1, true),
+            BayerCode::Gbrg => (-1, true),
         }
     }
 }

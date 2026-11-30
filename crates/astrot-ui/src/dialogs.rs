@@ -5063,6 +5063,7 @@ impl AstroTApp {
                     for (label, field, want_dir) in [
                         (self.tr("GraXpert Executable:").to_string(), "graxpert_path", false),
                         (self.tr("StarNet Executable:").to_string(), "starnet_path", false),
+                        (self.tr("ASTAP Executable:").to_string(), "astap_exe", false),
                         (self.tr("ASTAP Database Folder:").to_string(), "astap_database", true),
                         (self.tr("Project Files Root:").to_string(), "project_root", true),
                         (self.tr("Model directory (Cosmic Clarity/RCastro):").to_string(), "model_dir", true),
@@ -5071,6 +5072,7 @@ impl AstroTApp {
                         let value = match field {
                             "graxpert_path" => &mut d.graxpert_path,
                             "starnet_path" => &mut d.starnet_path,
+                            "astap_exe" => &mut d.astap_exe,
                             "astap_database" => &mut d.astap_database,
                             "project_root" => &mut d.project_root,
                             _ => &mut d.model_dir,
@@ -5112,13 +5114,15 @@ impl AstroTApp {
                     let status_text = if installed {
                         format!("Installed ({} sentinels found).", effective.display())
                     } else {
-                        "Cosmic Clarity models are not installed yet.".to_string()
+                        crate::l10n::t("Cosmic Clarity models are not installed yet.").to_string()
                     };
                     ui.label(RichText::new(status_text).small().color(status));
                 }
-                if ui.button(self.tr("Download Latest Cosmic Clarity Models")).clicked() {
-                    self.pending.push(Pending::ExecLine("download_models".into()));
-                }
+                ui.horizontal(|ui| {
+                    if ui.button(self.tr("Download Latest Cosmic Clarity Models")).clicked() {
+                        self.pending.push(Pending::ExecLine("download_models".into()));
+                    }
+                });
                 });
 
                 // -------------------------------------------------------- right column
@@ -5142,26 +5146,29 @@ impl AstroTApp {
                 crate::qt::group(ui, self.tr("ASTAP Star Database"), |ui| {
                 {
                     let installed = !d.astap_database.trim().is_empty() && std::path::Path::new(d.astap_database.trim()).is_dir();
-                    let status_text = if installed { "ASTAP database folder set." } else { "No manual ASTAP database folder set; the bundled binary uses its own copy." };
-                    ui.label(RichText::new(crate::l10n::t(status_text)).small().color(if installed { t.status_text } else { t.log_error }));
+                    // the native solver (the default) needs no database: an unset folder is no error
+                    let status_text = if installed { "ASTAP database folder set." } else { "Found automatically next to ASTAP." };
+                    ui.label(RichText::new(crate::l10n::t(status_text)).small().color(t.status_text));
                 }
-                if ui.button(self.tr("Download ASTAP D50 Star Database")).clicked() {
-                    self.pending.push(Pending::ExecLine("download_astap".into()));
-                }
+                ui.horizontal(|ui| {
+                    if ui.button(self.tr("Download ASTAP D50 Star Database")).clicked() {
+                        self.pending.push(Pending::ExecLine("download_astap".into()));
+                    }
+                });
                 });
                 ui.add_space(4.0);
                 ui.add_space(4.0);
                 crate::qt::group(ui, self.tr("Stacking defaults"), |ui| {
                 egui::Grid::new(("settings.stacking", id)).num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
                     ui.label(self.tr("Rejection:"));
-                    egui::ComboBox::from_id_salt(("settings.rej", id)).selected_text(d.stack_rejection.clone()).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt(("settings.rej", id)).selected_text(crate::l10n::t(&d.stack_rejection).to_string()).show_ui(ui, |ui| {
                         for v in ["none", "percentile", "sigma", "mad", "median", "winsorized", "linear", "gesd"] {
                             ui.selectable_label(d.stack_rejection == v, crate::l10n::t(v)).clicked().then(|| d.stack_rejection = v.to_string());
                         }
                     });
                     ui.end_row();
                     ui.label(self.tr("Normalisation:"));
-                    egui::ComboBox::from_id_salt(("settings.norm", id)).selected_text(d.stack_norm.clone()).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt(("settings.norm", id)).selected_text(crate::l10n::t(&d.stack_norm).to_string()).show_ui(ui, |ui| {
                         for v in ["none", "additive", "multiplicative", "additive+scaling", "multiplicative+scaling"] {
                             ui.selectable_label(d.stack_norm == v, crate::l10n::t(v)).clicked().then(|| d.stack_norm = v.to_string());
                         }
@@ -5322,7 +5329,7 @@ impl AstroTApp {
             return existing;
         }
         let id =
-            self.state.add_window(self.tr("Settings"), WindowKind::Settings { draft: Box::new(self.settings.clone()) }, [980.0, 775.0]);
+            self.state.add_window(self.tr("Settings"), WindowKind::Settings { draft: Box::new(self.settings.clone()) }, [1120.0, 775.0]);
         self.state.activate(id);
         id
     }

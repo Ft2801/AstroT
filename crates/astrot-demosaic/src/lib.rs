@@ -286,9 +286,39 @@ pub fn demosaic_plan(method: Method, width: usize, height: usize, raw: &[f32], p
     }
 }
 
+/// [`demosaic_plan`] for a fast preview of the same method: RCD starts every row of tiles from
+/// clean buffers ([`rcd::rcd_demosaic_cold`]); the other methods are the plan itself.
+pub fn demosaic_plan_cold(method: Method, width: usize, height: usize, raw: &[f32], pattern: &str, amaze_scale: f32) -> Result<Rgb, Error> {
+    if method != Method::Rcd {
+        return demosaic_plan(method, width, height, raw, pattern, amaze_scale);
+    }
+    if raw.len() != width * height {
+        return Err(Error::Size);
+    }
+    let cfa = cfarray3(pattern).ok_or(Error::WrongCfa)?;
+    rcd::rcd_demosaic_cold(width, height, raw, &cfa)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cold_rcd_differs_from_the_plan_only_near_the_tiles_it_skips() {
+        let (w, h) = (601usize, 523usize);
+        let raw: Vec<f32> = (0..w * h).map(|i| (((i * 2_654_435_761usize) % 4000) as f32) * 8.0 + 20000.0).collect();
+        let both = (demosaic_plan(Method::Rcd, w, h, &raw, "RGGB", 65535.0), demosaic_plan_cold(Method::Rcd, w, h, &raw, "RGGB", 65535.0));
+        assert!(both.0.is_ok() && both.1.is_ok());
+        let (Ok(a), Ok(b)) = both else { return };
+        let mut differ = 0usize;
+        for (x, y) in a.red.iter().zip(&b.red).chain(a.green.iter().zip(&b.green)).chain(a.blue.iter().zip(&b.blue)) {
+            if x != y {
+                differ += 1;
+            }
+        }
+        // the same image but for a few samples at the edges of the narrower last tiles
+        assert!(differ * 200 < 3 * w * h, "{differ}");
+    }
 
     #[test]
     fn cfa_validation() {

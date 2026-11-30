@@ -314,6 +314,17 @@ fn rows_of<'a>(plane: &'a mut [f32], bounds: &[(usize, usize)], width: usize) ->
 
 /// Demosaic `raw` (values in [0, 65535]) with RCD.
 pub fn rcd_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArray) -> Result<Rgb, Error> {
+    rcd_demosaic_with(width, height, raw, cfarray, true)
+}
+
+/// [`rcd_demosaic`] with every row of tiles started from clean buffers, as the first one: the
+/// warm-up tiles only reproduce, bit for bit, what the narrower last tiles of the sequential
+/// reference read past their edges, and cost a third more work on a small image.
+pub fn rcd_demosaic_cold(width: usize, height: usize, raw: &[f32], cfarray: &CfArray) -> Result<Rgb, Error> {
+    rcd_demosaic_with(width, height, raw, cfarray, false)
+}
+
+fn rcd_demosaic_with(width: usize, height: usize, raw: &[f32], cfarray: &CfArray, warm: bool) -> Result<Rgb, Error> {
     if !validate_bayer_cfa(3, cfarray) {
         return Err(Error::WrongCfa);
     }
@@ -358,7 +369,7 @@ pub fn rcd_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArray)
             // The reference runs the tiles one after the other in the same buffers, and the edges
             // of the narrower last tiles read what the tiles before them left there. A worker first
             // filters the last tiles of the row above, without output, to start from that state.
-            let warm_from = if tr > 0 { (num_tw - WARM_TILES).max(0) } else { num_tw };
+            let warm_from = if tr > 0 && warm { (num_tw - WARM_TILES).max(0) } else { num_tw };
             let order = (warm_from..num_tw).map(|tc| (tr - 1, tc, false)).chain((0..num_tw).map(|tc| (tr, tc, true)));
             for (tr, tc, emit) in order {
                 let row_start = tr * TSN;

@@ -86,7 +86,14 @@ const DBL: &[(u64, u64, u64, u64)] = &[
 fn atanh_keeps_the_appimage_semantics_at_the_anchors() {
     for (xb, w_asinh, w_acosh, w_atanh) in DBL {
         let x = f64::from_bits(*xb);
-        assert_eq!(libm64::atanh(x / 8.0).to_bits(), *w_atanh, "atanh {x:e}");
+        let got = libm64::atanh(x / 8.0);
+        if f64::from_bits(*w_atanh).is_nan() {
+            // Outside [-1, 1] the result is the NaN of 0/0, whose sign is the processor's: the
+            // default NaN of x86 is negative, the one of ARM positive (glibc gives the same on each).
+            assert!(got.is_nan(), "atanh {x:e}: {got}");
+            continue;
+        }
+        assert_eq!(got.to_bits(), *w_atanh, "atanh {x:e}");
         // The other two columns double as a spot check of the std-comparable functions.
         assert_eq!(libm64::asinh(x).to_bits(), *w_asinh, "asinh anchor {x:e}");
         assert_eq!(libm64::acosh(1.0 + x.abs()).to_bits(), *w_acosh, "acosh anchor {x:e}");

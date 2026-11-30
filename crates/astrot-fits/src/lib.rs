@@ -376,6 +376,28 @@ pub struct ReadOptions {
     pub raw_values: bool,
 }
 
+/// An image HDU: its index in the file and its `EXTNAME`.
+pub type NamedHdu = (usize, Option<String>);
+
+/// More image HDUs than this, all of one geometry, are the frames of a FITS sequence.
+const SEQUENCE_MIN_FRAMES: usize = 8;
+
+/// The image HDUs of a FITS file: `(index, EXTNAME)`, and whether they are the frames of a
+/// FITS sequence (a FITSEQ holds many frames of one geometry, one per HDU; a multi-extension
+/// file holds a few images, of any geometry).
+pub fn image_hdus(bytes: &[u8]) -> Result<(Vec<NamedHdu>, bool)> {
+    let hdus = parse_hdus(bytes)?;
+    let images: Vec<&Hdu> = hdus.iter().filter(|h| h.is_image() && h.is_sequence_image()).collect();
+    let sequence = images.len() > SEQUENCE_MIN_FRAMES && images.iter().all(|h| h.naxes == images[0].naxes);
+    let list = hdus
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.is_image() && h.is_sequence_image())
+        .map(|(i, h)| (i, h.value("EXTNAME").and_then(CardValue::as_str).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())))
+        .collect();
+    Ok((list, sequence))
+}
+
 /// Read an image from FITS bytes.
 pub fn read_image_bytes(bytes: &[u8], opts: ReadOptions) -> Result<Image> {
     let hdus = parse_hdus(bytes)?;

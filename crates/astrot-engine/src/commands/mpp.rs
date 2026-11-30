@@ -884,6 +884,8 @@ fn read_analysis_frame(seq: &Sequence, ser: Option<&SerSource>, i: usize, cfg: &
     let (w, h) = (seq.rx, seq.ry);
     let mut mono: Vec<u16> = if planes.len() == 1 {
         match pattern {
+            // the fast profile: the luminance straight from the mosaic, in one pass
+            Some(pat) if cfg.alignment_points_method == 1 => astrot_cv::ocv::bayer_luma_bilinear_u16(&planes[0], w, h, pat)?,
             Some(pat) => {
                 let code = bayer_code(pat)?;
                 let rgb = astrot_cv::ocv::mpp_bayer_to_rgb_u16(&planes[0], w, h, code);
@@ -954,6 +956,109 @@ fn read_full_frame(seq: &Sequence, ser: Option<&SerSource>, i: usize, cfg: &MppC
             Some(astrot_cv::ocv::mpp_bayer_to_rgb_u16(&planes[0], w, h, code))
         }
     }
+}
+
+/// The reader of Stage C in the fast profile: the rectangle `rect` of frame `i` (the whole frame
+/// when `full`) as channel rows into `out`, on the 16-bit scale. A Bayer mosaic is demosaiced
+/// with the chosen method on the rectangle (with the border the method needs, on whole 2 x 2
+/// cells) and bilinearly elsewhere; other frames are their stored samples.
+#[allow(clippy::too_many_arguments)]
+fn read_rect_frame(
+    seq: &Sequence,
+    ser: Option<&SerSource>,
+    i: usize,
+    cfg: &MppConfig,
+    pattern: Option<&str>,
+    rect: [usize; 4],
+    full: bool,
+    out: &mut astrot_register::mpp::warp_multi::RectFrame,
+) -> bool {
+    thread_local! {
+        static CROP: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let Some(planes) = read_frame_raw_u16(seq, ser, i) else { return false };
+    let (w, h) = (seq.rx, seq.ry);
+    let (rx0, ry0, rx1, ry1) = if full { (0, 0, w, h) } else { (rect[0].min(w), rect[1].min(h), rect[2].min(w), rect[3].min(h)) };
+    if rx1 <= rx0 || ry1 <= ry0 {
+        return false;
+    }
+    let (rw, rh) = (rx1 - rx0, ry1 - ry0);
+    let mosaic = match pattern {
+        Some(pat) if planes.len() == 1 => Some(pat),
+        _ => None,
+    };
+    let cn = if mosaic.is_some() { 3 } else { planes.len() };
+    out.data.resize(rw * rh * cn, 0.0);
+    (out.x0, out.y0, out.w, out.h, out.cn) = (rx0, ry0, rw, rh, cn);
+    let Some(pat) = mosaic else {
+        // the stored samples
+        crate::parx::chunks_mut_enum(&mut out.data[..], rw * cn, |y, rows| {
+            for (c, plane) in planes.iter().enumerate() {
+                let s = (ry0 + y) * w + rx0;
+                for (d, &v) in rows[c * rw..(c + 1) * rw].iter_mut().zip(&plane[s..s + rw]) {
+                    *d = f32::from(v);
+                }
+            }
+        });
+        return true;
+    };
+    let mosaic = &planes[0];
+    let max_val = if cfg.bitdepth == 8 { 255.0 } else { 65535.0 };
+    let method = match cfg.debayer_method {
+        MppDebayer::Lmmse => astrot_demosaic::Method::Lmmse,
+        MppDebayer::Rcd => astrot_demosaic::Method::Rcd,
+        MppDebayer::Vng => astrot_demosaic::Method::Vng,
+        MppDebayer::Ahd => astrot_demosaic::Method::Ahd,
+        MppDebayer::Amaze => astrot_demosaic::Method::Amaze,
+        MppDebayer::Dcb => astrot_demosaic::Method::Dcb,
+        MppDebayer::Hphd => astrot_demosaic::Method::Hphd,
+        MppDebayer::Igv => astrot_demosaic::Method::Igv,
+        MppDebayer::Bilinear | MppDebayer::SuperPixel => astrot_demosaic::Method::Bilinear,
+    };
+    // the method's rectangle, widened by its border on whole 2 x 2 cells (the crop keeps the
+    // pattern of the frame)
+    const MARGIN: usize = 16;
+    let x0 = rect[0].min(w).saturating_sub(MARGIN) & !1;
+    let y0 = rect[1].min(h).saturating_sub(MARGIN) & !1;
+    let x1 = (rect[2] + MARGIN).min(w);
+    let y1 = (rect[3] + MARGIN).min(h);
+    let method_fits = method != astrot_demosaic::Method::Bilinear && x1 > x0 + 8 && y1 > y0 + 8;
+    if (full || !method_fits) && !astrot_cv::ocv::bayer_bilinear_rows_f32(mosaic, w, h, pat, rx0, ry0, rw, rh, &mut out.data) {
+        return false;
+    }
+    if !method_fits {
+        return true;
+    }
+    let (cw, ch) = (x1 - x0, y1 - y0);
+    let rgb = CROP.with(|crop| {
+        let mut crop = crop.borrow_mut();
+        crop.resize(cw * ch, 0.0);
+        for y in 0..ch {
+            let s = (y0 + y) * w + x0;
+            for (d, &v) in crop[y * cw..(y + 1) * cw].iter_mut().zip(&mosaic[s..s + cw]) {
+                *d = f32::from(v);
+            }
+        }
+        astrot_demosaic::demosaic_plan_cold(method, cw, ch, &crop, pat, max_val).ok()
+    });
+    let Some(rgb) = rgb else { return false };
+    // pasted without the margin (except where the crop reaches the edge of the frame), inside
+    // the rectangle of `out`
+    let px0 = (if x0 == 0 { x0 } else { x0 + MARGIN }).max(rx0);
+    let py0 = (if y0 == 0 { y0 } else { y0 + MARGIN }).max(ry0);
+    let px1 = (if x1 == w { x1 } else { x1.saturating_sub(MARGIN) }).min(rx1);
+    let py1 = (if y1 == h { y1 } else { y1.saturating_sub(MARGIN) }).min(ry1);
+    for fy in py0..py1 {
+        let s = (fy - y0) * cw;
+        let d = (fy - ry0) * 3 * rw;
+        for (c, plane) in [&rgb.red, &rgb.green, &rgb.blue].into_iter().enumerate() {
+            let row = &mut out.data[d + c * rw..d + (c + 1) * rw];
+            for fx in px0..px1 {
+                row[fx - rx0] = plane[s + fx - x0].clamp(0.0, max_val);
+            }
+        }
+    }
+    true
 }
 
 /// `mpp_analysis_in_flight_slots`'s peak_bpp: 8 mono / 14 CFA / 18 RGB.
@@ -1140,6 +1245,13 @@ fn run_stage_c_multi(
     let live: Vec<u8> = crate::parx::collect_range(n, |i| u8::from(seq.imgparam[i].incl));
     let first = cfgs.first().cloned().unwrap_or_else(|| run.cfg.clone());
     let read_full = |i: usize| -> Option<Vec<u16>> { read_full_frame(seq, ser, i, &first, pat.as_deref()) };
+    // the fast profile: the colour frames are read on the rectangle the points need
+    // the fast profile: every frame is read on the rectangle its points need
+    let read_rect = |i: usize, rect: [usize; 4], full: bool, out: &mut astrot_register::mpp::warp_multi::RectFrame| -> bool {
+        read_rect_frame(seq, ser, i, &first, pat.as_deref(), rect, full, out)
+    };
+    let rect_reader: Option<astrot_register::mpp::warp_multi::RectFrameProvider<'_>> = (first.alignment_points_method == 1)
+        .then_some(&read_rect as &(dyn Fn(usize, [usize; 4], bool, &mut astrot_register::mpp::warp_multi::RectFrame) -> bool + Sync));
     let mut log = |m: &str| messages.push(m.to_string());
     mpp_stack_apply_multi(
         run,
@@ -1147,6 +1259,7 @@ fn run_stage_c_multi(
         cfgs,
         Some(&live),
         read_full,
+        rect_reader,
         seq.rx,
         seq.ry,
         usize::try_from(seq.nb_layers.max(1)).unwrap_or(1),

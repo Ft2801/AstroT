@@ -264,7 +264,8 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config \
             libxkbcommon-dev libwayland-dev python3 python3-pip file dpkg-dev binutils xz-utils
-          python3 -m pip install --disable-pip-version-check "Pillow==13.0.0"
+          # The Debian 11 container has Python 3.9: Pillow 13 needs 3.10, 11.3 is the last for 3.9.
+          python3 -m pip install --disable-pip-version-check "Pillow==13.0.0; python_version >= '3.10'" "Pillow==11.3.0; python_version < '3.10'"
           case "${{ matrix.arch }}" in
             x86_64)
               rustup_target=x86_64-unknown-linux-gnu

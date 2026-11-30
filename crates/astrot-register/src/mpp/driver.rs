@@ -411,8 +411,13 @@ pub fn mpp_analyze(
         "Analyze",
         log,
     )?;
-    let cached_count = pick.cached_count;
     let blurred_count = pick.blurred_count;
+    // The fast profile with the blur of every frame kept: the qualities of the points and their
+    // shifts read the blurs, and only the reference frame needs the frames themselves (a few,
+    // read again from the capture). Keeping them too would double the memory of the analysis,
+    // and past the memory of the machine the system pages the caches out.
+    let raw_unneeded = cfg.alignment_points_method == 1 && !cfg.alignment_points_refine_reference && blurred_count >= n;
+    let cached_count = if raw_unneeded { 0 } else { pick.cached_count };
 
     let any_cache = cached_count > 0;
     let any_blur = blurred_count > 0;
@@ -1112,6 +1117,7 @@ pub fn mpp_stack_apply_multi(
     cfgs: &[MppConfig],
     live_included: Option<&[u8]>,
     read_full: impl Fn(usize) -> Option<Vec<u16>> + Sync,
+    read_rect: Option<super::warp_multi::RectFrameProvider<'_>>,
     frame_src_w: usize,
     frame_src_h: usize,
     num_channels_full: usize,
@@ -1147,6 +1153,7 @@ pub fn mpp_stack_apply_multi(
     log(&format!("Stack (mpp): warp-field engine, {} shares in one pass, {max_threads} thread(s)", cfgs.len()));
     let results = super::warp_multi::stack_warp_apply_multi(
         &read_full,
+        read_rect,
         n,
         frame_src_w,
         frame_src_h,

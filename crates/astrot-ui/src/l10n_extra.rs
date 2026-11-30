@@ -1109,6 +1109,21 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Fragt den Release-Feed des Projekts ab, ob eine neuere Version existiert, und gibt Notizen sowie das Paket dieser Plattform zurück",
     ),
     (
+        "ASTAP database folder set.",
+        "Cartella del database ASTAP impostata.",
+        "Carpeta de la base de datos ASTAP establecida.",
+        "Dossier de la base ASTAP défini.",
+        "ASTAP-Datenbankordner festgelegt.",
+    ),
+    ("ASTAP Executable:", "Eseguibile ASTAP:", "Ejecutable de ASTAP:", "Exécutable ASTAP :", "ASTAP-Programm:"),
+    (
+        "ASTAP was not found: install it, or set its executable in Settings (the native solver needs none).",
+        "ASTAP non trovato: installalo o imposta il suo eseguibile nelle Impostazioni (il risolutore nativo non ne ha bisogno).",
+        "No se encontró ASTAP: instálelo o indique su ejecutable en Ajustes (el resolvedor nativo no lo necesita).",
+        "ASTAP introuvable : installez-le ou indiquez son exécutable dans les Paramètres (le solveur natif n'en a pas besoin).",
+        "ASTAP nicht gefunden: installieren Sie es oder geben Sie sein Programm in den Einstellungen an (der native Löser braucht es nicht).",
+    ),
+    (
         "Astro Catalogue Viewer exporter: save the image in the folder of its catalogue (M, NGC, IC, Caldwell, master)",
         "Esportatore Astro Catalogue Viewer: salva l'immagine nella cartella del relativo catalogo (M, NGC, IC, Caldwell, master)",
         "Exportador Astro Catalogue Viewer: guarda la imagen en la carpeta de su catálogo (M, NGC, IC, Caldwell, maestro)",
@@ -4023,6 +4038,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Found automatically", "Trovato in automatico", "Encontrado automáticamente", "Trouvé automatiquement", "Automatisch gefunden"),
     (
+        "Found automatically next to ASTAP.",
+        "Ricerca automatica accanto ad ASTAP.",
+        "Búsqueda automática junto a ASTAP.",
+        "Recherche automatique à côté d'ASTAP.",
+        "Automatische Suche neben ASTAP.",
+    ),
+    (
         "Fraction of the background pixels that receive a star",
         "Frazione dei pixel di sfondo che ricevono una stella",
         "Fracción de los píxeles del fondo que reciben una estrella",
@@ -4612,6 +4634,8 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Intensité de l'étirement hyperbolique (logarithmique).",
         "Stärke der hyperbolischen Streckung (logarithmisch).",
     ),
+    ("I/O error on %1: %2", "errore di I/O su %1: %2", "error de E/S en %1: %2", "erreur d'E/S sur %1 : %2", "E/A-Fehler bei %1: %2"),
+    ("I/O error: %1", "errore di I/O: %1", "error de E/S: %1", "erreur d'E/S : %1", "E/A-Fehler: %1"),
     (
         "Identifier of the window (read-only); App.run and Tool.executeOn accept it in place of the view.",
         "Identificatore della finestra (sola lettura); App.run e Tool.executeOn lo accettano al posto della vista.",
@@ -4878,11 +4902,32 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Intensitäts-Sigma: der Unterschied der Pixelwerte, auf den der Filter stark wirkt",
     ),
     (
+        "internal error in `%1` (recovered, the image was not modified): %2",
+        "errore interno in `%1` (recuperato, l'immagine non è stata modificata): %2",
+        "error interno en `%1` (recuperado, la imagen no se modificó): %2",
+        "erreur interne dans `%1` (récupérée, l'image n'a pas été modifiée) : %2",
+        "interner Fehler in `%1` (abgefangen, das Bild wurde nicht verändert): %2",
+    ),
+    (
         "Interpolation clamping active",
         "Limitazione dell'interpolazione attiva",
         "Limitación de la interpolación activa",
         "Limitation de l'interpolation active",
         "Interpolationsbegrenzung aktiv",
+    ),
+    (
+        "invalid image dimensions %1x%2x%3: %4",
+        "dimensioni dell'immagine non valide %1x%2x%3: %4",
+        "dimensiones de imagen no válidas %1x%2x%3: %4",
+        "dimensions d'image non valides %1x%2x%3 : %4",
+        "ungültige Bildabmessungen %1x%2x%3: %4",
+    ),
+    (
+        "invalid parameter `%1`: %2",
+        "parametro non valido `%1`: %2",
+        "parámetro no válido `%1`: %2",
+        "paramètre non valide `%1` : %2",
+        "ungültiger Parameter `%1`: %2",
     ),
     ("invalid ZIP: %1", "ZIP non valido: %1", "ZIP no válido: %1", "ZIP invalide : %1", "Ungültiges ZIP: %1"),
     ("Inverse GHS stretch.", "Stretch GHS inverso.", "Estiramiento GHS inverso.", "Étirement GHS inverse.", "Inverse GHS-Streckung."),
@@ -5555,6 +5600,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Helligkeits-Werkzeug: Aperturphotometrie der Sterne, photometrischer Nullpunkt, Gesamthelligkeit, Flächenhelligkeit und Bortle-Klasse",
     ),
     ("Major axis", "Asse maggiore", "Eje mayor", "Grand axe", "Große Achse"),
+    (
+        "malformed %1 data: %2",
+        "dati %1 non validi: %2",
+        "datos %1 mal formados: %2",
+        "données %1 mal formées : %2",
+        "fehlerhafte %1-Daten: %2",
+    ),
     ("Manual Boost", "Incremento manuale", "Refuerzo manual", "Amplification manuelle", "Manuelle Verstärkung"),
     ("Manual Boost %", "Amplificazione manuale %", "Refuerzo manual %", "Amplification manuelle %", "Manuelle Verstärkung %"),
     (
@@ -6206,6 +6258,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "aucun spectre Gaia XP dans le champ : téléchargez-le avec la Bibliothèque Gaia locale, téléchargement des spectres XP activé",
         "kein Gaia-XP-Spektrum im Feld: mit der lokalen Gaia-Bibliothek samt XP-Spektren herunterladen",
     ),
+    ("no image is loaded", "nessuna immagine caricata", "no hay ninguna imagen cargada", "aucune image n'est chargée", "kein Bild geladen"),
     (
         "No image was registered to the reference",
         "Nessuna immagine è stata registrata sul riferimento",
@@ -6659,6 +6712,14 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ("Open the minigame", "Apri il minigioco", "Abrir el minijuego", "Ouvrir le mini-jeu", "Minispiel öffnen"),
     ("Open WebObs", "Apri WebObs", "Abrir WebObs", "Ouvrir WebObs", "WebObs öffnen"),
     ("Opened %1", "Aperto %1", "Abierto %1", "Ouvert %1", "Geöffnet: %1"),
+    ("Opened %1 (%2 images)", "Aperto %1 (%2 immagini)", "Abierto %1 (%2 imágenes)", "Ouvert %1 (%2 images)", "Geöffnet: %1 (%2 Bilder)"),
+    (
+        "Opened FITS: %1 (%2 extensions)",
+        "FITS aperto: %1 (%2 estensioni)",
+        "FITS abierto: %1 (%2 extensiones)",
+        "FITS ouvert : %1 (%2 extensions)",
+        "FITS geöffnet: %1 (%2 Erweiterungen)",
+    ),
     (
         "Opening %1 Tool...",
         "Apertura dello strumento %1...",
@@ -6666,6 +6727,14 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Ouverture de l'outil %1...",
         "Werkzeug %1 wird geöffnet...",
     ),
+    (
+        "operation `%1` is not supported for this image: %2",
+        "l'operazione `%1` non è supportata per questa immagine: %2",
+        "la operación `%1` no es compatible con esta imagen: %2",
+        "l'opération `%1` n'est pas prise en charge pour cette image : %2",
+        "der Vorgang `%1` wird für dieses Bild nicht unterstützt: %2",
+    ),
+    ("operation cancelled", "operazione annullata", "operación cancelada", "opération annulée", "Vorgang abgebrochen"),
     ("Operators:", "Operatori:", "Operadores:", "Opérateurs :", "Operatoren:"),
     ("Optical Healing", "Correzione ottica", "Corrección óptica", "Correction optique", "Optische Korrektur"),
     (
@@ -8624,6 +8693,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ("Script", "Script", "Script", "Script", "Skript"),
     ("Script Console", "Console script", "Consola de scripts", "Console de scripts", "Skriptkonsole"),
     (
+        "script error at line %1: %2",
+        "errore di script alla riga %1: %2",
+        "error de script en la línea %1: %2",
+        "erreur de script à la ligne %1 : %2",
+        "Skriptfehler in Zeile %1: %2",
+    ),
+    (
         "Script execution finished successfully.",
         "Esecuzione dello script completata correttamente.",
         "Ejecución del script finalizada correctamente.",
@@ -8944,6 +9020,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Maj + clic sur l'image, ou tracez un rectangle, pour fixer le centre.",
         "Umschalt + Klick ins Bild oder ein Rechteck zeichnen, um die Mitte festzulegen.",
     ),
+    ("Shift + drag", "Maiusc + trascina", "Mayús + arrastrar", "Maj + glisser", "Umschalt + Ziehen"),
     ("Shift X", "Spostamento X", "Desplazamiento X", "Décalage X", "Verschiebung X"),
     ("Shift Y", "Spostamento Y", "Desplazamiento Y", "Décalage Y", "Verschiebung Y"),
     (
@@ -9993,6 +10070,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Die KI-Netze werden nicht mit AstroT verteilt: der Befehl models lädt das gewünschte Paket herunter, prüft Größe und SHA-256 und installiert es im Modellspeicher. Einstellungen, Aktualisierungen und Modelle zeigt den Zustand jedes Pakets.",
     ),
     (
+        "The brightest reference value used for the fit (0 to 1): stars and saturated pixels above it are left out",
+        "Il valore di riferimento più chiaro usato per l'adattamento (da 0 a 1): stelle e pixel saturi sopra di esso sono esclusi",
+        "El valor de referencia más brillante usado para el ajuste (0 a 1): las estrellas y los píxeles saturados por encima se excluyen",
+        "La valeur de référence la plus claire utilisée pour l'ajustement (0 à 1) : les étoiles et les pixels saturés au-dessus sont exclus",
+        "Der hellste Referenzwert für die Anpassung (0 bis 1): Sterne und gesättigte Pixel darüber werden ausgelassen",
+    ),
+    (
         "The brightest stars the mixing matrix is fitted on",
         "Le stelle più brillanti su cui si adatta la matrice di miscelazione",
         "Las estrellas más brillantes con las que se ajusta la matriz de mezcla",
@@ -10061,6 +10145,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Los valores actuales como objeto simple.",
         "Les valeurs actuelles sous forme d'objet simple.",
         "Die aktuellen Werte als einfaches Objekt.",
+    ),
+    (
+        "The darkest reference value used for the fit (0 to 1): darker pixels are left out",
+        "Il valore di riferimento più scuro usato per l'adattamento (da 0 a 1): i pixel più scuri sono esclusi",
+        "El valor de referencia más oscuro usado para el ajuste (0 a 1): los píxeles más oscuros se excluyen",
+        "La valeur de référence la plus sombre utilisée pour l'ajustement (0 à 1) : les pixels plus sombres sont exclus",
+        "Der dunkelste Referenzwert für die Anpassung (0 bis 1): dunklere Pixel werden ausgelassen",
     ),
     (
         "The data folder of the user is unknown (no home directory)",
@@ -10252,6 +10343,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Los desplazamientos forman una traza casi lineal: el ruido de patrón fijo no se suprimirá del todo. Probable sesión sin guiado con error polar o deriva: use guiado, dithering en direcciones aleatorias o reparta las tomas en varias sesiones.",
         "Les décalages forment une trace presque linéaire : le bruit de trame fixe ne sera pas entièrement supprimé. Sans doute une session sans guidage avec erreur polaire ou dérive : guidez, ditherez en directions aléatoires ou répartissez les poses sur plusieurs sessions.",
         "Die Versätze bilden eine fast gerade Spur, das feste Musterrauschen wird nicht ganz unterdrückt. Vermutlich eine Sitzung ohne Guiding mit Polfehler oder Drift: guiden, zufällig dithern oder die Bilder auf mehrere Sitzungen verteilen.",
+    ),
+    (
+        "The open image whose levels the active image is fitted to",
+        "L'immagine aperta ai cui livelli viene adattata l'immagine attiva",
+        "La imagen abierta a cuyos niveles se ajusta la imagen activa",
+        "L'image ouverte sur les niveaux de laquelle l'image active est ajustée",
+        "Das geöffnete Bild, an dessen Pegel das aktive Bild angepasst wird",
     ),
     (
         "The optical axis is probably not at the frame centre (a decentred corrector, a cropped or offset sensor), so the curvature number above is measured about the wrong point and is an underestimate.",
@@ -10880,6 +10978,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Einheitensuffix (z. B. \\\" px\\\").",
     ),
     ("unknown command %1", "comando sconosciuto %1", "comando desconocido %1", "commande inconnue %1", "unbekannter Befehl %1"),
+    ("unknown command `%1`", "comando sconosciuto `%1`", "comando desconocido `%1`", "commande inconnue `%1`", "unbekannter Befehl `%1`"),
     (
         "Unknown layer number %1, must be between 0 and 2, will use green layer.",
         "Numero di canale %1 sconosciuto: deve essere fra 0 e 2, si usa il canale verde.",
@@ -11813,4 +11912,4 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of rows, checked by the tests of `l10n` against the table itself.
 #[cfg(test)]
-pub(crate) const EXTRA_LEN: usize = 2280;
+pub(crate) const EXTRA_LEN: usize = 2301;

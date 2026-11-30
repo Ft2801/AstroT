@@ -764,8 +764,14 @@ impl AstroTApp {
 
     /// Open an image file in a new image window.
     pub fn open_path(&mut self, path: &str) -> Result<u64, String> {
-        let doc = self.session.open(std::path::Path::new(path)).map_err(|e| e.to_string())?;
-        Ok(self.show_doc(doc))
+        // every image of the file in a window of its own; the window of the first is returned
+        let docs = self.session.open_all(std::path::Path::new(path)).map_err(|e| e.to_string())?;
+        let mut first = None;
+        for doc in docs {
+            let win = self.show_doc(doc);
+            first.get_or_insert(win);
+        }
+        first.ok_or_else(|| "no image in the file".to_string())
     }
 
     /// The result of the tool running on the worker thread, once it is there: the engine comes
@@ -3980,6 +3986,7 @@ impl AstroTApp {
                         match field {
                             "graxpert_path" => draft.graxpert_path = path,
                             "starnet_path" => draft.starnet_path = path,
+                            "astap_exe" => draft.astap_exe = path,
                             "astap_database" => draft.astap_database = path,
                             "project_root" => draft.project_root = path,
                             "model_dir" => draft.model_dir = path,

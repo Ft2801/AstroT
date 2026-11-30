@@ -75,7 +75,10 @@ pub struct AppSettings {
     pub graxpert_path: String,
     /// TStar `paths/starnet`.
     pub starnet_path: String,
-    /// TStar `paths/astap_database` (the ASTAP database directory; the binary is bundled).
+    /// The ASTAP executable of the ASTAP plate solver (`core.astap_exe`); AstroT does not ship
+    /// ASTAP, the native solver is the default.
+    pub astap_exe: String,
+    /// TStar `paths/astap_database` (the ASTAP database directory).
     pub astap_database: String,
     /// TStar `paths/astap_extra`, additional ASTAP command line parameters.
     pub astap_extra_args: String,
@@ -156,6 +159,7 @@ impl Default for AppSettings {
             auto_conversion: "Ask".into(),
             graxpert_path: String::new(),
             starnet_path: String::new(),
+            astap_exe: String::new(),
             astap_database: String::new(),
             astap_extra_args: String::new(),
             project_root: String::new(),
@@ -263,6 +267,7 @@ impl AppSettings {
         push("core.graxpert_path", &self.graxpert_path);
         push("core.starnet_exe", &self.starnet_path);
         // The platesolve command reads `core.astap_db` and TStar's `paths.astap_extra` group.
+        push("core.astap_exe", &self.astap_exe);
         push("core.astap_db", &self.astap_database);
         push("paths.astap_extra", &self.astap_extra_args);
         push("core.cosmic_models_dir", &self.model_dir);

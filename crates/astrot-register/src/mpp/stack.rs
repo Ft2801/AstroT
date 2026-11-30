@@ -447,13 +447,27 @@ pub fn ap_compute_frame_qualities_streamed<P: Sync + Fn(usize) -> Option<Vec<u16
             if !is_included(f) {
                 return Some(vec![-1.0; m]);
             }
-            // the blur the analysis kept, else the frame blurred here (the same samples)
-            let (lap, lap_w, lap_h) = match blurred.and_then(|b| b.get(f)).and_then(Option::as_ref) {
-                Some(bl) => super::rank::rank_laplacian_of_blurred(bl, frame_w, frame_h, cfg),
-                None => rank_blurred_laplacian(&provider(f)?, frame_w, frame_h, cfg),
-            };
             let dy = offsets[f].dy.round() as i32;
             let dx = offsets[f].dx.round() as i32;
+            // the blur the analysis kept (its Laplacian only where the points read it), else
+            // the frame blurred here (the same samples)
+            let (lap, lap_w, lap_h) = match blurred.and_then(|b| b.get(f)).and_then(Option::as_ref) {
+                Some(bl) => {
+                    let (mut y0, mut y1, mut x0, mut x1) = (usize::MAX, 0usize, usize::MAX, 0usize);
+                    for ap in &aps.records {
+                        let yl = (ap.patch_y_low.min(ap.box_y_low) + dy).max(0) / stride;
+                        let yh = ((ap.patch_y_high.max(ap.box_y_high) + dy).min(frame_h as i32)) / stride;
+                        let xl = (ap.patch_x_low.min(ap.box_x_low) + dx).max(0) / stride;
+                        let xh = ((ap.patch_x_high.max(ap.box_x_high) + dx).min(frame_w as i32)) / stride;
+                        if yh > yl && xh > xl {
+                            (y0, y1) = (y0.min(yl as usize), y1.max(yh as usize));
+                            (x0, x1) = (x0.min(xl as usize), x1.max(xh as usize));
+                        }
+                    }
+                    super::rank::rank_laplacian_of_blurred_rect(bl, frame_w, frame_h, cfg, (y0.min(y1), y1), (x0.min(x1), x1))
+                }
+                None => rank_blurred_laplacian(&provider(f)?, frame_w, frame_h, cfg),
+            };
             let mut col = vec![0.0f64; m];
             for (a, ap) in aps.records.iter().enumerate() {
                 let yl_raw = ap.patch_y_low.min(ap.box_y_low) + dy;

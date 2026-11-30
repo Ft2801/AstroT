@@ -395,6 +395,17 @@ pub fn read_image_bytes(file: &[u8], index: usize) -> Result<Image> {
     Ok(img)
 }
 
+/// The number of images an XISF file held in memory declares.
+pub fn image_count(file: &[u8]) -> usize {
+    if file.len() < 16 || &file[..8] != SIGNATURE {
+        return 0;
+    }
+    let hlen = u32::from_le_bytes([file[8], file[9], file[10], file[11]]) as usize;
+    let Some(xml) = file.get(16..16 + hlen).and_then(|b| std::str::from_utf8(b).ok()) else { return 0 };
+    let xml = xml.trim_end_matches('\0');
+    (0..).take_while(|&i| parse_header(xml, i).is_ok()).count()
+}
+
 /// Read an XISF file (first image).
 pub fn read_image(path: impl AsRef<Path>) -> Result<Image> {
     let path = path.as_ref();

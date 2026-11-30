@@ -1020,12 +1020,150 @@ fn parse_platesolve(args: &[String]) -> Result<Value> {
     }))
 }
 
+// ----------------------------------------------------------------------------- ASTAP location
+
+/// TStar `AstapSolver::containsAstapCatalogs`: a folder (or one of its sub-folders) holds ASTAP
+/// star catalogues (the D05/D20/D50/D80, H17/H18, V50, W08 sets and their sky-zone files).
+fn contains_astap_catalogs(dir: &Path) -> bool {
+    fn looks_like_catalogue(name: &str) -> bool {
+        let lower = name.to_ascii_lowercase();
+        let ext = Path::new(&lower).extension().and_then(|e| e.to_str()).unwrap_or("");
+        let known_ext = matches!(ext, "dat" | "290" | "50" | "opt")
+            || ext.ends_with('c') && !ext.is_empty()
+            || (ext.starts_with('g') || ext.starts_with('h')) && ext.len() > 1
+            || (!ext.is_empty() && ext.chars().all(|c| c.is_ascii_digit()));
+        let known_prefix =
+            ["d05_", "d20_", "d50_", "d80_", "h17_", "h18_", "v50_", "w08_", "g05_", "tyc"].iter().any(|p| lower.starts_with(p));
+        known_prefix || (known_ext && lower.chars().next().is_some_and(|c| "dhgqvwt".contains(c)))
+    }
+    let files_in = |d: &Path| -> bool {
+        std::fs::read_dir(d).ok().is_some_and(|rd| {
+            rd.flatten().any(|e| e.file_type().is_ok_and(|t| t.is_file()) && looks_like_catalogue(&e.file_name().to_string_lossy()))
+        })
+    };
+    if !dir.is_dir() {
+        return false;
+    }
+    files_in(dir) || std::fs::read_dir(dir).ok().is_some_and(|rd| rd.flatten().any(|e| e.path().is_dir() && files_in(&e.path())))
+}
+
+/// The folder of the running executable.
+fn app_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf))
+}
+
+/// TStar `AstapSolver::getAstapExecutable`: the executable set in the Settings (the command line
+/// variant next to a configured GUI binary is preferred), else the copy shipped next to the
+/// application, else the usual installations of each system.
+pub(crate) fn astap_executable(e: &Engine) -> Option<String> {
+    if let Some(p) = tool_path(e, "core.astap_exe", "ASTROT_ASTAP_EXE") {
+        let path = PathBuf::from(&p);
+        // a macOS application bundle: the binary inside it
+        if p.trim_end_matches('/').ends_with(".app") {
+            let inner = path.join("Contents/MacOS/astap");
+            if inner.is_file() {
+                return Some(inner.to_string_lossy().into_owned());
+            }
+        }
+        if path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("astap.exe")) {
+            let cli = path.with_file_name("astap_cli.exe");
+            if cli.is_file() {
+                return Some(cli.to_string_lossy().into_owned());
+            }
+        }
+        return Some(p);
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = app_dir() {
+        if cfg!(windows) {
+            candidates.extend([dir.join("deps/astap_cli.exe"), dir.join("deps/astap.exe")]);
+        } else if cfg!(target_os = "macos") {
+            candidates.extend([
+                dir.join("../Resources/deps/astap"),
+                dir.join("../Resources/deps/astap_cli"),
+                dir.join("../Resources/astap"),
+                dir.join("astap"),
+            ]);
+        } else {
+            candidates.extend([dir.join("deps/astap_cli"), dir.join("deps/astap")]);
+        }
+    }
+    let system: &[&str] = if cfg!(windows) {
+        &[
+            "C:/Program Files/astap/astap_cli.exe",
+            "C:/Program Files (x86)/astap/astap_cli.exe",
+            "C:/Program Files/astap/astap.exe",
+            "C:/Program Files (x86)/astap/astap.exe",
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[
+            "/Applications/ASTAP.app/Contents/MacOS/astap",
+            "/usr/local/opt/astap/bin/astap",
+            "/usr/local/opt/astap/astap",
+            "/usr/local/bin/astap",
+            "/opt/homebrew/bin/astap",
+        ]
+    } else {
+        &["/opt/astap/astap_cli", "/opt/astap/astap", "/usr/local/bin/astap_cli", "/usr/local/bin/astap", "/usr/bin/astap"]
+    };
+    candidates.extend(system.iter().map(PathBuf::from));
+    candidates.into_iter().find(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned())
+}
+
+/// TStar `AstapSolver::getAstapDatabasePath`: the folder set in the Settings when it holds the
+/// catalogues (or its `Databases` sub-folder does), else the folder of the ASTAP executable,
+/// else the usual installation folders of each system.
+pub(crate) fn astap_database(e: &Engine) -> Option<String> {
+    let usable = |p: &Path| -> Option<PathBuf> {
+        if contains_astap_catalogs(p) {
+            Some(p.to_path_buf())
+        } else if contains_astap_catalogs(&p.join("Databases")) {
+            Some(p.join("Databases"))
+        } else {
+            None
+        }
+    };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(p) = tool_path(e, "core.astap_db", "ASTROT_ASTAP_DB") {
+        candidates.push(PathBuf::from(p));
+    }
+    if let Some(dir) = astap_executable(e).and_then(|x| Path::new(&x).parent().map(Path::to_path_buf)) {
+        candidates.push(dir.clone());
+        if cfg!(target_os = "macos") {
+            candidates.extend([dir.join("../Resources/Databases"), dir.join("../Resources")]);
+        }
+    }
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    if cfg!(windows) {
+        candidates.extend(["C:/Program Files/astap", "C:/Program Files (x86)/astap", "C:/ASTAP"].map(PathBuf::from));
+        if let Some(h) = &home {
+            candidates.push(h.join("Documents/ASTAP"));
+        }
+        if let Some(dir) = app_dir() {
+            candidates.extend([dir.join("deps"), dir]);
+        }
+    } else if cfg!(target_os = "macos") {
+        if let Some(dir) = app_dir() {
+            candidates.extend([dir.join("../Resources/deps"), dir.join("deps")]);
+        }
+        candidates
+            .extend(["/usr/local/opt/astap", "/opt/homebrew/opt/astap", "/Applications/ASTAP.app/Contents/Resources"].map(PathBuf::from));
+        if let Some(h) = &home {
+            candidates.push(h.join("Library/Application Support/ASTAP"));
+        }
+    } else {
+        candidates.extend(["/opt/astap", "/usr/share/astap", "/usr/local/share/astap"].map(PathBuf::from));
+    }
+    candidates.iter().find_map(|p| usable(p)).map(|p| p.to_string_lossy().into_owned())
+}
+
 fn exec_platesolve(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if p.get("solver").and_then(Value::as_str) == Some("native") {
         return super::native_solve::exec(e, p);
     }
-    let exe = tool_path(e, "core.astap_exe", "ASTROT_ASTAP_EXE")
-        .ok_or_else(|| Error::param("platesolve", "ASTAP executable not configured. Please set it in Settings."))?;
+    let exe = astap_executable(e).ok_or_else(|| {
+        Error::param("platesolve", "ASTAP was not found: install it, or set its executable in Settings (the native solver needs none).")
+    })?;
 
     let ra = get_d(p, "ra", 0.0);
     let dec = get_d(p, "dec", 0.0);
@@ -1082,7 +1220,7 @@ fn exec_platesolve(e: &mut Engine, p: &Value) -> Result<Outcome> {
         "-s".to_string(),
         "500".to_string(),
     ];
-    match tool_path(e, "core.astap_db", "ASTROT_ASTAP_DB") {
+    match astap_database(e) {
         Some(db) => {
             messages.push(format!("ASTAP star database: {db}"));
             common.push("-d".to_string());
@@ -1268,6 +1406,19 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_astap_database_folder_is_recognised_by_its_catalogue_files() {
+        let dir = scratch("astapdb");
+        std::fs::write(dir.join("readme.txt"), b"x").unwrap();
+        assert!(!contains_astap_catalogs(&dir));
+        let sub = dir.join("Databases");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("d50_0101.1476"), b"x").unwrap();
+        assert!(contains_astap_catalogs(&dir), "one level down");
+        assert!(contains_astap_catalogs(&sub));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("astrot_aiops_{tag}_{}", std::process::id()));

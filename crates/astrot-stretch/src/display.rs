@@ -263,6 +263,12 @@ fn equalised(plane: &[f32], ushort: bool) -> Vec<u8> {
     lut
 }
 
+/// TStar `getDisplayImage`: the AutoStretch links the statistics of the channels of a colour
+/// image only (three channels); any other image is stretched channel by channel.
+fn linked_view(img: &Image, opt: &DisplayOptions) -> bool {
+    opt.linked && img.channels() == 3
+}
+
 /// The tables of the view, indexed by 16-bit level: one per channel, or a single one shared by
 /// all of them.
 fn build_luts(img: &Image, opt: &DisplayOptions) -> Vec<Vec<u8>> {
@@ -272,7 +278,7 @@ fn build_luts(img: &Image, opt: &DisplayOptions) -> Vec<Vec<u8>> {
         f32::from(hi) - f32::from(lo)
     };
     match opt.mode {
-        DisplayMode::AutoStretch => plan_params_typed(img, DEFAULT_SHADOWS_CLIP, opt.target_median, opt.linked, ushort)
+        DisplayMode::AutoStretch => plan_params_typed(img, DEFAULT_SHADOWS_CLIP, opt.target_median, linked_view(img, opt), ushort)
             .into_iter()
             .map(|p| table(|i| round_byte(mtf(i as f32 / 65535.0, p.midtones, p.shadows, p.highlights) * 255.0)))
             .collect(),
@@ -325,7 +331,7 @@ pub fn render_with_tables(img: &Image, opt: &DisplayOptions, tables: Option<&[Ve
     // The 24-bit AutoStretch: the curve of each channel on the sample itself (TStar takes it
     // only when no table of a script replaces the stretch).
     let direct: Option<Vec<crate::mtf::MtfParams>> = (tables.is_none() && opt.hd && opt.mode == DisplayMode::AutoStretch)
-        .then(|| plan_params_typed(img, DEFAULT_SHADOWS_CLIP, opt.target_median, opt.linked, is_ushort(img)));
+        .then(|| plan_params_typed(img, DEFAULT_SHADOWS_CLIP, opt.target_median, linked_view(img, opt), is_ushort(img)));
     let level = |c: usize, s: f32| -> u8 {
         match &direct {
             Some(params) => {
@@ -420,7 +426,7 @@ pub fn burn(img: &Image, opt: &DisplayOptions) -> Image {
     let level = |v: f32| f32::from(word_of(if v.is_nan() { 0.0 } else { v }));
     // One transfer per channel (or a single shared one), from a sample to [0, 1].
     let transfer: Vec<Box<dyn Fn(f32) -> f32 + Sync>> = match opt.mode {
-        DisplayMode::AutoStretch => plan_params_typed(img, DEFAULT_SHADOWS_CLIP, opt.target_median, opt.linked, ushort)
+        DisplayMode::AutoStretch => plan_params_typed(img, DEFAULT_SHADOWS_CLIP, opt.target_median, linked_view(img, opt), ushort)
             .into_iter()
             .map(|p| {
                 // The 24-bit view reads the sample itself, the table view its 16-bit level.

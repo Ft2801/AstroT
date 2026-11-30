@@ -158,14 +158,70 @@ pub fn load_snapshot(path: impl AsRef<Path>) -> Result<Image> {
     astrot_fits::read_image(path.as_ref(), astrot_fits::ReadOptions { raw_values: true, ..Default::default() })
 }
 
+/// The most images [`load_all_plan`] opens from one file.
+pub const MAX_IMAGES_PER_FILE: usize = 32;
+
+/// Every image of a file, as TStar opens it (`MainWindow::loadImageFile`): each image HDU of a
+/// multi-extension FITS and each image of an XISF, with its name (`EXTNAME`, or its number) when
+/// the file holds more than one; a single image otherwise. A FITS sequence (one frame per HDU)
+/// opens its first frame, as a single image. Each image is read as [`load_plan`] reads it.
+pub fn load_all_plan(path: impl AsRef<Path>) -> Result<Vec<(Option<String>, Image)>> {
+    let path = path.as_ref();
+    match detect(path) {
+        Some(FileFormat::Fits) => {
+            let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
+            let (list, sequence) = astrot_fits::image_hdus(&bytes)?;
+            if list.len() <= 1 || sequence {
+                return Ok(vec![(None, load_plan(path)?)]);
+            }
+            list.iter()
+                .take(MAX_IMAGES_PER_FILE)
+                .enumerate()
+                .map(|(k, (hdu, name))| {
+                    let raw = astrot_fits::read_image_bytes(&bytes, astrot_fits::ReadOptions { hdu: Some(*hdu), raw_values: true })?;
+                    let img = match plan_normalise(raw)? {
+                        Some(img) => img,
+                        None => astrot_fits::read_image_bytes(&bytes, astrot_fits::ReadOptions { hdu: Some(*hdu), ..Default::default() })?,
+                    };
+                    Ok((Some(name.clone().unwrap_or_else(|| k.to_string())), img))
+                })
+                .collect()
+        }
+        Some(FileFormat::Xisf) => {
+            let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
+            let n = astrot_xisf::image_count(&bytes);
+            if n <= 1 {
+                return Ok(vec![(None, load_plan(path)?)]);
+            }
+            (0..n.min(MAX_IMAGES_PER_FILE))
+                .map(|i| {
+                    let mut img = astrot_xisf::read_image_bytes(&bytes, i)?;
+                    img.meta.history.clear();
+                    Ok((Some(i.to_string()), img))
+                })
+                .collect()
+        }
+        _ => Ok(vec![(None, load_plan(path)?)]),
+    }
+}
+
 /// [`load_plan`] with explicit RAW decoder options; every other format ignores them.
 pub fn load_plan_with(path: impl AsRef<Path>, raw_opts: raw::RawOptions) -> Result<Image> {
     let path = path.as_ref();
     if detect(path) != Some(FileFormat::Fits) {
         return load_with(path, raw_opts);
     }
-    let _ = ();
-    let mut img = astrot_fits::read_image(path, astrot_fits::ReadOptions { raw_values: true, ..Default::default() })?;
+    let raw = astrot_fits::read_image(path, astrot_fits::ReadOptions { raw_values: true, ..Default::default() })?;
+    match plan_normalise(raw)? {
+        Some(img) => Ok(img),
+        // 32-bit integers: TStar's rule (the engine's `convert_data_float` is not reproduced here).
+        None => load(path),
+    }
+}
+
+/// The scaling of [`load_plan`] on the physical values of a FITS image; `None` for the sample
+/// types it leaves to TStar's rule of [`load`].
+fn plan_normalise(mut img: Image) -> Result<Option<Image>> {
     let datamax = img.meta.get_f64("DATAMAX").unwrap_or(0.0);
     match img.meta.source_format {
         Some(SampleFormat::U8) => img.map_inplace(|v| v * INV_UCHAR_MAX_SINGLE),
@@ -174,13 +230,22 @@ pub fn load_plan_with(path: impl AsRef<Path>, raw_opts: raw::RawOptions) -> Resu
         Some(SampleFormat::F32 | SampleFormat::F64) => {
             if datamax > 10.0 {
                 img.map_inplace(|v| v * INV_USHRT_MAX_SINGLE);
+            } else if datamax == 0.0 {
+                // No DATAMAX to go by: float samples on the scale of an 8 or 16-bit sensor are
+                // brought to [0, 1] as TStar opens them (`selectNormalisationDivisor`); data
+                // already in [0, 1] or of another scale stay as stored.
+                let max = img.data().iter().copied().filter(|v| v.is_finite()).fold(f32::MIN, f32::max);
+                if max > 1.0 && max <= 255.5 {
+                    img.map_inplace(|v| v / 255.0);
+                } else if max > 255.5 && max <= 66000.0 {
+                    img.map_inplace(|v| v / 65535.0);
+                }
             }
         }
-        // 32-bit integers: TStar's rule (the engine's `convert_data_float` is not reproduced here).
-        _ => return load(path),
+        _ => return Ok(None),
     }
     img.meta.history.clear();
-    Ok(img)
+    Ok(Some(img))
 }
 
 /// Save options.
@@ -286,14 +351,24 @@ fn read_tiff(path: &Path) -> Result<Image> {
         ColorType::RGBA(_) => 4,
         other => return Err(Error::unsupported("read TIFF", format!("colour type {other:?}"))),
     };
-    let (vals, fmt): (Vec<f32>, SampleFormat) = match dec.read_image().map_err(tiff_err)? {
+    // A colour image may store each channel as a plane of its own (PlanarConfiguration 2): all
+    // the planes are read, one after the other.
+    let planar = spp > 1 && matches!(dec.get_tag_u32(tiff::tags::Tag::PlanarConfiguration), Ok(2));
+    let mut decoded = DecodingResult::U8(Vec::new());
+    dec.read_image_to_buffer(&mut decoded).map_err(tiff_err)?;
+    let (vals, fmt): (Vec<f32>, SampleFormat) = match decoded {
         DecodingResult::U8(v) => (crate::parx::map_collect(&v[..], |&x| f32::from(x) / 255.0), SampleFormat::U8),
         DecodingResult::U16(v) => (crate::parx::map_collect(&v[..], |&x| f32::from(x) / 65535.0), SampleFormat::U16),
         DecodingResult::U32(v) => (crate::parx::map_collect(&v[..], |&x| (f64::from(x) / 4_294_967_295.0) as f32), SampleFormat::U32),
+        DecodingResult::F16(v) => (crate::parx::map_collect(&v[..], |x| x.to_f32()), SampleFormat::F16),
         DecodingResult::F32(v) => (v, SampleFormat::F32),
         DecodingResult::F64(v) => (crate::parx::map_collect(&v[..], |&x| x as f32), SampleFormat::F64),
         _ => return Err(Error::unsupported("read TIFF", "sample type")),
     };
+    let np = w as usize * h as usize;
+    if vals.len() < np * spp {
+        return Err(Error::unsupported("read TIFF", format!("{} samples for {w}x{h}x{spp}", vals.len())));
+    }
     // The profile travels with the file and is not converted (ICC-001): tag 34675 holds the
     // bytes an ICC reader would find in a profile file.
     let profile = match dec.get_tag(tiff::tags::Tag::IccProfile) {
@@ -310,7 +385,6 @@ fn read_tiff(path: &Path) -> Result<Image> {
         }
         _ => None,
     };
-    let interleaved = Image::from_interleaved(w as usize, h as usize, spp, &vals)?;
     // Drop alpha: astronomy pipelines work on colour planes only.
     let keep = if spp == 2 {
         1
@@ -319,8 +393,12 @@ fn read_tiff(path: &Path) -> Result<Image> {
     } else {
         spp
     };
-    let np = interleaved.pixel_count();
-    let mut img = Image::from_planar(w as usize, h as usize, keep, interleaved.data()[..np * keep].to_vec())?;
+    let mut img = if planar {
+        Image::from_planar(w as usize, h as usize, keep, vals[..np * keep].to_vec())?
+    } else {
+        let interleaved = Image::from_interleaved(w as usize, h as usize, spp, &vals[..np * spp])?;
+        Image::from_planar(w as usize, h as usize, keep, interleaved.data()[..np * keep].to_vec())?
+    };
     img.meta.source_format = Some(fmt);
     img.meta.display_top_down = true;
     if let Some(profile) = profile.filter(|bytes| !bytes.is_empty()) {
@@ -614,6 +692,80 @@ mod tests {
     }
 
     #[test]
+    fn float_fits_on_a_sensor_scale_opens_in_the_unit_range_as_tstar_does() {
+        let dir = std::env::temp_dir().join(format!("astrot-io-scale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        for (scale, unit) in [(1.0f32, 1.0f32), (255.0, 255.0), (65535.0, 65535.0), (200_000.0, 1.0)] {
+            let img = Image::from_planar(8, 4, 1, (0..32).map(|i| i as f32 / 31.0 * scale).collect()).expect("image");
+            let p = dir.join(format!("s{scale}.fit"));
+            save(&p, &img, &SaveOptions::default()).expect("written");
+            let back = load_plan(&p).expect("read");
+            let max = back.data().iter().copied().fold(f32::MIN, f32::max);
+            assert!((max - scale / unit).abs() <= 1e-4 * (scale / unit), "scale {scale}: max {max}");
+        }
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    #[test]
+    fn every_image_of_a_file_opens_as_tstar_opens_them() {
+        let dir = std::env::temp_dir().join(format!("astrot-io-all-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let a = Image::from_planar(6, 4, 1, (0..24).map(|i| i as f32 / 23.0).collect()).expect("a");
+        let b = Image::from_planar(6, 4, 3, (0..72).map(|i| 1.0 - i as f32 / 71.0).collect()).expect("b");
+        // a FITS of two images: the primary and one extension
+        let mut fits = astrot_fits::write_image_bytes(&a, SampleFormat::F32).expect("primary");
+        fits.extend(astrot_fits::write_image_extension_bytes(&b, SampleFormat::F32).expect("extension"));
+        let p = dir.join("two.fit");
+        std::fs::write(&p, &fits).expect("written");
+        let all = load_all_plan(&p).expect("read");
+        assert_eq!(all.len(), 2);
+        assert_eq!((all[0].1.channels(), all[1].1.channels()), (1, 3));
+        assert_eq!(all[1].1.data(), b.data());
+        assert!(all.iter().all(|(name, _)| name.is_some()));
+        // a FITS sequence (many frames of one geometry) opens its first frame only
+        let mut seq = astrot_fits::write_image_bytes(&a, SampleFormat::F32).expect("frame 0");
+        for _ in 0..10 {
+            seq.extend(astrot_fits::write_image_extension_bytes(&a, SampleFormat::F32).expect("frame"));
+        }
+        let ps = dir.join("seq.fit");
+        std::fs::write(&ps, &seq).expect("sequence");
+        assert_eq!(load_all_plan(&ps).expect("sequence read").len(), 1);
+        // a single image stays a single, unnamed one
+        let p1 = dir.join("one.fit");
+        save(&p1, &b, &SaveOptions::default()).expect("one");
+        let one = load_all_plan(&p1).expect("one read");
+        assert_eq!((one.len(), one[0].0.is_none(), one[0].1.channels()), (1, true, 3));
+        // an XISF of two images, planar Float32 blocks after the header
+        let blocks: Vec<Vec<u8>> = [&a, &b].iter().map(|img| img.data().iter().flat_map(|v| v.to_le_bytes()).collect()).collect();
+        let header = |at: [usize; 2]| {
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><xisf version=\"1.0\" xmlns=\"http://www.pixinsight.com/xisf\">                 <Image geometry=\"6:4:1\" sampleFormat=\"Float32\" colorSpace=\"Gray\" bounds=\"0:1\" location=\"attachment:{}:{}\"/>                 <Image geometry=\"6:4:3\" sampleFormat=\"Float32\" colorSpace=\"RGB\" bounds=\"0:1\" location=\"attachment:{}:{}\"/></xisf>",
+                at[0],
+                blocks[0].len(),
+                at[1],
+                blocks[1].len()
+            )
+        };
+        let base = 16 + header([1_000_000, 1_000_000]).len() + 64;
+        let at = [base, base + blocks[0].len()];
+        let h = header(at);
+        let mut x = b"XISF0100".to_vec();
+        x.extend((h.len() as u32).to_le_bytes());
+        x.extend(0u32.to_le_bytes());
+        x.extend(h.as_bytes());
+        x.resize(base, 0);
+        x.extend(&blocks[0]);
+        x.extend(&blocks[1]);
+        let px = dir.join("two.xisf");
+        std::fs::write(&px, &x).expect("xisf");
+        let all = load_all_plan(&px).expect("xisf read");
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].1.data(), a.data());
+        assert_eq!(all[1].1.data(), b.data());
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    #[test]
     fn roundtrip_every_container() {
         let dir = std::env::temp_dir().join(format!("astrot-io-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -633,6 +785,38 @@ mod tests {
             assert_eq!((back.width(), back.height(), back.channels()), (9, 5, 3), "{name}");
             let err = img.data().iter().zip(back.data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
             assert!(err <= tol, "{name}: {err}");
+        }
+        // every sample depth of the three astronomical containers, mono and colour: the values
+        // come back within half a step of the depth (exactly for 32 and 64-bit float)
+        for ext in ["fit", "tif", "xisf"] {
+            for ch in [1usize, 3] {
+                let n = 13 * 7 * ch;
+                let img = Image::from_planar(13, 7, ch, (0..n).map(|i| (i as f32 * 0.618_034).fract()).collect()).unwrap();
+                for (sample, tol) in [
+                    (SampleFormat::U8, 0.5 / 255.0 + 1e-6),
+                    (SampleFormat::U16, 0.5 / 65535.0 + 1e-6),
+                    (SampleFormat::U32, 1e-6),
+                    (SampleFormat::F16, 1e-3),
+                    (SampleFormat::F32, 0.0),
+                    (SampleFormat::F64, 0.0),
+                ] {
+                    let p = dir.join(format!("m{ch}_{sample:?}.{ext}"));
+                    let saved = save(&p, &img, &SaveOptions { sample, ..Default::default() });
+                    // FITS has no 16-bit float BITPIX: the writer says so instead of writing
+                    // another depth
+                    if ext == "fit" && sample == SampleFormat::F16 {
+                        assert!(saved.is_err(), "FITS Float16 refused");
+                        continue;
+                    }
+                    let Ok(()) = saved else {
+                        panic!("{ext} {sample:?} x{ch}: not written: {saved:?}");
+                    };
+                    let back = load(&p).unwrap_or_else(|e| panic!("{ext} {sample:?} x{ch}: not read: {e}"));
+                    assert_eq!((back.width(), back.height(), back.channels()), (13, 7, ch), "{ext} {sample:?}");
+                    let err = img.data().iter().zip(back.data()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                    assert!(err <= tol, "{ext} {sample:?} x{ch}: {err}");
+                }
+            }
         }
         // magic-byte detection without extension
         let p = dir.join("noext");

@@ -117,6 +117,62 @@ pub fn rank_laplacian_of_blurred(blurred: &[u16], w: usize, h: usize, cfg: &MppC
     }
 }
 
+/// [`rank_laplacian_of_blurred`] computed only on the rows `ry` and columns `rx` of the sampled
+/// frame (the rest stays 0): the same values there, read from `blurred` through the sampling
+/// stride without a sampled copy (the sums are exact integers, the borders mirrored the same way).
+pub fn rank_laplacian_of_blurred_rect(
+    blurred: &[u16],
+    w: usize,
+    h: usize,
+    cfg: &MppConfig,
+    ry: (usize, usize),
+    rx: (usize, usize),
+) -> (RankLaplacian, usize, usize) {
+    let s = (cfg.align_frames_sampling_stride as usize).max(1);
+    let (sw, sh) = (w.div_ceil(s), h.div_ceil(s));
+    let (y0, y1, x0, x1) = (ry.0.min(sh), ry.1.min(sh), rx.0.min(sw), rx.1.min(sw));
+    let alpha = cfg.rank_laplacian_alpha as f32;
+    let at = |y: usize, x: usize| i32::from(blurred[y * s * w + x * s]);
+    // BORDER_REFLECT_101 on the sampled frame
+    let refl = |v: isize, n: usize| -> usize {
+        if n < 2 {
+            0
+        } else if v < 0 {
+            1
+        } else if v as usize >= n {
+            n - 2
+        } else {
+            v as usize
+        }
+    };
+    let mut seg = vec![0f32; x1.saturating_sub(x0)];
+    let fill = |y: usize, seg: &mut [f32]| {
+        let (yu, yd) = (refl(y as isize - 1, sh), refl(y as isize + 1, sh));
+        for (k, o) in seg.iter_mut().enumerate() {
+            let x = x0 + k;
+            let (xl, xr) = (refl(x as isize - 1, sw), refl(x as isize + 1, sw));
+            *o = (at(y, xl) + at(y, xr) + at(yu, x) + at(yd, x) - 4 * at(y, x)) as f32;
+        }
+    };
+    if cfg.rank_float_precision {
+        let mut out = vec![0f32; sw * sh];
+        for y in y0..y1 {
+            fill(y, &mut seg);
+            for (o, &v) in out[y * sw + x0..y * sw + x1].iter_mut().zip(&seg) {
+                *o = v.abs() * alpha;
+            }
+        }
+        (RankLaplacian::F32(out), sw, sh)
+    } else {
+        let mut out = vec![0u8; sw * sh];
+        for y in y0..y1 {
+            fill(y, &mut seg);
+            convert_scale_abs_f32_u8(&seg, &mut out[y * sw + x0..y * sw + x1], alpha);
+        }
+        (RankLaplacian::U8(out), sw, sh)
+    }
+}
+
 pub fn rank_score_mat(mono_u16: &[u16], w: usize, h: usize, cfg: &MppConfig) -> f64 {
     rank_sigma(rank_blurred_laplacian(mono_u16, w, h, cfg).0)
 }
@@ -164,4 +220,31 @@ pub fn rank_score_normalized_blurred(blurred: &[u16], w: usize, h: usize, bright
         return sigma;
     }
     sigma / brightness
+}
+#[cfg(test)]
+mod rect_tests {
+    use super::*;
+
+    #[test]
+    fn the_laplacian_of_a_rectangle_is_the_one_of_the_whole_frame() {
+        for (w, h, stride, float) in [(97usize, 61usize, 1i32, false), (97, 61, 2, true), (40, 33, 3, false)] {
+            let blurred: Vec<u16> = (0..w * h).map(|i| ((i * 2_654_435_761usize) % 65000) as u16).collect();
+            let cfg = MppConfig { align_frames_sampling_stride: stride, rank_float_precision: float, ..Default::default() };
+            let (full, sw, sh) = rank_laplacian_of_blurred(&blurred, w, h, &cfg);
+            for (ry, rx) in [((0, sh), (0, sw)), ((3, sh - 2), (0, 9)), ((0, 4), (sw - 5, sw))] {
+                let (part, pw, ph) = rank_laplacian_of_blurred_rect(&blurred, w, h, &cfg, ry, rx);
+                assert_eq!((pw, ph), (sw, sh));
+                for y in ry.0..ry.1 {
+                    for x in rx.0..rx.1 {
+                        let i = y * sw + x;
+                        match (&full, &part) {
+                            (RankLaplacian::U8(a), RankLaplacian::U8(b)) => assert_eq!(a[i], b[i], "{x} {y}"),
+                            (RankLaplacian::F32(a), RankLaplacian::F32(b)) => assert_eq!(a[i].to_bits(), b[i].to_bits(), "{x} {y}"),
+                            _ => panic!("kinds"),
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

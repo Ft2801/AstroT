@@ -1,5 +1,23 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+// -----------------------------------------------------------------------------
+
 // Generated from the reviewed 140-field tooltip catalog. Do not key by tooltip source
 // text: every lookup is intentionally specific to the canonical command and parameter key.
+#[cfg(test)]
 pub(crate) const TOOLTIP_COUNT: usize = 140;
 
 pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
@@ -238,11 +256,11 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "pedestal",
         "mode",
         [
-            "Selects the level to subtract: the channel minimum, the percentile specified in Percentile, or the first non-zero value. After subtraction, values are limited to 0–1.",
-            "Sceglie il livello da sottrarre: il minimo del canale, il percentile indicato in Percentile oppure il primo valore non nullo. Dopo la sottrazione i valori sono limitati all’intervallo 0–1.",
-            "Elige el nivel que se va a restar: el mínimo del canal, el percentil indicado en Percentil o el primer valor distinto de cero. Tras la resta, los valores se limitan a 0–1.",
-            "Choisit le niveau à soustraire : le minimum du canal, le percentile indiqué dans Percentile ou la première valeur non nulle. Après soustraction, les valeurs sont limitées à 0–1.",
-            "Wählt den abzuziehenden Pegel: das Kanalminimum, das unter Percentile angegebene Perzentil oder den ersten Wert ungleich null. Nach der Subtraktion werden die Werte auf 0–1 begrenzt.",
+            "Selects the level to subtract: the channel minimum, the percentile specified in Percentile, or the first non-zero value. After subtraction, values are limited to 0-1.",
+            "Sceglie il livello da sottrarre: il minimo del canale, il percentile indicato in Percentile oppure il primo valore non nullo. Dopo la sottrazione i valori sono limitati all’intervallo 0-1.",
+            "Elige el nivel que se va a restar: el mínimo del canal, el percentil indicado en Percentil o el primer valor distinto de cero. Tras la resta, los valores se limitan a 0-1.",
+            "Choisit le niveau à soustraire : le minimum du canal, le percentile indiqué dans Percentile ou la première valeur non nulle. Après soustraction, les valeurs sont limitées à 0-1.",
+            "Wählt den abzuziehenden Pegel: das Kanalminimum, das unter Percentile angegebene Perzentil oder den ersten Wert ungleich null. Nach der Subtraktion werden die Werte auf 0-1 begrenzt.",
         ],
     ), // tip022
     (
@@ -392,11 +410,11 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "seqfixbanding",
         "banding.sigma",
         [
-            "Controls rejection of high values while estimating each row’s background; range 0–5. Increasing it lowers the rejection threshold, excluding more bright values.",
-            "Regola il rifiuto dei valori alti mentre si stima il fondo di ogni riga; l’intervallo è 0–5. Aumentandolo, la soglia si abbassa e vengono esclusi più valori luminosi.",
-            "Controla el rechazo de valores altos al estimar el fondo de cada fila; intervalo 0–5. Al aumentarlo, baja el umbral de rechazo y se excluyen más valores brillantes.",
-            "Règle le rejet des valeurs élevées lors de l’estimation du fond de chaque ligne ; plage 0–5. Une valeur plus élevée abaisse le seuil de rejet et exclut davantage de valeurs lumineuses.",
-            "Steuert das Verwerfen hoher Werte bei der Hintergrundschätzung jeder Zeile; Bereich 0–5. Mit höheren Werten sinkt die Ablehnungsschwelle, sodass mehr helle Werte ausgeschlossen werden.",
+            "Controls rejection of high values while estimating each row’s background; range 0-5. Increasing it lowers the rejection threshold, excluding more bright values.",
+            "Regola il rifiuto dei valori alti mentre si stima il fondo di ogni riga; l’intervallo è 0-5. Aumentandolo, la soglia si abbassa e vengono esclusi più valori luminosi.",
+            "Controla el rechazo de valores altos al estimar el fondo de cada fila; intervalo 0-5. Al aumentarlo, baja el umbral de rechazo y se excluyen más valores brillantes.",
+            "Règle le rejet des valeurs élevées lors de l’estimation du fond de chaque ligne ; plage 0-5. Une valeur plus élevée abaisse le seuil de rejet et exclut davantage de valeurs lumineuses.",
+            "Steuert das Verwerfen hoher Werte bei der Hintergrundschätzung jeder Zeile; Bereich 0-5. Mit höheren Werten sinkt die Ablehnungsschwelle, sodass mehr helle Werte ausgeschlossen werden.",
         ],
     ), // tip036
     (
@@ -1448,7 +1466,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "temperature_tint",
         "temperature",
         [
-            "Shifts white balance along the blue–orange axis: positive values make the result warmer, negative values cooler; slider range is −100 to 100.",
+            "Shifts white balance along the blue-orange axis: positive values make the result warmer, negative values cooler; slider range is −100 to 100.",
             "Sposta il bilanciamento del bianco sull’asse blu-arancio: valori positivi rendono il risultato più caldo, valori negativi più freddo; l’intervallo del cursore è −100…100.",
             "Desplaza el balance de blancos en el eje azul-naranja: los valores positivos calientan el resultado y los negativos lo enfrían; el control va de −100 a 100.",
             "Déplace la balance des blancs sur l’axe bleu-orange : les valeurs positives réchauffent le résultat, les négatives le refroidissent ; plage du curseur : −100 à 100.",
@@ -1459,7 +1477,7 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
         "temperature_tint",
         "tint",
         [
-            "Shifts white balance along the green–magenta axis: positive values add magenta, negative values move toward green; range is −100 to 100.",
+            "Shifts white balance along the green-magenta axis: positive values add magenta, negative values move toward green; range is −100 to 100.",
             "Sposta il bilanciamento sull’asse verde-magenta: valori positivi aggiungono magenta, valori negativi spostano verso il verde; l’intervallo è −100…100.",
             "Desplaza el balance de blancos en el eje verde-magenta: los valores positivos añaden magenta y los negativos desplazan hacia el verde; el intervalo es de −100 a 100.",
             "Déplace la balance des blancs sur l’axe vert-magenta : les valeurs positives ajoutent du magenta, les négatives déplacent vers le vert ; plage de −100 à 100.",

@@ -768,20 +768,232 @@ pub fn remap_lanczos4_lanes_f32(
         });
         return;
     }
-    // interleaved channels: every channel as a plane of its own (the taps of a kernel row are then
-    // contiguous), warped on the lanes and written back interleaved
-    let mut plane = vec![0f32; sw * sh];
-    let mut out = vec![0f32; dw * dh];
-    for c in 0..cn {
-        crate::parx::each_mut_enum(&mut plane[..], |i, v| *v = src[i * cn + c]);
-        crate::parx::chunks_mut_enum(&mut out[..], dw, |y, row| {
-            lanczos_lanes_row(&plane, sw, sh, row, &map_x[y * dw..(y + 1) * dw], &map_y[y * dw..(y + 1) * dw], tab);
-        });
-        crate::parx::chunks_mut_enum(&mut dst[..dw * dh * cn], dw * cn, |y, row| {
-            for x in 0..dw {
-                row[x * cn + c] = out[y * dw + x];
+    // interleaved channels: the rectangle of the source the kernels reach, every channel as a
+    // plane of its own (the taps of a kernel row are then contiguous), all the channels of an
+    // output pixel from the same position and weights
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for (&fx, &fy) in map_x[..dw * dh].iter().zip(&map_y[..dw * dh]) {
+        if fx.is_finite() && fy.is_finite() {
+            x0 = x0.min(fx);
+            x1 = x1.max(fx);
+            y0 = y0.min(fy);
+            y1 = y1.max(fy);
+        }
+    }
+    let rect = |lo: f32, hi: f32, n: usize| -> (usize, usize) {
+        if hi < lo {
+            return (0, 0);
+        }
+        let a = (lo.floor() - 4.0).clamp(0.0, n as f32) as usize;
+        let b = (hi.ceil() + 5.0).clamp(0.0, n as f32) as usize;
+        (a, b.max(a))
+    };
+    let ((px0, px1), (py0, py1)) = (rect(x0, x1, sw), rect(y0, y1, sh));
+    let (pw, ph) = (px1 - px0, py1 - py0);
+    let mut planes = vec![0f32; pw * ph * cn];
+    for (c, plane) in planes.chunks_mut((pw * ph).max(1)).enumerate().take(cn) {
+        crate::parx::chunks_mut_enum(&mut plane[..pw * ph], pw.max(1), |y, row| {
+            let s = ((py0 + y) * sw + px0) * cn + c;
+            for (x, v) in row.iter_mut().enumerate() {
+                *v = src[s + x * cn];
             }
         });
+    }
+    let sub = Planes { data: &planes, w: pw, h: ph, x0: px0, y0: py0, cn };
+    crate::parx::chunks_mut_enum(&mut dst[..dw * dh * cn], dw * cn, |y, row| {
+        lanczos_lanes_row_planes(src, sw, sh, &sub, row, &map_x[y * dw..(y + 1) * dw], &map_y[y * dw..(y + 1) * dw], tab);
+    });
+}
+
+/// A rectangle `[x0, x0 + w) x [y0, y0 + h)` of a frame with `cn` channels, stored as channel
+/// rows: row `y` holds the `w` samples of channel 0, then of channel 1, ...
+/// (`data[(y * cn + c) * w + x]`). The maps of the readers below are in frame coordinates; a
+/// kernel that leaves the rectangle reads its edge (the border of the frame where the rectangle
+/// reaches it).
+#[derive(Debug, Clone, Copy)]
+pub struct RectRows<'a> {
+    pub data: &'a [f32],
+    pub x0: usize,
+    pub y0: usize,
+    pub w: usize,
+    pub h: usize,
+    pub cn: usize,
+}
+
+/// `remap` with Lanczos4 of a [`RectRows`] source into interleaved `dst` (`dw x dh`, `cn`
+/// channels): the samples of [`remap_lanczos4_lanes_f32`] inside the rectangle, every channel
+/// from the same position and weights; a sample that is not finite gives 0.
+pub fn remap_lanczos4_lanes_rect(src: &RectRows<'_>, dst: &mut [f32], dw: usize, dh: usize, map_x: &[f32], map_y: &[f32]) {
+    if src.w == 0 || src.h == 0 || src.cn == 0 || dw == 0 || dh == 0 {
+        return;
+    }
+    let tab = lanczos4_tab();
+    let cn = src.cn;
+    crate::parx::chunks_mut_enum(&mut dst[..dw * dh * cn], dw * cn, |y, row| {
+        lanczos_rect_row(src, row, &map_x[y * dw..(y + 1) * dw], &map_y[y * dw..(y + 1) * dw], tab);
+    });
+}
+
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn lanczos_rect_row(src: &RectRows<'_>, row: &mut [f32], mx: &[f32], my: &[f32], tab: &[f32]) {
+    let (cn, w, h) = (src.cn, src.w, src.h);
+    let t = INTER_TAB_SIZE as f32;
+    for (x, (&fx, &fy)) in mx.iter().zip(my).enumerate() {
+        let out = &mut row[x * cn..(x + 1) * cn];
+        if !fx.is_finite() || !fy.is_finite() {
+            out.iter_mut().for_each(|v| *v = 0.0);
+            continue;
+        }
+        let (sx0, sy0) = (fx.floor(), fy.floor());
+        let mut ix = cv_round(f64::from((fx - sx0) * t));
+        let mut iy = cv_round(f64::from((fy - sy0) * t));
+        let (mut sx, mut sy) = (sx0 as i64, sy0 as i64);
+        if ix >= INTER_TAB_SIZE {
+            ix = 0;
+            sx += 1;
+        }
+        if iy >= INTER_TAB_SIZE {
+            iy = 0;
+            sy += 1;
+        }
+        let alpha = ((iy * INTER_TAB_SIZE + ix) as usize).min(INTER_TAB_SIZE as usize * INTER_TAB_SIZE as usize - 1);
+        let (kx, ky) = (sx - 3 - src.x0 as i64, sy - 3 - src.y0 as i64);
+        if kx >= 0 && ky >= 0 && (kx as usize) + 8 <= w && (ky as usize) + 8 <= h {
+            let (kx, ky) = (kx as usize, ky as usize);
+            let wt = &tab[alpha * 64..alpha * 64 + 64];
+            for (c, o) in out.iter_mut().enumerate() {
+                let mut acc = [0f32; 8];
+                for r in 0..8 {
+                    let at = ((ky + r) * cn + c) * w + kx;
+                    let (Ok(p), Ok(wr)) = (<&[f32; 8]>::try_from(&src.data[at..at + 8]), <&[f32; 8]>::try_from(&wt[r * 8..r * 8 + 8]))
+                    else {
+                        continue;
+                    };
+                    acc = mul_add8(acc, p, wr);
+                }
+                *o = ((acc[0] + acc[4]) + (acc[2] + acc[6])) + ((acc[1] + acc[5]) + (acc[3] + acc[7]));
+            }
+            continue;
+        }
+        // a kernel leaving the rectangle: its edge, replicated
+        let cols: [usize; 8] = std::array::from_fn(|i| (kx + i as i64).clamp(0, w as i64 - 1) as usize);
+        for (c, o) in out.iter_mut().enumerate() {
+            let mut acc = [0f32; 8];
+            for r in 0..8 {
+                let yy = (ky + r as i64).clamp(0, h as i64 - 1) as usize;
+                let line = &src.data[(yy * cn + c) * w..(yy * cn + c + 1) * w];
+                let wo = alpha * 64 + r * 8;
+                let Ok(wr) = <&[f32; 8]>::try_from(&tab[wo..wo + 8]) else { continue };
+                let p: [f32; 8] = std::array::from_fn(|i| line[cols[i]]);
+                acc = mul_add8(acc, &p, wr);
+            }
+            *o = ((acc[0] + acc[4]) + (acc[2] + acc[6])) + ((acc[1] + acc[5]) + (acc[3] + acc[7]));
+        }
+    }
+}
+
+/// `remap` with the bilinear kernel (the 1/32 steps of `INTER_LINEAR`) of a [`RectRows`] source
+/// into interleaved `dst`; a sample that is not finite gives 0.
+pub fn remap_linear_rect(src: &RectRows<'_>, dst: &mut [f32], dw: usize, dh: usize, map_x: &[f32], map_y: &[f32]) {
+    if src.w == 0 || src.h == 0 || src.cn == 0 || dw == 0 || dh == 0 {
+        return;
+    }
+    let cn = src.cn;
+    crate::parx::chunks_mut_enum(&mut dst[..dw * dh * cn], dw * cn, |y, row| {
+        linear_rect_row(src, row, &map_x[y * dw..(y + 1) * dw], &map_y[y * dw..(y + 1) * dw]);
+    });
+}
+
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn linear_rect_row(src: &RectRows<'_>, row: &mut [f32], mx: &[f32], my: &[f32]) {
+    let (cn, w, h) = (src.cn, src.w as i64, src.h as i64);
+    let t = INTER_TAB_SIZE as f32;
+    for (x, (&fx, &fy)) in mx.iter().zip(my).enumerate() {
+        let out = &mut row[x * cn..(x + 1) * cn];
+        if !fx.is_finite() || !fy.is_finite() {
+            out.iter_mut().for_each(|v| *v = 0.0);
+            continue;
+        }
+        let ixy = (i64::from(cv_round(f64::from(fx * t))), i64::from(cv_round(f64::from(fy * t))));
+        let (sx, sy) = ((ixy.0 >> INTER_BITS) - src.x0 as i64, (ixy.1 >> INTER_BITS) - src.y0 as i64);
+        let ax = (ixy.0 & i64::from(INTER_TAB_SIZE - 1)) as f32 / t;
+        let ay = (ixy.1 & i64::from(INTER_TAB_SIZE - 1)) as f32 / t;
+        let (x0, x1) = (sx.clamp(0, w - 1) as usize, (sx + 1).clamp(0, w - 1) as usize);
+        let (y0, y1) = (sy.clamp(0, h - 1) as usize, (sy + 1).clamp(0, h - 1) as usize);
+        let (w00, w01, w10, w11) = ((1.0 - ax) * (1.0 - ay), ax * (1.0 - ay), (1.0 - ax) * ay, ax * ay);
+        let ww = w as usize;
+        for (c, o) in out.iter_mut().enumerate() {
+            let a = &src.data[(y0 * cn + c) * ww..(y0 * cn + c + 1) * ww];
+            let b = &src.data[(y1 * cn + c) * ww..(y1 * cn + c + 1) * ww];
+            *o = a[x0] * w00 + a[x1] * w01 + b[x0] * w10 + b[x1] * w11;
+        }
+    }
+}
+
+/// The channels of a rectangle of the source, plane after plane.
+struct Planes<'a> {
+    data: &'a [f32],
+    w: usize,
+    h: usize,
+    x0: usize,
+    y0: usize,
+    cn: usize,
+}
+
+/// [`lanczos_lanes_row`] for interleaved channels: the kernels inside the rectangle are summed
+/// on its planes, the others (at the borders of the frame) sampled as `remap` does.
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+#[allow(clippy::too_many_arguments)]
+fn lanczos_lanes_row_planes(src: &[f32], sw: usize, sh: usize, sub: &Planes<'_>, row: &mut [f32], mx: &[f32], my: &[f32], tab: &[f32]) {
+    let cn = sub.cn;
+    let s = Src { data: src, w: sw as i32, h: sh as i32, cn };
+    let t = INTER_TAB_SIZE as f32;
+    let pp = sub.w * sub.h;
+    for (x, (&fx, &fy)) in mx.iter().zip(my).enumerate() {
+        let out = &mut row[x * cn..(x + 1) * cn];
+        if !fx.is_finite() || !fy.is_finite() {
+            out.iter_mut().for_each(|v| *v = 0.0);
+            continue;
+        }
+        let (sx0, sy0) = (fx.floor(), fy.floor());
+        let mut ix = cv_round(f64::from((fx - sx0) * t));
+        let mut iy = cv_round(f64::from((fy - sy0) * t));
+        let (mut sx, mut sy) = (sx0 as i32, sy0 as i32);
+        if ix >= INTER_TAB_SIZE {
+            ix = 0;
+            sx += 1;
+        }
+        if iy >= INTER_TAB_SIZE {
+            iy = 0;
+            sy += 1;
+        }
+        let alpha = ((iy * INTER_TAB_SIZE + ix) as usize).min(INTER_TAB_SIZE as usize * INTER_TAB_SIZE as usize - 1);
+        let (kx, ky) = (sx - 3 - sub.x0 as i32, sy - 3 - sub.y0 as i32);
+        if kx >= 0
+            && ky >= 0
+            && (kx as usize) + 8 <= sub.w
+            && (ky as usize) + 8 <= sub.h
+            && sx >= 3
+            && sy >= 3
+            && (sx as usize) + 5 <= sw
+            && (sy as usize) + 5 <= sh
+        {
+            for (c, o) in out.iter_mut().enumerate() {
+                let plane = &sub.data[c * pp..(c + 1) * pp];
+                let mut acc = [0f32; 8];
+                for r in 0..8 {
+                    let at = (ky as usize + r) * sub.w + kx as usize;
+                    let wo = alpha * 64 + r * 8;
+                    let (Ok(p), Ok(wr)) = (<&[f32; 8]>::try_from(&plane[at..at + 8]), <&[f32; 8]>::try_from(&tab[wo..wo + 8])) else {
+                        continue;
+                    };
+                    acc = mul_add8(acc, p, wr);
+                }
+                *o = ((acc[0] + acc[4]) + (acc[2] + acc[6])) + ((acc[1] + acc[5]) + (acc[3] + acc[7]));
+            }
+        } else {
+            sample_pixel(&s, out, sx.clamp(-32768, 32767), sy.clamp(-32768, 32767), alpha, Interpolation::Lanczos4, Border::Replicate);
+        }
     }
 }
 
@@ -910,6 +1122,36 @@ fn catmull_rom_row(src: &[f32], sw: usize, sh: usize, cn: usize, row: &mut [f32]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rectangle_in_channel_rows_is_read_as_the_whole_frame() {
+        let (sw, sh, cn) = (61usize, 47usize, 3usize);
+        let src: Vec<f32> = (0..sw * sh * cn).map(|i| ((i * 2_654_435_761usize) % 5000) as f32 * 0.37).collect();
+        let (dw, dh) = (23usize, 19usize);
+        let mx: Vec<f32> = (0..dw * dh).map(|i| 18.0 + (i % dw) as f32 * 1.03 + 0.31 * ((i / dw) as f32 * 0.7).sin()).collect();
+        let my: Vec<f32> = (0..dw * dh).map(|i| 12.0 + (i / dw) as f32 * 0.97 + 0.27 * ((i % dw) as f32 * 0.5).cos()).collect();
+        // the rectangle the kernels reach, as channel rows
+        let (x0, y0, w, h) = (10usize, 5usize, 40usize, 35usize);
+        let mut rows = vec![0f32; w * h * cn];
+        for y in 0..h {
+            for c in 0..cn {
+                for x in 0..w {
+                    rows[(y * cn + c) * w + x] = src[((y0 + y) * sw + x0 + x) * cn + c];
+                }
+            }
+        }
+        let rect = RectRows { data: &rows, x0, y0, w, h, cn };
+        let mut want = vec![0f32; dw * dh * cn];
+        let mut got = vec![0f32; dw * dh * cn];
+        remap_lanczos4_lanes_f32(&src, sw, sh, cn, &mut want, dw, dh, &mx, &my);
+        remap_lanczos4_lanes_rect(&rect, &mut got, dw, dh, &mx, &my);
+        assert_eq!(want, got, "Lanczos4");
+        remap(&src, sw, sh, cn, &mut want, dw, dh, &mx, &my, Interpolation::Linear, Border::Replicate);
+        remap_linear_rect(&rect, &mut got, dw, dh, &mx, &my);
+        for (a, b) in want.iter().zip(&got) {
+            assert!((a - b).abs() <= 1e-2 * a.abs().max(1.0), "linear {a} {b}");
+        }
+    }
 
     #[test]
     fn the_lane_lanczos_remap_matches_the_reference_order_to_the_last_bits() {

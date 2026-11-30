@@ -77,8 +77,28 @@ impl ShareSums {
 /// [`super::warp_stack::stack_warp_apply_streamed`] for several shares (one [`ApQualities`] each)
 /// in one pass; one result per share, in the order of `apqs`.
 #[allow(clippy::too_many_arguments, clippy::needless_range_loop, clippy::too_many_lines)]
+/// A rectangle of a frame as channel rows (see [`astrot_cv::warp::RectRows`]), on the 16-bit
+/// scale; every worker keeps one and the reader refills it frame after frame.
+#[derive(Debug, Default)]
+pub struct RectFrame {
+    pub data: Vec<f32>,
+    pub x0: usize,
+    pub y0: usize,
+    pub w: usize,
+    pub h: usize,
+    pub cn: usize,
+}
+
+/// The reader of the fast profile: `(frame, source rectangle [x0, y0, x1, y1] the alignment points
+/// sample, whether the whole frame is needed, the buffer to fill)` -> whether the frame was read.
+/// It fills at least that rectangle (the whole frame when asked), with the chosen demosaic on the
+/// rectangle and a cheaper one around it.
+pub type RectFrameProvider<'a> = &'a (dyn Fn(usize, [usize; 4], bool, &mut RectFrame) -> bool + Sync);
+
+#[allow(clippy::too_many_arguments)]
 pub fn stack_warp_apply_multi<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
     provider: &P,
+    rect_provider: Option<RectFrameProvider<'_>>,
     num_frames: usize,
     frame_src_w: usize,
     frame_src_h: usize,
@@ -211,6 +231,8 @@ pub fn stack_warp_apply_multi<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
         let mut dyd = vec![0f32; px];
         let mut dxd = vec![0f32; px];
         let mut rtmp: Vec<f32> = Vec::new();
+        let (mut ap_mx, mut ap_my, mut ap_warp) = (Vec::<f32>::new(), Vec::<f32>::new(), Vec::<f32>::new());
+        let mut rframe = RectFrame::default();
         let mut wcs = vec![vec![0f32; gy_n * gx_n]; k_n];
         let mut wdr = vec![vec![0f32; px]; k_n];
         let mut has_w = vec![false; k_n];
@@ -231,22 +253,15 @@ pub fn stack_warp_apply_multi<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
             if !any {
                 continue;
             }
-            let Some(frame_raw) = provider(f) else { continue };
-            let frame_f32: Vec<f32> = if cfg.frames_normalization && f < frame_brightness.len() {
-                let sc = (median_brightness / (frame_brightness[f] + 1e-7)) as f32;
-                frame_raw.iter().map(|&v| f32::from(v) * sc).collect()
-            } else {
-                frame_raw.iter().map(|&v| f32::from(v)).collect()
-            };
             let (fw_s, fh_s) = if s_scale != 1.0 {
                 ((frame_src_w as f64 * s_scale).round() as usize, (frame_src_h as f64 * s_scale).round() as usize)
             } else {
                 (frame_src_w, frame_src_h)
             };
-            let frame_scaled = if s_scale != 1.0 {
-                astrot_cv::ocv::resize_linear_channels_f32(&frame_f32, frame_src_w, frame_src_h, c_ch, fw_s, fh_s)
+            let norm = if cfg.frames_normalization && f < frame_brightness.len() {
+                Some((median_brightness / (frame_brightness[f] + 1e-7)) as f32)
             } else {
-                frame_f32
+                None
             };
 
             // The shifts of every point of the frame.
@@ -404,8 +419,11 @@ pub fn stack_warp_apply_multi<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
                 let hi = (0..n).rev().find(|&x| hit(x)).map_or(0, |x| x + 1);
                 (lo, hi)
             };
-            let ((bx0, bx1), (by0, by1)) =
-                if need_all || have_derot { ((0, d_x), (0, d_y)) } else { (reach(&xt_l, &col_on, d_x), reach(&yt_l, &row_on, d_y)) };
+            // the rectangle the points weigh on, and the one the frame is warped on (the whole
+            // canvas for a background frame)
+            let ((ax0, ax1), (ay0, ay1)) =
+                if any_w && !have_derot { (reach(&xt_l, &col_on, d_x), reach(&yt_l, &row_on, d_y)) } else { ((0, d_x), (0, d_y)) };
+            let ((bx0, bx1), (by0, by1)) = if need_all || have_derot { ((0, d_x), (0, d_y)) } else { ((ax0, ax1), (ay0, ay1)) };
             if bx1 <= bx0 || by1 <= by0 {
                 continue;
             }
@@ -449,7 +467,135 @@ pub fn stack_warp_apply_multi<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
                     }
                 }
             }
-            if cfg.stack_warp_interp == 0 && cfg.alignment_points_method == 1 {
+            // The frame, read now that the field says which samples are needed: in the fast
+            // profile only the source rectangle of the points, into the buffer of the worker
+            // (demosaiced with the chosen method there, bilinearly around it for a background
+            // frame); otherwise the whole frame as it is stored.
+            let rect_path = cfg.stack_warp_interp == 0 && cfg.alignment_points_method == 1 && s_scale == 1.0;
+            let frame_scaled: Vec<f32> = match rect_provider.filter(|_| rect_path) {
+                Some(rp) => {
+                    let (mut sx0, mut sy0, mut sx1, mut sy1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                    for y in ay0..ay1 {
+                        let o = (y - by0) * bw + (ax0 - bx0);
+                        for q in o..o + (ax1 - ax0) {
+                            let (mx, my) = (sub_mx[q], sub_my[q]);
+                            if mx.is_finite() && my.is_finite() {
+                                sx0 = sx0.min(mx);
+                                sx1 = sx1.max(mx);
+                                sy0 = sy0.min(my);
+                                sy1 = sy1.max(my);
+                            }
+                        }
+                    }
+                    // the reach of the Lanczos4 kernel around the samples
+                    let src = if sx1 >= sx0 {
+                        let cl = |v: f32, hi: usize| (v.max(0.0) as usize).min(hi);
+                        [cl(sx0.floor() - 4.0, fw_s), cl(sy0.floor() - 4.0, fh_s), cl(sx1.ceil() + 5.0, fw_s), cl(sy1.ceil() + 5.0, fh_s)]
+                    } else {
+                        [0, 0, fw_s, fh_s]
+                    };
+                    if !rp(f, src, need_all, &mut rframe) {
+                        continue;
+                    }
+                    if let Some(sc) = norm {
+                        rframe.data.iter_mut().for_each(|x| *x *= sc);
+                    }
+                    Vec::new()
+                }
+                None => {
+                    let Some(frame_raw) = provider(f) else { continue };
+                    let frame_f32: Vec<f32> = match norm {
+                        Some(sc) => frame_raw.iter().map(|&v| f32::from(v) * sc).collect(),
+                        None => frame_raw.iter().map(|&v| f32::from(v)).collect(),
+                    };
+                    if s_scale != 1.0 {
+                        astrot_cv::ocv::resize_linear_channels_f32(&frame_f32, frame_src_w, frame_src_h, c_ch, fw_s, fh_s)
+                    } else {
+                        frame_f32
+                    }
+                }
+            };
+            let partial_ap = ax1 > ax0 && ay1 > ay0 && (ax1 - ax0) * (ay1 - ay0) < bw * bh;
+            let rect_src =
+                astrot_cv::warp::RectRows { data: &rframe.data, x0: rframe.x0, y0: rframe.y0, w: rframe.w, h: rframe.h, cn: rframe.cn };
+            if rect_path && rect_provider.is_some() {
+                if need_all && partial_ap {
+                    // a background frame: bilinear on the canvas the points do not cover,
+                    // Lanczos4 on their rectangle
+                    astrot_cv::warp::remap_linear_rect(
+                        &rect_src,
+                        &mut warped[..bw * bh * c_ch],
+                        bw,
+                        bh,
+                        &sub_mx[..bw * bh],
+                        &sub_my[..bw * bh],
+                    );
+                    let (aw, ah) = (ax1 - ax0, ay1 - ay0);
+                    ap_mx.resize(aw * ah, 0.0);
+                    ap_my.resize(aw * ah, 0.0);
+                    ap_warp.resize(aw * ah * c_ch, 0.0);
+                    for y in 0..ah {
+                        let s = (ay0 - by0 + y) * bw + (ax0 - bx0);
+                        ap_mx[y * aw..(y + 1) * aw].copy_from_slice(&sub_mx[s..s + aw]);
+                        ap_my[y * aw..(y + 1) * aw].copy_from_slice(&sub_my[s..s + aw]);
+                    }
+                    astrot_cv::warp::remap_lanczos4_lanes_rect(&rect_src, &mut ap_warp[..], aw, ah, &ap_mx[..], &ap_my[..]);
+                    for y in 0..ah {
+                        let s = ((ay0 - by0 + y) * bw + (ax0 - bx0)) * c_ch;
+                        warped[s..s + aw * c_ch].copy_from_slice(&ap_warp[y * aw * c_ch..(y + 1) * aw * c_ch]);
+                    }
+                } else {
+                    astrot_cv::warp::remap_lanczos4_lanes_rect(
+                        &rect_src,
+                        &mut warped[..bw * bh * c_ch],
+                        bw,
+                        bh,
+                        &sub_mx[..bw * bh],
+                        &sub_my[..bw * bh],
+                    );
+                }
+            } else if cfg.stack_warp_interp == 0 && cfg.alignment_points_method == 1 && need_all && partial_ap {
+                // the fast profile, a background frame: the canvas the points do not cover only
+                // feeds the background (the sky, the borders), read bilinearly; the rectangle of
+                // the points is read with Lanczos4 on vector lanes as every other frame
+                astrot_cv::warp::remap(
+                    &frame_scaled,
+                    fw_s,
+                    fh_s,
+                    c_ch,
+                    &mut warped[..bw * bh * c_ch],
+                    bw,
+                    bh,
+                    &sub_mx[..bw * bh],
+                    &sub_my[..bw * bh],
+                    astrot_cv::warp::Interpolation::Linear,
+                    astrot_cv::warp::Border::Replicate,
+                );
+                let (aw, ah) = (ax1 - ax0, ay1 - ay0);
+                ap_mx.resize(aw * ah, 0.0);
+                ap_my.resize(aw * ah, 0.0);
+                ap_warp.resize(aw * ah * c_ch, 0.0);
+                for y in 0..ah {
+                    let s = (ay0 - by0 + y) * bw + (ax0 - bx0);
+                    ap_mx[y * aw..(y + 1) * aw].copy_from_slice(&sub_mx[s..s + aw]);
+                    ap_my[y * aw..(y + 1) * aw].copy_from_slice(&sub_my[s..s + aw]);
+                }
+                astrot_cv::warp::remap_lanczos4_lanes_f32(
+                    &frame_scaled,
+                    fw_s,
+                    fh_s,
+                    c_ch,
+                    &mut ap_warp[..],
+                    aw,
+                    ah,
+                    &ap_mx[..],
+                    &ap_my[..],
+                );
+                for y in 0..ah {
+                    let s = ((ay0 - by0 + y) * bw + (ax0 - bx0)) * c_ch;
+                    warped[s..s + aw * c_ch].copy_from_slice(&ap_warp[y * aw * c_ch..(y + 1) * aw * c_ch]);
+                }
+            } else if cfg.stack_warp_interp == 0 && cfg.alignment_points_method == 1 {
                 // the fast profile: the same Lanczos4 samples summed on vector lanes
                 astrot_cv::warp::remap_lanczos4_lanes_f32(
                     &frame_scaled,
@@ -500,22 +646,38 @@ pub fn stack_warp_apply_multi<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
                 if wd.is_none() && !in_bgs[k] {
                     continue;
                 }
+                // Row by row; a sample of zero weight adds nothing (`x * 0` leaves every finite
+                // sum as it is), so it is skipped without touching the sums: a frame weighs only
+                // near the points that chose it.
                 for y in 0..bh {
-                    for x in 0..bw {
-                        let i = (by0 + y) * d_x + bx0 + x;
-                        let q = y * bw + x;
-                        if let Some(wd) = wd {
-                            let w = wd[q];
-                            for ch in 0..c_ch {
-                                sk.acc[i * c_ch + ch] += warped[q * c_ch + ch] * w;
+                    let i0 = (by0 + y) * d_x + bx0;
+                    let wrow = &warped[y * bw * c_ch..(y + 1) * bw * c_ch];
+                    if let Some(wd) = wd {
+                        let wd = &wd[y * bw..(y + 1) * bw];
+                        let acc = &mut sk.acc[i0 * c_ch..(i0 + bw) * c_ch];
+                        let wsum = &mut sk.wsum[i0..i0 + bw];
+                        for (x, &w) in wd.iter().enumerate() {
+                            if w == 0.0 {
+                                continue;
                             }
-                            sk.wsum[i] += w;
+                            for ch in 0..c_ch {
+                                acc[x * c_ch + ch] += wrow[x * c_ch + ch] * w;
+                            }
+                            wsum[x] += w;
                         }
-                        if in_bgs[k] {
-                            for ch in 0..c_ch {
-                                sk.bg[i * c_ch + ch] += warped[q * c_ch + ch] * vf[q];
+                    }
+                    if in_bgs[k] {
+                        let vrow = &vf[y * bw..(y + 1) * bw];
+                        let bg = &mut sk.bg[i0 * c_ch..(i0 + bw) * c_ch];
+                        let bgw = &mut sk.bgw[i0..i0 + bw];
+                        for (x, &v) in vrow.iter().enumerate() {
+                            if v == 0.0 {
+                                continue;
                             }
-                            sk.bgw[i] += vf[q];
+                            for ch in 0..c_ch {
+                                bg[x * c_ch + ch] += wrow[x * c_ch + ch] * v;
+                            }
+                            bgw[x] += v;
                         }
                     }
                 }
@@ -528,8 +690,11 @@ pub fn stack_warp_apply_multi<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
     if nt <= 1 || work.len() < 4 {
         total = worker(&work);
     } else {
-        let chunk = work.len().div_ceil(nt).max(1);
-        let parts: Vec<Vec<ShareSums>> = work.par_chunks(chunk).map(worker).collect();
+        // Worker t takes the frames t, t + nt, t + 2 nt, ...: the cost of a frame follows the
+        // seeing along the capture, so contiguous blocks leave some workers with the costly
+        // stretches; a fixed stride keeps the sums deterministic.
+        let lanes: Vec<Vec<usize>> = (0..nt).map(|t| work.iter().skip(t).step_by(nt).copied().collect()).collect();
+        let parts: Vec<Vec<ShareSums>> = lanes.par_iter().map(|l| worker(l)).collect();
         for part in parts {
             for (t, p) in total.iter_mut().zip(&part) {
                 t.add(p);

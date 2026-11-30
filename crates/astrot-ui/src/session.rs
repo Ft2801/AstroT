@@ -337,6 +337,35 @@ impl Session {
         id
     }
 
+    /// Open every image of a file as a document of its own (TStar `loadImageFile`): the image
+    /// HDUs of a multi-extension FITS and the images of an XISF, titled `file [name]`.
+    pub fn open_all(&mut self, path: &Path) -> Result<Vec<u64>> {
+        let full = self.engine.resolve(&path.to_string_lossy());
+        let images = astrot_core::catch_panic("load", || astrot_io::load_all_plan(&full))?;
+        if images.len() <= 1 {
+            return self.open(path).map(|id| vec![id]);
+        }
+        let n = images.len();
+        let ids: Vec<u64> = images
+            .into_iter()
+            .map(|(name, img)| {
+                let title = match name {
+                    Some(name) => format!("{} [{name}]", title_of(&full)),
+                    None => title_of(&full),
+                };
+                self.add_image(title, img, Some(full.clone()))
+            })
+            .collect();
+        let is_xisf = full.extension().is_some_and(|e| e.eq_ignore_ascii_case("xisf"));
+        let line = if is_xisf {
+            format!("Opened {} ({n} images)", full.display())
+        } else {
+            format!("Opened FITS: {} ({n} extensions)", full.display())
+        };
+        self.log(LogLevel::Success, line);
+        Ok(ids)
+    }
+
     /// Open an image file (any format of `astrot-io`) as a new document.
     pub fn open(&mut self, path: &Path) -> Result<u64> {
         let full = self.engine.resolve(&path.to_string_lossy());

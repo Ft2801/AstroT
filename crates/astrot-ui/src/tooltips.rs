@@ -193,6 +193,43 @@ mod tests {
         assert!(TOOLTIP_ROWS.iter().all(|(_, _, text)| text.iter().all(|s| !s.is_empty())));
     }
 
+    /// Every row of the catalogue names a parameter a window really shows (a renamed key would
+    /// leave its tooltip unused).
+    #[test]
+    fn every_catalogue_row_belongs_to_a_parameter_of_a_window() {
+        let engine = astrot_engine::Engine::new();
+        for (command, key, _) in TOOLTIP_ROWS {
+            let spec = engine.find(command).unwrap_or_else(|| panic!("no command {command}"));
+            assert!(spec.params.iter().any(|p| p.key == *key), "{command} has no parameter {key}");
+        }
+    }
+
+    /// The tooltip every parameter shows, in every language: its catalogue row, else the text of
+    /// the engine through the translation tables.
+    #[test]
+    fn every_parameter_tooltip_is_translated() {
+        let engine = astrot_engine::Engine::new();
+        let mut missing = std::collections::BTreeSet::new();
+        let mut total = 0;
+        for spec in engine.commands() {
+            for p in spec.params {
+                if p.tooltip.is_empty() || lookup_in(spec.name, p.key, Lang::It).is_some() {
+                    continue;
+                }
+                total += 1;
+                for lang in [Lang::It, Lang::Es, Lang::Fr, Lang::De] {
+                    if std::ptr::eq(crate::l10n::tr(lang, p.tooltip), p.tooltip) {
+                        missing.insert(p.tooltip);
+                    }
+                }
+            }
+        }
+        assert!(total > 1000, "{total}");
+        // a palette or channel name ("HOO") reads the same in every language
+        let words: Vec<&&str> = missing.iter().filter(|m| !(m.len() <= 4 && m.chars().all(|c| c.is_ascii_uppercase()))).collect();
+        assert!(words.is_empty(), "tooltips without translation: {words:?}");
+    }
+
     #[test]
     fn lookup_is_specific_to_the_command_and_parameter_pair() {
         let clip = lookup_in("seqght", "inner.clip", Lang::En);

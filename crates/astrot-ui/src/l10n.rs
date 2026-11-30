@@ -254,7 +254,22 @@ pub(crate) fn t_dyn(text: &str) -> std::borrow::Cow<'_, str> {
 
 /// The template search of [`t_dyn`] into `lang`.
 fn t_dyn_in(lang: Lang, text: &str) -> std::borrow::Cow<'_, str> {
-    if text.len() < 4 {
+    t_dyn_depth(lang, text, 0)
+}
+
+/// A piece of a composed message: its own row, else its template (a message built from others,
+/// as an error that carries the reason of the command, nests a few levels at most).
+fn piece_in(lang: Lang, text: &str, depth: usize) -> String {
+    let own = tr(lang, text);
+    if !std::ptr::eq(own, text) {
+        return own.to_string();
+    }
+    t_dyn_depth(lang, text, depth + 1).into_owned()
+}
+
+/// [`t_dyn_in`] at a nesting `depth` of composed messages.
+fn t_dyn_depth(lang: Lang, text: &str, depth: usize) -> std::borrow::Cow<'_, str> {
+    if text.len() < 4 || depth > 4 {
         return std::borrow::Cow::Borrowed(text);
     }
     let lang = if lang == Lang::System { system_lang() } else { lang };
@@ -309,10 +324,26 @@ fn t_dyn_in(lang: Lang, text: &str) -> std::borrow::Cow<'_, str> {
         };
         let mut out = target.to_string();
         for (slot, value) in tpl.slots.iter().zip(&values).rev() {
-            // A value that is a label of its own (a tool name) is translated too.
-            out = out.replace(&format!("%{slot}"), tr(lang, value));
+            let mark = format!("%{slot}");
+            // A name in backquotes (a parameter, a command) stays as written; any other value
+            // is a label (a tool name) or a message of its own, translated too.
+            let value = if out.contains(&format!("`{mark}`")) { (*value).to_string() } else { piece_in(lang, value, depth) };
+            out = out.replace(&mark, &value);
         }
         return std::borrow::Cow::Owned(out);
+    }
+    // A message prefixed with the command or the tool that raised it ("invert_mask: ..."): the
+    // prefix and the message are translated each on their own.
+    if let Some((head, tail)) = text.split_once(": ")
+        && !head.is_empty()
+        && head.len() <= 48
+        && !tail.is_empty()
+    {
+        let (h, t) = (piece_in(lang, head, depth), piece_in(lang, tail, depth));
+        if h != head || t != tail {
+            let sep = if lang == Lang::Fr { " : " } else { ": " };
+            return std::borrow::Cow::Owned(format!("{h}{sep}{t}"));
+        }
     }
     std::borrow::Cow::Borrowed(text)
 }
@@ -456,6 +487,24 @@ mod tests {
         let out = t_dyn_in(Lang::It, "Star Analysis: Found 12 stars").into_owned();
         assert!(out.contains("12") && out != "Star Analysis: Found 12 stars", "{out}");
         assert_eq!(t_dyn_in(Lang::It, "no such message 3"), "no such message 3");
+    }
+
+    /// An error of the engine is composed: the command, the parameter, the reason. Every piece
+    /// is translated where it has a row, the names in backquotes stay as written.
+    #[test]
+    fn a_composed_error_is_translated_piece_by_piece() {
+        let reason = tr(Lang::It, "there is no mask, create one first");
+        assert_ne!(reason, "there is no mask, create one first");
+        assert_eq!(
+            t_dyn_in(Lang::It, "invert_mask: invalid parameter `mask`: there is no mask, create one first"),
+            format!("invert_mask: parametro non valido `mask`: {reason}")
+        );
+        let de = t_dyn_in(Lang::De, "invalid parameter `mask`: there is no mask, create one first").into_owned();
+        assert!(de.starts_with("ungültiger Parameter `mask`: "), "{de}");
+        let fr = t_dyn_in(Lang::Fr, "script error at line 3: unknown command `foo`").into_owned();
+        assert_eq!(fr, "erreur de script à la ligne 3 : commande inconnue `foo`");
+        // a message without rows stays as it was
+        assert_eq!(t_dyn_in(Lang::It, "abc: xyz qwe"), "abc: xyz qwe");
     }
 
     /// The messages of the engine (command results and errors) reach the console translated,

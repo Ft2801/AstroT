@@ -120,7 +120,9 @@ fn main() -> ExitCode {
                 && check("headers", checks::headers(&r))
                 && step("translations", &py, &["dev/scripts/check_l10n.py"])
                 && step("clippy", "cargo", &["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"])
-                && step("test", "cargo", &["test", "--workspace"])
+                // every failing test of every crate in one run (a CI run on another system shows
+                // them all at once instead of the first binary that fails)
+                && step("test", "cargo", &["test", "--workspace", "--no-fail-fast"])
                 && step("build binaries", "cargo", &["build", "-p", "astrot-cli", "-p", "astrot-app"])
         }
         "style" => check("style", checks::style(&r)),

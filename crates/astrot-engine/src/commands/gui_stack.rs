@@ -565,6 +565,11 @@ impl PlanetParams {
             if self.ap_step == 0 && self.align == "surface" {
                 a.ap_step = Some(43);
             }
+            // A colour capture is demosaiced with RCD: the quality of the reference's LMMSE in the
+            // planet at a fraction of its cost. A method the user chose stays.
+            if a.debayer.is_none() {
+                a.debayer = Some("rcd".into());
+            }
         }
         Ok(a)
     }

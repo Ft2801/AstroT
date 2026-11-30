@@ -5999,44 +5999,24 @@ pub(crate) const TABLES: &[ParamTable] = &[
         defaults: "-clip",
         params: &[text("method", "Method:", "clip", false, "Bring out-of-range float pixels back into [0, 1] by clipping or rescaling")],
     },
+    // The window fits the loaded image to a reference image over a range of its pixel values
+    // (the engine's Linear Match dialog: Low 0, High 0.92); the script form, which matches the
+    // median and MAD of two files, stays on the command line.
     ParamTable {
         command: "linear_match",
-        defaults: "1 2",
+        defaults: "reference 0 0.92",
         params: &[
-            text(
+            view("reference", "Reference:", false, "The open image whose levels the active image is fitted to"),
+            f("low", "Low:", 0.0, 1.0, 0.0, 0.01, 3, "The darkest reference value used for the fit (0 to 1): darker pixels are left out"),
+            f(
                 "high",
                 "High:",
-                "",
-                false,
-                "Match a file to the median and MAD of a reference (script form), or fit the loaded image to a reference over a pixel range",
-            ),
-            text(
-                "low",
-                "Low:",
-                "",
-                false,
-                "Match a file to the median and MAD of a reference (script form), or fit the loaded image to a reference over a pixel range",
-            ),
-            text(
-                "out",
-                "Output:",
-                "",
-                false,
-                "Match a file to the median and MAD of a reference (script form), or fit the loaded image to a reference over a pixel range",
-            ),
-            text(
-                "reference",
-                "Reference:",
-                "1",
-                false,
-                "Match a file to the median and MAD of a reference (script form), or fit the loaded image to a reference over a pixel range",
-            ),
-            text(
-                "target",
-                "Target:",
-                "2",
-                false,
-                "Match a file to the median and MAD of a reference (script form), or fit the loaded image to a reference over a pixel range",
+                0.0,
+                1.0,
+                0.92,
+                0.01,
+                3,
+                "The brightest reference value used for the fit (0 to 1): stars and saturated pixels above it are left out",
             ),
         ],
     },
