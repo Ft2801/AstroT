@@ -326,11 +326,11 @@ fn dilate_mask(mask: &mut [u8], rx: usize, ry: usize, r: usize) {
 
 /// `box_blur`: a separable box blur of radius `r`, in place.
 fn box_blur(f: &mut [f32], rx: usize, ry: usize, r: usize) {
-    if r == 0 {
+    if r == 0 || rx == 0 || ry == 0 {
         return;
     }
-    let mut tmp = f.to_vec();
-    for y in 0..ry {
+    let mut tmp = vec![0.0f32; rx * ry];
+    crate::parx::chunks_mut_enum(&mut tmp, rx, |y, dst_row| {
         let row = &f[y * rx..(y + 1) * rx];
         let mut sum = 0.0f64;
         let mut count = 0i64;
@@ -338,7 +338,7 @@ fn box_blur(f: &mut [f32], rx: usize, ry: usize, r: usize) {
             sum += f64::from(v);
             count += 1;
         }
-        for (i, slot) in tmp[y * rx..(y + 1) * rx].iter_mut().enumerate() {
+        for (i, slot) in dst_row.iter_mut().enumerate() {
             if i + r < rx {
                 sum += f64::from(row[i + r]);
                 count += 1;
@@ -349,26 +349,40 @@ fn box_blur(f: &mut [f32], rx: usize, ry: usize, r: usize) {
             }
             *slot = (sum / count as f64) as f32;
         }
-    }
-    for x in 0..rx {
+    });
+    // Transpose -> horizontal blur (which is vertical blur on original) -> transpose back.
+    let mut tmp_t = vec![0.0f32; rx * ry];
+    crate::parx::chunks_mut_enum(&mut tmp_t, ry, |x, col| {
+        for y in 0..ry {
+            col[y] = tmp[y * rx + x];
+        }
+    });
+    let mut out_t = vec![0.0f32; rx * ry];
+    crate::parx::chunks_mut_enum(&mut out_t, ry, |x, dst_col| {
+        let col = &tmp_t[x * ry..(x + 1) * ry];
         let mut sum = 0.0f64;
         let mut count = 0i64;
-        for i in 0..r.min(ry) {
-            sum += f64::from(tmp[i * rx + x]);
+        for &v in col.iter().take(r.min(ry)) {
+            sum += f64::from(v);
             count += 1;
         }
-        for i in 0..ry {
+        for (i, slot) in dst_col.iter_mut().enumerate() {
             if i + r < ry {
-                sum += f64::from(tmp[(i + r) * rx + x]);
+                sum += f64::from(col[i + r]);
                 count += 1;
             }
             if i as isize - r as isize > 0 {
-                sum -= f64::from(tmp[(i - r - 1) * rx + x]);
+                sum -= f64::from(col[i - r - 1]);
                 count -= 1;
             }
-            f[i * rx + x] = (sum / count as f64) as f32;
+            *slot = (sum / count as f64) as f32;
         }
-    }
+    });
+    crate::parx::chunks_mut_enum(&mut f[..rx * ry], rx, |y, dst_row| {
+        for (x, slot) in dst_row.iter_mut().enumerate() {
+            *slot = out_t[x * ry + y];
+        }
+    });
 }
 
 /// `feather_mask`: the mask grown by `r` pixels, then smoothed over `r` pixels so that the
@@ -514,22 +528,26 @@ fn var_model(im: &HdrImage, ch: usize, x: f64) -> f64 {
 /// `flag_deficits`: pixels of a longer exposure fall short of what the next shorter exposure
 /// predicts when they are saturated, non-linear or bloomed.
 fn flag_deficits(l: &mut HdrImage, s: &HdrImage, nch: usize, npix: usize) {
-    crate::parx::simd(|| {
-        for p in 0..npix {
-            if l.mask[p] != 0 {
+    let l_planes = &l.planes;
+    let l_max = &l.max;
+    let l_s2 = &l.s2;
+    let l_k = &l.k;
+    let l_bg = &l.bg;
+    let l_var = |ch: usize, x: f64| l_s2[ch] + l_k[ch] * (x - l_bg[ch]).max(0.0);
+    crate::parx::each_mut_enum(&mut l.mask[..npix], |p, m| {
+        if *m != 0 {
+            return;
+        }
+        for ch in 0..nch {
+            let xs = f64::from(s.planes[ch][p]);
+            let pred = (xs - s.d[ch]) / s.c;
+            if pred < DEFICIT_LEVEL * l_max[ch] {
                 continue;
             }
-            for ch in 0..nch {
-                let xs = f64::from(s.planes[ch][p]);
-                let pred = (xs - s.d[ch]) / s.c;
-                if pred < DEFICIT_LEVEL * l.max[ch] {
-                    continue;
-                }
-                let v = var_model(l, ch, pred) + var_model(s, ch, xs) / (s.c * s.c);
-                if f64::from(l.planes[ch][p]) - pred < -DEFICIT_SIGMA * v.sqrt() {
-                    l.mask[p] = 1;
-                    break;
-                }
+            let v = l_var(ch, pred) + var_model(s, ch, xs) / (s.c * s.c);
+            if f64::from(l_planes[ch][p]) - pred < -DEFICIT_SIGMA * v.sqrt() {
+                *m = 1;
+                break;
             }
         }
     });

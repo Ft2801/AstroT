@@ -738,35 +738,31 @@ impl SerSource {
         match self.header.depth {
             SerDepth::U8 => {
                 if c == 1 {
-                    let plane = &mut planes[0];
-                    for y in 0..h {
+                    crate::parx::chunks_exact_mut_enum(&mut planes[0], w, |y, dst| {
                         let fy = h - 1 - y;
                         let src = &raw[fy * w..(fy + 1) * w];
-                        let dst = &mut plane[y * w..(y + 1) * w];
                         for (d, &s) in dst.iter_mut().zip(src.iter()) {
                             *d = u16::from(s);
                         }
-                    }
+                    });
                 } else {
-                    for y in 0..h {
-                        let fy = h - 1 - y;
-                        let row = &raw[fy * w * c..(fy + 1) * w * c];
-                        for x in 0..w {
-                            for p in 0..c {
-                                let tp = if bgr && c == 3 { 2 - p } else { p };
-                                planes[tp][y * w + x] = u16::from(row[x * c + p]);
+                    for p in 0..c {
+                        let tp = if bgr && c == 3 { 2 - p } else { p };
+                        crate::parx::chunks_exact_mut_enum(&mut planes[tp], w, |y, dst| {
+                            let fy = h - 1 - y;
+                            let row = &raw[fy * w * c..(fy + 1) * w * c];
+                            for (x, d) in dst.iter_mut().enumerate() {
+                                *d = u16::from(row[x * c + p]);
                             }
-                        }
+                        });
                     }
                 }
             }
             SerDepth::U16 => {
                 if c == 1 {
-                    let plane = &mut planes[0];
-                    for y in 0..h {
+                    crate::parx::chunks_exact_mut_enum(&mut planes[0], w, |y, dst| {
                         let fy = h - 1 - y;
                         let row = &raw[fy * w * 2..(fy + 1) * w * 2];
-                        let dst = &mut plane[y * w..(y + 1) * w];
                         if big {
                             for (x, d) in dst.iter_mut().enumerate() {
                                 *d = u16::from_be_bytes([row[x * 2], row[x * 2 + 1]]);
@@ -776,20 +772,25 @@ impl SerSource {
                                 *d = u16::from_le_bytes([row[x * 2], row[x * 2 + 1]]);
                             }
                         }
-                    }
+                    });
                 } else {
-                    for y in 0..h {
-                        let fy = h - 1 - y;
-                        let row = &raw[fy * w * c * 2..(fy + 1) * w * c * 2];
-                        for x in 0..w {
-                            for p in 0..c {
-                                let o = (x * c + p) * 2;
-                                let val =
-                                    if big { u16::from_be_bytes([row[o], row[o + 1]]) } else { u16::from_le_bytes([row[o], row[o + 1]]) };
-                                let tp = if bgr && c == 3 { 2 - p } else { p };
-                                planes[tp][y * w + x] = val;
+                    for p in 0..c {
+                        let tp = if bgr && c == 3 { 2 - p } else { p };
+                        crate::parx::chunks_exact_mut_enum(&mut planes[tp], w, |y, dst| {
+                            let fy = h - 1 - y;
+                            let row = &raw[fy * w * c * 2..(fy + 1) * w * c * 2];
+                            if big {
+                                for (x, d) in dst.iter_mut().enumerate() {
+                                    let o = (x * c + p) * 2;
+                                    *d = u16::from_be_bytes([row[o], row[o + 1]]);
+                                }
+                            } else {
+                                for (x, d) in dst.iter_mut().enumerate() {
+                                    let o = (x * c + p) * 2;
+                                    *d = u16::from_le_bytes([row[o], row[o + 1]]);
+                                }
                             }
-                        }
+                        });
                     }
                 }
             }
@@ -1417,18 +1418,15 @@ fn render_ap_map(run: &MppRun, roi: Option<(usize, usize, usize, usize)>) -> Res
     let (ox, oy) = (run.intersection[2].max(0) as usize, run.intersection[0].max(0) as usize);
     let norm = if run.bitdepth == 8 { 255.0 } else { 65535.0 };
     let mut base = vec![0f32; w * h];
-    for y in 0..mh {
-        let fy = oy + y;
-        if fy >= h {
-            continue;
-        }
-        for x in 0..mw {
-            let fx = ox + x;
-            if fx >= w {
-                continue;
+    let mh_eff = mh.min(h.saturating_sub(oy));
+    let mw_eff = mw.min(w.saturating_sub(ox));
+    if mh_eff > 0 && mw_eff > 0 {
+        crate::parx::chunks_exact_mut_enum(&mut base[oy * w..(oy + mh_eff) * w], w, |y, row| {
+            let srow = &run.mean_frame_i32[y * mw..y * mw + mw_eff];
+            for x in 0..mw_eff {
+                row[ox + x] = (srow[x] as f32 / norm).clamp(0.0, 1.0);
             }
-            base[fy * w + fx] = (run.mean_frame_i32[y * mw + x] as f32 / norm).clamp(0.0, 1.0);
-        }
+        });
     }
     let mut planes = [base.clone(), base.clone(), base];
     let put = |planes: &mut [Vec<f32>; 3], x: usize, y: usize, rgb: [f32; 3]| {

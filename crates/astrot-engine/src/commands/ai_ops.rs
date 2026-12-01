@@ -202,14 +202,6 @@ fn run_tool(program: &str, args: &[String], timeout_ms: u64, label: &str) -> Res
     Ok(lines)
 }
 
-/// The last 1000 characters of the log, like the runners put in their error messages.
-#[allow(dead_code)]
-fn log_tail(lines: &[String]) -> String {
-    let all = lines.join("\n");
-    let start = all.len().saturating_sub(1000);
-    all[start..].to_string()
-}
-
 // ----------------------------------------------------------------- starnet
 
 /// TStar `JSStarNetProcess`: star removal with StarNet++. `-nostretch` sends the data as it is
@@ -519,18 +511,33 @@ fn parse_rar(args: &[String]) -> Result<Value> {
     Ok(json!({ "model": model, "patch": patch, "overlap": overlap, "provider": provider }))
 }
 
+/// Path to the verified RAR ONNX model in the local model store, if already downloaded.
+pub(crate) fn installed_rar_model_path() -> Option<String> {
+    let bundle = astrot_net::models::bundle("rar")?;
+    let store = astrot_net::models::Store::at_default();
+    if !store.is_installed(bundle) {
+        return None;
+    }
+    let dl = bundle.downloads.first()?;
+    let path = store.path_of(bundle, dl);
+    path.is_file().then(|| path.to_string_lossy().into_owned())
+}
+
 fn exec_rar(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let model = p
         .get("model")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .or_else(|| tool_path(e, "core.rar_model", "ASTROT_RAR_MODEL"))
+        .or_else(installed_rar_model_path)
+        .or_else(|| std::env::var("ASTROT_RAR_MODEL").ok().filter(|s| !s.is_empty()))
         .ok_or_else(|| Error::param("rar", "Model file not found: (no model configured)."))?;
     if !Path::new(&model).exists() {
         return Err(Error::param("rar", format!("Model file not found: {model}")));
     }
-    let worker = tool_path(e, "core.rar_worker", "ASTROT_RAR_WORKER")
+    let worker = std::env::var("ASTROT_RAR_WORKER")
+        .ok()
+        .filter(|s| !s.is_empty())
         .or_else(|| bridge_script("rar_worker.py").map(|s| s.to_string_lossy().into_owned()))
         .filter(|w| Path::new(w).is_file())
         .ok_or_else(|| Error::param("rar", "Worker script (rar_worker.py) not found."))?;

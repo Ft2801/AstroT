@@ -178,35 +178,47 @@ enum Oper {
 /// `imoper_to_float`: `a = factor * (a oper b)`, clipped above 1, values below -1 set to 0.
 /// Returns the ratio of negative results (`neg_ratio`).
 fn imoper(a: &mut [f32], b: &[f32], op: Oper, factor: f32) -> f32 {
-    let n = a.len();
-    let mut nb_negative = 0usize;
-    for i in 0..n {
-        let (aval, bval) = (a[i], b[i]);
-        let mut r = match op {
-            Oper::Sub => aval - bval,
-            Oper::Div => {
-                if bval == 0.0 {
-                    0.0
-                } else {
-                    aval / bval
+    let total = a.len();
+    let n = total.min(b.len());
+    let run_chunk = |ac: &mut [f32], bc: &[f32]| -> usize {
+        crate::parx::simd(|| {
+            let mut neg = 0usize;
+            for (av, &bval) in ac.iter_mut().zip(bc.iter()) {
+                let mut r = match op {
+                    Oper::Sub => *av - bval,
+                    Oper::Div => {
+                        if bval == 0.0 {
+                            0.0
+                        } else {
+                            *av / bval
+                        }
+                    }
+                };
+                if factor != 1.0 {
+                    r *= factor;
                 }
+                if r > 1.0 {
+                    r = 1.0;
+                }
+                if r < -1.0 {
+                    r = 0.0;
+                }
+                if r < 0.0 {
+                    neg += 1;
+                }
+                *av = r;
             }
-        };
-        if factor != 1.0 {
-            r *= factor;
-        }
-        if r > 1.0 {
-            r = 1.0;
-        }
-        if r < -1.0 {
-            r = 0.0;
-        }
-        if r < 0.0 {
-            nb_negative += 1;
-        }
-        a[i] = r;
-    }
-    (nb_negative as f64 / n.max(1) as f64) as f32
+            neg
+        })
+    };
+    let nb_negative: usize = if n < crate::parx::MIN_LEN {
+        run_chunk(&mut a[..n], &b[..n])
+    } else {
+        use rayon::prelude::*;
+        const BLOCK: usize = 1 << 14;
+        a[..n].par_chunks_mut(BLOCK).zip(b[..n].par_chunks(BLOCK)).map(|(ac, bc)| run_chunk(ac, bc)).sum()
+    };
+    (nb_negative as f64 / total.max(1) as f64) as f32
 }
 
 /// FnMeanSigma on a the engine selection (`select_area_float`: y counted from the top of the
@@ -392,22 +404,17 @@ pub fn grey_flat(m: &mut Master) {
     let coeff2 = (ch_mean[guessed][2] / ch_mean[guessed][1]) as f32;
     let cfa = FILTER_PATTERNS[guessed].as_bytes();
     let pat_width = ((cfa.len() as f64).sqrt() + 0.1) as usize;
-    crate::parx::simd(|| {
-        for row in 0..height {
-            for col in 0..width {
-                let pat_cell = (row % pat_width) * pat_width + col % pat_width;
-                match cfa[pat_cell] {
-                    // `equalize_cfa_fit_with_coeffs`: a word divided in single precision and rounded.
-                    b'R' if m.words => {
-                        m.data[col + row * width] = f32::from(robust::round_to_word(f64::from(m.data[col + row * width] / coeff1)))
-                    }
-                    b'B' if m.words => {
-                        m.data[col + row * width] = f32::from(robust::round_to_word(f64::from(m.data[col + row * width] / coeff2)))
-                    }
-                    b'R' => m.data[col + row * width] /= coeff1,
-                    b'B' => m.data[col + row * width] /= coeff2,
-                    _ => {}
-                }
+    let words = m.words;
+    crate::parx::chunks_mut_enum(&mut m.data[..width * height], width, |row, drow| {
+        let pat_row = (row % pat_width) * pat_width;
+        for col in 0..width {
+            match cfa[pat_row + col % pat_width] {
+                // `equalize_cfa_fit_with_coeffs`: a word divided in single precision and rounded.
+                b'R' if words => drow[col] = f32::from(robust::round_to_word(f64::from(drow[col] / coeff1))),
+                b'B' if words => drow[col] = f32::from(robust::round_to_word(f64::from(drow[col] / coeff2))),
+                b'R' => drow[col] /= coeff1,
+                b'B' => drow[col] /= coeff2,
+                _ => {}
             }
         }
     });
@@ -422,14 +429,38 @@ fn noise_of_calibrated(raw: &[f32], dark: &[f32], k: f32, rx: usize, ry: usize, 
     let size = 512i64;
     let ax = (rx as i64 - size) / 2;
     let ay = (ry as i64 - size) / 2;
-    let mut dk: Vec<f32> = crate::parx::map_collect(dark, |v| v * k);
-    let mut tmp = raw.to_vec();
-    imoper(&mut tmp, &dk, Oper::Sub, 1.0);
-    dk.clear();
+    let row0 = ry as i64 - ay - size;
+    let r_lo = (0i64.max(-row0)) as usize;
+    let r_hi = (size.min(ry as i64 - row0)).max(0) as usize;
+    let c_lo = (0i64.max(-ax)) as usize;
+    let c_hi = (size.min(rx as i64 - ax)).max(0) as usize;
+    let crop_w = c_hi.saturating_sub(c_lo);
+    let crop_h = r_hi.saturating_sub(r_lo);
     let np = rx * ry;
+    let mut area = Vec::with_capacity(crop_w * crop_h);
     let mut noise = 0.0f32;
     for ch in 0..channels {
-        let (_, _, sigma) = selection_mean_sigma(&tmp[ch * np..(ch + 1) * np], rx, ry, ax, ay, size, size);
+        let raw_p = &raw[ch * np..(ch + 1) * np];
+        let dark_p = &dark[ch * np..(ch + 1) * np];
+        area.clear();
+        crate::parx::simd(|| {
+            for r in r_lo..r_hi {
+                let base = (row0 + r as i64) as usize * rx + (ax + c_lo as i64) as usize;
+                let r_row = &raw_p[base..base + crop_w];
+                let d_row = &dark_p[base..base + crop_w];
+                for (&rv, &dv) in r_row.iter().zip(d_row.iter()) {
+                    let mut v = rv - dv * k;
+                    if v > 1.0 {
+                        v = 1.0;
+                    }
+                    if v < -1.0 {
+                        v = 0.0;
+                    }
+                    area.push(v);
+                }
+            }
+        });
+        let (_, _, sigma) = robust::fn_mean_sigma_f32(&area);
         noise = (f64::from(noise) + sigma) as f32;
     }
     noise
@@ -500,13 +531,13 @@ fn scaled_master(m: &Master, k: f32, invnorm: f32) -> Master {
     let mut out = m.clone();
     if m.words {
         let k = k * invnorm;
-        for v in &mut out.data {
+        crate::parx::each_mut(&mut out.data[..], |v| {
             *v = f32::from(robust::roundf_to_word(*v * k));
-        }
+        });
     } else {
-        for v in &mut out.data {
+        crate::parx::each_mut(&mut out.data[..], |v| {
             *v *= k;
-        }
+        });
     }
     out
 }
@@ -524,19 +555,36 @@ fn noise_of_calibrated_words(
     let ax = ((rx as i64 - size) / 2).max(0) as usize;
     let ay = ((ry as i64 - size) / 2).max(0) as usize;
     let (aw, ah) = ((size as usize).min(rx), (size as usize).min(ry));
-    let dk = scaled_master(dark, k, invnorm);
-    let mut tmp = raw.to_vec();
-    words_sub(&mut tmp, &dk, norm);
-    let mut noise = 0.0f32;
+    let first = ry - ay - ah;
     let np = rx * ry;
+    let mut area = Vec::with_capacity(aw * ah);
+    let mut noise = 0.0f32;
+    let dark_words = dark.words;
+    let kw = k * invnorm;
     for ch in 0..channels {
-        let plane = &tmp[ch * np..(ch + 1) * np];
-        let mut area = Vec::with_capacity(aw * ah);
-        // The first data row of a selection counted from the top of the display.
-        let first = ry - ay - ah;
-        for y in first..first + ah {
-            area.extend_from_slice(&plane[y * rx + ax..y * rx + ax + aw]);
-        }
+        let raw_p = &raw[ch * np..(ch + 1) * np];
+        let dark_p = &dark.data[ch * np..(ch + 1) * np];
+        area.clear();
+        crate::parx::simd(|| {
+            for y in first..first + ah {
+                let base = y * rx + ax;
+                let r_row = &raw_p[base..base + aw];
+                let d_row = &dark_p[base..base + aw];
+                if dark_words {
+                    for (&rv, &dv) in r_row.iter().zip(d_row.iter()) {
+                        let m = f32::from(robust::roundf_to_word(dv * kw));
+                        let bval = m as i64;
+                        area.push(robust::truncate_to_word(i64::from(rv) - bval));
+                    }
+                } else {
+                    for (&rv, &dv) in r_row.iter().zip(d_row.iter()) {
+                        let m = dv * k;
+                        let bval = i64::from(roundf_to_int(m * norm));
+                        area.push(robust::truncate_to_word(i64::from(rv) - bval));
+                    }
+                }
+            }
+        });
         let (_, _, sigma) = robust::fn_mean_sigma_u16(&area);
         noise = (f64::from(noise) + sigma / f64::from(norm)) as f32;
     }
@@ -1374,5 +1422,51 @@ mod tests {
         // ...and the bad row 8 was interpolated to the clean neighbours.
         assert!((out.data[8 * width + 3] - 0.5).abs() < 1e-3, "row 8: {}", out.data[8 * width + 3]);
         std::fs::remove_dir_all(dir).expect("temporary files are removed");
+    }
+
+    #[test]
+    fn dark_opt_crop_noise_matches_full_frame_bit_for_bit() {
+        for &(rx, ry) in &[(64usize, 48usize), (600usize, 540usize)] {
+            let np = rx * ry;
+            let raw_f: Vec<f32> = (0..np).map(|i| 0.2 + ((i * 37) % 1000) as f32 * 0.0005).collect();
+            let dark_f: Vec<f32> = (0..np).map(|i| 0.05 + ((i * 19) % 500) as f32 * 0.0002).collect();
+            let k = 0.87f32;
+            let got_f = noise_of_calibrated(&raw_f, &dark_f, k, rx, ry, 1);
+            let dk: Vec<f32> = dark_f.iter().map(|&v| v * k).collect();
+            let mut full_f = raw_f.clone();
+            imoper(&mut full_f, &dk, Oper::Sub, 1.0);
+            let (_, _, exp_sigma) = selection_mean_sigma(&full_f, rx, ry, (rx as i64 - 512) / 2, (ry as i64 - 512) / 2, 512, 512);
+            assert_eq!(got_f.to_bits(), (exp_sigma as f32).to_bits(), "f32 noise mismatch for {rx}x{ry}");
+
+            let raw_u: Vec<u16> = raw_f.iter().map(|&v| (v * 65535.0) as u16).collect();
+            for words in [true, false] {
+                let dark_m = Master {
+                    data: if words { dark_f.iter().map(|&v| (v * 65535.0).round()).collect() } else { dark_f.clone() },
+                    width: rx,
+                    height: ry,
+                    channels: 1,
+                    exposure: 1.0,
+                    bayer: None,
+                    instrument: None,
+                    row_order_bottom_up: false,
+                    words,
+                };
+                let got_u = noise_of_calibrated_words(&raw_u, &dark_m, k, (rx, ry, 1), 65535.0, 1.0);
+                let dk_m = scaled_master(&dark_m, k, 1.0);
+                let mut full_u = raw_u.clone();
+                words_sub(&mut full_u, &dk_m, 65535.0);
+                let ax = ((rx as i64 - 512) / 2).max(0) as usize;
+                let ay = ((ry as i64 - 512) / 2).max(0) as usize;
+                let (aw, ah) = (512usize.min(rx), 512usize.min(ry));
+                let first = ry - ay - ah;
+                let mut area = Vec::with_capacity(aw * ah);
+                for y in first..first + ah {
+                    area.extend_from_slice(&full_u[y * rx + ax..y * rx + ax + aw]);
+                }
+                let (_, _, sig) = robust::fn_mean_sigma_u16(&area);
+                let exp_u = (sig / 65535.0) as f32;
+                assert_eq!(got_u.to_bits(), exp_u.to_bits(), "u16 noise mismatch for {rx}x{ry} words={words}");
+            }
+        }
     }
 }

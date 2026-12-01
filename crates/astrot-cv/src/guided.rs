@@ -73,34 +73,47 @@ fn box_blur_border(
     if width == 0 || height == 0 {
         return;
     }
-    crate::parx::chunks_mut_enum(&mut rows[..], width, |y, out| {
-        let base = y * width;
-        let line: Vec<f64> = crate::parx::collect_range(pad, |i| f64::from(src[base + border(i as i64 - anchor as i64, width)]));
-        match ksize {
-            1 => out.copy_from_slice(&line[..width]),
-            3 => {
-                for x in 0..width {
-                    out[x] = line[x] + line[x + 1] + line[x + 2];
+    let run_row = |line: &mut Vec<f64>, (y, out): (usize, &mut [f64])| {
+        crate::parx::simd(|| {
+            let base = y * width;
+            for (i, slot) in line[..pad].iter_mut().enumerate() {
+                *slot = f64::from(src[base + border(i as i64 - anchor as i64, width)]);
+            }
+            match ksize {
+                1 => out.copy_from_slice(&line[..width]),
+                3 => {
+                    for x in 0..width {
+                        out[x] = line[x] + line[x + 1] + line[x + 2];
+                    }
+                }
+                5 => {
+                    for x in 0..width {
+                        out[x] = line[x] + line[x + 1] + line[x + 2] + line[x + 3] + line[x + 4];
+                    }
+                }
+                _ => {
+                    let mut s = 0.0_f64;
+                    for l in line.iter().take(ksize) {
+                        s += *l;
+                    }
+                    out[0] = s;
+                    for x in 0..width - 1 {
+                        s += line[x + ksize] - line[x];
+                        out[x + 1] = s;
+                    }
                 }
             }
-            5 => {
-                for x in 0..width {
-                    out[x] = line[x] + line[x + 1] + line[x + 2] + line[x + 3] + line[x + 4];
-                }
-            }
-            _ => {
-                let mut s = 0.0_f64;
-                for l in line.iter().take(ksize) {
-                    s += *l;
-                }
-                out[0] = s;
-                for x in 0..width - 1 {
-                    s += line[x + ksize] - line[x];
-                    out[x + 1] = s;
-                }
-            }
+        });
+    };
+    if n < crate::parx::MIN_LEN {
+        let mut line = vec![0.0_f64; pad];
+        for item in rows.chunks_mut(width).enumerate() {
+            run_row(&mut line, item);
         }
-    });
+    } else {
+        use rayon::prelude::*;
+        rows.par_chunks_mut(width).enumerate().for_each_init(|| vec![0.0_f64; pad], run_row);
+    }
     let mut cols = vec![0.0_f32; n];
     crate::parx::chunks_mut_enum(&mut cols[..], height, |x, col| {
         let mut sum = 0.0_f64;
@@ -116,9 +129,9 @@ fn box_blur_border(
         }
     });
     crate::parx::chunks_mut_enum(&mut dst[..n], width, |y, row| {
-        crate::parx::each_mut_enum(&mut (row)[..], |x, v| {
+        for (x, v) in row.iter_mut().enumerate() {
             *v = cols[x * height + y];
-        });
+        }
     });
 }
 
@@ -176,74 +189,92 @@ pub fn guided_filter_color_32f(image: &[f32], guide: &[f32], out: &mut [f32], wi
     for c in 0..3 {
         box_blur_plane_32f(guide, &mut mean[c], width, height, 3, c, ksize);
     }
-    // The covariance matrix of the guide in every patch, with `eps` on the diagonal.
-    let plane = || vec![0.0_f32; n];
-    let mut var = [[plane(), plane(), plane()], [plane(), plane(), plane()], [plane(), plane(), plane()]];
-    for a in 0..3 {
-        for b in a..3 {
-            let products: Vec<f32> = crate::parx::collect_range(n, |i| guide[i * 3 + a] * guide[i * 3 + b]);
-            let mut mean_ip = vec![0.0_f32; n];
-            box_blur_32f(&products, &mut mean_ip, width, height, ksize);
-            for i in 0..n {
-                var[a][b][i] = mean_ip[i] - mean[a][i] * mean[b][i];
-            }
-            if a == b {
-                // `add(var, eps)` of OpenCV: a `CV_32F` matrix plus a scalar is summed in double
-                // precision and rounded to single once, so a small `eps` is not lost.
-                for v in &mut var[a][b] {
-                    *v = (f64::from(*v) + eps) as f32;
-                }
-            } else {
-                var[b][a] = var[a][b].clone();
-            }
+    // The symmetric covariance matrix of the guide in every patch, with `eps` on the diagonal:
+    // only the 6 unique upper-triangle entries (00, 01, 02, 11, 12, 22) are stored.
+    let mut products = vec![0.0_f32; n];
+    let mut mean_ip = vec![0.0_f32; n];
+    let mut var = [vec![0.0_f32; n], vec![0.0_f32; n], vec![0.0_f32; n], vec![0.0_f32; n], vec![0.0_f32; n], vec![0.0_f32; n]];
+    const PAIRS: [(usize, usize); 6] = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];
+    for (idx, &(a, b)) in PAIRS.iter().enumerate() {
+        crate::parx::each_mut_enum(&mut products[..], |i, slot| {
+            *slot = guide[i * 3 + a] * guide[i * 3 + b];
+        });
+        box_blur_32f(&products, &mut mean_ip, width, height, ksize);
+        let ma = &mean[a];
+        let mb = &mean[b];
+        if a == b {
+            // `add(var, eps)` of OpenCV: a `CV_32F` matrix plus a scalar is summed in double
+            // precision and rounded to single once, so a small `eps` is not lost.
+            crate::parx::each_mut_enum(&mut var[idx][..], |i, slot| {
+                let v = mean_ip[i] - ma[i] * mb[i];
+                *slot = (f64::from(v) + eps) as f32;
+            });
+        } else {
+            crate::parx::each_mut_enum(&mut var[idx][..], |i, slot| {
+                *slot = mean_ip[i] - ma[i] * mb[i];
+            });
         }
     }
-    // The inverse of that matrix, written as the cofactors divided by the determinant.
-    let mut inv = [[plane(), plane(), plane()], [plane(), plane(), plane()], [plane(), plane(), plane()]];
-    for i in 0..n {
-        let (vrr, vrg, vrb) = (var[0][0][i], var[0][1][i], var[0][2][i]);
-        let (vgg, vgb, vbb) = (var[1][1][i], var[1][2][i], var[2][2][i]);
-        inv[0][0][i] = vgg * vbb - vgb * vgb;
-        inv[0][1][i] = vgb * vrb - vrg * vbb;
-        inv[0][2][i] = vrg * vgb - vgg * vrb;
-        inv[1][1][i] = vrr * vbb - vrb * vrb;
-        inv[1][2][i] = vrb * vrg - vrr * vgb;
-        inv[2][2][i] = vrr * vgg - vrg * vrg;
-        let det = inv[0][0][i] * vrr + inv[0][1][i] * vrg + inv[0][2][i] * vrb;
-        inv[0][0][i] /= det;
-        inv[0][1][i] /= det;
-        inv[0][2][i] /= det;
-        inv[1][1][i] /= det;
-        inv[1][2][i] /= det;
-        inv[2][2][i] /= det;
+    // The inverse of that symmetric 3x3 matrix, written as the cofactors divided by the determinant.
+    let [v00, v01, v02, v11, v12, v22] = var;
+    let mut inv = [vec![0.0_f32; n], vec![0.0_f32; n], vec![0.0_f32; n], vec![0.0_f32; n], vec![0.0_f32; n], vec![0.0_f32; n]];
+    {
+        let [i00, i01, i02, i11, i12, i22] = &mut inv;
+        crate::parx::each_mut_enum3(&mut i00[..], &mut i01[..], &mut i02[..], |i, o00, o01, o02| {
+            let (vrr, vrg, vrb) = (v00[i], v01[i], v02[i]);
+            let (vgg, vgb, vbb) = (v11[i], v12[i], v22[i]);
+            let c00 = vgg * vbb - vgb * vgb;
+            let c01 = vgb * vrb - vrg * vbb;
+            let c02 = vrg * vgb - vgg * vrb;
+            let det = c00 * vrr + c01 * vrg + c02 * vrb;
+            *o00 = c00 / det;
+            *o01 = c01 / det;
+            *o02 = c02 / det;
+        });
+        crate::parx::each_mut_enum3(&mut i11[..], &mut i12[..], &mut i22[..], |i, o11, o12, o22| {
+            let (vrr, vrg, vrb) = (v00[i], v01[i], v02[i]);
+            let (vgg, vgb, vbb) = (v11[i], v12[i], v22[i]);
+            let c00 = vgg * vbb - vgb * vgb;
+            let c01 = vgb * vrb - vrg * vbb;
+            let c02 = vrg * vgb - vgg * vrb;
+            let det = c00 * vrr + c01 * vrg + c02 * vrb;
+            *o11 = (vrr * vbb - vrb * vrb) / det;
+            *o12 = (vrb * vrg - vrr * vgb) / det;
+            *o22 = (vrr * vgg - vrg * vrg) / det;
+        });
     }
-    let (i01, i02, i12) = (inv[0][1].clone(), inv[0][2].clone(), inv[1][2].clone());
-    inv[1][0] = i01;
-    inv[2][0] = i02;
-    inv[2][1] = i12;
+    drop((v00, v01, v02, v11, v12, v22));
+    let [i00, i01, i02, i11, i12, i22] = &inv;
 
+    let mut p = vec![0.0_f32; n];
+    let mut mean_p = vec![0.0_f32; n];
+    let mut cov = [vec![0.0_f32; n], vec![0.0_f32; n], vec![0.0_f32; n]];
+    let (mut a0, mut a1, mut a2, mut b) = (vec![0.0_f32; n], vec![0.0_f32; n], vec![0.0_f32; n], vec![0.0_f32; n]);
+    let (mut m0, mut m1, mut m2, mut mb) = (vec![0.0_f32; n], vec![0.0_f32; n], vec![0.0_f32; n], vec![0.0_f32; n]);
     for c in 0..3 {
-        let p: Vec<f32> = crate::parx::collect_range(n, |i| image[i * 3 + c]);
-        let mut mean_p = vec![0.0_f32; n];
+        crate::parx::each_mut_enum(&mut p[..], |i, slot| {
+            *slot = image[i * 3 + c];
+        });
         box_blur_32f(&p, &mut mean_p, width, height, ksize);
-        let mut cov = [vec![0.0_f32; n], vec![0.0_f32; n], vec![0.0_f32; n]];
         for g in 0..3 {
-            let products: Vec<f32> = crate::parx::collect_range(n, |i| guide[i * 3 + g] * p[i]);
-            let mut mean_ip = vec![0.0_f32; n];
+            crate::parx::each_mut_enum(&mut products[..], |i, slot| {
+                *slot = guide[i * 3 + g] * p[i];
+            });
             box_blur_32f(&products, &mut mean_ip, width, height, ksize);
-            for i in 0..n {
-                cov[g][i] = mean_ip[i] - mean[g][i] * mean_p[i];
-            }
+            let mg = &mean[g];
+            crate::parx::each_mut_enum(&mut cov[g][..], |i, slot| {
+                *slot = mean_ip[i] - mg[i] * mean_p[i];
+            });
         }
-        let (mut a0, mut a1, mut a2) = (vec![0.0_f32; n], vec![0.0_f32; n], vec![0.0_f32; n]);
-        let mut b = vec![0.0_f32; n];
-        for i in 0..n {
-            a0[i] = inv[0][0][i] * cov[0][i] + inv[0][1][i] * cov[1][i] + inv[0][2][i] * cov[2][i];
-            a1[i] = inv[1][0][i] * cov[0][i] + inv[1][1][i] * cov[1][i] + inv[1][2][i] * cov[2][i];
-            a2[i] = inv[2][0][i] * cov[0][i] + inv[2][1][i] * cov[1][i] + inv[2][2][i] * cov[2][i];
-            b[i] = mean_p[i] - a0[i] * mean[0][i] - a1[i] * mean[1][i] - a2[i] * mean[2][i];
-        }
-        let (mut m0, mut m1, mut m2, mut mb) = (vec![0.0_f32; n], vec![0.0_f32; n], vec![0.0_f32; n], vec![0.0_f32; n]);
+        let (c0, c1, c2) = (&cov[0], &cov[1], &cov[2]);
+        crate::parx::each_mut_enum3(&mut a0[..], &mut a1[..], &mut a2[..], |i, o0, o1, o2| {
+            *o0 = i00[i] * c0[i] + i01[i] * c1[i] + i02[i] * c2[i];
+            *o1 = i01[i] * c0[i] + i11[i] * c1[i] + i12[i] * c2[i];
+            *o2 = i02[i] * c0[i] + i12[i] * c1[i] + i22[i] * c2[i];
+        });
+        crate::parx::each_mut_enum(&mut b[..], |i, slot| {
+            *slot = mean_p[i] - a0[i] * mean[0][i] - a1[i] * mean[1][i] - a2[i] * mean[2][i];
+        });
         box_blur_32f(&a0, &mut m0, width, height, ksize);
         box_blur_32f(&a1, &mut m1, width, height, ksize);
         box_blur_32f(&a2, &mut m2, width, height, ksize);

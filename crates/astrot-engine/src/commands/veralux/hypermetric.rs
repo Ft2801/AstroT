@@ -355,18 +355,24 @@ const RTU_PEDESTAL: f64 = 0.001;
 /// it is no hot pixel), then the MTF that puts the background at `target_bg`.
 fn adaptive_output_scaling(planes: &mut [Vec<f32>], w: usize, h: usize, weights: [f64; 3], target_bg: f64) {
     let rgb = planes.len() == 3;
-    let l_raw = if rgb { luminance(&planes[0], &planes[1], &planes[2], weights) } else { planes[0].clone() };
-    let median_l = f64::from(np::median32(&l_raw));
-    let std_l = f64::from(np::std32(&l_raw));
-    let min_l = f64::from(l_raw.iter().copied().fold(f32::INFINITY, f32::min));
+    let l_owned;
+    let l_raw: &[f32] = if rgb {
+        l_owned = luminance(&planes[0], &planes[1], &planes[2], weights);
+        &l_owned
+    } else {
+        &planes[0]
+    };
+    let median_l = f64::from(np::median32(l_raw));
+    let std_l = f64::from(np::std32(l_raw));
+    let (min_l32, max_l) = l_raw.iter().copied().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    let min_l = f64::from(min_l32);
     let candidate = median_l - 2.7 * std_l;
     let global_floor = if candidate > min_l { candidate } else { min_l };
-    let max_l = l_raw.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let mut abs_max = Num::py(f64::from(max_l));
     let mut valid_physical_max = true;
     if abs_max.v > 0.001 {
-        let (y, x) = np::argmax2(&l_raw, w);
-        let neighbours: Vec<f32> = np::window3(&l_raw, w, h, y, x).into_iter().filter(|v| *v < max_l).collect();
+        let (y, x) = np::argmax2(l_raw, w);
+        let neighbours: Vec<f32> = np::window3(l_raw, w, h, y, x).into_iter().filter(|v| *v < max_l).collect();
         if let Some(m) = neighbours.iter().copied().reduce(f32::max)
             && m < (abs_max.v * 0.20) as f32
         {
@@ -385,7 +391,7 @@ fn adaptive_output_scaling(planes: &mut [Vec<f32>], w: usize, h: usize, weights:
         Num::f32(best)
     } else {
         let stride = (l_raw.len() / 200_000).max(1);
-        Num::f32(np::percentile32(&np::strided(&l_raw, stride), 99.0))
+        Num::f32(np::percentile32(&np::strided(l_raw, stride), 99.0))
     };
     let floor = Num::py(global_floor);
     if soft_ceil.le(floor) {
@@ -407,8 +413,12 @@ fn adaptive_output_scaling(planes: &mut [Vec<f32>], w: usize, h: usize, weights:
             *v = ((*v - gf) * fs + ped).clamp(0.0, 1.0);
         }
     }
-    let l = if rgb { luminance(&planes[0], &planes[1], &planes[2], weights) } else { planes[0].clone() };
-    let current_bg = f64::from(np::median32(&l));
+    let current_bg = if rgb {
+        let l = luminance(&planes[0], &planes[1], &planes[2], weights);
+        f64::from(np::median32(&l))
+    } else {
+        f64::from(np::median32(&planes[0]))
+    };
     if current_bg > 0.0 && current_bg < 1.0 && (current_bg - target_bg).abs() > 1e-3 {
         let m = (current_bg * (target_bg - 1.0)) / (current_bg * (2.0 * target_bg - 1.0) - target_bg);
         crate::parx::each_mut(&mut planes[..], |p| {

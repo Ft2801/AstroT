@@ -365,11 +365,12 @@ pub fn abe_with(data: &mut [f32], w: usize, h: usize, channels: usize, opts: &Ab
         Vec::new()
     };
     let mut small = vec![0.0_f32; dw * dh * channels];
-    for y in 0..dh {
+    let ds_u = ds as usize;
+    crate::parx::chunks_exact_mut_enum(&mut small, dw * channels, |y, row| {
         for x in 0..dw {
             let (mut sum, mut count) = ([0.0_f32; 3], [0_i64; 3]);
-            for sy in (y * ds as usize)..h.min((y + 1) * ds as usize) {
-                for sx in (x * ds as usize)..w.min((x + 1) * ds as usize) {
+            for sy in (y * ds_u)..h.min((y + 1) * ds_u) {
+                for sx in (x * ds_u)..w.min((x + 1) * ds_u) {
                     for c in 0..channels.min(3) {
                         let v = data[(sy * w + sx) * channels + c];
                         if v.is_finite() {
@@ -380,10 +381,10 @@ pub fn abe_with(data: &mut [f32], w: usize, h: usize, channels: usize, opts: &Ab
                 }
             }
             for c in 0..channels.min(3) {
-                small[(y * dw + x) * channels + c] = if count[c] > 0 { sum[c] / count[c] as f32 } else { 0.0 };
+                row[x * channels + c] = if count[c] > 0 { sum[c] / count[c] as f32 } else { 0.0 };
             }
         }
-    }
+    });
     let mut grey = vec![0.0_f32; dw * dh];
     crate::parx::each_mut_enum(&mut grey[..dw * dh], |i, grey_at| {
         let mut s = 0.0_f32;
@@ -418,13 +419,17 @@ pub fn abe_with(data: &mut [f32], w: usize, h: usize, channels: usize, opts: &Ab
         }
         let model = if rbf { fit_rbf(&samples_z, smooth) } else { RbfModel::default() };
         let mut small_bg = vec![0.0_f32; dw * dh];
-        crate::parx::each_mut_enum(&mut (small_bg)[..], |i, v| {
-            let (ix, iy) = ((i % dw) as f32, (i / dw) as f32);
-            if degree > 0 {
-                *v += eval_polynomial(ix / nx_den, iy / ny_den, &coeffs, degree);
-            }
-            if rbf {
-                *v += eval_rbf(ix, iy, &model);
+        crate::parx::chunks_mut_enum(&mut (small_bg)[..], dw, |y, row| {
+            let iy = y as f32;
+            let yn = iy / ny_den;
+            for (x, v) in row.iter_mut().enumerate() {
+                let ix = x as f32;
+                if degree > 0 {
+                    *v += eval_polynomial(ix / nx_den, yn, &coeffs, degree);
+                }
+                if rbf {
+                    *v += eval_rbf(ix, iy, &model);
+                }
             }
         });
         let mut ch_min = f32::MAX;

@@ -110,11 +110,9 @@ fn apply_with_beta(img: &mut Image, p: &AsinhParams, asinh_beta: f32) -> Result<
     const BLOCK: usize = 1 << 14;
     if img.channels() != 3 {
         for plane in img.planes_mut() {
-            crate::parx::chunks_mut(&mut plane[..], BLOCK, |block| {
-                crate::parx::each_mut(&mut (block)[..], |v| {
-                    let xp = max0((*v - off) / den);
-                    *v = clamp01(xp * factor(xp, beta, asinh_beta));
-                });
+            crate::parx::each_mut(plane, |v| {
+                let xp = max0((*v - off) / den);
+                *v = clamp01(xp * factor(xp, beta, asinh_beta));
             });
         }
         return Ok(());

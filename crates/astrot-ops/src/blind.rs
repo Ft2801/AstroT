@@ -143,28 +143,39 @@ impl Img {
 
     /// `img_t::gradientx`: the forward difference along the rows, zero on the last column.
     pub fn gradientx(&mut self, u: &Img) {
-        for l in 0..self.depth {
-            for y in 0..self.height {
-                for x in 0..self.width.saturating_sub(1) {
-                    self.set(x, y, l, u.at(x + 1, y, l) - u.at(x, y, l));
-                }
-                if self.width > 0 {
-                    self.set(self.width - 1, y, l, 0.0);
+        let (w, d) = (self.width, self.depth);
+        if w == 0 || self.height == 0 || d == 0 {
+            return;
+        }
+        crate::parx::chunks_mut_enum(&mut self.data, w * d, |y, row| {
+            for x in 0..w.saturating_sub(1) {
+                for l in 0..d {
+                    row[x * d + l] = u.at(x + 1, y, l) - u.at(x, y, l);
                 }
             }
-        }
+            for l in 0..d {
+                row[(w - 1) * d + l] = 0.0;
+            }
+        });
     }
 
     /// `img_t::gradienty`: the forward difference along the columns, zero on the last row.
     pub fn gradienty(&mut self, u: &Img) {
-        for l in 0..self.depth {
-            for y in 0..self.height {
-                for x in 0..self.width {
-                    let v = if y < self.height.saturating_sub(1) { u.at(x, y + 1, l) - u.at(x, y, l) } else { 0.0 };
-                    self.set(x, y, l, v);
-                }
-            }
+        let (w, h, d) = (self.width, self.height, self.depth);
+        if w == 0 || h == 0 || d == 0 {
+            return;
         }
+        crate::parx::chunks_mut_enum(&mut self.data, w * d, |y, row| {
+            if y < h.saturating_sub(1) {
+                for x in 0..w {
+                    for l in 0..d {
+                        row[x * d + l] = u.at(x, y + 1, l) - u.at(x, y, l);
+                    }
+                }
+            } else {
+                row.fill(0.0);
+            }
+        });
     }
 }
 
@@ -232,63 +243,69 @@ pub(crate) fn psf2otf(kernel: &Img, width: usize, height: usize) -> CImg {
 
 /// `fft::shift`: the quadrants are swapped so the origin of the transform lands in the middle.
 fn shift(input: &Img) -> Img {
-    let mut out = Img::new(input.width, input.height, input.depth);
-    let half_w = input.width.div_ceil(2);
-    let half_h = input.height.div_ceil(2);
-    let other_w = input.width - half_w;
-    let other_h = input.height - half_h;
-    for l in 0..input.depth {
-        for y in 0..half_h {
-            for x in 0..other_w {
-                out.set(x, y + other_h, l, input.at(x + half_w, y, l));
-            }
-        }
-        for y in 0..half_h {
-            for x in 0..half_w {
-                out.set(x + other_w, y + other_h, l, input.at(x, y, l));
-            }
-        }
-        for y in 0..other_h {
-            for x in 0..other_w {
-                out.set(x, y, l, input.at(x + half_w, y + half_h, l));
-            }
-        }
-        for y in 0..other_h {
-            for x in 0..half_w {
-                out.set(x + other_w, y, l, input.at(x, y + half_h, l));
-            }
-        }
+    let (w, h, d) = (input.width, input.height, input.depth);
+    let mut out = Img::new(w, h, d);
+    if w == 0 || h == 0 || d == 0 {
+        return out;
     }
+    let half_w = w.div_ceil(2);
+    let half_h = h.div_ceil(2);
+    let other_w = w - half_w;
+    let other_h = h - half_h;
+    crate::parx::chunks_mut_enum(&mut out.data, w * d, |oy, row| {
+        let sy = if oy < other_h { oy + half_h } else { oy - other_h };
+        for ox in 0..w {
+            let sx = if ox < other_w { ox + half_w } else { ox - other_w };
+            for l in 0..d {
+                row[ox * d + l] = input.at(sx, sy, l);
+            }
+        }
+    });
     out
 }
 
 /// `utils::circular_gradients`: the forward differences of a plane that wraps around.
+#[cfg(test)]
 fn circular_gradients(input: &Img) -> (Img, Img) {
-    let mut gx = Img::new(input.width, input.height, input.depth);
-    let mut gy = Img::new(input.width, input.height, input.depth);
-    for l in 0..input.depth {
-        for y in 0..input.height {
-            for x in 0..input.width {
-                gx.set(x, y, l, input.at((x + 1) % input.width, y, l) - input.at(x, y, l));
-                gy.set(x, y, l, input.at(x, (y + 1) % input.height, l) - input.at(x, y, l));
+    let (w, h, d) = (input.width, input.height, input.depth);
+    let mut gx = Img::new(w, h, d);
+    let mut gy = Img::new(w, h, d);
+    if w > 0 && h > 0 && d > 0 {
+        crate::parx::chunks_mut_enum(&mut gx.data, w * d, |y, row| {
+            for x in 0..w {
+                let nx = (x + 1) % w;
+                for l in 0..d {
+                    row[x * d + l] = input.at(nx, y, l) - input.at(x, y, l);
+                }
             }
-        }
+        });
+        crate::parx::chunks_mut_enum(&mut gy.data, w * d, |y, row| {
+            let ny = (y + 1) % h;
+            for x in 0..w {
+                for l in 0..d {
+                    row[x * d + l] = input.at(x, ny, l) - input.at(x, y, l);
+                }
+            }
+        });
     }
     (gx, gy)
 }
 
 /// `utils::circular_divergence`: the adjoint of [`circular_gradients`].
+#[cfg(test)]
 fn circular_divergence(gx: &Img, gy: &Img) -> Img {
-    let mut out = Img::new(gx.width, gx.height, gx.depth);
-    for l in 0..gx.depth {
-        for y in 0..gx.height {
-            for x in 0..gx.width {
-                let prev_x = (x + gx.width - 1) % gx.width;
-                let prev_y = (y + gx.height - 1) % gx.height;
-                let v = gx.at(x, y, l) - gx.at(prev_x, y, l) + gy.at(x, y, l) - gy.at(x, prev_y, l);
-                out.set(x, y, l, v);
+    let (w, h, d) = (gx.width, gx.height, gx.depth);
+    let mut out = Img::new(w, h, d);
+    if w > 0 && h > 0 && d > 0 {
+        crate::parx::chunks_mut_enum(&mut out.data, w * d, |y, row| {
+            let prev_y = (y + h - 1) % h;
+            for x in 0..w {
+                let prev_x = (x + w - 1) % w;
+                for l in 0..d {
+                    row[x * d + l] = gx.at(x, y, l) - gx.at(prev_x, y, l) + gy.at(x, y, l) - gy.at(x, prev_y, l);
+                }
             }
-        }
+        });
     }
     out
 }
@@ -416,19 +433,15 @@ pub fn gauss_blur(input: &[f32], width: usize, height: usize, sigma: f32) -> Vec
     let inverse_sigma_squared = 1.0 / f64::from(sigma) / f64::from(sigma);
     let alpha = inverse_sigma_squared / std::f64::consts::PI;
     let mut kernel = vec![0.0f64; n];
-    let mut sum = 0.0f64;
-    crate::parx::simd(|| {
-        for j in 0..height {
-            for i in 0..width {
-                let dx = if i < width / 2 { i as f64 } else { i as f64 - width as f64 };
-                let dy = if j < height / 2 { j as f64 } else { j as f64 - height as f64 };
-                let r = (dx * dx + dy * dy).sqrt();
-                let v = alpha * (-r * r * inverse_sigma_squared).exp();
-                kernel[j * width + i] = v;
-                sum += v;
-            }
+    crate::parx::chunks_exact_mut_enum(&mut kernel, width, |j, row| {
+        let dy = if j < height / 2 { j as f64 } else { j as f64 - height as f64 };
+        for (i, slot) in row.iter_mut().enumerate() {
+            let dx = if i < width / 2 { i as f64 } else { i as f64 - width as f64 };
+            let r = (dx * dx + dy * dy).sqrt();
+            *slot = alpha * (-r * r * inverse_sigma_squared).exp();
         }
     });
+    let sum = kernel.iter().fold(0.0f64, |acc, &v| acc + v);
     crate::parx::each_mut(&mut (kernel)[..], |v| {
         *v /= sum;
     });
@@ -485,13 +498,13 @@ pub fn shrink(input: &[f32], out_w: usize, out_h: usize, in_w: usize, in_h: usiz
     let blur_size = sigma * ((xf * yf - 1.0) / 3.0).sqrt();
     let gaussian = if out_w < in_w || out_h < in_h { gauss_blur(input, in_w, in_h, blur_size) } else { input.to_vec() };
     let mut out = vec![0.0f32; out_w * out_h];
-    crate::parx::chunks_mut_enum(&mut (out)[..], out_w, |j, row_out| {
+    crate::parx::chunks_mut_enum(&mut out[..], out_w, |j, row_out| {
         if j >= out_h {
             return;
         }
-        crate::parx::each_mut_enum(&mut row_out[..out_w], |i, o| {
+        for (i, o) in row_out[..out_w].iter_mut().enumerate() {
             *o = bilinear(&gaussian, in_w, in_h, xf * i as f32, yf * j as f32);
-        });
+        }
     });
     out
 }
@@ -516,7 +529,7 @@ pub fn magnify(output: &mut [f32], input: &[f32], out_w: usize, out_h: usize, in
         let j = j.clamp(0, in_h as i64 - 1) as usize;
         input[j * in_w + i]
     };
-    crate::parx::chunks_mut_enum(&mut (output)[..], out_w, |j, row_out| {
+    crate::parx::chunks_mut_enum(&mut output[..], out_w, |j, row_out| {
         if j >= out_h {
             return;
         }
@@ -527,9 +540,9 @@ pub fn magnify(output: &mut [f32], input: &[f32], out_w: usize, out_h: usize, in
             let iy = y.floor() as i64;
             let mut block = [[0.0f32; 4]; 4];
             for (jj, row) in block.iter_mut().enumerate() {
-                crate::parx::each_mut_enum(&mut (row)[..], |ii, value| {
+                for (ii, value) in row.iter_mut().enumerate() {
                     *value = sample(ix + ii as i64, iy + jj as i64);
-                });
+                }
             }
             row_out[i] = cubic(block, x - ix as f32, y - iy as f32);
         }
@@ -680,31 +693,63 @@ impl L0ImagePredictor {
 
     /// One solve of the sharp image for a fixed kernel.
     fn solve(&self, u: &mut Img, kernel: &Img, lambda: f32, beta_init: f32, beta_rate: f32, beta_max: f32) {
-        let k_otf = psf2otf(kernel, self.width, self.height);
+        let (w, h) = (self.width, self.height);
+        let n = w * h;
+        let k_otf = psf2otf(kernel, w, h);
         let ktf: Vec<C32> = crate::parx::collect_range(k_otf.data.len(), |i| cmul(conj(k_otf.data[i]), self.fourier_v.data[i]));
         let ktk: Vec<f32> = crate::parx::map_collect(&k_otf.data[..], |&c| norm(c));
+        let mut gx = vec![0.0f32; n];
+        let mut gy = vec![0.0f32; n];
+        let mut buf = AlignedBuf::zeroed(n);
+        let norm_wh = n as i32 as f32;
         let mut beta = beta_init;
         while beta < beta_max {
-            let (mut gx, mut gy) = circular_gradients(u);
             // `pow(g, 2)` with a constant exponent: the compiler makes it a product
             let threshold = lambda / beta;
-            crate::parx::each_mut_enum2(&mut gx.data[..], &mut gy.data[..], |_, a, b| {
-                let n = *a * *a + *b * *b;
-                if n < threshold {
-                    *a = 0.0;
-                    *b = 0.0;
-                }
-            });
-            let divergence = circular_divergence(&gx, &gy);
-            let adjoint = forward(&divergence);
-            let mut solved = CImg::new(self.width, self.height, 1);
-            crate::parx::each_mut_enum(&mut solved.data[..], |i, s| {
-                let a = adjoint.data[i];
+            if w > 0 && h > 0 {
+                let u_data = &u.data;
+                crate::parx::chunks_mut_enum2(&mut gx[..], &mut gy[..], w, |y, rx, ry| {
+                    let ny = if y + 1 < h { y + 1 } else { 0 };
+                    let row_cur = &u_data[y * w..y * w + w];
+                    let row_nxt = &u_data[ny * w..ny * w + w];
+                    for x in 0..w {
+                        let nx = if x + 1 < w { x + 1 } else { 0 };
+                        let cur = row_cur[x];
+                        let a = row_cur[nx] - cur;
+                        let b = row_nxt[x] - cur;
+                        if a * a + b * b < threshold {
+                            rx[x] = 0.0;
+                            ry[x] = 0.0;
+                        } else {
+                            rx[x] = a;
+                            ry[x] = b;
+                        }
+                    }
+                });
+                crate::parx::chunks_mut_enum(&mut buf[..], w, |y, row| {
+                    let prev_y = if y == 0 { h - 1 } else { y - 1 };
+                    let gx_row = &gx[y * w..y * w + w];
+                    let gy_row = &gy[y * w..y * w + w];
+                    let gy_prev = &gy[prev_y * w..prev_y * w + w];
+                    for x in 0..w {
+                        let prev_x = if x == 0 { w - 1 } else { x - 1 };
+                        let div = gx_row[x] - gx_row[prev_x] + gy_row[x] - gy_prev[x];
+                        row[x] = C32::new(div, 0.0);
+                    }
+                });
+            }
+            crate::fftwf::many_2d(&mut buf, h, w, 1, Dir::Forward, Planning::Estimate);
+            crate::parx::each_mut_enum(&mut buf[..], |i, s| {
+                let a = *s;
                 let num = C32::new(ktf[i].re - beta * a.re, ktf[i].im - beta * a.im);
                 let denom = ktk[i] + beta * self.dtd[i];
                 *s = cdiv_real(num, denom);
             });
-            *u = backward_real(&solved);
+            crate::fftwf::many_2d(&mut buf, h, w, 1, Dir::Backward, Planning::Estimate);
+            if u.width != w || u.height != h || u.depth != 1 {
+                u.resize(w, h, 1);
+            }
+            crate::parx::each_mut_zip(&mut u.data[..], &buf[..], |dst, src| *dst = cdiv_real(*src, norm_wh).re);
             beta *= beta_rate;
         }
     }
@@ -804,18 +849,42 @@ impl IterativeFourierKernelEstimator {
         let (gux, guy) = gradients(u);
         let fu = forward(u);
         let _ = (forward(&gux), forward(&guy));
+        let (w, h) = (u.width, u.height);
+        let n = w * h;
+        let fu_fv: Vec<C32> = crate::parx::collect_range(n, |i| cmul(conj(fu.data[i]), self.fourier_v.data[i]));
+        let fu_norm: Vec<f32> = crate::parx::map_collect(&fu.data[..], |&c| norm(c));
+        let dtd_gamma: Vec<f32> = crate::parx::map_collect(&self.dtd[..], |&d| d * opts.gamma);
+        let mut plane = Img::new(w, h, 1);
+        let mut buf = AlignedBuf::zeroed(n);
+        let norm_wh = n as i32 as f32;
+        let half_w = w.div_ceil(2);
+        let half_h = h.div_ceil(2);
+        let other_w = w - half_w;
+        let other_h = h - half_h;
+        let left = w / 2 - k.width / 2;
+        let top = h / 2 - k.height / 2;
         let mut gamma = 1.0f32;
         while gamma < 1e3 {
-            let k_otf = psf2otf(k, u.width, u.height);
-            let mut solved = CImg::new(u.width, u.height, 1);
-            crate::parx::each_mut_enum(&mut solved.data[..], |i, s| {
-                let a = cmul(conj(fu.data[i]), self.fourier_v.data[i]);
-                let kk = k_otf.data[i];
+            plane.padcirc(k);
+            crate::parx::each_mut_zip(&mut buf[..], &plane.data[..], |c, &v| *c = C32::new(v, 0.0));
+            crate::fftwf::many_2d(&mut buf, h, w, 1, Dir::Forward, Planning::Estimate);
+            crate::parx::each_mut_enum(&mut buf[..], |i, s| {
+                let a = fu_fv[i];
+                let kk = *s;
                 let num = C32::new(a.re + gamma * kk.re, a.im + gamma * kk.im);
-                let denum = norm(fu.data[i]) + gamma + self.dtd[i] * opts.gamma;
+                let denum = (fu_norm[i] + gamma) + dtd_gamma[i];
                 *s = cdiv_real(num, denum);
             });
-            crop_otf(k, &solved);
+            crate::fftwf::many_2d(&mut buf, h, w, 1, Dir::Backward, Planning::Estimate);
+            for y in 0..k.height {
+                let oy = top + y;
+                let sy = if oy < other_h { oy + half_h } else { oy - other_h };
+                for x in 0..k.width {
+                    let ox = left + x;
+                    let sx = if ox < other_w { ox + half_w } else { ox - other_w };
+                    k.set(x, y, 0, cdiv_real(buf[sy * w + sx], norm_wh).re);
+                }
+            }
             let l1 = opts.k_l1 / gamma;
             crate::parx::each_mut(&mut k.data[..], |v| *v = max0(*v - l1));
             gamma *= 2.0;

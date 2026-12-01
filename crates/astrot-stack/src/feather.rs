@@ -57,10 +57,14 @@ pub fn downscaled_size(rx: usize, ry: usize) -> (usize, usize) {
 /// One pass of `cv::dilate` (`target` 255) or `cv::erode` (`target` 0) with the 7x7 rectangle:
 /// what lies outside the frame never counts, as with the default border value of OpenCV.
 fn morph_rect(mask: &mut [u8], w: usize, h: usize, target: u8) {
+    if w == 0 || h == 0 {
+        return;
+    }
     let other = 255 - target;
     let mut tmp = vec![other; w * h];
-    for (src, dst) in mask.chunks_exact(w).zip(tmp.chunks_exact_mut(w)) {
-        let mut count = src[..(MORPH_SIZE).min(w)].iter().filter(|&&v| v == target).count();
+    crate::parx::chunks_mut_enum(&mut tmp, w, |y, dst| {
+        let src = &mask[y * w..(y + 1) * w];
+        let mut count = src[..MORPH_SIZE.min(w)].iter().filter(|&&v| v == target).count();
         for (x, d) in dst.iter_mut().enumerate() {
             if x + MORPH_SIZE < w && src[x + MORPH_SIZE] == target {
                 count += 1;
@@ -72,29 +76,19 @@ fn morph_rect(mask: &mut [u8], w: usize, h: usize, target: u8) {
                 *d = target;
             }
         }
-    }
-    let mut counts = vec![0u32; w];
-    for row in tmp.chunks_exact(w).take(MORPH_SIZE.min(h)) {
-        crate::parx::each_mut_zip(&mut (counts)[..], row, |c, &v| {
-            *c += u32::from(v == target);
-        });
-    }
-    crate::parx::simd(|| {
-        for y in 0..h {
-            if y + MORPH_SIZE < h {
-                let row = &tmp[(y + MORPH_SIZE) * w..(y + MORPH_SIZE + 1) * w];
-                crate::parx::each_mut_zip(&mut (counts)[..], row, |c, &v| {
-                    *c += u32::from(v == target);
-                });
-            }
-            if y > MORPH_SIZE {
-                let row = &tmp[(y - MORPH_SIZE - 1) * w..(y - MORPH_SIZE) * w];
-                crate::parx::each_mut_zip(&mut (counts)[..], row, |c, &v| {
-                    *c -= u32::from(v == target);
-                });
-            }
-            for (d, &c) in mask[y * w..(y + 1) * w].iter_mut().zip(&counts) {
-                *d = if c > 0 { target } else { other };
+    });
+    // Vertical pass: each row only checks rows y.saturating_sub(MORPH_SIZE)..=(y + MORPH_SIZE).min(h - 1),
+    // which is <= 7 rows for MORPH_SIZE = 3, completely row-parallel with zero extra transpose.
+    crate::parx::chunks_mut_enum(&mut mask[..w * h], w, |y, dst| {
+        let y0 = y.saturating_sub(MORPH_SIZE);
+        let y1 = (y + MORPH_SIZE + 1).min(h);
+        dst.fill(other);
+        for sy in y0..y1 {
+            let srow = &tmp[sy * w..(sy + 1) * w];
+            for (d, &v) in dst.iter_mut().zip(srow) {
+                if v == target {
+                    *d = target;
+                }
             }
         }
     });
@@ -178,6 +172,9 @@ fn resize_linear_u8(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> V
 
 /// `cv::resize` INTER_LINEAR on CV_32F.
 fn resize_linear_f32(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<f32> {
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+        return vec![0f32; dw * dh];
+    }
     let (ofs, fr, xmax) = linear_columns(sw, dw);
     let scale_y = 1.0 / (dh as f64 / sh as f64);
     let hresize = |row: usize, out: &mut [f32]| {
@@ -190,32 +187,29 @@ fn resize_linear_f32(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) ->
             out[dx] = s[ofs[dx]];
         }
     };
-    let (mut r0, mut r1) = (vec![0f32; dw], vec![0f32; dw]);
-    let (mut have0, mut have1) = (usize::MAX, usize::MAX);
-    let mut dst = vec![0f32; dw * dh];
-    for (dy, out) in dst.chunks_exact_mut(dw).enumerate() {
+    let mut needed = vec![false; sh];
+    let mut yinfo = Vec::with_capacity(dh);
+    for dy in 0..dh {
         let (s0, s1, fy) = linear_row(dy, sh, scale_y);
-        if have0 != s0 {
-            if have1 == s0 {
-                r0.copy_from_slice(&r1);
-            } else {
-                hresize(s0, &mut r0);
-            }
-            have0 = s0;
+        needed[s0] = true;
+        needed[s1] = true;
+        yinfo.push((s0, s1, 1.0 - fy, fy));
+    }
+    let mut hrows = vec![0f32; sh * dw];
+    crate::parx::chunks_mut_enum(&mut hrows, dw, |sy, row_out| {
+        if needed[sy] {
+            hresize(sy, row_out);
         }
-        if have1 != s1 {
-            if s1 == s0 {
-                r1.copy_from_slice(&r0);
-            } else {
-                hresize(s1, &mut r1);
-            }
-            have1 = s1;
-        }
-        let (b0, b1) = (1.0 - fy, fy);
-        for ((o, &a), &b) in out.iter_mut().zip(&r0).zip(&r1) {
+    });
+    let mut dst = vec![0f32; dw * dh];
+    crate::parx::chunks_mut_enum(&mut dst, dw, |dy, out| {
+        let (s0, s1, b0, b1) = yinfo[dy];
+        let r0 = &hrows[s0 * dw..(s0 + 1) * dw];
+        let r1 = &hrows[s1 * dw..(s1 + 1) * dw];
+        for ((o, &a), &b) in out.iter_mut().zip(r0).zip(r1) {
             *o = a * b0 + b * b1;
         }
-    }
+    });
     dst
 }
 

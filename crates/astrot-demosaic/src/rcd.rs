@@ -420,9 +420,9 @@ fn rcd_demosaic_with(width: usize, height: usize, raw: &[f32], cfarray: &CfArray
                         let n = u(tile_cols - 6);
                         let (m3, m1, p1, p3) = (&l[0..n], &l[2..2 + n], &l[4..4 + n], &l[6..6 + n]);
                         let (m2, p2, c0) = (&l[1..1 + n], &l[5..5 + n], &l[3..3 + n]);
-                        crate::parx::each_mut_enum(&mut (buffer_h[..n])[..], |k, out| {
+                        for (k, out) in buffer_h[..n].iter_mut().enumerate() {
                             *out = sqr(((m3[k] - m1[k]) - p1[k] + p3[k]) - 3.0 * (m2[k] + p2[k]) + 6.0 * c0[k]);
-                        });
+                        }
                     }
                     {
                         let n = u(tile_cols - 8);
@@ -430,9 +430,9 @@ fn rcd_demosaic_with(width: usize, height: usize, raw: &[f32], cfarray: &CfArray
                         let cut = |r: isize| &cfa[u(r * TS + 4)..u(r * TS + 4) + n];
                         let (m3, m1, p1, p3) = (cut(r - 3), cut(r - 1), cut(r + 1), cut(r + 3));
                         let (m2, p2, c0) = (cut(r - 2), cut(r + 2), cut(r));
-                        crate::parx::each_mut_enum(&mut (buffer_v[v2][..n])[..], |k, out| {
+                        for (k, out) in buffer_v[v2][..n].iter_mut().enumerate() {
                             *out = sqr(((m3[k] - m1[k]) - p1[k] + p3[k]) - 3.0 * (m2[k] + p2[k]) + 6.0 * c0[k]);
-                        });
+                        }
                     }
                     {
                         let n = u(tile_cols - 8);

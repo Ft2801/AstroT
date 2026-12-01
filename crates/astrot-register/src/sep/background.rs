@@ -27,6 +27,8 @@
 //! of boxes, median filtered and interpolated with bicubic splines. Every expression keeps the
 //! precision the C source gives it (`float` here, `double` there), so the maps match bit for bit.
 
+use rayon::prelude::*;
+
 /// `BIG` is a `double` literal: compared as a double, stored as a float where a float holds it.
 const BIG: f64 = 1e30;
 const FBIG: f32 = 1e30;
@@ -86,7 +88,7 @@ impl Default for BackgroundOptions {
 
 /// `fqmedian`: the median of the values, sorted in place (`qsort` with a `double` comparison).
 pub(crate) fn fqmedian(ra: &mut [f32]) -> f32 {
-    ra.sort_by(|a, b| f64::from(*a).partial_cmp(&f64::from(*b)).unwrap_or(std::cmp::Ordering::Equal));
+    ra.sort_by(|a, b| crate::parx::cmp_nan_last(f64::from(*a), f64::from(*b)));
     let n = ra.len();
     if n < 2 {
         ra.first().copied().unwrap_or(0.0)
@@ -103,12 +105,9 @@ fn backstat(meshes: &mut [Mesh], buf: &[f32], wbuf: Option<&[f32]>, bufsize: usi
     let h = bufsize / w;
     let step = (2.0 / std::f64::consts::PI).sqrt() * QUANTIF_NSIGMA as f64 / QUANTIF_AMIN as f64;
     let n = meshes.len();
-    let mut bw = bw0;
-    let mut start = 0usize;
-    for (m, bm) in meshes.iter_mut().enumerate() {
-        if m == n - 1 && w % bw0 != 0 {
-            bw = w % bw0;
-        }
+    let work = |(m, bm): (usize, &mut Mesh)| {
+        let bw = if m == n - 1 && w % bw0 != 0 { w % bw0 } else { bw0 };
+        let start = m * bw0;
         let ok = |i: usize| wbuf.is_none_or(|wb| wb[i] <= maskthresh);
         let (mut mean, mut sigma, mut npix) = (0.0f64, 0.0f64, 0i64);
         crate::parx::simd(|| {
@@ -127,8 +126,7 @@ fn backstat(meshes: &mut [Mesh], buf: &[f32], wbuf: Option<&[f32]>, bufsize: usi
         if (npix as f32) < ((bw * h) as f64 * BACK_MINGOODFRAC) as f32 {
             bm.mean = -FBIG;
             bm.sigma = -FBIG;
-            start += bw;
-            continue;
+            return;
         }
         mean /= npix as f64;
         let sig = sigma / npix as f64 - mean * mean;
@@ -161,7 +159,11 @@ fn backstat(meshes: &mut [Mesh], buf: &[f32], wbuf: Option<&[f32]>, bufsize: usi
         bm.nlevels = ((step * npix as f64 + 1.0) as i32).min(QUANTIF_NMAXLEVELS);
         bm.qscale = if sigma > 0.0 { ((2 * QUANTIF_NSIGMA) as f64 * sigma / f64::from(bm.nlevels)) as f32 } else { 1.0 };
         bm.qzero = (mean - QUANTIF_NSIGMA as f64 * sigma) as f32;
-        start += bw;
+    };
+    if bufsize >= crate::parx::MIN_LEN {
+        meshes.par_iter_mut().enumerate().for_each(work);
+    } else {
+        meshes.iter_mut().enumerate().for_each(work);
     }
 }
 
@@ -170,16 +172,12 @@ fn backstat(meshes: &mut [Mesh], buf: &[f32], wbuf: Option<&[f32]>, bufsize: usi
 fn backhisto(meshes: &mut [Mesh], buf: &[f32], wbuf: Option<&[f32]>, bufsize: usize, w: usize, bw0: usize, maskthresh: f32) {
     let h = bufsize / w;
     let n = meshes.len();
-    let mut bw = bw0;
-    let mut start = 0usize;
-    for (m, bm) in meshes.iter_mut().enumerate() {
-        if m == n - 1 && w % bw0 != 0 {
-            bw = w % bw0;
-        }
+    let work = |(m, bm): (usize, &mut Mesh)| {
         if f64::from(bm.mean) <= -BIG {
-            start += bw;
-            continue;
+            return;
         }
+        let bw = if m == n - 1 && w % bw0 != 0 { w % bw0 } else { bw0 };
+        let start = m * bw0;
         let nlevels = i64::from(bm.nlevels);
         let qscale = bm.qscale;
         let cste = (0.499999 - f64::from(bm.qzero / qscale)) as f32;
@@ -194,7 +192,11 @@ fn backhisto(meshes: &mut [Mesh], buf: &[f32], wbuf: Option<&[f32]>, bufsize: us
                 }
             }
         });
-        start += bw;
+    };
+    if bufsize >= crate::parx::MIN_LEN {
+        meshes.par_iter_mut().enumerate().for_each(work);
+    } else {
+        meshes.iter_mut().enumerate().for_each(work);
     }
 }
 
@@ -360,30 +362,32 @@ fn filterback(bkg: &mut Background, fw: usize, fh: usize, fthresh: f64) {
 
 /// `makebackspline`: the second derivatives along y at the nodes of a map.
 fn makebackspline(nx: usize, ny: usize, map: &[f32], dmap: &mut [f32]) {
+    if ny <= 1 {
+        for slot in &mut dmap[..nx] {
+            *slot = 0.0;
+        }
+        return;
+    }
+    let mut u = vec![0.0f32; ny - 1];
     for x in 0..nx {
-        if ny > 1 {
-            let mut u = vec![0.0f32; ny - 1];
-            dmap[x] = 0.0;
-            u[0] = 0.0;
-            let mut ui = 0usize;
-            for y in 1..ny - 1 {
-                let at = x + y * nx;
-                let temp = -1.0f32 / (dmap[at - nx] + 4.0);
-                dmap[at] = temp;
-                let t = temp * (u[ui] - 6.0 * (map[at + nx] + map[at - nx] - 2.0 * map[at]));
-                ui += 1;
-                u[ui] = t;
-            }
-            let mut at = x + (ny - 1) * nx;
-            dmap[at] = 0.0;
-            for _ in 0..ny - 2 {
-                let temp = dmap[at];
-                at -= nx;
-                dmap[at] = (f64::from(dmap[at] * temp + u[ui]) / 6.0) as f32;
-                ui = ui.saturating_sub(1);
-            }
-        } else {
-            dmap[x] = 0.0;
+        dmap[x] = 0.0;
+        u[0] = 0.0;
+        let mut ui = 0usize;
+        for y in 1..ny - 1 {
+            let at = x + y * nx;
+            let temp = -1.0f32 / (dmap[at - nx] + 4.0);
+            dmap[at] = temp;
+            let t = temp * (u[ui] - 6.0 * (map[at + nx] + map[at - nx] - 2.0 * map[at]));
+            ui += 1;
+            u[ui] = t;
+        }
+        let mut at = x + (ny - 1) * nx;
+        dmap[at] = 0.0;
+        for _ in 0..ny - 2 {
+            let temp = dmap[at];
+            at -= nx;
+            dmap[at] = (f64::from(dmap[at] * temp + u[ui]) / 6.0) as f32;
+            ui = ui.saturating_sub(1);
         }
     }
 }
@@ -532,8 +536,10 @@ impl Background {
 
     fn map(&self, values: &[f32], dvalues: &[f32]) -> Vec<f32> {
         let mut out = vec![0.0f32; self.w * self.h];
-        for (y, row) in out.chunks_mut(self.w.max(1)).enumerate() {
-            self.line(values, dvalues, y, row);
+        if self.w > 0 && self.h > 0 {
+            crate::parx::chunks_exact_mut_enum(&mut out, self.w, |y, row| {
+                self.line(values, dvalues, y, row);
+            });
         }
         out
     }
@@ -555,5 +561,9 @@ mod tests {
     fn the_median_of_an_even_count_is_the_mean_of_the_middle_pair() {
         assert_eq!(fqmedian(&mut [3.0, 1.0, 2.0, 4.0]), 2.5);
         assert_eq!(fqmedian(&mut [5.0]), 5.0);
+        // Must not panic when NaN samples are mixed with finite values.
+        let mut with_nan = [3.0, f32::NAN, 1.0, 2.0, f32::NAN, 4.0, 0.5];
+        let m = fqmedian(&mut with_nan);
+        assert_eq!(m, 3.0);
     }
 }

@@ -30,7 +30,7 @@ use super::align::{align_average_frame_streamed, align_global_from_provider};
 use super::ap::{MppAps, ap_create_grid, blur_mean_frame_for_ap};
 use super::config::MppConfig;
 use super::rank::{blur_mono_for_align, rank_average_brightness, rank_score_normalized};
-use super::shift::{FrameOffset, MppShifts, shift_field_smooth, shift_frame_offsets, shift_prepare_ref_boxes};
+use super::shift::{FrameOffset, MppShifts, shift_field_smooth, shift_frame_offsets};
 use super::stack::{
     ApQualities, ApUse, ap_compute_frame_qualities_streamed, stack_apply_shifts_streamed, stack_compute_shifts_streamed,
     stack_merge_alignment_point_buffers, stack_selection_weight,
@@ -925,12 +925,12 @@ fn build_refined_reference(
     if hh == 0 || ww == 0 {
         return Ok(None);
     }
-    for y in 0..hh {
-        let dst = (y0 + y) * cw + x0;
+    crate::parx::chunks_exact_mut_enum(&mut canvas[y0 * cw..(y0 + hh) * cw], cw, |y, row| {
+        let srow = &merged[y * mw_out..y * mw_out + ww];
         for x in 0..ww {
-            canvas[dst + x] = merged[y * mw_out + x] as f32;
+            row[x0 + x] = srow[x] as f32;
         }
-    }
+    });
     Ok(Some((canvas, cw, apq_ref.stack_size)))
 }
 
@@ -1191,10 +1191,4 @@ pub fn mpp_stack_apply_multi(
 /// qualities). Returns the current run quality vector.
 pub fn run_quality(run: &MppRun) -> &[f64] {
     &run.quality
-}
-
-// Keep the shift ref-box helper referenced (used by engine diagnostics).
-#[allow(dead_code)]
-fn _ref_boxes(mean_f32: &[f32], w: usize, aps: &MppAps) -> Vec<super::shift::ApRefBoxes> {
-    shift_prepare_ref_boxes(mean_f32, w, aps)
 }

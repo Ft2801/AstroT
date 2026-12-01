@@ -418,9 +418,9 @@ pub fn extract(target: &mut Image, reference: Option<&Image>, opts: CbeOptions) 
         return Ok(0);
     }
     let n = target.data().len().min(grad.data().len());
-    for i in 0..n {
-        target.data_mut()[i] -= grad.data()[i];
-    }
+    crate::parx::each_mut_zip(&mut target.data_mut()[..n], &grad.data()[..n], |t, g| {
+        *t -= *g;
+    });
     Ok(n)
 }
 
@@ -505,13 +505,13 @@ pub fn reference_align(reference: &Image, flip_h: bool, flip_v: bool, rotate_deg
     let planes: Vec<Vec<f32>> = crate::parx::collect_range(c, |ch| channel(reference, ch));
     let mut flipped = vec![0.0f32; w * h * c];
     for (ch, plane) in planes.iter().enumerate() {
-        for y in 0..h {
+        crate::parx::chunks_exact_mut_enum(&mut flipped[ch * w * h..(ch + 1) * w * h], w, |y, row| {
             let sy = if flip_v { h - 1 - y } else { y };
-            for x in 0..w {
+            for (x, slot) in row.iter_mut().enumerate() {
                 let sx = if flip_h { w - 1 - x } else { x };
-                flipped[ch * w * h + y * w + x] = plane[sy * w + sx];
+                *slot = plane[sy * w + sx];
             }
-        }
+        });
     }
     let rotated = if rotate_deg == 0.0 {
         flipped
@@ -520,28 +520,28 @@ pub fn reference_align(reference: &Image, flip_h: bool, flip_v: bool, rotate_deg
         let (cx, cy) = (w as f64 / 2.0, h as f64 / 2.0);
         let (sin, cos) = rotate_deg.to_radians().sin_cos();
         let mut out = vec![0.0f32; w * h * c];
-        for y in 0..h {
-            let dy = y as f64 - cy;
-            for x in 0..w {
-                let dx = x as f64 - cx;
-                let px = cos * dx - sin * dy + cx;
-                let py = sin * dx + cos * dy + cy;
-                if px < 0.0 || py < 0.0 || px > (w as f64 - 1.0) || py > (h as f64 - 1.0) {
-                    continue;
-                }
-                let (ix, iy) = (px.floor(), py.floor());
-                let (ix, iy) = ((ix as usize).min(w - 1), (iy as usize).min(h - 1));
-                let (fx, fy) = (px - ix as f64, py - iy as f64);
-                let (x1, y1) = ((ix + 1).min(w - 1), (iy + 1).min(h - 1));
-                let (w00, w10, w01, w11) = ((1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy);
-                for ch in 0..c {
-                    let p = &flipped[ch * w * h..(ch + 1) * w * h];
-                    out[ch * w * h + y * w + x] = (p[iy * w + ix] as f64 * w00
+        for ch in 0..c {
+            let p = &flipped[ch * w * h..(ch + 1) * w * h];
+            crate::parx::chunks_exact_mut_enum(&mut out[ch * w * h..(ch + 1) * w * h], w, |y, row| {
+                let dy = y as f64 - cy;
+                for (x, slot) in row.iter_mut().enumerate() {
+                    let dx = x as f64 - cx;
+                    let px = cos * dx - sin * dy + cx;
+                    let py = sin * dx + cos * dy + cy;
+                    if px < 0.0 || py < 0.0 || px > (w as f64 - 1.0) || py > (h as f64 - 1.0) {
+                        continue;
+                    }
+                    let (ix, iy) = (px.floor(), py.floor());
+                    let (ix, iy) = ((ix as usize).min(w - 1), (iy as usize).min(h - 1));
+                    let (fx, fy) = (px - ix as f64, py - iy as f64);
+                    let (x1, y1) = ((ix + 1).min(w - 1), (iy + 1).min(h - 1));
+                    let (w00, w10, w01, w11) = ((1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy);
+                    *slot = (p[iy * w + ix] as f64 * w00
                         + p[iy * w + x1] as f64 * w10
                         + p[y1 * w + ix] as f64 * w01
                         + p[y1 * w + x1] as f64 * w11) as f32;
                 }
-            }
+            });
         }
         out
     };
@@ -556,11 +556,10 @@ pub fn reference_align(reference: &Image, flip_h: bool, flip_v: bool, rotate_deg
     let (start_x, start_y) = ((w - crop_w) / 2, (h - crop_h) / 2);
     let mut out = vec![0.0f32; crop_w * crop_h * c];
     for ch in 0..c {
-        for y in 0..crop_h {
+        crate::parx::chunks_exact_mut_enum(&mut out[ch * crop_w * crop_h..(ch + 1) * crop_w * crop_h], crop_w, |y, row| {
             let src = ch * w * h + (start_y + y) * w + start_x;
-            let dst = ch * crop_w * crop_h + y * crop_w;
-            out[dst..dst + crop_w].copy_from_slice(&rotated[src..src + crop_w]);
-        }
+            row.copy_from_slice(&rotated[src..src + crop_w]);
+        });
     }
     let mut img = Image::from_planar(crop_w, crop_h, c, out)?;
     img.meta = reference.meta.clone();

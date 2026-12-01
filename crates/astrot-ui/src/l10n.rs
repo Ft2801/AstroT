@@ -73,6 +73,28 @@ impl Lang {
             Lang::System | Lang::En => 0,
         }
     }
+
+    const fn to_u8(self) -> u8 {
+        match self {
+            Lang::System => 0,
+            Lang::En => 1,
+            Lang::It => 2,
+            Lang::Es => 3,
+            Lang::Fr => 4,
+            Lang::De => 5,
+        }
+    }
+
+    const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Lang::En,
+            2 => Lang::It,
+            3 => Lang::Es,
+            4 => Lang::Fr,
+            5 => Lang::De,
+            _ => Lang::System,
+        }
+    }
 }
 
 /// Resolve `System` as TStar's `main.cpp` does: the preferred interface languages of the system
@@ -104,19 +126,17 @@ fn lang_of_locales(locales: impl IntoIterator<Item = String>) -> Lang {
     Lang::En
 }
 
-static CURRENT: std::sync::Mutex<Lang> = std::sync::Mutex::new(Lang::System);
+static CURRENT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(Lang::System.to_u8());
 
 /// The language the widgets without a handle on the application translate to; the application
 /// sets it at the start of every frame.
 pub(crate) fn set_current(lang: Lang) {
-    if let Ok(mut c) = CURRENT.lock() {
-        *c = lang;
-    }
+    CURRENT.store(lang.to_u8(), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The effective language of the current interface frame, resolving System to the detected locale.
 pub(crate) fn current_lang() -> Lang {
-    match CURRENT.lock().map_or(Lang::System, |c| *c) {
+    match Lang::from_u8(CURRENT.load(std::sync::atomic::Ordering::Relaxed)) {
         Lang::System => system_lang(),
         lang => lang,
     }
@@ -126,17 +146,22 @@ pub(crate) fn current_lang() -> Lang {
 /// under the text without it, and a menu label that ends with "..." under the text without the
 /// dots, so one entry serves every form.
 pub(crate) fn t(origin: &str) -> &str {
-    let lang = CURRENT.lock().map_or(Lang::System, |c| *c);
+    if origin.is_empty() {
+        return origin;
+    }
+    let lang = current_lang();
+    if lang.column() == 0 {
+        return origin;
+    }
     let found = tr(lang, origin);
     if !std::ptr::eq(found, origin) {
         return found;
     }
-    let spaced = matches!(lang, Lang::Fr) || (lang == Lang::System && system_lang() == Lang::Fr);
     // A label written with spaces around it (a run of a rich line) keeps them around its
     // translation.
     let trimmed = origin.trim();
     if trimmed.len() != origin.len() && !trimmed.is_empty() {
-        let inner = t(trimmed);
+        let inner = tr(lang, trimmed);
         if std::ptr::eq(inner, trimmed) {
             return origin;
         }
@@ -144,26 +169,7 @@ pub(crate) fn t(origin: &str) -> &str {
         let trail = &origin[origin.trim_end().len()..];
         return remember(format!("{lead}{inner}{trail}")).unwrap_or(origin);
     }
-    let (stem, tail) = if let Some(stem) = origin.strip_suffix(':') {
-        (stem, if spaced { " :" } else { ":" })
-    } else if let Some(stem) = origin.strip_suffix("...") {
-        (stem, "...")
-    } else {
-        // A label shown without its colon (the parameter lists of the script reference) is the
-        // row of the dialog label that has one.
-        let with_colon = format!("{origin}:");
-        let translated = tr(lang, &with_colon);
-        if std::ptr::eq(translated, with_colon.as_str()) {
-            return origin;
-        }
-        let bare = translated.trim_end_matches(':').trim_end();
-        return remember(bare.to_string()).unwrap_or(origin);
-    };
-    let translated = tr(lang, stem);
-    if std::ptr::eq(translated, stem) {
-        return origin;
-    }
-    remember(format!("{translated}{tail}")).unwrap_or(origin)
+    origin
 }
 
 /// A translation composed from a row (a colon, dots or spaces added), kept once for the session:
@@ -226,11 +232,14 @@ fn templates() -> &'static std::collections::HashMap<[u8; 3], Vec<Template>> {
 /// of its own, the catalogue message with placeholders it was made from is found, translated, and
 /// given the values back.
 pub(crate) fn t_dyn(text: &str) -> std::borrow::Cow<'_, str> {
+    let lang = current_lang();
+    if lang.column() == 0 {
+        return std::borrow::Cow::Borrowed(text);
+    }
     let found = t(text);
     if !std::ptr::eq(found, text) || text.len() < 4 {
         return std::borrow::Cow::Borrowed(found);
     }
-    let lang = CURRENT.lock().map_or(Lang::System, |c| *c);
     // The console paints every line on every frame: the searches are kept, a bounded set.
     type Cache = std::sync::Mutex<std::collections::HashMap<(Lang, String), Option<String>>>;
     static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
@@ -356,38 +365,53 @@ fn t_dyn_depth(lang: Lang, text: &str, depth: usize) -> std::borrow::Cow<'_, str
 /// call: the labels of every frame go through here.
 pub(crate) fn tr(lang: Lang, origin: &str) -> &str {
     type Row = (&'static str, &'static str, &'static str, &'static str, &'static str);
-    static INDEX: std::sync::OnceLock<std::collections::HashMap<String, &'static Row>> = std::sync::OnceLock::new();
+    struct Index {
+        exact: std::collections::HashMap<&'static str, &'static Row>,
+        lower: std::collections::HashMap<String, &'static Row>,
+    }
+    static INDEX: std::sync::OnceLock<Index> = std::sync::OnceLock::new();
     let lang = if lang == Lang::System { system_lang() } else { lang };
     let col = lang.column();
     if col == 0 {
         return origin;
     }
     let index = INDEX.get_or_init(|| {
-        let mut map = std::collections::HashMap::new();
+        let mut lower: std::collections::HashMap<String, &'static Row> = std::collections::HashMap::new();
+        let mut exact: std::collections::HashMap<&'static str, &'static Row> = std::collections::HashMap::new();
         for table in [TABLE, EXTRA, MANUAL_TABLE, UI_TABLE, ENGINE] {
             for row in table {
-                map.entry(row.0.to_ascii_lowercase()).or_insert(row);
+                let k = row.0.to_ascii_lowercase();
+                let winner = *lower.entry(k).or_insert(row);
+                if std::ptr::eq(winner, row) {
+                    exact.entry(row.0).or_insert(row);
+                }
             }
         }
-        map
+        Index { exact, lower }
     });
-    let found = if origin.bytes().any(|b| b.is_ascii_uppercase()) { index.get(&origin.to_ascii_lowercase()) } else { index.get(origin) };
-    if let Some(row) = found {
+    let lookup = |s: &str| {
+        index.exact.get(s).copied().or_else(|| {
+            if s.bytes().any(|b| b.is_ascii_uppercase()) {
+                index.lower.get(&s.to_ascii_lowercase()).copied()
+            } else {
+                index.lower.get(s).copied()
+            }
+        })
+    };
+    if let Some(row) = lookup(origin) {
         // A row found under another case that keeps its text ("b" for the channel "B") leaves
         // the label as it was written.
         return keep_case(row, col, origin);
     }
 
-    let spaced = matches!(lang, Lang::Fr) || (lang == Lang::System && system_lang() == Lang::Fr);
+    let spaced = matches!(lang, Lang::Fr);
     if let Some(stem) = origin.strip_suffix("...") {
-        let lower = stem.to_ascii_lowercase();
-        if let Some(row) = index.get(&lower) {
+        if let Some(row) = lookup(stem) {
             let translated = keep_case(row, col, stem);
             return remember(format!("{translated}...")).unwrap_or(origin);
         }
     } else if let Some(stem) = origin.strip_suffix(':') {
-        let lower = stem.to_ascii_lowercase();
-        if let Some(row) = index.get(&lower) {
+        if let Some(row) = lookup(stem) {
             let tail = if spaced { " :" } else { ":" };
             let translated = keep_case(row, col, stem);
             return remember(format!("{translated}{tail}")).unwrap_or(origin);
@@ -395,7 +419,7 @@ pub(crate) fn tr(lang: Lang, origin: &str) -> &str {
     } else {
         let mut with_colon = origin.to_ascii_lowercase();
         with_colon.push(':');
-        if let Some(row) = index.get(&with_colon) {
+        if let Some(row) = index.lower.get(&with_colon).copied() {
             let written = format!("{origin}:");
             let translated = keep_case(row, col, &written);
             let bare = translated.trim_end_matches(':').trim_end();

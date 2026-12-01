@@ -392,6 +392,12 @@ const PERSISTED_PREFS: [&str; 6] = [
 const REQUIRED_TEXT: &[(&str, &str)] = &[("dither_analysis", "file"), ("save_psb", "file"), ("save_webp", "file")];
 
 impl Engine {
+    /// Path to the verified RAR ONNX model in the local model store, if already downloaded.
+    #[must_use]
+    pub fn installed_rar_model(&self) -> Option<String> {
+        commands::ai_ops::installed_rar_model_path()
+    }
+
     /// The front ends of the application remember the preferences between runs, in the
     /// configuration folder (`$ASTROT_CONFIG`, else the one of the user).
     pub fn enable_preferences(&mut self) {

@@ -736,8 +736,20 @@ fn drizzle_pixmap(
                 init_disto_map(w, h, &mut d2);
             }
             let dm = if d.dtype == DistoType::MapS2D && d.xmap.is_some() { d } else { &d2 };
-            xm = dm.xmap.clone().unwrap_or_else(|| crate::parx::collect_range(w * h, |p| (p % w) as f32));
-            ym = dm.ymap.clone().unwrap_or_else(|| crate::parx::collect_range(w * h, |p| (p / w) as f32));
+            xm = dm.xmap.clone().unwrap_or_else(|| {
+                let mut v = vec![0.0f32; w * h];
+                crate::parx::chunks_mut_enum(&mut v[..], w, |_, row| {
+                    for (x, o) in row.iter_mut().enumerate() {
+                        *o = x as f32;
+                    }
+                });
+                v
+            });
+            ym = dm.ymap.clone().unwrap_or_else(|| {
+                let mut v = vec![0.0f32; w * h];
+                crate::parx::chunks_mut_enum(&mut v[..], w, |y, row| row.fill(y as f32));
+                v
+            });
             let hp = astrot_register::global::prepare_h(hh, f64::from(scale), h, dh);
             let harr: [f32; 9] = [
                 hp[0] as f32,

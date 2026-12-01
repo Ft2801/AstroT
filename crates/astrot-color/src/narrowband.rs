@@ -322,9 +322,9 @@ pub fn combine_nb_to_rgb_stars(ha: &[f32], oiii: &[f32], sii: &[f32], osc: &[&[f
 /// continuum reads `cont[i % 3][i / 3]` as TStar does.
 pub fn continuum_subtract_simple(planes: &mut [&mut [f32]], cont: &[&[f32]], factors: [f32; 3]) {
     let c = planes.len();
-    crate::parx::each_mut_enum(&mut (planes)[..], |ci, p| {
+    for (ci, p) in planes.iter_mut().enumerate() {
         let factor = if c == 3 { factors[ci] } else { factors[0] };
-        crate::parx::each_mut_enum(&mut (p)[..], |px, v| {
+        crate::parx::each_mut_enum(p, |px, v| {
             let cv = if cont.len() == 3 {
                 let i = px * c + ci;
                 cont[i % 3][i / 3]
@@ -333,5 +333,5 @@ pub fn continuum_subtract_simple(planes: &mut [&mut [f32]], cont: &[&[f32]], fac
             };
             *v = clamp01(*v - cv * factor);
         });
-    });
+    }
 }

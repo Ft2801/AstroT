@@ -74,10 +74,11 @@ prepares the Python runtime of the AI tools and the FFTW libraries, builds
 The version is read from `Cargo.toml`; a version can be given as the first argument, and
 `/clean-python` rebuilds the Python runtime from scratch. The release workflow runs the same script.
 
-The executables link the C runtime statically (`.cargo/config.toml`), so they need no Visual C++
-Redistributable, and they are built for the x86-64 baseline of the target, so they run on every 64-bit
-processor. The Python runtime carries the Visual C++ runtime its native modules load next to
-`python.exe`.
+The executables use the hybrid C runtime configured in `.cargo/config.toml` (static Visual C++
+runtime with the system Universal C Runtime `ucrtbase.dll` built into Windows 10 and 11), so they
+need no Visual C++ Redistributable while matching the system math runtime used by Python, NumPy and
+Siril. They are built for the x86-64 baseline of the target, so they run on every 64-bit processor.
+The Python runtime carries the Visual C++ runtime its native modules load next to `python.exe`.
 
 The x86_64 packages also carry FFTW 3.3.11 next to the executables (`libfftw3f-3.dll`,
 `libfftw3f_omp-3.dll`, `libgomp-1.dll`, `libwinpthread-1.dll`). `python packaging\windows\fetch_fftw.py`
@@ -231,11 +232,11 @@ one; a development build uses `deps/python` of the checkout.
 
 `packaging/scripts/check_binaries.py` checks the `dist` binaries before they are packaged:
 
-| System  | Check                                                                                                               |
-| ------- | ------------------------------------------------------------------------------------------------------------------- |
-| Windows | x86-64 PE32+ executables that import no Visual C++ runtime and no universal CRT DLL                                 |
-| macOS   | The expected architecture, only system libraries and frameworks, and a minimum macOS no newer than the one promised |
-| Linux   | Only desktop libraries, and no glibc symbol newer than the one promised                                             |
+| System  | Check                                                                                                                         |
+| ------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Windows | x86-64 PE32+ executables that import no Visual C++ Redistributable DLL (the system UCRT is linked dynamically via hybrid CRT) |
+| macOS   | The expected architecture, only system libraries and frameworks (Little CMS is compiled statically), and minimum macOS 11.0   |
+| Linux   | Only desktop libraries, and no glibc symbol newer than the one promised                                                       |
 
 ## Supported Systems
 

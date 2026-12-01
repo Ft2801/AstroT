@@ -38,10 +38,8 @@ rust-version.workspace = true
 
 [dependencies]
 astrot-par.workspace = true
-astrot-core.workspace = true
 astrot-cv.workspace = true
 astrot-stats.workspace = true
-astrot-filters.workspace = true
 astrot-demosaic.workspace = true
 rayon.workspace = true
 serde.workspace = true

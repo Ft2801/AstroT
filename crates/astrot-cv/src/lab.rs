@@ -273,20 +273,28 @@ fn trilinear(cx: i32, cy: i32, cz: i32) -> (i16, i16, i16) {
 /// Lab's own ranges (lightness 0 to 100, the two colour axes -128 to 127).
 pub fn bgr_to_lab_32f(src: &[f32], dst: &mut [f32], n: usize) {
     assert!(src.len() >= n * 3 && dst.len() >= n * 3);
-    // Each triple is converted on its own: the pixels run on every core.
-    use rayon::prelude::*;
-    dst[..n * 3].par_chunks_mut(3).zip(src[..n * 3].par_chunks(3)).for_each(|(out, px)| {
+    // Each triple is converted on its own: blocks of pixels run on every core.
+    const BLOCK: usize = 1 << 13;
+    let run_block = |ob: &mut [f32], ib: &[f32]| {
         crate::parx::simd(|| {
-            let (b, g, r) = (px[0], px[1], px[2]);
-            let cb = (b.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
-            let cg = (g.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
-            let cr = (r.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
-            let (l, a, bb) = trilinear(cb, cg, cr);
-            out[0] = f32::from(l) * (100.0 / LAB_BASE as f32);
-            out[1] = f32::from(a).mul_add(256.0 / LAB_BASE as f32, -128.0);
-            out[2] = f32::from(bb).mul_add(256.0 / LAB_BASE as f32, -128.0);
-        })
-    });
+            for (out, px) in ob.chunks_exact_mut(3).zip(ib.chunks_exact(3)) {
+                let (b, g, r) = (px[0], px[1], px[2]);
+                let cb = (b.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
+                let cg = (g.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
+                let cr = (r.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
+                let (l, a, bb) = trilinear(cb, cg, cr);
+                out[0] = f32::from(l) * (100.0 / LAB_BASE as f32);
+                out[1] = f32::from(a).mul_add(256.0 / LAB_BASE as f32, -128.0);
+                out[2] = f32::from(bb).mul_add(256.0 / LAB_BASE as f32, -128.0);
+            }
+        });
+    };
+    if n < crate::parx::MIN_LEN {
+        run_block(&mut dst[..n * 3], &src[..n * 3]);
+    } else {
+        use rayon::prelude::*;
+        dst[..n * 3].par_chunks_mut(BLOCK * 3).zip(src[..n * 3].par_chunks(BLOCK * 3)).for_each(|(ob, ib)| run_block(ob, ib));
+    }
 }
 
 /// `Lab2RGBfloat` over `n` interleaved triples: the inverse transfer function comes from the
@@ -313,32 +321,39 @@ pub fn lab_to_bgr_32f(src: &[f32], dst: &mut [f32], n: usize) {
     let ninv200 = -1.0f32 / 200.0;
     let gscale = GAMMA_TAB_SIZE as f32;
     let bulk = n - n % 8;
-    // The vector body covers whole eights of pixels, each converted on its own: they run on
+    // The vector body covers whole eights of pixels, each converted on its own: blocks run on
     // every core; the tail stays the scalar loop.
-    use rayon::prelude::*;
-    dst[..bulk * 3].par_chunks_mut(3).zip(src[..bulk * 3].par_chunks(3)).for_each(|(out, px)| {
+    const BLOCK: usize = 1 << 13;
+    let run_block = |ob: &mut [f32], ib: &[f32]| {
         crate::parx::simd(|| {
-            let (li, ai, bi) = (px[0], px[1], px[2]);
-            let (y, fy) = if li <= 8.0 {
-                let y = li * inv9033;
-                (y, 7.787 * y + v16_116)
-            } else {
-                let fy = (li + 16.0) * inv116;
-                (fy * fy * fy, fy)
-            };
-            let mut fxz = [ai * inv500 + fy, bi * ninv200 + fy];
-            crate::parx::each_mut(&mut fxz[..], |v| {
-                *v = if *v <= 6.0 / 29.0 { (*v - v16_116) * inv7787 } else { *v * *v * *v };
-            });
-            let (x, z) = (fxz[0], fxz[1]);
-            let ro = c0 * x + (c1 * y + c2 * z);
-            let go = c3 * x + (c4 * y + c5 * z);
-            let bo = c6 * x + (c7 * y + c8 * z);
-            for (j, v) in [ro, go, bo].iter().enumerate() {
-                out[j] = spline_interpolate(v.clamp(0.0, 1.0) * gscale, &t.inv_gamma, GAMMA_TAB_SIZE);
+            for (out, px) in ob.chunks_exact_mut(3).zip(ib.chunks_exact(3)) {
+                let (li, ai, bi) = (px[0], px[1], px[2]);
+                let (y, fy) = if li <= 8.0 {
+                    let y = li * inv9033;
+                    (y, 7.787 * y + v16_116)
+                } else {
+                    let fy = (li + 16.0) * inv116;
+                    (fy * fy * fy, fy)
+                };
+                let fx = ai * inv500 + fy;
+                let fz = bi * ninv200 + fy;
+                let x = if fx <= 6.0 / 29.0 { (fx - v16_116) * inv7787 } else { fx * fx * fx };
+                let z = if fz <= 6.0 / 29.0 { (fz - v16_116) * inv7787 } else { fz * fz * fz };
+                let ro = c0 * x + (c1 * y + c2 * z);
+                let go = c3 * x + (c4 * y + c5 * z);
+                let bo = c6 * x + (c7 * y + c8 * z);
+                out[0] = spline_interpolate(ro.clamp(0.0, 1.0) * gscale, &t.inv_gamma, GAMMA_TAB_SIZE);
+                out[1] = spline_interpolate(go.clamp(0.0, 1.0) * gscale, &t.inv_gamma, GAMMA_TAB_SIZE);
+                out[2] = spline_interpolate(bo.clamp(0.0, 1.0) * gscale, &t.inv_gamma, GAMMA_TAB_SIZE);
             }
-        })
-    });
+        });
+    };
+    if bulk < crate::parx::MIN_LEN {
+        run_block(&mut dst[..bulk * 3], &src[..bulk * 3]);
+    } else {
+        use rayon::prelude::*;
+        dst[..bulk * 3].par_chunks_mut(BLOCK * 3).zip(src[..bulk * 3].par_chunks(BLOCK * 3)).for_each(|(ob, ib)| run_block(ob, ib));
+    }
     for i in bulk..n {
         let (li, ai, bi) = (src[i * 3], src[i * 3 + 1], src[i * 3 + 2]);
         let (y, fy) = if li <= 8.0 {

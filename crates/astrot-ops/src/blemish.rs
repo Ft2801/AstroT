@@ -103,22 +103,39 @@ fn row_median32(sorted: &[f32], n_below: usize, fallback: f32) -> f32 {
 /// whole channel already measured.
 fn reduce_rows(plane: &mut [f32], w: usize, h: usize, opt: &BandingOptions, gmed: f32, threshold: Option<f32>) {
     let amount = opt.amount as f32;
-    let mut row = vec![0.0f32; w];
-    crate::parx::simd(|| {
-        for y in 0..h {
-            let base = y * w;
-            row.copy_from_slice(&plane[base..base + w]);
-            sort_row(&mut row);
-            let med = match threshold {
-                Some(t) => row_median32(&row, plane[base..base + w].iter().filter(|v| **v <= t).count(), gmed),
-                None => row_median32(&row, w, gmed),
-            };
-            let fix = (gmed - med) * amount;
-            crate::parx::each_mut(&mut plane[base..base + w], |v| {
-                *v = (*v + fix).clamp(0.0, 1.0);
-            });
+    if w == 0 || h == 0 {
+        return;
+    }
+    let run_row = |dst_row: &mut [f32], scratch: &mut Vec<f32>| {
+        scratch.clear();
+        scratch.extend_from_slice(dst_row);
+        sort_row(scratch);
+        let med = match threshold {
+            Some(t) => row_median32(scratch, dst_row.iter().filter(|v| **v <= t).count(), gmed),
+            None => row_median32(scratch, w, gmed),
+        };
+        let fix = (gmed - med) * amount;
+        for v in dst_row.iter_mut() {
+            *v = (*v + fix).clamp(0.0, 1.0);
         }
-    });
+    };
+    let slice = &mut plane[..w * h];
+    if slice.len() < crate::parx::MIN_LEN {
+        let mut row = Vec::with_capacity(w);
+        crate::parx::simd(|| {
+            for dst_row in slice.chunks_exact_mut(w) {
+                run_row(dst_row, &mut row);
+            }
+        });
+    } else {
+        use rayon::prelude::*;
+        slice.par_chunks_exact_mut(w).for_each_init(
+            || Vec::with_capacity(w),
+            |row, dst_row| {
+                crate::parx::simd(|| run_row(dst_row, row));
+            },
+        );
+    }
 }
 
 /// The banding reducer of the Blemish Blaster on one plane of a frame in `0..=1`.
@@ -131,11 +148,11 @@ pub fn reduce_banding_plane(plane: &mut [f32], w: usize, h: usize, opt: &Banding
         return;
     }
     let n = w * h;
-    for v in plane[..n].iter_mut() {
+    crate::parx::each_mut(&mut plane[..n], |v| {
         *v = v.clamp(0.0, 1.0);
-    }
+    });
     let gmed = median32(&plane[..n]);
-    let dev: Vec<f32> = plane[..n].iter().map(|v| (v - gmed).abs()).collect();
+    let dev: Vec<f32> = crate::parx::map_collect(&plane[..n], |v| (v - gmed).abs());
     let mean = (0.0 + astrot_cv::fops::pairwise_sum(&dev)) / n as f32;
     let robust = f64::from(1.4826f32 * mean);
     let threshold = (opt.protect_highlights && robust > 0.0).then(|| (f64::from(gmed) + opt.sigma * robust) as f32);
@@ -143,16 +160,13 @@ pub fn reduce_banding_plane(plane: &mut [f32], w: usize, h: usize, opt: &Banding
         BandingAxis::Horizontal => reduce_rows(plane, w, h, opt, gmed, threshold),
         BandingAxis::Vertical => {
             let mut transposed = vec![0.0f32; n];
-            for y in 0..h {
-                for x in 0..w {
-                    transposed[x * h + y] = plane[y * w + x];
+            crate::parx::chunks_mut_enum(&mut transposed, h, |x, col_out| {
+                for y in 0..h {
+                    col_out[y] = plane[y * w + x];
                 }
-            }
+            });
             reduce_rows(&mut transposed, h, w, opt, gmed, threshold);
-            crate::parx::chunks_mut_enum(&mut (plane)[..], w, |y, row_out| {
-                if y >= h {
-                    return;
-                }
+            crate::parx::chunks_mut_enum(&mut (plane)[..n], w, |y, row_out| {
                 for x in 0..w {
                     row_out[x] = transposed[x * h + y];
                 }

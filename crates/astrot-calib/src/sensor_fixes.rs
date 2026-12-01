@@ -73,14 +73,14 @@ pub fn fix_banding(data: &mut [f32], width: usize, height: usize, channels: usiz
             }
         });
         // Per-row 1st quartile; the correction brings the row background to the phase target.
-        for y in 0..height {
-            let mut row: Vec<f32> = crate::parx::collect_range(width, |x| data[(y * width + x) * channels + c]);
+        crate::parx::chunks_exact_mut_enum(&mut data[..height * width * channels], width * channels, |y, row_data| {
+            let mut row: Vec<f32> = (0..width).map(|x| row_data[x * channels + c]).collect();
             row.select_nth_unstable_by(width / 4, |a, b| crate::parx::cmp_nan_last(a, b));
             let correction = targets[y % phases_y] - row[width / 4];
             for x in 0..width {
-                data[(y * width + x) * channels + c] += correction;
+                row_data[x * channels + c] += correction;
             }
-        }
+        });
     }
 }
 
@@ -88,15 +88,32 @@ pub fn fix_banding(data: &mut [f32], width: usize, height: usize, channels: usiz
 /// their length in pixels, and `pixel_at(line, x)` the absolute index of the pixel.
 fn fix_bad_lines_pass<F>(data: &mut [f32], lines: usize, line_len: usize, phases: usize, pixel_at: F)
 where
-    F: Fn(usize, usize) -> usize,
+    F: Fn(usize, usize) -> usize + Sync,
 {
     // Median of every line.
-    let line_meds: Vec<f32> = (0..lines)
-        .map(|y| {
-            let mut samples: Vec<f32> = (0..line_len).map(|x| data[pixel_at(y, x)]).collect();
-            median_of(&mut samples)
-        })
-        .collect();
+    let line_meds: Vec<f32> = if lines * line_len < crate::parx::MIN_LEN {
+        (0..lines)
+            .map(|y| {
+                let mut samples: Vec<f32> = (0..line_len).map(|x| data[pixel_at(y, x)]).collect();
+                median_of(&mut samples)
+            })
+            .collect()
+    } else {
+        use rayon::prelude::*;
+        (0..lines)
+            .into_par_iter()
+            .map_init(
+                || Vec::with_capacity(line_len),
+                |samples, y| {
+                    samples.clear();
+                    for x in 0..line_len {
+                        samples.push(data[pixel_at(y, x)]);
+                    }
+                    median_of(samples)
+                },
+            )
+            .collect()
+    };
     for p in 0..phases {
         let p_vals: Vec<f32> = (p..lines).step_by(phases).map(|y| line_meds[y]).collect();
         let count = p_vals.len();

@@ -96,12 +96,14 @@ pub fn quantile(data: &[f32], q: f64) -> Option<f64> {
     if s.is_empty() || !(0.0..=1.0).contains(&q) {
         return None;
     }
-    s.sort_unstable_by(f32::total_cmp);
-    let pos = q * (s.len() - 1) as f64;
+    let n = s.len();
+    let pos = q * (n - 1) as f64;
     let i = pos.floor() as usize;
     let frac = pos - i as f64;
-    let a = f64::from(*s.get(i)?);
-    let b = f64::from(*s.get((i + 1).min(s.len() - 1))?);
+    let (_, a_ref, right) = s.select_nth_unstable_by(i, f32::total_cmp);
+    let a_val = *a_ref;
+    let a = f64::from(a_val);
+    let b = if i + 1 < n { f64::from(right.iter().copied().min_by(f32::total_cmp).unwrap_or(a_val)) } else { a };
     Some(a + (b - a) * frac)
 }
 

@@ -160,13 +160,13 @@ pub fn compute_luminance(
                 sum_w += weights[i];
             }
             if sum_w > 0.0 {
-                crate::parx::each_mut(&mut (weights)[..], |wv| {
+                for wv in &mut weights {
                     *wv /= sum_w;
-                });
+                }
             } else {
-                crate::parx::each_mut(&mut (weights)[..], |wv| {
+                for wv in &mut weights {
                     *wv = 1.0 / c as f32;
-                });
+                }
             }
         }
         _ => {
@@ -179,8 +179,7 @@ pub fn compute_luminance(
         }
     }
     let mut dst = vec![0.0f32; n];
-    let mut tmp = vec![0.0f32; c];
-    for (i, d) in dst.iter_mut().enumerate() {
+    crate::parx::each_mut_enum(&mut dst, |i, d| {
         let val = match method {
             LumaMethod::Max => {
                 let mut v = planes[0][i];
@@ -206,9 +205,7 @@ pub fn compute_luminance(
                     }
                     v[1]
                 } else {
-                    for (k, p) in planes.iter().enumerate() {
-                        tmp[k] = p[i];
-                    }
+                    let mut tmp: Vec<f32> = planes.iter().map(|p| p[i]).collect();
                     nth(&mut tmp, c / 2)
                 }
             }
@@ -221,7 +218,7 @@ pub fn compute_luminance(
             }
         };
         *d = std_clamp01(val);
-    }
+    });
     dst
 }
 
@@ -413,19 +410,19 @@ pub fn curve_lightness(planes: &mut [&mut [f32]], s: &SplineData, blend: f32) ->
     let (rp, rest) = planes.split_at_mut(1);
     let (gp, rest) = rest.split_at_mut(1);
     let (rp, gp, bp) = (&mut *rp[0], &mut *gp[0], &mut *rest[0]);
-    for i in 0..rp.len() {
-        let (r, g, b) = (rp[i], gp[i], bp[i]);
+    crate::parx::each_mut_enum3(rp, gp, bp, |_, r_out, g_out, b_out| {
+        let (r, g, b) = (*r_out, *g_out, *b_out);
         if !(r.is_finite() && g.is_finite() && b.is_finite()) {
-            continue;
+            return;
         }
         let (l, a, bb) = crate::wavescale::rgb_to_lab(r, g, b);
         let curve_l = spline_eval((l / 100.0) as f64, s) as f32 * 100.0;
         let new_l = if blend < 1.0 { l * (1.0 - blend) + curve_l * blend } else { curve_l };
         let (nr, ng, nb) = crate::wavescale::lab_to_rgb(new_l, a, bb);
-        rp[i] = std_clamp01(nr);
-        gp[i] = std_clamp01(ng);
-        bp[i] = std_clamp01(nb);
-    }
+        *r_out = std_clamp01(nr);
+        *g_out = std_clamp01(ng);
+        *b_out = std_clamp01(nb);
+    });
     true
 }
 
@@ -436,35 +433,52 @@ pub fn curve_chroma(planes: &mut [&mut [f32]], s: &SplineData, blend: f32) -> bo
     if planes.len() < 3 || s.n() < 2 {
         return false;
     }
-    let mut cmax = 0.0f32;
-    for (r, (g, b)) in planes[0].iter().zip(planes[1].iter().zip(planes[2].iter())) {
-        let (_, a, bb) = crate::wavescale::rgb_to_lab(*r, *g, *b);
-        cmax = cmax.max((a * a + bb * bb).sqrt());
-    }
+    let n = planes[0].len().min(planes[1].len()).min(planes[2].len());
+    let cmax = if n < crate::parx::MIN_LEN {
+        let mut m = 0.0f32;
+        for i in 0..n {
+            let (_, a, bb) = crate::wavescale::rgb_to_lab(planes[0][i], planes[1][i], planes[2][i]);
+            m = m.max((a * a + bb * bb).sqrt());
+        }
+        m
+    } else {
+        use rayon::prelude::*;
+        let (r0, g0, b0) = (&planes[0][..n], &planes[1][..n], &planes[2][..n]);
+        (0..n)
+            .into_par_iter()
+            .fold(
+                || 0.0f32,
+                |acc, i| {
+                    let (_, a, bb) = crate::wavescale::rgb_to_lab(r0[i], g0[i], b0[i]);
+                    acc.max((a * a + bb * bb).sqrt())
+                },
+            )
+            .reduce(|| 0.0f32, f32::max)
+    };
     if cmax < 1e-6 {
         return true;
     }
     let (rp, rest) = planes.split_at_mut(1);
     let (gp, rest) = rest.split_at_mut(1);
     let (rp, gp, bp) = (&mut *rp[0], &mut *gp[0], &mut *rest[0]);
-    for i in 0..rp.len() {
-        let (r, g, b) = (rp[i], gp[i], bp[i]);
+    crate::parx::each_mut_enum3(rp, gp, bp, |_, r_out, g_out, b_out| {
+        let (r, g, b) = (*r_out, *g_out, *b_out);
         if !(r.is_finite() && g.is_finite() && b.is_finite()) {
-            continue;
+            return;
         }
         let (l, a, bb) = crate::wavescale::rgb_to_lab(r, g, b);
         let c = (a * a + bb * bb).sqrt();
         if c < 1e-6 {
-            continue;
+            return;
         }
         let curve_c = spline_eval((c / cmax) as f64, s) as f32 * cmax;
         let new_c = if blend < 1.0 { c * (1.0 - blend) + curve_c * blend } else { curve_c };
         let k = new_c / c;
         let (nr, ng, nb) = crate::wavescale::lab_to_rgb(l, a * k, bb * k);
-        rp[i] = std_clamp01(nr);
-        gp[i] = std_clamp01(ng);
-        bp[i] = std_clamp01(nb);
-    }
+        *r_out = std_clamp01(nr);
+        *g_out = std_clamp01(ng);
+        *b_out = std_clamp01(nb);
+    });
     true
 }
 

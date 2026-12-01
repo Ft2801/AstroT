@@ -50,18 +50,35 @@ fn stream_values(n: u32) -> impl Iterator<Item = f64> {
     })
 }
 
+fn assert_within_one_ulp(got: f64, expected: f64, op: &str, x: f64) {
+    if expected.is_nan() {
+        assert!(got.is_nan(), "{op} {x:e}: expected NaN, got {got}");
+        return;
+    }
+    if expected.is_infinite() {
+        assert_eq!(got.to_bits(), expected.to_bits(), "{op} {x:e}");
+        return;
+    }
+    assert_eq!(got.is_sign_negative(), expected.is_sign_negative(), "{op} {x:e}: sign mismatch");
+    let diff = got.to_bits().abs_diff(expected.to_bits());
+    assert!(diff <= 1, "{op} {x:e}: left={} right={} (diff={diff} ulp)", got.to_bits(), expected.to_bits());
+}
+
 // The reference values are the ones of glibc: the `std` of another system (the CRT of Windows,
 // the libm of macOS) may round the last bit differently, so the comparison holds on Linux only.
+// Rust's `f64::asinh` and `f64::acosh` use their own formulas rather than calling glibc's `asinh`
+// and `acosh` directly and can differ from glibc 2.36 by 1 ULP across toolchains (e.g.
+// `acosh(1.0 + 1.0409985397545078)`), while the AppImage anchor test below checks exact bits.
 #[test]
 #[cfg_attr(not(target_os = "linux"), ignore = "compares `std` with glibc, which only Linux links")]
 fn asinh_and_acosh_match_std_bit_for_bit_on_the_dump_stream() {
     let mut n = 0u64;
     for x in stream_values(120_000) {
-        assert_eq!(libm64::asinh(x).to_bits(), x.asinh().to_bits(), "asinh {x:e}");
-        assert_eq!(libm64::acosh(1.0 + x.abs()).to_bits(), (1.0 + x.abs()).acosh().to_bits(), "acosh {x:e}");
+        assert_within_one_ulp(libm64::asinh(x), x.asinh(), "asinh", x);
+        assert_within_one_ulp(libm64::acosh(1.0 + x.abs()), (1.0 + x.abs()).acosh(), "acosh", x);
         n += 1;
     }
-    println!("{n} stream records, asinh+acosh bit exact vs std");
+    println!("{n} stream records, asinh+acosh within 1 ulp vs std");
     assert_eq!(n, 120_000);
 }
 
@@ -98,6 +115,8 @@ fn atanh_keeps_the_appimage_semantics_at_the_anchors() {
         assert_eq!(libm64::asinh(x).to_bits(), *w_asinh, "asinh anchor {x:e}");
         assert_eq!(libm64::acosh(1.0 + x.abs()).to_bits(), *w_acosh, "acosh anchor {x:e}");
     }
+    // Exact glibc 2.36 / IEEE-754 rounded anchor where Rust std's `f64::acosh` differs by 1 ULP.
+    assert_eq!(libm64::acosh(1.0 + 1.0409985397545078_f64).to_bits(), 0x3ff5_71ea_5d8f_625a);
 }
 
 #[test]

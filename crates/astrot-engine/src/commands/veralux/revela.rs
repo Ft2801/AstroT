@@ -84,8 +84,8 @@ pub(crate) fn parse_revela(args: &[String]) -> Result<Value> {
 fn normalize_input(planes: &mut [Vec<f32>]) {
     let max = f64::from(planes.iter().flatten().copied().fold(f32::NEG_INFINITY, f32::max));
     if max > 1.0 + 1e-5 && max <= 65535.0 {
-        for v in planes.iter_mut().flatten() {
-            *v /= 65535.0;
+        for p in planes.iter_mut() {
+            crate::parx::each_mut(p, |v| *v /= 65535.0);
         }
     }
 }
@@ -103,7 +103,9 @@ fn atrous(img: &[f32], w: usize, h: usize, scales: usize) -> (Vec<Vec<f32>>, Vec
             k[i * step] = *v;
         }
         let smooth = astrot_cv::smooth::sep_filter_32f_411(&current, w, h, &k, false);
-        planes.push(current.iter().zip(&smooth).map(|(c, s)| c - s).collect());
+        let mut diff = current;
+        crate::parx::each_mut_zip(&mut diff, &smooth, |c, s| *c -= *s);
+        planes.push(diff);
         current = smooth;
     }
     (planes, current)
@@ -119,7 +121,7 @@ enum Sigma {
 
 fn robust_sigma(v: &[f32]) -> (f32, Sigma) {
     let median = np::median32(v);
-    let dev: Vec<f32> = v.iter().map(|x| (x - median).abs()).collect();
+    let dev: Vec<f32> = crate::parx::map_collect(v, |x| (x - median).abs());
     let sigma = 1.4826f32 * np::median32(&dev);
     (median, if sigma < 1e-6f32 { Sigma::Floor } else { Sigma::Single(sigma) })
 }
@@ -141,31 +143,30 @@ fn width(m: f64, s: Sigma) -> f32 {
 
 /// `StructureCore.compute_signal_mask` (Shadow Authority).
 fn signal_mask(l: &[f32], w: usize, h: usize, threshold_sigma: f64) -> Vec<f32> {
-    let l_norm: Vec<f32> = l.iter().map(|v| v / 100.0).collect();
+    let mut l_norm: Vec<f32> = crate::parx::map_collect(l, |v| v / 100.0);
     let (median, sigma) = robust_sigma(&l_norm);
     let floor = offset(median, threshold_sigma, sigma);
     let den = width(2.0, sigma);
-    let mask: Vec<f32> = l_norm.iter().map(|v| ((v - floor) / den).clamp(0.0, 1.0)).collect();
-    astrot_cv::smooth::box_blur_32f_reflect(&mask, w, h, 3)
+    crate::parx::each_mut(&mut l_norm[..], |v| *v = ((*v - floor) / den).clamp(0.0, 1.0));
+    astrot_cv::smooth::box_blur_32f_reflect(&l_norm, w, h, 3)
 }
 
 /// `StructureCore.compute_star_protection` with strength 1.
 fn star_protection(planes: &[Vec<f32>], w: usize, h: usize) -> Vec<f32> {
-    let energy: Vec<f32> = (0..w * h)
-        .map(|i| {
-            let fine = planes[0][i].abs() + planes[1][i].abs();
-            let mid = planes[2][i].abs() + planes[3][i].abs();
-            fine + 0.5 * mid
-        })
-        .collect();
+    let mut energy: Vec<f32> = crate::parx::collect_range(w * h, |i| {
+        let fine = planes[0][i].abs() + planes[1][i].abs();
+        let mid = planes[2][i].abs() + planes[3][i].abs();
+        fine + 0.5 * mid
+    });
     let (median, sigma) = robust_sigma(&energy);
     let thr = offset(median, 4.0, sigma);
     let den = width(2.0, sigma);
-    let map: Vec<f32> = energy.iter().map(|e| ((e - thr) / den).clamp(0.0, 1.0)).collect();
-    let map = astrot_cv::smooth::box_blur_32f_reflect(&map, w, h, 5);
-    let map: Vec<f32> = map.iter().map(|v| (v * 1.5).clamp(0.0, 1.0)).collect();
-    let map = astrot_cv::smooth::box_blur_32f_reflect(&map, w, h, 5);
-    map.iter().map(|v| (1.0 - v * 1.0).clamp(0.0, 1.0)).collect()
+    crate::parx::each_mut(&mut energy[..], |e| *e = ((*e - thr) / den).clamp(0.0, 1.0));
+    let mut map = astrot_cv::smooth::box_blur_32f_reflect(&energy, w, h, 5);
+    crate::parx::each_mut(&mut map, |v| *v = (*v * 1.5).clamp(0.0, 1.0));
+    let mut map = astrot_cv::smooth::box_blur_32f_reflect(&map, w, h, 5);
+    crate::parx::each_mut(&mut map, |v| *v = (1.0 - *v * 1.0).clamp(0.0, 1.0));
+    map
 }
 
 /// `StructureCore.process_structure` of the lightness `l` (0 .. 100): the new lightness, or the
@@ -176,8 +177,8 @@ fn process_lightness(l: &[f32], w: usize, h: usize, p: &RevelaParams) -> Vec<f32
     let signal = signal_mask(l, w, h, sigma_thresh);
     let (tex_mask, str_mask): (Vec<f32>, Vec<f32>) = if p.protect_stars {
         let star = star_protection(&planes, w, h);
-        let tex = signal.iter().zip(&star).map(|(s, m)| s * m).collect();
-        let strm = signal.iter().zip(&star).map(|(s, m)| s * (m * m).clamp(0.0, 1.0)).collect();
+        let tex = crate::parx::collect_range(signal.len(), |i| signal[i] * star[i]);
+        let strm = crate::parx::collect_range(signal.len(), |i| signal[i] * (star[i] * star[i]).clamp(0.0, 1.0));
         (tex, strm)
     } else {
         (signal.clone(), signal)
@@ -189,24 +190,18 @@ fn process_lightness(l: &[f32], w: usize, h: usize, p: &RevelaParams) -> Vec<f32
     let s_gain = 1.0 + (p.structure as f64 / 100.0) * 1.0;
     let (tg, sg) = ((t_gain - 1.0) as f32, (s_gain - 1.0) as f32);
     for k in 0..2 {
-        for (v, m) in planes[k].iter_mut().zip(&tex_mask) {
-            *v *= 1.0 + tg * m;
-        }
+        crate::parx::each_mut_zip(&mut planes[k], &tex_mask, |v, m| *v *= 1.0 + tg * *m);
     }
     for k in 2..5 {
-        for (v, m) in planes[k].iter_mut().zip(&str_mask) {
-            *v *= 1.0 + sg * m;
-        }
+        crate::parx::each_mut_zip(&mut planes[k], &str_mask, |v, m| *v *= 1.0 + sg * *m);
     }
-    (0..w * h)
-        .map(|i| {
-            let mut sum = planes[0][i];
-            for plane in &planes[1..] {
-                sum += plane[i];
-            }
-            (residual[i] + sum).clamp(0.0, 100.0)
-        })
-        .collect()
+    crate::parx::collect_range(w * h, |i| {
+        let mut sum = planes[0][i];
+        for plane in &planes[1..] {
+            sum += plane[i];
+        }
+        (residual[i] + sum).clamp(0.0, 100.0)
+    })
 }
 
 pub fn execute_revela_on_image(img: &mut Image, p: &RevelaParams) -> Result<()> {
@@ -215,38 +210,44 @@ pub fn execute_revela_on_image(img: &mut Image, p: &RevelaParams) -> Result<()> 
     if img.channels() < 3 {
         let mut planes = vec![img.data()[..n].to_vec()];
         normalize_input(&mut planes);
-        let l: Vec<f32> = planes[0].iter().map(|v| v * 100.0).collect();
-        let out: Vec<f32> = process_lightness(&l, w, h, p).iter().map(|v| if p.return_mask { *v } else { v / 100.0 }).collect();
+        let l: Vec<f32> = crate::parx::map_collect(&planes[0], |v| v * 100.0);
+        let mut out = process_lightness(&l, w, h, p);
+        if !p.return_mask {
+            crate::parx::each_mut(&mut out, |v| *v /= 100.0);
+        }
         *img = img.with_data(w, h, 1, out)?;
         return Ok(());
     }
     let mut planes: Vec<Vec<f32>> = (0..3).map(|k| img.data()[k * n..(k + 1) * n].to_vec()).collect();
     normalize_input(&mut planes);
     let mut bgr = vec![0f32; n * 3];
-    for i in 0..n {
-        bgr[i * 3] = planes[2][i];
-        bgr[i * 3 + 1] = planes[1][i];
-        bgr[i * 3 + 2] = planes[0][i];
-    }
+    let (p0, p1, p2) = (planes[0].as_slice(), planes[1].as_slice(), planes[2].as_slice());
+    crate::parx::chunks_exact_mut_enum(&mut bgr, 3, |i, px| {
+        px[0] = p2[i];
+        px[1] = p1[i];
+        px[2] = p0[i];
+    });
     let mut lab = vec![0f32; n * 3];
     astrot_cv::lab::bgr_to_lab_32f(&bgr, &mut lab, n);
-    let l: Vec<f32> = (0..n).map(|i| lab[i * 3]).collect();
+    let l: Vec<f32> = crate::parx::collect_range(n, |i| lab[i * 3]);
     let new_l = process_lightness(&l, w, h, p);
     if p.return_mask {
         *img = img.with_data(w, h, 1, new_l)?;
         return Ok(());
     }
-    for i in 0..n {
-        lab[i * 3] = new_l[i];
-    }
+    crate::parx::chunks_exact_mut_enum(&mut lab, 3, |i, px| {
+        px[0] = new_l[i];
+    });
     let mut out = vec![0f32; n * 3];
     astrot_cv::lab::lab_to_bgr_32f_rows(&lab, &mut out, w, h);
     let mut data = vec![0f32; n * 3];
-    for i in 0..n {
-        data[i] = out[i * 3 + 2].clamp(0.0, 1.0);
-        data[n + i] = out[i * 3 + 1].clamp(0.0, 1.0);
-        data[2 * n + i] = out[i * 3].clamp(0.0, 1.0);
-    }
+    let (r_out, rest) = data.split_at_mut(n);
+    let (g_out, b_out) = rest.split_at_mut(n);
+    crate::parx::each_mut_enum3(r_out, g_out, b_out, |i, rv, gv, bv| {
+        *rv = out[i * 3 + 2].clamp(0.0, 1.0);
+        *gv = out[i * 3 + 1].clamp(0.0, 1.0);
+        *bv = out[i * 3].clamp(0.0, 1.0);
+    });
     *img = img.with_data(w, h, 3, data)?;
     Ok(())
 }

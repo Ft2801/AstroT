@@ -3083,7 +3083,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Continuum Subtraction: created '%1'",
         "Sottrazione Continuum: creato '%1'",
         "Sustracción de Continuum: creado '%1'",
-        "Soustraction Continuum : creato '%1'",
+        "Soustraction Continuum : créé '%1'",
         "Kontinuumssubtraktion: erstellt '%1'",
     ),
     ("Contrast", "Contrasto", "Contraste", "Contraste", "Kontrast"),
@@ -3987,8 +3987,8 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Erkenne Sterne im Referenzbild...",
     ),
     ("Detection", "Rilevamento", "Detección", "Détection", "Erkennung"),
-    ("Detection Sigma:", "Sigma rilevamento:", "Sigma de detección:", "Sigma di détection :", "Erkennungs-Sigma:"),
-    ("Detection Threshold:", "Soglia rilevamento:", "Umbral de detección:", "Seuil di détection :", "Erkennungsschwelle:"),
+    ("Detection Sigma:", "Sigma rilevamento:", "Sigma de detección:", "Sigma de détection :", "Erkennungs-Sigma:"),
+    ("Detection Threshold:", "Soglia rilevamento:", "Umbral de detección:", "Seuil de détection :", "Erkennungsschwelle:"),
     ("Detection σ:", "σ Rilevamento:", "σ Detección:", "σ Détection :", "Erkennung σ:"),
     (
         "Diagnostic inverted display toggle",
@@ -8565,11 +8565,11 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Öffne Statistical Stretch...",
     ),
     (
-        "Opening Temperature / Tint tool...",
-        "Apertura strumento Temperatura / Tinta...",
-        "Abriendo herramienta Temperatura / Tono...",
-        "Ouverture outil Température / Teinte...",
-        "Werkzeug Temperatur / Farbton wird geöffnet...",
+        "Opening Temperature & Tint tool...",
+        "Apertura strumento Temperatura & Tinta...",
+        "Abriendo herramienta Temperatura & Tono...",
+        "Ouverture outil Température & Teinte...",
+        "Öffne Werkzeug Temperatur & Farbton...",
     ),
     (
         "Opening WCS Mosaic Builder...",
@@ -12369,20 +12369,20 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Ziel: %1. Verarbeitung...",
     ),
     ("Temperature", "Temperatura", "Temperatura", "Température", "Temperatur"),
-    ("Temperature / Tint", "Temperatura / Tinta", "Temperatura / Tono", "Température / Teinte", "Temperatur / Farbton"),
+    ("Temperature & Tint", "Temperatura & Tinta", "Temperatura & Tono", "Température & Teinte", "Temperatur & Farbton"),
     (
-        "Temperature / Tint applied permanently",
-        "Temperatura / Tinta applicata definitivamente",
-        "Temperatura / Tono aplicado permanentemente",
-        "Température / Teinte appliquée définitivement",
-        "Temperatur / Farbton dauerhaft angewendet",
+        "Temperature & Tint applied permanently",
+        "Temperatura & Tinta applicata definitivamente",
+        "Temperatura & Tono aplicado permanentemente",
+        "Température & Teinte appliquée définitivement",
+        "Temperatur & Farbton dauerhaft angewendet",
     ),
     (
-        "Temperature / Tint applied.",
-        "Temperatura / Tinta applicata.",
-        "Temperatura / Tinte aplicado.",
-        "Température / Teinte appliquée.",
-        "Temperatur / Tönung angewendet.",
+        "Temperature & Tint applied.",
+        "Temperatura & Tinta applicata.",
+        "Temperatura & Tono aplicado.",
+        "Température & Teinte appliquée.",
+        "Temperatur & Farbton angewendet.",
     ),
     ("Temperature:", "Temperatura:", "Temperatura:", "Température :", "Temperatur:"),
     ("Text", "Testo", "Texto", "Texte", "Text"),
@@ -13611,5 +13611,5 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
 ];
 
 /// Number of translated labels (informational; asserted by a test).
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) const TABLE_LEN: usize = 3365;

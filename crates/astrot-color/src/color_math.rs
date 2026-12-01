@@ -402,7 +402,7 @@ pub fn apply_spline(planes: &mut [&mut [f32]], s: &SplineData, channels: [bool; 
         return;
     }
     let ch = planes.len();
-    crate::parx::each_mut_enum(&mut (planes)[..], |c, p| {
+    for (c, p) in planes.iter_mut().enumerate() {
         let apply = if ch == 3 {
             channels[c]
         } else if ch == 1 {
@@ -413,14 +413,12 @@ pub fn apply_spline(planes: &mut [&mut [f32]], s: &SplineData, channels: [bool; 
             true
         };
         if !apply {
-            return;
+            continue;
         }
-        crate::parx::chunks_mut(&mut p[..], 1 << 14, |block| {
-            crate::parx::each_mut(&mut (block)[..], |v| {
-                *v = spline_eval(*v as f64, s) as f32;
-            });
+        crate::parx::each_mut(p, |v| {
+            *v = spline_eval(*v as f64, s) as f32;
         });
-    });
+    }
 }
 
 /// TStar `ChannelOps::computeDebayerScore`: the mean inter-channel gradient difference

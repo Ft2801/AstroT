@@ -176,26 +176,30 @@ pub fn starnet_pad(width: usize, height: usize) -> (usize, usize) {
 /// replicating the last column and the last row.
 pub fn pad_replicate(data: &[f32], width: usize, height: usize, channels: usize, pad_w: usize, pad_h: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; pad_w * pad_h * channels];
-    for y in 0..pad_h {
+    if pad_w == 0 || pad_h == 0 || channels == 0 || width == 0 || height == 0 {
+        return out;
+    }
+    crate::parx::chunks_exact_mut_enum(&mut out, pad_w * channels, |y, row| {
         let sy = y.min(height - 1);
         for x in 0..pad_w {
             let sx = x.min(width - 1);
             let src = (sy * width + sx) * channels;
-            let dst = (y * pad_w + x) * channels;
-            out[dst..dst + channels].copy_from_slice(&data[src..src + channels]);
+            let dst = x * channels;
+            row[dst..dst + channels].copy_from_slice(&data[src..src + channels]);
         }
-    }
+    });
     out
 }
 
 /// TStar `ImageBuffer::crop`: the top-left `width` x `height` corner of a `pad_w` wide buffer.
 pub fn crop(data: &[f32], pad_w: usize, width: usize, height: usize, channels: usize) -> Vec<f32> {
-    let mut out = Vec::with_capacity(width * height * channels);
-    crate::parx::simd(|| {
-        for y in 0..height {
-            let src = y * pad_w * channels;
-            out.extend_from_slice(&data[src..src + width * channels]);
-        }
+    let mut out = vec![0.0f32; width * height * channels];
+    if width == 0 || height == 0 || channels == 0 {
+        return out;
+    }
+    crate::parx::chunks_exact_mut_enum(&mut out, width * channels, |y, row| {
+        let src = y * pad_w * channels;
+        row.copy_from_slice(&data[src..src + width * channels]);
     });
     out
 }
@@ -204,18 +208,19 @@ pub fn crop(data: &[f32], pad_w: usize, width: usize, height: usize, channels: u
 /// only accepts three-channel TIFF files.
 pub fn mono_to_rgb(data: &[f32]) -> Vec<f32> {
     let mut out = vec![0.0f32; data.len() * 3];
-    for (i, v) in data.iter().enumerate() {
-        out[i * 3] = *v;
-        out[i * 3 + 1] = *v;
-        out[i * 3 + 2] = *v;
-    }
+    crate::parx::chunks_exact_mut_enum(&mut out, 3, |i, px| {
+        let v = data[i];
+        px[0] = v;
+        px[1] = v;
+        px[2] = v;
+    });
     out
 }
 
 /// TStar `StarNetWorker::process`: a three-channel result averaged back into one channel, the
 /// way a mono image is recovered after StarNet++ has seen it as RGB.
 pub fn rgb_to_mono(data: &[f32]) -> Vec<f32> {
-    (0..data.len() / 3).map(|i| (data[i * 3] + data[i * 3 + 1] + data[i * 3 + 2]) / 3.0).collect()
+    crate::parx::collect_range(data.len() / 3, |i| (data[i * 3] + data[i * 3 + 1] + data[i * 3 + 2]) / 3.0)
 }
 
 /// TStar `StarNetWorker::process`: bring a result that came back in the 16-bit range

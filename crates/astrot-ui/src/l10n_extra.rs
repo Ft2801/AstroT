@@ -212,7 +212,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "(sans cible) : s'applique à tous les canaux avec le contexte automatique des canaux.",
         "(kein Ziel): gilt für alle Kanäle mit dem automatischen Kanalkontext.",
     ),
-    ("(Same as input)", "(Come l'ingresso)", "(Igual que la entrada)", "(Comme l'entrée)", "(Wie die Eingabe)"),
     ("-amount runs from 0 to 4", "-amount va da 0 a 4", "-amount va de 0 a 4", "-amount va de 0 à 4", "-amount reicht von 0 bis 4"),
     (
         "-mix takes three values: R,G,B",
@@ -778,13 +777,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("All Files", "Tutti i file", "Todos los archivos", "Tous les fichiers", "Alle Dateien"),
     (
-        "All loaded images cleared.",
-        "Tutte le immagini caricate sono state rimosse.",
-        "Se han quitado todas las imágenes cargadas.",
-        "Toutes les images chargées ont été retirées.",
-        "Alle geladenen Bilder wurden entfernt.",
-    ),
-    (
         "All Supported",
         "Tutti i formati supportati",
         "Todos los formatos admitidos",
@@ -1184,13 +1176,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("AstroT %1 ready.", "AstroT %1 pronto.", "AstroT %1 listo.", "AstroT %1 prêt.", "AstroT %1 bereit."),
     (
-        "AstroT - Astrophotography Processing",
-        "AstroT - Elaborazione astrofotografica",
-        "AstroT - Procesado astrofotográfico",
-        "AstroT - Traitement astrophotographique",
-        "AstroT - Astrofotografische Verarbeitung",
-    ),
-    (
         "AstroT Aberration Inspector: the grid of regions shown side by side, corners, edges and centre",
         "AstroT Aberration Inspector: griglia di riquadri affiancati per angoli, bordi e centro",
         "AstroT Aberration Inspector: cuadrícula de regiones mostradas lado a lado, esquinas, bordes y centro",
@@ -1289,13 +1274,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "AstroT ist eine vollständige astrofotografische Suite: Oberfläche, Engine und jedes Werkzeug leben in einer einzigen Anwendung.",
     ),
     (
-        "AstroT is a professional astrophotography image processing application.",
-        "AstroT è un'applicazione professionale di elaborazione di immagini astrofotografiche.",
-        "AstroT es una aplicación profesional de procesado de imágenes astrofotográficas.",
-        "AstroT est une application professionnelle de traitement d'images astrophotographiques.",
-        "AstroT ist eine professionelle Anwendung zur Bearbeitung astrofotografischer Bilder.",
-    ),
-    (
         "AstroT is in online mode, the release feed can be read.",
         "AstroT è in modalità online, il feed delle release è leggibile.",
         "AstroT está en modo en línea, se puede leer el feed de versiones.",
@@ -1325,11 +1303,11 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "AstroT Photometrische Farbkalibrierung: Gaia DR3-Sterne des Feldes, Aperturphotometrie und wiederholter Median-Fit",
     ),
     (
-        "AstroT RAR dialog downloader: download the latest abberation_models ONNX from GitHub and store its path in core.rar_model",
-        "Download della finestra RAR di AstroT: scarica l'ultimo modello ONNX abberation_models da GitHub e ne salva il percorso in core.rar_model",
-        "Descarga del diálogo RAR de AstroT: descarga el último modelo ONNX abberation_models de GitHub y guarda su ruta en core.rar_model",
-        "Téléchargement de la fenêtre RAR d'AstroT : télécharge le dernier modèle ONNX abberation_models depuis GitHub et enregistre son chemin dans core.rar_model",
-        "RAR-Download von AstroT: lädt das neueste ONNX-Modell abberation_models von GitHub und speichert seinen Pfad in core.rar_model",
+        "AstroT RAR dialog downloader: download the pinned aberration remover ONNX model into the model store",
+        "Download della finestra RAR di AstroT: scarica il modello ONNX di rimozione aberrazioni nell'archivio modelli",
+        "Descarga del diálogo RAR de AstroT: descarga el modelo ONNX de eliminación de aberraciones en el almacén de modelos",
+        "Téléchargement de la fenêtre RAR d'AstroT : télécharge le modèle ONNX de suppression d'aberrations dans le magasin de modèles",
+        "RAR-Download von AstroT: lädt das ONNX-Modell zur Aberrationsentfernung in den Modellspeicher herunter",
     ),
     (
         "AstroT RawEditor (Light and Color): tone, white balance, calibration, HSL, grading, detail, vignette and grain",
@@ -1443,7 +1421,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Il faut au moins deux poses alignées.",
         "Mindestens zwei registrierte Bilder sind nötig.",
     ),
-    ("Auto", "Auto", "Auto", "Auto", "Auto"),
     (
         "auto for the local Gaia XP spectra completed by SIMBAD and APASS, gaia, simbad or apass for one of them, or a CSV of x, y in pixels (ra, dec in degrees) and vmag, bmag, rmag or mag; empty for instrumental fluxes only.",
         "auto per gli spettri Gaia XP locali completati da SIMBAD e APASS, gaia, simbad o apass per uno solo, oppure un CSV con x, y in pixel (ra, dec in gradi) e vmag, bmag, rmag o mag; vuoto per i soli flussi strumentali.",
@@ -1654,13 +1631,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Grund-FWHM: %1 um, %2 Sterne, RMS-Residuum %3 um",
     ),
     ("Batch cleared.", "Lotto svuotato.", "Lote vaciado.", "Lot vidé.", "Stapel geleert."),
-    (
-        "Batch Crop applied to %1 images.",
-        "Ritaglio in serie applicato a %1 immagini.",
-        "Recorte por lotes aplicado a %1 imágenes.",
-        "Recadrage par lot appliqué à %1 images.",
-        "Stapelzuschnitt auf %1 Bilder angewendet.",
-    ),
     ("Batch Crop: %1", "Ritaglio in serie: %1", "Recorte por lotes: %1", "Recadrage par lot : %1", "Stapelzuschnitt: %1"),
     ("Batch is empty.", "Il lotto è vuoto.", "El lote está vacío.", "Le lot est vide.", "Der Stapel ist leer."),
     (
@@ -2390,7 +2360,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Command:", "Comando:", "Comando:", "Commande :", "Befehl:"),
     ("Commands", "Comandi", "Comandos", "Commandes", "Befehle"),
-    ("comparison stars", "stelle di confronto", "estrellas de comparación", "étoiles de comparaison", "Vergleichssterne"),
     ("Completed", "Completato", "Completado", "Terminé", "Abgeschlossen"),
     ("Completed.", "Completato.", "Completado.", "Terminé.", "Abgeschlossen."),
     ("Compression", "Compressione", "Compresión", "Compression", "Kompression"),
@@ -2530,13 +2499,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Margen del contenido en píxeles. Por defecto: 0.",
         "Marge du contenu en pixels. Par défaut : 0.",
         "Innenabstand in Pixeln. Standard: 0.",
-    ),
-    (
-        "Continuum Subtraction: created '%1'",
-        "Sottrazione del continuo: creata '%1'",
-        "Sustracción del continuo: creada '%1'",
-        "Soustraction du continuum : « %1 » créée",
-        "Kontinuumsabzug: „%1“ erstellt",
     ),
     ("Contrast adjustment.", "Regolazione del contrasto.", "Ajuste del contraste.", "Réglage du contraste.", "Kontrastanpassung."),
     (
@@ -2982,7 +2944,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Masque d'obscurité de l'image, aperçu %1 x %2 (échelles %3, gamma %4)",
         "Dunkelmaske des Bildes, Vorschau %1 x %2 (Skalen %3, Gamma %4)",
     ),
-    ("Debayer", "Debayer", "Debayer", "Dématriçage", "Debayer"),
     (
         "Debayer (demosaic) a raw Bayer-pattern image to RGB.",
         "Converte (demosaicizza) un'immagine raw con schema Bayer in RGB.",
@@ -3070,7 +3031,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Dématrice une image CFA chargée ou une séquence AstroT ; auto détecte l'en-tête Bayer/X-Trans, bascule sur notation Bayer et Markesteijn pour X-Trans.",
         "Demosaikt ein geladenes CFA-Bild oder eine AstroT-Sequenz; Auto bevorzugt erkannten Bayer/X-Trans-Header, Fallback auf Bayer-Scoring und Markesteijn für X-Trans.",
     ),
-    ("Denoise", "Riduzione rumore", "Reducción de ruido", "Débruitage", "Entrauschen"),
     ("Denoise Color", "Riduci rumore colore", "Reducción de ruido de color", "Réduction du bruit de couleur", "Farbrauschen unterdrücken"),
     (
         "Denoise Color High Frequency",
@@ -3196,7 +3156,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Détecte les étoiles de chaque image sélectionnée et enregistre les listes dans cache/",
         "Erkennt Sterne jedes ausgewählten Bildes und speichert die Listen in cache/",
     ),
-    ("Detection sigma:", "Sigma di rilevamento:", "Sigma de detección:", "Sigma de détection :", "Erkennungs-Sigma:"),
     (
         "Detection threshold (0.001-1.0).",
         "Soglia di rilevamento (0.001-1.0).",
@@ -3211,7 +3170,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Seuil de détection (σ) :",
         "Erkennungsschwelle (σ):",
     ),
-    ("Detection threshold:", "Soglia di rilevamento:", "Umbral de detección:", "Seuil de détection :", "Erkennungsschwelle:"),
     (
         "DFT (planetary full-disk) registration via FFT cross-correlation of a squared selection )",
         "Registrazione DFT (disco planetario intero) tramite correlazione incrociata FFT di selezione quadrata )",
@@ -3325,7 +3283,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "La qualité du dithering est bonne",
         "Die Dither-Qualität ist gut",
     ),
-    ("Done.", "Fatto.", "Hecho.", "Terminé.", "Fertig."),
     (
         "Double-click an example to insert it into the editor.",
         "Fai doppio clic su un esempio per inserirlo nell'editor.",
@@ -4493,13 +4450,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "HiPS-Survey-Referenz",
     ),
     (
-        "histogram equalization",
-        "equalizzazione dell'istogramma",
-        "ecualización del histograma",
-        "égalisation d'histogramme",
-        "Histogrammausgleich",
-    ),
-    (
         "histogram matching to uniform distribution",
         "adattamento dell'istogramma a una distribuzione uniforme",
         "ajuste del histograma a una distribución uniforme",
@@ -4650,7 +4600,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Si true, le bouton agit comme une bascule. Par défaut : false.",
         "Bei true wirkt die Schaltfläche als Umschalter. Standard: false.",
     ),
-    ("Image", "Immagine", "Imagen", "Image", "Bild"),
     (
         "Image %1 has no overlap with the reference",
         "L'immagine %1 non si sovrappone al riferimento",
@@ -4659,13 +4608,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Bild %1 überschneidet sich nicht mit der Referenz",
     ),
     ("Image %1: %2", "Immagine %1: %2", "Imagen %1: %2", "Image %1 : %2", "Bild %1: %2"),
-    (
-        "Image %1: registration failed - %2",
-        "Immagine %1: registrazione fallita - %2",
-        "Imagen %1: registro fallido - %2",
-        "Image %1 : échec de l'enregistrement - %2",
-        "Bild %1: Registrierung fehlgeschlagen - %2",
-    ),
     (
         "Image Blending: %1, opacity %2",
         "Fusione immagini: %1, opacità %2",
@@ -4765,7 +4707,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Largeur de l'image en pixels lors de la lecture de la vue (lecture seule).",
         "Bildbreite in Pixeln beim Lesen der Ansicht (schreibgeschützt).",
     ),
-    ("Images", "Immagini", "Imágenes", "Images", "Bilder"),
     (
         "Import Header: %1",
         "Importazione intestazione: %1",
@@ -5213,7 +5154,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Mischstärke Q Linie 2:",
     ),
     ("Line 2 name:", "Nome riga 2:", "Nombre línea 2:", "Nom raie 2 :", "Name Linie 2:"),
-    ("linear", "lineare", "lineal", "linéaire", "linear"),
     (
         "Linear Blaster: heal a straight or bent defect from the parallel lines around it",
         "Linear Blaster: corregge un difetto rettilineo o curvo dalle linee parallele circostanti",
@@ -5554,7 +5494,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ("M20", "M20", "M20", "M20", "M20"),
     ("M21", "M21", "M21", "M21", "M21"),
     ("M22", "M22", "M22", "M22", "M22"),
-    ("Magenta", "Magenta", "Magenta", "Magenta", "Magenta"),
     ("Magenta adjustment.", "Regolazione del magenta.", "Ajuste del magenta.", "Réglage du magenta.", "Magenta-Anpassung."),
     (
         "Magenta Hue Shift",
@@ -5744,7 +5683,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Mesure les étoiles de l'image et conserve leur profil moyen comme PSF de la session. Choisissez \"PSF de la session\" dans l'onglet Déconvolution pour l'utiliser.",
         "Misst die Sterne des Bildes und speichert ihr mittleres Profil als PSF der Sitzung. Wählen Sie \"PSF der Sitzung\" im Reiter Dekonvolution, um es zu verwenden.",
     ),
-    ("median", "mediana", "mediana", "médiane", "Median"),
     (
         "Median filter and save",
         "Filtro mediano e salvataggio",
@@ -5956,7 +5894,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Mono zu RGB: der Kanal in den drei Ebenen wiederholt",
     ),
     ("Monochrome grain", "Grana monocromatica", "Grano monocromo", "Grain monochrome", "Monochromes Korn"),
-    ("More", "Altro", "Más", "Plus", "Mehr"),
     (
         "More than half of PSF fits have failed - try increasing the convergence criterion",
         "Più della metà degli adattamenti PSF è fallita: prova ad aumentare il criterio di convergenza",
@@ -5964,7 +5901,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Plus de la moitié des ajustements PSF ont échoué : augmentez le critère de convergence",
         "Mehr als die Hälfte der PSF-Anpassungen ist fehlgeschlagen: Konvergenzkriterium erhöhen",
     ),
-    ("More Utilities", "Altre utilità", "Más utilidades", "Autres utilitaires", "Weitere Werkzeuge"),
     (
         "Morphological erosion that shrinks the star diameters. Use with caution.",
         "Erosione morfologica che riduce il diametro delle stelle. Usare con cautela.",
@@ -6180,7 +6116,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Recomposition des étoiles RVB depuis la bande étroite via le moteur bande étroite vérifié",
         "Rekombination der RGB-Sterne aus Schmalband über die geprüfte Schmalband-Engine",
     ),
-    ("NB -> RGB Stars", "NB -> Stelle RGB", "NB -> Estrellas RGB", "NB -> Étoiles RGB", "NB -> RGB-Sterne"),
     (
         "NB -> RGB Stars done",
         "Ricombinazione NB -> RGB delle stelle completata",
@@ -6206,13 +6141,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Neutralisiert den Hintergrund zu einem gleichmäßigen neutralen Grau.",
     ),
     ("New bundle name", "Nome del nuovo pacchetto", "Nombre del nuevo paquete", "Nom du nouveau lot", "Name des neuen Bündels"),
-    (
-        "New version found: %1",
-        "Nuova versione trovata: %1",
-        "Nueva versión encontrada: %1",
-        "Nouvelle version trouvée : %1",
-        "Neue Version gefunden: %1",
-    ),
     ("New View Bundle", "Nuovo bundle di viste", "Nuevo paquete de vistas", "Nouveau paquet de vues", "Neues Ansichten-Paket"),
     (
         "New workspace project created: %1",
@@ -6700,7 +6628,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Ouvrez Aide et tutoriels dans la barre latérale pour chaque outil et chaque commande.",
         "Öffnen Sie Hilfe und Tutorial in der Seitenleiste für jedes Werkzeug und jeden Befehl.",
     ),
-    ("Open Log Folder", "Apri cartella dei log", "Abrir carpeta de registros", "Ouvrir le dossier des journaux", "Protokollordner öffnen"),
     (
         "open Settings, Models, and download the GraXpert and Cosmic Clarity bundles with the Update and Models buttons.",
         "apri Impostazioni, Aggiornamenti e modelli, e scarica i pacchetti GraXpert e Cosmic Clarity con i pulsanti Aggiorna e Modelli.",
@@ -6713,13 +6640,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ("Open WebObs", "Apri WebObs", "Abrir WebObs", "Ouvrir WebObs", "WebObs öffnen"),
     ("Opened %1", "Aperto %1", "Abierto %1", "Ouvert %1", "Geöffnet: %1"),
     ("Opened %1 (%2 images)", "Aperto %1 (%2 immagini)", "Abierto %1 (%2 imágenes)", "Ouvert %1 (%2 images)", "Geöffnet: %1 (%2 Bilder)"),
-    (
-        "Opened FITS: %1 (%2 extensions)",
-        "FITS aperto: %1 (%2 estensioni)",
-        "FITS abierto: %1 (%2 extensiones)",
-        "FITS ouvert : %1 (%2 extensions)",
-        "FITS geöffnet: %1 (%2 Erweiterungen)",
-    ),
     (
         "Opening %1 Tool...",
         "Apertura dello strumento %1...",
@@ -6793,7 +6713,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Rayon extérieur de l'anneau, en pixels (négatif : conserve l'actuel)",
         "Außenradius des Rings, in Pixeln (negativ: aktuellen Wert behalten)",
     ),
-    ("Output", "Uscita", "Salida", "Sortie", "Ausgabe"),
     ("Output Difference", "Emetti differenza", "Emitir diferencia", "Sortir la différence", "Differenz ausgeben"),
     (
         "output scale of the drizzle (register -scale=)",
@@ -7538,25 +7457,11 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Astrometrische Lösung erfolgreich.\nLösung angewendet.",
     ),
     (
-        "Please draw a crop rectangle first.",
-        "Disegna prima un rettangolo di ritaglio.",
-        "Dibuja primero un rectángulo de recorte.",
-        "Dessinez d'abord un rectangle de recadrage.",
-        "Bitte zuerst ein Zuschneiderechteck aufziehen.",
-    ),
-    (
         "Please run Step 2: Calibrate Mixing Matrix first.",
         "Esegui prima il passo 2: calibra la matrice di miscelazione.",
         "Ejecute antes el paso 2: calibrar la matriz de mezcla.",
         "Lancez d'abord l'étape 2 : étalonner la matrice de mélange.",
         "Bitte zuerst Schritt 2 ausführen: Mischmatrix kalibrieren.",
-    ),
-    (
-        "Please select an image first.",
-        "Seleziona prima un'immagine.",
-        "Selecciona primero una imagen.",
-        "Sélectionnez d'abord une image.",
-        "Bitte zuerst ein Bild auswählen.",
     ),
     (
         "Point where HDR compression starts.",
@@ -7739,7 +7644,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Taille du patch de traitement.",
         "Patchgröße der Verarbeitung.",
     ),
-    ("Processing...", "Elaborazione...", "Procesando...", "Traitement...", "Verarbeitung..."),
     (
         "Professional Astrophotography Processing Suite",
         "Suite professionale di elaborazione astrofotografica",
@@ -7925,7 +7829,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Lit les métadonnées GPS QHY de chaque image d'une séquence et supprime les lignes de métadonnées",
         "Liest QHY-GPS-Metadaten jedes Bildes einer Sequenz aus und entfernt die Metadatenzeilen",
     ),
-    ("Ready!", "Pronto!", "¡Listo!", "Prêt !", "Bereit!"),
     (
         "Ready-to-Use (Standard Polish)",
         "Pronto all'uso (Finitura standard)",
@@ -8690,7 +8593,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Screen évite l'écrêtage des étoiles brillantes ; Add remet directement la lumière des étoiles",
         "Screen verhindert das Clipping heller Sterne; Add fügt das Sternlicht direkt wieder hinzu",
     ),
-    ("Script", "Script", "Script", "Script", "Skript"),
     ("Script Console", "Console script", "Consola de scripts", "Console de scripts", "Skriptkonsole"),
     (
         "script error at line %1: %2",
@@ -8729,7 +8631,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Skript erfolgreich beendet. [%1]",
     ),
     ("Script finished.", "Script terminato.", "Script finalizado.", "Script terminé.", "Skript beendet."),
-    ("Script Runner - %1", "Esecutore di script - %1", "Ejecutor de scripts - %1", "Exécuteur de scripts - %1", "Skriptausführer - %1"),
     (
         "Script stopped at line %1: %2",
         "Script interrotto alla riga %1: %2",
@@ -8790,13 +8691,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Seleccionar una máscara: ninguna máscara seleccionada.",
         "Sélectionnez un masque : aucun masque sélectionné.",
         "Maske auswählen: keine Maske ausgewählt.",
-    ),
-    (
-        "Select a valid reference image.",
-        "Seleziona un'immagine di riferimento valida.",
-        "Selecciona una imagen de referencia válida.",
-        "Sélectionnez une image de référence valide.",
-        "Wählen Sie ein gültiges Referenzbild.",
     ),
     ("Select File", "Scegli file", "Elegir archivo", "Choisir un fichier", "Datei wählen"),
     ("Select Folder", "Scegli cartella", "Elegir carpeta", "Choisir un dossier", "Ordner wählen"),
@@ -8939,7 +8833,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Mise en place du thème sombre...",
         "Dunkles Design wird eingerichtet...",
     ),
-    ("Settings saved.", "Impostazioni salvate.", "Ajustes guardados.", "Paramètres enregistrés.", "Einstellungen gespeichert."),
     ("Shadow Authority", "Autorità ombre", "Autoridad de sombras", "Autorité des ombres", "Schattenautorität"),
     (
         "Shadow clip [0..1]. Default: 0.0.",
@@ -9012,7 +8905,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Intensité de la netteté sur les étoiles.",
         "Schärfungsstärke für Sterne.",
     ),
-    ("Shift", "Spostamento", "Desplazamiento", "Décalage", "Verschiebung"),
     (
         "Shift + click on the image, or draw a rectangle, to set the centre.",
         "Shift + clic sull'immagine, o disegna un rettangolo, per fissare il centro.",
@@ -9021,8 +8913,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Umschalt + Klick ins Bild oder ein Rechteck zeichnen, um die Mitte festzulegen.",
     ),
     ("Shift + drag", "Maiusc + trascina", "Mayús + arrastrar", "Maj + glisser", "Umschalt + Ziehen"),
-    ("Shift X", "Spostamento X", "Desplazamiento X", "Décalage X", "Verschiebung X"),
-    ("Shift Y", "Spostamento Y", "Desplazamiento Y", "Décalage Y", "Verschiebung Y"),
     (
         "Shift: dx=%1 dy=%2",
         "Spostamento: dx=%1 dy=%2",
@@ -9037,7 +8927,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Décale l'angle tonal de ce vecteur de couleur (degrés).",
         "Verschiebt den Farbtonwinkel dieses Farbvektors (Grad).",
     ),
-    ("Show Mask", "Mostra maschera", "Mostrar máscara", "Afficher le masque", "Maske anzeigen"),
     (
         "Show the dialog and block the script until it is closed. Returns 1 (ok) or 0 (cancel).",
         "Mostra la finestra e blocca lo script finché non viene chiusa. Restituisce 1 (ok) o 0 (annulla).",
@@ -9377,7 +9266,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Kalibrierung mit spektrophotometrischen Standardsternen (SSSC)",
     ),
     ("Spike Boost:", "Intensità dei raggi:", "Intensidad de los picos:", "Intensité des aigrettes :", "Strahlenverstärkung:"),
-    ("Spikes", "Raggi", "Picos", "Aigrettes", "Spikes"),
     (
         "Split a CFA image into its four Bayer sub-images CFA0_ to CFA3_ (half size)",
         "Divide un'immagine CFA nelle sue quattro sotto-immagini Bayer da CFA0_ a CFA3_ (metà dimensione)",
@@ -9646,8 +9534,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Étirement automatique statistique. Calcule les tons moyens et le point noir optimaux à partir des statistiques de l'image.",
         "Statistische automatische Streckung. Berechnet optimale Mitteltöne und Schwarzpunkt aus der Bildstatistik.",
     ),
-    ("Status: Cached", "Stato: in cache", "Estado: en caché", "État : en cache", "Status: zwischengespeichert"),
-    ("Status: Ready", "Stato: pronto", "Estado: listo", "État : prêt", "Status: bereit"),
     ("StdDev FWHM:", "Dev. std FWHM:", "Desv. típ. FWHM:", "Écart-type FWHM :", "StdAbw FWHM:"),
     ("StdDev Roundness:", "Dev. std rotondità:", "Desv. típ. redondez:", "Écart-type rondeur :", "StdAbw Rundheit:"),
     ("Stellar Adjustments", "Regolazioni stellari", "Ajustes estelares", "Ajustements stellaires", "Stellare Anpassungen"),
@@ -9689,7 +9575,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ("Steps", "Passi", "Pasos", "Pas", "Schritte"),
     ("Stereo (Parallel)", "Stereo (parallelo)", "Estéreo (paralelo)", "Stéréo (parallèle)", "Stereo (parallel)"),
     ("Stereo angle (deg):", "Angolo stereo (gradi):", "Ángulo estéreo (grados):", "Angle stéréo (degrés) :", "Stereowinkel (Grad):"),
-    ("Stop", "Arresto", "Parada", "Arrêt", "Stopp"),
     (
         "stop live stacking",
         "ferma il live stacking",
@@ -11080,7 +10965,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Facteur de suréchantillonnage.",
         "Hochabtastungsfaktor.",
     ),
-    ("Upscale", "Ingrandimento", "Escalado", "Agrandissement", "Hochskalierung"),
     (
         "URL retrieval failed. %1",
         "Recupero dall'URL fallito. %1",
@@ -11688,14 +11572,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Poids de la régularisation de Richardson-Lucy et Split Bregman",
         "Gewicht der Regularisierung von Richardson-Lucy und Split Bregman",
     ),
-    ("Welcome to AstroT", "Benvenuto in AstroT", "Bienvenido a AstroT", "Bienvenue dans AstroT", "Willkommen bei AstroT"),
-    (
-        "Welcome to AstroT! This guide covers all features and tools available in the application.",
-        "Benvenuto in AstroT! Questa guida descrive tutte le funzioni e tutti gli strumenti dell'applicazione.",
-        "¡Bienvenido a AstroT! Esta guía describe todas las funciones y herramientas de la aplicación.",
-        "Bienvenue dans AstroT ! Ce guide décrit toutes les fonctions et tous les outils de l'application.",
-        "Willkommen bei AstroT! Diese Anleitung beschreibt alle Funktionen und Werkzeuge der Anwendung.",
-    ),
     (
         "What each of the three channels sees of the first line and of the second one",
         "Quanto ciascuno dei tre canali vede della prima riga e della seconda",
@@ -11912,4 +11788,4 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of rows, checked by the tests of `l10n` against the table itself.
 #[cfg(test)]
-pub(crate) const EXTRA_LEN: usize = 2301;
+pub(crate) const EXTRA_LEN: usize = 2255;

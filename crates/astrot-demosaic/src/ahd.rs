@@ -152,144 +152,159 @@ pub fn ahd_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArray,
     let mut out = Rgb::new(width, height);
     bayerborder_demosaic(width, height, 5, raw, &mut out, cfarray)?;
 
+    if h <= 10 || w <= 10 {
+        return Ok(out);
+    }
+
+    use rayon::prelude::*;
     let tsz = u(TS * TS);
-    // rgb[d][row][col][c], lab[d][row][col][c], homo[d][row][col]
-    let mut rgb = vec![0.0f32; 2 * tsz * 3];
-    let mut lab = vec![0.0f32; 2 * tsz * 3];
-    let mut homo = vec![0u16; 2 * tsz];
     let ri = |d: usize, tr: isize, tc: isize, c: usize| d * tsz * 3 + u(tr * TS + tc) * 3 + c;
     let r = |i: isize, j: isize| raw[u(i * w + j)];
 
-    let mut top = 2;
-    while top < h - 5 {
-        let mut left = 2;
-        while left < w - 5 {
-            // Green horizontally and vertically.
-            let mut row = top;
-            while row < top + TS && row < h - 2 {
-                let mut col = left + (fc(cfarray, row, left) & 1) as isize;
-                while col < (left + TS).min(w - 2) {
-                    let val0 = 0.25 * ((r(row, col - 1) + r(row, col) + r(row, col + 1)) * 2.0 - r(row, col - 2) - r(row, col + 2));
-                    rgb[ri(0, row - top, col - left, 1)] = median3(val0, r(row, col - 1), r(row, col + 1));
-                    let val1 = 0.25 * ((r(row - 1, col) + r(row, col) + r(row + 1, col)) * 2.0 - r(row - 2, col) - r(row + 2, col));
-                    rgb[ri(1, row - top, col - left, 1)] = median3(val1, r(row - 1, col), r(row + 1, col));
-                    col += 2;
-                }
-                row += 1;
-            }
+    let first_row = 5usize;
+    let last_row = u(h - 5);
+    let strip_rows = u(TS - 6);
+    let chunk = strip_rows * width;
+    let (red_body, green_body, blue_body) = (
+        &mut out.red[first_row * width..last_row * width],
+        &mut out.green[first_row * width..last_row * width],
+        &mut out.blue[first_row * width..last_row * width],
+    );
 
-            // Red and blue, and CIELab.
-            for d in 0..2usize {
-                let mut row = top + 1;
-                while row < top + TS - 1 && row < h - 3 {
-                    let cng = fc(cfarray, row + 1, (fc(cfarray, row + 1, 0) & 1) as isize) as usize;
-                    let (tr, end) = (row - top, (left + TS - 1).min(w - 3));
-                    for col in left + 1..end {
-                        let tc = col - left;
-                        let g = |dr: isize, dc: isize, rgb: &[f32]| rgb[ri(d, tr + dr, tc + dc, 1)];
-                        let pix0 = r(row, col);
-                        if fc(cfarray, row, col) == 1 {
-                            let v2 = clip(pix0 + (0.5 * (r(row, col - 1) + r(row, col + 1) - g(0, -1, &rgb) - g(0, 1, &rgb))));
-                            let vc = clip(pix0 + (0.5 * (r(row - 1, col) + r(row + 1, col) - g(-1, 0, &rgb) - g(1, 0, &rgb))));
-                            rgb[ri(d, tr, tc, 2 - cng)] = v2;
-                            rgb[ri(d, tr, tc, cng)] = vc;
-                            rgb[ri(d, tr, tc, 1)] = pix0;
-                        } else {
-                            let vc = clip(
-                                g(0, 0, &rgb)
-                                    + (0.25
-                                        * (r(row - 1, col - 1) + r(row - 1, col + 1) + r(row + 1, col - 1) + r(row + 1, col + 1)
-                                            - g(-1, -1, &rgb)
-                                            - g(-1, 1, &rgb)
-                                            - g(1, -1, &rgb)
-                                            - g(1, 1, &rgb))),
-                            );
-                            rgb[ri(d, tr, tc, cng)] = vc;
-                            rgb[ri(d, tr, tc, 2 - cng)] = pix0;
-                        }
-                        let px = [rgb[ri(d, tr, tc, 0)], rgb[ri(d, tr, tc, 1)], rgb[ri(d, tr, tc, 2)]];
-                        let mut xyz = [0.0f32; 3];
-                        for c in 0..3 {
-                            xyz[0] += xyz_cam[0][c] * px[c];
-                            xyz[1] += xyz_cam[1][c] * px[c];
-                            xyz[2] += xyz_cam[2][c] * px[c];
-                        }
-                        let x0 = lut_at(&cbrt, xyz[0]);
-                        let x1 = lut_at(&cbrt, xyz[1]);
-                        let x2 = lut_at(&cbrt, xyz[2]);
-                        lab[ri(d, tr, tc, 0)] = 116.0 * x1 - 16.0;
-                        lab[ri(d, tr, tc, 1)] = 500.0 * (x0 - x1);
-                        lab[ri(d, tr, tc, 2)] = 200.0 * (x1 - x2);
+    red_body.par_chunks_mut(chunk).zip(green_body.par_chunks_mut(chunk)).zip(blue_body.par_chunks_mut(chunk)).enumerate().for_each_init(
+        || (vec![0.0f32; 2 * tsz * 3], vec![0.0f32; 2 * tsz * 3], vec![0u16; 2 * tsz]),
+        |(rgb, lab, homo), (strip_idx, ((red_strip, green_strip), blue_strip))| {
+            let top = 2 + (strip_idx as isize) * (TS - 6);
+            let strip_first_row = top + 3;
+            let mut left = 2;
+            while left < w - 5 {
+                // Green horizontally and vertically.
+                let mut row = top;
+                while row < top + TS && row < h - 2 {
+                    let mut col = left + (fc(cfarray, row, left) & 1) as isize;
+                    while col < (left + TS).min(w - 2) {
+                        let val0 = 0.25 * ((r(row, col - 1) + r(row, col) + r(row, col + 1)) * 2.0 - r(row, col - 2) - r(row, col + 2));
+                        rgb[ri(0, row - top, col - left, 1)] = median3(val0, r(row, col - 1), r(row, col + 1));
+                        let val1 = 0.25 * ((r(row - 1, col) + r(row, col) + r(row + 1, col)) * 2.0 - r(row - 2, col) - r(row + 2, col));
+                        rgb[ri(1, row - top, col - left, 1)] = median3(val1, r(row - 1, col), r(row + 1, col));
+                        col += 2;
                     }
                     row += 1;
                 }
-            }
 
-            // Homogeneity maps.
-            let mut row = top + 2;
-            while row < top + TS - 2 && row < h - 4 {
-                let tr = row - top;
-                let mut col = left + 2;
-                let mut tc = 2;
-                while col < left + TS - 2 && col < w - 4 {
-                    let mut ldiff = [[0.0f32; 4]; 2];
-                    let mut abdiff = [[0.0f32; 4]; 2];
-                    for d in 0..2usize {
-                        let base = d * tsz * 3;
-                        let at = |off: isize, c: usize| lab[base + u((tr * TS + tc + off) * 3) + c];
-                        for i in 0..4 {
-                            ldiff[d][i] = (at(0, 0) - at(dir[i], 0)).abs();
-                            abdiff[d][i] = sqr(at(0, 1) - at(dir[i], 1)) + sqr(at(0, 2) - at(dir[i], 2));
+                // Red and blue, and CIELab.
+                for d in 0..2usize {
+                    let mut row = top + 1;
+                    while row < top + TS - 1 && row < h - 3 {
+                        let cng = fc(cfarray, row + 1, (fc(cfarray, row + 1, 0) & 1) as isize) as usize;
+                        let (tr, end) = (row - top, (left + TS - 1).min(w - 3));
+                        for col in left + 1..end {
+                            let tc = col - left;
+                            let g = |dr: isize, dc: isize, rgb: &[f32]| rgb[ri(d, tr + dr, tc + dc, 1)];
+                            let pix0 = r(row, col);
+                            if fc(cfarray, row, col) == 1 {
+                                let v2 = clip(pix0 + (0.5 * (r(row, col - 1) + r(row, col + 1) - g(0, -1, rgb) - g(0, 1, rgb))));
+                                let vc = clip(pix0 + (0.5 * (r(row - 1, col) + r(row + 1, col) - g(-1, 0, rgb) - g(1, 0, rgb))));
+                                rgb[ri(d, tr, tc, 2 - cng)] = v2;
+                                rgb[ri(d, tr, tc, cng)] = vc;
+                                rgb[ri(d, tr, tc, 1)] = pix0;
+                            } else {
+                                let vc = clip(
+                                    g(0, 0, rgb)
+                                        + (0.25
+                                            * (r(row - 1, col - 1) + r(row - 1, col + 1) + r(row + 1, col - 1) + r(row + 1, col + 1)
+                                                - g(-1, -1, rgb)
+                                                - g(-1, 1, rgb)
+                                                - g(1, -1, rgb)
+                                                - g(1, 1, rgb))),
+                                );
+                                rgb[ri(d, tr, tc, cng)] = vc;
+                                rgb[ri(d, tr, tc, 2 - cng)] = pix0;
+                            }
+                            let px = [rgb[ri(d, tr, tc, 0)], rgb[ri(d, tr, tc, 1)], rgb[ri(d, tr, tc, 2)]];
+                            let mut xyz = [0.0f32; 3];
+                            for c in 0..3 {
+                                xyz[0] += xyz_cam[0][c] * px[c];
+                                xyz[1] += xyz_cam[1][c] * px[c];
+                                xyz[2] += xyz_cam[2][c] * px[c];
+                            }
+                            let x0 = lut_at(&cbrt, xyz[0]);
+                            let x1 = lut_at(&cbrt, xyz[1]);
+                            let x2 = lut_at(&cbrt, xyz[2]);
+                            lab[ri(d, tr, tc, 0)] = 116.0 * x1 - 16.0;
+                            lab[ri(d, tr, tc, 1)] = 500.0 * (x0 - x1);
+                            lab[ri(d, tr, tc, 2)] = 200.0 * (x1 - x2);
                         }
+                        row += 1;
                     }
-                    let leps = cmin(cmax(ldiff[0][0], ldiff[0][1]), cmax(ldiff[1][2], ldiff[1][3]));
-                    let abeps = cmin(cmax(abdiff[0][0], abdiff[0][1]), cmax(abdiff[1][2], abdiff[1][3]));
-                    for d in 0..2usize {
-                        let mut hv = 0u16;
-                        for i in 0..4 {
-                            hv += u16::from(ldiff[d][i] <= leps) * u16::from(abdiff[d][i] <= abeps);
-                        }
-                        homo[d * tsz + u(tr * TS + tc)] = hv;
-                    }
-                    col += 1;
-                    tc += 1;
                 }
-                row += 1;
-            }
 
-            // Combine the most homogeneous pixels.
-            let mut row = top + 3;
-            while row < top + TS - 3 && row < h - 5 {
-                let tr = row - top;
-                let end = (left + TS - 3).min(w - 5);
-                let mut tc = 3;
-                for col in left + 3..end {
-                    let (mut hm0, mut hm1) = (0u16, 0u16);
-                    for i in tr - 1..=tr + 1 {
-                        for j in tc - 1..=tc + 1 {
-                            hm0 = hm0.wrapping_add(homo[u(i * TS + j)]);
-                            hm1 = hm1.wrapping_add(homo[tsz + u(i * TS + j)]);
+                // Homogeneity maps.
+                let mut row = top + 2;
+                while row < top + TS - 2 && row < h - 4 {
+                    let tr = row - top;
+                    let mut col = left + 2;
+                    let mut tc = 2;
+                    while col < left + TS - 2 && col < w - 4 {
+                        let mut ldiff = [[0.0f32; 4]; 2];
+                        let mut abdiff = [[0.0f32; 4]; 2];
+                        for d in 0..2usize {
+                            let base = d * tsz * 3;
+                            let at = |off: isize, c: usize| lab[base + u((tr * TS + tc + off) * 3) + c];
+                            for i in 0..4 {
+                                ldiff[d][i] = (at(0, 0) - at(dir[i], 0)).abs();
+                                abdiff[d][i] = sqr(at(0, 1) - at(dir[i], 1)) + sqr(at(0, 2) - at(dir[i], 2));
+                            }
                         }
+                        let leps = cmin(cmax(ldiff[0][0], ldiff[0][1]), cmax(ldiff[1][2], ldiff[1][3]));
+                        let abeps = cmin(cmax(abdiff[0][0], abdiff[0][1]), cmax(abdiff[1][2], abdiff[1][3]));
+                        for d in 0..2usize {
+                            let mut hv = 0u16;
+                            for i in 0..4 {
+                                hv += u16::from(ldiff[d][i] <= leps) * u16::from(abdiff[d][i] <= abeps);
+                            }
+                            homo[d * tsz + u(tr * TS + tc)] = hv;
+                        }
+                        col += 1;
+                        tc += 1;
                     }
-                    let k = u(row * w + col);
-                    if hm0 != hm1 {
-                        let ldir = usize::from(hm1 > hm0);
-                        out.red[k] = rgb[ri(ldir, tr, tc, 0)];
-                        out.green[k] = rgb[ri(ldir, tr, tc, 1)];
-                        out.blue[k] = rgb[ri(ldir, tr, tc, 2)];
-                    } else {
-                        out.red[k] = 0.5 * (rgb[ri(0, tr, tc, 0)] + rgb[ri(1, tr, tc, 0)]);
-                        out.green[k] = 0.5 * (rgb[ri(0, tr, tc, 1)] + rgb[ri(1, tr, tc, 1)]);
-                        out.blue[k] = 0.5 * (rgb[ri(0, tr, tc, 2)] + rgb[ri(1, tr, tc, 2)]);
-                    }
-                    tc += 1;
+                    row += 1;
                 }
-                row += 1;
+
+                // Combine the most homogeneous pixels.
+                let mut row = top + 3;
+                while row < top + TS - 3 && row < h - 5 {
+                    let tr = row - top;
+                    let end = (left + TS - 3).min(w - 5);
+                    let mut tc = 3;
+                    let local_row = u(row - strip_first_row);
+                    for col in left + 3..end {
+                        let (mut hm0, mut hm1) = (0u16, 0u16);
+                        for i in tr - 1..=tr + 1 {
+                            for j in tc - 1..=tc + 1 {
+                                hm0 = hm0.wrapping_add(homo[u(i * TS + j)]);
+                                hm1 = hm1.wrapping_add(homo[tsz + u(i * TS + j)]);
+                            }
+                        }
+                        let k = local_row * width + u(col);
+                        if hm0 != hm1 {
+                            let ldir = usize::from(hm1 > hm0);
+                            red_strip[k] = rgb[ri(ldir, tr, tc, 0)];
+                            green_strip[k] = rgb[ri(ldir, tr, tc, 1)];
+                            blue_strip[k] = rgb[ri(ldir, tr, tc, 2)];
+                        } else {
+                            red_strip[k] = 0.5 * (rgb[ri(0, tr, tc, 0)] + rgb[ri(1, tr, tc, 0)]);
+                            green_strip[k] = 0.5 * (rgb[ri(0, tr, tc, 1)] + rgb[ri(1, tr, tc, 1)]);
+                            blue_strip[k] = 0.5 * (rgb[ri(0, tr, tc, 2)] + rgb[ri(1, tr, tc, 2)]);
+                        }
+                        tc += 1;
+                    }
+                    row += 1;
+                }
+                left += TS - 6;
             }
-            left += TS - 6;
-        }
-        top += TS - 6;
-    }
+        },
+    );
     Ok(out)
 }
 

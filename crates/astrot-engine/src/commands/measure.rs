@@ -678,7 +678,17 @@ fn exec_magnitude_measure(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let planes: Vec<Vec<f32>> = img
         .planes()
         .take(take)
-        .map(|pl| if bottom_up { crate::parx::collect_range(w * h, |k| pl[(h - 1 - k / w) * w + k % w]) } else { pl.to_vec() })
+        .map(|pl| {
+            if bottom_up {
+                let mut out = vec![0.0f32; w * h];
+                crate::parx::chunks_mut_enum(&mut out[..], w, |y, row| {
+                    row.copy_from_slice(&pl[(h - 1 - y) * w..(h - y) * w]);
+                });
+                out
+            } else {
+                pl.to_vec()
+            }
+        })
         .collect();
     let gray: Vec<f32> =
         if mono { planes[0].clone() } else { crate::parx::collect_range(w * h, |i| (planes[0][i] + planes[1][i] + planes[2][i]) / 3.0) };

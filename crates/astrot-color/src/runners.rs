@@ -35,13 +35,13 @@ pub fn star_stretch(planes: &mut [&mut [f32]], amount: f32, color_boost: f32, sc
     if amount > 0.0 && amount.abs() >= 1e-5 {
         let factor = 3.0f64.powf(amount as f64);
         let denom_factor = factor - 1.0;
-        crate::parx::each_mut(&mut (planes)[..], |p| {
-            crate::parx::each_mut(&mut (p)[..], |v| {
+        for p in planes.iter_mut() {
+            crate::parx::each_mut(p, |v| {
                 let x = clamp01(*v) as f64;
                 let val = (factor * x) / (denom_factor * x + 1.0);
                 *v = 0.0f64.max(1.0f64.min(val)) as f32;
             });
-        });
+        }
     }
     if c == 3 && (color_boost - 1.0).abs() > 1e-4 {
         let (rp, rest) = planes.split_at_mut(1);

@@ -518,18 +518,30 @@ fn store_planes(img: &mut Image, p: &Planes) {
 /// c2 = (x, y + 1), c3 = (x + 1, y + 1); odd last row and column dropped.
 fn split4(p: &Planes, w: usize, h: usize) -> [Planes; 4] {
     let (w2, h2) = (w / 2, h / 2);
-    fn quad<T: Copy>(d: &[T], w: usize, w2: usize, h2: usize) -> [Vec<T>; 4] {
-        let mut q: [Vec<T>; 4] = std::array::from_fn(|_| Vec::with_capacity(w2 * h2));
-        for y in 0..h2 {
-            for x in 0..w2 {
-                let (r0, r1) = (2 * y * w, (2 * y + 1) * w);
-                q[0].push(d[r0 + 2 * x]);
-                q[1].push(d[r0 + 2 * x + 1]);
-                q[2].push(d[r1 + 2 * x]);
-                q[3].push(d[r1 + 2 * x + 1]);
-            }
+    fn quad<T: Copy + Default + Send + Sync>(d: &[T], w: usize, w2: usize, h2: usize) -> [Vec<T>; 4] {
+        let n = w2 * h2;
+        if n == 0 {
+            return std::array::from_fn(|_| Vec::new());
         }
-        q
+        let mut q0 = vec![T::default(); n];
+        let mut q1 = vec![T::default(); n];
+        let mut q2 = vec![T::default(); n];
+        let mut q3 = vec![T::default(); n];
+        crate::parx::each_mut_enum3(&mut q0, &mut q1, &mut q2, |i, c0, c1, c2| {
+            let y = i / w2;
+            let x = i % w2;
+            let (r0, r1) = (2 * y * w, (2 * y + 1) * w);
+            *c0 = d[r0 + 2 * x];
+            *c1 = d[r0 + 2 * x + 1];
+            *c2 = d[r1 + 2 * x];
+        });
+        crate::parx::chunks_exact_mut_enum(&mut q3, w2, |y, row| {
+            let r1 = (2 * y + 1) * w;
+            for (x, slot) in row.iter_mut().enumerate() {
+                *slot = d[r1 + 2 * x + 1];
+            }
+        });
+        [q0, q1, q2, q3]
     }
     match p {
         Planes::Words(v) => quad(&v[0], w, w2, h2).map(|d| Planes::Words(vec![d])),
@@ -539,17 +551,21 @@ fn split4(p: &Planes, w: usize, h: usize) -> [Planes; 4] {
 
 /// `merge_cfa`: positional interleave of the four sub-images (`2 w2 x 2 h2`).
 fn merge4(q: &[Planes; 4], w2: usize, h2: usize) -> Planes {
-    fn inter<T: Copy + Default>(q: [&[T]; 4], w2: usize, h2: usize) -> Vec<T> {
+    fn inter<T: Copy + Default + Send + Sync>(q: [&[T]; 4], w2: usize, h2: usize) -> Vec<T> {
         let w = 2 * w2;
         let mut out = vec![T::default(); w * 2 * h2];
-        for y in 0..h2 {
-            for x in 0..w2 {
-                let i = x + y * w2;
-                out[2 * x + 2 * y * w] = q[0][i];
-                out[2 * x + 1 + 2 * y * w] = q[1][i];
-                out[2 * x + (2 * y + 1) * w] = q[2][i];
-                out[2 * x + 1 + (2 * y + 1) * w] = q[3][i];
-            }
+        if w2 > 0 && h2 > 0 {
+            crate::parx::chunks_exact_mut_enum(&mut out, 2 * w, |y, two_rows| {
+                let (top, bot) = two_rows.split_at_mut(w);
+                let base = y * w2;
+                for x in 0..w2 {
+                    let i = base + x;
+                    top[2 * x] = q[0][i];
+                    top[2 * x + 1] = q[1][i];
+                    bot[2 * x] = q[2][i];
+                    bot[2 * x + 1] = q[3][i];
+                }
+            });
         }
         out
     }

@@ -369,13 +369,11 @@ pub fn render_with_tables(img: &Image, opt: &DisplayOptions, tables: Option<&[Ve
             ChannelView::B => 2,
             _ => 0,
         };
-        rgba.par_chunks_exact_mut(4).for_each(|px| {
-            crate::parx::simd(|| {
-                let v = px[ch];
-                px[0] = v;
-                px[1] = v;
-                px[2] = v;
-            })
+        crate::parx::chunks_exact_mut(&mut rgba[..], 4, |px| {
+            let v = px[ch];
+            px[0] = v;
+            px[1] = v;
+            px[2] = v;
         });
     }
     DisplayImage { width: ow, height: oh, step, rgba }

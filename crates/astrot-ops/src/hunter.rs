@@ -44,14 +44,25 @@ pub struct Detection {
 
 // ------------------------------------------------------------------------- helpers
 
-fn median_f32(values: &[f32]) -> f32 {
-    let mut v = values.to_vec();
-    crate::parx::sort_total(&mut v[..]);
+fn median_f32_inplace(v: &mut [f32]) -> f32 {
     let n = v.len();
     if n == 0 {
         return 0.0;
     }
-    if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) * 0.5 }
+    let mid = n / 2;
+    let (left, hi_ref, _) = v.select_nth_unstable_by(mid, f32::total_cmp);
+    let hi = *hi_ref;
+    if n % 2 == 1 {
+        hi
+    } else {
+        let lo = left.iter().copied().max_by(f32::total_cmp).unwrap_or(hi);
+        (lo + hi) * 0.5
+    }
+}
+
+fn median_f32(values: &[f32]) -> f32 {
+    let mut v = values.to_vec();
+    median_f32_inplace(&mut v)
 }
 
 fn plane_of(img: &Image, c: usize) -> Vec<f32> {
@@ -74,7 +85,7 @@ pub fn cosmetic_correction(img: &mut Image, hot_sigma: f32, cold_sigma: f32, pro
     let (w, h, ch) = (img.width(), img.height(), img.channels());
     let np = w * h;
     for c in 0..ch {
-        let mut p = plane_of(img, c);
+        let p = plane_of(img, c);
         let med_val = median_f32(&p);
         let avg_dev = p.iter().map(|v| (v - med_val).abs()).sum::<f32>() / np as f32;
         let gs = (w.min(h) / 100).max(1);
@@ -108,65 +119,69 @@ pub fn cosmetic_correction(img: &mut Image, hot_sigma: f32, cold_sigma: f32, pro
         let protect_thr = med_val + protect_sigma * robust_sigma;
         let mut flagged = vec![false; np];
         let mut m5_map = vec![0.0f32; np];
-        crate::parx::each_mut_enum2(&mut m5_map[..], &mut flagged[..], |i, m5_at, flag| {
-            let (x, y) = (i % w, i / w);
-            let (xi, yi) = (x as i32, y as i32);
-            let mut five = [at(xi, yi - 1), at(xi, yi + 1), at(xi - 1, yi), at(xi + 1, yi), at(xi, yi)];
-            five.sort_unstable_by(f32::total_cmp);
-            let m5 = five[2];
-            *m5_at = m5;
-            let center = p[y * w + x];
-            let hot = center > m5 + scale;
-            let cold = center < m5 - avg_dev * cold_sigma;
-            let structure = m5 > protect_thr;
-            *flag = (hot && !structure) || cold;
+        crate::parx::chunks_mut_enum2(&mut m5_map[..], &mut flagged[..], w, |y, m5_row, flag_row| {
+            let yi = y as i32;
+            let p_row = &p[y * w..y * w + w];
+            for x in 0..w {
+                let xi = x as i32;
+                let mut five = [at(xi, yi - 1), at(xi, yi + 1), at(xi - 1, yi), at(xi + 1, yi), at(xi, yi)];
+                five.sort_unstable_by(f32::total_cmp);
+                let m5 = five[2];
+                m5_row[x] = m5;
+                let center = p_row[x];
+                let hot = center > m5 + scale;
+                let cold = center < m5 - avg_dev * cold_sigma;
+                let structure = m5 > protect_thr;
+                flag_row[x] = (hot && !structure) || cold;
+            }
         });
         // Dense flagged-neighbour handling is replaced in the reference by a sparse gather;
         // each flagged pixel takes the median of its clean 8-neighbours, equivalent here.
-        crate::parx::simd(|| {
-            for y in 0..h {
-                for x in 0..w {
-                    let i = y * w + x;
-                    if !flagged[i] {
-                        continue;
-                    }
-                    let mut clean = Vec::with_capacity(8);
-                    for dy in -1i32..=1 {
-                        for dx in -1i32..=1 {
-                            if dx == 0 && dy == 0 {
-                                continue;
-                            }
-                            let (nx, ny) = (x as i32 + dx, y as i32 + dy);
-                            let rx = if nx < 0 {
-                                -nx
-                            } else if nx >= w as i32 {
-                                2 * (w as i32) - nx - 2
-                            } else {
-                                nx
-                            } as usize;
-                            let ry = if ny < 0 {
-                                -ny
-                            } else if ny >= h as i32 {
-                                2 * (h as i32) - ny - 2
-                            } else {
-                                ny
-                            } as usize;
-                            let (rx, ry) = (rx.min(w - 1), ry.min(h - 1));
-                            if !flagged[ry * w + rx] {
-                                clean.push(p[ry * w + rx]);
-                            }
+        let mut out_p = p.clone();
+        crate::parx::chunks_exact_mut_enum(&mut out_p, w, |y, row| {
+            for (x, slot) in row.iter_mut().enumerate() {
+                let i = y * w + x;
+                if !flagged[i] {
+                    continue;
+                }
+                let mut clean = [0.0f32; 8];
+                let mut n_clean = 0usize;
+                for dy in -1i32..=1 {
+                    for dx in -1i32..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                        let rx = if nx < 0 {
+                            -nx
+                        } else if nx >= w as i32 {
+                            2 * (w as i32) - nx - 2
+                        } else {
+                            nx
+                        } as usize;
+                        let ry = if ny < 0 {
+                            -ny
+                        } else if ny >= h as i32 {
+                            2 * (h as i32) - ny - 2
+                        } else {
+                            ny
+                        } as usize;
+                        let (rx, ry) = (rx.min(w - 1), ry.min(h - 1));
+                        if !flagged[ry * w + rx] {
+                            clean[n_clean] = p[ry * w + rx];
+                            n_clean += 1;
                         }
                     }
-                    p[i] = if clean.is_empty() {
-                        m5_map[i]
-                    } else {
-                        // reference: (lower + upper middle of sorted clean values) / 2
-                        median_f32(&clean)
-                    };
                 }
+                *slot = if n_clean == 0 {
+                    m5_map[i]
+                } else {
+                    // reference: (lower + upper middle of sorted clean values) / 2
+                    median_f32_inplace(&mut clean[..n_clean])
+                };
             }
         });
-        write_plane(img, c, &p);
+        write_plane(img, c, &out_p);
     }
 }
 
@@ -270,22 +285,30 @@ pub fn sigma_clipped_stats(a: &[f32], sigma: f64, iters: usize, max_samples: usi
     }
     let mut med = f64::from(astrot_cv::fops::np_median(&d));
     let mut sig = 1e-6;
+    let mut dev = Vec::with_capacity(d.len());
     for _ in 0..iters {
         let m32 = astrot_cv::fops::np_median(&d);
         med = f64::from(m32);
-        let dev: Vec<f32> = crate::parx::map_collect(&d, |v| (v - m32).abs());
+        dev.resize(d.len(), 0.0);
+        crate::parx::each_mut_zip(&mut dev[..], &d[..], |o, &v| *o = (v - m32).abs());
         sig = f64::from(astrot_cv::fops::np_median(&dev) * 1.4826f32);
         if sig <= 0.0 {
             sig = 1e-6;
             break;
         }
         let lim = (sigma * sig) as f32;
-        let keep: Vec<bool> = crate::parx::map_collect(&dev, |v| *v <= lim);
-        let kept = keep.iter().filter(|k| **k).count();
+        let kept = crate::parx::count(&dev, |&v| v <= lim);
         if kept == d.len() || kept < 32 {
             break;
         }
-        d = d.iter().zip(&keep).filter(|(_, k)| **k).map(|(v, _)| *v).collect();
+        let mut write = 0usize;
+        for read in 0..d.len() {
+            if dev[read] <= lim {
+                d[write] = d[read];
+                write += 1;
+            }
+        }
+        d.truncate(write);
     }
     (med, sig.max(1e-6))
 }
@@ -428,13 +451,19 @@ pub fn detect_on_diff(diff: &[f32], valid: &[bool], sigma: f64, stars: &[bool], 
     let use_stars = stars.len() == det.len();
     let grown = if use_stars && p.star_grow_px > 0 { morph_mask(stars, w, h, p.star_grow_px, false) } else { stars.to_vec() };
     let (bx, by) = ((p.border_frac * w as f64) as usize, (p.border_frac * h as f64) as usize);
-    let raw: Vec<bool> = crate::parx::collect_range(w * h, |k| {
-        let (x, y) = (k % w, k / w);
-        det[k] > t
-            && (!has_valid || valid[k])
-            && !(use_stars && grown[k])
-            && !(bx > 0 && (x < bx || x >= w - bx))
-            && !(by > 0 && (y < by || y >= h - by))
+    let mut raw = vec![false; w * h];
+    crate::parx::chunks_mut_enum(&mut raw[..], w, |y, row| {
+        if by > 0 && (y < by || y >= h - by) {
+            return;
+        }
+        let base = y * w;
+        for (x, slot) in row.iter_mut().enumerate() {
+            let k = base + x;
+            *slot = det[k] > t
+                && (!has_valid || valid[k])
+                && !(use_stars && grown[k])
+                && !(bx > 0 && (x < bx || x >= w - bx));
+        }
     });
     if !raw.iter().any(|v| *v) {
         return Vec::new();

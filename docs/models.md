@@ -66,7 +66,9 @@ models dir                      the directory the store is rooted at
 is also what the two installer commands of the workspace use, so there is exactly one way a model
 arrives on disk:
 
-- `download_rar` stores the verified aberration model and points `core.rar_model` at it;
+- `download_rar` (invoked from Process -> AI Processing -> Aberration Remover) stores the verified
+  aberration model in the local model store, where the Aberration Remover dialog picks it up
+  automatically;
 - `download_models` fetches the Cosmic Clarity archive through the store, checks it and extracts
   it into the models directory the cosmic tools read (`core.cosmic_models_dir`, else the default).
 

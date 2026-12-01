@@ -694,7 +694,7 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         "wavelets" => ("Wavelets Processing", [470.0, 330.0], true, wavelets, &[PreviewCheck, Stretch, Reset, Cancel, Apply(false)]),
         "saturation" => ("Color Saturation", [546.0, 286.0], true, saturation, &[PreviewCheck, Stretch, Reset, Cancel, Apply(false)]),
         "temperature_tint" => (
-            "Temperature / Tint",
+            "Temperature & Tint",
             [686.0, 156.0],
             true,
             temperature_tint,
@@ -2481,6 +2481,9 @@ fn draw_histogram_widget(
     let at = |px: usize| x0 + (x1 - x0) * px as f64 / cols as f64;
     let resample = |bins: &[f32]| -> Vec<f32> {
         let n = bins.len();
+        if n == 0 {
+            return vec![0.0; cols];
+        }
         (0..cols)
             .map(|px| {
                 let a = ((at(px) * (n - 1) as f64) as usize).min(n - 1);
@@ -2878,7 +2881,10 @@ fn draw_histogram_layers(ui: &Ui, rect: egui::Rect, l: HistLayers) {
     let (x0, x1) = l.range;
     let at = |px: usize| x0 + (x1 - x0) * px as f64 / cols as f64;
     let resample = |bins: &[f32]| -> Vec<f32> {
-        let n = bins.len().max(1);
+        let n = bins.len();
+        if n == 0 {
+            return vec![0.0; cols];
+        }
         (0..cols)
             .map(|px| {
                 let a = ((at(px) * (n - 1) as f64) as usize).min(n - 1);

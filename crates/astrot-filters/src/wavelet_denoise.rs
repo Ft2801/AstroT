@@ -236,9 +236,8 @@ pub fn box_mean_sq(src: &[f32], dst: &mut [f32], tmp: &mut [f32], nl: usize, nc:
     let norm = 1.0 / f64::from(2 * r + 1).powi(2);
     let clampi = |v: i64, hi: i64| v.clamp(0, hi) as usize;
 
-    for y in 0..nl {
+    crate::parx::chunks_mut_enum(&mut tmp[..nl * nc], nc, |y, out| {
         let row = &src[y * nc..(y + 1) * nc];
-        let out = &mut tmp[y * nc..(y + 1) * nc];
         for x in 0..nc {
             let mut sum = 0.0f64;
             for dx in -r..=r {
@@ -247,30 +246,37 @@ pub fn box_mean_sq(src: &[f32], dst: &mut [f32], tmp: &mut [f32], nl: usize, nc:
             }
             out[x] = sum as f32;
         }
-    }
+    });
 
-    let mut acc = vec![0.0f64; nc];
-    for y0 in (0..nl).step_by(WD_BOX_BAND_ROWS) {
-        let y1 = (y0 + WD_BOX_BAND_ROWS).min(nl);
-        crate::parx::each_mut_enum(&mut (acc)[..], |x, a| {
-            *a = 0.0;
-            for dy in -r..=r {
-                let t = clampi(y0 as i64 + i64::from(dy), nl as i64 - 1);
-                *a += f64::from(tmp[t * nc + x]);
-            }
-        });
-        for (x, a) in acc.iter().enumerate() {
-            dst[y0 * nc + x] = (*a * norm) as f32;
-        }
-        for y in y0 + 1..y1 {
-            let add = clampi(y as i64 + i64::from(r), nl as i64 - 1);
-            let sub = clampi(y as i64 - 1 - i64::from(r), nl as i64 - 1);
+    let band_elems = WD_BOX_BAND_ROWS * nc;
+    crate::parx::chunks_mut_enum_init(
+        &mut dst[..nl * nc],
+        band_elems,
+        || vec![0.0f64; nc],
+        |band_idx, band_dst, acc| {
+            let y0 = band_idx * WD_BOX_BAND_ROWS;
+            let band_rows = band_dst.len() / nc;
             for (x, a) in acc.iter_mut().enumerate() {
-                *a += f64::from(tmp[add * nc + x]) - f64::from(tmp[sub * nc + x]);
-                dst[y * nc + x] = (*a * norm) as f32;
+                let mut s = 0.0f64;
+                for dy in -r..=r {
+                    let t = clampi(y0 as i64 + i64::from(dy), nl as i64 - 1);
+                    s += f64::from(tmp[t * nc + x]);
+                }
+                *a = s;
+                band_dst[x] = (s * norm) as f32;
             }
-        }
-    }
+            for dy_row in 1..band_rows {
+                let y = y0 + dy_row;
+                let add = clampi(y as i64 + i64::from(r), nl as i64 - 1);
+                let sub = clampi(y as i64 - 1 - i64::from(r), nl as i64 - 1);
+                let dst_row = &mut band_dst[dy_row * nc..(dy_row + 1) * nc];
+                for (x, a) in acc.iter_mut().enumerate() {
+                    *a += f64::from(tmp[add * nc + x]) - f64::from(tmp[sub * nc + x]);
+                    dst_row[x] = (*a * norm) as f32;
+                }
+            }
+        },
+    );
 }
 
 /// `bishrink_plane`: Sendur-Selesnick bivariate shrinkage of one detail plane, in place.

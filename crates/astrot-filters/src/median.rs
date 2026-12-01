@@ -25,6 +25,7 @@
 // -----------------------------------------------------------------------------
 
 use astrot_stats::robust::{quickmedian_f32, quickmedian_u16, roundf_to_word};
+use rayon::prelude::*;
 
 /// `intpf(a, b, c) = a * (b - c) + c`, in single precision.
 #[inline]
@@ -54,14 +55,18 @@ pub fn median_filter_f32(src: &[f32], w: usize, h: usize, ksize: usize, amount: 
         return dst;
     }
     let r = (ksize.max(1) - 1) / 2;
-    crate::parx::chunks_mut_enum(&mut dst[..], w, |y, row| {
-        let mut buf = Vec::with_capacity(ksize * ksize);
-        for (x, out) in row.iter_mut().enumerate() {
-            clipped_window(src, w, h, x, y, r, &mut buf);
-            let m = quickmedian_f32(&mut buf) as f32;
-            *out = intpf(amount, m, src[y * w + x]);
-        }
-    });
+    crate::parx::chunks_mut_enum_init(
+        &mut dst[..],
+        w,
+        || Vec::with_capacity(ksize * ksize),
+        |y, row, buf| {
+            for (x, out) in row.iter_mut().enumerate() {
+                clipped_window(src, w, h, x, y, r, buf);
+                let m = quickmedian_f32(buf) as f32;
+                *out = intpf(amount, m, src[y * w + x]);
+            }
+        },
+    );
     dst
 }
 
@@ -72,14 +77,18 @@ pub fn median_filter_u16(src: &[u16], w: usize, h: usize, ksize: usize, amount: 
         return dst;
     }
     let r = (ksize.max(1) - 1) / 2;
-    crate::parx::chunks_mut_enum(&mut dst[..], w, |y, row| {
-        let mut buf = Vec::with_capacity(ksize * ksize);
-        for (x, out) in row.iter_mut().enumerate() {
-            clipped_window(src, w, h, x, y, r, &mut buf);
-            let m = quickmedian_u16(&mut buf) as f32;
-            *out = roundf_to_word(intpf(amount, m, f32::from(src[y * w + x])));
-        }
-    });
+    crate::parx::chunks_mut_enum_init(
+        &mut dst[..],
+        w,
+        || Vec::with_capacity(ksize * ksize),
+        |y, row, buf| {
+            for (x, out) in row.iter_mut().enumerate() {
+                clipped_window(src, w, h, x, y, r, buf);
+                let m = quickmedian_u16(buf) as f32;
+                *out = roundf_to_word(intpf(amount, m, f32::from(src[y * w + x])));
+            }
+        },
+    );
     dst
 }
 
@@ -135,26 +144,34 @@ pub fn median_replicate(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     let side = 2 * r + 1;
     let clamp = |v: isize, hi: usize| v.clamp(0, hi as isize - 1) as usize;
     if r <= 3 {
-        crate::parx::chunks_mut_enum(&mut dst[..], w, |y, row| {
-            let mut buf = Vec::with_capacity(side * side);
-            for (x, out) in row.iter_mut().enumerate() {
-                buf.clear();
-                for dy in -(r as isize)..=r as isize {
-                    let yy = clamp(y as isize + dy, h);
-                    for dx in -(r as isize)..=r as isize {
-                        buf.push(src[yy * w + clamp(x as isize + dx, w)]);
+        crate::parx::chunks_mut_enum_init(
+            &mut dst[..],
+            w,
+            || Vec::with_capacity(side * side),
+            |y, row, buf| {
+                for (x, out) in row.iter_mut().enumerate() {
+                    buf.clear();
+                    for dy in -(r as isize)..=r as isize {
+                        let yy = clamp(y as isize + dy, h);
+                        for dx in -(r as isize)..=r as isize {
+                            buf.push(src[yy * w + clamp(x as isize + dx, w)]);
+                        }
                     }
+                    let mid = buf.len() / 2;
+                    *out = *buf.select_nth_unstable_by(mid, f32::total_cmp).1;
                 }
-                let mid = buf.len() / 2;
-                *out = *buf.select_nth_unstable_by(mid, f32::total_cmp).1;
-            }
-        });
+            },
+        );
         return dst;
     }
     // The ranks of the plane: ties keep the order of the samples, so equal values (equal bits
     // under `total_cmp`) stay interchangeable and the median is the same value a sort gives.
     let mut order: Vec<u32> = (0..n as u32).collect();
-    order.sort_by(|a, b| src[*a as usize].total_cmp(&src[*b as usize]).then(a.cmp(b)));
+    if n >= astrot_par::MIN_LEN {
+        order.par_sort_unstable_by(|a, b| src[*a as usize].total_cmp(&src[*b as usize]).then(a.cmp(b)));
+    } else {
+        order.sort_unstable_by(|a, b| src[*a as usize].total_cmp(&src[*b as usize]).then(a.cmp(b)));
+    }
     let mut rank = vec![0u32; n];
     for (pos, &i) in order.iter().enumerate() {
         rank[i as usize] = pos as u32;
@@ -163,10 +180,12 @@ pub fn median_replicate(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     let rows_per_band = h.div_ceil(rayon::current_num_threads().max(1) * 4).max(1);
     crate::parx::chunks_mut_enum(&mut dst[..], rows_per_band * w, |band, out| {
         let mut counts = RankCounts::new(n);
+        let mut rows = Vec::with_capacity(side);
         let y0 = band * rows_per_band;
         for (dyr, row) in out.chunks_mut(w).enumerate() {
             let y = y0 + dyr;
-            let rows: Vec<usize> = (-(r as isize)..=r as isize).map(|dy| clamp(y as isize + dy, h) * w).collect();
+            rows.clear();
+            rows.extend((-(r as isize)..=r as isize).map(|dy| clamp(y as isize + dy, h) * w));
             for &ry in &rows {
                 for dx in -(r as isize)..=r as isize {
                     counts.add(rank[ry + clamp(dx, w)] as usize, 1);

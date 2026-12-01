@@ -41,7 +41,7 @@ A processing capability is represented by a shared engine command. The desktop a
 
 ### Image processing
 
-- FITS, compressed FITS, XISF, TIFF, PNG, JPEG, WebP, PSB, SER, AVI, and camera RAW workflows.
+- FITS, compressed FITS, XISF, TIFF, PNG, JPEG, WebP, JXL, BMP, NetPBM, PSB, SER, AVI, and camera RAW workflows.
 - Calibration with master frames, cosmetic correction, debayering, registration, weighting, rejection, stacking, drizzle, live stacking, and planetary workflows.
 - Display and stretch operations including Auto Stretch, ArcSinh, generalized hyperbolic stretch, histogram transformation, curves, and logarithmic transforms.
 - Colour management, photometric and spectrophotometric calibration, background extraction, narrowband processing, and channel operations.

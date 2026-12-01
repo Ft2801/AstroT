@@ -348,15 +348,19 @@ impl AviReader {
         }
         let n = w * h;
         let mut planes = vec![0f32; n * 3];
-        for y in 0..h {
-            let src = if bottom_up { y } else { h - 1 - y };
-            for x in 0..w {
-                let o = (src * w + x) * bpp;
-                let i = y * w + x;
-                planes[i] = f32::from(payload[o + 2]) / 255.0;
-                planes[n + i] = f32::from(payload[o + 1]) / 255.0;
-                planes[2 * n + i] = f32::from(payload[o]) / 255.0;
-            }
+        if w > 0 && h > 0 {
+            let (r_plane, rest) = planes.split_at_mut(n);
+            let (g_plane, b_plane) = rest.split_at_mut(n);
+            crate::parx::chunks_mut_enum3(r_plane, g_plane, b_plane, w, |y, r_row, g_row, b_row| {
+                let src = if bottom_up { y } else { h - 1 - y };
+                let row_off = src * w * bpp;
+                for x in 0..w {
+                    let o = row_off + x * bpp;
+                    r_row[x] = f32::from(payload[o + 2]) / 255.0;
+                    g_row[x] = f32::from(payload[o + 1]) / 255.0;
+                    b_row[x] = f32::from(payload[o]) / 255.0;
+                }
+            });
         }
         Image::from_planar(w, h, 3, planes)
     }
@@ -373,15 +377,19 @@ impl AviReader {
         let n = w * h;
         let mut planes = vec![0f32; n * 3];
         // JPEG rows run from the top: the planes of the crate start at the bottom.
-        for y in 0..h {
-            let src = h - 1 - y;
-            for x in 0..w {
-                let o = (src * w + x) * 3;
-                let i = y * w + x;
-                for c in 0..3 {
-                    planes[c * n + i] = f32::from(rgb[o + c]) / 255.0;
+        if w > 0 && h > 0 {
+            let (r_plane, rest) = planes.split_at_mut(n);
+            let (g_plane, b_plane) = rest.split_at_mut(n);
+            crate::parx::chunks_mut_enum3(r_plane, g_plane, b_plane, w, |y, r_row, g_row, b_row| {
+                let src = h - 1 - y;
+                let row_off = src * w * 3;
+                for x in 0..w {
+                    let o = row_off + x * 3;
+                    r_row[x] = f32::from(rgb[o]) / 255.0;
+                    g_row[x] = f32::from(rgb[o + 1]) / 255.0;
+                    b_row[x] = f32::from(rgb[o + 2]) / 255.0;
                 }
-            }
+            });
         }
         Image::from_planar(w, h, 3, planes)
     }

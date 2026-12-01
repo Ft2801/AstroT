@@ -495,35 +495,67 @@ fn blurred_luma(img: &Image, radius: usize) -> Vec<f32> {
 }
 
 fn box_blur_h(src: &[f32], dst: &mut [f32], w: usize, h: usize, radius: usize) {
-    crate::parx::simd(|| {
-        for y in 0..h {
-            let row = y * w;
-            let mut sum = 0.0f32;
-            let mut count = 0usize;
-            let mut x = 0usize;
-            while x <= radius && x < w {
-                sum += src[row + x];
+    if w == 0 || h == 0 {
+        return;
+    }
+    crate::parx::chunks_mut_enum(&mut dst[..w * h], w, |y, drow| {
+        let srow = &src[y * w..(y + 1) * w];
+        let mut sum = 0.0f32;
+        let mut count = 0usize;
+        let mut x = 0usize;
+        while x <= radius && x < w {
+            sum += srow[x];
+            count += 1;
+            x += 1;
+        }
+        for x in 0..w {
+            drow[x] = sum / count as f32;
+            let right = x + radius + 1;
+            if right < w {
+                sum += srow[right];
                 count += 1;
-                x += 1;
             }
-            for x in 0..w {
-                dst[row + x] = sum / count as f32;
-                let right = x + radius + 1;
-                if right < w {
-                    sum += src[row + right];
-                    count += 1;
-                }
-                if x >= radius {
-                    sum -= src[row + x - radius];
-                    count -= 1;
-                }
+            if x >= radius {
+                sum -= srow[x - radius];
+                count -= 1;
             }
         }
     });
 }
 
 fn box_blur_v(src: &[f32], dst: &mut [f32], w: usize, h: usize, radius: usize) {
-    for x in 0..w {
+    if w == 0 || h == 0 {
+        return;
+    }
+    if w * h < crate::parx::MIN_LEN {
+        crate::parx::simd(|| {
+            for x in 0..w {
+                let mut sum = 0.0f32;
+                let mut count = 0usize;
+                let mut y = 0usize;
+                while y <= radius && y < h {
+                    sum += src[y * w + x];
+                    count += 1;
+                    y += 1;
+                }
+                for y in 0..h {
+                    dst[y * w + x] = sum / count as f32;
+                    let bottom = y + radius + 1;
+                    if bottom < h {
+                        sum += src[bottom * w + x];
+                        count += 1;
+                    }
+                    if y >= radius {
+                        sum -= src[(y - radius) * w + x];
+                        count -= 1;
+                    }
+                }
+            }
+        });
+        return;
+    }
+    let mut col_out = vec![0.0f32; w * h];
+    crate::parx::chunks_mut_enum(&mut col_out, h, |x, col| {
         let mut sum = 0.0f32;
         let mut count = 0usize;
         let mut y = 0usize;
@@ -532,21 +564,24 @@ fn box_blur_v(src: &[f32], dst: &mut [f32], w: usize, h: usize, radius: usize) {
             count += 1;
             y += 1;
         }
-        crate::parx::simd(|| {
-            for y in 0..h {
-                dst[y * w + x] = sum / count as f32;
-                let bottom = y + radius + 1;
-                if bottom < h {
-                    sum += src[bottom * w + x];
-                    count += 1;
-                }
-                if y >= radius {
-                    sum -= src[(y - radius) * w + x];
-                    count -= 1;
-                }
+        for y in 0..h {
+            col[y] = sum / count as f32;
+            let bottom = y + radius + 1;
+            if bottom < h {
+                sum += src[bottom * w + x];
+                count += 1;
             }
-        });
-    }
+            if y >= radius {
+                sum -= src[(y - radius) * w + x];
+                count -= 1;
+            }
+        }
+    });
+    crate::parx::chunks_mut_enum(&mut dst[..w * h], w, |y, drow| {
+        for x in 0..w {
+            drow[x] = col_out[x * h + y];
+        }
+    });
 }
 
 // ----------------------------------------------------------------------------- per-pixel
@@ -1209,30 +1244,31 @@ fn apply_chromatic_aberration(data: &mut [f32], np: usize, w: usize, h: usize, c
     let orig = data.to_vec();
     let cx = w as f32 / 2.0;
     let cy = h as f32 / 2.0;
-    crate::parx::simd(|| {
-        for y in 0..h {
-            for x in 0..w {
-                let dx = x as f32 - cx;
-                let dy = y as f32 - cy;
-                let dist = (dx * dx + dy * dy).sqrt();
-                if dist < 0.001 {
-                    continue;
-                }
-                let dir_x = dx / dist;
-                let dir_y = dy / dist;
-                let red_shift_x = dir_x * dist * ca_rc;
-                let red_shift_y = dir_y * dist * ca_rc;
-                let rx = ((x as f32 - red_shift_x).round() as i64).clamp(0, w as i64 - 1) as usize;
-                let ry = ((y as f32 - red_shift_y).round() as i64).clamp(0, h as i64 - 1) as usize;
-                let blue_shift_x = dir_x * dist * ca_by;
-                let blue_shift_y = dir_y * dist * ca_by;
-                let bx = ((x as f32 - blue_shift_x).round() as i64).clamp(0, w as i64 - 1) as usize;
-                let by = ((y as f32 - blue_shift_y).round() as i64).clamp(0, h as i64 - 1) as usize;
-                let i = y * w + x;
-                data[i] = orig[ry * w + rx];
-                data[np + i] = orig[np + i];
-                data[2 * np + i] = orig[2 * np + by * w + bx];
+    let (r_plane, rest) = data.split_at_mut(np);
+    let (g_plane, b_rest) = rest.split_at_mut(np);
+    let b_plane = &mut b_rest[..np];
+    crate::parx::chunks_mut_enum3(r_plane, g_plane, b_plane, w, |y, r_row, g_row, b_row| {
+        let dy = y as f32 - cy;
+        let row_base = y * w;
+        for x in 0..w {
+            let dx = x as f32 - cx;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist < 0.001 {
+                continue;
             }
+            let dir_x = dx / dist;
+            let dir_y = dy / dist;
+            let red_shift_x = dir_x * dist * ca_rc;
+            let red_shift_y = dir_y * dist * ca_rc;
+            let rx = ((x as f32 - red_shift_x).round() as i64).clamp(0, w as i64 - 1) as usize;
+            let ry = ((y as f32 - red_shift_y).round() as i64).clamp(0, h as i64 - 1) as usize;
+            let blue_shift_x = dir_x * dist * ca_by;
+            let blue_shift_y = dir_y * dist * ca_by;
+            let bx = ((x as f32 - blue_shift_x).round() as i64).clamp(0, w as i64 - 1) as usize;
+            let by = ((y as f32 - blue_shift_y).round() as i64).clamp(0, h as i64 - 1) as usize;
+            r_row[x] = orig[ry * w + rx];
+            g_row[x] = orig[np + row_base + x];
+            b_row[x] = orig[2 * np + by * w + bx];
         }
     });
 }
@@ -1298,98 +1334,102 @@ pub fn apply(img: &mut Image, p: &RawEditorParams) -> Result<()> {
         || !is_default_curve(&p.green_curve)
         || !is_default_curve(&p.blue_curve);
     let d = img.data_mut();
-    crate::parx::simd(|| {
-        for y in 0..h {
-            for x in 0..w {
-                let i = y * w + x;
-                let (mut r, mut g, mut b) = if ch >= 3 { (d[i], d[np + i], d[2 * np + i]) } else { (d[i], d[i], d[i]) };
-                apply_linear_exposure(&mut r, &mut g, &mut b, p.exposure);
-                apply_white_balance(&mut r, &mut g, &mut b, p.temperature, p.tint);
-                apply_filmic_exposure(&mut r, &mut g, &mut b, p.brightness);
-                apply_dehaze(&mut r, &mut g, &mut b, p.dehaze);
-                if p.contrast != 0.0 || p.shadows != 0.0 || p.whites != 0.0 || p.blacks != 0.0 {
-                    let blurred = if tonal_blurred.is_empty() { get_luma(r, g, b) } else { tonal_blurred[i] };
-                    apply_tonal_adjustments(&mut r, &mut g, &mut b, blurred, p.contrast, p.shadows, p.whites, p.blacks);
-                }
-                if p.highlights != 0.0 {
-                    apply_highlights(&mut r, &mut g, &mut b, p.highlights);
-                }
-                apply_color_calibration(
-                    &mut r,
-                    &mut g,
-                    &mut b,
-                    p.red_hue,
-                    p.green_hue,
-                    p.blue_hue,
-                    p.red_sat,
-                    p.green_sat,
-                    p.blue_sat,
-                    p.shadows_tint,
-                );
-                if needs_hsl {
-                    apply_hsl_panel(&mut r, &mut g, &mut b, &hsl_bands);
-                }
-                if needs_cg {
-                    apply_color_grading(
-                        &mut r,
-                        &mut g,
-                        &mut b,
-                        &ColorGradeSettings { hue: p.shadows_hue, saturation: p.shadows_sat, luminance: p.shadows_lum },
-                        &ColorGradeSettings { hue: p.midtones_hue, saturation: p.midtones_sat, luminance: p.midtones_lum },
-                        &ColorGradeSettings { hue: p.highlights_hue, saturation: p.highlights_sat, luminance: p.highlights_lum },
-                        p.grading_blending,
-                        p.grading_balance,
-                    );
-                }
-                apply_creative_color(&mut r, &mut g, &mut b, p.saturation, p.vibrance);
-                if p.sharpness != 0.0 && !sharpness_blurred.is_empty() {
-                    let bl = sharpness_blurred[i];
-                    apply_local_contrast(&mut r, &mut g, &mut b, bl, p.sharpness * 2.5, 0, true);
-                }
-                if p.clarity != 0.0 && !clarity_blurred.is_empty() {
-                    let bl = clarity_blurred[i];
-                    apply_local_contrast(&mut r, &mut g, &mut b, bl, p.clarity * 0.5, 1, true);
-                }
-                if p.structure != 0.0 && !structure_blurred.is_empty() {
-                    let bl = structure_blurred[i];
-                    apply_local_contrast(&mut r, &mut g, &mut b, bl, p.structure * 0.5, 1, true);
-                }
-                r = linear_to_srgb(r);
-                g = linear_to_srgb(g);
-                b = linear_to_srgb(b);
-                if needs_curves {
-                    apply_all_curves(&mut r, &mut g, &mut b, &p.luma_curve, &p.red_curve, &p.green_curve, &p.blue_curve);
-                }
-                apply_vignette(
-                    &mut r,
-                    &mut g,
-                    &mut b,
-                    x,
-                    y,
-                    w,
-                    h,
-                    p.vignette_amount,
-                    p.vignette_midpoint,
-                    p.vignette_roundness,
-                    p.vignette_feather,
-                );
-                apply_grain(&mut r, &mut g, &mut b, x, y, p.grain_amount, p.grain_size, p.grain_roughness, scale);
-                r = srgb_to_linear(r);
-                g = srgb_to_linear(g);
-                b = srgb_to_linear(b);
-                r = r.clamp(0.0, 1.0);
-                g = g.clamp(0.0, 1.0);
-                b = b.clamp(0.0, 1.0);
-                if ch >= 3 {
-                    d[i] = r;
-                    d[np + i] = g;
-                    d[2 * np + i] = b;
-                } else {
-                    d[i] = get_luma(r, g, b);
-                }
-            }
+    let process_pixel = |i: usize, mut r: f32, mut g: f32, mut b: f32| -> (f32, f32, f32) {
+        let y = i / w;
+        let x = i % w;
+        apply_linear_exposure(&mut r, &mut g, &mut b, p.exposure);
+        apply_white_balance(&mut r, &mut g, &mut b, p.temperature, p.tint);
+        apply_filmic_exposure(&mut r, &mut g, &mut b, p.brightness);
+        apply_dehaze(&mut r, &mut g, &mut b, p.dehaze);
+        if p.contrast != 0.0 || p.shadows != 0.0 || p.whites != 0.0 || p.blacks != 0.0 {
+            let blurred = if tonal_blurred.is_empty() { get_luma(r, g, b) } else { tonal_blurred[i] };
+            apply_tonal_adjustments(&mut r, &mut g, &mut b, blurred, p.contrast, p.shadows, p.whites, p.blacks);
         }
-    });
+        if p.highlights != 0.0 {
+            apply_highlights(&mut r, &mut g, &mut b, p.highlights);
+        }
+        apply_color_calibration(
+            &mut r,
+            &mut g,
+            &mut b,
+            p.red_hue,
+            p.green_hue,
+            p.blue_hue,
+            p.red_sat,
+            p.green_sat,
+            p.blue_sat,
+            p.shadows_tint,
+        );
+        if needs_hsl {
+            apply_hsl_panel(&mut r, &mut g, &mut b, &hsl_bands);
+        }
+        if needs_cg {
+            apply_color_grading(
+                &mut r,
+                &mut g,
+                &mut b,
+                &ColorGradeSettings { hue: p.shadows_hue, saturation: p.shadows_sat, luminance: p.shadows_lum },
+                &ColorGradeSettings { hue: p.midtones_hue, saturation: p.midtones_sat, luminance: p.midtones_lum },
+                &ColorGradeSettings { hue: p.highlights_hue, saturation: p.highlights_sat, luminance: p.highlights_lum },
+                p.grading_blending,
+                p.grading_balance,
+            );
+        }
+        apply_creative_color(&mut r, &mut g, &mut b, p.saturation, p.vibrance);
+        if p.sharpness != 0.0 && !sharpness_blurred.is_empty() {
+            let bl = sharpness_blurred[i];
+            apply_local_contrast(&mut r, &mut g, &mut b, bl, p.sharpness * 2.5, 0, true);
+        }
+        if p.clarity != 0.0 && !clarity_blurred.is_empty() {
+            let bl = clarity_blurred[i];
+            apply_local_contrast(&mut r, &mut g, &mut b, bl, p.clarity * 0.5, 1, true);
+        }
+        if p.structure != 0.0 && !structure_blurred.is_empty() {
+            let bl = structure_blurred[i];
+            apply_local_contrast(&mut r, &mut g, &mut b, bl, p.structure * 0.5, 1, true);
+        }
+        r = linear_to_srgb(r);
+        g = linear_to_srgb(g);
+        b = linear_to_srgb(b);
+        if needs_curves {
+            apply_all_curves(&mut r, &mut g, &mut b, &p.luma_curve, &p.red_curve, &p.green_curve, &p.blue_curve);
+        }
+        apply_vignette(
+            &mut r,
+            &mut g,
+            &mut b,
+            x,
+            y,
+            w,
+            h,
+            p.vignette_amount,
+            p.vignette_midpoint,
+            p.vignette_roundness,
+            p.vignette_feather,
+        );
+        apply_grain(&mut r, &mut g, &mut b, x, y, p.grain_amount, p.grain_size, p.grain_roughness, scale);
+        r = srgb_to_linear(r).clamp(0.0, 1.0);
+        g = srgb_to_linear(g).clamp(0.0, 1.0);
+        b = srgb_to_linear(b).clamp(0.0, 1.0);
+        (r, g, b)
+    };
+    if ch >= 3 {
+        let (r_plane, rest) = d.split_at_mut(np);
+        let (g_plane, b_rest) = rest.split_at_mut(np);
+        let b_plane = &mut b_rest[..np];
+        crate::parx::each_mut_enum3(r_plane, g_plane, b_plane, |i, r_out, g_out, b_out| {
+            let (r, g, b) = process_pixel(i, *r_out, *g_out, *b_out);
+            *r_out = r;
+            *g_out = g;
+            *b_out = b;
+        });
+    } else {
+        crate::parx::each_mut_enum(&mut d[..np], |i, v_out| {
+            let v = *v_out;
+            let (r, g, b) = process_pixel(i, v, v, v);
+            *v_out = get_luma(r, g, b);
+        });
+    }
     Ok(())
 }
 

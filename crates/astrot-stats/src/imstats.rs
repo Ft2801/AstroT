@@ -362,15 +362,14 @@ pub fn fn_noise1_u16(array: &[u16], nx: usize, ny: usize) -> f64 {
     if nx < 3 || array.len() < nx.saturating_mul(ny) {
         return 0.0;
     }
-    let mut rows: Vec<f64> = Vec::with_capacity(ny);
-    let mut differences = vec![0i32; nx];
-    for rowpix in array.chunks_exact(nx).take(ny) {
+    use rayon::prelude::*;
+    let process_row = |rowpix: &[u16], differences: &mut [i32]| -> Option<f64> {
         let mut ii = 0usize;
         while ii < nx && rowpix[ii] == 0 {
             ii += 1;
         }
         if ii == nx {
-            continue;
+            return None;
         }
         let mut v1 = rowpix[ii];
         let mut nvals = 0usize;
@@ -388,7 +387,7 @@ pub fn fn_noise1_u16(array: &[u16], nx: usize, ny: usize) -> f64 {
             ii += 1;
         }
         if nvals < 2 {
-            continue;
+            return None;
         }
         let (mut mean, mut stdev) = fn_mean_sigma_i32(&differences[..nvals]);
         if stdev > 0.0 {
@@ -407,8 +406,20 @@ pub fn fn_noise1_u16(array: &[u16], nx: usize, ny: usize) -> f64 {
                 (mean, stdev) = fn_mean_sigma_i32(&differences[..nvals]);
             }
         }
-        rows.push(stdev);
-    }
+        Some(stdev)
+    };
+    let mut rows: Vec<f64> = if nx * ny < crate::parx::MIN_LEN {
+        let mut differences = vec![0i32; nx];
+        array.chunks_exact(nx).take(ny).filter_map(|rowpix| process_row(rowpix, &mut differences)).collect()
+    } else {
+        array[..nx * ny]
+            .par_chunks_exact(nx)
+            .map_init(|| vec![0i32; nx], |differences, rowpix| process_row(rowpix, differences))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .flatten()
+            .collect()
+    };
     let xnoise = match rows.len() {
         0 => 0.0,
         1 => rows[0],

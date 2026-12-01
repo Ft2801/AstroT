@@ -639,12 +639,13 @@ fn merge_tiles(tiles: &[(Img, Img)], shape: (usize, usize), pad_before: i32, pad
 /// `ExtractPatch`: the `s x s` window of `src` whose upper left pixel is `(pr, pc)`.
 #[inline(always)]
 fn extract_patch(src: &Img, pr: usize, pc: usize, dst: &mut Img) {
+    let row_elems = dst.cols * dst.chans;
+    let src_stride = src.cols * src.chans;
+    let col_off = pc * src.chans;
     for row in 0..dst.rows {
-        for col in 0..dst.cols {
-            for ch in 0..dst.chans {
-                dst.set(col, row, ch, src.get(pc + col, pr + row, ch));
-            }
-        }
+        let s_off = (pr + row) * src_stride + col_off;
+        let d_off = row * row_elems;
+        dst.data[d_off..d_off + row_elems].copy_from_slice(&src.data[s_off..s_off + row_elems]);
     }
 }
 

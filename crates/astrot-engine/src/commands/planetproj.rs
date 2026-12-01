@@ -377,20 +377,27 @@ fn sphere_maps(w: usize, h: usize, theta: f64, r: f64) -> [Vec<f32>; 4] {
     let (cxf, cyf, rf) = (cx as f32, cy as f32, r as f32);
     let a = deg2rad(theta);
     let (ca, sa) = (a.cos(), a.sin());
-    let px: Vec<[f32; 4]> = crate::parx::collect_range(w * h, |k| {
-        let (i, j) = (k % w, k / w);
-        let x = (i as f32 - cxf) / rf;
+    let mut lx = vec![-1.0f32; w * h];
+    let mut ly = vec![-1.0f32; w * h];
+    let mut rx = vec![-1.0f32; w * h];
+    crate::parx::chunks_mut_enum3(&mut lx[..], &mut ly[..], &mut rx[..], w, |j, lx_row, ly_row, rx_row| {
         let y = (j as f32 - cyf) / rf;
-        let rr2 = x * x + y * y;
-        if rr2 > 1.0 {
-            return [-1.0; 4];
-        }
-        let z = (0.0f32).max(1.0 - rr2).sqrt();
+        let y2 = y * y;
         let my = cyf + rf * y;
-        let mx = |sign: f64| (cx + r * (f64::from(x) * ca + f64::from(z) * (sa * sign))) as f32;
-        [mx(1.0), my, mx(-1.0), my]
+        for i in 0..w {
+            let x = (i as f32 - cxf) / rf;
+            let rr2 = x * x + y2;
+            if rr2 > 1.0 {
+                continue;
+            }
+            let z = (0.0f32).max(1.0 - rr2).sqrt();
+            lx_row[i] = (cx + r * (f64::from(x) * ca + f64::from(z) * sa)) as f32;
+            ly_row[i] = my;
+            rx_row[i] = (cx + r * (f64::from(x) * ca + f64::from(z) * -sa)) as f32;
+        }
     });
-    [0, 1, 2, 3].map(|c| px.iter().map(|q| q[c]).collect())
+    let ry = ly.clone();
+    [lx, ly, rx, ry]
 }
 
 /// `_ellipse_annulus_mask` (double precision: the rotation is a NumPy float64 scalar).
@@ -520,14 +527,20 @@ fn pseudo_pair(img: &Rgb, p: &Params) -> (Vec<u8>, Vec<u8>) {
     let div = (6.0 * f64::from(mad)) as f32;
     let m = w.min(h) as f64;
     let max_disp = ((p.theta / 25.0) * (0.12 * m)).clamp(0.0, 0.35 * m) as f32;
-    let maps: Vec<[f32; 3]> = crate::parx::collect_range(w * h, |k| {
-        let disp = (hgt[k] / div).clamp(-1.0, 1.0) * max_disp;
-        let xx = (k % w) as f32;
-        [xx + 0.5 * disp, xx - 0.5 * disp, (k / w) as f32]
+    let mut lx = vec![0.0f32; w * h];
+    let mut rx = vec![0.0f32; w * h];
+    let mut my = vec![0.0f32; w * h];
+    crate::parx::chunks_mut_enum3(&mut lx[..], &mut rx[..], &mut my[..], w, |y, lx_row, rx_row, my_row| {
+        let yf = y as f32;
+        let h_row = &hgt[y * w..y * w + w];
+        my_row.fill(yf);
+        for x in 0..w {
+            let disp = (h_row[x] / div).clamp(-1.0, 1.0) * max_disp;
+            let xx = x as f32;
+            lx_row[x] = xx + 0.5 * disp;
+            rx_row[x] = xx - 0.5 * disp;
+        }
     });
-    let lx: Vec<f32> = maps.iter().map(|q| q[0]).collect();
-    let rx: Vec<f32> = maps.iter().map(|q| q[1]).collect();
-    let my: Vec<f32> = maps.iter().map(|q| q[2]).collect();
     let src = Rgb { w, h, d: xf };
     let l = remap_rgb(&src, &lx, &my, w, h, Interpolation::Linear);
     let r = remap_rgb(&src, &rx, &my, w, h, Interpolation::Linear);
@@ -543,17 +556,24 @@ fn galaxy_topdown(img: &Rgb, cx0: f64, cy0: f64, rpx: f64, pa: f64, tilt: f64, o
     let a = deg2rad(pa);
     let (ca, sa) = (a.cos() as f32, a.sin() as f32);
     let (cxf, cyf, rf) = (cx0 as f32, cy0 as f32, rpx as f32);
-    let px: Vec<[f32; 3]> = crate::parx::collect_range(out * out, |k| {
-        let u = ((k % out) as f32 - half) / half;
-        let v = ((k / out) as f32 - half) / half;
+    let mut mx = vec![0.0f32; out * out];
+    let mut my = vec![0.0f32; out * out];
+    let mut rho = vec![0.0f32; out * out];
+    crate::parx::chunks_mut_enum3(&mut mx[..], &mut my[..], &mut rho[..], out, |y, mx_row, my_row, rho_row| {
+        let v = (y as f32 - half) / half;
+        let v2 = v * v;
         let ye = v * tilt;
-        let xr = u * ca - ye * sa;
-        let yr = u * sa + ye * ca;
-        [cxf + xr * rf, cyf + yr * rf, (u * u + v * v).sqrt()]
+        let ye_sa = ye * sa;
+        let ye_ca = ye * ca;
+        for x in 0..out {
+            let u = (x as f32 - half) / half;
+            let xr = u * ca - ye_sa;
+            let yr = u * sa + ye_ca;
+            mx_row[x] = cxf + xr * rf;
+            my_row[x] = cyf + yr * rf;
+            rho_row[x] = (u * u + v2).sqrt();
+        }
     });
-    let mx: Vec<f32> = px.iter().map(|q| q[0]).collect();
-    let my: Vec<f32> = px.iter().map(|q| q[1]).collect();
-    let rho: Vec<f32> = px.iter().map(|q| q[2]).collect();
     let src = Rgb { w: img.w, h: img.h, d: crate::parx::map_collect(&img.d, |v| v.clamp(0.0, 1.0)) };
     let mut top = remap_rgb(&src, &mx, &my, out, out, Interpolation::Linear);
     crate::parx::each_mut_enum(&mut top.d[..], |k, o| {
@@ -583,7 +603,9 @@ fn reflect(i: i64, n: usize) -> usize {
 /// parallax, the rings in front of and behind the disc.
 fn planet_pair(img: &Rgb, p: &Params, cx: f64, cy: f64, r: f64) -> (Vec<u8>, Vec<u8>, usize, usize) {
     let (wf, hf) = (img.w, img.h);
-    let mut s = (r * p.pad).clamp(p.min_size, p.max_size) as i64;
+    let min_sz = if p.min_size.is_finite() { p.min_size.max(1.0) } else { 1.0 };
+    let max_sz = if p.max_size.is_finite() { p.max_size.max(min_sz) } else { min_sz };
+    let mut s = (r * p.pad).clamp(min_sz, max_sz) as i64;
     let rings_on = p.kind == Kind::Saturn && p.rings;
     let ring_geom = |k: f64, boost: f64| {
         let a = k * r * boost;
@@ -599,7 +621,7 @@ fn planet_pair(img: &Rgb, p: &Params, cx: f64, cy: f64, r: f64) -> (Vec<u8>, Vec
         s = s.max((2.0 * (need_half + 12.0)).ceil() as i64);
     }
     s = s.max((2.0 * r).ceil() as i64 + 4);
-    s = (s as f64).clamp(p.min_size, p.max_size * 4.0) as i64;
+    s = (s as f64).clamp(min_sz, max_sz * 4.0) as i64;
     let (cx_i, cy_i) = (cx.round_ties_even() as i64, cy.round_ties_even() as i64);
     let half = s / 2;
     let su = s as usize;

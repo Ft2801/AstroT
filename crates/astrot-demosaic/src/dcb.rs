@@ -403,71 +403,78 @@ pub fn dcb_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArray,
     let w_tiles = w / TILESIZE + isize::from(w % TILESIZE != 0);
     let h_tiles = h / TILESIZE + isize::from(h % TILESIZE != 0);
     let mut out = Rgb::new(width, height);
-    let mut t = Tile { v: vec![0.0; CS2 * 3] };
-    let mut buffer = vec![0.0f32; CS2 * 2];
-    let mut map = vec![0u8; CS2];
-    for i_tile in 0..w_tiles * h_tiles {
-        let x_tile = i_tile % w_tiles;
-        let y_tile = i_tile / w_tiles;
-        let cx = Ctx { w, h, x0: x_tile * TILESIZE, y0: y_tile * TILESIZE, cfa: cfarray };
-        t.v.iter_mut().for_each(|x| *x = 0.0);
-        map.iter_mut().for_each(|x| *x = 0);
-        fill_raw(&cx, &mut t, raw);
-        if x_tile == 0 || y_tile == 0 || x_tile == w_tiles - 1 || y_tile == h_tiles - 1 {
-            fill_border(&cx, &mut t, 6);
-        }
-        crate::parx::chunks_mut_enum(&mut (buffer)[..], 2, |i, row_out| {
-            if i >= CS2 {
-                return;
-            }
-            row_out[0] = t.v[i * 3];
-            row_out[1] = t.v[i * 3 + 2];
-        });
-        dcb_hid(&cx, &mut t);
-        for _ in 0..iterations.max(0) {
-            dcb_hid2(&cx, &mut t);
-            dcb_hid2(&cx, &mut t);
-            dcb_hid2(&cx, &mut t);
-            dcb_map(&cx, &t, &mut map);
-            dcb_correction(&cx, &mut t, &map);
-        }
-        dcb_color(&cx, &mut t);
-        dcb_pp(&cx, &mut t);
-        dcb_map(&cx, &t, &mut map);
-        dcb_correction2(&cx, &mut t, &map);
-        dcb_map(&cx, &t, &mut map);
-        dcb_correction(&cx, &mut t, &map);
-        dcb_color(&cx, &mut t);
-        dcb_map(&cx, &t, &mut map);
-        dcb_correction(&cx, &mut t, &map);
-        dcb_map(&cx, &t, &mut map);
-        dcb_correction(&cx, &mut t, &map);
-        dcb_map(&cx, &t, &mut map);
-        for i in 0..CS2 {
-            t.v[i * 3] = buffer[i * 2];
-            t.v[i * 3 + 2] = buffer[i * 2 + 1];
-        }
-        if dcb_enhance {
-            // `chrm` reuses the `buffer` memory, cleared before use.
-            buffer.iter_mut().for_each(|x| *x = 0.0);
-            dcb_refinement(&cx, &mut t, &map);
-            dcb_color_full(&cx, &mut t, &mut buffer);
-        } else {
-            dcb_color(&cx, &mut t);
-        }
-        let mut y = 0;
-        while y < TILESIZE && cx.y0 + y < h {
-            let mut j = 0;
-            while j < TILESIZE && cx.x0 + j < w {
-                let src = ((y + TILEBORDER) * CACHESIZE + TILEBORDER + j) as usize * 3;
-                let k = ((cx.y0 + y) * w + cx.x0 + j) as usize;
-                out.red[k] = t.v[src];
-                out.green[k] = t.v[src + 1];
-                out.blue[k] = t.v[src + 2];
-                j += 1;
-            }
-            y += 1;
-        }
+    if width > 0 && height > 0 {
+        use rayon::prelude::*;
+        let strip_len = (TILESIZE as usize) * width;
+        out.red
+            .par_chunks_mut(strip_len)
+            .zip(out.green.par_chunks_mut(strip_len))
+            .zip(out.blue.par_chunks_mut(strip_len))
+            .enumerate()
+            .for_each_init(
+                || (Tile { v: vec![0.0; CS2 * 3] }, vec![0.0f32; CS2 * 2], vec![0u8; CS2]),
+                |(t, buffer, map), (yt_u, ((red_strip, green_strip), blue_strip))| {
+                    let y_tile = yt_u as isize;
+                    for x_tile in 0..w_tiles {
+                        let cx = Ctx { w, h, x0: x_tile * TILESIZE, y0: y_tile * TILESIZE, cfa: cfarray };
+                        t.v.fill(0.0);
+                        map.fill(0);
+                        fill_raw(&cx, t, raw);
+                        if x_tile == 0 || y_tile == 0 || x_tile == w_tiles - 1 || y_tile == h_tiles - 1 {
+                            fill_border(&cx, t, 6);
+                        }
+                        for i in 0..CS2 {
+                            buffer[i * 2] = t.v[i * 3];
+                            buffer[i * 2 + 1] = t.v[i * 3 + 2];
+                        }
+                        dcb_hid(&cx, t);
+                        for _ in 0..iterations.max(0) {
+                            dcb_hid2(&cx, t);
+                            dcb_hid2(&cx, t);
+                            dcb_hid2(&cx, t);
+                            dcb_map(&cx, t, map);
+                            dcb_correction(&cx, t, map);
+                        }
+                        dcb_color(&cx, t);
+                        dcb_pp(&cx, t);
+                        dcb_map(&cx, t, map);
+                        dcb_correction2(&cx, t, map);
+                        dcb_map(&cx, t, map);
+                        dcb_correction(&cx, t, map);
+                        dcb_color(&cx, t);
+                        dcb_map(&cx, t, map);
+                        dcb_correction(&cx, t, map);
+                        dcb_map(&cx, t, map);
+                        dcb_correction(&cx, t, map);
+                        dcb_map(&cx, t, map);
+                        for i in 0..CS2 {
+                            t.v[i * 3] = buffer[i * 2];
+                            t.v[i * 3 + 2] = buffer[i * 2 + 1];
+                        }
+                        if dcb_enhance {
+                            // `chrm` reuses the `buffer` memory, cleared before use.
+                            buffer.fill(0.0);
+                            dcb_refinement(&cx, t, map);
+                            dcb_color_full(&cx, t, buffer);
+                        } else {
+                            dcb_color(&cx, t);
+                        }
+                        let mut y = 0;
+                        while y < TILESIZE && cx.y0 + y < h {
+                            let mut j = 0;
+                            while j < TILESIZE && cx.x0 + j < w {
+                                let src = ((y + TILEBORDER) * CACHESIZE + TILEBORDER + j) as usize * 3;
+                                let k = (y as usize) * width + (cx.x0 + j) as usize;
+                                red_strip[k] = t.v[src];
+                                green_strip[k] = t.v[src + 1];
+                                blue_strip[k] = t.v[src + 2];
+                                j += 1;
+                            }
+                            y += 1;
+                        }
+                    }
+                },
+            );
     }
     bayerborder_demosaic(width, height, 1, raw, &mut out, cfarray)?;
     Ok(out)

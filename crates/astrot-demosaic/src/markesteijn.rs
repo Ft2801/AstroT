@@ -869,57 +869,6 @@ fn build_homogeneity_sums(
     }
 }
 
-fn choose_directional_result(
-    rgb: &[[f32; 3]],
-    homosum: &[u8],
-    homosummax: &[u8],
-    out: &mut Rgb,
-    width: usize,
-    top: usize,
-    left: usize,
-    mrow: usize,
-    mcol: usize,
-    ndir: usize,
-) {
-    let row_start = top.min(8);
-    let col_start = left.min(8);
-    for row in row_start..mrow.saturating_sub(8) {
-        for col in col_start..mcol.saturating_sub(8) {
-            let pixel = row * TS + col;
-            let threshold = homosummax[pixel];
-            // the second set of directions of a multi-pass run is paired with the first: the
-            // stronger of two competing estimates drops the weaker one
-            let mut hm = [0u8; 8];
-            for direction in 0..ND.min(ndir) {
-                hm[direction] = homosum[direction * TILE_AREA + pixel];
-            }
-            for direction in ND..ndir {
-                hm[direction] = homosum[direction * TILE_AREA + pixel];
-                if hm[direction - ND] < hm[direction] {
-                    hm[direction - ND] = 0;
-                } else if hm[direction - ND] > hm[direction] {
-                    hm[direction] = 0;
-                }
-            }
-            let mut sum = [0.0f32; 3];
-            let mut count = 0.0f32;
-            for direction in 0..ndir {
-                if hm[direction] >= threshold {
-                    let sample = rgb[direction * TILE_AREA + pixel];
-                    sum[0] += sample[0];
-                    sum[1] += sample[1];
-                    sum[2] += sample[2];
-                    count += 1.0;
-                }
-            }
-            let index = (row + top) * width + (col + left);
-            out.red[index] = sum[0] / count;
-            out.green[index] = sum[1] / count;
-            out.blue[index] = sum[2] / count;
-        }
-    }
-}
-
 fn xtrans_border(width: usize, height: usize, raw: &[f32], out: &mut Rgb, cfa: &XtransCfa) {
     const WEIGHT: [[f32; 3]; 3] = [[0.25, 0.5, 0.25], [0.5, 0.0, 0.5], [0.25, 0.5, 0.25]];
     const BORDER: usize = 8;
@@ -1009,84 +958,161 @@ pub fn markesteijn_demosaic_passes(width: usize, height: usize, raw: &[f32], cfa
     }
     let xyz_cam = xyz_camera();
     let cbrt = cbrt_lut();
-    // librtprocess reuses its Lab scratch region for green bounds and later homogeneity maps.
-    let mut lab_scratch = vec![0.0f32; 3 * LAB_AREA];
+    let mut tiles: Vec<(usize, usize)> = Vec::new();
     let mut top = 3usize;
     while top < height.saturating_sub(19) {
         let mut left = 3usize;
         while left < width.saturating_sub(19) {
-            let mrow_abs = (top + TS).min(height - 3);
-            let mcol_abs = (left + TS).min(width - 3);
-            let mut bounds = vec![MinMax::default(); TS * TSH];
-            let mut rgb = vec![[0.0f32; 3]; ndir * TILE_AREA];
-            let mut drv = vec![0.0f32; ndir * DRV_AREA];
-            let mut homosum = vec![0u8; ndir * TILE_AREA];
-            let mut homosummax = vec![0u8; TILE_AREA];
-
-            interpolate_green_bounds(width, raw, cfa, &mut lab_scratch, &hex, &right_shift, top, left, mrow_abs, mcol_abs, &mut bounds);
-            for row in top..mrow_abs {
-                for col in left..mcol_abs {
-                    let colour = color_at(cfa, row as isize, col as isize);
-                    let sample = raw[row * width + col];
-                    let index = (row - top) * TS + col - left;
-                    rgb[index][colour] = sample;
-                }
-            }
-            for direction in 1..ND {
-                let start = direction * TILE_AREA;
-                rgb.copy_within(0..TILE_AREA, start);
-            }
-            interpolate_initial_green(width, raw, cfa, &hex, &right_shift, top, left, mrow_abs, mcol_abs, &bounds, &mut rgb);
-
-            let local_rows = mrow_abs - top;
-            let local_cols = mcol_abs - left;
-            // The passes of `markesteijn_demosaic`: the first one fills the four directional
-            // estimates, every later one copies the previous result into the second half of the
-            // buffer, re-derives its green and re-interpolates its colours. `base` is the first
-            // direction the pass writes to, 0 and then four.
-            let mut base = 0usize;
-            for pass in 0..passes {
-                if pass == 1 {
-                    base = ND;
-                    rgb.copy_within(0..ND * TILE_AREA, ND * TILE_AREA);
-                }
-                if pass > 0 {
-                    interpolate_recomputed_green(cfa, &right_shift, &hex, top, left, mrow_abs, mcol_abs, &bounds, base, &mut rgb);
-                }
-                interpolate_solitary_green(cfa, solitary_row, solitary_col, top, left, mrow_abs, mcol_abs, base, &mut rgb);
-                interpolate_red_blue(cfa, solitary_row, &right_shift, top, left, mrow_abs, mcol_abs, base, &mut rgb);
-                fill_two_by_two_green(cfa, solitary_row, solitary_col, top, left, mrow_abs, mcol_abs, base, &mut rgb, &hex);
-            }
-
-            let lab_rows = local_rows.saturating_sub(8);
-            for direction in 0..ndir {
-                cielab_tile(&rgb, direction, lab_rows, &mut lab_scratch, &xyz_cam, cbrt);
-                direction_derivatives(&lab_scratch, &mut drv, direction, local_rows, local_cols);
-            }
-            let mut homo: Vec<u8> = lab_scratch.iter().flat_map(|value| value.to_ne_bytes()).take(ndir * TILE_AREA).collect();
-            build_homogeneity_maps(&drv, &mut homo, local_rows, local_cols, ndir);
-            for row in 6..local_rows.saturating_sub(6) {
-                for col in 6..local_cols.saturating_sub(6) {
-                    for direction in 0..ndir {
-                        let offset = direction * TILE_AREA + row * TS + col;
-                        write_scratch_byte(&mut lab_scratch, offset, homo[offset]);
-                    }
-                }
-            }
-
-            let mut local_mrow = local_rows;
-            let mut local_mcol = local_cols;
-            if height - top < TS + 4 {
-                local_mrow = height - top + 2;
-            }
-            if width - left < TS + 4 {
-                local_mcol = width - left + 2;
-            }
-            build_homogeneity_sums(&homo, &mut homosum, &mut homosummax, &mut lab_scratch, top, left, local_mrow, local_mcol, ndir);
-            choose_directional_result(&rgb, &homosum, &homosummax, &mut out, width, top, left, local_mrow, local_mcol, ndir);
+            tiles.push((top, left));
             left += TS - 16;
         }
         top += TS - 16;
+    }
+
+    struct TileScratch {
+        lab_scratch: Vec<f32>,
+        bounds: Vec<MinMax>,
+        rgb: Vec<[f32; 3]>,
+        drv: Vec<f32>,
+        homosum: Vec<u8>,
+        homosummax: Vec<u8>,
+    }
+    let make_scratch = || TileScratch {
+        lab_scratch: vec![0.0f32; 3 * LAB_AREA],
+        bounds: vec![MinMax::default(); TS * TSH],
+        rgb: vec![[0.0f32; 3]; ndir * TILE_AREA],
+        drv: vec![0.0f32; ndir * DRV_AREA],
+        homosum: vec![0u8; ndir * TILE_AREA],
+        homosummax: vec![0u8; TILE_AREA],
+    };
+
+    let run_tile = |sc: &mut TileScratch, (top, left): (usize, usize)| -> (usize, usize, usize, usize, Vec<[f32; 3]>) {
+        let mrow_abs = (top + TS).min(height - 3);
+        let mcol_abs = (left + TS).min(width - 3);
+        sc.bounds.fill(MinMax::default());
+        sc.rgb.fill([0.0f32; 3]);
+        sc.drv.fill(0.0f32);
+        sc.homosum.fill(0u8);
+        sc.homosummax.fill(0u8);
+
+        interpolate_green_bounds(width, raw, cfa, &mut sc.lab_scratch, &hex, &right_shift, top, left, mrow_abs, mcol_abs, &mut sc.bounds);
+        for row in top..mrow_abs {
+            for col in left..mcol_abs {
+                let colour = color_at(cfa, row as isize, col as isize);
+                let sample = raw[row * width + col];
+                let index = (row - top) * TS + col - left;
+                sc.rgb[index][colour] = sample;
+            }
+        }
+        for direction in 1..ND {
+            let start = direction * TILE_AREA;
+            sc.rgb.copy_within(0..TILE_AREA, start);
+        }
+        interpolate_initial_green(width, raw, cfa, &hex, &right_shift, top, left, mrow_abs, mcol_abs, &sc.bounds, &mut sc.rgb);
+
+        let local_rows = mrow_abs - top;
+        let local_cols = mcol_abs - left;
+        // The passes of `markesteijn_demosaic`: the first one fills the four directional
+        // estimates, every later one copies the previous result into the second half of the
+        // buffer, re-derives its green and re-interpolates its colours. `base` is the first
+        // direction the pass writes to, 0 and then four.
+        let mut base = 0usize;
+        for pass in 0..passes {
+            if pass == 1 {
+                base = ND;
+                sc.rgb.copy_within(0..ND * TILE_AREA, ND * TILE_AREA);
+            }
+            if pass > 0 {
+                interpolate_recomputed_green(cfa, &right_shift, &hex, top, left, mrow_abs, mcol_abs, &sc.bounds, base, &mut sc.rgb);
+            }
+            interpolate_solitary_green(cfa, solitary_row, solitary_col, top, left, mrow_abs, mcol_abs, base, &mut sc.rgb);
+            interpolate_red_blue(cfa, solitary_row, &right_shift, top, left, mrow_abs, mcol_abs, base, &mut sc.rgb);
+            fill_two_by_two_green(cfa, solitary_row, solitary_col, top, left, mrow_abs, mcol_abs, base, &mut sc.rgb, &hex);
+        }
+
+        let lab_rows = local_rows.saturating_sub(8);
+        for direction in 0..ndir {
+            cielab_tile(&sc.rgb, direction, lab_rows, &mut sc.lab_scratch, &xyz_cam, cbrt);
+            direction_derivatives(&sc.lab_scratch, &mut sc.drv, direction, local_rows, local_cols);
+        }
+        let mut homo: Vec<u8> = sc.lab_scratch.iter().flat_map(|value| value.to_ne_bytes()).take(ndir * TILE_AREA).collect();
+        build_homogeneity_maps(&sc.drv, &mut homo, local_rows, local_cols, ndir);
+        for row in 6..local_rows.saturating_sub(6) {
+            for col in 6..local_cols.saturating_sub(6) {
+                for direction in 0..ndir {
+                    let offset = direction * TILE_AREA + row * TS + col;
+                    write_scratch_byte(&mut sc.lab_scratch, offset, homo[offset]);
+                }
+            }
+        }
+
+        let mut local_mrow = local_rows;
+        let mut local_mcol = local_cols;
+        if height - top < TS + 4 {
+            local_mrow = height - top + 2;
+        }
+        if width - left < TS + 4 {
+            local_mcol = width - left + 2;
+        }
+        build_homogeneity_sums(&homo, &mut sc.homosum, &mut sc.homosummax, &mut sc.lab_scratch, top, left, local_mrow, local_mcol, ndir);
+        let row_start = top.min(8);
+        let col_start = left.min(8);
+        let row_end = local_mrow.saturating_sub(8);
+        let col_end = local_mcol.saturating_sub(8);
+        let patch_rows = row_end.saturating_sub(row_start);
+        let patch_cols = col_end.saturating_sub(col_start);
+        let mut patch = Vec::with_capacity(patch_rows * patch_cols);
+        for row in row_start..row_end {
+            for col in col_start..col_end {
+                let pixel = row * TS + col;
+                let threshold = sc.homosummax[pixel];
+                let mut hm = [0u8; 8];
+                for direction in 0..ND.min(ndir) {
+                    hm[direction] = sc.homosum[direction * TILE_AREA + pixel];
+                }
+                for direction in ND..ndir {
+                    hm[direction] = sc.homosum[direction * TILE_AREA + pixel];
+                    if hm[direction - ND] < hm[direction] {
+                        hm[direction - ND] = 0;
+                    } else if hm[direction - ND] > hm[direction] {
+                        hm[direction] = 0;
+                    }
+                }
+                let mut sum = [0.0f32; 3];
+                let mut count = 0.0f32;
+                for direction in 0..ndir {
+                    if hm[direction] >= threshold {
+                        let sample = sc.rgb[direction * TILE_AREA + pixel];
+                        sum[0] += sample[0];
+                        sum[1] += sample[1];
+                        sum[2] += sample[2];
+                        count += 1.0;
+                    }
+                }
+                patch.push([sum[0] / count, sum[1] / count, sum[2] / count]);
+            }
+        }
+        (top + row_start, left + col_start, patch_rows, patch_cols, patch)
+    };
+
+    let patches: Vec<_> = if tiles.len() <= 1 {
+        let mut sc = make_scratch();
+        tiles.into_iter().map(|t| run_tile(&mut sc, t)).collect()
+    } else {
+        use rayon::prelude::*;
+        tiles.into_par_iter().map_init(make_scratch, |sc, t| crate::parx::simd(|| run_tile(sc, t))).collect()
+    };
+    for (y0, x0, patch_rows, patch_cols, patch) in patches {
+        for r in 0..patch_rows {
+            let dst_base = (y0 + r) * width + x0;
+            let src_base = r * patch_cols;
+            for c in 0..patch_cols {
+                let rgb = patch[src_base + c];
+                out.red[dst_base + c] = rgb[0];
+                out.green[dst_base + c] = rgb[1];
+                out.blue[dst_base + c] = rgb[2];
+            }
+        }
     }
     xtrans_border(width, height, raw, &mut out, cfa);
     Ok(out)

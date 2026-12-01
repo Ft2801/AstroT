@@ -1134,11 +1134,11 @@ fn sample(t: &Tex, u: f32, v: f32) -> [f32; 4] {
     let p01 = t.px[yb * t.w + xa];
     let p11 = t.px[yb * t.w + xb];
     let mut out = [0.0f32; 4];
-    crate::parx::each_mut_enum(&mut out[..4], |k, out_at| {
+    for k in 0..4 {
         let top = p00[k] + (p10[k] - p00[k]) * ax;
         let bot = p01[k] + (p11[k] - p01[k]) * ax;
-        (*out_at) = top + (bot - top) * ay;
-    });
+        out[k] = top + (bot - top) * ay;
+    }
     out
 }
 
@@ -1195,14 +1195,14 @@ fn raster_triangle(fb: &mut [[f32; 4]], w: usize, clip: (usize, usize, usize, us
             let vv = b0 * v0.uv.y + b1 * v1.uv.y + b2 * v2.uv.y;
             let t = sample(tex, u, vv);
             let mut src = [0.0f32; 4];
-            crate::parx::each_mut_enum(&mut src[..4], |k, src_at| {
-                (*src_at) = (b0 * c0[k] + b1 * c1[k] + b2 * c2[k]) * t[k];
-            });
+            for k in 0..4 {
+                src[k] = (b0 * c0[k] + b1 * c1[k] + b2 * c2[k]) * t[k];
+            }
             let d = &mut fb[y * w + x];
             let ia = 1.0 - src[3];
-            crate::parx::each_mut_enum(&mut d[..4], |k, d_at| {
-                (*d_at) = src[k] + (*d_at) * ia;
-            });
+            for k in 0..4 {
+                d[k] = src[k] + d[k] * ia;
+            }
         }
     }
 }

@@ -217,8 +217,9 @@ pub fn ap_create_grid(mean_frame_i32: &[i32], width: usize, height: usize, cfg: 
                 let com = ap_center_of_mass(&box_buf, box_w, box_w);
                 let mut y_adapt = y + com.0 - hb;
                 let mut x_adapt = x + com.1 - hb;
-                y_adapt = y_adapt.clamp(min_dist, h - min_dist);
-                x_adapt = x_adapt.clamp(min_dist, w - min_dist);
+                let (y_hi, x_hi) = (h.saturating_sub(min_dist), w.saturating_sub(min_dist));
+                y_adapt = if min_dist <= y_hi { y_adapt.clamp(min_dist, y_hi) } else { h / 2 };
+                x_adapt = if min_dist <= x_hi { x_adapt.clamp(min_dist, x_hi) } else { w / 2 };
                 if !fill_ap_record(&mut ap, y_adapt, x_adapt, &ext, h, w, cfg) {
                     out.dropped_dim += 1;
                     continue;

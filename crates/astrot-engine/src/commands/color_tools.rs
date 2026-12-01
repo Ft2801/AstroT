@@ -612,12 +612,17 @@ fn exec_fx(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 let lo = (radius - softness).max(1e-3);
                 let hi = (radius + softness).max(lo + 1e-3);
                 let (cy, cx) = ((h as f64 - 1.0) / 2.0, (w as f64 - 1.0) / 2.0);
-                let vig: Vec<f64> = crate::parx::collect_range(n, |i| {
-                    let (y, x) = ((i / w) as f64, (i % w) as f64);
-                    let ny = (y - cy) / cy.max(1e-6);
-                    let nx = (x - cx) / cx.max(1e-6);
-                    let t = (((nx * nx + ny * ny).sqrt() - lo) / (hi - lo)).clamp(0.0, 1.0);
-                    1.0 - amount * t
+                let mut vig = vec![0.0f64; n];
+                let (cy_den, cx_den) = (cy.max(1e-6), cx.max(1e-6));
+                let span = hi - lo;
+                crate::parx::chunks_mut_enum(&mut vig[..], w, |y, row| {
+                    let ny = (y as f64 - cy) / cy_den;
+                    let ny2 = ny * ny;
+                    for (x, o) in row.iter_mut().enumerate() {
+                        let nx = (x as f64 - cx) / cx_den;
+                        let t = (((nx * nx + ny2).sqrt() - lo) / span).clamp(0.0, 1.0);
+                        *o = 1.0 - amount * t;
+                    }
                 });
                 for plane in &mut src {
                     crate::parx::each_mut_enum(&mut plane[..n], |i, v| *v = (f64::from(*v) * vig[i]).clamp(0.0, 1.0) as f32);

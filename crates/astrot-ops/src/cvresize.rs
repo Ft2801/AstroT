@@ -200,91 +200,92 @@ fn resize_area_fast(m: &Mat, nw: usize, nh: usize, sx: usize, sy: usize, depth: 
     }
     let float_fast = depth == CvDepth::F32 && sx == 2 && sy == 2 && (cn == 1 || cn == 4);
     let u16_fast = depth == CvDepth::U16 && sx == 2 && sy == 2 && (cn == 1 || cn == 3 || cn == 4);
-    for dy in 0..nh {
-        let sy0 = dy * sy;
-        let d = &mut out[dy * dwidth..(dy + 1) * dwidth];
-        if sy0 >= m.h {
-            continue;
-        }
-        let w = if sy0 + sy <= m.h { dwidth1 } else { 0 };
-        let mut dx = 0usize;
-        if float_fast && w > 0 {
-            let (s0, s1) = (m.row(sy0), m.row(sy0 + 1));
-            let vec_end = w - w % 4;
-            while dx < vec_end {
-                // cn == 1: pairs of neighbours; cn == 4: blocks of 4 channels.
-                for lane in 0..4 {
-                    let x = dx + lane;
-                    let (a, b, c, e) = if cn == 1 {
-                        (s0[2 * x], s0[2 * x + 1], s1[2 * x], s1[2 * x + 1])
-                    } else {
-                        let p = (x / 4) * 8 + x % 4;
-                        (s0[p], s0[p + 4], s1[p], s1[p + 4])
-                    };
-                    d[x] = ((a + b) + (c + e)) * 0.25;
-                }
-                dx += 4;
+    if dwidth > 0 && nh > 0 {
+        crate::parx::chunks_mut_enum(&mut out, dwidth, |dy, d| {
+            let sy0 = dy * sy;
+            if sy0 >= m.h {
+                return;
             }
-        }
-        if u16_fast && w > 0 {
-            let (s0, s1) = (m.row(sy0), m.row(sy0 + 1));
+            let w = if sy0 + sy <= m.h { dwidth1 } else { 0 };
+            let mut dx = 0usize;
+            if float_fast && w > 0 {
+                let (s0, s1) = (m.row(sy0), m.row(sy0 + 1));
+                let vec_end = w - w % 4;
+                while dx < vec_end {
+                    // cn == 1: pairs of neighbours; cn == 4: blocks of 4 channels.
+                    for lane in 0..4 {
+                        let x = dx + lane;
+                        let (a, b, c, e) = if cn == 1 {
+                            (s0[2 * x], s0[2 * x + 1], s1[2 * x], s1[2 * x + 1])
+                        } else {
+                            let p = (x / 4) * 8 + x % 4;
+                            (s0[p], s0[p + 4], s1[p], s1[p + 4])
+                        };
+                        d[x] = ((a + b) + (c + e)) * 0.25;
+                    }
+                    dx += 4;
+                }
+            }
+            if u16_fast && w > 0 {
+                let (s0, s1) = (m.row(sy0), m.row(sy0 + 1));
+                while dx < w {
+                    let px = dx / cn;
+                    let ch = dx % cn;
+                    let i0 = px * 2 * cn + ch;
+                    let sum = s0[i0] as u32 + s0[i0 + cn] as u32 + s1[i0] as u32 + s1[i0 + cn] as u32;
+                    d[dx] = ((sum + 2) >> 2) as f32;
+                    dx += 1;
+                }
+            }
+            // Generic scalar loop: sum over the block, four at a time (CV_ENABLE_UNROLLED).
             while dx < w {
                 let px = dx / cn;
                 let ch = dx % cn;
-                let i0 = px * 2 * cn + ch;
-                let sum = s0[i0] as u32 + s0[i0 + cn] as u32 + s1[i0] as u32 + s1[i0 + cn] as u32;
-                d[dx] = ((sum + 2) >> 2) as f32;
+                let base = px * sx * cn + ch;
+                let at = |k: usize| -> f32 {
+                    let (r, c) = ofs[k];
+                    m.row(sy0 + r)[base + c]
+                };
+                let mut sum = 0f32;
+                let mut k = 0;
+                while k + 4 <= area {
+                    sum += ((at(k) + at(k + 1)) + at(k + 2)) + at(k + 3);
+                    k += 4;
+                }
+                while k < area {
+                    sum += at(k);
+                    k += 1;
+                }
+                let v = sum * scale;
+                d[dx] = if depth == CvDepth::U16 { sat_u16(v) } else { v };
                 dx += 1;
             }
-        }
-        // Generic scalar loop: sum over the block, four at a time (CV_ENABLE_UNROLLED).
-        while dx < w {
-            let px = dx / cn;
-            let ch = dx % cn;
-            let base = px * sx * cn + ch;
-            let at = |k: usize| -> f32 {
-                let (r, c) = ofs[k];
-                m.row(sy0 + r)[base + c]
-            };
-            let mut sum = 0f32;
-            let mut k = 0;
-            while k + 4 <= area {
-                sum += ((at(k) + at(k + 1)) + at(k + 2)) + at(k + 3);
-                k += 4;
-            }
-            while k < area {
-                sum += at(k);
-                k += 1;
-            }
-            let v = sum * scale;
-            d[dx] = if depth == CvDepth::U16 { sat_u16(v) } else { v };
-            dx += 1;
-        }
-        // Partial blocks at the right/bottom edge (not reached for exact integer factors).
-        while dx < dwidth {
-            let px = dx / cn;
-            let ch = dx % cn;
-            let sx0 = px * sx * cn + ch;
-            let (mut sum, mut count) = (0f32, 0u32);
-            for r in 0..sy {
-                if sy0 + r >= m.h {
-                    break;
-                }
-                let row = m.row(sy0 + r);
-                let mut c = 0;
-                while c < sx * cn {
-                    if sx0 + c >= swidth {
+            // Partial blocks at the right/bottom edge (not reached for exact integer factors).
+            while dx < dwidth {
+                let px = dx / cn;
+                let ch = dx % cn;
+                let sx0 = px * sx * cn + ch;
+                let (mut sum, mut count) = (0f32, 0u32);
+                for r in 0..sy {
+                    if sy0 + r >= m.h {
                         break;
                     }
-                    sum += row[sx0 + c];
-                    count += 1;
-                    c += cn;
+                    let row = m.row(sy0 + r);
+                    let mut c = 0;
+                    while c < sx * cn {
+                        if sx0 + c >= swidth {
+                            break;
+                        }
+                        sum += row[sx0 + c];
+                        count += 1;
+                        c += cn;
+                    }
                 }
+                let v = if count > 0 { sum / count as f32 } else { 0.0 };
+                d[dx] = if depth == CvDepth::U16 { sat_u16(v) } else { v };
+                dx += 1;
             }
-            let v = if count > 0 { sum / count as f32 } else { 0.0 };
-            d[dx] = if depth == CvDepth::U16 { sat_u16(v) } else { v };
-            dx += 1;
-        }
+        });
     }
     out
 }
@@ -330,37 +331,65 @@ fn resize_area(m: &Mat, nw: usize, nh: usize, scale_x: f64, scale_y: f64, depth:
     let ytab = area_tab(m.h, nh, 1, scale_y);
     let dwidth = nw * cn;
     let mut out = vec![0f32; dwidth * nh];
+    if ytab.is_empty() || dwidth == 0 || nh == 0 {
+        return out;
+    }
     let cast = |v: f32| if depth == CvDepth::U16 { sat_u16(v) } else { v };
-    let mut buf = vec![0f32; dwidth];
-    let mut sum = vec![0f32; dwidth];
-    let Some(first) = ytab.first() else { return out };
-    let mut prev_dy = first.di;
-    for t in &ytab {
-        let beta = t.alpha;
-        let (dy, sy) = (t.di, t.si);
-        let s = m.row(sy);
-        buf.iter_mut().for_each(|b| *b = 0.0);
-        for k in &xtab {
-            for c in 0..cn {
-                buf[k.di + c] += s[k.si + c] * k.alpha;
-            }
+    // Group contiguous ytab entries by destination row `dy` so each output row is independent.
+    let mut row_ranges = vec![(0usize, 0usize); nh];
+    let mut idx = 0usize;
+    while idx < ytab.len() {
+        let dy = ytab[idx].di;
+        let start = idx;
+        while idx < ytab.len() && ytab[idx].di == dy {
+            idx += 1;
         }
-        if dy != prev_dy {
-            let d = &mut out[prev_dy * dwidth..(prev_dy + 1) * dwidth];
-            for dx in 0..dwidth {
-                d[dx] = cast(sum[dx]);
-                sum[dx] = beta * buf[dx];
-            }
-            prev_dy = dy;
-        } else {
-            for dx in 0..dwidth {
-                sum[dx] += beta * buf[dx];
-            }
+        if dy < nh {
+            row_ranges[dy] = (start, idx);
         }
     }
-    let d = &mut out[prev_dy * dwidth..(prev_dy + 1) * dwidth];
-    for dx in 0..dwidth {
-        d[dx] = cast(sum[dx]);
+    let process_row = |dy: usize, d: &mut [f32], buf: &mut [f32], sum: &mut [f32]| {
+        let (start, end) = row_ranges[dy];
+        if start == end {
+            return;
+        }
+        sum.fill(0.0);
+        for (ti, t) in ytab[start..end].iter().enumerate() {
+            let beta = t.alpha;
+            let s = m.row(t.si);
+            buf.fill(0.0);
+            for k in &xtab {
+                for c in 0..cn {
+                    buf[k.di + c] += s[k.si + c] * k.alpha;
+                }
+            }
+            if ti == 0 {
+                for dx in 0..dwidth {
+                    sum[dx] = beta * buf[dx];
+                }
+            } else {
+                for dx in 0..dwidth {
+                    sum[dx] += beta * buf[dx];
+                }
+            }
+        }
+        for dx in 0..dwidth {
+            d[dx] = cast(sum[dx]);
+        }
+    };
+    if out.len() < crate::parx::MIN_LEN {
+        let (mut buf, mut sum) = (vec![0f32; dwidth], vec![0f32; dwidth]);
+        for (dy, d) in out.chunks_exact_mut(dwidth).enumerate() {
+            process_row(dy, d, &mut buf, &mut sum);
+        }
+    } else {
+        use rayon::prelude::*;
+        out.par_chunks_exact_mut(dwidth).enumerate().for_each_init(
+            || (vec![0f32; dwidth], vec![0f32; dwidth]),
+            |(buf, sum), (dy, d)| {
+                crate::parx::simd(|| process_row(dy, d, buf, sum));
+            },
+        );
     }
     out
 }
@@ -517,7 +546,7 @@ fn resize_generic(
     crate::parx::chunks_mut_enum(&mut out[..], width, |dy, d| {
         let sy0 = yofs[dy];
         let b = &beta[dy * ksize..(dy + 1) * ksize];
-        let rows: Vec<&[f32]> = crate::parx::collect_range(ksize, |k| hrows[clip(sy0 - ksize2 + 1 + k as i32, 0, m.h as i32)].as_slice());
+        let rows: Vec<&[f32]> = (0..ksize).map(|k| hrows[clip(sy0 - ksize2 + 1 + k as i32, 0, m.h as i32)].as_slice()).collect();
         for x in 0..width {
             let v = if x < nested_end {
                 let mut acc = rows[ksize - 1][x] * b[ksize - 1];
@@ -556,7 +585,6 @@ pub fn cv_resize(
     let cn = planes.len();
     // the engine planar R, G, B -> interleaved B, G, R.
     let order: Vec<usize> = if cn == 3 { vec![2, 1, 0] } else { (0..cn).collect() };
-    use rayon::prelude::*;
     let mut inter = vec![0f32; w * h * cn];
     if cn > 0 {
         crate::parx::chunks_mut_enum(&mut inter[..], cn, |p, px| {
@@ -571,14 +599,12 @@ pub fn cv_resize(
         dering_interleaved(&mut out, &guide, nw, nh, cn, depth);
     }
     let mut res = vec![vec![0f32; nw * nh]; cn];
-    res.par_iter_mut().enumerate().for_each(|(c, plane)| {
-        crate::parx::simd(|| {
-            let k = order.iter().position(|&o| o == c).unwrap_or(c);
-            crate::parx::each_mut_enum(&mut (plane)[..], |p, v| {
-                *v = out[p * cn + k];
-            });
-        })
-    });
+    for (c, plane) in res.iter_mut().enumerate() {
+        let k = order.iter().position(|&o| o == c).unwrap_or(c);
+        crate::parx::each_mut_enum(&mut plane[..], |p, v| {
+            *v = out[p * cn + k];
+        });
+    }
     res
 }
 

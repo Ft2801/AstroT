@@ -36,7 +36,7 @@
 
 mod aavso;
 pub(crate) mod aavso_batch;
-mod ai_ops;
+pub(crate) mod ai_ops;
 pub(crate) mod annotate;
 mod annotate_objects;
 mod astrobin;

@@ -376,11 +376,17 @@ fn idwt_axis(a: &Plane<f64>, d: &Plane<f64>, axis: usize) -> Plane<f64> {
 /// `np.roll(x, 1, axis)`.
 fn roll(p: &Plane<f64>, axis: usize) -> Plane<f64> {
     let mut v = vec![0f64; p.v.len()];
-    for r in 0..p.h {
-        for c in 0..p.w {
-            let (nr, nc) = if axis == 0 { ((r + 1) % p.h, c) } else { (r, (c + 1) % p.w) };
-            v[nr * p.w + nc] = p.v[r * p.w + c];
-        }
+    if p.w > 0 && p.h > 0 {
+        crate::parx::chunks_mut_enum(&mut v, p.w, |nr, out_row| {
+            let sr = if axis == 0 { (nr + p.h - 1) % p.h } else { nr };
+            let srow = &p.v[sr * p.w..(sr + 1) * p.w];
+            if axis == 0 {
+                out_row.copy_from_slice(srow);
+            } else {
+                out_row[0] = srow[p.w - 1];
+                out_row[1..].copy_from_slice(&srow[..p.w - 1]);
+            }
+        });
     }
     Plane { w: p.w, h: p.h, v }
 }
@@ -388,25 +394,26 @@ fn roll(p: &Plane<f64>, axis: usize) -> Plane<f64> {
 /// `pywt.iswt2` of the coarsest approximation (single precision) and the thresholded details
 /// (double precision, the coarsest level first): the reconstruction runs in double precision.
 pub(crate) fn iswt2(approx: &Plane<f32>, details: &[[Plane<f64>; 3]]) -> Plane<f64> {
-    let mut output = Plane { w: approx.w, h: approx.h, v: approx.v.iter().map(|v| f64::from(*v)).collect() };
+    use rayon::prelude::*;
+    let mut output = Plane { w: approx.w, h: approx.h, v: crate::parx::map_collect(&approx.v, |v| f64::from(*v)) };
     let n = details.len();
     for (j, det) in details.iter().enumerate() {
         let step = 1usize << (n - j - 1);
         let (sh0, sh1) = (det[0].h, det[0].w);
-        for f0 in 0..step {
-            for f1 in 0..step {
-                let approx_copy = output.clone();
+        // Each (f0, f1) pair reads and writes strictly disjoint residue classes (r % step == f0,
+        // c % step == f1), so a single snapshot per level suffices and all subgrids are independent.
+        let approx_snapshot = output.clone();
+        let tasks: Vec<(usize, usize)> = (0..step).flat_map(|f0| (0..step).map(move |f1| (f0, f1))).collect();
+        let subgrids: Vec<(Vec<usize>, Vec<usize>, Vec<f64>)> = tasks
+            .into_par_iter()
+            .map(|(f0, f1)| {
                 let rows: Vec<usize> = (f0..sh0).step_by(step).collect();
                 let cols: Vec<usize> = (f1..sh1).step_by(step).collect();
-                for r in &rows {
-                    for c in &cols {
-                        output.v[r * sh1 + c] = 0.0;
-                    }
-                }
+                let mut acc = vec![0.0f64; rows.len() * cols.len()];
                 for (o0, o1) in [(0usize, 0usize), (0, 1), (1, 0), (1, 1)] {
                     let (r0, c0) = (f0 + o0 * step, f1 + o1 * step);
                     let sub = |p: &Plane<f64>| take(p, r0, 2 * step, c0, 2 * step);
-                    let (da, ad, dd, aa) = (sub(&det[0]), sub(&det[1]), sub(&det[2]), sub(&approx_copy));
+                    let (da, ad, dd, aa) = (sub(&det[0]), sub(&det[1]), sub(&det[2]), sub(&approx_snapshot));
                     let a = idwt_axis(&aa, &ad, 1);
                     let d = idwt_axis(&da, &dd, 1);
                     let mut x = idwt_axis(&a, &d, 0);
@@ -416,16 +423,24 @@ pub(crate) fn iswt2(approx: &Plane<f32>, details: &[[Plane<f64>; 3]]) -> Plane<f
                     if o1 == 1 {
                         x = roll(&x, 1);
                     }
-                    for (ri, r) in rows.iter().enumerate() {
-                        for (ci, c) in cols.iter().enumerate() {
-                            output.v[r * sh1 + c] += x.v[ri * x.w + ci];
+                    for (ri, dst_row) in acc.chunks_exact_mut(cols.len()).enumerate() {
+                        let src_row = &x.v[ri * x.w..ri * x.w + cols.len()];
+                        for (dst, &sv) in dst_row.iter_mut().zip(src_row) {
+                            *dst += sv;
                         }
                     }
                 }
-                for r in &rows {
-                    for c in &cols {
-                        output.v[r * sh1 + c] /= 4.0;
-                    }
+                for v in &mut acc {
+                    *v /= 4.0;
+                }
+                (rows, cols, acc)
+            })
+            .collect();
+        for (rows, cols, acc) in subgrids {
+            for (ri, &r) in rows.iter().enumerate() {
+                let srow = &acc[ri * cols.len()..(ri + 1) * cols.len()];
+                for (ci, &c) in cols.iter().enumerate() {
+                    output.v[r * sh1 + c] = srow[ci];
                 }
             }
         }

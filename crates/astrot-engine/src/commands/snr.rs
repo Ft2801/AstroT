@@ -107,7 +107,17 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let planes: Vec<Vec<f32>> = img
         .planes()
         .take(take)
-        .map(|pl| if bottom_up { crate::parx::collect_range(w * h, |k| pl[(h - 1 - k / w) * w + k % w]) } else { pl.to_vec() })
+        .map(|pl| {
+            if bottom_up {
+                let mut out = vec![0.0f32; w * h];
+                crate::parx::chunks_mut_enum(&mut out[..], w, |y, row| {
+                    row.copy_from_slice(&pl[(h - 1 - y) * w..(h - y) * w]);
+                });
+                out
+            } else {
+                pl.to_vec()
+            }
+        })
         .collect();
     let held = |r: &Region| if bottom_up { r.turned(h) } else { r.clone() };
     let roi = p.roi.as_ref().map(held).map(|r| r.samples(w, h)).unwrap_or_default();

@@ -279,22 +279,6 @@ pub(crate) const SETTINGS: &[S] = &[
     },
     S {
         group: "core",
-        key: "rar_model",
-        kind: Kind::Str,
-        default: None,
-        range: None,
-        desc: "ONNX model of the Residual Aberration Removal",
-    },
-    S {
-        group: "core",
-        key: "rar_worker",
-        kind: Kind::Str,
-        default: None,
-        range: None,
-        desc: "location of the Residual Aberration Removal worker script",
-    },
-    S {
-        group: "core",
         key: "asnet_dir",
         kind: Kind::Str,
         default: None,

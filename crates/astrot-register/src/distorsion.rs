@@ -213,11 +213,11 @@ pub fn init_disto_map(rx: usize, ry: usize, disto: &mut DistoData) -> bool {
     }
     let mut xmap = vec![0f32; rx * ry];
     let mut ymap = vec![0f32; rx * ry];
-    for v in 0..ry {
-        for u in 0..rx {
-            xmap[v * rx + u] = u as f32;
-            ymap[v * rx + u] = v as f32;
-        }
+    if rx > 0 {
+        crate::parx::each_mut_enum2(&mut xmap, &mut ymap, |idx, xm, ym| {
+            *xm = (idx % rx) as f32;
+            *ym = (idx / rx) as f32;
+        });
     }
     if disto.dtype == DistoType::MapD2S {
         map_undistortion_d2s(disto, rx, ry, &mut xmap, &mut ymap);
@@ -243,27 +243,25 @@ pub fn map_undistortion_interp(
     let (Some(dxm), Some(dym)) = (&disto.xmap, &disto.ymap) else {
         return; // Pipeline g_asserts on this; keeping the maps absent leaves the input untouched
     };
-    for v in 0..ry_out {
-        for u in 0..rx_out {
-            let r = v * rx_out + u;
-            let i = xmap[r].floor() as i32;
-            let j = ymap[r].floor() as i32;
-            if i < 0 || i > rx_in as i32 - 2 || j < 0 || j > ry_in as i32 - 2 {
-                xmap[r] = -1.0;
-                ymap[r] = -1.0;
-            } else {
-                let s = (j as usize) * rx_in + i as usize;
-                let c1 = xmap[r] - i as f32;
-                let c2 = ymap[r] - j as f32;
-                let w11 = (1.0 - c1) * (1.0 - c2);
-                let w12 = c1 * (1.0 - c2);
-                let w21 = (1.0 - c1) * c2;
-                let w22 = c1 * c2;
-                xmap[r] = w11 * dxm[s] + w12 * dxm[s + 1] + w21 * dxm[s + rx_in] + w22 * dxm[s + rx_in + 1];
-                ymap[r] = w11 * dym[s] + w12 * dym[s + 1] + w21 * dym[s + rx_in] + w22 * dym[s + rx_in + 1];
-            }
+    let n = rx_out * ry_out;
+    crate::parx::each_mut_zip_mut(&mut xmap[..n], &mut ymap[..n], |xm, ym| {
+        let i = xm.floor() as i32;
+        let j = ym.floor() as i32;
+        if i < 0 || i > rx_in as i32 - 2 || j < 0 || j > ry_in as i32 - 2 {
+            *xm = -1.0;
+            *ym = -1.0;
+        } else {
+            let s = (j as usize) * rx_in + i as usize;
+            let c1 = *xm - i as f32;
+            let c2 = *ym - j as f32;
+            let w11 = (1.0 - c1) * (1.0 - c2);
+            let w12 = c1 * (1.0 - c2);
+            let w21 = (1.0 - c1) * c2;
+            let w22 = c1 * c2;
+            *xm = w11 * dxm[s] + w12 * dxm[s + 1] + w21 * dxm[s + rx_in] + w22 * dxm[s + rx_in + 1];
+            *ym = w11 * dym[s] + w12 * dym[s + 1] + w21 * dym[s + rx_in] + w22 * dym[s + rx_in + 1];
         }
-    }
+    });
 }
 
 /// `prepare_H_with_disto_4remap`: apply the dst-to-src homography to the pixel grid of the
@@ -280,22 +278,19 @@ pub fn prepare_h_with_disto_4remap(
     xmap: &mut Vec<f32>,
     ymap: &mut Vec<f32>,
 ) {
-    let mut index = 0usize;
-    xmap.clear();
-    ymap.clear();
-    xmap.reserve(rx_out * ry_out);
-    ymap.reserve(rx_out * ry_out);
-    for y in 0..ry_out {
-        for x in 0..rx_out {
-            let (x0, y0) = (x as f32, y as f32);
+    let n = rx_out * ry_out;
+    xmap.resize(n, 0.0);
+    ymap.resize(n, 0.0);
+    if rx_out > 0 {
+        crate::parx::each_mut_enum2(&mut xmap[..n], &mut ymap[..n], |idx, xm, ym| {
+            let x0 = (idx % rx_out) as f32;
+            let y0 = (idx / rx_out) as f32;
             // `float z`: the scale is rounded to single precision before it is used.
             let z = f64::from((1.0 / (f64::from(x0) * h[6] + f64::from(y0) * h[7] + h[8])) as f32);
-            xmap.push(((f64::from(x0) * h[0] + f64::from(y0) * h[1] + h[2]) * z) as f32);
-            ymap.push(((f64::from(x0) * h[3] + f64::from(y0) * h[4] + h[5]) * z) as f32);
-            index += 1;
-        }
+            *xm = ((f64::from(x0) * h[0] + f64::from(y0) * h[1] + h[2]) * z) as f32;
+            *ym = ((f64::from(x0) * h[3] + f64::from(y0) * h[4] + h[5]) * z) as f32;
+        });
     }
-    let _ = index;
     if disto.dtype == DistoType::D2S {
         map_undistortion_d2s(disto, rx_out, ry_out, xmap, ymap);
     } else if disto.dtype == DistoType::MapD2S {

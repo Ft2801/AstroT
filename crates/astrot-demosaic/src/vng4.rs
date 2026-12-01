@@ -61,15 +61,23 @@ const CHOOD: [isize; 16] = [-1, -1, -1, 0, -1, 1, 0, 1, 1, 1, 1, 0, 1, -1, 0, -1
 
 /// librtprocess `interpolate_row_redblue` (bayerhelper.h): red and blue of row `i` from the raw
 /// data and the green of rows `i - 1`, `i`, `i + 1`, for columns 3 to `width - 4`.
-pub(crate) fn interpolate_row_redblue(raw: &[f32], cfa: &CfArray, out: &mut Rgb, i: isize, width: usize) {
+pub(crate) fn interpolate_row_redblue_slices(
+    raw: &[f32],
+    green: &[f32],
+    cfa: &CfArray,
+    red_row: &mut [f32],
+    blue_row: &mut [f32],
+    i: isize,
+    width: usize,
+) {
     let w = width as isize;
     let u = |k: isize| k as usize;
     let swap = fc(cfa, i, 0) == 2 || fc(cfa, i, 1) == 2;
     let r = |ii: isize, j: isize| raw[u(ii * w + j)];
     for j in 3..w - 3 {
-        let pg = |jj: isize| out.green[u((i - 1) * w + jj)];
-        let cg = |jj: isize| out.green[u(i * w + jj)];
-        let ng = |jj: isize| out.green[u((i + 1) * w + jj)];
+        let pg = |jj: isize| green[u((i - 1) * w + jj)];
+        let cg = |jj: isize| green[u(i * w + jj)];
+        let ng = |jj: isize| green[u((i + 1) * w + jj)];
         let (ar, ab);
         if fc(cfa, i, j) & 1 == 0 {
             ar = r(i, j);
@@ -80,14 +88,41 @@ pub(crate) fn interpolate_row_redblue(raw: &[f32], cfa: &CfArray, out: &mut Rgb,
             ar = cg(j) + (r(i, j - 1) - cg(j - 1) + r(i, j + 1) - cg(j + 1)) / 2.0;
             ab = cg(j) + (r(i - 1, j) - pg(j) + r(i + 1, j) - ng(j)) / 2.0;
         }
-        let k = u(i * w + j);
+        let col = j as usize;
         if swap {
-            out.blue[k] = ar;
-            out.red[k] = ab;
+            blue_row[col] = ar;
+            red_row[col] = ab;
         } else {
-            out.red[k] = ar;
-            out.blue[k] = ab;
+            red_row[col] = ar;
+            blue_row[col] = ab;
         }
+    }
+}
+
+/// Parallel red/blue interpolation across rows `row_start..row_end` (exclusive).
+pub(crate) fn interpolate_rows_redblue(raw: &[f32], cfa: &CfArray, out: &mut Rgb, row_start: usize, row_end: usize) {
+    let width = out.width;
+    if row_start >= row_end || width <= 6 {
+        return;
+    }
+    let start = row_start * width;
+    let end = row_end * width;
+    let red = &mut out.red[start..end];
+    let blue = &mut out.blue[start..end];
+    let green = &out.green;
+    if red.len() < crate::parx::MIN_LEN {
+        crate::parx::simd(|| {
+            for (k, (rrow, brow)) in red.chunks_exact_mut(width).zip(blue.chunks_exact_mut(width)).enumerate() {
+                interpolate_row_redblue_slices(raw, green, cfa, rrow, brow, (row_start + k) as isize, width);
+            }
+        });
+    } else {
+        use rayon::prelude::*;
+        red.par_chunks_exact_mut(width).zip(blue.par_chunks_exact_mut(width)).enumerate().for_each(|(k, (rrow, brow))| {
+            crate::parx::simd(|| {
+                interpolate_row_redblue_slices(raw, green, cfa, rrow, brow, (row_start + k) as isize, width);
+            });
+        });
     }
 }
 
@@ -142,30 +177,27 @@ pub fn vng4_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArray
         }
     }
 
-    let lin = |image: &mut [f32], row: isize, col: isize| {
-        let pix = (row * w + col) * 4;
-        let t = u((row & 15) * 16 + (col & 15));
-        let ip = &lcode[t];
-        let mut sum = [0.0f32; 4];
-        for i in 0..8 {
-            sum[u(ip[2 * i + 1])] += image[u(pix + ip[2 * i])] * mul[t][i];
+    // Scatter raw samples and linearly interpolate missing colours per row: `lin` only reads the
+    // native CFA sample of its 3x3 neighbours (which equals `raw`), so every row is independent.
+    crate::parx::chunks_mut_enum(&mut image, width * 4, |ii_u, irow| {
+        let ii = ii_u as isize;
+        for jj in 0..w {
+            irow[u(jj * 4) + fc(cfarray, ii, jj) as usize] = raw[u(ii * w + jj)];
         }
-        for i in 0..(COLORS - 1) as usize {
-            let c = ip[16 + i];
-            image[u(pix + c)] = sum[u(c)] * csum[t][i];
-        }
-    };
-    // Single chunk: firstRow = 0, lastRow = height - 1, so the trailing first/last row passes
-    // of the C++ never run.
-    crate::parx::simd(|| {
-        for ii in 0..h {
-            for jj in 0..w {
-                image[u((ii * w + jj) * 4) + fc(cfarray, ii, jj) as usize] = raw[u(ii * w + jj)];
-            }
-            if ii - 1 > 0 {
-                let row = ii - 1;
-                for col in 1..w - 1 {
-                    lin(&mut image, row, col);
+        if ii >= 1 && ii < h - 1 {
+            for col in 1..w - 1 {
+                let t = u((ii & 15) * 16 + (col & 15));
+                let ip = &lcode[t];
+                let mut sum = [0.0f32; 4];
+                let base_pix = ii * w + col;
+                for i in 0..8 {
+                    let nb_off = ip[2 * i] >> 2;
+                    sum[u(ip[2 * i + 1])] += raw[u(base_pix + nb_off)] * mul[t][i];
+                }
+                let pix = u(col * 4);
+                for i in 0..(COLORS - 1) as usize {
+                    let c = ip[16 + i];
+                    irow[pix + u(c)] = sum[u(c)] * csum[t][i];
                 }
             }
         }
@@ -217,62 +249,64 @@ pub fn vng4_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArray
     }
 
     let mut out = Rgb::new(width, height);
-    let first_row = 2isize;
-    for row in 2..h - 2 {
-        for col in 2..w - 2 {
-            let pix = (row * w + col) * 4;
-            let px = |k: i64| image[u(pix + k as isize)];
-            let mut color = fc(cfarray, row, col);
-            let cd = &code[u((row & prow) * 2 + (col & pcol))];
-            let mut ip = 0usize;
-            let mut gval = [0.0f32; 8];
-            while cd[ip] != i64::from(i32::MAX) {
-                let diff = (px(cd[ip]) - px(cd[ip + 1])).abs() * f32::from_bits(cd[ip + 2] as u32);
-                gval[cd[ip + 3] as usize] += diff;
-                ip += 5;
-                if cd[ip - 1] != -1 {
-                    gval[cd[ip - 1] as usize] += diff;
-                    ip += 1;
-                }
-            }
-            ip += 1;
-            // librtprocess::min/max with eight arguments: min(min(a, b), min(rest...)).
-            let mn = cmin(cmin(gval[0], gval[1]), cmin(cmin(gval[2], gval[3]), cmin(cmin(gval[4], gval[5]), cmin(gval[6], gval[7]))));
-            let mx = cmax(cmax(gval[0], gval[1]), cmax(cmax(gval[2], gval[3]), cmax(cmax(gval[4], gval[5]), cmax(gval[6], gval[7]))));
-            let thold = mn + mx * 0.5;
-            let mut sum0 = 0.0f32;
-            let mut sum1 = 0.0f32;
-            let greenval = image[u(pix) + color as usize];
-            let mut num = 0i32;
-            if color & 1 != 0 {
-                color ^= 2;
-                for g in 0..8 {
-                    if gval[g] <= thold {
-                        if cd[ip + 1] != 0 {
-                            sum0 += greenval + px(cd[ip + 1]);
-                        }
-                        sum1 += px(cd[ip] + i64::from(color));
-                        num += 1;
+    if height > 4 && width > 4 {
+        crate::parx::chunks_mut_enum(&mut out.green[2 * width..(height - 2) * width], width, |ri, grow| {
+            let row = (ri + 2) as isize;
+            for col in 2..w - 2 {
+                let pix = (row * w + col) * 4;
+                let px = |k: i64| image[u(pix + k as isize)];
+                let mut color = fc(cfarray, row, col);
+                let cd = &code[u((row & prow) * 2 + (col & pcol))];
+                let mut ip = 0usize;
+                let mut gval = [0.0f32; 8];
+                while cd[ip] != i64::from(i32::MAX) {
+                    let diff = (px(cd[ip]) - px(cd[ip + 1])).abs() * f32::from_bits(cd[ip + 2] as u32);
+                    gval[cd[ip + 3] as usize] += diff;
+                    ip += 5;
+                    if cd[ip - 1] != -1 {
+                        gval[cd[ip - 1] as usize] += diff;
+                        ip += 1;
                     }
-                    ip += 2;
                 }
-                sum0 *= 0.5;
-            } else {
-                for g in 0..8 {
-                    if gval[g] <= thold {
-                        if cd[ip + 1] != 0 {
-                            sum0 += greenval + px(cd[ip + 1]);
+                ip += 1;
+                // librtprocess::min/max with eight arguments: min(min(a, b), min(rest...)).
+                let mn = cmin(cmin(gval[0], gval[1]), cmin(cmin(gval[2], gval[3]), cmin(cmin(gval[4], gval[5]), cmin(gval[6], gval[7]))));
+                let mx = cmax(cmax(gval[0], gval[1]), cmax(cmax(gval[2], gval[3]), cmax(cmax(gval[4], gval[5]), cmax(gval[6], gval[7]))));
+                let thold = mn + mx * 0.5;
+                let mut sum0 = 0.0f32;
+                let mut sum1 = 0.0f32;
+                let greenval = image[u(pix) + color as usize];
+                let mut num = 0i32;
+                if color & 1 != 0 {
+                    color ^= 2;
+                    for g in 0..8 {
+                        if gval[g] <= thold {
+                            if cd[ip + 1] != 0 {
+                                sum0 += greenval + px(cd[ip + 1]);
+                            }
+                            sum1 += px(cd[ip] + i64::from(color));
+                            num += 1;
                         }
-                        sum1 += px(cd[ip] + 1) + px(cd[ip] + 3);
-                        num += 1;
+                        ip += 2;
                     }
-                    ip += 2;
+                    sum0 *= 0.5;
+                } else {
+                    for g in 0..8 {
+                        if gval[g] <= thold {
+                            if cd[ip + 1] != 0 {
+                                sum0 += greenval + px(cd[ip + 1]);
+                            }
+                            sum1 += px(cd[ip] + 1) + px(cd[ip] + 3);
+                            num += 1;
+                        }
+                        ip += 2;
+                    }
                 }
+                grow[u(col)] = greenval + (sum1 - sum0) / (2 * num) as f32;
             }
-            out.green[u(row * w + col)] = greenval + (sum1 - sum0) / (2 * num) as f32;
-        }
-        if row - 1 > first_row {
-            interpolate_row_redblue(raw, cfarray, &mut out, row - 1, width);
+        });
+        if height > 6 {
+            interpolate_rows_redblue(raw, cfarray, &mut out, 3, height - 3);
         }
     }
 

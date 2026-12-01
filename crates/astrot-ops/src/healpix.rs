@@ -606,8 +606,11 @@ impl Map {
     /// pixel that falls outside the figure of the projection is `f32::NAN`.
     pub fn render(&self, grid: &Grid, interpolation: Interpolation, grid_frame: Frame) -> Vec<f32> {
         let mut out = vec![f32::NAN; grid.width * grid.height];
-        for y in 0..grid.height {
-            for x in 0..grid.width {
+        if grid.width == 0 || grid.height == 0 {
+            return out;
+        }
+        crate::parx::chunks_exact_mut_enum(&mut out, grid.width, |y, row| {
+            for (x, slot) in row.iter_mut().enumerate() {
                 let Some(direction) = grid.direction(x, y) else { continue };
                 let direction = if grid_frame == self.frame {
                     direction
@@ -616,12 +619,12 @@ impl Map {
                 } else {
                     direction.to_galactic()
                 };
-                out[y * grid.width + x] = match interpolation {
+                *slot = match interpolation {
                     Interpolation::Nearest => self.sample_nearest(direction),
                     Interpolation::Bilinear => self.sample_bilinear(direction),
                 };
             }
-        }
+        });
         out
     }
 }

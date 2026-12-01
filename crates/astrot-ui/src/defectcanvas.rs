@@ -333,19 +333,19 @@ impl crate::app::AstroTApp {
         let luts = astrot_engine::tstar_display_luts(BG_STRETCH, &planes);
         let sx = (w as f32 / pw).max(1.0);
         let sy = (h as f32 / ph).max(1.0);
-        let mut rgb = Vec::with_capacity(iw * ih * 3);
-        for y in 0..ih {
+        let mut rgb = vec![0u8; iw * ih * 3];
+        crate::parx::chunks_exact_mut_enum(&mut rgb, iw * 3, |y, row| {
+            let py = ((y as f32 * sy) as usize).min(h - 1);
             for x in 0..iw {
                 let px = ((x as f32 * sx) as usize).min(w - 1);
-                let py = ((y as f32 * sy) as usize).min(h - 1);
                 let i = py * w + px;
                 let (r, g, b) =
                     if planes.len() >= 3 { (planes[0][i], planes[1][i], planes[2][i]) } else { (planes[0][i], planes[0][i], planes[0][i]) };
-                rgb.push((astrot_engine::tstar_lut_lookup(&luts[0], r).clamp(0.0, 1.0) * 255.0) as u8);
-                rgb.push((astrot_engine::tstar_lut_lookup(&luts[1], g).clamp(0.0, 1.0) * 255.0) as u8);
-                rgb.push((astrot_engine::tstar_lut_lookup(&luts[2], b).clamp(0.0, 1.0) * 255.0) as u8);
+                row[x * 3] = (astrot_engine::tstar_lut_lookup(&luts[0], r).clamp(0.0, 1.0) * 255.0) as u8;
+                row[x * 3 + 1] = (astrot_engine::tstar_lut_lookup(&luts[1], g).clamp(0.0, 1.0) * 255.0) as u8;
+                row[x * 3 + 2] = (astrot_engine::tstar_lut_lookup(&luts[2], b).clamp(0.0, 1.0) * 255.0) as u8;
             }
-        }
+        });
         let img = egui::ColorImage::from_rgb([iw, ih], &rgb);
         let tex = ui.ctx().load_texture(format!("defectcanvas.{window_id}"), img, TextureOptions::NEAREST);
         let tex_id = tex.id();

@@ -160,22 +160,24 @@ pub(crate) fn parse_starcomposer(args: &[String]) -> Result<Value> {
 /// The `normalize_input` of StarComposer on a floating point frame.
 fn normalize_input(planes: &mut [Vec<f32>]) {
     let max = planes.iter().flatten().copied().fold(f32::NEG_INFINITY, f32::max);
-    for v in planes.iter_mut().flatten() {
-        if v.is_nan() || *v == f32::NEG_INFINITY {
-            *v = 0.0;
-        } else if *v == f32::INFINITY {
-            *v = 1.0;
-        }
+    for p in planes.iter_mut() {
+        crate::parx::each_mut(p, |v| {
+            if v.is_nan() || *v == f32::NEG_INFINITY {
+                *v = 0.0;
+            } else if *v == f32::INFINITY {
+                *v = 1.0;
+            }
+        });
     }
     let max = f64::from(max);
     if max > 1.0 + 1e-5 {
         let div = if max <= 65535.0 { 65535.0f32 } else { max as f32 };
-        for v in planes.iter_mut().flatten() {
-            *v /= div;
+        for p in planes.iter_mut() {
+            crate::parx::each_mut(p, |v| *v /= div);
         }
     } else {
-        for v in planes.iter_mut().flatten() {
-            *v = v.clamp(0.0, 1.0);
+        for p in planes.iter_mut() {
+            crate::parx::each_mut(p, |v| *v = v.clamp(0.0, 1.0));
         }
     }
 }
@@ -219,15 +221,13 @@ fn rational_tonemap(data: &[f32], d: f64, b: f64) -> Vec<f32> {
     let s = u * u * u;
     let t = (1.0 + 0.60 * s).max(1e-3);
     let (t32, k32, km1) = (t as f32, k as f32, (k - 1.0) as f32);
-    data.iter()
-        .map(|v| {
-            let x = v.clamp(0.0, 1.0);
-            let denom = (x + t32 * (1.0 - x)).max(1e-9f32);
-            let xn = (x / denom).clamp(0.0, 1.0);
-            let den = km1 * xn + 1.0;
-            ((k32 * xn) / den).clamp(0.0, 1.0)
-        })
-        .collect()
+    crate::parx::map_collect(data, |v| {
+        let x = v.clamp(0.0, 1.0);
+        let denom = (x + t32 * (1.0 - x)).max(1e-9f32);
+        let xn = (x / denom).clamp(0.0, 1.0);
+        let den = km1 * xn + 1.0;
+        ((k32 * xn) / den).clamp(0.0, 1.0)
+    })
 }
 
 /// `apply_large_structure_rejection`: the image less a Gaussian low pass 1/15 of its short side.
@@ -238,13 +238,13 @@ fn large_structure_rejection(planes: &mut [Vec<f32>], w: usize, h: usize, intens
     }
     let k = k.max(3);
     let (keep, take) = ((1.0 - intensity) as f32, intensity as f32);
+    let mut low = vec![0f32; w * h];
     for (c, p) in planes.iter_mut().enumerate() {
-        let mut low = vec![0f32; p.len()];
         astrot_cv::smooth::gaussian_blur_plane_32f_ksize(p, &mut low, w, h, 3, c, k, 0.0);
-        for (v, l) in p.iter_mut().zip(&low) {
+        crate::parx::each_mut_zip(p, &low, |v, l| {
             let high = (*v - *l).max(0.0);
             *v = *v * keep + high * take;
-        }
+        });
     }
 }
 
@@ -252,42 +252,47 @@ fn large_structure_rejection(planes: &mut [Vec<f32>], w: usize, h: usize, intens
 fn optical_healing(planes: &mut [Vec<f32>], w: usize, h: usize, strength: i64) {
     let n = w * h;
     let mut hwc = vec![0f32; n * 3];
-    for (c, p) in planes.iter().enumerate() {
-        for (i, v) in p.iter().enumerate() {
-            hwc[i * 3 + c] = *v;
-        }
-    }
+    let (p0, p1, p2) = (planes[0].as_slice(), planes[1].as_slice(), planes[2].as_slice());
+    crate::parx::chunks_exact_mut_enum(&mut hwc, 3, |i, px| {
+        px[0] = p0[i];
+        px[1] = p1[i];
+        px[2] = p2[i];
+    });
     let mut ycc = astrot_cv::ocv::rgb_to_ycrcb_f32(&hwc, w, h);
     let mut ksize = (strength * 2 + 1) as usize;
     if ksize % 2 == 0 {
         ksize += 1;
     }
+    let mut plane = vec![0f32; n];
+    let mut out = vec![0f32; n];
     for c in 1..3 {
-        let plane: Vec<f32> = (0..n).map(|i| ycc[i * 3 + c]).collect();
-        let mut out = vec![0f32; n];
+        crate::parx::each_mut_enum(&mut plane[..], |i, slot| {
+            *slot = ycc[i * 3 + c];
+        });
         astrot_cv::smooth::gaussian_blur_plane_32f_ksize(&plane, &mut out, w, h, 1, 0, ksize, 0.0);
-        for (i, v) in out.iter().enumerate() {
-            ycc[i * 3 + c] = *v;
-        }
+        crate::parx::chunks_exact_mut_enum(&mut ycc, 3, |i, px| {
+            px[c] = out[i];
+        });
     }
     let rgb = astrot_cv::ocv::ycrcb_to_rgb_f32(&ycc, w, h);
-    for (c, p) in planes.iter_mut().enumerate() {
-        for (i, v) in p.iter_mut().enumerate() {
-            *v = rgb[i * 3 + c];
-        }
-    }
+    let [r, g, b] = planes else { return };
+    crate::parx::each_mut_enum3(r, g, b, |i, rv, gv, bv| {
+        *rv = rgb[i * 3];
+        *gv = rgb[i * 3 + 1];
+        *bv = rgb[i * 3 + 2];
+    });
 }
 
 /// `apply_star_reduction`: a blend with the erosion by a 3 x 3 (below 0.5) or 5 x 5 ellipse.
 fn star_reduction(planes: &mut [Vec<f32>], w: usize, h: usize, intensity: f64) {
     let k = if intensity < 0.5 { 3 } else { 5 };
     let (keep, take) = ((1.0 - intensity) as f32, intensity as f32);
+    let mut eroded = vec![0f32; w * h];
     for p in planes.iter_mut() {
-        let mut eroded = vec![0f32; p.len()];
         astrot_cv::morph::morph_32f(p, &mut eroded, w, h, 1, k, 1, true);
-        for (v, e) in p.iter_mut().zip(&eroded) {
+        crate::parx::each_mut_zip(p, &eroded, |v, e| {
             *v = *v * keep + *e * take;
-        }
+        });
     }
 }
 
@@ -308,17 +313,17 @@ fn star_pipeline(
     adaptive: bool,
 ) -> Vec<Vec<f32>> {
     normalize_input(&mut img);
-    for v in img.iter_mut().flatten() {
-        *v = v.clamp(0.0, 1.0);
+    for p in img.iter_mut() {
+        crate::parx::each_mut(p, |v| *v = v.clamp(0.0, 1.0));
     }
     // TRANSITION SMOOTHING: cv2.GaussianBlur(img_hwc, (0, 0), 0.5).
+    let mut smooth_buf = vec![0f32; w * h];
     for (c, p) in img.iter_mut().enumerate() {
-        let mut out = vec![0f32; p.len()];
-        astrot_cv::smooth::gaussian_blur_plane_32f(p, &mut out, w, h, 3, c, 0.5);
-        *p = out;
+        astrot_cv::smooth::gaussian_blur_plane_32f(p, &mut smooth_buf, w, h, 3, c, 0.5);
+        std::mem::swap(p, &mut smooth_buf);
     }
     let anchor = if adaptive { calculate_anchor_adaptive(&img, weights) } else { 0.0 };
-    let anchored: Vec<Vec<f32>> = img.iter().map(|p| p.iter().map(|v| (*v - anchor).max(0.0)).collect()).collect();
+    let anchored: Vec<Vec<f32>> = img.iter().map(|p| crate::parx::map_collect(p, |v| (*v - anchor).max(0.0))).collect();
     let d_val = 10f64.powf(log_d);
     let scalar: Vec<Vec<f32>> = anchored.iter().map(|p| rational_tonemap(p, d_val, b)).collect();
     let mut final_: Vec<Vec<f32>> = if grip > 0.001 {
@@ -326,17 +331,20 @@ fn star_pipeline(
         let l_str = rational_tonemap(&l, d_val, b);
         let vector: Vec<Vec<f32>> = anchored
             .iter()
-            .map(|a| a.iter().zip(&l).zip(&l_str).map(|((a, l), s)| (s * (a / (l + 1e-9f32))).clamp(0.0, 1.0)).collect())
+            .map(|a| crate::parx::collect_range(a.len(), |i| (l_str[i] * (a[i] / (l[i] + 1e-9f32))).clamp(0.0, 1.0)))
             .collect();
         let g = grip as f32;
         let grip_map: Vec<f32> = if shadow > 0.01 {
             let l_ref = super::hypermetric::luminance(&scalar[0], &scalar[1], &scalar[2], weights);
-            l_ref.iter().map(|v| g * v.powf(shadow as f32)).collect()
+            crate::parx::map_collect(&l_ref, |v| g * v.powf(shadow as f32))
         } else {
             vec![g; w * h]
         };
         (0..3)
-            .map(|c| (0..w * h).map(|i| (vector[c][i] * grip_map[i] + scalar[c][i] * (1.0 - grip_map[i])).clamp(0.0, 1.0)).collect())
+            .map(|c| {
+                let (vc, sc) = (&vector[c], &scalar[c]);
+                crate::parx::collect_range(w * h, |i| (vc[i] * grip_map[i] + sc[i] * (1.0 - grip_map[i])).clamp(0.0, 1.0))
+            })
             .collect()
     } else {
         scalar
@@ -374,15 +382,20 @@ pub fn compose(mask: &Image, starless: Option<&Image>, p: &StarComposerParams) -
         None => (w, h, stars),
         Some(sl) => {
             let base = rgb_planes(sl);
-            let (ow, oh) = (w.min(sl.width()), h.min(sl.height()));
+            let slw = sl.width();
+            let (ow, oh) = (w.min(slw), h.min(sl.height()));
+            let screen = p.screen;
             let mut out = vec![vec![0f32; ow * oh]; 3];
             for c in 0..3 {
-                for y in 0..oh {
+                let (bc, sc) = (&base[c], &stars[c]);
+                crate::parx::chunks_exact_mut_enum(&mut out[c], ow, |y, row| {
+                    let bs = &bc[y * slw..y * slw + ow];
+                    let ss = &sc[y * w..y * w + ow];
                     for x in 0..ow {
-                        let (s, t) = (base[c][y * sl.width() + x], stars[c][y * w + x]);
-                        out[c][y * ow + x] = if p.screen { 1.0 - (1.0 - s) * (1.0 - t) } else { (s + t).clamp(0.0, 1.0) };
+                        let (s, t) = (bs[x], ss[x]);
+                        row[x] = if screen { 1.0 - (1.0 - s) * (1.0 - t) } else { (s + t).clamp(0.0, 1.0) };
                     }
-                }
+                });
             }
             (ow, oh, out)
         }

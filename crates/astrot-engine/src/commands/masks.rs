@@ -115,11 +115,11 @@ fn autostretch_channels(channels: &mut [Vec<f32>], width: usize, height: usize) 
         return;
     };
     let p = astrot_stretch::stf::plan_params(&img, AS_SHADOWS_CLIPPING, AS_TARGET_BACKGROUND, true).first().copied().unwrap_or_default();
-    crate::parx::each_mut(&mut (channels)[..], |plane| {
-        crate::parx::each_mut(&mut (plane)[..], |v| {
+    for plane in channels.iter_mut() {
+        crate::parx::each_mut(plane, |v| {
             *v = astrot_stretch::mtf::mtf(*v, p.midtones, p.shadows, p.highlights);
         });
-    });
+    }
 }
 
 /// `-bitdepth=` of the mask-creating commands: 8, 16 or 32.

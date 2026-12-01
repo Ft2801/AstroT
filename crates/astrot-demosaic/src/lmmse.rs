@@ -67,8 +67,13 @@ pub fn lmmse_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArra
     let apply_gamma = iterations > 0;
 
     let plane = u(rr1 * cc1);
-    let mut q = vec![0.0f32; plane * 5];
-    let qi = |k: usize, i: isize| k * plane + u(i);
+    let cc1_u = u(cc1);
+    let rr1_u = u(rr1);
+    let mut q0 = vec![0.0f32; plane];
+    let mut q1 = vec![0.0f32; plane];
+    let mut q2 = vec![0.0f32; plane];
+    let mut q3 = vec![0.0f32; plane];
+    let mut q4 = vec![0.0f32; plane];
 
     let mut gamtab = Lut::new(vec![0.0f32; 65536]);
     crate::parx::each_mut_enum(&mut (gamtab.data)[..], |i, g| {
@@ -80,203 +85,259 @@ pub fn lmmse_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArra
         };
     });
 
-    for rrr in BA..rr1 - BA {
-        let row = rrr - BA;
-        for ccc in BA..cc1 - BA {
-            let col = ccc - BA;
-            q[qi(4, rrr * cc1 + ccc)] = gamtab.at(raw[u(row * w + col)]);
-        }
+    if height > 0 && width > 0 {
+        crate::parx::chunks_mut_enum(&mut q4[u(BA) * cc1_u..u(rr1 - BA) * cc1_u], cc1_u, |row, drow| {
+            let srow = &raw[row * width..(row + 1) * width];
+            for col in 0..width {
+                drow[col + u(BA)] = gamtab.at(srow[col]);
+            }
+        });
     }
 
+    use rayon::prelude::*;
+
     // G-R(B)
-    for rr in 2..rr1 - 2 {
-        // at the R(B) sites
-        let mut cc = 2 + (fc(cfarray, rr, 2) & 1) as isize;
-        while cc < cc1 - 2 {
-            let p = rr * cc1 + cc;
-            let r4 = |k: isize| q[qi(4, p + k)];
-            let v0 = 0.0625 * (r4(-w1 - 1) + r4(-w1 + 1) + r4(w1 - 1) + r4(w1 + 1)) + 0.25 * r4(0);
-            // horizontal
-            let mut x0 = -0.25 * (r4(-2) + r4(2)) + 0.5 * (r4(-1) + r4(0) + r4(1));
-            let y = v0 + 0.5 * x0;
-            x0 = if r4(0) > 1.75 * y { crate::ahd::median3(x0, r4(-1), r4(1)) } else { lim(x0, 0.0, 1.0) };
-            x0 -= r4(0);
-            // vertical
-            let mut x1 = -0.25 * (r4(-w2) + r4(w2)) + 0.5 * (r4(-w1) + r4(0) + r4(w1));
-            let y = v0 + 0.5 * x1;
-            x1 = if r4(0) > 1.75 * y { crate::ahd::median3(x1, r4(-w1), r4(w1)) } else { lim(x1, 0.0, 1.0) };
-            x1 -= r4(0);
-            q[qi(0, p)] = x0;
-            q[qi(1, p)] = x1;
-            cc += 2;
-        }
-        // at the G sites
-        let mut ccc = 2 + (fc(cfarray, rr, 3) & 1) as isize;
-        while ccc < cc1 - 2 {
-            let p = rr * cc1 + ccc;
-            let r4 = |k: isize| q[qi(4, p + k)];
-            let x0 = 0.25 * (r4(-2) + r4(2)) - 0.5 * (r4(-1) + r4(0) + r4(1));
-            let x1 = 0.25 * (r4(-w2) + r4(w2)) - 0.5 * (r4(-w1) + r4(0) + r4(w1));
-            let x0 = lim(x0, -1.0, 0.0) + r4(0);
-            let x1 = lim(x1, -1.0, 0.0) + r4(0);
-            q[qi(0, p)] = x0;
-            q[qi(1, p)] = x1;
-            ccc += 2;
-        }
+    if rr1 > 4 && cc1 > 4 {
+        let start = 2 * cc1_u;
+        let end = (rr1_u - 2) * cc1_u;
+        q0[start..end].par_chunks_exact_mut(cc1_u).zip(q1[start..end].par_chunks_exact_mut(cc1_u)).enumerate().for_each(
+            |(ri, (r0, r1))| {
+                let rr = ri as isize + 2;
+                // at the R(B) sites
+                let mut cc = 2 + (fc(cfarray, rr, 2) & 1) as isize;
+                while cc < cc1 - 2 {
+                    let p = rr * cc1 + cc;
+                    let r4 = |k: isize| q4[u(p + k)];
+                    let v0 = 0.0625 * (r4(-w1 - 1) + r4(-w1 + 1) + r4(w1 - 1) + r4(w1 + 1)) + 0.25 * r4(0);
+                    // horizontal
+                    let mut x0 = -0.25 * (r4(-2) + r4(2)) + 0.5 * (r4(-1) + r4(0) + r4(1));
+                    let y = v0 + 0.5 * x0;
+                    x0 = if r4(0) > 1.75 * y { crate::ahd::median3(x0, r4(-1), r4(1)) } else { lim(x0, 0.0, 1.0) };
+                    x0 -= r4(0);
+                    // vertical
+                    let mut x1 = -0.25 * (r4(-w2) + r4(w2)) + 0.5 * (r4(-w1) + r4(0) + r4(w1));
+                    let y = v0 + 0.5 * x1;
+                    x1 = if r4(0) > 1.75 * y { crate::ahd::median3(x1, r4(-w1), r4(w1)) } else { lim(x1, 0.0, 1.0) };
+                    x1 -= r4(0);
+                    r0[u(cc)] = x0;
+                    r1[u(cc)] = x1;
+                    cc += 2;
+                }
+                // at the G sites
+                let mut ccc = 2 + (fc(cfarray, rr, 3) & 1) as isize;
+                while ccc < cc1 - 2 {
+                    let p = rr * cc1 + ccc;
+                    let r4 = |k: isize| q4[u(p + k)];
+                    let x0 = 0.25 * (r4(-2) + r4(2)) - 0.5 * (r4(-1) + r4(0) + r4(1));
+                    let x1 = 0.25 * (r4(-w2) + r4(w2)) - 0.5 * (r4(-w1) + r4(0) + r4(w1));
+                    let x0 = lim(x0, -1.0, 0.0) + r4(0);
+                    let x1 = lim(x1, -1.0, 0.0) + r4(0);
+                    r0[u(ccc)] = x0;
+                    r1[u(ccc)] = x1;
+                    ccc += 2;
+                }
+            },
+        );
     }
 
     // Low pass filter on the colour differences.
-    for rr in 4..rr1 - 4 {
-        for cc in 4..cc1 - 4 {
-            let p = rr * cc1 + cc;
-            let a = |k: usize, d: isize| q[qi(k, p + d)];
-            let x2 = h0 * a(0, 0)
-                + h1 * (a(0, -1) + a(0, 1))
-                + h2 * (a(0, -2) + a(0, 2))
-                + h3 * (a(0, -3) + a(0, 3))
-                + h4 * (a(0, -4) + a(0, 4));
-            let x3 = h0 * a(1, 0)
-                + h1 * (a(1, -w1) + a(1, w1))
-                + h2 * (a(1, -w2) + a(1, w2))
-                + h3 * (a(1, -w3) + a(1, w3))
-                + h4 * (a(1, -w4) + a(1, w4));
-            q[qi(2, p)] = x2;
-            q[qi(3, p)] = x3;
-        }
-    }
+    if rr1 > 8 && cc1 > 8 {
+        let start = 4 * cc1_u;
+        let end = (rr1_u - 4) * cc1_u;
+        q2[start..end].par_chunks_exact_mut(cc1_u).zip(q3[start..end].par_chunks_exact_mut(cc1_u)).enumerate().for_each(
+            |(ri, (r2, r3))| {
+                let rr = ri as isize + 4;
+                for cc in 4..cc1 - 4 {
+                    let p = rr * cc1 + cc;
+                    let a0 = |d: isize| q0[u(p + d)];
+                    let a1 = |d: isize| q1[u(p + d)];
+                    let x2 = h0 * a0(0) + h1 * (a0(-1) + a0(1)) + h2 * (a0(-2) + a0(2)) + h3 * (a0(-3) + a0(3)) + h4 * (a0(-4) + a0(4));
+                    let x3 =
+                        h0 * a1(0) + h1 * (a1(-w1) + a1(w1)) + h2 * (a1(-w2) + a1(w2)) + h3 * (a1(-w3) + a1(w3)) + h4 * (a1(-w4) + a1(w4));
+                    r2[u(cc)] = x2;
+                    r3[u(cc)] = x3;
+                }
+            },
+        );
 
-    // Interpolate G-R(B) at the R(B) sites.
-    for rr in 4..rr1 - 4 {
-        let mut cc = 4 + (fc(cfarray, rr, 4) & 1) as isize;
-        while cc < cc1 - 4 {
-            let p = rr * cc1 + cc;
-            let a = |k: usize, d: isize| q[qi(k, p + d)];
-            let est = |filtered: usize, diff: usize, s: isize| -> (f32, f32) {
-                let mut pv = [0.0f32; 9];
-                for (k, v) in pv.iter_mut().enumerate() {
-                    *v = a(filtered, (k as isize - 4) * s);
-                }
-                let mu = (pv[0] + pv[1] + pv[2] + pv[3] + pv[4] + pv[5] + pv[6] + pv[7] + pv[8]) / 9.0;
-                let mut vx = 1e-7;
-                for v in pv {
-                    vx += sqr(v - mu);
-                }
-                for (k, v) in pv.iter_mut().enumerate() {
-                    *v -= a(diff, (k as isize - 4) * s);
-                }
-                let mut vn = 1e-7;
-                for v in pv {
-                    vn += sqr(v);
-                }
-                let x = (a(diff, 0) * vx + a(filtered, 0) * vn) / (vx + vn);
-                let var = vx * vn / (vx + vn);
-                (x, var)
-            };
-            let (xh, vh) = est(2, 0, 1);
-            let (xv, vv) = est(3, 1, w1);
-            let x = (xh * vv + xv * vh) / (vh + vv);
-            q[qi(4, p)] = x;
-            cc += 2;
-        }
+        // Interpolate G-R(B) at the R(B) sites.
+        crate::parx::chunks_mut_enum(&mut q4[start..end], cc1_u, |ri, r4| {
+            let rr = ri as isize + 4;
+            let mut cc = 4 + (fc(cfarray, rr, 4) & 1) as isize;
+            while cc < cc1 - 4 {
+                let p = rr * cc1 + cc;
+                let est = |filtered: &[f32], diff: &[f32], s: isize| -> (f32, f32) {
+                    let mut pv = [0.0f32; 9];
+                    for (k, v) in pv.iter_mut().enumerate() {
+                        *v = filtered[u(p + (k as isize - 4) * s)];
+                    }
+                    let mu = (pv[0] + pv[1] + pv[2] + pv[3] + pv[4] + pv[5] + pv[6] + pv[7] + pv[8]) / 9.0;
+                    let mut vx = 1e-7;
+                    for v in pv {
+                        vx += sqr(v - mu);
+                    }
+                    for (k, v) in pv.iter_mut().enumerate() {
+                        *v -= diff[u(p + (k as isize - 4) * s)];
+                    }
+                    let mut vn = 1e-7;
+                    for v in pv {
+                        vn += sqr(v);
+                    }
+                    let x = (diff[u(p)] * vx + filtered[u(p)] * vn) / (vx + vn);
+                    let var = vx * vn / (vx + vn);
+                    (x, var)
+                };
+                let (xh, vh) = est(&q2, &q0, 1);
+                let (xv, vv) = est(&q3, &q1, w1);
+                r4[u(cc)] = (xh * vv + xv * vh) / (vh + vv);
+                cc += 2;
+            }
+        });
     }
 
     // Copy the CFA values; green at the R and B sites.
-    for rr in 0..rr1 {
-        let row = rr - BA;
-        for cc in 0..cc1 {
-            let col = cc - BA;
-            let c = fc(cfarray, rr, cc) as usize;
-            let p = rr * cc1 + cc;
-            let v = if row >= 0 && row < h && col >= 0 && col < w { gamtab.at(raw[u(row * w + col)]) } else { 0.0 };
-            q[qi(c, p)] = v;
-            if c != 1 {
-                q[qi(1, p)] = v + q[qi(4, p)];
+    q0.par_chunks_exact_mut(cc1_u).zip(q1.par_chunks_exact_mut(cc1_u)).zip(q2.par_chunks_exact_mut(cc1_u)).enumerate().for_each(
+        |(ri, ((r0, r1), r2))| {
+            let rr = ri as isize;
+            let row = rr - BA;
+            let q4_row = &q4[ri * cc1_u..(ri + 1) * cc1_u];
+            for cc in 0..cc1 {
+                let col = cc - BA;
+                let c = fc(cfarray, rr, cc) as usize;
+                let v = if row >= 0 && row < h && col >= 0 && col < w { gamtab.at(raw[u(row * w + col)]) } else { 0.0 };
+                match c {
+                    0 => {
+                        r0[u(cc)] = v;
+                        r1[u(cc)] = v + q4_row[u(cc)];
+                    }
+                    1 => r1[u(cc)] = v,
+                    _ => {
+                        r2[u(cc)] = v;
+                        r1[u(cc)] = v + q4_row[u(cc)];
+                    }
+                }
             }
-        }
-    }
+        },
+    );
 
-    // Bilinear R/B at the G sites.
-    for rr in 1..rr1 - 1 {
-        let mut cc = 1 + (fc(cfarray, rr, 2) & 1) as isize;
-        let mut c = fc(cfarray, rr, cc + 1) as usize;
-        while cc < cc1 - 1 {
-            let p = rr * cc1 + cc;
-            let x = q[qi(1, p)] + 0.5 * (q[qi(c, p - 1)] - q[qi(1, p - 1)] + q[qi(c, p + 1)] - q[qi(1, p + 1)]);
-            q[qi(c, p)] = x;
-            c = 2 - c;
-            let x = q[qi(1, p)] + 0.5 * (q[qi(c, p - w1)] - q[qi(1, p - w1)] + q[qi(c, p + w1)] - q[qi(1, p + w1)]);
-            q[qi(c, p)] = x;
-            c = 2 - c;
-            cc += 2;
-        }
-    }
-    // R/B at the B/R sites.
-    for rr in 1..rr1 - 1 {
-        let mut cc = 1 + (fc(cfarray, rr, 1) & 1) as isize;
-        let c = (2 - fc(cfarray, rr, cc)) as usize;
-        while cc < cc1 - 1 {
-            let p = rr * cc1 + cc;
-            let x = q[qi(1, p)]
-                + 0.25
-                    * (q[qi(c, p - w1)] - q[qi(1, p - w1)] + q[qi(c, p - 1)] - q[qi(1, p - 1)] + q[qi(c, p + 1)] - q[qi(1, p + 1)]
-                        + q[qi(c, p + w1)]
-                        - q[qi(1, p + w1)]);
-            q[qi(c, p)] = x;
-            cc += 2;
-        }
+    // Bilinear R/B at the G sites (reads only R/B sites of q0/q2, writes only G sites).
+    // Reuse q3/q4 as read-only snapshots of q0/q2 to avoid extra allocations.
+    if rr1 > 2 && cc1 > 2 {
+        q3.copy_from_slice(&q0);
+        q4.copy_from_slice(&q2);
+        let start = cc1_u;
+        let end = (rr1_u - 1) * cc1_u;
+        q0[start..end].par_chunks_exact_mut(cc1_u).zip(q2[start..end].par_chunks_exact_mut(cc1_u)).enumerate().for_each(
+            |(ri, (r0, r2))| {
+                let rr = ri as isize + 1;
+                let mut cc = 1 + (fc(cfarray, rr, 2) & 1) as isize;
+                let c0 = fc(cfarray, rr, cc + 1) as usize;
+                while cc < cc1 - 1 {
+                    let p = rr * cc1 + cc;
+                    let src_c0 = if c0 == 0 { &q3 } else { &q4 };
+                    let src_c1 = if c0 == 0 { &q4 } else { &q3 };
+                    let xh = q1[u(p)] + 0.5 * (src_c0[u(p - 1)] - q1[u(p - 1)] + src_c0[u(p + 1)] - q1[u(p + 1)]);
+                    let xv = q1[u(p)] + 0.5 * (src_c1[u(p - w1)] - q1[u(p - w1)] + src_c1[u(p + w1)] - q1[u(p + w1)]);
+                    if c0 == 0 {
+                        r0[u(cc)] = xh;
+                        r2[u(cc)] = xv;
+                    } else {
+                        r2[u(cc)] = xh;
+                        r0[u(cc)] = xv;
+                    }
+                    cc += 2;
+                }
+            },
+        );
+
+        // R/B at the B/R sites (reads only G sites of q0/q2, writes only B/R sites).
+        q3.copy_from_slice(&q0);
+        q4.copy_from_slice(&q2);
+        q0[start..end].par_chunks_exact_mut(cc1_u).zip(q2[start..end].par_chunks_exact_mut(cc1_u)).enumerate().for_each(
+            |(ri, (r0, r2))| {
+                let rr = ri as isize + 1;
+                let mut cc = 1 + (fc(cfarray, rr, 1) & 1) as isize;
+                let c = (2 - fc(cfarray, rr, cc)) as usize;
+                let src_c = if c == 0 { &q3 } else { &q4 };
+                let dst_c = if c == 0 { r0 } else { r2 };
+                while cc < cc1 - 1 {
+                    let p = rr * cc1 + cc;
+                    let x = q1[u(p)]
+                        + 0.25
+                            * (src_c[u(p - w1)] - q1[u(p - w1)] + src_c[u(p - 1)] - q1[u(p - 1)] + src_c[u(p + 1)] - q1[u(p + 1)]
+                                + src_c[u(p + w1)]
+                                - q1[u(p + w1)]);
+                    dst_c[u(cc)] = x;
+                    cc += 2;
+                }
+            },
+        );
     }
 
     // Median filter passes.
     for _pass in 0..iter {
-        for rr in 1..rr1 - 1 {
-            for c in [0usize, 2] {
-                let d = if c == 0 { 3 } else { 4 };
-                for cc in 1..cc1 - 1 {
-                    let p = rr * cc1 + cc;
-                    let df = |k: isize| q[qi(c, p + k)] - q[qi(1, p + k)];
-                    let m = median9([df(-w1 - 1), df(-w1), df(-w1 + 1), df(-1), df(0), df(1), df(w1 - 1), df(w1), df(w1 + 1)]);
-                    q[qi(d, p)] = m;
-                }
-            }
+        if rr1 > 2 && cc1 > 2 {
+            let start = cc1_u;
+            let end = (rr1_u - 1) * cc1_u;
+            q3[start..end].par_chunks_exact_mut(cc1_u).zip(q4[start..end].par_chunks_exact_mut(cc1_u)).enumerate().for_each(
+                |(ri, (r3, r4))| {
+                    let rr = ri as isize + 1;
+                    for cc in 1..cc1 - 1 {
+                        let p = rr * cc1 + cc;
+                        let df0 = |k: isize| q0[u(p + k)] - q1[u(p + k)];
+                        r3[u(cc)] =
+                            median9([df0(-w1 - 1), df0(-w1), df0(-w1 + 1), df0(-1), df0(0), df0(1), df0(w1 - 1), df0(w1), df0(w1 + 1)]);
+                        let df2 = |k: isize| q2[u(p + k)] - q1[u(p + k)];
+                        r4[u(cc)] =
+                            median9([df2(-w1 - 1), df2(-w1), df2(-w1 + 1), df2(-1), df2(0), df2(1), df2(w1 - 1), df2(w1), df2(w1 + 1)]);
+                    }
+                },
+            );
         }
-        for rr in 0..rr1 {
-            let base = rr * cc1;
-            let c0 = fc(cfarray, rr, 0) as usize;
-            let c1 = fc(cfarray, rr, 1) as usize;
-            let at_green = |q: &mut [f32], p: isize| {
-                q[qi(0, p)] = q[qi(1, p)] + q[qi(3, p)];
-                q[qi(2, p)] = q[qi(1, p)] + q[qi(4, p)];
-            };
-            let at_rb = |q: &mut [f32], p: isize, c: usize, d: usize| {
-                q[qi(c, p)] = q[qi(1, p)] + q[qi(d, p)];
-                q[qi(1, p)] = 0.5 * (q[qi(0, p)] - q[qi(3, p)] + q[qi(2, p)] - q[qi(4, p)]);
-            };
-            if c0 == 1 {
-                let c = 2 - c1;
-                let d = if c == 0 { 3 } else { 4 };
-                let mut cc = 0;
-                while cc < cc1 - 1 {
-                    at_green(&mut q, base + cc);
-                    at_rb(&mut q, base + cc + 1, c, d);
-                    cc += 2;
+        q0.par_chunks_exact_mut(cc1_u).zip(q1.par_chunks_exact_mut(cc1_u)).zip(q2.par_chunks_exact_mut(cc1_u)).enumerate().for_each(
+            |(ri, ((r0, r1), r2))| {
+                let rr = ri as isize;
+                let r3 = &q3[ri * cc1_u..(ri + 1) * cc1_u];
+                let r4 = &q4[ri * cc1_u..(ri + 1) * cc1_u];
+                let c0 = fc(cfarray, rr, 0) as usize;
+                let c1 = fc(cfarray, rr, 1) as usize;
+                let at_green = |r0: &mut [f32], r1: &[f32], r2: &mut [f32], cc: usize| {
+                    r0[cc] = r1[cc] + r3[cc];
+                    r2[cc] = r1[cc] + r4[cc];
+                };
+                let at_rb = |r0: &mut [f32], r1: &mut [f32], r2: &mut [f32], cc: usize, c: usize| {
+                    if c == 0 {
+                        r0[cc] = r1[cc] + r3[cc];
+                    } else {
+                        r2[cc] = r1[cc] + r4[cc];
+                    }
+                    r1[cc] = 0.5 * (r0[cc] - r3[cc] + r2[cc] - r4[cc]);
+                };
+                if c0 == 1 {
+                    let c = 2 - c1;
+                    let mut cc = 0usize;
+                    while cc + 1 < cc1_u {
+                        at_green(r0, r1, r2, cc);
+                        at_rb(r0, r1, r2, cc + 1, c);
+                        cc += 2;
+                    }
+                    if cc < cc1_u {
+                        at_green(r0, r1, r2, cc);
+                    }
+                } else {
+                    let c = 2 - c0;
+                    let mut cc = 0usize;
+                    while cc + 1 < cc1_u {
+                        at_rb(r0, r1, r2, cc, c);
+                        at_green(r0, r1, r2, cc + 1);
+                        cc += 2;
+                    }
+                    if cc < cc1_u {
+                        at_rb(r0, r1, r2, cc, c);
+                    }
                 }
-                if cc < cc1 {
-                    at_green(&mut q, base + cc);
-                }
-            } else {
-                let c = 2 - c0;
-                let d = if c == 0 { 3 } else { 4 };
-                let mut cc = 0;
-                while cc < cc1 - 1 {
-                    at_rb(&mut q, base + cc, c, d);
-                    at_green(&mut q, base + cc + 1);
-                    cc += 2;
-                }
-                if cc < cc1 {
-                    at_rb(&mut q, base + cc, c, d);
-                }
-            }
-        }
+            },
+        );
     }
 
     // Inverse gamma (no clipping: the end segments are extrapolated).
@@ -295,24 +356,22 @@ pub fn lmmse_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArra
     }
 
     let mut out = Rgb::new(width, height);
-    crate::parx::simd(|| {
-        for row in 0..h {
-            let rr = row + BA;
-            for col in 0..w {
-                let cc = col + BA;
+    if width > 0 && height > 0 {
+        crate::parx::chunks_mut_enum3(&mut out.red, &mut out.green, &mut out.blue, width, |row_u, rr_row, gg_row, bb_row| {
+            let row = row_u as isize;
+            let raw_row = &raw[row_u * width..row_u * width + width];
+            let p_row = (row + BA) * cc1 + BA;
+            for col_u in 0..width {
+                let col = col_u as isize;
                 let c = fc(cfarray, row, col) as usize;
-                let k = u(row * w + col);
-                for ii in 0..3usize {
-                    let v = if ii != c { gamtab.at(65535.0 * q[qi(ii, rr * cc1 + cc)]) } else { lim(raw[k], 0.0, 65535.0) };
-                    match ii {
-                        0 => out.red[k] = v,
-                        1 => out.green[k] = v,
-                        _ => out.blue[k] = v,
-                    }
-                }
+                let p = u(p_row + col);
+                let rk = lim(raw_row[col_u], 0.0, 65535.0);
+                rr_row[col_u] = if c != 0 { gamtab.at(65535.0 * q0[p]) } else { rk };
+                gg_row[col_u] = if c != 1 { gamtab.at(65535.0 * q1[p]) } else { rk };
+                bb_row[col_u] = if c != 2 { gamtab.at(65535.0 * q2[p]) } else { rk };
             }
-        }
-    });
+        });
+    }
 
     if iterations > 4 {
         refinement(&mut out, cfarray, passref);

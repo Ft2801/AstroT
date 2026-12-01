@@ -309,10 +309,10 @@ fn exec_temptint(e: &mut Engine, p: &Value) -> Result<Outcome> {
     };
     let img = e.image_mut()?;
     if img.channels() < 3 {
-        return Ok(Outcome::msg("Temperature/Tint: the frame has a single channel, so its white balance has nothing to shift"));
+        return Ok(Outcome::msg("Temperature & Tint: the frame has a single channel, so its white balance has nothing to shift"));
     }
     color_math::white_balance(&mut planes(img), r, g, b, protect);
-    Ok(Outcome::msg(format!("Temperature/Tint gains R {r} G {g} B {b}{}", if protect { " (shadows/highlights protected)" } else { "" })))
+    Ok(Outcome::msg(format!("Temperature & Tint gains R {r} G {g} B {b}{}", if protect { " (shadows/highlights protected)" } else { "" })))
 }
 
 // ---- curves ----------------------------------------------------------------------------

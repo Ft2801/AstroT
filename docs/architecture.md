@@ -2,15 +2,15 @@
 
 ## Layers (enforced by `cargo xtask layers`)
 
-| Layer | Crates                                                                                                                               | Role                                                                          |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| L0    | astrot-core, astrot-stats                                                                                                            | image model (planar f32, nominal [0,1]), metadata, errors, statistics         |
-| L1    | astrot-fits, astrot-xisf, astrot-expr, astrot-cv, astrot-gsl, astrot-demosaic, astrot-net                                            | format crates, expression languages, kernels and network, on top of L0 only   |
-| L2    | astrot-io                                                                                                                            | format detection and load/save dispatch                                       |
-| L3    | astrot-stretch, astrot-ops, astrot-filters, astrot-color, astrot-calib, astrot-seq, astrot-register, astrot-stack, astrot-background | pure, deterministic processing                                                |
-| L4    | astrot-engine                                                                                                                        | command registry, word parser, parameter schemas, scripts, history            |
-| L5    | astrot-ui                                                                                                                            | the interface on egui (no windowing), control dispatcher, headless renderer   |
-| L6    | astrot-cli, astrot-app                                                                                                               | binaries: `astrot-cli` (headless) and `astrot` (the application, eframe/glow) |
+| Layer | Crates                                                                                                                               | Role                                                                                |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
+| L0    | astrot-core, astrot-par, astrot-stats, astrot-fftw, astrot-lcmsff                                                                    | image model (planar f32, nominal [0,1]), parallelism, FFTW/LCMS bridges, statistics |
+| L1    | astrot-fits, astrot-xisf, astrot-expr, astrot-cv, astrot-gsl, astrot-demosaic, astrot-net                                            | format crates, expression languages, kernels and network, on top of L0 only         |
+| L2    | astrot-io                                                                                                                            | format detection and load/save dispatch                                             |
+| L3    | astrot-stretch, astrot-ops, astrot-filters, astrot-color, astrot-calib, astrot-seq, astrot-register, astrot-stack, astrot-background | pure, deterministic processing                                                      |
+| L4    | astrot-engine                                                                                                                        | command registry, word parser, parameter schemas, scripts, history                  |
+| L5    | astrot-ui                                                                                                                            | the interface on egui (no windowing), control dispatcher, headless renderer         |
+| L6    | astrot-cli, astrot-app                                                                                                               | binaries: `astrot-cli` (headless) and `astrot` (the application, eframe/glow)       |
 
 Only L5 and L6 may depend on egui/eframe/winit/rfd.
 

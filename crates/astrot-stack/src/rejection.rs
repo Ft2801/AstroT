@@ -99,6 +99,7 @@ pub struct Scratch<T> {
     pub w_stack: Vec<T>,
     pub rejected: Vec<i32>,
     pub yf: Vec<f32>,
+    outliers: Vec<Outlier>,
 }
 
 impl<T: Copy + Default> Scratch<T> {
@@ -109,6 +110,7 @@ impl<T: Copy + Default> Scratch<T> {
             w_stack: vec![T::default(); n],
             rejected: vec![0; n],
             yf: vec![0.0; n],
+            outliers: Vec::new(),
         }
     }
 }
@@ -120,6 +122,7 @@ struct Outlier {
     out: bool,
 }
 
+#[inline]
 fn confirm_outliers(out: &mut [Outlier], median: f64, rejected: &mut [i32], crej: &mut [i32; 2]) {
     // The test is `i >= 0`, not `i > 1`: the latter force-flags every pair.
     // Number of outliers is the largest i for which R_i > lambda_i, or none.
@@ -143,6 +146,7 @@ fn confirm_outliers(out: &mut [Outlier], median: f64, rejected: &mut [i32], crej
     }
 }
 
+#[inline]
 fn compact<T: Copy>(stack: &mut [T], rejected: &[i32], n: usize) -> usize {
     let mut output = 0usize;
     for pixel in 0..n {
@@ -198,6 +202,7 @@ fn line_clipping_f(pixel: f32, sig: [f32; 2], sigma: f32, i: usize, a: f32, b: f
     }
 }
 
+#[inline]
 fn grubbs_stat_f(stack: &[f32]) -> (f32, usize) {
     let n = stack.len();
     let (sd, avg) = sd_f32(stack);
@@ -319,10 +324,10 @@ pub fn apply_rejection_f32(p: &RejectionParams, sc: &mut Scratch<f32>, drizzle: 
                 for _ in 0..MAX_LOOPS {
                     let m0 = medianf - 1.5 * sigma;
                     let m1 = medianf + 1.5 * sigma;
-                    crate::parx::each_mut(&mut (w_stack[..n])[..], |w| {
+                    for w in &mut w_stack[..n] {
                         let lo = if m0 > *w { m0 } else { *w };
                         *w = if m1 < lo { m1 } else { lo };
-                    });
+                    }
                     let sigma0 = sigma;
                     sigma = 1.134 * sd_f32(&w_stack[..n]).0;
                     if (sigma - sigma0).abs() <= sigma0 * 0.0005 {
@@ -383,10 +388,11 @@ pub fn apply_rejection_f32(p: &RejectionParams, sc: &mut Scratch<f32>, drizzle: 
                 return kept;
             }
             let max_outliers = (max_outliers_total - removed as i64) as usize;
-            let mut out = Vec::with_capacity(max_outliers);
+            let out = &mut sc.outliers;
+            out.clear();
             let w_stack = &mut sc.w_stack;
             w_stack[..n].copy_from_slice(&stack[..n]);
-            rejected[..n].iter_mut().for_each(|x| *x = 0);
+            rejected[..n].fill(0);
             let mut cold = 0usize;
             let mut size = n;
             for iter in 0..max_outliers {
@@ -411,7 +417,7 @@ pub fn apply_rejection_f32(p: &RejectionParams, sc: &mut Scratch<f32>, drizzle: 
                 w_stack.copy_within(max_index + 1..size, max_index);
                 size -= 1;
             }
-            confirm_outliers(&mut out, median, rejected, crej);
+            confirm_outliers(out, median, rejected, crej);
             n = compact(stack, rejected, n);
         }
         Rejection::None => {}
@@ -525,6 +531,7 @@ fn line_clipping_u(pixel: u16, sig: [f32; 2], sigma: f32, i: usize, a: f32, b: f
     }
 }
 
+#[inline]
 fn grubbs_stat_u(stack: &[u16]) -> (f32, usize) {
     let n = stack.len();
     let (sd, avg) = sd_u16_with_mean(stack);
@@ -650,10 +657,10 @@ pub fn apply_rejection_u16(p: &RejectionParams, sc: &mut Scratch<u16>, drizzle: 
                 for _ in 0..MAX_LOOPS {
                     let m0 = roundf_to_word(median - 1.5 * sigma);
                     let m1 = roundf_to_word(median + 1.5 * sigma);
-                    crate::parx::each_mut(&mut (w_stack[..n])[..], |w| {
-                        *w = if *w < m0 { m0 } else { *w };
-                        *w = if *w > m1 { m1 } else { *w };
-                    });
+                    for w in &mut w_stack[..n] {
+                        let lo = if *w < m0 { m0 } else { *w };
+                        *w = if lo > m1 { m1 } else { lo };
+                    }
                     let sigma0 = sigma;
                     sigma = 1.134 * sd_u16(&w_stack[..n]);
                     if (sigma - sigma0).abs() <= sigma0 * 0.0005 {
@@ -716,10 +723,11 @@ pub fn apply_rejection_u16(p: &RejectionParams, sc: &mut Scratch<u16>, drizzle: 
                 return kept;
             }
             let max_outliers = (max_outliers_total - removed as i64) as usize;
-            let mut out = Vec::with_capacity(max_outliers);
+            let out = &mut sc.outliers;
+            out.clear();
             let w_stack = &mut sc.w_stack;
             w_stack[..n].copy_from_slice(&stack[..n]);
-            rejected[..n].iter_mut().for_each(|x| *x = 0);
+            rejected[..n].fill(0);
             let mut cold = 0usize;
             let mut size = n;
             for iter in 0..max_outliers {
@@ -743,7 +751,7 @@ pub fn apply_rejection_u16(p: &RejectionParams, sc: &mut Scratch<u16>, drizzle: 
                 w_stack.copy_within(max_index + 1..size, max_index);
                 size -= 1;
             }
-            confirm_outliers(&mut out, median, rejected, crej);
+            confirm_outliers(out, median, rejected, crej);
             n = compact(stack, rejected, n);
         }
         Rejection::None => {}

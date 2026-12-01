@@ -77,8 +77,6 @@ pub(crate) struct BrushWork {
 enum ToolbarItem {
     /// A menu of the catalogue (Stacking, Process, Mask, View).
     Menu(&'static str),
-    /// The menu of the groups without a button of their own.
-    More,
     /// The Settings window.
     Settings,
 }
@@ -88,7 +86,6 @@ impl ToolbarItem {
     fn key(self) -> &'static str {
         match self {
             Self::Menu(l) => l,
-            Self::More => "More",
             Self::Settings => "Settings",
         }
     }
@@ -979,15 +976,40 @@ impl AstroTApp {
         };
         let p = &mut self.pending;
         fire(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z, UiAction::Redo, p);
+        fire(Modifiers::COMMAND, Key::Y, UiAction::Redo, p);
         fire(Modifiers::COMMAND, Key::Z, UiAction::Undo, p);
         fire(Modifiers::COMMAND, Key::O, UiAction::OpenFile, p);
         fire(Modifiers::COMMAND, Key::S, UiAction::SaveFile, p);
         fire(Modifiers::COMMAND, Key::Num0, UiAction::FitToScreen, p);
+        fire(Modifiers::COMMAND, Key::Num1, UiAction::Zoom100, p);
         fire(Modifiers::COMMAND, Key::Plus, UiAction::ZoomIn, p);
         fire(Modifiers::COMMAND, Key::Equals, UiAction::ZoomIn, p);
         fire(Modifiers::COMMAND, Key::Minus, UiAction::ZoomOut, p);
+        fire(Modifiers::NONE, Key::F1, UiAction::Help, p);
         // TStar MainWindow.cpp:1375-1379: hidden QAction `Ctrl+M` launches the minigame.
         fire(Modifiers::COMMAND, Key::M, UiAction::Minigame, p);
+        if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::K))) {
+            self.state.right_tab = Some(RightTab::Search);
+            self.search_focus = true;
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::W)))
+            && let Some(active) = self.state.active
+        {
+            self.state.close_window(active);
+        }
+    }
+
+    /// Keyboard shortcut hint appended to toolbar tooltips on hover.
+    fn toolbar_shortcut_hint(icon: &str) -> Option<&'static str> {
+        match icon {
+            "open" => Some("Ctrl+O"),
+            "save" => Some("Ctrl+S"),
+            "zoom_in" => Some("Ctrl++"),
+            "zoom_out" => Some("Ctrl+-"),
+            "fit_screen" => Some("Ctrl+0"),
+            "zoom_100" => Some("Ctrl+1"),
+            _ => None,
+        }
     }
 
     // ------------------------------------------------------------------ toolbar
@@ -1011,9 +1033,15 @@ impl AstroTApp {
             }
             None => widgets::fallback_icon(p, icon, icon_rect, tint),
         }
-        let tip_translated = self.tr(tip).to_string();
+        let lang = self.settings.language;
+        let hint = Self::toolbar_shortcut_hint(icon);
         let resp = resp.on_hover_ui(|ui: &mut egui::Ui| {
-            ui.label(tip_translated.clone());
+            let base = crate::l10n::tr(lang, tip);
+            if let Some(sc) = hint {
+                ui.label(format!("{base} ({sc})"));
+            } else {
+                ui.label(base);
+            }
         });
         enabled && resp.clicked()
     }
@@ -1033,9 +1061,19 @@ impl AstroTApp {
     /// A framed text button of the toolbar (Open, Save), the look of the menu buttons.
     fn text_tool_button(&mut self, ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> bool {
         Self::menu_button_style(ui);
-        let shown = self.tr(label).to_string();
+        let lang = self.settings.language;
+        let shown = crate::l10n::tr(lang, label);
         let r = ui.add_enabled(enabled, egui::Button::new(shown));
         self.note_rect(&format!("toolbar.{icon}"), r.rect);
+        let hint = Self::toolbar_shortcut_hint(icon);
+        let r = r.on_hover_ui(|ui: &mut egui::Ui| {
+            let base = crate::l10n::tr(lang, label);
+            if let Some(sc) = hint {
+                ui.label(format!("{base} ({sc})"));
+            } else {
+                ui.label(base);
+            }
+        });
         enabled && r.clicked()
     }
 
@@ -1085,44 +1123,152 @@ impl AstroTApp {
         }
     }
 
-    fn render_menu_flattened(&mut self, ui: &mut egui::Ui, prefix: &str) {
-        for (label, is_sub, item) in menus::children(prefix) {
-            let path = format!("{prefix}/{label}");
-            if is_sub {
-                self.render_menu_flattened(ui, &path);
-            } else if let Some(item) = item {
-                self.render_menu_leaf(ui, label, item);
-            }
-        }
-    }
-
-    fn other_menu_contents(&mut self, ui: &mut egui::Ui) {
-        let t = PALETTE;
-        ui.set_max_width(360.0);
-        let groups = menus::other_groups();
-        for (idx, group) in groups.iter().enumerate() {
-            if idx > 0 {
-                ui.separator();
-            }
-            ui.label(egui::RichText::new(self.tr(group)).color(t.panel_header_text).strong());
-            self.render_menu_flattened(ui, group);
-        }
+    /// Crisp vector arrow strip shown at the top or bottom of a scrolling menu.
+    fn menu_scroll_arrow(ui: &mut egui::Ui, width: f32, up: bool) -> egui::Response {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 20.0), egui::Sense::click());
+        let active = resp.hovered() || resp.is_pointer_button_down_on();
+        let bg = if active { PALETTE.menu_selected } else { PALETTE.menu_btn_bg };
+        ui.painter().rect_filled(rect, egui::CornerRadius::same(3), bg);
+        let sep_y = if up { rect.bottom() } else { rect.top() };
+        ui.painter().line_segment([Pos2::new(rect.left(), sep_y), Pos2::new(rect.right(), sep_y)], Stroke::new(1.0, PALETTE.menu_border));
+        let cx = rect.center().x.round();
+        let cy = rect.center().y.round();
+        let arrow = if up {
+            vec![Pos2::new(cx, cy - 3.0), Pos2::new(cx + 5.0, cy + 2.0), Pos2::new(cx - 5.0, cy + 2.0)]
+        } else {
+            vec![Pos2::new(cx - 5.0, cy - 2.0), Pos2::new(cx + 5.0, cy - 2.0), Pos2::new(cx, cy + 3.0)]
+        };
+        let fg = if active { PALETTE.text } else { PALETTE.panel_header_text };
+        ui.painter().add(egui::Shape::convex_polygon(arrow, fg, Stroke::NONE));
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
     fn menu_contents(&mut self, ui: &mut egui::Ui, prefix: &str) {
+        #[derive(Clone, Copy, Default)]
+        struct MenuScrollMeta {
+            offset: f32,
+            content_h: f32,
+            inner_h: f32,
+            pending_offset: Option<f32>,
+            hold_dir: i8,
+            hold_secs: f32,
+        }
+
+        const ARROW_H: f32 = 20.0;
+        const HOLD_DELAY: f32 = 0.28;
+        const SPEED_HOLD: f32 = 220.0;
+
+        let entries = menus::children(prefix);
+        let meta_id = egui::Id::unique(("menu.scroll.meta", prefix));
+        let prev = ui.data(|d| d.get_temp::<MenuScrollMeta>(meta_id)).unwrap_or_default();
+
+        // Cap every menu popup at 90% of the viewport height so long submenus stay reachable on
+        // compact screens, using top/bottom vector arrows with no right-side scrollbar overlay.
+        let screen_h = ui.ctx().viewport_rect().height();
+        let popup_budget = if screen_h.is_finite() { (screen_h * 0.90 - 16.0).max(120.0) } else { 600.0 };
+        let prev_max_offset = (prev.content_h - prev.inner_h).max(0.0);
+        let can_up = prev.offset > 1.0;
+        let can_down = prev_max_offset > 1.0 && prev.offset < prev_max_offset - 1.0;
+
+        let font = egui::FontId::proportional(13.0);
+        let text_max = entries
+            .iter()
+            .map(|(label, is_sub, _)| {
+                let shown = self.tr(label).to_string();
+                let pad = if *is_sub { 38.0 } else { 22.0 };
+                ui.painter().layout_no_wrap(shown, font.clone(), PALETTE.text).size().x + pad
+            })
+            .fold(140.0_f32, f32::max);
+        let menu_w = text_max.clamp(140.0, 360.0);
+        ui.set_min_width(menu_w);
         ui.set_max_width(360.0);
-        for (label, is_sub, item) in menus::children(prefix) {
-            let path = format!("{prefix}/{label}");
-            if is_sub {
-                let shown = self.tr(label);
-                ui.menu_button(shown, |ui| {
-                    ui.set_max_width(360.0);
-                    self.menu_contents(ui, &path);
-                });
-            } else if let Some(item) = item {
-                self.render_menu_leaf(ui, label, item);
+
+        let arrows_h = (if can_up { ARROW_H + 4.0 } else { 0.0 }) + (if can_down { ARROW_H + 4.0 } else { 0.0 });
+        let scroll_max_h = (popup_budget - arrows_h).max(72.0);
+        let row_step = 24.0 + ui.spacing().item_spacing.y;
+
+        let dt = ui.ctx().input(|i| i.unstable_dt).clamp(0.0, 1.0 / 30.0);
+        let (mut active_dir, mut click_dir) = (0_i8, 0_i8);
+        if can_up {
+            let r = Self::menu_scroll_arrow(ui, menu_w, true);
+            if r.is_pointer_button_down_on() {
+                active_dir = -1;
+            }
+            if r.clicked() {
+                click_dir = -1;
             }
         }
+
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt(("menu.scroll", prefix))
+            .max_height(scroll_max_h)
+            .auto_shrink([true, true])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        if let Some(target_y) = prev.pending_offset {
+            area = area.vertical_scroll_offset(target_y);
+        }
+        let out = area.show(ui, |ui| {
+            ui.set_min_width(menu_w);
+            ui.set_max_width(menu_w);
+            for (label, is_sub, item) in entries {
+                let path = format!("{prefix}/{label}");
+                if is_sub {
+                    let shown = self.tr(label);
+                    ui.menu_button(shown, |ui| {
+                        ui.set_max_width(360.0);
+                        self.menu_contents(ui, &path);
+                    });
+                } else if let Some(item) = item {
+                    self.render_menu_leaf(ui, label, item);
+                }
+            }
+        });
+
+        if can_down {
+            let r = Self::menu_scroll_arrow(ui, menu_w, false);
+            if r.is_pointer_button_down_on() {
+                active_dir = 1;
+            }
+            if r.clicked() {
+                click_dir = 1;
+            }
+        }
+
+        // Single press steps by one menu item; holding the button down transitions to smooth
+        // continuous scrolling after a short native-style delay.
+        let mut delta = 0.0_f32;
+        let mut hold_secs = 0.0_f32;
+        if active_dir != 0 {
+            if prev.hold_dir != active_dir {
+                delta = f32::from(active_dir) * row_step;
+            } else {
+                hold_secs = prev.hold_secs + dt;
+                if hold_secs >= HOLD_DELAY {
+                    delta = f32::from(active_dir) * SPEED_HOLD * dt;
+                }
+            }
+            ui.ctx().request_repaint();
+        } else if click_dir != 0 && prev.hold_dir == 0 {
+            delta = f32::from(click_dir) * row_step;
+        }
+
+        let offset = out.state.clamped_offset().y;
+        let content_h = out.content_size.y;
+        let inner_h = out.inner_rect.height();
+        let new_max_offset = (content_h - inner_h).max(0.0);
+        let pending_offset = if delta != 0.0 {
+            ui.ctx().request_repaint();
+            Some((offset + delta).clamp(0.0, new_max_offset))
+        } else {
+            None
+        };
+        let new_can_up = offset > 1.0;
+        let new_can_down = new_max_offset > 1.0 && offset < new_max_offset - 1.0;
+        if new_can_up != can_up || new_can_down != can_down {
+            ui.ctx().request_repaint();
+        }
+        let next_meta = MenuScrollMeta { offset, content_h, inner_h, pending_offset, hold_dir: active_dir, hold_secs };
+        ui.data_mut(|d| d.insert_temp(meta_id, next_meta));
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
@@ -1191,7 +1337,7 @@ impl AstroTApp {
     }
 
     /// The text buttons at the right end of the toolbar, in the order Stacking, Process, Mask,
-    /// View, More, Settings, 6 px apart. The ones that do not fit the width of the window go
+    /// View, Settings, 6 px apart. The ones that do not fit the width of the window go
     /// behind an overflow arrow (TStar's toolbar extension button, drawn here in the text colour
     /// so it stands out), which opens them as a vertical list.
     fn toolbar_menu_buttons(&mut self, ui: &mut egui::Ui) {
@@ -1206,11 +1352,6 @@ impl AstroTApp {
             .filter(|l| menus::MENU_BUTTONS.contains(l))
             .map(ToolbarItem::Menu)
             .collect();
-        // The groups without a button of their own (Image, Help) open from "More", so no entry of
-        // the catalogue is left without a way in.
-        if !menus::other_groups().is_empty() {
-            items.push(ToolbarItem::More);
-        }
         items.push(ToolbarItem::Settings);
         let texts: Vec<String> = items.iter().map(|it| self.tr(it.key()).to_string()).collect();
         let font = egui::TextStyle::Button.resolve(ui.style());
@@ -1245,11 +1386,6 @@ impl AstroTApp {
                                 self.menu_contents(ui, l);
                             });
                         }
-                        ToolbarItem::More => {
-                            ui.menu_button(text.clone(), |ui| {
-                                self.other_menu_contents(ui);
-                            });
-                        }
                         ToolbarItem::Settings => {
                             if ui.add(egui::Button::new(text.clone()).frame(false)).clicked() {
                                 self.pending.push(Pending::Ui(UiAction::Settings));
@@ -1264,17 +1400,11 @@ impl AstroTApp {
         }
     }
 
-    /// One text button of the toolbar: a catalogue menu, the "More" menu or the Settings button.
+    /// One text button of the toolbar: a catalogue menu or Settings.
     fn toolbar_item(&mut self, ui: &mut egui::Ui, it: ToolbarItem, text: String) {
         let t = PALETTE;
         match it {
             ToolbarItem::Menu(label) => self.text_menu_button(ui, label),
-            ToolbarItem::More => {
-                let r = ui.menu_button(text, |ui| {
-                    self.other_menu_contents(ui);
-                });
-                self.note_rect("menu.More", r.response.rect);
-            }
             ToolbarItem::Settings => {
                 let b = ui.add(egui::Button::new(text).fill(t.menu_btn_bg).stroke(Stroke::new(1.0, t.tool_btn_border)));
                 self.note_rect("menu.Settings", b.rect);
@@ -1730,6 +1860,12 @@ impl AstroTApp {
                 app.settings.console_auto_open = auto_open;
                 app.settings_persist = true;
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = egui::RichText::new(app.tr("Open Log Folder")).size(11.0).color(t.status_text);
+                if ui.small_button(label).on_hover_text(app.tr("Open the folder containing session log files")).clicked() {
+                    app.pending.push(Pending::Ui(crate::menus::UiAction::OpenLogFolder));
+                }
+            });
         });
         // The read-only QTextEdit: `[HH:mm:ss]` in grey, the message in the colour of its level,
         // Consolas, a 150 px bottom margin so the last line can be scrolled up.
@@ -1766,6 +1902,11 @@ impl AstroTApp {
             }
             if ui.button(self.tr("Clear")).clicked() {
                 self.pending.push(Pending::ClearConsole);
+                ui.close();
+            }
+            ui.separator();
+            if ui.button(self.tr("Open Log Folder")).clicked() {
+                self.pending.push(Pending::Ui(crate::menus::UiAction::OpenLogFolder));
                 ui.close();
             }
         });
@@ -2053,11 +2194,20 @@ impl AstroTApp {
             }
         });
         let q = self.state.search.trim().to_lowercase();
-        let mut items: Vec<(&'static str, &'static menus::MenuItem)> = menus::MENU
+        let lang = self.settings.language;
+        let mut items: Vec<(String, &'static menus::MenuItem)> = menus::MENU
             .iter()
             .filter(|item| item.action != Action::Missing)
-            .map(|item| (menus::leaf(item.path), item))
-            .filter(|(label, _)| q.is_empty() || label.to_lowercase().contains(&q))
+            .map(|item| {
+                let raw = menus::leaf(item.path);
+                (crate::l10n::tr(lang, raw).to_string(), item)
+            })
+            .filter(|(shown, item)| {
+                q.is_empty()
+                    || shown.to_lowercase().contains(&q)
+                    || menus::leaf(item.path).to_lowercase().contains(&q)
+                    || item.path.to_lowercase().contains(&q)
+            })
             .collect();
         items.sort_by_key(|(label, _)| label.to_lowercase());
         items.dedup_by_key(|(label, _)| label.to_lowercase());
@@ -2065,7 +2215,7 @@ impl AstroTApp {
             ui.add_space(8.0);
             ui.spacing_mut().item_spacing.y = 0.0;
             for (label, item) in items {
-                let galley = ui.painter().layout(label.to_string(), FontId::proportional(11.0), t.tab_text, ui.available_width() - 20.0);
+                let galley = ui.painter().layout(label, FontId::proportional(11.0), t.tab_text, ui.available_width() - 20.0);
                 let h = galley.size().y + 12.0;
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::click());
                 if resp.hovered() {
@@ -2076,7 +2226,17 @@ impl AstroTApp {
                     [rect.left_bottom() - Vec2::new(0.0, 0.5), rect.right_bottom() - Vec2::new(0.0, 0.5)],
                     Stroke::new(1.0, Color32::from_rgb(0x3a, 0x3a, 0x3a)),
                 );
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(item.path).clicked() {
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_ui(|ui| {
+                    let mut parts: Vec<&str> = Vec::new();
+                    let mut rest = item.path;
+                    while let Some((head, tail)) = menus::split_level(rest) {
+                        parts.push(crate::l10n::tr(lang, head));
+                        rest = tail;
+                    }
+                    parts.push(crate::l10n::tr(lang, rest));
+                    ui.label(parts.join(" / "));
+                });
+                if resp.clicked() {
                     self.pending.push(Pending::Menu(item));
                 }
             }
@@ -2938,6 +3098,14 @@ impl AstroTApp {
         if let Some(init) = crate::tstar_dialogs::layout_for(&canon).and_then(|l| l.init) {
             init(&mut values);
         }
+        // Aberration Remover manages its ONNX model directly in its AI Processing dialog:
+        // pre-populate the model field from the verified local model store when already installed.
+        if canon == "rar"
+            && values.get("model").and_then(Value::as_str).is_none_or(str::is_empty)
+            && let Some(path) = self.session.engine.installed_rar_model()
+        {
+            values["model"] = serde_json::json!(path);
+        }
         let target = self.state.active_doc();
         if needs && target.is_none() {
             self.session.log(LogLevel::Warning, "Please select an image first.");
@@ -2994,9 +3162,16 @@ impl AstroTApp {
         // The dialogs of TStar whose Preview box starts checked.
         let preview = matches!(canon.as_str(), "ghs" | "clahe") || crate::tstar_dialogs::layout_for(&canon).is_some_and(|l| l.preview);
         let id = self.state.add_window(title, WindowKind::Tool { command: canon, target, values, preview }, size);
-        // `MainWindow::centerToolWindow`: a tool window opens in the centre of the workspace.
+        // `MainWindow::centerToolWindow`: a tool window opens in the centre of the workspace,
+        // clamped so it remains reachable on compact screens.
         let [aw, ah] = self.state.mdi_size;
         if let Some(w) = self.state.window_mut(id) {
+            if aw > 0.0 {
+                w.rect[2] = w.rect[2].min((aw - 8.0).max(300.0));
+            }
+            if ah > 0.0 {
+                w.rect[3] = w.rect[3].min((ah - 8.0).max(240.0));
+            }
             w.rect[0] = ((aw - w.rect[2]) / 2.0).max(0.0).floor();
             w.rect[1] = ((ah - w.rect[3]) / 2.0).max(0.0).floor();
         }
@@ -3564,15 +3739,14 @@ impl AstroTApp {
         let out_h = (((y1 - y0) * zoom).round().max(1.0).min(area_h.ceil()).min(MAX_VIEW_SIDE as f32)) as usize;
         let len = out_w.checked_mul(out_h).and_then(|n| n.checked_mul(4)).ok_or_else(|| "Snapshot dimensions overflow".to_string())?;
         let mut data = vec![0_u8; len];
-        for y in 0..out_h {
+        crate::parx::chunks_exact_mut_enum(&mut data, out_w * 4, |y, row| {
             let image_y = y0 + (y as f32 + 0.5) * (y1 - y0) / out_h as f32;
             for x in 0..out_w {
                 let image_x = x0 + (x as f32 + 0.5) * (x1 - x0) / out_w as f32;
                 let pixel = sample_display_pixel(&rendered, image_x / full_w, image_y / full_h);
-                let i = (y * out_w + x) * 4;
-                data[i..i + 4].copy_from_slice(&pixel);
+                row[x * 4..x * 4 + 4].copy_from_slice(&pixel);
             }
-        }
+        });
         let mut snapshot = crate::snapshot::Rgba { width: out_w, height: out_h, data };
         let scale_x = out_w as f32 / (x1 - x0);
         let scale_y = out_h as f32 / (y1 - y0);
@@ -4641,6 +4815,18 @@ impl AstroTApp {
                 if is_show {
                     self.annotation_doc = doc;
                 }
+                if command.eq_ignore_ascii_case("download_rar")
+                    && let Some(model_path) = out.data.as_ref().and_then(|d| d.get("model")).and_then(Value::as_str)
+                    && !model_path.is_empty()
+                {
+                    for w in &mut self.state.windows {
+                        if let WindowKind::Tool { command, values, .. } = &mut w.kind
+                            && command == "rar"
+                        {
+                            values["model"] = serde_json::json!(model_path);
+                        }
+                    }
+                }
                 if let Some(doc) = doc {
                     self.update_display_overlays(doc, command, is_tilt_clear, out.data.as_ref());
                 }
@@ -4712,8 +4898,11 @@ impl AstroTApp {
         if fit {
             let median = |img: &astrot_core::Image| {
                 let mut v: Vec<f32> = img.plane(0).map(<[f32]>::to_vec).unwrap_or_default();
-                v.sort_by(f32::total_cmp);
-                v.get(v.len() / 2).copied().unwrap_or(0.0)
+                if v.is_empty() {
+                    return 0.0;
+                }
+                let mid = v.len() / 2;
+                *v.select_nth_unstable_by(mid, f32::total_cmp).1
             };
             let meds = [median(&ri), median(&gi), median(&bi)];
             let target = meds.iter().copied().fold(0.0_f32, f32::max);
@@ -4722,7 +4911,7 @@ impl AstroTApp {
                     if m > 1e-7 {
                         let k = target / m;
                         for p in img.planes_mut() {
-                            p.iter_mut().for_each(|v| *v *= k);
+                            crate::parx::each_mut(p, |v| *v *= k);
                         }
                     }
                 }
@@ -5142,7 +5331,7 @@ mod tests {
         // A stale mask from another view must not override the target document's own mask.
         app.session.engine.mask = Some(vec![0.0; w * h]);
         app.show_doc(doc);
-        let item = menus::find("Process/Utilities/CLAHE").expect("the CLAHE action is reachable from the menu");
+        let item = menus::find("Process/Filters & Enhancement/CLAHE").expect("the CLAHE action is reachable from the menu");
         app.invoke_menu(item).expect("the menu opens the CLAHE tool");
         let tool_id = app
             .state

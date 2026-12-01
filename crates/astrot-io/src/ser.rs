@@ -311,22 +311,31 @@ impl SerWriter {
             return Err(Error::param("SER", "Cannot add an image with different properties to an existing sequence."));
         }
         let (w, h, planes) = (info.width, info.height, self.planes);
-        let mut bytes = Vec::with_capacity(w * h * planes * depth.bytes());
+        let bpp = depth.bytes();
+        let row_bytes = w * planes * bpp;
+        let mut bytes = vec![0u8; h * row_bytes];
         // the engine flips the frame to top-down before storing it (`fits_flip_top_to_bottom`).
-        let rows: Vec<usize> = if flip_rows { (0..h).rev().collect() } else { (0..h).collect() };
-        for y in rows {
+        if w > 0 && h > 0 {
             if img.channels() >= 3 {
-                for x in 0..w {
-                    for plane in 0..planes {
-                        let v = img.plane(plane).map(|p| p[y * w + x]).unwrap_or(0.0);
-                        push_sample(&mut bytes, v, depth);
+                crate::parx::chunks_exact_mut_enum(&mut bytes, row_bytes, |out_y, row| {
+                    let y = if flip_rows { h - 1 - out_y } else { out_y };
+                    for x in 0..w {
+                        for plane in 0..planes {
+                            let v = img.plane(plane).map(|p| p[y * w + x]).unwrap_or(0.0);
+                            let dst = (x * planes + plane) * bpp;
+                            write_sample(&mut row[dst..dst + bpp], v, depth);
+                        }
                     }
-                }
+                });
             } else {
                 let plane = img.plane(0).ok_or_else(|| Error::param("SER", "image has no data"))?;
-                for x in 0..w {
-                    push_sample(&mut bytes, plane[y * w + x], depth);
-                }
+                crate::parx::chunks_exact_mut_enum(&mut bytes, row_bytes, |out_y, row| {
+                    let y = if flip_rows { h - 1 - out_y } else { out_y };
+                    for x in 0..w {
+                        let dst = x * bpp;
+                        write_sample(&mut row[dst..dst + bpp], plane[y * w + x], depth);
+                    }
+                });
             }
         }
         let offset = SER_HEADER_LEN as u64 + (w * h * planes * depth.bytes()) as u64 * u64::from(self.frames);
@@ -390,10 +399,10 @@ impl SerWriter {
     }
 }
 
-fn push_sample(out: &mut Vec<u8>, v: f32, depth: SerDepth) {
+fn write_sample(dst: &mut [u8], v: f32, depth: SerDepth) {
     match depth {
-        SerDepth::U8 => out.push(quantize(v, 255.0) as u8),
-        SerDepth::U16 => out.extend_from_slice(&(quantize(v, 65535.0) as u16).to_le_bytes()),
+        SerDepth::U8 => dst[0] = quantize(v, 255.0) as u8,
+        SerDepth::U16 => dst.copy_from_slice(&(quantize(v, 65535.0) as u16).to_le_bytes()),
     }
 }
 
@@ -763,12 +772,6 @@ impl SerReader {
         &self.path
     }
 
-    /// the engine stores frames top down, so file row 0 is the top row: the row in file order of
-    /// data row `y` (FITS order, row 0 at the bottom) is `height - 1 - y`.
-    fn file_row(&self, y: usize) -> usize {
-        self.header.height - 1 - y
-    }
-
     /// Bytes of one frame from the file, in file order (top down, plane-interleaved for RGB).
     fn read_frame_raw(&mut self, index: usize) -> Result<Vec<u8>> {
         if index >= self.header.frame_count as usize {
@@ -795,30 +798,27 @@ impl SerReader {
         let big = self.header.big_endian;
         let raw = self.read_frame_raw(index)?;
         let mut out = vec![0f32; w * h * planes];
-        match self.header.depth {
-            SerDepth::U8 => {
-                for y in 0..h {
-                    let fy = self.file_row(y);
-                    for x in 0..w {
-                        for p in 0..planes {
-                            let v = raw[(fy * w + x) * planes + p] as f32;
-                            out[p * w * h + y * w + x] = v * (1.0 / 255.0);
+        if w > 0 && h > 0 {
+            let depth = self.header.depth;
+            for p in 0..planes {
+                crate::parx::chunks_exact_mut_enum(&mut out[p * w * h..(p + 1) * w * h], w, |y, row| {
+                    let fy = h - 1 - y;
+                    match depth {
+                        SerDepth::U8 => {
+                            for (x, slot) in row.iter_mut().enumerate() {
+                                *slot = raw[(fy * w + x) * planes + p] as f32 * (1.0 / 255.0);
+                            }
+                        }
+                        SerDepth::U16 => {
+                            for (x, slot) in row.iter_mut().enumerate() {
+                                let o = ((fy * w + x) * planes + p) * 2;
+                                let word = [raw[o], raw[o + 1]];
+                                let v = if big { u16::from_be_bytes(word) } else { u16::from_le_bytes(word) } as f32;
+                                *slot = v * (1.0 / 65535.0);
+                            }
                         }
                     }
-                }
-            }
-            SerDepth::U16 => {
-                for y in 0..h {
-                    let fy = self.file_row(y);
-                    for x in 0..w {
-                        for p in 0..planes {
-                            let o = ((fy * w + x) * planes + p) * 2;
-                            let word = [raw[o], raw[o + 1]];
-                            let v = if big { u16::from_be_bytes(word) } else { u16::from_le_bytes(word) } as f32;
-                            out[p * w * h + y * w + x] = v * (1.0 / 65535.0);
-                        }
-                    }
-                }
+                });
             }
         }
         Ok(out)
@@ -833,25 +833,25 @@ impl SerReader {
             return Err(Error::param("SER", format!("row range {y0}..{} or plane {plane} out of bounds", y0 + h)));
         }
         let raw = self.read_frame_raw(index)?;
-        let mut out = Vec::with_capacity(w * h);
-        match self.header.depth {
-            SerDepth::U8 => {
-                for y in y0..y0 + h {
-                    let fy = self.file_row(y);
-                    for x in 0..w {
-                        out.push(raw[(fy * w + x) * planes + plane] as f32 * (1.0 / 255.0));
+        let mut out = vec![0f32; w * h];
+        if w > 0 && h > 0 {
+            let depth = self.header.depth;
+            crate::parx::chunks_exact_mut_enum(&mut out, w, |dy, row| {
+                let fy = fh - 1 - (y0 + dy);
+                match depth {
+                    SerDepth::U8 => {
+                        for (x, slot) in row.iter_mut().enumerate() {
+                            *slot = raw[(fy * w + x) * planes + plane] as f32 * (1.0 / 255.0);
+                        }
+                    }
+                    SerDepth::U16 => {
+                        for (x, slot) in row.iter_mut().enumerate() {
+                            let o = ((fy * w + x) * planes + plane) * 2;
+                            *slot = u16::from_le_bytes([raw[o], raw[o + 1]]) as f32 * (1.0 / 65535.0);
+                        }
                     }
                 }
-            }
-            SerDepth::U16 => {
-                for y in y0..y0 + h {
-                    let fy = self.file_row(y);
-                    for x in 0..w {
-                        let o = ((fy * w + x) * planes + plane) * 2;
-                        out.push(u16::from_le_bytes([raw[o], raw[o + 1]]) as f32 * (1.0 / 65535.0));
-                    }
-                }
-            }
+            });
         }
         Ok(out)
     }
@@ -865,19 +865,26 @@ impl SerReader {
             return Err(Error::param("SER", format!("row range {y0}..{} or plane {plane} out of bounds", y0 + h)));
         }
         let raw = self.read_frame_raw(index)?;
-        let mut out = Vec::with_capacity(w * h);
-        for y in y0..y0 + h {
-            let fy = self.file_row(y);
-            for x in 0..w {
-                let v = match self.header.depth {
-                    SerDepth::U8 => (raw[(fy * w + x) * planes + plane] as u16) << 6 | (raw[(fy * w + x) * planes + plane] as u16) >> 2,
-                    SerDepth::U16 => {
-                        let o = ((fy * w + x) * planes + plane) * 2;
-                        u16::from_le_bytes([raw[o], raw[o + 1]])
+        let mut out = vec![0u16; w * h];
+        if w > 0 && h > 0 {
+            let depth = self.header.depth;
+            crate::parx::chunks_exact_mut_enum(&mut out, w, |dy, row| {
+                let fy = fh - 1 - (y0 + dy);
+                match depth {
+                    SerDepth::U8 => {
+                        for (x, slot) in row.iter_mut().enumerate() {
+                            let b = raw[(fy * w + x) * planes + plane] as u16;
+                            *slot = (b << 6) | (b >> 2);
+                        }
                     }
-                };
-                out.push(v);
-            }
+                    SerDepth::U16 => {
+                        for (x, slot) in row.iter_mut().enumerate() {
+                            let o = ((fy * w + x) * planes + plane) * 2;
+                            *slot = u16::from_le_bytes([raw[o], raw[o + 1]]);
+                        }
+                    }
+                }
+            });
         }
         Ok(out)
     }

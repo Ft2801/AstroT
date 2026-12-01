@@ -556,12 +556,9 @@ pub fn apply_unchecked(img: &mut Image, p: &GhtParams) -> Result<()> {
 /// GHTp, whose result is not clipped (a negative symmetry point gives negative values).
 pub fn apply_plane_unchecked(plane: &mut [f32], p: &GhtParams) {
     let c = setup(p.b, p.d, p.lp, p.sp, p.hp, p.stretch);
-    use rayon::prelude::*;
-    plane.par_iter_mut().for_each(|v| {
-        crate::parx::simd(|| {
-            let x = v.clamp(0.0, 1.0);
-            *v = if x == 0.0 { 0.0 } else { transform(x, &c, p) };
-        })
+    crate::parx::each_mut(plane, |v| {
+        let x = v.clamp(0.0, 1.0);
+        *v = if x == 0.0 { 0.0 } else { transform(x, &c, p) };
     });
 }
 
@@ -610,16 +607,11 @@ fn apply_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
     if !lum {
         for (ch, plane) in img.planes_mut().enumerate() {
             let active = p.channels.get(ch);
-            {
-                use rayon::prelude::*;
-                // `apply_linked_ght_to_fbuf_indep`: a zero stays zero, GHTp is not asked.
-                plane.par_iter_mut().for_each(|v| {
-                    crate::parx::simd(|| {
-                        let x = v.clamp(0.0, 1.0);
-                        *v = if active { if x == 0.0 { 0.0 } else { eval(x, &c, &p) } } else { x };
-                    })
-                });
-            }
+            // `apply_linked_ght_to_fbuf_indep`: a zero stays zero, GHTp is not asked.
+            crate::parx::each_mut(plane, |v| {
+                let x = v.clamp(0.0, 1.0);
+                *v = if active { if x == 0.0 { 0.0 } else { eval(x, &c, &p) } } else { x };
+            });
         }
         return Ok(());
     }
@@ -797,14 +789,9 @@ fn apply_u16_inner(img: &mut Image, mut p: GhtParams) -> Result<()> {
     if !lum {
         for (ch, plane) in img.planes_mut().enumerate() {
             if p.channels.get(ch) {
-                {
-                    use rayon::prelude::*;
-                    plane.par_iter_mut().for_each(|v| {
-                        crate::parx::simd(|| {
-                            *v = out(lut[usize::from(word_of(*v))]);
-                        })
-                    });
-                }
+                crate::parx::each_mut(plane, |v| {
+                    *v = out(lut[usize::from(word_of(*v))]);
+                });
             }
         }
         return Ok(());

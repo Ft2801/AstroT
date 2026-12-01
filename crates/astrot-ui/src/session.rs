@@ -224,9 +224,9 @@ pub(crate) fn title_of(path: &Path) -> String {
 
 /// The windows whose reference (TStar) blends the processed image with the original through the
 /// mask once they apply (`ImageBuffer::blendResult` in the dialog, or inside
-/// `applyWhiteBalance` for Temperature / Tint): Histogram Stretch, Star Stretch, Morphology,
+/// `applyWhiteBalance` for Temperature & Tint): Histogram Stretch, Star Stretch, Morphology,
 /// Multiscale Decomposition, Narrowband Normalization, Recombine Luminance, Selective Color,
-/// Temperature / Tint and Wavescale HDR. CLAHE and GHS blend inside their commands.
+/// Temperature & Tint and Wavescale HDR. CLAHE and GHS blend inside their commands.
 pub(crate) const TSTAR_MASK_BLEND: &[&str] = &[
     "mtf",
     "star_stretch",
@@ -245,9 +245,8 @@ fn blend_result(processed: &mut astrot_core::Image, original: &astrot_core::Imag
     if processed.width() != original.width() || processed.height() != original.height() || processed.channels() != original.channels() {
         return;
     }
-    let originals: Vec<Vec<f32>> = original.planes().map(<[f32]>::to_vec).collect();
-    for (plane, orig) in processed.planes_mut().zip(&originals) {
-        crate::parx::each_mut_enum(&mut plane[..], |i, v| {
+    for (plane, orig) in processed.planes_mut().zip(original.planes()) {
+        crate::parx::each_mut_enum(plane, |i, v| {
             let Some(&alpha) = mask.get(i) else { return };
             let inv_alpha = 1.0 - alpha;
             *v = *v * alpha + orig[i] * inv_alpha;
@@ -861,17 +860,17 @@ pub fn synthetic_sky(width: usize, height: usize, channels: usize, seed: u64) ->
     let tints: [[f64; 3]; 3] = [[1.0, 0.45, 0.55], [0.45, 0.65, 1.0], [0.9, 0.8, 0.35]];
     let blobs: Vec<(f64, f64, f64, f64)> =
         (0..3).map(|_| (rnd() * w as f64, rnd() * h as f64, (0.08 + rnd() * 0.12) * w as f64, 0.03 + rnd() * 0.06)).collect();
-    for y in 0..h {
-        for x in 0..w {
-            for ch in 0..c {
+    for ch in 0..c {
+        crate::parx::chunks_exact_mut_enum(&mut data[ch * w * h..(ch + 1) * w * h], w, |y, row| {
+            for (x, slot) in row.iter_mut().enumerate() {
                 let mut v = 0.02 + 0.012 * x as f64 / w as f64 + [0.0, 0.002, 0.004][ch];
                 for (i, (bx, by, s, a)) in blobs.iter().enumerate() {
                     let d2 = (x as f64 - bx).powi(2) + (y as f64 - by).powi(2);
                     v += a * (-d2 / (2.0 * s * s)).exp() * if c == 1 { 1.0 } else { tints[i][ch] };
                 }
-                data[ch * w * h + y * w + x] = v as f32;
+                *slot = v as f32;
             }
-        }
+        });
     }
     let stars = (w * h / 1400).max(10);
     for _ in 0..stars {

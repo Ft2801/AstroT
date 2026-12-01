@@ -33,6 +33,7 @@
 // -----------------------------------------------------------------------------
 
 use astrot_core::{Error, Result};
+use rayon::prelude::*;
 
 use crate::blind::Img;
 use crate::fftwf::{AlignedBuf, C32, Dir, Planning};
@@ -194,13 +195,18 @@ pub fn compute_projection_angle_set(kernel_size: usize) -> Vec<ProjectionAngle> 
 /// The transposed copy of a plane, the `img_t::transpose` of the reference.
 fn transpose(input: &Img) -> Img {
     let mut out = Img::new(input.height, input.width, input.depth);
-    for l in 0..input.depth {
-        for y in 0..input.height {
-            for x in 0..input.width {
-                out.set(y, x, l, input.at(x, y, l));
+    let (ow, od) = (out.width, out.depth);
+    if ow == 0 || out.height == 0 || od == 0 {
+        return out;
+    }
+    let row_len = ow * od;
+    crate::parx::chunks_exact_mut_enum(&mut out.data, row_len, |x, row| {
+        for y in 0..ow {
+            for l in 0..od {
+                row[y * od + l] = input.at(x, y, l);
             }
         }
-    }
+    });
     out
 }
 
@@ -210,9 +216,13 @@ pub fn project_gradients(gx: &Img, gy: &Img, angles: &[ProjectionAngle]) -> Img 
     let (w, h) = (gx.width, gx.height);
     let max_size = w + h;
     let mut projections = Img::new(max_size, angles.len(), 1);
+    if max_size == 0 || angles.is_empty() {
+        return projections;
+    }
     let transposed_x = transpose(gx);
     let transposed_y = transpose(gy);
-    for (a, direction) in angles.iter().enumerate() {
+    let fill_row = |(a, row): (usize, &mut [f32])| {
+        let direction = &angles[a];
         let mut accumulation = vec![0.0f32; max_size];
         let mut count = vec![0usize; max_size];
         let cos = direction.angle.cos();
@@ -249,11 +259,13 @@ pub fn project_gradients(gx: &Img, gy: &Img, angles: &[ProjectionAngle]) -> Img 
             }
         }
         for i in 0..max_size {
-            if count[i] == 0 {
-                accumulation[i] = f32::NAN;
-            }
-            projections.set(i, a, 0, accumulation[i]);
+            row[i] = if count[i] == 0 { f32::NAN } else { accumulation[i] };
         }
+    };
+    if angles.len().saturating_mul(w).saturating_mul(h) >= crate::parx::MIN_LEN {
+        projections.data.par_chunks_exact_mut(max_size).enumerate().for_each(fill_row);
+    } else {
+        projections.data.chunks_exact_mut(max_size).enumerate().for_each(fill_row);
     }
     projections
 }
@@ -263,8 +275,12 @@ pub fn project_intensity(image: &Img, angles: &[ProjectionAngle]) -> Img {
     let (w, h) = (image.width, image.height);
     let max_size = w + h;
     let mut projections = Img::new(max_size, angles.len(), 1);
+    if max_size == 0 || angles.is_empty() {
+        return projections;
+    }
     let transposed = transpose(image);
-    for (a, direction) in angles.iter().enumerate() {
+    let fill_row = |(a, row): (usize, &mut [f32])| {
+        let direction = &angles[a];
         let mut accumulation = vec![0.0f32; max_size];
         let mut count = vec![0usize; max_size];
         let horizontal = direction.angle >= -std::f64::consts::FRAC_PI_4 && direction.angle <= std::f64::consts::FRAC_PI_4;
@@ -295,11 +311,13 @@ pub fn project_intensity(image: &Img, angles: &[ProjectionAngle]) -> Img {
             }
         }
         for i in 0..max_size {
-            if count[i] == 0 {
-                accumulation[i] = f32::NAN;
-            }
-            projections.set(i, a, 0, accumulation[i]);
+            row[i] = if count[i] == 0 { f32::NAN } else { accumulation[i] };
         }
+    };
+    if angles.len().saturating_mul(w).saturating_mul(h) >= crate::parx::MIN_LEN {
+        projections.data.par_chunks_exact_mut(max_size).enumerate().for_each(fill_row);
+    } else {
+        projections.data.chunks_exact_mut(max_size).enumerate().for_each(fill_row);
     }
     projections
 }
@@ -314,18 +332,34 @@ pub fn whiten_image(image: &Img) -> (Img, Img) {
     let (w, h) = (image.width, image.height);
     let mut along_x = Img::new(w, h, 1);
     let mut along_y = Img::new(w, h, 1);
-    let half = FILTER_LEN as i32 / 2;
-    for y in half as usize..h - half as usize {
-        for x in half as usize..w - half as usize {
-            let mut sum_x = 0.0f32;
-            let mut sum_y = 0.0f32;
-            for i in 0..FILTER_LEN {
-                let weight = filter[FILTER_LEN - 1 - i];
-                sum_x += weight * image.at(x + i - half as usize, y, 0);
-                sum_y += weight * image.at(x, y + i - half as usize, 0);
-            }
-            along_x.set(x, y, 0, sum_x);
-            along_y.set(x, y, 0, sum_y);
+    let half = FILTER_LEN / 2;
+    if w > 2 * half && h > 2 * half {
+        let start = half * w;
+        let end = (h - half) * w;
+        let fill_row = |(dy, (row_x, row_y)): (usize, (&mut [f32], &mut [f32]))| {
+            let y = half + dy;
+            crate::parx::simd(|| {
+                for x in half..w - half {
+                    let mut sum_x = 0.0f32;
+                    let mut sum_y = 0.0f32;
+                    for i in 0..FILTER_LEN {
+                        let weight = filter[FILTER_LEN - 1 - i];
+                        sum_x += weight * image.at(x + i - half, y, 0);
+                        sum_y += weight * image.at(x, y + i - half, 0);
+                    }
+                    row_x[x] = sum_x;
+                    row_y[x] = sum_y;
+                }
+            });
+        };
+        if w * h >= crate::parx::MIN_LEN {
+            along_x.data[start..end]
+                .par_chunks_exact_mut(w)
+                .zip(along_y.data[start..end].par_chunks_exact_mut(w))
+                .enumerate()
+                .for_each(fill_row);
+        } else {
+            along_x.data[start..end].chunks_exact_mut(w).zip(along_y.data[start..end].chunks_exact_mut(w)).enumerate().for_each(fill_row);
         }
     }
     (along_x, along_y)
@@ -457,24 +491,31 @@ pub fn compute_projections_autocorrelation(grey: &Img, angles: &[ProjectionAngle
             *value /= sum;
         }
     }
-    for j in 0..projections.height {
-        let mut line: Vec<f32> = (0..projections.width).map(|i| projections.at(i, j, 0)).filter(|v| !v.is_nan()).collect();
-        let mut mean = line.iter().fold(0.0f32, |a, &v| a + v);
-        mean /= line.len() as f32;
-        for value in line.iter_mut() {
-            *value -= mean;
-        }
-        let norm = line.iter().fold(0.0f32, |a, &v| a + v * v).sqrt();
-        for value in line.iter_mut() {
-            *value /= norm;
-        }
-        let mut autocorrelation = compute_autocorrelation(&line, ps_size);
-        if factor > 0.0 {
-            autocorrelation = deconvolve_autocorrelation(&autocorrelation, &compensation_filter);
-        }
-        let start = autocorrelation.len() / 2 - width / 2;
-        for x in 0..width {
-            ac_projections.set(x, j, 0, autocorrelation[(start + x).min(autocorrelation.len() - 1)]);
+    if width > 0 && projections.height > 0 {
+        let fill_row = |(j, row): (usize, &mut [f32])| {
+            let mut line: Vec<f32> = (0..projections.width).map(|i| projections.at(i, j, 0)).filter(|v| !v.is_nan()).collect();
+            let mut mean = line.iter().fold(0.0f32, |a, &v| a + v);
+            mean /= line.len() as f32;
+            for value in line.iter_mut() {
+                *value -= mean;
+            }
+            let norm = line.iter().fold(0.0f32, |a, &v| a + v * v).sqrt();
+            for value in line.iter_mut() {
+                *value /= norm;
+            }
+            let mut autocorrelation = compute_autocorrelation(&line, ps_size);
+            if factor > 0.0 {
+                autocorrelation = deconvolve_autocorrelation(&autocorrelation, &compensation_filter);
+            }
+            let start = autocorrelation.len() / 2 - width / 2;
+            for x in 0..width {
+                row[x] = autocorrelation[(start + x).min(autocorrelation.len() - 1)];
+            }
+        };
+        if projections.height.saturating_mul(projections.width) >= crate::parx::MIN_LEN {
+            ac_projections.data.par_chunks_exact_mut(width).enumerate().for_each(fill_row);
+        } else {
+            ac_projections.data.chunks_exact_mut(width).enumerate().for_each(fill_row);
         }
     }
     ac_projections
@@ -483,22 +524,27 @@ pub fn compute_projections_autocorrelation(grey: &Img, angles: &[ProjectionAngle
 /// `circularMedianFilter`: every column is replaced by the median of the window of rows that
 /// wraps around.
 pub fn circular_median_filter(image: &mut Img, size: usize) {
-    if size == 0 {
+    let (w, h) = (image.width, image.height);
+    if size == 0 || w == 0 || h == 0 {
         return;
     }
     let copy = image.clone();
-    let mut window = vec![0.0f32; size];
-    for y in 0..image.height {
-        for x in 0..image.width {
-            crate::parx::each_mut_enum(&mut (window)[..], |s, value| {
-                let yy = (y + s + image.height - size / 2) % image.height;
-                *value = copy.at(x, yy, 0);
-            });
-            crate::parx::sort_stable(&mut window[..], |a, b| a.total_cmp(b));
-            let median = if size % 2 == 1 { window[size / 2] } else { (window[size / 2 - 1] + window[size / 2]) / 2.0 };
-            image.set(x, y, 0, median);
-        }
-    }
+    crate::parx::chunks_exact_mut_enum_init(
+        &mut image.data,
+        w,
+        || vec![0.0f32; size],
+        |y, row, window| {
+            for x in 0..w {
+                for (s, value) in window.iter_mut().enumerate() {
+                    let yy = (y + s + h - size / 2) % h;
+                    *value = copy.at(x, yy, 0);
+                }
+                window.sort_by(f32::total_cmp);
+                let median = if size % 2 == 1 { window[size / 2] } else { (window[size / 2 - 1] + window[size / 2]) / 2.0 };
+                row[x] = median;
+            }
+        },
+    );
 }
 
 /// `adjustAutocorrelations`, Algorithm 4: the autocorrelation of every direction is cut at the
@@ -507,8 +553,8 @@ pub fn circular_median_filter(image: &mut Img, size: usize) {
 pub fn adjust_autocorrelations(ac_projections: &Img, support: &[i32], median_filter: bool) -> Img {
     let (width, height) = (ac_projections.width, ac_projections.height);
     let mut corrected = Img::new(width, height, 1);
-    crate::parx::simd(|| {
-        for y in 0..height {
+    if width > 0 && height > 0 {
+        crate::parx::chunks_exact_mut_enum(&mut corrected.data, width, |y, row| {
             let cut = (width as i32 / 2 - support.get(y).copied().unwrap_or(0)) as usize;
             let cut = cut.min(width - 1);
             let cut_value = ac_projections.at(cut, y, 0);
@@ -522,14 +568,14 @@ pub fn adjust_autocorrelations(ac_projections: &Img, support: &[i32], median_fil
                 } else {
                     0.0
                 };
-                corrected.set(x, y, 0, value);
+                row[x] = value;
                 sum += value;
             }
             for x in 0..width {
-                corrected.set(x, y, 0, corrected.at(x, y, 0) / sum);
+                row[x] /= sum;
             }
-        }
-    });
+        });
+    }
     if median_filter {
         let size = (2.0 * (height as f64).sqrt()).round().max(1.0) as usize;
         circular_median_filter(&mut corrected, size);
@@ -749,42 +795,50 @@ pub fn center_kernel_wrapping(kernel: &mut Img) {
 /// `utils::add_padding`: the plane is grown by the half size of the kernel, the borders being
 /// mirrored.
 fn add_padding(image: &Img, half_w: usize, half_h: usize) -> Img {
-    let mut out = Img::new(image.width + half_w * 2, image.height + half_h * 2, image.depth);
-    for y in 0..image.height {
-        for x in 0..image.width {
-            for l in 0..image.depth {
-                out.set(x + half_w, y + half_h, l, image.at(x, y, l));
-            }
-        }
+    let (ow, oh, d) = (image.width + half_w * 2, image.height + half_h * 2, image.depth);
+    let mut out = Img::new(ow, oh, d);
+    if ow == 0 || oh == 0 || d == 0 {
+        return out;
+    }
+    if image.height > 0 {
+        crate::parx::chunks_mut_enum(&mut out.data[half_h * ow * d..(half_h + image.height) * ow * d], ow * d, |y, row| {
+            let srow = &image.data[y * image.width * d..(y + 1) * image.width * d];
+            row[half_w * d..(half_w + image.width) * d].copy_from_slice(srow);
+        });
     }
     for y in 0..half_h {
-        for x in 0..out.width {
-            for l in 0..out.depth {
-                out.set(x, y, l, out.at(x, 2 * half_h - y, l));
-                out.set(x, out.height - 1 - y, l, out.at(x, out.height - 1 - 2 * half_h + y, l));
+        let src_top = 2 * half_h - y;
+        let dst_bot = oh - 1 - y;
+        let src_bot = oh - 1 - 2 * half_h + y;
+        for x in 0..ow {
+            for l in 0..d {
+                out.set(x, y, l, out.at(x, src_top, l));
+                out.set(x, dst_bot, l, out.at(x, src_bot, l));
             }
         }
     }
-    for y in 0..out.height {
-        for x in 0..half_w {
-            for l in 0..out.depth {
-                out.set(x, y, l, out.at(2 * half_w - x, y, l));
-                out.set(out.width - 1 - x, y, l, out.at(out.width - 1 - 2 * half_w + x, y, l));
+    if half_w > 0 {
+        crate::parx::chunks_mut_enum(&mut out.data, ow * d, |_y, row| {
+            for x in 0..half_w {
+                for l in 0..d {
+                    row[x * d + l] = row[(2 * half_w - x) * d + l];
+                    row[(ow - 1 - x) * d + l] = row[(ow - 1 - 2 * half_w + x) * d + l];
+                }
             }
-        }
+        });
     }
     out
 }
 
 /// `utils::remove_padding`: the padding is cut away again.
 fn remove_padding(image: &Img, half_w: usize, half_h: usize) -> Img {
-    let mut out = Img::new(image.width - half_w * 2, image.height - half_h * 2, image.depth);
-    for y in 0..out.height {
-        for x in 0..out.width {
-            for l in 0..out.depth {
-                out.set(x, y, l, image.at(x + half_w, y + half_h, l));
-            }
-        }
+    let (ow, oh, d) = (image.width - half_w * 2, image.height - half_h * 2, image.depth);
+    let mut out = Img::new(ow, oh, d);
+    if ow > 0 && oh > 0 && d > 0 {
+        crate::parx::chunks_mut_enum(&mut out.data, ow * d, |y, row| {
+            let sbase = ((y + half_h) * image.width + half_w) * d;
+            row.copy_from_slice(&image.data[sbase..sbase + ow * d]);
+        });
     }
     out
 }
@@ -911,12 +965,12 @@ pub fn reestimate_kernel_support(kernel: &Img, angles: &[ProjectionAngle], ac_ra
     let transposed = transpose(&projections);
     let mut support = vec![0i32; angles.len()];
     let threshold = 5e-2f64 as f32;
-    crate::parx::each_mut_enum(&mut (support)[..], |j, slot| {
-        let mut projection = vec![0.0f32; transposed.height];
-        crate::parx::each_mut_enum(&mut (projection)[..], |i, value| {
+    let mut projection = vec![0.0f32; transposed.height];
+    for (j, slot) in support.iter_mut().enumerate() {
+        for (i, value) in projection.iter_mut().enumerate() {
             let sample = transposed.at(j, i, 0);
             *value = if sample.is_nan() { 0.0 } else { sample };
-        });
+        }
         let autocorrelation = compute_autocorrelation_small_support(&projection, ac_radius);
         // `std::max_element`: the first of the largest
         let max = autocorrelation.iter().copied().fold(autocorrelation[0], |m, v| if m < v { v } else { m });
@@ -926,7 +980,7 @@ pub fn reestimate_kernel_support(kernel: &Img, angles: &[ProjectionAngle], ac_ra
         }
         cursor += 1;
         *slot = (cursor as i64 - (autocorrelation.len() / 2) as i64) as i32;
-    });
+    }
     support
 }
 

@@ -325,21 +325,29 @@ pub fn split_cfa(img: &Image) -> Result<[Image; 4]> {
     require_bayer_string(img, "Split CFA")?;
     let (w, h) = (img.width(), img.height());
     let (w2, h2) = (w / 2, h / 2);
-    fn quad<T: Copy>(d: &[T], w: usize, h: usize) -> [Vec<T>; 4] {
-        let mut planes: [Vec<T>; 4] = std::array::from_fn(|_| Vec::with_capacity((w / 2) * (h / 2)));
-        let mut row = 0;
-        while row + 1 < h {
-            let mut col = 0;
-            while col + 1 < w {
-                planes[0].push(d[col + row * w]);
-                planes[1].push(d[1 + col + row * w]);
-                planes[2].push(d[col + (1 + row) * w]);
-                planes[3].push(d[1 + col + (1 + row) * w]);
-                col += 2;
-            }
-            row += 2;
+    fn quad<T: Copy + Send + Sync + Default>(d: &[T], w: usize, h: usize) -> [Vec<T>; 4] {
+        let (w2, h2) = (w / 2, h / 2);
+        let n2 = w2 * h2;
+        if w2 == 0 || h2 == 0 {
+            return std::array::from_fn(|_| Vec::new());
         }
-        planes
+        let p0 = crate::parx::collect_range(n2, |i| {
+            let (r, c) = ((i / w2) * 2, (i % w2) * 2);
+            d[c + r * w]
+        });
+        let p1 = crate::parx::collect_range(n2, |i| {
+            let (r, c) = ((i / w2) * 2, (i % w2) * 2);
+            d[1 + c + r * w]
+        });
+        let p2 = crate::parx::collect_range(n2, |i| {
+            let (r, c) = ((i / w2) * 2, (i % w2) * 2);
+            d[c + (1 + r) * w]
+        });
+        let p3 = crate::parx::collect_range(n2, |i| {
+            let (r, c) = ((i / w2) * 2, (i % w2) * 2);
+            d[1 + c + (1 + r) * w]
+        });
+        [p0, p1, p2, p3]
     }
     let planes: Vec<Samples> = match plan_samples(img) {
         Samples::Words(d) => quad(&d, w, h).into_iter().map(Samples::Words).collect(),
@@ -359,31 +367,25 @@ pub fn extract_green(img: &Image, p: Bayer) -> Result<Image> {
     require_mono(img)?;
     require_bayer_string(img, "Extract_Green")?;
     let (w, h) = (img.width(), img.height());
+    let (w2, h2) = (w / 2, h / 2);
+    let n2 = w2 * h2;
     let diag_pair = matches!(p, Bayer::Grbg | Bayer::Gbrg);
-    let cells = |rx: usize, ry: usize| {
-        let mut v = Vec::with_capacity((rx / 2) * (ry / 2));
-        let mut row = 0;
-        while row + 1 < ry {
-            let mut col = 0;
-            while col + 1 < rx {
-                if diag_pair {
-                    v.push((col + row * rx, 1 + col + (1 + row) * rx));
-                } else {
-                    v.push((1 + col + row * rx, col + (1 + row) * rx));
-                }
-                col += 2;
-            }
-            row += 2;
-        }
-        v
+    let pair = |i: usize| {
+        let (row, col) = ((i / w2) * 2, (i % w2) * 2);
+        if diag_pair { (col + row * w, 1 + col + (1 + row) * w) } else { (1 + col + row * w, col + (1 + row) * w) }
     };
-    let idx = cells(w, h);
     let s = match plan_samples(img) {
-        Samples::Words(d) => Samples::Words(crate::parx::map_collect(&idx[..], |&(a, b)| ((u32::from(d[a]) + u32::from(d[b])) / 2) as u16)),
-        Samples::Floats(d) => Samples::Floats(crate::parx::map_collect(&idx[..], |&(a, b)| (d[a] + d[b]) * 0.5)),
+        Samples::Words(d) => Samples::Words(crate::parx::collect_range(n2, |i| {
+            let (a, b) = pair(i);
+            ((u32::from(d[a]) + u32::from(d[b])) / 2) as u16
+        })),
+        Samples::Floats(d) => Samples::Floats(crate::parx::collect_range(n2, |i| {
+            let (a, b) = pair(i);
+            (d[a] + d[b]) * 0.5
+        })),
     };
     let meta = child_meta(&img.meta, 2.0, Some("G"), "Extraction: extract Green channel\n", false);
-    image_from(w / 2, h / 2, s, meta)
+    image_from(w2, h2, s, meta)
 }
 
 /// Offset of the red (Ha) sample in a cell.
@@ -414,24 +416,20 @@ pub fn extract_ha(img: &Image, p: Bayer, upscale: bool) -> Result<Image> {
     require_mono(img)?;
     require_bayer_string(img, "Extract_Ha")?;
     let (w, h) = (img.width(), img.height());
+    let (w2, h2) = (w / 2, h / 2);
+    let n2 = w2 * h2;
     let off = red_offset(p, w);
-    let mut idx = Vec::with_capacity((w / 2) * (h / 2));
-    let mut row = 0;
-    while row + 1 < h {
-        let mut col = 0;
-        while col + 1 < w {
-            idx.push(col + row * w + off);
-            col += 2;
-        }
-        row += 2;
-    }
+    let at = |i: usize| {
+        let (row, col) = ((i / w2) * 2, (i % w2) * 2);
+        col + row * w + off
+    };
     let s = match plan_samples(img) {
-        Samples::Words(d) => Samples::Words(crate::parx::map_collect(&idx[..], |&i| d[i])),
-        Samples::Floats(d) => Samples::Floats(crate::parx::map_collect(&idx[..], |&i| d[i])),
+        Samples::Words(d) => Samples::Words(crate::parx::collect_range(n2, |i| d[at(i)])),
+        Samples::Floats(d) => Samples::Floats(crate::parx::collect_range(n2, |i| d[at(i)])),
     };
     let meta = child_meta(&img.meta, if upscale { 1.0 } else { 2.0 }, Some("Ha"), "Ha channel", false);
-    let ha = image_from(w / 2, h / 2, s, meta)?;
-    if upscale { lanczos_resize(&ha, (w / 2) * 2, (h / 2) * 2) } else { Ok(ha) }
+    let ha = image_from(w2, h2, s, meta)?;
+    if upscale { lanczos_resize(&ha, w2 * 2, h2 * 2) } else { Ok(ha) }
 }
 
 /// Median and MAD of the pixels of one CFA filter (the engine `statistics()` with layer `-f-1`
@@ -440,28 +438,29 @@ fn cfa_median_mad(s: &Samples, w: usize, h: usize, p: Bayer, filter: u8) -> Opti
     let pick = |y: usize, x: usize| p.cell(y, x) == filter;
     match s {
         Samples::Words(d) => {
-            let mut buf: Vec<u16> = Vec::new();
+            let mut good: Vec<u16> = Vec::with_capacity((w * h) / 4 + 1);
             for y in 0..h {
-                for x in 0..w {
-                    if pick(y, x) {
-                        buf.push(d[x + y * w]);
+                let row = &d[y * w..y * w + w];
+                for (x, &v) in row.iter().enumerate() {
+                    if v != 0 && pick(y, x) {
+                        good.push(v);
                     }
                 }
             }
-            let good: Vec<u16> = buf.iter().copied().filter(|&v| v != 0).collect();
             if good.is_empty() {
                 return None;
             }
-            let median = robust::histogram_median_u16(&mut good.clone());
+            let median = robust::histogram_median_u16(&mut good);
             let mad = f64::from(robust::mad_u16(&good, median));
             Some((median, mad))
         }
         Samples::Floats(d) => {
-            let mut buf: Vec<f32> = Vec::new();
+            let mut buf: Vec<f32> = Vec::with_capacity((w * h) / 4 + 1);
             for y in 0..h {
-                for x in 0..w {
+                let row = &d[y * w..y * w + w];
+                for (x, &v) in row.iter().enumerate() {
                     if pick(y, x) {
-                        buf.push(d[x + y * w]);
+                        buf.push(v);
                     }
                 }
             }
@@ -536,10 +535,14 @@ fn crop_even(img: &Image) -> Result<Option<Image>> {
     // Rows to keep in AstroT's order: the engine drops its memory row 0, which is AstroT's last
     // row for images read from top-down rasters.
     let first = if h % 2 == 1 && !img.meta.display_top_down { 1 } else { 0 };
-    let mut data = Vec::with_capacity(nw * nh * img.channels());
-    for plane in img.planes() {
-        for r in first..first + nh {
-            data.extend_from_slice(&plane[r * w..r * w + nw]);
+    let npix = nw * nh;
+    let mut data = vec![0.0f32; npix * img.channels()];
+    if nw > 0 && nh > 0 {
+        for (c, plane) in img.planes().enumerate() {
+            crate::parx::chunks_mut_enum(&mut data[c * npix..(c + 1) * npix], nw, |r, dst| {
+                let sr = first + r;
+                dst.copy_from_slice(&plane[sr * w..sr * w + nw]);
+            });
         }
     }
     let mut out = img.with_data(nw, nh, img.channels(), data)?;
@@ -647,18 +650,22 @@ pub fn merge_cfa(c: [&Image; 4], p: Bayer, free_wcs: bool) -> Result<Image> {
         ));
     }
     let (ow, oh) = (w * 2, h * 2);
-    fn interleave<T: Copy + Default>(p: [&[T]; 4], w: usize, h: usize) -> Vec<T> {
+    fn interleave<T: Copy + Default + Send + Sync>(p: [&[T]; 4], w: usize, h: usize) -> Vec<T> {
         let ow = w * 2;
         let mut out = vec![T::default(); ow * h * 2];
-        for y in 0..h {
-            for x in 0..w {
-                let i = x + y * w;
-                let (ox, oy) = (x * 2, y * 2);
-                out[ox + oy * ow] = p[0][i];
-                out[ox + 1 + oy * ow] = p[1][i];
-                out[ox + (oy + 1) * ow] = p[2][i];
-                out[ox + 1 + (oy + 1) * ow] = p[3][i];
-            }
+        if ow > 0 && h > 0 {
+            crate::parx::chunks_mut_enum(&mut out, ow * 2, |y, pair_rows| {
+                let (r0, r1) = pair_rows.split_at_mut(ow);
+                let base = y * w;
+                for x in 0..w {
+                    let i = base + x;
+                    let ox = x * 2;
+                    r0[ox] = p[0][i];
+                    r0[ox + 1] = p[1][i];
+                    r1[ox] = p[2][i];
+                    r1[ox + 1] = p[3][i];
+                }
+            });
         }
         out
     }

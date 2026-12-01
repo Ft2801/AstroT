@@ -621,9 +621,9 @@ impl Isophote {
         // `np.std(residual, ddof=5) ** 2`.
         let var_residual = pw2(np_std(&residual, 5));
         let mut err = [0.0f64; 5];
-        crate::parx::each_mut_enum(&mut err[..5], |i, err_at| {
-            (*err_at) = (cov[i][i] * var_residual).sqrt();
-        });
+        for (i, err_at) in err.iter_mut().enumerate() {
+            *err_at = (cov[i][i] * var_residual).sqrt();
+        }
         let eps = self.geometry.eps;
         let pa = self.geometry.pa;
         let grad = self.grad;

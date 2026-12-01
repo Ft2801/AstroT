@@ -66,14 +66,14 @@ pub fn gaussian_blur(src: &[f32], w: usize, h: usize, ch: usize, sigma: f32) -> 
     });
     let mut dst = vec![0.0f32; w * h * ch];
     crate::parx::chunks_mut_enum(&mut dst[..], row_len, |y, row| {
-        crate::parx::each_mut_enum(&mut (row)[..], |i, out| {
+        for (i, out) in row.iter_mut().enumerate() {
             let mut val = 0.0f32;
             for k in -half..=half {
                 let sy = (y as i64 + k).clamp(0, h as i64 - 1) as usize;
                 val += temp[sy * row_len + i] * kernel[(k + half) as usize];
             }
             *out = val;
-        });
+        }
     });
     dst
 }
@@ -292,10 +292,10 @@ pub fn dialog_view(
 /// reconstructed without clamping, on the image's own channels.
 pub fn js_apply(img: &[f32], w: usize, h: usize, ch: usize, layers: usize, amount: f32) -> Vec<f32> {
     let (mut details, residual) = decompose(img, w, h, ch, layers, 1.0);
-    crate::parx::each_mut(&mut (details)[..], |d| {
-        crate::parx::each_mut(&mut (d)[..], |v| {
+    for d in &mut details {
+        crate::parx::each_mut(d, |v| {
             *v *= amount;
         });
-    });
+    }
     reconstruct(&details, &residual)
 }

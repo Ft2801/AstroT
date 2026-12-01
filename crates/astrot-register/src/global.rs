@@ -95,11 +95,11 @@ fn to_bgr<T: Copy + Default + Send + Sync>(planes: &[Vec<T>]) -> Vec<T> {
     let mut v = vec![T::default(); planes[0].len() * 3];
     crate::parx::chunks_mut_enum(&mut v[..], 3 * 4096, |k, chunk| {
         let at = k * 4096;
-        crate::parx::chunks_exact_mut_enum(&mut (chunk)[..], 3, |i, px| {
+        for (i, px) in chunk.chunks_exact_mut(3).enumerate() {
             px[0] = planes[2][at + i];
             px[1] = planes[1][at + i];
             px[2] = planes[0][at + i];
-        });
+        }
     });
     v
 }
@@ -140,16 +140,16 @@ fn clamp_with_guide<T: TransformSample>(out: &mut [T], guide: &[T], tw: usize, t
             let here = &mask[y * row..(y + 1) * row];
             let above = (y > 0).then(|| &mask[(y - 1) * row..y * row]);
             let below = (y + 1 < th).then(|| &mask[(y + 1) * row..(y + 2) * row]);
-            crate::parx::each_mut_enum(&mut o[..row], |i, o_at| {
+            for (i, o_at) in o[..row].iter_mut().enumerate() {
                 let on = here[i]
                     || (i >= cn && here[i - cn])
                     || (i + cn < row && here[i + cn])
                     || above.is_some_and(|a| a[i])
                     || below.is_some_and(|b| b[i]);
                 if on {
-                    (*o_at) = g[i];
+                    *o_at = g[i];
                 }
-            });
+            }
         })
     });
 }
@@ -246,11 +246,11 @@ pub fn transform_buffer_to_planar<T: TransformSample>(
         let mut v = vec![T::default(); n * 3];
         crate::parx::chunks_mut_enum(&mut v[..], 3 * 4096, |k, chunk| {
             let at = k * 4096;
-            crate::parx::chunks_exact_mut_enum(&mut (chunk)[..], 3, |i, px| {
+            for (i, px) in chunk.chunks_exact_mut(3).enumerate() {
                 px[0] = b[at + i];
                 px[1] = g[at + i];
                 px[2] = r[at + i];
-            });
+            }
         });
         drop(data);
         v

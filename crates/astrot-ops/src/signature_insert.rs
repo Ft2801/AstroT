@@ -261,29 +261,117 @@ pub fn composite(
     }
     let opacity = opacity as f32;
     let plane_len = w * h;
+    let active_ch = channels.min(3);
     let mut covered = 0usize;
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let (u, v) = inv.apply(x as f64 + 0.5, y as f64 + 0.5);
-            if !(0.0..iw as f64).contains(&u) || !(0.0..ih as f64).contains(&v) {
-                continue;
+    if (y1 - y0) * (x1 - x0) < crate::parx::MIN_LEN {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (u, v) = inv.apply(x as f64 + 0.5, y as f64 + 0.5);
+                if !(0.0..iw as f64).contains(&u) || !(0.0..ih as f64).contains(&v) {
+                    continue;
+                }
+                let sx = u.floor() as usize;
+                let sy = v.floor() as usize;
+                let si = (sy * iw + sx) * 4;
+                let alpha = src[si + 3] * opacity;
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let rgb = [src[si], src[si + 1], src[si + 2]];
+                let color = if channels == 1 { [0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]; 3] } else { rgb };
+                let i = y * w + x;
+                for (c, &col) in color.iter().enumerate().take(active_ch) {
+                    let slot = c * plane_len + i;
+                    dst[slot] = dst[slot] * (1.0 - alpha) + col * alpha;
+                }
+                covered += 1;
             }
-            let sx = u.floor() as usize;
-            let sy = v.floor() as usize;
-            let si = (sy * iw + sx) * 4;
-            let alpha = src[si + 3] * opacity;
-            if alpha <= 0.0 {
-                continue;
-            }
-            let rgb = [src[si], src[si + 1], src[si + 2]];
-            let color = if channels == 1 { [0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]; 3] } else { rgb };
-            let i = y * w + x;
-            for (c, &col) in color.iter().enumerate().take(channels.min(3)) {
-                let slot = c * plane_len + i;
-                dst[slot] = dst[slot] * (1.0 - alpha) + col * alpha;
-            }
-            covered += 1;
         }
+    } else {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cov = AtomicUsize::new(0);
+        let row_start = y0 * w;
+        let row_end = y1 * w;
+        if active_ch == 1 {
+            crate::parx::chunks_mut_enum(&mut dst[row_start..row_end], w, |ry, row| {
+                let y = y0 + ry;
+                let mut local = 0usize;
+                for x in x0..x1 {
+                    let (u, v) = inv.apply(x as f64 + 0.5, y as f64 + 0.5);
+                    if !(0.0..iw as f64).contains(&u) || !(0.0..ih as f64).contains(&v) {
+                        continue;
+                    }
+                    let sx = u.floor() as usize;
+                    let sy = v.floor() as usize;
+                    let si = (sy * iw + sx) * 4;
+                    let alpha = src[si + 3] * opacity;
+                    if alpha <= 0.0 {
+                        continue;
+                    }
+                    let lum = 0.2126 * src[si] + 0.7152 * src[si + 1] + 0.0722 * src[si + 2];
+                    row[x] = row[x] * (1.0 - alpha) + lum * alpha;
+                    local += 1;
+                }
+                cov.fetch_add(local, Ordering::Relaxed);
+            });
+        } else {
+            let (p0, rest) = dst.split_at_mut(plane_len);
+            let (p1, rest) = rest.split_at_mut(plane_len);
+            let p0s = &mut p0[row_start..row_end];
+            let p1s = &mut p1[row_start..row_end];
+            if active_ch == 2 {
+                use rayon::prelude::*;
+                p0s.par_chunks_exact_mut(w).zip(p1s.par_chunks_exact_mut(w)).enumerate().for_each(|(ry, (r0, r1))| {
+                    let y = y0 + ry;
+                    let mut local = 0usize;
+                    for x in x0..x1 {
+                        let (u, v) = inv.apply(x as f64 + 0.5, y as f64 + 0.5);
+                        if !(0.0..iw as f64).contains(&u) || !(0.0..ih as f64).contains(&v) {
+                            continue;
+                        }
+                        let sx = u.floor() as usize;
+                        let sy = v.floor() as usize;
+                        let si = (sy * iw + sx) * 4;
+                        let alpha = src[si + 3] * opacity;
+                        if alpha <= 0.0 {
+                            continue;
+                        }
+                        r0[x] = r0[x] * (1.0 - alpha) + src[si] * alpha;
+                        r1[x] = r1[x] * (1.0 - alpha) + src[si + 1] * alpha;
+                        local += 1;
+                    }
+                    cov.fetch_add(local, Ordering::Relaxed);
+                });
+            } else {
+                use rayon::prelude::*;
+                let p2s = &mut rest[row_start..row_end];
+                p0s.par_chunks_exact_mut(w).zip(p1s.par_chunks_exact_mut(w)).zip(p2s.par_chunks_exact_mut(w)).enumerate().for_each(
+                    |(ry, ((r0, r1), r2))| {
+                        let y = y0 + ry;
+                        let mut local = 0usize;
+                        for x in x0..x1 {
+                            let (u, v) = inv.apply(x as f64 + 0.5, y as f64 + 0.5);
+                            if !(0.0..iw as f64).contains(&u) || !(0.0..ih as f64).contains(&v) {
+                                continue;
+                            }
+                            let sx = u.floor() as usize;
+                            let sy = v.floor() as usize;
+                            let si = (sy * iw + sx) * 4;
+                            let alpha = src[si + 3] * opacity;
+                            if alpha <= 0.0 {
+                                continue;
+                            }
+                            r0[x] = r0[x] * (1.0 - alpha) + src[si] * alpha;
+                            r1[x] = r1[x] * (1.0 - alpha) + src[si + 1] * alpha;
+                            r2[x] = r2[x] * (1.0 - alpha) + src[si + 2] * alpha;
+                            local += 1;
+                        }
+                        cov.fetch_add(local, Ordering::Relaxed);
+                    },
+                );
+            }
+        }
+        covered = cov.into_inner();
     }
     CompositeReport { left: x0, top: y0, width: x1 - x0, height: y1 - y0, covered }
 }

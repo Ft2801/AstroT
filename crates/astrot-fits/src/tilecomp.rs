@@ -612,6 +612,9 @@ fn fn_noise5(array: &[f32], nx: usize, ny: usize) -> (usize, f32, f32, f64, f64,
     let mut diffs2: Vec<f64> = Vec::with_capacity(ny);
     let mut diffs3: Vec<f64> = Vec::with_capacity(ny);
     let mut diffs5: Vec<f64> = Vec::with_capacity(ny);
+    let mut d2: Vec<f32> = Vec::with_capacity(nx);
+    let mut d3: Vec<f32> = Vec::with_capacity(nx);
+    let mut d5: Vec<f32> = Vec::with_capacity(nx);
     for jj in 0..ny {
         let row = &array[jj * nx..jj * nx + nx];
         let mut v: [f32; 9] = [0.0; 9];
@@ -629,9 +632,9 @@ fn fn_noise5(array: &[f32], nx: usize, ny: usize) -> (usize, f32, f32, f64, f64,
             idx += 1;
         }
         ngoodpix += 8.min(nx);
-        let mut d2: Vec<f32> = Vec::with_capacity(nx);
-        let mut d3: Vec<f32> = Vec::with_capacity(nx);
-        let mut d5: Vec<f32> = Vec::with_capacity(nx);
+        d2.clear();
+        d3.clear();
+        d5.clear();
         for (ii, &v9) in row.iter().enumerate().skip(8) {
             let _ = ii;
             v[8] = v9;
@@ -1114,7 +1117,7 @@ pub fn read_zimage(bytes: &[u8], hdu: &Hdu) -> Result<DecodedImage> {
     let npix_plane = w * h;
     let mut data = vec![f32::NAN; npix_plane * c];
 
-    for tile in 0..ntiles {
+    let decode_tile = |tile: usize| -> Result<(usize, usize, usize, usize, usize, Vec<f32>)> {
         let row_off = tile * lay.rowlen;
 
         // NULLPIXELMASK == 0 marks a tile stored raw in UNCOMPRESSED_DATA.
@@ -1232,7 +1235,7 @@ pub fn read_zimage(bytes: &[u8], hdu: &Hdu) -> Result<DecodedImage> {
         // produced (ZTILE3 is forced to 1 by both writers and this reader).
         let bpp = (zbitpix.abs() / 8).max(1) as usize;
         let samples: Vec<f32> = match zbitpix {
-            8 => crate::parx::map_collect(&tile_bytes[..], |&b| f32::from(b)),
+            8 => tile_bytes.iter().map(|&b| f32::from(b)).collect(),
             16 => tile_bytes.chunks_exact(2).map(|k| f32::from(i16::from_be_bytes([k[0], k[1]]))).collect(),
             32 => tile_bytes.chunks_exact(4).map(|k| i32::from_be_bytes([k[0], k[1], k[2], k[3]]) as f32).collect(),
             64 => tile_bytes
@@ -1250,11 +1253,20 @@ pub fn read_zimage(bytes: &[u8], hdu: &Hdu) -> Result<DecodedImage> {
             return Err(Error::format("FITS", "tile data shorter than expected"));
         }
         let _ = bpp;
+        Ok((px, py, pz, sx, sy, samples))
+    };
+
+    let decoded_tiles: Vec<_> = if ntiles <= 1 {
+        (0..ntiles).map(decode_tile).collect::<Result<Vec<_>>>()?
+    } else {
+        use rayon::prelude::*;
+        (0..ntiles).into_par_iter().map(decode_tile).collect::<Result<Vec<_>>>()?
+    };
+
+    for (px, py, pz, sx, sy, samples) in decoded_tiles {
         for yy in 0..sy {
-            for xx in 0..sx {
-                let dst = pz * npix_plane + (py + yy) * w + (px + xx);
-                data[dst] = samples[yy * sx + xx];
-            }
+            let dst = pz * npix_plane + (py + yy) * w + px;
+            data[dst..dst + sx].copy_from_slice(&samples[yy * sx..yy * sx + sx]);
         }
     }
 
@@ -1442,10 +1454,7 @@ pub fn write_zimage_extension(
         zzero: f64,
     }
 
-    let mut results: Vec<TileResult> = Vec::with_capacity(ntiles);
-    let mut any_raw = false;
-
-    for tile in 0..ntiles {
+    let compress_tile = |tile: usize| -> Result<TileResult> {
         let tx = tile % nx;
         let ty = (tile / nx) % ny;
         let tz = tile / (nx * ny);
@@ -1457,16 +1466,15 @@ pub fn write_zimage_extension(
         if quantized_float {
             let mut tile_f: Vec<f32> = Vec::with_capacity(sx * sy);
             for yy in 0..sy {
-                for xx in 0..sx {
-                    tile_f.push(planes[tz][(py + yy) * width + (px + xx)]);
-                }
+                let row = (py + yy) * width + px;
+                tile_f.extend_from_slice(&planes[tz][row..row + sx]);
             }
             // cfitsio table rows are 1-based: `irow = row + seed - 1` in
             // `imcomp_compress_tile`, hence `tile + 1` here.
             if let Some(q) = quantize_f32_dither(&tile_f, sx, sy, plan.qlevel, tile as u64 + 1, dither_seed, plan.dither) {
                 let comp = match ctype {
                     CompressType::Rice1 => {
-                        let ints: Vec<u32> = crate::parx::map_collect(&q.idata[..], |&v| v as u32);
+                        let ints: Vec<u32> = q.idata.iter().map(|&v| v as u32).collect();
                         rice_compress(&ints, 4, DEFAULT_NBLOCK)
                     }
                     CompressType::GZip1 | CompressType::GZip2 => {
@@ -1478,7 +1486,7 @@ pub fn write_zimage_extension(
                         gzip_compress(&raw)?
                     }
                 };
-                results.push(TileResult { compressed: Some(comp), raw: None, zscale: q.bscale, zzero: q.bzero });
+                return Ok(TileResult { compressed: Some(comp), raw: None, zscale: q.bscale, zzero: q.bzero });
             } else {
                 // CFITSIO fallback: a tile that cannot be quantized (flat /
                 // noiseless) is stored raw.
@@ -1486,10 +1494,8 @@ pub fn write_zimage_extension(
                 for v in &tile_f {
                     raw.extend_from_slice(&v.to_be_bytes());
                 }
-                any_raw = true;
-                results.push(TileResult { compressed: None, raw: Some(raw), zscale: 1.0, zzero: 0.0 });
+                return Ok(TileResult { compressed: None, raw: Some(raw), zscale: 1.0, zzero: 0.0 });
             }
-            continue;
         }
 
         // Lossless paths.
@@ -1534,12 +1540,19 @@ pub fn write_zimage_extension(
         // cfitsio fallback: a tile whose compressed form is not smaller than
         // the raw data is stored uncompressed.
         if comp.len() >= raw_bytes.len() && !raw_bytes.is_empty() {
-            any_raw = true;
-            results.push(TileResult { compressed: None, raw: Some(raw_bytes), zscale: 0.0, zzero: 0.0 });
+            Ok(TileResult { compressed: None, raw: Some(raw_bytes), zscale: 0.0, zzero: 0.0 })
         } else {
-            results.push(TileResult { compressed: Some(comp), raw: None, zscale: 0.0, zzero: 0.0 });
+            Ok(TileResult { compressed: Some(comp), raw: None, zscale: 0.0, zzero: 0.0 })
         }
-    }
+    };
+
+    let results: Vec<TileResult> = if ntiles <= 1 {
+        (0..ntiles).map(compress_tile).collect::<Result<Vec<_>>>()?
+    } else {
+        use rayon::prelude::*;
+        (0..ntiles).into_par_iter().map(compress_tile).collect::<Result<Vec<_>>>()?
+    };
+    let any_raw = results.iter().any(|r| r.raw.is_some());
 
     // --- Table layout -------------------------------------------------------
     let mut columns: Vec<(&str, ColKind)> =

@@ -472,21 +472,30 @@ pub fn execute_curves_on_image(img: &mut Image, p: &CurvesParams) -> Result<()> 
     let mut data = img.data()[..n * if mono { 1 } else { 3 }].to_vec();
     normalize_input(&mut data);
     let mut hwc = vec![0f32; n * 3];
-    for i in 0..n {
-        for k in 0..3 {
-            hwc[i * 3 + k] = if mono { data[i] } else { data[k * n + i] };
+    crate::parx::chunks_mut_enum(&mut hwc, 3, |i, px| {
+        if mono {
+            let v = data[i];
+            px[0] = v;
+            px[1] = v;
+            px[2] = v;
+        } else {
+            px[0] = data[i];
+            px[1] = data[n + i];
+            px[2] = data[2 * n + i];
         }
-    }
+    });
     apply_pipeline(&mut hwc, w, h, p)?;
     if mono {
         *img = img.with_data(w, h, 1, astrot_cv::ocv::rgb_to_gray_f32_411(&hwc))?;
     } else {
         let mut out = vec![0f32; n * 3];
-        for i in 0..n {
-            for k in 0..3 {
-                out[k * n + i] = hwc[i * 3 + k];
-            }
-        }
+        let (p0, rest) = out.split_at_mut(n);
+        let (p1, p2) = rest.split_at_mut(n);
+        crate::parx::each_mut_enum3(p0, p1, p2, |i, r, g, b| {
+            *r = hwc[i * 3];
+            *g = hwc[i * 3 + 1];
+            *b = hwc[i * 3 + 2];
+        });
         *img = img.with_data(w, h, 3, out)?;
     }
     Ok(())

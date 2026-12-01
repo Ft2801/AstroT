@@ -158,11 +158,9 @@ fn exec_swap_rb(e: &mut Engine, _: &Value) -> Result<Outcome> {
         };
         return Err(Error::param("image", format!("Swap R/B: '{name}' is not RGB (shape={shape}).")));
     }
-    let (width, height, channels) = (img.width(), img.height(), img.channels());
-    let mut planes: Vec<Vec<f32>> = img.planes().map(<[f32]>::to_vec).collect();
-    planes.swap(0, 2);
-    let data = planes.into_iter().flatten().collect();
-    *img = img.with_data(width, height, channels, data)?;
+    let np = img.pixel_count();
+    let (r, rest) = img.data_mut().split_at_mut(np);
+    r.swap_with_slice(&mut rest[np..2 * np]);
     Ok(Outcome::msg("Swap R/B: red and blue channels exchanged"))
 }
 
@@ -563,24 +561,25 @@ fn compose_layers(e: &Engine, layers: &[RgbLayer]) -> Result<astrot_core::Image>
         if dx.unsigned_abs() as usize >= w || dy.unsigned_abs() as usize >= h {
             return Err(Error::param("rgbcomp", format!("the shift {dx},{dy} of the layer {} leaves the frame", l.file)));
         }
-        crate::parx::simd(|| {
-            for y in 0..h {
+        let npix = w * h;
+        let weight = l.weight;
+        for (c, &col_c) in colour.iter().enumerate() {
+            crate::parx::chunks_mut_enum(&mut out[c * npix..(c + 1) * npix], w, |y, out_row| {
                 let sy = y as i64 - dy;
                 if sy < 0 || sy >= h as i64 {
-                    continue;
+                    return;
                 }
-                for x in 0..w {
+                let src_row = &plane[sy as usize * w..(sy as usize + 1) * w];
+                for (x, slot) in out_row.iter_mut().enumerate() {
                     let sx = x as i64 - dx;
                     if sx < 0 || sx >= w as i64 {
                         continue;
                     }
-                    let v = plane[sy as usize * w + sx as usize] as f64 * l.weight;
-                    for c in 0..3 {
-                        out[c * w * h + y * w + x] += (v * colour[c]) as f32;
-                    }
+                    let v = src_row[sx as usize] as f64 * weight;
+                    *slot += (v * col_c) as f32;
                 }
-            }
-        });
+            });
+        }
     }
     let mut img = astrot_core::Image::from_planar(w, h, 3, out)?;
     if let Some(src) = imgs.first() {

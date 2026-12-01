@@ -193,14 +193,25 @@ pub fn scnr_method(img: &mut Image, method: ScnrMethod, amount: f32) -> Result<(
     let Some([r, g, b]) = img.rgb_planes_mut() else {
         return Err(Error::param("scnr", "SCNR needs a three-channel image"));
     };
-    for ((gv, &rv), &bv) in g.iter_mut().zip(r.iter()).zip(b.iter()) {
-        let reference = match method {
-            ScnrMethod::Average => (rv + bv) / 2.0,
-            ScnrMethod::Maximum => rv.max(bv),
-            ScnrMethod::Minimum => rv.min(bv),
-        };
-        let mask = (*gv - reference).max(0.0);
-        *gv -= amount * mask;
+    let run = |gc: &mut [f32], rc: &[f32], bc: &[f32]| {
+        crate::parx::simd(|| {
+            for ((gv, &rv), &bv) in gc.iter_mut().zip(rc.iter()).zip(bc.iter()) {
+                let reference = match method {
+                    ScnrMethod::Average => (rv + bv) / 2.0,
+                    ScnrMethod::Maximum => rv.max(bv),
+                    ScnrMethod::Minimum => rv.min(bv),
+                };
+                let mask = (*gv - reference).max(0.0);
+                *gv -= amount * mask;
+            }
+        });
+    };
+    if g.len() < crate::parx::MIN_LEN {
+        run(g, r, b);
+    } else {
+        use rayon::prelude::*;
+        const BLOCK: usize = 1 << 14;
+        g.par_chunks_mut(BLOCK).zip(r.par_chunks(BLOCK)).zip(b.par_chunks(BLOCK)).for_each(|((gc, rc), bc)| run(gc, rc, bc));
     }
     Ok(())
 }

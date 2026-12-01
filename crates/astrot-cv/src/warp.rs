@@ -650,9 +650,7 @@ pub fn remap<T: Sample>(
                     Border::Transparent | Border::Replicate => T::cast_border(0.0),
                     Border::Constant(v) => T::cast_border(v),
                 };
-                crate::parx::each_mut(&mut (px)[..], |e| {
-                    *e = cval;
-                });
+                px.fill(cval);
                 continue;
             }
             if interp == Interpolation::Nearest {

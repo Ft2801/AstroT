@@ -585,31 +585,33 @@ fn sobel3_32f(src: &[f32], w: usize, h: usize) -> (Vec<f32>, Vec<f32>) {
     // Row passes: the derivative `right - left` and the smoothing `[1, 2, 1]`.
     let mut row_d = vec![0.0f32; w * h];
     let mut row_s = vec![0.0f32; w * h];
-    crate::parx::simd(|| {
-        for y in 0..h {
-            for x in 0..w {
-                let (l, c, r) = (src[y * w + rx(x as i64 - 1)], src[y * w + x], src[y * w + rx(x as i64 + 1)]);
-                row_d[y * w + x] = r - l;
-                row_s[y * w + x] = if x < vec_end {
-                    c.mul_add(2.0, l + r)
-                } else if x < pair_end {
-                    (l + c * 2.0) + r
-                } else {
-                    2.0 * c + (l + r)
-                };
-            }
+    crate::parx::chunks_mut_enum2(&mut row_d, &mut row_s, w, |y, d_row, s_row| {
+        let src_row = &src[y * w..y * w + w];
+        for x in 0..w {
+            let (l, c, r) = (src_row[rx(x as i64 - 1)], src_row[x], src_row[rx(x as i64 + 1)]);
+            d_row[x] = r - l;
+            s_row[x] = if x < vec_end {
+                c.mul_add(2.0, l + r)
+            } else if x < pair_end {
+                (l + c * 2.0) + r
+            } else {
+                2.0 * c + (l + r)
+            };
         }
     });
     let mut gx = vec![0.0f32; w * h];
     let mut gy = vec![0.0f32; w * h];
-    crate::parx::simd(|| {
-        for y in 0..h {
-            let (up, down) = (ry(y as i64 - 1), ry(y as i64 + 1));
-            for x in 0..w {
-                let (u, c, d) = (row_d[up * w + x], row_d[y * w + x], row_d[down * w + x]);
-                gx[y * w + x] = if x < vec_end { c.mul_add(2.0, (u + d) + 0.0) } else { ((u + c * 2.0) + d) + 0.0 };
-                gy[y * w + x] = (row_s[down * w + x] - row_s[up * w + x]) + 0.0;
-            }
+    crate::parx::chunks_mut_enum2(&mut gx, &mut gy, w, |y, gx_row, gy_row| {
+        let (up, down) = (ry(y as i64 - 1), ry(y as i64 + 1));
+        let rd_u = &row_d[up * w..up * w + w];
+        let rd_c = &row_d[y * w..y * w + w];
+        let rd_d = &row_d[down * w..down * w + w];
+        let rs_u = &row_s[up * w..up * w + w];
+        let rs_d = &row_s[down * w..down * w + w];
+        for x in 0..w {
+            let (u, c, d) = (rd_u[x], rd_c[x], rd_d[x]);
+            gx_row[x] = if x < vec_end { c.mul_add(2.0, (u + d) + 0.0) } else { ((u + c * 2.0) + d) + 0.0 };
+            gy_row[x] = (rs_d[x] - rs_u[x]) + 0.0;
         }
     });
     (gx, gy)

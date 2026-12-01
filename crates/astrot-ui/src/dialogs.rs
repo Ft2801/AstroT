@@ -207,7 +207,7 @@ pub fn tool_title(command: &str) -> String {
         "crop_rotate" => "Rotate & Crop Tool",
         "magenta_correction" => "Magenta Correction",
         "saturation" => "Color Saturation",
-        "temperature_tint" => "Temperature / Tint",
+        "temperature_tint" => "Temperature & Tint",
         "extract_luminance" => "Extract Luminance",
         "star_stretch" => "Star Stretch",
         "clahe" => "CLAHE",
@@ -4084,10 +4084,11 @@ impl AstroTApp {
             let scale = (400.0 / w.max(h) as f32).min(1.0);
             let (cw, ch) = (((w as f32 * scale) as usize).max(1), ((h as f32 * scale) as usize).max(1));
             let planes: Vec<&[f32]> = img.planes().collect();
-            let mut bytes = Vec::with_capacity(cw * ch);
-            for y in 0..ch {
-                for x in 0..cw {
-                    let (sx, sy) = (((x as f32 / scale) as usize).min(w - 1), ((y as f32 / scale) as usize).min(h - 1));
+            let mut bytes = vec![0u8; cw * ch];
+            crate::parx::chunks_exact_mut_enum(&mut bytes, cw, |y, row| {
+                let sy = ((y as f32 / scale) as usize).min(h - 1);
+                for (x, slot) in row.iter_mut().enumerate() {
+                    let sx = ((x as f32 / scale) as usize).min(w - 1);
                     let i = sy * w + sx;
                     let r = planes[0][i];
                     let g = planes.get(1).map_or(r, |p| p[i]);
@@ -4096,9 +4097,9 @@ impl AstroTApp {
                     if (gamma - 1.0).abs() > 0.01 {
                         v = v.powf(gamma);
                     }
-                    bytes.push((v * 255.0) as u8);
+                    *slot = (v * 255.0) as u8;
                 }
-            }
+            });
             let color = egui::ColorImage::from_gray([cw, ch], &bytes);
             let tex = ui.ctx().load_texture(format!("lmask-{id}"), color, egui::TextureOptions::LINEAR);
             self.aux_textures.insert(id, crate::app::ViewTex { key, tex, image_size: [cw, ch] });
@@ -5077,14 +5078,26 @@ impl AstroTApp {
                             "project_root" => &mut d.project_root,
                             _ => &mut d.model_dir,
                         };
+                        let download_url = match field {
+                            "graxpert_path" => Some("https://github.com/Graxpert-Astro/GraXpert/releases"),
+                            "starnet_path" => Some("https://www.starnetastro.com/download/"),
+                            "astap_exe" => Some("https://www.hnsky.org/astap.htm"),
+                            _ => None,
+                        };
                         ui.horizontal(|ui| {
                             let hint = if field == "project_root" { "Default: inside each project folder" } else { "" };
-                            ui.add_sized([170.0, 18.0], egui::TextEdit::singleline(value).hint_text(crate::l10n::t(hint)));
+                            ui.add_sized([155.0, 18.0], egui::TextEdit::singleline(value).hint_text(crate::l10n::t(hint)));
                             ui.label(path_mark(value, want_dir))
                                 .on_hover_text(crate::l10n::t("Type a full path, or paste it: green means the path exists on disk."));
                             if ui.button(crate::l10n::t("Browse...")).clicked() {
                                 let key = format!("settings_{field}{}", if want_dir { "_dir" } else { "" });
                                 self.pending.push(Pending::PickToolFile { window: id, key });
+                            }
+                            if let Some(url) = download_url {
+                                let dl_tip = crate::l10n::t("Open the official download page in the browser");
+                                if ui.button(crate::l10n::t("Download")).on_hover_text(dl_tip).clicked() {
+                                    crate::updates_ui::open_in_browser(url);
+                                }
                             }
                         });
                         ui.end_row();
@@ -5122,6 +5135,10 @@ impl AstroTApp {
                     if ui.button(self.tr("Download Latest Cosmic Clarity Models")).clicked() {
                         self.pending.push(Pending::ExecLine("download_models".into()));
                     }
+                    let dl_tip = crate::l10n::t("Open the official download page in the browser");
+                    if ui.button(self.tr("Open Download Page")).on_hover_text(dl_tip).clicked() {
+                        crate::updates_ui::open_in_browser("https://github.com/setiastro/setiastrosuitepro/releases");
+                    }
                 });
                 });
 
@@ -5139,6 +5156,12 @@ impl AstroTApp {
                     if ui.button(self.tr("Check for updates now")).clicked() {
                         check_now = true;
                     }
+                    if ui.button(self.tr("Welcome to AstroT")).clicked() {
+                        self.pending.push(Pending::Ui(crate::menus::UiAction::WelcomeScreen));
+                    }
+                    if ui.button(self.tr("Open Log Folder")).clicked() {
+                        self.pending.push(Pending::Ui(crate::menus::UiAction::OpenLogFolder));
+                    }
                 });
                 });
                 ui.add_space(4.0);
@@ -5153,6 +5176,10 @@ impl AstroTApp {
                 ui.horizontal(|ui| {
                     if ui.button(self.tr("Download ASTAP D50 Star Database")).clicked() {
                         self.pending.push(Pending::ExecLine("download_astap".into()));
+                    }
+                    let dl_tip = crate::l10n::t("Open the official download page in the browser");
+                    if ui.button(self.tr("Open Download Page")).on_hover_text(dl_tip).clicked() {
+                        crate::updates_ui::open_in_browser("https://www.hnsky.org/astap.htm");
                     }
                 });
                 });

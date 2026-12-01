@@ -245,7 +245,8 @@ pub fn bayer_to_rgb_u16(src: &[u16], width: usize, height: usize, pattern: [usiz
         let yi = y.clamp(0, height as isize - 1) as usize;
         i32::from(src[yi * width + xi])
     };
-    for y in 0..height as isize {
+    crate::parx::chunks_mut_enum(dst, width * 3, |yu, drow| {
+        let y = yu as isize;
         for x in 0..width as isize {
             // CFA role of this pixel.
             let role = pattern[((y & 1) * 2 + (x & 1)) as usize];
@@ -283,12 +284,12 @@ pub fn bayer_to_rgb_u16(src: &[u16], width: usize, height: usize, pattern: [usiz
                     }
                 }
             };
-            let d = (y as usize * width + x as usize) * 3;
-            dst[d] = r.clamp(0, 65535) as u16;
-            dst[d + 1] = g.clamp(0, 65535) as u16;
-            dst[d + 2] = b.clamp(0, 65535) as u16;
+            let d = x as usize * 3;
+            drow[d] = r.clamp(0, 65535) as u16;
+            drow[d + 1] = g.clamp(0, 65535) as u16;
+            drow[d + 2] = b.clamp(0, 65535) as u16;
         }
-    }
+    });
 }
 
 /// `cv::Laplacian(src(CV_16U), dst(CV_32F), ddepth=CV_32F, ksize=1, scale=1, delta=0,
@@ -679,7 +680,7 @@ pub fn resize_area_f32(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) 
     }
     let scale_x = sw as f64 / dw as f64;
     let scale_y = sh as f64 / dh as f64;
-    for dy in 0..dh {
+    crate::parx::chunks_mut_enum(&mut dst, dw, |dy, drow| {
         let y_from = dy as f64 * scale_y;
         let y_to = (((dy + 1) as f64) * scale_y).min(sh as f64);
         let sy_lo = y_from.floor() as usize;
@@ -705,9 +706,9 @@ pub fn resize_area_f32(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) 
                     area += wx * wy;
                 }
             }
-            dst[dy * dw + dx] = if area > 0.0 { (acc / area) as f32 } else { 0.0 };
+            drow[dx] = if area > 0.0 { (acc / area) as f32 } else { 0.0 };
         }
-    }
+    });
     dst
 }
 

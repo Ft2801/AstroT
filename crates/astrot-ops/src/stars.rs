@@ -297,17 +297,40 @@ pub fn detect_stars_hq(data: &[f32], w: usize, h: usize, channels: usize, channe
     let threshold = (bg + 5.0_f32 * bgnoise).max(bg + 0.01_f32).min(0.98_f32);
     let search = Search { data, blurred: &blurred, w, h, channels, target, bg, threshold };
 
-    let mut stars = Vec::new();
-    for y in R..h - R {
-        let mut x = R;
-        while x < w - R {
-            if let Some((star, skip)) = star_at(&search, x, y) {
-                stars.push(star);
-                x += skip;
+    let mut stars: Vec<HqStar> = if w * h < crate::parx::MIN_LEN {
+        let mut s = Vec::new();
+        for y in R..h - R {
+            let mut x = R;
+            while x < w - R {
+                if let Some((star, skip)) = star_at(&search, x, y) {
+                    s.push(star);
+                    x += skip;
+                }
+                x += 1;
             }
-            x += 1;
         }
-    }
+        s
+    } else {
+        use rayon::prelude::*;
+        (R..h - R)
+            .into_par_iter()
+            .map(|y| {
+                let mut row_stars = Vec::new();
+                let mut x = R;
+                while x < w - R {
+                    if let Some((star, skip)) = star_at(&search, x, y) {
+                        row_stars.push(star);
+                        x += skip;
+                    }
+                    x += 1;
+                }
+                row_stars
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .flatten()
+            .collect()
+    };
 
     // Brightest first, then the stars that fall inside one another are dropped: the first of
     // a group is the one that stays.

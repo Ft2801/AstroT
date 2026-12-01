@@ -240,13 +240,16 @@ static SUB_PIXEL_SOLVE: [[f64; 9]; 6] = [
 ];
 
 /// `sub_pixel_solve`: quadratic-surface fit over a 3x3 correlation window.
+#[inline]
 fn sub_pixel_solve(vals: &[f32; 9]) -> Option<(f64, f64)> {
-    let mut coeffs = [0.0f64; 6];
-    crate::parx::each_mut_enum(&mut coeffs[..6], |i, coeffs_at| {
+    let mut coeffs = [0.0f64; 5];
+    for i in 0..5 {
+        let mut s = 0.0f64;
         for j in 0..9 {
-            (*coeffs_at) += SUB_PIXEL_SOLVE[i][j] * f64::from(vals[j]);
+            s += SUB_PIXEL_SOLVE[i][j] * f64::from(vals[j]);
         }
-    });
+        coeffs[i] = s;
+    }
     let (a_f, b_f, c_f, d_f, e_f) = (coeffs[0], coeffs[1], coeffs[2], coeffs[3], coeffs[4]);
     let denom_y = c_f * c_f - 4.0 * a_f * b_f;
     if denom_y.abs() > 1e-10 && a_f.abs() > 1e-10 {
@@ -263,19 +266,18 @@ fn sub_pixel_solve(vals: &[f32; 9]) -> Option<(f64, f64)> {
 }
 
 /// Extract a sub-window of a u16 plane as f32.
+#[inline]
 fn slice_u16_as_f32(src: &[u16], src_w: usize, y_lo: usize, y_hi: usize, x_lo: usize, x_hi: usize) -> (Vec<f32>, usize, usize) {
     let w = x_hi - x_lo;
     let h = y_hi - y_lo;
     let mut out = vec![0f32; w * h];
-    crate::parx::chunks_mut_enum(&mut (out)[..], w, |y, row_out| {
-        if y >= h {
-            return;
+    for y in 0..h {
+        let src_row = &src[(y_lo + y) * src_w + x_lo..(y_lo + y) * src_w + x_lo + w];
+        let dst_row = &mut out[y * w..(y + 1) * w];
+        for (d, &s) in dst_row.iter_mut().zip(src_row.iter()) {
+            *d = f32::from(s);
         }
-        let src_off = (y_lo + y) * src_w + x_lo;
-        for x in 0..w {
-            row_out[x] = f32::from(src[src_off + x]);
-        }
-    });
+    }
     (out, w, h)
 }
 

@@ -1201,11 +1201,19 @@ fn interleaved_floats(img: &Image) -> Vec<f32> {
     let (w, h, cn) = (img.width(), img.height(), img.channels());
     let planes: Vec<Vec<f32>> = crate::parx::collect_range(cn, |c| plane_floats(img, c));
     let mut out = vec![0.0_f32; w * h * cn];
-    crate::parx::chunks_exact_mut_enum(&mut (out)[..], cn, |i, px| {
-        crate::parx::each_mut_enum(&mut (px)[..], |c, v| {
-            *v = planes[if cn == 3 { 2 - c } else { c }][i];
+    if cn == 3 {
+        crate::parx::chunks_exact_mut_enum(&mut out[..], 3, |i, px| {
+            px[0] = planes[2][i];
+            px[1] = planes[1][i];
+            px[2] = planes[0][i];
         });
-    });
+    } else {
+        crate::parx::chunks_exact_mut_enum(&mut out[..], cn, |i, px| {
+            for (c, v) in px.iter_mut().enumerate() {
+                *v = planes[c][i];
+            }
+        });
+    }
     out
 }
 
@@ -2501,11 +2509,11 @@ fn exec_synthstar(e: &mut Engine, _v: &Value) -> Result<Outcome> {
         }
     }
     let bufmax = buf.iter().flat_map(|p| p.iter().copied()).fold(1.0f32, |m, v| if v > m { v } else { m });
-    crate::parx::each_mut(&mut (buf)[..], |plane| {
-        crate::parx::each_mut(&mut (plane)[..], |v| {
+    for plane in &mut buf {
+        crate::parx::each_mut(plane, |v| {
             *v /= bufmax;
         });
-    });
+    }
 
     // Hue and saturation of the original, and the luminance the models are added into.
     let mut hue: Option<(Vec<f32>, Vec<f32>)> = None;

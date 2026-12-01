@@ -228,10 +228,8 @@ dependencies = [
 name = "astrot-color"
 version = "1.0.0"
 dependencies = [
- "astrot-core",
  "astrot-cv",
  "astrot-demosaic",
- "astrot-filters",
  "astrot-lcmsff",
  "astrot-par",
  "astrot-stats",
@@ -321,7 +319,6 @@ dependencies = [
 name = "astrot-filters"
 version = "1.0.0"
 dependencies = [
- "astrot-core",
  "astrot-par",
  "astrot-stats",
  "rayon",
@@ -354,7 +351,6 @@ dependencies = [
  "astrot-xisf",
  "chrono",
  "flate2",
- "jpeg-encoder",
  "jxl-encoder",
  "jxl-oxide",
  "magetypes",
@@ -450,7 +446,6 @@ name = "astrot-stats"
 version = "1.0.0"
 dependencies = [
  "astrot-par",
- "libm",
  "rayon",
  "serde",
 ]
@@ -2293,12 +2288,6 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
 ]
-
-[[package]]
-name = "jpeg-encoder"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f"
 
 [[package]]
 name = "js-sys"

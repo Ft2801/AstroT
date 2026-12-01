@@ -148,21 +148,41 @@ pub fn luminance(p: &Planes, w: usize, h: usize) -> Vec<f32> {
 pub fn channel_image(p: &Planes, w: usize, h: usize, c: usize, mut dither: Option<&mut Dither>) -> Vec<f64> {
     let mut out = vec![0f64; w * h];
     let invnorm = 1.0f64 / 65535.0;
-    crate::parx::simd(|| {
-        for y in 0..h {
+    if dither.is_none() {
+        crate::parx::chunks_mut_enum(&mut out, w.max(1), |y, drow| {
             let in_row = (h - y - 1) * w;
-            for x in 0..w {
-                let mut v = match p {
-                    Planes::Words(d) => f64::from(d[c][in_row + x]) * invnorm,
-                    Planes::Floats(d) => f64::from(d[c][in_row + x]),
-                };
-                if let Some(r) = dither.as_deref_mut() {
-                    v += r.offset();
+            match p {
+                Planes::Words(d) => {
+                    let srow = &d[c][in_row..in_row + w];
+                    for x in 0..w {
+                        drow[x] = f64::from(srow[x]) * invnorm;
+                    }
                 }
-                out[y * w + x] = v;
+                Planes::Floats(d) => {
+                    let srow = &d[c][in_row..in_row + w];
+                    for x in 0..w {
+                        drow[x] = f64::from(srow[x]);
+                    }
+                }
             }
-        }
-    });
+        });
+    } else {
+        crate::parx::simd(|| {
+            for y in 0..h {
+                let in_row = (h - y - 1) * w;
+                for x in 0..w {
+                    let mut v = match p {
+                        Planes::Words(d) => f64::from(d[c][in_row + x]) * invnorm,
+                        Planes::Floats(d) => f64::from(d[c][in_row + x]),
+                    };
+                    if let Some(r) = dither.as_deref_mut() {
+                        v += r.offset();
+                    }
+                    out[y * w + x] = v;
+                }
+            }
+        });
+    }
     out
 }
 
@@ -171,20 +191,18 @@ pub fn channel_image(p: &Planes, w: usize, h: usize, c: usize, mut dither: Optio
 pub fn store_channel(img: &[f64], p: &mut Planes, w: usize, h: usize, c: usize) {
     match p {
         Planes::Words(d) => {
-            crate::parx::simd(|| {
-                for y in 0..h {
-                    for x in 0..w {
-                        d[c][y * w + x] = round_to_word(img[(h - y - 1) * w + x] * 65535.0);
-                    }
+            crate::parx::chunks_mut_enum(&mut d[c][..w * h], w.max(1), |y, drow| {
+                let srow = &img[(h - y - 1) * w..(h - y) * w];
+                for x in 0..w {
+                    drow[x] = round_to_word(srow[x] * 65535.0);
                 }
             });
         }
         Planes::Floats(d) => {
-            crate::parx::simd(|| {
-                for y in 0..h {
-                    for x in 0..w {
-                        d[c][y * w + x] = img[(h - y - 1) * w + x] as f32;
-                    }
+            crate::parx::chunks_mut_enum(&mut d[c][..w * h], w.max(1), |y, drow| {
+                let srow = &img[(h - y - 1) * w..(h - y) * w];
+                for x in 0..w {
+                    drow[x] = srow[x] as f32;
                 }
             });
         }
@@ -512,29 +530,33 @@ pub fn rbf_background(samples: &[Sample], c: usize, w: usize, h: usize, smoothin
     let ixy: Vec<(i32, i32)> = crate::parx::map_collect(&list[..], |l| (l[0] as i32, l[1] as i32));
     let mut scaled = vec![0f64; ws * hs];
     {
-        crate::parx::chunks_mut_enum(&mut scaled[..], ws, |i, row| {
-            let mut a = vec![0f64; n + 3];
-            for (jx, out) in row.iter_mut().enumerate() {
-                for (k, &(lx, ly)) in ixy.iter().enumerate() {
-                    // The kernel of the thin plate is a function of the distance, so it is read
-                    // from the distance. Looking it up in a table indexed by the offsets of the
-                    // scaled grid only covered one quadrant, and every point farther than the
-                    // width of that grid from its sample silently got a kernel of zero.
-                    let (dx, dy) = (jx as f64 - f64::from(lx), i as f64 - f64::from(ly));
-                    let distance = dx * dx + dy * dy;
-                    a[k] = if distance <= 1e-5 { 0.0 } else { distance * distance.ln() * 0.5 };
+        crate::parx::chunks_mut_enum_init(
+            &mut scaled[..],
+            ws,
+            || vec![0f64; n + 3],
+            |i, row, a| {
+                for (jx, out) in row.iter_mut().enumerate() {
+                    for (k, &(lx, ly)) in ixy.iter().enumerate() {
+                        // The kernel of the thin plate is a function of the distance, so it is read
+                        // from the distance. Looking it up in a table indexed by the offsets of the
+                        // scaled grid only covered one quadrant, and every point farther than the
+                        // width of that grid from its sample silently got a kernel of zero.
+                        let (dx, dy) = (jx as f64 - f64::from(lx), i as f64 - f64::from(ly));
+                        let distance = dx * dx + dy * dy;
+                        a[k] = if distance <= 1e-5 { 0.0 } else { distance * distance.ln() * 0.5 };
+                    }
+                    a[c0] = 1.0;
+                    a[cx] = jx as f64;
+                    a[cy] = i as f64;
+                    let mut sum = 0.0f64;
+                    for (ak, &ck) in a.iter_mut().zip(&coef) {
+                        *ak *= ck;
+                        sum += *ak;
+                    }
+                    *out = sum;
                 }
-                a[c0] = 1.0;
-                a[cx] = jx as f64;
-                a[cy] = i as f64;
-                let mut sum = 0.0f64;
-                for (ak, &ck) in a.iter_mut().zip(&coef) {
-                    *ak *= ck;
-                    sum += *ak;
-                }
-                *out = sum;
-            }
-        });
+            },
+        );
     }
     Ok(astrot_cv::resize::resize_linear_f64(&scaled, ws, hs, w, h))
 }

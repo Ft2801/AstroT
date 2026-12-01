@@ -263,24 +263,24 @@ fn lap_rows(src: &[f32], w: usize, h: usize, second: bool, out: &mut [f32]) {
 
 /// The column kernels of the same pair, on the output of [`lap_rows`].
 fn lap_cols(buf: &[f32], w: usize, h: usize, second: bool, dst: &mut [f32]) {
+    if w == 0 || h == 0 {
+        return;
+    }
     let vec_end = if w >= LANES { w - w % LANES } else { 0 };
     let k: [f32; 3] = if second { [-2.0, 0.0, 1.0] } else { [6.0, 4.0, 1.0] };
-    crate::parx::simd(|| {
-        for y in 0..h {
-            let at = |o: i64, x: usize| buf[reflect101(y as i64 + o, h as i64) * w + x];
-            let d = &mut dst[y * w..(y + 1) * w];
-            for x in 0..w {
-                let v0 = at(0, x);
-                d[x] = if x < vec_end {
-                    let s = fma(v0, k[0], 0.0);
-                    let s = fma(at(1, x) + at(-1, x), k[1], s);
-                    fma(at(2, x) + at(-2, x), k[2], s)
-                } else {
-                    let s = k[0] * v0 + 0.0;
-                    let s = s + k[1] * (at(1, x) + at(-1, x));
-                    s + k[2] * (at(2, x) + at(-2, x))
-                };
-            }
+    crate::parx::chunks_exact_mut_enum(&mut dst[..w * h], w, |y, d| {
+        let at = |o: i64, x: usize| buf[reflect101(y as i64 + o, h as i64) * w + x];
+        for x in 0..w {
+            let v0 = at(0, x);
+            d[x] = if x < vec_end {
+                let s = fma(v0, k[0], 0.0);
+                let s = fma(at(1, x) + at(-1, x), k[1], s);
+                fma(at(2, x) + at(-2, x), k[2], s)
+            } else {
+                let s = k[0] * v0 + 0.0;
+                let s = s + k[1] * (at(1, x) + at(-1, x));
+                s + k[2] * (at(2, x) + at(-2, x))
+            };
         }
     });
 }
@@ -348,18 +348,27 @@ pub fn resize_area_any(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) 
     };
     let (xt, yt) = (tab(sw, dw), tab(sh, dh));
     let xmax = xt.iter().position(|(s, _, _)| s + 1 >= sw).unwrap_or(dw);
-    let rows: Vec<Vec<f32>> = crate::parx::collect_range(sh, |y| {
-        let r = &src[y * sw..(y + 1) * sw];
-        xt.iter().enumerate().map(|(d, &(s, a0, a1))| if d < xmax { r[s] * a0 + r[s + 1] * a1 } else { r[s] }).collect()
-    });
+    let mut rows = vec![0f32; sh * dw];
+    if sh > 0 && dw > 0 {
+        crate::parx::chunks_exact_mut_enum(&mut rows, dw, |y, dst| {
+            let r = &src[y * sw..(y + 1) * sw];
+            for (d, &(s, a0, a1)) in xt.iter().enumerate() {
+                dst[d] = if d < xmax { r[s] * a0 + r[s + 1] * a1 } else { r[s] };
+            }
+        });
+    }
     let mut out = vec![0f32; dw * dh];
-    crate::parx::chunks_mut_enum(&mut out[..], dw, |dy, o| {
-        let (s, b0, b1) = yt[dy];
-        let (r0, r1) = (&rows[s], &rows[(s + 1).min(sh - 1)]);
-        for x in 0..dw {
-            o[x] = r0[x] * b0 + r1[x] * b1;
-        }
-    });
+    if dh > 0 && dw > 0 {
+        crate::parx::chunks_exact_mut_enum(&mut out, dw, |dy, o| {
+            let (s, b0, b1) = yt[dy];
+            let s1 = (s + 1).min(sh - 1);
+            let r0 = &rows[s * dw..(s + 1) * dw];
+            let r1 = &rows[s1 * dw..(s1 + 1) * dw];
+            for x in 0..dw {
+                o[x] = r0[x] * b0 + r1[x] * b1;
+            }
+        });
+    }
     out
 }
 
@@ -373,30 +382,37 @@ pub fn resize_area(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> V
         // The whole blocks of the fast path, the columns of a row first.
         let (ix, iy) = (ix as usize, iy as usize);
         let scale = (1.0 / (ix * iy) as f64) as f32;
-        for dy in 0..dh {
-            for dx in 0..dw {
-                let mut sum = 0f32;
-                let mut cells = Vec::with_capacity(ix * iy);
-                for y in 0..iy {
-                    for x in 0..ix {
-                        cells.push(src[(dy * iy + y) * sw + dx * ix + x]);
+        if dw > 0 && dh > 0 {
+            crate::parx::chunks_exact_mut_enum_init(
+                &mut out,
+                dw,
+                || Vec::with_capacity(ix * iy),
+                |dy, row, cells| {
+                    for (dx, slot) in row.iter_mut().enumerate() {
+                        cells.clear();
+                        for y in 0..iy {
+                            for x in 0..ix {
+                                cells.push(src[(dy * iy + y) * sw + dx * ix + x]);
+                            }
+                        }
+                        // The vector kernel of the halving adds the two rows pair by pair.
+                        if ix == 2 && iy == 2 && dx < dw - dw % 4 {
+                            *slot = ((cells[0] + cells[1]) + (cells[2] + cells[3])) * 0.25;
+                            continue;
+                        }
+                        let mut sum = 0f32;
+                        let mut k = 0;
+                        while k + 4 <= cells.len() {
+                            sum += cells[k] + cells[k + 1] + cells[k + 2] + cells[k + 3];
+                            k += 4;
+                        }
+                        for v in &cells[k..] {
+                            sum += *v;
+                        }
+                        *slot = sum * scale;
                     }
-                }
-                let mut k = 0;
-                while k + 4 <= cells.len() {
-                    sum += cells[k] + cells[k + 1] + cells[k + 2] + cells[k + 3];
-                    k += 4;
-                }
-                for v in &cells[k..] {
-                    sum += *v;
-                }
-                // The vector kernel of the halving adds the two rows pair by pair.
-                if ix == 2 && iy == 2 && dx < dw - dw % 4 {
-                    out[dy * dw + dx] = ((cells[0] + cells[1]) + (cells[2] + cells[3])) * 0.25;
-                    continue;
-                }
-                out[dy * dw + dx] = sum * scale;
-            }
+                },
+            );
         }
         return out;
     }
@@ -551,9 +567,8 @@ pub fn resize_cubic(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> 
     };
     // the vector kernel of this one is compiled for the baseline: four lanes, no fused product
     let vec_end = dw - dw % 4;
-    let mut out = vec![0f32; dw * dh];
-    let mut rows = vec![vec![0f32; dw]; sh];
-    let mut ready = vec![false; sh];
+    let mut needed = vec![false; sh];
+    let mut yinfo = Vec::with_capacity(dh);
     for dy in 0..dh {
         let fy = ((dy as f64 + 0.5) * scale_y - 0.5) as f32;
         let sy = fy.floor();
@@ -562,18 +577,29 @@ pub fn resize_cubic(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> 
         let b = cubic_coeffs(frac);
         let idx: [usize; 4] = std::array::from_fn(|k| (sy - 1 + k as i64).clamp(0, sh as i64 - 1) as usize);
         for &i in &idx {
-            if !ready[i] {
-                hresize(i, &mut rows[i]);
-                ready[i] = true;
-            }
+            needed[i] = true;
         }
-        let d = &mut out[dy * dw..(dy + 1) * dw];
+        yinfo.push((idx, b));
+    }
+    let mut rows = vec![0f32; sh * dw];
+    crate::parx::chunks_mut_enum(&mut rows, dw, |sy, d| {
+        if needed[sy] {
+            hresize(sy, d);
+        }
+    });
+    let mut out = vec![0f32; dw * dh];
+    crate::parx::chunks_mut_enum(&mut out, dw, |dy, d| {
+        let (idx, b) = yinfo[dy];
+        let r0 = &rows[idx[0] * dw..(idx[0] + 1) * dw];
+        let r1 = &rows[idx[1] * dw..(idx[1] + 1) * dw];
+        let r2 = &rows[idx[2] * dw..(idx[2] + 1) * dw];
+        let r3 = &rows[idx[3] * dw..(idx[3] + 1) * dw];
         for x in 0..dw {
-            let (s0, s1, s2, s3) = (rows[idx[0]][x], rows[idx[1]][x], rows[idx[2]][x], rows[idx[3]][x]);
+            let (s0, s1, s2, s3) = (r0[x], r1[x], r2[x], r3[x]);
             d[x] =
                 if x < vec_end { s0 * b[0] + (s1 * b[1] + (s2 * b[2] + s3 * b[3])) } else { s0 * b[0] + s1 * b[1] + s2 * b[2] + s3 * b[3] };
         }
-    }
+    });
     out
 }
 

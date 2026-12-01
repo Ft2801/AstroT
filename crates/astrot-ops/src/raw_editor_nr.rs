@@ -307,21 +307,26 @@ pub fn apply_noise_reduction(data: &mut [f32], w: usize, h: usize, channels: usi
     let orig = data.to_vec();
     let res_factor = scale.sqrt().clamp(0.5, 2.0);
     let np = w * h;
-    crate::parx::simd(|| {
-        for y in 0..h {
+    if channels >= 3 {
+        let (r_plane, rest) = data.split_at_mut(np);
+        let (g_plane, b_rest) = rest.split_at_mut(np);
+        let b_plane = &mut b_rest[..np];
+        crate::parx::chunks_mut_enum3(r_plane, g_plane, b_plane, w, |y, r_row, g_row, b_row| {
             for x in 0..w {
                 let (r, g, b) = noise_reduction_pixel(&orig, w, h, channels, x, y, luma_a, color_a, res_factor);
-                let i = y * w + x;
-                if channels >= 3 {
-                    data[i] = r;
-                    data[np + i] = g;
-                    data[2 * np + i] = b;
-                } else {
-                    data[i] = r; // r == g == b for mono snapshots
-                }
+                r_row[x] = r;
+                g_row[x] = g;
+                b_row[x] = b;
             }
-        }
-    });
+        });
+    } else {
+        crate::parx::chunks_mut_enum(&mut data[..np], w, |y, row| {
+            for (x, r_out) in row.iter_mut().enumerate() {
+                let (r, _, _) = noise_reduction_pixel(&orig, w, h, channels, x, y, luma_a, color_a, res_factor);
+                *r_out = r; // r == g == b for mono snapshots
+            }
+        });
+    }
 }
 
 #[cfg(test)]

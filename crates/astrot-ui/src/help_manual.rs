@@ -176,7 +176,7 @@ Advanced background extraction using catalog reference images:
 - Retrieves a reference image from an online sky survey using the image's WCS coordinates.
 - Analyzes the difference between your image and the reference to build a highly accurate gradient model
 - Requires a plate-solved image to accurately determine the sky region
-### Temperature / Tint
+### Temperature & Tint
 Adjust the color balance of the image by shifting towards warm (red) or cool (blue) tones and balancing green/magenta tints. Useful for manual white balance correction.
 ### Magenta Correction
 Specialized tool for removing magenta color casts commonly found in deep-sky astrophotography:
@@ -190,6 +190,8 @@ Adjust colors within a specific hue range without affecting other colors:
 - Select a color range using presets (Red, Green, Blue, etc.) or custom hue values
 - Adjust Cyan/Magenta/Yellow, RGB, Luminance, Saturation, and Contrast for the selected range
 - Use Smoothness to feather the selection edges
+### Color and Reference Tools
+Color management also includes selective luminance correction, white balance, Digital Development (DDP), linear matching to a reference, HiPS sky-survey references, ICC-profile tools, and soft proofing.
 ## AI Processing
 ### AI-Assisted Processing
 Optional model-based tools support deconvolution, denoising, gradient removal, and star separation. Manage compatible model packages in Settings; availability depends on the selected model and platform.
@@ -303,42 +305,8 @@ Normalizes and balances narrowband channels for compositing:
 - Supports Ha/OIII/SII with multiple blend and lightness modes
 - Dynamic range compression with highlight recovery
 - Compatible with pure narrowband and mixed narrowband/OSC workflows
-### Multiscale Decomposition
-Decomposes the image into multiple wavelet layers for local editing:
-- Each layer represents structures at a specific spatial scale
-- Independently adjust gain, threshold, and noise reduction per layer
-- Preview individual layers or the final recomposed result
-- Export individual layers to new windows
-## Utilities
-### Plate Solving
-Identifies the exact sky coordinates of your image:
-- Adds WCS (World Coordinate System) metadata
-- Required for PCC and annotation tools
-- Can use a compatible local solver and catalogue data when available.
-- Can use bundled/local solver resources and catalog data for robust plate solutions
-### Pixel Math
-Apply mathematical expressions to images:
-- Combine images with formulas
-- Use variables like $T (target), $R, $G, $B
-### Star Analysis
-Analyzes star quality metrics (FWHM, roundness, etc.)
-### FITS Header Editor
-View and edit FITS header metadata.
-### FITS Bundle Export
-Writes several images into one multi-extension FITS file:
-- One cube of frames, or one image extension per frame
-- 32-bit or 64-bit float, 16-bit or 8-bit integer samples
-### Table Documents
-Tables of named columns and rows kept in the session:
-- Create a table, add, delete or clear rows, and list the open tables
-- Save a table as a comma separated file
-### Image Annotator
-Manual + automatic annotation system for scientific overlays and presentation exports:
-- Automatic catalogs: Messier, NGC, IC, LdN, Sh2, Stars, and Constellations
-- Optional WCS RA/Dec grid overlay with dynamic spacing
-- Manual drawing tools: circles, rectangles, arrows, and text labels
-- Undo/Redo editing workflow with persistent annotations across reopen
-- Use Save with Burn Annotations to imprint overlays into exported display images
+Channel operations also include red/blue swapping, monochrome-to-RGB conversion, and narrowband extraction.
+## Filters & Enhancement
 ### CLAHE
 Contrast Limited Adaptive Histogram Equalization. Enhances local contrast in different regions of the image:
 - **Clip Limit:** Controls contrast amplification. Higher values increase contrast but may introduce noise.
@@ -349,17 +317,55 @@ Multiscale HDR transformation to reveal details in both highlights and shadows:
 - **Compression:** Controls dynamic range compression strength
 - **Scales:** Number of wavelet layers to process
 - **Mask Gamma:** Adjusts protection of bright areas
+### Multiscale Decomposition
+Decomposes the image into multiple wavelet layers for local editing:
+- Each layer represents structures at a specific spatial scale
+- Independently adjust gain, threshold, and noise reduction per layer
+- Preview individual layers or the final recomposed result
+- Export individual layers to new windows
+### Star Halo Removal
+Tool to detect and subtract halos around bright stars, improving image clarity and preventing halo overlaps.
+### Morphology
+Applies morphological operations (Erosion, Dilation, Opening, Closing) to modify the shape and size of structures in the image, such as stars. Useful for star reduction or enhancing fine details.
+### Additional Filters
+Additional filters cover deconvolution, denoising, unsharp sharpening, wavelets, frequency separation, edge-preserving filtering, banding and linear-defect removal, cosmetic correction, isophote modeling, negative processing, and dark-structure enhancement.
+## Stars, PSF & Optics
+### Star Analysis
+Analyzes star quality metrics (FWHM, roundness, etc.)
 ### Aberration Inspector
 Displays a 3x3 grid of zoomed panels from the corners, edges, and center of your image. Useful for evaluating optical quality, coma, and field curvature across your frame.
-### Blink Comparator
-Overlay and compare two active views by alternating their display:
-- Select two views from the dropdown menus
-- Adjust blink rate (ms) and use Play/Pause to toggle the animation
-- Use zoom controls (+, -, Fit) and AutoStretch for better inspection
-### Correction Brush
-Interactive tool to remove artifacts and blemishes:
-- **Content-Aware:** Uses AI inpainting for seamless removal (slower but best quality)
-- **Standard:** Uses median sampling from surrounding areas (faster)
+### PSF and Optical Diagnostics
+Star tools synthesize stars, fit and inspect point-spread functions, display kernels and profiles, and analyze dithering. Optical diagnostics cover sensor tilt, focal-plane quality, intensity plots, image-region inspection, and trail detection.
+## Astrometry & Photometry
+### Plate Solving
+Identifies the exact sky coordinates of your image:
+- Adds WCS (World Coordinate System) metadata
+- Required for PCC and annotation tools
+- Can use a compatible local solver and catalogue data when available.
+- Can use bundled/local solver resources and catalog data for robust plate solutions
+### Image Annotator
+Manual + automatic annotation system for scientific overlays and presentation exports:
+- Automatic catalogs: Messier, NGC, IC, LdN, Sh2, Stars, and Constellations
+- Optional WCS RA/Dec grid overlay with dynamic spacing
+- Manual drawing tools: circles, rectangles, arrows, and text labels
+- Undo/Redo editing workflow with persistent annotations across reopen
+- Use Save with Burn Annotations to imprint overlays into exported display images
+### WCS Mosaic Builder
+Assembles multiple plate-solved images into a single seamless mosaic:
+- Select two or more open images - all must carry valid WCS astrometric solutions
+- Choose a reference anchor image that defines the output projection plane and pixel scale
+- Set the feathering distance (pixels) to control the width of the blending transition between panels
+### Astrometry and Sky Views
+Copy, add, or remove astrometric solutions; inspect or correct field distortion, remove SIP distortion, create sky-map projections, explore object positions, and calculate field rotation for alt-az mounts.
+### Catalogues and Photometry
+Search, query, and export catalogues; manage local catalogue data; compare or offset magnitudes; measure stars, find comparison stars, estimate signal-to-noise, build light curves, screen for transient objects, and export observations.
+## Planetary & Solar
+Planetary tools add solar, lunar, and planetary processing (SLaP), derotation, planetary wavelets, projections, and solar post-processing.
+## Utilities
+### Pixel Math
+Apply mathematical expressions to images:
+- Combine images with formulas
+- Use variables like $T (target), $R, $G, $B
 ### Rotate & Crop
 Crop and rotate the image with precision:
 - Draw a crop selection directly on the image
@@ -378,43 +384,39 @@ Enlarge images with selectable interpolation methods:
 - **Bilinear:** Good balance between speed and quality
 - **Bicubic:** Higher quality with smooth gradations (recommended for most astrophotography images)
 - **Lanczos4:** Highest quality interpolation, best for detailed astronomical data (slower)
-### Star Halo Removal
-Tool to detect and subtract halos around bright stars, improving image clarity and preventing halo overlaps.
-### Morphology
-Applies morphological operations (Erosion, Dilation, Opening, Closing) to modify the shape and size of structures in the image, such as stars. Useful for star reduction or enhancing fine details.
+### Correction Brush
+Interactive tool to remove artifacts and blemishes:
+- **Content-Aware:** Uses AI inpainting for seamless removal (slower but best quality)
+- **Standard:** Uses median sampling from surrounding areas (faster)
 ### RAW to FITS Converter
 Batch converts camera RAW files to FITS format:
 - Supports common camera RAW formats
 - Preserves capture metadata in FITS headers
-### WCS Mosaic Builder
-Assembles multiple plate-solved images into a single seamless mosaic:
-- Select two or more open images - all must carry valid WCS astrometric solutions
-- Choose a reference anchor image that defines the output projection plane and pixel scale
-- Set the feathering distance (pixels) to control the width of the blending transition between panels
-## More Tools by Task
-Use the full command list to find tools by name. These summaries cover additional capabilities without repeating the main workflows or detailing individual controls.
-### Exports and Views
-Save Checkpoint preserves a restorable working state; metadata export records image information as JSON. Export images as WebP or PSB, or export FITS files and multi-extension bundles.
-The View menu offers a coordinate grid and compass, display-only PNG snapshots (save or copy), a PDF viewer, and a script console.
-### Color and Reference Tools
-Additional color tools provide selective luminance correction, ICC-profile management, dark-structure enhancement, white balance, and RGB composition from separate files. Online sky-survey references can be fetched or cleared from the local cache.
-Channel operations also include red/blue swapping, monochrome-to-RGB conversion, and narrowband extraction.
-### Astrometry and Sky Views
-Copy, add, or remove astrometric solutions; inspect or correct field distortion, remove SIP distortion, create sky-map projections, explore object positions, and calculate field rotation for alt-az mounts.
-### Catalogues and Photometry
-Search, query, and export catalogues; manage local catalogue data; compare or offset magnitudes; measure stars, find comparison stars, estimate signal-to-noise, build light curves, screen for transient objects, and export observations.
-### Stars, Optics and Diagnostics
-Star tools synthesize stars, fit and inspect point-spread functions, display kernels and profiles, and analyze dithering. Optical diagnostics cover sensor tilt, focal-plane quality, intensity plots, image-region inspection, and trail detection.
-### Filters and Enhancement
-Other filters cover deconvolution, denoising, unsharp sharpening, digital development, frequency separation, edge-preserving and threshold filtering, banding and line-defect correction, cosmetic correction, isophote modeling, negative processing, and glow, bloom, or vignette effects.
-Specialist processing also includes narrowband mixing, curve and stretch adjustments, background and gradient correction, structure enhancement, star-layer composition, and color grading.
-### Combining and Planetary Work
-Combine narrowband data, merge exposures, match an image to a reference, and fit channel levels. Planetary tools add solar, lunar, and planetary processing, derotation, wavelets, projections, and solar post-processing.
+### FITS Header Editor
+View and edit FITS header metadata.
+### FITS Bundle Export
+Writes several images into one multi-extension FITS file:
+- One cube of frames, or one image extension per frame
+- 32-bit or 64-bit float, 16-bit or 8-bit integer samples
+### Table Documents
+Tables of named columns and rows kept in the session:
+- Create a table, add, delete or clear rows, and list the open tables
+- Save a table as a comma separated file
+### Blink Comparator
+Overlay and compare two active views by alternating their display:
+- Select two views from the dropdown menus
+- Adjust blink rate (ms) and use Play/Pause to toggle the animation
+- Use zoom controls (+, -, Fit) and AutoStretch for better inspection
 ### Sequences, Files and Geometry
 Sequence and file utilities apply wavelets to whole sequences, browse frames in a blink list, batch-edit headers or rename files, inspect GPS metadata, and organize tables, bundles, and workflows. Finishing tools add soft proofing and signatures; an additional exporter prepares images for online sharing or analysis.
 Image utilities resize the canvas, generate flythrough sequences, crop to an equatorial rectangle, and convert images, RAW captures, or entire folders into sequences. Live stacking incorporates incoming frames, while a combined registration-and-stacking workflow aligns and combines a sequence in one run.
+### VeraLux
+The VeraLux submenu inside Utilities groups narrowband alchemy, curves, HyperMetric stretch, background and gradient correction (Nox), structure enhancement (Revela), denoising (Silentium), star-layer composition, and color grading (Vectra).
+### Exports and Views
+Save Checkpoint preserves a restorable working state; metadata export records image information as JSON. Export images as WebP or PSB, or export FITS files and multi-extension bundles.
+The View menu offers a coordinate grid and compass, display-only PNG snapshots (save or copy), a PDF viewer, and a script console.
 ### Updates and Diagnostics
-For troubleshooting, use the Help menu to check update information or open the session log folder.
+For troubleshooting, use Settings, Help, or the Console to check update information or open the session log folder.
 ## Masks
 Create and apply masks for selective processing:
 - **Create Mask:** Generate masks using Binary, Range Selection, Lightness, Chrominance, Star Mask, and Color-based workflows

@@ -48,12 +48,13 @@ pub fn stride_subsample(src: &[u16], w: usize, h: usize, s: usize) -> (Vec<u16>,
     let new_rows = h.div_ceil(s);
     let new_cols = w.div_ceil(s);
     let mut out = vec![0u16; new_rows * new_cols];
-    for y in 0..new_rows {
-        let srow = y * s * w;
-        let drow = y * new_cols;
-        for x in 0..new_cols {
-            out[drow + x] = src[srow + x * s];
-        }
+    if new_rows > 0 && new_cols > 0 {
+        crate::parx::chunks_exact_mut_enum(&mut out, new_cols, |y, row| {
+            let srow = y * s * w;
+            for (x, slot) in row.iter_mut().enumerate() {
+                *slot = src[srow + x * s];
+            }
+        });
     }
     (out, new_cols, new_rows)
 }
@@ -156,19 +157,23 @@ pub fn rank_laplacian_of_blurred_rect(
     };
     if cfg.rank_float_precision {
         let mut out = vec![0f32; sw * sh];
-        for y in y0..y1 {
-            fill(y, &mut seg);
-            for (o, &v) in out[y * sw + x0..y * sw + x1].iter_mut().zip(&seg) {
-                *o = v.abs() * alpha;
+        crate::parx::simd(|| {
+            for y in y0..y1 {
+                fill(y, &mut seg);
+                for (o, &v) in out[y * sw + x0..y * sw + x1].iter_mut().zip(&seg) {
+                    *o = v.abs() * alpha;
+                }
             }
-        }
+        });
         (RankLaplacian::F32(out), sw, sh)
     } else {
         let mut out = vec![0u8; sw * sh];
-        for y in y0..y1 {
-            fill(y, &mut seg);
-            convert_scale_abs_f32_u8(&seg, &mut out[y * sw + x0..y * sw + x1], alpha);
-        }
+        crate::parx::simd(|| {
+            for y in y0..y1 {
+                fill(y, &mut seg);
+                convert_scale_abs_f32_u8(&seg, &mut out[y * sw + x0..y * sw + x1], alpha);
+            }
+        });
         (RankLaplacian::U8(out), sw, sh)
     }
 }

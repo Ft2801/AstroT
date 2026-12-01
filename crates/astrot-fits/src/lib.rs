@@ -1023,45 +1023,55 @@ fn quantize(v: f32, max: f64) -> f64 {
 }
 
 fn encode_samples(data: &[f32], format: SampleFormat, out: &mut Vec<u8>) {
+    let start = out.len();
     match format {
-        SampleFormat::U8 => out.extend(data.iter().map(|&v| quantize(v, 255.0) as u8)),
+        SampleFormat::U8 => {
+            out.resize(start + data.len(), 0);
+            crate::parx::each_mut_zip(&mut out[start..], data, |d, &v| {
+                *d = quantize(v, 255.0) as u8;
+            });
+        }
         SampleFormat::U16 => {
-            for &v in data {
-                let q = quantize(v, 65535.0) as i64 - 32768;
-                out.extend_from_slice(&(q as i16).to_be_bytes());
-            }
+            out.resize(start + data.len() * 2, 0);
+            crate::parx::chunks_exact_mut_enum(&mut out[start..], 2, |i, d| {
+                let q = quantize(data[i], 65535.0) as i64 - 32768;
+                d.copy_from_slice(&(q as i16).to_be_bytes());
+            });
         }
         SampleFormat::I16 => {
-            for &v in data {
-                let q = (f64::from(v) * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
-                out.extend_from_slice(&q.to_be_bytes());
-            }
+            out.resize(start + data.len() * 2, 0);
+            crate::parx::chunks_exact_mut_enum(&mut out[start..], 2, |i, d| {
+                let q = (f64::from(data[i]) * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
+                d.copy_from_slice(&q.to_be_bytes());
+            });
         }
         SampleFormat::U32 => {
-            for &v in data {
-                let q = quantize(v, 4_294_967_295.0) as i64 - 2_147_483_648;
-                out.extend_from_slice(&(q as i32).to_be_bytes());
-            }
+            out.resize(start + data.len() * 4, 0);
+            crate::parx::chunks_exact_mut_enum(&mut out[start..], 4, |i, d| {
+                let q = quantize(data[i], 4_294_967_295.0) as i64 - 2_147_483_648;
+                d.copy_from_slice(&(q as i32).to_be_bytes());
+            });
         }
         SampleFormat::I32 => {
-            for &v in data {
-                let q = (f64::from(v) * 2_147_483_647.0).round().clamp(-2_147_483_648.0, 2_147_483_647.0) as i32;
-                out.extend_from_slice(&q.to_be_bytes());
-            }
+            out.resize(start + data.len() * 4, 0);
+            crate::parx::chunks_exact_mut_enum(&mut out[start..], 4, |i, d| {
+                let q = (f64::from(data[i]) * 2_147_483_647.0).round().clamp(-2_147_483_648.0, 2_147_483_647.0) as i32;
+                d.copy_from_slice(&q.to_be_bytes());
+            });
         }
         // F16 is rejected by write_hdu_bytes before encoding, so it can use
         // the same f32 bytes as an unreachable fallback without danger.
         SampleFormat::F32 | SampleFormat::F16 => {
-            let start = out.len();
             out.resize(start + data.len() * 4, 0);
-            for (d, v) in out[start..].chunks_exact_mut(4).zip(data) {
-                d.copy_from_slice(&v.to_be_bytes());
-            }
+            crate::parx::chunks_exact_mut_enum(&mut out[start..], 4, |i, d| {
+                d.copy_from_slice(&data[i].to_be_bytes());
+            });
         }
         SampleFormat::F64 => {
-            for &v in data {
-                out.extend_from_slice(&f64::from(v).to_be_bytes());
-            }
+            out.resize(start + data.len() * 8, 0);
+            crate::parx::chunks_exact_mut_enum(&mut out[start..], 8, |i, d| {
+                d.copy_from_slice(&f64::from(data[i]).to_be_bytes());
+            });
         }
     }
 }

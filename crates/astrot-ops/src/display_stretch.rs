@@ -260,28 +260,41 @@ pub fn display_stretch(values: &[f32], w: usize, h: usize, channels: usize, inte
     }
 
     let mut out = vec![0.0f32; values.len()];
-    crate::parx::simd(|| {
-        for y in 0..h {
-            for x in 0..w {
+    let np = w * h;
+    if interleaved {
+        if channels > 0 {
+            crate::parx::chunks_exact_mut_enum(&mut out[..np * channels], channels, |i, dst_px| {
+                let src_px = &values[i * channels..(i + 1) * channels];
                 for c in 0..channels {
-                    let q = quantise(get(x, y, c), m, maxv) as usize;
-                    // Three colour planes share the luminance LUT when the stretch is linked; any
-                    // further plane is copied as its level ratio, as the reference does.
-                    let o = if channels >= 3 && c >= 3 {
+                    let q = quantise(src_px[c], m, maxv) as usize;
+                    dst_px[c] = if channels >= 3 && c >= 3 {
                         (q as f64 / f64::from(maxv)) as f32
                     } else {
                         let idx = if channels >= 3 && !opts.linked { c } else { 0 };
                         luts.get(idx).and_then(|l| l.get(q)).copied().unwrap_or(0.0)
                     };
-                    if interleaved {
-                        out[(y * w + x) * channels + c] = o;
-                    } else {
-                        out[c * w * h + y * w + x] = o;
-                    }
                 }
+            });
+        }
+    } else {
+        for c in 0..channels {
+            let src_plane = &values[c * np..(c + 1) * np];
+            let dst_plane = &mut out[c * np..(c + 1) * np];
+            if channels >= 3 && c >= 3 {
+                crate::parx::each_mut_zip(dst_plane, src_plane, |o, &v| {
+                    let q = quantise(v, m, maxv) as usize;
+                    *o = (q as f64 / f64::from(maxv)) as f32;
+                });
+            } else {
+                let idx = if channels >= 3 && !opts.linked { c } else { 0 };
+                let lut = luts.get(idx).map(Vec::as_slice).unwrap_or(&[]);
+                crate::parx::each_mut_zip(dst_plane, src_plane, |o, &v| {
+                    let q = quantise(v, m, maxv) as usize;
+                    *o = lut.get(q).copied().unwrap_or(0.0);
+                });
             }
         }
-    });
+    }
     let primary = luts.first().cloned().unwrap_or_default();
     let channels_luts = if luts.len() > 1 { luts[1..].to_vec() } else { Vec::new() };
     StretchResult { values: out, primary, channels: channels_luts }

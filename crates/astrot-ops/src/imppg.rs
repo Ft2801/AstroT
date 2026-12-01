@@ -73,29 +73,42 @@ fn kernel_radius(sigma: f32) -> i32 {
     (sigma * 3.0f32).ceil() as i32
 }
 
-/// `Transpose`: `w` columns and `h` rows into `h` columns and `w` rows.
-fn transpose(input: &[f32], w: usize, h: usize) -> Vec<f32> {
-    let mut out = vec![0.0f32; w * h];
-    parx::chunks_mut_enum(&mut out[..], h.max(1), |x, row| {
+/// `Transpose`: `w` columns and `h` rows into `h` columns and `w` rows, into `out`.
+fn transpose_into(input: &[f32], w: usize, h: usize, out: &mut [f32]) {
+    parx::chunks_mut_enum(out, h.max(1), |x, row| {
         for (y, v) in row.iter_mut().enumerate() {
             *v = input[y * w + x];
         }
     });
+}
+
+/// `Transpose`: `w` columns and `h` rows into `h` columns and `w` rows.
+fn transpose(input: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; w * h];
+    transpose_into(input, w, h, &mut out);
     out
 }
 
-/// `ConvolveSeparableTranspose`: the separable convolution of a `w` x `h` plane by the projected
-/// kernel, the border replicated, returned transposed (`w` rows of `h` samples). The inner taps
-/// are added first, the border loops after them, as the reference does.
-pub fn convolve_separable_transpose(input: &[f32], w: usize, h: usize, kernel: &[f32], radius: i32) -> Vec<f32> {
+/// `ConvolveSeparableTranspose` into caller-supplied scratch and output planes (`w * h` each).
+#[allow(clippy::too_many_arguments)]
+fn convolve_separable_transpose_into(
+    input: &[f32],
+    w: usize,
+    h: usize,
+    kernel: &[f32],
+    radius: i32,
+    conv_rows: &mut [f32],
+    conv_rows_t: &mut [f32],
+    output: &mut [f32],
+) {
     let (wi, hi) = (w as i32, h as i32);
     let r = radius;
     let k = |i: i32| kernel[(i + r - 1) as usize];
-    let mut conv_rows = vec![0.0f32; w * h];
+    conv_rows.fill(0.0);
     if wi > 2 * (r - 1) {
         let len = (wi - 2 * (r - 1)) as usize;
         let off = (r - 1) as usize;
-        parx::chunks_mut_enum(&mut conv_rows[..], w.max(1), |y, out| {
+        parx::chunks_mut_enum(conv_rows, w.max(1), |y, out| {
             let src = &input[y * w..(y + 1) * w];
             // Convolve1Dstep_OfsZero then Convolve1Dstep_OfsNonZero for every tap
             let kv = k(0);
@@ -115,7 +128,7 @@ pub fn convolve_separable_transpose(input: &[f32], w: usize, h: usize, kernel: &
         });
     }
     // the near-border elements: the border values replicated outside of the array
-    parx::chunks_mut_enum(&mut conv_rows[..], w.max(1), |y, out| {
+    parx::chunks_mut_enum(conv_rows, w.max(1), |y, out| {
         let src = &input[y * w..(y + 1) * w];
         for x in (-r + 1)..=(r - 2) {
             for i in 0..r {
@@ -141,8 +154,8 @@ pub fn convolve_separable_transpose(input: &[f32], w: usize, h: usize, kernel: &
         }
     });
     // the columns: the border elements first, straight into the transposed output
-    let mut output = vec![0.0f32; w * h];
-    parx::chunks_mut_enum(&mut output[..], h.max(1), |x, out| {
+    output.fill(0.0);
+    parx::chunks_mut_enum(output, h.max(1), |x, out| {
         let cr = |y: i32| conv_rows[x + y as usize * w];
         for y in (-r + 1)..=(r - 2) {
             for i in 0..r {
@@ -168,11 +181,11 @@ pub fn convolve_separable_transpose(input: &[f32], w: usize, h: usize, kernel: &
         }
     });
     // then the inner rows of the transposed rows
-    let conv_rows_t = transpose(&conv_rows, w, h);
+    transpose_into(conv_rows, w, h, conv_rows_t);
     if hi > 2 * (r - 1) {
         let len = (hi - 2 * (r - 1)) as usize;
         let off = (r - 1) as usize;
-        parx::chunks_mut_enum(&mut output[..], h.max(1), |x, out| {
+        parx::chunks_mut_enum(output, h.max(1), |x, out| {
             let src = &conv_rows_t[x * h..(x + 1) * h];
             let kv = k(0);
             for i in 0..len {
@@ -190,6 +203,17 @@ pub fn convolve_separable_transpose(input: &[f32], w: usize, h: usize, kernel: &
             }
         });
     }
+}
+
+/// `ConvolveSeparableTranspose`: the separable convolution of a `w` x `h` plane by the projected
+/// kernel, the border replicated, returned transposed (`w` rows of `h` samples). The inner taps
+/// are added first, the border loops after them, as the reference does.
+pub fn convolve_separable_transpose(input: &[f32], w: usize, h: usize, kernel: &[f32], radius: i32) -> Vec<f32> {
+    let n = w * h;
+    let mut conv_rows = vec![0.0f32; n];
+    let mut conv_rows_t = vec![0.0f32; n];
+    let mut output = vec![0.0f32; n];
+    convolve_separable_transpose_into(input, w, h, kernel, radius, &mut conv_rows, &mut conv_rows_t, &mut output);
     output
 }
 
@@ -233,15 +257,43 @@ fn yvv_line(line: &mut [f32], c: (f32, f32, f32, f32, f32)) {
     }
 }
 
+/// `ConvolveGaussianRecursiveTranspose` into caller-supplied `rows` scratch and `output`.
+fn yvv_transpose_into(input: &[f32], w: usize, h: usize, sigma: f32, rows: &mut [f32], output: &mut [f32]) {
+    let c = yvv_coefficients(sigma);
+    rows.copy_from_slice(input);
+    parx::chunks_mut(rows, w.max(1), |line| yvv_line(line, c));
+    transpose_into(rows, w, h, output);
+    parx::chunks_mut(output, h.max(1), |line| yvv_line(line, c));
+}
+
 /// `ConvolveGaussianRecursiveTranspose`: the Young & van Vliet Gaussian, rows then columns,
 /// returned transposed.
 pub fn yvv_transpose(input: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
-    let c = yvv_coefficients(sigma);
-    let mut rows = input.to_vec();
-    parx::chunks_mut(&mut rows[..], w.max(1), |line| yvv_line(line, c));
-    let mut t = transpose(&rows, w, h);
-    parx::chunks_mut(&mut t[..], h.max(1), |line| yvv_line(line, c));
+    let n = w * h;
+    let mut rows = vec![0.0f32; n];
+    let mut t = vec![0.0f32; n];
+    yvv_transpose_into(input, w, h, sigma, &mut rows, &mut t);
     t
+}
+
+/// The Gaussian of `sigma` returned transposed into `output`, reusing `tmp1`/`tmp2`.
+#[allow(clippy::too_many_arguments)]
+fn gaussian_transpose_into(
+    input: &[f32],
+    w: usize,
+    h: usize,
+    sigma: f32,
+    kernel: &[f32],
+    radius: i32,
+    tmp1: &mut [f32],
+    tmp2: &mut [f32],
+    output: &mut [f32],
+) {
+    if radius < YVV_MIN_RADIUS {
+        convolve_separable_transpose_into(input, w, h, kernel, radius, tmp1, tmp2, output);
+    } else {
+        yvv_transpose_into(input, w, h, sigma, tmp1, output);
+    }
 }
 
 /// The Gaussian of `sigma` returned transposed: the kernel below a radius of 8, the recursive
@@ -271,18 +323,21 @@ pub fn lucy_richardson(input: &[f32], w: usize, h: usize, iterations: u32, sigma
     if iterations == 0 {
         return input.to_vec();
     }
+    let n = w * h;
     let radius = kernel_radius(sigma);
     let kernel = kernel_projection(radius, sigma);
     let input_t = transpose(input, w, h);
     let mut prev = input.to_vec();
-    let mut next = vec![0.0f32; w * h];
+    let mut next = vec![0.0f32; n];
+    let mut est_t = vec![0.0f32; n];
+    let mut tmp1 = vec![0.0f32; n];
+    let mut tmp2 = if radius < YVV_MIN_RADIUS { vec![0.0f32; n] } else { Vec::new() };
     for _ in 0..iterations {
-        let est_t = gaussian_transpose(&prev, w, h, sigma, &kernel, radius);
-        let mut div_t = vec![0.0f32; w * h];
-        parx::each_mut_enum(&mut div_t[..], |j, v| *v = input_t[j] / (est_t[j] + 1.0e-8f32));
+        gaussian_transpose_into(&prev, w, h, sigma, &kernel, radius, &mut tmp1, &mut tmp2, &mut est_t);
+        parx::each_mut_zip(&mut est_t[..], &input_t[..], |v, &inp| *v = inp / (*v + 1.0e-8f32));
         // the transposed array as a plane of `h` columns and `w` rows: back to the frame
-        let conv2 = gaussian_transpose(&div_t, h, w, sigma, &kernel, radius);
-        parx::each_mut_enum(&mut next[..], |j, v| *v = prev[j] * conv2[j]);
+        gaussian_transpose_into(&est_t, h, w, sigma, &kernel, radius, &mut tmp1, &mut tmp2, &mut next);
+        parx::each_mut_zip(&mut next[..], &prev[..], |c, &p| *c *= p);
         std::mem::swap(&mut prev, &mut next);
     }
     next
@@ -292,8 +347,8 @@ pub fn lucy_richardson(input: &[f32], w: usize, h: usize, iterations: u32, sigma
 /// threshold next to one below it (the four diagonal neighbours, as in the reference).
 fn vicinity_mask(input: &[f32], w: usize, h: usize, threshold: f32, sigma: f32) -> Vec<u8> {
     let (wi, hi) = (w as i32, h as i32);
-    let mut border = Vec::new();
-    for y in 0..hi {
+    let scan_row = |y: i32| -> Vec<(i32, i32)> {
+        let mut row_border = Vec::new();
         for x in 0..wi {
             if input[(y * wi + x) as usize] < threshold {
                 for j in -1..=1 {
@@ -306,20 +361,29 @@ fn vicinity_mask(input: &[f32], w: usize, h: usize, threshold: f32, sigma: f32) 
                             && y + j < hi
                             && input[((y + j) * wi + x + i) as usize] >= threshold
                         {
-                            border.push((x + i, y + j));
+                            row_border.push((x + i, y + j));
                         }
                     }
                 }
             }
         }
-    }
+        row_border
+    };
+    let rows: Vec<Vec<(i32, i32)>> = if w * h < parx::MIN_LEN {
+        (0..hi).map(scan_row).collect()
+    } else {
+        use rayon::prelude::*;
+        (0..hi).into_par_iter().map(scan_row).collect()
+    };
     let dist = (sigma * 2.0f32).ceil() as i32;
     let mut mask = vec![0u8; w * h];
-    for (x, y) in border {
-        for i in -(dist - 1)..=(dist - 1) {
-            for j in -(dist - 1)..=(dist - 1) {
-                if x + i >= 0 && x + i < wi && y + j >= 0 && y + j < hi {
-                    mask[((y + j) * wi + x + i) as usize] = 1;
+    for row in rows {
+        for (x, y) in row {
+            for i in -(dist - 1)..=(dist - 1) {
+                for j in -(dist - 1)..=(dist - 1) {
+                    if x + i >= 0 && x + i < wi && y + j >= 0 && y + j < hi {
+                        mask[((y + j) * wi + x + i) as usize] = 1;
+                    }
                 }
             }
         }

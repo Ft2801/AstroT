@@ -24,6 +24,11 @@
 [alias]
 xtask = "run --quiet -p xtask --"
 
+# Always compile Little CMS statically from the bundled source so macOS and Linux release binaries
+# never link a Homebrew or distribution shared liblcms2.
+[env]
+LCMS2_STATIC = "1"
+
 # Windows: the Visual C++ runtime is linked statically and the Universal C Runtime dynamically
 # (the "hybrid" CRT), so the executables run on every Windows 10 and 11 PC without the Visual C++
 # Redistributable (the UCRT, ucrtbase.dll, is part of the system). The maths functions are then

@@ -277,9 +277,9 @@ fn complex_of(v: &[f32]) -> AlignedBuf {
     b
 }
 
-/// The real parts.
-fn real_of(v: &[C32]) -> Vec<f32> {
-    crate::parx::map_collect(v, |c| c.re)
+/// The real parts written into `out`.
+fn real_of_into(v: &[C32], out: &mut [f32]) {
+    crate::parx::each_mut_zip(out, v, |o, c| *o = c.re);
 }
 
 /// `img_t::padcirc`: the kernel spread over the four corners of a `w` x `h` plane, its centre
@@ -339,8 +339,10 @@ fn flipped(k: &[f32], ks: usize) -> Vec<f32> {
 fn add_padding(f: &[f32], w: usize, h: usize, hw: usize, hh: usize) -> (Vec<f32>, usize, usize) {
     let (pw, ph) = (w + 2 * hw, h + 2 * hh);
     let mut p = vec![0.0f32; pw * ph];
-    for y in 0..h {
-        p[(y + hh) * pw + hw..(y + hh) * pw + hw + w].copy_from_slice(&f[y * w..(y + 1) * w]);
+    if pw > 0 && h > 0 {
+        crate::parx::chunks_mut_enum(&mut p[hh * pw..(hh + h) * pw], pw, |y, row| {
+            row[hw..hw + w].copy_from_slice(&f[y * w..(y + 1) * w]);
+        });
     }
     for y in 0..hh {
         for x in 0..pw {
@@ -348,11 +350,13 @@ fn add_padding(f: &[f32], w: usize, h: usize, hw: usize, hh: usize) -> (Vec<f32>
             p[(ph - 1 - y) * pw + x] = p[(ph - 1 - 2 * hh + y) * pw + x];
         }
     }
-    for y in 0..ph {
-        for x in 0..hw {
-            p[y * pw + x] = p[y * pw + 2 * hw - x];
-            p[y * pw + pw - 1 - x] = p[y * pw + pw - 1 - 2 * hw + x];
-        }
+    if pw > 0 && hw > 0 {
+        crate::parx::chunks_mut_enum(&mut p, pw, |_y, row| {
+            for x in 0..hw {
+                row[x] = row[2 * hw - x];
+                row[pw - 1 - x] = row[pw - 1 - 2 * hw + x];
+            }
+        });
     }
     (p, pw, ph)
 }
@@ -373,16 +377,20 @@ pub(crate) fn edgetaper(img: &mut [f32], w: usize, h: usize, k: &[f32], ks: usiz
             1.0
         }
     };
-    let weights: Vec<f32> = crate::parx::collect_range(w * h, |i| {
-        let (x, y) = (i % w, i / w);
-        let wy = axis(y, h);
-        let wx = axis(x, w);
-        wx * wy
+    let wx: Vec<f32> = (0..w).map(|x| axis(x, w)).collect();
+    let wy: Vec<f32> = (0..h).map(|y| axis(y, h)).collect();
+    let mut weights = vec![0.0f32; w * h];
+    crate::parx::chunks_mut_enum(&mut weights[..], w, |y, row| {
+        let wy_y = wy[y];
+        for (o, &wx_x) in row.iter_mut().zip(&wx) {
+            *o = wx_x * wy_y;
+        }
     });
     let mut kernel_ft = padcirc(k, ks, w, h);
     fft(&mut kernel_ft, w, h);
+    let mut blurred_ft = AlignedBuf::zeroed(w * h);
     for _ in 0..iterations {
-        let mut blurred_ft = complex_of(img);
+        crate::parx::each_mut_zip(&mut blurred_ft[..], img, |c, &v| *c = C32::new(v, 0.0));
         fft(&mut blurred_ft, w, h);
         crate::parx::each_mut_zip(&mut blurred_ft[..], &kernel_ft[..], |b, &kf| *b = cmul(*b, kf));
         ifft(&mut blurred_ft, w, h);
@@ -401,45 +409,107 @@ pub(crate) fn edgetaper(img: &mut [f32], w: usize, h: usize, k: &[f32], ks: usiz
 
 /// `gradientx` (the method and the expression agree): the forward difference along the row,
 /// zero on the last column.
-fn gradient_x(u: &[f32], w: usize, h: usize) -> Vec<f32> {
-    crate::parx::collect_range(w * h, |i| if i % w + 1 < w { u[i + 1] - u[i] } else { 0.0 })
+fn gradient_x_into(u: &[f32], w: usize, h: usize, out: &mut [f32]) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    crate::parx::chunks_mut_enum(&mut out[..w * h], w, |y, row| {
+        let src = &u[y * w..y * w + w];
+        for x in 0..w - 1 {
+            row[x] = src[x + 1] - src[x];
+        }
+        row[w - 1] = 0.0;
+    });
 }
 
 /// `gradienty`: the forward difference down the column, zero on the last row.
-fn gradient_y(u: &[f32], w: usize, h: usize) -> Vec<f32> {
-    crate::parx::collect_range(w * h, |i| if i / w + 1 < h { u[i + w] - u[i] } else { 0.0 })
+fn gradient_y_into(u: &[f32], w: usize, h: usize, out: &mut [f32]) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    crate::parx::chunks_mut_enum(&mut out[..w * h], w, |y, row| {
+        if y + 1 < h {
+            let cur = &u[y * w..y * w + w];
+            let nxt = &u[(y + 1) * w..(y + 1) * w + w];
+            for ((o, &a), &b) in row.iter_mut().zip(cur).zip(nxt) {
+                *o = b - a;
+            }
+        } else {
+            row.fill(0.0);
+        }
+    });
 }
 
 /// `img_t::gradientxx`: `u(x+1) + u(x-1) - 2 u(x)`, zero on the first and last columns.
-fn gradient_xx_member(u: &[f32], w: usize, h: usize) -> Vec<f32> {
-    crate::parx::collect_range(w * h, |i| {
-        let x = i % w;
-        if x >= 1 && x + 1 < w { u[i + 1] + u[i - 1] - 2.0 * u[i] } else { 0.0 }
-    })
+fn gradient_xx_member_into(u: &[f32], w: usize, h: usize, out: &mut [f32]) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    crate::parx::chunks_mut_enum(&mut out[..w * h], w, |y, row| {
+        let src = &u[y * w..y * w + w];
+        row[0] = 0.0;
+        if w > 1 {
+            for x in 1..w - 1 {
+                row[x] = src[x + 1] + src[x - 1] - 2.0 * src[x];
+            }
+            row[w - 1] = 0.0;
+        }
+    });
 }
 
 /// `img_t::gradientyy`.
-fn gradient_yy_member(u: &[f32], w: usize, h: usize) -> Vec<f32> {
-    crate::parx::collect_range(w * h, |i| {
-        let y = i / w;
-        if y >= 1 && y + 1 < h { u[i + w] + u[i - w] - 2.0 * u[i] } else { 0.0 }
-    })
+fn gradient_yy_member_into(u: &[f32], w: usize, h: usize, out: &mut [f32]) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    crate::parx::chunks_mut_enum(&mut out[..w * h], w, |y, row| {
+        if y >= 1 && y + 1 < h {
+            let prev = &u[(y - 1) * w..y * w];
+            let cur = &u[y * w..(y + 1) * w];
+            let next = &u[(y + 1) * w..(y + 2) * w];
+            for (((o, &p), &c), &n) in row.iter_mut().zip(prev).zip(cur).zip(next) {
+                *o = n + p - 2.0 * c;
+            }
+        } else {
+            row.fill(0.0);
+        }
+    });
 }
 
 /// `gradientxx_img_expr_t`: `e(x+1) - 2 e(x) + e(x-1)`.
-fn gradient_xx_expr(u: &[f32], w: usize, h: usize) -> Vec<f32> {
-    crate::parx::collect_range(w * h, |i| {
-        let x = i % w;
-        if x == 0 || x + 1 == w { 0.0 } else { u[i + 1] - 2.0 * u[i] + u[i - 1] }
-    })
+fn gradient_xx_expr_into(u: &[f32], w: usize, h: usize, out: &mut [f32]) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    crate::parx::chunks_mut_enum(&mut out[..w * h], w, |y, row| {
+        let src = &u[y * w..y * w + w];
+        row[0] = 0.0;
+        if w > 1 {
+            for x in 1..w - 1 {
+                row[x] = src[x + 1] - 2.0 * src[x] + src[x - 1];
+            }
+            row[w - 1] = 0.0;
+        }
+    });
 }
 
 /// `gradientyy_img_expr_t`.
-fn gradient_yy_expr(u: &[f32], w: usize, h: usize) -> Vec<f32> {
-    crate::parx::collect_range(w * h, |i| {
-        let y = i / w;
-        if y == 0 || y + 1 == h { 0.0 } else { u[i + w] - 2.0 * u[i] + u[i - w] }
-    })
+fn gradient_yy_expr_into(u: &[f32], w: usize, h: usize, out: &mut [f32]) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    crate::parx::chunks_mut_enum(&mut out[..w * h], w, |y, row| {
+        if y == 0 || y + 1 == h {
+            row.fill(0.0);
+        } else {
+            let prev = &u[(y - 1) * w..y * w];
+            let cur = &u[y * w..(y + 1) * w];
+            let next = &u[(y + 1) * w..(y + 2) * w];
+            for (((o, &p), &c), &n) in row.iter_mut().zip(prev).zip(cur).zip(next) {
+                *o = n - 2.0 * c + p;
+            }
+        }
+    });
 }
 
 /// `gradientxy` at one sample (the method and the expression agree).
@@ -449,18 +519,32 @@ fn gradient_xy_at(u: &[f32], w: usize, h: usize, i: usize) -> f32 {
     if x + 1 < w && y + 1 < h { u[i + w + 1] - u[i + 1] - u[i + w] + u[i] } else { 0.0 }
 }
 
-fn gradient_xy(u: &[f32], w: usize, h: usize) -> Vec<f32> {
-    crate::parx::collect_range(w * h, |i| gradient_xy_at(u, w, h, i))
+fn gradient_xy_into(u: &[f32], w: usize, h: usize, out: &mut [f32]) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    crate::parx::chunks_mut_enum(&mut out[..w * h], w, |y, row| {
+        if y + 1 < h {
+            let cur = &u[y * w..(y + 1) * w];
+            let nxt = &u[(y + 1) * w..(y + 2) * w];
+            for x in 0..w - 1 {
+                row[x] = nxt[x + 1] - cur[x + 1] - nxt[x] + cur[x];
+            }
+            row[w - 1] = 0.0;
+        } else {
+            row.fill(0.0);
+        }
+    });
 }
 
 /// `img_t::divergence(gx, gy)` (and the one of a plane of `vec2`): the backward differences,
 /// the borders closed.
-fn divergence_member(gx: &[f32], gy: &[f32], w: usize, h: usize) -> Vec<f32> {
-    let mut out = vec![0.0f32; w * h];
+fn divergence_member_into(gx: &[f32], gy: &[f32], w: usize, h: usize, out: &mut [f32]) {
     if w < 2 || h < 2 {
-        return out;
+        out[..w * h].fill(0.0);
+        return;
     }
-    crate::parx::chunks_mut_enum(&mut out[..], w, |y, row| {
+    crate::parx::chunks_mut_enum(&mut out[..w * h], w, |y, row| {
         for (x, o) in row.iter_mut().enumerate() {
             let i = y * w + x;
             *o = if x == 0 && y == 0 {
@@ -484,55 +568,70 @@ fn divergence_member(gx: &[f32], gy: &[f32], w: usize, h: usize) -> Vec<f32> {
             };
         }
     });
-    out
 }
 
 /// `divergence_img_expr_t`, whose bottom-left corner reads the samples `h - 1` and `h - 2` of
 /// the first row (as written in the reference).
-fn divergence_expr(gx: &(impl Fn(usize) -> f32 + Sync), gy: &(impl Fn(usize) -> f32 + Sync), w: usize, h: usize) -> Vec<f32> {
-    crate::parx::collect_range(w * h, |i| {
-        let (x, y) = (i % w, i / w);
-        if x == 0 && y == 0 {
-            gx(0) + gy(0)
-        } else if x == w - 1 && y == 0 {
-            -gx(w - 2) + gy(w - 1)
-        } else if x == 0 && y == h - 1 {
-            gx(h - 1) - gy(h - 2)
-        } else if x == w - 1 && y == h - 1 {
-            -gx(w - 2 + w * (h - 1)) - gy(w - 1 + w * (h - 2))
-        } else if x == 0 {
-            gx(i) + gy(i) - gy(i - w)
-        } else if y == 0 {
-            gx(i) - gx(i - 1) + gy(i)
-        } else if x == w - 1 {
-            -gx(w - 2 + w * y) + gy(i) - gy(i - w)
-        } else if y == h - 1 {
-            gx(i) - gx(i - 1) - gy(x + w * (h - 2))
-        } else {
-            gx(i) - gx(i - 1) + gy(i) - gy(i - w)
+fn divergence_expr_into(gx: &(impl Fn(usize) -> f32 + Sync), gy: &(impl Fn(usize) -> f32 + Sync), w: usize, h: usize, out: &mut [f32]) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    crate::parx::chunks_mut_enum(&mut out[..w * h], w, |y, row| {
+        let base = y * w;
+        for (x, o) in row.iter_mut().enumerate() {
+            let i = base + x;
+            *o = if x == 0 && y == 0 {
+                gx(0) + gy(0)
+            } else if x == w - 1 && y == 0 {
+                -gx(w - 2) + gy(w - 1)
+            } else if x == 0 && y == h - 1 {
+                gx(h - 1) - gy(h - 2)
+            } else if x == w - 1 && y == h - 1 {
+                -gx(w - 2 + w * (h - 1)) - gy(w - 1 + w * (h - 2))
+            } else if x == 0 {
+                gx(i) + gy(i) - gy(i - w)
+            } else if y == 0 {
+                gx(i) - gx(i - 1) + gy(i)
+            } else if x == w - 1 {
+                -gx(w - 2 + w * y) + gy(i) - gy(i - w)
+            } else if y == h - 1 {
+                gx(i) - gx(i - 1) - gy(x + w * (h - 2))
+            } else {
+                gx(i) - gx(i - 1) + gy(i) - gy(i - w)
+            };
         }
-    })
+    });
 }
 
 /// `img_t::conv2`: the correlation with the kernel, zero outside the frame, summed in the
 /// order of the reference (kernel columns outside, rows inside) and added to zero.
-fn conv2(x: &[f32], w: usize, h: usize, k: &[f32], ks: usize) -> Vec<f32> {
+fn conv2_into(x: &[f32], w: usize, h: usize, k: &[f32], ks: usize, out: &mut [f32]) {
+    if w == 0 || h == 0 {
+        return;
+    }
     let ix = (ks - 1) / 2;
     let (wi, hi, ixi) = (w as isize, h as isize, ix as isize);
-    crate::parx::collect_range(w * h, |idx| {
-        let (i, j) = ((idx % w) as isize, (idx / w) as isize);
-        let mut val = 0.0f32;
-        for m in -ixi..=ixi {
-            let im = i + m;
-            for n in -ixi..=ixi {
-                let jn = j + n;
-                if im >= 0 && im < wi && jn >= 0 && jn < hi {
-                    val += x[(jn * wi + im) as usize] * k[((n + ixi) * ks as isize + m + ixi) as usize];
+    crate::parx::chunks_mut_enum(&mut out[..w * h], w, |j, row| {
+        let ji = j as isize;
+        for (i, slot) in row.iter_mut().enumerate() {
+            let ii = i as isize;
+            let mut val = 0.0f32;
+            for m in -ixi..=ixi {
+                let im = ii + m;
+                if im >= 0 && im < wi {
+                    let im_u = im as usize;
+                    let km_u = (m + ixi) as usize;
+                    for n in -ixi..=ixi {
+                        let jn = ji + n;
+                        if jn >= 0 && jn < hi {
+                            val += x[jn as usize * w + im_u] * k[(n + ixi) as usize * ks + km_u];
+                        }
+                    }
                 }
             }
+            *slot = 0.0 + val;
         }
-        0.0 + val
-    })
+    });
 }
 
 // -----------------------------------------------------------------------------
@@ -709,35 +808,42 @@ fn static_chunks(n: usize, threads: usize) -> Vec<std::ops::Range<usize>> {
         .collect()
 }
 
-/// The regularisation weight of `rl_deconvolve_fft` from the real part of the estimate.
-///
-/// For the Frobenius-Hessian weight the reference evaluates `gradientxy` lazily on the very
-/// plane it is writing (`w.map(sqrt(fma(2, pow(gxy, 2), sumsq)))`): each thread of the map reads
-/// the samples still to come of its own chunk as they were and those of the chunks after it
-/// already overwritten. Running the chunks from the last one back, each in order, gives that.
-fn weight_fft(est: &[C32], w: usize, h: usize, regtype: RegType, chunks: usize) -> Vec<f32> {
-    let mut wt = real_of(est);
+/// The regularisation weight of `rl_deconvolve_fft` from the real part of the estimate, reusing
+/// caller-owned scratch planes `wt`, `buf_a`, `buf_b`.
+#[allow(clippy::too_many_arguments)]
+fn weight_fft_into(
+    est: &[C32],
+    w: usize,
+    h: usize,
+    regtype: RegType,
+    chunks: usize,
+    wt: &mut [f32],
+    buf_a: &mut [f32],
+    buf_b: &mut [f32],
+) {
+    real_of_into(est, wt);
     if regtype.uses_tv() {
-        let dx = gradient_x(&wt, w, h);
-        let dy = gradient_y(&wt, w, h);
+        gradient_x_into(wt, w, h, buf_a);
+        gradient_y_into(wt, w, h, buf_b);
         let eps = f32::EPSILON;
+        let dx: &[f32] = buf_a;
+        let dy: &[f32] = buf_b;
         let gx = |i: usize| dx[i] / (hypotf(dx[i], dy[i]) + eps);
         let gy = |i: usize| dy[i] / (hypotf(dx[i], dy[i]) + eps);
-        wt = divergence_expr(&gx, &gy, w, h);
+        divergence_expr_into(&gx, &gy, w, h, wt);
     } else if regtype.uses_fh() {
-        let gxx = gradient_xx_expr(&wt, w, h);
-        let gyy = gradient_yy_expr(&wt, w, h);
+        gradient_xx_expr_into(wt, w, h, buf_a);
+        gradient_yy_expr_into(wt, w, h, buf_b);
         let two = 2.0f32;
-        let sumsq: Vec<f32> = crate::parx::collect_range(w * h, |i| powf(gxx[i], two) + powf(gyy[i], two));
+        crate::parx::each_mut_zip(buf_a, buf_b, |a, &b| *a = powf(*a, two) + powf(b, two));
         for range in static_chunks(w * h, chunks).into_iter().rev() {
             for i in range {
-                let gxy = gradient_xy_at(&wt, w, h, i);
-                wt[i] = two.mul_add(powf(gxy, two), sumsq[i]).sqrt();
+                let gxy = gradient_xy_at(wt, w, h, i);
+                wt[i] = two.mul_add(powf(gxy, two), buf_a[i]).sqrt();
             }
         }
-        sanitize(&mut wt);
+        sanitize(wt);
     }
-    wt
 }
 
 /// The stopping measure of the reference: `sum(|a - b| / |b|) / size`, the sum in the order of
@@ -758,12 +864,21 @@ fn rl_fft_tile(f: &mut [f32], w: usize, h: usize, k: &mut [f32], ks: usize, lamb
     flip_in_place(k, ks);
     let kflip_otf = otf(k, ks, w, h);
     let mut est = complex_of(f);
+    let mut ratio = AlignedBuf::zeroed(w * h);
+    let needs_wt = o.regtype.uses_tv() || o.regtype.uses_fh();
+    let mut wt = if needs_wt { vec![0.0f32; w * h] } else { Vec::new() };
+    let mut scratch_a = if needs_wt { vec![0.0f32; w * h] } else { Vec::new() };
+    let mut scratch_b = if needs_wt { vec![0.0f32; w * h] } else { Vec::new() };
+    let mut stop_ref = if o.stop.is_some() { vec![0.0f32; w * h] } else { Vec::new() };
+    let mut stop_now = if o.stop.is_some() { vec![0.0f32; w * h] } else { Vec::new() };
     let reallambda = 1.0f32 / lambda;
     let mut halted = None;
     let mut iter = 0usize;
     while iter < o.maxiter {
-        let wt = weight_fft(&est, w, h, o.regtype, o.chunks);
-        let mut ratio = AlignedBuf::from_slice(&est);
+        if needs_wt {
+            weight_fft_into(&est, w, h, o.regtype, o.chunks, &mut wt, &mut scratch_a, &mut scratch_b);
+        }
+        ratio[..].copy_from_slice(&est[..]);
         fft(&mut ratio, w, h);
         crate::parx::each_mut_zip(&mut ratio[..], &k_otf[..], |r, &kk| *r = cmul(*r, kk));
         ifft(&mut ratio, w, h);
@@ -772,7 +887,9 @@ fn rl_fft_tile(f: &mut [f32], w: usize, h: usize, k: &mut [f32], ks: usize, lamb
         fft(&mut ratio, w, h);
         crate::parx::each_mut_zip(&mut ratio[..], &kflip_otf[..], |r, &kk| *r = cmul(*r, kk));
         ifft(&mut ratio, w, h);
-        let stopcrit = o.stop.map(|_| real_of(&est));
+        if o.stop.is_some() {
+            real_of_into(&est, &mut stop_ref);
+        }
         let dt = o.stepsize;
         crate::parx::each_mut_enum(&mut est[..], |i, e| {
             let r = ratio[i];
@@ -793,9 +910,9 @@ fn rl_fft_tile(f: &mut [f32], w: usize, h: usize, k: &mut [f32], ks: usize, lamb
                 }
             };
         });
-        if let (Some(stop), Some(reference)) = (o.stop, stopcrit) {
-            let now = real_of(&est);
-            if stopping_value(&now, &reference) < stop {
+        if let Some(stop) = o.stop {
+            real_of_into(&est, &mut stop_now);
+            if stopping_value(&stop_now, &stop_ref) < stop {
                 halted = Some(iter + 1);
                 iter = o.maxiter;
             }
@@ -813,37 +930,42 @@ fn rl_naive_tile(x: &mut [f32], w: usize, h: usize, k: &[f32], ks: usize, lambda
     let kf = flipped(k, ks);
     let tiny = 1.0e-9f32;
     let mut gxy = vec![0.0f32; w * h];
+    let needs_wt = o.regtype.uses_tv() || o.regtype.uses_fh();
+    let mut wt = if needs_wt { vec![0.0f32; w * h] } else { Vec::new() };
+    let mut buf1 = vec![0.0f32; w * h];
+    let mut buf2 = vec![0.0f32; w * h];
     let mut halted = None;
     let mut iter = 0usize;
     while iter < o.maxiter {
-        let mut wt = x.to_vec();
         if o.regtype.uses_tv() {
-            let mut gx = gradient_x(&wt, w, h);
-            sanitize(&mut gx);
-            let mut gy = gradient_y(&wt, w, h);
-            sanitize(&mut gy);
-            let mag: Vec<f32> = crate::parx::collect_range(w * h, |i| hypotf(gx[i], gy[i]));
-            crate::parx::each_mut_zip(&mut gx[..], &mag[..], |g, &m| *g /= m);
-            crate::parx::each_mut_zip(&mut gy[..], &mag[..], |g, &m| *g /= m);
-            wt = divergence_member(&gx, &gy, w, h);
+            gradient_x_into(x, w, h, &mut buf1);
+            sanitize(&mut buf1);
+            gradient_y_into(x, w, h, &mut buf2);
+            sanitize(&mut buf2);
+            crate::parx::each_mut_enum2(&mut buf1[..], &mut buf2[..], |_, gx, gy| {
+                let m = hypotf(*gx, *gy);
+                *gx /= m;
+                *gy /= m;
+            });
+            divergence_member_into(&buf1, &buf2, w, h, &mut wt);
         } else if o.regtype.uses_fh() {
             let two = 2.0f32;
-            let gxx = gradient_xx_member(&wt, w, h);
-            gxy = gradient_xy(&wt, w, h);
-            let gyy = gradient_yy_member(&wt, w, h);
-            wt = crate::parx::collect_range(w * h, |i| {
-                let sxx = powf(max_noref(tiny, gxx[i]), two);
+            gradient_xx_member_into(x, w, h, &mut buf1);
+            gradient_xy_into(x, w, h, &mut gxy);
+            gradient_yy_member_into(x, w, h, &mut buf2);
+            crate::parx::each_mut_enum(&mut wt[..], |i, o| {
+                let sxx = powf(max_noref(tiny, buf1[i]), two);
                 let sxy = two * powf(max_noref(tiny, gxy[i]), two);
-                let syy = powf(max_noref(tiny, gyy[i]), two);
-                powf(sxx + (sxy + syy), 0.5)
+                let syy = powf(max_noref(tiny, buf2[i]), two);
+                *o = powf(sxx + (sxy + syy), 0.5);
             });
         }
-        let mut ratio = conv2(x, w, h, k, ks);
-        crate::parx::each_mut_zip(&mut ratio[..], &*x, |r, &xv| *r = max_noref(tiny, xv / *r));
-        let ratio = conv2(&ratio, w, h, &kf, ks);
+        conv2_into(x, w, h, k, ks, &mut buf1);
+        crate::parx::each_mut_zip(&mut buf1[..], &*x, |r, &xv| *r = max_noref(tiny, xv / *r));
+        conv2_into(&buf1, w, h, &kf, ks, &mut buf2);
         let dt = o.stepsize;
         crate::parx::each_mut_enum(x, |i, v| {
-            let r = ratio[i];
+            let r = buf2[i];
             *v = match o.regtype {
                 RegType::NoneMult => r * *v,
                 RegType::FhMult | RegType::TvMult => r * *v * (1.0f32 / (1.0f32 - reallambda * wt[i])),
@@ -908,21 +1030,54 @@ pub(crate) fn sb_deconvolve(
     let mut beta = b_0;
     let mut w1_ft = AlignedBuf::zeroed(w * h);
     let mut x_ft = AlignedBuf::zeroed(w * h);
+    let (mut wx, mut wy) = (vec![0.0f32; w * h], vec![0.0f32; w * h]);
     while beta < max_beta {
         let gamma = beta / lambda;
         for _ in 0..iters {
-            // gradient.direct: forward differences, zero on the last column / row
-            let gx = gradient_x(x, w, h);
-            let gy = gradient_y(x, w, h);
-            let (mut wx, mut wy) = (vec![0.0f32; w * h], vec![0.0f32; w * h]);
-            crate::parx::each_mut_enum2(&mut wx[..], &mut wy[..], |i, a, b| {
-                let s = 1.0f32 - 1.0f32 / max_noref(1.0f32, beta * hypotf(gx[i], gy[i]));
-                *a = gx[i] * s;
-                *b = gy[i] * s;
+            // gradient.direct fused with shrinkage: forward differences, zero on the last column / row
+            crate::parx::chunks_mut_enum2(&mut wx[..], &mut wy[..], w, |y, row_x, row_y| {
+                let base = y * w;
+                let has_next_y = y + 1 < h;
+                for xi in 0..w {
+                    let i = base + xi;
+                    let v = x[i];
+                    let gx = if xi + 1 < w { x[i + 1] - v } else { 0.0 };
+                    let gy = if has_next_y { x[i + w] - v } else { 0.0 };
+                    let s = 1.0f32 - 1.0f32 / max_noref(1.0f32, beta * hypotf(gx, gy));
+                    row_x[xi] = gx * s;
+                    row_y[xi] = gy * s;
+                }
             });
-            // gradient.adjoint: minus the divergence
-            let div = divergence_member(&wx, &wy, w, h);
-            crate::parx::each_mut_zip(&mut w1_ft[..], &div[..], |c, &d| *c = C32::new(-d, 0.0));
+            // gradient.adjoint: minus the divergence directly into `w1_ft`
+            if w < 2 || h < 2 {
+                crate::parx::each_mut(&mut w1_ft[..], |c| *c = C32::new(0.0, 0.0));
+            } else {
+                crate::parx::chunks_mut_enum(&mut w1_ft[..], w, |y, row| {
+                    for (xi, c) in row.iter_mut().enumerate() {
+                        let i = y * w + xi;
+                        let d = if xi == 0 && y == 0 {
+                            wx[0] + wy[0]
+                        } else if xi == w - 1 && y == 0 {
+                            -wx[w - 2] + wy[w - 1]
+                        } else if xi == 0 && y == h - 1 {
+                            wx[i] - wy[i - w]
+                        } else if xi == w - 1 && y == h - 1 {
+                            -wx[i - 1] - wy[i - w]
+                        } else if xi == 0 {
+                            wx[i] + wy[i] - wy[i - w]
+                        } else if y == 0 {
+                            wx[i] - wx[i - 1] + wy[i]
+                        } else if xi == w - 1 {
+                            -wx[i - 1] + wy[i] - wy[i - w]
+                        } else if y == h - 1 {
+                            wx[i] - wx[i - 1] - wy[i - w]
+                        } else {
+                            wx[i] - wx[i - 1] + wy[i] - wy[i - w]
+                        };
+                        *c = C32::new(-d, 0.0);
+                    }
+                });
+            }
             fft(&mut w1_ft, w, h);
             crate::parx::each_mut_enum(&mut x_ft[..], |i, c| {
                 let g = w1_ft[i];
@@ -1130,15 +1285,14 @@ pub fn wiener_plane_threads(
 
 /// The convolution of a tile with the nearest sample reflected at its edge: the iteration of Van
 /// Cittert reads the estimate beyond the frame, and a zero there pulls the border up every pass.
-fn convolve_reflected(image: &[f64], width: usize, height: usize, kernel: &[f64], kernel_size: usize) -> Vec<f64> {
+fn convolve_reflected_into(image: &[f64], width: usize, height: usize, kernel: &[f64], kernel_size: usize, out: &mut [f64]) {
     let half = kernel_size as isize / 2;
     let mirror = |i: isize, n: isize| -> usize {
         let i = if i < 0 { -i } else { i };
         let i = if i >= n { 2 * (n - 1) - i } else { i };
         i.clamp(0, n - 1) as usize
     };
-    let mut out = vec![0.0f64; width * height];
-    crate::parx::chunks_mut_enum(&mut (out)[..], width, |y, row_out| {
+    crate::parx::chunks_mut_enum(out, width, |y, row_out| {
         if y >= height {
             return;
         }
@@ -1154,24 +1308,24 @@ fn convolve_reflected(image: &[f64], width: usize, height: usize, kernel: &[f64]
             row_out[x] = acc;
         }
     });
-    out
 }
 
 /// One Van Cittert run over a tile: `f <- f + relaxation * (g - K * f)`, in double precision,
 /// with the kernel the caller gave.
 fn vancittert_tile(tile: &mut [f32], width: usize, height: usize, kernel: &[f32], kernel_size: usize, iterations: usize, relaxation: f64) {
-    let image: Vec<f64> = tile.iter().map(|&v| f64::from(v)).collect();
+    let image: Vec<f64> = crate::parx::map_collect(tile, |&v| f64::from(v));
     let kernel: Vec<f64> = kernel.iter().map(|&v| f64::from(v)).collect();
     let mut estimate = image.clone();
+    let mut blurred = vec![0.0f64; width * height];
     for _ in 0..iterations {
-        let blurred = convolve_reflected(&estimate, width, height, &kernel, kernel_size);
-        for ((value, &observed), &smeared) in estimate.iter_mut().zip(&image).zip(&blurred) {
-            *value += relaxation * (observed - smeared);
-        }
+        convolve_reflected_into(&estimate, width, height, &kernel, kernel_size, &mut blurred);
+        crate::parx::each_mut_enum(&mut estimate[..], |i, value| {
+            *value += relaxation * (image[i] - blurred[i]);
+        });
     }
-    for (o, v) in tile.iter_mut().zip(&estimate) {
-        *o = *v as f32;
-    }
+    crate::parx::each_mut_zip(tile, &estimate[..], |o, &v| {
+        *o = v as f32;
+    });
 }
 
 /// Van Cittert restoration of one float plane with an explicit PSF: the classic iteration

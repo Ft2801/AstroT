@@ -32,7 +32,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-lcms2-sys = "4"
+lcms2-sys = { version = "4", features = ["static"] }
 
 [build-dependencies]
 cc = "1"

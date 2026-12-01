@@ -32,6 +32,7 @@
 //! the same engine. Frames larger than 2500 px are processed in tiles of 2048 px.
 
 use astrot_core::{Error, Image, Result};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -171,27 +172,36 @@ fn estimate_noise_map(ch: &Plane<f32>) -> Vec<f32> {
     const BLOCK: usize = 64;
     let (w, h) = (ch.w, ch.h);
     let mut map = vec![0f32; w * h];
-    for y in (0..h).step_by(BLOCK) {
-        for x in (0..w).step_by(BLOCK) {
-            let (y2, x2) = ((y + BLOCK).min(h), (x + BLOCK).min(w));
-            let mut patch = Vec::with_capacity((y2 - y) * (x2 - x));
-            for r in y..y2 {
-                patch.extend_from_slice(&ch.v[r * w + x..r * w + x2]);
+    if w > 0 && h > 0 {
+        let fill_band = |(by, band): (usize, &mut [f32])| {
+            let y = by * BLOCK;
+            let y2 = (y + BLOCK).min(h);
+            let bh = y2 - y;
+            let mut patch = Vec::with_capacity(BLOCK * BLOCK);
+            for x in (0..w).step_by(BLOCK) {
+                let x2 = (x + BLOCK).min(w);
+                patch.clear();
+                for r in y..y2 {
+                    patch.extend_from_slice(&ch.v[r * w + x..r * w + x2]);
+                }
+                let q = np::percentile32(&patch, 50.0);
+                let mut bg: Vec<f32> = patch.iter().copied().filter(|v| *v <= q).collect();
+                if bg.len() < 16 {
+                    bg.clone_from(&patch);
+                }
+                let med = np::median32(&bg);
+                let dev: Vec<f32> = bg.iter().map(|v| (v - med).abs()).collect();
+                let mad = np::median32(&dev);
+                let sigma = if mad > 0.0 { 1.4826f32 * mad } else { np::std32(&bg) };
+                for dr in 0..bh {
+                    band[dr * w + x..dr * w + x2].fill(sigma);
+                }
             }
-            let q = np::percentile32(&patch, 50.0);
-            let mut bg: Vec<f32> = patch.iter().copied().filter(|v| *v <= q).collect();
-            if bg.len() < 16 {
-                bg = patch;
-            }
-            let med = np::median32(&bg);
-            let dev: Vec<f32> = bg.iter().map(|v| (v - med).abs()).collect();
-            let mad = np::median32(&dev);
-            let sigma = if mad > 0.0 { 1.4826f32 * mad } else { np::std32(&bg) };
-            for r in y..y2 {
-                crate::parx::each_mut(&mut map[r * w + x..r * w + x2], |v| {
-                    *v = sigma;
-                });
-            }
+        };
+        if w * h >= crate::parx::MIN_LEN {
+            map.par_chunks_mut(w * BLOCK).enumerate().for_each(fill_band);
+        } else {
+            map.chunks_mut(w * BLOCK).enumerate().for_each(fill_band);
         }
     }
     if map.iter().any(|v| *v <= 0.0) {
@@ -276,9 +286,11 @@ fn convolve3(x: &Plane<f32>, k: &[[f32; 3]; 3]) -> Vec<f32> {
         }
     };
     let mut out = vec![0f32; x.v.len()];
-    crate::parx::simd(|| {
-        for r in 0..h {
-            for c in 0..w {
+    if x.w > 0 && x.h > 0 {
+        crate::parx::chunks_exact_mut_enum(&mut out, x.w, |ru, row| {
+            let r = ru as i64;
+            for (cu, slot) in row.iter_mut().enumerate() {
+                let c = cu as i64;
                 let mut s = 0f32;
                 for t in (0..9).rev() {
                     let (dy, dx) = (t / 3, t % 3);
@@ -286,10 +298,10 @@ fn convolve3(x: &Plane<f32>, k: &[[f32; 3]; 3]) -> Vec<f32> {
                     let v = x.v[(sym(r + dy - 1, h) * w + sym(c + dx - 1, w)) as usize];
                     s += kk * v;
                 }
-                out[(r * w + c) as usize] = s;
+                *slot = s;
             }
-        }
-    });
+        });
+    }
     out
 }
 
@@ -299,23 +311,23 @@ fn edge_map(l: &Plane<f32>) -> Vec<f32> {
     let st = plane32(l.w, l.h, auto_stretch_proxy(&l.v));
     let kx = [[-1.0f32, 0.0, 1.0], [-2.0, 0.0, 2.0], [-1.0, 0.0, 1.0]];
     let ky = [[-1.0f32, -2.0, -1.0], [0.0, 0.0, 0.0], [1.0, 2.0, 1.0]];
-    let gx = convolve3(&st, &kx);
-    let gy = convolve3(&st, &ky);
-    let mag: Vec<f32> = gx.iter().zip(&gy).map(|(a, b)| (a * a + b * b).sqrt()).collect();
+    let (gx, gy) = rayon::join(|| convolve3(&st, &kx), || convolve3(&st, &ky));
+    let mut mag: Vec<f32> = crate::parx::collect_range(gx.len(), |i| (gx[i] * gx[i] + gy[i] * gy[i]).sqrt());
     let mx = np::percentile32(&mag, 98.0);
     let mx = if mx <= 1e-9f32 { 1e-9f32 } else { mx };
-    let mag: Vec<f32> = mag.iter().map(|v| (v / mx).clamp(0.0, 1.0)).collect();
+    crate::parx::each_mut(&mut mag[..], |v| *v = (*v / mx).clamp(0.0, 1.0));
     let (w, h) = (l.w, l.h);
     let mut out = vec![0f32; w * h];
     let back = |p: usize| if p == 0 { 0 } else { p - 1 };
-    crate::parx::simd(|| {
-        for r in 0..h {
-            for c in 0..w {
-                let (r0, c0) = (back(r), back(c));
-                out[r * w + c] = mag[r0 * w + c0].max(mag[r0 * w + c]).max(mag[r * w + c0]).max(mag[r * w + c]);
+    if w > 0 {
+        crate::parx::chunks_mut_enum(&mut out, w, |r, out_row| {
+            let r0 = back(r);
+            for (c, slot) in out_row.iter_mut().enumerate() {
+                let c0 = back(c);
+                *slot = mag[r0 * w + c0].max(mag[r0 * w + c]).max(mag[r * w + c0]).max(mag[r * w + c]);
             }
-        }
-    });
+        });
+    }
     out
 }
 
@@ -435,7 +447,7 @@ enum FwhmMap {
 // ---- multiscale denoise -------------------------------------------------------------------
 
 /// `np.pad(x, ((0, ph), (0, pw)), mode='reflect')` to a multiple of 16.
-fn pad<T: Copy>(v: &[T], w: usize, h: usize) -> (Vec<T>, usize, usize) {
+fn pad<T: Copy + Send + Sync + Default>(v: &[T], w: usize, h: usize) -> (Vec<T>, usize, usize) {
     let (ph, pw) = ((16 - h % 16) % 16, (16 - w % 16) % 16);
     let (nw, nh) = (w + pw, h + ph);
     // NumPy reflects as many times as the pad needs (period 2 (n - 1)).
@@ -446,12 +458,15 @@ fn pad<T: Copy>(v: &[T], w: usize, h: usize) -> (Vec<T>, usize, usize) {
         let m = p % (2 * (n - 1));
         if m < n { m } else { 2 * (n - 1) - m }
     };
-    let mut out = Vec::with_capacity(nw * nh);
-    for r in 0..nh {
-        let rr = refl(r, h);
-        for c in 0..nw {
-            out.push(v[rr * w + refl(c, w)]);
-        }
+    let mut out = vec![T::default(); nw * nh];
+    if nw > 0 && w > 0 && h > 0 {
+        crate::parx::chunks_mut_enum(&mut out, nw, |r, row| {
+            let rr = refl(r, h);
+            let srow = &v[rr * w..(rr + 1) * w];
+            for (c, slot) in row.iter_mut().enumerate() {
+                *slot = srow[refl(c, w)];
+            }
+        });
     }
     (out, nw, nh)
 }
@@ -480,31 +495,26 @@ fn multiscale_denoise(
     let fwhm = fwhm_map(stars, w, h);
     // pad_sigma *= pad_fwhm (in place, single precision)
     let (pad_fwhm, sigma): (Vec<f64>, Vec<f32>) = match &fwhm {
-        FwhmMap::Uniform => (vec![4.0; pw * ph], pad_sigma.iter().map(|s| s * 4.0f32).collect()),
+        FwhmMap::Uniform => (vec![4.0; pw * ph], crate::parx::map_collect(&pad_sigma, |s| s * 4.0f32)),
         FwhmMap::Stars(m) => {
             let (pf, ..) = pad(m, w, h);
-            let s = pad_sigma.iter().zip(&pf).map(|(s, f)| (f64::from(*s) * f) as f32).collect();
+            let s = crate::parx::collect_range(pad_sigma.len(), |i| (f64::from(pad_sigma[i]) * pf[i]) as f32);
             (pf, s)
         }
     };
     let uniform = matches!(fwhm, FwhmMap::Uniform);
     let n = pw * ph;
     // robust_edge = pad_edge * pad_signal * pad_fwhm ** 1.0
-    let robust: Vec<f64> = (0..n)
-        .map(|i| {
-            let es = pad_edge[i] * pad_signal[i];
-            if uniform { f64::from(es * 4.0f32) } else { f64::from(es) * pad_fwhm[i] }
-        })
-        .collect();
-    let guard: Vec<f64> = robust.iter().map(|r| 1.0 + (40.0 * detail_guard) * r).collect();
+    let guard: Vec<f64> = crate::parx::collect_range(n, |i| {
+        let es = pad_edge[i] * pad_signal[i];
+        let r = if uniform { f64::from(es * 4.0f32) } else { f64::from(es) * pad_fwhm[i] };
+        1.0 + (40.0 * detail_guard) * r
+    });
     let boost: Option<Vec<f64>> = (deep_smooth > 0.01).then(|| {
-        pad_signal
-            .iter()
-            .map(|s| {
-                let gate = (s * 4.0f32).clamp(0.0, 1.0);
-                1.0 + (3.0 * deep_smooth) * f64::from(1.0f32 - gate)
-            })
-            .collect()
+        crate::parx::map_collect(&pad_signal, |s| {
+            let gate = (s * 4.0f32).clamp(0.0, 1.0);
+            1.0 + (3.0 * deep_smooth) * f64::from(1.0f32 - gate)
+        })
     });
     let mut details: Vec<[Plane<f64>; 3]> = Vec::with_capacity(coeffs.len());
     for (i, lvl) in coeffs.iter().enumerate() {
@@ -512,46 +522,45 @@ fn multiscale_denoise(
         let level_idx = 4 - i as i32;
         let scale = 2f64.powi(level_idx);
         let degrade = if is_chroma { 1.0 / 2f64.powi(4 - level_idx) } else { 1.0 };
-        let thr: Vec<f64> = (0..n)
-            .map(|k| {
-                let mut t = f64::from(sigma[k]) * base;
-                t /= scale.sqrt();
-                t *= degrade;
-                t *= w_layer;
-                t /= guard[k];
-                if let Some(b) = &boost {
-                    t *= b[k];
-                }
-                t
-            })
-            .collect();
+        let thr: Vec<f64> = crate::parx::collect_range(n, |k| {
+            let mut t = f64::from(sigma[k]) * base;
+            t /= scale.sqrt();
+            t *= degrade;
+            t *= w_layer;
+            t /= guard[k];
+            if let Some(b) = &boost {
+                t *= b[k];
+            }
+            t
+        });
         let soft = |p: &Plane<f32>| Plane {
             w: p.w,
             h: p.h,
-            v: p.v
-                .iter()
-                .zip(&thr)
-                .map(|(c, t)| {
-                    let sign = if *c > 0.0 {
-                        1.0
-                    } else if *c < 0.0 {
-                        -1.0
-                    } else {
-                        0.0
-                    };
-                    sign * (f64::from(c.abs()) - t).max(0.0)
-                })
-                .collect(),
+            v: crate::parx::collect_range(p.v.len(), |k| {
+                let c = p.v[k];
+                let t = thr[k];
+                let sign = if c > 0.0 {
+                    1.0
+                } else if c < 0.0 {
+                    -1.0
+                } else {
+                    0.0
+                };
+                sign * (f64::from(c.abs()) - t).max(0.0)
+            }),
         };
         details.push([soft(&lvl.da), soft(&lvl.ad), soft(&lvl.dd)]);
     }
     let rec = swt::iswt2(&coeffs[0].aa, &details);
-    let mut out = Vec::with_capacity(w * h);
-    crate::parx::simd(|| {
-        for r in 0..h {
-            out.extend(rec.v[r * rec.w..r * rec.w + w].iter().map(|v| *v as f32));
-        }
-    });
+    let mut out = vec![0f32; w * h];
+    if w > 0 {
+        crate::parx::chunks_mut_enum(&mut out, w, |r, row| {
+            let srow = &rec.v[r * rec.w..r * rec.w + w];
+            for (dst, &v) in row.iter_mut().zip(srow) {
+                *dst = v as f32;
+            }
+        });
+    }
     out
 }
 
@@ -570,23 +579,23 @@ fn process_chunk(
     let guard = (p.detail_guard as f64 / 100.0).clamp(0.0, 1.0);
     let chroma = (p.chroma_strength as f64 / 100.0).clamp(0.0, 1.0);
     let deep = (p.deep_smooth as f64 / 100.0).clamp(0.0, 1.0);
-    let l_full: Vec<f32> = (0..n).map(|i| (img[0][i] + img[1][i] + img[2][i]) / 3.0).collect();
+    let l_full: Vec<f32> = crate::parx::collect_range(n, |i| (img[0][i] + img[1][i] + img[2][i]) / 3.0);
     let signal = signal_probability(&l_full);
     let mut out: Vec<Vec<f32>>;
     if p.enable_chroma {
         let lab = rgb_to_lab(img);
-        let l_norm = plane32(w, h, lab[0].iter().map(|v| v / 100.0).collect());
+        let l_norm = plane32(w, h, crate::parx::map_collect(&lab[0], |v| v / 100.0));
         let sigma_l = if p.adaptive_noise {
             estimate_noise_map(&l_norm)
         } else {
             let med = np::median32(&l_norm.v);
-            let dev: Vec<f32> = l_norm.v.iter().map(|v| (v - med).abs()).collect();
+            let dev: Vec<f32> = crate::parx::map_collect(&l_norm.v, |v| (v - med).abs());
             let mad = np::median32(&dev);
             vec![if mad > 0.0 { 1.4826f32 * mad } else { 1e-6f32 }; n]
         };
         let edge = edge_map(&l_norm);
         let l_dn = multiscale_denoise(&l_norm, &sigma_l, &edge, intensity, guard, &signal, deep, false, stars);
-        let l_dn: Vec<f32> = l_dn.iter().map(|v| v.clamp(0.0, 1.0) * 100.0).collect();
+        let l_dn: Vec<f32> = crate::parx::map_collect(&l_dn, |v| v.clamp(0.0, 1.0) * 100.0);
         let (a_dn, b_dn) = if chroma > 0.01 {
             let soft_guard = guard * 0.5;
             let run = |c: &Vec<f32>| {
@@ -594,7 +603,7 @@ fn process_chunk(
                 let sigma = if p.adaptive_noise { estimate_noise_map(&pl) } else { vec![np::std32(c); n] };
                 multiscale_denoise(&pl, &sigma, &edge, chroma, soft_guard, &signal, deep * 0.5, true, stars)
             };
-            (run(&lab[1]), run(&lab[2]))
+            rayon::join(|| run(&lab[1]), || run(&lab[2]))
         } else {
             (lab[1].clone(), lab[2].clone())
         };
@@ -604,19 +613,19 @@ fn process_chunk(
         let sigma = if p.adaptive_noise { estimate_noise_map(&l) } else { vec![np::std32(&l_full); n] };
         let edge = edge_map(&l);
         let l_dn = multiscale_denoise(&l, &sigma, &edge, intensity, guard, &signal, deep, false, stars);
-        out = (0..3).map(|c| (0..n).map(|i| l_dn[i].clamp(0.0, 1.0) * (img[c][i] / l_full[i].max(1e-8))).collect()).collect();
+        out = (0..3).map(|c| crate::parx::collect_range(n, |i| l_dn[i].clamp(0.0, 1.0) * (img[c][i] / l_full[i].max(1e-8)))).collect();
     }
     if let Some(mask) = star_mask {
         let k = if deep > 0.1 { 1.5f32 } else { 0.7f32 };
         for c in 0..3 {
-            for i in 0..n {
+            crate::parx::each_mut_enum(&mut out[c], |i, o| {
                 let alpha = (mask[i] * k).clamp(0.0, 1.0);
-                out[c][i] = out[c][i] * (1.0 - alpha) + img[c][i] * alpha;
-            }
+                *o = *o * (1.0 - alpha) + img[c][i] * alpha;
+            });
         }
     }
-    for v in out.iter_mut().flatten() {
-        *v = v.clamp(0.0, 1.0);
+    for ch in &mut out {
+        crate::parx::each_mut(ch, |v| *v = v.clamp(0.0, 1.0));
     }
     out
 }

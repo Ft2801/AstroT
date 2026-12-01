@@ -225,22 +225,26 @@ pub fn median_blur_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize
         return;
     }
     let radius = (ksize / 2) as isize;
-    // The rows are independent: each one runs on its own core with its own window.
-    crate::parx::chunks_mut_enum(&mut dst[..width * height], width, |y, row| {
-        let mut window = Vec::with_capacity(ksize * ksize);
-        for (x, out) in row.iter_mut().enumerate() {
-            window.clear();
-            for dy in -radius..=radius {
-                let yy = (y as isize + dy).clamp(0, height as isize - 1) as usize;
-                for dx in -radius..=radius {
-                    let xx = (x as isize + dx).clamp(0, width as isize - 1) as usize;
-                    window.push(src[yy * width + xx]);
+    // The rows are independent: each worker reuses its own window buffer across rows.
+    crate::parx::chunks_mut_enum_init(
+        &mut dst[..width * height],
+        width,
+        || Vec::with_capacity(ksize * ksize),
+        |y, row, window| {
+            for (x, out) in row.iter_mut().enumerate() {
+                window.clear();
+                for dy in -radius..=radius {
+                    let yy = (y as isize + dy).clamp(0, height as isize - 1) as usize;
+                    for dx in -radius..=radius {
+                        let xx = (x as isize + dx).clamp(0, width as isize - 1) as usize;
+                        window.push(src[yy * width + xx]);
+                    }
                 }
+                let mid = window.len() / 2;
+                *out = *window.select_nth_unstable_by(mid, f32::total_cmp).1;
             }
-            window.sort_unstable_by(f32::total_cmp);
-            *out = window[window.len() / 2];
-        }
-    });
+        },
+    );
 }
 
 /// `cv::bilateralFilter` over one `CV_32F` plane, the edge preserving smoothing the Clarity
@@ -647,33 +651,43 @@ pub fn gaussian_blur_16u_ksize_shl(src: &[u16], dst: &mut [u16], width: usize, h
             }
         }
     });
-    crate::parx::chunks_mut_enum(&mut dst[..], width, |y, out| {
-        if y >= height {
-            return;
-        }
-        // a product stays below 2^48 and a sum below 2^51: f64 holds them exactly, and its
-        // multiplies vectorise where 64-bit integer ones do not; the rounding (half up, then the
-        // 32 fractional bits dropped) is a power-of-two scale and a floor, exact as well
-        let mut rows = [0usize; 64];
-        let rows = &mut rows[..kw.min(64)];
-        for (j, r) in rows.iter_mut().enumerate() {
-            *r = reflect101(y as i64 + j as i64 - half as i64, height) * width;
-        }
-        if kw <= 64 {
+    if kw <= 64 {
+        crate::parx::chunks_mut_enum(&mut dst[..], width, |y, out| {
+            if y >= height {
+                return;
+            }
+            // a product stays below 2^48 and a sum below 2^51: f64 holds them exactly, and its
+            // multiplies vectorise where 64-bit integer ones do not; the rounding (half up, then the
+            // 32 fractional bits dropped) is a power-of-two scale and a floor, exact as well
+            let mut rows = [0usize; 64];
+            let rows = &mut rows[..kw];
+            for (j, r) in rows.iter_mut().enumerate() {
+                *r = reflect101(y as i64 + j as i64 - half as i64, height) * width;
+            }
             blur16_col_row(out, buf, rows, &k, width);
-        } else {
-            let mut acc = vec![0_f64; width];
-            for (j, &tap) in k.iter().enumerate() {
-                let r = reflect101(y as i64 + j as i64 - half as i64, height) * width;
-                for (a, &v) in acc.iter_mut().zip(&buf[r..r + width]) {
-                    *a += f64::from(tap) * f64::from(v);
+        });
+    } else {
+        crate::parx::chunks_mut_enum_init(
+            &mut dst[..],
+            width,
+            || vec![0_f64; width],
+            |y, out, acc| {
+                if y >= height {
+                    return;
                 }
-            }
-            for (o, &a) in out.iter_mut().zip(&acc) {
-                *o = ((a + 2_147_483_648.0) * (1.0 / 4_294_967_296.0)).floor().min(f64::from(u16::MAX)) as u16;
-            }
-        }
-    });
+                acc.fill(0.0);
+                for (j, &tap) in k.iter().enumerate() {
+                    let r = reflect101(y as i64 + j as i64 - half as i64, height) * width;
+                    for (a, &v) in acc.iter_mut().zip(&buf[r..r + width]) {
+                        *a += f64::from(tap) * f64::from(v);
+                    }
+                }
+                for (o, &a) in out.iter_mut().zip(acc.iter()) {
+                    *o = ((a + 2_147_483_648.0) * (1.0 / 4_294_967_296.0)).floor().min(f64::from(u16::MAX)) as u16;
+                }
+            },
+        );
+    }
     BLUR16_SCRATCH.with(|c| *c.borrow_mut() = scratch);
 }
 

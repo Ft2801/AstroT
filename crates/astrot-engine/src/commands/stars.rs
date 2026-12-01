@@ -150,11 +150,17 @@ pub(crate) fn is_cfa(img: &Image) -> bool {
 /// the right and lower neighbours, `0.70710678f` for the others); WORD data is rounded with
 /// `roundf_to_WORD`.
 pub(crate) fn interpolate_nongreen(v: &mut [f32], w: usize, h: usize, pattern: [u8; 4], ushort: bool) {
+    if w < 2 || h < 2 {
+        return;
+    }
     let fc = |row: i64, col: i64| pattern[(((row & 1) << 1) | (col & 1)) as usize];
     // the engine `RECIPSQRT2` (0.70710678f) rounds to the same float as FRAC_1_SQRT_2.
     let recipsqrt2 = std::f32::consts::FRAC_1_SQRT_2;
-    for row in 0..h.saturating_sub(1) as i64 {
-        for col in 0..w.saturating_sub(1) as i64 {
+    let src = v.to_vec();
+    crate::parx::chunks_mut_enum(&mut v[..(h - 1) * w], w, |row_u, drow| {
+        let row = row_u as i64;
+        for col_u in 0..w - 1 {
+            let col = col_u as i64;
             if fc(row, col) == 1 {
                 continue;
             }
@@ -166,18 +172,18 @@ pub(crate) fn interpolate_nongreen(v: &mut [f32], w: usize, h: usize, pattern: [
                         continue;
                     }
                     let (nx, ny) = (col + dx, row + dy);
-                    if fc(nx, ny) == 1 && nx >= 0 && nx < w as i64 && ny >= 0 && ny < h as i64 {
+                    if fc(ny, nx) == 1 && nx >= 0 && nx < w as i64 && ny >= 0 && ny < h as i64 {
                         let distance = (dx + dy) as f32;
                         let wc = if distance == 1.0 { 1.0 } else { recipsqrt2 };
-                        interp += wc * v[ny as usize * w + nx as usize];
+                        interp += wc * src[ny as usize * w + nx as usize];
                         weight += wc;
                     }
                 }
             }
             let q = interp / weight;
-            v[row as usize * w + col as usize] = if ushort { f32::from(astrot_stats::robust::roundf_to_word(q)) } else { q };
+            drow[col_u] = if ushort { f32::from(astrot_stats::robust::roundf_to_word(q)) } else { q };
         }
-    }
+    });
 }
 
 /// The detection layer as the engine holds it, as floats (WORD values unchanged).
@@ -912,13 +918,15 @@ fn exec_aberration(e: &mut Engine, v: &Value) -> Result<Outcome> {
             // it is shown (a FITS frame is held bottom up), its stars (`detectStarsHQ(-1)`) and
             // their mean FWHM (twice the radius)
             let mut region = vec![0.0_f32; rw * rh * channels];
-            for y in 0..rh {
-                let row = if top_down { y0 + y } else { h - 1 - (y0 + y) };
-                for x in 0..rw {
-                    for (c, plane) in planes.iter().enumerate() {
-                        region[(y * rw + x) * channels + c] = plane[row * w + x0 + x];
+            if rw > 0 && rh > 0 && channels > 0 {
+                crate::parx::chunks_exact_mut_enum(&mut region, rw * channels, |y, dst_row| {
+                    let row = if top_down { y0 + y } else { h - 1 - (y0 + y) };
+                    for x in 0..rw {
+                        for (c, plane) in planes.iter().enumerate() {
+                            dst_row[x * channels + c] = plane[row * w + x0 + x];
+                        }
                     }
-                }
+                });
             }
             let stars = astrot_ops::stars::detect_stars_hq(&region, rw, rh, channels, -1);
             let total: f64 = stars.iter().map(|s| f64::from(s.radius) * 2.0).sum();

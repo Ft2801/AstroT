@@ -106,19 +106,24 @@ pub fn median_filter(src: &[f32], w: usize, h: usize, size: usize) -> Vec<f32> {
     let rank = size * size / 2;
     let xs: Vec<Vec<usize>> = (0..w).map(|x| (0..size as i64).map(|k| reflect_index(x as i64 - half + k, w)).collect()).collect();
     let mut out = vec![0f32; w * h];
-    crate::parx::chunks_mut_enum(&mut out[..], w, |y, row| {
-        let ys: Vec<usize> = (0..size as i64).map(|k| reflect_index(y as i64 - half + k, h)).collect();
-        let mut win = Vec::with_capacity(size * size);
-        for (x, o) in row.iter_mut().enumerate() {
-            win.clear();
-            for &yy in &ys {
-                for &xx in &xs[x] {
-                    win.push(src[yy * w + xx]);
+    crate::parx::chunks_mut_enum_init(
+        &mut out[..],
+        w,
+        || (Vec::with_capacity(size), Vec::with_capacity(size * size)),
+        |y, row, (ys, win)| {
+            ys.clear();
+            ys.extend((0..size as i64).map(|k| reflect_index(y as i64 - half + k, h)));
+            for (x, o) in row.iter_mut().enumerate() {
+                win.clear();
+                for &yy in ys.iter() {
+                    for &xx in &xs[x] {
+                        win.push(src[yy * w + xx]);
+                    }
                 }
+                let (_, m, _) = win.select_nth_unstable_by(rank, f32::total_cmp);
+                *o = *m;
             }
-            let (_, m, _) = win.select_nth_unstable_by(rank, f32::total_cmp);
-            *o = *m;
-        }
-    });
+        },
+    );
     out
 }

@@ -50,12 +50,6 @@ fn parse_one(args: &[String], usage: &str) -> Result<Value> {
     }
     ser(&RawParams { args: args.to_vec() })
 }
-#[allow(unused_macros)]
-macro_rules! unsupported {
-    ($op:expr, $reason:expr) => {
-        Err(Error::Unsupported { op: $op.to_string(), reason: $reason.to_string() })
-    };
-}
 
 // ------------------------------------------------------------------ catalog
 // Minimal Messier/NGC catalog for offline search (J2000, ~30 objects).

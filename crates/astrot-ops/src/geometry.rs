@@ -78,12 +78,18 @@ fn rotate90(img: &Image, clockwise: bool) -> Result<Image> {
     let mut out = vec![0.0f32; np * c];
     for (ch, plane) in img.planes().enumerate() {
         let dst = &mut out[ch * np..(ch + 1) * np];
-        crate::parx::simd(|| {
-            for y in 0..h {
-                for x in 0..w {
-                    // new image is h wide, w tall
-                    let (nx, ny) = if clockwise { (h - 1 - y, x) } else { (y, w - 1 - x) };
-                    dst[ny * h + nx] = plane[y * w + x];
+        // New image is h wide, w tall.
+        crate::parx::chunks_mut_enum(dst, h.max(1), |ny, row| {
+            if clockwise {
+                let x = ny;
+                for nx in 0..h {
+                    let y = h - 1 - nx;
+                    row[nx] = plane[y * w + x];
+                }
+            } else {
+                let x = w - 1 - ny;
+                for nx in 0..h {
+                    row[nx] = plane[nx * w + x];
                 }
             }
         });
@@ -165,26 +171,27 @@ pub fn rotate_bilinear(img: &Image, angle_degrees: f32) -> Result<Image> {
     let planes: Vec<&[f32]> = img.planes().collect();
     let np = nw * nh;
     let mut out = vec![0.0_f32; np * c];
-    for y in 0..nh {
-        let dy = y as f32 - new_center_y;
-        for x in 0..nw {
-            let dx = x as f32 - new_center_x;
-            let src_x = dx * cos_i - dy * sin_i + center_x;
-            let src_y = dx * sin_i + dy * cos_i + center_y;
-            if !(src_x >= 0.0 && src_x < limit_x && src_y >= 0.0 && src_y < limit_y) {
-                continue;
-            }
-            let (px, py) = (src_x as usize, src_y as usize);
-            let (fx, fy) = (src_x - px as f32, src_y - py as f32);
-            let i00 = py * w + px;
-            let (i01, i10, i11) = (i00 + 1, i00 + w, i00 + w + 1);
-            for (ch, plane) in planes.iter().enumerate() {
+    for (ch, plane) in planes.iter().enumerate() {
+        let dst = &mut out[ch * np..(ch + 1) * np];
+        crate::parx::chunks_mut_enum(dst, nw, |y, drow| {
+            let dy = y as f32 - new_center_y;
+            for x in 0..nw {
+                let dx = x as f32 - new_center_x;
+                let src_x = dx * cos_i - dy * sin_i + center_x;
+                let src_y = dx * sin_i + dy * cos_i + center_y;
+                if !(src_x >= 0.0 && src_x < limit_x && src_y >= 0.0 && src_y < limit_y) {
+                    continue;
+                }
+                let (px, py) = (src_x as usize, src_y as usize);
+                let (fx, fy) = (src_x - px as f32, src_y - py as f32);
+                let i00 = py * w + px;
+                let (i01, i10, i11) = (i00 + 1, i00 + w, i00 + w + 1);
                 let (v00, v01, v10, v11) = (plane[i00], plane[i01], plane[i10], plane[i11]);
                 let top = v00 * (1.0_f32 - fx) + v01 * fx;
                 let bot = v10 * (1.0_f32 - fx) + v11 * fx;
-                out[ch * np + y * nw + x] = top * (1.0_f32 - fy) + bot * fy;
+                drow[x] = top * (1.0_f32 - fy) + bot * fy;
             }
-        }
+        });
     }
     img.with_data(nw, nh, c, out)
 }
@@ -212,11 +219,12 @@ pub fn crop_rotated(img: &Image, cx: f64, cy: f64, crop_w: f64, crop_h: f64, ang
     let planes: Vec<&[f32]> = img.planes().collect();
     let np = width * height;
     let mut out = vec![0.0_f32; np * c];
-    crate::parx::simd(|| {
-        for y in 0..height {
+    for (ch, plane) in planes.iter().enumerate() {
+        let dst = &mut out[ch * np..(ch + 1) * np];
+        crate::parx::chunks_mut_enum(dst, width, |y, drow| {
+            let dy = y as f32 - half_h;
             for x in 0..width {
                 let dx = x as f32 - half_w;
-                let dy = y as f32 - half_h;
                 let src_x = cx + (dx * cos_t - dy * sin_t);
                 let src_y = cy + (dx * sin_t + dy * cos_t);
                 if !(src_x >= 0.0 && src_x < lim_x && src_y >= 0.0 && src_y < lim_y) {
@@ -225,14 +233,12 @@ pub fn crop_rotated(img: &Image, cx: f64, cy: f64, crop_w: f64, crop_h: f64, ang
                 let (px, py) = (src_x as usize, src_y as usize);
                 let (fx, fy) = (src_x - px as f32, src_y - py as f32);
                 let i00 = py * w + px;
-                for (ch, plane) in planes.iter().enumerate() {
-                    let top = plane[i00] * (1.0 - fx) + plane[i00 + 1] * fx;
-                    let bot = plane[i00 + w] * (1.0 - fx) + plane[i00 + w + 1] * fx;
-                    out[ch * np + y * width + x] = top * (1.0 - fy) + bot * fy;
-                }
+                let top = plane[i00] * (1.0 - fx) + plane[i00 + 1] * fx;
+                let bot = plane[i00 + w] * (1.0 - fx) + plane[i00 + w + 1] * fx;
+                drow[x] = top * (1.0 - fy) + bot * fy;
             }
-        }
-    });
+        });
+    }
     img.with_data(width, height, c, out)
 }
 
@@ -260,11 +266,14 @@ fn bin_impl(img: &Image, factor: usize, sum: bool, ushort: bool) -> Result<Image
     if nw == 0 || nh == 0 {
         return Err(Error::param("factor", "larger than the image"));
     }
-    let mut out = Vec::with_capacity(nw * nh * c);
-    for plane in img.planes() {
-        for by in 0..nh {
+    let np = nw * nh;
+    let mut out = vec![0.0f32; np * c];
+    for (ch, plane) in img.planes().enumerate() {
+        let dst = &mut out[ch * np..(ch + 1) * np];
+        crate::parx::chunks_mut_enum(dst, nw, |by, drow| {
+            let row = by * factor;
             for bx in 0..nw {
-                let (row, col) = (by * factor, bx * factor);
+                let col = bx * factor;
                 if ushort {
                     let mut tmp: i64 = 0;
                     let mut n: i64 = 0;
@@ -277,7 +286,7 @@ fn bin_impl(img: &Image, factor: usize, sum: bool, ushort: bool) -> Result<Image
                     if !sum {
                         tmp /= n;
                     }
-                    out.push(tmp.clamp(0, 65535) as f32 / 65535.0);
+                    drow[bx] = tmp.clamp(0, 65535) as f32 / 65535.0;
                 } else {
                     let mut acc = 0.0f32;
                     let mut n = 0i32;
@@ -290,10 +299,10 @@ fn bin_impl(img: &Image, factor: usize, sum: bool, ushort: bool) -> Result<Image
                     if !sum {
                         acc /= n as f32;
                     }
-                    out.push(acc);
+                    drow[bx] = acc;
                 }
             }
-        }
+        });
     }
     img.with_data(nw, nh, c, out)
 }
@@ -313,9 +322,11 @@ pub fn bin_block(img: &Image, factor: usize) -> Result<Image> {
         return Ok(img.clone());
     }
     let scale = 1.0f32 / (factor * factor) as f32;
-    let mut out = Vec::with_capacity(nw * nh * c);
-    for plane in img.planes() {
-        for by in 0..nh {
+    let np = nw * nh;
+    let mut out = vec![0.0f32; np * c];
+    for (ch, plane) in img.planes().enumerate() {
+        let dst = &mut out[ch * np..(ch + 1) * np];
+        crate::parx::chunks_mut_enum(dst, nw, |by, drow| {
             for bx in 0..nw {
                 let mut sum = 0.0f64;
                 for dy in 0..factor {
@@ -323,9 +334,9 @@ pub fn bin_block(img: &Image, factor: usize) -> Result<Image> {
                         sum += f64::from(plane[(by * factor + dy) * w + bx * factor + dx]);
                     }
                 }
-                out.push((sum * f64::from(scale)) as f32);
+                drow[bx] = (sum * f64::from(scale)) as f32;
             }
-        }
+        });
     }
     img.with_data(nw, nh, c, out)
 }

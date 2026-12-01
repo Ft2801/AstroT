@@ -154,27 +154,22 @@ impl AstroTApp {
             external_mask: None,
         };
         // The proxy luminance: the colour planes through the same conversion the command uses.
-        let planes: Vec<Vec<f32>> = doc.image.planes().map(|p| p.to_vec()).collect();
+        let planes: Vec<&[f32]> = doc.image.planes().collect();
         let (sx, sy) = (w as f32 / pw as f32, h as f32 / ph as f32);
         let sample = |c: usize, x: usize, y: usize| {
             let fx = ((x as f32 * sx) as usize).min(w - 1);
             let fy = ((y as f32 * sy) as usize).min(h - 1);
             planes.get(c).and_then(|p| p.get(fy * w + fx)).copied().unwrap_or(0.0)
         };
-        let mut scaled = vec![0f32; pw * ph];
-        if planes.len() >= 3 {
-            let mut lum = vec![0f32; pw * ph];
+        let scaled = if planes.len() >= 3 {
             let red: Vec<f32> = crate::parx::collect_range(pw * ph, |i| sample(0, i % pw, i / pw));
             let green: Vec<f32> = crate::parx::collect_range(pw * ph, |i| sample(1, i % pw, i / pw));
             let blue: Vec<f32> = crate::parx::collect_range(pw * ph, |i| sample(2, i % pw, i / pw));
             let refs: [&[f32]; 3] = [&red, &green, &blue];
-            lum.copy_from_slice(&astrot_color::wavescale::dse_luminance(&refs, pw, ph, &params));
-            scaled.copy_from_slice(&lum);
+            astrot_color::wavescale::dse_luminance(&refs, pw, ph, &params)
         } else {
-            crate::parx::each_mut_enum(&mut (scaled)[..], |i, v| {
-                *v = sample(0, i % pw, i / pw);
-            });
-        }
+            crate::parx::collect_range(pw * ph, |i| sample(0, i % pw, i / pw))
+        };
         let mut note = None;
         if !mask_path.is_empty() {
             let path = self::resolve_from(doc, mask_path);

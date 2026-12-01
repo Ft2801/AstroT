@@ -234,8 +234,7 @@ fn exec_download_rar(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let mut messages: Vec<String> = vec!["Checking the pinned aberration model...".into()];
     let dest = verified_bundle_file(e, "rar", &mut messages)?;
     let bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-    e.prefs.insert("core.rar_model".into(), dest.to_string_lossy().into_owned());
-    messages.push(format!("Download Complete. The model path was stored as core.rar_model: {}", dest.display()));
+    messages.push(format!("Download Complete. Model saved to: {}", dest.display()));
     Ok(Outcome { messages, data: Some(json!({ "model": dest.to_string_lossy(), "downloaded": true, "bytes": bytes })) })
 }
 
@@ -280,7 +279,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         s(
             "download_rar",
             "download_rar",
-            "AstroT RAR dialog downloader: download the latest abberation_models ONNX from GitHub and store its path in core.rar_model",
+            "AstroT RAR dialog downloader: download the pinned aberration remover ONNX model into the model store",
             parse_download_rar,
             exec_download_rar,
         ),

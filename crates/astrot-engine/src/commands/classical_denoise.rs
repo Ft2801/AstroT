@@ -266,12 +266,13 @@ fn nl_means(image: &[f32], w: usize, h: usize, h_val: f64, patch: usize, dist: u
         (if m >= n as i64 { period - m } else { m }) as usize
     };
     let mut padded = vec![0f64; nr * nc];
-    for r in 0..nr {
+    crate::parx::chunks_mut_enum(&mut padded, nc, |r, row| {
         let sr = refl(r as i64 - pad as i64, h);
-        for c in 0..nc {
-            padded[r * nc + c] = f64::from(image[sr * w + refl(c as i64 - pad as i64, w)]);
+        let src_row = &image[sr * w..(sr + 1) * w];
+        for (c, slot) in row.iter_mut().enumerate() {
+            *slot = f64::from(src_row[refl(c as i64 - pad as i64, w)]);
         }
-    }
+    });
     let mut weights = vec![0f64; nr * nc];
     let mut integral = vec![0f64; nr * nc];
     let mut result = vec![0f64; nr * nc];
@@ -316,12 +317,11 @@ fn nl_means(image: &[f32], w: usize, h: usize, h_val: f64, patch: usize, dist: u
         }
     }
     let mut out = vec![0f32; w * h];
-    crate::parx::simd(|| {
-        for r in 0..h {
-            for c in 0..w {
-                let i = (r + pad) * nc + c + pad;
-                out[r * w + c] = (result[i] / weights[i]) as f32;
-            }
+    crate::parx::chunks_mut_enum(&mut out, w, |r, out_row| {
+        let base = (r + pad) * nc + pad;
+        for c in 0..w {
+            let i = base + c;
+            out_row[c] = (result[i] / weights[i]) as f32;
         }
     });
     out
@@ -334,8 +334,15 @@ fn median32(v: &mut [f32]) -> f32 {
     if n == 0 {
         return f32::NAN;
     }
-    v.sort_by(f32::total_cmp);
-    if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
+    let mid = n / 2;
+    let (left, hi_ref, _) = v.select_nth_unstable_by(mid, f32::total_cmp);
+    let hi = *hi_ref;
+    if n % 2 == 1 {
+        hi
+    } else {
+        let lo = left.iter().copied().max_by(f32::total_cmp).unwrap_or(hi);
+        (lo + hi) / 2.0
+    }
 }
 
 /// `skimage.restoration.denoise_wavelet(plane, sigma, wavelet, mode, method='BayesShrink')` of a
@@ -367,7 +374,7 @@ fn wavelet_denoise(image: &[f32], w: usize, h: usize, sigma: Option<f64>, family
                     // Python's `max(diff, eps)` keeps the first unless the second is larger.
                     let m = if f32::EPSILON > diff { f32::EPSILON } else { diff };
                     let t = var / m.sqrt();
-                    for v in band.data.iter_mut() {
+                    crate::parx::each_mut(&mut band.data, |v| {
                         *v = if hard {
                             if v.abs() < t { 0.0 } else { *v }
                         } else {
@@ -375,7 +382,7 @@ fn wavelet_denoise(image: &[f32], w: usize, h: usize, sigma: Option<f64>, family
                             let k = 1.0 - t / v.abs();
                             *v * if k < 0.0 { 0.0 } else { k }
                         };
-                    }
+                    });
                 }
             }
             pywt::waverec2(&approx, &details, &wv).crop(w, h).data
@@ -397,30 +404,26 @@ fn wavelet_denoise(image: &[f32], w: usize, h: usize, sigma: Option<f64>, family
                 for d in details.iter_mut() {
                     for band in [&mut d.ad, &mut d.da, &mut d.dd] {
                         let t = threshold(&band.data);
-                        for v in band.data.iter_mut() {
+                        crate::parx::each_mut(&mut band.data, |v| {
                             if f64::from(v.abs()) < t {
                                 *v = 0.0;
                             }
-                        }
+                        });
                     }
                 }
                 return pywt::waverec2(&approx, &details, &wv).crop(w, h).data;
             }
             let soft = |band: &pywt::Plane<f32>| -> pywt::Plane<f64> {
                 let t = threshold(&band.data);
-                let data = band
-                    .data
-                    .iter()
-                    .map(|v| {
-                        let k = 1.0 - t / f64::from(v.abs());
-                        f64::from(*v) * if k < 0.0 { 0.0 } else { k }
-                    })
-                    .collect();
+                let data = crate::parx::map_collect(&band.data, |v| {
+                    let k = 1.0 - t / f64::from(v.abs());
+                    f64::from(*v) * if k < 0.0 { 0.0 } else { k }
+                });
                 pywt::Plane { w: band.w, h: band.h, data }
             };
             let details64: Vec<pywt::Details<f64>> =
                 details.iter().map(|d| pywt::Details { ad: soft(&d.ad), da: soft(&d.da), dd: soft(&d.dd) }).collect();
-            pywt::waverec2(&approx.to_f64(), &details64, &wv64).crop(w, h).data.iter().map(|v| *v as f32).collect()
+            crate::parx::map_collect(&pywt::waverec2(&approx.to_f64(), &details64, &wv64).crop(w, h).data, |v| *v as f32)
         }
     }
 }
@@ -594,23 +597,27 @@ fn exec_classical_denoise(e: &mut Engine, v: &Value) -> Result<Outcome> {
             (*lum_at) = lab_at[0] / 100.0;
         });
         let den = denoise_plane_raw(&p, &lum, w, h);
-        for i in 0..n {
+        let (p0, rest) = img.data_mut().split_at_mut(n);
+        let (p1, p2) = rest.split_at_mut(n);
+        crate::parx::each_mut_enum3(&mut p0[..n], &mut p1[..n], &mut p2[..n], |i, r_out, g_out, b_out| {
             let (l, a, bb) = ((den[i] * 100.0).clamp(0.0, 100.0), lab[i][1], lab[i][2]);
             let [rr, gg, b2] = astrot_cv::skcolor::lab2rgb(l, a, bb);
-            if let Some(pl) = img.plane_mut(0) {
-                pl[i] = rr;
-            }
-            if let Some(pl) = img.plane_mut(1) {
-                pl[i] = gg;
-            }
-            if let Some(pl) = img.plane_mut(2) {
-                pl[i] = b2;
-            }
-        }
+            *r_out = rr;
+            *g_out = gg;
+            *b_out = b2;
+        });
     } else {
-        for c in 0..img.channels() {
-            let plane = img.plane(c).map(<[f32]>::to_vec).ok_or_else(|| Error::param("classical_denoise", "a channel is missing"))?;
-            let out = denoise_plane(&p, &plane, w, h);
+        let ch = img.channels();
+        let planes: Vec<Vec<f32>> = (0..ch)
+            .map(|c| img.plane(c).map(<[f32]>::to_vec).ok_or_else(|| Error::param("classical_denoise", "a channel is missing")))
+            .collect::<Result<_>>()?;
+        let outs: Vec<Vec<f32>> = if ch > 1 && matches!(p.method.as_str(), "nlmeans" | "nl_means" | "nlm") {
+            use rayon::prelude::*;
+            planes.par_iter().map(|plane| denoise_plane(&p, plane, w, h)).collect()
+        } else {
+            planes.iter().map(|plane| denoise_plane(&p, plane, w, h)).collect()
+        };
+        for (c, out) in outs.into_iter().enumerate() {
             if let Some(dst) = img.plane_mut(c) {
                 dst.copy_from_slice(&out);
             }

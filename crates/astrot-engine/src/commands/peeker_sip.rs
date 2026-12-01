@@ -254,13 +254,17 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     // `img.mean(-1)` of `np.clip(arr, 0, 1)`, in single precision, rows top down
     let planes: Vec<&[f32]> = img.planes().collect();
-    let gray: Vec<f32> = crate::parx::collect_range(w * h, |k| {
-        let k = if bottom_up { (h - 1 - k / w) * w + k % w } else { k };
-        let mut sum = 0.0_f32;
-        for plane in &planes {
-            sum += plane[k].clamp(0.0, 1.0);
+    let mut gray = vec![0.0_f32; w * h];
+    crate::parx::chunks_mut_enum(&mut gray[..], w, |y, row| {
+        let src_row = if bottom_up { (h - 1 - y) * w } else { y * w };
+        for (x, o) in row.iter_mut().enumerate() {
+            let k = src_row + x;
+            let mut sum = 0.0_f32;
+            for plane in &planes {
+                sum += plane[k].clamp(0.0, 1.0);
+            }
+            *o = sum / c as f32;
         }
-        sum / c as f32
     });
     let bkg = sep::Background::new(&gray, w, h, None, sep::BackgroundOptions::default());
     let back = bkg.back();

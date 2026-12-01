@@ -149,13 +149,13 @@ pub fn satchroma_hsv(planes: &mut [&mut [f32]], lut: &[f32]) {
     let (rp, rest) = planes.split_at_mut(1);
     let (gp, bp) = rest.split_at_mut(1);
     let (rp, gp, bp) = (&mut *rp[0], &mut *gp[0], &mut *bp[0]);
-    for i in 0..rp.len() {
-        let (r, g, b) = (rp[i], gp[i], bp[i]);
+    crate::parx::each_mut_enum3(rp, gp, bp, |_, r_out, g_out, b_out| {
+        let (r, g, b) = (*r_out, *g_out, *b_out);
         let cmax = max3(r, g, b);
         let cmin = min3(r, g, b);
         let delta = cmax - cmin;
         if delta == 0.0 {
-            continue;
+            return;
         }
         let s = delta / cmax;
         let mut h = if cmax == r {
@@ -168,10 +168,10 @@ pub fn satchroma_hsv(planes: &mut [&mut [f32]], lut: &[f32]) {
         h = (h / 6.0).rem_euclid(1.0);
         let s2 = (s * multiplier(lut, h)).clamp(0.0, 1.0);
         let (r2, g2, b2) = hsv_to_rgb(h, s2, cmax);
-        rp[i] = r2.clamp(0.0, 1.0);
-        gp[i] = g2.clamp(0.0, 1.0);
-        bp[i] = b2.clamp(0.0, 1.0);
-    }
+        *r_out = r2.clamp(0.0, 1.0);
+        *g_out = g2.clamp(0.0, 1.0);
+        *b_out = b2.clamp(0.0, 1.0);
+    });
 }
 
 /// Mode `Chroma`: the `a*` and `b*` of CIE L\*a\*b\* are multiplied by the curve value of the
@@ -183,15 +183,15 @@ pub fn satchroma_lab(planes: &mut [&mut [f32]], lut: &[f32]) {
     let (rp, rest) = planes.split_at_mut(1);
     let (gp, bp) = rest.split_at_mut(1);
     let (rp, gp, bp) = (&mut *rp[0], &mut *gp[0], &mut *bp[0]);
-    for i in 0..rp.len() {
-        let (l, a, b) = rgb_to_lab(rp[i], gp[i], bp[i]);
+    crate::parx::each_mut_enum3(rp, gp, bp, |_, r_out, g_out, b_out| {
+        let (l, a, b) = rgb_to_lab(*r_out, *g_out, *b_out);
         let hue = (b.atan2(a) / std::f32::consts::TAU).rem_euclid(1.0);
         let m = multiplier(lut, hue);
         let (r2, g2, b2) = lab_to_rgb(l, a * m, b * m);
-        rp[i] = r2;
-        gp[i] = g2;
-        bp[i] = b2;
-    }
+        *r_out = r2;
+        *g_out = g2;
+        *b_out = b2;
+    });
 }
 
 /// `luminancerecombine._boost_saturation`: the HSV saturation is multiplied by `1 + amount` and
@@ -204,13 +204,13 @@ pub fn boost_saturation(planes: &mut [&mut [f32]], amount: f32) {
     let (rp, rest) = planes.split_at_mut(1);
     let (gp, bp) = rest.split_at_mut(1);
     let (rp, gp, bp) = (&mut *rp[0], &mut *gp[0], &mut *bp[0]);
-    for i in 0..rp.len() {
-        let (r, g, b) = (rp[i], gp[i], bp[i]);
+    crate::parx::each_mut_enum3(rp, gp, bp, |_, r_out, g_out, b_out| {
+        let (r, g, b) = (*r_out, *g_out, *b_out);
         let cmax = max3(r, g, b);
         let cmin = min3(r, g, b);
         let delta = cmax - cmin;
         if delta == 0.0 {
-            continue;
+            return;
         }
         let s = delta / cmax;
         let mut h = if cmax == r {
@@ -222,10 +222,10 @@ pub fn boost_saturation(planes: &mut [&mut [f32]], amount: f32) {
         };
         h = (h / 6.0).rem_euclid(1.0);
         let (r2, g2, b2) = hsv_to_rgb(h, (s * factor).clamp(0.0, 1.0), cmax);
-        rp[i] = r2.clamp(0.0, 1.0);
-        gp[i] = g2.clamp(0.0, 1.0);
-        bp[i] = b2.clamp(0.0, 1.0);
-    }
+        *r_out = r2.clamp(0.0, 1.0);
+        *g_out = g2.clamp(0.0, 1.0);
+        *b_out = b2.clamp(0.0, 1.0);
+    });
 }
 
 /// `luminancerecombine._chrominance_nr`: only the chrominance is blurred, in BT.601 YCbCr, with a

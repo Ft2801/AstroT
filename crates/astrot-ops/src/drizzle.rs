@@ -281,23 +281,22 @@ pub fn map_image_coordinates_h(rx: i32, ry: i32, h: &[f64; 9], _target_rx: i32, 
     let hp = prepare_h(h, scale, ry as usize, target_ry as usize);
     let harr: [f32; 9] =
         [hp[0] as f32, hp[1] as f32, hp[2] as f32, hp[3] as f32, hp[4] as f32, hp[5] as f32, hp[6] as f32, hp[7] as f32, hp[8] as f32];
-    let sz = (rx as usize) * (ry as usize);
+    let rxu = rx as usize;
+    let sz = rxu * (ry as usize);
     let mut xmap = vec![0.0_f32; sz];
     let mut ymap = vec![0.0_f32; sz];
-    let mut index = 0usize;
-    for y in 0..ry {
-        let y0 = y as f32;
-        let y1 = y0 * harr[7] + harr[8];
-        let y2 = y0 * harr[1] + harr[2];
-        let y3 = y0 * harr[4] + harr[5];
-        for x in 0..rx {
-            let x0 = x as f32;
+    if rxu > 0 && ry > 0 {
+        crate::parx::each_mut_enum2(&mut xmap, &mut ymap, |index, xm, ym| {
+            let y0 = (index / rxu) as f32;
+            let x0 = (index % rxu) as f32;
+            let y1 = y0 * harr[7] + harr[8];
+            let y2 = y0 * harr[1] + harr[2];
+            let y3 = y0 * harr[4] + harr[5];
             // `float z = 1. / (...)`: a double quotient stored in a float
             let z = (1.0 / f64::from(x0 * harr[6] + y1)) as f32;
-            xmap[index] = (x0 * harr[0] + y2) * z;
-            ymap[index] = (x0 * harr[3] + y3) * z;
-            index += 1;
-        }
+            *xm = (x0 * harr[0] + y2) * z;
+            *ym = (x0 * harr[3] + y3) * z;
+        });
     }
     ImgMap { rx, ry, xmap, ymap }
 }
@@ -333,9 +332,7 @@ impl Polygon {
 }
 
 #[derive(Clone, Copy, Default)]
-#[allow(dead_code)]
 struct Edge {
-    v1: Vertex,
     v2: Vertex,
     m: f32,
     c: f32,
@@ -351,8 +348,6 @@ struct Scanner {
     right_edges: Vec<Edge>,
     left: Option<usize>,
     right: Option<usize>,
-    #[allow(dead_code)]
-    overlap_valid: bool,
     min_y: f32,
     max_y: f32,
     xmin: i32,
@@ -518,26 +513,6 @@ fn clip_polygon_to_window(p: &Polygon, wnd: &Polygon) -> Result<Polygon> {
     Ok(ppout)
 }
 
-/// `rotate_polygon` (cdrizzlemap.c) kept for parity; unused by the current code path
-/// but part of the polygon API.
-#[allow(dead_code)]
-fn rotate_polygon(p: &mut Polygon, pos: usize) {
-    let npv = p.npv();
-    if npv == 0 {
-        return;
-    }
-    for _ in 0..pos {
-        let x = p.v[0].x;
-        let y = p.v[0].y;
-        for k in 0..npv - 1 {
-            let m = ((k as i32 + 1).rem_euclid(npv as i32)) as usize;
-            p.v[k] = p.v[m];
-        }
-        p.v.remove(0);
-        p.v.push(Vertex { x, y });
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Interpolation on the pixmap (cdrizzlemap.c)
 // ---------------------------------------------------------------------------
@@ -565,8 +540,6 @@ struct DrizParam<'a> {
     output_counts: Vec<f32>,
     out_rx: i32,
     out_ry: i32,
-    #[allow(dead_code)]
-    out_channels: i32,
     // Stats
     nmiss: i64,
     nskip: i64,
@@ -771,7 +744,7 @@ fn init_edge(v1: Vertex, v2: Vertex, position: i32) -> Edge {
         let c = (f64::from(b) - (0.5 + 0.5 * f64::from(m.abs())).copysign(f64::from(position))) as f32;
         (m, c)
     };
-    Edge { v1, v2, m, c }
+    Edge { v2, m, c }
 }
 
 /// `init_scanner` (cdrizzlemap.c).
@@ -781,7 +754,6 @@ fn init_scanner(p: &Polygon, par: &DrizParam<'_>, s: &mut Scanner) -> Result<i32
     s.left_edges.clear();
     s.right_edges.clear();
     if p.npv() < 3 {
-        s.overlap_valid = false;
         return Ok(1);
     }
     let npv = p.npv() as i32;
@@ -1023,7 +995,6 @@ fn init_image_scanner(par: &DrizParam<'_>, s: &mut Scanner, ymin_out: &mut i32, 
         }
     }
     // _setup_scanner:
-    s.overlap_valid = valid;
     if valid {
         orient_ccw(&mut inpq);
     }
@@ -1059,6 +1030,7 @@ fn update_data(p: &mut DrizParam<'_>, ii: i32, jj: i32, chan: i32, d: f32, vc: f
 
 /// `sgarea` (cdrizzlebox.c): the signed trapezoid area of the segment clipped
 /// against the unit square's top and bottom.
+#[inline]
 fn sgarea(x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
     let dx = x2 - x1;
     let dy = y2 - y1;
@@ -1109,15 +1081,12 @@ pub fn boxer_check(is: f32, js: f32, x: &[f32; 4], y: &[f32; 4]) -> f32 {
     boxer(is, js, x, y)
 }
 
+#[inline]
 fn boxer(is: f32, js: f32, x: &[f32; 4], y: &[f32; 4]) -> f32 {
     let is = is - 0.5;
     let js = js - 0.5;
-    let mut px = [0.0_f32; 4];
-    let mut py = [0.0_f32; 4];
-    crate::parx::each_mut_enum2(&mut px[..4], &mut py[..4], |i, px_at, py_at| {
-        (*px_at) = x[i] - is;
-        (*py_at) = y[i] - js;
-    });
+    let px = [x[0] - is, x[1] - is, x[2] - is, x[3] - is];
+    let py = [y[0] - js, y[1] - js, y[2] - js, y[3] - js];
     let mut sum = 0.0;
     for i in 0..4 {
         sum += sgarea(px[i], py[i], px[(i + 1) & 0x3], py[(i + 1) & 0x3]);
@@ -1142,7 +1111,6 @@ fn do_kernel_point(p: &mut DrizParam<'_>) -> Result<()> {
         right_edges: Vec::new(),
         left: None,
         right: None,
-        overlap_valid: false,
         min_y: 0.0,
         max_y: 0.0,
         xmin: 0,
@@ -1216,7 +1184,6 @@ fn do_kernel_gaussian(p: &mut DrizParam<'_>) -> Result<()> {
         right_edges: Vec::new(),
         left: None,
         right: None,
-        overlap_valid: false,
         min_y: 0.0,
         max_y: 0.0,
         xmin: 0,
@@ -1307,7 +1274,6 @@ fn do_kernel_lanczos(p: &mut DrizParam<'_>, kernel_order: i32) -> Result<()> {
         right_edges: Vec::new(),
         left: None,
         right: None,
-        overlap_valid: false,
         min_y: 0.0,
         max_y: 0.0,
         xmin: 0,
@@ -1402,7 +1368,6 @@ fn do_kernel_turbo(p: &mut DrizParam<'_>) -> Result<()> {
         right_edges: Vec::new(),
         left: None,
         right: None,
-        overlap_valid: false,
         min_y: 0.0,
         max_y: 0.0,
         xmin: 0,
@@ -1491,7 +1456,6 @@ fn do_kernel_square(p: &mut DrizParam<'_>) -> Result<()> {
         right_edges: Vec::new(),
         left: None,
         right: None,
-        overlap_valid: false,
         min_y: 0.0,
         max_y: 0.0,
         xmin: 0,
@@ -1556,7 +1520,6 @@ fn do_kernel_square(p: &mut DrizParam<'_>) -> Result<()> {
                 continue;
             };
             let jaco = 0.5 * ((xout[1] - xout[3]) * (yout[0] - yout[2]) - (xout[0] - xout[2]) * (yout[1] - yout[3]));
-            let d = p.get_data(i, j) * scale2;
             let w = match p.weights {
                 Some(wg) => wg[(i + j * p.data_rx) as usize] * p.weight_scale / jaco,
                 // `w = 1.0 / jaco`: a double quotient stored in a float
@@ -1587,14 +1550,14 @@ fn do_kernel_square(p: &mut DrizParam<'_>) -> Result<()> {
 
 /// `dobox` (cdrizzlebox.c): the executive, dispatching to the selected kernel.
 fn dobox(p: &mut DrizParam<'_>) -> Result<()> {
-    match p.kernel {
+    crate::parx::simd(|| match p.kernel {
         DrizzleKernel::Square => do_kernel_square(p),
         DrizzleKernel::Gaussian => do_kernel_gaussian(p),
         DrizzleKernel::Point => do_kernel_point(p),
         DrizzleKernel::Turbo => do_kernel_turbo(p),
         DrizzleKernel::Lanczos2 => do_kernel_lanczos(p, 2),
         DrizzleKernel::Lanczos3 => do_kernel_lanczos(p, 3),
-    }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1674,7 +1637,6 @@ pub fn drizzle_frame(
         output_counts: vec![0.0; (channels * dst_rx * dst_ry) as usize],
         out_rx: dst_rx,
         out_ry: dst_ry,
-        out_channels: channels,
         nmiss: 0,
         nskip: 0,
     };

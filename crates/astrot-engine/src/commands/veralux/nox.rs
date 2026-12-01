@@ -88,6 +88,9 @@ fn expit(x: f32) -> f32 {
 /// `scipy.ndimage.uniform_filter(a, size, mode='reflect')`: the running sum in double precision
 /// along the rows of axis 0, then axis 1, rounded to single precision between them.
 fn uniform_filter(a: &[f32], w: usize, h: usize, size: usize) -> Vec<f32> {
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
     let refl = |p: i64, n: i64| {
         let mut p = p;
         while p < 0 || p >= n {
@@ -95,69 +98,82 @@ fn uniform_filter(a: &[f32], w: usize, h: usize, size: usize) -> Vec<f32> {
         }
         p as usize
     };
-    let line = |src: &dyn Fn(usize) -> f32, n: usize, out: &mut dyn FnMut(usize, f32)| {
+    let line_slice = |src: &[f32], out: &mut [f32]| {
+        let n = src.len();
         let s1 = size / 2;
-        let ext: Vec<f64> = (-(s1 as i64)..(n + size - s1 - 1) as i64).map(|i| f64::from(src(refl(i, n as i64)))).collect();
+        let ext: Vec<f64> = (-(s1 as i64)..(n + size - s1 - 1) as i64).map(|i| f64::from(src[refl(i, n as i64)])).collect();
         let mut tmp = 0f64;
         for v in &ext[..size] {
             tmp += v;
         }
-        out(0, (tmp / size as f64) as f32);
+        out[0] = (tmp / size as f64) as f32;
         for ll in 1..n {
             tmp += ext[ll + size - 1] - ext[ll - 1];
-            out(ll, (tmp / size as f64) as f32);
+            out[ll] = (tmp / size as f64) as f32;
         }
     };
-    let mut mid = vec![0f32; a.len()];
-    for c in 0..w {
-        line(&|r| a[r * w + c], h, &mut |r, v| mid[r * w + c] = v);
-    }
-    let mut out = vec![0f32; a.len()];
-    crate::parx::simd(|| {
+    // Transpose -> horizontal running sum (which is axis 0) -> transpose back -> horizontal pass (axis 1).
+    let mut a_t = vec![0f32; a.len()];
+    crate::parx::chunks_mut_enum(&mut a_t, h, |c, col| {
         for r in 0..h {
-            line(&|c| mid[r * w + c], w, &mut |c, v| out[r * w + c] = v);
+            col[r] = a[r * w + c];
         }
+    });
+    let mut mid_t = vec![0f32; a.len()];
+    crate::parx::chunks_mut_enum(&mut mid_t, h, |c, col_out| {
+        line_slice(&a_t[c * h..(c + 1) * h], col_out);
+    });
+    let mut mid = vec![0f32; a.len()];
+    crate::parx::chunks_mut_enum(&mut mid, w, |r, row| {
+        for c in 0..w {
+            row[c] = mid_t[c * h + r];
+        }
+    });
+    let mut out = vec![0f32; a.len()];
+    crate::parx::chunks_mut_enum(&mut out, w, |r, row_out| {
+        line_slice(&mid[r * w..(r + 1) * w], row_out);
     });
     out
 }
 
 /// The robust weight of one scale: `expit(-k (std - t) / t)` with `t = median + m * MAD`.
 fn sigmoid_weights(img: &[f32], w: usize, h: usize, win: usize, k: f32, mads: &[f64], floor: f64) -> Vec<f32> {
-    let mean = uniform_filter(img, w, h, win);
-    let sq: Vec<f32> = img.iter().map(|v| v * v).collect();
+    let mut std = uniform_filter(img, w, h, win);
+    let sq: Vec<f32> = crate::parx::map_collect(img, |v| v * v);
     let mean_sq = uniform_filter(&sq, w, h, win);
-    let std: Vec<f32> = mean_sq
-        .iter()
-        .zip(&mean)
-        .map(|(s, m)| {
-            let v = s - m * m;
-            (if v < 0.0 { 0.0 } else { v }).sqrt()
-        })
-        .collect();
+    drop(sq);
+    crate::parx::each_mut_zip(&mut std[..], &mean_sq[..], |m, &msq| {
+        let v = msq - *m * *m;
+        *m = (if v < 0.0 { 0.0 } else { v }).sqrt();
+    });
+    drop(mean_sq);
     let med = np::median32(&std);
-    let dev: Vec<f32> = std.iter().map(|v| (v - med).abs()).collect();
+    let dev: Vec<f32> = crate::parx::map_collect(&std, |v| (v - med).abs());
     let mad = np::median32(&dev);
+    drop(dev);
     let mut t = med;
     for m in mads {
         t += *m as f32 * mad;
     }
     let t = if t < floor as f32 { floor as f32 } else { t };
-    std.iter()
-        .map(|s| {
-            let mut arg = k * (s - t) / t;
-            if arg.is_nan() || arg == f32::INFINITY {
-                arg = 50.0;
-            } else if arg == f32::NEG_INFINITY {
-                arg = -50.0;
-            }
-            expit(-arg)
-        })
-        .collect()
+    crate::parx::each_mut(&mut std[..], |s| {
+        let mut arg = k * (*s - t) / t;
+        if arg.is_nan() || arg == f32::INFINITY {
+            arg = 50.0;
+        } else if arg == f32::NEG_INFINITY {
+            arg = -50.0;
+        }
+        *s = expit(-arg);
+    });
+    std
 }
 
 /// `cv::resize(src, dsize, INTER_CUBIC)` of a `CV_64F` plane: the float coefficients, the
 /// horizontal pass and the plain vertical sum (no vector kernel for doubles).
 fn resize_cubic_f64(src: &[f64], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<f64> {
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+        return vec![0f64; dw * dh];
+    }
     let coeffs = |x: f32| -> [f32; 4] {
         const A: f32 = -0.75;
         let c0 = ((A * (x + 1.0) - 5.0 * A) * (x + 1.0) + 8.0 * A) * (x + 1.0) - 4.0 * A;
@@ -173,37 +189,40 @@ fn resize_cubic_f64(src: &[f64], sw: usize, sh: usize, dw: usize, dh: usize) -> 
         (s as i64, [f64::from(c[0]), f64::from(c[1]), f64::from(c[2]), f64::from(c[3])])
     };
     let xt: Vec<(i64, [f64; 4])> = (0..dw).map(|d| tab(d, scale_x)).collect();
-    let rows: Vec<Vec<f64>> = (0..sh)
-        .map(|y| {
-            let s = &src[y * sw..(y + 1) * sw];
-            xt.iter()
-                .map(|(sx, a)| {
-                    let at = |j: i64| s[(sx - 1 + j).clamp(0, sw as i64 - 1) as usize];
-                    at(0) * a[0] + at(1) * a[1] + at(2) * a[2] + at(3) * a[3]
-                })
-                .collect()
-        })
-        .collect();
-    let mut out = vec![0f64; dw * dh];
-    for dy in 0..dh {
-        let (sy, b) = tab(dy, scale_y);
-        let r: [&Vec<f64>; 4] = std::array::from_fn(|k| &rows[(sy - 1 + k as i64).clamp(0, sh as i64 - 1) as usize]);
-        for x in 0..dw {
-            out[dy * dw + x] = r[0][x] * b[0] + r[1][x] * b[1] + r[2][x] * b[2] + r[3][x] * b[3];
+    let mut rows = vec![0f64; sh * dw];
+    crate::parx::chunks_mut_enum(&mut rows, dw, |y, row_out| {
+        let s = &src[y * sw..(y + 1) * sw];
+        for (x, &(sx, a)) in xt.iter().enumerate() {
+            let at = |j: i64| s[(sx - 1 + j).clamp(0, sw as i64 - 1) as usize];
+            row_out[x] = at(0) * a[0] + at(1) * a[1] + at(2) * a[2] + at(3) * a[3];
         }
-    }
+    });
+    let mut out = vec![0f64; dw * dh];
+    crate::parx::chunks_mut_enum(&mut out, dw, |dy, out_row| {
+        let (sy, b) = tab(dy, scale_y);
+        let r: [&[f64]; 4] = std::array::from_fn(|k| {
+            let ry = (sy - 1 + k as i64).clamp(0, sh as i64 - 1) as usize;
+            &rows[ry * dw..(ry + 1) * dw]
+        });
+        for x in 0..dw {
+            out_row[x] = r[0][x] * b[0] + r[1][x] * b[1] + r[2][x] * b[2] + r[3][x] * b[3];
+        }
+    });
     out
 }
 
 /// `cv::copyMakeBorder(src, p, p, q, q, BORDER_REPLICATE)`.
-fn replicate<T: Copy>(v: &[T], w: usize, h: usize, py: usize, px: usize) -> Vec<T> {
+fn replicate<T: Copy + Send + Sync + Default>(v: &[T], w: usize, h: usize, py: usize, px: usize) -> Vec<T> {
     let (nw, nh) = (w + 2 * px, h + 2 * py);
-    let mut out = Vec::with_capacity(nw * nh);
-    for r in 0..nh {
-        let rr = r.saturating_sub(py).min(h - 1);
-        for c in 0..nw {
-            out.push(v[rr * w + c.saturating_sub(px).min(w - 1)]);
-        }
+    let mut out = vec![T::default(); nw * nh];
+    if nw > 0 && w > 0 && h > 0 {
+        crate::parx::chunks_mut_enum(&mut out, nw, |r, row| {
+            let rr = r.saturating_sub(py).min(h - 1);
+            let srow = &v[rr * w..(rr + 1) * w];
+            for (c, slot) in row.iter_mut().enumerate() {
+                *slot = srow[c.saturating_sub(px).min(w - 1)];
+            }
+        });
     }
     out
 }
@@ -271,27 +290,35 @@ struct Csr {
 impl Csr {
     fn build(hp: usize, wp: usize, w_eps: &[f32], lam: f64) -> Self {
         let (dh, dw) = (dtd(hp), dtd(wp));
-        let mut ptr = vec![0usize];
-        let (mut col, mut val) = (Vec::new(), Vec::new());
+        let n = hp * wp;
+        let mut ptr = Vec::with_capacity(n + 1);
+        ptr.push(0usize);
+        let mut col = Vec::with_capacity(n * 9);
+        let mut val = Vec::with_capacity(n * 9);
         for y in 0..hp {
             for x in 0..wp {
                 let i = y * wp + x;
-                let mut entries: Vec<(usize, f64)> = Vec::with_capacity(9);
+                let mut entries = [(0usize, 0.0f64); 9];
+                let mut len = 0usize;
                 for d in [-2i64, -1, 1, 2] {
                     let yy = y as i64 + d;
                     let v = dh[y][(d + 2) as usize];
                     if yy >= 0 && (yy as usize) < hp && v != 0.0 {
-                        entries.push((yy as usize * wp + x, v));
+                        entries[len] = (yy as usize * wp + x, v);
+                        len += 1;
                     }
                     let xx = x as i64 + d;
                     let v = dw[x][(d + 2) as usize];
                     if xx >= 0 && (xx as usize) < wp && v != 0.0 {
-                        entries.push((y * wp + xx as usize, v));
+                        entries[len] = (y * wp + xx as usize, v);
+                        len += 1;
                     }
                 }
-                entries.push((i, dh[y][2] + dw[x][2]));
-                entries.sort_by_key(|e| e.0);
-                for (c, v) in entries {
+                entries[len] = (i, dh[y][2] + dw[x][2]);
+                len += 1;
+                let slice = &mut entries[..len];
+                slice.sort_unstable_by_key(|e| e.0);
+                for &(c, v) in slice.iter() {
                     col.push(c);
                     val.push(if c == i { f64::from(w_eps[i]) + lam * v } else { lam * v });
                 }
@@ -301,16 +328,14 @@ impl Csr {
         Self { ptr, col, val }
     }
 
-    fn matvec(&self, x: &[f64]) -> Vec<f64> {
-        (0..self.ptr.len() - 1)
-            .map(|r| {
-                let mut s = 0f64;
-                for jj in self.ptr[r]..self.ptr[r + 1] {
-                    s += self.val[jj] * x[self.col[jj]];
-                }
-                s
-            })
-            .collect()
+    fn matvec_into(&self, x: &[f64], out: &mut [f64]) {
+        crate::parx::each_mut_enum(out, |r, slot| {
+            let mut s = 0f64;
+            for jj in self.ptr[r]..self.ptr[r + 1] {
+                s += self.val[jj] * x[self.col[jj]];
+            }
+            *slot = s;
+        });
     }
 }
 
@@ -324,14 +349,20 @@ fn cg(a: &Csr, b: &[f64], x0: Vec<f64>) -> Option<Vec<f64>> {
         return Some(b.to_vec());
     }
     let mut x = x0;
-    let mut r: Vec<f64> = if x.iter().any(|v| *v != 0.0) { b.iter().zip(a.matvec(&x)).map(|(b, q)| b - q).collect() } else { b.to_vec() };
+    let mut q = vec![0f64; b.len()];
+    let mut r: Vec<f64> = if x.iter().any(|v| *v != 0.0) {
+        a.matvec_into(&x, &mut q);
+        b.iter().zip(&q).map(|(bv, qv)| bv - qv).collect()
+    } else {
+        b.to_vec()
+    };
     let mut p: Vec<f64> = Vec::new();
     let mut rho_prev = 0f64;
     for it in 0..500 {
-        if astrot_cv::linalg::ddot(&r, &r).sqrt() < atol {
+        let rho = astrot_cv::linalg::ddot(&r, &r);
+        if rho.sqrt() < atol {
             return Some(x);
         }
-        let rho = astrot_cv::linalg::ddot(&r, &r);
         if it > 0 {
             let beta = rho / rho_prev;
             for (pv, zv) in p.iter_mut().zip(&r) {
@@ -341,7 +372,7 @@ fn cg(a: &Csr, b: &[f64], x0: Vec<f64>) -> Option<Vec<f64>> {
         } else {
             p = r.clone();
         }
-        let q = a.matvec(&p);
+        a.matvec_into(&p, &mut q);
         let alpha = rho / astrot_cv::linalg::ddot(&p, &q);
         for (xv, pv) in x.iter_mut().zip(&p) {
             *xv += alpha * pv;

@@ -233,9 +233,9 @@ pub fn hdr_compress_color_luminance(data: &mut [f32], amount: f32, knee: f32, lu
             let t = ((l - knee) / (1.0 - knee)).clamp(0.0, 1.0);
             let lc = knee + (1.0 - knee) * hermite(t, m1);
             let s = lc / l;
-            crate::parx::each_mut(&mut (px)[..], |v| {
+            for v in px.iter_mut() {
                 *v = (*v * s).clamp(0.0, 1.0);
-            });
+            }
         }
     });
 }
@@ -253,7 +253,7 @@ pub fn apply_curves(data: &mut [f32], target: f32, boost: f32) {
     let p4y = p4x.powf(1.0 - cb).powf(1.0 - cb);
     let cx = [0.0, 0.5 * tm, tm, p3x, p4x, 1.0];
     let cy = [0.0, 0.5 * tm, tm, p3y, p4y, 1.0];
-    for v in data.iter_mut() {
+    crate::parx::each_mut(data, |v| {
         let x = v.clamp(0.0, 1.0);
         for j in 0..cx.len() - 1 {
             if x >= cx[j] && x <= cx[j + 1] {
@@ -263,7 +263,7 @@ pub fn apply_curves(data: &mut [f32], target: f32, boost: f32) {
             }
         }
         *v = v.clamp(0.0, 1.0);
-    }
+    });
 }
 
 /// TStar `highRangeRescale` (interleaved).

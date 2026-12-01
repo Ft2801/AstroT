@@ -87,14 +87,9 @@ pub fn apply(img: &mut Image, p: &MtfParams, mask: ChannelMask) -> Result<()> {
     p.validate()?;
     for (c, plane) in img.planes_mut().enumerate() {
         if mask.get(c) {
-            {
-                use rayon::prelude::*;
-                plane.par_iter_mut().for_each(|v| {
-                    crate::parx::simd(|| {
-                        *v = mtf(*v, p.midtones, p.shadows, p.highlights);
-                    })
-                });
-            }
+            crate::parx::each_mut(plane, |v| {
+                *v = mtf(*v, p.midtones, p.shadows, p.highlights);
+            });
         }
     }
     Ok(())
@@ -109,14 +104,9 @@ pub fn apply_per_channel(img: &mut Image, params: &[MtfParams]) -> Result<()> {
     }
     for (c, plane) in img.planes_mut().enumerate() {
         let p = params.get(c).or_else(|| params.first()).copied().unwrap_or_default();
-        {
-            use rayon::prelude::*;
-            plane.par_iter_mut().for_each(|v| {
-                crate::parx::simd(|| {
-                    *v = mtf(*v, p.midtones, p.shadows, p.highlights);
-                })
-            });
-        }
+        crate::parx::each_mut(plane, |v| {
+            *v = mtf(*v, p.midtones, p.shadows, p.highlights);
+        });
     }
     Ok(())
 }
@@ -126,14 +116,9 @@ pub fn apply_inverse(img: &mut Image, p: &MtfParams, mask: ChannelMask) -> Resul
     p.validate()?;
     for (c, plane) in img.planes_mut().enumerate() {
         if mask.get(c) {
-            {
-                use rayon::prelude::*;
-                plane.par_iter_mut().for_each(|v| {
-                    crate::parx::simd(|| {
-                        *v = mtf_inverse(*v, p.midtones, p.shadows, p.highlights);
-                    })
-                });
-            }
+            crate::parx::each_mut(plane, |v| {
+                *v = mtf_inverse(*v, p.midtones, p.shadows, p.highlights);
+            });
         }
     }
     Ok(())

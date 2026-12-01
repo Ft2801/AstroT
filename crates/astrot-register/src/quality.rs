@@ -63,42 +63,55 @@ fn subsample_f32(data: &[f32], mut ptr: usize, img_wid: usize, x_size: i32, y_si
 
 /// `_smooth_image_16`: 3x3 averaging convolution, does nothing on the edges.
 fn smooth_image_u16(buf: &mut [u16], width: usize, height: usize) {
-    // line buffers: prevbuf = row y-1, currbuf = row y
-    let mut prevbuf = vec![0u16; width];
-    let mut currbuf = vec![0u16; width];
-    prevbuf.copy_from_slice(&buf[..width]);
-    for y in 1..height.saturating_sub(1) {
-        let o = y * width;
-        currbuf.copy_from_slice(&buf[o..o + width]);
-        for x in 1..width.saturating_sub(1) {
-            let v = u32::from(prevbuf[x - 1]) + u32::from(prevbuf[x])
-                + u32::from(prevbuf[x + 1]) + u32::from(currbuf[x - 1])
-                + u32::from(currbuf[x]) + u32::from(currbuf[x + 1])
-                + u32::from(buf[o + width + x - 1]) + u32::from(buf[o + width + x])
-                + u32::from(buf[o + width + x + 1]);
-            buf[o + x] = (v / 9) as u16;
-        }
-        std::mem::swap(&mut prevbuf, &mut currbuf);
+    if width < 3 || height < 3 {
+        return;
     }
+    let src = buf.to_vec();
+    crate::parx::chunks_mut_enum(&mut buf[width..(height - 1) * width], width, |ri, drow| {
+        let y = ri + 1;
+        let prev = &src[(y - 1) * width..y * width];
+        let curr = &src[y * width..(y + 1) * width];
+        let next = &src[(y + 1) * width..(y + 2) * width];
+        for x in 1..width - 1 {
+            let v = u32::from(prev[x - 1])
+                + u32::from(prev[x])
+                + u32::from(prev[x + 1])
+                + u32::from(curr[x - 1])
+                + u32::from(curr[x])
+                + u32::from(curr[x + 1])
+                + u32::from(next[x - 1])
+                + u32::from(next[x])
+                + u32::from(next[x + 1]);
+            drow[x] = (v / 9) as u16;
+        }
+    });
 }
 
 /// `_smooth_image_float`.
 fn smooth_image_f32(buf: &mut [f32], width: usize, height: usize) {
-    let mut prevbuf = vec![0f32; width];
-    let mut currbuf = vec![0f32; width];
-    prevbuf.copy_from_slice(&buf[..width]);
-    let r9 = 1f32 / 9f32;
-    for y in 1..height.saturating_sub(1) {
-        let o = y * width;
-        currbuf.copy_from_slice(&buf[o..o + width]);
-        for x in 1..width.saturating_sub(1) {
-            let v = prevbuf[x - 1] + prevbuf[x] + prevbuf[x + 1]
-                + currbuf[x - 1] + currbuf[x] + currbuf[x + 1]
-                + buf[o + width + x - 1] + buf[o + width + x] + buf[o + width + x + 1];
-            buf[o + x] = v * r9;
-        }
-        std::mem::swap(&mut prevbuf, &mut currbuf);
+    if width < 3 || height < 3 {
+        return;
     }
+    let src = buf.to_vec();
+    let r9 = 1f32 / 9f32;
+    crate::parx::chunks_mut_enum(&mut buf[width..(height - 1) * width], width, |ri, drow| {
+        let y = ri + 1;
+        let prev = &src[(y - 1) * width..y * width];
+        let curr = &src[y * width..(y + 1) * width];
+        let next = &src[(y + 1) * width..(y + 2) * width];
+        for x in 1..width - 1 {
+            let v = prev[x - 1]
+                + prev[x]
+                + prev[x + 1]
+                + curr[x - 1]
+                + curr[x]
+                + curr[x + 1]
+                + next[x - 1]
+                + next[x]
+                + next[x + 1];
+            drow[x] = v * r9;
+        }
+    });
 }
 
 /// `Gradient` of the u16 variant.

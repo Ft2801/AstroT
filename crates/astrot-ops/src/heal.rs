@@ -226,14 +226,15 @@ fn remove_content_aware(img: &mut Image, p: &HealParams) -> Result<()> {
     let mask = |dx: i64, dy: i64| -> bool { dx * dx + dy * dy <= (radius as i64) * (radius as i64) };
     // Masked squared differences over every valid top-left position of the template.
     let exclude_rad = radius + 5;
-    let mut best: Option<(f64, usize, usize)> = None;
+    let exclude_r2 = (exclude_rad as i64) * (exclude_rad as i64);
     let max_x = roi_w - t_size;
     let max_y = roi_h - t_size;
-    for ty in 0..=max_y {
+    let row_best = |ty: usize| -> Option<(f64, usize, usize)> {
+        let mut best: Option<(f64, usize, usize)> = None;
+        let ddy = ty as i64 - (cy - t_rad as i64);
         for tx in 0..=max_x {
             let ddx = tx as i64 - (cx - t_rad as i64);
-            let ddy = ty as i64 - (cy - t_rad as i64);
-            if ddx * ddx + ddy * ddy <= (exclude_rad as i64) * (exclude_rad as i64) {
+            if ddx * ddx + ddy * ddy <= exclude_r2 {
                 continue;
             }
             let mut acc = 0.0f64;
@@ -253,6 +254,19 @@ fn remove_content_aware(img: &mut Image, p: &HealParams) -> Result<()> {
             if best.is_none_or(|(v, _, _)| acc < v) {
                 best = Some((acc, tx, ty));
             }
+        }
+        best
+    };
+    let row_bests: Vec<Option<(f64, usize, usize)>> = if (max_y + 1) * (max_x + 1) * t_size < crate::parx::MIN_LEN {
+        (0..=max_y).map(row_best).collect()
+    } else {
+        use rayon::prelude::*;
+        (0..=max_y).into_par_iter().map(row_best).collect()
+    };
+    let mut best: Option<(f64, usize, usize)> = None;
+    for cand in row_bests.into_iter().flatten() {
+        if best.is_none_or(|(v, _, _)| cand.0 < v) {
+            best = Some(cand);
         }
     }
     let Some((_, bx, by)) = best else {

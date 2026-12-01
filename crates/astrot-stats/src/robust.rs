@@ -40,12 +40,14 @@ pub const NULL_STATS: f64 = -999_999.0;
 // ------------------------------------------------------------------------ rounding helpers
 
 /// `round_to_WORD`: add 0.5, clamp to `[0, 65535]`, truncate.
+#[inline]
 pub fn round_to_word(x: f64) -> u16 {
     // NaN stays NaN through clamp and converts to 0, like the C cast in practice.
     (x + 0.5).clamp(0.0, 65535.0) as u16
 }
 
 /// `roundf_to_WORD`: the same in single precision.
+#[inline]
 pub fn roundf_to_word(f: f32) -> u16 {
     (f + 0.5).clamp(0.0, 65535.0) as u16
 }
@@ -55,16 +57,19 @@ pub fn roundf_to_word(f: f32) -> u16 {
 /// single precision. The product has to be taken in `f32`: `0.9f32 * 65535.0f` rounds to
 /// 58981.5 and gives the word 58982, while the same product in double precision is
 /// 58981.4999... and would give 58981, one word away from the reference.
+#[inline]
 pub fn word_of(v: f32) -> u16 {
     roundf_to_word(v * 65535.0)
 }
 
 /// `truncate_to_WORD`.
+#[inline]
 pub fn truncate_to_word(x: i64) -> u16 {
     x.clamp(0, 65535) as u16
 }
 
 /// `round_to_int` (branchless C version, saturating).
+#[inline]
 pub fn round_to_int(x: f64) -> i32 {
     let mut x = x;
     if x > f64::from(i32::MAX) - 0.5 {
@@ -78,11 +83,13 @@ pub fn round_to_int(x: f64) -> i32 {
 }
 
 /// `double_ushort_to_float_range`: `(float)d * INV_USHRT_MAX_SINGLE`.
+#[inline]
 pub fn double_ushort_to_float_range(d: f64) -> f32 {
     (d as f32) * INV_USHRT_MAX_SINGLE
 }
 
 /// `set_float_in_interval`.
+#[inline]
 pub fn set_float_in_interval(v: f32, lo: f32, hi: f32) -> f32 {
     let v = if v < lo { lo } else { v };
     if v > hi { hi } else { v }
@@ -99,6 +106,7 @@ macro_rules! sw {
 }
 
 /// Apply the engine's optimal sorting network for `n` in `2..=9` (no-op otherwise).
+#[inline]
 pub(crate) fn sortnet<T: PartialOrd + Copy>(a: &mut [T]) {
     match a.len() {
         2 => {
@@ -213,6 +221,7 @@ pub(crate) fn sortnet<T: PartialOrd + Copy>(a: &mut [T]) {
 
 /// `sortnet_median_float`: sorts `a` (n in 1..=9) in place; the even case averages in
 /// single precision before widening (`(a[k-1] + a[k]) / 2.0` with float operands).
+#[inline]
 pub fn sortnet_median_f32(a: &mut [f32]) -> f64 {
     let n = a.len();
     match n {
@@ -227,6 +236,7 @@ pub fn sortnet_median_f32(a: &mut [f32]) -> f64 {
 }
 
 /// `sortnet_median` for WORD data.
+#[inline]
 pub fn sortnet_median_u16(a: &mut [u16]) -> f64 {
     let n = a.len();
     match n {
@@ -242,6 +252,7 @@ pub fn sortnet_median_u16(a: &mut [u16]) -> f64 {
 
 /// Hoare quickselect shared by `quickmedian_float` and `quickmedian`; leaves `a` partially
 /// ordered exactly like the C code and returns `k = n / 2`.
+#[inline]
 pub(crate) fn quickselect<T: PartialOrd + Copy>(a: &mut [T]) -> usize {
     let n = a.len();
     let k = n / 2;
@@ -272,6 +283,7 @@ pub(crate) fn quickselect<T: PartialOrd + Copy>(a: &mut [T]) -> usize {
 /// `a[k - 1]` and `a[k]` in double precision straight after the partial quickselect, as the
 /// reference does. The partition only places `a[k]`: `a[k - 1]` is whatever sample of the lower
 /// half the partition path left there, and the result must be that very value.
+#[inline]
 pub fn quickmedian_f32(a: &mut [f32]) -> f64 {
     let n = a.len();
     if n < 9 {
@@ -283,6 +295,7 @@ pub fn quickmedian_f32(a: &mut [f32]) -> f64 {
 
 /// `quickmedian_double`: sortnet below 9 samples, otherwise quickselect; the even case
 /// averages the two middle order statistics in double precision.
+#[inline]
 pub fn quickmedian_f64(a: &mut [f64]) -> f64 {
     let n = a.len();
     if n < 9 {
@@ -318,6 +331,7 @@ pub fn trmean_from_sorted_data_f32(trim: f32, sorted: &[f32]) -> f32 {
 }
 
 /// `sortnet_median_double`: the sorting network of the engine, for the small neighbourhoods.
+#[inline]
 pub fn sortnet_median_f64(a: &mut [f64]) -> f64 {
     let n = a.len();
     match n {
@@ -332,6 +346,7 @@ pub fn sortnet_median_f64(a: &mut [f64]) -> f64 {
 }
 
 /// `quickmedian` for WORD data.
+#[inline]
 pub fn quickmedian_u16(a: &mut [u16]) -> f64 {
     let n = a.len();
     if n < 9 {
@@ -341,6 +356,7 @@ pub fn quickmedian_u16(a: &mut [u16]) -> f64 {
     if n % 2 == 0 { (f64::from(a[k - 1]) + f64::from(a[k])) / 2.0 } else { f64::from(a[k]) }
 }
 
+#[inline]
 fn insertion_sort<T: PartialOrd + Copy>(a: &mut [T]) {
     for i in 1..a.len() {
         let val = a[i];
@@ -355,6 +371,7 @@ fn insertion_sort<T: PartialOrd + Copy>(a: &mut [T]) {
 
 /// `quicksort_f` / `quicksort_s`: insertion sort up to 32 elements, otherwise the
 /// two-pointer partition around `a[n/2]` with the same recursion bounds as the C code.
+#[inline]
 pub fn quicksort<T: PartialOrd + Copy>(a: &mut [T]) {
     let n = a.len();
     if n <= 32 {
@@ -386,6 +403,7 @@ pub fn quicksort<T: PartialOrd + Copy>(a: &mut [T]) {
 
 /// GSL `gsl_stats_float_median_from_sorted_data`: the even case adds the two floats in
 /// single precision, then divides by `2.0` in double.
+#[inline]
 pub fn gsl_median_from_sorted_f32(sorted: &[f32]) -> f64 {
     let n = sorted.len();
     if n == 0 {
@@ -396,6 +414,7 @@ pub fn gsl_median_from_sorted_f32(sorted: &[f32]) -> f64 {
 }
 
 /// GSL `gsl_stats_ushort_median_from_sorted_data` (integer promotion, exact).
+#[inline]
 pub fn gsl_median_from_sorted_u16(sorted: &[u16]) -> f64 {
     let n = sorted.len();
     if n == 0 {
@@ -410,6 +429,7 @@ pub fn gsl_median_from_sorted_u16(sorted: &[u16]) -> f64 {
 /// `stats_float_sd`: sample standard deviation (N-1) with the mean accumulated in
 /// double and rounded to float, squared deviations computed in float and summed in double.
 /// Returns `(sd, mean)`.
+#[inline]
 pub fn sd_f32(data: &[f32]) -> (f32, f32) {
     let n = data.len();
     let mut acc = 0.0f64;
@@ -426,6 +446,7 @@ pub fn sd_f32(data: &[f32]) -> (f32, f32) {
 }
 
 /// `stats_ushort_sd_32` / `_64` (integer sum; identical results below 65536 frames).
+#[inline]
 pub fn sd_u16(data: &[u16]) -> f32 {
     let n = data.len();
     let intsum: u64 = data.iter().map(|&v| u64::from(v)).sum();
@@ -442,6 +463,7 @@ pub fn sd_u16(data: &[u16]) -> f32 {
 /// The static `stats_ushort_sd` of `median_and_mean.c` (used by the GESDT Grubbs
 /// statistic): double-accumulated mean rounded to float, deviations computed in float.
 /// Returns `(sd, mean)`.
+#[inline]
 pub fn sd_u16_with_mean(data: &[u16]) -> (f32, f32) {
     let n = data.len();
     let mut acc = 0.0f64;
@@ -467,12 +489,25 @@ pub fn find_min_max_percentile(data: &[f32], min_prct: f32, max_prct: f32) -> Op
     // The extremes start on the first number: a NaN in front would stay the minimum and the
     // maximum (every comparison with it is false) and the range would be NaN.
     let first = data.iter().position(|v| !v.is_nan())?;
-    let mut min_val = data[first];
-    let mut max_val = data[first];
-    for &v in &data[first + 1..] {
-        min_val = if v < min_val { v } else { min_val };
-        max_val = if max_val < v { v } else { max_val };
-    }
+    let (min_val, max_val) = if size >= 256 {
+        astrot_par::simd(|| {
+            let mut min_val = data[first];
+            let mut max_val = data[first];
+            for &v in &data[first + 1..] {
+                min_val = if v < min_val { v } else { min_val };
+                max_val = if max_val < v { v } else { max_val };
+            }
+            (min_val, max_val)
+        })
+    } else {
+        let mut min_val = data[first];
+        let mut max_val = data[first];
+        for &v in &data[first + 1..] {
+            min_val = if v < min_val { v } else { min_val };
+            max_val = if max_val < v { v } else { max_val };
+        }
+        (min_val, max_val)
+    };
     Some(percentile_in_range(data.iter().copied(), size, min_val, max_val, min_prct, max_prct))
 }
 
@@ -572,22 +607,37 @@ pub fn histogram_median_u16(a: &mut [u16]) -> f64 {
 }
 
 /// `stats_float_mad` of the reference: histogram median of `|x - (float)m|`.
+#[inline]
 pub fn mad_f32(data: &[f32], m: f64) -> f64 {
     // The deviations are computed twice (their extremes, then their histogram) instead of being
     // stored: the same values in the same order, without a second buffer of the image size.
     let median = m as f32;
     let dev = |v: f32| (v - median).abs();
     let Some(&first) = data.first() else { return 0.0 };
-    let (mut min_val, mut max_val) = (dev(first), dev(first));
-    for &v in &data[1..] {
-        let d = dev(v);
-        min_val = if d < min_val { d } else { min_val };
-        max_val = if max_val < d { d } else { max_val };
-    }
+    let (min_val, max_val) = if data.len() >= 256 {
+        astrot_par::simd(|| {
+            let (mut min_val, mut max_val) = (dev(first), dev(first));
+            for &v in &data[1..] {
+                let d = dev(v);
+                min_val = if d < min_val { d } else { min_val };
+                max_val = if max_val < d { d } else { max_val };
+            }
+            (min_val, max_val)
+        })
+    } else {
+        let (mut min_val, mut max_val) = (dev(first), dev(first));
+        for &v in &data[1..] {
+            let d = dev(v);
+            min_val = if d < min_val { d } else { min_val };
+            max_val = if max_val < d { d } else { max_val };
+        }
+        (min_val, max_val)
+    };
     f64::from(percentile_in_range(data.iter().map(|&v| dev(v)), data.len(), min_val, max_val, 0.5, 0.5).1)
 }
 
 /// `stats_ushort_mad`: integer deviations from `round_to_int(m)`, exact histogram median.
+#[inline]
 pub fn mad_u16(data: &[u16], m: f64) -> f32 {
     let median = round_to_int(m);
     let mut tmp: Vec<u16> = data.iter().map(|&v| (i32::from(v) - median).unsigned_abs() as u16).collect();
@@ -610,20 +660,33 @@ pub fn bwmv_f32_threads(data: &[f32], mad: f32, median: f32, threads: usize) -> 
     }
     let factor = 1.0f32 / (9.0f32 * mad);
     let nthr = crate::imstats::limit_threading(threads, 150_000, n);
+    let chunk_sums = |tid: usize| -> (f64, f64) {
+        astrot_par::simd(|| {
+            let (mut pu, mut pd) = (0.0f64, 0.0f64);
+            for &v in &data[crate::imstats::static_chunk(n, nthr, tid)] {
+                let i_med = v - median;
+                let yi = i_med * factor;
+                let yi2 = if yi.abs() < 1.0 { yi * yi } else { 1.0 };
+                let one = 1.0 - yi2;
+                let t = i_med * (one * one);
+                pu += f64::from(t * t);
+                pd += f64::from(one * (1.0 - 5.0 * yi2));
+            }
+            (pu, pd)
+        })
+    };
     let (mut up, mut down) = (0.0f64, 0.0f64);
-    for tid in 0..nthr {
-        let (mut pu, mut pd) = (0.0f64, 0.0f64);
-        for &v in &data[crate::imstats::static_chunk(n, nthr, tid)] {
-            let i_med = v - median;
-            let yi = i_med * factor;
-            let yi2 = if yi.abs() < 1.0 { yi * yi } else { 1.0 };
-            let one = 1.0 - yi2;
-            let t = i_med * (one * one);
-            pu += f64::from(t * t);
-            pd += f64::from(one * (1.0 - 5.0 * yi2));
-        }
+    if nthr <= 1 {
+        let (pu, pd) = chunk_sums(0);
         up += pu;
         down += pd;
+    } else {
+        use rayon::prelude::*;
+        let partials: Vec<(f64, f64)> = (0..nthr).into_par_iter().map(chunk_sums).collect();
+        for (pu, pd) in partials {
+            up += pu;
+            down += pd;
+        }
     }
     if down != 0.0 { n as f64 * (up / (down * down)) } else { 0.0 }
 }
@@ -727,6 +790,7 @@ pub fn ikss_lite_in_place(data: &mut [f32], median: f32, mad: f32, threads: usiz
 
 /// `fit_linear` (GSL-derived running fit with precomputed `1/(i+1)` weights in `x`).
 /// Returns `(c0, c1)` = (intercept, slope).
+#[inline]
 pub fn fit_linear(x: &[f32], y: &[f32], m_x: f32, m_dx2: f32, n: usize) -> (f32, f32) {
     let mut m_y = y[0];
     for i in 1..n {
@@ -871,5 +935,36 @@ mod tests {
         let y: Vec<f32> = (0..n).map(|i| 2.0 + 0.5 * i as f32).collect();
         let (c0, c1) = fit_linear(&x, &y, m_x, m_dx2, n);
         assert!((c0 - 2.0).abs() < 1e-5 && (c1 - 0.5).abs() < 1e-5, "{c0} {c1}");
+    }
+
+    #[test]
+    fn bwmv_f32_threads_matches_sequential_chunk_sum_bit_for_bit() {
+        let data: Vec<f32> = (0..350_003).map(|i| 0.25 + ((i * 73) % 997) as f32 * 0.0005).collect();
+        let median = 0.5f32;
+        let mad = 0.08f32;
+        let factor = 1.0f32 / (9.0f32 * mad);
+        for threads in [1usize, 2, 4, 8] {
+            let got = bwmv_f32_threads(&data, mad, median, threads);
+            let n = data.len();
+            let nthr = crate::imstats::limit_threading(threads, 150_000, n);
+            let mut up = 0.0f64;
+            let mut down = 0.0f64;
+            for tid in 0..nthr {
+                let (mut pu, mut pd) = (0.0f64, 0.0f64);
+                for &v in &data[crate::imstats::static_chunk(n, nthr, tid)] {
+                    let i_med = v - median;
+                    let yi = i_med * factor;
+                    let yi2 = if yi.abs() < 1.0 { yi * yi } else { 1.0 };
+                    let one = 1.0 - yi2;
+                    let t = i_med * (one * one);
+                    pu += f64::from(t * t);
+                    pd += f64::from(one * (1.0 - 5.0 * yi2));
+                }
+                up += pu;
+                down += pd;
+            }
+            let expected = if down != 0.0 { n as f64 * (up / (down * down)) } else { 0.0 };
+            assert_eq!(got.to_bits(), expected.to_bits(), "bwmv mismatch for threads={threads} (nthr={nthr})");
+        }
     }
 }

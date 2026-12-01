@@ -866,10 +866,14 @@ pub fn phase_correlate(a: &[f32], b: &[f32], w: usize, h: usize, window: Option<
     // fftShift
     let (xm, ym) = (n >> 1, m >> 1);
     let mut shifted = vec![0f32; m * n];
-    for y in 0..m {
-        for x in 0..n {
-            shifted[((y + ym) % m) * n + (x + xm) % n] = c[y * n + x];
-        }
+    if n > 0 && m > 0 {
+        crate::parx::chunks_exact_mut_enum(&mut shifted, n, |y, row| {
+            let sy = (y + m - ym) % m;
+            let srow = &c[sy * n..(sy + 1) * n];
+            for (x, slot) in row.iter_mut().enumerate() {
+                *slot = srow[(x + n - xm) % n];
+            }
+        });
     }
     let mut peak = 0usize;
     for (i, v) in shifted.iter().enumerate() {

@@ -67,9 +67,9 @@ pub fn apply(img: &mut Image, params: &GhtParams) -> Result<()> {
             if channels == 3 && !params.channels.get(channel) {
                 continue;
             }
-            for value in plane {
+            crate::parx::each_mut(plane, |value| {
                 *value = transform(clamp_unit(*value));
-            }
+            });
         }
         return Ok(());
     }
@@ -77,15 +77,29 @@ pub fn apply(img: &mut Image, params: &GhtParams) -> Result<()> {
     let Some([red, green, blue]) = img.rgb_planes_mut() else {
         return Ok(());
     };
+    const BLOCK: usize = 1 << 14;
     if params.colour == ColourModel::Saturation {
-        for index in 0..red.len() {
-            let (hue, saturation, lightness) = rgb_to_hsl(red[index], green[index], blue[index]);
-            let saturation = clamp_unit(saturation);
-            let stretched_saturation = if saturation == 0.0 { 0.0 } else { transform(saturation) };
-            let (r, g, b) = hsl_to_rgb(hue, stretched_saturation, lightness);
-            red[index] = r;
-            green[index] = g;
-            blue[index] = b;
+        let run_sat = |rc: &mut [f32], gc: &mut [f32], bc: &mut [f32]| {
+            crate::parx::simd(|| {
+                for index in 0..rc.len() {
+                    let (hue, saturation, lightness) = rgb_to_hsl(rc[index], gc[index], bc[index]);
+                    let saturation = clamp_unit(saturation);
+                    let stretched_saturation = if saturation == 0.0 { 0.0 } else { transform(saturation) };
+                    let (r, g, b) = hsl_to_rgb(hue, stretched_saturation, lightness);
+                    rc[index] = r;
+                    gc[index] = g;
+                    bc[index] = b;
+                }
+            });
+        };
+        if red.len() < crate::parx::MIN_LEN {
+            run_sat(red, green, blue);
+        } else {
+            use rayon::prelude::*;
+            red.par_chunks_mut(BLOCK)
+                .zip(green.par_chunks_mut(BLOCK))
+                .zip(blue.par_chunks_mut(BLOCK))
+                .for_each(|((rc, gc), bc)| run_sat(rc, gc, bc));
         }
         return Ok(());
     }
@@ -117,65 +131,118 @@ pub fn apply(img: &mut Image, params: &GhtParams) -> Result<()> {
         (luminance_scaled, independently_stretched)
     };
 
+    let parallel = red.len() >= crate::parx::MIN_LEN;
     match params.clip {
         ClipMode::Clip => {
-            for index in 0..red.len() {
-                let values = [clamp_unit(red[index]), clamp_unit(green[index]), clamp_unit(blue[index])];
-                let (scaled, _) = stretch_rgb(values);
-                red[index] = if active[0] { clamp_unit(scaled[0]) } else { values[0] };
-                green[index] = if active[1] { clamp_unit(scaled[1]) } else { values[1] };
-                blue[index] = if active[2] { clamp_unit(scaled[2]) } else { values[2] };
+            let run = |rc: &mut [f32], gc: &mut [f32], bc: &mut [f32]| {
+                crate::parx::simd(|| {
+                    for index in 0..rc.len() {
+                        let values = [clamp_unit(rc[index]), clamp_unit(gc[index]), clamp_unit(bc[index])];
+                        let (scaled, _) = stretch_rgb(values);
+                        rc[index] = if active[0] { clamp_unit(scaled[0]) } else { values[0] };
+                        gc[index] = if active[1] { clamp_unit(scaled[1]) } else { values[1] };
+                        bc[index] = if active[2] { clamp_unit(scaled[2]) } else { values[2] };
+                    }
+                });
+            };
+            if parallel {
+                use rayon::prelude::*;
+                red.par_chunks_mut(BLOCK)
+                    .zip(green.par_chunks_mut(BLOCK))
+                    .zip(blue.par_chunks_mut(BLOCK))
+                    .for_each(|((rc, gc), bc)| run(rc, gc, bc));
+            } else {
+                run(red, green, blue);
             }
         }
         ClipMode::RgbBlend => {
-            for index in 0..red.len() {
-                let values = [clamp_unit(red[index]), clamp_unit(green[index]), clamp_unit(blue[index])];
-                let (scaled, independently_stretched) = stretch_rgb(values);
-                let output = rgbblend(scaled, independently_stretched, values, active, 1.0);
-                red[index] = output[0];
-                green[index] = output[1];
-                blue[index] = output[2];
+            let run = |rc: &mut [f32], gc: &mut [f32], bc: &mut [f32]| {
+                crate::parx::simd(|| {
+                    for index in 0..rc.len() {
+                        let values = [clamp_unit(rc[index]), clamp_unit(gc[index]), clamp_unit(bc[index])];
+                        let (scaled, independently_stretched) = stretch_rgb(values);
+                        let output = rgbblend(scaled, independently_stretched, values, active, 1.0);
+                        rc[index] = output[0];
+                        gc[index] = output[1];
+                        bc[index] = output[2];
+                    }
+                });
+            };
+            if parallel {
+                use rayon::prelude::*;
+                red.par_chunks_mut(BLOCK)
+                    .zip(green.par_chunks_mut(BLOCK))
+                    .zip(blue.par_chunks_mut(BLOCK))
+                    .for_each(|((rc, gc), bc)| run(rc, gc, bc));
+            } else {
+                run(red, green, blue);
             }
         }
         ClipMode::Rescale => {
-            for index in 0..red.len() {
-                let values = [clamp_unit(red[index]), clamp_unit(green[index]), clamp_unit(blue[index])];
-                let (mut scaled, _) = stretch_rgb(values);
-                let maximum = scaled[0].max(scaled[1]).max(scaled[2]);
-                if maximum > 1.0 {
-                    let inverse_maximum = 1.0 / maximum;
-                    scaled = [scaled[0] * inverse_maximum, scaled[1] * inverse_maximum, scaled[2] * inverse_maximum];
-                }
-                red[index] = if active[0] { scaled[0] } else { values[0] };
-                green[index] = if active[1] { scaled[1] } else { values[1] };
-                blue[index] = if active[2] { scaled[2] } else { values[2] };
+            let run = |rc: &mut [f32], gc: &mut [f32], bc: &mut [f32]| {
+                crate::parx::simd(|| {
+                    for index in 0..rc.len() {
+                        let values = [clamp_unit(rc[index]), clamp_unit(gc[index]), clamp_unit(bc[index])];
+                        let (mut scaled, _) = stretch_rgb(values);
+                        let maximum = scaled[0].max(scaled[1]).max(scaled[2]);
+                        if maximum > 1.0 {
+                            let inverse_maximum = 1.0 / maximum;
+                            scaled = [scaled[0] * inverse_maximum, scaled[1] * inverse_maximum, scaled[2] * inverse_maximum];
+                        }
+                        rc[index] = if active[0] { scaled[0] } else { values[0] };
+                        gc[index] = if active[1] { scaled[1] } else { values[1] };
+                        bc[index] = if active[2] { scaled[2] } else { values[2] };
+                    }
+                });
+            };
+            if parallel {
+                use rayon::prelude::*;
+                red.par_chunks_mut(BLOCK)
+                    .zip(green.par_chunks_mut(BLOCK))
+                    .zip(blue.par_chunks_mut(BLOCK))
+                    .for_each(|((rc, gc), bc)| run(rc, gc, bc));
+            } else {
+                run(red, green, blue);
             }
         }
         ClipMode::RescaleGlobal => {
-            let mut global_maximum = -f32::MAX;
-            for index in 0..red.len() {
-                let values = [clamp_unit(red[index]), clamp_unit(green[index]), clamp_unit(blue[index])];
-                let (scaled, _) = stretch_rgb(values);
-                let maximum = scaled[0].max(scaled[1]).max(scaled[2]);
-                if maximum > global_maximum {
-                    global_maximum = maximum;
-                }
-                red[index] = if active[0] { scaled[0] } else { values[0] };
-                green[index] = if active[1] { scaled[1] } else { values[1] };
-                blue[index] = if active[2] { scaled[2] } else { values[2] };
-            }
+            let run = |rc: &mut [f32], gc: &mut [f32], bc: &mut [f32]| -> f32 {
+                crate::parx::simd(|| {
+                    let mut local_max = -f32::MAX;
+                    for index in 0..rc.len() {
+                        let values = [clamp_unit(rc[index]), clamp_unit(gc[index]), clamp_unit(bc[index])];
+                        let (scaled, _) = stretch_rgb(values);
+                        let maximum = scaled[0].max(scaled[1]).max(scaled[2]);
+                        if maximum > local_max {
+                            local_max = maximum;
+                        }
+                        rc[index] = if active[0] { scaled[0] } else { values[0] };
+                        gc[index] = if active[1] { scaled[1] } else { values[1] };
+                        bc[index] = if active[2] { scaled[2] } else { values[2] };
+                    }
+                    local_max
+                })
+            };
+            let global_maximum = if parallel {
+                use rayon::prelude::*;
+                red.par_chunks_mut(BLOCK)
+                    .zip(green.par_chunks_mut(BLOCK))
+                    .zip(blue.par_chunks_mut(BLOCK))
+                    .map(|((rc, gc), bc)| run(rc, gc, bc))
+                    .reduce(|| -f32::MAX, |a, b| if b > a { b } else { a })
+            } else {
+                run(red, green, blue)
+            };
             if global_maximum > 0.0 {
                 let inverse_maximum = 1.0 / global_maximum;
-                for index in 0..red.len() {
-                    if active[0] {
-                        red[index] *= inverse_maximum;
-                    }
-                    if active[1] {
-                        green[index] *= inverse_maximum;
-                    }
-                    if active[2] {
-                        blue[index] *= inverse_maximum;
-                    }
+                if active[0] {
+                    crate::parx::each_mut(red, |v| *v *= inverse_maximum);
+                }
+                if active[1] {
+                    crate::parx::each_mut(green, |v| *v *= inverse_maximum);
+                }
+                if active[2] {
+                    crate::parx::each_mut(blue, |v| *v *= inverse_maximum);
                 }
             }
         }
@@ -657,5 +724,40 @@ mod tests {
         apply(&mut image, &params).unwrap();
         assert_ne!(image.data()[0], 0.8);
         assert_ne!(image.data()[2], 0.1);
+    }
+
+    #[test]
+    fn parallel_ghs_dialog_matches_single_pixel_path_bit_for_bit() {
+        let (w, h) = (200usize, 100usize);
+        let np = w * h;
+        let mut data = vec![0.0f32; np * 3];
+        for i in 0..np {
+            data[i] = ((i * 37) % 1000) as f32 * 0.0009;
+            data[np + i] = ((i * 53 + 17) % 1000) as f32 * 0.0009;
+            data[2 * np + i] = ((i * 71 + 41) % 1000) as f32 * 0.0009;
+        }
+        let cases = [
+            (ColourModel::Independent, ClipMode::Clip),
+            (ColourModel::Saturation, ClipMode::Clip),
+            (ColourModel::HumanLuminance, ClipMode::Clip),
+            (ColourModel::HumanLuminance, ClipMode::RgbBlend),
+            (ColourModel::EvenLuminance, ClipMode::Rescale),
+        ];
+        for (colour, clip) in cases {
+            let params = GhtParams { d: 2.5, b: 1.5, sp: 0.2, lp: 0.05, hp: 0.9, bp: 0.02, colour, clip, ..GhtParams::default() };
+            let mut large = Image::from_planar(w, h, 3, data.clone()).unwrap();
+            apply(&mut large, &params).unwrap();
+            for sample in [0usize, 17, 16383, 16384, np - 1] {
+                let mut single = Image::from_planar(1, 1, 3, vec![data[sample], data[np + sample], data[2 * np + sample]]).unwrap();
+                apply(&mut single, &params).unwrap();
+                for ch in 0..3 {
+                    assert_eq!(
+                        large.data()[ch * np + sample].to_bits(),
+                        single.data()[ch].to_bits(),
+                        "mismatch for {colour:?}/{clip:?} sample={sample} ch={ch}"
+                    );
+                }
+            }
+        }
     }
 }

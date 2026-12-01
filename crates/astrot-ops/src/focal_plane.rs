@@ -1278,8 +1278,9 @@ fn normalize(surf: &[f32], mask: &[bool]) -> (Vec<f32>, (f64, f64)) {
     let mut lo = f64::from(percentile_f32(&mut sel, 0.5));
     let mut hi = f64::from(percentile_f32(&mut sel, 99.5));
     if hi <= lo {
-        lo = f64::from(sel.iter().copied().fold(f32::INFINITY, f32::min));
-        hi = f64::from(sel.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+        let (min_v, max_v) = sel.iter().copied().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+        lo = f64::from(min_v);
+        hi = f64::from(max_v);
     }
     if hi <= lo {
         return (vec![0.0; surf.len()], (lo, hi));
@@ -1383,12 +1384,13 @@ pub fn corners(d: &Defocus, w: usize, h: usize) -> [(f64, Option<f64>); 4] {
 /// The tilt plane over the frame, on `[0, 1]`.
 pub fn tilt_plane(d: &Defocus, w: usize, h: usize) -> Vec<f32> {
     let (p, q) = (d.p / (w as f64 / 2.0).max(1e-9), d.q / (h as f64 / 2.0).max(1e-9));
-    let plane = eval_poly(&[p, q, d.r_um], &[(1, 0), (0, 1), (0, 0)], w, h, 64);
-    let lo = f64::from(plane.iter().copied().fold(f32::INFINITY, f32::min));
-    let hi = f64::from(plane.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+    let mut plane = eval_poly(&[p, q, d.r_um], &[(1, 0), (0, 1), (0, 0)], w, h, 64);
+    let (min_v, max_v) = plane.iter().copied().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+    let (lo, hi) = (f64::from(min_v), f64::from(max_v));
     if hi > lo {
         let (l, s) = (lo as f32, (hi - lo) as f32);
-        crate::par::collect(w * h, |i| (plane[i] - l) / s)
+        crate::parx::each_mut(&mut plane[..], |v| *v = (*v - l) / s);
+        plane
     } else {
         vec![0.0; w * h]
     }

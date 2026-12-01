@@ -49,7 +49,9 @@ from pathlib import Path
 BINARIES = ("astrot", "astrot-cli")
 
 # DLLs that must not be imported: they are part of the Visual C++ Redistributable, not of Windows.
-WINDOWS_FORBIDDEN = re.compile(r"^(vcruntime\d+(_\d+)?|msvcp\d+(_\w+)?|concrt\d+|vcomp\d+|api-ms-win-crt-.*|ucrtbase)\.dll$", re.I)
+# The Universal C Runtime (ucrtbase.dll and its api-ms-win-crt-* forwarders) is part of Windows 10
+# and 11 and is intentionally linked dynamically via the hybrid CRT in .cargo/config.toml.
+WINDOWS_FORBIDDEN = re.compile(r"^(vcruntime\d+(_\d+)?|msvcp\d+(_\w+)?|concrt\d+|vcomp\d+)\.dll$", re.I)
 
 # Libraries a Linux desktop provides; anything else must not be linked by the executables.
 LINUX_ALLOWED = re.compile(

@@ -241,13 +241,31 @@ fn unshuffle(data: &[u8], item: usize) -> Vec<u8> {
         return data.to_vec();
     }
     let n = data.len() / item;
-    let mut out = vec![0u8; data.len()];
-    for j in 0..item {
-        for i in 0..n {
-            out[i * item + j] = data[j * n + i];
-        }
-    }
     let tail = n * item;
+    let mut out = vec![0u8; data.len()];
+    let threads = std::thread::available_parallelism().map_or(1, |t| t.get()).min(32);
+    let per = n.div_ceil(threads).max(1 << 16);
+    if n <= per || threads <= 1 {
+        for (i, px) in out[..tail].chunks_exact_mut(item).enumerate() {
+            for (j, dst) in px.iter_mut().enumerate() {
+                *dst = data[j * n + i];
+            }
+        }
+    } else {
+        std::thread::scope(|scope| {
+            for (k, block) in out[..tail].chunks_mut(per * item).enumerate() {
+                scope.spawn(move || {
+                    let first = k * per;
+                    for (idx, px) in block.chunks_exact_mut(item).enumerate() {
+                        let i = first + idx;
+                        for (j, dst) in px.iter_mut().enumerate() {
+                            *dst = data[j * n + i];
+                        }
+                    }
+                });
+            }
+        });
+    }
     out[tail..].copy_from_slice(&data[tail..]);
     out
 }
@@ -257,13 +275,30 @@ fn shuffle(data: &[u8], item: usize) -> Vec<u8> {
         return data.to_vec();
     }
     let n = data.len() / item;
-    let mut out = vec![0u8; data.len()];
-    for j in 0..item {
-        for i in 0..n {
-            out[j * n + i] = data[i * item + j];
-        }
-    }
     let tail = n * item;
+    let mut out = vec![0u8; data.len()];
+    let threads = std::thread::available_parallelism().map_or(1, |t| t.get()).min(32);
+    let per = n.div_ceil((threads / item).max(1)).max(1 << 16);
+    if n <= per || threads <= 1 {
+        for (j, plane) in out[..tail].chunks_exact_mut(n).enumerate() {
+            for (i, dst) in plane.iter_mut().enumerate() {
+                *dst = data[i * item + j];
+            }
+        }
+    } else {
+        std::thread::scope(|scope| {
+            for (j, plane) in out[..tail].chunks_exact_mut(n).enumerate() {
+                for (k, block) in plane.chunks_mut(per).enumerate() {
+                    scope.spawn(move || {
+                        let first = k * per;
+                        for (idx, dst) in block.iter_mut().enumerate() {
+                            *dst = data[(first + idx) * item + j];
+                        }
+                    });
+                }
+            }
+        });
+    }
     out[tail..].copy_from_slice(&data[tail..]);
     out
 }

@@ -47,7 +47,7 @@ Crates named directly in the workspace manifests, with the role they play in Ast
 | ruzstd | 0.x | MIT | XISF Zstd decompression |
 | rayon | 1.x | MIT OR Apache-2.0 | Data parallelism |
 | ureq, rustls, webpki-roots | 2.x/0.x | MIT OR Apache-2.0 / ISC | HTTPS catalogue queries |
-| lcms2 | 0.x | MIT | ICC colour profiles |
+| lcms2 | 6.x | MIT | ICC colour profiles |
 | jxl-encoder | 0.x | AGPL-3.0-only OR LicenseRef-Imazen-Commercial | JPEG XL writing |
 | regex | 1.x | MIT OR Apache-2.0 | Script parsing |
 | thiserror | 2.x | MIT OR Apache-2.0 | Error types |
@@ -61,7 +61,7 @@ distribution per section 13 of both licenses.
 ## 2. License inventory
 
 Every remaining crate in the pinned dependency graph, grouped by its declared SPDX expression
-(names alphabetical; 364 crates total at the time of writing, build-specific crates for targets
+(names alphabetical; 363 crates total at the time of writing, build-specific crates for targets
 other than the host may or may not be linked into a given binary):
 
 - **MIT OR Apache-2.0** (176): accesskit, ahash, android-activity, arboard, archmage, archmage-macros, arrayvec, as-raw-xcb-connection, base64, bitflags, bumpalo, cc, cfg-if, core-foundation, core-foundation-sys, core-graphics, core-graphics-types, crc32fast, crossbeam-deque, crossbeam-epoch, crossbeam-utils, displaydoc, document-features, downcast-rs, ecolor, eframe, egui, egui-wgpu, egui-winit, egui_glow, either, emath, enough, enumn, epaint, errno, euclid, fdeflate, find-msvc-tools, fixedbitset, flate2, font-types, foreign-types, foreign-types-macros, foreign-types-shared, form_urlencoded, futures-core, futures-task, futures-util, getrandom, glob, guillotiere, half, hashbrown, hermit-abi, idna, image, itertools, itoa, jni, jni-macros, jni-sys, jni-sys-macros, jobserver, js-sys, jxl-bitstream, jxl-coding, jxl-color, jxl-frame, jxl-grid, jxl-image, jxl-jbr, jxl-modular, jxl-oxide, jxl-oxide-common, jxl-render, jxl-threadpool, jxl-vardct, lazy_static, libc, litrs, lock_api, log, magetypes, memmap2, naga, naga-types, ndk, ndk-context, ndk-sys, num-traits, once_cell, parking_lot, parking_lot_core, percent-encoding, petgraph, pkg-config, plain, png, polycool, proc-macro-crate, proc-macro2, profiling, quick-error, quote, rayon, rayon-core, read-fonts, regex, regex-automata, regex-syntax, renderdoc-sys, rustc_version, rustls-pki-types, rustversion, safe_unaligned_simd, scoped-tls, scopeguard, semver, send_wrapper, serde, serde_core, serde_derive, serde_json, shlex, simdutf8, skrifa, smallvec, smol_str, stable_deref_trait, static_assertions, syn, thiserror, thiserror-impl, toml, toml_datetime, toml_edit, toml_parser, type-map, unicode-properties, unicode-segmentation, unicode-width, ureq, url, version_check, wasm-bindgen, wasm-bindgen-futures, wasm-bindgen-macro, wasm-bindgen-macro-support, wasm-bindgen-shared, web-sys, web-time, webp, weezl, wgpu, wgpu-core, wgpu-core-deps-windows-linux-android, wgpu-hal, wgpu-naga-bridge, wgpu-types, whereat, winarm-cpufeatures, windows-link, windows-sys, windows-targets, windows_aarch64_gnullvm, windows_aarch64_msvc, windows_i686_gnu, windows_i686_gnullvm, windows_i686_msvc, windows_x86_64_gnu, windows_x86_64_gnullvm, windows_x86_64_msvc, wl-clipboard-rs, x11rb, x11rb-protocol
@@ -78,7 +78,7 @@ other than the host may or may not be linked into a given binary):
 - **ISC** (3): libloading, rustls-webpki, untrusted
 - **BSL-1.0** (2): clipboard-win, error-code
 - **AGPL-3.0-only OR LicenseRef-Imazen-Commercial** (2): jxl-encoder, jxl-encoder-simd
-- **Apache-2.0 WITH LLVM-exception or BSD/MIT variants** (each 1-2 crates): moxcms, pxfm (BSD-3-Clause OR Apache-2.0); num_enum, num_enum_derive (BSD-3-Clause OR MIT OR Apache-2.0); zerocopy, zerocopy-derive (BSD-2-Clause OR Apache-2.0 OR MIT); brotli-decompressor (BSD-3-Clause OR MIT); miniz_oxide (MIT OR Zlib OR Apache-2.0); adler2 (0BSD OR MIT OR Apache-2.0); cgl (MIT OR Apache-2.0); dpi (Apache-2.0 AND MIT); dunce (CC0-1.0 OR MIT-0 OR Apache-2.0); imgref (CC0-1.0 OR Apache-2.0); jpeg-encoder ((MIT OR Apache-2.0) AND IJG); ring (Apache-2.0 AND ISC); rustls (Apache-2.0 OR ISC OR MIT); self_cell (Apache-2.0 OR GPL-2.0-only, used under Apache-2.0); unicode-ident ((MIT OR Apache-2.0) AND Unicode-3.0)
+- **Apache-2.0 WITH LLVM-exception or BSD/MIT variants** (each 1-2 crates): moxcms, pxfm (BSD-3-Clause OR Apache-2.0); num_enum, num_enum_derive (BSD-3-Clause OR MIT OR Apache-2.0); zerocopy, zerocopy-derive (BSD-2-Clause OR Apache-2.0 OR MIT); brotli-decompressor (BSD-3-Clause OR MIT); miniz_oxide (MIT OR Zlib OR Apache-2.0); adler2 (0BSD OR MIT OR Apache-2.0); cgl (MIT OR Apache-2.0); dpi (Apache-2.0 AND MIT); dunce (CC0-1.0 OR MIT-0 OR Apache-2.0); imgref (CC0-1.0 OR Apache-2.0); ring (Apache-2.0 AND ISC); rustls (Apache-2.0 OR ISC OR MIT); self_cell (Apache-2.0 OR GPL-2.0-only, used under Apache-2.0); unicode-ident ((MIT OR Apache-2.0) AND Unicode-3.0)
 
 ## 3. AI model bundles (downloaded on request, never distributed)
 

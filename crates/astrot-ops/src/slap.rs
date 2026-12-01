@@ -120,13 +120,13 @@ pub fn colorize(data: &mut [f32], w: usize, h: usize, channels: usize, weights: 
         let size = lut.len();
         let base = c * n;
         let scale = (size - 1) as f32;
-        for v in data[base..base + n].iter_mut() {
+        crate::parx::each_mut(&mut data[base..base + n], |v| {
             // The reference multiplies in single precision before it truncates to an index.
             let scaled = *v * scale;
             let idx = if scaled < 0.0 { 0 } else { scaled as usize };
             let idx = idx.min(size - 1);
             *v = lut[idx];
-        }
+        });
     }
     true
 }

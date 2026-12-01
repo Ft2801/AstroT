@@ -360,18 +360,32 @@ pub fn unwarp_plane(
     let mut shifted = linear;
     shifted.crpix = [wcs.crpix[0] - geometry.x0 as f64, wcs.crpix[1] - geometry.y0 as f64];
     let spline = if order == UnwarpOrder::Bicubic { Some(SplineSurface::new(plane, w, h)) } else { None };
-    let mut out = vec![fill; geometry.out_w * geometry.out_h];
-    for oy in 0..geometry.out_h {
-        for ox in 0..geometry.out_w {
-            let world = shifted.pixel_to_world([ox as f64 + 1.0, oy as f64 + 1.0])?;
-            let src = world_to_pixel(wcs, world[0], world[1])?;
-            let value = match order {
-                UnwarpOrder::Nearest => sample_nearest(plane, w, h, src[0], src[1], fill),
-                UnwarpOrder::Bilinear => sample_bilinear(plane, w, h, src[0], src[1], fill),
-                UnwarpOrder::Bicubic => spline.as_ref()?.sample(src[0], src[1], fill),
-            };
-            out[oy * geometry.out_w + ox] = value;
-        }
+    let out_w = geometry.out_w;
+    let out_h = geometry.out_h;
+    let eval_row = |oy: usize| -> Option<Vec<f32>> {
+        crate::parx::simd(|| {
+            let mut row = vec![fill; out_w];
+            for (ox, slot) in row.iter_mut().enumerate() {
+                let world = shifted.pixel_to_world([ox as f64 + 1.0, oy as f64 + 1.0])?;
+                let src = world_to_pixel(wcs, world[0], world[1])?;
+                *slot = match order {
+                    UnwarpOrder::Nearest => sample_nearest(plane, w, h, src[0], src[1], fill),
+                    UnwarpOrder::Bilinear => sample_bilinear(plane, w, h, src[0], src[1], fill),
+                    UnwarpOrder::Bicubic => spline.as_ref()?.sample(src[0], src[1], fill),
+                };
+            }
+            Some(row)
+        })
+    };
+    let rows: Vec<Vec<f32>> = if out_w * out_h < crate::parx::MIN_LEN {
+        (0..out_h).map(eval_row).collect::<Option<Vec<_>>>()?
+    } else {
+        use rayon::prelude::*;
+        (0..out_h).into_par_iter().map(eval_row).collect::<Option<Vec<_>>>()?
+    };
+    let mut out = Vec::with_capacity(out_w * out_h);
+    for row in rows {
+        out.extend_from_slice(&row);
     }
     Some(out)
 }

@@ -107,7 +107,7 @@ fn pass1d(src: &[f32], w: usize, h: usize, kernel: &[f32], step: usize, axis: Ax
     // rows run on every core and the result is the one of the plain loops.
     let mut out = vec![0f32; n];
     crate::parx::chunks_mut_enum(&mut out[..], w, |row, line| {
-        crate::parx::each_mut_enum(&mut (line)[..], |col, slot| {
+        for (col, slot) in line.iter_mut().enumerate() {
             // `o` runs across the pass, `i` along it.
             let (o, i) = match axis {
                 Axis::X => (row, col),
@@ -137,7 +137,7 @@ fn pass1d(src: &[f32], w: usize, h: usize, kernel: &[f32], step: usize, axis: Ax
                     sum as f32
                 }
             };
-        });
+        }
     });
     out
 }
@@ -441,26 +441,19 @@ pub fn wavescale_hdr(planes: &mut [&mut [f32]], w: usize, h: usize, p: &HdrParam
         lab.2[i] = lb;
     }
     let mut planes_w = atrous_decompose(&lab.0, w, h, p.scales, p.conv);
-    let mask: Vec<f32> = lab
-        .0
-        .par_iter()
-        .map(|&l| {
-            crate::parx::simd(|| {
-                let v = (l / 100.0).clamp(0.0, 1.0);
-                if p.mask_gamma == 1.0 { v } else { platform::powf(v, p.mask_gamma) }
-            })
-        })
-        .collect();
-    let last = planes_w.len() - 1;
-    planes_w[..last].par_iter_mut().enumerate().for_each(|(s, plane)| {
-        crate::parx::simd(|| {
-            let decay = platform::powf(0.5, s as f32);
-            crate::parx::each_mut_zip(&mut (plane)[..], &(mask)[..], |v, m| {
-                let factor = (1.0 + (p.compression - 1.0) * *m * decay) * 2.0;
-                *v *= factor;
-            });
-        })
+    let mut mask = vec![0.0_f32; n];
+    crate::parx::each_mut_zip(&mut mask[..], &lab.0[..], |m, &l| {
+        let v = (l / 100.0).clamp(0.0, 1.0);
+        *m = if p.mask_gamma == 1.0 { v } else { platform::powf(v, p.mask_gamma) };
     });
+    let last = planes_w.len() - 1;
+    for (s, plane) in planes_w[..last].iter_mut().enumerate() {
+        let decay = platform::powf(0.5, s as f32);
+        crate::parx::each_mut_zip(&mut plane[..], &mask[..], |v, m| {
+            let factor = (1.0 + (p.compression - 1.0) * *m * decay) * 2.0;
+            *v *= factor;
+        });
+    }
     let mut lr = atrous_reconstruct(&planes_w, w, h, p.rec);
     let mid = |v: &[f32]| match p.median {
         MedianRule::Subsampled => estimate_median(v),
@@ -478,21 +471,15 @@ pub fn wavescale_hdr(planes: &mut [&mut [f32]], w: usize, h: usize, p: &HdrParam
         MedianRule::Numpy => (f64::from(med0) / f64::from(med1)) as f32,
         MedianRule::Subsampled => med0 / med1,
     };
-    lr.par_iter_mut().for_each(|v| *v = (*v * ratio).clamp(0.0, 100.0));
-    let back: Vec<[f32; 3]> = (0..n)
-        .into_par_iter()
-        .map(|i| {
-            crate::parx::simd(|| {
-                let (r, g, b) = from_lab(lr[i], lab.1[i], lab.2[i]);
-                [r, g, b].map(|v| platform::powf(v.clamp(0.0, 1.0), p.dim_gamma))
-            })
-        })
-        .collect();
-    for (c, plane) in planes.iter_mut().enumerate().take(3) {
-        crate::parx::each_mut_zip(&mut (plane)[..], &(back)[..], |dst, px| {
-            *dst = px[c];
-        });
-    }
+    crate::parx::each_mut(&mut lr[..], |v| *v = (*v * ratio).clamp(0.0, 100.0));
+    let (p0, rest) = planes.split_at_mut(1);
+    let (p1, p2) = rest.split_at_mut(1);
+    crate::parx::each_mut_enum3(&mut p0[0][..n], &mut p1[0][..n], &mut p2[0][..n], |i, r, g, b| {
+        let (rr, gg, bb) = from_lab(lr[i], lab.1[i], lab.2[i]);
+        *r = platform::powf(rr.clamp(0.0, 1.0), p.dim_gamma);
+        *g = platform::powf(gg.clamp(0.0, 1.0), p.dim_gamma);
+        *b = platform::powf(bb.clamp(0.0, 1.0), p.dim_gamma);
+    });
 }
 
 /// Parameters of the WaveScale Dark Enhance.
@@ -643,16 +630,16 @@ pub fn wavescale_dse(planes: &mut [&mut [f32]], w: usize, h: usize, p: &DseParam
         let gain = (p.boost - 1.0) as f32;
         let mut planes_w = atrous_decompose(&l, w, h, p.scales, p.conv);
         let residual = planes_w.pop().unwrap_or_default();
-        crate::parx::each_mut_enum(&mut (planes_w)[..], |i, plane| {
+        for (i, plane) in planes_w.iter_mut().enumerate() {
             if i == 0 {
-                return; // The highest frequency is left alone.
+                continue; // The highest frequency is left alone.
             }
             let decay = 0.5f64.powi(i as i32) as f32;
-            crate::parx::each_mut_zip(&mut (plane)[..], &(mask)[..], |v, m| {
+            crate::parx::each_mut_zip(&mut plane[..], &mask[..], |v, m| {
                 let neg = (-*v).max(0.0);
                 *v -= neg * *m * gain * decay;
             });
-        });
+        }
         planes_w.push(residual);
         l = atrous_reconstruct(&planes_w, w, h, p.rec);
         crate::parx::each_mut(&mut l[..], |v| *v = v.clamp(0.0, top));
@@ -679,19 +666,19 @@ pub fn wavescale_sharpen(planes: &mut [&mut [f32]], w: usize, h: usize, layers: 
     if n == 0 {
         return;
     }
-    crate::parx::each_mut(&mut (planes)[..], |plane| {
+    for plane in planes.iter_mut() {
         let mut planes_w = atrous_decompose(plane, w, h, layers, Convolution::Native);
         let last = planes_w.len() - 1;
-        crate::parx::each_mut(&mut (planes_w[..last])[..], |detail| {
-            crate::parx::each_mut(&mut (detail)[..], |v| {
+        for detail in &mut planes_w[..last] {
+            crate::parx::each_mut(&mut detail[..], |v| {
                 *v *= amount;
             });
-        });
+        }
         let rec = atrous_reconstruct(&planes_w, w, h, Reconstruction::Sequential);
-        crate::parx::each_mut_zip(&mut (plane)[..], &(rec)[..], |d, v| {
+        crate::parx::each_mut_zip(&mut plane[..], &rec[..], |d, v| {
             *d = v.clamp(0.0, 1.0);
         });
-    });
+    }
 }
 
 #[cfg(test)]

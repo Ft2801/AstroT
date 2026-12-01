@@ -24,6 +24,8 @@
 // in 2026.
 // -----------------------------------------------------------------------------
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use astrot_color::icc::{self, Intent, Profile};
 use astrot_core::{Error, Result};
 use serde_json::{Value, json};
@@ -118,33 +120,41 @@ fn exec_profile(e: &mut Engine, p: &Value, name: &str, strength: f32) -> Result<
     let original = img.data().to_vec();
     let mut rendered = original.clone();
     icc::proof(&mut rendered, c, &source, &target, intent, proof_intent, bpc).map_err(|msg| Error::unsupported("soft_proof", msg))?;
-    let mut changed = 0usize;
-    let mut outside = 0usize;
-    crate::parx::simd(|| {
-        for y in 0..h {
-            for x in 0..w {
-                let i = y * w + x;
-                let mut lost = false;
-                for channel in 0..3 {
-                    let before = original[channel * w * h + i];
-                    let after = rendered[channel * w * h + i];
-                    if (after - before).abs() > 1.0 / 255.0 {
-                        lost = true;
-                        changed += 1;
-                    }
-                }
-                if gamut && lost {
-                    outside += 1;
-                }
-                for channel in 0..3 {
-                    let before = original[channel * w * h + i];
-                    let after = rendered[channel * w * h + i];
-                    let value = if gamut && lost { if channel == 1 { 0.0 } else { 1.0 } } else { before + (after - before) * strength };
-                    let _ = img.set(x, y, channel, value.clamp(0.0, 1.0));
+    let n = w * h;
+    let changed = AtomicUsize::new(0);
+    let outside = AtomicUsize::new(0);
+    {
+        let data = img.data_mut();
+        let (r_plane, rest) = data.split_at_mut(n);
+        let (g_plane, b_plane) = rest.split_at_mut(n);
+        crate::parx::each_mut_enum3(r_plane, g_plane, b_plane, |i, rp, gp, bp| {
+            let before = [original[i], original[n + i], original[2 * n + i]];
+            let after = [rendered[i], rendered[n + i], rendered[2 * n + i]];
+            let mut lost = false;
+            let mut local_changed = 0usize;
+            for channel in 0..3 {
+                if (after[channel] - before[channel]).abs() > 1.0 / 255.0 {
+                    lost = true;
+                    local_changed += 1;
                 }
             }
-        }
-    });
+            if local_changed > 0 {
+                changed.fetch_add(local_changed, Ordering::Relaxed);
+            }
+            if gamut && lost {
+                outside.fetch_add(1, Ordering::Relaxed);
+            }
+            let out_val = |ch: usize| -> f32 {
+                let value = if gamut && lost { if ch == 1 { 0.0 } else { 1.0 } } else { before[ch] + (after[ch] - before[ch]) * strength };
+                value.clamp(0.0, 1.0)
+            };
+            *rp = out_val(0);
+            *gp = out_val(1);
+            *bp = out_val(2);
+        });
+    }
+    let changed = changed.into_inner();
+    let outside = outside.into_inner();
     let mut outcome = Outcome::msg(format!(
         "soft_proof: {changed} samples rendered through {name} ({intent_name} intent, black point compensation {}), {outside} pixels outside the gamut, strength {strength:.2}",
         if bpc { "on" } else { "off" },
@@ -179,24 +189,37 @@ fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if c != 3 {
         return Err(Error::unsupported("soft_proof", "the proof of a print needs a colour frame"));
     }
-    let mut changed = 0usize;
-    crate::parx::simd(|| {
-        for y in 0..h {
-            for x in 0..w {
-                let r = img.get(x, y, 0).unwrap_or(0.0);
-                let g = img.get(x, y, 1).unwrap_or(0.0);
-                let b = img.get(x, y, 2).unwrap_or(0.0);
-                let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                for (channel, value) in [r, g, b].into_iter().enumerate() {
-                    let out = proof_sample(value, luma, channel, paper, saturation, black, white, strength);
-                    if out != value {
-                        changed += 1;
-                    }
-                    let _ = img.set(x, y, channel, out.clamp(0.0, 1.0));
-                }
+    let n = w * h;
+    let changed = AtomicUsize::new(0);
+    {
+        let data = img.data_mut();
+        let (r_plane, rest) = data.split_at_mut(n);
+        let (g_plane, b_plane) = rest.split_at_mut(n);
+        crate::parx::each_mut_enum3(r_plane, g_plane, b_plane, |_i, rp, gp, bp| {
+            let (r, g, b) = (*rp, *gp, *bp);
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let mut local_changed = 0usize;
+            let or = proof_sample(r, luma, 0, paper, saturation, black, white, strength);
+            if or != r {
+                local_changed += 1;
             }
-        }
-    });
+            let og = proof_sample(g, luma, 1, paper, saturation, black, white, strength);
+            if og != g {
+                local_changed += 1;
+            }
+            let ob = proof_sample(b, luma, 2, paper, saturation, black, white, strength);
+            if ob != b {
+                local_changed += 1;
+            }
+            if local_changed > 0 {
+                changed.fetch_add(local_changed, Ordering::Relaxed);
+            }
+            *rp = or.clamp(0.0, 1.0);
+            *gp = og.clamp(0.0, 1.0);
+            *bp = ob.clamp(0.0, 1.0);
+        });
+    }
+    let changed = changed.into_inner();
     let mut outcome = Outcome::msg(format!(
         "soft_proof: {changed} samples re-rendered for a {}-proof print ({saturation:.2} saturation, black {black:.3}, white {white:.3}, strength {strength:.2})",
         p.get("paper").and_then(Value::as_str).unwrap_or("neutral")

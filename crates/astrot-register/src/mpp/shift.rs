@@ -124,41 +124,44 @@ pub fn shift_compute_all<G: Sync + Fn(usize) -> Option<Vec<u16>>>(
 
     let frames: Vec<Vec<u16>> = crate::parx::collect_range(n, |f| frame_provider(f).unwrap_or_else(|| vec![0u16; frame_w * frame_h]));
 
-    for f in 0..n {
-        let dy_full = offsets[f].dy;
-        let dx_full = offsets[f].dx;
-        let dy = dy_full.round() as i32;
-        let dx = dx_full.round() as i32;
-        let sub_y = dy_full - f64::from(dy);
-        let sub_x = dx_full - f64::from(dx);
-        for (a, ap) in aps.records.iter().enumerate() {
-            let rb = &ref_boxes[a];
-            let r = super::align::multilevel_correlation(
-                &rb.second_phase,
-                rb.sp_w,
-                rb.sp_h,
-                &rb.first_phase,
-                rb.fp_w,
-                rb.fp_h,
-                &frames[f],
-                frame_w,
-                frame_h,
-                ap.box_y_low + dy,
-                ap.box_y_high + dy,
-                ap.box_x_low + dx,
-                ap.box_x_high + dx,
-                gw,
-                sw,
-                subpix,
-                None,
-                false,
-            );
-            let so = (f * m + a) * 2;
-            out.shifts[so] = r.dy + sub_y;
-            out.shifts[so + 1] = r.dx + sub_x;
-            out.success[f * m + a] = u8::from(r.success);
-        }
-    }
+    use rayon::prelude::*;
+    out.shifts.par_chunks_mut(m * 2).zip(out.success.par_chunks_mut(m)).enumerate().for_each(|(f, (s_row, ok_row))| {
+        crate::parx::simd(|| {
+            let dy_full = offsets[f].dy;
+            let dx_full = offsets[f].dx;
+            let dy = dy_full.round() as i32;
+            let dx = dx_full.round() as i32;
+            let sub_y = dy_full - f64::from(dy);
+            let sub_x = dx_full - f64::from(dx);
+            for (a, ap) in aps.records.iter().enumerate() {
+                let rb = &ref_boxes[a];
+                let r = super::align::multilevel_correlation(
+                    &rb.second_phase,
+                    rb.sp_w,
+                    rb.sp_h,
+                    &rb.first_phase,
+                    rb.fp_w,
+                    rb.fp_h,
+                    &frames[f],
+                    frame_w,
+                    frame_h,
+                    ap.box_y_low + dy,
+                    ap.box_y_high + dy,
+                    ap.box_x_low + dx,
+                    ap.box_x_high + dx,
+                    gw,
+                    sw,
+                    subpix,
+                    None,
+                    false,
+                );
+                s_row[a * 2] = r.dy + sub_y;
+                s_row[a * 2 + 1] = r.dx + sub_x;
+                ok_row[a] = u8::from(r.success);
+            }
+        });
+    });
+    out.failure_counter = out.success.iter().filter(|&&v| v == 0).count() as i32;
     Some(out)
 }
 
@@ -318,105 +321,107 @@ pub fn shift_field_smooth(shifts: &mut MppShifts, aps: &MppAps, cfg: &MppConfig,
     let rows: Vec<Option<Smoothed>> = (0..shifts_ro.num_frames)
         .into_par_iter()
         .map(|f| {
-            let shifts = shifts_ro;
-            if let Some(inc) = included {
-                if inc.len() == shifts.num_frames && inc[f] == 0 {
-                    return None;
-                }
-            }
-            let s_row: Vec<f64> = shifts.shifts[f * m * 2..f * m * 2 + m * 2].to_vec();
-            let ok_row: Vec<u8> = shifts.success[f * m..f * m + m].to_vec();
-
-            let mut out = vec![0.0f64; m * 2];
-            let mut have = vec![false; m];
-            let mut w = Vec::new();
-            let mut absr = Vec::new();
-
-            for a in 0..m {
-                let nb = &nbrs[a];
-                let n_ok = nb.iter().filter(|v| ok_row[v.b] != 0).count();
-                if n_ok < MIN_OK {
-                    continue;
-                }
-                for c in 0..2 {
-                    w.clear();
-                    w.resize(nb.len(), 0.0);
-                    for (i, v) in nb.iter().enumerate() {
-                        if ok_row[v.b] != 0 {
-                            w[i] = v.w_dist;
-                        }
+            crate::parx::simd(|| {
+                let shifts = shifts_ro;
+                if let Some(inc) = included {
+                    if inc.len() == shifts.num_frames && inc[f] == 0 {
+                        return None;
                     }
-                    let mut p = [0.0f64; 3];
-                    for iter in 0..3 {
-                        let mut a_mat = [0.0f64; 6];
-                        let mut rhs = [0.0f64; 3];
-                        let mut wsum = 0.0f64;
-                        let mut wval = 0.0f64;
-                        for (i, v) in nb.iter().enumerate() {
-                            let wi = w[i];
-                            if wi <= 0.0 {
-                                continue;
-                            }
-                            let val = s_row[v.b * 2 + c];
-                            let (b1, b2) = (v.dy, v.dx);
-                            a_mat[0] += wi;
-                            a_mat[1] += wi * b1;
-                            a_mat[2] += wi * b2;
-                            a_mat[3] += wi * b1 * b1;
-                            a_mat[4] += wi * b1 * b2;
-                            a_mat[5] += wi * b2 * b2;
-                            rhs[0] += wi * val;
-                            rhs[1] += wi * b1 * val;
-                            rhs[2] += wi * b2 * val;
-                            wsum += wi;
-                            wval += wi * val;
-                        }
-                        if wsum <= 0.0 {
-                            p = [s_row[a * 2 + c], 0.0, 0.0];
-                            break;
-                        }
-                        p = match solve_sym3(&a_mat, &rhs) {
-                            Some(sol) => sol,
-                            None => [wval / wsum, 0.0, 0.0],
-                        };
-                        if iter == 2 {
-                            break;
-                        }
-                        absr.clear();
-                        for (i, v) in nb.iter().enumerate() {
-                            if ok_row[v.b] == 0 {
-                                continue;
-                            }
-                            let val = s_row[v.b * 2 + c];
-                            let residual = (val - (p[0] + p[1] * v.dy + p[2] * v.dx)).abs();
-                            let _ = i;
-                            absr.push(residual);
-                        }
-                        if absr.is_empty() {
-                            break;
-                        }
-                        let h = absr.len() / 2;
-                        absr.select_nth_unstable_by(h, |a, b| crate::parx::cmp_nan_last(a, b));
-                        let s = 1.4826 * absr[h];
-                        if s < 1e-3 {
-                            break;
-                        }
-                        let cs = 4.685 * s;
-                        for (i, v) in nb.iter().enumerate() {
-                            if ok_row[v.b] == 0 {
-                                w[i] = 0.0;
-                                continue;
-                            }
-                            let val = s_row[v.b * 2 + c];
-                            let rr = (val - (p[0] + p[1] * v.dy + p[2] * v.dx)) / cs;
-                            w[i] = if rr.abs() < 1.0 { v.w_dist * (1.0 - rr * rr).powi(2) } else { 0.0 };
-                        }
-                    }
-                    out[a * 2 + c] = p[0];
                 }
-                have[a] = true;
-            }
-            Some((f, out, have))
+                let s_row: Vec<f64> = shifts.shifts[f * m * 2..f * m * 2 + m * 2].to_vec();
+                let ok_row: Vec<u8> = shifts.success[f * m..f * m + m].to_vec();
+
+                let mut out = vec![0.0f64; m * 2];
+                let mut have = vec![false; m];
+                let mut w = Vec::new();
+                let mut absr = Vec::new();
+
+                for a in 0..m {
+                    let nb = &nbrs[a];
+                    let n_ok = nb.iter().filter(|v| ok_row[v.b] != 0).count();
+                    if n_ok < MIN_OK {
+                        continue;
+                    }
+                    for c in 0..2 {
+                        w.clear();
+                        w.resize(nb.len(), 0.0);
+                        for (i, v) in nb.iter().enumerate() {
+                            if ok_row[v.b] != 0 {
+                                w[i] = v.w_dist;
+                            }
+                        }
+                        let mut p = [0.0f64; 3];
+                        for iter in 0..3 {
+                            let mut a_mat = [0.0f64; 6];
+                            let mut rhs = [0.0f64; 3];
+                            let mut wsum = 0.0f64;
+                            let mut wval = 0.0f64;
+                            for (i, v) in nb.iter().enumerate() {
+                                let wi = w[i];
+                                if wi <= 0.0 {
+                                    continue;
+                                }
+                                let val = s_row[v.b * 2 + c];
+                                let (b1, b2) = (v.dy, v.dx);
+                                a_mat[0] += wi;
+                                a_mat[1] += wi * b1;
+                                a_mat[2] += wi * b2;
+                                a_mat[3] += wi * b1 * b1;
+                                a_mat[4] += wi * b1 * b2;
+                                a_mat[5] += wi * b2 * b2;
+                                rhs[0] += wi * val;
+                                rhs[1] += wi * b1 * val;
+                                rhs[2] += wi * b2 * val;
+                                wsum += wi;
+                                wval += wi * val;
+                            }
+                            if wsum <= 0.0 {
+                                p = [s_row[a * 2 + c], 0.0, 0.0];
+                                break;
+                            }
+                            p = match solve_sym3(&a_mat, &rhs) {
+                                Some(sol) => sol,
+                                None => [wval / wsum, 0.0, 0.0],
+                            };
+                            if iter == 2 {
+                                break;
+                            }
+                            absr.clear();
+                            for (i, v) in nb.iter().enumerate() {
+                                if ok_row[v.b] == 0 {
+                                    continue;
+                                }
+                                let val = s_row[v.b * 2 + c];
+                                let residual = (val - (p[0] + p[1] * v.dy + p[2] * v.dx)).abs();
+                                let _ = i;
+                                absr.push(residual);
+                            }
+                            if absr.is_empty() {
+                                break;
+                            }
+                            let h = absr.len() / 2;
+                            absr.select_nth_unstable_by(h, |a, b| crate::parx::cmp_nan_last(a, b));
+                            let s = 1.4826 * absr[h];
+                            if s < 1e-3 {
+                                break;
+                            }
+                            let cs = 4.685 * s;
+                            for (i, v) in nb.iter().enumerate() {
+                                if ok_row[v.b] == 0 {
+                                    w[i] = 0.0;
+                                    continue;
+                                }
+                                let val = s_row[v.b * 2 + c];
+                                let rr = (val - (p[0] + p[1] * v.dy + p[2] * v.dx)) / cs;
+                                w[i] = if rr.abs() < 1.0 { v.w_dist * (1.0 - rr * rr).powi(2) } else { 0.0 };
+                            }
+                        }
+                        out[a * 2 + c] = p[0];
+                    }
+                    have[a] = true;
+                }
+                Some((f, out, have))
+            })
         })
         .collect();
     for (f, out, have) in rows.into_iter().flatten() {

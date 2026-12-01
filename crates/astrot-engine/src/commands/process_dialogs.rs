@@ -474,14 +474,15 @@ fn exec_blink_comparator(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     let (width, height, channels) = (img.width(), img.height(), img.channels());
     let bc = b.channels();
-    let planes_a: Vec<Vec<f32>> = img.planes().map(<[f32]>::to_vec).collect();
-    let planes_b: Vec<Vec<f32>> = b.planes().map(<[f32]>::to_vec).collect();
-    let mut data = Vec::with_capacity(width * height * channels);
-    for (ch, a) in planes_a.iter().enumerate().take(channels) {
+    let np = width * height;
+    let planes_a: Vec<&[f32]> = img.planes().collect();
+    let planes_b: Vec<&[f32]> = b.planes().collect();
+    let mut data = vec![0.0f32; np * channels];
+    for (ch, out) in data.chunks_exact_mut(np).enumerate().take(channels) {
         let bch = ch.min(bc - 1);
-        let (a, b) = (a, &planes_b[bch]);
-        for i in 0..(width * height) {
-            let (v, bv) = (a[i], b[i]);
+        let (a, bv_plane) = (planes_a[ch], planes_b[bch]);
+        crate::parx::each_mut_enum(out, |i, dst| {
+            let (v, bv) = (a[i], bv_plane[i]);
             let value = if mode == 1 {
                 (v - bv).abs() * gain
             } else if mode == 2 {
@@ -490,8 +491,8 @@ fn exec_blink_comparator(e: &mut Engine, p: &Value) -> Result<Outcome> {
             } else {
                 (v - bv) * gain + 0.5
             };
-            data.push(value.clamp(0.0, 1.0));
-        }
+            *dst = value.clamp(0.0, 1.0);
+        });
     }
     *img = img.with_data(width, height, channels, data)?;
     Ok(Outcome::msg(format!("Blink Comparator: {}", ["difference", "absolute difference", "ratio"][mode.min(2) as usize])))
@@ -1070,11 +1071,11 @@ pub(crate) fn deinterleave(data: &[f32], np: usize, channels: usize) -> Vec<f32>
     if np == 0 || channels == 0 {
         return out;
     }
-    crate::parx::chunks_mut_enum(&mut out[..], np, |c, plane| {
-        crate::parx::each_mut_enum(&mut (plane)[..], |i, v| {
+    for c in 0..channels {
+        crate::parx::each_mut_enum(&mut out[c * np..(c + 1) * np], |i, v| {
             *v = data[i * channels + c];
         });
-    });
+    }
     out
 }
 
@@ -1309,21 +1310,19 @@ fn exec_selective_color(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     let (w, h) = (img.width(), img.height());
     let mut data = interleave(img);
-    // Every pixel is its own: the mask and the adjustment run on every core.
-    use rayon::prelude::*;
-    let mask: Vec<f32> = data
-        .par_chunks(3)
-        .map(|px| {
-            crate::parx::simd(|| {
-                let hsv = astrot_cv::hsv::bgr_to_hsv_8u(
-                    (px[0].clamp(0.0, 1.0) * 255.0) as u8,
-                    (px[1].clamp(0.0, 1.0) * 255.0) as u8,
-                    (px[2].clamp(0.0, 1.0) * 255.0) as u8,
-                );
-                selective_weight(hsv[0], hsv[1], hsv[2], start, l, smoothness, min_chroma, invert)
-            })
-        })
-        .collect();
+    // Every pixel is its own: the mask and the adjustment run on every core in blocks.
+    const BLOCK: usize = 1 << 13;
+    let npix = w * h;
+    let mut mask = vec![0.0_f32; npix];
+    crate::parx::each_mut_enum(&mut mask[..], |i, m| {
+        let px = &data[i * 3..i * 3 + 3];
+        let hsv = astrot_cv::hsv::bgr_to_hsv_8u(
+            (px[0].clamp(0.0, 1.0) * 255.0) as u8,
+            (px[1].clamp(0.0, 1.0) * 255.0) as u8,
+            (px[2].clamp(0.0, 1.0) * 255.0) as u8,
+        );
+        *m = selective_weight(hsv[0], hsv[1], hsv[2], start, l, smoothness, min_chroma, invert);
+    });
     // "Show Mask" of `SelectiveColorDialog::updatePreview`: the hue mask itself, in grey.
     if get_b(p, "show_mask", false) {
         let grey: Vec<f32> = mask.iter().flat_map(|m| [*m, *m, *m]).collect();
@@ -1333,41 +1332,49 @@ fn exec_selective_color(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     let (cyan, mag, yel, red, gre, blu, lum) = (adj[0], adj[1], adj[2], adj[3], adj[4], adj[5], adj[6]);
     let (sat, con) = (adj[7], adj[8]);
-    data.par_chunks_mut(3).zip(mask.par_iter()).for_each(|(px, m)| {
+    let apply_block = |db: &mut [f32], mb: &[f32]| {
         crate::parx::simd(|| {
-            let m = (m * intensity).clamp(0.0, 1.0);
-            if m < 0.001 {
-                return;
+            for (px, &m) in db.chunks_exact_mut(3).zip(mb.iter()) {
+                let m = (m * intensity).clamp(0.0, 1.0);
+                if m < 0.001 {
+                    continue;
+                }
+                let mut rgb = [px[0], px[1], px[2]];
+                // Each step clamps, in the order of `applyAdjustments`: CMY, RGB, then luminance.
+                rgb[0] = (rgb[0] - cyan * m).clamp(0.0, 1.0);
+                rgb[1] = (rgb[1] - mag * m).clamp(0.0, 1.0);
+                rgb[2] = (rgb[2] - yel * m).clamp(0.0, 1.0);
+                rgb[0] = (rgb[0] + red * m).clamp(0.0, 1.0);
+                rgb[1] = (rgb[1] + gre * m).clamp(0.0, 1.0);
+                rgb[2] = (rgb[2] + blu * m).clamp(0.0, 1.0);
+                if lum.abs() > 0.001 {
+                    for v in &mut rgb {
+                        *v = (*v + lum * m).clamp(0.0, 1.0);
+                    }
+                }
+                if con.abs() > 0.001 {
+                    let f = 1.0 + con * m;
+                    for v in &mut rgb {
+                        *v = ((*v - 0.5) * f + 0.5).clamp(0.0, 1.0);
+                    }
+                }
+                if sat.abs() > 0.001 {
+                    let gray = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+                    let f = 1.0 + sat * m;
+                    for v in &mut rgb {
+                        *v = (gray + (*v - gray) * f).clamp(0.0, 1.0);
+                    }
+                }
+                px.copy_from_slice(&rgb);
             }
-            let mut rgb = [px[0], px[1], px[2]];
-            // Each step clamps, in the order of `applyAdjustments`: CMY, RGB, then luminance.
-            rgb[0] = (rgb[0] - cyan * m).clamp(0.0, 1.0);
-            rgb[1] = (rgb[1] - mag * m).clamp(0.0, 1.0);
-            rgb[2] = (rgb[2] - yel * m).clamp(0.0, 1.0);
-            rgb[0] = (rgb[0] + red * m).clamp(0.0, 1.0);
-            rgb[1] = (rgb[1] + gre * m).clamp(0.0, 1.0);
-            rgb[2] = (rgb[2] + blu * m).clamp(0.0, 1.0);
-            if lum.abs() > 0.001 {
-                crate::parx::each_mut(&mut rgb[..], |v| {
-                    *v = (*v + lum * m).clamp(0.0, 1.0);
-                });
-            }
-            if con.abs() > 0.001 {
-                let f = 1.0 + con * m;
-                crate::parx::each_mut(&mut rgb[..], |v| {
-                    *v = ((*v - 0.5) * f + 0.5).clamp(0.0, 1.0);
-                });
-            }
-            if sat.abs() > 0.001 {
-                let gray = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
-                let f = 1.0 + sat * m;
-                crate::parx::each_mut(&mut rgb[..], |v| {
-                    *v = (gray + (*v - gray) * f).clamp(0.0, 1.0);
-                });
-            }
-            px.copy_from_slice(&rgb);
-        })
-    });
+        });
+    };
+    if npix < crate::parx::MIN_LEN {
+        apply_block(&mut data[..npix * 3], &mask[..npix]);
+    } else {
+        use rayon::prelude::*;
+        data[..npix * 3].par_chunks_mut(BLOCK * 3).zip(mask[..npix].par_chunks(BLOCK)).for_each(|(db, mb)| apply_block(db, mb));
+    }
     let res = img.with_data(w, h, img.channels(), deinterleave(&data, w * h, img.channels()))?;
     *img = res;
     Ok(Outcome::msg(format!("Selective Color: hue {start} to {end}, {} adjustment(s)", adj.iter().filter(|v| v.abs() > 1e-6).count())))
@@ -1750,7 +1757,7 @@ fn exec_create_mask(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let soft = flag_of(p, "soft");
         let invert = flag_of(p, "invert");
         let planes = img.channels();
-        let src: Vec<Vec<f32>> = img.planes().map(|p| p.to_vec()).collect();
+        let src: Vec<&[f32]> = img.planes().collect();
         let mut mask = vec![0.0f32; w * h];
         crate::parx::each_mut_enum(&mut mask[..w * h], |i, mask_at| {
             let v = if planes >= 3 { 0.2126 * src[0][i] + 0.7152 * src[1][i] + 0.0722 * src[2][i] } else { src[0][i] };
@@ -1819,29 +1826,34 @@ fn fill_polygon(mask: &mut [f32], w: usize, h: usize, pts: &[[f32; 2]]) {
     if pts.len() < 3 {
         return;
     }
-    crate::parx::chunks_mut_enum(&mut (mask)[..], w, |y, row_out| {
-        if y >= h {
-            return;
-        }
-        let ys = y as f32 + 0.5;
-        let mut xs: Vec<f32> = Vec::new();
-        for i in 0..pts.len() {
-            let (x0, y0) = (pts[i][0], pts[i][1]);
-            let (x1, y1) = (pts[(i + 1) % pts.len()][0], pts[(i + 1) % pts.len()][1]);
-            if (y0 <= ys) != (y1 <= ys) {
-                xs.push(x0 + (ys - y0) * (x1 - x0) / (y1 - y0));
+    crate::parx::chunks_mut_enum_init(
+        &mut (mask)[..],
+        w,
+        || Vec::with_capacity(pts.len()),
+        |y, row_out, xs| {
+            if y >= h {
+                return;
             }
-        }
-        crate::parx::sort_stable(&mut xs[..], |a, b| crate::parx::cmp_nan_last(a, b));
-        for pair in xs.chunks_exact(2) {
-            let (xa, xb) = (pair[0], pair[1]);
-            let mut x = (xa - 0.5).ceil().max(0.0) as usize;
-            while (x as f32) + 0.5 < xb && x < w {
-                row_out[x] = 1.0;
-                x += 1;
+            let ys = y as f32 + 0.5;
+            xs.clear();
+            for i in 0..pts.len() {
+                let (x0, y0) = (pts[i][0], pts[i][1]);
+                let (x1, y1) = (pts[(i + 1) % pts.len()][0], pts[(i + 1) % pts.len()][1]);
+                if (y0 <= ys) != (y1 <= ys) {
+                    xs.push(x0 + (ys - y0) * (x1 - x0) / (y1 - y0));
+                }
             }
-        }
-    });
+            xs.sort_by(|a, b| crate::parx::cmp_nan_last(a, b));
+            for pair in xs.chunks_exact(2) {
+                let (xa, xb) = (pair[0], pair[1]);
+                let mut x = (xa - 0.5).ceil().max(0.0) as usize;
+                while (x as f32) + 0.5 < xb && x < w {
+                    row_out[x] = 1.0;
+                    x += 1;
+                }
+            }
+        },
+    );
 }
 
 /// Filled rotated ellipse (`cv::ellipse` with angle): interior of the implicit equation,
@@ -1947,19 +1959,22 @@ fn area_downsample(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> V
     if sw == dw && sh == dh {
         return src.to_vec();
     }
+    if dw == 0 || dh == 0 {
+        return Vec::new();
+    }
     let fx = sw as f64 / dw.max(1) as f64;
     let fy = sh as f64 / dh.max(1) as f64;
     let mut out = vec![0.0_f32; dw * dh];
-    for oy in 0..dh {
+    crate::parx::chunks_mut_enum(&mut out, dw, |oy, out_row| {
         let y0 = oy as f64 * fy;
         let y1 = ((oy + 1) as f64 * fy).min(sh as f64);
-        for ox in 0..dw {
+        let iy0 = y0.floor() as usize;
+        let iy1 = y1.ceil() as usize;
+        for (ox, slot) in out_row.iter_mut().enumerate() {
             let x0 = ox as f64 * fx;
             let x1 = ((ox + 1) as f64 * fx).min(sw as f64);
             let mut acc = 0.0_f64;
             let mut wsum = 0.0_f64;
-            let iy0 = y0.floor() as usize;
-            let iy1 = y1.ceil() as usize;
             for iy in iy0..iy1 {
                 let wy = (y1.min((iy + 1) as f64) - y0.max(iy as f64)).max(0.0);
                 if wy <= 0.0 {
@@ -1976,9 +1991,9 @@ fn area_downsample(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> V
                     }
                 }
             }
-            out[oy * dw + ox] = if wsum > 0.0 { (acc / wsum) as f32 } else { 0.0 };
+            *slot = if wsum > 0.0 { (acc / wsum) as f32 } else { 0.0 };
         }
-    }
+    });
     out
 }
 
@@ -1991,11 +2006,11 @@ fn chroma_mask(planes: &[&[f32]], w: usize, h: usize) -> Vec<f32> {
     }
     // `cv::cvtColor(COLOR_RGB2YCrCb)` on the float image (the AVX2 build of OpenCV).
     let mut rgb = vec![0.0_f32; n * 3];
-    for i in 0..n {
-        rgb[i * 3] = planes[0][i];
-        rgb[i * 3 + 1] = planes[1][i];
-        rgb[i * 3 + 2] = planes[2][i];
-    }
+    crate::parx::chunks_mut_enum(&mut rgb, 3, |i, px| {
+        px[0] = planes[0][i];
+        px[1] = planes[1][i];
+        px[2] = planes[2][i];
+    });
     let ycc = astrot_cv::ocv::rgb_to_ycrcb_f32(&rgb, w, h);
     // `cv::mean` in double, then `channel - mean` with the mean as a float scalar.
     let (mut sum_cr, mut sum_cb) = (0.0_f64, 0.0_f64);
@@ -2004,13 +2019,11 @@ fn chroma_mask(planes: &[&[f32]], w: usize, h: usize) -> Vec<f32> {
         sum_cb += f64::from(ycc[i * 3 + 2]);
     }
     let (mean_cr, mean_cb) = ((sum_cr / n as f64) as f32, (sum_cb / n as f64) as f32);
-    let mut dist: Vec<f32> = (0..n)
-        .map(|i| {
-            let dcr = ycc[i * 3 + 1] - mean_cr;
-            let dcb = ycc[i * 3 + 2] - mean_cb;
-            (dcr * dcr + dcb * dcb).sqrt()
-        })
-        .collect();
+    let mut dist: Vec<f32> = crate::parx::collect_range(n, |i| {
+        let dcr = ycc[i * 3 + 1] - mean_cr;
+        let dcb = ycc[i * 3 + 2] - mean_cb;
+        (dcr * dcr + dcb * dcb).sqrt()
+    });
     // `cv::normalize(NORM_MINMAX, 0, 1)`: scale and shift in double, applied by `convertTo` as
     // one fused multiply-add in single precision.
     let (mut smin, mut smax) = (f32::MAX, f32::MIN);

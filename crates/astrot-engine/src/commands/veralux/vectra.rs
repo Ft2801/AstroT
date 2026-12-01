@@ -128,8 +128,8 @@ fn normalize_input(planes: &mut [Vec<f32>]) {
         return;
     }
     let div = if max > 256.0 { 65535.0f32 } else { (max + 1e-12) as f32 };
-    for v in planes.iter_mut().flatten() {
-        *v /= div;
+    for p in planes.iter_mut() {
+        crate::parx::each_mut(p, |v| *v /= div);
     }
 }
 
@@ -169,10 +169,11 @@ fn box3() -> Vec<(i64, i64, f64)> {
 
 /// `VectraCore.compute_signal_mask`: 0 on the background, 1 on the signal (Shadow Authority).
 fn signal_mask(l: &[f32], w: usize, h: usize, threshold_sigma: f64) -> Vec<f32> {
-    let l_norm: Vec<f32> = l.iter().map(|v| v / 100.0).collect();
+    let mut l_norm: Vec<f32> = crate::parx::map_collect(l, |v| v / 100.0);
     let median = np::median32(&l_norm);
-    let dev: Vec<f32> = l_norm.iter().map(|v| (v - median).abs()).collect();
+    let dev: Vec<f32> = crate::parx::map_collect(&l_norm, |v| (v - median).abs());
     let mad = np::median32(&dev);
+    drop(dev);
     let sigma32 = 1.4826f32 * mad;
     // `sigma` is a NumPy single precision value, or the Python float 1e-6 when it is smaller.
     let (noise_floor, den) = if sigma32 < 1e-6f32 {
@@ -180,8 +181,8 @@ fn signal_mask(l: &[f32], w: usize, h: usize, threshold_sigma: f64) -> Vec<f32> 
     } else {
         (np::percentile32(&l_norm, 25.0) + threshold_sigma as f32 * sigma32, 2.0 * sigma32 + 1e-9f32)
     };
-    let mask: Vec<f32> = l_norm.iter().map(|v| ((v - noise_floor) / den).clamp(0.0, 1.0)).collect();
-    np::ndimage_convolve(&mask, w, h, &box3())
+    crate::parx::each_mut(&mut l_norm[..], |v| *v = ((*v - noise_floor) / den).clamp(0.0, 1.0));
+    np::ndimage_convolve(&l_norm, w, h, &box3())
 }
 
 /// `VectraCore.compute_star_protection`: one less the energy of the first two scales of the
@@ -196,17 +197,16 @@ fn star_protection(l: &[f32], w: usize, h: usize) -> Vec<f32> {
         let col: Vec<(i64, i64, f64)> = kernel.iter().enumerate().map(|(i, k)| ((i as i64 - 2) * step, 0, f64::from(*k))).collect();
         let tmp = np::ndimage_convolve(&current, w, h, &row);
         let smooth = np::ndimage_convolve(&tmp, w, h, &col);
-        planes.push(current.iter().zip(&smooth).map(|(c, s)| c - s).collect::<Vec<f32>>());
+        let mut diff = current;
+        crate::parx::each_mut_zip(&mut diff, &smooth, |c, s| *c -= *s);
+        planes.push(diff);
         current = smooth;
     }
-    planes[0]
-        .iter()
-        .zip(&planes[1])
-        .map(|(a, b)| {
-            let star = ((a.abs() + b.abs() - 1.5) * 0.5).clamp(0.0, 1.0);
-            (1.0 - star).clamp(0.0, 1.0)
-        })
-        .collect()
+    let (p0, p1) = (&planes[0], &planes[1]);
+    crate::parx::collect_range(p0.len(), |i| {
+        let star = ((p0[i].abs() + p1[i].abs() - 1.5) * 0.5).clamp(0.0, 1.0);
+        (1.0 - star).clamp(0.0, 1.0)
+    })
 }
 
 /// `VectraCore.process_vectors` of planar RGB data.
@@ -216,33 +216,32 @@ pub fn process_vectors(planes: &[Vec<f32>], w: usize, h: usize, p: &VectraParams
     let mut chroma = vec![0f32; n];
     let mut hue = vec![0f32; n];
     let deg = 180.0f32 / std::f32::consts::PI;
-    for i in 0..n {
-        let [l, a, b] = rgb_to_lab(planes[0][i], planes[1][i], planes[2][i]);
-        lab_l[i] = l;
-        chroma[i] = (a * a + b * b).sqrt();
+    let (pr, pg, pb) = (planes[0].as_slice(), planes[1].as_slice(), planes[2].as_slice());
+    crate::parx::each_mut_enum3(&mut lab_l, &mut chroma, &mut hue, |i, lv, cv, hv| {
+        let [l, a, b] = rgb_to_lab(pr[i], pg[i], pb[i]);
+        *lv = l;
+        *cv = (a * a + b * b).sqrt();
         // np.degrees(np.arctan2(b, a)) % 360.0 (npy_divmodf).
         let d = b.atan2(a) * deg;
         let m = d % 360.0;
-        hue[i] = if m != 0.0 && m < 0.0 {
+        *hv = if m != 0.0 && m < 0.0 {
             m + 360.0
         } else if m == 0.0 {
             0.0
         } else {
             m
         };
-    }
+    });
     let signal = signal_mask(&lab_l, w, h, p.shadow_auth as f64 / 20.0);
     let star = if p.protect_stars { Some(star_protection(&lab_l, w, h)) } else { None };
-    let global: Vec<f32> = (0..n)
-        .map(|i| {
-            let c_rel = chroma[i] / (lab_l[i] + 1.0);
-            let stability = ((c_rel - 0.015) / 0.07).clamp(0.0, 1.0);
-            let assist = 0.25f32 * ((signal[i] - 0.10) / 0.30).clamp(0.0, 1.0);
-            let stability = stability.max(assist);
-            let gate = star.as_ref().map_or(stability, |s| s[i] * stability);
-            gate * (0.15 + 0.85 * signal[i])
-        })
-        .collect();
+    let global: Vec<f32> = crate::parx::collect_range(n, |i| {
+        let c_rel = chroma[i] / (lab_l[i] + 1.0);
+        let stability = ((c_rel - 0.015) / 0.07).clamp(0.0, 1.0);
+        let assist = 0.25f32 * ((signal[i] - 0.10) / 0.30).clamp(0.0, 1.0);
+        let stability = stability.max(assist);
+        let gate = star.as_ref().map_or(stability, |s| s[i] * stability);
+        gate * (0.15 + 0.85 * signal[i])
+    });
     // `get_vectors` order: R, G, B, C, M, Y.
     let vectors = [
         (0.0f64, p.hue_red, p.sat_red),
@@ -259,28 +258,28 @@ pub fn process_vectors(planes: &[Vec<f32>], w: usize, h: usize, p: &VectraParams
             continue;
         }
         let (tgt, hs, sb) = (target as f32, hue_shift as f32, (sat as f64 / 100.0) as f32);
-        for i in 0..n {
+        crate::parx::each_mut_enum2(&mut shift, &mut gain, |i, sh, ga| {
             let diff = (hue[i] - tgt).abs();
             let diff = diff.min(360.0 - diff);
             let weight = np::exp_f32(-(diff * diff) / 1800.0);
-            shift[i] += hs * weight;
-            gain[i] += sb * weight;
-        }
+            *sh += hs * weight;
+            *ga += sb * weight;
+        });
     }
     let rad = (std::f64::consts::PI / 180.0) as f32;
-    let mut out = vec![vec![0f32; n]; 3];
-    for i in 0..n {
+    let (mut out_r, mut out_g, mut out_b) = (vec![0f32; n], vec![0f32; n], vec![0f32; n]);
+    crate::parx::each_mut_enum3(&mut out_r, &mut out_g, &mut out_b, |i, rv, gv, bv| {
         let final_h = hue[i] + shift[i] * global[i];
         let final_c = (chroma[i] * (1.0 + gain[i] * global[i])).max(0.0);
         let hr = final_h * rad;
         let a = final_c * np::sincos_f32(hr, true);
         let b = final_c * np::sincos_f32(hr, false);
         let rgb = lab_to_rgb(lab_l[i], a, b);
-        for c in 0..3 {
-            out[c][i] = rgb[c];
-        }
-    }
-    out
+        *rv = rgb[0];
+        *gv = rgb[1];
+        *bv = rgb[2];
+    });
+    vec![out_r, out_g, out_b]
 }
 
 pub fn execute_vectra_on_image(img: &mut Image, p: &VectraParams) -> Result<()> {

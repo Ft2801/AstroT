@@ -288,18 +288,19 @@ pub fn correct_pixels(
             let means = means_and_choice(&kinds)?;
             let selected = b'0' + means.best_kind as u8;
             let correction = means.corrections[means.best_kind];
-            let mut corrected = 0usize;
-            crate::parx::simd(|| {
-                for y in 0..height {
-                    for x in 0..width {
-                        if pixel_type(&boxes.autofocus, x as i64, y as i64, &matrix) == selected {
-                            let i = y * width + x;
-                            work[i] -= correction;
-                            corrected += 1;
-                        }
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            let corrected = AtomicUsize::new(0);
+            crate::parx::chunks_mut_enum(&mut work, width, |y, row| {
+                let mut local = 0usize;
+                for x in 0..width {
+                    if pixel_type(&boxes.autofocus, x as i64, y as i64, &matrix) == selected {
+                        row[x] -= correction;
+                        local += 1;
                     }
                 }
+                corrected.fetch_add(local, Ordering::Relaxed);
             });
+            let corrected = corrected.into_inner();
             if bottom_up {
                 flip_rows(&mut work, width, height);
             }

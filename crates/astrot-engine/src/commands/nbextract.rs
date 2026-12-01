@@ -496,7 +496,19 @@ struct Calibration {
 fn planes_top_down(img: &Image) -> Vec<Vec<f32>> {
     let (w, h) = (img.width(), img.height());
     let flip = !img.meta.display_top_down;
-    img.planes().map(|p| if flip { crate::parx::collect_range(w * h, |k| p[(h - 1 - k / w) * w + k % w]) } else { p.to_vec() }).collect()
+    img.planes()
+        .map(|p| {
+            if flip {
+                let mut out = vec![0.0f32; w * h];
+                crate::parx::chunks_mut_enum(&mut out[..], w, |y, row| {
+                    row.copy_from_slice(&p[(h - 1 - y) * w..(h - y) * w]);
+                });
+                out
+            } else {
+                p.to_vec()
+            }
+        })
+        .collect()
 }
 
 /// `_calibrate_mixing_matrix`: the stars of the frame with an XP spectrum, their photometry and

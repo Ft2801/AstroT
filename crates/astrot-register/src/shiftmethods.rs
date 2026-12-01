@@ -78,8 +78,12 @@ fn fc_array(pattern: &[[CfaColor; 2]; 2], row: usize, col: usize) -> CfaColor {
 /// on the diagonal ones). Iterating rows top-to-bottom and columns left-to-right, tracing the
 /// reference's read-modify-write order.
 pub fn interpolate_nongreen_f32(data: &mut [f32], w: usize, h: usize, pattern: &[[CfaColor; 2]; 2]) {
-    for row in 0..h.saturating_sub(1) {
-        for col in 0..w.saturating_sub(1) {
+    if w < 2 || h < 2 {
+        return;
+    }
+    let src = data.to_vec();
+    crate::parx::chunks_mut_enum(&mut data[..(h - 1) * w], w, |row, drow| {
+        for col in 0..w - 1 {
             if fc_array(pattern, row, col) == CfaColor::Green {
                 continue;
             }
@@ -103,23 +107,27 @@ pub fn interpolate_nongreen_f32(data: &mut [f32], w: usize, h: usize, pattern: &
                         // the diagonals (sums -2, 0, 0, 2).
                         let distance = dx + dy;
                         let weight_contrib = if distance == 1 { 1.0 } else { std::f32::consts::FRAC_1_SQRT_2 };
-                        interp += weight_contrib * data[ny * w + nx];
+                        interp += weight_contrib * src[ny * w + nx];
                         weight += weight_contrib;
                     }
                 }
             }
             if weight > 0.0 {
-                data[row * w + col] = interp / weight;
+                drow[col] = interp / weight;
             }
         }
-    }
+    });
 }
 
 /// `interpolate_nongreen(ushort)`: same walk, result rounded with `roundf_to_WORD`
 /// (round-half-away-from-zero) and clamped.
 pub fn interpolate_nongreen_u16(data: &mut [u16], w: usize, h: usize, pattern: &[[CfaColor; 2]; 2]) {
-    for row in 0..h.saturating_sub(1) {
-        for col in 0..w.saturating_sub(1) {
+    if w < 2 || h < 2 {
+        return;
+    }
+    let src = data.to_vec();
+    crate::parx::chunks_mut_enum(&mut data[..(h - 1) * w], w, |row, drow| {
+        for col in 0..w - 1 {
             if fc_array(pattern, row, col) == CfaColor::Green {
                 continue;
             }
@@ -139,16 +147,16 @@ pub fn interpolate_nongreen_u16(data: &mut [u16], w: usize, h: usize, pattern: &
                     if fc_array(pattern, ny, nx) == CfaColor::Green {
                         let distance = dx + dy; // Pipeline signed-sum quirk, see f32 variant
                         let weight_contrib = if distance == 1 { 1.0 } else { std::f32::consts::FRAC_1_SQRT_2 };
-                        interp += weight_contrib * data[ny * w + nx] as f32;
+                        interp += weight_contrib * src[ny * w + nx] as f32;
                         weight += weight_contrib;
                     }
                 }
             }
             if weight > 0.0 {
-                data[row * w + col] = (interp / weight).round().clamp(0.0, 65535.0) as u16;
+                drow[col] = (interp / weight).round().clamp(0.0, 65535.0) as u16;
             }
         }
-    }
+    });
 }
 
 // --------------------------------------------------------------------------------- KOMBAT
@@ -563,21 +571,23 @@ fn smooth16_exact(buf: &mut [u16], w: usize, h: usize) {
     if w < 3 || h < 3 {
         return;
     }
-    let mut prevbuf: Vec<u16> = buf[0..w].to_vec();
-    for y in 1..h - 1 {
-        let mut currbuf: Vec<u16> = buf[y * w..(y + 1) * w].to_vec();
+    let src = buf.to_vec();
+    crate::parx::chunks_mut_enum(&mut buf[w..(h - 1) * w], w, |ri, drow| {
+        let y = ri + 1;
+        let prev = &src[(y - 1) * w..y * w];
+        let curr = &src[y * w..(y + 1) * w];
+        let next = &src[(y + 1) * w..(y + 2) * w];
         for x in 1..w - 1 {
             let mut v = 0f64;
             for xo in -1i64..=1 {
                 let xx = (x as i64 + xo) as usize;
-                v += f64::from(prevbuf[xx]);
-                v += f64::from(currbuf[xx]);
-                v += f64::from(buf[(y + 1) * w + xx]);
+                v += f64::from(prev[xx]);
+                v += f64::from(curr[xx]);
+                v += f64::from(next[xx]);
             }
-            buf[y * w + x] = (v as u32 / 9) as u16;
+            drow[x] = (v as u32 / 9) as u16;
         }
-        std::mem::swap(&mut prevbuf, &mut currbuf);
-    }
+    });
 }
 
 /// `QualityEstimate` for f32 layers (`quality_float.c`). the engine normalises from the [0, 1]
@@ -707,19 +717,18 @@ fn smoothf32_exact(buf: &mut [f32], w: usize, h: usize) {
     if w < 3 || h < 3 {
         return;
     }
-    let mut prevbuf: Vec<f32> = buf[0..w].to_vec();
-    for y in 1..h - 1 {
-        let mut currbuf: Vec<f32> = buf[y * w..(y + 1) * w].to_vec();
+    let src = buf.to_vec();
+    crate::parx::chunks_mut_enum(&mut buf[w..(h - 1) * w], w, |ri, drow| {
+        let y = ri + 1;
+        let prev = &src[(y - 1) * w..y * w];
+        let curr = &src[y * w..(y + 1) * w];
+        let next = &src[(y + 1) * w..(y + 2) * w];
         for x in 1..w - 1 {
-            let v: f32 = (prevbuf[x - 1] + prevbuf[x])
-                + (prevbuf[x + 1] + currbuf[x - 1])
-                + (currbuf[x] + currbuf[x + 1])
-                + (buf[(y + 1) * w + x - 1] + buf[(y + 1) * w + x])
-                + buf[(y + 1) * w + x + 1];
-            buf[y * w + x] = v * (1.0 / 9.0);
+            let v: f32 =
+                (prev[x - 1] + prev[x]) + (prev[x + 1] + curr[x - 1]) + (curr[x] + curr[x + 1]) + (next[x - 1] + next[x]) + next[x + 1];
+            drow[x] = v * (1.0 / 9.0);
         }
-        std::mem::swap(&mut prevbuf, &mut currbuf);
-    }
+    });
 }
 
 // ----------------------------------------------------------------------------- Kabsch rigid

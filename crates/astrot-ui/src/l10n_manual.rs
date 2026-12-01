@@ -924,6 +924,14 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "D’autres outils colorimétriques permettent la correction sélective de la luminance, la balance des blancs, la gestion des profils ICC, le renforcement des structures sombres et la composition RVB à partir de fichiers séparés. Les références de relevés du ciel en ligne peuvent être récupérées ou supprimées du cache local.",
         "Weitere Farbwerkzeuge ermöglichen selektive Luminanzkorrektur, Weißabgleich, ICC-Profilverwaltung, die Hervorhebung dunkler Strukturen und die RGB-Komposition aus separaten Dateien. Referenzbilder aus Online-Himmelsdurchmusterungen lassen sich abrufen oder aus dem lokalen Zwischenspeicher entfernen.",
     ),
+    ("Additional Filters", "Filtri aggiuntivi", "Filtros adicionales", "Filtres supplémentaires", "Weitere Filter"),
+    (
+        "Additional filters cover deconvolution, denoising, unsharp sharpening, wavelets, frequency separation, edge-preserving filtering, banding and linear-defect removal, cosmetic correction, isophote modeling, negative processing, and dark-structure enhancement.",
+        "I filtri aggiuntivi coprono deconvoluzione, riduzione rumore, maschera di contrasto, wavelet, separazione delle frequenze, filtro che preserva i bordi, riduzione del banding e dei difetti lineari, correzione cosmetica, modellatore di isofote, elaborazione in negativo e miglioramento delle strutture scure.",
+        "Los filtros adicionales incluyen deconvolución, reducción de ruido, máscara de enfoque, wavelets, separación de frecuencias, filtrado que preserva los bordes, eliminación de bandas y defectos lineales, corrección cosmética, modelado de isofotas, procesamiento negativo y realce de estructuras oscuras.",
+        "Les filtres supplémentaires couvrent la déconvolution, la réduction du bruit, le masque flou, les ondelettes, la séparation de fréquences, le filtrage préservant les bords, la réduction des bandes et des défauts linéaires, la correction cosmétique, la modélisation d'isophotes, le traitement négatif et le renforcement des structures sombres.",
+        "Weitere Filter umfassen Dekonvolution, Rauschminderung, Unscharfmaske, Wavelets, Frequenztrennung, kantenerhaltende Filterung, Banding- und Liniendefekt-Entfernung, kosmetische Korrektur, Isophoten-Modellierung, Negativbearbeitung und Verstärkung dunkler Strukturen.",
+    ),
     (
         "Additional filters include deconvolution, denoising, unsharp sharpening, digital development, frequency separation, edge-preserving filtering, threshold operations, banding and line-defect correction, cosmetic correction, isophote modeling, and negative processing.",
         "Gli altri filtri comprendono deconvoluzione, riduzione del rumore, maschera di contrasto, sviluppo digitale, separazione delle frequenze, filtri che preservano i bordi, soglie, correzione del banding e dei difetti lineari, correzione cosmetica, modellazione delle isofote e trattamento in negativo.",
@@ -989,13 +997,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Kann einen kompatiblen lokalen Solver und verfügbare Katalogdaten verwenden.",
     ),
     (
-        "Catalogues and Photometry",
-        "Cataloghi e fotometria",
-        "Catálogos y fotometría",
-        "Catalogues et photométrie",
-        "Kataloge und Photometrie",
-    ),
-    (
         "Channel operations also include red/blue swapping, monochrome-to-RGB conversion, and narrowband extraction.",
         "Zu den Kanaloperationen gehören auch das Vertauschen von Rot und Blau, die Umwandlung von Monochrom nach RGB und die Extraktion von Schmalbanddaten.",
         "Las operaciones de canal también incluyen el intercambio de rojo y azul, la conversión de monocromo a RGB y la extracción de banda estrecha.",
@@ -1015,6 +1016,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Herramientas de color y referencias",
         "Outils de couleur et de référence",
         "Werkzeuge für Farbe und Referenzen",
+    ),
+    (
+        "Color management also includes selective luminance correction, white balance, Digital Development (DDP), linear matching to a reference, HiPS sky-survey references, ICC-profile tools, and soft proofing.",
+        "La gestione colore include anche correzione selettiva della luminanza, bilanciamento del bianco, Sviluppo digitale (DDP), corrispondenza lineare al riferimento, riferimenti da rilievi HiPS, strumenti per profili ICC e prova colore.",
+        "La gestión del color también incluye corrección selectiva de luminancia, balance de blancos, Desarrollo digital (DDP), coincidencia lineal con una referencia, referencias de sondeos HiPS, herramientas de perfiles ICC y prueba en pantalla.",
+        "La gestion des couleurs inclut également la correction sélective de luminance, la balance des blancs, le Développement numérique (DDP), la correspondance linéaire à une référence, les références de relevés HiPS, les outils de profils ICC et l'épreuvage écran.",
+        "Die Farbverwaltung umfasst außerdem selektive Luminanzkorrektur, Weißabgleich, Digitale Entwicklung (DDP), lineare Anpassung an eine Referenz, HiPS-Himmelsdurchmusterungs-Referenzen, ICC-Profil-Werkzeuge und Softproofing.",
     ),
     (
         "Combine narrowband data, merge exposures, match an image to a reference, and fit channel levels. Planetary tools add solar, lunar, and planetary processing, derotation, wavelets, projections, and solar post-processing.",
@@ -1099,7 +1107,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Exposition, luminosité, contraste, hautes lumières, ombres, blancs et noirs",
         "Belichtung, Helligkeit, Kontrast, Lichter, Schatten, Weiß und Schwarz",
     ),
-    ("Filters and Enhancement", "Filtri e miglioramento", "Filtros y mejora", "Filtres et amélioration", "Filter und Bildverbesserung"),
     ("FITS Bundle Export", "Esportazione pacchetto FITS", "Exportación de paquete FITS", "Export de paquet FITS", "FITS-Paket-Export"),
     (
         "Follow these steps in order. The order matters: every step prepares the data for the next one, and some tools only work on linear data, before the stretch.",
@@ -1107,6 +1114,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Sigue estos pasos en orden. El orden importa: cada paso prepara los datos para el siguiente y algunas herramientas solo funcionan con datos lineales, antes del estirado.",
         "Suivez ces étapes dans l'ordre. L'ordre compte : chaque étape prépare les données pour la suivante et certains outils ne fonctionnent que sur des données linéaires, avant l'étirement.",
         "Führen Sie diese Schritte der Reihe nach aus. Die Reihenfolge ist wichtig: Jeder Schritt bereitet die Daten für den nächsten vor, und manche Werkzeuge arbeiten nur mit linearen Daten, also vor dem Stretching.",
+    ),
+    (
+        "For troubleshooting, use Settings, Help, or the Console to check update information or open the session log folder.",
+        "Per la risoluzione dei problemi, usa Impostazioni, Aiuto o la Console per controllare gli aggiornamenti o aprire la cartella dei log di sessione.",
+        "Para resolver problemas, usa Ajustes, Ayuda o la Consola para consultar las actualizaciones o abrir la carpeta de registros de sesión.",
+        "Pour le dépannage, utilisez Paramètres, Aide ou la Console pour vérifier les mises à jour ou ouvrir le dossier des journaux de session.",
+        "Nutzen Sie zur Fehlerbehebung Einstellungen, Hilfe oder die Konsole, um Update-Informationen zu prüfen oder den Sitzungsprotokoll-Ordner zu öffnen.",
     ),
     (
         "For troubleshooting, use the Help menu to check update information or open the session log folder.",
@@ -1122,8 +1136,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Réglages globaux de lumière et de couleur sur une vue, avec aperçu en direct :",
         "Globale Licht- und Farbanpassungen an einer Ansicht, mit Live-Vorschau:",
     ),
-    ("Header", "Intestazione", "Cabecera", "En-tête", "Header"),
-    ("Help & Tutorial", "Guida ed esercitazioni", "Ayuda y tutorial", "Aide et tutoriel", "Hilfe und Anleitung"),
     (
         "Help and Command Discovery",
         "Aiuto e ricerca dei comandi",
@@ -1210,6 +1222,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Weitere Filter umfassen Dekonvolution und Rauschminderung, Unscharfmaskierung und digitale Entwicklung, Frequenztrennung, kantenbewahrende und Schwellwertfilter, Korrekturen von Banding, Linienfehlern und Bildfehlern, Isophotenmodellierung, Negativverarbeitung sowie Leucht-, Bloom- und Vignettierungseffekte.",
     ),
     (
+        "Planetary tools add solar, lunar, and planetary processing (SLaP), derotation, planetary wavelets, projections, and solar post-processing.",
+        "Gli strumenti planetari aggiungono l'elaborazione solare, lunare e planetaria (SLaP), la derotazione, le wavelet planetarie, le proiezioni e la post-elaborazione solare.",
+        "Las herramientas planetarias añaden procesamiento solar, lunar y planetario (SLaP), derrotación, wavelets planetarias, proyecciones y posprocesado solar.",
+        "Les outils planétaires ajoutent le traitement solaire, lunaire et planétaire (SLaP), la dérotation, les ondelettes planétaires, les projections et le post-traitement solaire.",
+        "Planetenwerkzeuge ergänzen Sonnen-, Mond- und Planetenbearbeitung (SLaP), Derotation, Planeten-Wavelets, Projektionen und Sonnennachbearbeitung.",
+    ),
+    (
         "Primary and secondary spikes, halos and rainbow effects with their own sliders",
         "Spike primari e secondari, aloni ed effetti arcobaleno con i propri cursori",
         "Picos primarios y secundarios, halos y efectos de arcoíris con sus propios controles",
@@ -1222,6 +1241,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Proyectos, exportación y visualización",
         "Projets, exportation et affichage",
         "Projekte, Export und Anzeige",
+    ),
+    (
+        "PSF and Optical Diagnostics",
+        "PSF e diagnostica ottica",
+        "PSF y diagnóstico óptico",
+        "PSF et diagnostic optique",
+        "PSF und Optikdiagnose",
     ),
     (
         "Pupil radius, central obstruction, number and width of the spider vanes and rotation",
@@ -1286,7 +1312,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Enregistrer un point de contrôle préserve un état de travail restaurable ; l’export des métadonnées conserve les informations de l’image. Exportez des images ou des ensembles à extensions multiples dans les formats pris en charge pour les traiter ou les présenter.",
         "Ein Wiederherstellungspunkt bewahrt einen erneut ladbaren Arbeitsstand; der Metadatenexport hält Bildinformationen fest. Bilder und mehrteilige Datensätze lassen sich in unterstützten Formaten zur Weiterverarbeitung oder Präsentation exportieren.",
     ),
-    ("Script Runner", "Script Runner", "Script Runner", "Script Runner", "Script Runner"),
     (
         "Scripts (.tss and .ssf) contain one command per line. Parameters in [brackets] are optional, and a line that starts with # is a comment shown in the log.",
         "Gli script (.tss e .ssf) contengono un comando per riga. I parametri tra [parentesi] sono facoltativi e una riga che inizia con # è un commento mostrato nel log.",
@@ -1329,7 +1354,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Séquences, fichiers et géométrie",
         "Sequenzen, Dateien und Geometrie",
     ),
-    ("Shortcuts", "Scorciatoie", "Atajos", "Raccourcis", "Tastenkürzel"),
     (
         "Specialist processing also includes narrowband mixing, curve and stretch adjustments, background and gradient correction, structure enhancement, star-layer composition, and color grading.",
         "Gli strumenti specialistici includono anche la miscelazione a banda stretta, regolazioni di curve e stretch, correzione di fondo e gradienti, miglioramento della struttura, composizione dei livelli stellari e gradazione del colore.",
@@ -1414,6 +1438,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "El servidor de actualizaciones no está disponible en este momento.",
         "Le serveur de mises à jour est injoignable pour le moment.",
         "Der Update-Server ist derzeit nicht erreichbar.",
+    ),
+    (
+        "The VeraLux submenu inside Utilities groups narrowband alchemy, curves, HyperMetric stretch, background and gradient correction (Nox), structure enhancement (Revela), denoising (Silentium), star-layer composition, and color grading (Vectra).",
+        "Il sottomenu VeraLux dentro Utilità raccoglie alchimia banda stretta, curve, stretch HyperMetric, correzione di fondo e gradienti (Nox), miglioramento della struttura (Revela), riduzione del rumore (Silentium), composizione dello strato stellare e gradazione colore (Vectra).",
+        "El submenú VeraLux dentro de Utilidades agrupa alquimia de banda estrecha, curvas, estiramiento HyperMetric, corrección de fondo y gradientes (Nox), mejora de estructuras (Revela), reducción de ruido (Silentium), composición de capa estelar y gradación de color (Vectra).",
+        "Le sous-menu VeraLux dans Utilitaires regroupe l'alchimie en bande étroite, les courbes, l'étirement HyperMetric, la correction du fond et des gradients (Nox), le renforcement des structures (Revela), la réduction du bruit (Silentium), la composition de la couche d'étoiles et l'étalonnage couleur (Vectra).",
+        "Das Untermenü VeraLux unter Werkzeuge bündelt Schmalband-Alchemie, Kurven, HyperMetric-Streckung, Hintergrund- und Gradientenkorrektur (Nox), Strukturverstärkung (Revela), Rauschminderung (Silentium), Sternschicht-Komposition und Farbkorrektur (Vectra).",
     ),
     (
         "The View menu also offers a coordinate grid and compass, display-only PNG snapshots (save or copy), a PDF viewer, and a script console. The full command list helps find tools without a dedicated menu entry.",

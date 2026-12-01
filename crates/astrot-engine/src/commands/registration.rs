@@ -2250,18 +2250,24 @@ fn register_two_pass(
 /// `shift_fit_from_reg`: whole-pixel shift by the rounded translation of `H` (`-interp=none`).
 pub(super) fn shift_planes(planes: &[Vec<f32>], w: usize, h: usize, hm: &[f64; 9]) -> Vec<Vec<f32>> {
     let (dx, dy) = (hm[2], -hm[5]);
-    let sx = astrot_stats::robust::round_to_int(dx);
-    let sy = astrot_stats::robust::round_to_int(dy);
+    let sx = i64::from(astrot_stats::robust::round_to_int(dx));
+    let sy = i64::from(astrot_stats::robust::round_to_int(dy));
     planes
         .iter()
         .map(|p| {
             let mut d = vec![0f32; w * h];
-            for y in 0..h as i64 {
-                for x in 0..w as i64 {
-                    let (nx, ny) = (x + i64::from(sx), y + i64::from(sy));
-                    if nx >= 0 && nx < w as i64 && ny >= 0 && ny < h as i64 {
-                        d[(nx + ny * w as i64) as usize] = p[(x + y * w as i64) as usize];
-                    }
+            if w > 0 && h > 0 {
+                let x_src_start = (-sx).max(0) as usize;
+                let x_dst_start = sx.max(0) as usize;
+                let copy_w = (w as i64 - sx.abs()).max(0) as usize;
+                if copy_w > 0 {
+                    crate::parx::chunks_mut_enum(&mut d, w, |ny, drow| {
+                        let y = ny as i64 - sy;
+                        if y >= 0 && y < h as i64 {
+                            let srow = &p[y as usize * w..(y as usize + 1) * w];
+                            drow[x_dst_start..x_dst_start + copy_w].copy_from_slice(&srow[x_src_start..x_src_start + copy_w]);
+                        }
+                    });
                 }
             }
             d

@@ -62,28 +62,27 @@ pub fn lonlat_grids(width: usize, height: usize, p: &DerotateParams) -> (Vec<f32
     let (mut lon, mut lat, mut vis) = (vec![0.0f32; n], vec![0.0f32; n], vec![false; n]);
     let (ca, sa) = (p.pole.cos() as f32, p.pole.sin() as f32);
     let (cphi, sphi) = (p.sublat.cos() as f32, p.sublat.sin() as f32);
-    crate::parx::simd(|| {
-        for y in 0..height {
-            for x in 0..width {
-                let i = y * width + x;
-                let dx = (x as f32 - p.cx) / p.r;
-                let dy = (y as f32 - p.cy) / p.r;
-                let dxp = ca * dx - sa * dy;
-                let dyp = sa * dx + ca * dy;
-                let rr2 = dxp * dxp + dyp * dyp;
-                if rr2 > 1.0 {
-                    continue;
-                }
-                vis[i] = true;
-                let z0 = (1.0 - rr2).max(0.0).sqrt();
-                // Undo the tilt of the viewer: the camera frame turned by `-phi` becomes the body
-                // frame turned by `+phi` about `x`.
-                let x1 = dxp;
-                let y1 = cphi * dyp + sphi * z0;
-                let z1 = -sphi * dyp + cphi * z0;
-                lon[i] = x1.atan2(z1);
-                lat[i] = y1.clamp(-1.0, 1.0).asin();
+    crate::parx::chunks_mut_enum3(&mut lon, &mut lat, &mut vis, width, |y, lon_row, lat_row, vis_row| {
+        let dy = (y as f32 - p.cy) / p.r;
+        let sa_dy = sa * dy;
+        let ca_dy = ca * dy;
+        for x in 0..width {
+            let dx = (x as f32 - p.cx) / p.r;
+            let dxp = ca * dx - sa_dy;
+            let dyp = sa * dx + ca_dy;
+            let rr2 = dxp * dxp + dyp * dyp;
+            if rr2 > 1.0 {
+                continue;
             }
+            vis_row[x] = true;
+            let z0 = (1.0 - rr2).max(0.0).sqrt();
+            // Undo the tilt of the viewer: the camera frame turned by `-phi` becomes the body
+            // frame turned by `+phi` about `x`.
+            let x1 = dxp;
+            let y1 = cphi * dyp + sphi * z0;
+            let z1 = -sphi * dyp + cphi * z0;
+            lon_row[x] = x1.atan2(z1);
+            lat_row[x] = y1.clamp(-1.0, 1.0).asin();
         }
     });
     (lon, lat, vis)

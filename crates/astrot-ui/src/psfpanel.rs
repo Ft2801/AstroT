@@ -235,22 +235,27 @@ impl crate::app::AstroTApp {
         let Some(entry) = self.analyses.get_mut(&id) else { return };
         let cached = entry.textures.get(key).filter(|(k, _)| *k == entry.key).map(|(_, t)| t.clone());
         let tex = cached.unwrap_or_else(|| {
-            let values: Vec<f64> = if pixels {
-                let lo = stamp.iter().copied().fold(f64::INFINITY, f64::min);
-                let hi = stamp.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                stamp.iter().map(|v| (v - lo) / (hi - lo).max(1e-12)).collect()
+            let gray: Vec<u8> = if pixels {
+                let (lo, hi) = stamp.iter().copied().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+                let inv = (hi - lo).max(1e-12);
+                stamp.iter().map(|v| (((v - lo) / inv).clamp(0.0, 1.0) * 255.0) as u8).collect()
             } else {
                 // a gaussian whose axes are 0.16 of the picture, as it is drawn
                 let k = 0.16 * shown as f64 / a.max(b);
-                (0..shown * shown)
-                    .map(|i| {
-                        let (x, y) = ((i % shown) as f64 - shown as f64 / 2.0, (i / shown) as f64 - shown as f64 / 2.0);
-                        let (xr, yr) = (x * t.cos() + y * t.sin(), -x * t.sin() + y * t.cos());
-                        (-0.5 * ((xr / (a * k)).powi(2) + (yr / (b * k)).powi(2))).exp()
-                    })
-                    .collect()
+                let (ct, st) = (t.cos(), t.sin());
+                let half = shown as f64 / 2.0;
+                let mut g = Vec::with_capacity(shown * shown);
+                for yi in 0..shown {
+                    let y = yi as f64 - half;
+                    for xi in 0..shown {
+                        let x = xi as f64 - half;
+                        let (xr, yr) = (x * ct + y * st, -x * st + y * ct);
+                        let v = (-0.5 * ((xr / (a * k)).powi(2) + (yr / (b * k)).powi(2))).exp();
+                        g.push((v.clamp(0.0, 1.0) * 255.0) as u8);
+                    }
+                }
+                g
             };
-            let gray: Vec<u8> = values.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8).collect();
             let options = if pixels { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR };
             let t = ui.ctx().load_texture(format!("psfview.{id}.{key}"), egui::ColorImage::from_gray([shown, shown], &gray), options);
             entry.textures.insert(key.to_string(), (entry.key.clone(), t.clone()));

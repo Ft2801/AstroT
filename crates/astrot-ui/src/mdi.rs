@@ -239,14 +239,15 @@ pub(crate) fn proxy_image(img: &astrot_core::Image, max_side: usize) -> Option<a
     if ow == 0 || oh == 0 {
         return None;
     }
-    let mut data = Vec::with_capacity(ow * oh * c);
-    for plane in img.planes() {
-        for y in 0..oh {
-            for x in 0..ow {
-                data.push(plane[(y * step) * w + x * step]);
-            }
+    let mut data = vec![0.0f32; ow * oh * c];
+    let planes: Vec<&[f32]> = img.planes().collect();
+    crate::parx::chunks_exact_mut_enum(&mut data, ow, |row, out| {
+        let (plane, y) = (planes[row / oh], row % oh);
+        let sy = (y * step) * w;
+        for (x, slot) in out.iter_mut().enumerate() {
+            *slot = plane[sy + x * step];
         }
-    }
+    });
     img.with_data(ow, oh, c, data).ok()
 }
 
@@ -297,12 +298,13 @@ pub(crate) fn proxy_mask(mask: &[f32], width: usize, height: usize, max_side: us
     if ow == 0 || oh == 0 {
         return None;
     }
-    let mut proxy = Vec::with_capacity(ow * oh);
-    for y in 0..oh {
-        for x in 0..ow {
-            proxy.push(mask[(y * step) * width + x * step]);
+    let mut proxy = vec![0.0f32; ow * oh];
+    crate::parx::chunks_exact_mut_enum(&mut proxy, ow, |y, row| {
+        let sy = (y * step) * width;
+        for (x, slot) in row.iter_mut().enumerate() {
+            *slot = mask[sy + x * step];
         }
-    }
+    });
     Some(proxy)
 }
 
@@ -1908,10 +1910,10 @@ impl AstroTApp {
 /// pixel. The display may be smaller than the image: each display pixel reads the mask at its
 /// source pixel. A mask that is not the size of the image is not drawn.
 pub(crate) fn mask_overlay(rgba: &mut [u8], [dw, dh]: [usize; 2], mask: &[f32], [iw, ih]: [usize; 2]) {
-    if mask.len() != iw * ih || dw == 0 || dh == 0 || rgba.len() < dw * dh * 4 {
+    if mask.len() != iw * ih || iw == 0 || ih == 0 || dw == 0 || dh == 0 || rgba.len() < dw * dh * 4 {
         return;
     }
-    for y in 0..dh {
+    crate::parx::chunks_exact_mut_enum(&mut rgba[..dw * dh * 4], dw * 4, |y, row| {
         let sy = (y * ih / dh).min(ih - 1);
         for x in 0..dw {
             let sx = (x * iw / dw).min(iw - 1);
@@ -1919,12 +1921,12 @@ pub(crate) fn mask_overlay(rgba: &mut [u8], [dw, dh]: [usize; 2], mask: &[f32], 
             if a <= 0.0 {
                 continue;
             }
-            let px = &mut rgba[(y * dw + x) * 4..(y * dw + x) * 4 + 3];
+            let px = &mut row[x * 4..x * 4 + 3];
             px[0] = (px[0] as f32 * (1.0 - a) + 255.0 * a).min(255.0) as u8;
             px[1] = (px[1] as f32 * (1.0 - a)) as u8;
             px[2] = (px[2] as f32 * (1.0 - a)) as u8;
         }
-    }
+    });
 }
 
 #[cfg(test)]

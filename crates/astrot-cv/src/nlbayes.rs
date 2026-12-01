@@ -512,37 +512,39 @@ pub fn inverse_matrix(mat: &mut [f32], n: usize) -> bool {
 }
 
 /// `covarianceMatrix` of LibMatrix.cpp.
+#[inline]
 fn covariance_matrix(patches: &[f32], cov: &mut [f32], nb: usize, patch_n: usize) {
     let coef = 1.0f32 / nb as f32;
     for i in 0..patch_n {
+        let row_i = &patches[i * nb..(i + 1) * nb];
         for j in 0..=i {
+            let row_j = &patches[j * nb..(j + 1) * nb];
             let mut val = 0.0f32;
             for k in 0..nb {
-                val += patches[i * nb + k] * patches[j * nb + k];
+                val += row_i[k] * row_j[k];
             }
-            cov[i * patch_n + j] = val * coef;
-            cov[i + j * patch_n] = val * coef;
+            let c = val * coef;
+            cov[i * patch_n + j] = c;
+            cov[i + j * patch_n] = c;
         }
     }
 }
 
 /// `productMatrix` of LibMatrix.cpp: out = A * B with column-wise inner structure.
-fn product_matrix(out: &mut [f32], a: &[f32], b: &[f32], n: usize, m: usize, l: usize) {
-    let mut q0 = vec![0.0f32; m];
+#[inline]
+fn product_matrix(out: &mut [f32], a: &[f32], b: &[f32], q0: &mut [f32], n: usize, m: usize, l: usize) {
     for i in 0..l {
-        crate::parx::each_mut_enum(&mut q0[..m], |k, q0_at| {
-            (*q0_at) = b[i + k * l];
-        });
-        crate::parx::chunks_mut_enum(&mut (out)[..], l, |j, row_out| {
-            if j >= n {
-                return;
-            }
+        for k in 0..m {
+            q0[k] = b[i + k * l];
+        }
+        for j in 0..n {
+            let a_row = &a[j * m..(j + 1) * m];
             let mut z = 0.0f32;
             for k in 0..m {
-                z += a[j * m + k] * q0[k];
+                z += a_row[k] * q0[k];
             }
-            row_out[i] = z;
-        });
+            out[j * l + i] = z;
+        }
     }
 }
 
@@ -551,16 +553,19 @@ fn product_matrix(out: &mut [f32], a: &[f32], b: &[f32], n: usize, m: usize, l: 
 // ----------------------------------------------------------------------------
 
 /// `centerData`: subtract per-column means of a (rows x cols) patch-set matrix.
+#[inline]
 fn center_data(group: &mut [f32], baricenter: &mut [f32], rows: usize, cols: usize) {
     let inv = 1.0f32 / rows as f32;
     for j in 0..cols {
+        let col = &mut group[j * rows..(j + 1) * rows];
         let mut sum = 0.0f32;
-        for i in 0..rows {
-            sum += group[j * rows + i];
+        for &v in col.iter() {
+            sum += v;
         }
-        baricenter[j] = sum * inv;
-        for i in 0..rows {
-            group[j * rows + i] -= baricenter[j];
+        let mean = sum * inv;
+        baricenter[j] = mean;
+        for v in col.iter_mut() {
+            *v -= mean;
         }
     }
 }
@@ -592,6 +597,7 @@ struct MatBuffers {
     group3d_transpose: Vec<f32>,
     baricenter: Vec<f32>,
     cov_mat: Vec<f32>,
+    q0: Vec<f32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -686,10 +692,12 @@ fn glibc_partial_sort(distance: &mut [(f32, usize)], n: usize) {
 
 /// `estimateSimilarPatchesStep1`: distances measured on the first channel only (the Y
 /// channel after the colour transform), partial sort of the n_similar_patches best.
+#[inline]
 fn estimate_similar_patches_step1(
     im: &[f32],
     group3d: &mut [Vec<f32>],
     index: &mut [usize],
+    distance: &mut Vec<(f32, usize)>,
     ij: usize,
     size: NlbImageSize,
     params: &NlbParams,
@@ -700,7 +708,7 @@ fn estimate_similar_patches_step1(
     let wh = width * size.height;
     let ind = ij - (sw - 1) * (width + 1) / 2;
     let n_sim_p = params.n_similar_patches;
-    let mut distance: Vec<(f32, usize)> = Vec::with_capacity(sw * sw);
+    distance.clear();
     for i in 0..sw {
         for j in 0..sw {
             let k = i * width + j + ind;
@@ -714,7 +722,7 @@ fn estimate_similar_patches_step1(
             distance.push((diff, k));
         }
     }
-    glibc_partial_sort(&mut distance, n_sim_p);
+    glibc_partial_sort(distance, n_sim_p);
     for n in 0..n_sim_p {
         index[n] = distance[n].1;
     }
@@ -735,12 +743,14 @@ fn estimate_similar_patches_step1(
 /// threshold is max(tau, distance of the nSP-th best) and only nearer patches kept.
 /// Returns the number of kept patches.
 #[allow(clippy::too_many_arguments)]
+#[inline]
 fn estimate_similar_patches_step2(
     noisy: &[f32],
     basic: &[f32],
     group_noisy: &mut [f32],
     group_basic: &mut [f32],
     index: &mut [usize],
+    distance: &mut Vec<(f32, usize)>,
     ij: usize,
     size: NlbImageSize,
     params: &NlbParams,
@@ -751,7 +761,7 @@ fn estimate_similar_patches_step2(
     let sp = params.size_patch;
     let sw = params.size_search_window;
     let ind = ij - (sw - 1) * (width + 1) / 2;
-    let mut distance: Vec<(f32, usize)> = Vec::with_capacity(sw * sw);
+    distance.clear();
     for i in 0..sw {
         for j in 0..sw {
             let k = i * width + j + ind;
@@ -768,10 +778,10 @@ fn estimate_similar_patches_step2(
             distance.push((diff, k));
         }
     }
-    glibc_partial_sort(&mut distance, params.n_similar_patches);
+    glibc_partial_sort(distance, params.n_similar_patches);
     let threshold = params.tau.max(distance[params.n_similar_patches - 1].0);
     let mut n_sim_p = 0usize;
-    for &(d, k) in &distance {
+    for &(d, k) in distance.iter() {
         if d < threshold {
             index[n_sim_p] = k;
             n_sim_p += 1;
@@ -849,7 +859,7 @@ fn compute_bayes_estimate_step1(group3d: &mut [Vec<f32>], mat: &mut MatBuffers, 
         center_data(g, &mut mat.baricenter, n_sim, sp2);
         covariance_matrix(g, &mut mat.cov_mat, n_sim, sp2);
         if inverse_matrix(&mut mat.cov_mat, sp2) {
-            product_matrix(&mut mat.group3d_transpose, &mat.cov_mat, g, sp2, sp2, n_sim);
+            product_matrix(&mut mat.group3d_transpose, &mat.cov_mat, g, &mut mat.q0, sp2, sp2, n_sim);
             for (v, t) in g.iter_mut().zip(mat.group3d_transpose.iter()).take(sp2 * n_sim) {
                 *v -= val_diag * t;
             }
@@ -867,6 +877,7 @@ fn compute_bayes_estimate_step1(group3d: &mut [Vec<f32>], mat: &mut MatBuffers, 
 }
 
 /// `computeBayesEstimateStep2`.
+#[inline]
 fn compute_bayes_estimate_step2(
     noisy: &mut [f32],
     basic: &mut [f32],
@@ -885,10 +896,10 @@ fn compute_bayes_estimate_step2(
         mat.cov_mat[k * spc + k] += diag_val;
     }
     if inverse_matrix(&mut mat.cov_mat, spc) {
-        product_matrix(basic, &mat.cov_mat, noisy, spc, spc, n_sim);
-        crate::parx::each_mut_enum(&mut basic[..spc * n_sim], |k, basic_at| {
-            (*basic_at) = noisy[k] - diag_val * (*basic_at);
-        });
+        product_matrix(basic, &mat.cov_mat, noisy, &mut mat.q0, spc, spc, n_sim);
+        for (basic_at, &noisy_at) in basic[..spc * n_sim].iter_mut().zip(noisy[..spc * n_sim].iter()) {
+            *basic_at = noisy_at - diag_val * (*basic_at);
+        }
     } else {
         *inverse_failed += 1;
     }
@@ -1026,7 +1037,9 @@ fn process_nl_bayes(noisy: &[f32], basic: &mut Vec<f32>, final_im: &mut Vec<f32>
         group3d_transpose: vec![0.0f32; if params.is_first_step { n_sp * sp2 } else { sw * sw * spc }],
         baricenter: vec![0.0f32; if params.is_first_step { sp2 } else { spc }],
         cov_mat: vec![0.0f32; if params.is_first_step { sp2 * sp2 } else { spc * spc }],
+        q0: vec![0.0f32; if params.is_first_step { sp2 } else { spc }],
     };
+    let mut distance: Vec<(f32, usize)> = Vec::with_capacity(sw * sw);
     let mut weight = vec![0.0f32; noisy.len()];
     let mut mask = vec![false; size.wh()];
     for i in sw..size.height - sw {
@@ -1039,9 +1052,19 @@ fn process_nl_bayes(noisy: &[f32], basic: &mut Vec<f32>, final_im: &mut Vec<f32>
         if mask[ij] {
             let mut n_sim_p = n_sp;
             if params.is_first_step {
-                estimate_similar_patches_step1(noisy, &mut group3d, &mut index, ij, size, params);
+                estimate_similar_patches_step1(noisy, &mut group3d, &mut index, &mut distance, ij, size, params);
             } else {
-                n_sim_p = estimate_similar_patches_step2(noisy, basic, &mut group_noisy, &mut group_basic, &mut index, ij, size, params);
+                n_sim_p = estimate_similar_patches_step2(
+                    noisy,
+                    basic,
+                    &mut group_noisy,
+                    &mut group_basic,
+                    &mut index,
+                    &mut distance,
+                    ij,
+                    size,
+                    params,
+                );
                 if n_sim_p < 1 {
                     n_sim_p = 1;
                 }

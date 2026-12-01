@@ -39,8 +39,8 @@ pub fn distance_transform_l2_precise(nonzero: &[bool], width: usize, height: usi
     }
     // Stage 1: the 1-D distance down each column, squared through the table.
     let col_sqr = |i: usize| -> u32 { if i < m && i < PRECISE_DIST_MAX { (i * i) as u32 } else { u32::MAX } };
-    let mut d = vec![0_usize; m];
-    for x in 0..n {
+    let mut dst_t = vec![0_f32; n * m];
+    let run_col = |x: usize, col_out: &mut [f32], d: &mut [usize]| {
         let mut dist = m - 1;
         for j in (0..m).rev() {
             dist = if nonzero[j * n + x] { dist + 1 } else { 0 };
@@ -50,18 +50,28 @@ pub fn distance_transform_l2_precise(nonzero: &[bool], width: usize, height: usi
         for j in 0..m {
             dist = (dist + 1).min(d[j]);
             d[j] = dist;
-            dst[j * n + x] = col_sqr(dist) as f32;
+            col_out[j] = col_sqr(dist) as f32;
         }
+    };
+    if m * n < crate::parx::MIN_LEN {
+        let mut d = vec![0_usize; m];
+        for (x, col_out) in dst_t.chunks_exact_mut(m).enumerate() {
+            run_col(x, col_out, &mut d);
+        }
+    } else {
+        use rayon::prelude::*;
+        dst_t.par_chunks_exact_mut(m).enumerate().for_each_init(|| vec![0_usize; m], |d, (x, col_out)| run_col(x, col_out, d));
     }
+    crate::parx::chunks_mut_enum(&mut dst, n, |y, row| {
+        for (x, slot) in row.iter_mut().enumerate() {
+            *slot = dst_t[x * m + y];
+        }
+    });
     // Stage 2: the lower envelope of the parabolas along each row.
     let row_sqr = |i: usize| -> u32 { if i < PRECISE_DIST_MAX { (i * i) as u32 } else { u32::MAX } };
     let inv_tab: Vec<f32> = (0..n).map(|i| if i == 0 { 0.0 } else { (0.5 / i as f64) as f32 }).collect();
     let inf = 1e15_f32;
-    let mut f = vec![0_f32; n];
-    let mut z = vec![0_f32; n + 1];
-    let mut v = vec![0_usize; n + 1];
-    for y in 0..m {
-        let row = &mut dst[y * n..(y + 1) * n];
+    let run_row = |row: &mut [f32], f: &mut [f32], z: &mut [f32], v: &mut [usize]| {
         v[0] = 0;
         z[0] = -inf;
         z[1] = inf;
@@ -95,6 +105,20 @@ pub fn distance_transform_l2_precise(nonzero: &[bool], width: usize, height: usi
             let p = v[k];
             row[q] = (row_sqr(q.abs_diff(p)) as f32 + f[p]).sqrt();
         }
+    };
+    if m * n < crate::parx::MIN_LEN {
+        let (mut f, mut z, mut v) = (vec![0_f32; n], vec![0_f32; n + 1], vec![0_usize; n + 1]);
+        for row in dst.chunks_exact_mut(n) {
+            run_row(row, &mut f, &mut z, &mut v);
+        }
+    } else {
+        use rayon::prelude::*;
+        dst.par_chunks_exact_mut(n).for_each_init(
+            || (vec![0_f32; n], vec![0_f32; n + 1], vec![0_usize; n + 1]),
+            |(f, z, v), row| {
+                crate::parx::simd(|| run_row(row, f, z, v));
+            },
+        );
     }
     dst
 }

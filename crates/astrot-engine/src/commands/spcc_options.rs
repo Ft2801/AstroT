@@ -199,12 +199,12 @@ pub fn remove_background(planes: &mut [&mut [f32]; 3], w: usize, h: usize, metho
             None => return false,
         }
     }
-    crate::parx::each_mut_zip(&mut (planes)[..], &(models)[..], |p, m| {
+    for (p, m) in planes.iter_mut().zip(&models) {
         let level = m.iter().map(|v| f64::from(*v)).sum::<f64>() / m.len().max(1) as f64;
-        crate::parx::each_mut_zip(&mut (p)[..], &(m)[..], |v, s| {
+        crate::parx::each_mut_zip(p, m, |v, s| {
             *v -= *s - level as f32;
         });
-    });
+    }
     true
 }
 

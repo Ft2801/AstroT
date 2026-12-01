@@ -484,7 +484,6 @@ pub enum Selection {
 
 impl Selection {
     /// The line the reference logs before starting the calibration, wording included.
-    #[allow(dead_code)]
     pub fn message(&self) -> String {
         match self {
             // The reference format string has no closing quote after the last filter; the

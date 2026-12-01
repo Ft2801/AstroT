@@ -45,8 +45,9 @@ pub fn float_to_uchar_range(v: f32) -> u8 {
     f as u8
 }
 
-fn row_order(h: usize, reverse: bool) -> Box<dyn Iterator<Item = usize>> {
-    if reverse { Box::new((0..h).rev()) } else { Box::new(0..h) }
+#[inline]
+fn src_row(h: usize, reverse: bool, out_y: usize) -> usize {
+    if reverse { h - 1 - out_y } else { out_y }
 }
 
 /// NetPBM file name: mono gets `.pgm` unless present, colour `.ppm` unless `.ppm`/`.pnm`.
@@ -68,15 +69,23 @@ pub fn netpbm_bytes(img: &Image, reverse_rows: bool) -> Result<Vec<u8>> {
     }
     let magic = if c == 1 { "P5" } else { "P6" };
     let mut out = format!("{magic}\n# CREATOR : AstroT\n{w} {h}\n65535\n").into_bytes();
-    out.reserve(w * h * c * 2);
+    let hdr_len = out.len();
+    out.resize(hdr_len + w * h * c * 2, 0);
     let d = img.data();
-    for y in row_order(h, reverse_rows) {
+    let np = w * h;
+    crate::parx::chunks_exact_mut_enum(&mut out[hdr_len..], w * c * 2, |out_y, row| {
+        let y = src_row(h, reverse_rows, out_y);
+        let row_base = y * w;
         for x in 0..w {
+            let at = row_base + x;
             for ch in 0..c {
-                out.extend_from_slice(&float_to_ushort_range(d[ch * w * h + y * w + x]).to_be_bytes());
+                let bytes = float_to_ushort_range(d[ch * np + at]).to_be_bytes();
+                let o = (x * c + ch) * 2;
+                row[o] = bytes[0];
+                row[o + 1] = bytes[1];
             }
         }
-    }
+    });
     Ok(out)
 }
 
@@ -90,7 +99,8 @@ pub fn bmp_bytes(img: &Image, reverse_rows: bool) -> Result<Vec<u8>> {
         return Err(Error::unsupported("savebmp", "only 1 or 3 channels"));
     }
     let pad = (4 - (w * 3) % 4) % 4;
-    let datasize = w * h * 3 + pad * h;
+    let row_stride = w * 3 + pad;
+    let datasize = row_stride * h;
     let filesize = datasize + 54;
     let mut out = Vec::with_capacity(filesize);
     out.extend_from_slice(b"BM");
@@ -105,20 +115,24 @@ pub fn bmp_bytes(img: &Image, reverse_rows: bool) -> Result<Vec<u8>> {
     out.extend_from_slice(&[0u8; 4]);
     out.extend_from_slice(&(datasize as u32).to_le_bytes());
     out.extend_from_slice(&[0u8; 12]);
+    out.resize(filesize, 0);
     let d = img.data();
-    let plane = |ch: usize| if c == 3 { ch } else { 0 };
-    for y in row_order(h, reverse_rows) {
+    let np = w * h;
+    let (p2, p1, p0) = if c == 3 { (2 * np, np, 0) } else { (0, 0, 0) };
+    crate::parx::chunks_exact_mut_enum(&mut out[54..], row_stride, |out_y, row| {
+        let y = src_row(h, reverse_rows, out_y);
+        let row_base = y * w;
         for x in 0..w {
-            let at = y * w + x;
-            for ch in [2usize, 1, 0] {
-                out.push(float_to_uchar_range(d[plane(ch) * w * h + at]));
-            }
+            let at = row_base + x;
+            let o = x * 3;
+            row[o] = float_to_uchar_range(d[p2 + at]);
+            row[o + 1] = float_to_uchar_range(d[p1 + at]);
+            row[o + 2] = float_to_uchar_range(d[p0 + at]);
         }
         if pad > 0 {
-            let bytes = [b'0', 0, 0];
-            out.extend_from_slice(&bytes[..pad]);
+            row[w * 3] = b'0';
         }
-    }
+    });
     Ok(out)
 }
 
@@ -137,14 +151,18 @@ pub fn jpeg_bytes(img: &Image, quality: u8, reverse_rows: bool) -> Result<Vec<u8
         return Err(Error::param("savejpg", format!("Invalid argument {quality}, aborting.")));
     }
     let d = img.data();
-    let mut buf = Vec::with_capacity(w * h * c);
-    for y in row_order(h, reverse_rows) {
+    let np = w * h;
+    let mut buf = vec![0u8; np * c];
+    crate::parx::chunks_exact_mut_enum(&mut buf, w * c, |out_y, row| {
+        let y = src_row(h, reverse_rows, out_y);
+        let row_base = y * w;
         for x in 0..w {
+            let at = row_base + x;
             for ch in 0..c {
-                buf.push(float_to_uchar_range(d[ch * w * h + y * w + x]));
+                row[x * c + ch] = float_to_uchar_range(d[ch * np + at]);
             }
         }
-    }
+    });
     // libjpeg-turbo's defaults (the encoder of the engine), coefficient for coefficient.
     Ok(crate::jpeg_turbo::encode(&buf, w, h, c, quality))
 }
@@ -157,22 +175,30 @@ pub fn webp_bytes(img: &Image, quality: f32, lossless: bool, reverse_rows: bool)
         return Err(Error::unsupported("save_webp", "only 1, 3 or 4 channels"));
     }
     let d = img.data();
+    let np = w * h;
     // A grey frame is stored as a grey RGB picture: WebP has no single channel layout here.
     let stored = if c == 1 { 3 } else { c };
-    let mut buf = Vec::with_capacity(w * h * stored);
-    for y in row_order(h, reverse_rows) {
-        for x in 0..w {
-            let at = y * w + x;
-            if c == 1 {
-                let v = float_to_uchar_range(d[at]);
-                buf.extend_from_slice(&[v, v, v]);
-            } else {
+    let mut buf = vec![0u8; np * stored];
+    crate::parx::chunks_exact_mut_enum(&mut buf, w * stored, |out_y, row| {
+        let y = src_row(h, reverse_rows, out_y);
+        let row_base = y * w;
+        if c == 1 {
+            for x in 0..w {
+                let v = float_to_uchar_range(d[row_base + x]);
+                let o = x * 3;
+                row[o] = v;
+                row[o + 1] = v;
+                row[o + 2] = v;
+            }
+        } else {
+            for x in 0..w {
+                let at = row_base + x;
                 for ch in 0..c {
-                    buf.push(float_to_uchar_range(d[ch * w * h + at]));
+                    row[x * c + ch] = float_to_uchar_range(d[ch * np + at]);
                 }
             }
         }
-    }
+    });
     let layout = if c == 4 { webp::PixelLayout::Rgba } else { webp::PixelLayout::Rgb };
     let encoder = webp::Encoder::new(&buf, layout, w as u32, h as u32);
     let memory = if lossless { encoder.encode_lossless() } else { encoder.encode(quality.clamp(0.0, 100.0)) };
@@ -187,14 +213,18 @@ pub fn jxl_bytes(img: &Image, quality: f64, effort: u8, lossless: bool, reverse_
         return Err(Error::unsupported("savejxl", "only 1 or 3 channels"));
     }
     let d = img.data();
-    let mut buf = Vec::with_capacity(w * h * c);
-    for y in row_order(h, reverse_rows) {
+    let np = w * h;
+    let mut buf = vec![0u8; np * c];
+    crate::parx::chunks_exact_mut_enum(&mut buf, w * c, |out_y, row| {
+        let y = src_row(h, reverse_rows, out_y);
+        let row_base = y * w;
         for x in 0..w {
+            let at = row_base + x;
             for ch in 0..c {
-                buf.push(float_to_uchar_range(d[ch * w * h + y * w + x]));
+                row[x * c + ch] = float_to_uchar_range(d[ch * np + at]);
             }
         }
-    }
+    });
     let layout = if c == 1 { jxl_encoder::PixelLayout::Gray8 } else { jxl_encoder::PixelLayout::Rgb8 };
     let bytes = if lossless {
         jxl_encoder::LosslessConfig::new().with_effort(effort).encode(&buf, w as u32, h as u32, layout)
@@ -219,7 +249,8 @@ pub fn psb_bytes(img: &Image, reverse_rows: bool) -> Result<Vec<u8>> {
         return Err(Error::param("save_psb", "an empty image cannot be written"));
     }
     let d = img.data();
-    let mut out = Vec::with_capacity(28 + w * h * c + 2);
+    let np = w * h;
+    let mut out = Vec::with_capacity(28 + np * c + 2);
     out.extend_from_slice(b"8BPS");
     out.extend_from_slice(&2u16.to_be_bytes());
     out.extend_from_slice(&[0u8; 6]);
@@ -235,12 +266,18 @@ pub fn psb_bytes(img: &Image, reverse_rows: bool) -> Result<Vec<u8>> {
     out.extend_from_slice(&0u32.to_be_bytes());
     // Image data: compression 0 (raw), then the planes one after the other.
     out.extend_from_slice(&0u16.to_be_bytes());
+    let hdr_len = out.len();
+    out.resize(hdr_len + np * c, 0);
     for ch in 0..c {
-        for y in row_order(h, reverse_rows) {
+        let plane = &d[ch * np..(ch + 1) * np];
+        let dst = &mut out[hdr_len + ch * np..hdr_len + (ch + 1) * np];
+        crate::parx::chunks_exact_mut_enum(dst, w, |out_y, row| {
+            let y = src_row(h, reverse_rows, out_y);
+            let row_base = y * w;
             for x in 0..w {
-                out.push(float_to_uchar_range(d[ch * w * h + y * w + x]));
+                row[x] = float_to_uchar_range(plane[row_base + x]);
             }
-        }
+        });
     }
     Ok(out)
 }

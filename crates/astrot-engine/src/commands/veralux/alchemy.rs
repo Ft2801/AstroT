@@ -155,8 +155,8 @@ pub(crate) fn parse_alchemy(args: &[String]) -> Result<Value> {
 fn normalize_input(planes: &mut [Vec<f32>]) {
     let max = f64::from(planes.iter().flatten().copied().fold(f32::NEG_INFINITY, f32::max));
     if max > 1.0 + 1e-5 && max <= 65535.0 {
-        for v in planes.iter_mut().flatten() {
-            *v /= 65535.0;
+        for p in planes.iter_mut() {
+            crate::parx::each_mut(p, |v| *v /= 65535.0);
         }
     }
 }
@@ -216,10 +216,10 @@ fn linear_fit(rgb: &mut [Vec<f32>], align_bg: bool, auto_gain: bool, boost: f64)
     }
     let (gain_g, gain_b) = (scale(gain_g, boost).as_f32(), scale(gain_b, boost).as_f32());
     for (ch, med, gain) in [(1usize, med_g, gain_g), (2, med_b, gain_b)] {
-        for v in rgb[ch].iter_mut() {
+        crate::parx::each_mut(&mut rgb[ch], |v| {
             let x = if align_bg { (*v - med) + med_r } else { *v };
             *v = ((x - med_r) * gain + med_r).clamp(0.0, 1.0);
-        }
+        });
     }
 }
 
@@ -227,7 +227,7 @@ fn linear_fit(rgb: &mut [Vec<f32>], align_bg: bool, auto_gain: bool, boost: f64)
 /// median backgrounds put back (DBXtract's algebra).
 fn quantum_unmix(rgb: &[Vec<f32>], c: [f64; 9]) -> (Vec<f32>, Vec<f32>) {
     let (r, g, b) = (&rgb[0], &rgb[1], &rgb[2]);
-    let fallback = || (r.clone(), g.iter().zip(b).map(|(g, b)| (g + b) * 0.5).collect());
+    let fallback = || (r.clone(), crate::parx::collect_range(g.len(), |i| (g[i] + b[i]) * 0.5));
     let [r1, r2, _, g1, g2, _, b1, b2, _] = c;
     let eps = 1e-8;
     if r2.abs() < eps {
@@ -247,15 +247,15 @@ fn quantum_unmix(rgb: &[Vec<f32>], c: [f64; 9]) -> (Vec<f32>, Vec<f32>) {
         ((2.0 * g1) as f32, b1 as f32, (2.0 * g1 + b1 + eps) as f32, r1 as f32, (r2 + eps) as f32, (bg_r + bg_gb) as f32);
     let mut ha = vec![0f32; r.len()];
     let mut oiii = vec![0f32; r.len()];
-    for i in 0..r.len() {
+    crate::parx::each_mut_enum2(&mut ha, &mut oiii, |i, hv, ov| {
         let (r0, g0, b0) = (r[i] - bgr, g[i] - bgg, b[i] - bgb);
         let o_g = (g0 - cota * r0) / dg;
         let o_b = (b0 - b2f * r0 / r2f) / db;
         let o = (two_g1 * o_g + b1f * o_b) / wsum + bggb;
         let h = (r0 - r1f * (o - bggb)) / r2e + bg_sum;
-        ha[i] = h.clamp(0.0, 1.0);
-        oiii[i] = o.clamp(0.0, 1.0);
-    }
+        *hv = h.clamp(0.0, 1.0);
+        *ov = o.clamp(0.0, 1.0);
+    });
     (ha, oiii)
 }
 
@@ -268,13 +268,15 @@ pub fn alchemy(planes: Vec<Vec<f32>>, p: &AlchemyParams) -> Vec<Vec<f32>> {
         rgb = vec![ha, oiii.clone(), oiii];
     }
     linear_fit(&mut rgb, p.bg_align, p.auto_fit, p.boost as f64 / 100.0);
-    let oiii: Vec<f32> = rgb[1].iter().zip(&rgb[2]).map(|(g, b)| (g + b) * 0.5).collect();
+    let (g, b) = (&rgb[1], &rgb[2]);
+    let oiii: Vec<f32> = crate::parx::collect_range(g.len(), |i| (g[i] + b[i]) * 0.5);
+    let ha = &rgb[0];
     [p.mix_r, p.mix_g, p.mix_b]
         .iter()
         .map(|m| {
             let mix = *m as f64 / 100.0;
             let (keep, take) = ((1.0 - mix) as f32, mix as f32);
-            rgb[0].iter().zip(&oiii).map(|(h, o)| h * keep + o * take).collect()
+            crate::parx::collect_range(ha.len(), |i| ha[i] * keep + oiii[i] * take)
         })
         .collect()
 }

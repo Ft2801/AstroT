@@ -33,10 +33,8 @@ pub const BLOCK: usize = 1 << 14;
 
 /// `f` over every sample of a plane.
 pub fn map_plane(plane: &mut [f32], f: impl Fn(f32) -> f32 + Sync + Send) {
-    crate::parx::chunks_mut(&mut plane[..], BLOCK, |block| {
-        crate::parx::each_mut(&mut (block)[..], |v| {
-            *v = f(*v);
-        });
+    crate::parx::each_mut(plane, |v| {
+        *v = f(*v);
     });
 }
 

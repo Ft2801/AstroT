@@ -178,44 +178,61 @@ pub fn auto_detect(
     let step: i64 = if is_cfa { 2 } else { 1 };
     let radius = 2 * step;
     let (wi, hi) = (w as i64, h as i64);
-    let mut det = Detection::default();
-    for y in 0..hi {
-        for x in 0..wi {
-            let idx = (x + y * wi) as usize;
-            let pixel = temp[idx];
-            if in_interval(pixel, cold_val, hot_val) {
-                continue;
-            }
-            let m = if y >= radius && y < hi - radius && x >= radius && x < wi - radius {
-                let mut v = [0f32; 24];
-                let mut nbm = 0;
-                let mut i = -radius;
-                while i <= radius {
-                    let mut j = -radius;
-                    while j <= radius {
-                        if i != 0 || j != 0 {
-                            v[nbm] = temp[((y + i) * wi + x + j) as usize];
-                            nbm += 1;
+    let row_fn = |y: i64| -> (usize, usize, Vec<(usize, f32)>) {
+        crate::parx::simd(|| {
+            let mut hot = 0usize;
+            let mut cold = 0usize;
+            let mut changes = Vec::new();
+            for x in 0..wi {
+                let idx = (x + y * wi) as usize;
+                let pixel = temp[idx];
+                if in_interval(pixel, cold_val, hot_val) {
+                    continue;
+                }
+                let m = if y >= radius && y < hi - radius && x >= radius && x < wi - radius {
+                    let mut v = [0f32; 24];
+                    let mut nbm = 0;
+                    let mut i = -radius;
+                    while i <= radius {
+                        let mut j = -radius;
+                        while j <= radius {
+                            if i != 0 || j != 0 {
+                                v[nbm] = temp[((y + i) * wi + x + j) as usize];
+                                nbm += 1;
+                            }
+                            j += step;
                         }
-                        j += step;
+                        i += step;
                     }
-                    i += step;
+                    median24(&mut v)
+                } else {
+                    median5x5_clipped(temp, x, y, wi, hi, is_cfa)
+                };
+                if do_hot && pixel > hot_val && pixel > m + k4 {
+                    let a = average3x3_f32(temp, x, y, wi, hi, is_cfa);
+                    if a < m + k2 {
+                        hot += 1;
+                        changes.push((idx, a * f0 + pixel * f1));
+                    }
+                } else if do_cold && pixel < cold_val && pixel + k < m {
+                    cold += 1;
+                    changes.push((idx, m * f0 + pixel * f1));
                 }
-                median24(&mut v)
-            } else {
-                median5x5_clipped(temp, x, y, wi, hi, is_cfa)
-            };
-            if do_hot && pixel > hot_val && pixel > m + k4 {
-                let a = average3x3_f32(temp, x, y, wi, hi, is_cfa);
-                if a < m + k2 {
-                    det.hot += 1;
-                    det.changes.push((idx, a * f0 + pixel * f1));
-                }
-            } else if do_cold && pixel < cold_val && pixel + k < m {
-                det.cold += 1;
-                det.changes.push((idx, m * f0 + pixel * f1));
             }
-        }
+            (hot, cold, changes)
+        })
+    };
+    let rows: Vec<_> = if w * h < crate::parx::MIN_LEN {
+        (0..hi).map(row_fn).collect()
+    } else {
+        use rayon::prelude::*;
+        (0..hi).into_par_iter().map(row_fn).collect()
+    };
+    let mut det = Detection::default();
+    for (hot, cold, changes) in rows {
+        det.hot += hot as u64;
+        det.cold += cold as u64;
+        det.changes.extend(changes);
     }
     det
 }
@@ -257,19 +274,32 @@ pub fn deviant_pixels(
     let thres_cold = if sig[0] == -1.0 { -1.0 } else { cmax((median - sig[0] * sigma) as f32, 0.0) };
     let thres_hot =
         if sig[1] == -1.0 { 65535.0 + 1.0 } else { cmin((median + sig[1] * sigma) as f32, if is_float { 1.0 } else { 65535.0 }) };
-    let mut out = Vec::new();
-    crate::parx::simd(|| {
-        for y in 0..h {
+    let row_fn = |y: usize| -> Vec<(usize, usize, Defect)> {
+        crate::parx::simd(|| {
+            let mut row = Vec::new();
+            let base = y * w;
             for x in 0..w {
-                let p = values[x + y * w];
+                let p = values[base + x];
                 if p >= thres_hot {
-                    out.push((x, y, Defect::Hot));
+                    row.push((x, y, Defect::Hot));
                 } else if p <= thres_cold {
-                    out.push((x, y, Defect::Cold));
+                    row.push((x, y, Defect::Cold));
                 }
             }
-        }
-    });
+            row
+        })
+    };
+    let rows: Vec<Vec<(usize, usize, Defect)>> = if w * h < crate::parx::MIN_LEN {
+        (0..h).map(row_fn).collect()
+    } else {
+        use rayon::prelude::*;
+        (0..h).into_par_iter().map(row_fn).collect()
+    };
+    let total: usize = rows.iter().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(total);
+    for row in rows {
+        out.extend(row);
+    }
     out
 }
 

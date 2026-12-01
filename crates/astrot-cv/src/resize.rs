@@ -78,30 +78,41 @@ pub fn resize_linear_f64(src: &[f64], sw: usize, sh: usize, dw: usize, dh: usize
             out[dx] = row[xofs[dx]];
         }
     };
-    let mut r0 = vec![0.0f64; dw];
-    let mut r1 = vec![0.0f64; dw];
+    let clip = |v: i32| -> usize {
+        if v < 0 {
+            0
+        } else if v < shi {
+            v as usize
+        } else {
+            sh - 1
+        }
+    };
+    let mut needed = vec![false; sh];
+    let mut yinfo = Vec::with_capacity(dh);
     for dy in 0..dh {
         let mut fy = ((dy as f64 + 0.5) * scale_y - 0.5) as f32;
         let sy = cv_floor(fy);
         fy -= sy as f32;
         let (b0, b1) = (f64::from(1.0f32 - fy), f64::from(fy));
-        let clip = |v: i32| -> usize {
-            if v < 0 {
-                0
-            } else if v < shi {
-                v as usize
-            } else {
-                sh - 1
-            }
-        };
         let (y0, y1) = (clip(sy), clip(sy + 1));
-        hresize(&src[y0 * sw..(y0 + 1) * sw], &mut r0);
-        hresize(&src[y1 * sw..(y1 + 1) * sw], &mut r1);
-        let out = &mut dst[dy * dw..(dy + 1) * dw];
+        needed[y0] = true;
+        needed[y1] = true;
+        yinfo.push((y0, y1, b0, b1));
+    }
+    let mut hrows = vec![0.0f64; sh * dw];
+    crate::parx::chunks_mut_enum(&mut hrows, dw, |sy, row_out| {
+        if needed[sy] {
+            hresize(&src[sy * sw..(sy + 1) * sw], row_out);
+        }
+    });
+    crate::parx::chunks_mut_enum(&mut dst, dw, |dy, out| {
+        let (y0, y1, b0, b1) = yinfo[dy];
+        let r0 = &hrows[y0 * dw..(y0 + 1) * dw];
+        let r1 = &hrows[y1 * dw..(y1 + 1) * dw];
         for x in 0..dw {
             out[x] = r0[x] * b0 + r1[x] * b1;
         }
-    }
+    });
     dst
 }
 

@@ -149,9 +149,9 @@ fn every_menu_entry_runs_and_representative_tools_apply() {
         ("Process/Stretch Tools/GHS (Generalized Hyperbolic)", "ghs"),
         ("Process/Stretch Tools/Histogram Transformation", "mtf"),
         ("Process/Stretch Tools/Auto Stretch", "stat_stretch"),
-        ("Process/More Utilities/Planetary/Wavelets Processing", "wavelets"),
+        ("Process/Filters & Enhancement/Wavelets Processing", "wavelets"),
         ("Process/Stretch Tools/Star Stretch", "star_stretch"),
-        ("Process/More Utilities/Filters and Enhancement/Unsharp Mask", "unsharp"),
+        ("Process/Filters & Enhancement/Unsharp Mask", "unsharp"),
         ("Process/Color Management/Background Neutralization", "background_neutralization"),
         ("Process/Color Management/Saturation", "saturation"),
     ] {
@@ -174,7 +174,7 @@ fn every_menu_entry_runs_and_representative_tools_apply() {
     let undo_base = app.session.doc(docs[0]).map(|d| d.undo.len()).unwrap_or_default();
     for (path, command) in [
         ("Process/Color Management/White Balance", "whitebalance"),
-        ("Process/Color Management/WaveScale Dark Structure Enhance", "wavescale_dark_enhance"),
+        ("Process/Filters & Enhancement/WaveScale Dark Structure Enhance", "wavescale_dark_enhance"),
     ] {
         exercise_tool(&mut app, &mut host, path, command);
     }

@@ -1049,22 +1049,23 @@ fn parse_fixbanding(args: &[String]) -> Result<Value> {
 fn rotate_quarter(img: &Image, plus90: bool) -> Result<Image> {
     let (w, h, c) = (img.width(), img.height(), img.channels());
     let (nw, nh) = (h, w);
-    let mut out = Vec::with_capacity(w * h * c);
-    for plane in img.planes() {
-        let mut t = vec![0f32; w * h];
-        for r in 0..nh {
-            for col in 0..nw {
-                // transpose: t[r][col] = in[col][r]
-                t[r * nw + col] = plane[col * w + r];
-            }
+    let npix = w * h;
+    let mut out = vec![0f32; npix * c];
+    if nw > 0 && nh > 0 {
+        for (ch, plane) in img.planes().enumerate() {
+            crate::parx::chunks_mut_enum(&mut out[ch * npix..(ch + 1) * npix], nw, |r, out_row| {
+                if plus90 {
+                    let src_x = nh - 1 - r;
+                    for (col, slot) in out_row.iter_mut().enumerate() {
+                        *slot = plane[col * w + src_x];
+                    }
+                } else {
+                    for (col, slot) in out_row.iter_mut().enumerate() {
+                        *slot = plane[(nw - 1 - col) * w + r];
+                    }
+                }
+            });
         }
-        let mut f = vec![0f32; w * h];
-        for r in 0..nh {
-            for col in 0..nw {
-                f[r * nw + col] = if plus90 { t[(nh - 1 - r) * nw + col] } else { t[r * nw + (nw - 1 - col)] };
-            }
-        }
-        out.extend(f);
     }
     let mut res = img.with_data(nw, nh, c, out)?;
     res.meta = img.meta.clone();
@@ -1099,13 +1100,13 @@ pub(crate) fn apply_banding(img: &mut Image, p: &BandingParams) -> Result<()> {
     let mut minimum = f64::MAX;
     let mut fix = vec![0f32; w * h * c];
     for chan in 0..c {
-        let plane = work.plane(chan).ok_or_else(|| Error::param("image", "missing channel"))?.to_vec();
+        let plane = work.plane(chan).ok_or_else(|| Error::param("image", "missing channel"))?;
         let (background, mad) = if ushort {
-            let words: Vec<u16> = plane.iter().map(|&v| robust::word_of(v)).filter(|&x| x != 0).collect();
+            let mut words: Vec<u16> = plane.iter().map(|&v| robust::word_of(v)).filter(|&x| x != 0).collect();
             if words.is_empty() {
                 return Err(Error::param("statistics", "Error: statistics computation failed."));
             }
-            let med = robust::histogram_median_u16(&mut words.clone());
+            let med = robust::histogram_median_u16(&mut words);
             (med, f64::from(robust::mad_u16(&words, med)))
         } else {
             let good: Vec<f32> = plane.iter().copied().filter(|v| *v != 0.0 && !v.is_nan()).collect();
@@ -1117,40 +1118,66 @@ pub(crate) fn apply_banding(img: &mut Image, p: &BandingParams) -> Result<()> {
         };
         let globalsigma = mad * astrot_core::MAD_NORM;
         let mut rowvalue = vec![0f64; h];
-        for (row, rv) in rowvalue.iter_mut().enumerate() {
-            let line = &plane[row * w..(row + 1) * w];
-            let median = if ushort {
-                let mut l: Vec<u16> = crate::parx::map_collect(line, |&v| robust::word_of(v));
-                l.sort_unstable();
-                let reject = robust::round_to_word(background + invsigma * globalsigma);
+        if ushort {
+            let reject = robust::round_to_word(background + invsigma * globalsigma);
+            let eval = |buf: &mut Vec<u16>, (row, rv): (usize, &mut f64)| {
+                let line = &plane[row * w..(row + 1) * w];
+                buf.clear();
+                buf.extend(line.iter().map(|&v| robust::word_of(v)));
+                buf.sort_unstable();
                 let mut n = w;
                 for i in (0..w).rev() {
-                    if l[i] < reject {
+                    if buf[i] < reject {
                         break;
                     }
                     n -= 1;
                 }
-                sorted_median_u16(&l, n)
-            } else {
-                let mut l = line.to_vec();
-                crate::parx::sort_total(&mut l[..]);
-                let reject = (background + invsigma * globalsigma) as f32;
-                let mut n = w;
-                for i in (0..w).rev() {
-                    if l[i] < reject {
-                        break;
-                    }
-                    n -= 1;
-                }
-                sorted_median_f32(&l, n)
+                *rv = background - sorted_median_u16(buf, n);
             };
-            *rv = background - median;
-            minimum = minimum.min(*rv);
+            if w * h < crate::parx::MIN_LEN {
+                let mut buf = Vec::with_capacity(w);
+                for item in rowvalue.iter_mut().enumerate() {
+                    eval(&mut buf, item);
+                }
+            } else {
+                use rayon::prelude::*;
+                rowvalue.par_iter_mut().enumerate().for_each_init(|| Vec::with_capacity(w), eval);
+            }
+        } else {
+            let reject = (background + invsigma * globalsigma) as f32;
+            let eval = |buf: &mut Vec<f32>, (row, rv): (usize, &mut f64)| {
+                let line = &plane[row * w..(row + 1) * w];
+                buf.clear();
+                buf.extend_from_slice(line);
+                buf.sort_unstable_by(f32::total_cmp);
+                let mut n = w;
+                for i in (0..w).rev() {
+                    if buf[i] < reject {
+                        break;
+                    }
+                    n -= 1;
+                }
+                *rv = background - sorted_median_f32(buf, n);
+            };
+            if w * h < crate::parx::MIN_LEN {
+                let mut buf = Vec::with_capacity(w);
+                for item in rowvalue.iter_mut().enumerate() {
+                    eval(&mut buf, item);
+                }
+            } else {
+                use rayon::prelude::*;
+                rowvalue.par_iter_mut().enumerate().for_each_init(|| Vec::with_capacity(w), eval);
+            }
         }
-        for (row, rv) in rowvalue.iter().enumerate() {
+        for &rv in &rowvalue {
+            minimum = minimum.min(rv);
+        }
+        let chan_fix = &mut fix[chan * w * h..(chan + 1) * w * h];
+        crate::parx::chunks_exact_mut_enum(chan_fix, w, |row, drow| {
+            let rv = rowvalue[row];
             let v = if ushort { f32::from(robust::round_to_word(rv - minimum)) } else { (rv - minimum) as f32 };
-            fix[chan * w * h + row * w..chan * w * h + (row + 1) * w].iter_mut().for_each(|x| *x = v);
-        }
+            drow.fill(v);
+        });
     }
     let coeff = p.amount as f32;
     crate::parx::each_mut(&mut (fix)[..], |x| {

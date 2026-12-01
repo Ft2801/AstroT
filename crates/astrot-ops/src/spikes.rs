@@ -339,12 +339,12 @@ pub fn detect_stars(img: &Image) -> Vec<SpikeStar> {
             let pdy: [isize; 8] =
                 [0, probe_r as isize, probe_r as isize, probe_r as isize, 0, -(probe_r as isize), -(probe_r as isize), -(probe_r as isize)];
             let mut probes = [0.0f32; 8];
-            crate::parx::each_mut_enum(&mut probes[..8], |p, probes_at| {
+            for p in 0..8 {
                 let spx = (icx as isize + pdx[p]).clamp(0, w as isize - 1) as usize;
                 let spy = (icy as isize + pdy[p]).clamp(0, h as isize - 1) as usize;
-                (*probes_at) = bl(spx, spy);
-            });
-            crate::parx::sort_stable(&mut probes[..], |a, b| crate::parx::cmp_nan_last(a, b));
+                probes[p] = bl(spx, spy);
+            }
+            probes.sort_by(|a, b| crate::parx::cmp_nan_last(*a, *b));
             let local_bg = (probes[3] + probes[4]) * 0.5;
 
             // Half-maximum scan on four axes, with sub-pixel interpolation.

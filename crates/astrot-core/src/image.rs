@@ -98,10 +98,27 @@ impl Image {
         }
         let np = width * height;
         let mut data = vec![0.0f32; n];
-        for (c, plane) in data.chunks_exact_mut(np).enumerate() {
-            for (i, px) in plane.iter_mut().enumerate() {
-                *px = src[i * channels + c];
+        let threads = std::thread::available_parallelism().map_or(1, |t| t.get()).min(32);
+        let per = np.div_ceil((threads / channels).max(1)).max(1 << 16);
+        if np <= per || threads <= 1 {
+            for (c, plane) in data.chunks_exact_mut(np).enumerate() {
+                for (i, px) in plane.iter_mut().enumerate() {
+                    *px = src[i * channels + c];
+                }
             }
+        } else {
+            std::thread::scope(|scope| {
+                for (c, plane) in data.chunks_exact_mut(np).enumerate() {
+                    for (k, block) in plane.chunks_mut(per).enumerate() {
+                        scope.spawn(move || {
+                            let first = k * per;
+                            for (j, px) in block.iter_mut().enumerate() {
+                                *px = src[(first + j) * channels + c];
+                            }
+                        });
+                    }
+                }
+            });
         }
         Ok(Self { width, height, channels, data, meta: Metadata::default() })
     }
@@ -185,12 +202,12 @@ impl Image {
     }
     /// Iterate over planes.
     pub fn planes(&self) -> std::slice::ChunksExact<'_, f32> {
-        let np = self.pixel_count();
+        let np = self.pixel_count().max(1);
         self.data.chunks_exact(np)
     }
     /// Iterate over planes, mutable.
     pub fn planes_mut(&mut self) -> std::slice::ChunksExactMut<'_, f32> {
-        let np = self.pixel_count();
+        let np = self.pixel_count().max(1);
         self.data.chunks_exact_mut(np)
     }
     /// Mutable access to the first three planes at once (for RGB kernels).

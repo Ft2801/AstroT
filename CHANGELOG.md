@@ -11,13 +11,23 @@ First public release.
 
 ### Workspace and interface
 
-- Desktop workspace for Windows, macOS and Linux with toolbar, menus and MDI sub-windows.
-- Left sidebar with Console, Header and History; right sidebar with Previews, Search, Stats and the
-  Script page of the JavaScript console. Both sidebars slide open and resize from their edge.
+- Desktop workspace for Windows, macOS and Linux with toolbar, menus and MDI sub-windows, organised
+  into five top-level menus (`Project`, `Process`, `Stacking`, `Mask`, `View`) and ten first-level
+  `Process` categories (`Stretch Tools`, `Color Management`, `AI Processing`, `Channel Operations`,
+  `Filters & Enhancement`, `Stars, PSF & Optics`, `Astrometry & Photometry`, `Planetary & Solar`,
+  `Utilities` including `VeraLux`, and `Effects`).
+- Dropdown menus cap their height at 90% of the screen height and scroll smoothly with top/bottom
+  directional arrow controls and hidden scrollbars on compact displays.
+- Left sidebar with Console, Header and History; right sidebar with Previews, localised Search
+  (`Ctrl+K`), Stats and the Script page of the JavaScript console. Both sidebars slide open and
+  resize from their edge.
+- Keyboard shortcuts across the workspace (`Ctrl+O`, `Ctrl+S`, `Ctrl+Z`, `Ctrl+Shift+Z` / `Ctrl+Y`,
+  `Ctrl+0`, `Ctrl+1`, `Ctrl++`, `Ctrl+-`, `Ctrl+K`, `Ctrl+W`, `F1`) with shortcut hints in toolbar
+  tooltips.
 - Dark interface with orange accents, rounded spin boxes, sliders and check boxes, and a uniform
   button style in every dialog.
-- Tool windows open centred in the workspace and size themselves to their content; windows with many
-  parameters group them in titled boxes laid out in two columns.
+- Tool windows open centred and clamped to the workspace so they stay usable on compact screens;
+  windows with many parameters group them in titled boxes laid out in two columns.
 - Sub-windows resize from every edge and corner, fade in and out, and can be tiled in a grid, side by
   side or stacked.
 - Image window strips: NAME duplicates or renames a view, LINK links the pan and zoom of two views,
@@ -34,9 +44,11 @@ First public release.
 
 ### File formats
 
-- FITS with tile compression, XISF, TIFF with its ICC profile, PNG, JPEG, WebP and PSB export, SER,
-  AVI, the RAW formats of the major camera makers and the project format.
-- Bayer and X-Trans demosaicing with the edge-aware and Markesteijn algorithms.
+- FITS with tile compression, XISF (with parallel byte shuffling), TIFF with its ICC profile, PNG,
+  JPEG, WebP, JXL, BMP, NetPBM and PSB parallel export, SER, AVI, the RAW formats of the major
+  camera makers and the project format.
+- Bayer and X-Trans demosaicing with all ten algorithms parallelised (including AMaZE, RCD,
+  BayerFast, edge-aware and Markesteijn).
 - Header Editor with add, update, delete and import of FITS keywords.
 - FITS Bundle export: several images written as the extensions of one multi-extension FITS file.
 - Color Profile Management: assignment of and conversion to sRGB, Adobe RGB, ProPhoto RGB, Linear RGB
@@ -101,8 +113,9 @@ First public release.
 ### AI
 
 - Model store for GraXpert (background, denoise, object and stellar deconvolution), the Aberration
-  Remover and Cosmic Clarity. Every file is pinned by size and SHA-256; downloads resume after an
-  interruption, and a payload that does not match is deleted.
+  Remover (managed directly from its AI Processing dialog) and Cosmic Clarity. Every file is pinned
+  by size and SHA-256; downloads resume after an interruption, and a payload that does not match is
+  deleted.
 - Models run in the Python runtime included in every package (CPython 3.13 with numpy, tifffile,
   astropy and ONNX Runtime), on the GPU through DirectML on Windows and on the CPU elsewhere.
 - Cosmic Clarity: sharpening, denoise, 2x, 3x and 4x super-resolution and satellite trail removal.

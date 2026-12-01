@@ -163,6 +163,12 @@ impl AstroTApp {
             if ui.button(self.tr("Check for updates now")).clicked() {
                 self.pending.push(Pending::Ui(UiAction::CheckForUpdates));
             }
+            if ui.button(self.tr("Welcome to AstroT")).clicked() {
+                self.pending.push(Pending::Ui(UiAction::WelcomeScreen));
+            }
+            if ui.button(self.tr("Open Log Folder")).clicked() {
+                self.pending.push(Pending::Ui(UiAction::OpenLogFolder));
+            }
         });
     }
 

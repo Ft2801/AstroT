@@ -106,6 +106,36 @@ fn kernel_rows<T, F: Fn(usize, &mut [T])>(s: &mut [T], n: usize, first: usize, e
     }
 }
 
+/// The rows of a block with a per-worker scratch value.
+#[multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn kernel_rows_init<T, S, F: Fn(usize, &mut [T], &mut S)>(s: &mut [T], n: usize, first: usize, exact: bool, scratch: &mut S, f: &F) {
+    if exact {
+        for (i, c) in s.chunks_exact_mut(n).enumerate() {
+            f(first + i, c, scratch);
+        }
+    } else {
+        for (i, c) in s.chunks_mut(n).enumerate() {
+            f(first + i, c, scratch);
+        }
+    }
+}
+
+/// The rows of two slices in lockstep.
+#[multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn kernel_rows2<A, B, F: Fn(usize, &mut [A], &mut [B])>(a: &mut [A], b: &mut [B], n: usize, first: usize, f: &F) {
+    for (i, (ra, rb)) in a.chunks_mut(n).zip(b.chunks_mut(n)).enumerate() {
+        f(first + i, ra, rb);
+    }
+}
+
+/// The rows of three slices in lockstep.
+#[multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1", "aarch64+neon"))]
+fn kernel_rows3<A, B, C, F: Fn(usize, &mut [A], &mut [B], &mut [C])>(a: &mut [A], b: &mut [B], c: &mut [C], n: usize, first: usize, f: &F) {
+    for (i, ((ra, rb), rc)) in a.chunks_mut(n).zip(b.chunks_mut(n)).zip(c.chunks_mut(n)).enumerate() {
+        f(first + i, ra, rb, rc);
+    }
+}
+
 /// The rows of `s` in blocks of whole rows, on every core when the buffer is long.
 fn rows<T: Send>(s: &mut [T], n: usize, exact: bool, f: &(impl Fn(usize, &mut [T]) + Sync + Send)) {
     if n == 0 {
@@ -116,6 +146,28 @@ fn rows<T: Send>(s: &mut [T], n: usize, exact: bool, f: &(impl Fn(usize, &mut [T
     } else {
         let per = (BLOCK / n).max(1);
         s.par_chunks_mut(n * per).enumerate().for_each(|(k, block)| kernel_rows(block, n, k * per, exact, f));
+    }
+}
+
+/// The rows of `s` with a per-worker scratch value allocated once per thread instead of per row.
+fn rows_init<T: Send, S>(
+    s: &mut [T],
+    n: usize,
+    exact: bool,
+    init: &(impl Fn() -> S + Sync + Send),
+    f: &(impl Fn(usize, &mut [T], &mut S) + Sync + Send),
+) {
+    if n == 0 {
+        return;
+    }
+    if s.len() < MIN_LEN {
+        let mut scratch = init();
+        kernel_rows_init(s, n, 0, exact, &mut scratch, f);
+    } else {
+        let per = (BLOCK / n).max(1);
+        s.par_chunks_mut(n * per)
+            .enumerate()
+            .for_each_init(init, |scratch, (k, block)| kernel_rows_init(block, n, k * per, exact, scratch, f));
     }
 }
 
@@ -177,6 +229,69 @@ pub fn chunks_mut_enum<T: Send>(s: &mut [T], n: usize, f: impl Fn(usize, &mut [T
 /// `for (i, c) in s.chunks_exact_mut(n).enumerate()`.
 pub fn chunks_exact_mut_enum<T: Send>(s: &mut [T], n: usize, f: impl Fn(usize, &mut [T]) + Sync + Send) {
     rows(s, n, true, &f);
+}
+
+/// Like [`chunks_mut_enum`], with one scratch value created per worker thread via `init`.
+pub fn chunks_mut_enum_init<T: Send, S>(
+    s: &mut [T],
+    n: usize,
+    init: impl Fn() -> S + Sync + Send,
+    f: impl Fn(usize, &mut [T], &mut S) + Sync + Send,
+) {
+    rows_init(s, n, false, &init, &f);
+}
+
+/// Like [`chunks_exact_mut_enum`], with one scratch value created per worker thread via `init`.
+pub fn chunks_exact_mut_enum_init<T: Send, S>(
+    s: &mut [T],
+    n: usize,
+    init: impl Fn() -> S + Sync + Send,
+    f: impl Fn(usize, &mut [T], &mut S) + Sync + Send,
+) {
+    rows_init(s, n, true, &init, &f);
+}
+
+/// Row loop over two slices in lockstep, avoiding per-pixel index division and modulo.
+pub fn chunks_mut_enum2<A: Send, B: Send>(a: &mut [A], b: &mut [B], n: usize, f: impl Fn(usize, &mut [A], &mut [B]) + Sync + Send) {
+    if n == 0 {
+        return;
+    }
+    let len = a.len().min(b.len());
+    let (a, b) = (&mut a[..len], &mut b[..len]);
+    if len < MIN_LEN {
+        kernel_rows2(a, b, n, 0, &f);
+    } else {
+        let per = (BLOCK / n).max(1);
+        a.par_chunks_mut(n * per)
+            .zip(b.par_chunks_mut(n * per))
+            .enumerate()
+            .for_each(|(k, (ba, bb))| kernel_rows2(ba, bb, n, k * per, &f));
+    }
+}
+
+/// Row loop over three slices in lockstep, avoiding per-pixel index division and modulo.
+pub fn chunks_mut_enum3<A: Send, B: Send, C: Send>(
+    a: &mut [A],
+    b: &mut [B],
+    c: &mut [C],
+    n: usize,
+    f: impl Fn(usize, &mut [A], &mut [B], &mut [C]) + Sync + Send,
+) {
+    if n == 0 {
+        return;
+    }
+    let len = a.len().min(b.len()).min(c.len());
+    let (a, b, c) = (&mut a[..len], &mut b[..len], &mut c[..len]);
+    if len < MIN_LEN {
+        kernel_rows3(a, b, c, n, 0, &f);
+    } else {
+        let per = (BLOCK / n).max(1);
+        a.par_chunks_mut(n * per)
+            .zip(b.par_chunks_mut(n * per))
+            .zip(c.par_chunks_mut(n * per))
+            .enumerate()
+            .for_each(|(k, ((ba, bb), bc))| kernel_rows3(ba, bb, bc, n, k * per, &f));
+    }
 }
 
 /// `v.sort_by(f32::total_cmp)`: a total order, so the sorted buffer is the same whichever way it
