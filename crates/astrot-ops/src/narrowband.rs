@@ -53,10 +53,6 @@ impl Default for NbLayer {
 }
 
 impl NbLayer {
-    /// A layer of the given hue with the defaults of the dialog for everything else.
-    pub fn with_hue(hue: f64) -> Self {
-        Self { hue, ..Self::default() }
-    }
 
     /// `_apply_nb_screen`: the levels of the layer, its colour and its screen blend.
     pub fn apply(&self, out: &mut Image, mono: &Image) -> Result<()> {

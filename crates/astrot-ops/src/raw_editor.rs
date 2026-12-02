@@ -445,18 +445,6 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
     (rp + m, gp + m, bp + m)
 }
 
-/// Deterministic hash noise (TStar `Processor::hashNoise`, GLSL hash pattern).
-pub fn hash_noise(x: f32, y: f32) -> f32 {
-    let mut p3x = (x * 0.1031).abs() % 1.0;
-    let mut p3y = (y * 0.1031).abs() % 1.0;
-    let mut p3z = p3x;
-    let dot = p3x * (p3y + 33.33) + p3y * (p3z + 33.33) + p3z * (p3x + 33.33);
-    p3x = (p3x + dot).abs() % 1.0;
-    p3y = (p3y + dot).abs() % 1.0;
-    p3z = (p3z + dot).abs() % 1.0;
-    ((p3x + p3y) * p3z).abs() % 1.0
-}
-
 /// Quintic-interpolated gradient noise in `[-1, 1]` (TStar `Processor::gradientNoise`).
 pub fn gradient_noise(px: f32, py: f32) -> f32 {
     let ix = px.floor();

@@ -1073,14 +1073,6 @@ fn sgarea(x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
     (f64::from(sgn_dx) * (0.5 * f64::from(xhi - xtop) * (1.0 + f64::from(yhi)) + f64::from(xtop) - f64::from(xlo))) as f32
 }
 
-/// `boxer` (cdrizzlebox.c): the overlap area between the clockwise quadrilateral
-/// (x, y) and the unit square centred on (is, js).
-/// [`boxer`] for the local comparison with the reference build.
-#[doc(hidden)]
-pub fn boxer_check(is: f32, js: f32, x: &[f32; 4], y: &[f32; 4]) -> f32 {
-    boxer(is, js, x, y)
-}
-
 #[inline]
 fn boxer(is: f32, js: f32, x: &[f32; 4], y: &[f32; 4]) -> f32 {
     let is = is - 0.5;

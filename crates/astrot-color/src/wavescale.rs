@@ -411,10 +411,6 @@ impl Default for HdrParams {
 }
 
 impl HdrParams {
-    /// the engine's automatic dimming gamma: `1.0 + 0.2 * n_scales` when the preset gives none.
-    pub fn auto_dim_gamma(scales: usize) -> f32 {
-        1.0 + scales as f32 * 0.2
-    }
 }
 
 /// `WavescaleHDRWorker::run` / `compute_wavescale_hdr`: compress the coarse wavelet scales

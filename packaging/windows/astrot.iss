@@ -42,6 +42,16 @@
 #define AppURL "https://github.com/Ft2801/AstroT"
 #define AppExeName "astrot.exe"
 #define AppIdValue "{{6B8F2C41-3D7E-4A95-9C1B-2E7F5A9D4C83}"
+; The ARM64 build (build_installer.bat passes /DArm64 for aarch64-pc-windows-msvc) installs only on
+; Windows on ARM and names its setup with the architecture; the x86-64 one keeps the plain name
+; and still installs on Windows 11 on ARM, which runs x64 programs.
+#ifdef Arm64
+  #define SetupSuffix "_arm64"
+  #define SetupArch "arm64"
+#else
+  #define SetupSuffix ""
+  #define SetupArch "x64compatible"
+#endif
 
 [Setup]
 AppId={#AppIdValue}
@@ -66,7 +76,7 @@ DisableWelcomePage=no
 LicenseFile=..\generated\LICENSE.txt
 InfoBeforeFile=..\generated\CHANGELOG.txt
 OutputDir=..\..\dist
-OutputBaseFilename=AstroT_Setup_{#AppVersion}
+OutputBaseFilename=AstroT_Setup_{#AppVersion}{#SetupSuffix}
 SetupIconFile=..\assets\AstroT.ico
 WizardImageFile=..\assets\WizardImage.bmp
 WizardSmallImageFile=..\assets\WizardSmallImage.bmp
@@ -75,8 +85,8 @@ UninstallDisplayIcon={app}\bin\{#AppExeName}
 UninstallDisplayName={#AppName} v{#AppVersion}
 Compression=lzma2/normal
 SolidCompression=yes
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed={#SetupArch}
+ArchitecturesInstallIn64BitMode={#SetupArch}
 MinVersion=10.0
 PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=dialog commandline

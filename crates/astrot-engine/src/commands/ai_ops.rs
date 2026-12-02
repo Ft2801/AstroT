@@ -952,12 +952,17 @@ fn centre_coordinate(text: &str, hours: bool) -> Option<f64> {
 }
 
 /// `platesolve` takes the options of the suite (`-ra= -dec= -pixelscale= -fov= -solver=`) and the
-/// line of Siril: `platesolve [-force] [ra,dec] [-focal=] [-pixelsize=] [-noflip] [-order=]
-/// [-radius=] [-limitmag=[+-]] [-nocache]`.
+/// line of Siril 1.5: `platesolve [-force] [ra,dec] [-focal=] [-pixelsize=] [-noflip] [-order=]
+/// [-radius=] [-limitmag=[+-]] [-nocache] [-catalog=] [-nocrop] [-downscale] [-disto=]
+/// [-localasnet [-blindpos] [-blindres]]`.
 fn parse_platesolve(args: &[String]) -> Result<Value> {
     let bad = |a: &str| Error::param("platesolve", format!("Invalid argument to {a}, aborting."));
     let mut centre: Option<(f64, f64)> = None;
-    let (mut focal, mut pixel_size, mut order, mut limitmag, mut limitmag_delta) = (None, None, 1_i64, 0.0_f64, 0.0_f64);
+    // the SIP order of the settings of the reference, 3
+    let (mut focal, mut pixel_size, mut order, mut limitmag, mut limitmag_delta) = (None, None, 3_i64, 0.0_f64, 0.0_f64);
+    let (mut downscale, mut nocrop, mut localasnet, mut blindpos, mut blindres) = (false, false, false, false, false);
+    let (mut catalog, mut disto): (Option<String>, Option<String>) = (None, None);
+    let mut notes: Vec<String> = Vec::new();
     let mut rest: Vec<String> = Vec::new();
     for a in args {
         if !a.starts_with('-') && a.contains(',') {
@@ -980,16 +985,31 @@ fn parse_platesolve(args: &[String]) -> Result<Value> {
             } else {
                 limitmag = m;
             }
-        } else if matches!(a.as_str(), "-force" | "-noflip" | "-nocache") {
+        } else if matches!(a.as_str(), "-force" | "-noflip" | "-nocache" | "-noreg") {
             // every call solves anew; the frame is never flipped by the solver
-        } else if matches!(a.as_str(), "-downscale" | "-nocrop" | "-blindpos" | "-blindres" | "-localasnet")
-            || a.starts_with("-disto=")
-            || a.starts_with("-catalog=")
-        {
-            return Err(Error::unsupported(
-                "platesolve",
-                format!("the option {a} belongs to the astrometry.net or distortion backend, which AstroT does not run"),
-            ));
+        } else if a == "-downscale" {
+            downscale = true;
+        } else if a == "-nocrop" {
+            nocrop = true;
+        } else if a == "-blindpos" {
+            blindpos = true;
+        } else if a == "-blindres" {
+            blindres = true;
+        } else if a.eq_ignore_ascii_case("-localasnet") {
+            if catalog.is_some() {
+                notes.push("Specifying a catalog has no effect for astrometry.net solving".into());
+            }
+            localasnet = true;
+        } else if let Some(v) = a.strip_prefix("-catalog=") {
+            if !matches!(v, "tycho2" | "nomad" | "gaia" | "localgaia" | "ppmxl" | "bsc" | "apass") {
+                return Err(bad(a));
+            }
+            catalog = Some(v.to_string());
+        } else if let Some(v) = a.strip_prefix("-disto=") {
+            if v.is_empty() {
+                return Err(bad(a));
+            }
+            disto = Some(v.to_string());
         } else {
             rest.push(a.clone());
         }
@@ -1021,9 +1041,22 @@ fn parse_platesolve(args: &[String]) -> Result<Value> {
             "platesolve [ra,dec] [-focal=] [-pixelsize=] [-order=] [-limitmag=[+-]] [-ra=<deg>] [-dec=<deg>] [-radius=<deg>] [-pixelscale=<arcsec/px>] [-fov=<deg>] [-solver=astap|native]",
         ));
     }
+    if !localasnet {
+        // the solver of the reference cannot be blind
+        if blindpos {
+            notes.push("Siril internal solver cannot be set blind in position".into());
+            blindpos = false;
+        }
+        if blindres {
+            notes.push("Siril internal solver cannot be set blind in resolution".into());
+            blindres = false;
+        }
+    }
     Ok(json!({
         "ra": ra, "dec": dec, "radius": radius, "pixelscale": pixel_scale, "fov": fov, "solver": solver,
         "order": order, "limitmag": limitmag, "limitmag_delta": limitmag_delta,
+        "downscale": downscale, "nocrop": nocrop, "catalog": catalog, "disto": disto,
+        "localasnet": localasnet, "blindpos": blindpos, "blindres": blindres, "notes": notes,
     }))
 }
 
@@ -1453,7 +1486,15 @@ mod tests {
         assert_eq!((v["ra"].clone(), v["pixelscale"].clone()), (json!(10.0), json!(1.5)));
         assert!(parse_platesolve(&args("-focal=400")).is_err(), "the focal length alone");
         assert!(parse_platesolve(&args("-order=9")).is_err());
-        assert!(parse_platesolve(&args("-catalog=gaia")).is_err());
+        // the options of Siril 1.5
+        let v = parse_platesolve(&args("-catalog=gaia -nocrop -downscale -disto=d.fit")).expect("read");
+        assert_eq!((v["catalog"].clone(), v["nocrop"].clone(), v["downscale"].clone(), v["disto"].clone()), (json!("gaia"), json!(true), json!(true), json!("d.fit")));
+        assert!(parse_platesolve(&args("-catalog=hipparcos")).is_err());
+        let v = parse_platesolve(&args("-blindpos")).expect("read");
+        assert_eq!(v["blindpos"], json!(false), "the internal solver cannot be blind");
+        let v = parse_platesolve(&args("-localasnet -blindpos -blindres")).expect("read");
+        assert_eq!((v["blindpos"].clone(), v["blindres"].clone()), (json!(true), json!(true)));
+        assert_eq!(parse_platesolve(&[]).expect("read")["order"], json!(3), "the SIP order of the settings");
     }
 
     #[test]

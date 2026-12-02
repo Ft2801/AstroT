@@ -1436,6 +1436,13 @@ fn parse_seqplatesolve(args: &[String]) -> Result<Value> {
         limitmag: None,
         nocache: false,
         order: None,
+        downscale: false,
+        nocrop: false,
+        catalog: None,
+        disto: None,
+        localasnet: false,
+        blindpos: false,
+        blindres: false,
     };
     let mut first = true;
     for a in args {
@@ -1480,14 +1487,26 @@ fn parse_seqplatesolve(args: &[String]) -> Result<Value> {
                 return Err(Error::param("seqplatesolve", format!("Invalid argument to {a}, aborting.")));
             }
             p.order = Some(order);
-        } else if matches!(a.as_str(), "-downscale" | "-nocrop" | "-blindpos" | "-blindres" | "-localasnet" | "-disto=")
-            || a.starts_with("-disto=")
-            || a.starts_with("-catalog=")
-        {
-            return Err(Error::unsupported(
-                "seqplatesolve",
-                format!("the option {a} belongs to the astrometry.net or distortion backend, which AstroT does not run"),
-            ));
+        } else if *a == "-downscale" {
+            p.downscale = true;
+        } else if *a == "-nocrop" {
+            p.nocrop = true;
+        } else if *a == "-blindpos" {
+            p.blindpos = true;
+        } else if *a == "-blindres" {
+            p.blindres = true;
+        } else if a.eq_ignore_ascii_case("-localasnet") {
+            p.localasnet = true;
+        } else if let Some(v) = a.strip_prefix("-catalog=") {
+            if !matches!(v, "tycho2" | "nomad" | "gaia" | "localgaia" | "ppmxl" | "bsc" | "apass") {
+                return Err(Error::param("seqplatesolve", format!("Invalid argument to {a}, aborting.")));
+            }
+            p.catalog = Some(v.to_string());
+        } else if let Some(v) = a.strip_prefix("-disto=") {
+            if v.is_empty() {
+                return Err(Error::param("seqplatesolve", format!("Invalid argument to {a}, aborting.")));
+            }
+            p.disto = Some(v.to_string());
         } else {
             return Err(Error::param("seqplatesolve", format!("Unknown parameter {a}, aborting.")));
         }
@@ -1511,6 +1530,20 @@ struct SeqPlateSolveParams {
     nocache: bool,
     #[serde(default)]
     order: Option<usize>,
+    #[serde(default)]
+    downscale: bool,
+    #[serde(default)]
+    nocrop: bool,
+    #[serde(default)]
+    catalog: Option<String>,
+    #[serde(default)]
+    disto: Option<String>,
+    #[serde(default)]
+    localasnet: bool,
+    #[serde(default)]
+    blindpos: bool,
+    #[serde(default)]
+    blindres: bool,
 }
 
 /// Add or replace one card of a header.
@@ -1540,6 +1573,23 @@ fn exec_seqplatesolve(e: &mut Engine, v: &Value) -> Result<Outcome> {
             pixelsize: p.pixelsize,
             limitmag: p.limitmag,
             order: p.order.unwrap_or(super::seq_platesolve::DEFAULT_SIP_ORDER),
+            extras: {
+                let mut notes = Vec::new();
+                let catalogue = match &p.catalog {
+                    Some(name) => super::seq_platesolve::catalogue_named(name, &mut notes)?,
+                    None => None,
+                };
+                super::seq_platesolve::SolverExtras {
+                    catalogue,
+                    autocrop: !p.nocrop,
+                    downsample: p.downscale,
+                    disto: p.disto.clone(),
+                    asnet: p.localasnet,
+                    blind_pos: p.localasnet && p.blindpos,
+                    blind_res: p.localasnet && p.blindres,
+                    radius: p.radius,
+                }
+            },
         };
         let (messages, data) = super::seq_platesolve::solve_sequence(e, seq, &options)?;
         return Ok(Outcome { messages, data: Some(data) });
@@ -3400,12 +3450,15 @@ mod tests {
         assert_eq!(v["force"], true);
         assert_eq!(v["noreg"], true);
         assert!(parse_seqplatesolve(&["lights".to_string(), "-nocache".into(), "-order=3".into()]).is_ok(), "the solver reads them");
-        // The astrometry.net and distortion options ask for a backend AstroT does not run and
-        // are refused, not ignored.
-        for option in ["-downscale", "-localasnet", "-disto=master"] {
-            let err = parse_seqplatesolve(&["lights".to_string(), option.to_string()]).expect_err("refused");
-            assert!(err.to_string().contains("astrometry.net or distortion backend"), "{option}: {err}");
-        }
+        // The options of Siril 1.5: the catalogue, the crop, the down-sampling, the distortion file
+        // and the local astrometry.net solver.
+        let v = parse_seqplatesolve(&["lights", "-downscale", "-nocrop", "-catalog=ppmxl", "-disto=master", "-localasnet", "-blindpos"].map(String::from))
+            .expect("read");
+        assert_eq!((v["downscale"].as_bool(), v["nocrop"].as_bool(), v["localasnet"].as_bool()), (Some(true), Some(true), Some(true)));
+        assert_eq!(v["catalog"], "ppmxl");
+        assert_eq!(v["disto"], "master");
+        assert!(parse_seqplatesolve(&["lights".to_string(), "-catalog=hipparcos".to_string()]).is_err());
+        assert!(parse_seqplatesolve(&["lights".to_string(), "-disto=".to_string()]).is_err());
         let err = parse_seqplatesolve(&["lights".to_string(), "-focal=500".to_string()]).expect("a focal length alone is fine");
         assert_eq!(err["focal"], 500.0);
         assert!(parse_seqplatesolve(&["lights".to_string(), "-focal=0".to_string()]).is_err());

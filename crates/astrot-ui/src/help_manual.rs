@@ -486,13 +486,14 @@ Scripts (.tss and .ssf) contain one command per line. Parameters in [brackets] a
 - `link <name> [-out=<folder>]`: Link the FITS files of the folder into a sequence
 - `calibrate <seq> [-bias=<file>] [-dark=<file>] [-flat=<file>] [-cfa] [-debayer]`: Calibrate a sequence
 - `register <seq> [-2pass] [-drizzle]`: Register a sequence on its stars
-- `seqplatesolve <seq> [-force] [-noreg]`: Solve every frame of a sequence, skipping those already solved
+- `seqplatesolve <seq> [-force] [-noreg] [-catalog=<name>] [-localasnet]`: Solve every frame of a sequence, skipping those already solved
 - `seqapplyreg <seq> [-framing=max]`: Write the aligned frames of a registered sequence
-- `stack <seq> rej <low> <high> [-norm=addscale] [-overlap_norm] [-feather=<px>] [-out=<name>]`: Stack a sequence
+- `stack <seq> rej <low> <high> [-norm=addscale] [-weight=<noise|wfwhm|nbstars|nbstack|psfsw|psfsnr>] [-overlap_norm] [-feather=<px>] [-out=<name>]`: Stack a sequence
 - `rgbcomp <r> <g> <b> [-out=<name>]`: Create a color image from three mono images
 - `pm "<expression>"`: Run a PixelMath formula
 - `rotate <angle>`, `resample <factor>`, `crop [x y w h]`: Geometric transformations
 - `fmul <value>`, `offset <value>`, `neg`: Basic pixel operations
+Every command, with all its options, is listed by `help` in the console and in the Command Reference of the documentation (docs/commands.md).
 "#;
 
 /// The opening of the guide, the text of the welcome window: what to set up and the recommended

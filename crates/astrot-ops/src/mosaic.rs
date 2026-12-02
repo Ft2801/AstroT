@@ -262,11 +262,17 @@ pub fn build_anchored_mosaic(inputs: &[MosaicInput], anchor: usize, feather: usi
         .map(|input| {
             let (sw, sh) = (input.width, input.height);
             let plane = sw * sh;
-            crate::parx::collect_range(plane, |i| {
-                let (x, y) = ((i % sw) as f32, (i / sw) as f32);
-                let d = x.min((sw - 1) as f32 - x).min(y.min((sh - 1) as f32 - y));
-                feather_weight(d, feather)
-            })
+            let mut mask = vec![0.0_f32; plane];
+            crate::parx::chunks_mut_enum(&mut mask[..], sw.max(1), |yi, row| {
+                let y = yi as f32;
+                let dy = y.min((sh - 1) as f32 - y);
+                for (xi, m) in row.iter_mut().enumerate() {
+                    let x = xi as f32;
+                    let d = x.min((sw - 1) as f32 - x).min(dy);
+                    *m = feather_weight(d, feather);
+                }
+            });
+            mask
         })
         .collect();
     let eval_row = |y: usize, w_row: &mut [f32], ch_rows: &mut [&mut [f32]]| {

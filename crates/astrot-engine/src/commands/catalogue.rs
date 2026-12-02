@@ -437,30 +437,11 @@ const CATMAG_MIN_SNR: f64 = 3.0;
 /// `compute_mag_limit_from_position_and_fov`: the brightest magnitude the frame can hold, from the
 /// galactic extinction of its position and the area it covers.
 ///
-/// The reference computes the position from the right ascension twice, which is a slip of the
-/// call site in `catmag_mono_worker`; the formula asks for the declination, and the declination is
-/// what it gets here.
+/// The reference passed the right ascension twice from `catmag_mono_worker` up to 1.4; 1.5 gives
+/// the declination, as here.
 pub(super) fn compute_mag_limit_from_position_and_fov(ra: f64, dec: f64, fov_degrees: f64, nstars: usize) -> f64 {
-    const DEGTORAD: f64 = std::f64::consts::PI / 180.0;
-    const RADTODEG: f64 = 180.0 / std::f64::consts::PI;
-    let l0 = 122.9320 * DEGTORAD;
-    let a0 = 192.8595 * DEGTORAD;
-    let d0 = 27.1284 * DEGTORAD;
-    let (ra, dec) = (ra * DEGTORAD, dec * DEGTORAD);
-    let mut ml = (l0 - (dec.cos() * (ra - a0).sin()).atan2(dec.sin() * d0.cos() - dec.cos() * d0.sin() * (ra - a0).cos())) * RADTODEG;
-    let mb = (dec.sin() * d0.sin() + dec.cos() * d0.cos() * (ra - a0).cos()).asin() * RADTODEG;
-    if ml > 180.0 {
-        ml -= 360.0;
-    }
-    // the area of the field, in square degrees
-    let s = 2.0 * (1.0 - (0.5 * fov_degrees * DEGTORAD).cos()) * 180.0 * 180.0 / std::f64::consts::PI;
-    let m0 = 11.68 + 2.66 * (mb.abs() * DEGTORAD).sin();
-    let narrow = f64::from(u8::from(ml.abs() < 90.0));
-    let a = 2.36 + (ml.abs() - 90.0) * 0.0073 * narrow;
-    let b = 0.88 - (ml.abs() - 90.0) * 0.0065 * narrow;
-    let slope = a + b * (mb.abs() * DEGTORAD).sin();
-    let limit = m0 + slope * ((nstars as f64 / s).log10() - 2.0);
-    limit.max(7.0)
+    // one implementation: the one of the plate solver, `log10f` in single precision as the reference
+    super::seq_platesolve::limit_magnitude(ra, dec, fov_degrees, nstars)
 }
 
 /// `catmag`: the mean magnitude offset between the stars of the frame and a catalogue, kept in

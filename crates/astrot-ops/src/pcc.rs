@@ -290,46 +290,6 @@ pub fn repeated_median_fit(x: &[f64], y: &[f64]) -> Option<(f64, f64, f64)> {
     Some((slope, intercept, sigma))
 }
 
-/// `Qn0` and `standardRobustMean`: the Qn scale estimator and the 3 sigma mean of the inliers,
-/// with the 30 percent trimmed mean fallback of the reference.
-pub fn robust_mean(values: &[f32]) -> f64 {
-    if values.is_empty() {
-        return 0.0;
-    }
-    let mut sorted: Vec<f64> = crate::parx::map_collect(values, |v| *v as f64);
-    crate::parx::sort_stable(&mut sorted[..], |a, b| a.total_cmp(b));
-    let n = sorted.len();
-    let med = median(&mut sorted.clone());
-    let mut diffs = Vec::with_capacity(n * (n - 1) / 2);
-    for i in 0..n {
-        for j in i + 1..n {
-            diffs.push((sorted[i] - sorted[j]).abs());
-        }
-    }
-    let h = n / 2;
-    let k = (h + 1) * h / 2;
-    let qn = if diffs.is_empty() {
-        0.0
-    } else if k >= diffs.len() {
-        median(&mut diffs)
-    } else {
-        let mut partial = diffs.clone();
-        partial.select_nth_unstable_by(k, |a, b| a.total_cmp(b));
-        partial[k]
-    };
-    let threshold = 3.0 * 2.2219 * qn;
-    let inliers: Vec<f64> = sorted.iter().copied().filter(|v| (v - med).abs() <= threshold).collect();
-    if inliers.len() >= 5 {
-        return inliers.iter().sum::<f64>() / inliers.len() as f64;
-    }
-    let trim = (n as f64 * 0.3) as usize;
-    if 2 * trim >= n {
-        return sorted[n / 2];
-    }
-    let slice = &sorted[trim..n - trim];
-    slice.iter().sum::<f64>() / slice.len().max(1) as f64
-}
-
 /// The result of `calibrateWithAperture`, including the pairs the distribution dialog plots.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Calibration {

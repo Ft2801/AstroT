@@ -120,9 +120,11 @@ fn row(p: &Point, name: &str, filter: &str, chart: &str, kname: &str, kmag: Opti
     fields.join(",")
 }
 
-/// A field of the file never carries the delimiter.
+/// A field of the file never carries the delimiter, and an empty one is `na` as the format asks
+/// (`aavso_field` of Siril 1.5).
 fn clean(field: &str) -> String {
-    field.replace(',', ";").trim().to_string()
+    let f = field.trim();
+    if f.is_empty() { "na".to_string() } else { f.replace(',', ";") }
 }
 
 fn parse(args: &[String]) -> Result<Value> {

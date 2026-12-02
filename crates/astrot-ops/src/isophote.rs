@@ -654,11 +654,6 @@ impl Isophote {
     }
 }
 
-/// Fit one isophote at the given semimajor axis, used by the differential check.
-pub fn fit_one_probe(plane: &IsoPlane<'_>, geometry: EllipseGeometry, opts: &FitOptions, minit: i32) -> Isophote {
-    fit_one(plane, geometry, opts, minit, false)
-}
-
 /// Fit one isophote, the body of the iteration of the reference.
 fn fit_one(plane: &IsoPlane<'_>, geometry: EllipseGeometry, opts: &FitOptions, minit: i32, going_inwards: bool) -> Isophote {
     let frame = (plane.w, plane.h);
@@ -1326,19 +1321,6 @@ pub fn table_csv(rows: &[Isophote]) -> String {
         ));
     }
     s
-}
-
-/// Luminance plane of a frame, the grey the reference analyses.
-pub fn grey_plane(image: &Image) -> Vec<f32> {
-    let mut out = vec![0.0f32; image.width() * image.height()];
-    if image.channels() >= 3 {
-        for (k, px) in image.data().chunks_exact(image.channels()).enumerate() {
-            out[k] = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
-        }
-    } else {
-        out.copy_from_slice(image.data());
-    }
-    out
 }
 
 #[cfg(test)]

@@ -315,10 +315,9 @@ fn shift(v: &[f32], w: usize, h: usize, dx: f64, dy: f64) -> Vec<f32> {
     out
 }
 
-/// One plane through the filter of the settings. The plane is mirrored on its right and bottom
-/// side first, so that the transform sees no jump at the edges of the frame (a jump there would
-/// ring along the borders); the zero frequency keeps the Wiener factor alone.
-fn filter(v: &[f32], w: usize, h: usize, p: &PlanetWavelets) -> Vec<f32> {
+/// The spectrum of one plane mirrored on its right and bottom side, so that the transform sees no
+/// jump at the edges of the frame (a jump there would ring along the borders).
+fn spectrum(v: &[f32], w: usize, h: usize) -> Vec<Complex> {
     let (pw, ph) = (2 * w, 2 * h);
     let mut data = vec![Complex::default(); pw * ph];
     crate::parx::chunks_mut_enum(&mut data[..], pw, |y, row| {
@@ -329,13 +328,38 @@ fn filter(v: &[f32], w: usize, h: usize, p: &PlanetWavelets) -> Vec<f32> {
         }
     });
     fft2(&mut data, pw, ph);
+    data
+}
+
+/// The gains of the settings on the mirrored frame of `w` x `h`, on the quarter `x <= w`,
+/// `y <= h` of the spectrum (`w + 1` per row): the frequency of a column past the middle is minus
+/// the one of its mirror column, so both have the same radius and the same gain. The zero
+/// frequency keeps the Wiener factor alone.
+fn gains(p: &PlanetWavelets, w: usize, h: usize) -> Vec<f64> {
+    let (pw, ph) = (2 * w, 2 * h);
+    let mut g = vec![0f64; (w + 1) * (h + 1)];
     let dc = wiener_gain(p, 0.0);
-    crate::parx::each_mut_enum(&mut data[..], |i, c| {
-        let (x, y) = (i % pw, i / pw);
-        let fx = if x <= pw / 2 { x as f64 } else { x as f64 - pw as f64 } / pw as f64;
-        let fy = if y <= ph / 2 { y as f64 } else { y as f64 - ph as f64 } / ph as f64;
-        let g = if x == 0 && y == 0 { dc } else { response(p, (fx * fx + fy * fy).sqrt()) };
-        *c = Complex::new(c.re * g, c.im * g);
+    crate::parx::chunks_mut_enum(&mut g[..], w + 1, |y, row| {
+        let fy = y as f64 / ph as f64;
+        for (x, v) in row.iter_mut().enumerate() {
+            let fx = x as f64 / pw as f64;
+            *v = if x == 0 && y == 0 { dc } else { response(p, (fx * fx + fy * fy).sqrt()) };
+        }
+    });
+    g
+}
+
+/// A spectrum of [`spectrum`] multiplied by the gains of [`gains`] and brought back to the
+/// `w` x `h` plane.
+fn filtered(mut data: Vec<Complex>, g: &[f64], w: usize, h: usize) -> Vec<f32> {
+    let (pw, ph) = (2 * w, 2 * h);
+    crate::parx::chunks_mut_enum(&mut data[..], pw, |y, row| {
+        let gy = if y <= h { y } else { ph - y };
+        let grow = &g[gy * (w + 1)..(gy + 1) * (w + 1)];
+        for (x, c) in row.iter_mut().enumerate() {
+            let k = grow[if x <= w { x } else { pw - x }];
+            *c = Complex::new(c.re * k, c.im * k);
+        }
     });
     ifft2(&mut data, pw, ph);
     let mut out = vec![0f32; w * h];
@@ -373,18 +397,24 @@ pub fn apply(img: &mut Image, p: &PlanetWavelets) -> Result<()> {
             }
         }
     }
-    let mut out: Vec<Vec<f32>> = planes.iter().map(|plane| filter(plane, w, h, p)).collect();
-    if p.noise_mode == NoiseMode::X1 && p.noise > 0.0 {
-        // The sharpened planes without the noise reduction, and the detail it takes away.
-        let sharp = PlanetWavelets { noise: 0.0, ..p.clone() };
-        let removed: Vec<Vec<f32>> = planes
-            .iter()
-            .zip(&out)
-            .map(|(plane, smooth)| {
-                let full = filter(plane, w, h, &sharp);
-                crate::parx::collect_range(w * h, |i| full[i] - smooth[i])
-            })
-            .collect();
+    // One forward transform per plane serves both filters of the adaptive noise reduction, and
+    // the gains of each filter are computed once for all the planes.
+    let adaptive = p.noise_mode == NoiseMode::X1 && p.noise > 0.0;
+    let g = gains(p, w, h);
+    let g_sharp = adaptive.then(|| gains(&PlanetWavelets { noise: 0.0, ..p.clone() }, w, h));
+    let mut out: Vec<Vec<f32>> = Vec::with_capacity(cn);
+    let mut removed: Vec<Vec<f32>> = Vec::new();
+    for plane in &planes {
+        let spec = spectrum(plane, w, h);
+        let full = g_sharp.as_ref().map(|gs| filtered(spec.clone(), gs, w, h));
+        let smooth = filtered(spec, &g, w, h);
+        if let Some(full) = full {
+            // The sharpened plane without the noise reduction, and the detail it takes away.
+            removed.push(crate::parx::collect_range(w * h, |i| full[i] - smooth[i]));
+        }
+        out.push(smooth);
+    }
+    if adaptive {
         // The local strength of that detail (all channels together, over about 1.5 pixels) against
         // the threshold, which grows with the amount: 0.008 at 3.
         let mut energy = vec![0f32; w * h];

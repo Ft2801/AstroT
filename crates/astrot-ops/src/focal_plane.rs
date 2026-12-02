@@ -237,9 +237,9 @@ fn median(v: &[f64]) -> f64 {
         return f64::NAN;
     }
     let mut s = v.to_vec();
-    s.sort_by(f64::total_cmp);
     let n = s.len();
-    if n % 2 == 1 { s[n / 2] } else { (s[n / 2 - 1] + s[n / 2]) / 2.0 }
+    let (lo, hi) = crate::parx::mid_pair_total64(&mut s[..]).unwrap_or((f64::NAN, f64::NAN));
+    if n % 2 == 1 { hi } else { (lo + hi) / 2.0 }
 }
 
 /// `np.percentile` of a double sample.

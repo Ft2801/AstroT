@@ -472,18 +472,6 @@ pub fn detect_pattern(width: usize, height: usize, raw: &[f32]) -> &'static str 
     best
 }
 
-/// Simple star mask for magenta correction (fallback for detectStarsHQ): threshold on luminance
-pub fn detect_starmask_simple(planes: &[&mut [f32]], thr: f32) -> Vec<u8> {
-    let n = planes[0].len();
-    let mut mask = vec![0u8; n];
-    crate::parx::each_mut_enum(&mut mask[..n], |i, mask_at| {
-        let l = 0.299 * planes[0][i] + 0.587 * planes[1][i] + 0.114 * planes[2][i];
-        if l > thr {
-            (*mask_at) = 1;
-        }
-    });
-    mask
-}
 /// `ImageBuffer::applyMagentaCorrection` with `withStarMask` set: the same hue window moves the
 /// blue toward the green wherever the star mask is above 0.01, and the luminance threshold is not
 /// consulted (the reference uses it only in the maskless branch).

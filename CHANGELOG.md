@@ -5,6 +5,59 @@ All notable changes to AstroT are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Engine parity with Siril 1.5.0
+
+- Stacking weights `-weight=psfsw` (PSF signal weight) and `-weight=psfsnr` (PSF SNR): the global
+  registration (one pass and `-2pass`) measures the PSF terms of every frame against the reference,
+  and the sequence file moves to format 8, which stores them (`P psf_flux psf_mean_flux` on the
+  registration lines; format 6 files are still read).
+- `fixbanding` follows the rewritten banding reduction: `sigma` 0 disables the highlight protection,
+  the amount runs in `]0, 4]`, `-vert` is accepted besides `-vertical`, and every channel takes its own
+  pedestal.
+- `wavelet -anscombe` and the denoising options of `wrecons` (`-denoise`, `-bishrink|-threshold`,
+  `-soft|-hard`, `-perband`, `-anscombe`, `-k=`, `-f1=`..`-f6=`); missing coefficients count as 0.
+- `light_curve ... -ninastars=file -maxrefs=n` (up to 49 references, 19 by default); the rings of
+  `-autoring` serve the run only and no longer change the settings; the references are combined by
+  flux and variance.
+- Aperture photometry of 1.5: pixel-centred aperture, error from the sum of the squared weights, the
+  gain multiplied by `STACKCNT` for a stacked image, no magnitude for a non-positive signal; `setphot`
+  validates the rings and the aperture together and changes the aperture mode only when asked.
+- `platesolve` and `seqplatesolve`: `-catalog=` (tycho2, nomad, gaia, localgaia, ppmxl, bsc, apass),
+  `-nocrop` (the field is otherwise cropped to 5 degrees for the search), `-downscale`, `-disto=`
+  (the solution saved as a WCS file with its distortion) and the local astrometry.net solver
+  (`-localasnet`, `-blindpos`, `-blindres`, `solve-field` set in `core.asnet_dir`). The default SIP
+  order is 3, as in the settings of the reference.
+- Background noise (`bgnoise`) counts the zero differences between neighbouring pixels (#1817).
+- PSF fitting: the derivative of the width follows its sign (#2015).
+- FITS files storing floating point values as scaled integers (BSCALE/BZERO) are read as 32-bit float
+  and normalised to `[0, 1]`, the transform recorded in the history.
+- `MIPS-FLO`/`MIPS-FHI` follow the output BITPIX and are derived from the display cutoffs.
+- CFA images saved to SER without `ROWORDER` get the Bayer pattern of the default row order (#2034).
+- `stack` accepts rejection parameters in scientific notation and refuses `inf` and `nan` (#1993).
+- `OBJCTRA`/`OBJCTDEC` written in decimal degrees are read for the centre of the solve.
+- `requires` compares with script version 1.5.0.
+
+### Performance
+
+- Star extraction (SEP) builds its pixel stack lazily: White Balance runs about 30% faster.
+- Planetary Wavelets computes one forward transform per channel and the gains once per setting.
+- The x86_64 Windows build links with `rust-lld`, on every core.
+
+### Packaging
+
+- Windows ARM64 packages (`AstroT_Setup_<version>_arm64.exe` and the portable archive), built on the
+  `windows-11-arm` runner of the release workflow, with the ARM64 Python runtime of the AI tools;
+  `build_release.bat /arm64` builds them locally. The update check picks the package of the
+  architecture.
+- The release workflow builds every package on each push to `main` and publishes on a manual
+  dispatch.
+
+### Documentation
+
+- `docs/commands.md`: the reference of every command, generated from the registry.
+
 ## [1.0.0] - 2026-11-01
 
 First public release.

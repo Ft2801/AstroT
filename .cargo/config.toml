@@ -35,7 +35,13 @@ LCMS2_STATIC = "1"
 # the ones of the system runtime that Python, NumPy and Siril call: the static UCRT has an FMA3
 # `pow` that differs from it by one ulp in a few cases in ten thousand. The target CPU stays the
 # baseline of the target triple (no target-cpu=native), so the binaries run on every processor.
+# The link step runs the LLVM linker that ships with Rust (rust-lld, in the lld-link flavour):
+# it links on all the cores, where the linker of Visual Studio works on one; the libraries of
+# Visual Studio and of the Windows SDK are still the ones it links against.
+# ARM64 keeps the linker of Visual Studio: it is built on the windows-11-arm runner, whose Rust
+# toolchain is not guaranteed to carry rust-lld.
 [target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
 rustflags = [
     "-C", "target-feature=+crt-static",
     "-C", "link-arg=/NODEFAULTLIB:libucrt.lib",

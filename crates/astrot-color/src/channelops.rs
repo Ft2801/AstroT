@@ -482,17 +482,6 @@ pub fn curve_chroma(planes: &mut [&mut [f32]], s: &SplineData, blend: f32) -> bo
     true
 }
 
-/// `std::clamp` used by callers with the C++ semantics.
-pub fn clamp_cpp(v: f32, lo: f32, hi: f32) -> f32 {
-    if v < lo {
-        lo
-    } else if hi < v {
-        hi
-    } else {
-        v
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -87,10 +87,6 @@ impl ViewZoom {
         self.zoom_about(area, size, area.center(), factor);
     }
 
-    pub fn one_to_one(&mut self) {
-        *self = Self { zoom: 1.0, pan: Vec2::ZERO, fit: false };
-    }
-
     /// The wheel over the area zooms, a drag of `pan_drag` moves the view.
     pub fn interact(&mut self, ui: &egui::Ui, resp: &egui::Response, area: Rect, size: Vec2, pan_drag: bool) {
         if pan_drag {

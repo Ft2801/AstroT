@@ -172,3 +172,59 @@ pub struct CommandSpec {
     /// Dialog schema (empty for commands without a tool dialog).
     pub params: &'static [Param],
 }
+
+/// The reference of every command as Markdown, the text of `docs/commands.md`: one section per
+/// command with its usage, its summary, its other names and whether it needs a loaded image.
+pub fn reference_markdown(specs: &[CommandSpec]) -> String {
+    let mut out = String::from(
+        "# Command Reference\n\n\
+         Every command of the engine, as the console, the scripts (`.ssf`, `.tss`) and `astrot-cli` run it. \
+         Parameters in `[brackets]` are optional, `{a | b}` is a choice. `help <command>` prints the same \
+         usage in the application.\n\n\
+         This file is generated from the command registry: run \
+         `ASTROT_BLESS=1 cargo test -p astrot-engine --lib command_reference` after changing a command.\n\n",
+    );
+    let mut sorted: Vec<&CommandSpec> = specs.iter().collect();
+    sorted.sort_by_key(|c| c.name);
+    out.push_str(&format!("{} commands.\n\n", sorted.len()));
+    for c in sorted {
+        out.push_str(&format!("## {}\n\n", c.name));
+        out.push_str("```text\n");
+        out.push_str(c.usage.trim());
+        out.push_str("\n```\n\n");
+        let summary = c.summary.trim();
+        if !summary.is_empty() {
+            out.push_str(summary);
+            out.push_str("\n\n");
+        }
+        let mut notes = Vec::new();
+        if !c.aliases.is_empty() {
+            notes.push(format!("Also: {}.", c.aliases.iter().map(|a| format!("`{a}`")).collect::<Vec<_>>().join(", ")));
+        }
+        if c.needs_image {
+            notes.push("Needs a loaded image.".to_string());
+        }
+        if !notes.is_empty() {
+            out.push_str(&notes.join(" "));
+            out.push_str("\n\n");
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod reference_tests {
+    /// `docs/commands.md` is the reference of the registry as it is; `ASTROT_BLESS=1` writes it.
+    #[test]
+    fn command_reference_matches_the_registry() {
+        let e = crate::Engine::new();
+        let text = super::reference_markdown(e.commands());
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/commands.md");
+        if std::env::var("ASTROT_BLESS").is_ok_and(|v| v == "1") {
+            std::fs::write(&path, &text).expect("docs/commands.md written");
+            return;
+        }
+        let on_disk = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
+        assert!(on_disk == text, "docs/commands.md is out of date: run ASTROT_BLESS=1 cargo test -p astrot-engine --lib command_reference");
+    }
+}

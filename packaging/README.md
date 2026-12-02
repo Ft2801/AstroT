@@ -35,6 +35,8 @@ of `packaging/python/setup_python.py`. From the root of the repository:
 # Windows: everything in one command (tools check, dist build, verification, Python runtime,
 # FFTW libraries of packaging/windows/fetch_fftw.py, installer, portable archive, checksums)
 packaging\windows\build_release.bat
+# Windows on ARM (AstroT_Setup_<version>_arm64.exe)
+packaging\windows\build_release.bat /arm64
 
 # macOS, one disk image per architecture, after the dist build of that triple and of FFTW
 bash packaging/scripts/build_fftw.sh aarch64-apple-darwin
@@ -45,7 +47,7 @@ bash packaging/scripts/build_fftw.sh x86_64-unknown-linux-gnu
 packaging/linux/package_linux.sh 1.0.0 x86_64 x86_64-unknown-linux-gnu
 ```
 
-The results land in `dist/`: `AstroT_Setup_1.0.0.exe`, `AstroT-1.0.0-macos-arm64.dmg`,
+The results land in `dist/`: `AstroT_Setup_1.0.0.exe`, `AstroT_Setup_1.0.0_arm64.exe`, `AstroT-1.0.0-macos-arm64.dmg`,
 `AstroT-1.0.0-macos-x86_64.dmg`, `AstroT-1.0.0-x86_64.AppImage`, `astrot_1.0.0_amd64.deb` and the ARM64
 packages of Linux. See [BUILDING.md](../BUILDING.md) for the complete steps.
 
@@ -79,7 +81,7 @@ the Debian package always carry the version of the binaries.
 ## The update feed
 
 The application checks `https://github.com/Ft2801/AstroT/releases/latest` and downloads the asset whose name
-matches the platform and its architecture: `AstroT_Setup_*.exe` on Windows, `AstroT-*-macos-arm64.dmg` or
+matches the platform and its architecture: `AstroT_Setup_*.exe` on Windows (`AstroT_Setup_*_arm64.exe` on Windows on ARM), `AstroT-*-macos-arm64.dmg` or
 `AstroT-*-macos-x86_64.dmg` on macOS, `AstroT-*-x86_64.AppImage` or `AstroT-*-aarch64.AppImage` on Linux. The checksums of the assets of a release are published in
 `SHA256SUMS.txt`, and the download is verified against that file before it can be started. The names of the
 assets of this directory are chosen to match.

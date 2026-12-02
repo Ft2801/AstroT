@@ -124,7 +124,7 @@ fn exec_align_channels(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let mut channel_messages = Vec::new();
         let stars = detect(e, c, &mut channel_messages)?;
         let h = match star_match_and_checks(&ref_stars, &stars, ttype, MIN_PAIRS_ALIGN, 0) {
-            MatchOutcome::Matched { h, warning } => {
+            MatchOutcome::Matched { h, warning, .. } => {
                 messages.extend(channel_messages);
                 messages.extend(warning);
                 h.h
@@ -406,7 +406,7 @@ fn align_with(
     }
     let mut messages = found.messages;
     let (mut h, mut stars) = match star_match_and_checks(&ref_stars, &found.stars, ttype, MIN_PAIRS_ALIGN, 0) {
-        MatchOutcome::Matched { h, warning } => {
+        MatchOutcome::Matched { h, warning, .. } => {
             messages.extend(warning);
             (h.h, usize::try_from(h.inliers).unwrap_or(0))
         }

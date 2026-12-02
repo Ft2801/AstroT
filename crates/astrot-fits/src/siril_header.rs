@@ -449,8 +449,10 @@ pub(crate) fn primary_cards(meta: &Metadata, format: SampleFormat, program: &str
         }
     }
     let bayer = matches!(vals[slot_index("BAYERPAT")].as_ref(), Some(Val::Text(t)) if !t.is_empty());
-    let float = matches!(format, SampleFormat::F32 | SampleFormat::F64);
-    let ushort = matches!(format, SampleFormat::U16);
+    // `should_use_keyword` of 1.5: the cuts follow the BITPIX of the output, MIPS-FLO and MIPS-FHI
+    // for 32-bit float, MIPS-HI and MIPS-LO for every other one
+    let float = matches!(format, SampleFormat::F32);
+    let ushort = !float;
     let mut out = Vec::new();
     for (i, s) in SLOTS.iter().enumerate() {
         let saved = match s.key {
@@ -534,22 +536,24 @@ fn set_or_append(out: &mut Vec<Card>, key: &str, value: CardValue, comment: &str
     }
 }
 
-/// `flo_handler_save` / `fhi_handler_save` on a float image: without `MIPS-HI` the lower cut
-/// becomes `MIPS-LO / 65535` and is written, the upper one is 0 and both are dropped after the
-/// lower one was written, so only `MIPS-FLO` remains.
-fn float_cut(meta: &Metadata, key: &str, read: Option<&Val>) -> Option<CardValue> {
-    let hi = meta.card("MIPS-HI").and_then(|c| c.value.as_f64()).unwrap_or(0.0);
-    if hi == 0.0 {
-        if key == "MIPS-FHI" {
-            return None;
+/// `flo_handler_save` of 1.5 on a 32-bit float output: both cuts come from the display cutoffs
+/// `hi` and `lo` (`ushort_to_float_range`), and none is written while `hi` is 0. The cutoffs are
+/// `MIPS-HI` and `MIPS-LO`, or for a float file that has none the ones its `MIPS-FHI` and
+/// `MIPS-FLO` give (`fhi_handler_read`, `float_to_ushort_range`).
+fn float_cut(meta: &Metadata, key: &str, _read: Option<&Val>) -> Option<CardValue> {
+    let word = |k: &str, fk: &str| -> f64 {
+        let v = meta.card(k).and_then(|c| c.value.as_f64()).unwrap_or(0.0);
+        if v != 0.0 {
+            return v;
         }
-        let lo = meta.card("MIPS-LO").and_then(|c| c.value.as_f64()).unwrap_or(0.0);
-        return Some(CardValue::Real(f64::from((lo / 65535.0) as f32)));
+        meta.card(fk).and_then(|c| c.value.as_f64()).map_or(0.0, |f| f64::from(((f as f32) * 65535.0).round().clamp(0.0, 65535.0)))
+    };
+    let hi = word("MIPS-HI", "MIPS-FHI");
+    if hi == 0.0 {
+        return None;
     }
-    match read {
-        Some(Val::Num(n)) if *n > -999.0 => Some(CardValue::Real(*n)),
-        _ => None,
-    }
+    let v = if key == "MIPS-FHI" { hi } else { word("MIPS-LO", "MIPS-FLO") };
+    Some(CardValue::Real(f64::from(v as f32 * (1.0f32 / 65535.0))))
 }
 
 /// The WCS cards in the order and with the comments of `save_wcs_keywords` (values as read).

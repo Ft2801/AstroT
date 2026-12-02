@@ -42,16 +42,6 @@ pub(crate) fn cv_floor_f32(v: f32) -> i32 {
     i - i32::from(i as f32 > v)
 }
 
-/// `saturate_cast<uchar>(float)` - cvRound then clamp.
-pub fn saturate_f32_u8(v: f32) -> u8 {
-    cv_round(f64::from(v)).clamp(0, 255) as u8
-}
-
-/// `saturate_cast<ushort>(int)` - clamp to 0..65535 (no rounding: input integer).
-pub fn saturate_i32_u16(v: i32) -> u16 {
-    v.clamp(0, 65535) as u16
-}
-
 /// RGB->GRAY constants of `color.simd_helpers.hpp`.
 const RY15: i32 = 9798; // 0.299 * 32768 + .5
 const GY15: i32 = 19235;
@@ -200,19 +190,6 @@ fn bayer_luma_row(src: &[u16], w: usize, h: usize, p: &[u8], y: usize, row: &mut
     }
 }
 
-/// `cvtColor(COLOR_RGB2GRAY)` on a CV_32F interleaved RGB image (coeffs 0.299/0.587/0.114,
-/// swap when blueIdx==0). Matches RGB2Gray<float>: saturate_cast<float> is identity.
-pub fn rgb_to_gray_f32(src: &[f32], width: usize, height: usize, swap_blue: bool, dst: &mut [f32]) {
-    assert!(src.len() >= width * height * 3 && dst.len() >= width * height);
-    const R2YF: f32 = 0.299;
-    const G2YF: f32 = 0.587;
-    const B2YF: f32 = 0.114;
-    let (cb, cg, cr) = if swap_blue { (R2YF, G2YF, B2YF) } else { (B2YF, G2YF, R2YF) };
-    crate::parx::each_mut_enum(&mut dst[..width * height], |i, dst_at| {
-        (*dst_at) = src[i * 3] * cb + src[i * 3 + 1] * cg + src[i * 3 + 2] * cr;
-    });
-}
-
 /// Bayer bilinear demosaic of `demosaicing.cpp` for a CV_16U mosaic
 /// (`COLOR_BayerBG2BGR` and friends) - the plain (non-AA) path used on
 /// `MPP_AVI_BAYER_*` hints and on `COLOR_Bayer*` conversion of the raw SER
@@ -336,25 +313,6 @@ fn laplacian_row_inner(row: &[u16], up: &[u16], down: &[u16], out: &mut [f32]) {
 fn laplacian_1_u16_f32_reference(src: &[u16], width: usize, height: usize, dst: &mut [f32]) {
     // OpenCV processes filter borders separately (RowFilter with BORDER_REFLECT_101
     // and ColumnFilter likewise). Scalar closed form:
-    crate::parx::chunks_mut_enum(&mut (dst)[..], width, |y, row_out| {
-        if y >= height {
-            return;
-        }
-        for x in 0..width {
-            let l = if x > 0 { f64::from(src[y * width + x - 1]) } else { f64::from(src[y * width + usize::from(width > 1)]) };
-            let r = if x + 1 < width { f64::from(src[y * width + x + 1]) } else { f64::from(src[y * width + width.saturating_sub(2)]) };
-            let u = if y > 0 { f64::from(src[(y - 1) * width + x]) } else { f64::from(src[usize::from(height > 1) * width + x]) };
-            let d = if y + 1 < height { f64::from(src[(y + 1) * width + x]) } else { f64::from(src[height.saturating_sub(2) * width + x]) };
-            let c = f64::from(src[y * width + x]);
-            row_out[x] = (l + r + u + d - 4.0 * c) as f32;
-        }
-    });
-}
-
-/// Same kernel on CV_32F input (used after mean-frame float conversion).
-pub fn laplacian_1_f32(src: &[f32], width: usize, height: usize, dst: &mut [f32]) {
-    assert_eq!(src.len(), width * height);
-    assert_eq!(dst.len(), width * height);
     crate::parx::chunks_mut_enum(&mut (dst)[..], width, |y, row_out| {
         if y >= height {
             return;
@@ -1314,25 +1272,26 @@ pub fn sobel_3x3_xy_32f(src: &[f32], width: usize, height: usize) -> (Vec<f32>, 
     };
     let mut gx = vec![0f32; width * height];
     let mut gy = vec![0f32; width * height];
-    crate::parx::each_mut_enum2(&mut gx[..], &mut gy[..], |p, gx_at, gy_at| {
-        let (x, y) = (p % width, p / width);
-        let mut acc_x = 0f32;
-        let mut acc_y = 0f32;
-        for j in 0..3usize {
-            let yy = mirror(y as i64 + j as i64 - 1, height);
-            let kyv = [1.0f32, 2.0, 1.0][j];
-            let kdv = [-1.0f32, 0.0, 1.0][j];
-            for i in 0..3usize {
-                let xx = mirror(x as i64 + i as i64 - 1, width);
-                let kxv = [1.0f32, 2.0, 1.0][i];
-                let kdv_h = [-1.0f32, 0.0, 1.0][i];
-                let v = src[yy * width + xx];
-                acc_x += v * kdv_h * kyv;
-                acc_y += v * kxv * kdv;
+    crate::parx::chunks_mut_enum2(&mut gx[..], &mut gy[..], width, |y, gx_row, gy_row| {
+        for (x, (gx_at, gy_at)) in gx_row.iter_mut().zip(gy_row.iter_mut()).enumerate() {
+            let mut acc_x = 0f32;
+            let mut acc_y = 0f32;
+            for j in 0..3usize {
+                let yy = mirror(y as i64 + j as i64 - 1, height);
+                let kyv = [1.0f32, 2.0, 1.0][j];
+                let kdv = [-1.0f32, 0.0, 1.0][j];
+                for i in 0..3usize {
+                    let xx = mirror(x as i64 + i as i64 - 1, width);
+                    let kxv = [1.0f32, 2.0, 1.0][i];
+                    let kdv_h = [-1.0f32, 0.0, 1.0][i];
+                    let v = src[yy * width + xx];
+                    acc_x += v * kdv_h * kyv;
+                    acc_y += v * kxv * kdv;
+                }
             }
+            *gx_at = acc_x * 0.125;
+            *gy_at = acc_y * 0.125;
         }
-        *gx_at = acc_x * 0.125;
-        *gy_at = acc_y * 0.125;
     });
     (gx, gy)
 }

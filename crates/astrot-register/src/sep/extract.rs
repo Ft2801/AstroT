@@ -1078,13 +1078,11 @@ pub fn extract(data: &[f32], w: usize, h: usize, thresh_in: f32, noise: Noise, o
     let bufh = conv.map_or(1, |c| c.2 as i64);
     let mut dbuf = LineBuffer::new(data, w, h, stacksize, bufh);
     let mempix = opt.pixstack;
-    let mut pixel = vec![Pix::default(); mempix];
-    for (i, p) in pixel.iter_mut().enumerate() {
-        p.next = i as i64 + 1;
-    }
-    if let Some(last) = pixel.last_mut() {
-        last.next = -1;
-    }
+    // The pixel stack of the reference is one chain 0 -> 1 -> ... -> mempix - 1 whose released
+    // objects are put back at its head. Its cells are made when the chain first reaches them
+    // (`next = index + 1`, -1 for the last), so the same indices come out in the same order
+    // without filling the whole stack (twenty million cells for some callers) on every call.
+    let mut pixel: Vec<Pix> = Vec::with_capacity(mempix.min(1 << 16));
     let mut free_first = 0i64;
     let free_last = mempix as i64 - 1;
     let mut finalobj = ObjList::default();
@@ -1131,6 +1129,10 @@ pub fn extract(data: &[f32], w: usize, h: usize, thresh_in: f32, noise: Noise, o
                     cur.flag |= OBJ_TRUNC;
                 }
                 let cn = free_first;
+                if cn >= 0 && cn as usize == pixel.len() && pixel.len() < mempix {
+                    let next = if cn + 1 < mempix as i64 { cn + 1 } else { -1 };
+                    pixel.push(Pix { next, ..Pix::default() });
+                }
                 free_first = pixel[cn as usize].next;
                 cur.firstpix = cn;
                 cur.lastpix = cn;

@@ -264,12 +264,9 @@ pub fn grayscale(img: &Image) -> Vec<f32> {
 /// `np.median` of a double precision sample.
 fn median64(v: &[f64]) -> f64 {
     let mut s = v.to_vec();
-    crate::parx::sort_total64(&mut s[..]);
     let n = s.len();
-    if n == 0 {
-        return f64::NAN;
-    }
-    if n % 2 == 1 { s[n / 2] } else { (s[n / 2 - 1] + s[n / 2]) / 2.0 }
+    let Some((lo, hi)) = crate::parx::mid_pair_total64(&mut s[..]) else { return f64::NAN };
+    if n % 2 == 1 { hi } else { (lo + hi) / 2.0 }
 }
 
 /// `_sigma_clipped_stats`: median and MAD sigma, the sample thinned to at most `max_samples`
@@ -459,10 +456,7 @@ pub fn detect_on_diff(diff: &[f32], valid: &[bool], sigma: f64, stars: &[bool], 
         let base = y * w;
         for (x, slot) in row.iter_mut().enumerate() {
             let k = base + x;
-            *slot = det[k] > t
-                && (!has_valid || valid[k])
-                && !(use_stars && grown[k])
-                && !(bx > 0 && (x < bx || x >= w - bx));
+            *slot = det[k] > t && (!has_valid || valid[k]) && !(use_stars && grown[k]) && !(bx > 0 && (x < bx || x >= w - bx));
         }
     });
     if !raw.iter().any(|v| *v) {

@@ -1028,11 +1028,6 @@ impl AstroTApp {
         }
     }
 
-    /// True while the "Rename View" dialog is open.
-    pub fn rename_pending(&self) -> bool {
-        self.rename.is_some()
-    }
-
     /// TStar `CustomMdiSubWindow::requestRename`: the "Rename View" input dialog, which renames the
     /// window and its image buffer.
     pub(crate) fn rename_dialog(&mut self, ctx: &egui::Context) {

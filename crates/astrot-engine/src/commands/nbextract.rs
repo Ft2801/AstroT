@@ -381,12 +381,9 @@ fn integrate_window(wl: &[f64], fl: &[f64], center: f64, bw: f64) -> f64 {
 
 fn median(v: &[f64]) -> f64 {
     let mut t = v.to_vec();
-    t.sort_by(f64::total_cmp);
     let n = t.len();
-    if n == 0 {
-        return f64::NAN;
-    }
-    if n % 2 == 1 { t[n / 2] } else { (t[n / 2 - 1] + t[n / 2]) / 2.0 }
+    let Some((lo, hi)) = crate::parx::mid_pair_total64(&mut t[..]) else { return f64::NAN };
+    if n % 2 == 1 { hi } else { (lo + hi) / 2.0 }
 }
 
 /// `scipy.optimize.nnls` of two columns: the least squares solution, or the one of the column

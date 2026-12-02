@@ -24,10 +24,12 @@
 # The portable archive of Windows and the checksums of the Windows packages:
 #
 #     packaging\windows\portable_zip.ps1 -Version v1.0.0 -Target x86_64-pc-windows-msvc
+#     packaging\windows\portable_zip.ps1 -Version v1.0.0 -Target aarch64-pc-windows-msvc
 #
 # The archive carries the dist binaries, the catalogues, the AI bridges, the Python runtime and the
 # licences, in the layout the application looks for (bin\ next to share\astrot\). The checksums of
-# the archive and of the installer are written to dist\windows.SHA256SUMS.txt.
+# the archive and of the installer are written to dist\windows.SHA256SUMS.txt, for ARM64 to
+# dist\windows-arm64.SHA256SUMS.txt.
 
 param(
     [Parameter(Mandatory = $true)][string]$Version,
@@ -40,7 +42,9 @@ $bin = "target\$Target\dist"
 foreach ($exe in @("astrot.exe", "astrot-cli.exe")) {
     if (-not (Test-Path "$bin\$exe")) { throw "$bin\$exe is missing; run cargo build --profile dist first" }
 }
-if (-not (Test-Path "deps\python\python.exe")) { throw "deps\python is missing; run packaging\python\setup_python.py first" }
+$arm64 = $Target -like "aarch64-*"
+$python = if ($arm64) { "deps\python-arm64" } else { "deps\python" }
+if (-not (Test-Path "$python\python.exe")) { throw "$python is missing; run packaging\python\setup_python.py first" }
 
 $name = "AstroT-$Version-$Target"
 $stage = "dist\.work\$name"
@@ -48,7 +52,7 @@ if (Test-Path "dist\.work") { Remove-Item -Recurse -Force "dist\.work" }
 New-Item -ItemType Directory -Force -Path "$stage\bin", "$stage\share\astrot\scripts" | Out-Null
 Copy-Item "$bin\astrot.exe", "$bin\astrot-cli.exe" "$stage\bin\"
 # FFTW next to the executables, checked against the pinned build of the target first.
-$fftwArch = if ($Target -like "aarch64-*") { "aarch64" } else { "x86_64" }
+$fftwArch = if ($arm64) { "aarch64" } else { "x86_64" }
 python packaging\windows\fetch_fftw.py --target $fftwArch --check
 if ($LASTEXITCODE -ne 0) { throw "deps\fftw\$fftwArch is missing or altered; run python packaging\windows\fetch_fftw.py --target $fftwArch" }
 Copy-Item "deps\fftw\$fftwArch\*.dll" "$stage\bin\"
@@ -64,7 +68,7 @@ Copy-Item -Recurse "data" "$stage\share\astrot\data"
 foreach ($bridge in @("cosmic_bridge", "graxpert_bridge", "rar_worker", "starnet_converter")) {
     Copy-Item "scripts\$bridge.py" "$stage\share\astrot\scripts\"
 }
-Copy-Item -Recurse "deps\python" "$stage\share\astrot\python"
+Copy-Item -Recurse $python "$stage\share\astrot\python"
 Get-ChildItem -Recurse -Directory -Filter "__pycache__" "$stage" | Remove-Item -Recurse -Force
 
 $zip = "dist\$name.zip"
@@ -74,11 +78,13 @@ Remove-Item -Recurse -Force "dist\.work"
 
 $number = $Version.TrimStart("v")
 $lines = @()
-foreach ($file in @("AstroT_Setup_$number.exe", "$name.zip")) {
+$setup = if ($arm64) { "AstroT_Setup_${number}_arm64.exe" } else { "AstroT_Setup_$number.exe" }
+$sums = if ($arm64) { "dist\windows-arm64.SHA256SUMS.txt" } else { "dist\windows.SHA256SUMS.txt" }
+foreach ($file in @($setup, "$name.zip")) {
     if (Test-Path "dist\$file") {
         $hash = (Get-FileHash "dist\$file" -Algorithm SHA256).Hash.ToLower()
         $lines += "$hash  $file"
     }
 }
-$lines | Out-File -Encoding ascii "dist\windows.SHA256SUMS.txt"
-Get-Content "dist\windows.SHA256SUMS.txt"
+$lines | Out-File -Encoding ascii $sums
+Get-Content $sums

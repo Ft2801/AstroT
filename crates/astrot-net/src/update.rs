@@ -335,8 +335,16 @@ pub fn suffixes_for(os: &str, arch: &str) -> Vec<String> {
     let arch = if arch == "aarch64" || arch == "arm64" { "aarch64" } else { "x86_64" };
     if os == "windows" {
         // The wizard, then the portable archive of the Windows triple; a bare `.zip` is not
-        // enough, since it may be the archive of another system.
-        vec!["AstroT_Setup_".into(), ".exe".into(), "-pc-windows-msvc.zip".into()]
+        // enough, since it may be the archive of another system. Windows on ARM takes its own
+        // wizard (`AstroT_Setup_<version>_arm64.exe`) and archive first, then the x86-64 ones of
+        // a release without them, which Windows 11 on ARM runs; an x86-64 PC never takes an ARM64
+        // package (`foreign_fragments`).
+        let x64 = ["AstroT_Setup_".to_string(), ".exe".into(), "x86_64-pc-windows-msvc.zip".into()];
+        if arch == "aarch64" {
+            ["_arm64.exe".to_string(), "aarch64-pc-windows-msvc.zip".into()].into_iter().chain(x64).collect()
+        } else {
+            x64.into()
+        }
     } else if os == "macos" {
         // One disk image per architecture (`macos-arm64.dmg`, `macos-x86_64.dmg`), then a
         // universal one, then the portable archive of the triple; a disk image of the other
@@ -356,11 +364,27 @@ pub fn suffixes_for(os: &str, arch: &str) -> Vec<String> {
 /// The checksum file is never a package, and a package of another architecture is never picked:
 /// an Intel build on Apple Silicon would run under emulation at best.
 pub fn platform_asset(release: &Release) -> Option<&Asset> {
-    let suffixes = platform_suffixes();
-    for suffix in &suffixes {
-        if let Some(asset) =
-            release.assets.iter().find(|a| a.name != CHECKSUMS_ASSET && a.name.to_ascii_lowercase().contains(&suffix.to_ascii_lowercase()))
-        {
+    asset_for(release, &platform_suffixes(), foreign_fragments(std::env::consts::OS, std::env::consts::ARCH))
+}
+
+/// The name fragments of the packages of another architecture that share the fragments of this
+/// one: the Windows wizard of ARM64 starts with `AstroT_Setup_` and ends with `.exe` like the
+/// x86-64 one.
+pub fn foreign_fragments(os: &str, arch: &str) -> &'static [&'static str] {
+    if os == "windows" && arch != "aarch64" && arch != "arm64" { &["arm64", "aarch64"] } else { &[] }
+}
+
+/// The first asset that matches the fragments in order and carries none of `foreign`.
+pub fn asset_for<'a>(release: &'a Release, suffixes: &[String], foreign: &[&str]) -> Option<&'a Asset> {
+    for suffix in suffixes {
+        let suffix = suffix.to_ascii_lowercase();
+        if let Some(asset) = release.assets.iter().find(|a| {
+            let name = a.name.to_ascii_lowercase();
+            !name.ends_with(".sha256sums.txt")
+                && a.name != CHECKSUMS_ASSET
+                && name.contains(&suffix)
+                && !foreign.iter().any(|f| name.contains(f))
+        }) {
             return Some(asset);
         }
     }
@@ -552,6 +576,36 @@ mod tests {
         assert!(mac_intel.iter().all(|s| !s.contains("arm64") && !s.contains("aarch64")), "{mac_intel:?}");
         let windows = suffixes_for("windows", "x86_64");
         assert!(!windows.iter().any(|s| s == ".zip"), "a bare .zip may be the archive of another system: {windows:?}");
+    }
+
+    #[test]
+    fn windows_takes_the_wizard_of_its_own_architecture() {
+        let asset = |name: &str| Asset { name: name.into(), size: 1, url: String::new() };
+        let both = Release {
+            tag: "v1.2.0".into(),
+            version: "1.2.0".into(),
+            name: String::new(),
+            notes: String::new(),
+            page: String::new(),
+            assets: vec![
+                asset("AstroT_Setup_1.2.0_arm64.exe"),
+                asset("windows-arm64.SHA256SUMS.txt"),
+                asset("AstroT_Setup_1.2.0.exe"),
+                asset("AstroT-v1.2.0-aarch64-pc-windows-msvc.zip"),
+                asset("AstroT-v1.2.0-x86_64-pc-windows-msvc.zip"),
+            ],
+        };
+        let pick = |release: &Release, arch: &str| {
+            asset_for(release, &suffixes_for("windows", arch), foreign_fragments("windows", arch)).map(|a| a.name.clone())
+        };
+        assert_eq!(pick(&both, "x86_64").as_deref(), Some("AstroT_Setup_1.2.0.exe"));
+        assert_eq!(pick(&both, "aarch64").as_deref(), Some("AstroT_Setup_1.2.0_arm64.exe"));
+        // a release with the x86-64 packages only: Windows 11 on ARM runs them
+        let x64_only = Release { assets: vec![asset("AstroT_Setup_1.2.0.exe")], ..both.clone() };
+        assert_eq!(pick(&x64_only, "aarch64").as_deref(), Some("AstroT_Setup_1.2.0.exe"));
+        // a release with the ARM64 packages only: never for an x86-64 PC
+        let arm_only = Release { assets: vec![asset("AstroT_Setup_1.2.0_arm64.exe")], ..both };
+        assert_eq!(pick(&arm_only, "x86_64"), None);
     }
 
     #[test]

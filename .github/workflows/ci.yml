@@ -140,6 +140,8 @@ jobs:
             target: aarch64-apple-darwin
           - os: windows-2022
             target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install Rust stable

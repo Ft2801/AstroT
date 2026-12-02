@@ -429,8 +429,12 @@ pub fn read_image_bytes(bytes: &[u8], opts: ReadOptions) -> Result<Image> {
         let bzero = hdu.value("BZERO").and_then(CardValue::as_f64).unwrap_or(0.0);
         let bscale = hdu.value("BSCALE").and_then(CardValue::as_f64).unwrap_or(1.0);
         let data = decode_samples(raw, hdu.bitpix, bscale, bzero)?;
-        (w, h, channels, data, hdu.bitpix, hdu.cards.clone())
+        // `fits_uses_physical_scaling`: integers that are a scaled representation of floating
+        // point values are read as 32-bit float
+        let physical = matches!(hdu.bitpix, 8 | 16 | 32) && !(bscale == 1.0 && bzero == bzero.floor());
+        (w, h, channels, data, if physical { -32 } else { hdu.bitpix }, hdu.cards.clone())
     };
+    let physical = !is_zimage && effective_bitpix == -32 && hdu.bitpix != -32;
     if channels > MAX_CHANNELS {
         return Err(Error::unsupported("read FITS", format!("{channels} planes (max {MAX_CHANNELS})")));
     }
@@ -453,12 +457,15 @@ pub fn read_image_bytes(bytes: &[u8], opts: ReadOptions) -> Result<Image> {
             meta.cards.push(c.clone());
         }
     }
+    if physical && !opts.raw_values {
+        rescale_physical(&mut data, &mut meta, hdu);
+    }
     meta.row_order = match meta.get_str("ROWORDER").map(|s| s.trim().to_ascii_uppercase()) {
         Some(s) if s == "TOP-DOWN" => RowOrder::TopDown,
         Some(s) if s == "BOTTOM-UP" => RowOrder::BottomUp,
         _ => RowOrder::Unspecified,
     };
-    if !opts.raw_values {
+    if !opts.raw_values && !physical {
         let gmax = data.iter().copied().filter(|v| v.is_finite()).fold(f32::NEG_INFINITY, f32::max);
         if let Some(div) = normalisation_divisor(effective_bitpix, gmax) {
             let inv = 1.0 / div;
@@ -473,6 +480,67 @@ pub fn read_image_bytes(bytes: &[u8], opts: ReadOptions) -> Result<Image> {
     meta.icc_profile = read_icc_profile_bytes(bytes);
     img.meta = meta;
     Ok(img)
+}
+
+/// The `DATA*` keywords that are no pixel values (counts and flags of the SOLARNET and SDO/JSOC
+/// conventions): a rescaling leaves them valid.
+const DATA_KEYWORDS_NOT_PIXEL_VALUES: [&str; 3] = ["DATANPIX", "DATAVALS", "DATASIGN"];
+
+/// `rescale_physical_floats` and `strip_data_keywords` of `read_fits_with_convert`: physical
+/// values out of the `[0, 1]` range are brought into it with the range `DATAMIN`..`DATAMAX` of
+/// the file, else the one of the data (offset only by a negative minimum, to keep the zero
+/// point), the transform recorded in the history, and the numeric `DATA*` keywords that
+/// described the physical data dropped.
+fn rescale_physical(data: &mut [f32], meta: &mut Metadata, hdu: &Hdu) {
+    let bscale = hdu.value("BSCALE").and_then(CardValue::as_f64).unwrap_or(1.0);
+    let bzero = hdu.value("BZERO").and_then(CardValue::as_f64).unwrap_or(0.0);
+    let (mut mini, mut maxi) = (
+        hdu.value("DATAMIN").and_then(CardValue::as_f64).unwrap_or(0.0),
+        hdu.value("DATAMAX").and_then(CardValue::as_f64).unwrap_or(0.0),
+    );
+    if maxi <= mini {
+        // `fit_stats`: the range of the data
+        let (lo, hi) = data.iter().filter(|v| v.is_finite()).fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
+        if lo <= hi {
+            (mini, maxi) = (f64::from(lo), f64::from(hi));
+        }
+    }
+    if maxi <= mini || (mini >= 0.0 && maxi <= 1.0) {
+        return;
+    }
+    let offset = if mini < 0.0 { mini } else { 0.0 };
+    let factor = 1.0 / (maxi - offset);
+    crate::parx::each_mut(data, |v| *v = ((f64::from(*v) - offset) * factor) as f32);
+    meta.push_history(format!("Physical data read with BSCALE={} BZERO={}", fmt_g9(bscale), fmt_g9(bzero)));
+    meta.push_history(format!("Rescaled to [0, 1]: physical = pixel / {} + {}", fmt_g9(factor), fmt_g9(offset)));
+    let before = meta.cards.len();
+    meta.cards.retain(|c| {
+        let key = c.key.trim();
+        !(key.starts_with("DATA")
+            && matches!(c.value, CardValue::Int(_) | CardValue::Real(_))
+            && !DATA_KEYWORDS_NOT_PIXEL_VALUES.contains(&key))
+    });
+    if meta.cards.len() < before {
+        meta.push_history("Removed DATA* keywords describing the physical data".to_string());
+    }
+}
+
+/// `%.9g`.
+fn fmt_g9(v: f64) -> String {
+    if v == 0.0 {
+        return "0".into();
+    }
+    let exp = v.abs().log10().floor() as i32;
+    if !(-5..9).contains(&exp) {
+        let s = format!("{:.8e}", v);
+        let (m, e) = s.split_once('e').unwrap_or((&s, "0"));
+        let m = if m.contains('.') { m.trim_end_matches('0').trim_end_matches('.') } else { m };
+        let e: i32 = e.parse().unwrap_or(0);
+        return format!("{m}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs());
+    }
+    let decimals = (8 - exp).max(0) as usize;
+    let s = format!("{v:.decimals$}");
+    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
 }
 
 fn source_format(bitpix: i64, bzero: f64) -> SampleFormat {

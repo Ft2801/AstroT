@@ -644,11 +644,6 @@ pub fn mad_u16(data: &[u16], m: f64) -> f32 {
     histogram_median_u16(&mut tmp) as f32
 }
 
-/// `stats_float_bwmv` (single-threaded summation order).
-pub fn bwmv_f32(data: &[f32], mad: f32, median: f32) -> f64 {
-    bwmv_f32_threads(data, mad, median, 1)
-}
-
 /// `stats_float_bwmv` with the engine's thread budget `threads`: the loop runs on
 /// `limit_threading(threads, 150000, n)` OpenMP threads with a static schedule and the
 /// `reduction(+:up,down)` partial sums are combined in thread order (see
@@ -854,14 +849,6 @@ pub fn fn_mean_sigma_u16(data: &[u16]) -> (usize, f64, f64) {
             (n, m, (sum2 / n as f64 - m * m).sqrt())
         }
     }
-}
-
-/// CFITSIO `FnNoise1_ushort` as compiled in the engine (exact port in
-/// [`crate::imstats::fn_noise1_u16`]): per row, the 5-sigma clipped (3 passes) RMS of integer
-/// first differences between non-zero pixels; `quickmedian_double` over rows, times
-/// `0.70710678`. Result in ADU.
-pub fn bgnoise_u16(plane: &[u16], width: usize, height: usize) -> f64 {
-    crate::imstats::fn_noise1_u16(plane, width, height)
 }
 
 #[cfg(test)]

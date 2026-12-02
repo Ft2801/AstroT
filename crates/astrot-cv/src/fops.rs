@@ -153,9 +153,9 @@ pub fn np_var(a: &[f32]) -> f32 {
 /// `np.median` of a single precision array.
 pub fn np_median(a: &[f32]) -> f32 {
     let mut s = a.to_vec();
-    crate::parx::sort_total(&mut s[..]);
-    let n = s.len();
-    if n % 2 == 1 { s[n / 2] } else { (s[n / 2 - 1] + s[n / 2]) / 2.0 }
+    // the middle pair by selection (the values of the sorted buffer); an empty array is NaN
+    let Some((lo, hi)) = crate::parx::mid_pair_total(&mut s[..]) else { return f32::NAN };
+    if s.len() % 2 == 1 { hi } else { (lo + hi) / 2.0 }
 }
 
 #[inline(always)]
@@ -186,45 +186,6 @@ fn bordered_row(src: &[f32], w: usize, y: usize, pad: usize, out: &mut [f32]) {
 }
 
 const LANES: usize = 8;
-
-/// `cv::Sobel(src, CV_32F, 1, 0, 3)` or `(0, 1, 3)` when `dx` is false.
-pub fn sobel3(src: &[f32], w: usize, h: usize, dx: bool, dst: &mut [f32]) {
-    let mut buf = vec![0f32; w * h];
-    let mut line = vec![0f32; w + 2];
-    crate::parx::simd(|| {
-        for y in 0..h {
-            bordered_row(src, w, y, 1, &mut line);
-            let d = &mut buf[y * w..(y + 1) * w];
-            let vec_end = if w >= LANES { w - w % LANES } else { 0 };
-            crate::parx::each_mut_enum(&mut d[..w], |i, d_at| {
-                let (a, b, c) = (line[i], line[i + 1], line[i + 2]);
-                (*d_at) = if dx {
-                    c - a
-                } else if i < vec_end {
-                    (a + c) + b * 2.0
-                } else {
-                    a + b * 2.0 + c
-                };
-            });
-        }
-    });
-    crate::parx::simd(|| {
-        for y in 0..h {
-            let r0 = &buf[reflect101(y as i64 - 1, h as i64) * w..][..w];
-            let r1 = &buf[y * w..][..w];
-            let r2 = &buf[reflect101(y as i64 + 1, h as i64) * w..][..w];
-            let d = &mut dst[y * w..(y + 1) * w];
-            let vec_end = if w >= LANES { w - w % LANES } else { 0 };
-            crate::parx::each_mut_enum(&mut d[..w], |i, d_at| {
-                (*d_at) = if dx {
-                    if i < vec_end { (r0[i] + r2[i]) + 0.0 + r1[i] * 2.0 } else { r0[i] + r1[i] * 2.0 + r2[i] + 0.0 }
-                } else {
-                    r2[i] - r0[i] + 0.0
-                };
-            });
-        }
-    });
-}
 
 /// `cv::magnitude`: the fused square of the vector kernel, or the plain one of a very short line.
 pub fn magnitude(x: &[f32], y: &[f32], mag: &mut [f32]) {

@@ -728,7 +728,7 @@ fn parse_requires(args: &[String]) -> Result<Value> {
 }
 
 /// The script language version the engine runs: the scripts written for it name it in `requires`.
-pub(crate) const SCRIPT_VERSION: &str = "1.4.4";
+pub(crate) const SCRIPT_VERSION: &str = "1.5.0";
 
 /// A version `x.y.z[-type#]` as `get_version_number_from_string` reads it: the text from its
 /// first digit, split on `.` and `-`; the fourth field is a patch number, or a beta / RC number

@@ -247,77 +247,6 @@ pub fn median_blur_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize
     );
 }
 
-/// `cv::bilateralFilter` over one `CV_32F` plane, the edge preserving smoothing the Clarity
-/// stage of the engine stands on: over a disc of the given diameter around every pixel, each sample
-/// is weighted by how far it lies in space and, through a table of exponentials indexed by the
-/// distance of the values, by how close it is to the one being replaced. The centre sample is
-/// left out of the sum and added back with a weight of one, and the border of the image is the
-/// mirror OpenCV makes of it.
-pub fn bilateral_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, d: usize, sigma_color: f64, sigma_space: f64) {
-    assert_eq!(src.len(), width * height);
-    assert_eq!(dst.len(), width * height);
-    let mut min_v = f32::INFINITY;
-    let mut max_v = f32::NEG_INFINITY;
-    for &v in src {
-        min_v = min_v.min(v);
-        max_v = max_v.max(v);
-    }
-    if (f64::from(max_v) - f64::from(min_v)).abs() < f64::from(f32::EPSILON) {
-        dst.copy_from_slice(src);
-        return;
-    }
-    // A sigma of exactly zero makes the filter the identity: the table exponential of the
-    // reference library has reached zero everywhere (cv 4.12 behaves this way; earlier notes
-    // claiming a clamp to one were wrong).
-    if sigma_color == 0.0 || sigma_space == 0.0 {
-        dst.copy_from_slice(src);
-        return;
-    }
-    let gauss_color_coeff = (-0.5 / (sigma_color * sigma_color)) as f32;
-    let gauss_space_coeff = -0.5 / (sigma_space * sigma_space);
-    let radius = if d == 0 { (sigma_space * 1.5).round() as i64 } else { (d / 2) as i64 };
-    // The table is indexed by the distance in values scaled to four thousand and ninety six
-    // bins over the whole range of the image, and read with a straight interpolation between
-    // the two bins it falls between.
-    let len = (f64::from(max_v) - f64::from(min_v)) as f32;
-    let bins = 4096usize;
-    let scale_index = bins as f32 / len;
-    let mut exp_lut = vec![0.0_f32; bins + 2];
-    crate::parx::each_mut_enum(&mut (exp_lut)[..], |i, slot| {
-        let val = i as f32 / scale_index;
-        *slot = (val * val * gauss_color_coeff).exp();
-    });
-    let (mut space_w, mut offs): (Vec<f32>, Vec<(i64, i64)>) = (Vec::new(), Vec::new());
-    for i in -radius..=radius {
-        for j in -radius..=radius {
-            let r = ((i * i + j * j) as f64).sqrt();
-            if r > radius as f64 || (i == 0 && j == 0) {
-                continue;
-            }
-            space_w.push((r * r * gauss_space_coeff).exp() as f32);
-            offs.push((i, j));
-        }
-    }
-    crate::parx::chunks_mut_enum(&mut dst[..], width.max(1), |y, out| {
-        for x in 0..width {
-            let centre = src[y * width + x];
-            let (mut sum, mut wsum) = (0.0_f32, 0.0_f32);
-            for (k, &(i, j)) in offs.iter().enumerate() {
-                let yy = reflect101(y as i64 + i, height);
-                let xx = reflect101(x as i64 + j, width);
-                let v = src[yy * width + xx];
-                let alpha = (v - centre).abs() * scale_index;
-                let idx = (alpha as i32).min(bins as i32) as usize;
-                let frac = alpha - idx as f32;
-                let weight = space_w[k] * exp_lut[idx + 1].mul_add(frac, exp_lut[idx] * (1.0 - frac));
-                sum = v.mul_add(weight, sum);
-                wsum += weight;
-            }
-            out[x] = (sum + centre) / (wsum + 1.0);
-        }
-    });
-}
-
 /// OpenCV's CPU `CV_32F` bilateral filter for interleaved one- or three-channel data. Three-channel
 /// images use the source's L1 colour distance; the image border is `BORDER_REFLECT_101`.
 #[allow(clippy::too_many_arguments)]
@@ -505,23 +434,6 @@ pub fn gaussian_blur_32f(src: &[f32], dst: &mut [f32], width: usize, height: usi
     }
 }
 
-/// The row half of [`gaussian_blur_32f`] on its own, for one plane of an interleaved image. The
-/// channel matters: the scalar tail at the end of a row covers the last samples of the row, so a
-/// plane of an RGB image reaches it at a different pixel than a mono one.
-pub fn gaussian_row_pass_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, channels: usize, channel: usize, sigma: f64) {
-    let kw = if width == 1 { 1 } else { kernel_size(sigma, false) };
-    let k = gaussian_kernel(kw, sigma);
-    row_pass(src, dst, width, height, &k, channels, channel);
-}
-
-/// The column half for one plane, used to compare a single separable pass with OpenCV.
-/// The row half for one plane, used to compare a single separable pass with OpenCV.
-pub fn gaussian_row_pass_plane(src: &[f32], dst: &mut [f32], width: usize, channels: usize, channel: usize, sigma: f64) {
-    let kw = if width == 1 { 1 } else { kernel_size(sigma, false) };
-    let k = gaussian_kernel(kw, sigma);
-    row_pass(src, dst, width, 1, &k, channels, channel);
-}
-
 /// [`gaussian_blur_32f`] applied to one plane of an interleaved image, as OpenCV 4.11 computes it
 /// (eight lanes with fused multiply-adds, an unfused scalar tail, in both passes). The channel
 /// matters: the scalar tail at the end of a row is a handful of samples of the row, not of the
@@ -571,13 +483,6 @@ pub fn gaussian_blur_plane_32f_ksize(
     let mut buf = vec![0.0_f32; src.len()];
     row_pass_411(src, &mut buf, width, height, &gaussian_kernel(kw, sigma), channels, channel);
     column_pass_plane(&buf, dst, width, height, &gaussian_kernel(kh, sigma), channels, channel);
-}
-
-/// The column half of [`gaussian_blur_32f`] on its own.
-pub fn gaussian_col_pass_32f(src: &[f32], dst: &mut [f32], width: usize, height: usize, sigma: f64) {
-    let kh = if height == 1 { 1 } else { kernel_size(sigma, false) };
-    let k = gaussian_kernel(kh, sigma);
-    column_pass(src, dst, width, height, &k);
 }
 
 /// `GaussianBlur(ksize x ksize, sigma)` on a `CV_16U` plane, caller-chosen kernel size
@@ -922,7 +827,7 @@ fn row_pass_shaped(
     }
     crate::parx::chunks_mut_enum(&mut buf[..width * height], width, |y, out| {
         let row = &src[y * width..y * width + width];
-        crate::parx::each_mut_enum(&mut out[..width], |i, out_at| {
+        for (i, out_at) in out[..width].iter_mut().enumerate() {
             let fused = i * channels + channel < unrolled;
             let centre = row[reflect101(i as i64, width)];
             (*out_at) = if kw == 5 {
@@ -945,7 +850,7 @@ fn row_pass_shaped(
                 }
                 s
             };
-        });
+        }
     });
 }
 
@@ -961,17 +866,21 @@ fn column_pass(buf: &[f32], dst: &mut [f32], width: usize, height: usize, k: &[f
     if width == 0 {
         return;
     }
-    crate::parx::chunks_mut_enum(&mut dst[..width * height], width, |y, out| {
-        crate::parx::each_mut_enum(&mut out[..width], |i, out_at| {
-            let centre = buf[reflect101(y as i64, height) * width + i];
+    crate::parx::chunks_mut_enum_init(&mut dst[..width * height], width, Vec::new, |y, out, rows: &mut Vec<(usize, usize)>| {
+        // the reflected rows of the taps depend on the output row only
+        let c = reflect101(y as i64, height) * width;
+        rows.clear();
+        rows.extend((1..=half).map(|j| (reflect101(y as i64 + j as i64, height) * width, reflect101(y as i64 - j as i64, height) * width)));
+        for (i, out_at) in out[..width].iter_mut().enumerate() {
+            let centre = buf[c + i];
             let mut s = k[half] * centre;
-            for j in 1..=half {
-                let up = buf[reflect101(y as i64 + j as i64, height) * width + i];
-                let down = buf[reflect101(y as i64 - j as i64, height) * width + i];
-                s = f32::mul_add(k[half + j], up + down, s);
+            for (j, &(u, d)) in rows.iter().enumerate() {
+                let up = buf[u + i];
+                let down = buf[d + i];
+                s = f32::mul_add(k[half + j + 1], up + down, s);
             }
-            (*out_at) = s;
-        });
+            *out_at = s;
+        }
     });
 }
 
@@ -989,18 +898,23 @@ fn column_pass_plane(buf: &[f32], dst: &mut [f32], width: usize, height: usize, 
     }
     let samples = width * channels;
     let vec_end = samples - samples % 8;
-    crate::parx::chunks_mut_enum(&mut dst[..width * height], width, |y, out| {
-        crate::parx::each_mut_enum(&mut out[..width], |i, out_at| {
+    crate::parx::chunks_mut_enum_init(&mut dst[..width * height], width, Vec::new, |y, out, rows: &mut Vec<(usize, usize)>| {
+        // the reflected rows of the taps depend on the output row only
+        let c = reflect101(y as i64, height) * width;
+        rows.clear();
+        rows.extend((1..=half).map(|j| (reflect101(y as i64 + j as i64, height) * width, reflect101(y as i64 - j as i64, height) * width)));
+        for (i, out_at) in out[..width].iter_mut().enumerate() {
             let fused = i * channels + channel < vec_end;
-            let centre = buf[reflect101(y as i64, height) * width + i];
+            let centre = buf[c + i];
             let mut s = k[half] * centre;
-            for j in 1..=half {
-                let up = buf[reflect101(y as i64 + j as i64, height) * width + i];
-                let down = buf[reflect101(y as i64 - j as i64, height) * width + i];
-                s = if fused { f32::mul_add(k[half + j], up + down, s) } else { s + k[half + j] * (up + down) };
+            for (j, &(u, d)) in rows.iter().enumerate() {
+                let up = buf[u + i];
+                let down = buf[d + i];
+                let kj = k[half + j + 1];
+                s = if fused { f32::mul_add(kj, up + down, s) } else { s + kj * (up + down) };
             }
-            (*out_at) = s;
-        });
+            *out_at = s;
+        }
     });
 }
 

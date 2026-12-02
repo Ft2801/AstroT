@@ -25,17 +25,21 @@ rem ----------------------------------------------------------------------------
 rem The complete Windows release of AstroT in one command, the same steps the release workflow
 rem runs on GitHub:
 rem
-rem     packaging\windows\build_release.bat [version] [/clean-python]
+rem     packaging\windows\build_release.bat [version] [/arm64] [/clean-python]
 rem
-rem  1. checks the tools: Rust with the x86_64-pc-windows-msvc target, the Visual C++ build tools,
-rem     Python 3 and Inno Setup 6;
+rem  1. checks the tools: Rust with the target, the Visual C++ build tools (with the ARM64 ones
+rem     and clang for /arm64), Python 3 and Inno Setup 6;
 rem  2. builds astrot.exe and astrot-cli.exe with the dist profile (fat LTO, one code generation
-rem     unit, symbols stripped) and the static C runtime, for the x86-64 baseline of every 64-bit
-rem     Windows 10 and 11 PC;
-rem  3. verifies that the executables import no Visual C++ runtime DLL and that they start;
-rem  4. builds the Python runtime of the AI tools in deps\python (kept when it passes its self
-rem     test, rebuilt with /clean-python), with the Visual C++ runtime it needs next to python.exe;
-rem  5. builds dist\AstroT_Setup_<version>.exe and the portable archive, and writes their SHA-256.
+rem     unit, symbols stripped) and the static C runtime, for the baseline of every 64-bit
+rem     Windows 10 and 11 PC (x86-64) or of every Windows 11 on ARM PC (/arm64,
+rem     aarch64-pc-windows-msvc, from an x86-64 PC as well);
+rem  3. verifies the machine of the executables, that they import no Visual C++ runtime DLL and,
+rem     when this PC can run them, that they start;
+rem  4. builds the Python runtime of the AI tools in deps\python, deps\python-arm64 for /arm64
+rem     (kept when it passes its check, rebuilt with /clean-python), with the Visual C++ runtime
+rem     it needs next to python.exe;
+rem  5. builds dist\AstroT_Setup_<version>.exe (AstroT_Setup_<version>_arm64.exe) and the portable
+rem     archive, and writes their SHA-256.
 rem The packages carry the FFTW libraries next to astrot.exe (packaging\windows\fetch_fftw.py, pinned
 rem by SHA-256): on x86_64 the build Siril 1.4.4 ships, so the Fourier tools give Siril's numbers; on
 rem ARM64 the build of MSYS2 CLANGARM64.
@@ -46,13 +50,30 @@ setlocal enabledelayedexpansion
 set "ROOT=%~dp0..\.."
 pushd "%ROOT%" || exit /b 1
 set "TRIPLE=x86_64-pc-windows-msvc"
-set "OUT=target\%TRIPLE%\dist"
 
 set "VERSION="
 set "CLEAN_PYTHON=0"
 for %%A in (%*) do (
-    if /i "%%~A"=="/clean-python" (set "CLEAN_PYTHON=1") else (set "VERSION=%%~A")
+    if /i "%%~A"=="/clean-python" (
+        set "CLEAN_PYTHON=1"
+    ) else if /i "%%~A"=="/arm64" (
+        set "TRIPLE=aarch64-pc-windows-msvc"
+    ) else (
+        set "VERSION=%%~A"
+    )
 )
+set "OUT=target\%TRIPLE%\dist"
+set "ARCH=x86_64"
+set "PYDIR=deps\python"
+set "SUMS=windows.SHA256SUMS.txt"
+if /i "%TRIPLE%"=="aarch64-pc-windows-msvc" (
+    set "ARCH=aarch64"
+    set "PYDIR=deps\python-arm64"
+    set "SUMS=windows-arm64.SHA256SUMS.txt"
+)
+rem An x86-64 PC cannot start ARM64 programs; Windows on ARM starts both.
+set "RUNS_HERE=1"
+if "%ARCH%"=="aarch64" if /i not "%PROCESSOR_ARCHITECTURE%"=="ARM64" if /i not "%PROCESSOR_ARCHITEW6432%"=="ARM64" set "RUNS_HERE=0"
 
 echo [1/7] Checking the tools
 where cargo >nul 2>&1 || (echo error: cargo was not found, install Rust from https://rustup.rs & goto fail)
@@ -82,24 +103,26 @@ cargo build --profile dist --locked -p astrot-app -p astrot-cli --target %TRIPLE
 
 echo [3/7] Verifying the executables
 python packaging\scripts\check_binaries.py windows "%OUT%" || goto fail
-"%OUT%\astrot-cli.exe" --version || goto fail
+if "%RUNS_HERE%"=="1" (
+    "%OUT%\astrot-cli.exe" --version || goto fail
+) else (
+    echo %OUT%\astrot-cli.exe is ARM64 code, it does not start on this PC
+)
 
 echo [4/7] Preparing the Python runtime of the AI tools
 set "PY_OK=0"
-if "%CLEAN_PYTHON%"=="0" if exist "deps\python\python.exe" (
-    python packaging\python\setup_python.py --check >nul 2>&1 && set "PY_OK=1"
+if "%CLEAN_PYTHON%"=="0" if exist "%PYDIR%\python.exe" (
+    python packaging\python\setup_python.py --target %ARCH% --check >nul 2>&1 && set "PY_OK=1"
 )
 if "%PY_OK%"=="1" (
-    echo deps\python passes its self test, kept
+    echo %PYDIR% passes its check, kept
 ) else (
-    python packaging\python\setup_python.py || goto fail
+    python packaging\python\setup_python.py --target %ARCH% || goto fail
 )
 
 echo [5/7] Preparing the FFTW libraries
-set "FFTW_ARCH=x86_64"
-if /i "%TRIPLE%"=="aarch64-pc-windows-msvc" set "FFTW_ARCH=aarch64"
-python packaging\windows\fetch_fftw.py --target %FFTW_ARCH% --check >nul 2>&1 && (echo deps\fftw\%FFTW_ARCH% passes its check, kept) || (
-    python packaging\windows\fetch_fftw.py --target %FFTW_ARCH% || goto fail
+python packaging\windows\fetch_fftw.py --target %ARCH% --check >nul 2>&1 && (echo deps\fftw\%ARCH% passes its check, kept) || (
+    python packaging\windows\fetch_fftw.py --target %ARCH% || goto fail
 )
 
 echo [6/7] Building the installer
@@ -110,7 +133,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\portable_z
 
 echo.
 echo The Windows release of AstroT %VERSION% is in dist\:
-dir /b dist\AstroT_Setup_%VERSION%.exe dist\AstroT-v%VERSION%-%TRIPLE%.zip dist\windows.SHA256SUMS.txt
+set "SETUP=AstroT_Setup_%VERSION%.exe"
+if "%ARCH%"=="aarch64" set "SETUP=AstroT_Setup_%VERSION%_arm64.exe"
+dir /b dist\!SETUP! dist\AstroT-v%VERSION%-%TRIPLE%.zip dist\%SUMS%
 popd
 endlocal
 exit /b 0

@@ -4291,19 +4291,6 @@ impl AstroTApp {
         }
     }
 
-    /// The shapes the Annotation Tool holds for a document (the control protocol and the tests).
-    pub fn annotation_shape_count(&self, doc: u64) -> usize {
-        self.annot.get(&doc).map_or(0, |l| l.shapes.len())
-    }
-
-    /// The status line and the number of listed stars of the Star Analysis window (the control
-    /// protocol and the tests).
-    pub fn tool_status(&self, id: u64) -> Option<(String, usize)> {
-        let r = self.tool_results.get(&id)?;
-        let listed = r.data.as_ref().and_then(|d| d.get("list")).and_then(|l| l.as_array()).map_or(0, Vec::len);
-        Some((r.status.clone(), listed))
-    }
-
     /// What a tool kept of the image it worked on goes once it turns to another one: its
     /// preview, its canvases (mask, samples, defect points, dark mask, peeker) and the count of
     /// results Reset would undo (they belong to the previous image).

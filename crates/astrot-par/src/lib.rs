@@ -262,10 +262,7 @@ pub fn chunks_mut_enum2<A: Send, B: Send>(a: &mut [A], b: &mut [B], n: usize, f:
         kernel_rows2(a, b, n, 0, &f);
     } else {
         let per = (BLOCK / n).max(1);
-        a.par_chunks_mut(n * per)
-            .zip(b.par_chunks_mut(n * per))
-            .enumerate()
-            .for_each(|(k, (ba, bb))| kernel_rows2(ba, bb, n, k * per, &f));
+        a.par_chunks_mut(n * per).zip(b.par_chunks_mut(n * per)).enumerate().for_each(|(k, (ba, bb))| kernel_rows2(ba, bb, n, k * per, &f));
     }
 }
 
@@ -302,6 +299,34 @@ pub fn sort_total(v: &mut [f32]) {
     } else {
         v.par_sort_unstable_by(f32::total_cmp);
     }
+}
+
+/// The two middle order statistics of `v` in the order of `f32::total_cmp`:
+/// `(sorted[(n - 1) / 2], sorted[n / 2])`, the same element twice for an odd count; `None` when
+/// `v` is empty. A selection instead of a sort (`v` is reordered): under a total order two
+/// samples that compare equal have the same bits, so these are the very values of the sorted
+/// buffer.
+pub fn mid_pair_total(v: &mut [f32]) -> Option<(f32, f32)> {
+    let n = v.len();
+    if n == 0 {
+        return None;
+    }
+    let (left, m, _) = v.select_nth_unstable_by(n / 2, f32::total_cmp);
+    let hi = *m;
+    let lo = if n % 2 == 0 { left.iter().copied().max_by(f32::total_cmp).unwrap_or(hi) } else { hi };
+    Some((lo, hi))
+}
+
+/// [`mid_pair_total`] for `f64` samples (`f64::total_cmp`).
+pub fn mid_pair_total64(v: &mut [f64]) -> Option<(f64, f64)> {
+    let n = v.len();
+    if n == 0 {
+        return None;
+    }
+    let (left, m, _) = v.select_nth_unstable_by(n / 2, f64::total_cmp);
+    let hi = *m;
+    let lo = if n % 2 == 0 { left.iter().copied().max_by(f64::total_cmp).unwrap_or(hi) } else { hi };
+    Some((lo, hi))
 }
 
 /// `v.sort_by(f64::total_cmp)`.
@@ -411,6 +436,38 @@ pub fn cmp_nan_last<T: PartialOrd>(a: T, b: T) -> std::cmp::Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_middle_pair_by_selection_is_the_one_of_the_sorted_buffer() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for n in [1usize, 2, 3, 4, 7, 8, 100, 101, 4096, 4097] {
+            for _ in 0..20 {
+                // repeated values, signed zeros, NaNs of both signs and infinities
+                let pool = [0.0f32, -0.0, 1.0, -1.0, f32::NAN, -f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5, 0.25];
+                let v: Vec<f32> = (0..n)
+                    .map(|_| if next() % 4 == 0 { pool[(next() % 10) as usize] } else { (next() % 1000) as f32 / 37.0 - 13.0 })
+                    .collect();
+                let mut sorted = v.clone();
+                sorted.sort_by(f32::total_cmp);
+                let mut work = v.clone();
+                let (lo, hi) = super::mid_pair_total(&mut work).unwrap_or((0.0, 0.0));
+                assert_eq!((lo.to_bits(), hi.to_bits()), (sorted[(n - 1) / 2].to_bits(), sorted[n / 2].to_bits()), "n {n}");
+                let v64: Vec<f64> = v.iter().map(|&x| f64::from(x)).collect();
+                let mut s64 = v64.clone();
+                s64.sort_by(f64::total_cmp);
+                let mut w64 = v64.clone();
+                let (lo, hi) = super::mid_pair_total64(&mut w64).unwrap_or((0.0, 0.0));
+                assert_eq!((lo.to_bits(), hi.to_bits()), (s64[(n - 1) / 2].to_bits(), s64[n / 2].to_bits()), "n {n}");
+            }
+        }
+        assert!(super::mid_pair_total(&mut []).is_none());
+    }
 
     /// The lengths around the thresholds: serial, the first parallel one, a partial last block.
     const LENS: [usize; 5] = [0, 7, MIN_LEN - 1, MIN_LEN, MIN_LEN + BLOCK + 13];

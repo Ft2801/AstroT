@@ -586,6 +586,9 @@ struct WaveletParams {
     /// `g_ascii_strtoull` result converted to `int`; `None` when no digit was read.
     planes: Option<i64>,
     kind: Option<i64>,
+    /// `-anscombe`: the decomposition of the Anscombe transform of the data.
+    #[serde(default)]
+    anscombe: bool,
 }
 
 /// `(int) g_ascii_strtoull(word, &end, 10)`.
@@ -600,9 +603,17 @@ pub(crate) fn c_int_of_strtoull(s: &str) -> Option<i64> {
 
 pub(crate) fn parse_wavelet(args: &[String]) -> Result<Value> {
     if args.is_empty() {
-        return Err(words::usage_err("wavelet nbr_layers type"));
+        return Err(words::usage_err("wavelet nbr_layers type [-anscombe]"));
     }
-    ser(&WaveletParams { planes: c_int_of_strtoull(&args[0]), kind: args.get(1).and_then(|a| c_int_of_strtoull(a)) })
+    let mut anscombe = false;
+    for a in args.get(2..).unwrap_or_default() {
+        if a == "-anscombe" {
+            anscombe = true;
+        } else {
+            return Err(Error::param("wavelet", format!("Unknown parameter {a}.")));
+        }
+    }
+    ser(&WaveletParams { planes: c_int_of_strtoull(&args[0]), kind: args.get(1).and_then(|a| c_int_of_strtoull(a)), anscombe })
 }
 
 /// Samples of layer `c` in the engine's memory order as the float data the transform sees:
@@ -626,7 +637,7 @@ fn check_planes(img: &Image, planes: Option<i64>) -> Result<usize> {
 pub(crate) fn exec_wavelet(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: WaveletParams = de(v)?;
     let img = e.image()?;
-    let planes = check_planes(img, p.planes)?;
+    // process_wavelet checks the type first, then the number of plans
     let kind = match p.kind {
         Some(k) if k == i64::from(wavelets::TO_PAVE_LINEAR) || k == i64::from(wavelets::TO_PAVE_BSPLINE) => k as i32,
         _ => {
@@ -636,12 +647,17 @@ pub(crate) fn exec_wavelet(e: &mut Engine, v: &Value) -> Result<Outcome> {
             ));
         }
     };
+    let planes = check_planes(img, p.planes)?;
     let mut messages = Vec::new();
     super::statistics::cfa_warning(img, &mut messages);
     let (w, h) = (img.width(), img.height());
     let mut out: [Option<wavelets::Transform>; 3] = [None, None, None];
     for (c, slot) in out.iter_mut().enumerate().take(img.channels().min(3)) {
-        let (data, _) = wavelet_input(img, c);
+        let (mut data, ushort) = wavelet_input(img, c);
+        if p.anscombe {
+            use astrot_filters::wavelet_denoise::{ANSCOMBE_FLOAT_SCALE, ANSCOMBE_USHORT_SCALE, anscombe_forward};
+            anscombe_forward(&mut data, if ushort { ANSCOMBE_USHORT_SCALE } else { ANSCOMBE_FLOAT_SCALE });
+        }
         *slot = Some(
             wavelets::transform(&data, h, w, planes, kind)
                 .ok_or_else(|| Error::param("nbr_layers", "wavelet_transform_data: bad plane number"))?,
@@ -653,6 +669,7 @@ pub(crate) fn exec_wavelet(e: &mut Engine, v: &Value) -> Result<Outcome> {
             e.wavelets[c] = t;
         }
     }
+    messages.push(format!("Wavelet decomposition computed ({planes} plans)"));
     Ok(Outcome { messages, data: Some(json!({ "planes": planes, "type": kind })) })
 }
 
@@ -670,23 +687,27 @@ pub(crate) fn wavelet_rebuild(e: &mut Engine, planes: usize, kind: i32, coef: &[
     Ok(())
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct WreconsParams {
-    coef: Vec<f64>,
-}
-
+/// `process_wrecons`: up to seven per-layer coefficients (the missing ones are 0), then the
+/// denoising flags of `atrous`.
 pub(crate) fn parse_wrecons(args: &[String]) -> Result<Value> {
     if args.is_empty() {
-        return Err(words::usage_err("wrecons c1 c2 c3 ..."));
+        return Err(words::usage_err(
+            "wrecons c1 c2 c3 ... [-denoise] [-bishrink|-threshold] [-soft|-hard] [-perband] [-anscombe] [-k=value] [-f1=value ... -f6=value]",
+        ));
     }
-    let coef =
-        args.iter().map(|a| strtod_prefix(a).ok_or_else(|| Error::param("wrecons", "Wrong parameters."))).collect::<Result<Vec<f64>>>()?;
-    ser(&WreconsParams { coef })
+    let p = super::atrous::parse_options(args, false)
+        .map_err(|err| Error::param("wrecons", err.to_string().rsplit(": ").next().unwrap_or("Wrong parameters.").to_string()))?;
+    ser(&p)
 }
 
 pub(crate) fn exec_wrecons(e: &mut Engine, v: &Value) -> Result<Outcome> {
-    let p: WreconsParams = de(v)?;
-    let coef: Vec<f32> = crate::parx::map_collect(&p.coef[..], |&c| c as f32);
+    let p: super::atrous::AtrousParams = de(v)?;
+    // `float coef[7] = { 0 }`
+    let mut coef = vec![0f32; 7];
+    for (c, &v) in coef.iter_mut().zip(&p.coef) {
+        *c = v as f32;
+    }
+    let dp = super::atrous::denoise_params_of(&p);
     let img = e.image()?;
     let (w, h, nchan) = (img.width(), img.height(), img.channels().min(3));
     let mut messages = Vec::new();
@@ -704,17 +725,29 @@ pub(crate) fn exec_wrecons(e: &mut Engine, v: &Value) -> Result<Outcome> {
         if t.nl != h || t.nc != w {
             return Err(Error::param("wrecons", format!("the wavelet transform is {}x{}, the image is {w}x{h}", t.nc, t.nl)));
         }
-        if coef.len() < t.nbr_plan {
-            return Err(Error::param("wrecons", format!("{} coefficients are needed, one per plane", t.nbr_plan)));
-        }
-        let rec = wavelets::build(t, &coef);
+        // the denoising works on a copy: the decomposition stays as `wavelet` left it
         let ushort = matches!(cfa::plan_plane(img, c), Samples::Words(_));
+        let rec = if dp.enabled {
+            let mut copy = t.clone();
+            if !astrot_filters::wavelet_denoise::denoise_planes(&mut copy.pave, copy.kind, copy.nbr_plan, copy.nl, copy.nc, &dp) {
+                return Err(Error::param("denoise", "wavelet_denoise_planes: the noise model could not be computed"));
+            }
+            wavelets::build(&copy, &coef)
+        } else {
+            wavelets::build(t, &coef)
+        };
+        let mut rec = rec;
+        if dp.anscombe {
+            use astrot_filters::wavelet_denoise::{ANSCOMBE_FLOAT_SCALE, ANSCOMBE_USHORT_SCALE, anscombe_inverse};
+            anscombe_inverse(&mut rec, if ushort { ANSCOMBE_USHORT_SCALE } else { ANSCOMBE_FLOAT_SCALE });
+        }
         results.push((c, if ushort { Samples::Words(wavelets::reget_rawdata(&rec)) } else { Samples::Floats(rec) }));
     }
     let img = e.image_mut()?;
     for (c, s) in &results {
         cfa::set_plan_plane(img, *c, s);
     }
+    messages.push("Wavelet reconstruction".into());
     Ok(Outcome { messages, data: None })
 }
 

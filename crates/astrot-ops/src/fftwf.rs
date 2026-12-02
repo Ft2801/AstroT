@@ -117,10 +117,6 @@ impl Session {
         Self { active: true }
     }
 
-    /// Whether the transforms of the session run on FFTW.
-    pub fn uses_fftw(&self) -> bool {
-        self.active
-    }
 }
 
 impl Drop for Session {
@@ -162,19 +158,6 @@ fn plan_for(h: usize, w: usize, d: usize, dir: Dir, planning: Planning, buf: &mu
     let made = Arc::new(made);
     map.insert(key, Arc::clone(&made));
     Some(made)
-}
-
-/// Whether the wisdom in memory holds a plan for the in-place transform of an `h` x `w` plane
-/// of `d` channels (a local check of the planning).
-#[doc(hidden)]
-pub fn wisdom_has(h: usize, w: usize, d: usize, dir: Dir) -> bool {
-    let mut buf = AlignedBuf::zeroed(h * w * d);
-    astrot_fftw::Plan::many_2d_in_place(h, w, d, &mut buf, dir.sign(), astrot_fftw::WISDOM_ONLY).is_some()
-}
-
-/// Forget the plans made so far (they hold the thread count they were made with).
-pub fn forget_plans() {
-    plans().lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
 }
 
 /// The unscaled in-place transform of the `d` interleaved channels of an `h` x `w` plane

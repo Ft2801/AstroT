@@ -31,13 +31,6 @@ use rayon::prelude::*;
 /// Samples per block handed to a core.
 pub const BLOCK: usize = 1 << 14;
 
-/// `f` over every sample of a plane.
-pub fn map_plane(plane: &mut [f32], f: impl Fn(f32) -> f32 + Sync + Send) {
-    crate::parx::each_mut(plane, |v| {
-        *v = f(*v);
-    });
-}
-
 /// `f` over every pixel of three planes: the pixel goes in as `[r, g, b]` and comes out the same
 /// way. The index of the pixel is given too, for the operations that read a mask or a map.
 pub fn map_rgb(r: &mut [f32], g: &mut [f32], b: &mut [f32], f: impl Fn(usize, [f32; 3]) -> [f32; 3] + Sync + Send) {

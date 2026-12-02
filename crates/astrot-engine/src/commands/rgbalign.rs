@@ -220,7 +220,7 @@ fn exec_rgbalign(e: &mut Engine, v: &Value) -> Result<Outcome> {
             for c in 1..3 {
                 let stars = channel_stars(e, &planes[c], width, height);
                 match star_match_and_checks(&ref_stars, &stars, Transformation::Homography, MIN_PAIRS, 0) {
-                    MatchOutcome::Matched { h, warning } => {
+                    MatchOutcome::Matched { h, warning, .. } => {
                         messages.extend(warning);
                         hs[c] = h.h;
                     }

@@ -1182,13 +1182,3 @@ pub fn mpp_stack_apply_multi(
     }
     Ok(out)
 }
-
-/// write_quality_to_regdata equivalent: publish run.quality to the caller.
-/// The engine stores it in the sequence's regdata for the current layer and
-/// copies it to the other layers, replacing the quality term by
-/// quality/reference_mean (the engine Phase 9.2 behaviour lives in
-/// mpp_write_quality_to_regdata's caller side; the run only carries the raw
-/// qualities). Returns the current run quality vector.
-pub fn run_quality(run: &MppRun) -> &[f64] {
-    &run.quality
-}

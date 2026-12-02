@@ -45,15 +45,6 @@ pub enum CompressType {
 }
 
 impl CompressType {
-    /// Engine name used by `setcompress -type=` (the engine wording).
-    pub fn from_plan(name: &str) -> Result<Self> {
-        match name.to_ascii_lowercase() {
-            n if n.starts_with("rice") => Ok(Self::Rice1),
-            n if n.starts_with("gzip1") => Ok(Self::GZip1),
-            n if n.starts_with("gzip2") => Ok(Self::GZip2),
-            _ => Err(Error::param("setcompress", format!("unknown compression type {name}"))),
-        }
-    }
 
     pub fn zcmptype(self) -> &'static str {
         match self {
@@ -582,8 +573,8 @@ fn centre_median(values: &mut [f64]) -> f64 {
     if n == 0 {
         return 0.0;
     }
-    values.sort_by(f64::total_cmp);
-    (values[(n - 1) / 2] + values[n / 2]) / 2.0
+    let (lo, hi) = crate::parx::mid_pair_total64(values).unwrap_or((0.0, 0.0));
+    (lo + hi) / 2.0
 }
 
 /// Port of CFITSIO `FnNoise5_float`: returns

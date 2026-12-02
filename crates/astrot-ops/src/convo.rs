@@ -229,15 +229,13 @@ pub fn larson_sekanina_plane(
     match operator {
         LarsonOperator::Divide => {
             let mut sorted = rotated.clone();
-            crate::parx::sort_total(&mut sorted[..]);
-            // `numpy.median`: the middle value, or the mean of the two middle values.
+            // `numpy.median`: the middle value, or the mean of the two middle values (found by
+            // selection: the values of the sorted buffer)
             let n = sorted.len();
-            let med = if n == 0 {
-                0.0
-            } else if n % 2 == 1 {
-                sorted[n / 2]
-            } else {
-                (sorted[n / 2 - 1] + sorted[n / 2]) * 0.5
+            let med = match crate::parx::mid_pair_total(&mut sorted[..]) {
+                None => 0.0,
+                Some((_, hi)) if n % 2 == 1 => hi,
+                Some((lo, hi)) => (lo + hi) * 0.5,
             };
             let med = if med > 0.0 { med } else { 1e-6 };
             // `gray * (med / (J + eps))`, all float32.

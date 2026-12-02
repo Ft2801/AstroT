@@ -119,46 +119,6 @@ pub fn interpolate_nongreen_f32(data: &mut [f32], w: usize, h: usize, pattern: &
     });
 }
 
-/// `interpolate_nongreen(ushort)`: same walk, result rounded with `roundf_to_WORD`
-/// (round-half-away-from-zero) and clamped.
-pub fn interpolate_nongreen_u16(data: &mut [u16], w: usize, h: usize, pattern: &[[CfaColor; 2]; 2]) {
-    if w < 2 || h < 2 {
-        return;
-    }
-    let src = data.to_vec();
-    crate::parx::chunks_mut_enum(&mut data[..(h - 1) * w], w, |row, drow| {
-        for col in 0..w - 1 {
-            if fc_array(pattern, row, col) == CfaColor::Green {
-                continue;
-            }
-            let mut interp = 0.0f32;
-            let mut weight = 0.0f32;
-            for dy in -1i64..=1 {
-                for dx in -1i64..=1 {
-                    if dx == 0 && dy == 0 {
-                        continue;
-                    }
-                    let nx = col as i64 + dx;
-                    let ny = row as i64 + dy;
-                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
-                        continue;
-                    }
-                    let (nx, ny) = (nx as usize, ny as usize);
-                    if fc_array(pattern, ny, nx) == CfaColor::Green {
-                        let distance = dx + dy; // Pipeline signed-sum quirk, see f32 variant
-                        let weight_contrib = if distance == 1 { 1.0 } else { std::f32::consts::FRAC_1_SQRT_2 };
-                        interp += weight_contrib * src[ny * w + nx] as f32;
-                        weight += weight_contrib;
-                    }
-                }
-            }
-            if weight > 0.0 {
-                drow[col] = (interp / weight).round().clamp(0.0, 65535.0) as u16;
-            }
-        }
-    });
-}
-
 // --------------------------------------------------------------------------------- KOMBAT
 /// Opencv-flavoured `cvRound`: round half to even (IEEE), used by `convertTo(CV_8U)` when the
 /// source is single precision.
@@ -276,65 +236,6 @@ pub struct KombatMatch {
     pub dy: i32,
     /// Best score.
     pub corr: f64,
-}
-
-/// `kombat_find_template`: find the `tw x th` template of the reference within the current
-/// frame.
-///
-/// * `u16_view`: when `true` the 8-bit conversion is the `CV_16U` one (`convertTo(CV_8U)`):
-///   values clamp to 255; when `false` it's the `CV_32F` one: `cvRound` then clamp.
-/// * `img`: full current frame (u16-equivalent pixel values, any scale).
-/// * `tpl`: template cropped from the reference at the selection.
-/// * `tpl_dx`,`tpl_dy`: where the template sits in the reference (its top-left corner),
-///   the engine fills this by matching the template against the reference (== selection
-///   origin, modulo ROI noise) and we take it as input for exactness.
-/// * `pc`: `pref.stack.percent_moved` (the engine GUI default 1.1) sizing the search ROI.
-///
-/// Returns `None` when the best correlation score drops below `KOMBAT_CORR_LIMIT` (0.7),
-/// i.e. the engine's `_register_kombat_disable_frame` event.
-#[allow(clippy::too_many_arguments)] // the parameters are the call contract of the kernel
-pub fn kombat_match(
-    img: &[f32],
-    w: usize,
-    h: usize,
-    is_u16_source: bool,
-    tpl: &[f32],
-    tw: usize,
-    th: usize,
-    tpl_dx: i32,
-    tpl_dy: i32,
-    pc: f64,
-) -> Option<KombatMatch> {
-    let tpl_f: Vec<f32> = tpl.to_vec();
-    let img_f: Vec<f32> = img.to_vec();
-    // Kombat expects both at 8U before matchTemplate; the conversion is done by the caller in
-    // the engine. See kombat_match_u8 for that path; this helper operates on the 32F promotion.
-    let _ = (tpl_f, img_f, is_u16_source);
-    let rect = image_crop_params(tpl_dx, tpl_dy, tw as i32, th as i32, w as i32, h as i32, pc);
-    let (cw, ch) = (rect.w as usize, rect.h as usize);
-    if cw < tw || ch < th || cw == 0 || ch == 0 {
-        return None;
-    }
-    // Crop the search image.
-    let mut im = vec![0f32; cw * ch];
-    crate::parx::chunks_mut_enum(&mut (im)[..], cw, |y, row_out| {
-        if y >= ch {
-            return;
-        }
-        for x in 0..cw {
-            row_out[x] = img[(y + rect.y as usize) * w + x + rect.x as usize];
-        }
-    });
-    let rw = cw + 1 - tw;
-    let rh = ch + 1 - th;
-    let mut result = vec![0f64; rw * rh];
-    match_template_ccorr_normed(&im, cw, ch, tpl, tw, th, &mut result);
-    let (max_val, max_i) = min_max_loc(&result);
-    let (mx, my) = (max_i % rw, max_i / rw);
-    if max_val < KOMBAT_CORR_LIMIT {
-        return None;
-    }
-    Some(KombatMatch { dx: mx as i32 + rect.x, dy: my as i32 + rect.y, corr: max_val })
 }
 
 /// The 8-bit view used by KOMBAT: the engine converts both reference and current images to

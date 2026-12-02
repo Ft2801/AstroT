@@ -171,24 +171,8 @@ pub fn static_chunk(n: usize, nthreads: usize, tid: usize) -> Range<usize> {
 
 // ------------------------------------------------------------------------- sorting helpers
 
-/// `quickmedian_double`: sorting network below 9 samples, otherwise Hoare quickselect; the
-/// even case averages `a[k-1]` and `a[k]` (not always the lower middle order statistic).
-pub fn quickmedian_f64(a: &mut [f64]) -> f64 {
-    let n = a.len();
-    if n < 9 {
-        return match n {
-            0 => 0.0,
-            1 => a[0],
-            _ => {
-                robust::sortnet(a);
-                let k = n / 2;
-                if n % 2 == 0 { (a[k - 1] + a[k]) / 2.0 } else { a[k] }
-            }
-        };
-    }
-    let k = robust::quickselect(a);
-    if n % 2 == 0 { (a[k - 1] + a[k]) / 2.0 } else { a[k] }
-}
+/// `quickmedian_double`, the one of [`robust`].
+pub use crate::robust::quickmedian_f64;
 
 /// CFITSIO `FnCompare_double`.
 fn compare_double(a: f64, b: f64) -> i32 {
@@ -243,36 +227,39 @@ const NITER: usize = 3;
 #[allow(clippy::approx_constant)]
 const INV_SQRT2_CFITSIO: f64 = 0.707_106_78;
 
-fn finish_mean_sigma(ngood: usize, sum: f64, sum2: f64) -> (usize, f64, f64) {
-    match ngood {
-        0 => (0, 0.0, 0.0),
-        1 => (1, sum, 0.0),
-        _ => {
-            let m = sum / ngood as f64;
-            (ngood, m, ((sum2 / ngood as f64) - (m * m)).sqrt())
-        }
-    }
-}
 
 pub use crate::robust::{fn_mean_sigma_f32, fn_mean_sigma_u16};
 
-/// `FnMeanSigma_int` (zeros excluded); returns `(mean, sigma)`.
-fn fn_mean_sigma_i32(data: &[i32]) -> (f64, f64) {
+/// `FnDiffMeanSigma_int` (Siril 1.5, #1817): mean and RMS of first differences, every one
+/// counted: a zero difference (two equal neighbours) is a sample, leaving it out biased the noise
+/// upwards. Returns `(mean, sigma)`.
+fn fn_diff_mean_sigma_i32(data: &[i32]) -> (f64, f64) {
+    let (mut sum, mut sum2) = (0.0f64, 0.0f64);
+    for &v in data {
+        let x = f64::from(v);
+        sum += x;
+        sum2 += x * x;
+    }
+    let (_, m, s) = robust::mean_sigma_from(data.len(), sum, sum2);
+    (m, s)
+}
+
+/// `FnDiffMeanSigma_float`: the float twin, NaN left out (defensively), zeros counted.
+fn fn_diff_mean_sigma_f32(data: &[f32]) -> (usize, f64, f64) {
     let (mut n, mut sum, mut sum2) = (0usize, 0.0f64, 0.0f64);
     for &v in data {
-        if v != 0 {
+        if !v.is_nan() {
             n += 1;
             let x = f64::from(v);
             sum += x;
             sum2 += x * x;
         }
     }
-    let (_, m, s) = finish_mean_sigma(n, sum, sum2);
-    (m, s)
+    robust::mean_sigma_from(n, sum, sum2)
 }
 
 /// `FnNoise1_float`: per row, the 5-sigma clipped (3 passes) RMS of the first differences
-/// between consecutive valid pixels (zero differences are not counted); median over rows
+/// between consecutive valid pixels (zero differences counted, Siril 1.5); median over rows
 /// (glibc `qsort`, middle pair averaged); times `0.70710678`. Rows shorter than 3 pixels
 /// give 0.
 pub fn fn_noise1_f32(array: &[f32], nx: usize, ny: usize) -> f64 {
@@ -312,7 +299,7 @@ pub fn fn_noise1_f32(array: &[f32], nx: usize, ny: usize) -> f64 {
                 if nvals < 2 {
                     return None;
                 }
-                let (_, mut mean, mut stdev) = fn_mean_sigma_f32(&differences[..nvals]);
+                let (_, mut mean, mut stdev) = fn_diff_mean_sigma_f32(&differences[..nvals]);
                 if stdev > 0.0 {
                     for _ in 0..NITER {
                         // The kept values and the sums of the next iteration share one pass.
@@ -325,7 +312,7 @@ pub fn fn_noise1_f32(array: &[f32], nx: usize, ny: usize) -> f64 {
                             if f64::from((d - m).abs()) < limit {
                                 differences[kk] = d;
                                 kk += 1;
-                                if d != 0.0 && !d.is_nan() {
+                                if !d.is_nan() {
                                     n += 1;
                                     let x = f64::from(d);
                                     sum += x;
@@ -356,7 +343,7 @@ pub fn fn_noise1_f32(array: &[f32], nx: usize, ny: usize) -> f64 {
     INV_SQRT2_CFITSIO * xnoise
 }
 
-/// `FnNoise1_ushort`: integer first differences, `FnMeanSigma_int`, row median by
+/// `FnNoise1_ushort`: integer first differences, `FnDiffMeanSigma_int`, row median by
 /// `quickmedian_double` over the rows in order.
 pub fn fn_noise1_u16(array: &[u16], nx: usize, ny: usize) -> f64 {
     if nx < 3 || array.len() < nx.saturating_mul(ny) {
@@ -389,7 +376,7 @@ pub fn fn_noise1_u16(array: &[u16], nx: usize, ny: usize) -> f64 {
         if nvals < 2 {
             return None;
         }
-        let (mut mean, mut stdev) = fn_mean_sigma_i32(&differences[..nvals]);
+        let (mut mean, mut stdev) = fn_diff_mean_sigma_i32(&differences[..nvals]);
         if stdev > 0.0 {
             for _ in 0..NITER {
                 let mut kk = 0usize;
@@ -403,7 +390,7 @@ pub fn fn_noise1_u16(array: &[u16], nx: usize, ny: usize) -> f64 {
                     break;
                 }
                 nvals = kk;
-                (mean, stdev) = fn_mean_sigma_i32(&differences[..nvals]);
+                (mean, stdev) = fn_diff_mean_sigma_i32(&differences[..nvals]);
             }
         }
         Some(stdev)

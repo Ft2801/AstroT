@@ -265,10 +265,6 @@ impl MppConfig {
         if self.bitdepth == 8 { 1.0 } else { 256.0 }
     }
 
-    /// `mpp_bitdepth_from_fits_bitpix()`: only BYTE_IMG (8) maps to 8.
-    pub fn bitdepth_from_fits_bitpix(fits_bitpix: i32) -> i32 {
-        if fits_bitpix == 8 { 8 } else { 16 }
-    }
 }
 
 #[cfg(test)]

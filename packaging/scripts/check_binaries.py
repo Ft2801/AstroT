@@ -23,6 +23,7 @@
 """Check that the distributed binaries run on every machine of their system.
 
     python packaging/scripts/check_binaries.py windows target/x86_64-pc-windows-msvc/dist
+    python packaging/scripts/check_binaries.py windows target/aarch64-pc-windows-msvc/dist
     python packaging/scripts/check_binaries.py linux   target/x86_64-unknown-linux-gnu/dist --max-glibc 2.31
     python packaging/scripts/check_binaries.py macos   target/aarch64-apple-darwin/dist --arch arm64 --min-macos 11.0
 
@@ -65,8 +66,12 @@ def fail(message: str) -> None:
     sys.exit(1)
 
 
-def pe_imports(path: Path) -> list[str]:
-    """The DLL names of the import directory of a PE32+ executable."""
+# The PE machine of each Windows architecture the release builds.
+PE_MACHINES = {"x86_64": (0x8664, "x86-64"), "aarch64": (0xAA64, "ARM64")}
+
+
+def pe_imports(path: Path, arch: str) -> list[str]:
+    """The DLL names of the import directory of a PE32+ executable of `arch`."""
     data = path.read_bytes()
     if data[:2] != b"MZ":
         fail(f"{path} is not a Windows executable")
@@ -74,8 +79,9 @@ def pe_imports(path: Path) -> list[str]:
     if data[pe : pe + 4] != b"PE\0\0":
         fail(f"{path} has no PE header")
     machine, sections = struct.unpack_from("<HH", data, pe + 4)
-    if machine != 0x8664:
-        fail(f"{path} is not an x86-64 executable (machine {machine:#x})")
+    want, label = PE_MACHINES[arch]
+    if machine != want:
+        fail(f"{path} is not an {label} executable (machine {machine:#x})")
     opt_size = struct.unpack_from("<H", data, pe + 20)[0]
     opt = pe + 24
     if struct.unpack_from("<H", data, opt)[0] != 0x20B:
@@ -107,15 +113,18 @@ def pe_imports(path: Path) -> list[str]:
 
 
 def check_windows(folder: Path) -> None:
+    # The architecture is the one of the triple of the folder, target/<triple>/dist; the dist folder
+    # of the host (target/dist) is x86-64.
+    arch = "aarch64" if folder.resolve().parent.name.startswith("aarch64-") else "x86_64"
     for name in BINARIES:
         exe = folder / f"{name}.exe"
         if not exe.is_file():
             fail(f"{exe} is missing")
-        imports = pe_imports(exe)
+        imports = pe_imports(exe, arch)
         bad = [d for d in imports if WINDOWS_FORBIDDEN.match(d)]
         if bad:
             fail(f"{exe.name} imports {', '.join(bad)}: build with the static C runtime (.cargo/config.toml)")
-        print(f"{exe.name}: x86-64, {len(imports)} system DLLs, static C runtime ({', '.join(sorted(d.lower() for d in imports))})")
+        print(f"{exe.name}: {PE_MACHINES[arch][1]}, {len(imports)} system DLLs, static C runtime ({', '.join(sorted(d.lower() for d in imports))})")
 
 
 def tool(*args: str) -> str:

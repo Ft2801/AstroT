@@ -1020,18 +1020,19 @@ pub(crate) struct BandingParams {
     pub vertical: bool,
 }
 
-/// `fixbanding amount sigma [-vertical]` (also the tail of `seqfixbanding`).
+/// `fixbanding amount sigma [-vert[ical]]` (also the tail of `seqfixbanding`): the amount in
+/// `]0, 4]`, the sigma of the highlight protection in `[0, 5]`, 0 disabling it.
 pub(crate) fn parse_banding_words(args: &[String]) -> Result<BandingParams> {
-    let [amount, sigma, rest @ ..] = args else { return Err(words::usage_err("fixbanding amount sigma [-vertical]")) };
+    let [amount, sigma, rest @ ..] = args else { return Err(words::usage_err("fixbanding amount sigma [-vert[ical]]")) };
     let amount = strtod_prefix(amount)
-        .filter(|v| (0.0..=4.0).contains(v))
-        .ok_or_else(|| Error::param("amount", "Amount value must be in the [0, 4] range."))?;
+        .filter(|v| *v > 0.0 && *v <= 4.0)
+        .ok_or_else(|| Error::param("amount", "Amount value must be in the ]0, 4] range."))?;
     let sigma = strtod_prefix(sigma)
         .filter(|v| (0.0..=5.0).contains(v))
-        .ok_or_else(|| Error::param("sigma", "1/sigma value must be in the [0, 5] range."))?;
+        .ok_or_else(|| Error::param("sigma", "sigma value must be in the [0, 5] range, 0 for disabled."))?;
     let mut vertical = false;
     for a in rest {
-        if a == "-vertical" {
+        if a == "-vert" || a == "-vertical" {
             vertical = true;
         } else {
             return Err(Error::param("arguments", format!("Unknown parameter {a}, aborting.")));
@@ -1090,14 +1091,21 @@ fn sorted_median_u16(a: &[u16], n: usize) -> f64 {
     if lhs == rhs { f64::from(a[lhs]) } else { f64::from(u32::from(a[lhs]) + u32::from(a[rhs])) / 2.0 }
 }
 
-/// the engine `BandingEngine_float` / `BandingEngine_ushort` with highlight protection (always on
-/// for the commands). The running minimum is shared by the channels, as in the engine.
+/// The engine `BandingEngine_float` / `BandingEngine_ushort` of 1.5: per channel, the median of
+/// every row against the median of the image, the rows read without their pixels above
+/// `median + sigma * MAD_NORM * MAD` when the highlights are protected (`sigma > 0`; a
+/// threshold beyond the range of the data disables it for the channel, a row with nothing below
+/// it takes the median of the image), the whole row through `histogram_median` otherwise. The
+/// brightest row of each channel is the pedestal of its correction.
 pub(crate) fn apply_banding(img: &mut Image, p: &BandingParams) -> Result<()> {
     let ushort = super::plan_ushort(img);
+    let protect = p.sigma > 0.0;
+    if !protect && (if p.vertical { img.height() } else { img.width() }) < 10 {
+        // histogram_median calls the sorting network below 10 samples
+        return Err(Error::param("image", "Unsupported operation for very small images"));
+    }
     let mut work = if p.vertical { rotate_quarter(img, true)? } else { img.clone() };
     let (w, h, c) = (work.width(), work.height(), work.channels());
-    let invsigma = 1.0 / p.sigma;
-    let mut minimum = f64::MAX;
     let mut fix = vec![0f32; w * h * c];
     for chan in 0..c {
         let plane = work.plane(chan).ok_or_else(|| Error::param("image", "missing channel"))?;
@@ -1107,32 +1115,34 @@ pub(crate) fn apply_banding(img: &mut Image, p: &BandingParams) -> Result<()> {
                 return Err(Error::param("statistics", "Error: statistics computation failed."));
             }
             let med = robust::histogram_median_u16(&mut words);
-            (med, f64::from(robust::mad_u16(&words, med)))
+            (med, if protect { f64::from(robust::mad_u16(&words, med)) } else { 0.0 })
         } else {
             let good: Vec<f32> = plane.iter().copied().filter(|v| *v != 0.0 && !v.is_nan()).collect();
             if good.is_empty() {
                 return Err(Error::param("statistics", "Error: statistics computation failed."));
             }
             let med = robust::histogram_median_f32(&good);
-            (med, robust::mad_f32(&good, med))
+            (med, if protect { robust::mad_f32(&good, med) } else { 0.0 })
         };
         let globalsigma = mad * astrot_core::MAD_NORM;
         let mut rowvalue = vec![0f64; h];
         if ushort {
-            let reject = robust::round_to_word(background + invsigma * globalsigma);
+            let reject = if protect { robust::round_to_word(background + p.sigma * globalsigma) } else { 0 };
+            let protect_this = protect && reject != 65535;
             let eval = |buf: &mut Vec<u16>, (row, rv): (usize, &mut f64)| {
                 let line = &plane[row * w..(row + 1) * w];
                 buf.clear();
                 buf.extend(line.iter().map(|&v| robust::word_of(v)));
-                buf.sort_unstable();
-                let mut n = w;
-                for i in (0..w).rev() {
-                    if buf[i] < reject {
-                        break;
+                let row_median = if protect_this {
+                    buf.sort_unstable();
+                    match (0..w).rev().find(|&i| buf[i] < reject) {
+                        Some(i) => sorted_median_u16(buf, i + 1),
+                        None => background,
                     }
-                    n -= 1;
-                }
-                *rv = background - sorted_median_u16(buf, n);
+                } else {
+                    robust::histogram_median_u16(buf)
+                };
+                *rv = background - row_median;
             };
             if w * h < crate::parx::MIN_LEN {
                 let mut buf = Vec::with_capacity(w);
@@ -1144,20 +1154,22 @@ pub(crate) fn apply_banding(img: &mut Image, p: &BandingParams) -> Result<()> {
                 rowvalue.par_iter_mut().enumerate().for_each_init(|| Vec::with_capacity(w), eval);
             }
         } else {
-            let reject = (background + invsigma * globalsigma) as f32;
+            let reject = if protect { (background + p.sigma * globalsigma) as f32 } else { 0.0 };
+            let protect_this = protect && reject <= 1.0;
             let eval = |buf: &mut Vec<f32>, (row, rv): (usize, &mut f64)| {
                 let line = &plane[row * w..(row + 1) * w];
-                buf.clear();
-                buf.extend_from_slice(line);
-                buf.sort_unstable_by(f32::total_cmp);
-                let mut n = w;
-                for i in (0..w).rev() {
-                    if buf[i] < reject {
-                        break;
+                let row_median = if protect_this {
+                    buf.clear();
+                    buf.extend_from_slice(line);
+                    buf.sort_unstable_by(f32::total_cmp);
+                    match (0..w).rev().find(|&i| buf[i] < reject) {
+                        Some(i) => sorted_median_f32(buf, i + 1),
+                        None => background,
                     }
-                    n -= 1;
-                }
-                *rv = background - sorted_median_f32(buf, n);
+                } else {
+                    robust::histogram_median_f32(line)
+                };
+                *rv = background - row_median;
             };
             if w * h < crate::parx::MIN_LEN {
                 let mut buf = Vec::with_capacity(w);
@@ -1169,6 +1181,7 @@ pub(crate) fn apply_banding(img: &mut Image, p: &BandingParams) -> Result<()> {
                 rowvalue.par_iter_mut().enumerate().for_each_init(|| Vec::with_capacity(w), eval);
             }
         }
+        let mut minimum = f64::MAX;
         for &rv in &rowvalue {
             minimum = minimum.min(rv);
         }
@@ -1206,7 +1219,12 @@ pub(crate) fn apply_banding(img: &mut Image, p: &BandingParams) -> Result<()> {
 fn exec_fixbanding(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: BandingParams = de(v)?;
     apply_banding(e.image_mut()?, &p)?;
-    Ok(Outcome::msg("Banding reduction applied"))
+    // banding_log_hook
+    Ok(Outcome::msg(if p.sigma > 0.0 {
+        format!("Banding Reduction (amount={:.2}, protect=TRUE, sigma={:.2})", p.amount, p.sigma)
+    } else {
+        format!("Banding Reduction (amount={:.2})", p.amount)
+    }))
 }
 
 // ------------------------------------------------------------------------- registry

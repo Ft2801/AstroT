@@ -74,8 +74,9 @@ fn parse(args: &[String]) -> Result<Value> {
 fn median_std(v: &[f32]) -> (f64, f64) {
     let n = v.len();
     let mut s = v.to_vec();
-    crate::parx::sort_total(&mut s[..]);
-    let median = if n % 2 == 1 { s[n / 2] } else { (s[n / 2 - 1] + s[n / 2]) / 2.0 };
+    // the middle pair by selection: the values the sorted buffer holds there
+    let (lo, hi) = crate::parx::mid_pair_total(&mut s[..]).unwrap_or((f32::NAN, f32::NAN));
+    let median = if n % 2 == 1 { hi } else { (lo + hi) / 2.0 };
     let mean = astrot_cv::fops::pairwise_sum(v) / n as f32;
     let d: Vec<f32> = v.iter().map(|x| (x - mean) * (x - mean)).collect();
     let var = astrot_cv::fops::pairwise_sum(&d) / (n as f32 - 1.0);

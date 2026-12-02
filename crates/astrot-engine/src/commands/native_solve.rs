@@ -35,8 +35,32 @@ use crate::{Engine, Outcome};
 
 /// `platesolve -solver=native`: the frame is solved on the stars of the Gaia catalogue around the
 /// hinted centre, with the scale given or read from the header.
+/// The options of the solver of the parsed `platesolve` line.
+fn extras_of(p: &Value, log: &mut Vec<String>) -> Result<super::seq_platesolve::SolverExtras> {
+    let flag = |k: &str| p.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let catalogue = match p.get("catalog").and_then(Value::as_str) {
+        Some(name) => super::seq_platesolve::catalogue_named(name, log)?,
+        None => None,
+    };
+    Ok(super::seq_platesolve::SolverExtras {
+        catalogue,
+        autocrop: !flag("nocrop"),
+        downsample: flag("downscale"),
+        disto: p.get("disto").and_then(Value::as_str).map(str::to_string),
+        asnet: flag("localasnet"),
+        blind_pos: flag("blindpos"),
+        blind_res: flag("blindres"),
+        radius: p.get("radius").and_then(Value::as_f64).unwrap_or(10.0),
+    })
+}
+
 pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    e.require_online("platesolve")?;
+    let mut notes: Vec<String> =
+        p.get("notes").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let extras = extras_of(p, &mut notes)?;
+    if !extras.asnet {
+        e.require_online("platesolve")?;
+    }
     let num = |k: &str| p.get(k).and_then(Value::as_f64).unwrap_or(0.0);
     let (w, h) = {
         let img = e.image()?;
@@ -65,24 +89,27 @@ pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
             scale = 206.265 * px / focal;
         }
     }
-    if ra == 0.0 && dec == 0.0 {
+    if ra == 0.0 && dec == 0.0 && !(extras.asnet && extras.blind_pos) {
         return Err(Error::param(
             "platesolve",
             "The native solver needs the centre of the field: enter RA and Dec, or search the object with Simbad.",
         ));
     }
-    if scale <= 0.0 {
+    if scale <= 0.0 && !(extras.asnet && extras.blind_res) {
         return Err(Error::param(
             "platesolve",
             "The native solver needs the pixel scale: enter the focal length and the pixel size, then Calculate.",
         ));
     }
-    let mut messages = vec![format!("Starting the native solver. Centre: {ra:.4}, {dec:.4} Scale: {scale:.3} arcsec/px")];
+    let mut messages = notes;
+    messages.push(format!("Starting the native solver. Centre: {ra:.4}, {dec:.4} Scale: {scale:.3} arcsec/px"));
     // Siril's solver (`seq_platesolve::solve_single`): the catalogue and the limit magnitude of
     // the field, the cone kept in the cache, the brightest stars of the frame matched on it.
     let limitmag = p.get("limitmag").and_then(Value::as_f64).filter(|m| *m > 0.0);
     let delta = p.get("limitmag_delta").and_then(Value::as_f64).unwrap_or(0.0);
-    let order = p.get("order").and_then(Value::as_u64).map_or(1, |o| o.clamp(1, 5) as usize);
+    let order = p.get("order").and_then(Value::as_u64).map_or(3, |o| o.clamp(1, 5) as usize);
+    // the file names of the astrometry.net exchange, after the image
+    let stem = e.image_path.as_ref().and_then(|p| p.file_name()).map_or_else(|| std::path::PathBuf::from("platesolve"), std::path::PathBuf::from);
     let solution = {
         let img = e.image()?;
         // `-limitmag=+x` / `-x`: the magnitude Siril would choose, moved
@@ -90,7 +117,7 @@ pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
             None if delta != 0.0 => Some(super::seq_platesolve::automatic_limit(img, (ra, dec), scale) + delta),
             other => other,
         };
-        super::seq_platesolve::solve_single(e, img, (ra, dec), scale, limitmag, order, &mut messages)?
+        super::seq_platesolve::solve_single(e, img, (ra, dec), scale, limitmag, order, &extras, &stem, &mut messages)?
     };
     let Some((cards, sol_ra, sol_dec)) = solution else {
         return Err(Error::param(
@@ -114,8 +141,33 @@ pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
         for (k, v, c) in &cards {
             img.meta.set(k, v.clone(), c);
         }
-        img.meta.set("PLTSOLVD", astrot_core::CardValue::Logical(true), "Internal solver");
+        if !cards.iter().any(|c| c.0 == "PLTSOLVD") {
+            img.meta.set("PLTSOLVD", astrot_core::CardValue::Logical(true), "Internal solver");
+        }
         img.meta.push_history(format!("Plate solve: RA {sol_ra} deg, Dec {sol_dec} deg"));
+    }
+    // -disto=: the solution with its distortion saved as a WCS file (`save_wcs_fits`)
+    if let Some(name) = &extras.disto {
+        let img = e.image()?;
+        if img.meta.get_i64("A_ORDER").is_some() {
+            let parsed = astrot_core::path_parse::path_parse(
+                Some(&img.meta),
+                e.sequence.as_deref(),
+                &e.prefs,
+                name,
+                astrot_core::path_parse::Mode::Write,
+                &e.cwd,
+            );
+            match parsed.ok().map(|f| if std::path::Path::new(&f).is_absolute() { std::path::PathBuf::from(f) } else { e.cwd.join(f) }) {
+                Some(path) if astrot_fits::write_wcs_metadata(&path, &img.meta, img.width(), img.height()).is_ok() => {
+                    messages.push(format!("Saving WCS file {}", path.display()));
+                }
+                _ => messages.push("Could not save distortion master file, skipping".into()),
+            }
+        } else {
+            messages.push("Solution has no distortion".into());
+            messages.push("Could not save distortion master file, skipping".into());
+        }
     }
     let wcs = Wcs::from_meta(&e.image()?.meta);
     let resolution = wcs.as_ref().map(|w| w.pixel_scale()[0]).unwrap_or(scale);

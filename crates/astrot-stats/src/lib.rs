@@ -80,16 +80,6 @@ pub fn median(data: &[f32]) -> Option<f64> {
     median_inplace(&mut s)
 }
 
-/// "Upper median" `sorted[n/2]` as used by TStar 1.x (`std::nth_element` at `n/2`).
-pub fn upper_median_inplace(buf: &mut [f32]) -> Option<f32> {
-    if buf.is_empty() {
-        return None;
-    }
-    let k = buf.len() / 2;
-    let (_, v, _) = buf.select_nth_unstable_by(k, f32::total_cmp);
-    Some(*v)
-}
-
 /// Quantile with linear interpolation between order statistics (numpy `linear`).
 pub fn quantile(data: &[f32], q: f64) -> Option<f64> {
     let mut s = finite_samples(data, false);
@@ -152,8 +142,8 @@ pub fn mean_sigma(data: &[f32], ignore_zeros: bool) -> (usize, f64, f64) {
 
 /// Background noise estimate, the engine/CFITSIO `FnNoise1_float` (exact port in
 /// [`imstats::fn_noise1_f32`]): per row, the 5-sigma clipped (3 iterations) RMS of
-/// first-order differences between consecutive valid (non-zero, non-NaN) pixels; median over
-/// rows; times 0.70710678.
+/// first-order differences between consecutive valid (non-zero, non-NaN) pixels, the zero
+/// differences counted (Siril 1.5); median over rows; times 0.70710678.
 pub fn bgnoise(plane: &[f32], width: usize, height: usize) -> f64 {
     imstats::fn_noise1_f32(plane, width, height)
 }

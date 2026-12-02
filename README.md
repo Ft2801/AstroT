@@ -57,7 +57,7 @@ A processing capability is represented by a shared engine command. The desktop a
 
 - Multi-document workspace with history, undo and redo, masks, display modes, command search, and configurable panels.
 - `astrot-cli` for command execution, scripts, presets, conversion, inspection, rendering, and headless snapshots.
-- Script and console interfaces backed by the same engine registry as the desktop application.
+- Script and console interfaces backed by the same engine registry as the desktop application. See the [Command reference](docs/commands.md) for every command and its options.
 - Loopback-only JSON Lines control protocol for trusted local automation and UI testing. See [Local control protocol](docs/control-protocol.md).
 
 ## Architecture at a glance

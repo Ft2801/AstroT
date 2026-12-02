@@ -669,12 +669,59 @@ pub fn compute_weights(
     coeffs: &Coeffs,
     reglayer: Option<usize>,
     stackcnt: &[f64],
+    log: &mut Vec<String>,
 ) -> Result<Option<Vec<Vec<f64>>>> {
     let layers = seq.nb_layers.max(1) as usize;
     let n = indices.len();
+    log.push(
+        match weighting {
+            Weighting::None => return Ok(None),
+            Weighting::Noise => "Computing weights based on noise...",
+            Weighting::Wfwhm => "Computing weights based on wFWHM...",
+            Weighting::NbStars => "Computing weights based on number of stars...",
+            Weighting::NbStack => "Computing weights based on number of stacked images...",
+            Weighting::PsfSignal | Weighting::PsfSnr => "Computing weights based on PSF photometry...",
+        }
+        .into(),
+    );
     match weighting {
         Weighting::None => Ok(None),
         Weighting::NbStack => Ok(Some(vec![stackcnt.to_vec(); layers])),
+        Weighting::PsfSignal | Weighting::PsfSnr => {
+            // compute_psf_weights: the weight of the registration layer for every layer,
+            // normalised to a mean of 1; images without enough matched stars weigh 0
+            let signal = weighting == Weighting::PsfSignal;
+            let name = if signal { "PSF signal weight" } else { "PSF SNR" };
+            let regs = reglayer.and_then(|l| seq.regparam.get(l).cloned().flatten()).ok_or_else(|| {
+                Error::param("weight", format!("Sequence does not have registration info, cannot use weighing by {name}, aborting"))
+            })?;
+            let mut w0 = vec![0.0f64; n];
+            let mut norm = 0.0f64;
+            for (i, &idx) in indices.iter().enumerate() {
+                let r = &regs[idx];
+                let v = if signal {
+                    f64::from(r.psf_flux) * f64::from(r.psf_mean_flux)
+                } else {
+                    f64::from(r.psf_flux) * f64::from(r.psf_flux)
+                };
+                w0[i] = if v > 0.0 { v } else { 0.0 };
+                norm += w0[i];
+            }
+            norm /= n as f64;
+            if norm == 0.0 {
+                return Err(Error::param(
+                    "weight",
+                    format!("Sequence has no PSF photometry, a global star registration is required for weighing by {name}, aborting"),
+                ));
+            }
+            for (i, &idx) in indices.iter().enumerate() {
+                if w0[i] == 0.0 {
+                    log.push(format!("Image #{}: not enough stars matched with the reference, weight set to 0", idx + 1));
+                }
+                w0[i] /= norm;
+            }
+            Ok(Some(vec![w0; layers]))
+        }
         Weighting::Noise => {
             let mut w = vec![vec![0.0; n]; layers];
             for (layer, wl) in w.iter_mut().enumerate() {

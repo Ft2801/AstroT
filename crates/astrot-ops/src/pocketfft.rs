@@ -2289,9 +2289,11 @@ pub fn scipy_rfft2(x: &[f32], w: usize, h: usize) -> Option<Vec<C32>> {
     }
     let wc = w / 2 + 1;
     let mut out = vec![C32::default(); wc * h];
-    crate::parx::chunks_mut_enum(&mut out[..], wc, |y, o| {
-        let mut r = x[y * w..(y + 1) * w].to_vec();
-        rp.exec(&mut r, 1.0, true);
+    // one row buffer per worker instead of one per row
+    crate::parx::chunks_mut_enum_init(&mut out[..], wc, Vec::new, |y, o, r: &mut Vec<f32>| {
+        r.clear();
+        r.extend_from_slice(&x[y * w..(y + 1) * w]);
+        rp.exec(r, 1.0, true);
         o[0] = C32::new(r[0], 0.0);
         let (mut i, mut ii) = (1, 1);
         while i + 1 < w {

@@ -318,24 +318,6 @@ impl Store {
         total
     }
 
-    /// Removes the `.part` files of every bundle: the bytes of a download that will never finish
-    /// are worth less than the space they take.
-    pub fn clear_partials(&self) -> usize {
-        let mut removed = 0usize;
-        if let Ok(entries) = std::fs::read_dir(&self.root) {
-            for entry in entries.flatten() {
-                if let Ok(listing) = std::fs::read_dir(entry.path()) {
-                    for file in listing.flatten() {
-                        let path = file.path();
-                        if path.extension().is_some_and(|e| e == "part") && std::fs::remove_file(&path).is_ok() {
-                            removed += 1;
-                        }
-                    }
-                }
-            }
-        }
-        removed
-    }
 }
 
 /// One read of a URL: how many bytes arrived, whether the server started from the beginning (a

@@ -85,6 +85,10 @@ pub enum Weighting {
     Wfwhm,
     Noise,
     NbStack,
+    /// PSF signal weight `psf_flux * psf_mean_flux` of the global registration.
+    PsfSignal,
+    /// PSF SNR `psf_flux^2`.
+    PsfSnr,
 }
 
 /// Rejection maps (`-rejmap`, `-rejmaps`).
@@ -256,6 +260,8 @@ fn history_line(cfg: &StackConfig, p: &Plan, seq: &Sequence) -> String {
         Weighting::NbStack => ", image weighting from image count",
         Weighting::Wfwhm => ", image weighting from weighted FWHM",
         Weighting::NbStars => ", image weighting from star count",
+        Weighting::PsfSignal => ", image weighting from PSF signal weight",
+        Weighting::PsfSnr => ", image weighting from PSF SNR",
         Weighting::None => ", no image weighting",
     });
     if seq.nb_layers > 1 {
@@ -340,6 +346,8 @@ fn summary(cfg: &StackConfig, p: &Plan, seq: &Sequence) -> Vec<String> {
             Weighting::NbStack => "Image weighting ........... from image count",
             Weighting::Wfwhm => "Image weighting ........... from weighted FWHM",
             Weighting::NbStars => "Image weighting ........... from star count",
+            Weighting::PsfSignal => "Image weighting ........... from PSF signal weight",
+            Weighting::PsfSnr => "Image weighting ........... from PSF SNR",
             Weighting::None => "Image weighting ........... disabled",
         }
         .into(),
@@ -921,7 +929,10 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
     let stackcnt_sum: u32 = infos.iter().map(|i| i.stackcnt).sum();
     let livetime: f64 = infos.iter().map(|i| i.livetime).sum();
     let stackcnt_w: Vec<f64> = crate::parx::map_collect(&infos[..], |i| f64::from(i.stackcnt));
-    let weights = if is_mean { compute_weights(seq, &p.indices, p.weighting, coeffs, p.reglayer, &stackcnt_w)? } else { None };
+    let mut weight_log = Vec::new();
+    let weights =
+        if is_mean { compute_weights(seq, &p.indices, p.weighting, coeffs, p.reglayer, &stackcnt_w, &mut weight_log)? } else { None };
+    astrot_core::live::flush(&mut weight_log);
     let params = RejectionParams::new(if is_mean { p.rejection } else { Rejection::None }, cfg.sig, n);
     let elem = if p.lane == Lane::F32 { 4 } else { 2 };
     let block_h = (ROW_BUDGET_BYTES / (n * w * elem).max(1)).clamp(1, h.max(1));
@@ -1439,7 +1450,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
         }
     }
     astrot_core::live::progress("Finalizing stacking...", rows_done.load(std::sync::atomic::Ordering::Relaxed) as f64 / rows_total);
-    let mut log = Vec::new();
+    let mut log = weight_log;
     if is_mean {
         let nb_tot = w as f64 * h as f64 * n as f64;
         for (c, r) in irej.iter().enumerate() {

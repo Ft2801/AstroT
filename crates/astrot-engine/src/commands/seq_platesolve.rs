@@ -99,6 +99,13 @@ const GAIADR3: Catalogue = Catalogue {
     ],
     mag_column: "Gmag",
 };
+const PPMXL: Catalogue = Catalogue {
+    index: 3,
+    name: "PPMXL",
+    code: "%22I/317/sample%22",
+    columns: &[("RAJ2000", "ra"), ("DEJ2000", "dec"), ("pmRA", "pmra"), ("pmDE", "pmdec"), ("Jmag", "mag")],
+    mag_column: "Jmag",
+};
 const BSC: Catalogue = Catalogue {
     index: 4,
     name: "BSC",
@@ -106,6 +113,168 @@ const BSC: Catalogue = Catalogue {
     columns: &[("RAJ2000", "ra"), ("DEJ2000", "dec"), ("pmRA", "pmra"), ("pmDE", "pmdec"), ("Vmag", "mag"), ("Name", "name")],
     mag_column: "Vmag",
 };
+const APASS: Catalogue = Catalogue {
+    index: 5,
+    name: "APASS",
+    code: "%22II/336/apass9%22",
+    columns: &[("RAJ2000", "ra"), ("DEJ2000", "dec"), ("Vmag", "mag"), ("Bmag", "bmag"), ("e_Vmag", "e_mag"), ("e_Bmag", "e_bmag")],
+    mag_column: "Vmag",
+};
+
+/// `-catalog=` of `platesolve`: the catalogue it names, `None` for the automatic choice. The
+/// local Gaia catalogue is not installed with AstroT, so `localgaia` reverts to the online Gaia
+/// catalogue, as the reference does when it is unavailable.
+pub(super) fn catalogue_named(name: &str, log: &mut Vec<String>) -> Result<Option<Catalogue>> {
+    Ok(Some(match name {
+        "tycho2" => TYCHO2,
+        "nomad" => NOMAD,
+        "gaia" => GAIADR3,
+        "localgaia" => {
+            log.push("Local Gaia catalog is unavailable, reverting to online Gaia catalog via Vizier".into());
+            GAIADR3
+        }
+        "ppmxl" => PPMXL,
+        "bsc" => BSC,
+        "apass" => APASS,
+        _ => return Err(Error::param("platesolve", format!("Invalid argument to -catalog={name}, aborting."))),
+    }))
+}
+
+/// The options of the solver beyond the field (`struct astrometry_data`).
+#[derive(Debug, Clone)]
+pub(crate) struct SolverExtras {
+    /// `-catalog=`: the catalogue, else the one of the limit magnitude.
+    pub catalogue: Option<Catalogue>,
+    /// The field of view is cropped to 5 degrees for the search (off with `-nocrop`).
+    pub autocrop: bool,
+    /// `-downscale`: the stars are searched on the image reduced by `DOWNSAMPLE_FACTOR`.
+    pub downsample: bool,
+    /// `-disto=`: the file the solution is saved to with its distortion.
+    pub disto: Option<String>,
+    /// `-localasnet`: the local astrometry.net solver, blind in position and in resolution with
+    /// `-blindpos` and `-blindres`.
+    pub asnet: bool,
+    pub blind_pos: bool,
+    pub blind_res: bool,
+    /// `-radius=`: the search radius of astrometry.net, in degrees.
+    pub radius: f64,
+}
+
+impl Default for SolverExtras {
+    fn default() -> Self {
+        Self { catalogue: None, autocrop: true, downsample: false, disto: None, asnet: false, blind_pos: false, blind_res: false, radius: 10.0 }
+    }
+}
+
+/// `DOWNSAMPLE_FACTOR` of `-downscale`.
+const DOWNSAMPLE_FACTOR: f64 = 0.25;
+
+/// `get_fov_arcmin`: the diagonal of a frame of `rx` x `ry` pixels, in arc minutes.
+fn fov_arcmin(scale: f64, rx: usize, ry: usize) -> f64 {
+    scale * ((rx as u64 * rx as u64 + ry as u64 * ry as u64) as f64).sqrt() / 60.0
+}
+
+/// `process_plate_solver_input`: the field of view the search uses (cropped to 5 degrees unless
+/// `-nocrop`) and the area of the frame its stars are searched in, `None` for the whole frame.
+fn solve_area(scale: f64, rx: usize, ry: usize, autocrop: bool) -> (f64, Option<(usize, usize, usize, usize)>) {
+    let fov = fov_arcmin(scale, rx, ry);
+    let used = if autocrop { fov.min(300.0) } else { fov };
+    let factor = if used < fov { used / fov } else { 1.0 };
+    if factor == 1.0 {
+        return (used, None);
+    }
+    let x = ((rx as f64 - rx as f64 * factor) / 2.0) as usize;
+    let y = ((ry as f64 - ry as f64 * factor) / 2.0) as usize;
+    (used, Some((x, y, (factor * rx as f64) as usize, (factor * ry as f64) as usize)))
+}
+
+/// `plate_solver`, step 1: the stars of the frame the solver matches, in the pixels of the whole
+/// frame. With `-downscale` they are searched on the detection channel reduced by
+/// `DOWNSAMPLE_FACTOR` (`cvResizeGaussian` with `OPENCV_AREA`) and brought back to the full
+/// scale; the search area of a cropped field is cut out first.
+pub(super) fn solver_stars(e: &Engine, img: &Image, area: Option<(usize, usize, usize, usize)>, downsample: bool, log: &mut Vec<String>) -> Result<Vec<PsfStar>> {
+    let (rx, ry) = (img.width(), img.height());
+    let layer = usize::from(img.channels() > 1);
+    let (work, area, factor) = if downsample {
+        log.push(format!("Down-sampling image for faster star detection by a factor {DOWNSAMPLE_FACTOR:.2}"));
+        let (sw, sh) = ((DOWNSAMPLE_FACTOR * rx as f64).round() as usize, (DOWNSAMPLE_FACTOR * ry as f64).round() as usize);
+        let plane = img.plane(layer).ok_or_else(|| Error::param("platesolve", "Failed to downsample image, aborting"))?;
+        let mut small = astrot_cv::fops::resize_area_any(plane, rx, ry, sw.max(1), sh.max(1));
+        if super::plan_ushort(img) {
+            // the resize of a 16-bit image gives 16-bit values
+            for v in &mut small {
+                *v = (f64::from(*v) * 65535.0).round().clamp(0.0, 65535.0) as f32 / 65535.0;
+            }
+        }
+        let mut s = img.with_data(sw.max(1), sh.max(1), 1, small)?;
+        s.meta = img.meta.clone();
+        let area = area.map(|(x, y, w, h)| {
+            let k = |v: usize| (v as f64 * DOWNSAMPLE_FACTOR) as usize;
+            (k(x), k(y), k(w), k(h))
+        });
+        (Some(s), area, rx as f64 / sw.max(1) as f64)
+    } else {
+        (None, area, 1.0)
+    };
+    let source = work.as_ref().unwrap_or(img);
+    let layer = if work.is_some() { 0 } else { layer };
+    let cut = match area {
+        Some((x, y, w, h)) if w > 0 && h > 0 => {
+            let (sw, cn) = (source.width(), source.channels());
+            let mut data = Vec::with_capacity(w * h * cn);
+            for c in 0..cn {
+                let plane = source.plane(c).unwrap_or(&[]);
+                for row in y..y + h {
+                    data.extend_from_slice(&plane[row * sw + x..row * sw + x + w]);
+                }
+            }
+            let mut s = source.with_data(w, h, cn, data)?;
+            s.meta = source.meta.clone();
+            Some((s, x, y))
+        }
+        _ => None,
+    };
+    let (target, ox, oy) = match &cut {
+        Some((s, x, y)) => (s, *x as f64, *y as f64),
+        None => (source, 0.0, 0.0),
+    };
+    let found = super::stars::detect_frame_sigma(e, target, layer, BRIGHTEST_STARS, None, None)?;
+    log.extend(found.messages.iter().cloned());
+    let mut stars = found.stars;
+    for s in &mut stars {
+        s.xpos = (s.xpos + ox) * factor;
+        s.ypos = (s.ypos + oy) * factor;
+    }
+    Ok(stars)
+}
+
+/// The solution of an image by the local astrometry.net solver, as the cards and the centre the
+/// other solver gives.
+pub(super) fn asnet_outcome(
+    e: &Engine,
+    stars: &[PsfStar],
+    img: &Image,
+    stem: &std::path::Path,
+    scale: f64,
+    centre: Option<(f64, f64)>,
+    order: usize,
+    extras: &SolverExtras,
+    log: &mut Vec<String>,
+) -> Result<Option<SolveOutcome>> {
+    let req = super::asnet::AsnetRequest {
+        rx: img.width(),
+        ry: img.height(),
+        scale: if extras.blind_res { 0.0 } else { scale },
+        centre: if extras.blind_pos { None } else { centre },
+        radius: extras.radius,
+        order,
+        stem,
+    };
+    let Some(cards) = super::asnet::solve(e, stars, &req, log)? else { return Ok(None) };
+    let get = |k: &str| cards.iter().find(|c| c.key == k).and_then(|c| c.value.as_f64());
+    let (Some(ra), Some(dec)) = (get("CRVAL1"), get("CRVAL2")) else { return Ok(None) };
+    Ok(Some((cards.into_iter().map(|c| (c.key, c.value, c.comment)).collect(), ra, dec)))
+}
 
 /// The catalogue of a limit magnitude (`process_plate_solver_input`).
 fn catalogue_for(limit: f64, fov_arcmin: f64) -> Catalogue {
@@ -268,7 +437,7 @@ fn cone_stars(online: bool, cone: &Cone, log: &mut Vec<String>) -> Option<Vec<Ca
 }
 
 /// `compute_mag_limit_from_position_and_fov`.
-fn limit_magnitude(ra: f64, dec: f64, fov_degrees: f64, nstars: usize) -> f64 {
+pub(super) fn limit_magnitude(ra: f64, dec: f64, fov_degrees: f64, nstars: usize) -> f64 {
     let l0 = 122.9320 * DEGTORAD;
     let a0 = 192.8595 * DEGTORAD;
     let d0 = 27.1284 * DEGTORAD;
@@ -543,14 +712,19 @@ fn put(cards: &mut Vec<Card>, key: &str, value: CardValue, comment: &str) {
 
 /// `get_eqs_from_header`.
 fn centre_from_header(meta: &astrot_core::Metadata) -> Option<(f64, f64)> {
+    // OBJCTRA and OBJCTDEC are read as sexagesimal, else as decimal degrees (Siril 1.5,
+    // `parse_deg_string`)
     let hms = |v: &str| -> Option<f64> {
         let f: Vec<f64> = v.split([' ', ':']).filter_map(|p| p.parse().ok()).collect();
-        (f.len() == 3).then(|| (f[0] + f[1] / 60.0 + f[2] / 3600.0) * 15.0)
+        if f.len() == 3 {
+            return Some((f[0] + f[1] / 60.0 + f[2] / 3600.0) * 15.0);
+        }
+        v.trim().parse::<f64>().ok()
     };
     let dms = |v: &str| -> Option<f64> {
         let f: Vec<f64> = v.split([' ', ':']).filter_map(|p| p.parse().ok()).collect();
         if f.len() != 3 {
-            return None;
+            return v.trim().parse::<f64>().ok();
         }
         let d = f[0].abs() + f[1] / 60.0 + f[2] / 3600.0;
         Some(if v.trim_start().starts_with('-') { -d } else { d })
@@ -598,21 +772,30 @@ pub(super) fn solve_single(
     scale: f64,
     limitmag: Option<f64>,
     order: usize,
+    extras: &SolverExtras,
+    stem: &std::path::Path,
     log: &mut Vec<String>,
 ) -> Result<Option<SolveOutcome>> {
     let (rx, ry) = (img.width(), img.height());
-    let fov = field_arcmin(img, scale);
-    let limit = limitmag.unwrap_or_else(|| limit_magnitude(centre.0, centre.1, fov / 60.0, BRIGHTEST_STARS));
-    let cone = Cone { catalogue: catalogue_for(limit, fov), ra: centre.0, dec: centre.1, radius: fov * 0.5, limit };
-    log.push(format!("Using the {} catalogue, limit magnitude {limit:.2}, field {fov:.2}'", cone.catalogue.name));
-    let layer = usize::from(img.channels() > 1);
-    let found = super::stars::detect_frame_sigma(e, img, layer, BRIGHTEST_STARS, None, None)?;
-    log.extend(found.messages.iter().cloned());
-    let mut stars = found.stars;
+    let (fov, area) = solve_area(scale, rx, ry, extras.autocrop && !extras.asnet);
+    let mut stars = solver_stars(e, img, area, extras.downsample, log)?;
     if stars.len() < AT_MATCH_STARTN_LINEAR {
         log.push(format!("Not enough stars found in the image ({})", stars.len()));
         return Ok(None);
     }
+    log.push(format!("Using {} detected stars from image.", stars.len()));
+    if extras.asnet {
+        log.push(format!("Plate solving image with astrometry.net for a field of view of {:.2} degrees", fov / 60.0));
+        return asnet_outcome(e, &stars, img, stem, scale, Some(centre), order, extras, log);
+    }
+    let limit = limitmag.unwrap_or_else(|| limit_magnitude(centre.0, centre.1, fov / 60.0, BRIGHTEST_STARS));
+    let catalogue = extras.catalogue.unwrap_or_else(|| catalogue_for(limit, fov));
+    let cone = Cone { catalogue, ra: centre.0, dec: centre.1, radius: fov * 0.5, limit };
+    log.push(format!(
+        "Plate solving image from online {} for a field of view of {:.2} degrees, using a limit magnitude of {limit:.2}",
+        cone.catalogue.name,
+        fov / 60.0
+    ));
     let Some(cat) = cone_stars(e.online, &cone, log) else {
         return Err(Error::param("platesolve", format!("the catalogue {} could not be downloaded", cone.catalogue.name)));
     };
@@ -638,6 +821,7 @@ pub(super) struct SolveOptions {
     pub pixelsize: Option<f64>,
     pub limitmag: Option<f64>,
     pub order: usize,
+    pub extras: SolverExtras,
 }
 
 /// What a frame leaves.
@@ -705,10 +889,10 @@ pub(super) fn solve_sequence(e: &mut Engine, mut seq: Sequence, o: &SolveOptions
     // process_plate_solver_input of one frame.
     let cone_of = |centre: (f64, f64), pixel: f64, focal: f64, rx: usize, ry: usize| -> (Cone, f64) {
         let scale = RADCONV / focal * pixel;
-        let radius = scale * ((rx as u64 * rx as u64 + ry as u64 * ry as u64) as f64).sqrt();
-        let fov = (radius / 60.0).min(300.0);
+        let (fov, _) = solve_area(scale, rx, ry, o.extras.autocrop);
         let limit = o.limitmag.unwrap_or_else(|| limit_magnitude(centre.0, centre.1, fov / 60.0, BRIGHTEST_STARS));
-        (Cone { catalogue: catalogue_for(limit, fov), ra: centre.0, dec: centre.1, radius: fov * 0.5, limit }, scale)
+        let catalogue = o.extras.catalogue.unwrap_or_else(|| catalogue_for(limit, fov));
+        (Cone { catalogue, ra: centre.0, dec: centre.1, radius: fov * 0.5, limit }, scale)
     };
     let layers = seq.nb_layers.max(1) as usize;
     let layer = if layers == 1 { 0 } else { 1 };
@@ -719,12 +903,17 @@ pub(super) fn solve_sequence(e: &mut Engine, mut seq: Sequence, o: &SolveOptions
     messages.push(format!("plate solving: with the current memory and thread limits, up to {workers} thread(s) can be used"));
     let t_start = std::time::Instant::now();
     let online = e.online;
-    // Without -nocache the catalogue of the reference serves every frame.
-    let shared_catalogue: Option<Vec<CatStar>> = if o.nocache { None } else { cone_stars(online, &ref_cone, &mut messages) };
-    if !o.nocache && shared_catalogue.is_none() {
+    // Without -nocache the catalogue of the reference serves every frame; astrometry.net needs none.
+    let nocache = o.nocache || o.extras.asnet;
+    let shared_catalogue: Option<Vec<CatStar>> = if nocache { None } else { cone_stars(online, &ref_cone, &mut messages) };
+    if !nocache && shared_catalogue.is_none() {
         return Err(Error::param("seqplatesolve", messages.join("\n")));
     }
-    messages.push(format!("Running sequence plate solving using the {} catalogue", ref_cone.catalogue.name));
+    if o.extras.asnet {
+        messages.push("Running sequence plate solving using astrometry.net".to_string());
+    } else {
+        messages.push(format!("Running sequence plate solving using the {} catalogue", ref_cone.catalogue.name));
+    }
     messages.push("plate solving: processing...".to_string());
     astrot_core::live::flush(&mut messages);
     let update_reg = !o.noreg;
@@ -777,6 +966,8 @@ pub(super) fn solve_sequence(e: &mut Engine, mut seq: Sequence, o: &SolveOptions
                 let (fx, fy, b) = astrot_register::global::fwhm_stats(&stars);
                 let b = if seq_shared.bitpix != -32 { (f64::from(b) / 65535.0) as f32 } else { b };
                 out.reg = Some(RegParam {
+                    psf_flux: 0.0,
+                    psf_mean_flux: 0.0,
                     roundness: fy / fx,
                     fwhm: fx,
                     weighted_fwhm: fx,
@@ -800,32 +991,45 @@ pub(super) fn solve_sequence(e: &mut Engine, mut seq: Sequence, o: &SolveOptions
                 return Ok((out, log));
             }
             let root = file.strip_suffix(".fit").unwrap_or(&file).to_string();
-            let own_cat;
-            let cat: Option<&[CatStar]> = match shared {
-                Some(c) => Some(c),
-                None => {
-                    own_cat = cone_stars(online, &cone, &mut log);
-                    astrot_core::live::flush(&mut log);
-                    own_cat.as_deref()
+            // -downscale and the crop of a wide field search the stars of the solve anew
+            let (_, area) = solve_area(scale, rx, ry, o.extras.autocrop && !o.extras.asnet);
+            if o.extras.downsample || area.is_some() {
+                stars = solver_stars(e_shared, &img, area, o.extras.downsample, &mut log)?;
+            }
+            let solution: Option<(Vec<(String, CardValue, String)>, f64, f64)> = if o.extras.asnet {
+                if stars.len() < AT_MATCH_STARTN_LINEAR {
+                    None
+                } else {
+                    asnet_outcome(e_shared, &stars, &img, &path, scale, Some(cat_centre), o.order, &o.extras, &mut log)?
+                }
+            } else {
+                let own_cat;
+                let cat: Option<&[CatStar]> = match shared {
+                    Some(c) => Some(c),
+                    None => {
+                        own_cat = cone_stars(online, &cone, &mut log);
+                        astrot_core::live::flush(&mut log);
+                        own_cat.as_deref()
+                    }
+                };
+                // plate_solver: the stars around the centre of the frame, y upwards.
+                let (x0, y0) = (rx as f64 * 0.5, ry as f64 * 0.5);
+                for s in &mut stars {
+                    s.xpos -= x0;
+                    s.ypos = y0 - s.ypos;
+                }
+                if stars.len() < AT_MATCH_STARTN_LINEAR {
+                    None
+                } else {
+                    cat.and_then(|c| match_catalog(&stars, c, (cone.ra, cone.dec), scale, o.order))
+                        .map(|(trans, ra, dec)| (solution_cards(&trans, ra, dec, rx, ry), ra, dec))
                 }
             };
-            // plate_solver: the stars around the centre of the frame, y upwards.
-            let (x0, y0) = (rx as f64 * 0.5, ry as f64 * 0.5);
-            for s in &mut stars {
-                s.xpos -= x0;
-                s.ypos = y0 - s.ypos;
-            }
-            let solution = if stars.len() < AT_MATCH_STARTN_LINEAR {
-                None
-            } else {
-                cat.and_then(|c| match_catalog(&stars, c, (cone.ra, cone.dec), scale, o.order))
-            };
-            let Some((trans, ra, dec)) = solution else {
+            let Some((cards, ra, dec)) = solution else {
                 log.push(format!("Image {root} did not solve"));
                 astrot_core::live::flush(&mut log);
                 return Ok((out, log));
             };
-            let cards = solution_cards(&trans, ra, dec, rx, ry);
             // The header goes to the file: the pixels do not change.
             let cdelt = cards.iter().find(|c| c.0 == "CDELT1").and_then(|c| c.1.as_f64()).unwrap_or(0.0);
             let cdelt2 = cards.iter().find(|c| c.0 == "CDELT2").and_then(|c| c.1.as_f64()).unwrap_or(0.0);
@@ -853,7 +1057,9 @@ pub(super) fn solve_sequence(e: &mut Engine, mut seq: Sequence, o: &SolveOptions
                 for (k, v, c) in &cards {
                     put(hdu, k, v.clone(), c);
                 }
-                put(hdu, "PLTSOLVD", CardValue::Logical(true), "Internal solver");
+                if !cards.iter().any(|c| c.0 == "PLTSOLVD") {
+                    put(hdu, "PLTSOLVD", CardValue::Logical(true), "Internal solver");
+                }
                 Ok(true)
             })?;
             log.push(format!("Saving FITS: file {file}, {} layer(s), {rx}x{ry} pixels, 32 bits", img.channels()));

@@ -811,16 +811,7 @@ fn static_chunks(n: usize, threads: usize) -> Vec<std::ops::Range<usize>> {
 /// The regularisation weight of `rl_deconvolve_fft` from the real part of the estimate, reusing
 /// caller-owned scratch planes `wt`, `buf_a`, `buf_b`.
 #[allow(clippy::too_many_arguments)]
-fn weight_fft_into(
-    est: &[C32],
-    w: usize,
-    h: usize,
-    regtype: RegType,
-    chunks: usize,
-    wt: &mut [f32],
-    buf_a: &mut [f32],
-    buf_b: &mut [f32],
-) {
+fn weight_fft_into(est: &[C32], w: usize, h: usize, regtype: RegType, chunks: usize, wt: &mut [f32], buf_a: &mut [f32], buf_b: &mut [f32]) {
     real_of_into(est, wt);
     if regtype.uses_tv() {
         gradient_x_into(wt, w, h, buf_a);

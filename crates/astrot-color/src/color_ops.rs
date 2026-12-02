@@ -523,8 +523,10 @@ pub fn color_matrix_white_balance(
     // The blown cores carry no colour: above ninety two percent of luminance the matrix output
     // fades back into the linearly balanced frame.
     let span = (0.995f64 - 0.92f64) as f32;
+    // the input pixels are still the planes: they are written only below
+    let (p0, p1, p2) = (&*planes[0], &*planes[1], &*planes[2]);
     crate::parx::each_mut_enum(&mut out[..], |i, p| {
-        let s = source[i];
+        let s = [p0[i], p1[i], p2[i]];
         let l_in = 0.2126f32 * s[0] + 0.7152f32 * s[1] + 0.0722f32 * s[2];
         let t = ((l_in - 0.92f32) / span).clamp(0.0, 1.0);
         let wgt = t * t * (3.0 - 2.0 * t);

@@ -28,7 +28,8 @@ rem     packaging\windows\build_installer.bat [version] [target-triple]
 rem
 rem The binaries come from target\<triple>\dist, or from target\dist without a triple: only the
 rem dist profile of Cargo.toml (fat LTO, one code generation unit, static C runtime) is packaged.
-rem The installer lands in dist\ as AstroT_Setup_<version>.exe.
+rem The installer lands in dist\ as AstroT_Setup_<version>.exe, AstroT_Setup_<version>_arm64.exe for
+rem the triple aarch64-pc-windows-msvc.
 rem
 setlocal enabledelayedexpansion
 
@@ -73,9 +74,16 @@ mkdir "%STAGE%\share\astrot" 2>nul
 copy /y "%RELEASE%\astrot.exe" "%STAGE%\bin\" >nul || exit /b 1
 copy /y "%RELEASE%\astrot-cli.exe" "%STAGE%\bin\" >nul || exit /b 1
 if exist "data" xcopy /e /i /q /y "data" "%STAGE%\share\astrot\data" >nul
-rem The AI bridges and the Python runtime they run in (packaging\python\setup_python.py).
-if not exist "deps\python\python.exe" (
-    echo error: deps\python is missing, run python packaging\python\setup_python.py first
+rem The AI bridges and the Python runtime they run in (packaging\python\setup_python.py), the one of
+rem deps\python-arm64 for ARM64.
+set "PYDIR=deps\python"
+set "PYARG="
+if /i "%TRIPLE%"=="aarch64-pc-windows-msvc" (
+    set "PYDIR=deps\python-arm64"
+    set "PYARG= --target aarch64"
+)
+if not exist "%PYDIR%\python.exe" (
+    echo error: %PYDIR% is missing, run python packaging\python\setup_python.py%PYARG% first
     popd & exit /b 1
 )
 mkdir "%STAGE%\scripts" 2>nul
@@ -83,7 +91,7 @@ for %%S in (cosmic_bridge graxpert_bridge rar_worker starnet_converter) do (
     copy /y "scripts\%%S.py" "%STAGE%\scripts\" >nul || exit /b 1
 )
 copy /y "scripts\*.tss" "%STAGE%\scripts\" >nul || exit /b 1
-xcopy /e /i /q /y "deps\python" "%STAGE%\python" >nul || exit /b 1
+xcopy /e /i /q /y "%PYDIR%" "%STAGE%\python" >nul || exit /b 1
 rem The FFTW libraries of the target (packaging\windows\fetch_fftw.py) go next to the
 rem executables, where crates\astrot-fftw looks for them, and their licences with the others.
 set "FFTW_ARCH=x86_64"
@@ -119,13 +127,19 @@ rem the per-user install of Inno Setup (winget without administrator rights)
 if "%ISCC%"=="ISCC.exe" if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
 
 if not exist "dist" mkdir "dist"
-"%ISCC%" /DAppVersion=%VERSION% /Qp packaging\windows\astrot.iss || (
+set "ISS_ARCH="
+set "SETUP=AstroT_Setup_%VERSION%.exe"
+if /i "%TRIPLE%"=="aarch64-pc-windows-msvc" (
+    set "ISS_ARCH=/DArm64"
+    set "SETUP=AstroT_Setup_%VERSION%_arm64.exe"
+)
+"%ISCC%" /DAppVersion=%VERSION% %ISS_ARCH% /Qp packaging\windows\astrot.iss || (
     echo error: Inno Setup failed, install it from https://jrsoftware.org/isdl.php
     popd & exit /b 1
 )
 
 echo.
-echo dist\AstroT_Setup_%VERSION%.exe
+echo dist\%SETUP%
 popd
 endlocal
 exit /b 0

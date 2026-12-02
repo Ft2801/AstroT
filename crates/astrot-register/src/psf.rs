@@ -412,6 +412,8 @@ impl Problem for Model<'_> {
         let p = x.len();
         let (a, x0, y0) = (x[1], x[2], x[3]);
         let sxx = x[4].abs();
+        // the model uses |SX|, the derivative follows its sign (Siril 1.5, #2015)
+        let sx_sign = if x[4] < 0.0 { -1.0 } else { 1.0 };
         let r = 0.5 * (x[5].cos() + 1.0);
         let syy = (r * r) * sxx;
         let sc = x[5].sin();
@@ -440,7 +442,7 @@ impl Problem for Model<'_> {
                         row[3] = 2.0 * a * tmpc * (-tmpx / sxx * sa + tmpy / syy * ca);
                         let u = tmpx / sxx;
                         let w = tmpy / sxx / r;
-                        row[4] = tmpc * a * (u * u + w * w);
+                        row[4] = sx_sign * tmpc * a * (u * u + w * w);
                         row[5] = -a * tmpc * sc * (tmpy * tmpy) / syy / r;
                         row[6] = 2.0 * a * tmpc * tmpx * tmpy * (1.0 / sxx - 1.0 / syy);
                     }
@@ -454,7 +456,7 @@ impl Problem for Model<'_> {
                         row[3] = 2.0 * tmpc * (-tmpx / sxx * sa + tmpy / syy * ca);
                         let u = tmpx / sxx;
                         let w = tmpy / sxx / r;
-                        row[4] = tmpc * (u * u + w * w);
+                        row[4] = sx_sign * tmpc * (u * u + w * w);
                         row[5] = -tmpc * sc * (tmpy * tmpy) / syy / r;
                         row[6] = 2.0 * tmpc * tmpx * tmpy * (1.0 / sxx - 1.0 / syy);
                         row[7] = 0.5 * a * MOFFAT_BETA_UBOUND * sfbeta * tmpa.ln() * tmpb;

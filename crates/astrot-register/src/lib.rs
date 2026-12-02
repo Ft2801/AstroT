@@ -44,6 +44,7 @@ pub mod mpp;
 use astrot_par as parx;
 pub mod photometry;
 pub mod psf;
+pub mod psfweight;
 pub mod rtgauss;
 pub mod sep;
 pub mod shiftmethods;

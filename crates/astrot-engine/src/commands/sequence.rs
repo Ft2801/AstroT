@@ -493,8 +493,10 @@ impl StackParams {
     }
 }
 
+/// `string_is_a_number` of Siril 1.5: a finite number, scientific notation included, whose first
+/// character is a sign, a dot or a digit (no leading space, no `inf` or `nan`).
 fn is_number(s: &str) -> bool {
-    !s.is_empty() && s.parse::<f64>().is_ok()
+    s.starts_with(|c: char| c == '-' || c == '+' || c == '.' || c.is_ascii_digit()) && s.parse::<f64>().is_ok_and(f64::is_finite)
 }
 
 fn rejection_word(w: &str) -> Option<&'static str> {
@@ -592,7 +594,7 @@ fn parse_stack_words(seq: Option<String>, rest: &[String], out_allowed: bool) ->
                 p.notes.push("Weighting is allowed only with mean stacking, ignoring.".into());
             } else {
                 p.weight = match v {
-                    "noise" | "nbstars" | "nbstack" | "wfwhm" => v.into(),
+                    "noise" | "nbstars" | "nbstack" | "wfwhm" | "psfsw" | "psfsnr" => v.into(),
                     _ => return Err(Error::param("-weight", format!("Unknown argument to {cur}, aborting."))),
                 };
             }
@@ -703,6 +705,8 @@ fn to_config(p: &StackParams) -> Result<StackConfig> {
         "nbstars" => Weighting::NbStars,
         "nbstack" => Weighting::NbStack,
         "wfwhm" => Weighting::Wfwhm,
+        "psfsw" => Weighting::PsfSignal,
+        "psfsnr" => Weighting::PsfSnr,
         w => return Err(Error::param("weight", format!("unknown weighting {w}"))),
     };
     let rejmaps = match p.rejmaps.as_str() {

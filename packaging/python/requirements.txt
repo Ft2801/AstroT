@@ -35,13 +35,17 @@
 # imagecodecs lets tifffile read the compressed TIFF files the external tools may write.
 # Windows takes the DirectML build of ONNX Runtime, which runs the networks on any AMD, Intel or
 # NVIDIA GPU; macOS on Intel stops at ONNX Runtime 1.23, the last release with x86_64 wheels.
+# Windows on ARM takes the CPU build of ONNX Runtime (the DirectML one has no ARM64 wheel) and
+# OpenCV 5.1, the first release with ARM64 wheels for Windows; pyerfa and sep publish none, so
+# setup_python.py compiles their source archives for it.
 
 numpy==2.5.4
 tifffile==2026.10.15
 imagecodecs==2026.10.10
 astropy==8.0.2
-opencv-python-headless==4.11.0.86
+opencv-python-headless==4.11.0.86 ; sys_platform != "win32" or platform_machine != "ARM64"
+opencv-python-headless==5.1.0.95 ; sys_platform == "win32" and platform_machine == "ARM64"
 sep==1.4.1
-onnxruntime-directml==1.24.4 ; sys_platform == "win32"
-onnxruntime==1.31.1 ; sys_platform == "linux" or (sys_platform == "darwin" and platform_machine == "arm64")
+onnxruntime-directml==1.24.4 ; sys_platform == "win32" and platform_machine != "ARM64"
+onnxruntime==1.31.1 ; sys_platform == "linux" or (sys_platform == "darwin" and platform_machine == "arm64") or (sys_platform == "win32" and platform_machine == "ARM64")
 onnxruntime==1.23.2 ; sys_platform == "darwin" and platform_machine == "x86_64"

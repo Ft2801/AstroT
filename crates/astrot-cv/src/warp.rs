@@ -715,31 +715,6 @@ pub fn warp_affine_linear_replicate(src: &[f32], w: usize, h: usize, cn: usize, 
     });
 }
 
-/// `cv::remap(src, map_x, map_y, INTER_LINEAR, BORDER_REPLICATE)` of `CV_32F` samples: each
-/// coordinate is multiplied by 32 in single precision and rounded half to even.
-pub fn remap_linear_replicate(src: &[f32], w: usize, h: usize, cn: usize, map_x: &[f32], map_y: &[f32], dst: &mut [f32]) {
-    let s = Src { data: src, w: w as i32, h: h as i32, cn };
-    let tab = INTER_TAB_SIZE as f32;
-    crate::parx::chunks_exact_mut_enum(&mut (dst)[..], w * cn, |y, row| {
-        for x in 0..w {
-            let i = y * w + x;
-            let xx = cv_round(f64::from(map_x[i] * tab));
-            let yy = cv_round(f64::from(map_y[i] * tab));
-            let alpha = ((yy & (INTER_TAB_SIZE - 1)) * INTER_TAB_SIZE + (xx & (INTER_TAB_SIZE - 1))) as usize;
-            let px = &mut row[x * cn..(x + 1) * cn];
-            sample_pixel(
-                &s,
-                px,
-                (xx >> 5).clamp(-32768, 32767),
-                (yy >> 5).clamp(-32768, 32767),
-                alpha,
-                Interpolation::Linear,
-                Border::Replicate,
-            );
-        }
-    });
-}
-
 /// [`remap`] with Lanczos4 and replicated borders for mono `f32` frames, the products of the
 /// 8 x 8 kernel summed on eight lanes (one per kernel column) instead of the order of the
 /// reference library: same sample positions, same weights and fractions of `1/32`, only the last

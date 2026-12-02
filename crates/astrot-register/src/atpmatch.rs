@@ -924,6 +924,19 @@ pub fn new_star_match(
     max_scale: f64,
     ttype: Transformation,
 ) -> Option<Homography> {
+    new_star_match_pairs(s1, s2, nobj_override, min_scale, max_scale, ttype).map(|(h, _)| h)
+}
+
+/// [`new_star_match`] with its `out_list_A` and `out_list_B`: the pairs `(index in s1, index in
+/// s2)` of the last matching, the one the homography was computed from.
+pub fn new_star_match_pairs(
+    s1: &[PsfStar],
+    s2: &[PsfStar],
+    nobj_override: i32,
+    min_scale: f64,
+    max_scale: f64,
+    ttype: Transformation,
+) -> Option<(Homography, Vec<(i32, i32)>)> {
     if min_scale != -1.0 && max_scale != -1.0 && min_scale > max_scale {
         return None;
     }
@@ -960,7 +973,33 @@ pub fn new_star_match(
     }
     let mut h = cv_calcul_h(&ma, &mb, ttype)?;
     h.pair_matched = num_matches;
-    Some(h)
+    let pairs = ma.iter().zip(&mb).map(|(a, b)| (a.id, b.id)).collect();
+    Some((h, pairs))
+}
+
+/// `star_match_with_retries`: the stars of an image matched with those of the reference, first
+/// with bounded scales, then without bounds and with more stars to build the triangles. The
+/// homography, the matched pairs `(index in stars, index in ref_stars)` and the attempt reached.
+pub fn star_match_with_retries(
+    ref_stars: &[PsfStar],
+    stars: &[PsfStar],
+    ttype: Transformation,
+) -> (Option<(Homography, Vec<(i32, i32)>)>, i32) {
+    let (mut scale_min, mut scale_max) = (0.9, 1.1);
+    let mut attempt = 1;
+    let mut nobj = 0;
+    let mut res = None;
+    while res.is_none() && attempt < NB_OF_MATCHING_TRY {
+        res = new_star_match_pairs(stars, ref_stars, nobj, scale_min, scale_max, ttype);
+        if attempt == 1 {
+            scale_min = -1.0;
+            scale_max = -1.0;
+        } else {
+            nobj += 50;
+        }
+        attempt += 1;
+    }
+    (res, attempt)
 }
 
 /// Two matched star lists of an astrometric solution (`new_star_match` for astrometry): the stars
@@ -1074,7 +1113,9 @@ pub fn inverse_on_grid(trans: &Trans, cd_inv: [[f64; 2]; 2], rx: usize, ry: usiz
 /// image is skipped.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MatchOutcome {
-    Matched { h: Homography, warning: Option<String> },
+    /// The transformation, the warning of a homography with few inliers and the matched pairs
+    /// `(index in stars, index in ref_stars)`.
+    Matched { h: Homography, warning: Option<String>, pairs: Vec<(i32, i32)> },
     Failed(String),
 }
 
@@ -1086,19 +1127,8 @@ pub fn star_match_and_checks(
     min_pairs: i32,
     filenum: i32,
 ) -> MatchOutcome {
-    let (mut scale_min, mut scale_max) = (0.9, 1.1);
-    let mut attempt = 1;
-    let nobj = 0;
-    let mut res = None;
-    while res.is_none() && attempt < NB_OF_MATCHING_TRY {
-        res = new_star_match(stars, ref_stars, nobj, scale_min, scale_max, ttype);
-        if attempt == 1 {
-            scale_min = -1.0;
-            scale_max = -1.0;
-        }
-        attempt += 1;
-    }
-    let Some(h) = res else {
+    let (res, attempt) = star_match_with_retries(ref_stars, stars, ttype);
+    let Some((h, pairs)) = res else {
         return MatchOutcome::Failed(format!("Cannot perform star matching: try #{attempt}. Image {filenum} skipped"));
     };
     if h.inliers < min_pairs {
@@ -1117,5 +1147,5 @@ pub fn star_match_and_checks(
             ));
         }
     }
-    MatchOutcome::Matched { h, warning }
+    MatchOutcome::Matched { h, warning, pairs }
 }

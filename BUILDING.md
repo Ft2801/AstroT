@@ -8,7 +8,7 @@ installers. Read the section that applies to your operating system.
 
 - [Prerequisites](#prerequisites)
 - [Build Profiles](#build-profiles)
-- [Windows (x86_64)](#windows-x86_64)
+- [Windows (x86_64 and ARM64)](#windows-x86_64-and-arm64)
 - [macOS (Apple Silicon and Intel)](#macos-apple-silicon-and-intel)
 - [Linux (x86_64 and ARM64)](#linux-x86_64-and-arm64)
 - [Verifying the Build](#verifying-the-build)
@@ -50,7 +50,7 @@ set it supports on the first call (the `multiversion` crate). The results are th
 every set. Panics keep unwinding in every profile, since the application catches them around every
 tool.
 
-## Windows (x86_64)
+## Windows (x86_64 and ARM64)
 
 Requirements: Windows 10 or 11, 64 bit; the Visual Studio Build Tools with the C++ workload and the
 Windows SDK; Inno Setup 6 for the installer ([jrsoftware.org](https://jrsoftware.org/isdl.php)).
@@ -73,6 +73,29 @@ prepares the Python runtime of the AI tools and the FFTW libraries, builds
 `dist\AstroT_Setup_<version>.exe` and the portable archive, and writes `dist\windows.SHA256SUMS.txt`.
 The version is read from `Cargo.toml`; a version can be given as the first argument, and
 `/clean-python` rebuilds the Python runtime from scratch. The release workflow runs the same script.
+
+Windows on ARM (Windows 11 on ARM64 processors) has its own packages:
+
+```powershell
+packaging\windows\build_release.bat /arm64
+```
+
+builds `aarch64-pc-windows-msvc`, `dist\AstroT_Setup_<version>_arm64.exe` (installs only on Windows on
+ARM), the portable archive of that triple and `dist\windows-arm64.SHA256SUMS.txt`. It needs the Rust
+target (`rustup target add aarch64-pc-windows-msvc`, the script adds it), the components "MSVC ARM64
+build tools" and "C++ Clang compiler for Windows" of the Visual Studio Build Tools (`ring` compiles
+its ARM64 code with clang). It runs on an ARM64 PC or on an x86-64 one: there the executables are
+cross-compiled and only checked (machine, imported DLLs), since they cannot start. The Python runtime
+of the AI tools goes to `deps\python-arm64` (`python packaging\python\setup_python.py --target
+aarch64`): pyerfa and sep publish no ARM64 wheel for Windows, so their pinned source archives are
+compiled by the full CPython of NuGet (`pythonarm64`; from an x86-64 PC the x64 `python` package
+cross-compiles with the ARM64 import library, as cibuildwheel does), and Windows on ARM takes the CPU
+build of ONNX Runtime and OpenCV 5.1, the first with ARM64 wheels. The release workflow builds the
+ARM64 packages natively on the `windows-11-arm` runner. The x86-64 installer also runs on Windows 11
+on ARM, under its x64 emulation.
+
+The x86_64 executables are linked by `rust-lld` (`.cargo/config.toml`), the LLVM linker that ships
+with Rust and links on all the cores; the ARM64 ones by the linker of Visual Studio.
 
 The executables use the hybrid C runtime configured in `.cargo/config.toml` (static Visual C++
 runtime with the system Universal C Runtime `ucrtbase.dll` built into Windows 10 and 11), so they
@@ -170,12 +193,14 @@ the test suites and the build of the binaries.
 
 ## Release Packages
 
-The release workflow (`.github/workflows/release.yml`) is manually dispatched with a version tag
-and builds every package natively on its own system:
+The release workflow (`.github/workflows/release.yml`) builds every package natively on its own
+system on every push to `main` (packages kept as workflow artifacts) and publishes them when it is
+dispatched by hand with a version tag:
 
 | Runner                        | Target                      | Packages                                                                     |
 | ----------------------------- | --------------------------- | ---------------------------------------------------------------------------- |
 | `windows-2022`                | `x86_64-pc-windows-msvc`    | `AstroT_Setup_<version>.exe`, portable `.zip`                                |
+| `windows-11-arm`              | `aarch64-pc-windows-msvc`   | `AstroT_Setup_<version>_arm64.exe`, portable `.zip`                          |
 | `macos-15`                    | `aarch64-apple-darwin`      | `AstroT-<version>-macos-arm64.dmg`, `.tar.gz`                                |
 | `macos-15-intel`              | `x86_64-apple-darwin`       | `AstroT-<version>-macos-x86_64.dmg`, `.tar.gz`                               |
 | `ubuntu-24.04`, Debian 11     | `x86_64-unknown-linux-gnu`  | `AstroT-<version>-x86_64.AppImage`, `astrot_<version>_amd64.deb`, `.tar.gz`  |
@@ -242,7 +267,7 @@ one; a development build uses `deps/python` of the checkout.
 
 | System  | Versions                                                                              | Architectures                         |
 | ------- | ------------------------------------------------------------------------------------- | ------------------------------------- |
-| Windows | 10 and 11                                                                             | x86_64                                |
+| Windows | 10 and 11 (x86_64), 11 (ARM64)                                                        | x86_64, ARM64                         |
 | macOS   | 11 (Big Sur) or newer                                                                 | Apple Silicon (arm64), Intel (x86_64) |
 | Linux   | glibc 2.31 or newer: Ubuntu 20.04, Debian 11, Fedora 32, openSUSE Leap 15.3 and later | x86_64, ARM64 (aarch64)               |
 

@@ -81,14 +81,6 @@ pub fn blur_mono_for_align(mono_u16: &[u16], w: usize, h: usize, cfg: &MppConfig
     }
 }
 
-/// 8-bit variant used on the narrowed analysis frames (CV_8U in the engine). The
-/// upscaled 16-bit blur of the C++ code is reproduced exactly by upscaling
-/// first (v << 8) and then running the 16-bit fixed-point blur.
-pub fn blur_mono_for_align_8u(mono_u8: &[u8], w: usize, h: usize, cfg: &MppConfig) -> Vec<u16> {
-    let upscaled: Vec<u16> = crate::parx::map_collect(mono_u8, |&v| (v as u16) << 8);
-    blur_u16_ksize(&upscaled, w, h, cfg.frames_gauss_width)
-}
-
 /// rank_blurred_laplacian: blur -> stride subsample -> Laplacian(ksize=1,
 /// CV_32F output) -> |lap|*alpha -> u8 (PSS path) or float (float-rank path).
 /// Returns (out, w, h) with out u8 unless float precision is on.

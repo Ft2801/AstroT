@@ -419,22 +419,62 @@ fn fwhm_map(list: Option<&(usize, Vec<ListStar>)>, w: usize, h: usize) -> FwhmMa
     if mask.iter().copied().fold(f32::NEG_INFINITY, f32::max) < 0.1 || list.1.is_empty() {
         return FwhmMap::Uniform;
     }
-    let mut map: Vec<f64> = vec![f64::from(4.0f32); w * h];
-    for s in &list.1 {
-        let fwhm = (s.fwhmx + s.fwhmy) / 2.0;
-        let r_inf = 1.5 * fwhm;
-        crate::parx::chunks_mut_enum(&mut map[..], w, |yy, row| {
-            for (xx, v) in row.iter_mut().enumerate() {
-                let dx = xx as f64 - s.x;
-                let dy = yy as f64 - s.y;
-                let dist = (dx * dx + dy * dy).sqrt();
-                let q = dist / r_inf;
-                let weight = (-0.5 * (q * q)).exp();
-                let cand = fwhm * weight + 0.1 * (1.0 - weight);
-                *v = v.min(cand);
-            }
-        });
+    // Every pixel takes the smallest candidate of all the stars, `fwhm w + 0.1 (1 - w)` with
+    // `w = exp(-q^2 / 2)`. Beyond 40 radii `w` is exactly zero in double precision, so the
+    // candidate there is exactly 0.1: the exponential runs only within that reach of each star,
+    // and a pixel out of the reach of any star takes 0.1 as that star would give it (the minimum
+    // is exact and does not depend on the order). A star with a value that is not finite keeps
+    // the computation on the whole row.
+    struct Star {
+        x: f64,
+        y: f64,
+        fwhm: f64,
+        r_inf: f64,
+        reach: f64,
+        everywhere: bool,
     }
+    let stars: Vec<Star> = list
+        .1
+        .iter()
+        .map(|s| {
+            let fwhm = (s.fwhmx + s.fwhmy) / 2.0;
+            let r_inf = 1.5 * fwhm;
+            let everywhere = !(fwhm.is_finite() && r_inf > 0.0 && s.x.is_finite() && s.y.is_finite());
+            Star { x: s.x, y: s.y, fwhm, r_inf, reach: 40.0 * r_inf, everywhere }
+        })
+        .collect();
+    let n_stars = stars.len();
+    let mut map: Vec<f64> = vec![f64::from(4.0f32); w * h];
+    crate::parx::chunks_mut_enum_init(&mut map[..], w, Vec::new, |yy, row, covered: &mut Vec<u32>| {
+        covered.clear();
+        covered.resize(row.len(), 0);
+        for s in &stars {
+            let dy = yy as f64 - s.y;
+            let (x0, x1) = if s.everywhere {
+                (0, row.len())
+            } else if dy.abs() >= s.reach {
+                continue;
+            } else {
+                let lo = (s.x - s.reach).floor().max(0.0) as usize;
+                let hi = ((s.x + s.reach).ceil() + 1.0).clamp(0.0, row.len() as f64) as usize;
+                (lo.min(row.len()), hi)
+            };
+            for xx in x0..x1 {
+                let dx = xx as f64 - s.x;
+                let dist = (dx * dx + dy * dy).sqrt();
+                let q = dist / s.r_inf;
+                let weight = (-0.5 * (q * q)).exp();
+                let cand = s.fwhm * weight + 0.1 * (1.0 - weight);
+                row[xx] = row[xx].min(cand);
+                covered[xx] += 1;
+            }
+        }
+        for (v, &c) in row.iter_mut().zip(covered.iter()) {
+            if (c as usize) < n_stars {
+                *v = v.min(0.1);
+            }
+        }
+    });
     FwhmMap::Stars(map)
 }
 
@@ -482,7 +522,7 @@ fn multiscale_denoise(
     signal: &[f32],
     deep_smooth: f64,
     is_chroma: bool,
-    stars: Option<&(usize, Vec<ListStar>)>,
+    fwhm: &FwhmMap,
 ) -> Vec<f32> {
     let (w, h) = (ch.w, ch.h);
     let (padded, pw, ph) = pad(&ch.v, w, h);
@@ -492,9 +532,8 @@ fn multiscale_denoise(
     let (pad_sigma, ..) = pad(sigma_map, w, h);
     let (pad_edge, ..) = pad(edge, w, h);
     let (pad_signal, ..) = pad(signal, w, h);
-    let fwhm = fwhm_map(stars, w, h);
     // pad_sigma *= pad_fwhm (in place, single precision)
-    let (pad_fwhm, sigma): (Vec<f64>, Vec<f32>) = match &fwhm {
+    let (pad_fwhm, sigma): (Vec<f64>, Vec<f32>) = match fwhm {
         FwhmMap::Uniform => (vec![4.0; pw * ph], crate::parx::map_collect(&pad_sigma, |s| s * 4.0f32)),
         FwhmMap::Stars(m) => {
             let (pf, ..) = pad(m, w, h);
@@ -580,6 +619,8 @@ fn process_chunk(
     let chroma = (p.chroma_strength as f64 / 100.0).clamp(0.0, 1.0);
     let deep = (p.deep_smooth as f64 / 100.0).clamp(0.0, 1.0);
     let l_full: Vec<f32> = crate::parx::collect_range(n, |i| (img[0][i] + img[1][i] + img[2][i]) / 3.0);
+    // the FWHM map of the stars, the same for every plane of the tile
+    let fwhm = fwhm_map(stars, w, h);
     let signal = signal_probability(&l_full);
     let mut out: Vec<Vec<f32>>;
     if p.enable_chroma {
@@ -594,14 +635,14 @@ fn process_chunk(
             vec![if mad > 0.0 { 1.4826f32 * mad } else { 1e-6f32 }; n]
         };
         let edge = edge_map(&l_norm);
-        let l_dn = multiscale_denoise(&l_norm, &sigma_l, &edge, intensity, guard, &signal, deep, false, stars);
+        let l_dn = multiscale_denoise(&l_norm, &sigma_l, &edge, intensity, guard, &signal, deep, false, &fwhm);
         let l_dn: Vec<f32> = crate::parx::map_collect(&l_dn, |v| v.clamp(0.0, 1.0) * 100.0);
         let (a_dn, b_dn) = if chroma > 0.01 {
             let soft_guard = guard * 0.5;
             let run = |c: &Vec<f32>| {
                 let pl = plane32(w, h, c.clone());
                 let sigma = if p.adaptive_noise { estimate_noise_map(&pl) } else { vec![np::std32(c); n] };
-                multiscale_denoise(&pl, &sigma, &edge, chroma, soft_guard, &signal, deep * 0.5, true, stars)
+                multiscale_denoise(&pl, &sigma, &edge, chroma, soft_guard, &signal, deep * 0.5, true, &fwhm)
             };
             rayon::join(|| run(&lab[1]), || run(&lab[2]))
         } else {
@@ -612,7 +653,7 @@ fn process_chunk(
         let l = plane32(w, h, l_full.clone());
         let sigma = if p.adaptive_noise { estimate_noise_map(&l) } else { vec![np::std32(&l_full); n] };
         let edge = edge_map(&l);
-        let l_dn = multiscale_denoise(&l, &sigma, &edge, intensity, guard, &signal, deep, false, stars);
+        let l_dn = multiscale_denoise(&l, &sigma, &edge, intensity, guard, &signal, deep, false, &fwhm);
         out = (0..3).map(|c| crate::parx::collect_range(n, |i| l_dn[i].clamp(0.0, 1.0) * (img[c][i] / l_full[i].max(1e-8)))).collect();
     }
     if let Some(mask) = star_mask {

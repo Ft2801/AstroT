@@ -96,6 +96,7 @@ mod misc;
 mod models;
 mod mpp;
 mod narrowband;
+mod asnet;
 mod native_solve;
 mod nbextract;
 mod orbits;

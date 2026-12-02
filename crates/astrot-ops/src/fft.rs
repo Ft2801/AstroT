@@ -288,20 +288,10 @@ pub fn fft2(data: &mut [Complex], width: usize, height: usize) {
     along_with_scratch(data, width, height, false, &mut cols);
 }
 
-/// Like [`fft2`], reusing `scratch` across repeated transforms of the same size.
-pub fn fft2_with_scratch(data: &mut [Complex], width: usize, height: usize, scratch: &mut Vec<Complex>) {
-    along_with_scratch(data, width, height, false, scratch);
-}
-
 /// The same plan walked the other way, `FFTW_BACKWARD`, with the number of samples divided out.
 pub fn ifft2(data: &mut [Complex], width: usize, height: usize) {
     let mut cols = Vec::new();
     along_with_scratch(data, width, height, true, &mut cols);
-}
-
-/// Like [`ifft2`], reusing `scratch` across repeated transforms of the same size.
-pub fn ifft2_with_scratch(data: &mut [Complex], width: usize, height: usize, scratch: &mut Vec<Complex>) {
-    along_with_scratch(data, width, height, true, scratch);
 }
 
 #[cfg(test)]

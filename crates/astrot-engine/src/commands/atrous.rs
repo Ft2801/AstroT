@@ -104,7 +104,7 @@ impl Default for AtrousParams {
 
 /// `parse_atrous_options`: the positional per-layer coefficients, then the option flags.
 /// `allow_prefix` is true inside `seqatrous`, the only caller with `-prefix=`.
-fn parse_options(args: &[String], allow_prefix: bool) -> Result<AtrousParams> {
+pub(super) fn parse_options(args: &[String], allow_prefix: bool) -> Result<AtrousParams> {
     let mut p = AtrousParams::default();
     let mut i = 0;
     // positional per-layer coefficients (numbers, possibly negative)
@@ -222,7 +222,7 @@ fn check_transform(p: &AtrousParams, width: usize, height: usize) -> Result<(usi
 }
 
 /// The denoise parameters of the engine's `struct atrous_data`, from the canonical ones.
-fn denoise_params_of(p: &AtrousParams) -> DenoiseParams {
+pub(super) fn denoise_params_of(p: &AtrousParams) -> DenoiseParams {
     let mut dp = DenoiseParams {
         enabled: p.denoise,
         method: p.method as i32,

@@ -539,8 +539,8 @@ pub fn circular_median_filter(image: &mut Img, size: usize) {
                     let yy = (y + s + h - size / 2) % h;
                     *value = copy.at(x, yy, 0);
                 }
-                window.sort_by(f32::total_cmp);
-                let median = if size % 2 == 1 { window[size / 2] } else { (window[size / 2 - 1] + window[size / 2]) / 2.0 };
+                let (lo, hi) = crate::parx::mid_pair_total(&mut window[..]).unwrap_or((0.0, 0.0));
+                let median = if size % 2 == 1 { hi } else { (lo + hi) / 2.0 };
                 row[x] = median;
             }
         },

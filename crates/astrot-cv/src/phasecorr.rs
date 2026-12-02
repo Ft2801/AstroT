@@ -773,21 +773,6 @@ pub fn idft_ccs_2d(data: &mut [f32], w: usize, h: usize, row: &Plan, col: &Plan)
     });
 }
 
-/// `cv::createHanningWindow`, `CV_32F`.
-pub fn hanning_window(w: usize, h: usize) -> Vec<f32> {
-    let coeff0 = 2.0 * std::f64::consts::PI / (w - 1) as f64;
-    let coeff1 = 2.0 * std::f64::consts::PI / (h - 1) as f64;
-    let wc: Vec<f64> = crate::parx::collect_range(w, |c| 0.5 * (1.0 - libm::cos(coeff0 * c as f64)));
-    let mut out = Vec::with_capacity(w * h);
-    crate::parx::simd(|| {
-        for i in 0..h {
-            let wr = 0.5 * (1.0 - libm::cos(coeff1 * i as f64));
-            out.extend(wc.iter().map(|&v| ((wr * v) as f32).sqrt()));
-        }
-    });
-    out
-}
-
 /// Runs `f` on the slots of a packed spectrum, in the order of `mulSpectrums` and `divSpectrums`:
 /// a real slot comes with `None`, a complex one with the place of its imaginary part.
 fn for_each_slot(w: usize, h: usize, mut f: impl FnMut(usize, Option<usize>)) {

@@ -510,14 +510,11 @@ fn mask_sum(samples: &[Vec<f32>]) -> Vec<f64> {
 /// The robust deviation of each channel: 1.4826 times the median distance to the median.
 fn robust_sigma(samples: &[Vec<f32>]) -> Vec<f64> {
     let median = |mut v: Vec<f64>| {
-        v.sort_by(f64::total_cmp);
         let n = v.len();
-        if n == 0 {
-            f64::NAN
-        } else if n % 2 == 1 {
-            v[n / 2]
-        } else {
-            (v[n / 2 - 1] + v[n / 2]) / 2.0
+        match crate::parx::mid_pair_total64(&mut v[..]) {
+            None => f64::NAN,
+            Some((_, hi)) if n % 2 == 1 => hi,
+            Some((lo, hi)) => (lo + hi) / 2.0,
         }
     };
     samples

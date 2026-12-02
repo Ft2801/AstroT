@@ -32,7 +32,7 @@ use astrot_core::{Error, Result};
 use astrot_core::cfmt::fmt_g;
 
 /// Format version written by the engine (`CURRENT_SEQFILE_VERSION`).
-pub const SEQFILE_VERSION: i32 = 6;
+pub const SEQFILE_VERSION: i32 = 8;
 
 /// Sequence storage type (`T` line).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -67,6 +67,11 @@ pub struct RegParam {
     pub number_of_stars: i32,
     /// Homography, row-major `h00 h01 h02 h10 h11 h12 h20 h21 h22`.
     pub h: [f64; 9],
+    /// Median ratio of the fitted fluxes with the reference over the noise, for the PSF
+    /// weighting (`P` terms of format 8).
+    pub psf_flux: f32,
+    /// Median ratio of the amplitudes with the reference over the noise.
+    pub psf_mean_flux: f32,
 }
 
 impl Default for RegParam {
@@ -79,6 +84,8 @@ impl Default for RegParam {
             background_lvl: 0.0,
             number_of_stars: 0,
             h: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            psf_flux: 0.0,
+            psf_mean_flux: 0.0,
         }
     }
 }
@@ -543,6 +550,15 @@ impl Sequence {
                     for (k, hk) in h.iter_mut().enumerate() {
                         *hk = f(7 + k)?;
                     }
+                    // format 8 ends the line with `P psf_flux psf_mean_flux`
+                    let (psf_flux, psf_mean_flux) = if version >= 8 {
+                        if toks.len() < 19 || toks[16] != "P" {
+                            return Err(perr(line));
+                        }
+                        (f(17)? as f32, f(18)? as f32)
+                    } else {
+                        (0.0, 0.0)
+                    };
                     let r = RegParam {
                         fwhm: f(0)? as f32,
                         weighted_fwhm: f(1)? as f32,
@@ -551,6 +567,8 @@ impl Sequence {
                         background_lvl: f(4)? as f32,
                         number_of_stars: toks[5].parse().map_err(|_| perr(line))?,
                         h,
+                        psf_flux,
+                        psf_mean_flux,
                     };
                     let n = s.number as usize;
                     let regs = s.regparam[layer].get_or_insert_with(|| vec![RegParam::default(); n]);
@@ -723,7 +741,7 @@ impl Sequence {
                     let h: Vec<String> = crate::parx::map_collect(&r.h[..], |v| fmt_g(*v));
                     let _ = writeln!(
                         o,
-                        "R{} {} {} {} {} {} {} H {}",
+                        "R{} {} {} {} {} {} {} H {} P {} {}",
                         layer,
                         fmt_g(f64::from(r.fwhm)),
                         fmt_g(f64::from(r.weighted_fwhm)),
@@ -731,7 +749,9 @@ impl Sequence {
                         fmt_g(r.quality),
                         fmt_g(f64::from(r.background_lvl)),
                         r.number_of_stars,
-                        h.join(" ")
+                        h.join(" "),
+                        fmt_g(f64::from(r.psf_flux)),
+                        fmt_g(f64::from(r.psf_mean_flux))
                     );
                 }
             }
@@ -922,14 +942,14 @@ mod tests {
 
     const PIPELINE_SEQ: &str = "#Pipeline sequence file. Contains list of images, selection, registration data and statistics
 #S 'sequence_name' start_index nb_images nb_selected fixed_len reference_image version variable_size fz_flag drizzle
-S 'lf_' 1 3 3 5 -1 6 0 0 0
+S 'lf_' 1 3 3 5 -1 8 0 0 0
 L 1
 I 1 1
 I 2 1
 I 3 0
-R0 2.5 2.6 0.9 0 0.1 120 H 1 0 3.5 0 1 -2 0 0 1
-R0 2.4 2.5 0.91 0 0.1 125 H 1 0 0 0 1 0 0 0 1
-R0 0 0 0 0 0 0 H 1 0 0 0 1 0 0 0 1
+R0 2.5 2.6 0.9 0 0.1 120 H 1 0 3.5 0 1 -2 0 0 1 P 41.5 39.25
+R0 2.4 2.5 0.91 0 0.1 125 H 1 0 0 0 1 0 0 0 1 P 40 40
+R0 0 0 0 0 0 0 H 1 0 0 0 1 0 0 0 1 P 0 0
 M0-0 768 768 0.195119 0.195816 0.0469824 -999999 0.0309794 -999999 0.195816 0.0469587 0.0374281 0.326846 1 0.0467828
 ";
 
@@ -941,7 +961,14 @@ M0-0 768 768 0.195119 0.195816 0.0469824 -999999 0.0309794 -999999 0.195816 0.04
         assert!(!s.imgparam[2].incl);
         assert_eq!(s.regparam[0].as_ref().map(|r| r[0].translation()), Some((3.5, -2.0)));
         assert_eq!(s.stats[0][0].map(|m| m.median), Some(0.195816));
+        assert_eq!(s.regparam[0].as_ref().map(|r| (r[0].psf_flux, r[0].psf_mean_flux)), Some((41.5, 39.25)));
         assert_eq!(s.to_text(), PIPELINE_SEQ);
+        // format 6 has no PSF terms: they read as 0 and the file is written in format 8
+        let old = PIPELINE_SEQ.replace(" -1 8 0 0 0", " -1 6 0 0 0").replace(" P 41.5 39.25", "").replace(" P 40 40", "").replace(" P 0 0", "");
+        let s = Sequence::parse(&old, PathBuf::from("/tmp")).expect("format 6 parses");
+        assert_eq!(s.regparam[0].as_ref().map(|r| (r[0].psf_flux, r[0].psf_mean_flux)), Some((0.0, 0.0)));
+        // format 8 without its P terms is malformed
+        assert!(Sequence::parse(&old.replace(" -1 6 0 0 0", " -1 8 0 0 0"), PathBuf::from("/tmp")).is_err());
         assert_eq!(s.image_basename(1).as_deref(), Some("lf_00002"));
         assert_eq!(s.find_refimage(), 1);
         assert_eq!(s.registration_layer(), Some(0));
@@ -979,7 +1006,7 @@ M0-0 768 768 0.195119 0.195816 0.0469824 -999999 0.0309794 -999999 0.195816 0.04
     /// contain spaces; the three trailing ints are active and the reference size.
     #[test]
     fn external_reference_line_round_trips() {
-        let text = "S 'a' 1 1 1 5 -1 6 0 0 0\nL 1\nI 1 1\nE /home/me/my refs/ref frame.fit 1 250 125\n";
+        let text = "S 'a' 1 1 1 5 -1 8 0 0 0\nL 1\nI 1 1\nE /home/me/my refs/ref frame.fit 1 250 125\n";
         let s = Sequence::parse(text, PathBuf::new()).expect("E line parses");
         assert!(s.ext_ref);
         assert_eq!(s.ext_ref_path.as_deref(), Some("/home/me/my refs/ref frame.fit"));

@@ -91,57 +91,6 @@ pub fn align_quality_measure_threshold_weighted_u16(
     sum_h.min(sum_v)
 }
 
-/// CV_32F variant (signed math + abs, per the reference comment).
-pub fn align_quality_measure_threshold_weighted_f32(
-    frame: &[f32],
-    width: usize,
-    height: usize,
-    stride: i32,
-    black_threshold: f64,
-    min_fraction: f64,
-) -> f64 {
-    let frame_size = (width * height) as f64;
-    let mut mask_nonzero = 0usize;
-    for &v in frame {
-        if f64::from(v) > black_threshold {
-            mask_nonzero += 1;
-        }
-    }
-    let mask_fraction = mask_nonzero as f64 / frame_size;
-    let is_on = |y: usize, x: usize| f64::from(frame[y * width + x]) > black_threshold;
-
-    let s2 = stride as usize * 2;
-    let st = stride as usize;
-    let mut sum_h = 0.0f64;
-    if width > s2 {
-        crate::parx::simd(|| {
-            for y in 0..height {
-                for x in 0..width - s2 {
-                    if is_on(y, x + st) {
-                        sum_h += f64::from(frame[y * width + x + s2] - frame[y * width + x]).abs();
-                    }
-                }
-            }
-        });
-    }
-    let mut sum_v = 0.0f64;
-    if height > s2 {
-        for y in 0..height - s2 {
-            for x in 0..width {
-                if is_on(y + st, x) {
-                    sum_v += f64::from(frame[(y + s2) * width + x] - frame[y * width + x]).abs();
-                }
-            }
-        }
-    }
-
-    if mask_fraction > min_fraction {
-        sum_h /= mask_fraction;
-        sum_v /= mask_fraction;
-    }
-    sum_h.min(sum_v)
-}
-
 /// `align_pick_patch(best, cfg)`: pick the most-structured rectangle on the
 /// best frame. Returns (y_low, y_high, x_low, x_high).
 pub fn align_pick_patch(best: &[u16], width: usize, height: usize, cfg: &MppConfig) -> [i32; 4] {

@@ -1201,6 +1201,10 @@ pub(crate) fn phot_set_for_image(e: &Engine, img: &Image) -> PhotConfig {
     if let Some(cvf) = img.meta.get_f64("CVF").filter(|v| *v > 0.0) {
         c.gain = cvf;
     }
+    // a mean of N frames has N times more electrons per ADU (Siril 1.5)
+    if let Some(n) = img.meta.get_i64("STACKCNT").filter(|n| *n > 1 && *n != i64::from(u32::MAX)) {
+        c.gain *= n as f64;
+    }
     if cfa::plan_depth(img) == Depth::Float {
         c.gain *= 65535.0;
         c.minval /= 65535.0;
@@ -1407,10 +1411,13 @@ struct SetPhotParams {
     force: f64,
     min: i64,
     max: i64,
+    /// `-dyn_ratio=` was given.
+    #[serde(default)]
+    has_dyn: bool,
 }
 
 fn parse_setphot(args: &[String]) -> Result<Value> {
-    let mut p = SetPhotParams { inner: -1.0, outer: -1.0, aperture: -1.0, gain: -1.0, force: -1.0, min: -65536, max: -1 };
+    let mut p = SetPhotParams { inner: -1.0, outer: -1.0, aperture: -1.0, gain: -1.0, force: -1.0, min: -65536, max: -1, has_dyn: false };
     for a in args {
         let val = |p: &str| a.strip_prefix(p).unwrap_or("");
         if let Some(v) = a.strip_prefix("-inner=") {
@@ -1437,6 +1444,7 @@ fn parse_setphot(args: &[String]) -> Result<Value> {
                 .ok_or_else(|| Error::param("arguments", "Error parsing arguments, aborting."))?;
         } else if a.starts_with("-dyn_ratio=") {
             p.force = strtod(val("-dyn_ratio=")).ok_or_else(|| Error::param("arguments", "Error parsing arguments, aborting."))?;
+            p.has_dyn = true;
         } else {
             return Err(Error::param("arguments", format!("Unknown parameter {a}, aborting.")));
         }
@@ -1451,46 +1459,37 @@ fn exec_setphot(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut c = phot_prefs(e);
     let mut error = false;
     let mut messages = Vec::new();
-    let inner_or_outer = "Inner radius value must be less than outer. Please change the value.";
-    if p.inner > 0.0 {
-        if p.outer > 0.0 {
-            if p.outer > p.inner {
-                put_double(e, "inner", p.inner);
-                c.inner = p.inner;
-                put_double(e, "outer", p.outer);
-                c.outer = p.outer;
-            } else {
-                messages.push(inner_or_outer.into());
-                error = true;
-            }
-        } else if c.outer > p.inner {
-            put_double(e, "inner", p.inner);
-            c.inner = p.inner;
-        } else {
-            messages.push(inner_or_outer.into());
-            error = true;
-        }
-    } else if p.outer > 0.0 {
-        if p.outer > c.inner {
-            put_double(e, "outer", p.outer);
-            c.outer = p.outer;
-        } else {
-            messages.push(inner_or_outer.into());
-            error = true;
-        }
+    // Siril 1.5: the rings and the aperture are validated together and applied only if all are
+    // valid; the aperture mode changes only when asked (a ratio in range makes it dynamic, a
+    // ratio out of range or an explicit aperture forces it)
+    let new_inner = if p.inner > 0.0 { p.inner } else { c.inner };
+    let new_outer = if p.outer > 0.0 { p.outer } else { c.outer };
+    if (p.inner > 0.0 || p.outer > 0.0) && new_inner >= new_outer {
+        messages.push("Inner radius value must be less than outer. Please change the value.".into());
+        error = true;
     }
-    if p.aperture > 0.0 {
-        put_double(e, "aperture", p.aperture);
-        c.aperture = p.aperture;
-    }
-    if (1.0..=5.0).contains(&p.force) {
-        e.prefs.insert("photometry.force_radius".into(), "false".into());
-        put_double(e, "auto_aperture_factor", p.force);
-        c.force_radius = false;
-        c.auto_aperture_factor = p.force;
+    let new_force = if p.has_dyn {
+        !(1.0..=5.0).contains(&p.force)
+    } else if p.aperture > 0.0 {
+        true
     } else {
-        e.prefs.insert("photometry.force_radius".into(), "true".into());
-        c.force_radius = true;
+        c.force_radius
+    };
+    let new_aperture = if p.aperture > 0.0 { p.aperture } else { c.aperture };
+    if !error && (p.inner > 0.0 || p.aperture > 0.0 || p.has_dyn) && new_force && new_aperture >= new_inner {
+        messages.push("The aperture radius must be smaller than the inner radius of the background annulus.".into());
+        error = true;
+    }
+    if !error {
+        put_double(e, "inner", new_inner);
+        put_double(e, "outer", new_outer);
+        put_double(e, "aperture", new_aperture);
+        e.prefs.insert("photometry.force_radius".into(), if new_force { "true" } else { "false" }.into());
+        (c.inner, c.outer, c.aperture, c.force_radius) = (new_inner, new_outer, new_aperture, new_force);
+        if !new_force && p.has_dyn {
+            put_double(e, "auto_aperture_factor", p.force);
+            c.auto_aperture_factor = p.force;
+        }
     }
     if p.gain > 0.0 {
         put_double(e, "gain", p.gain);
@@ -1646,6 +1645,8 @@ fn parse_seqpsf(args: &[String]) -> Result<Value> {
             followstar = true;
         } else if let Some(rest) = a.strip_prefix("-at=") {
             at = rest.to_string();
+        } else if a.starts_with("-wcs=") {
+            // the words of the line carry it to `exec`
         } else if channel.is_none()
             && let Some(c) = strtoull_prefix(a)
         {
@@ -1694,9 +1695,21 @@ fn exec_seqpsf(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut layer: Option<usize> = None;
     let mut area: Option<PsfBox> = e.selection.filter(|s| s.w > 0 && s.h > 0).map(PsfBox::from_sel);
     let mut follow = false;
+    let mut star_messages = Vec::new();
     for arg in it {
         if arg == "-followstar" {
             follow = true;
+            continue;
+        }
+        // `-wcs=ra,dec`: the star given in equatorial coordinates, placed through the plate
+        // solution of the first frame (`parse_star_position_arg`).
+        if area.is_none() && arg.starts_with("-wcs=") {
+            let first = seq.load_image(0)?;
+            let wcs = astrot_core::wcs::Wcs::from_meta(&first.meta);
+            let outer = phot_prefs(e).outer;
+            let found = super::lightcurve::star_area(arg, seq.rx as i64, seq.ry as i64, outer, wcs.as_ref(), &mut star_messages)
+                .map_err(|err| Error::param("seqpsf", err.to_string()))?;
+            area = found.map(|(a, _)| a);
             continue;
         }
         if layer.is_none() {
@@ -1748,7 +1761,7 @@ fn exec_seqpsf(e: &mut Engine, v: &Value) -> Result<Outcome> {
     } else {
         PsfFraming::Original
     };
-    run_seqpsf(e, &seq, layer, area, framing, Vec::new())
+    run_seqpsf(e, &seq, layer, area, framing, star_messages)
 }
 
 /// The body of `seqpsf`, shared with the commands that call it more than once (`light_curve`):
@@ -2042,14 +2055,14 @@ fn exec_clearstar(_: &mut Engine, _: &Value) -> Result<Outcome> {
     Ok(Outcome::default())
 }
 
-/// the engine `seqpsf_finalize`: one set of measurements per run, twenty of them at most
-/// (`MAX_SEQPSF`), the twentieth pushing the second one out, and the sets of the other
-/// sequences going away as they do when another sequence is loaded.
+/// the engine `seqpsf_finalize`: one set of measurements per run, `MAX_SEQPSF` (50) of them at
+/// most, the last pushing the second one out, and the sets of the other sequences going away as
+/// they do when another sequence is loaded.
 fn record_photometry(e: &mut Engine, sequence: &str, magnitudes: Vec<Option<f64>>, errors: Vec<Option<f64>>, snrs: Vec<Option<f64>>) {
     // `seqpsf_finalize_hook`: the set of the run is appended, and a sequence that already holds
     // MAX_SEQPSF of them loses the second one (the first is the variable star of a light curve).
     let set = PhotometrySet { sequence: sequence.to_string(), magnitudes, errors, snrs };
-    if e.photometry.sets.len() >= 20 {
+    if e.photometry.sets.len() >= super::lightcurve::MAX_REF_STARS {
         e.photometry.sets.remove(1);
     }
     e.photometry.sets.push(set);
@@ -2218,7 +2231,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec {
             name: "seqpsf",
             aliases: &[],
-            usage: "seqpsf sequencename [channel] [{ -at=x,y }] [-followstar]",
+            usage: "seqpsf sequencename [channel] [{ -at=x,y | -wcs=ra,dec }] [-followstar]",
             summary: "Pipeline PSF on every frame of a sequence: fit and photometry of one star",
             origins: &[Engine],
             needs_image: false,

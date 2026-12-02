@@ -927,6 +927,45 @@ fn zero_reg() -> RegParam {
     RegParam { h: [0.0; 9], ..RegParam::default() }
 }
 
+/// `measure_noise` of the PSF weighting (`algos/star_finder.c`): the background noise of the
+/// channel of frame `i`, from the statistics the detection gave back, else from those the
+/// sequence holds, else computed on the frame (`img`, in the units `stats_norm` scales to the
+/// ones of the sequence); the computed statistics are returned to be cached as the reference
+/// caches them. 0 when there is none.
+fn psf_noise(
+    e: &Engine,
+    seq: &Sequence,
+    i: usize,
+    img: Option<&Image>,
+    layer: usize,
+    fresh: Option<SeqStats>,
+    stats_norm: Option<f64>,
+) -> (f64, Option<SeqStats>) {
+    let ok = |v: f64| v != astrot_stats::robust::NULL_STATS && v.is_finite();
+    if let Some(st) = fresh.filter(|s| ok(s.bgnoise)) {
+        return (st.bgnoise, None);
+    }
+    if let Some(st) = seq.stats.get(layer).and_then(|v| v.get(i)).and_then(|s| *s).filter(|s| ok(s.bgnoise)) {
+        return (st.bgnoise, None);
+    }
+    let Some(img) = img.filter(|im| layer < im.channels()) else { return (0.0, None) };
+    match crate::commands::statistics::image_statistics(img, layer as i32, None, astrot_stats::imstats::STATS_BASIC, e.max_threads()) {
+        Ok((Some(st), _)) => {
+            let st = match stats_norm {
+                Some(n) => scaled_stats(st, n),
+                None => st,
+            };
+            (if ok(st.bgnoise) { st.bgnoise } else { 0.0 }, Some(st))
+        }
+        _ => (0.0, None),
+    }
+}
+
+/// Stars of a CFA frame read from the cache: they were found on its interpolated green.
+fn found_from_cfa_cache(img: &Image, from_cache: bool) -> bool {
+    from_cache && crate::commands::stars::is_cfa(img)
+}
+
 /// Structured JSON of the GUI Registration form (`Stacking/Registration...`,
 /// TStar RegistrationDialog plus every flag of the `register` engine): the keys map
 /// one-to-one onto the CLI words the reference engine actually parses.
@@ -1215,6 +1254,14 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
     messages.push(format!("FWHMy:{fy:12.2} {units}"));
     regdata[reference] =
         RegParam { roundness: fy / fx, fwhm: fx, weighted_fwhm: fx, background_lvl: b, number_of_stars: fitted as i32, ..zero_reg() };
+    if !extref_active {
+        // reference_psf_terms: the reference matched with itself
+        let (noise, computed) = psf_noise(e, &seq, reference, Some(&ref_native), layer, None, None);
+        store_stats(&mut seq, layer, reference, computed);
+        let (pf, pm) = astrot_register::psfweight::reference_psf_terms(noise);
+        regdata[reference].psf_flux = pf;
+        regdata[reference].psf_mean_flux = pm;
+    }
 
     // previous outputs with this prefix are removed (remove_prefixed_sequence_files)
     let ext = super::seqproc::fits_ext(e);
@@ -1253,6 +1300,7 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let mut messages: Vec<String> = Vec::new();
         let mut reg = regdata_shared[i];
         let mut stats: Option<SeqStats> = None;
+        let frame_noise: f64;
         let filenum = seq.imgparam[i].filenum;
         let path =
             seq.image_path(i).ok_or_else(|| Error::param("register", format!("image {} of sequence {} not found", i + 1, seq.name)))?;
@@ -1273,7 +1321,12 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
             let norm = if fr.was_ushort && !force16 { Some(if seq.bitpix == 8 { 255.0 } else { 65535.0 }) } else { None };
             let mut stars = {
                 let (found, st) = frame_stars_pure(e, seq, i, &fr.img, layer, o.max_stars, !o.no_starlist, norm, &mut messages)?;
-                stats = st;
+                // store_noise: stars of a CFA frame taken from the cache were found on its
+                // interpolated green, so only cached statistics serve there
+                let frame = (!found_from_cfa_cache(&fr.img, st.is_none())).then_some(&fr.img);
+                let (noise, computed) = psf_noise(e, seq, i, frame, layer, st, norm);
+                frame_noise = noise;
+                stats = st.or(computed);
                 astrot_core::live::flush(&mut messages);
                 // Only the header of the frame is needed from here on: its samples are released.
                 let shell = fr.img.with_data(1, 1, fr.img.channels(), vec![0.0; fr.img.channels()])?;
@@ -1308,7 +1361,9 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
                         messages.push(m);
                         Err(())
                     }
-                    MatchOutcome::Matched { h, warning } => {
+                    MatchOutcome::Matched { h, warning, pairs } => {
+                        let (psf_flux, psf_mean_flux) =
+                            astrot_register::psfweight::compute_psf_terms(&stars, refstars, &pairs, frame_noise);
                         if let Some(wm) = warning {
                             messages.push(wm);
                         }
@@ -1324,6 +1379,8 @@ fn exec_register(e: &mut Engine, v: &Value) -> Result<Outcome> {
                             background_lvl: b,
                             number_of_stars: stars.len() as i32,
                             h: h.h,
+                            psf_flux,
+                            psf_mean_flux,
                             ..zero_reg()
                         };
                         let mut return_image: Option<Image> = None;
@@ -1687,6 +1744,47 @@ struct TwoPassFrames {
     fwhm: Vec<f32>,
     roundness: Vec<f32>,
     b: Vec<f32>,
+    /// Background noise of each frame (`psf_noise`).
+    noise: Vec<f64>,
+    /// PSF weighting terms `(psf_flux, psf_mean_flux)` of each frame.
+    psf: Vec<(f32, f32)>,
+}
+
+/// `compute_psf_terms_sequence`: the PSF weighting terms of the 2-pass registration, relative to
+/// the frame with the most stars, computed before the amplitude filtering of the star lists
+/// (which would keep only the brightest stars of the worst frames and bias the ratios). The star
+/// coordinates are those corrected by the distortion, as the matching sees them.
+fn compute_psf_terms_sequence(fr: &mut TwoPassFrames, included: &[bool], ttype: Transformation, disto_setup: Option<&DistoSetup>) {
+    let count = |i: usize| fr.stars[i].as_ref().map_or(0, Vec::len);
+    let mut psf_ref: Option<usize> = None;
+    for i in 0..fr.stars.len() {
+        if included[i] && psf_ref.is_none_or(|r| count(i) > count(r)) {
+            psf_ref = Some(i);
+        }
+    }
+    let Some(psf_ref) = psf_ref else { return };
+    let empty: Vec<PsfStar> = Vec::new();
+    let corrected = |i: usize| -> Vec<PsfStar> {
+        let stars = fr.stars[i].as_ref().unwrap_or(&empty);
+        let d: Option<&DistoData> = disto_setup.and_then(|ds| match (&ds.map, &ds.per_frame) {
+            (Some(m), _) => Some(m),
+            (None, Some(pf)) => pf.get(i).and_then(|x| x.as_ref()),
+            _ => None,
+        });
+        match d {
+            Some(d) => correct_star_list(stars, d),
+            None => stars.clone(),
+        }
+    };
+    let ref_stars = corrected(psf_ref);
+    fr.psf[psf_ref] = astrot_register::psfweight::reference_psf_terms(fr.noise[psf_ref]);
+    let others: Vec<usize> = (0..fr.stars.len()).filter(|&i| included[i] && i != psf_ref).collect();
+    let terms = astrot_seq::parallel::map_ordered(&others, astrot_seq::parallel::max_threads().min(others.len()).max(1), |&i| {
+        astrot_register::psfweight::match_psf_terms(&corrected(i), &ref_stars, ttype, fr.noise[i])
+    });
+    for (&i, t) in others.iter().zip(terms) {
+        fr.psf[i] = t;
+    }
 }
 
 /// `compute_transform`: matches every included frame against the current reference, fills the
@@ -1769,7 +1867,7 @@ fn compute_transform(
                         log.push(m);
                         return (None, log);
                     }
-                    MatchOutcome::Matched { h, warning } => {
+                    MatchOutcome::Matched { h, warning, .. } => {
                         if let Some(wm) = warning {
                             log.push(wm);
                         }
@@ -1788,6 +1886,8 @@ fn compute_transform(
                 background_lvl: fr.b[i],
                 number_of_stars: stars.len() as i32,
                 h,
+                psf_flux: fr.psf[i].0,
+                psf_mean_flux: fr.psf[i].1,
                 ..zero_reg()
             };
             (Some(reg), log)
@@ -1904,7 +2004,14 @@ fn register_two_pass(
         None
     };
     // 1. finding stars (apply_findstar_to_sequence, native reads)
-    let mut fr = TwoPassFrames { stars: vec![None; n], fwhm: vec![0.0; n], roundness: vec![0.0; n], b: vec![0.0; n] };
+    let mut fr = TwoPassFrames {
+        stars: vec![None; n],
+        fwhm: vec![0.0; n],
+        roundness: vec![0.0; n],
+        b: vec![0.0; n],
+        noise: vec![0.0; n],
+        psf: vec![(0.0, 0.0); n],
+    };
     let chosen: Vec<usize> = (0..n).filter(|&i| !o.selected || seq.imgparam[i].incl).collect();
     let workers = astrot_seq::parallel::parallel_images(
         2 * astrot_seq::parallel::image_mb(seq.rx, seq.ry, seq.nb_layers.max(1) as usize, 4),
@@ -1912,15 +2019,25 @@ fn register_two_pass(
     );
     let found = {
         let (e_shared, seq_shared): (&Engine, &Sequence) = (&*e, &seq);
-        astrot_seq::parallel::map_ordered(&chosen, workers, |&i| -> Result<(Vec<PsfStar>, Option<SeqStats>, Vec<String>)> {
+        astrot_seq::parallel::map_ordered(&chosen, workers, |&i| -> Result<(Vec<PsfStar>, Option<SeqStats>, f64, Vec<String>)> {
             let mut log = Vec::new();
-            if let Some(stars) = cached_stars(e_shared, seq_shared, i, layer, o.max_stars, &mut log) {
-                astrot_core::live::flush(&mut log);
-                return Ok((stars, None, log));
-            }
             let path = seq_shared
                 .image_path(i)
                 .ok_or_else(|| Error::param("register", format!("image {} of sequence {} not found", i + 1, seq_shared.name)))?;
+            if let Some(stars) = cached_stars(e_shared, seq_shared, i, layer, o.max_stars, &mut log) {
+                astrot_core::live::flush(&mut log);
+                // findstar_image_read_hook: the frame is read for the noise of the PSF weighting
+                // when the sequence does not hold its statistics
+                let (noise, computed) = match psf_noise(e_shared, seq_shared, i, None, layer, None, None) {
+                    (n, _) if n > 0.0 => (n, None),
+                    _ => {
+                        let img = astrot_io::load_plan(&path)?;
+                        let frame = (!found_from_cfa_cache(&img, true)).then_some(&img);
+                        psf_noise(e_shared, seq_shared, i, frame, layer, None, None)
+                    }
+                };
+                return Ok((stars, computed, noise, log));
+            }
             let img = astrot_io::load_plan(&path)?;
             let cache = star_list_path(e_shared, seq_shared, i);
             let det = crate::commands::stars::detect_frame(
@@ -1932,14 +2049,16 @@ fn register_two_pass(
             )?;
             log.extend(det.messages);
             astrot_core::live::flush(&mut log);
-            Ok((det.stars, det.stats, log))
+            let (noise, computed) = psf_noise(e_shared, seq_shared, i, Some(&img), layer, det.stats, None);
+            Ok((det.stars, det.stats.or(computed), noise, log))
         })
     };
     for (&i, frame) in chosen.iter().zip(found) {
-        let (stars, stats, mut log) = frame?;
+        let (stars, stats, noise, mut log) = frame?;
         messages.append(&mut log);
         store_stats(&mut seq, layer, i, stats);
         fr.stars[i] = Some(stars);
+        fr.noise[i] = noise;
     }
 
     // 2. searching for the best image and set it as reference
@@ -1966,6 +2085,7 @@ fn register_two_pass(
         fr.roundness[i] = fy / fx;
         maxstars = maxstars.max(stars.len() as i32);
     }
+    compute_psf_terms_sequence(&mut fr, &included, ttype, disto_setup.as_ref());
     if maxstars == o.max_stars as i32 {
         messages.push("The number of stars has capped, readapting threshold and filtering".into());
         let mut athreshold = 0f32;

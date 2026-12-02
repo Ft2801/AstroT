@@ -222,26 +222,33 @@ pub struct Photometry {
 pub fn get_photometry_data(z: &Matrix, psf: &PsfStar, phot_set: &PhotConfig) -> (Option<Photometry>, PsfError, Option<String>) {
     let (width, height) = (z.cols, z.rows);
     let (xc, yc) = (psf.x0, psf.y0);
-    if width < 2 || height < 2 || xc <= 0.0 || yc <= 0.0 || xc >= width as f64 || yc >= height as f64 {
+    if xc <= 0.0 || yc <= 0.0 || xc >= width as f64 || yc >= height as f64 {
         return (None, PsfError::OutOfWindow, None);
     }
 
     let (r1, r2) = (phot_set.inner, phot_set.outer);
     let app_radius = if phot_set.force_radius { phot_set.aperture } else { 0.5 * psf.fwhmx * phot_set.auto_aperture_factor };
-    if app_radius >= r1 && !phot_set.force_radius {
-        let msg = format!(
-            "Inner and outer radii are too small ({} required for inner). Please update values in preferences or with setphot.",
-            round_to_int(app_radius)
-        );
+    if app_radius >= r1 {
+        let msg = if phot_set.force_radius {
+            format!(
+                "The aperture radius ({app_radius:.1}) must be smaller than the inner radius ({r1:.1}). Please update values in preferences or with setphot."
+            )
+        } else {
+            format!(
+                "Inner and outer radii are too small ({} required for inner). Please update values in preferences or with setphot.",
+                round_to_int(app_radius)
+            )
+        };
         return (None, PsfError::InnerTooSmall, Some(msg));
     }
 
-    // The bounding box of the outer radius around the star, one pixel away from the edge.
-    let x1 = (xc - r2).max(1.0) as usize;
-    let x2 = ((xc + r2) as usize).min(width - 1);
-    let y1 = (yc - r2).max(1.0) as usize;
-    let y2 = ((yc + r2) as usize).min(height - 1);
-    let ndata = (y2 as i64 - y1 as i64) * (x2 as i64 - x1 as i64);
+    // The bounding box of the outer radius around the star, pixel x centred on x + 0.5 as in
+    // the PSF fit (Siril 1.5).
+    let x1 = (xc - 0.5 - r2).floor().max(0.0) as i64;
+    let x2 = ((xc - 0.5 + r2).ceil() as i64).min(width as i64 - 1);
+    let y1 = (yc - 0.5 - r2).floor().max(0.0) as i64;
+    let y2 = ((yc - 0.5 + r2).ceil() as i64).min(height as i64 - 1);
+    let ndata = (y2 - y1 + 1) * (x2 - x1 + 1);
     if ndata <= 0 || x1 > x2 || y1 > y2 {
         return (None, PsfError::OutOfWindow, Some("An error occurred in your selection. Please make another selection.".into()));
     }
@@ -250,28 +257,33 @@ pub fn get_photometry_data(z: &Matrix, psf: &PsfStar, phot_set: &PhotConfig) -> 
     let r2 = r2 * r2;
     let rmin_sq = (app_radius - 0.5) * (app_radius - 0.5);
     let (lo, hi) = (phot_set.minval, phot_set.maxval);
-    let (mut area, mut apmag) = (0.0f64, 0.0f64);
+    let (mut area, mut area_sq, mut apmag) = (0.0f64, 0.0f64, 0.0f64);
     let mut sky: Vec<f64> = Vec::with_capacity(ndata as usize);
     let mut valid = true;
     let mut error = PsfError::None;
 
     for y in y1..=y2 {
-        let yp = (y as f64 - yc) * (y as f64 - yc);
+        let dy = y as f64 + 0.5 - yc;
+        let yp = dy * dy;
         for x in x1..=x2 {
-            let r = yp + (x as f64 - xc) * (x as f64 - xc);
-            let pixel = z.get(y, x);
-            if pixel > lo && pixel < hi {
-                let f = if r < rmin_sq { 1.0 } else { app_radius - r.sqrt() + 0.5 };
-                if f >= 0.0 {
+            let dx = x as f64 + 0.5 - xc;
+            let r = yp + dx * dx;
+            let pixel = z.get(y as usize, x as usize);
+            let in_range = pixel > lo && pixel < hi;
+            let f = if r < rmin_sq { 1.0 } else { app_radius - r.sqrt() + 0.5 };
+            if f > 0.0 {
+                if in_range {
                     area += f;
+                    area_sq += f * f;
                     apmag += pixel * f;
+                } else {
+                    valid = false;
+                    error = PsfError::InvalidPixValue;
                 }
-                if r < r2 && r > r1 {
-                    sky.push(pixel);
-                }
-            } else {
-                valid = false;
-                error = PsfError::InvalidPixValue;
+            }
+            // annulus: the pixels out of range are only left out
+            if in_range && r < r2 && r > r1 {
+                sky.push(pixel);
             }
         }
     }
@@ -288,17 +300,18 @@ pub fn get_photometry_data(z: &Matrix, psf: &PsfStar, phot_set: &PhotConfig) -> 
 
     let intensity = apmag - area * mean;
     let mut snr = 0.0f64;
-    let s_mag = mag_err(intensity, area, sky.len(), stdev, phot_set.gain, &mut snr);
+    let s_mag = mag_err(intensity, area, area_sq, sky.len(), stdev, phot_set.gain, &mut snr);
+    let mag = if intensity > 0.0 { get_magnitude(intensity) } else { 0.0 };
     if s_mag < 9.999 {
         if valid {
             error = PsfError::None;
         }
-        (Some(Photometry { mag: get_magnitude(intensity), s_mag, snr, valid }), error, None)
+        (Some(Photometry { mag, s_mag, snr, valid }), error, None)
     } else {
         if error == PsfError::None {
             error = PsfError::InvalidStdError;
         }
-        (Some(Photometry { mag: get_magnitude(intensity), s_mag, snr: 0.0, valid: false }), error, None)
+        (Some(Photometry { mag, s_mag, snr: 0.0, valid: false }), error, None)
     }
 }
 
@@ -307,12 +320,17 @@ fn get_magnitude(intensity: f64) -> f64 {
     -2.5 * intensity.log10()
 }
 
-/// `getMagErr(intensity, area, nsky, skysig, cvf, SNR)`: the error of the magnitude, capped at
-/// 9.999, and the signal-to-noise ratio in decibels.
-fn mag_err(intensity: f64, area: f64, nsky: usize, skysig: f64, cvf: f64, snr: &mut f64) -> f64 {
+/// `getMagErr(intensity, area, area_sq, nsky, skysig, cvf, SNR)`: the error of the magnitude,
+/// capped at 9.999, and the signal-to-noise ratio in decibels. `area` is the sum of the weights
+/// of the aperture pixels, `area_sq` the sum of their squares; no signal gives 9.999.
+fn mag_err(intensity: f64, area: f64, area_sq: f64, nsky: usize, skysig: f64, cvf: f64, snr: &mut f64) -> f64 {
+    if intensity <= 0.0 {
+        *snr = 0.0;
+        return 9.999;
+    }
     let skyvar = skysig * skysig;
     let sigsq = skyvar / nsky as f64;
-    let err1 = area * skyvar;
+    let err1 = area_sq * skyvar;
     let err2 = intensity / cvf;
     let err3 = sigsq * area * area;
     let noise = (err1 + err2 + err3).sqrt();

@@ -316,12 +316,6 @@ pub fn cosmic_scale(scale_factor: &str) -> i64 {
     }
 }
 
-/// TStar `GraXpertWorker::process` and `CosmicClarityWorker::process`: the number of float
-/// values a raw result must hold for a `w` x `h` image of `c` channels.
-pub fn raw_floats(w: usize, h: usize, c: usize) -> usize {
-    w * h * c
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

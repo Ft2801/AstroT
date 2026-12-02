@@ -48,7 +48,7 @@ struct LcParams {
 fn parse_light_curve(args: &[String]) -> Result<Value> {
     if args.len() < 3 {
         return Err(words::usage_err(
-            "light_curve sequencename channel [-autoring] {-at=x,y | -wcs=ra,dec} {-refat=x,y | -refwcs=ra,dec} ... [-ninastars=file]",
+            "light_curve sequencename channel [-autoring] {-at=x,y | -wcs=ra,dec} {-refat=x,y | -refwcs=ra,dec} ... | -ninastars=file [-maxrefs=19]",
         ));
     }
     ser(&LcParams { words: args.to_vec() })
@@ -318,8 +318,9 @@ fn build_light_curve(
             }
             None => (i + 1) as f64,
         };
-        let mut cmag = 0.0f64;
-        let mut cerr = 0.0f64;
+        // the fluxes of the references and their variances (Siril 1.5)
+        let mut cflux = 0.0f64;
+        let mut cvar = 0.0f64;
         let mut nb_ref = 0usize;
         for (r, set) in refs.iter().enumerate() {
             if !validated[r] {
@@ -327,8 +328,10 @@ fn build_light_curve(
             }
             if let Some(mag) = valid_at(set, i) {
                 // Pogson's law inverted: the flux of the reference star.
-                cmag += 10f64.powf(-0.4 * mag);
-                cerr += set.errors.get(i).copied().flatten().unwrap_or(9.999);
+                let flux = 10f64.powf(-0.4 * mag);
+                let s_flux = flux * set.errors.get(i).copied().flatten().unwrap_or(9.999);
+                cflux += flux;
+                cvar += s_flux * s_flux;
                 nb_ref += 1;
             }
         }
@@ -336,11 +339,14 @@ fn build_light_curve(
         if nb_ref != nb_ref_stars {
             continue;
         }
-        let cmag = -2.5 * (cmag / nb_ref as f64).log10();
-        let cerr = (cerr / nb_ref as f64) / (nb_ref as f64).sqrt();
+        let cmag = -2.5 * (cflux / nb_ref as f64).log10();
+        let cerr = cvar.sqrt() / cflux;
         points.push(LcPoint { date, mag: target_mag - cmag, err: (target_err * target_err + cerr * cerr).sqrt().min(9.999) });
     }
     let nb_valid = points.len();
+    if nb_valid == 0 {
+        return Err(Error::message("No image has a valid photometry for the variable and all the reference stars"));
+    }
 
     if !force_radius && nb_valid > 0 {
         let mut errs: Vec<f64> = crate::parx::map_collect(&points[..], |p| p.err);
@@ -462,7 +468,7 @@ fn png_name() -> &'static str {
 /// `parse_star_position_arg`: the box around a star given in pixels (`-at=`, `-refat=`) or in
 /// equatorial coordinates (`-wcs=`, `-refwcs=`), in the coordinates of the reference frame.
 #[allow(clippy::too_many_arguments)]
-fn star_area(
+pub(super) fn star_area(
     arg: &str,
     rx: i64,
     ry: i64,
@@ -551,14 +557,23 @@ fn area_is_unique(area: &PsfBox, areas: &[PsfBox]) -> bool {
 /// `parse_nina_stars_file_using_WCS`: the comparison star file of `findcompstars`, with its
 /// `Type,Name,RA,Dec` columns and its `# the engine:` metadata line.
 #[allow(clippy::too_many_arguments)]
+/// `MAX_REF_STARS`: the stars of a light curve, the variable one included.
+pub(super) const MAX_REF_STARS: usize = 50;
+/// `DEFAULT_MAX_REF_STARS`: the reference stars taken from a star list by default.
+const DEFAULT_MAX_REF_STARS: usize = 19;
+
+/// `parse_nina_stars_file_using_WCS`: the target and at most `max_refs` comparison stars.
 fn read_nina_file(
     path: &Path,
     wcs: &astrot_core::wcs::Wcs,
     rx: i64,
     ry: i64,
     outer: f64,
+    max_refs: usize,
     messages: &mut Vec<String>,
 ) -> Result<(Vec<PsfBox>, Option<String>, Option<LcMetadata>)> {
+    // the target uses one of the MAX_REF_STARS slots
+    let max_refs = if (1..MAX_REF_STARS).contains(&max_refs) { max_refs } else { MAX_REF_STARS - 1 };
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) => {
@@ -578,7 +593,8 @@ fn read_nina_file(
             continue;
         }
         if let Some(rest) = line.strip_prefix('#') {
-            if let Some(rest) = rest.strip_prefix(" Pipeline: ") {
+            // the header of the lists this suite writes, and of those of the reference
+            if let Some(rest) = rest.strip_prefix(" Pipeline: ").or_else(|| rest.strip_prefix(" Siril: ")) {
                 let parsed = (|| {
                     let (n, r) = rest.split_once(" stars, dVmag ")?;
                     let (dv, r) = r.split_once(", dBV ")?;
@@ -612,6 +628,7 @@ fn read_nina_file(
     let mut areas: Vec<PsfBox> = Vec::new();
     let mut target_descr = None;
     let mut target_acquired = false;
+    let mut nb_refs = 0usize;
     for row in &rows {
         if row.len() != header.len() {
             return Err(Error::message(format!("Malformed line found {}", row.join(","))));
@@ -634,17 +651,19 @@ fn read_nina_file(
                     break;
                 }
             }
-        } else if kind == "comp1" || kind == "comp2" {
-            let Some(area) = area_from_ra_dec(wcs, ra, dec, rx, ry, outer) else {
-                messages.push(format!("Star {name} could not be used because it's on the borders or outside"));
-                continue;
-            };
-            if area_is_unique(&area, &areas) {
-                areas.push(area);
-                messages.push(format!("star {name} [{kind}] added as a reference star"));
-            } else {
-                messages.push(format!("Star {name} ignored because it was too close to another"));
+        } else if nb_refs < max_refs && (kind == "comp1" || kind == "comp2") {
+            match area_from_ra_dec(wcs, ra, dec, rx, ry, outer) {
+                None => messages.push(format!("Star {name} could not be used because it's on the borders or outside")),
+                Some(area) if area_is_unique(&area, &areas) => {
+                    areas.push(area);
+                    nb_refs += 1;
+                    messages.push(format!("star {name} [{kind}] added as a reference star"));
+                }
+                Some(_) => messages.push(format!("Star {name} ignored because it was too close to another")),
             }
+        }
+        if target_acquired && nb_refs == max_refs {
+            break;
         }
     }
     if !target_acquired {
@@ -666,7 +685,7 @@ fn exec_light_curve(e: &mut Engine, v: &Value) -> Result<Outcome> {
     };
     let Some(layer_word) = it.next() else {
         return Err(words::usage_err(
-            "light_curve sequencename channel [-autoring] {-at=x,y | -wcs=ra,dec} {-refat=x,y | -refwcs=ra,dec} ... [-ninastars=file]",
+            "light_curve sequencename channel [-autoring] {-at=x,y | -wcs=ra,dec} {-refat=x,y | -refwcs=ra,dec} ... | -ninastars=file [-maxrefs=19]",
         ));
     };
     let seq = load_sequence(e, name)?;
@@ -710,6 +729,7 @@ fn exec_light_curve(e: &mut Engine, v: &Value) -> Result<Outcome> {
         rest.next();
     }
     let phot = phot_prefs(e);
+    let mut rings: Option<(f64, f64)> = None;
     let outer = if autoring {
         let fwhm = measure_image_fwhm(e, &ref_img, layer)?;
         if fwhm <= 0.0 {
@@ -717,9 +737,15 @@ fn exec_light_curve(e: &mut Engine, v: &Value) -> Result<Outcome> {
         }
         let inner = phot.auto_inner_factor * f64::from(fwhm);
         let outer = phot.auto_outer_factor * f64::from(fwhm);
-        e.prefs.insert("photometry.inner".into(), fmt_g(inner));
-        e.prefs.insert("photometry.outer".into(), fmt_g(outer));
         messages.push(format!("Setting inner and outer photometry ring radii to {inner:.1} and {outer:.1} (FWHM is {fwhm:.6})"));
+        if phot.force_radius && phot.aperture >= inner {
+            return Err(Error::message(format!(
+                "The forced aperture radius ({:.1}) is not smaller than the inner radius computed by -autoring ({inner:.1}). Use a dynamic or a smaller aperture, aborting.",
+                phot.aperture
+            )));
+        }
+        // the settings are not modified: the rings serve this run only (seqpsf_with_rings)
+        rings = Some((inner, outer));
         outer
     } else {
         messages.push(format!("Using preconfigured inner and outer photometry ring radii of {:.1} and {:.1}", phot.inner, phot.outer));
@@ -743,7 +769,14 @@ fn exec_light_curve(e: &mut Engine, v: &Value) -> Result<Outcome> {
             };
             // The reference resolves the file against the working directory of the sequence.
             let path = if Path::new(file).is_absolute() { PathBuf::from(file) } else { e.cwd.join(file) };
-            let (a, descr, meta) = read_nina_file(&path, wcs, rx, ry, outer, &mut messages)?;
+            // `-maxrefs=` right after the list: the number of reference stars taken from it
+            let mut max_refs = DEFAULT_MAX_REF_STARS;
+            if let Some(value) = args.get(1).and_then(|a| a.strip_prefix("-maxrefs=")) {
+                max_refs = value.parse::<usize>().ok().filter(|v| (1..MAX_REF_STARS).contains(v)).ok_or_else(|| {
+                    Error::message(format!("Invalid argument to -maxrefs=, it must be between 1 and {}, aborting.", MAX_REF_STARS - 1))
+                })?;
+            }
+            let (a, descr, meta) = read_nina_file(&path, wcs, rx, ry, outer, max_refs, &mut messages)?;
             areas = a;
             target_descr = descr;
             metadata = meta;
@@ -773,8 +806,29 @@ fn exec_light_curve(e: &mut Engine, v: &Value) -> Result<Outcome> {
     };
     let before = e.photometry.sets.len();
     let mut recorded = 0usize;
+    // the rings of -autoring for the measurements of this run, the settings put back after it
+    let saved_rings = rings.map(|(inner, outer)| {
+        let old = (e.prefs.get("photometry.inner").cloned(), e.prefs.get("photometry.outer").cloned());
+        e.prefs.insert("photometry.inner".into(), fmt_g(inner));
+        e.prefs.insert("photometry.outer".into(), fmt_g(outer));
+        old
+    });
+    let restore = |e: &mut Engine| {
+        if let Some((inner, outer)) = &saved_rings {
+            for (key, old) in [("photometry.inner", inner), ("photometry.outer", outer)] {
+                match old {
+                    Some(v) => e.prefs.insert(key.into(), v.clone()),
+                    None => e.prefs.remove(key),
+                };
+            }
+        }
+    };
     for (star, area) in areas.iter().enumerate() {
-        match run_seqpsf(e, &seq, layer, *area, framing, Vec::new()) {
+        let measured = run_seqpsf(e, &seq, layer, *area, framing, Vec::new());
+        if star == 0 && measured.is_err() {
+            restore(e);
+        }
+        match measured {
             Ok(o) => {
                 messages.extend(o.messages);
                 recorded += 1;
@@ -787,6 +841,7 @@ fn exec_light_curve(e: &mut Engine, v: &Value) -> Result<Outcome> {
             }
         }
     }
+    restore(e);
     let sets: Vec<PhotometrySet> = e.photometry.sets[before..before + recorded].to_vec();
     if sets.is_empty() {
         return Err(Error::message("No photometry data found, error"));
@@ -844,7 +899,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "light_curve",
         aliases: &["ninalightcurve"],
-        usage: "light_curve sequencename channel [-autoring] {-at=x,y | -wcs=ra,dec} {-refat=x,y | -refwcs=ra,dec} ... [-ninastars=file]",
+        usage: "light_curve sequencename channel [-autoring] {-at=x,y | -wcs=ra,dec} {-refat=x,y | -refwcs=ra,dec} ... | -ninastars=file [-maxrefs=19]",
         summary: "Pipeline light_curve: the light curve of a variable star and its comparison stars (LC-001)",
         origins: &[Origin::Engine],
         needs_image: false,
