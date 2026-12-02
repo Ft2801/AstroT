@@ -3452,8 +3452,10 @@ mod tests {
         assert!(parse_seqplatesolve(&["lights".to_string(), "-nocache".into(), "-order=3".into()]).is_ok(), "the solver reads them");
         // The options of Siril 1.5: the catalogue, the crop, the down-sampling, the distortion file
         // and the local astrometry.net solver.
-        let v = parse_seqplatesolve(&["lights", "-downscale", "-nocrop", "-catalog=ppmxl", "-disto=master", "-localasnet", "-blindpos"].map(String::from))
-            .expect("read");
+        let v = parse_seqplatesolve(
+            &["lights", "-downscale", "-nocrop", "-catalog=ppmxl", "-disto=master", "-localasnet", "-blindpos"].map(String::from),
+        )
+        .expect("read");
         assert_eq!((v["downscale"].as_bool(), v["nocrop"].as_bool(), v["localasnet"].as_bool()), (Some(true), Some(true), Some(true)));
         assert_eq!(v["catalog"], "ppmxl");
         assert_eq!(v["disto"], "master");

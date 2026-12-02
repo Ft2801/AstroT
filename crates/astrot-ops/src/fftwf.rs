@@ -116,7 +116,6 @@ impl Session {
         }
         Self { active: true }
     }
-
 }
 
 impl Drop for Session {

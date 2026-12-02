@@ -1115,7 +1115,11 @@ pub fn inverse_on_grid(trans: &Trans, cd_inv: [[f64; 2]; 2], rx: usize, ry: usiz
 pub enum MatchOutcome {
     /// The transformation, the warning of a homography with few inliers and the matched pairs
     /// `(index in stars, index in ref_stars)`.
-    Matched { h: Homography, warning: Option<String>, pairs: Vec<(i32, i32)> },
+    Matched {
+        h: Homography,
+        warning: Option<String>,
+        pairs: Vec<(i32, i32)>,
+    },
     Failed(String),
 }
 

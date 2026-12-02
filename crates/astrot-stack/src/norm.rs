@@ -699,11 +699,8 @@ pub fn compute_weights(
             let mut norm = 0.0f64;
             for (i, &idx) in indices.iter().enumerate() {
                 let r = &regs[idx];
-                let v = if signal {
-                    f64::from(r.psf_flux) * f64::from(r.psf_mean_flux)
-                } else {
-                    f64::from(r.psf_flux) * f64::from(r.psf_flux)
-                };
+                let v =
+                    if signal { f64::from(r.psf_flux) * f64::from(r.psf_mean_flux) } else { f64::from(r.psf_flux) * f64::from(r.psf_flux) };
                 w0[i] = if v > 0.0 { v } else { 0.0 };
                 norm += w0[i];
             }

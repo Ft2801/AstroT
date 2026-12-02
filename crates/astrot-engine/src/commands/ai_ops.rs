@@ -1488,7 +1488,10 @@ mod tests {
         assert!(parse_platesolve(&args("-order=9")).is_err());
         // the options of Siril 1.5
         let v = parse_platesolve(&args("-catalog=gaia -nocrop -downscale -disto=d.fit")).expect("read");
-        assert_eq!((v["catalog"].clone(), v["nocrop"].clone(), v["downscale"].clone(), v["disto"].clone()), (json!("gaia"), json!(true), json!(true), json!("d.fit")));
+        assert_eq!(
+            (v["catalog"].clone(), v["nocrop"].clone(), v["downscale"].clone(), v["disto"].clone()),
+            (json!("gaia"), json!(true), json!(true), json!("d.fit"))
+        );
         assert!(parse_platesolve(&args("-catalog=hipparcos")).is_err());
         let v = parse_platesolve(&args("-blindpos")).expect("read");
         assert_eq!(v["blindpos"], json!(false), "the internal solver cannot be blind");

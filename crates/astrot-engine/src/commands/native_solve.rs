@@ -55,8 +55,11 @@ fn extras_of(p: &Value, log: &mut Vec<String>) -> Result<super::seq_platesolve::
 }
 
 pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let mut notes: Vec<String> =
-        p.get("notes").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let mut notes: Vec<String> = p
+        .get("notes")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
     let extras = extras_of(p, &mut notes)?;
     if !extras.asnet {
         e.require_online("platesolve")?;
@@ -109,7 +112,8 @@ pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let delta = p.get("limitmag_delta").and_then(Value::as_f64).unwrap_or(0.0);
     let order = p.get("order").and_then(Value::as_u64).map_or(3, |o| o.clamp(1, 5) as usize);
     // the file names of the astrometry.net exchange, after the image
-    let stem = e.image_path.as_ref().and_then(|p| p.file_name()).map_or_else(|| std::path::PathBuf::from("platesolve"), std::path::PathBuf::from);
+    let stem =
+        e.image_path.as_ref().and_then(|p| p.file_name()).map_or_else(|| std::path::PathBuf::from("platesolve"), std::path::PathBuf::from);
     let solution = {
         let img = e.image()?;
         // `-limitmag=+x` / `-x`: the magnitude Siril would choose, moved
@@ -158,7 +162,8 @@ pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 astrot_core::path_parse::Mode::Write,
                 &e.cwd,
             );
-            match parsed.ok().map(|f| if std::path::Path::new(&f).is_absolute() { std::path::PathBuf::from(f) } else { e.cwd.join(f) }) {
+            messages.extend(parsed.messages);
+            match parsed.out.map(|f| if std::path::Path::new(&f).is_absolute() { std::path::PathBuf::from(f) } else { e.cwd.join(f) }) {
                 Some(path) if astrot_fits::write_wcs_metadata(&path, &img.meta, img.width(), img.height()).is_ok() => {
                     messages.push(format!("Saving WCS file {}", path.display()));
                 }

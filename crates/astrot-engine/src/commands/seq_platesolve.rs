@@ -61,7 +61,7 @@ const VIZIER_TAP_QUERY: &str = "http://tapvizier.u-strasbg.fr/TAPVizieR/tap/sync
 
 /// An online catalogue the solver chooses from: `siril_cat_index`, its name, its code and columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Catalogue {
+pub(crate) struct Catalogue {
     index: i32,
     name: &'static str,
     code: &'static str,
@@ -162,7 +162,16 @@ pub(crate) struct SolverExtras {
 
 impl Default for SolverExtras {
     fn default() -> Self {
-        Self { catalogue: None, autocrop: true, downsample: false, disto: None, asnet: false, blind_pos: false, blind_res: false, radius: 10.0 }
+        Self {
+            catalogue: None,
+            autocrop: true,
+            downsample: false,
+            disto: None,
+            asnet: false,
+            blind_pos: false,
+            blind_res: false,
+            radius: 10.0,
+        }
     }
 }
 
@@ -192,7 +201,13 @@ fn solve_area(scale: f64, rx: usize, ry: usize, autocrop: bool) -> (f64, Option<
 /// frame. With `-downscale` they are searched on the detection channel reduced by
 /// `DOWNSAMPLE_FACTOR` (`cvResizeGaussian` with `OPENCV_AREA`) and brought back to the full
 /// scale; the search area of a cropped field is cut out first.
-pub(super) fn solver_stars(e: &Engine, img: &Image, area: Option<(usize, usize, usize, usize)>, downsample: bool, log: &mut Vec<String>) -> Result<Vec<PsfStar>> {
+pub(super) fn solver_stars(
+    e: &Engine,
+    img: &Image,
+    area: Option<(usize, usize, usize, usize)>,
+    downsample: bool,
+    log: &mut Vec<String>,
+) -> Result<Vec<PsfStar>> {
     let (rx, ry) = (img.width(), img.height());
     let layer = usize::from(img.channels() > 1);
     let (work, area, factor) = if downsample {

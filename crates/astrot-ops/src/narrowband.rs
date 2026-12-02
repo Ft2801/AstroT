@@ -53,7 +53,6 @@ impl Default for NbLayer {
 }
 
 impl NbLayer {
-
     /// `_apply_nb_screen`: the levels of the layer, its colour and its screen blend.
     pub fn apply(&self, out: &mut Image, mono: &Image) -> Result<()> {
         if !out.is_rgb() {

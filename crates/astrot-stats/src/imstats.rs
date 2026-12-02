@@ -227,7 +227,6 @@ const NITER: usize = 3;
 #[allow(clippy::approx_constant)]
 const INV_SQRT2_CFITSIO: f64 = 0.707_106_78;
 
-
 pub use crate::robust::{fn_mean_sigma_f32, fn_mean_sigma_u16};
 
 /// `FnDiffMeanSigma_int` (Siril 1.5, #1817): mean and RMS of first differences, every one

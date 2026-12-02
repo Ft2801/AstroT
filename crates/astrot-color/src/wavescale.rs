@@ -410,8 +410,7 @@ impl Default for HdrParams {
     }
 }
 
-impl HdrParams {
-}
+impl HdrParams {}
 
 /// `WavescaleHDRWorker::run` / `compute_wavescale_hdr`: compress the coarse wavelet scales
 /// under a luminance protection mask, align the midtones of the result to the input and apply

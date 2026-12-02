@@ -317,7 +317,6 @@ impl Store {
         }
         total
     }
-
 }
 
 /// One read of a URL: how many bytes arrived, whether the server started from the beginning (a

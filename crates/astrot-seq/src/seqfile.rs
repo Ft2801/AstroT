@@ -964,7 +964,8 @@ M0-0 768 768 0.195119 0.195816 0.0469824 -999999 0.0309794 -999999 0.195816 0.04
         assert_eq!(s.regparam[0].as_ref().map(|r| (r[0].psf_flux, r[0].psf_mean_flux)), Some((41.5, 39.25)));
         assert_eq!(s.to_text(), PIPELINE_SEQ);
         // format 6 has no PSF terms: they read as 0 and the file is written in format 8
-        let old = PIPELINE_SEQ.replace(" -1 8 0 0 0", " -1 6 0 0 0").replace(" P 41.5 39.25", "").replace(" P 40 40", "").replace(" P 0 0", "");
+        let old =
+            PIPELINE_SEQ.replace(" -1 8 0 0 0", " -1 6 0 0 0").replace(" P 41.5 39.25", "").replace(" P 40 40", "").replace(" P 0 0", "");
         let s = Sequence::parse(&old, PathBuf::from("/tmp")).expect("format 6 parses");
         assert_eq!(s.regparam[0].as_ref().map(|r| (r[0].psf_flux, r[0].psf_mean_flux)), Some((0.0, 0.0)));
         // format 8 without its P terms is malformed

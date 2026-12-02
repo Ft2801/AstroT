@@ -264,7 +264,6 @@ impl MppConfig {
     pub fn threshold_scale(&self) -> f64 {
         if self.bitdepth == 8 { 1.0 } else { 256.0 }
     }
-
 }
 
 #[cfg(test)]

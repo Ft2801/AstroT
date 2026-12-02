@@ -494,10 +494,8 @@ const DATA_KEYWORDS_NOT_PIXEL_VALUES: [&str; 3] = ["DATANPIX", "DATAVALS", "DATA
 fn rescale_physical(data: &mut [f32], meta: &mut Metadata, hdu: &Hdu) {
     let bscale = hdu.value("BSCALE").and_then(CardValue::as_f64).unwrap_or(1.0);
     let bzero = hdu.value("BZERO").and_then(CardValue::as_f64).unwrap_or(0.0);
-    let (mut mini, mut maxi) = (
-        hdu.value("DATAMIN").and_then(CardValue::as_f64).unwrap_or(0.0),
-        hdu.value("DATAMAX").and_then(CardValue::as_f64).unwrap_or(0.0),
-    );
+    let (mut mini, mut maxi) =
+        (hdu.value("DATAMIN").and_then(CardValue::as_f64).unwrap_or(0.0), hdu.value("DATAMAX").and_then(CardValue::as_f64).unwrap_or(0.0));
     if maxi <= mini {
         // `fit_stats`: the range of the data
         let (lo, hi) = data.iter().filter(|v| v.is_finite()).fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));

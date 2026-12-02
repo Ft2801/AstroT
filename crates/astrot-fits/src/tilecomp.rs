@@ -45,7 +45,6 @@ pub enum CompressType {
 }
 
 impl CompressType {
-
     pub fn zcmptype(self) -> &'static str {
         match self {
             Self::Rice1 => "RICE_1",

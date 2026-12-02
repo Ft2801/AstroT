@@ -161,7 +161,12 @@ pub(crate) fn write_xyls(path: &Path, stars: &[PsfStar], rx: usize, ry: usize) -
 /// `local_asnet_platesolve`: the solution cards of the `.wcs` file `solve-field` wrote, `None`
 /// when the field did not solve. The lines of the solver go to `log` when the settings ask for
 /// them (`astrometry.show_asnet_output`).
-pub(crate) fn solve(e: &Engine, stars: &[PsfStar], req: &AsnetRequest<'_>, log: &mut Vec<String>) -> Result<Option<Vec<astrot_core::Card>>> {
+pub(crate) fn solve(
+    e: &Engine,
+    stars: &[PsfStar],
+    req: &AsnetRequest<'_>,
+    log: &mut Vec<String>,
+) -> Result<Option<Vec<astrot_core::Card>>> {
     let Some(version) = version(e) else {
         return Err(Error::param("platesolve", "solve-field was not found, set its path in the preferences"));
     };
@@ -204,7 +209,9 @@ pub(crate) fn solve(e: &Engine, stars: &[PsfStar], req: &AsnetRequest<'_>, log: 
                 "Astrometry.net solving with a search field at RA: {ra}, Dec: {dec}, within a {radius} degrees radius for scales [{low}, {high}]"
             ));
         } else {
-            log.push(format!("Astrometry.net solving with a search field at RA: {ra}, Dec: {dec}, within a {radius} degrees radius, blindly for scale"));
+            log.push(format!(
+                "Astrometry.net solving with a search field at RA: {ra}, Dec: {dec}, within a {radius} degrees radius, blindly for scale"
+            ));
         }
     } else if req.scale > 0.0 {
         log.push(format!("Astrometry.net solving blindly in position for scales [{low}, {high}]"));
@@ -228,9 +235,11 @@ pub(crate) fn solve(e: &Engine, stars: &[PsfStar], req: &AsnetRequest<'_>, log: 
         c.args(&args[1..]);
         c
     };
-    let out = command.current_dir(&e.cwd).stdin(Stdio::null()).output().map_err(|err| {
-        Error::param("platesolve", format!("Spawning solve-field failed: {err}"))
-    })?;
+    let out = command
+        .current_dir(&e.cwd)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| Error::param("platesolve", format!("Spawning solve-field failed: {err}")))?;
     let keep_xyls = e.prefs.get("astrometry.keep_xyls_files").is_some_and(|v| v == "true" || v == "1");
     if !keep_xyls {
         let _ = std::fs::remove_file(&table);
@@ -261,8 +270,10 @@ pub(crate) fn solve(e: &Engine, stars: &[PsfStar], req: &AsnetRequest<'_>, log: 
         let _ = std::fs::remove_file(&wcs_file);
     }
     let keep = |k: &str| {
-        matches!(k, "CTYPE1" | "CTYPE2" | "CUNIT1" | "CUNIT2" | "CRPIX1" | "CRPIX2" | "CRVAL1" | "CRVAL2" | "LONPOLE" | "LATPOLE" | "EQUINOX")
-            || k.starts_with("CD1_")
+        matches!(
+            k,
+            "CTYPE1" | "CTYPE2" | "CUNIT1" | "CUNIT2" | "CRPIX1" | "CRPIX2" | "CRVAL1" | "CRVAL2" | "LONPOLE" | "LATPOLE" | "EQUINOX"
+        ) || k.starts_with("CD1_")
             || k.starts_with("CD2_")
             || k.starts_with("A_")
             || k.starts_with("B_")
