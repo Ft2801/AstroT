@@ -101,7 +101,7 @@ lz4_flex = { version = "0.11", default-features = false, features = ["std", "saf
 quick-xml = "0.37"
 base64 = "0.22"
 regex = "1"
-safe_arch = "0.9"
+safe_arch = "1.2"
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
 boa_engine = "0.22"
 sysinfo = { version = "0.36", default-features = false, features = ["system"] }
