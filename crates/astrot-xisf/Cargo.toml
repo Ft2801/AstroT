@@ -37,7 +37,7 @@ quick-xml.workspace = true
 flate2.workspace = true
 lz4_flex.workspace = true
 base64.workspace = true
-ruzstd = "0.8"
+ruzstd = "0.9"
 
 [lints]
 workspace = true
