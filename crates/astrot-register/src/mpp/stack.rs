@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -914,10 +913,11 @@ pub fn stack_compute_shifts_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
     let per_frame: Vec<Option<FrameShifts>> = (0..n)
         .into_par_iter()
         .map(|f| {
-            if let Some(inc) = included {
-                if f < inc.len() && inc[f] == 0 {
-                    return Some((Vec::new(), 0, 0, 0));
-                }
+            if let Some(inc) = included
+                && f < inc.len()
+                && inc[f] == 0
+            {
+                return Some((Vec::new(), 0, 0, 0));
             }
             let used = &apq.used_alignment_points[f];
             if used.is_empty() {
@@ -1067,10 +1067,11 @@ pub fn stack_apply_shifts_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
     let mut ap_skip_enabled = vec![false; m];
     let mut ap_eff_counts = vec![0.0f32; m];
     for f in 0..n {
-        if let Some(inc) = included {
-            if f < inc.len() && inc[f] == 0 {
-                continue;
-            }
+        if let Some(inc) = included
+            && f < inc.len()
+            && inc[f] == 0
+        {
+            continue;
         }
         for u in &apq.used_alignment_points[f] {
             ap_eff_counts[u.ap] += u.weight;
@@ -1080,10 +1081,11 @@ pub fn stack_apply_shifts_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
         let mut failed_w = vec![0.0f32; m];
         let mut failed_n = vec![0usize; m];
         for f in 0..n {
-            if let Some(inc) = included {
-                if f < inc.len() && inc[f] == 0 {
-                    continue;
-                }
+            if let Some(inc) = included
+                && f < inc.len()
+                && inc[f] == 0
+            {
+                continue;
             }
             for u in &apq.used_alignment_points[f] {
                 if sh.num_frames > f && sh.success[f * m + u.ap] == 0 {
@@ -1106,18 +1108,18 @@ pub fn stack_apply_shifts_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
 
     // Neighbour-interpolated fallback lists.
     let mut ap_nbrs: Vec<Vec<usize>> = Vec::new();
-    if let Some(sh) = shifts {
-        if sh.failure_counter > 0 {
-            let thr = (cfg.step_size() * 3) / 2;
-            ap_nbrs = vec![Vec::new(); m];
-            for a in 0..m {
-                let ra = aps.records[a];
-                for b in a + 1..m {
-                    let rb = aps.records[b];
-                    if (ra.y - rb.y).abs() <= thr && (ra.x - rb.x).abs() <= thr {
-                        ap_nbrs[a].push(b);
-                        ap_nbrs[b].push(a);
-                    }
+    if let Some(sh) = shifts
+        && sh.failure_counter > 0
+    {
+        let thr = (cfg.step_size() * 3) / 2;
+        ap_nbrs = vec![Vec::new(); m];
+        for a in 0..m {
+            let ra = aps.records[a];
+            for b in a + 1..m {
+                let rb = aps.records[b];
+                if (ra.y - rb.y).abs() <= thr && (ra.x - rb.x).abs() <= thr {
+                    ap_nbrs[a].push(b);
+                    ap_nbrs[b].push(a);
                 }
             }
         }
@@ -1222,25 +1224,24 @@ pub fn stack_apply_shifts_streamed<P: Sync + Fn(usize) -> Option<Vec<u16>>>(
 
                 for u in &apq.used_alignment_points[f] {
                     let a = u.ap;
-                    if skip_failed && ap_skip_enabled[a] {
-                        if let Some(sh) = shifts {
-                            if sh.success[f * m + a] == 0 {
-                                continue;
-                            }
-                        }
+                    if skip_failed
+                        && ap_skip_enabled[a]
+                        && let Some(sh) = shifts
+                        && sh.success[f * m + a] == 0
+                    {
+                        continue;
                     }
                     let soff = (f * m + a) * 2;
                     let (mut shift_y, mut shift_x) = match shifts {
                         Some(s) => (s.shifts[soff], s.shifts[soff + 1]),
                         None => (0.0, 0.0),
                     };
-                    if let Some(sh) = shifts {
-                        if sh.success[f * m + a] == 0
-                            && shift_y == offsets[f].dy - f64::from(dy)
-                            && shift_x == offsets[f].dx - f64::from(dx)
-                        {
-                            interpolated_shift(f, a, &mut shift_y, &mut shift_x);
-                        }
+                    if let Some(sh) = shifts
+                        && sh.success[f * m + a] == 0
+                        && shift_y == offsets[f].dy - f64::from(dy)
+                        && shift_x == offsets[f].dx - f64::from(dx)
+                    {
+                        interpolated_shift(f, a, &mut shift_y, &mut shift_x);
                     }
                     let p = patch_scaled[a];
                     let bw = (p[3] - p[2]).max(0) as usize;

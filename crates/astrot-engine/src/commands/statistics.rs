@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -55,13 +54,13 @@ pub(crate) fn image_statistics(
 ) -> Result<(Option<ImStats>, Option<String>)> {
     let (rx, ry) = (img.width(), img.height());
     let sel = sel.filter(|s| s.w > 0 && s.h > 0);
-    if let Some(s) = sel {
-        if !s.fits(rx, ry) {
-            return Err(Error::param(
-                "selection",
-                format!("the selection {} {} {} {} is outside the {rx}x{ry} image (use boxselect -clear)", s.x, s.y, s.w, s.h),
-            ));
-        }
+    if let Some(s) = sel
+        && !s.fits(rx, ry)
+    {
+        return Err(Error::param(
+            "selection",
+            format!("the selection {} {} {} {} is outside the {rx}x{ry} image (use boxselect -clear)", s.x, s.y, s.w, s.h),
+        ));
     }
     let depth = cfa::plan_depth(img);
     let cfa_pattern = if layer < 0 { cfa::validated_bayer(img).map(cfa::Bayer::compiled) } else { None };
@@ -274,13 +273,13 @@ fn exec_stat(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if nb == 2 && words[0] == "-cfa" && nplane == 1 && has_bayer_keyword(img) {
         nplane = 3;
         cfa_mode = true;
-        if let Some(s) = e.selection {
-            if (s.w != 0 && s.w < 2) || (s.h != 0 && s.h < 2) {
-                return Err(Error::param(
-                    "selection",
-                    "Statistics cannot be made on CFA images with a selection smaller than a 2x2 square, aborting",
-                ));
-            }
+        if let Some(s) = e.selection
+            && ((s.w != 0 && s.w < 2) || (s.h != 0 && s.h < 2))
+        {
+            return Err(Error::param(
+                "selection",
+                "Statistics cannot be made on CFA images with a selection smaller than a 2x2 square, aborting",
+            ));
         }
         argidx = 2;
     }
@@ -491,10 +490,10 @@ fn exec_entropy(e: &mut Engine, _p: &Value) -> Result<Outcome> {
     let mut msgs = Vec::new();
     cfa_warning(img, &mut msgs);
     let sel = e.selection.filter(|s| s.w > 0 && s.h > 0);
-    if let Some(s) = sel {
-        if !s.fits(img.width(), img.height()) {
-            return Err(Error::param("selection", "the selection is outside the image (use boxselect -clear)"));
-        }
+    if let Some(s) = sel
+        && !s.fits(img.width(), img.height())
+    {
+        return Err(Error::param("selection", "the selection is outside the image (use boxselect -clear)"));
     }
     let mut total = 0.0f32;
     for c in 0..img.channels() {

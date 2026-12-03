@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from librtprocess (hosted at
 // https://github.com/CarVac/librtprocess), which is licensed under
 // GPL-3.0-or-later.  Original copyright (C) the RawTherapee contributors.

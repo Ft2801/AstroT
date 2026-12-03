@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -767,7 +766,7 @@ fn subsky_frame(img: &mut Image, o: &Opts, cfa_seq: bool, index: usize, rng: &mu
 /// demosaicing. `subsky_frame` prepares private planes and only replaces the
 /// image on success, including all four Bayer phases independently.
 pub(super) fn live_remove_gradient(img: &mut Image, cfa: bool, index: usize, notes: &mut Vec<String>) -> Result<()> {
-    if cfa && (img.width() % 2 != 0 || img.height() % 2 != 0) {
+    if cfa && (!img.width().is_multiple_of(2) || !img.height().is_multiple_of(2)) {
         return Err(Error::param("livestack", "linear CFA gradient removal requires even image dimensions"));
     }
     let opts = Opts {
@@ -807,10 +806,10 @@ fn exec_seqsubsky(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let seq = load_sequence(e, name)?;
     let mut messages = Vec::new();
     let mut o = parse_opts(&words[1..], true, &mut messages)?;
-    if let BgOpts::Samples(s) = &mut o {
-        if s.positions.is_empty() {
-            s.positions = p.positions();
-        }
+    if let BgOpts::Samples(s) = &mut o
+        && s.positions.is_empty()
+    {
+        s.positions = p.positions();
     }
     let reference = seq.find_refimage();
     let ref_path = seq.image_path(reference).ok_or_else(|| Error::param("seqsubsky", "Error reading reference metadata."))?;

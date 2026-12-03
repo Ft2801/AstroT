@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is an original work of AstroT: no code of another suite is
 // incorporated in it.
 // -----------------------------------------------------------------------------
@@ -1638,13 +1637,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Modificar encabezados FITS por lotes",
         "Modifier les en-têtes FITS par lot",
         "FITS-Header stapelweise ändern",
-    ),
-    (
-        "Batch processing stride.",
-        "Passo di elaborazione a blocchi.",
-        "Paso del procesamiento por bloques.",
-        "Pas du traitement par blocs.",
-        "Schrittweite der Blockverarbeitung.",
     ),
     (
         "Batch Rename FITS Files",
@@ -4195,13 +4187,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "verallgemeinerte hyperbolische Transformation über den geprüften GHT-Kernel",
     ),
     (
-        "Generate a star mask image.",
-        "Genera un'immagine maschera delle stelle.",
-        "Genera una imagen de máscara de estrellas.",
-        "Génère une image de masque d'étoiles.",
-        "Erzeugt ein Sternmaskenbild.",
-    ),
-    (
         "Generic OSC",
         "Sensore colore generico (OSC)",
         "Sensor de color genérico (OSC)",
@@ -6649,7 +6634,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Öffnen Sie Einstellungen, Aktualisierungen und Modelle, und laden Sie die GraXpert- und Cosmic-Clarity-Pakete mit den Schaltflächen Aktualisieren und Modelle herunter.",
     ),
     ("Open the folder", "Apri la cartella", "Abrir la carpeta", "Ouvrir le dossier", "Ordner öffnen"),
-    ("Open the minigame", "Apri il minigioco", "Abrir el minijuego", "Ouvrir le mini-jeu", "Minispiel öffnen"),
     ("Open WebObs", "Apri WebObs", "Abrir WebObs", "Ouvrir WebObs", "WebObs öffnen"),
     ("Opened %1", "Aperto %1", "Abierto %1", "Ouvert %1", "Geöffnet: %1"),
     ("Opened %1 (%2 images)", "Aperto %1 (%2 immagini)", "Abierto %1 (%2 imágenes)", "Ouvert %1 (%2 images)", "Geöffnet: %1 (%2 Bilder)"),
@@ -7232,13 +7216,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Pipeline reloadscripts: recarga la lista de scripts de la sesión (`.ssf` y `.py`, con el título de su primer comentario)",
         "Pipeline reloadscripts : recharge la liste des scripts de la session (`.ssf` et `.py`, avec titre du premier commentaire)",
         "Pipeline reloadscripts: lädt die Skriptliste der Sitzung neu (`.ssf` und `.py`, mit Titel des ersten Kommentars)",
-    ),
-    (
-        "Pipeline rgbalign: align the three channels of the colour image with the star match,                   the PSF of one star, the phase correlation or the KOMBAT template match",
-        "Pipeline rgbalign: allinea i tre canali dell'immagine a colori tramite stelle, PSF, correlazione di fase o KOMBAT",
-        "Pipeline rgbalign: alinea los tres canales de la imagen a color mediante estrellas, PSF, correlación de fase o KOMBAT",
-        "Pipeline rgbalign : aligne les trois canaux de l'image couleur par étoiles, PSF, corrélation de phase ou KOMBAT",
-        "Pipeline rgbalign: richtet die drei Farbkanäle über Sternabgleich, PSF, Phasenkorrelation oder KOMBAT aus",
     ),
     (
         "Pipeline rgbalign: align the three channels of the colour image with the star match, the PSF of one star, the phase correlation or the KOMBAT template match",
@@ -8061,6 +8038,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Intensidad de la eliminación.",
         "Intensité de la suppression.",
         "Stärke der Entfernung.",
+    ),
+    (
+        "Remove a linear gradient from each calibrated frame",
+        "Rimuovi un gradiente lineare da ciascun frame calibrato",
+        "Elimina un gradiente lineal de cada fotograma calibrado",
+        "Supprime un gradient linéaire de chaque image calibrée",
+        "Entfernt einen linearen Gradienten aus jedem kalibrierten Bild",
     ),
     (
         "Remove all data and the curve overlay.",
@@ -9763,7 +9747,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Subtraktion bewahrt den Kontrast; Division gleicht optische Vignettierung aus.",
     ),
     (
-        "Subtractive chromatic noise reduction: one target channel, five neutral references,              L* preserved",
+        "Subtractive chromatic noise reduction: one target channel, five neutral references, L* preserved",
         "Riduzione sottrattiva del rumore cromatico: un canale obiettivo, cinque riferimenti neutri, L* preservata",
         "Reducción sustractiva del ruido cromático: un canal objetivo, cinco referencias neutras, L* conservada",
         "Réduction soustractive du bruit chromatique : un canal cible, cinq références neutres, L* préservée",
@@ -10121,6 +10105,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "El frame es más pequeño que el panel: cada recorte se muestra entero a %1 px.",
         "L'image est plus petite que le panneau : chaque tuile est affichée entière à %1 px.",
         "Das Bild ist kleiner als das Panel: jeder Ausschnitt wird ganz bei %1 px gezeigt.",
+    ),
+    (
+        "The frontend must poll the live watcher until stop_ls",
+        "Il frontend deve interrogare il watcher live fino a stop_ls",
+        "El frontend debe consultar al observador en vivo hasta stop_ls",
+        "L'interface doit interroger le watcher en direct jusqu'à stop_ls",
+        "Das Frontend muss den Live-Watcher bis stop_ls abfragen",
     ),
     (
         "The header has no optics: give the pixel size, the focal length and the aperture.",
@@ -10972,13 +10963,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Update bereit zur Installation",
     ),
     (
-        "Upsampling factor.",
-        "Fattore di sovracampionamento.",
-        "Factor de sobremuestreo.",
-        "Facteur de suréchantillonnage.",
-        "Hochabtastungsfaktor.",
-    ),
-    (
         "URL retrieval failed. %1",
         "Recupero dall'URL fallito. %1",
         "Error al recuperar desde la URL. %1",
@@ -11801,4 +11785,4 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of rows, checked by the tests of `l10n` against the table itself.
 #[cfg(test)]
-pub(crate) const EXTRA_LEN: usize = 2257;
+pub(crate) const EXTRA_LEN: usize = 2252;

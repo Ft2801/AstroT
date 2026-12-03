@@ -43,11 +43,7 @@ if (!view) {
   function preview() {
     var lut = curve(stretch.value, black.value / 1000);
     view.setPreviewLUT([lut, lut, lut]);
-    info.text =
-      "Stretch " +
-      stretch.value +
-      ", black point " +
-      (black.value / 1000).toFixed(3);
+    info.text = "Stretch " + stretch.value + ", black point " + (black.value / 1000).toFixed(3);
   }
 
   var dlg = new Dialog();

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -130,10 +129,10 @@ fn parse(args: &[String]) -> Result<Value> {
         "font": words::opt(args, "font").map(|x| words::num(x, "font")).transpose()?.unwrap_or(0.02),
         "scalebar": scalebar,
     });
-    if let Some(out) = words::opt(args, "out").or_else(|| words::opt(args, "o")) {
-        if let Some(obj) = v.as_object_mut() {
-            obj.insert("out".into(), json!(out));
-        }
+    if let Some(out) = words::opt(args, "out").or_else(|| words::opt(args, "o"))
+        && let Some(obj) = v.as_object_mut()
+    {
+        obj.insert("out".into(), json!(out));
     }
     for a in args {
         let key = a.trim_start_matches('-').split('=').next().unwrap_or_default().to_ascii_lowercase();

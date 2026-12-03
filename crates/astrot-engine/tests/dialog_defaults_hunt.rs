@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is original AstroT code (Copyright (C) 2026 Fabio Tempera); it
 // reproduces no third-party source, only the behaviour the applications it
 // replaces expose.
@@ -35,7 +34,7 @@ fn image(w: usize, h: usize, c: usize, nan: bool) -> astrot_core::Image {
             if nan && i % 97 == 0 {
                 return f32::NAN;
             }
-            let star = if (i / c) % 211 == 0 { 0.6 } else { 0.0 };
+            let star = if (i / c).is_multiple_of(211) { 0.6 } else { 0.0 };
             ((i * 7919) % 1000) as f32 / 1000.0 * 0.3 + star
         })
         .collect();

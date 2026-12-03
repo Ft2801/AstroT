@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -697,11 +696,11 @@ pub fn convert_ser_with(cwd: &Path, opts: &ConvertOptions, mut hook: Option<&mut
     let mut seq = Sequence::new_regular(plan.out_dir.clone(), plan.seq_name.clone(), 0, frames as i32, 0);
     seq.seq_type = crate::SeqType::Ser;
     seq.nb_layers = -1;
-    if let Some(first) = files.first() {
-        if let Ok(probe) = astrot_io::load_plan(first) {
-            seq.rx = probe.width();
-            seq.ry = probe.height();
-        }
+    if let Some(first) = files.first()
+        && let Ok(probe) = astrot_io::load_plan(first)
+    {
+        seq.rx = probe.width();
+        seq.ry = probe.height();
     }
     messages.push(format!(
         "Conversion succeeded, 1 file(s) created for {} input file(s) ({} image(s) converted, 0 failed)",

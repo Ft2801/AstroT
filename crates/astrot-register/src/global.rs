@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -94,7 +93,7 @@ fn to_bgr<T: Copy + Default + Send + Sync>(planes: &[Vec<T>]) -> Vec<T> {
     let mut v = vec![T::default(); planes[0].len() * 3];
     crate::parx::chunks_mut_enum(&mut v[..], 3 * 4096, |k, chunk| {
         let at = k * 4096;
-        for (i, px) in chunk.chunks_exact_mut(3).enumerate() {
+        for (i, px) in chunk.as_chunks_mut::<3>().0.iter_mut().enumerate() {
             px[0] = planes[2][at + i];
             px[1] = planes[1][at + i];
             px[2] = planes[0][at + i];
@@ -245,7 +244,7 @@ pub fn transform_buffer_to_planar<T: TransformSample>(
         let mut v = vec![T::default(); n * 3];
         crate::parx::chunks_mut_enum(&mut v[..], 3 * 4096, |k, chunk| {
             let at = k * 4096;
-            for (i, px) in chunk.chunks_exact_mut(3).enumerate() {
+            for (i, px) in chunk.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                 px[0] = b[at + i];
                 px[1] = g[at + i];
                 px[2] = r[at + i];

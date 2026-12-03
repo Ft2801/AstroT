@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is original work of AstroT, written in 2026. The geometry of the
 // body is the one the derotation of the processing engine already implements
 // (`astrot_ops::derotate`, itself a reimplementation of the documented behaviour
@@ -105,10 +104,6 @@ impl DiscDerot {
         }
     }
 }
-
-/// The name of the closure type the warp engine takes, so a caller can hold one in an
-/// `Option` and pass its reference down.
-pub type DiscDerotMap = dyn Fn(usize, usize, usize, &mut [f32], &mut [f32], &mut [f32]) -> bool + Sync;
 
 #[cfg(test)]
 mod tests {

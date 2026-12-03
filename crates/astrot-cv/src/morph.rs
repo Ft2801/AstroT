@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file reproduces the behaviour of OpenCV 4.5.3 (hosted at
 // https://github.com/opencv/opencv), which is licensed under Apache-2.0.
 // Original copyright (C) 2000-2021 Intel Corporation, NVIDIA Corporation,
@@ -55,7 +54,7 @@ pub fn structuring_element_ellipse(ksize: usize) -> Vec<u8> {
 /// asks OpenCV for the element.
 fn odd(ksize: usize) -> usize {
     let k = ksize.max(1);
-    if k % 2 == 0 { k + 1 } else { k }
+    if k.is_multiple_of(2) { k + 1 } else { k }
 }
 
 /// The offsets of the samples the mask looks at, relative to the anchor at its centre.

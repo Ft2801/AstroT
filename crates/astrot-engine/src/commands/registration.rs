@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -2161,13 +2160,13 @@ fn register_two_pass(
             seq.set_distoparam(layer, Some(ds.param.clone()));
         }
         // seq->ext_ref = TRUE, ext_ref_path, ext_ref_rx/ry (global.c:969-973)
-        if let Some(xpath) = &o.extref {
-            if let Some(x) = astrot_fits::read_metadata(seq.dir.join(xpath)).ok().map(|(_, rx, ry)| (rx, ry)) {
-                seq.ext_ref = true;
-                seq.ext_ref_path = o.extref.clone();
-                seq.ext_ref_rx = x.0 as u32;
-                seq.ext_ref_ry = x.1 as u32;
-            }
+        if let Some(xpath) = &o.extref
+            && let Some(x) = astrot_fits::read_metadata(seq.dir.join(xpath)).ok().map(|(_, rx, ry)| (rx, ry))
+        {
+            seq.ext_ref = true;
+            seq.ext_ref_path = o.extref.clone();
+            seq.ext_ref_rx = x.0 as u32;
+            seq.ext_ref_ry = x.1 as u32;
         }
         seq.write()?;
         let reference = seq.reference_image;

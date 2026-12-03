@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from OpenCV
 // (https://github.com/opencv/opencv, modules/imgproc/src/distransform.cpp),
 // licensed under the Apache License 2.0. Modified by Fabio Tempera (Ft2801)

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -305,7 +304,6 @@ fn bar_fraction(count: u32, peak: u32, log_scale: bool) -> f32 {
 pub const MARKER_LP: Color32 = Color32::from_rgb(90, 130, 220);
 pub const MARKER_SP: Color32 = Color32::from_rgb(230, 200, 90);
 pub const MARKER_HP: Color32 = Color32::from_rgb(220, 90, 90);
-pub const MARKER_BP: Color32 = Color32::from_rgb(150, 200, 200);
 
 /// The geometry of the panel for `rect`, with the marker lines of the dialog.
 pub fn layout_markers(rect: Rect, data: &PanelData, state: &PanelState, markers: &[(f32, Color32)]) -> Paint {

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from SEP (https://github.com/sep-developers/sep),
 // extract.c, lutz.c, deblend.c, analyse.c and convolve.c, Copyright 1993-2011
 // Emmanuel Bertin (IAP/CNRS/UPMC) and 2014 the SEP developers, licensed under

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from RapidRAW
 // (https://github.com/CyberTimon/RapidRAW), Copyright (C) Timon Kach,
 // licensed under AGPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.

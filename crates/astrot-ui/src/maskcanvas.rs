@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -484,10 +483,10 @@ impl crate::app::AstroTApp {
                         crate::viewzoom::fill_polygon(painter, &pts, FILL_GREEN);
                     }
                     let mut closed = pts;
-                    if let (Some(&first), Some(&last)) = (closed.first(), closed.last()) {
-                        if first != last {
-                            closed.push(first);
-                        }
+                    if let (Some(&first), Some(&last)) = (closed.first(), closed.last())
+                        && first != last
+                    {
+                        closed.push(first);
                     }
                     painter.add(egui::Shape::line(closed, stroke));
                 }
@@ -713,10 +712,12 @@ impl crate::app::AstroTApp {
         let stretch = values.get("stretch").and_then(serde_json::Value::as_u64).unwrap_or(0) as u8;
         let (iw, ih) = (pw as usize, ph as usize);
         let entry = self.mask_canvases.inner.entry(window_id).or_default();
-        if let Some((tex, cached_doc, cached_undo, cached_stretch)) = &entry.bg {
-            if *cached_doc == doc_id && *cached_undo == undo_len && *cached_stretch == stretch {
-                return Some(tex.id());
-            }
+        if let Some((tex, cached_doc, cached_undo, cached_stretch)) = &entry.bg
+            && *cached_doc == doc_id
+            && *cached_undo == undo_len
+            && *cached_stretch == stretch
+        {
+            return Some(tex.id());
         }
         let doc = self.session.doc(doc_id)?.clone();
         let (w, h) = (doc.image.width(), doc.image.height());

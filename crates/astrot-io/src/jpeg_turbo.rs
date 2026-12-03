@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from libjpeg-turbo
 // (https://github.com/libjpeg-turbo/libjpeg-turbo: jccolor.c, jcsample.c,
 // jcprepct.c, jccoefct.c, jfdctint.c, jcdctmgr.c, jcparam.c, jchuff.c,

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -471,10 +470,10 @@ pub(crate) fn primary_cards(meta: &Metadata, format: SampleFormat, program: &str
             "DATE" => Some(CardValue::Str(date.to_string())),
             "DATE-OBS" => {
                 let mut t = date_obs.clone().unwrap_or_default();
-                if !t.contains('T') {
-                    if let Some(time) = &time_obs {
-                        t = format!("{t}T{time}");
-                    }
+                if !t.contains('T')
+                    && let Some(time) = &time_obs
+                {
+                    t = format!("{t}T{time}");
                 }
                 fits_date(&t).map(CardValue::Str)
             }

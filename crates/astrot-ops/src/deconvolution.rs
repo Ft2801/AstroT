@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -1160,7 +1159,7 @@ fn check_dimensions(image: &[f32], width: usize, height: usize, kernel: &[f32], 
     if width == 0 || height == 0 || image.len() != width * height {
         return Err(Error::param("image", "image dimensions do not match its plane"));
     }
-    if kernel_size == 0 || kernel_size % 2 == 0 || kernel_size * kernel_size != kernel.len() {
+    if kernel_size == 0 || kernel_size.is_multiple_of(2) || kernel_size * kernel_size != kernel.len() {
         return Err(Error::param("PSF", "kernel must be a non-empty odd square"));
     }
     if image.iter().any(|v| !v.is_finite()) {

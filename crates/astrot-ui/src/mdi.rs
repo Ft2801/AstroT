@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -179,6 +178,14 @@ pub fn child_title(parent: &str, suffix: &str) -> String {
         }
     }
     format!("{}{suffix}", t.trim())
+}
+
+/// The frames a compact dialog takes to fit its height to its rows.
+const FIT_PASSES: u8 = 6;
+
+/// The dialogs of a few rows and their buttons, which open as tall as their content.
+fn is_compact(kind: &WindowKind) -> bool {
+    matches!(kind, WindowKind::SaveOptions { .. } | WindowKind::Combine { .. } | WindowKind::About | WindowKind::Update)
 }
 
 /// Minimum MDI subwindow size (TStar `CustomMdiSubWindow` FixedUI::minWindowWidth/Height).
@@ -617,6 +624,7 @@ impl AstroTApp {
             // sub-window frame.
             p.rect_filled(content, CornerRadius::ZERO, crate::qt::WINDOW);
             let kind = w.kind.clone();
+            let compact = is_compact(&kind);
             // A content larger than the window (a small screen, a large scaling) is laid out on
             // the size it asked for in the frame before and scrolls: its rows keep their layout and
             // the buttons at the bottom stay within reach.
@@ -626,6 +634,9 @@ impl AstroTApp {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
                         ui.set_clip_rect(content.intersect(ui.clip_rect()));
                         self.window_content(ui, id, kind);
+                        if compact && self.fit_compact_height(id, ui.available_height(), mdi.height()) {
+                            ui.ctx().request_repaint();
+                        }
                     })
                     .response
                     .rect
@@ -716,12 +727,49 @@ impl AstroTApp {
             self.content_need.remove(&id);
             return;
         }
+        // A compact dialog still fitting its height has no scroll area.
+        if self.fit_passes.get(&id).is_some_and(|p| *p < FIT_PASSES) && !self.user_sized.contains(&id) {
+            self.content_need.remove(&id);
+            return;
+        }
         let need = [used.width(), used.height()];
         if need[0] > area.width() + 1.0 || need[1] > area.height() + 1.0 {
             self.content_need.insert(id, need);
         } else {
             self.content_need.remove(&id);
         }
+    }
+
+    /// The compact dialogs open as tall as their rows, as the tool windows do (`tool_ui`): in their
+    /// first frames the space `room` left under the last row is taken off the window, and a row
+    /// cut off (a negative room) makes it taller, whatever the scaling and the language. A window
+    /// resized by hand keeps the size chosen. True while the fit goes on.
+    fn fit_compact_height(&mut self, id: u64, room: f32, mdi_h: f32) -> bool {
+        if self.user_sized.contains(&id) {
+            return false;
+        }
+        let passes = self.fit_passes.entry(id).or_insert(0);
+        if *passes >= FIT_PASSES {
+            return false;
+        }
+        *passes += 1;
+        // The few pixels of air of a Qt dialog under its buttons.
+        let room = room - 6.0;
+        if room.abs() > 1.0
+            && let Some(w) = self.state.window_mut(id)
+        {
+            w.rect[3] = (w.rect[3] - room).clamp(80.0, (mdi_h * 0.9).floor().max(80.0));
+            if w.rect[1] + w.rect[3] > mdi_h - 10.0 {
+                w.rect[1] = (mdi_h - 10.0 - w.rect[3]).max(0.0).floor();
+            }
+        }
+        true
+    }
+
+    /// Whether the compact dialog `id` is still fitting its height: its rows are then laid out
+    /// without the stretch that would push the buttons to the bottom.
+    pub(crate) fn compact_fitting(&self, id: u64) -> bool {
+        !self.user_sized.contains(&id) && self.fit_passes.get(&id).is_none_or(|p| *p < FIT_PASSES)
     }
 
     /// The content of a window that is not an image: the dialog of its kind.
@@ -1006,10 +1054,10 @@ impl AstroTApp {
             w.linked = false;
         }
         let rest: Vec<u64> = self.state.windows.iter().filter(|w| w.linked).map(|w| w.id).collect();
-        if rest.len() == 1 {
-            if let Some(w) = self.state.window_mut(rest[0]) {
-                w.linked = false;
-            }
+        if rest.len() == 1
+            && let Some(w) = self.state.window_mut(rest[0])
+        {
+            w.linked = false;
         }
     }
 
@@ -1222,10 +1270,10 @@ impl AstroTApp {
             }
         }
         let key = format!("{command}:{values}:doc={doc}:rev={revision}:mask={:016x}", mask_hasher.finish());
-        if let Some((cached_key, image)) = self.preview_cache.get(&tool_id) {
-            if *cached_key == key {
-                return (Some((key, image.clone())), false);
-            }
+        if let Some((cached_key, image)) = self.preview_cache.get(&tool_id)
+            && *cached_key == key
+        {
+            return (Some((key, image.clone())), false);
         }
         if command == "astrospike" {
             return self.spike_preview(tool_id, doc, values, key);
@@ -1313,10 +1361,10 @@ impl AstroTApp {
         };
         let overlay = has_mask && !self.mask_overlay_off.contains(&id);
         let key = format!("{doc}:{rev}:{opt:?}:{}:{overlay}", preview.as_ref().map(|p| p.0.as_str()).unwrap_or(""));
-        if let Some(vt) = self.textures.get(&id) {
-            if vt.key == key {
-                return Some((vt.tex.id(), full));
-            }
+        if let Some(vt) = self.textures.get(&id)
+            && vt.key == key
+        {
+            return Some((vt.tex.id(), full));
         }
         let d = self.session.doc(doc)?;
         let lut = d.preview_lut;
@@ -1421,12 +1469,12 @@ impl AstroTApp {
                 }
             }
         }
-        if self.wcs_grid_visible {
-            if let Some(wcs) = self.session.doc(doc).and_then(|image| astrot_core::wcs::Wcs::from_meta(&image.image.meta)) {
-                // the grid alone: the compass is the movable one of the Annotation Tool
-                if let Some(geometry) = crate::snapshot::wcs_grid_geometry(&wcs, iw, ih, 0) {
-                    crate::snapshot::paint_wcs_grid(&p, img_rect, zoom, &geometry, flip);
-                }
+        if self.wcs_grid_visible
+            && let Some(wcs) = self.session.doc(doc).and_then(|image| astrot_core::wcs::Wcs::from_meta(&image.image.meta))
+        {
+            // the grid alone: the compass is the movable one of the Annotation Tool
+            if let Some(geometry) = crate::snapshot::wcs_grid_geometry(&wcs, iw, ih, 0) {
+                crate::snapshot::paint_wcs_grid(&p, img_rect, zoom, &geometry, flip);
             }
         }
         if self.annotation_doc == Some(doc) {
@@ -1470,64 +1518,65 @@ impl AstroTApp {
             }
         }
         // The catalogue objects of the Annotation Tool, as TStar's overlay paints them.
-        if self.annotation_doc == Some(doc) && !self.session.engine.catalog_objects.is_empty() {
-            if let Some(wcs) = self.session.doc(doc).and_then(|d| astrot_core::wcs::Wcs::from_meta(&d.image.meta)) {
-                let look = crate::catalog_overlay::Look::of(&wcs, flip);
-                let to_screen = move |x: f64, y: f64| Pos2::new(origin.x + x as f32 * zoom, origin.y + y as f32 * zoom);
-                crate::catalog_overlay::draw_screen(
-                    &p,
-                    &self.session.engine.catalog_objects,
-                    look,
-                    iw,
-                    ih,
-                    flip,
-                    f64::from(zoom),
-                    area,
-                    &to_screen,
+        if self.annotation_doc == Some(doc)
+            && !self.session.engine.catalog_objects.is_empty()
+            && let Some(wcs) = self.session.doc(doc).and_then(|d| astrot_core::wcs::Wcs::from_meta(&d.image.meta))
+        {
+            let look = crate::catalog_overlay::Look::of(&wcs, flip);
+            let to_screen = move |x: f64, y: f64| Pos2::new(origin.x + x as f32 * zoom, origin.y + y as f32 * zoom);
+            crate::catalog_overlay::draw_screen(
+                &p,
+                &self.session.engine.catalog_objects,
+                look,
+                iw,
+                ih,
+                flip,
+                f64::from(zoom),
+                area,
+                &to_screen,
+            );
+        }
+        if self.tilt_overlay_doc == Some(doc)
+            && let Some(tilt) = self.tilt_overlay
+        {
+            let metrics = crate::snapshot::TiltMetrics { quadrants: tilt.quadrants, centre_fwhm: tilt.centre_fwhm };
+            if let Some(geometry) = crate::snapshot::tilt_overlay_geometry(iw, ih, metrics) {
+                let points = geometry.points.map(|(x, y)| to_view(x, y));
+                let centre = to_view(geometry.centre.0, geometry.centre.1);
+                let color = Color32::from_rgb(255, 204, 179);
+                let stroke = Stroke::new(2.0, color);
+                for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 1), (3, 0), (0, 2)] {
+                    p.line_segment([Pos2::new(points[a].x, points[a].y), Pos2::new(points[b].x, points[b].y)], stroke);
+                }
+                // The labels stay outside the figure, whichever way up it is.
+                let (first, second) =
+                    if flip { (Align2::CENTER_TOP, Align2::CENTER_BOTTOM) } else { (Align2::CENTER_BOTTOM, Align2::CENTER_TOP) };
+                let labels = [(points[0], first), (points[1], first), (points[2], second), (points[3], second)];
+                for (value, (point, alignment)) in geometry.labels[..4].iter().zip(labels) {
+                    let offset = if alignment == Align2::CENTER_BOTTOM { Vec2::new(0.0, -20.0) } else { Vec2::new(0.0, 20.0) };
+                    p.text(point + offset, alignment, format!("{value:.2}"), FontId::proportional(20.0), color);
+                }
+                p.text(
+                    centre + Vec2::new(0.0, 20.0),
+                    Align2::CENTER_TOP,
+                    format!("{:.2}", geometry.labels[4]),
+                    FontId::proportional(20.0),
+                    color,
                 );
             }
         }
-        if self.tilt_overlay_doc == Some(doc) {
-            if let Some(tilt) = self.tilt_overlay {
-                let metrics = crate::snapshot::TiltMetrics { quadrants: tilt.quadrants, centre_fwhm: tilt.centre_fwhm };
-                if let Some(geometry) = crate::snapshot::tilt_overlay_geometry(iw, ih, metrics) {
-                    let points = geometry.points.map(|(x, y)| to_view(x, y));
-                    let centre = to_view(geometry.centre.0, geometry.centre.1);
-                    let color = Color32::from_rgb(255, 204, 179);
-                    let stroke = Stroke::new(2.0, color);
-                    for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 1), (3, 0), (0, 2)] {
-                        p.line_segment([Pos2::new(points[a].x, points[a].y), Pos2::new(points[b].x, points[b].y)], stroke);
-                    }
-                    // The labels stay outside the figure, whichever way up it is.
-                    let (first, second) =
-                        if flip { (Align2::CENTER_TOP, Align2::CENTER_BOTTOM) } else { (Align2::CENTER_BOTTOM, Align2::CENTER_TOP) };
-                    let labels = [(points[0], first), (points[1], first), (points[2], second), (points[3], second)];
-                    for (value, (point, alignment)) in geometry.labels[..4].iter().zip(labels) {
-                        let offset = if alignment == Align2::CENTER_BOTTOM { Vec2::new(0.0, -20.0) } else { Vec2::new(0.0, 20.0) };
-                        p.text(point + offset, alignment, format!("{value:.2}"), FontId::proportional(20.0), color);
-                    }
-                    p.text(
-                        centre + Vec2::new(0.0, 20.0),
-                        Align2::CENTER_TOP,
-                        format!("{:.2}", geometry.labels[4]),
-                        FontId::proportional(20.0),
-                        color,
-                    );
-                }
-            }
-        }
-        if self.session.engine.disto {
-            if let Some(wcs) = self.session.doc(doc).and_then(|d| astrot_core::wcs::Wcs::from_meta(&d.image.meta)) {
-                let color = Color32::from_rgb(204, 0, 0);
-                let radius = if zoom < 1.0 { 3.0 * zoom } else { 3.0 };
-                let stroke = Stroke::new(3.0, color);
-                if let Some(image) = self.session.doc(doc) {
-                    for (start, end) in crate::snapshot::wcs_distortion_vectors(&wcs, image.image.width(), image.image.height()) {
-                        let a = to_view(start.0, start.1);
-                        let b = to_view(end.0, end.1);
-                        p.circle_filled(a, radius, color);
-                        p.line_segment([a, b], stroke);
-                    }
+        if self.session.engine.disto
+            && let Some(wcs) = self.session.doc(doc).and_then(|d| astrot_core::wcs::Wcs::from_meta(&d.image.meta))
+        {
+            let color = Color32::from_rgb(204, 0, 0);
+            let radius = if zoom < 1.0 { 3.0 * zoom } else { 3.0 };
+            let stroke = Stroke::new(3.0, color);
+            if let Some(image) = self.session.doc(doc) {
+                for (start, end) in crate::snapshot::wcs_distortion_vectors(&wcs, image.image.width(), image.image.height()) {
+                    let a = to_view(start.0, start.1);
+                    let b = to_view(end.0, end.1);
+                    p.circle_filled(a, radius, color);
+                    p.line_segment([a, b], stroke);
                 }
             }
         }
@@ -1565,10 +1614,11 @@ impl AstroTApp {
             self.state.activate(id);
         }
         // Shift + drag: the rubber band of a new view (TStar `ImageViewer::mousePressEvent`).
-        if resp.drag_started() && ui.input(|i| i.modifiers.shift) {
-            if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
-                self.roi_drag = Some((id, to_pixels(pos)));
-            }
+        if resp.drag_started()
+            && ui.input(|i| i.modifiers.shift)
+            && let Some(pos) = ui.input(|i| i.pointer.press_origin())
+        {
+            self.roi_drag = Some((id, to_pixels(pos)));
         }
         let roi = self.roi_drag.filter(|(rid, _)| *rid == id).map(|(_, start)| start);
         if let (Some(start), Some(now)) = (roi, resp.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos()))) {
@@ -1636,10 +1686,12 @@ impl AstroTApp {
                 p.extend(egui::Shape::dashed_line(&pts, Stroke::new(2.0, Color32::YELLOW), 6.0, 4.0));
             };
             let ctrl = ui.input(|i| i.modifiers.command);
-            if resp.drag_started() && !ctrl && roi.is_none() {
-                if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
-                    self.sel_drag = Some((id, to_pixels(pos)));
-                }
+            if resp.drag_started()
+                && !ctrl
+                && roi.is_none()
+                && let Some(pos) = ui.input(|i| i.pointer.press_origin())
+            {
+                self.sel_drag = Some((id, to_pixels(pos)));
             }
             match self.sel_drag.filter(|(sid, _)| *sid == id) {
                 Some((_, start)) => {
@@ -1738,10 +1790,12 @@ impl AstroTApp {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
             let ctrl = ui.input(|i| i.modifiers.command);
-            if resp.drag_started() && !ctrl && roi.is_none() {
-                if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
-                    self.lasso = Some((id, vec![to_pixels(pos)]));
-                }
+            if resp.drag_started()
+                && !ctrl
+                && roi.is_none()
+                && let Some(pos) = ui.input(|i| i.pointer.press_origin())
+            {
+                self.lasso = Some((id, vec![to_pixels(pos)]));
             }
             if ui.input(|i| i.pointer.secondary_pressed()) && self.lasso.as_ref().is_some_and(|(l, _)| *l == id) {
                 self.lasso = None;
@@ -1779,10 +1833,11 @@ impl AstroTApp {
         if let Some(v) = &annot_tool {
             let flag = |k: &str| v.get(k).and_then(serde_json::Value::as_bool).unwrap_or(true);
             let wcs = self.session.doc(doc).and_then(|d| astrot_core::wcs::Wcs::from_meta(&d.image.meta));
-            if flag("wcs_grid") && !self.wcs_grid_visible {
-                if let Some(geometry) = wcs.as_ref().and_then(|w| crate::snapshot::wcs_grid_geometry(w, iw, ih, 0)) {
-                    crate::snapshot::paint_wcs_grid(&p, img_rect, zoom, &geometry, flip);
-                }
+            if flag("wcs_grid")
+                && !self.wcs_grid_visible
+                && let Some(geometry) = wcs.as_ref().and_then(|w| crate::snapshot::wcs_grid_geometry(w, iw, ih, 0))
+            {
+                crate::snapshot::paint_wcs_grid(&p, img_rect, zoom, &geometry, flip);
             }
             if flag("show_compass")
                 && let Some(w) = wcs.as_ref()
@@ -2040,23 +2095,29 @@ mod tests {
 
         let mut host = crate::snapshot::Headless::new(1000.0, 700.0, 1.0);
         let frame = host.snapshot(&mut app, 3);
-        let orange = frame.data.chunks_exact(4).filter(|pixel| pixel[0] > 180 && pixel[1] < 150 && pixel[2] < 80).count();
-        let violet = frame.data.chunks_exact(4).filter(|pixel| pixel[0] > 100 && pixel[2] > 180 && pixel[1] < 100).count();
+        let orange = frame.data.as_chunks::<4>().0.iter().filter(|pixel| pixel[0] > 180 && pixel[1] < 150 && pixel[2] < 80).count();
+        let violet = frame.data.as_chunks::<4>().0.iter().filter(|pixel| pixel[0] > 100 && pixel[2] > 180 && pixel[1] < 100).count();
         let peach = frame
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|pixel| u16::from(pixel[0]) > u16::from(pixel[1]) + 20 && pixel[1] > pixel[2] && pixel[2] > 80)
             .count();
         let red = frame
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|pixel| {
                 pixel[0] > 80 && u16::from(pixel[0]) > u16::from(pixel[1]) + 30 && u16::from(pixel[0]) > u16::from(pixel[2]) + 30
             })
             .count();
         let blue = frame
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|pixel| {
                 pixel[2] > 80 && u16::from(pixel[2]) > u16::from(pixel[0]) + 30 && u16::from(pixel[2]) > u16::from(pixel[1]) + 30
             })
@@ -2267,33 +2328,32 @@ impl AstroTApp {
         // `setAspectRatio`: a change of the ratio reshapes the box that is there
         let ratio_id = egui::Id::unique(("crop.ratio", tool));
         let last_ratio: Option<f64> = ui.data(|d| d.get_temp(ratio_id));
-        if last_ratio.is_some_and(|r| r != ratio) {
-            if let Some(d) = self
+        if last_ratio.is_some_and(|r| r != ratio)
+            && let Some(d) = self
                 .session
                 .docs
                 .iter()
                 .find(|d| self.state.window(window).is_some_and(|w| matches!(w.kind, WindowKind::Image { doc } if doc == d.id)))
-            {
-                b.constrain(ratio, d.image.width() as f64, d.image.height() as f64);
-            }
+        {
+            b.constrain(ratio, d.image.width() as f64, d.image.height() as f64);
         }
         ui.data_mut(|d| d.insert_temp(ratio_id, ratio));
         let tol = 10.0 / z;
         if !panning {
-            if resp.drag_started() {
-                if let Some(start) = ui.input(|i| i.pointer.press_origin()) {
-                    let q = to_frame(start);
-                    let handle = b.handle_at(q, tol);
-                    if handle != CROP_NONE {
-                        self.crop_drag = Some((window, handle, q, q));
-                    } else {
-                        // a new box from the press point, turned by the angle of the dialog
-                        self.crop_drag = Some((window, CROP_NONE, q, q));
-                        b.cx = q.0;
-                        b.cy = q.1;
-                        b.w = 0.0;
-                        b.h = 0.0;
-                    }
+            if resp.drag_started()
+                && let Some(start) = ui.input(|i| i.pointer.press_origin())
+            {
+                let q = to_frame(start);
+                let handle = b.handle_at(q, tol);
+                if handle != CROP_NONE {
+                    self.crop_drag = Some((window, handle, q, q));
+                } else {
+                    // a new box from the press point, turned by the angle of the dialog
+                    self.crop_drag = Some((window, CROP_NONE, q, q));
+                    b.cx = q.0;
+                    b.cy = q.1;
+                    b.w = 0.0;
+                    b.h = 0.0;
                 }
             }
             if let Some((w, handle, start, last)) = self.crop_drag.filter(|d| d.0 == window) {
@@ -2328,13 +2388,13 @@ impl AstroTApp {
                 ui.ctx().set_cursor_icon(crop_cursor(b.handle_at(to_frame(hover), tol), b.angle));
             }
         }
-        if b != before {
-            if let Some(WindowKind::Tool { values, .. }) = self.state.window_mut(tool).map(|w| &mut w.kind) {
-                values["cx"] = serde_json::json!(b.cx);
-                values["cy"] = serde_json::json!(b.cy);
-                values["crop_w"] = serde_json::json!(b.w);
-                values["crop_h"] = serde_json::json!(b.h);
-            }
+        if b != before
+            && let Some(WindowKind::Tool { values, .. }) = self.state.window_mut(tool).map(|w| &mut w.kind)
+        {
+            values["cx"] = serde_json::json!(b.cx);
+            values["cy"] = serde_json::json!(b.cy);
+            values["crop_w"] = serde_json::json!(b.w);
+            values["crop_h"] = serde_json::json!(b.h);
         }
         if b.w <= 0.0 || b.h <= 0.0 {
             return;

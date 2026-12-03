@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -2205,7 +2204,7 @@ struct CurvesView {
 
 fn curve_points(f: &Form) -> Vec<(f64, f64)> {
     let nums: Vec<f64> = f.s("points").split(',').filter_map(|t| t.trim().parse().ok()).collect();
-    let pts: Vec<(f64, f64)> = nums.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+    let pts: Vec<(f64, f64)> = nums.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
     if pts.len() < 2 { vec![(0.0, 0.0), (1.0, 1.0)] } else { pts }
 }
 
@@ -2371,11 +2370,10 @@ fn curves(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     }
     if resp.secondary_clicked()
         && let Some(pos) = resp.interact_pointer_pos()
+        && let Some(i) = nearest(&pts, to_curve(pos)).filter(|i| *i > 0 && *i + 1 < pts.len())
     {
-        if let Some(i) = nearest(&pts, to_curve(pos)).filter(|i| *i > 0 && *i + 1 < pts.len()) {
-            pts.remove(i);
-            moved = true;
-        }
+        pts.remove(i);
+        moved = true;
     }
     let pressed = ui.input(|i| i.pointer.primary_pressed());
     if pressed

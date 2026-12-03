@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -248,10 +247,10 @@ impl Splash {
     }
 
     fn ensure_textures(&mut self, ctx: &egui::Context) {
-        if self.logo.is_none() {
-            if let Some(img) = crate::assets::render_logo(240) {
-                self.logo = Some(ctx.load_texture("splash_logo", img, egui::TextureOptions::LINEAR));
-            }
+        if self.logo.is_none()
+            && let Some(img) = crate::assets::render_logo(240)
+        {
+            self.logo = Some(ctx.load_texture("splash_logo", img, egui::TextureOptions::LINEAR));
         }
     }
 

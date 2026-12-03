@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Seti Astro Suite
 // Pro (https://github.com/setiastro/setiastrosuitepro), Copyright (C)
 // 2024-2026 Franklin Marek (Seti Astro), licensed under GPL-3.0.  Modified
@@ -176,7 +175,8 @@ impl AstroTApp {
         ui.add_space(qt::SPACING);
         qt::row(ui, |ui| {
             if f.running {
-                ui.add_enabled_ui(!busy, |ui| stop = qt::button(ui, "Stop", false).clicked());
+                // Stop answers while the session runs: the settings above are what `busy` locks
+                stop = qt::button(ui, "Stop", false).clicked();
             } else {
                 start = qt::button(ui, "Start", false).clicked();
             }
@@ -379,8 +379,7 @@ mod tests {
     fn the_control_carries_the_progress_and_the_stop_of_the_worker() {
         let run = LiveRun { control: Some(Arc::new(astrot_engine::LiveStackControl::default())), ..LiveRun::default() };
         assert_eq!(run.progress(), (0, 0, None));
-        assert!(!run.busy());
-        let run = run;
+        let mut run = run;
         run.stop_now();
         assert!(run.control.as_ref().unwrap().stop_requested(), "Stop reaches the loop");
         // No image was published yet: nothing to show.

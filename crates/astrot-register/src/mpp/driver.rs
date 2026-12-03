@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -494,23 +493,26 @@ pub fn mpp_analyze(
     let analysis_frames_ref = &analysis_frames;
     let blurred_frames_ref = &blurred_frames;
     let raw_provider = |i: usize| -> Option<Vec<u16>> {
-        if any_cache && i < analysis_frames_ref.len() {
-            if let Some(m) = &analysis_frames_ref[i] {
-                return Some(m.clone());
-            }
+        if any_cache
+            && i < analysis_frames_ref.len()
+            && let Some(m) = &analysis_frames_ref[i]
+        {
+            return Some(m.clone());
         }
         read_analysis(i)
     };
     let blurred_provider = |i: usize| -> Option<Vec<u16>> {
-        if any_blur && i < blurred_frames_ref.len() {
-            if let Some(b) = &blurred_frames_ref[i] {
-                return Some(b.clone());
-            }
+        if any_blur
+            && i < blurred_frames_ref.len()
+            && let Some(b) = &blurred_frames_ref[i]
+        {
+            return Some(b.clone());
         }
-        if any_cache && i < analysis_frames_ref.len() {
-            if let Some(m) = &analysis_frames_ref[i] {
-                return Some(blur_mono_for_align(m, frame_cols, frame_rows, cfg));
-            }
+        if any_cache
+            && i < analysis_frames_ref.len()
+            && let Some(m) = &analysis_frames_ref[i]
+        {
+            return Some(blur_mono_for_align(m, frame_cols, frame_rows, cfg));
         }
         read_analysis(i).map(|m| blur_mono_for_align(&m, frame_cols, frame_rows, cfg))
     };
@@ -527,7 +529,7 @@ pub fn mpp_analyze(
         });
     }
     // seed: &[f64] flattened (dy,dx) pairs; empty = none.
-    let seed_pairs: Vec<(f64, f64)> = seed.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+    let seed_pairs: Vec<(f64, f64)> = seed.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
     let seed_opt: Option<&[(f64, f64)]> = if cfg.align_frames_seed_from_regdata && seed_pairs.len() == n {
         if !seed_pairs.is_empty() {
             log("mpp: seeding global alignment from existing registration data");
@@ -664,12 +666,11 @@ pub fn mpp_recompute_qualities(
         let cache_ptr = run.cache.as_ref();
         let reader = std::sync::Mutex::new(read_analysis);
         let provider = |i: usize| -> Option<Vec<u16>> {
-            if let Some(cache) = cache_ptr {
-                if i < cache.raw_frames.len() {
-                    if let Some(m) = &cache.raw_frames[i] {
-                        return Some(m.clone());
-                    }
-                }
+            if let Some(cache) = cache_ptr
+                && i < cache.raw_frames.len()
+                && let Some(m) = &cache.raw_frames[i]
+            {
+                return Some(m.clone());
             }
             read_locked(&reader, i)
         };
@@ -716,10 +717,10 @@ pub fn mpp_compute_shifts(
     let (mw, _mh) = run.mean_frame_dims();
     let incl = run.included.clone();
 
-    if let Some(cache) = run.cache.as_ref() {
-        if cache.populated_count > 0 {
-            log(&format!("Register: re-using Stage A analysis cache ({}/{} frames in memory)", cache.populated_count, n));
-        }
+    if let Some(cache) = run.cache.as_ref()
+        && cache.populated_count > 0
+    {
+        log(&format!("Register: re-using Stage A analysis cache ({}/{} frames in memory)", cache.populated_count, n));
     }
     progress(0.0, Some("Register: correlating per-AP boxes"));
 
@@ -734,12 +735,12 @@ pub fn mpp_compute_shifts(
         if let Some(b) = cache_ptr.and_then(|c| c.blurred_frames.get(f)).and_then(Option::as_ref) {
             return Some(b.clone());
         }
-        if !blur_slots.is_empty() && f < blur_slots.len() {
-            if let Ok(guard) = blur_slots[f].lock() {
-                if let Some(cached) = &*guard {
-                    return Some(cached.clone());
-                }
-            }
+        if !blur_slots.is_empty()
+            && f < blur_slots.len()
+            && let Ok(guard) = blur_slots[f].lock()
+            && let Some(cached) = &*guard
+        {
+            return Some(cached.clone());
         }
         let mono =
             if let Some(cache) = cache_ptr { if f < cache.raw_frames.len() { cache.raw_frames[f].clone() } else { None } } else { None };
@@ -748,10 +749,11 @@ pub fn mpp_compute_shifts(
             None => read_locked(&reader, f),
         };
         let blurred = mono.map(|m| blur_mono_for_align(&m, w, h, &cfg))?;
-        if !blur_slots.is_empty() && f < blur_slots.len() {
-            if let Ok(mut guard) = blur_slots[f].lock() {
-                *guard = Some(blurred.clone());
-            }
+        if !blur_slots.is_empty()
+            && f < blur_slots.len()
+            && let Ok(mut guard) = blur_slots[f].lock()
+        {
+            *guard = Some(blurred.clone());
         }
         Some(blurred)
     };
@@ -876,12 +878,11 @@ fn build_refined_reference(
     // Raw unblurred analysis provider.
     let cache_ptr = run.cache.as_ref();
     let raw_provider = |f: usize| -> Option<Vec<u16>> {
-        if let Some(cache) = cache_ptr {
-            if f < cache.raw_frames.len() {
-                if let Some(m) = &cache.raw_frames[f] {
-                    return Some(m.clone());
-                }
-            }
+        if let Some(cache) = cache_ptr
+            && f < cache.raw_frames.len()
+            && let Some(m) = &cache.raw_frames[f]
+        {
+            return Some(m.clone());
         }
         read_locked(reader, f)
     };
@@ -975,21 +976,21 @@ pub fn mpp_stack_apply(
     run.cache = None;
 
     // Refresh inclusion from the live frame selector.
-    if let Some(live) = live_included {
-        if live.len() == run.num_frames {
-            let mut dropped = 0;
-            for (i, keep) in run.included.iter_mut().enumerate().take(run.num_frames) {
-                let newval = (*keep).min(live[i]);
-                if *keep != 0 && newval == 0 {
-                    dropped += 1;
-                }
-                *keep = newval;
+    if let Some(live) = live_included
+        && live.len() == run.num_frames
+    {
+        let mut dropped = 0;
+        for (i, keep) in run.included.iter_mut().enumerate().take(run.num_frames) {
+            let newval = (*keep).min(live[i]);
+            if *keep != 0 && newval == 0 {
+                dropped += 1;
             }
-            if dropped > 0 {
-                log(&format!(
-                    "Stack (mpp): {dropped} frame(s) excluded in the frame selector since registration - dropping them from the stack"
-                ));
-            }
+            *keep = newval;
+        }
+        if dropped > 0 {
+            log(&format!(
+                "Stack (mpp): {dropped} frame(s) excluded in the frame selector since registration - dropping them from the stack"
+            ));
         }
     }
 
@@ -1128,11 +1129,11 @@ pub fn mpp_stack_apply_multi(
         return Err("EINVAL".into());
     }
     run.cache = None;
-    if let Some(live) = live_included {
-        if live.len() == run.num_frames {
-            for (i, keep) in run.included.iter_mut().enumerate().take(run.num_frames) {
-                *keep = (*keep).min(live[i]);
-            }
+    if let Some(live) = live_included
+        && live.len() == run.num_frames
+    {
+        for (i, keep) in run.included.iter_mut().enumerate().take(run.num_frames) {
+            *keep = (*keep).min(live[i]);
         }
     }
     let n = run.num_frames;

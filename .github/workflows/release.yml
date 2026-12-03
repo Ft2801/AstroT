@@ -5,11 +5,31 @@
 # AstroT is free software: you can redistribute it and/or modify it under the
 # terms of the GNU General Public License as published by the Free Software
 # Foundation, either version 3 of the License, or (at your option) any later
-# version. This software comes WITHOUT ANY WARRANTY. See the GNU General Public
-# License at <https://www.gnu.org/licenses/> for details.
+# version.
 #
-# This file is an original work of AstroT.
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
 # -----------------------------------------------------------------------------
+# This file is an original work of AstroT: no code of another suite is
+# incorporated in it.
+# -----------------------------------------------------------------------------
+
+# The release of AstroT, started by every successful CI run of a push to main: every package is built
+# natively on its own system with the dist profile (fat LTO, one code generation unit, symbols
+# stripped), its binaries are verified, the Python runtime of the AI tools is built and
+# self-tested, and the finished package is started once (dev/automation/build_release.py).
+#
+#   Windows x86_64 and ARM64    installer (Inno Setup) and portable archive
+#   macOS Apple Silicon, Intel  disk image and archive, macOS 14 or newer
+#   Linux x86_64 and ARM64      AppImage, Debian package and archive
+#
+# When the six targets pass, the publish job verifies every package against its checksums and
+# publishes, or replaces, the release of the workspace version (dev/automation/publish.py).
 
 name: Release
 on:
@@ -37,6 +57,9 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository
     name: Windows (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
+    env:
+      ASTROT_CI_REPORT_DIR: ci-report
+      ASTROT_CI_REPORT_NAME: release-${{ matrix.target }}
     strategy:
       fail-fast: false
       matrix:
@@ -92,6 +115,15 @@ jobs:
         id: build
         continue-on-error: true
         run: python dev/automation/build_release.py --github --target ${{ matrix.target }}
+      - name: Upload the error report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-report-${{ env.ASTROT_CI_REPORT_NAME }}
+          path: ci-report/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Upload available outputs for inspection
         id: upload
         if: always()
@@ -134,6 +166,9 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository
     name: macOS (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
+    env:
+      ASTROT_CI_REPORT_DIR: ci-report
+      ASTROT_CI_REPORT_NAME: release-${{ matrix.target }}
     strategy:
       fail-fast: false
       matrix:
@@ -191,6 +226,15 @@ jobs:
         id: build
         continue-on-error: true
         run: python dev/automation/build_release.py --github --target ${{ matrix.target }}
+      - name: Upload the error report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-report-${{ env.ASTROT_CI_REPORT_NAME }}
+          path: ci-report/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Upload available outputs for inspection
         id: upload
         if: always()
@@ -233,17 +277,16 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository
     name: Linux (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
+    env:
+      ASTROT_CI_REPORT_DIR: ci-report
+      ASTROT_CI_REPORT_NAME: release-${{ matrix.target }}
     container: debian@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
     strategy:
       fail-fast: false
       matrix:
         include:
           - { os: ubuntu-24.04, arch: x86_64, target: x86_64-unknown-linux-gnu }
-          - {
-              os: ubuntu-24.04-arm,
-              arch: aarch64,
-              target: aarch64-unknown-linux-gnu,
-            }
+          - { os: ubuntu-24.04-arm, arch: aarch64, target: aarch64-unknown-linux-gnu }
     steps:
       - name: Native tools in Debian 11
         id: native
@@ -327,6 +370,15 @@ jobs:
         id: build
         continue-on-error: true
         run: python3 dev/automation/build_release.py --github --target ${{ matrix.target }}
+      - name: Upload the error report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-report-${{ env.ASTROT_CI_REPORT_NAME }}
+          path: ci-report/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Upload available outputs for inspection
         id: upload
         if: always()
@@ -376,6 +428,36 @@ jobs:
       MACOS: ${{ needs.macos.result }}
       LINUX: ${{ needs.linux.result }}
     steps:
+      - name: Collect the error reports of every machine
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ci-report-*
+          path: ci-report
+          merge-multiple: true
+      - name: Join them into one text file
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "AstroT release errors: commit ${{ github.event.workflow_run.head_sha }}, run $GITHUB_RUN_ID"
+            echo "windows: $WINDOWS / macos: $MACOS / linux: $LINUX"
+            for file in ci-report/*.txt; do
+              [[ -f "$file" ]] || continue
+              echo ""
+              cat "$file"
+            done
+          } > AstroT-release-errors.txt
+          cat AstroT-release-errors.txt
+      - name: Upload AstroT-release-errors.txt
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: AstroT-release-errors
+          path: AstroT-release-errors.txt
+          retention-days: 30
       - name: Require all six machines
         shell: bash
         run: |

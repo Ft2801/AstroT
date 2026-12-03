@@ -148,25 +148,14 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Like [`write_atomic`], but nil when the destination already holds exactly
 /// these bytes (the file and its modification time are left alone).
 pub fn write_atomic_unless_identical(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Ok(existing) = std::fs::metadata(path) {
-        if existing.len() == bytes.len() as u64 {
-            if let Ok(current) = std::fs::read(path) {
-                if current == bytes {
-                    return Ok(());
-                }
-            }
-        }
-    }
-    write_atomic(path, bytes)
-}
-
-/// Create the directory of `path` when it does not exist yet.
-pub fn ensure_parent(path: &Path) -> Result<()> {
-    let parent = parent_of(path);
-    if parent.as_os_str().is_empty() {
+    if let Ok(existing) = std::fs::metadata(path)
+        && existing.len() == bytes.len() as u64
+        && let Ok(current) = std::fs::read(path)
+        && current == bytes
+    {
         return Ok(());
     }
-    std::fs::create_dir_all(&parent).map_err(|e| Error::io(&parent, e))
+    write_atomic(path, bytes)
 }
 
 /// The parent a write of `path` goes to: `Path::parent`, with an empty path
@@ -204,10 +193,10 @@ pub fn check_path_length(path: &Path) -> Result<()> {
     #[cfg(unix)]
     const NAME_LIMIT: usize = 255;
     for component in path.components() {
-        if let Component::Normal(name) = component {
-            if name.to_string_lossy().chars().count() > NAME_LIMIT {
-                return Err(Error::param("path", format!("a name of the path is longer than {NAME_LIMIT} characters: {}", path.display())));
-            }
+        if let Component::Normal(name) = component
+            && name.to_string_lossy().chars().count() > NAME_LIMIT
+        {
+            return Err(Error::param("path", format!("a name of the path is longer than {NAME_LIMIT} characters: {}", path.display())));
         }
     }
     Ok(())

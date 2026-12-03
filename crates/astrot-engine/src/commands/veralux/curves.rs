@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from VeraLux Curves version 1.0.1
 // (https://gitlab.com/RikyPate/vera-lux-siril-scripts), licensed under
 // GPL-3.0-or-later.
@@ -310,7 +309,7 @@ impl Lut {
 
 /// `np.mean(img, axis=2)` of an interleaved RGB image.
 fn mean3(img: &[f32]) -> Vec<f32> {
-    img.chunks_exact(3).map(|p| (p[0] + p[1] + p[2]) / 3.0).collect()
+    img.as_chunks::<3>().0.iter().map(|p| (p[0] + p[1] + p[2]) / 3.0).collect()
 }
 
 fn expit(x: f32) -> f32 {

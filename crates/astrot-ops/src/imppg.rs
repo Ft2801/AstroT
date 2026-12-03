@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from ImPPG (Image
 // Post-Processor), Copyright (C) 2015-2025 Filip Szczerek, licensed under
 // GPL-3.0-or-later (src/math_utils, src/backend/src/cpu_bmp, src/common).
@@ -934,14 +933,14 @@ pub fn from_xml(src: &str) -> Result<Settings> {
                     .filter(|v| !v.is_empty())
                     .map(|v| v.parse::<f32>().map_err(|_| Error::param("settings", "a point of the tone curve is not valid")))
                     .collect::<Result<_>>()?;
-                if values.len() % 2 != 0 {
+                if !values.len().is_multiple_of(2) {
                     return Err(Error::param("settings", "an odd number of tone curve values"));
                 }
                 // points with the same x (older files) become one with the mean y
                 let mut pts: Vec<(f32, f32)> = Vec::new();
                 let (mut acc_x, mut acc_sum, mut acc_n) = (0.0f64, 0.0f64, 0usize);
                 let mut last: Option<f32> = None;
-                for pair in values.chunks_exact(2) {
+                for pair in values.as_chunks::<2>().0 {
                     let (x, y) = (pair[0], pair[1]);
                     if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) || last.is_some_and(|l| x < l) {
                         return Err(Error::param("settings", "the tone curve points are out of order"));

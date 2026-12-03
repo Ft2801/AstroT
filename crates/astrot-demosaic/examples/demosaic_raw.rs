@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from librtprocess (hosted at
 // https://github.com/CarVac/librtprocess), which is licensed under
 // GPL-3.0-or-later.  Original copyright (C) the RawTherapee contributors.
@@ -41,7 +40,7 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(3);
         };
         let Ok(bytes) = std::fs::read(&a[5]) else { return std::process::ExitCode::from(3) };
-        let raw: Vec<f32> = bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        let raw: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
         let Ok(out) = markesteijn::markesteijn_demosaic(width, height, &raw, &cfa) else { return std::process::ExitCode::from(5) };
         let mut bytes = Vec::with_capacity(width * height * 12);
         for plane in [&out.red, &out.green, &out.blue] {
@@ -63,7 +62,7 @@ fn main() -> std::process::ExitCode {
     let cfa: CfArray = [[num(4) as u32, num(5) as u32], [num(6) as u32, num(7) as u32]];
     let scale: f32 = a.get(10).and_then(|s| s.parse().ok()).unwrap_or(65535.0);
     let Ok(bytes) = std::fs::read(&a[8]) else { return std::process::ExitCode::from(3) };
-    let raw: Vec<f32> = bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let raw: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
     let r = match a[1].as_str() {
         "rcd" => rcd::rcd_demosaic(w, h, &raw, &cfa),
         "bilinear" => bayerfast::bayerfast_demosaic(w, h, &raw, &cfa, 1.0),

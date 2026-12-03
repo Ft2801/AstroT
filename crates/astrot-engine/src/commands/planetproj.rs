@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from Seti Astro Suite Pro by Franklin Marek
 // (planetprojection.py, https://github.com/setiastro/setiastrosuitepro, GPL-3.0).
 // Translated to Rust by Fabio Tempera (Ft2801) in 2026.
@@ -747,7 +746,7 @@ pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let (cx, cy, r) = match p.disk {
         Some(d) => d,
         None => {
-            let green: Vec<f32> = rgb.d.chunks_exact(3).map(|q| q[1]).collect();
+            let green: Vec<f32> = rgb.d.as_chunks::<3>().0.iter().map(|q| q[1]).collect();
             match planet_centroid_and_area(&green, w, h) {
                 Some((cx, cy, area)) => (cx, cy, 32.0f64.max((area / std::f64::consts::PI).sqrt())),
                 None => (0.5 * (w as f64 - 1.0), 0.5 * (h as f64 - 1.0), 0.25 * (w.min(h) as f64)),

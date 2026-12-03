@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -137,7 +136,7 @@ pub fn parse_hdus(bytes: &[u8]) -> Result<Vec<Hdu>> {
         let mut hpos = pos;
         while !ended {
             let block = bytes.get(hpos..hpos + BLOCK).ok_or_else(|| Error::format("FITS", "truncated header (no END card)"))?;
-            for raw in block.chunks_exact(CARD) {
+            for raw in block.as_chunks::<CARD>().0 {
                 let text: String = raw.iter().map(|&b| if b.is_ascii() { b as char } else { '?' }).collect();
                 if text.starts_with("END") && text[3..].trim().is_empty() {
                     ended = true;
@@ -222,7 +221,7 @@ pub fn read_header_cards(path: impl AsRef<Path>) -> Result<Vec<Card>> {
 
 /// True when the header text in `bytes` already carries the `END` card of its first HDU.
 fn header_ends(bytes: &[u8]) -> bool {
-    bytes.chunks_exact(CARD).any(|raw| {
+    bytes.as_chunks::<CARD>().0.iter().any(|raw| {
         let text: String = raw.iter().map(|&b| if b.is_ascii() { b as char } else { '?' }).collect();
         text.starts_with("END") && text[3..].trim().is_empty()
     })
@@ -555,17 +554,24 @@ fn decode_samples(raw: &[u8], bitpix: i64, bscale: f64, bzero: f64) -> Result<Ve
     let identity = bscale == 1.0 && bzero == 0.0;
     Ok(match bitpix {
         8 => crate::parx::map_collect(raw, |&b| phys(f64::from(b))),
-        16 => raw.chunks_exact(2).map(|c| phys(f64::from(i16::from_be_bytes([c[0], c[1]])))).collect(),
-        32 => raw.chunks_exact(4).map(|c| phys(f64::from(i32::from_be_bytes([c[0], c[1], c[2], c[3]])))).collect(),
+        16 => raw.as_chunks::<2>().0.iter().map(|c| phys(f64::from(i16::from_be_bytes([c[0], c[1]])))).collect(),
+        32 => raw.as_chunks::<4>().0.iter().map(|c| phys(f64::from(i32::from_be_bytes([c[0], c[1], c[2], c[3]])))).collect(),
         -32 => raw
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| {
                 let v = f32::from_be_bytes([c[0], c[1], c[2], c[3]]);
                 if identity { v } else { phys(f64::from(v)) }
             })
             .collect(),
-        -64 => raw.chunks_exact(8).map(|c| phys(f64::from_be_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))).collect(),
-        64 => raw.chunks_exact(8).map(|c| phys(i64::from_be_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as f64)).collect(),
+        -64 => raw.as_chunks::<8>().0.iter().map(|c| phys(f64::from_be_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))).collect(),
+        64 => raw
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|c| phys(i64::from_be_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as f64))
+            .collect(),
         other => return Err(Error::format("FITS", format!("unsupported BITPIX {other}"))),
     })
 }
@@ -864,10 +870,10 @@ pub fn read_metadata(path: impl AsRef<Path>) -> Result<(Metadata, usize, usize)>
                 found_end = true;
                 break 'outer;
             }
-            if !line.trim().is_empty() {
-                if let Some(c) = parse_card(line) {
-                    cards.push(c);
-                }
+            if !line.trim().is_empty()
+                && let Some(c) = parse_card(line)
+            {
+                cards.push(c);
             }
         }
     }

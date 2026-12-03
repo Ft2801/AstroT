@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -383,9 +382,9 @@ fn exec_seqfixbanding(e: &mut Engine, v: &Value) -> Result<Outcome> {
 // ------------------------------------------------------------------------- registry
 
 /// the engine `process_seq_starnet`: the star removal of `starnet` on every selected image of a
-/// sequence, each result written as `starless_<name>`. the engine writes a second `starmask_` image
-/// unless `-nostarmask` is given, which AstroT cannot do (the mask is a reserved parameter of
-/// TStar dialog), and its `-stretch` is the linear data TStar dialog calls linear.
+/// sequence, each result written as `starless_<name>`, with the star mask beside it as
+/// `starmask_<name>` unless `-nostarmask` is given; its `-stretch` is the linear data TStar
+/// dialog calls linear.
 pub(crate) fn parse_seqstarnet(args: &[String]) -> Result<Value> {
     let usage = "seqstarnet sequencename [-stretch] [-upscale] [-stride=value] [-nostarmask] [-prefix=]";
     let (seq, rest) = args.split_first().ok_or_else(|| words::usage_err(usage))?;
@@ -393,13 +392,14 @@ pub(crate) fn parse_seqstarnet(args: &[String]) -> Result<Value> {
     let mut linear = false;
     let mut upscale = false;
     let mut stride = 256i64;
+    let mut mask = true;
     for a in &rest {
         if a == "-stretch" {
             linear = true;
         } else if a == "-upscale" {
             upscale = true;
         } else if a == "-nostarmask" {
-            // Accepted: AstroT produces the starless image only.
+            mask = false;
         } else if let Some(v) = a.strip_prefix("-stride=") {
             let n: f64 = v.parse().map_err(|_| Error::param("stride", "Error parsing arguments, aborting."))?;
             if !(2.0..=512.0).contains(&n) || (n as i64) % 2 != 0 {
@@ -413,20 +413,20 @@ pub(crate) fn parse_seqstarnet(args: &[String]) -> Result<Value> {
     ser(&Wrapped {
         seq: seq.clone(),
         prefix: prefix.unwrap_or_else(|| "starless_".to_string()),
-        inner: serde_json::json!({ "linear": linear, "mask": false, "gpu": true, "stride": stride, "upsample": if upscale { 2.0 } else { 1.0 } }),
+        inner: serde_json::json!({ "linear": linear, "mask": mask, "gpu": true, "stride": stride, "upsample": if upscale { 2.0 } else { 1.0 } }),
     })
 }
 
 pub(crate) fn exec_seqstarnet(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: Wrapped = de(v)?;
     let seq = load_sequence(e, &p.seq)?;
-    let job = SeqJob {
-        description: "StarNet",
-        prefixes: vec![p.prefix.clone()],
-        seq_for: Some(0),
-        stop_on_error: false,
-        format: seqproc::orig_bitpix_format,
-    };
+    // `process_seq_starnet`: the star mask is the second output, `starmask_<name>`.
+    let mask = p.inner.get("mask").and_then(Value::as_bool).unwrap_or(false);
+    let mut prefixes = vec![p.prefix.clone()];
+    if mask {
+        prefixes.push("starmask_".to_string());
+    }
+    let job = SeqJob { description: "StarNet", prefixes, seq_for: Some(0), stop_on_error: false, format: seqproc::orig_bitpix_format };
     let parent: &Engine = e;
     seqproc::run(parent, &seq, &job, &mut |i, img| {
         let mut sub = frame_engine(parent, img, seq.image_path(i));
@@ -434,7 +434,12 @@ pub(crate) fn exec_seqstarnet(e: &mut Engine, v: &Value) -> Result<Outcome> {
         // without, or through the environment.
         sub.prefs = parent.prefs.clone();
         sub.exec_json("starnet", &p.inner)?;
-        Ok(vec![sub.image.take().ok_or(Error::NoImage)?])
+        let mut out = vec![sub.image.take().ok_or(Error::NoImage)?];
+        if mask {
+            let (_, star_mask) = sub.extra_views.pop().ok_or_else(|| Error::param("seqstarnet", "StarNet made no star mask"))?;
+            out.push(star_mask);
+        }
+        Ok(out)
     })
 }
 
@@ -552,8 +557,10 @@ mod tests {
         assert_eq!(v["prefix"], "starless_");
         assert_eq!(v["inner"]["linear"], true);
         assert_eq!(v["inner"]["stride"], 512);
+        assert_eq!(v["inner"]["mask"], false, "-nostarmask writes the starless images only");
         let v = parse_seqstarnet(&w(&["light_", "-prefix=sl_"])).unwrap();
         assert_eq!(v["prefix"], "sl_");
+        assert_eq!(v["inner"]["mask"], true, "the star masks are written by default");
         assert_eq!(v["inner"]["linear"], false);
         assert_eq!(v["inner"]["stride"], 256);
         // the engine tests the words with g_str_has_prefix, so -nostretch is not -stretch there.

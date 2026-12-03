@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -60,7 +59,7 @@ pub(crate) fn render_page(path: &str, page: usize, scale: f32) -> Result<Rendere
     // The rasteriser works in premultiplied RGBA; the page is drawn over white, so the alpha is
     // opaque and the components only need the division when it is not.
     let mut rgba = Vec::with_capacity(w * h * 4);
-    for px in data.chunks_exact(4) {
+    for px in data.as_chunks::<4>().0 {
         let a = px[3];
         if a == 255 {
             rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);

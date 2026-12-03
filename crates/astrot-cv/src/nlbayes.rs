@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -153,12 +152,12 @@ pub fn initialize_nlb_parameters(sigma: f32, size: NlbImageSize, use_area1: bool
         do_paste_boost: true,
     };
     let mut sw1 = step1.n_similar_patches / 2;
-    if sw1 % 2 == 0 {
+    if sw1.is_multiple_of(2) {
         sw1 += 1;
     }
     step1.size_search_window = sw1;
     let mut sw2 = step2.n_similar_patches / 2;
-    if sw2 % 2 == 0 {
+    if sw2.is_multiple_of(2) {
         sw2 += 1;
     }
     step2.size_search_window = sw2;
@@ -257,7 +256,7 @@ fn determine_factor(n: usize) -> (usize, usize) {
         return (1, 1);
     }
     let mut b = 2;
-    while n % b > 0 {
+    while !n.is_multiple_of(b) {
         b += 1;
     }
     let mut a = n / b;

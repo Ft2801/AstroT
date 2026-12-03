@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -479,11 +478,12 @@ fn apply_mpp_flag(arg: &str, a: &mut MppArgs, accept_register: bool, accept_stac
             Ok(v) => v,
             Err(_) => return FlagStatus::InvalidValue,
         };
-        if let [x, y, w, h] = nums[..] {
-            if w >= 16 && h >= 16 {
-                a.roi = Some((x, y, w, h));
-                return FlagStatus::Ok;
-            }
+        if let [x, y, w, h] = nums[..]
+            && w >= 16
+            && h >= 16
+        {
+            a.roi = Some((x, y, w, h));
+            return FlagStatus::Ok;
         }
         return FlagStatus::InvalidValue;
     }
@@ -700,19 +700,19 @@ impl SerSource {
     }
 
     fn acquire_file(&self) -> Option<std::fs::File> {
-        if let Ok(mut guard) = self.pool.lock() {
-            if let Some(f) = guard.pop() {
-                return Some(f);
-            }
+        if let Ok(mut guard) = self.pool.lock()
+            && let Some(f) = guard.pop()
+        {
+            return Some(f);
         }
         std::fs::File::open(&self.path).ok()
     }
 
     fn release_file(&self, f: std::fs::File) {
-        if let Ok(mut guard) = self.pool.lock() {
-            if guard.len() < 32 {
-                guard.push(f);
-            }
+        if let Ok(mut guard) = self.pool.lock()
+            && guard.len() < 32
+        {
+            guard.push(f);
         }
     }
 

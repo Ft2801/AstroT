@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is an original work of AstroT: no code of another suite is
 // incorporated in it. The manifests it reads name the third-party projects
 // that publish the model files, each under its own license.
@@ -80,10 +79,19 @@ fn named(bundle: &str) -> Result<&'static Bundle> {
         .ok_or_else(|| Error::param("models", format!("unknown bundle `{bundle}`; the suite knows {}", models::ids().join(", "))))
 }
 
+/// Whether the Cosmic Clarity models were extracted: `download_models` removes the archive of the
+/// bundle once its models are out, so the store alone no longer shows them.
+fn extracted(bundle: &Bundle) -> bool {
+    bundle.id == "cosmic-clarity"
+        && std::fs::read_dir(models::cosmic_clarity_models_dir())
+            .is_ok_and(|dir| dir.flatten().any(|f| f.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("onnx"))))
+}
+
 /// One human line for the state of a bundle.
 fn describe(store: &Store, bundle: &Bundle) -> String {
     let size = bundle.bytes().map(|b| format!("{:.1} MB", b as f64 / 1_048_576.0)).unwrap_or_else(|| "unknown size".into());
     let state = match models::status(store, bundle) {
+        Status::Missing if extracted(bundle) => "installed (models extracted, archive removed)".to_string(),
         Status::Installed(_) => "installed and verified".to_string(),
         Status::Missing => "not installed".to_string(),
         Status::Partial(b) => format!("partially downloaded ({b} bytes ready to resume)"),
@@ -107,6 +115,7 @@ fn statuses(store: &Store) -> Value {
                     "bytes": b.bytes(),
                     "files": b.downloads.len(),
                     "state": match models::status(store, b) {
+                        Status::Missing if extracted(b) => "installed",
                         Status::Installed(_) => "installed",
                         Status::Missing => "missing",
                         Status::Partial(_) => "partial",

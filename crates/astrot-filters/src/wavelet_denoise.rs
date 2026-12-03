@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -110,10 +109,10 @@ pub fn noise_factors(kind: i32, nbr_plan: usize) -> Option<Vec<f64>> {
     if !(2..=WD_MAX_PLAN).contains(&nbr_plan) {
         return None;
     }
-    if let Ok(cache) = factor_cache().lock() {
-        if let Some(e) = cache.get(&(kind, nbr_plan)) {
-            return Some(e.clone());
-        }
+    if let Ok(cache) = factor_cache().lock()
+        && let Some(e) = cache.get(&(kind, nbr_plan))
+    {
+        return Some(e.clone());
     }
 
     let ndetail = nbr_plan - 1;

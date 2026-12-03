@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -571,7 +570,7 @@ mod tests {
         let data: Vec<f32> = (0..4096).map(|i| 0.05 + 0.002 * ((i % 13) as f32 / 6.0 - 1.0)).collect();
         let img = Image::from_planar(64, 64, 1, data).unwrap();
         let d = render(&img, &DisplayOptions::default());
-        let mut grey: Vec<u8> = d.rgba.chunks_exact(4).map(|p| p[0]).collect();
+        let mut grey: Vec<u8> = d.rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
         grey.sort_unstable();
         assert!((i32::from(grey[grey.len() / 2]) - 64).abs() <= 2, "{}", grey[grey.len() / 2]);
     }
@@ -607,7 +606,7 @@ mod tests {
     fn channel_view_replicates_channel() {
         let img = ramp(8, 8, 3);
         let d = render(&img, &DisplayOptions { mode: DisplayMode::Linear, channel_view: ChannelView::G, ..Default::default() });
-        assert!(d.rgba.chunks_exact(4).all(|p| p[0] == p[1] && p[1] == p[2]));
+        assert!(d.rgba.as_chunks::<4>().0.iter().all(|p| p[0] == p[1] && p[1] == p[2]));
     }
 
     #[test]
@@ -660,7 +659,7 @@ mod tests {
         let img = Image::from_planar(w, 1, 1, data).unwrap();
         let levels = |hd: bool| {
             let d = render(&img, &DisplayOptions { hd, ..Default::default() });
-            let mut v: Vec<u8> = d.rgba.chunks_exact(4).map(|p| p[0]).collect();
+            let mut v: Vec<u8> = d.rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
             v.dedup();
             v.len()
         };

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -262,10 +261,10 @@ fn read_sip(meta: &Metadata, family: char) -> Vec<SipTerm> {
             (Some(i), Some(j), None) => (i.parse::<u32>().ok(), j.parse::<u32>().ok()),
             _ => (None, None),
         };
-        if let (Some(i), Some(j), Some(c)) = (i, j, card.value.as_f64()) {
-            if i + j > 0 {
-                terms.push(SipTerm { i, j, c });
-            }
+        if let (Some(i), Some(j), Some(c)) = (i, j, card.value.as_f64())
+            && i + j > 0
+        {
+            terms.push(SipTerm { i, j, c });
         }
     }
     terms

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -482,7 +481,7 @@ fn interp_at(o: &[f32], ha: usize, rx: usize, ry: usize) -> f32 {
     let mut weight = 0.0f32;
     let first_y = ha / rx == 0;
     let last_y = ha / rx == ry - 1;
-    let first_x = ha % rx == 0;
+    let first_x = ha.is_multiple_of(rx);
     let last_x = ha % rx == rx - 1;
     let one_plus = 1.0f32 + SQRTF_2;
     if !first_y {

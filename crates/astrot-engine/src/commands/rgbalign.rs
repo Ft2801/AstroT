@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -193,15 +192,14 @@ fn exec_rgbalign(e: &mut Engine, v: &Value) -> Result<Outcome> {
             format!("The {} alignment method requires a selection. Make one in the image or use the boxselect command.", method.name()),
         ));
     }
-    if method == Method::Psf {
-        if let Some(sel) = selection {
-            if sel.w > MAX_PSF_SELECTION || sel.h > MAX_PSF_SELECTION {
-                return Err(Error::param(
-                    "rgbalign",
-                    "Current selection is too large. To determine the PSF, please make a selection around a single star.",
-                ));
-            }
-        }
+    if method == Method::Psf
+        && let Some(sel) = selection
+        && (sel.w > MAX_PSF_SELECTION || sel.h > MAX_PSF_SELECTION)
+    {
+        return Err(Error::param(
+            "rgbalign",
+            "Current selection is too large. To determine the PSF, please make a selection around a single star.",
+        ));
     }
 
     let mut messages = Vec::new();

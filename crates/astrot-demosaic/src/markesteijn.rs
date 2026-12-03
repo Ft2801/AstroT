@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from librtprocess
 // (https://github.com/CarVac/librtprocess), licensed under GPL-3.0-or-later.
 // Copyright (c) 2018 Carlo Vaccari; Copyright (c) 2019 Ingo Weyrich;

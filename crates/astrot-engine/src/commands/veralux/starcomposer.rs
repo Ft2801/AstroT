@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from VeraLux StarComposer version 2.1.1
 // (https://gitlab.com/RikyPate/vera-lux-siril-scripts), licensed under
 // GPL-3.0-or-later.
@@ -232,7 +231,7 @@ fn rational_tonemap(data: &[f32], d: f64, b: f64) -> Vec<f32> {
 /// `apply_large_structure_rejection`: the image less a Gaussian low pass 1/15 of its short side.
 fn large_structure_rejection(planes: &mut [Vec<f32>], w: usize, h: usize, intensity: f64) {
     let mut k = (w.min(h) as f64 / 15.0) as usize;
-    if k % 2 == 0 {
+    if k.is_multiple_of(2) {
         k += 1;
     }
     let k = k.max(3);
@@ -259,7 +258,7 @@ fn optical_healing(planes: &mut [Vec<f32>], w: usize, h: usize, strength: i64) {
     });
     let mut ycc = astrot_cv::ocv::rgb_to_ycrcb_f32(&hwc, w, h);
     let mut ksize = (strength * 2 + 1) as usize;
-    if ksize % 2 == 0 {
+    if ksize.is_multiple_of(2) {
         ksize += 1;
     }
     let mut plane = vec![0f32; n];

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -210,6 +209,9 @@ pub struct Engine {
     /// The mask of the image (TStar `Mask` menu): one weight per pixel, one where the mask
     /// holds and nothing where it does not, or nothing at all when there is no mask.
     pub mask: Option<Vec<f32>>,
+    /// The images a command makes beside the current one (the star mask of `starnet -mask`),
+    /// each with the suffix of its title; the front ends open them as new views.
+    pub extra_views: Vec<(String, Image)>,
     /// Whether the mask is drawn over the image (TStar `Show Overlay`).
     pub mask_visible: bool,
     /// Depth the mask weights are stored at (the engine `fit->mask->bitpix`): 8, 16 or 32 bits.
@@ -497,6 +499,7 @@ impl Engine {
             record_history: true,
             selection: None,
             mask: None,
+            extra_views: Vec::new(),
             mask_visible: false,
             mask_bitpix: 32,
             masks: std::collections::BTreeMap::new(),
@@ -852,7 +855,7 @@ impl Engine {
         // The loop owns the engine while it runs (an `Engine` is not `Clone`: its
         // identity is kept with a move). The caller does not use it in the meantime:
         // the CLI runs the loop inside the command line, the window on its worker.
-        let engine = std::mem::replace(self, Engine::new());
+        let engine = std::mem::take(self);
         let mut collected = Vec::new();
         let (engine, failure) = engine.run_live_loop(|m| log(m), &mut collected);
         *self = engine;
@@ -877,14 +880,6 @@ impl Engine {
         let mut outs = Vec::new();
         self.run_script_into(text, &mut outs)?;
         Ok(outs)
-    }
-
-    /// Run a script and return the outcomes of the lines that succeeded together with the error
-    /// that stopped it, if any (the engine logs every message up to the failing line).
-    pub fn run_script_partial(&mut self, text: &str) -> (Vec<Outcome>, Option<Error>) {
-        let mut outs = Vec::new();
-        let r = self.run_script_into(text, &mut outs);
-        (outs, r.err())
     }
 
     fn run_script_into(&mut self, text: &str, outs: &mut Vec<Outcome>) -> Result<()> {

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -57,7 +56,7 @@ fn read_header(file: &mut File, path: &Path, start: u64) -> Result<(Vec<Card>, u
         file.seek(SeekFrom::Start(pos)).map_err(|e| Error::io(path, e))?;
         file.read_exact(&mut block).map_err(|_| Error::format("FITS", "truncated header (no END card)"))?;
         pos += BLOCK as u64;
-        for raw in block.chunks_exact(CARD) {
+        for raw in block.as_chunks::<CARD>().0 {
             let text: String = raw.iter().map(|&b| if b.is_ascii() { b as char } else { '?' }).collect();
             if text.starts_with("END") && text[3..].trim().is_empty() {
                 return Ok((cards, pos));
@@ -87,7 +86,7 @@ pub fn image_header_records(path: impl AsRef<Path>) -> Result<Vec<String>> {
         while !ended {
             let block = bytes.get(pos..pos + BLOCK).ok_or_else(|| Error::format("FITS", "truncated header (no END card)"))?;
             pos += BLOCK;
-            for raw in block.chunks_exact(CARD) {
+            for raw in block.as_chunks::<CARD>().0 {
                 let text: String = raw.iter().map(|&b| if b.is_ascii() { b as char } else { '?' }).collect();
                 if text.starts_with("END") && text[3..].trim().is_empty() {
                     ended = true;
@@ -342,7 +341,7 @@ impl FitsImageReader {
             let buf = &mut raw[..part.len() * bps];
             self.file.read_exact(buf).map_err(|e| Error::io(&self.path, e))?;
             if plain_float {
-                for (o, b) in part.iter_mut().zip(buf.chunks_exact(4)) {
+                for (o, b) in part.iter_mut().zip(buf.as_chunks::<4>().0.iter()) {
                     *o = f32::from_be_bytes([b[0], b[1], b[2], b[3]]);
                 }
             } else {
@@ -381,7 +380,7 @@ impl FitsImageReader {
         for part in out.chunks_mut(CHUNK_SAMPLES) {
             let buf = &mut raw[..part.len() * 2];
             self.file.read_exact(buf).map_err(|e| Error::io(&self.path, e))?;
-            for (o, b) in part.iter_mut().zip(buf.chunks_exact(2)) {
+            for (o, b) in part.iter_mut().zip(buf.as_chunks::<2>().0.iter()) {
                 *o = map(u16::from_be_bytes([b[0], b[1]]) ^ 0x8000);
             }
         }

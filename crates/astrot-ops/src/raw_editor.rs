@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from RapidRAW
 // (https://github.com/CyberTimon/RapidRAW), Copyright (C) Timon Kach,
 // licensed under AGPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
@@ -381,7 +380,7 @@ where
                 return Err(D::Error::custom("a curve needs at least two x,y control points"));
             }
             let mut out = Vec::with_capacity(vals.len() / 2);
-            for pair in vals.chunks_exact(2) {
+            for pair in vals.as_chunks::<2>().0 {
                 out.push(CurvePoint { x: pair[0], y: pair[1] });
             }
             Ok(out)

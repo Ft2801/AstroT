@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -321,7 +320,7 @@ fn parse_curves(args: &[String]) -> Result<Value> {
         .ok_or_else(|| words::usage_err("curves -points=x1,y1,x2,y2[,...] [-channels=rgb|l|c] [-interp=spline|akima]"))?;
     let nums: Vec<f64> =
         text.split([',', ';', ':', ' ']).filter(|s| !s.is_empty()).map(|s| words::num(s, "points")).collect::<Result<_>>()?;
-    if nums.len() < 4 || nums.len() % 2 != 0 {
+    if nums.len() < 4 || !nums.len().is_multiple_of(2) {
         return Err(Error::param("points", "need at least 2 control points given as x,y pairs"));
     }
     let channels = words::opt(args, "channels").unwrap_or("rgb").to_ascii_lowercase();
@@ -342,7 +341,7 @@ fn exec_curves(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let nums: Vec<f64> =
         p.get("points").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
     // The points of TStar's Curves window are doubles (`SplinePoint`), as typed or dragged.
-    let pts: Vec<(f64, f64)> = nums.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+    let pts: Vec<(f64, f64)> = nums.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
     if pts.len() < 2 {
         return Err(Error::param("points", "need at least 2 control points"));
     }
@@ -541,7 +540,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s(
             "saturation",
             &["satu", "satchroma"],
-            "saturation [-mode=dialog|pipeline|chroma] [-amount=1] [-bgfactor=1]              [-huecenter=] [-huewidth=] [-huesmooth=] [-huerange=0..6] [-strength=] [-curve=h:m,...]",
+            "saturation [-mode=dialog|pipeline|chroma] [-amount=1] [-bgfactor=1] [-huecenter=] [-huewidth=] [-huesmooth=] [-huerange=0..6] [-strength=] [-curve=h:m,...]",
             "Saturation: three models of the suite behind one selector, one kernel each",
             parse_saturation_unified,
             exec_saturation_unified,

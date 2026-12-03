@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is original AstroT code (Copyright (C) 2026 Fabio Tempera); it
 // reproduces no third-party source, only the behaviour the applications it
 // replaces expose.
@@ -312,7 +311,7 @@ pub fn mid_pair_total(v: &mut [f32]) -> Option<(f32, f32)> {
     }
     let (left, m, _) = v.select_nth_unstable_by(n / 2, f32::total_cmp);
     let hi = *m;
-    let lo = if n % 2 == 0 { left.iter().copied().max_by(f32::total_cmp).unwrap_or(hi) } else { hi };
+    let lo = if n.is_multiple_of(2) { left.iter().copied().max_by(f32::total_cmp).unwrap_or(hi) } else { hi };
     Some((lo, hi))
 }
 
@@ -324,7 +323,7 @@ pub fn mid_pair_total64(v: &mut [f64]) -> Option<(f64, f64)> {
     }
     let (left, m, _) = v.select_nth_unstable_by(n / 2, f64::total_cmp);
     let hi = *m;
-    let lo = if n % 2 == 0 { left.iter().copied().max_by(f64::total_cmp).unwrap_or(hi) } else { hi };
+    let lo = if n.is_multiple_of(2) { left.iter().copied().max_by(f64::total_cmp).unwrap_or(hi) } else { hi };
     Some((lo, hi))
 }
 
@@ -394,10 +393,10 @@ pub fn histogram<T: Sync>(s: &[T], bins: usize, bin: impl Fn(&T) -> Option<usize
     let count = |part: &[T]| {
         let mut h = vec![0u64; bins];
         for v in part {
-            if let Some(b) = bin(v) {
-                if b < bins {
-                    h[b] += 1;
-                }
+            if let Some(b) = bin(v)
+                && b < bins
+            {
+                h[b] += 1;
             }
         }
         h

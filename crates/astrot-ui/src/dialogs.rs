@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -1104,11 +1103,11 @@ impl AstroTApp {
                 }
                 let clear_btn = ui.button(self.tr("Clear Shapes"));
                 self.note_rect(&format!("window.{id}.clearshapes"), clear_btn.rect);
-                if clear_btn.clicked() {
-                    if let Some(entry) = self.mask_canvases.inner.get_mut(&id) {
-                        entry.shapes.clear();
-                        entry.selected = None;
-                    }
+                if clear_btn.clicked()
+                    && let Some(entry) = self.mask_canvases.inner.get_mut(&id)
+                {
+                    entry.shapes.clear();
+                    entry.selected = None;
                 }
             } else {
                 let reset = ui.button(crate::l10n::t("Reset"));
@@ -1135,10 +1134,8 @@ impl AstroTApp {
                 }
             });
         });
-        if changed {
-            if let Some(w) = self.state.window_mut(id) {
-                w.kind = WindowKind::Tool { command, target, values, preview };
-            }
+        if changed && let Some(w) = self.state.window_mut(id) {
+            w.kind = WindowKind::Tool { command, target, values, preview };
         }
     }
 
@@ -4144,11 +4141,11 @@ impl AstroTApp {
         if let Some(w) = self.state.window_mut(id) {
             w.kind = WindowKind::Tool { command: command.clone(), target, values: values.clone(), preview };
         }
-        if command == "clahe" {
-            if let Some(doc) = target {
-                // TStar's Reset path calls updatePreview immediately after restoring defaults.
-                let _ = self.tool_preview_for(id, doc, &command, &values, false);
-            }
+        if command == "clahe"
+            && let Some(doc) = target
+        {
+            // TStar's Reset path calls updatePreview immediately after restoring defaults.
+            let _ = self.tool_preview_for(id, doc, &command, &values, false);
         }
     }
 
@@ -4453,8 +4450,13 @@ impl AstroTApp {
             return self.apply_mask_dialog_exec(id, doc, &values);
         }
         let next_ghs = next_ghs_values.take();
+        // `StarNetDialog::onRun`: the starless image opens as "<title>_starless", the image
+        // itself is left as it was.
+        let new_view =
+            (command == "starnet").then(|| self.session.doc(doc).map(|d| crate::mdi::child_title(&d.title, "_starless"))).flatten();
         if background {
-            let job = self.session.prepare_apply(doc, &command, &values).map_err(|e| e.to_string())?;
+            let mut job = self.session.prepare_apply(doc, &command, &values).map_err(|e| e.to_string())?;
+            job.new_view = new_view;
             let mut engine = self.session.lend_engine();
             let (tx, rx) = std::sync::mpsc::channel();
             let ctx = self.repaint.clone();
@@ -4473,7 +4475,14 @@ impl AstroTApp {
             self.job = Some(crate::app::ToolJob { rx, job, window: id, command, title, values, preview, next_ghs, started: self.time });
             return Ok(());
         }
-        let result = self.session.apply(doc, &command, &values);
+        let result = match self.session.prepare_apply(doc, &command, &values) {
+            Ok(mut job) => {
+                job.new_view = new_view;
+                let result = crate::session::ApplyJob::run(&mut self.session.engine, &job);
+                self.session.finish_apply(job, result)
+            }
+            Err(e) => Err(e),
+        };
         self.tool_applied(id, doc, command, title, values, preview, next_ghs, result)
     }
 
@@ -4674,12 +4683,12 @@ impl AstroTApp {
             ext.to_ascii_uppercase()
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{}:", self.tr("Format:"))).color(t.console_text));
+            ui.label(RichText::new(self.tr("Format:")).color(t.console_text));
             ui.label(RichText::new(format_label.clone()).color(t.console_text));
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{}:", self.tr("Bit Depth:"))).color(t.console_text));
+            ui.label(RichText::new(self.tr("Bit Depth:")).color(t.console_text));
             let selected = options[depth_idx].0;
             egui::ComboBox::from_id_salt(format!("saveopts.depth.{id}"))
                 .selected_text(RichText::new(self.tr(selected)).color(t.console_text))
@@ -4821,10 +4830,10 @@ impl AstroTApp {
         ui.horizontal(|ui| {
             ui.label(crate::l10n::t("Folder:"));
             ui.add(egui::TextEdit::singleline(&mut dir).desired_width(ui.available_width() - 44.0));
-            if ui.button(crate::l10n::t("Up")).clicked() {
-                if let Some(parent) = std::path::Path::new(&dir).parent() {
-                    navigate = Some(parent.display().to_string());
-                }
+            if ui.button(crate::l10n::t("Up")).clicked()
+                && let Some(parent) = std::path::Path::new(&dir).parent()
+            {
+                navigate = Some(parent.display().to_string());
             }
         });
         // TStar MainWindow::openFile filters (MainWindow.cpp:2203-2221):
@@ -4942,7 +4951,7 @@ impl AstroTApp {
         }
         crate::qt::check(ui, &mut fit, "Linear Fit (Match medians)");
         let room = ui.available_height() - crate::qt::ROW_H - crate::qt::SPACING;
-        if room > 0.0 {
+        if room > 0.0 && !self.compact_fitting(id) {
             ui.add_space(room);
         }
         crate::qt::row(ui, |ui| {
@@ -5341,10 +5350,10 @@ impl AstroTApp {
             self.pending.push(Pending::CloseWindow(id));
         }
 
-        if let Some(w) = self.state.window_mut(id) {
-            if let WindowKind::Settings { draft } = &mut w.kind {
-                **draft = d;
-            }
+        if let Some(w) = self.state.window_mut(id)
+            && let WindowKind::Settings { draft } = &mut w.kind
+        {
+            **draft = d;
         }
     }
 

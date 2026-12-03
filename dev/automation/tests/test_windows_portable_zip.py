@@ -5,10 +5,18 @@
 # AstroT is free software: you can redistribute it and/or modify it under the
 # terms of the GNU General Public License as published by the Free Software
 # Foundation, either version 3 of the License, or (at your option) any later
-# version. This software comes WITHOUT ANY WARRANTY. See the GNU General Public
-# License at <https://www.gnu.org/licenses/> for details.
+# version.
 #
-# This file is an original work of AstroT.
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
+# -----------------------------------------------------------------------------
+# This file is an original work of AstroT: no code of another suite is
+# incorporated in it.
 # -----------------------------------------------------------------------------
 """Exercise the Windows ZIP writer without invoking Windows or a compiler."""
 from __future__ import annotations
@@ -71,7 +79,11 @@ class WindowsPortableZipTests(unittest.TestCase):
 
     def test_portable_verifier_rejects_backslash_names(self):
         with zipfile.ZipFile(self.archive, "w") as archive:
-            archive.writestr(r"bin\astrot.exe", b"exe")
+            # ZipInfo turns the separator of the host into "/" (on Windows a backslash too):
+            # the name is set after it, so the member keeps its backslash everywhere.
+            info = zipfile.ZipInfo("bin/astrot.exe")
+            info.filename = r"bin\astrot.exe"
+            archive.writestr(info, b"exe")
         with self.assertRaisesRegex(ValueError, "backslash"):
             verify_portable_archive(self.archive, "x86_64-pc-windows-msvc", "v1.0.0")
 

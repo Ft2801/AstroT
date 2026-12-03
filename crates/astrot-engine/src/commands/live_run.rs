@@ -186,7 +186,7 @@ pub fn deferred_command(engine: &crate::Engine, line: &str) -> Option<String> {
         if word.is_empty() || word.starts_with('-') {
             continue;
         }
-        // A command or an alias of the engine (`stop_ls`, `stopls`, `exit`...).
+        // A command or an alias of the engine (`stop_ls`...), or the words that end a session.
         let canonical = engine.find(word).map(|spec| spec.name);
         let known = canonical.is_some() || matches!(word.to_ascii_lowercase().as_str(), "exit" | "stop");
         if known {
@@ -281,7 +281,7 @@ mod tests {
         // `stop_ls` typed after the options, on the same line or on the next one.
         assert_eq!(deferred_command(&e, "start_ls -watch_files stop_ls").as_deref(), Some("stop_ls"));
         assert_eq!(deferred_command(&e, "start_ls -watch_files\nstop_ls").as_deref(), Some("stop_ls"));
-        assert_eq!(deferred_command(&e, "start_ls -watch_files -dark=d.fit stopls").as_deref(), Some("stopls"));
+        assert_eq!(deferred_command(&e, "start_ls -watch_files -dark=d.fit exit").as_deref(), Some("exit"));
         // The frame paths of a normal session and its options are not commands.
         assert_eq!(deferred_command(&e, "start_ls -watch_files -dark=D:/data/d.fit -flat=f.fit"), None);
         assert_eq!(deferred_command(&e, "start_ls"), None);

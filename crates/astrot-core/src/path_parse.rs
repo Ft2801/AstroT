@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -434,15 +433,18 @@ impl CFormat {
             ' '
         };
         let mut out = body;
-        if let Value::Int(n) = v {
-            if self.plus && *n >= 0 && (self.conv == 'd' || self.conv == 'i') {
-                out.insert(0, '+');
-            }
+        if let Value::Int(n) = v
+            && self.plus
+            && *n >= 0
+            && (self.conv == 'd' || self.conv == 'i')
+        {
+            out.insert(0, '+');
         }
-        if let Value::Float(x) = v {
-            if self.plus && *x >= 0.0 {
-                out.insert(0, '+');
-            }
+        if let Value::Float(x) = v
+            && self.plus
+            && *x >= 0.0
+        {
+            out.insert(0, '+');
         }
         while out.chars().count() < self.width {
             if self.left {

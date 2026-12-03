@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -374,7 +373,7 @@ fn exec_pm(e: &mut Engine, v: &Value) -> Result<Outcome> {
             "You need to add at least a loaded image or one image as variable. Use $ tokens to surround the file names .",
         ));
     }
-    if count % 2 != 0 {
+    if !count.is_multiple_of(2) {
         return Err(Error::param("expression", "There is an unmatched $. Please check the expression."));
     }
     // Options (`for (int i = 2; i < 5; i++)` over the engine words).

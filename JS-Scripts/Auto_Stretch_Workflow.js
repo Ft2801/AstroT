@@ -29,15 +29,7 @@ if (!view) {
 } else {
   var img = view.image;
   Console.log(
-    "Image: " +
-      view.title +
-      " (" +
-      img.width +
-      "x" +
-      img.height +
-      ", " +
-      img.channels +
-      " ch)",
+    "Image: " + view.title + " (" + img.width + "x" + img.height + ", " + img.channels + " ch)"
   );
   Console.log(
     "Medians before: " +
@@ -46,7 +38,7 @@ if (!view) {
         .map(function (m) {
           return m.toFixed(5);
         })
-        .join(", "),
+        .join(", ")
   );
 
   // 1. Statistical stretch: the median goes to the target, black point at 5 sigma.
@@ -79,7 +71,7 @@ if (!view) {
         .map(function (m) {
           return m.toFixed(4);
         })
-        .join(", "),
+        .join(", ")
   );
   Console.log("Done: use Undo to step back through the three steps.");
 }

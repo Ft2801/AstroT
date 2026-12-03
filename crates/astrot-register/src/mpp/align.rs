@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -405,11 +404,12 @@ pub fn multilevel_correlation(
                 row_out[i] = ccr2[(max2_y - 1 + j) * c2_w + (max2_x - 1 + i)];
             }
         });
-        if let Some((yc, xc)) = sub_pixel_solve(&vals) {
-            if yc.abs() <= 1.0 && xc.abs() <= 1.0 {
-                y_total -= yc;
-                x_total -= xc;
-            }
+        if let Some((yc, xc)) = sub_pixel_solve(&vals)
+            && yc.abs() <= 1.0
+            && xc.abs() <= 1.0
+        {
+            y_total -= yc;
+            x_total -= xc;
         }
     }
 

@@ -58,6 +58,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   AstroT store there (SHA-256 verified by the host, folder passed as `--models-dir`, symlinks and other
   folders refused) and fall back to the CPU explicitly when no provider is available.
 
+### StarNet and AI tools
+
+- StarNet works as in TStar: the dialog has the linear stretch, the star mask, the GPU choice and the
+  stride (16 to 2048); the starless image opens as the new view `<title>_starless`, the image itself is
+  left as it was, and with the mask the stars removed open as `<title>_starmask`. On macOS StarNet
+  takes the `-i`, `-o` and `-s` options.
+- `seqstarnet` writes the star mask of every frame as `starmask_<name>` unless `-nostarmask` is given.
+- `download_models` deletes the 1.8 GB Cosmic Clarity archive once its models are extracted.
+- The Cosmic Clarity bridge starts again (the model check called a function that does not exist).
+
+### Interface
+
+- The compact dialogs (Save Options, RGB Combination, About, Updates) open as tall as their rows, and
+  the Updates window fits again when its content changes; the Save Options labels lost a doubled colon.
+- The minigame and its `Ctrl+M` shortcut are removed.
+- `astrot-cli render` shows a bottom-up image the way the application does.
+
 ### File safety and robustness
 
 - Every file the suite writes is published in one step: the bytes go to a `.astrot-write-`
@@ -96,6 +113,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   dependencies are checked against that minimum.
 - Pushes to `main` run CI first. A successful CI run triggers the six native release builds for the
   same commit; publication replaces the existing release of the same version after all gates pass.
+- Every CI and release job writes the errors of its checks to a text file; the final gates join them
+  into the artifacts `AstroT-CI-errors` and `AstroT-release-errors`. Dependabot is switched off until
+  the project is finished (`dev/disabled/dependabot.yml`).
+- The Windows ARM64 Python runtime no longer requires `vcruntime140_1.dll`, which only x64 code loads.
+- The local tools follow the newest stable Rust as the CI does (`cargo xtask` updates it once a day).
 
 ### Documentation
 

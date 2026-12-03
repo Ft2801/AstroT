@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -214,10 +213,11 @@ fn parse_header(xml: &str, index: usize) -> Result<ImageHeader> {
             Event::End(ref e) => match e.local_name().as_ref() {
                 b"Data" => {
                     in_data = false;
-                    if let Some(img) = current.as_mut() {
-                        if img.block.location.starts_with("embedded") && img.block.embedded.is_none() {
-                            img.block.embedded = Some(std::mem::take(&mut embedded_text));
-                        }
+                    if let Some(img) = current.as_mut()
+                        && img.block.location.starts_with("embedded")
+                        && img.block.embedded.is_none()
+                    {
+                        img.block.embedded = Some(std::mem::take(&mut embedded_text));
                     }
                 }
                 b"Property" => {
@@ -401,20 +401,28 @@ pub fn read_image_bytes(file: &[u8], index: usize) -> Result<Image> {
     }
     let mut samples: Vec<f32> = match fmt {
         SampleFormat::U8 => bytes[..n].iter().map(|&b| f32::from(b) / 255.0).collect(),
-        SampleFormat::U16 => bytes.chunks_exact(2).take(n).map(|c| f32::from(u16::from_le_bytes([c[0], c[1]])) / 65535.0).collect(),
+        SampleFormat::U16 => {
+            bytes.as_chunks::<2>().0.iter().take(n).map(|c| f32::from(u16::from_le_bytes([c[0], c[1]])) / 65535.0).collect()
+        }
         SampleFormat::U32 => bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .take(n)
             .map(|c| (f64::from(u32::from_le_bytes([c[0], c[1], c[2], c[3]])) / 4_294_967_295.0) as f32)
             .collect(),
         // Float16 values keep their stored numeric value, like Float32/64 (no range scaling).
         SampleFormat::F16 => {
-            bytes.chunks_exact(2).take(n).map(|c| astrot_core::half::f16_bits_to_f32(u16::from_le_bytes([c[0], c[1]]))).collect()
+            bytes.as_chunks::<2>().0.iter().take(n).map(|c| astrot_core::half::f16_bits_to_f32(u16::from_le_bytes([c[0], c[1]]))).collect()
         }
-        SampleFormat::F64 => {
-            bytes.chunks_exact(8).take(n).map(|c| f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as f32).collect()
-        }
-        _ => bytes.chunks_exact(4).take(n).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
+        SampleFormat::F64 => bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .take(n)
+            .map(|c| f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as f32)
+            .collect(),
+        _ => bytes.as_chunks::<4>().0.iter().take(n).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
     };
     if !hdr.planar && hdr.channels > 1 {
         samples = Image::from_interleaved(hdr.width, hdr.height, hdr.channels, &samples)?.into_data();

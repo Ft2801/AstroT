@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file reproduces the behaviour of OpenCV 4.5.3 (hosted at
 // https://github.com/opencv/opencv), which is licensed under Apache-2.0.
 // Original copyright (C) 2000-2021 Intel Corporation, NVIDIA Corporation,
@@ -276,7 +275,7 @@ pub fn bgr_to_lab_32f(src: &[f32], dst: &mut [f32], n: usize) {
     const BLOCK: usize = 1 << 13;
     let run_block = |ob: &mut [f32], ib: &[f32]| {
         crate::parx::simd(|| {
-            for (out, px) in ob.chunks_exact_mut(3).zip(ib.chunks_exact(3)) {
+            for (out, px) in ob.as_chunks_mut::<3>().0.iter_mut().zip(ib.as_chunks::<3>().0.iter()) {
                 let (b, g, r) = (px[0], px[1], px[2]);
                 let cb = (b.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
                 let cg = (g.clamp(0.0, 1.0) * LAB_BASE as f32).round_ties_even() as i32;
@@ -325,7 +324,7 @@ pub fn lab_to_bgr_32f(src: &[f32], dst: &mut [f32], n: usize) {
     const BLOCK: usize = 1 << 13;
     let run_block = |ob: &mut [f32], ib: &[f32]| {
         crate::parx::simd(|| {
-            for (out, px) in ob.chunks_exact_mut(3).zip(ib.chunks_exact(3)) {
+            for (out, px) in ob.as_chunks_mut::<3>().0.iter_mut().zip(ib.as_chunks::<3>().0.iter()) {
                 let (li, ai, bi) = (px[0], px[1], px[2]);
                 let (y, fy) = if li <= 8.0 {
                     let y = li * inv9033;
@@ -457,7 +456,7 @@ pub fn lbgr_to_lab_8u(bgr: &[u8]) -> Vec<u8> {
     let (lscale, lshift) = ((116 * 255 + 50) / 100, -((16 * 255 * (1 << LAB_SHIFT2) + 50) / 100));
     let mut out = vec![0u8; bgr.len()];
     crate::parx::chunks_mut_enum(&mut out[..], 3 * 4096, |k, dst| {
-        for (p, o) in bgr[k * 3 * 4096..].chunks_exact(3).zip(dst.chunks_exact_mut(3)) {
+        for (p, o) in bgr[k * 3 * 4096..].as_chunks::<3>().0.iter().zip(dst.as_chunks_mut::<3>().0.iter_mut()) {
             let (r, g, b) = (i32::from(p[2]) << 3, i32::from(p[1]) << 3, i32::from(p[0]) << 3);
             let f = |k: usize| i32::from(t.cbrt[descale(r * t.fwd[k] + g * t.fwd[k + 1] + b * t.fwd[k + 2], XYZ_SHIFT) as usize]);
             let (fx, fy, fz) = (f(0), f(3), f(6));
@@ -475,7 +474,7 @@ pub fn lab_to_lbgr_8u(lab: &[u8]) -> Vec<u8> {
     let t = tabs8();
     let mut out = vec![0u8; lab.len()];
     crate::parx::chunks_mut_enum(&mut out[..], 3 * 4096, |k, dst| {
-        for (p, o) in lab[k * 3 * 4096..].chunks_exact(3).zip(dst.chunks_exact_mut(3)) {
+        for (p, o) in lab[k * 3 * 4096..].as_chunks::<3>().0.iter().zip(dst.as_chunks_mut::<3>().0.iter_mut()) {
             let [y, ify] = t.to_yf[usize::from(p[0])];
             let adiv = ((5 * i32::from(p[1]) * 53687 + (1 << 7)) >> 13) - 128 * LUT_BASE / 500;
             let bdiv = ((i32::from(p[2]) * 41943 + (1 << 4)) >> 9) - 128 * LUT_BASE / 200 + 1;

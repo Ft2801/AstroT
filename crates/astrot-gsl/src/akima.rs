@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from the GNU Scientific
 // Library (hosted at https://www.gnu.org/software/gsl/), which is licensed
 // under GPL-3.0-or-later.

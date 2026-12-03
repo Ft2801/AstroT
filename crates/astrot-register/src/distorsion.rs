@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -97,12 +96,12 @@ pub fn init_disto_data_from_meta(meta: &astrot_core::Metadata, drizzle: bool, ma
             let Some(rest) = key.strip_prefix(prefix) else { continue };
             let mut parts = rest.split('_');
             let (Some(i), Some(j), None) = (parts.next(), parts.next(), parts.next()) else { continue };
-            if let (Ok(i), Ok(j)) = (i.parse::<usize>(), j.parse::<usize>()) {
-                if i < MAX_DISTO_SIZE && j < MAX_DISTO_SIZE {
-                    if let Some(c) = card.value.as_f64() {
-                        mat[i][j] = c;
-                    }
-                }
+            if let (Ok(i), Ok(j)) = (i.parse::<usize>(), j.parse::<usize>())
+                && i < MAX_DISTO_SIZE
+                && j < MAX_DISTO_SIZE
+                && let Some(c) = card.value.as_f64()
+            {
+                mat[i][j] = c;
             }
         }
     };

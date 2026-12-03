@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -294,17 +293,17 @@ fn sample_pixel<T: Sample>(src: &Src<'_, T>, d: &mut [T], sx0: i32, sy0: i32, al
             let width1 = (sw - 1).max(0) as u32;
             let height1 = (sh - 1).max(0) as u32;
             if (sx as u32) < width1 && (sy as u32) < height1 {
-                if cn == 3 {
-                    if let Some(data) = T::as_f32(src.data) {
-                        let stride = sw as usize * 3;
-                        let base = sy as usize * stride + sx as usize * 3;
-                        if base + stride + 3 + 4 <= data.len() {
-                            let v = bilinear_c3(data, base, stride, w);
-                            for (dk, vk) in d.iter_mut().zip(v) {
-                                *dk = T::cast(vk);
-                            }
-                            return;
+                if cn == 3
+                    && let Some(data) = T::as_f32(src.data)
+                {
+                    let stride = sw as usize * 3;
+                    let base = sy as usize * stride + sx as usize * 3;
+                    if base + stride + 3 + 4 <= data.len() {
+                        let v = bilinear_c3(data, base, stride, w);
+                        for (dk, vk) in d.iter_mut().zip(v) {
+                            *dk = T::cast(vk);
                         }
+                        return;
                     }
                 }
                 for (k, dk) in d.iter_mut().enumerate().take(cn) {
@@ -448,39 +447,38 @@ fn kernel_nxn<T: Sample, const K: usize>(
         // in the same order as `remapLanczos4` / `remapBicubic`.
         let stride = src.w as usize * cn;
         let base = sy as usize * stride + sx as usize * cn;
-        if cn == 3 {
-            if let Some(data) = T::as_f32(src.data) {
-                if base + (K - 1) * stride + (K - 1) * 3 + 4 <= data.len() {
-                    let v = kernel_c3::<K>(data, base, stride, w);
-                    for (dk, vk) in d.iter_mut().zip(v) {
-                        *dk = T::cast(vk);
-                    }
-                    return;
-                }
+        if cn == 3
+            && let Some(data) = T::as_f32(src.data)
+            && base + (K - 1) * stride + (K - 1) * 3 + 4 <= data.len()
+        {
+            let v = kernel_c3::<K>(data, base, stride, w);
+            for (dk, vk) in d.iter_mut().zip(v) {
+                *dk = T::cast(vk);
             }
+            return;
         }
-        if cn == 1 {
-            if let Some(data) = T::as_f32(src.data) {
-                let mut sum = 0f32;
-                for r in 0..K {
-                    let row = &data[base + r * stride..base + r * stride + K];
-                    let wr = &w[r * K..r * K + K];
-                    let mut p0 = 0f32;
-                    let mut p1 = 0f32;
-                    let mut c = 0usize;
-                    while c + 1 < K {
-                        p0 += row[c] * wr[c];
-                        p1 += row[c + 1] * wr[c + 1];
-                        c += 2;
-                    }
-                    if c < K {
-                        p0 += row[c] * wr[c];
-                    }
-                    sum += p0 + p1;
+        if cn == 1
+            && let Some(data) = T::as_f32(src.data)
+        {
+            let mut sum = 0f32;
+            for r in 0..K {
+                let row = &data[base + r * stride..base + r * stride + K];
+                let wr = &w[r * K..r * K + K];
+                let mut p0 = 0f32;
+                let mut p1 = 0f32;
+                let mut c = 0usize;
+                while c + 1 < K {
+                    p0 += row[c] * wr[c];
+                    p1 += row[c + 1] * wr[c + 1];
+                    c += 2;
                 }
-                d[0] = T::cast(sum);
-                return;
+                if c < K {
+                    p0 += row[c] * wr[c];
+                }
+                sum += p0 + p1;
             }
+            d[0] = T::cast(sum);
+            return;
         }
         for (k, dk) in d.iter_mut().enumerate().take(cn) {
             let mut sum = 0f32;

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -301,6 +300,13 @@ impl AstroTApp {
     /// The update window (`UpdateDialog`): version, notes, package, and one button.
     pub(crate) fn update_ui(&mut self, ui: &mut egui::Ui, id: u64) {
         let mut close = false;
+        // Another state has other rows: the window fits its height once more.
+        let phase = std::mem::discriminant(&self.update_state);
+        let phase_key = egui::Id::unique(("update.phase", id));
+        if ui.data(|d| d.get_temp::<std::mem::Discriminant<UpdateState>>(phase_key)).is_some_and(|old| old != phase) {
+            self.fit_passes.remove(&id);
+        }
+        ui.data_mut(|d| d.insert_temp(phase_key, phase));
         egui::Frame::NONE.fill(PALETTE.help_bg).inner_margin(12.0).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let state = self.update_state.clone();
@@ -403,10 +409,10 @@ impl AstroTApp {
                         }
                         if ui.button(self.tr("Open the folder")).clicked() {
                             let dir = std::path::Path::new(&path).parent().map(|p| p.to_path_buf());
-                            if let Some(dir) = dir {
-                                if self.system_open_enabled {
-                                    let _ = open_in_browser(&dir.to_string_lossy());
-                                }
+                            if let Some(dir) = dir
+                                && self.system_open_enabled
+                            {
+                                let _ = open_in_browser(&dir.to_string_lossy());
                             }
                         }
                     });

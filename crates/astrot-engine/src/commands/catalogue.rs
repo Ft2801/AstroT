@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -332,10 +331,10 @@ fn parse_catquery(args: &[String]) -> Result<Value> {
     if p.ra.is_some() != p.dec.is_some() {
         return Err(Error::param("catquery", "-ra and -dec go together, aborting."));
     }
-    if let (Some(ra), Some(dec)) = (p.ra, p.dec) {
-        if !(0.0..=360.0).contains(&ra) || !(-90.0..=90.0).contains(&dec) {
-            return Err(Error::param("catquery", "the position is not on the sky, aborting."));
-        }
+    if let (Some(ra), Some(dec)) = (p.ra, p.dec)
+        && (!(0.0..=360.0).contains(&ra) || !(-90.0..=90.0).contains(&dec))
+    {
+        return Err(Error::param("catquery", "the position is not on the sky, aborting."));
     }
     if p.radius.is_some_and(|r| !(0.0..=180.0).contains(&r) || r == 0.0) {
         return Err(Error::param("catquery", "the radius runs from a positive value to 180 degrees, aborting."));

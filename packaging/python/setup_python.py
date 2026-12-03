@@ -16,7 +16,6 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# -----------------------------------------------------------------------------
 # This file is derived from or incorporates code from TStar
 # (https://github.com/Ft2801/TStar), a Professional Astrophotography
 # Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -281,6 +280,9 @@ VC_RUNTIME = (
     "vcomp140.dll",
 )
 VC_REQUIRED = ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+# The x64 exception handling (FH4) of vcruntime140_1.dll: native ARM64 modules never load it, and the
+# arm64 folder of the redistributable holds it only in its ARM64EC form, for emulated x64 code.
+X64_ONLY = ("vcruntime140_1.dll",)
 
 
 def vc_runtime_dirs() -> list[Path]:
@@ -308,11 +310,15 @@ def bundle_vc_runtime() -> None:
     dirs = vc_runtime_dirs()
     for name in VC_RUNTIME:
         src = next((d / name for d in dirs if (d / name).is_file()), None)
+        arm_skip = TARGET == "aarch64" and name in X64_ONLY
         if src is None:
-            if name in VC_REQUIRED:
+            if name in VC_REQUIRED and not arm_skip:
                 raise SystemExit(f"error: {name} was not found; install the Visual Studio Build Tools (C++ workload)")
             continue
         if pe_machine(src) != PE_MACHINE[TARGET]:
+            if arm_skip:
+                print(f"skipped {name}: the ARM64 runtime has no native copy and needs none")
+                continue
             raise SystemExit(f"error: {src} is not built for {TARGET}")
         shutil.copy2(src, DEST / name)
         print(f"bundled {name} from {src.parent}")

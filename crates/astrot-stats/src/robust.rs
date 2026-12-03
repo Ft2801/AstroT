@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -229,7 +228,7 @@ pub fn sortnet_median_f32(a: &mut [f32]) -> f64 {
         _ => {
             sortnet(a);
             let k = n / 2;
-            if n % 2 == 0 { f64::from(a[k - 1] + a[k]) / 2.0 } else { f64::from(a[k]) }
+            if n.is_multiple_of(2) { f64::from(a[k - 1] + a[k]) / 2.0 } else { f64::from(a[k]) }
         }
     }
 }
@@ -244,7 +243,7 @@ pub fn sortnet_median_u16(a: &mut [u16]) -> f64 {
         _ => {
             sortnet(a);
             let k = n / 2;
-            if n % 2 == 0 { f64::from(u32::from(a[k - 1]) + u32::from(a[k])) / 2.0 } else { f64::from(a[k]) }
+            if n.is_multiple_of(2) { f64::from(u32::from(a[k - 1]) + u32::from(a[k])) / 2.0 } else { f64::from(a[k]) }
         }
     }
 }
@@ -289,7 +288,7 @@ pub fn quickmedian_f32(a: &mut [f32]) -> f64 {
         return sortnet_median_f32(a);
     }
     let k = quickselect(a);
-    if n % 2 == 0 { (f64::from(a[k - 1]) + f64::from(a[k])) / 2.0 } else { f64::from(a[k]) }
+    if n.is_multiple_of(2) { (f64::from(a[k - 1]) + f64::from(a[k])) / 2.0 } else { f64::from(a[k]) }
 }
 
 /// `quickmedian_double`: sortnet below 9 samples, otherwise quickselect; the even case
@@ -301,7 +300,7 @@ pub fn quickmedian_f64(a: &mut [f64]) -> f64 {
         return sortnet_median_f64(a);
     }
     let k = quickselect(a);
-    if n % 2 == 0 { (a[k - 1] + a[k]) / 2.0 } else { a[k] }
+    if n.is_multiple_of(2) { (a[k - 1] + a[k]) / 2.0 } else { a[k] }
 }
 
 /// `stats_trmean_from_sorted_data` (`src/algos/statistics_float.c`): the mean of the
@@ -315,7 +314,7 @@ pub fn trmean_from_sorted_data_f32(trim: f32, sorted: &[f32]) -> f32 {
     }
     if trim >= 0.5 {
         let k = n / 2;
-        return if n % 2 == 0 { (sorted[k - 1] + sorted[k]) / 2.0 } else { sorted[k] };
+        return if n.is_multiple_of(2) { (sorted[k - 1] + sorted[k]) / 2.0 } else { sorted[k] };
     }
     let ilow = (trim * n as f32).floor() as usize;
     let ihigh = n - ilow - 1;
@@ -339,7 +338,7 @@ pub fn sortnet_median_f64(a: &mut [f64]) -> f64 {
         _ => {
             sortnet(a);
             let k = n / 2;
-            if n % 2 == 0 { (a[k - 1] + a[k]) / 2.0 } else { a[k] }
+            if n.is_multiple_of(2) { (a[k - 1] + a[k]) / 2.0 } else { a[k] }
         }
     }
 }
@@ -352,7 +351,7 @@ pub fn quickmedian_u16(a: &mut [u16]) -> f64 {
         return sortnet_median_u16(a);
     }
     let k = quickselect(a);
-    if n % 2 == 0 { (f64::from(a[k - 1]) + f64::from(a[k])) / 2.0 } else { f64::from(a[k]) }
+    if n.is_multiple_of(2) { (f64::from(a[k - 1]) + f64::from(a[k])) / 2.0 } else { f64::from(a[k]) }
 }
 
 #[inline]
@@ -591,7 +590,7 @@ pub fn histogram_median_u16(a: &mut [u16]) -> f64 {
     }
     let k = (n / 2) as u64;
     let (mut i, mut j, mut sum) = (0usize, 0usize, 0u64);
-    if n % 2 == 0 {
+    if n.is_multiple_of(2) {
         while sum < k && j < 65536 {
             sum += u64::from(h[j]);
             j += 1;
@@ -602,7 +601,7 @@ pub fn histogram_median_u16(a: &mut [u16]) -> f64 {
         sum += u64::from(h[i]);
         i += 1;
     }
-    if n % 2 == 0 { (i as f64 + j as f64 - 2.0) / 2.0 } else { i as f64 - 1.0 }
+    if n.is_multiple_of(2) { (i as f64 + j as f64 - 2.0) / 2.0 } else { i as f64 - 1.0 }
 }
 
 /// `stats_float_mad` of the reference: histogram median of `|x - (float)m|`.

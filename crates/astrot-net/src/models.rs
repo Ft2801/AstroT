@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is an original work of AstroT: no code of another suite is
 // incorporated in it. The model bundles it knows about come from the
 // third-party projects named in the manifest, each under its own license.
@@ -439,10 +438,10 @@ pub struct Outcome {
 /// Checks one file against its manifest entry.
 pub fn verify_file(path: &Path, download: &Download) -> Result<(), String> {
     let meta = std::fs::metadata(path).map_err(|err| format!("{}: {err}", path.display()))?;
-    if let Some(expected) = download.bytes {
-        if meta.len() != expected {
-            return Err(format!("{}: {} bytes, expected {expected}", download.file, meta.len()));
-        }
+    if let Some(expected) = download.bytes
+        && meta.len() != expected
+    {
+        return Err(format!("{}: {} bytes, expected {expected}", download.file, meta.len()));
     }
     if let Some(expected) = download.sha256 {
         let got = sha256_file(path).map_err(|err| format!("{}: {err}", path.display()))?;

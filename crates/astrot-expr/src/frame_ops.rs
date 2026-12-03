@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Seti Astro Suite Pro
 // (https://github.com/setiastro/setiastrosuitepro), Copyright (C) Franklin
 // Marek, licensed under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
@@ -131,7 +130,7 @@ impl FrameFn {
 /// are read in the order they are looked at.
 fn box_blur(a: &[f32], w: usize, h: usize, k: usize, bottom_up: bool) -> Vec<f32> {
     let mut out = vec![0.0f32; a.len()];
-    if bottom_up && k % 2 == 0 {
+    if bottom_up && k.is_multiple_of(2) {
         let turn = |v: &[f32]| v.chunks(w).rev().flatten().copied().collect::<Vec<f32>>();
         guided::box_blur_32f_101(&turn(a), &mut out, w, h, k);
         return turn(&out);

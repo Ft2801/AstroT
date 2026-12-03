@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -197,6 +196,7 @@ pub(crate) struct SettingsLoad {
     pub(crate) preserved: Option<PathBuf>,
 }
 
+#[cfg(test)]
 impl SettingsLoad {
     /// Whether the file existed but could not be used.
     pub(crate) fn is_damaged(&self) -> bool {
@@ -268,11 +268,11 @@ impl AppSettings {
             return SettingsLoad { settings: Self::default(), problem: None, preserved: None };
         };
         let parsed = serde_json::from_str::<Self>(&text);
-        let (mut settings, problem) = match parsed {
-            Ok(s) => (s, None),
+        let (mut settings, problem, preserved) = match parsed {
+            Ok(s) => (s, None, None),
             Err(err) => {
                 let preserved = preserve_broken_settings(path, &text);
-                (Self::default(), Some(format!("the settings file could not be read: {err}")))
+                (Self::default(), Some(format!("the settings file could not be read: {err}")), preserved)
             }
         };
         if settings.stack_defaults_version < 1 {

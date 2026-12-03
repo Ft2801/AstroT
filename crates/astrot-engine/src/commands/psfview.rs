@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Seti Astro Suite
 // Pro (https://github.com/setiastro/setiastrosuitepro), Copyright (C)
 // 2024-2026 Franklin Marek (Seti Astro), licensed under GPL-3.0.  Modified
@@ -128,7 +127,7 @@ fn median_stamp(gray: &[f32], w: usize, h: usize, xs: &[f64], ys: &[f64], half: 
         }
         let (x0, y0) = (x0 as usize, y0 as usize);
         let mut s: Vec<f32> = (0..side).flat_map(|y| gray[(y0 + y) * w + x0..(y0 + y) * w + x0 + side].iter().copied()).collect();
-        let on_rim = |k: usize| k < side || k >= side * (side - 1) || k % side == 0 || k % side == side - 1;
+        let on_rim = |k: usize| k < side || k >= side * (side - 1) || k.is_multiple_of(side) || k % side == side - 1;
         let mut border: Vec<f32> = s.iter().enumerate().filter(|(k, _)| on_rim(*k)).map(|(_, v)| *v).collect();
         let bg = median32(&mut border);
         s.iter_mut().for_each(|v| *v -= bg);

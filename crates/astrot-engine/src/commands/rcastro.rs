@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -543,25 +542,25 @@ fn exec_management(e: &mut Engine, p: &Value) -> Result<Outcome> {
         let (code, jlines) = spawn_capture(&exe, &["--no-banner".into(), "--json".into()], Path::new("."), PROBE_TIMEOUT)?;
         if code == 0 {
             let text = jlines.join("\n");
-            if let Some(i) = text.find('{') {
-                if let Ok(j) = serde_json::from_str::<Value>(&text[i..]) {
-                    if let Some(sv) = j.get("schemaVersion").and_then(Value::as_i64) {
-                        data["schema_version"] = json!(sv);
-                        messages.push(format!("schemaVersion: {sv} (host tag {})", if sv >= 6 { "enabled" } else { "disabled" }));
-                    }
-                    if let Some(products) = j.get("products").and_then(Value::as_array) {
-                        for key in ["bxt", "nxt"] {
-                            let vers: Vec<String> = products
-                                .iter()
-                                .filter(|x| x.get("key").and_then(Value::as_str) == Some(key))
-                                .flat_map(|x| x.get("mlVersions").and_then(Value::as_array).cloned().unwrap_or_default())
-                                .filter_map(|v| v.as_str().map(str::to_owned).or_else(|| v.as_f64().map(|f| format!("{f}"))))
-                                .map(|s| s.trim_end_matches(".0").to_owned())
-                                .collect();
-                            if !vers.is_empty() {
-                                messages.push(format!("{key} ML versions: {}", vers.join(", ")));
-                                data[format!("{key}_ml_versions")] = json!(vers);
-                            }
+            if let Some(i) = text.find('{')
+                && let Ok(j) = serde_json::from_str::<Value>(&text[i..])
+            {
+                if let Some(sv) = j.get("schemaVersion").and_then(Value::as_i64) {
+                    data["schema_version"] = json!(sv);
+                    messages.push(format!("schemaVersion: {sv} (host tag {})", if sv >= 6 { "enabled" } else { "disabled" }));
+                }
+                if let Some(products) = j.get("products").and_then(Value::as_array) {
+                    for key in ["bxt", "nxt"] {
+                        let vers: Vec<String> = products
+                            .iter()
+                            .filter(|x| x.get("key").and_then(Value::as_str) == Some(key))
+                            .flat_map(|x| x.get("mlVersions").and_then(Value::as_array).cloned().unwrap_or_default())
+                            .filter_map(|v| v.as_str().map(str::to_owned).or_else(|| v.as_f64().map(|f| format!("{f}"))))
+                            .map(|s| s.trim_end_matches(".0").to_owned())
+                            .collect();
+                        if !vers.is_empty() {
+                            messages.push(format!("{key} ML versions: {}", vers.join(", ")));
+                            data[format!("{key}_ml_versions")] = json!(vers);
                         }
                     }
                 }

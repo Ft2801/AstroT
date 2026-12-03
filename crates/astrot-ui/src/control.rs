@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -222,7 +221,6 @@ fn ui_action_by_name(name: &str) -> Option<UiAction> {
         UiAction::Preprocessing,
         UiAction::About,
         UiAction::Help,
-        UiAction::Minigame,
         UiAction::AllCommands,
         UiAction::PdfViewer,
         UiAction::ScriptConsole,

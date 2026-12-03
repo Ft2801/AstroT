@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Seti Astro Suite
 // Pro (https://github.com/setiastro/setiastrosuitepro), Copyright (C)
 // 2024-2026 Franklin Marek (Seti Astro), licensed under GPL-3.0.  Modified

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -1279,10 +1278,10 @@ fn draw_series_plot(ui: &mut egui::Ui, series: &[(f64, f64)], selected: &[bool],
         };
         painter.circle_filled(*p, r, c);
     }
-    if response.clicked() {
-        if let Some((i, _)) = nearest {
-            *table_sel = Some(i);
-        }
+    if response.clicked()
+        && let Some((i, _)) = nearest
+    {
+        *table_sel = Some(i);
     }
 }
 

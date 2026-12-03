@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -25,18 +24,6 @@
 use std::collections::HashMap;
 
 use egui::{ColorImage, TextureHandle, TextureOptions};
-
-/// The application logo at the standard icon sizes, rendered from `assets/images/logo.png` by
-/// `packaging/scripts/make_assets.py`.
-pub const LOGO_SIZES: &[(&str, &[u8])] = &[
-    ("16", include_bytes!("../../../assets/icons/app/logo_16.png")),
-    ("24", include_bytes!("../../../assets/icons/app/logo_24.png")),
-    ("32", include_bytes!("../../../assets/icons/app/logo_32.png")),
-    ("48", include_bytes!("../../../assets/icons/app/logo_48.png")),
-    ("64", include_bytes!("../../../assets/icons/app/logo_64.png")),
-    ("128", include_bytes!("../../../assets/icons/app/logo_128.png")),
-    ("256", include_bytes!("../../../assets/icons/app/logo_256.png")),
-];
 
 /// Every icon, by name.
 pub const ICONS: &[(&str, &[u8])] = &[
@@ -149,8 +136,8 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     let src = buf.get(..info.buffer_size())?;
     let rgba: Vec<u8> = match info.color_type {
         png::ColorType::Rgba => src.to_vec(),
-        png::ColorType::Rgb => src.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
-        png::ColorType::GrayscaleAlpha => src.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::Rgb => src.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => src.as_chunks::<2>().0.iter().flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
         png::ColorType::Grayscale => src.iter().flat_map(|&g| [g, g, g, 255]).collect(),
         png::ColorType::Indexed => return None,
     };

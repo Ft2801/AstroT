@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -54,7 +53,7 @@ fn parse_curve(s: &str) -> Result<Vec<CurvePoint>> {
         return Err(Error::param("curve", "a curve needs at least two x,y control points, aborting."));
     }
     let mut out = Vec::with_capacity(vals.len() / 2);
-    for pair in vals.chunks_exact(2) {
+    for pair in vals.as_chunks::<2>().0 {
         if !(0.0..=255.0).contains(&pair[0]) || !(0.0..=255.0).contains(&pair[1]) {
             return Err(Error::param("curve", "curve coordinates run from 0 to 255, aborting."));
         }

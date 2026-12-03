@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -738,7 +737,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "scnr",
             &["rmgreen", "remove_green", "removegreen", "scnr_extra", "scnr_method"],
             SCNR_USAGE,
-            "Subtractive chromatic noise reduction: one target channel, five neutral references,              L* preserved",
+            "Subtractive chromatic noise reduction: one target channel, five neutral references, L* preserved",
             &[Engine, Application, Toolkit],
             parse_scnr,
             exec_scnr,

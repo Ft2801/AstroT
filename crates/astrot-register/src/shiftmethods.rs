@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -224,17 +223,6 @@ fn min_max_loc(result: &[f64]) -> (f64, usize) {
         }
     }
     (max_val, max_i)
-}
-
-/// Outcome of one template match, the engine `kombat_find_template`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct KombatMatch {
-    /// Position of the matched template anchor in the full image (`matchLoc + crop offset +
-    /// percent_moved wobble`, see kombat.cpp).
-    pub dx: i32,
-    pub dy: i32,
-    /// Best score.
-    pub corr: f64,
 }
 
 /// The 8-bit view used by KOMBAT: the engine converts both reference and current images to

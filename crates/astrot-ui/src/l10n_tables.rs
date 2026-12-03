@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -3454,13 +3453,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Datenelement im eingebetteten Block konnte nicht gefunden werden.",
     ),
     (
-        "Could not locate minigame/index.html. Tried: %1",
-        "Impossibile trovare minigame/index.html. Tentato: %1",
-        "No se pudo localizar minigame/index.html. Intentado: %1",
-        "Impossible de localiser minigame/index.html. Tentative : %1",
-        "minigame/index.html konnte nicht gefunden werden. Versucht: %1",
-    ),
-    (
         "Could not match enough stars. Check WCS and Image Quality.",
         "Impossibile abbinare abbastanza stelle. Controlla WCS e qualità.",
         "No se pudieron coincidir suficientes estrellas. Revise WCS.",
@@ -3677,7 +3669,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Ctrl+0: adapter à l'écran",
         "Ctrl+0: An Bildschirm anpassen",
     ),
-    ("Ctrl+M: minigame", "Ctrl+M: minigioco", "Ctrl+M: minijuego", "Ctrl+M : mini-jeu", "Strg+M: Minispiel"),
     ("Ctrl+O: open image", "Ctrl+O: apri immagine", "Ctrl+O: abrir imagen", "Ctrl+O: ouvrir image", "Ctrl+O: Bild öffnen"),
     ("Ctrl+S: save image", "Ctrl+S: salva immagine", "Ctrl+S: guardar imagen", "Ctrl+S: enregistrer image", "Ctrl+S: Bild speichern"),
     ("Ctrl+Z / Ctrl+Shift+Z", "Ctrl+Z / Ctrl+Shift+Z", "Ctrl+Z / Ctrl+Shift+Z", "Ctrl+Z / Ctrl+Shift+Z", "Strg+Z / Strg+Shift+Z"),
@@ -7331,15 +7322,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("Min-Max Range (CLI)", "Min-Max Range (CLI)", "Min-Max Range (CLI)", "Min-Max Range (CLI)", "Min-Max Range (CLI)"),
     ("Min: %1", "Min: %1", "Mín: %1", "Min : %1", "Min: %1"),
     ("Min: N/A", "Min: N/D", "Min: N/D", "Min: N/D", "Min: k. A."),
-    (
-        "Minigame file not found at: %1",
-        "File del minigioco non trovato in: %1",
-        "Archivo de minijuego no encontrado en: %1",
-        "Fichier du mini-jeu non trouvé à : %1",
-        "Minispiel-Datei nicht gefunden unter: %1",
-    ),
-    ("Minigame launched: %1", "Minigioco avviato: %1", "Minijuego lanzado: %1", "Mini-jeu lancé : %1", "Minispiel gestartet: %1"),
-    ("Minigame Not Found", "Minigioco non trovato", "Minijuego no encontrado", "Mini-jeu non trouvé", "Minispiel nicht gefunden"),
     ("Minimum", "Minimo", "Mínimo", "Minimum", "Minimum"),
     ("Minimum Neutral", "Neutro Minimo", "Neutro Mínimo", "Neutre Minimum", "Minimum Neutral"),
     (
@@ -11777,7 +11759,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "StarNet terminé. Validation...",
         "StarNet abgeschlossen. Validiere...",
     ),
-    ("StarNet Error", "Errore StarNet", "Error StarNet", "Erreur StarNet", "StarNet Fehler"),
     (
         "StarNet CPU-only Executable:",
         "Eseguibile StarNet solo CPU:",
@@ -11785,6 +11766,7 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Exécutable StarNet CPU uniquement :",
         "StarNet-Ausführung nur CPU:",
     ),
+    ("StarNet Error", "Errore StarNet", "Error StarNet", "Erreur StarNet", "StarNet Fehler"),
     ("StarNet Executable:", "Eseguibile StarNet:", "Ejecutable StarNet:", "Exécutable StarNet :", "StarNet ausführbare Datei:"),
     (
         "StarNet process cancelled by user.",
@@ -13618,4 +13600,4 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of translated labels (informational; asserted by a test).
 #[cfg(test)]
-pub(crate) const TABLE_LEN: usize = 3365;
+pub(crate) const TABLE_LEN: usize = 3361;

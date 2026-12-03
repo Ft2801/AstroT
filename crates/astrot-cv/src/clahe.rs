@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -121,7 +120,7 @@ pub fn clahe_16u(
         return Err("tile grid exceeds the limit of 16384 tiles");
     }
 
-    let (pad_w, pad_h) = if width % tiles_x == 0 && height % tiles_y == 0 {
+    let (pad_w, pad_h) = if width.is_multiple_of(tiles_x) && height.is_multiple_of(tiles_y) {
         (width, height)
     } else {
         let pad_right = tiles_x - width % tiles_x;

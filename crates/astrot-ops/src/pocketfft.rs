@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from pocketfft (https://github.com/mreineck/pocketfft),
 // Copyright (C) 2010-2022 Max-Planck-Society, Martin Reinecke, licensed under
 // the BSD-3-Clause license; the algorithms descend from FFTPACK by Paul N.
@@ -279,7 +278,7 @@ fn cfft_factors(length: usize) -> Vec<usize> {
         }
         let mut d = 3;
         while d * d <= len {
-            while len % d == 0 {
+            while len.is_multiple_of(d) {
                 fct.push(d);
                 len /= d;
             }
@@ -438,7 +437,7 @@ fn largest_prime_factor(mut n: usize) -> usize {
     }
     let mut x = 3;
     while x * x <= n {
-        while n % x == 0 {
+        while n.is_multiple_of(x) {
             res = x;
             n /= x;
         }
@@ -458,7 +457,7 @@ fn cost_guess(mut n: usize) -> f64 {
     }
     let mut x = 3;
     while x * x <= n {
-        while n % x == 0 {
+        while n.is_multiple_of(x) {
             result += if x <= 5 { x as f64 } else { LFP * x as f64 };
             n /= x;
         }
@@ -643,7 +642,7 @@ impl<T: Real> BluePass<T> {
         // the roots of `2 ip`: those of the plan when its length is a multiple of it
         let size = roots.n;
         let own;
-        let (roots2, rfct2) = if size % (2 * ip) == 0 {
+        let (roots2, rfct2) = if size.is_multiple_of(2 * ip) {
             (roots, size / (2 * ip))
         } else {
             own = SinCos::new_ducc(2 * ip);
@@ -696,13 +695,13 @@ impl<T: Real> BluePass<T> {
 /// `util1d::prime_factors` of ducc0: the twos, then the odd primes in increasing order.
 fn prime_factors(mut n: usize) -> Vec<usize> {
     let mut f = Vec::new();
-    while n % 2 == 0 && n > 0 {
+    while n.is_multiple_of(2) && n > 0 {
         n /= 2;
         f.push(2);
     }
     let mut d = 3;
     while d * d <= n {
-        while n % d == 0 {
+        while n.is_multiple_of(d) {
             f.push(d);
             n /= d;
         }
@@ -1238,7 +1237,11 @@ enum CPlan<T> {
 
 impl<T: Real> CPlan<T> {
     fn new(n: usize, vectorize: bool) -> Self {
-        if vectorize && n > 300 && n <= 100_000 && n % 4 == 0 { Self::Vec(VecPass::new(n)) } else { Self::Plain(Cfftp::new_ducc(n)) }
+        if vectorize && n > 300 && n <= 100_000 && n.is_multiple_of(4) {
+            Self::Vec(VecPass::new(n))
+        } else {
+            Self::Plain(Cfftp::new_ducc(n))
+        }
     }
     fn exec(&self, c: &mut [Cx<T>], fct: T, fwd: bool) {
         match self {
@@ -1321,7 +1324,7 @@ impl<T: Real> Rfftp<T> {
         }
         let mut d = 3;
         while d * d <= len {
-            while len % d == 0 {
+            while len.is_multiple_of(d) {
                 fct.push(d);
                 len /= d;
             }
@@ -1332,7 +1335,7 @@ impl<T: Real> Rfftp<T> {
         }
         // rfftpass::make_pass: an even length past 1000 goes through the complex transform of its
         // half when it is past 10000 or has a factor above 5
-        if n > 1000 && n % 2 == 0 && (n > 10_000 || fct.iter().any(|&f| f > 5)) {
+        if n > 1000 && n.is_multiple_of(2) && (n > 10_000 || fct.iter().any(|&f| f > 5)) {
             if !ducc_cfft_supported(n / 2) {
                 return None;
             }
@@ -1388,7 +1391,7 @@ impl<T: Real> Rfftp<T> {
         let Some((w, plan)) = &self.complexify else { return };
         let n = self.n;
         let half = lit::<T>(0.5);
-        let mut z: Vec<Cx<T>> = c.chunks_exact(2).map(|p| Cx::new(p[0], p[1])).collect();
+        let mut z: Vec<Cx<T>> = c.as_chunks::<2>().0.iter().map(|p| Cx::new(p[0], p[1])).collect();
         if fwd {
             plan.exec(&mut z, T::ONE, true);
             let mut r = vec![T::ZERO; n];
@@ -2163,7 +2166,7 @@ pub const DUCC_VLEN: usize = 4;
 /// The column heights [`ducc_columns`] reproduces: the plain plan of `h` and, for the columns of
 /// the vectorised plan, the quarter of [`VecPass`].
 fn ducc_columns_supported(h: usize) -> bool {
-    ducc_cfft_supported(h) && (!(h > 300 && h <= 100_000 && h % 4 == 0) || ducc_cfft_supported(h / 4))
+    ducc_cfft_supported(h) && (!(h > 300 && h <= 100_000 && h.is_multiple_of(4)) || ducc_cfft_supported(h / 4))
 }
 
 /// `pocketfft_c::bufsize` of the plain plan of a length (in complex samples): the copy of the
@@ -2173,7 +2176,7 @@ fn ducc_plain_bufsize(n: usize) -> usize {
     let fct = cfft_factors(n);
     // only a lone pass of eight (`l1 == 1`) or of one works in place
     let copy = if n == 1 || fct == [8] { 0 } else { n };
-    let critbuf = if n % 1024 == 0 { 16 } else { 0 };
+    let critbuf = if n.is_multiple_of(1024) { 16 } else { 0 };
     let packets = if n > 10_000 && prime_factors(n).len() > 1 {
         let (p0, p1) = packet_sizes(n);
         [p0, p1].iter().filter(|&&p| cfft_factors(p).len() > 1).map(|&p| 9 * p).max().unwrap_or(0)
@@ -2193,7 +2196,7 @@ fn ducc_long_line(n: usize) -> bool {
 /// plan on the first columns, the vectorised plan on the `w % DUCC_VLEN` last ones, or on all of
 /// them for a long column.
 fn ducc_columns(data: &mut [C32], w: usize, h: usize, fwd: bool) {
-    let vec = CPlan::<f32>::new(h, h >= 300 && h % 4 == 0);
+    let vec = CPlan::<f32>::new(h, h >= 300 && h.is_multiple_of(4));
     if ducc_long_line(h) {
         by_columns(data, w, h, |_, line| vec.exec(line, 1.0, fwd));
         return;
@@ -2234,7 +2237,7 @@ pub fn ducc_inv_n(n: usize) -> f32 {
 pub fn next_fast_len_real(n: usize) -> usize {
     let smooth = |mut m: usize| {
         for p in [2, 3, 5] {
-            while m % p == 0 {
+            while m.is_multiple_of(p) {
                 m /= p;
             }
         }

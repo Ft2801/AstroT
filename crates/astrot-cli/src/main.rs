@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -111,7 +110,7 @@ fn cmd_live(args: &[String]) -> Result<()> {
         } else {
             return Err(Error::param(
                 "live",
-                "usage: astrot-cli live (-session=<script.ssf> | [-dark=file] [-flat=file] [-rotate]                  [-32bits] [-gradient_removal]) [-frames=N] [-warmup=MS] [-d <dir>] [--quiet]",
+                "usage: astrot-cli live (-session=<script.ssf> | [-dark=file] [-flat=file] [-rotate] [-32bits] [-gradient_removal]) [-frames=N] [-warmup=MS] [-d <dir>] [--quiet]",
             ));
         }
         i += 1;
@@ -268,9 +267,7 @@ fn cmd_script(args: &[String]) -> Result<()> {
     let _ = signals::install();
     // Messages of the lines that ran are printed even when a later line fails (as the engine logs).
     for line in astrot_engine::parse_script(&text)? {
-        if let Err(err) = run_line(&mut e, &line.words.join(" ")) {
-            return Err(err);
-        }
+        run_line(&mut e, &line.words.join(" "))?;
     }
     Ok(())
 }
@@ -406,7 +403,14 @@ fn cmd_render(args: &[String]) -> Result<()> {
     };
     let img = astrot_io::load(std::path::Path::new(src))?;
     let d = astrot_stretch::display::render(&img, &opt);
-    let png = astrot_ui::Rgba { width: d.width, height: d.height, data: d.rgba }.to_png().map_err(|e| Error::param("png", e))?;
+    // The rows on screen as the interface and `savepng` show them: a bottom-up image is drawn
+    // with its last row on top.
+    let mut rgba = d.rgba;
+    if !img.meta.display_top_down {
+        let row = d.width * 4;
+        rgba = rgba.chunks_exact(row).rev().flatten().copied().collect();
+    }
+    let png = astrot_ui::Rgba { width: d.width, height: d.height, data: rgba }.to_png().map_err(|e| Error::param("png", e))?;
     std::fs::write(dst, png).map_err(|e| Error::Io { path: dst.into(), source: e })?;
     println!("wrote {dst} ({}x{}, step {})", d.width, d.height, d.step);
     Ok(())

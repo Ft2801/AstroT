@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -425,12 +424,12 @@ pub(crate) fn detect_frame_cached(
 
     let depth = cfa::plan_depth(img);
     let mut work_img: Option<Image> = None;
-    if is_cfa(img) {
-        if let Some(b) = cfa::validated_bayer(img) {
-            interpolate_nongreen(&mut data, img.width(), img.height(), b.compiled(), ushort);
-            work_img = Some(image_from_layer(img, &data, ushort)?);
-            messages.push("Undebayered CFA image. Detection is done on green pixels only, using interpolation".into());
-        }
+    if is_cfa(img)
+        && let Some(b) = cfa::validated_bayer(img)
+    {
+        interpolate_nongreen(&mut data, img.width(), img.height(), b.compiled(), ushort);
+        work_img = Some(image_from_layer(img, &data, ushort)?);
+        messages.push("Undebayered CFA image. Detection is done on green pixels only, using interpolation".into());
     }
     let stat_img = work_img.as_ref().unwrap_or(img);
     let stat_layer = if work_img.is_some() { 0 } else { layer };
@@ -542,12 +541,12 @@ pub(crate) fn read_star_list(
         if !line.starts_with('#') && !params_ok {
             return None;
         }
-        if let Some(rest) = line.strip_prefix("# ") {
-            if let Some(n) = rest.split_whitespace().next().and_then(|t| t.parse::<i64>().ok()) {
-                if rest.split_whitespace().nth(1) == Some("stars") && rest.split_whitespace().nth(2) == Some("found") {
-                    nb_stars = n;
-                }
-            }
+        if let Some(rest) = line.strip_prefix("# ")
+            && let Some(n) = rest.split_whitespace().next().and_then(|t| t.parse::<i64>().ok())
+            && rest.split_whitespace().nth(1) == Some("stars")
+            && rest.split_whitespace().nth(2) == Some("found")
+        {
+            nb_stars = n;
         }
         if let Some(rest) = line.strip_prefix("# sigma=") {
             let full = format!("sigma={rest}");
@@ -649,12 +648,12 @@ fn exec_findstar(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let (mut data, ushort) = layer_samples(img, layer);
     let depth = cfa::plan_depth(img);
     let mut work_img: Option<Image> = None;
-    if is_cfa(img) {
-        if let Some(b) = cfa::validated_bayer(img) {
-            interpolate_nongreen(&mut data, img.width(), img.height(), b.compiled(), ushort);
-            work_img = Some(image_from_layer(img, &data, ushort)?);
-            messages.push("Undebayered CFA image. Detection is done on green pixels only, using interpolation".into());
-        }
+    if is_cfa(img)
+        && let Some(b) = cfa::validated_bayer(img)
+    {
+        interpolate_nongreen(&mut data, img.width(), img.height(), b.compiled(), ushort);
+        work_img = Some(image_from_layer(img, &data, ushort)?);
+        messages.push("Undebayered CFA image. Detection is done on green pixels only, using interpolation".into());
     }
     let stat_img = work_img.as_ref().unwrap_or(img);
     let stat_layer = if work_img.is_some() { 0 } else { layer };
@@ -1711,11 +1710,11 @@ fn exec_seqpsf(e: &mut Engine, v: &Value) -> Result<Outcome> {
             area = found.map(|(a, _)| a);
             continue;
         }
-        if layer.is_none() {
-            if let Some(l) = strtoull_prefix(arg).filter(|&l| (l as usize) < nb_layers) {
-                layer = Some(l as usize);
-                continue;
-            }
+        if layer.is_none()
+            && let Some(l) = strtoull_prefix(arg).filter(|&l| (l as usize) < nb_layers)
+        {
+            layer = Some(l as usize);
+            continue;
         }
         if area.is_none() {
             let rest = arg.strip_prefix("-at=").unwrap_or("");
@@ -1847,13 +1846,13 @@ pub(super) fn run_seqpsf(
         let img = seq.load_image(i)?;
         let mut partial = partial_frame(&img, layer, frame_area)?;
         // A CFA frame is fitted on its green pixels only, as the engine's hook does.
-        if super::stars::is_cfa(&partial) {
-            if let Some(b) = cfa::validated_bayer(&partial) {
-                let (mut data, ushort) = layer_samples(&partial, 0);
-                interpolate_nongreen(&mut data, partial.width(), partial.height(), b.compiled(), ushort);
-                partial = image_from_layer(&partial, &data, ushort)?;
-                partial.meta.remove("BAYERPAT");
-            }
+        if super::stars::is_cfa(&partial)
+            && let Some(b) = cfa::validated_bayer(&partial)
+        {
+            let (mut data, ushort) = layer_samples(&partial, 0);
+            interpolate_nongreen(&mut data, partial.width(), partial.height(), b.compiled(), ushort);
+            partial = image_from_layer(&partial, &data, ushort)?;
+            partial.meta.remove("BAYERPAT");
         }
         let phot_set = phot_set_for_image(e, &partial);
         let mut frame_messages = Vec::new();

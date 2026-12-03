@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file implements the tessellation and the indexing scheme of K. M. Gorski
 // et al., "HEALPix: A Framework for High-Resolution Discretization and Fast
 // Analysis of Data Distributed on the Sphere", ApJ 622, 759 (2005), sections 4
@@ -220,7 +219,7 @@ impl Healpix {
         // longitudes alternate between the two phases, which is the twist of equation 9.
         for i in nside..3 * nside {
             let z = (2.0 * n - (i + 1) as f64) * 2.0 / (3.0 * n);
-            let phase = if (i - nside) % 2 == 0 { 0.0 } else { 0.5 };
+            let phase = if (i - nside).is_multiple_of(2) { 0.0 } else { 0.5 };
             rings.push(Ring { index: i, start, cells: 4 * nside, lat: z.clamp(-1.0, 1.0).asin(), phase });
             start += 4 * nside;
         }
@@ -555,11 +554,12 @@ impl Map {
         let step = self.healpix.cell_size();
         for k in 0..8 {
             let bearing = k as f64 * FRAC_PI_2 * 0.5;
-            if let Some(probe) = self.cell_of(advance(s, bearing, step)) {
-                if !cells[..count].contains(&probe) && count < cells.len() {
-                    cells[count] = probe;
-                    count += 1;
-                }
+            if let Some(probe) = self.cell_of(advance(s, bearing, step))
+                && !cells[..count].contains(&probe)
+                && count < cells.len()
+            {
+                cells[count] = probe;
+                count += 1;
             }
         }
         if count == 0 {

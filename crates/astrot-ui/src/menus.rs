@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -114,9 +113,6 @@ pub enum UiAction {
     ColorProfile,
     Welcome,
     BlinkComparator,
-    /// TStar hidden easter egg (Ctrl+M in MainWindow.cpp): opens the bundled JavaScript
-    /// minigame in the system browser.
-    Minigame,
     /// The panel that lists every command of the registry with a filter, so that a command
     /// stays reachable from the interface even when its family has no menu of its own.
     AllCommands,

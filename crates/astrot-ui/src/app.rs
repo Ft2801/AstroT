@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -925,6 +924,11 @@ impl AstroTApp {
         self.pump_live_log();
         self.pump_job(&ctx);
         self.pump_line_job(&ctx);
+        // The views a command opened beside its image (the star mask of StarNet), whatever ran it:
+        // a dialog, the console, a script or a bundle.
+        for view in std::mem::take(&mut self.session.created_docs) {
+            self.show_doc(view);
+        }
         self.shortcuts(&ctx);
         self.rename_dialog(&ctx);
         self.message_box_ui(&ctx);
@@ -996,8 +1000,6 @@ impl AstroTApp {
         fire(Modifiers::COMMAND, Key::Equals, UiAction::ZoomIn, p);
         fire(Modifiers::COMMAND, Key::Minus, UiAction::ZoomOut, p);
         fire(Modifiers::NONE, Key::F1, UiAction::Help, p);
-        // TStar MainWindow.cpp:1375-1379: hidden QAction `Ctrl+M` launches the minigame.
-        fire(Modifiers::COMMAND, Key::M, UiAction::Minigame, p);
         if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::K))) {
             self.state.right_tab = Some(RightTab::Search);
             self.search_focus = true;
@@ -2277,13 +2279,12 @@ impl AstroTApp {
 
         // Click on the button of the previous frame is handled here so the
         // freshly computed values render in this same frame.
-        if self.pending_stats_calc.take().is_some() {
-            if let Some(id) = active {
-                if let Some(doc) = self.session.doc(id) {
-                    let (stats, status) = astrot_engine::tstar_panel_stats(&self.session.engine, &doc.image);
-                    self.stats_cache = Some((id, Box::new(stats), status));
-                }
-            }
+        if self.pending_stats_calc.take().is_some()
+            && let Some(id) = active
+            && let Some(doc) = self.session.doc(id)
+        {
+            let (stats, status) = astrot_engine::tstar_panel_stats(&self.session.engine, &doc.image);
+            self.stats_cache = Some((id, Box::new(stats), status));
         }
 
         let cached: Option<&(u64, Box<astrot_engine::PanelStats>, astrot_engine::PanelStatus)> =
@@ -3086,7 +3087,6 @@ impl AstroTApp {
             "Shift + draw a selection: create a new view",
             "Ctrl+Z / Ctrl+Shift+Z: undo / redo",
             "Ctrl+0: fit to screen",
-            "Ctrl+M: minigame",
         ] {
             p.text(Pos2::new(r.min.x + 25.0, y), Align2::LEFT_TOP, crate::l10n::t(line), FontId::proportional(12.0), t.mdi_hint_text);
             y += 18.0;
@@ -3593,40 +3593,6 @@ impl AstroTApp {
                 self.state.add_window("All Commands", WindowKind::Palette { filter: String::new() }, [620.0, 640.0]);
                 Ok(())
             }
-            UiAction::Minigame => {
-                // TStar `MainWindow::openMinigame` (Ctrl+M easter egg): locate
-                // `minigame/index.html` next to TStar and open it with
-                // `QDesktopServices::openUrl`. AstroT bundles the three verbatim from TStar
-                // files (`assets/minigame/`) inside the binary, materialises them
-                // into the per-user data directory (so relative asset paths keep working
-                // exactly like TStar's on-disk copy) and opens the page in the system
-                // default browser.
-                let base = astrot_core::dirs::data_home()
-                    .ok_or_else(|| "Minigame: the data folder of the user is unknown (no home directory)".to_string())?
-                    .join("AstroT")
-                    .join("minigame");
-                materialize_minigame(&base)?;
-                let html = base.join("index.html");
-                if !self.system_open_enabled {
-                    return Ok(());
-                }
-                // System browser, like QDesktopServices::openUrl: xdg-open (Linux),
-                // open (macOS), the URL handler on Windows.
-                #[cfg(target_os = "windows")]
-                let spawned =
-                    std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &html.display().to_string()]).spawn();
-                #[cfg(target_os = "macos")]
-                let spawned = std::process::Command::new("open").arg(&html).spawn();
-                #[cfg(all(unix, not(target_os = "macos")))]
-                let spawned = std::process::Command::new("xdg-open").arg(&html).spawn();
-                match spawned {
-                    Ok(_) => {
-                        self.session.log(LogLevel::Success, format!("Minigame launched: {}", html.display()));
-                        Ok(())
-                    }
-                    Err(e) => Err(format!("Minigame: could not open the system browser: {e}")),
-                }
-            }
             UiAction::OpenLogFolder => {
                 let dir = astrot_core::logger::log_dir()
                     .ok_or_else(|| "The data folder of the user is unknown (no home directory)".to_string())?;
@@ -3774,10 +3740,10 @@ impl AstroTApp {
                 .collect();
             crate::snapshot::draw_star_marks(&mut snapshot, &marks);
         }
-        if self.wcs_grid_visible {
-            if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&image.image.meta) {
-                crate::snapshot::draw_wcs_grid_overlay(&mut snapshot, &wcs, image.image.width(), image.image.height(), (x0, y0, x1, y1), 0);
-            }
+        if self.wcs_grid_visible
+            && let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&image.image.meta)
+        {
+            crate::snapshot::draw_wcs_grid_overlay(&mut snapshot, &wcs, image.image.width(), image.image.height(), (x0, y0, x1, y1), 0);
         }
         if self.annotation_doc == Some(doc) {
             let scale = (scale_x + scale_y) * 0.5;
@@ -3805,27 +3771,21 @@ impl AstroTApp {
                 .collect();
             crate::snapshot::draw_annotation_marks(&mut snapshot, &marks);
         }
-        if self.tilt_overlay_doc == Some(doc) {
-            if let Some(tilt) = self.tilt_overlay {
-                crate::snapshot::draw_tilt_overlay(
-                    &mut snapshot,
-                    image.image.width(),
-                    image.image.height(),
-                    (x0, y0, x1, y1),
-                    crate::snapshot::TiltMetrics { quadrants: tilt.quadrants, centre_fwhm: tilt.centre_fwhm },
-                );
-            }
+        if self.tilt_overlay_doc == Some(doc)
+            && let Some(tilt) = self.tilt_overlay
+        {
+            crate::snapshot::draw_tilt_overlay(
+                &mut snapshot,
+                image.image.width(),
+                image.image.height(),
+                (x0, y0, x1, y1),
+                crate::snapshot::TiltMetrics { quadrants: tilt.quadrants, centre_fwhm: tilt.centre_fwhm },
+            );
         }
-        if self.session.engine.disto {
-            if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&image.image.meta) {
-                crate::snapshot::draw_wcs_distortion_overlay(
-                    &mut snapshot,
-                    &wcs,
-                    image.image.width(),
-                    image.image.height(),
-                    (x0, y0, x1, y1),
-                );
-            }
+        if self.session.engine.disto
+            && let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&image.image.meta)
+        {
+            crate::snapshot::draw_wcs_distortion_overlay(&mut snapshot, &wcs, image.image.width(), image.image.height(), (x0, y0, x1, y1));
         }
         Ok(snapshot)
     }
@@ -4369,10 +4329,10 @@ impl AstroTApp {
         self.fit_passes.remove(&id);
         self.preview_cache.remove(&id);
         self.preview_debounce.remove(&id);
-        if let Some(doc) = doc {
-            if self.state.image_window_of(doc).is_none() {
-                self.session.close(doc);
-            }
+        if let Some(doc) = doc
+            && self.state.image_window_of(doc).is_none()
+        {
+            self.session.close(doc);
         }
     }
 
@@ -4460,11 +4420,11 @@ impl AstroTApp {
             },
             C::Refresh { id } => {
                 let did = if id > 0 { Some(id as u64) } else { self.state.active_doc() };
-                if let Some(did) = did {
-                    if self.session.doc(did).is_some() {
-                        self.textures.remove(&did);
-                        self.state.active = Some(did);
-                    }
+                if let Some(did) = did
+                    && self.session.doc(did).is_some()
+                {
+                    self.textures.remove(&did);
+                    self.state.active = Some(did);
                 }
                 respond(R::Unit);
             }
@@ -4762,10 +4722,10 @@ impl AstroTApp {
                 respond(R::Unit);
             }
             C::DialogClose { result } => {
-                if let Some(d) = self.js_dialog.as_mut() {
-                    if d.closed.is_none() {
-                        d.closed = Some(result);
-                    }
+                if let Some(d) = self.js_dialog.as_mut()
+                    && d.closed.is_none()
+                {
+                    d.closed = Some(result);
                 }
                 respond(R::Unit);
             }
@@ -4998,49 +4958,10 @@ pub(crate) fn choose_script_dir(cwd: &std::path::Path, extra: &str) -> std::path
     cwd.to_path_buf()
 }
 
-/// The three verbatim TStar minigame files bundled inside the binary
-/// (`assets/minigame/`, copied from TStar `src/minigame/`).
-pub(crate) const MINIGAME_FILES: [(&str, &[u8]); 3] = [
-    ("index.html", include_bytes!("../../../assets/minigame/index.html")),
-    ("game.js", include_bytes!("../../../assets/minigame/game.js")),
-    ("style.css", include_bytes!("../../../assets/minigame/style.css")),
-];
-
-/// Writes the bundled minigame files into `base`, refreshing only the ones whose content
-/// changed, like TStar's on-disk `minigame/` directory next to the executable.
-pub(crate) fn materialize_minigame(base: &std::path::Path) -> Result<(), String> {
-    std::fs::create_dir_all(base).map_err(|e| format!("Minigame: cannot create {}: {e}", base.display()))?;
-    for (name, bytes) in MINIGAME_FILES {
-        let path = base.join(name);
-        if std::fs::read(&path).ok().as_deref() != Some(bytes) {
-            std::fs::write(&path, bytes).map_err(|e| format!("Minigame: cannot write {}: {e}", path.display()))?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::unreachable)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn minigame_files_are_bundled_and_materialized() {
-        // The three TStar minigame sources are embedded verbatim (Ctrl+M easter egg).
-        let html = MINIGAME_FILES.iter().find(|(n, _)| *n == "index.html").unwrap().1;
-        let js = MINIGAME_FILES.iter().find(|(n, _)| *n == "game.js").unwrap().1;
-        let css = MINIGAME_FILES.iter().find(|(n, _)| *n == "style.css").unwrap().1;
-        assert!(std::str::from_utf8(html).unwrap().contains("<canvas") || std::str::from_utf8(html).unwrap().contains("game.js"));
-        assert!(!js.is_empty() && !css.is_empty());
-        let dir = std::env::temp_dir().join(format!("astrot-minigame-test-{}", std::process::id()));
-        materialize_minigame(&dir).unwrap();
-        for (name, bytes) in MINIGAME_FILES {
-            assert_eq!(std::fs::read(dir.join(name)).unwrap(), bytes, "{name} is materialized verbatim");
-        }
-        // Idempotent: a second run rewrites nothing and still succeeds.
-        materialize_minigame(&dir).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn debayer_menu_opens_the_tstar_edge_aware_dialog_by_default() {
@@ -5519,7 +5440,9 @@ mod tests {
         let snapshot = app.render_display_snapshot(doc).expect("the annotated snapshot renders");
         let green = snapshot
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|pixel| i16::from(pixel[1]) > i16::from(pixel[0]) + 20 && i16::from(pixel[1]) > i16::from(pixel[2]) + 20)
             .count();
         assert!(green > 0, "the saved view contains the annotation crosshair and label");
@@ -5529,7 +5452,9 @@ mod tests {
         let other_snapshot = app.render_display_snapshot(other).expect("the second view renders");
         let other_green = other_snapshot
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|pixel| i16::from(pixel[1]) > i16::from(pixel[0]) + 20 && i16::from(pixel[1]) > i16::from(pixel[2]) + 20)
             .count();
         assert_eq!(other_green, 0, "annotations from one open image do not leak onto another");
@@ -5584,7 +5509,9 @@ mod tests {
         assert_ne!(baseline.data, visible.data);
         let red_or_blue = visible
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|pixel| (pixel[0] > pixel[1] && pixel[0] > pixel[2]) || (pixel[2] > pixel[0] && pixel[2] > pixel[1]))
             .count();
         assert!(red_or_blue > 20, "the raster contains the WCS coordinate grid: {red_or_blue}");
@@ -5618,7 +5545,7 @@ mod tests {
         assert_eq!(app.star_overlay_doc, Some(doc));
         assert!(!app.star_overlays.is_empty(), "the command Outcome.data reached the UI state");
         let with_stars = app.render_display_snapshot(doc).expect("the star overlay is snapshotted");
-        let violet = with_stars.data.chunks_exact(4).filter(|pixel| pixel[0] > 100 && pixel[2] > 180 && pixel[1] < 100).count();
+        let violet = with_stars.data.as_chunks::<4>().0.iter().filter(|pixel| pixel[0] > 100 && pixel[2] > 180 && pixel[1] < 100).count();
         assert!(violet > 20, "the saved image contains the saturated fitted PSF outline: {violet}; measurements={:?}", app.star_overlays);
 
         app.control("engine.execute", &serde_json::json!({"doc": doc, "command": "clearstar", "params": {}}))
@@ -5626,7 +5553,7 @@ mod tests {
         assert!(app.star_overlays.is_empty());
         let without_stars = app.render_display_snapshot(doc).expect("the cleared image is snapshotted");
         assert!(
-            !without_stars.data.chunks_exact(4).any(|pixel| pixel[0] > 100 && pixel[2] > 180 && pixel[1] < 100),
+            !without_stars.data.as_chunks::<4>().0.iter().any(|pixel| pixel[0] > 100 && pixel[2] > 180 && pixel[1] < 100),
             "clearstar removes the saturated-star layer from the saved image"
         );
     }
@@ -5655,7 +5582,9 @@ mod tests {
         assert!(metrics.quadrants.iter().all(|value| *value > 0.0));
         let before = app.render_display_snapshot(doc).expect("the tilt overlay is snapshotted");
         let peach_count = |data: &[u8]| {
-            data.chunks_exact(4)
+            data.as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|pixel| u16::from(pixel[0]) > u16::from(pixel[1]) + 20 && pixel[1] > pixel[2] && pixel[2] > 80)
                 .count()
         };
@@ -5694,7 +5623,13 @@ mod tests {
         assert!(app.session.engine.disto);
         let after = app.render_display_snapshot(doc).expect("the image snapshot renders with the overlay");
         assert_ne!(before.data, after.data, "the `disto` layer is composited into the saved image");
-        let red = after.data.chunks_exact(4).filter(|pixel| pixel[0] > 80 && pixel[0] > pixel[1] + 30 && pixel[0] > pixel[2] + 30).count();
+        let red = after
+            .data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[0] > 80 && pixel[0] > pixel[1] + 30 && pixel[0] > pixel[2] + 30)
+            .count();
         assert!(red > 100, "the saved raster contains the Pipeline red distortion vectors");
         app.exec_console_line("disto clear").expect("the real command clears the diagnostic overlay");
         assert!(!app.session.engine.disto);

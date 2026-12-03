@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Seti Astro Suite
 // Pro (https://github.com/setiastro/setiastrosuitepro), Copyright (C)
 // 2024-2026 Franklin Marek (Seti Astro), licensed under GPL-3.0.  Modified
@@ -248,10 +247,10 @@ fn exec_fits_bundle(e: &mut Engine, v: &Value) -> Result<Outcome> {
         _ => SampleFormat::F32,
     };
     let out = e.resolve(&p.out);
-    if let Some(parent) = out.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
-        }
+    if let Some(parent) = out.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|err| Error::io(parent, err))?;
     }
     let mut bytes: Vec<u8> = Vec::new();
     let mut entries: Vec<Value> = Vec::new();
@@ -269,10 +268,10 @@ fn exec_fits_bundle(e: &mut Engine, v: &Value) -> Result<Outcome> {
         bytes.extend_from_slice(&hdu);
         if p.separate {
             let dir = out.parent().unwrap_or(Path::new("."));
-            if let Some(parent) = out.parent() {
-                if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(dir).map_err(|err| Error::io(dir, err))?;
-                }
+            if let Some(parent) = out.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(dir).map_err(|err| Error::io(dir, err))?;
             }
             let single = dir.join(format!("{title}.fit"));
             astrot_fits::write_image_checksum(&single, &img, sample, false)?;

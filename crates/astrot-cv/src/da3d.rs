@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -557,10 +556,10 @@ fn compute_tiling(rows: usize, columns: usize, ntiles: usize) -> (usize, usize) 
     }
     let mut rl = r_low.max(1) as usize;
     let mut ru = r_up as usize;
-    while ntiles % rl != 0 {
+    while !ntiles.is_multiple_of(rl) {
         rl -= 1;
     }
-    while ntiles % ru != 0 {
+    while !ntiles.is_multiple_of(ru) {
         ru += 1;
     }
     if ru * rl * columns > ntiles * rows { (rl, ntiles / rl) } else { (ru, ntiles / ru) }
@@ -1099,7 +1098,7 @@ mod tests {
     #[test]
     fn a_monochrome_colour_frame_is_reduced() {
         let mut img = Img::new(2, 2, 3);
-        for v in img.data.chunks_exact_mut(3) {
+        for v in img.data.as_chunks_mut::<3>().0 {
             v[0] = 0.25;
             v[1] = 0.25;
             v[2] = 0.25;

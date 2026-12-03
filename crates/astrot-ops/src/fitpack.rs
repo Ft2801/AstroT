@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from FITPACK by P. Dierckx (curfit, fpcurf, fpbspl,
 // fpgivs, fprota, fpback, splev), as distributed with SciPy
 // (https://github.com/scipy/scipy, BSD-3-Clause). Translated to Rust by

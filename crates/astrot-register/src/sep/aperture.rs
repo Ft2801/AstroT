@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from SEP (https://github.com/sep-developers/sep),
 // aperture.c, Copyright 2014 the SEP developers, licensed under
 // LGPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801) in 2026.

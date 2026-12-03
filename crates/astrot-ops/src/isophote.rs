@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file reimplements the behaviour of the elliptical isophote analysis of
 // photutils (hosted at https://github.com/astropy/photutils), which is licensed
 // under a 3-clause BSD licence.  Original copyright (C) 2011-2026 the photutils
@@ -175,10 +174,10 @@ impl<'a> IsoPlane<'a> {
 
     fn at(&self, x: usize, y: usize) -> Option<f64> {
         let i = y.checked_mul(self.w)?.checked_add(x)?;
-        if let Some(m) = self.mask {
-            if *m.get(i)? {
-                return None;
-            }
+        if let Some(m) = self.mask
+            && *m.get(i)?
+        {
+            return None;
         }
         Some(f64::from(*self.data.get(i)?))
     }
@@ -856,10 +855,10 @@ pub fn fit_image(
         geometry = last.geometry;
         let next = geometry.update_sma(step);
         geometry.sma = next;
-        if let Some(m) = maxsma {
-            if next >= m {
-                break;
-            }
+        if let Some(m) = maxsma
+            && next >= m
+        {
+            break;
         }
         if next > (plane.w.max(plane.h) as f64) * 4.0 {
             break;
@@ -877,15 +876,15 @@ pub fn fit_image(
         if iso.valid {
             out.push(iso);
         }
-        if stop < 0 {
-            if let Some(mut bad) = out.pop() {
-                // `_fix_last_isophote(isophote_list, 0)`: the geometry of the first isophote.
-                let reference = out.first().map(|r| r.geometry).unwrap_or(first_geometry);
-                fix_geometry(&mut bad.geometry, reference);
-                bad.sample = extract(plane, &bad.geometry, opts.sclip, opts.n_clip);
-                bad.sample.update(plane, opts.fixed(), opts.sclip, opts.n_clip);
-                out.push(build_isophote(bad.sample, bad.n_iter, bad.valid, 5));
-            }
+        if stop < 0
+            && let Some(mut bad) = out.pop()
+        {
+            // `_fix_last_isophote(isophote_list, 0)`: the geometry of the first isophote.
+            let reference = out.first().map(|r| r.geometry).unwrap_or(first_geometry);
+            fix_geometry(&mut bad.geometry, reference);
+            bad.sample = extract(plane, &bad.geometry, opts.sclip, opts.n_clip);
+            bad.sample.update(plane, opts.fixed(), opts.sclip, opts.n_clip);
+            out.push(build_isophote(bad.sample, bad.n_iter, bad.valid, 5));
         }
         if stop == 3 {
             break;

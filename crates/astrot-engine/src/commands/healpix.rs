@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file implements the reading and the rendering of the sky maps of K. M.
 // Gorski et al., "HEALPix: A Framework for High-Resolution Discretization and
 // Fast Analysis of Data Distributed on the Sphere", ApJ 622, 759 (2005).
@@ -368,12 +367,12 @@ mod tests {
         for card in cards {
             header.push_str(&format!("{card:<80}"));
         }
-        while header.len() % 2880 != 0 {
+        while !header.len().is_multiple_of(2880) {
             header.push(' ');
         }
         let mut out = header.into_bytes();
         out.extend_from_slice(data);
-        while out.len() % 2880 != 0 {
+        while !out.len().is_multiple_of(2880) {
             out.push(0);
         }
         out

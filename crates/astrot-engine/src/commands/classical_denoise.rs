@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Seti Astro Suite
 // Pro (https://github.com/setiastro/setiastrosuitepro), Copyright (C)
 // 2024-2026 Franklin Marek (Seti Astro), licensed under GPL-3.0.  Modified
@@ -250,7 +249,7 @@ fn fast_exp(y: f64) -> f64 {
 /// order (the integral image is reused from one shift to the next, as the Cython kernel does),
 /// the weights from `_fast_exp`.
 fn nl_means(image: &[f32], w: usize, h: usize, h_val: f64, patch: usize, dist: usize, sigma: f64) -> Vec<f32> {
-    let s = if patch % 2 == 0 { patch + 1 } else { patch };
+    let s = if patch.is_multiple_of(2) { patch + 1 } else { patch };
     let d = dist as i64;
     let offset = s / 2;
     let pad = offset + dist + 1;
@@ -546,7 +545,7 @@ fn denoise_plane_raw(p: &DenoiseParams, plane: &[f32], w: usize, h: usize) -> Ve
         "nlmeans" => {
             let odd = |n: i64| {
                 let n = n.max(1) as usize;
-                if n % 2 == 0 { n + 1 } else { n }
+                if n.is_multiple_of(2) { n + 1 } else { n }
             };
             nl_means(plane, w, h, p.nlm_h, odd(p.nlm_patch), odd(p.nlm_dist), estimate_sigma(plane, w, h))
         }

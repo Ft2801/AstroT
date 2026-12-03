@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file reproduces the numerical behaviour of NumPy (hosted at
 // https://github.com/numpy/numpy), which is licensed under BSD-3-Clause.
 // Original copyright (C) 2005-2025 NumPy Developers.

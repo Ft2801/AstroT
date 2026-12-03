@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -105,9 +104,36 @@ fn check(name: &str, r: Result<String, Vec<String>>) -> bool {
     }
 }
 
+/// The local tools follow the newest stable Rust as the CI does: `rustup update stable` runs once
+/// a day (the stamp is `target/.rust-stable-checked`); `ASTROT_NO_RUST_UPDATE=1` skips it.
+fn follow_latest_stable() {
+    if std::env::var_os("ASTROT_NO_RUST_UPDATE").is_some() || std::env::var_os("GITHUB_ACTIONS").is_some() {
+        return;
+    }
+    let stamp = root().join("target").join(".rust-stable-checked");
+    let fresh = std::fs::metadata(&stamp)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < std::time::Duration::from_secs(20 * 3600));
+    if fresh {
+        return;
+    }
+    println!("==> rust: rustup update stable (once a day)");
+    match Command::new("rustup").args(["update", "stable", "--no-self-update"]).status() {
+        Ok(s) if s.success() => {
+            let _ = std::fs::create_dir_all(root().join("target"));
+            let _ = std::fs::write(&stamp, b"");
+        }
+        Ok(s) => println!("!! rustup update stable failed ({s}); the installed stable is used"),
+        Err(e) => println!("!! rustup could not start ({e}); the installed stable is used"),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let task = args.first().cloned().unwrap_or_default();
+    follow_latest_stable();
     let py = python();
     let r = root();
     let ok = match task.as_str() {

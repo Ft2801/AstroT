@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -176,18 +175,16 @@ fn parse_value_field(field: &str) -> (CardValue, String) {
 
 /// Merge `CONTINUE` cards into the preceding long-string card.
 pub(crate) fn push_with_continue(cards: &mut Vec<Card>, card: Card) {
-    if card.key == "CONTINUE" {
-        if let (Some(last), CardValue::Str(more)) = (cards.last_mut(), &card.value) {
-            if let CardValue::Str(s) = &mut last.value {
-                if let Some(stripped) = s.strip_suffix('&') {
-                    *s = format!("{stripped}{more}");
-                    if !card.comment.is_empty() {
-                        last.comment = card.comment.clone();
-                    }
-                    return;
-                }
-            }
+    if card.key == "CONTINUE"
+        && let (Some(last), CardValue::Str(more)) = (cards.last_mut(), &card.value)
+        && let CardValue::Str(s) = &mut last.value
+        && let Some(stripped) = s.strip_suffix('&')
+    {
+        *s = format!("{stripped}{more}");
+        if !card.comment.is_empty() {
+            last.comment = card.comment.clone();
         }
+        return;
     }
     cards.push(card);
 }

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -293,10 +292,10 @@ impl ScriptRuntime {
 
     /// Join finished workers (called each frame) and refresh `state`.
     pub fn poll_done(&mut self) {
-        if self.worker.as_ref().map(|j| j.is_finished()) == Some(true) {
-            if let Some(j) = self.worker.take() {
-                self.state = j.join().unwrap_or(ScriptState::Failed);
-            }
+        if self.worker.as_ref().map(|j| j.is_finished()) == Some(true)
+            && let Some(j) = self.worker.take()
+        {
+            self.state = j.join().unwrap_or(ScriptState::Failed);
         }
     }
 
@@ -1243,10 +1242,10 @@ fn make_image(cx: &mut Context, binding: ImageBinding) -> JsResult<JsObject> {
 
 fn view_refresh(this: &JsValue, _a: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let mut id = 0i64;
-    if let Some(o) = this.as_object() {
-        if let Some(n) = js_number(&o.get(js_string!("__viewId"), cx)?) {
-            id = n as i64;
-        }
+    if let Some(o) = this.as_object()
+        && let Some(n) = js_number(&o.get(js_string!("__viewId"), cx)?)
+    {
+        id = n as i64;
     }
     let id = if id > 0 { id } else { with_host(|h| h.host.active_view())? };
     let _ = with_host(|h| h.host.call(HostCall::Refresh { id }))?;
@@ -2076,18 +2075,18 @@ fn serialize_widget(node: &JsValue, cx: &mut Context) -> JsResult<serde_json::Va
     let j = match kind.as_str() {
         "vsizer" | "hsizer" => {
             let mut children = Vec::new();
-            if let Ok(ch_v) = o.get(js_string!("__children"), cx) {
-                if let Some(ch) = ch_v.as_object() {
-                    let n = ch.get(js_string!("length"), cx).ok().and_then(|v| js_number(&v)).unwrap_or(0.0) as usize;
-                    for i in 0..n {
-                        let entry = ch.get(u32::try_from(i).unwrap_or(u32::MAX), cx)?;
-                        if let Some(e) = entry.as_object() {
-                            let node_v = e.get(js_string!("node"), cx).unwrap_or(JsValue::null());
-                            let stretch = e.get(js_string!("stretch"), cx).ok().and_then(|v| js_number(&v)).unwrap_or(0.0);
-                            let mut cw = serialize_widget(&node_v, cx)?;
-                            cw["stretch"] = json!(stretch);
-                            children.push(cw);
-                        }
+            if let Ok(ch_v) = o.get(js_string!("__children"), cx)
+                && let Some(ch) = ch_v.as_object()
+            {
+                let n = ch.get(js_string!("length"), cx).ok().and_then(|v| js_number(&v)).unwrap_or(0.0) as usize;
+                for i in 0..n {
+                    let entry = ch.get(u32::try_from(i).unwrap_or(u32::MAX), cx)?;
+                    if let Some(e) = entry.as_object() {
+                        let node_v = e.get(js_string!("node"), cx).unwrap_or(JsValue::null());
+                        let stretch = e.get(js_string!("stretch"), cx).ok().and_then(|v| js_number(&v)).unwrap_or(0.0);
+                        let mut cw = serialize_widget(&node_v, cx)?;
+                        cw["stretch"] = json!(stretch);
+                        children.push(cw);
                     }
                 }
             }
@@ -2106,12 +2105,12 @@ fn serialize_widget(node: &JsValue, cx: &mut Context) -> JsResult<serde_json::Va
         "checkbox" => json!({"k": "checkbox", "wid": wid, "text": gets(&o, "text", cx), "checked": getb(&o, "checked", cx)}),
         "combo" => {
             let mut items = Vec::new();
-            if let Ok(it) = o.get(js_string!("__items"), cx) {
-                if let Some(arr) = it.as_object() {
-                    let n = arr.get(js_string!("length"), cx).ok().and_then(|v| js_number(&v)).unwrap_or(0.0) as usize;
-                    for i in 0..n {
-                        items.push(arr.get(u32::try_from(i).unwrap_or(u32::MAX), cx).ok().map(|v| js_to_string(&v)).unwrap_or_default());
-                    }
+            if let Ok(it) = o.get(js_string!("__items"), cx)
+                && let Some(arr) = it.as_object()
+            {
+                let n = arr.get(js_string!("length"), cx).ok().and_then(|v| js_number(&v)).unwrap_or(0.0) as usize;
+                for i in 0..n {
+                    items.push(arr.get(u32::try_from(i).unwrap_or(u32::MAX), cx).ok().map(|v| js_to_string(&v)).unwrap_or_default());
                 }
             }
             json!({"k": "combo", "wid": wid, "items": items, "selectedIndex": getn(&o, "selectedIndex", cx)})
@@ -2173,14 +2172,14 @@ fn dispatch_widget_event(id: i64, ty: &str, v: f64, cx: &mut Context) -> JsResul
     };
     let _ = prop;
     let cb = obj.get(js_string!(handler), cx)?;
-    if let Some(f) = cb.as_object() {
-        if f.is_callable() {
-            let recv = JsValue::from(obj.clone());
-            match ty {
-                "clicked" | "sliderPressed" | "sliderReleased" => f.call(&recv, &[], cx)?,
-                _ => f.call(&recv, &[JsValue::from(v)], cx)?,
-            };
-        }
+    if let Some(f) = cb.as_object()
+        && f.is_callable()
+    {
+        let recv = JsValue::from(obj.clone());
+        match ty {
+            "clicked" | "sliderPressed" | "sliderReleased" => f.call(&recv, &[], cx)?,
+            _ => f.call(&recv, &[JsValue::from(v)], cx)?,
+        };
     }
     Ok(())
 }
@@ -2579,22 +2578,20 @@ fn draw_histogram_widget(
     // Ghost behind the data.
     place_rows("ghost", &[egui::Color32::from_gray(0x66), egui::Color32::from_gray(0x5a), egui::Color32::from_gray(0x4e)], 1.0);
     place_rows("data", &colors_data, 1.5);
-    if show_curve {
-        if let Some(curve) = hist.get("curve").and_then(|c| c.as_array()) {
-            let pts: Vec<egui::Pos2> = curve
-                .iter()
-                .filter_map(serde_json::Value::as_f64)
-                .enumerate()
-                .map(|(i, v)| {
-                    egui::pos2(
-                        rect.left() + rect.width() * (i as f32 + 0.5) / curve.len().max(1) as f32,
-                        rect.bottom() - rect.height() * (v as f32).clamp(0.0, 1.0) * 0.92 - rect.height() * 0.04,
-                    )
-                })
-                .collect();
-            if pts.len() >= 2 {
-                painter.add(egui::Shape::line(pts, egui::Stroke::new(1.5, egui::Color32::from_gray(0xee))));
-            }
+    if show_curve && let Some(curve) = hist.get("curve").and_then(|c| c.as_array()) {
+        let pts: Vec<egui::Pos2> = curve
+            .iter()
+            .filter_map(serde_json::Value::as_f64)
+            .enumerate()
+            .map(|(i, v)| {
+                egui::pos2(
+                    rect.left() + rect.width() * (i as f32 + 0.5) / curve.len().max(1) as f32,
+                    rect.bottom() - rect.height() * (v as f32).clamp(0.0, 1.0) * 0.92 - rect.height() * 0.04,
+                )
+            })
+            .collect();
+        if pts.len() >= 2 {
+            painter.add(egui::Shape::line(pts, egui::Stroke::new(1.5, egui::Color32::from_gray(0xee))));
         }
     }
 }
@@ -2893,10 +2890,10 @@ fn resolve_view_id(target: Option<&JsValue>, cx: &mut Context) -> JsResult<i64> 
     if let Some(t) = target {
         if let Some(o) = t.as_object() {
             id = check(&o, cx)?.unwrap_or(0);
-            if id == 0 {
-                if let Some(img) = o.get(js_string!("image"), cx)?.as_object() {
-                    id = check(&img, cx)?.unwrap_or(0);
-                }
+            if id == 0
+                && let Some(img) = o.get(js_string!("image"), cx)?.as_object()
+            {
+                id = check(&img, cx)?.unwrap_or(0);
             }
         } else if let Some(n) = js_number(t) {
             id = n as i64;

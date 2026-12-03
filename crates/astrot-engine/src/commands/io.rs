@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -187,7 +186,7 @@ pub(crate) fn fits_header_text(path: &std::path::Path) -> Option<String> {
 pub(crate) fn fits_header_of_image(img: &astrot_core::Image, format: SampleFormat) -> Option<String> {
     let bytes = astrot_fits::write_image_bytes(img, format).ok()?;
     let mut text = String::new();
-    for card in bytes.chunks_exact(80) {
+    for card in bytes.as_chunks::<80>().0 {
         let s: String = card.iter().map(|&b| b as char).collect();
         if s.starts_with("END") && s[3..].trim().is_empty() {
             text.push_str("END");
@@ -638,10 +637,10 @@ fn parse_ls(args: &[String]) -> Result<Value> {
 /// one before `.fz` for a compressed FITS, and nothing when there is no dot or when the only dot
 /// is the first character (names starting with a dot never reach here).
 fn plan_filename_ext(name: &str) -> Option<&str> {
-    if let Some(stem) = name.strip_suffix(".fz") {
-        if let Some(i) = stem.rfind('.') {
-            return Some(&name[i + 1..]);
-        }
+    if let Some(stem) = name.strip_suffix(".fz")
+        && let Some(i) = stem.rfind('.')
+    {
+        return Some(&name[i + 1..]);
     }
     match name.rfind('.') {
         Some(0) | None => None,
@@ -1046,7 +1045,7 @@ mod tests {
             let bytes = std::fs::read(&path).unwrap();
             let text = String::from_utf8_lossy(&bytes[..bytes.len().min(80 * 240)]);
             assert!(text.contains("HCOMPRESS_1"), "HCOMPRESS_1 tiles, see {path:?}");
-            assert!(text.contains("ZNAME1= 'SCALE"), "the lossless SCALE parameter is recorded");
+            assert!(text.contains("ZNAME1  = 'SCALE"), "the lossless SCALE parameter is recorded");
             let mut e2 = Engine::new();
             e2.cwd = dir.clone();
             e2.exec_line(&format!("load {name}")).expect("compressed load");

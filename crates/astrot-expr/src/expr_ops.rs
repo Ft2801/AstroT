@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -566,27 +565,28 @@ impl Parser {
                 "eps" => return Node::Const(1e-8),
                 _ => {}
             }
-            if name.chars().count() >= 2 && name.starts_with('i') {
-                if let Some(idx) = qt_to_int(&name[1..]).filter(|v| (1..=10).contains(v)) {
-                    let mut chan = None;
-                    self.skip_ws();
-                    if self.pos < self.len() && self.at(self.pos) == '.' {
-                        let saved = self.pos;
+            if name.chars().count() >= 2
+                && name.starts_with('i')
+                && let Some(idx) = qt_to_int(&name[1..]).filter(|v| (1..=10).contains(v))
+            {
+                let mut chan = None;
+                self.skip_ws();
+                if self.pos < self.len() && self.at(self.pos) == '.' {
+                    let saved = self.pos;
+                    self.pos += 1;
+                    let cs = self.pos;
+                    while self.pos < self.len() && self.at(self.pos).is_alphabetic() {
                         self.pos += 1;
-                        let cs = self.pos;
-                        while self.pos < self.len() && self.at(self.pos).is_alphabetic() {
-                            self.pos += 1;
-                        }
-                        let ch: String = self.s[cs..self.pos].iter().collect::<String>().to_lowercase();
-                        match ch.as_str() {
-                            "r" => chan = Some(0),
-                            "g" => chan = Some(1),
-                            "b" => chan = Some(2),
-                            _ => self.pos = saved,
-                        }
                     }
-                    return Node::Img(idx as usize, chan);
+                    let ch: String = self.s[cs..self.pos].iter().collect::<String>().to_lowercase();
+                    match ch.as_str() {
+                        "r" => chan = Some(0),
+                        "g" => chan = Some(1),
+                        "b" => chan = Some(2),
+                        _ => self.pos = saved,
+                    }
                 }
+                return Node::Img(idx as usize, chan);
             }
             self.skip_ws();
             if self.pos < self.len() && self.at(self.pos) == '(' {

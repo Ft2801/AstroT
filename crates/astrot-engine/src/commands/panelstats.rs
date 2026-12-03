@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -430,7 +429,7 @@ pub fn tstar_panel_stats(e: &Engine, img: &Image) -> (PanelStats, PanelStatus) {
     let n = valid.len() as f64;
     crate::parx::sort_total64(&mut valid[..]);
     let mid = valid.len() / 2;
-    out.median_fwhm = if valid.len() % 2 == 0 { 0.5 * (valid[mid - 1] + valid[mid]) } else { valid[mid] };
+    out.median_fwhm = if valid.len().is_multiple_of(2) { 0.5 * (valid[mid - 1] + valid[mid]) } else { valid[mid] };
     out.mean_fwhm = sum_fwhm / n;
     out.stddev_fwhm = (sum_sq_fwhm / n - out.mean_fwhm * out.mean_fwhm).max(0.0).sqrt();
     out.min_fwhm = min_fwhm;

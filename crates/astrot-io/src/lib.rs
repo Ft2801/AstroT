@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -528,7 +527,7 @@ fn read_png(path: &Path) -> Result<Image> {
     let (w, h) = (info.width as usize, info.height as usize);
     let (vals, fmt): (Vec<f32>, SampleFormat) = match info.bit_depth {
         png::BitDepth::Sixteen => (
-            buf[..info.buffer_size()].chunks_exact(2).map(|c| f32::from(u16::from_be_bytes([c[0], c[1]])) / 65535.0).collect(),
+            buf[..info.buffer_size()].as_chunks::<2>().0.iter().map(|c| f32::from(u16::from_be_bytes([c[0], c[1]])) / 65535.0).collect(),
             SampleFormat::U16,
         ),
         _ => (buf[..info.buffer_size()].iter().map(|&b| f32::from(b) / 255.0).collect(), SampleFormat::U8),
@@ -566,7 +565,7 @@ pub fn load_rgba(path: impl AsRef<Path>) -> Result<(usize, usize, Vec<f32>)> {
         let scale = if info.bit_depth == png::BitDepth::Sixteen { 65535.0 } else { 255.0 };
         let raw: Vec<f32> = match info.bit_depth {
             png::BitDepth::Sixteen => {
-                buf[..info.buffer_size()].chunks_exact(2).map(|c| f32::from(u16::from_be_bytes([c[0], c[1]])) / scale).collect()
+                buf[..info.buffer_size()].as_chunks::<2>().0.iter().map(|c| f32::from(u16::from_be_bytes([c[0], c[1]])) / scale).collect()
             }
             _ => buf[..info.buffer_size()].iter().map(|&b| f32::from(b) / scale).collect(),
         };
@@ -613,8 +612,8 @@ pub fn write_png_rgba(path: impl AsRef<Path>, width: usize, height: usize, data:
     let q = |v: f32| if v.is_nan() { 0u8 } else { (v * 255.0).round().clamp(0.0, 255.0) as u8 };
     let bytes: Vec<u8> = data[..width * height * 4].iter().map(|&v| q(v)).collect();
     w.write_image_data(&bytes).map_err(|e| Error::format("PNG", e.to_string()))?;
+    // `finish` writes the end of the file and closes the writer, which flushes the buffer
     w.finish().map_err(|e| Error::format("PNG", e.to_string()))?;
-    drop(w);
     staged.publish()
 }
 
@@ -642,8 +641,8 @@ fn write_png(path: &Path, img: &Image, sample: SampleFormat) -> Result<()> {
         crate::parx::map_collect(&inter[..], |&v| q(v, 255.0) as u8)
     };
     w.write_image_data(&bytes).map_err(|e| Error::format("PNG", e.to_string()))?;
+    // `finish` writes the end of the file and closes the writer, which flushes the buffer
     w.finish().map_err(|e| Error::format("PNG", e.to_string()))?;
-    drop(w);
     staged.publish()
 }
 

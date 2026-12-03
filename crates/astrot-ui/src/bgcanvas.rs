@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -293,10 +292,11 @@ impl crate::app::AstroTApp {
         cache: &mut Option<(egui::TextureHandle, u64, usize)>,
     ) -> Option<egui::TextureId> {
         let (iw, ih) = (pw.max(1.0) as usize, ph.max(1.0) as usize);
-        if let Some((tex, cached_doc, cached_undo)) = cache {
-            if *cached_doc == doc_id && *cached_undo == undo_len {
-                return Some(tex.id());
-            }
+        if let Some((tex, cached_doc, cached_undo)) = cache
+            && *cached_doc == doc_id
+            && *cached_undo == undo_len
+        {
+            return Some(tex.id());
         }
         let doc = self.session.doc(doc_id)?.clone();
         let (w, h) = (doc.image.width(), doc.image.height());

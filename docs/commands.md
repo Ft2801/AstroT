@@ -2373,7 +2373,7 @@ Also: `rotateany`, `rotation`, `rotatepi`, `rotate_180`, `rot180`, `rot90cw`, `r
 ## saturation
 
 ```text
-saturation [-mode=dialog|pipeline|chroma] [-amount=1] [-bgfactor=1]              [-huecenter=] [-huewidth=] [-huesmooth=] [-huerange=0..6] [-strength=] [-curve=h:m,...]
+saturation [-mode=dialog|pipeline|chroma] [-amount=1] [-bgfactor=1] [-huecenter=] [-huewidth=] [-huesmooth=] [-huerange=0..6] [-strength=] [-curve=h:m,...]
 ```
 
 Saturation: three models of the suite behind one selector, one kernel each
@@ -2506,7 +2506,7 @@ Needs a loaded image.
 scnr [-channel=G|R|B|M|C|Y] [-method=average|maximum|minimum|maximum-mask|additive-mask] [-amount=1] [-preserve|-nopreserve] | scnr [type] [amount]
 ```
 
-Subtractive chromatic noise reduction: one target channel, five neutral references,              L* preserved
+Subtractive chromatic noise reduction: one target channel, five neutral references, L* preserved
 
 Also: `rmgreen`, `remove_green`, `removegreen`, `scnr_extra`, `scnr_method`. Needs a loaded image.
 
@@ -3186,12 +3186,7 @@ Also: `removestars`, `seqstarnet`, `starremoval`, `star_removal`.
 start_ls [-dark=filename] [-flat=filename] [-rotate] [-32bits] [-gradient_removal] [-watch_files]
 ```
 
-Pipeline start_ls: start live stacking. `-watch_files` opens a polling session on the working
-folder: the frontend runs `Engine::run_live_session` (the CLI runs it inside `exec`/`script`,
-the `live` subcommand and the application on the worker of the live stacking window) and
-`stop_ls` closes it. The frame files must be stable for two seconds: acquisition software should
-write elsewhere and rename, or the first frame that has not finished writing is retried after
-the change of its size or date.
+Pipeline start_ls: start live stacking
 
 ## stat
 

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -119,11 +118,9 @@ fn install_models_zip(zip_path: &std::path::Path, dest: &std::path::Path) -> Res
         }
     };
     let had_previous = dest.exists();
-    if had_previous {
-        if let Err(err) = std::fs::rename(dest, &backup) {
-            let _ = std::fs::remove_dir_all(&stage);
-            return Err(Error::io(dest, err));
-        }
+    if had_previous && let Err(err) = std::fs::rename(dest, &backup) {
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(Error::io(dest, err));
     }
     if let Err(err) = std::fs::rename(&stage, dest) {
         if had_previous {
@@ -159,6 +156,11 @@ fn exec_download_models(e: &mut Engine, p: &Value) -> Result<Outcome> {
     messages.push("Installing models from verified ZIP (streaming, with staging)...".into());
     let written = install_models_zip(&zip_path, &dest)?;
     messages.push(format!("Models downloaded and installed successfully ({written} files)."));
+    // The archive is not kept once its models are out (1.8 GB of dead weight); a new download
+    // fetches it again.
+    if std::fs::remove_file(&zip_path).is_ok() {
+        messages.push("Removed the downloaded archive.".into());
+    }
     let mut data = json!({ "dir": dest.to_string_lossy(), "files": written, "bytes": bytes });
     if !e.prefs.contains_key("core.cosmic_models_dir") {
         // Keep the engine preference pointing at the fresh directory (the Settings row stays

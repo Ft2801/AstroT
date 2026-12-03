@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -2237,19 +2236,22 @@ pub(crate) const TABLES: &[ParamTable] = &[
             },
         ],
     },
-    // TStar StarNetDialog: the linear image check box
-    // the tile stride
-    // the two reserved
-    // parameters and the GPU preference of the settings.
+    // TStar StarNetDialog: the linear image check box, the star mask, the GPU preference of the
+    // settings and the tile stride (16 to 2048).
     ParamTable {
         command: "starnet",
         defaults: "",
         params: &[
-            i("stride", "Tile Stride:", 32, 1024, 256, "Size of the tiles StarNet++ processes at a time"),
-            f("upsample", "Upscale Factor:", 0.5, 4.0, 1.0, 0.5, 2, "Reserved: scale factor applied before processing"),
-            b("linear", "Linear Data (Pre-stretch)", true, "Stretch linear data before star removal"),
-            b("mask", "Generate Star Mask", false, "Reserved: keep a mask of the removed stars"),
-            b("gpu", "Use GPU", true, "The external executable chooses its backend; CPU requires a configured CPU-only executable"),
+            b(
+                "linear",
+                "Linear Data (Pre-stretch)",
+                true,
+                "If checked, applies an auto-stretch before StarNet and inverts it afterwards.
+Essential for linear images.",
+            ),
+            b("mask", "Generate Star Mask", false, "Opens the stars removed by StarNet as a new view"),
+            b("gpu", "Use GPU", true, "Highly recommended if compatible hardware is detected."),
+            i("stride", "Stride:", 16, 2048, 256, "Size of the tiles StarNet++ processes at a time"),
         ],
     },
     // TStar GraXpertDialog: the operation
@@ -7997,7 +7999,7 @@ pub fn normalize_lists(params: &[Param], base: Option<&Value>, mut values: Value
             if parsed.len() % 2 != 0 {
                 continue;
             }
-            parsed.chunks_exact(2).map(|c| serde_json::json!({ "x": c[0], "y": c[1] })).collect()
+            parsed.as_chunks::<2>().0.iter().map(|c| serde_json::json!({ "x": c[0], "y": c[1] })).collect()
         } else {
             tokens.into_iter().map(|t| serde_json::json!(t)).collect()
         };
@@ -8156,6 +8158,14 @@ fn expand(text: &str, values: &Value) -> Option<Vec<String>> {
             }
             key.push(c);
         }
+        // `[-word{!flag}]`: the word is written when the box is off (a flag of the command that
+        // turns something off, such as `-nostretch`), and nothing when it is on.
+        if let Some(negated) = key.strip_prefix('!') {
+            match values.get(negated)? {
+                Value::Bool(false) => continue,
+                _ => return None,
+            }
+        }
         match values.get(&key)? {
             // `[{flag}]` is the flag itself: the dash of `-{flag}` and the name replace it.
             Value::Bool(true) => {
@@ -8223,7 +8233,7 @@ const ROW_LINES: &[(&str, &str)] = &[
     ("seqrl", "{sequencename} -loadpsf={loadpsf} -alpha={alpha} -iters={iters} -stop={stop} -gdstep={gdstep} [{tv}] [{fh}] [{mul}]"),
     ("seqsb", "{sequencename} -loadpsf={loadpsf} -alpha={alpha} -iters={iters}"),
     ("seqwiener", "{sequencename} -loadpsf={loadpsf} -alpha={alpha}"),
-    ("starnet", "-stride={stride} -upsample={upsample}"),
+    ("starnet", "[-nostretch{!linear}] [{mask}] [-cpu{!gpu}] -stride={stride}"),
     ("start_ls", "-dark={dark} -flat={flat} [{rotate}] [{32bits}] [{gradient_removal}] [{watch_files}]"),
     ("stop_ls", ""),
     ("threshold", "-lo={lo} -hi={hi}"),
@@ -8371,6 +8381,17 @@ mod tests {
             }
             for p in t.params {
                 let Some(value) = values.get(p.key) else { continue };
+                // a row written as a flag that turns it off: the line changes with the box
+                if template.contains(&format!("{{!{}}}", p.key)) {
+                    let mut flipped = values.clone();
+                    if let (Some(o), Value::Bool(on)) = (flipped.as_object_mut(), value) {
+                        o.insert(p.key.to_string(), Value::Bool(!on));
+                    }
+                    if render_line(template, &flipped) == line {
+                        problems.push(format!("{}: the row `{}` does not change `{}`", t.command, p.key, line.join(" ")));
+                    }
+                    continue;
+                }
                 let empty = match value {
                     Value::Bool(b) => !*b,
                     Value::String(s) => s.is_empty(),

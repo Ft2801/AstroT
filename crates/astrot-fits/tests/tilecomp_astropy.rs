@@ -35,6 +35,9 @@
 //! second test goes through the same writer of the crate, so no new dependency
 //! crosses this crate's test build.
 
+// a test reports what it compares and stops on the first missing piece
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::print_stdout)]
+
 use std::path::PathBuf;
 
 use astrot_fits::{ReadOptions, read_image};
@@ -105,7 +108,8 @@ fn the_reader_matches_the_pixels_astropy_decodes() {
         );
         let raw = std::fs::read(PathBuf::from(DATA).join(&case.decoded)).expect("the decoded dump");
         assert_eq!(raw.len() % 8, 0, "{}: the dump holds f64 values", case.file);
-        let decoded: Vec<f64> = raw.chunks_exact(8).map(|b| f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])).collect();
+        let decoded: Vec<f64> =
+            raw.as_chunks::<8>().0.iter().map(|b| f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])).collect();
         assert_eq!(decoded.len(), case.width * case.height * case.channels, "{}: the dump is the whole frame", case.file);
         for channel in 0..case.channels {
             let plane = img.plane(channel).expect("a channel plane");

@@ -104,7 +104,7 @@ impl Region {
                         })
                         .collect();
                     xs.sort_by(f64::total_cmp);
-                    for pair in xs.chunks_exact(2) {
+                    for pair in xs.as_chunks::<2>().0 {
                         let c0 = ((pair[0] - 0.5).ceil() as i64).clamp(0, wi);
                         let c1 = ((pair[1] - 0.5).ceil() as i64).clamp(0, wi);
                         out.extend((c0..c1).map(|c| (r * wi + c) as usize));

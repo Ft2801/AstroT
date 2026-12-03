@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file reproduces the behaviour of OpenCV 4.5.3 (hosted at
 // https://github.com/opencv/opencv), which is licensed under Apache-2.0.
 // Original copyright (C) 2000-2021 Intel Corporation, NVIDIA Corporation,
@@ -191,11 +190,11 @@ pub fn fast_nl_means_colored(
     search: usize,
 ) -> Vec<u8> {
     let lab = crate::lab::lbgr_to_lab_8u(bgr);
-    let l: Vec<u8> = lab.chunks_exact(3).map(|p| p[0]).collect();
-    let ab: Vec<u8> = lab.chunks_exact(3).flat_map(|p| [p[1], p[2]]).collect();
+    let l: Vec<u8> = lab.as_chunks::<3>().0.iter().map(|p| p[0]).collect();
+    let ab: Vec<u8> = lab.as_chunks::<3>().0.iter().flat_map(|p| [p[1], p[2]]).collect();
     let l = fast_nl_means::<1>(&l, w, h, strength, template, search);
     let ab = fast_nl_means::<2>(&ab, w, h, strength_color, template, search);
-    let joined: Vec<u8> = l.iter().zip(ab.chunks_exact(2)).flat_map(|(l, c)| [*l, c[0], c[1]]).collect();
+    let joined: Vec<u8> = l.iter().zip(ab.as_chunks::<2>().0.iter()).flat_map(|(l, c)| [*l, c[0], c[1]]).collect();
     crate::lab::lab_to_lbgr_8u(&joined)
 }
 

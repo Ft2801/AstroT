@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -499,11 +498,12 @@ fn parse_debayer(args: &[String]) -> Result<Value> {
 fn debayer_prefs(e: &Engine, p: &DebayerParams) -> DebayerPrefs {
     let mut prefs = DebayerPrefs::from_engine(e);
     // `-pattern=detect` is TStar's scoring detection: no preference and no header lookup.
-    if !p.pattern.eq_ignore_ascii_case("auto") && p.pattern != "detect" {
-        if let Some(idx) = pattern_index(&p.pattern).filter(|&i| i <= 3) {
-            prefs.use_header = false;
-            prefs.pattern = idx;
-        }
+    if !p.pattern.eq_ignore_ascii_case("auto")
+        && p.pattern != "detect"
+        && let Some(idx) = pattern_index(&p.pattern).filter(|&i| i <= 3)
+    {
+        prefs.use_header = false;
+        prefs.pattern = idx;
     }
     if let Some(m) = p.method.as_deref().and_then(Method::parse) {
         prefs.method = m.plan_index();
@@ -518,10 +518,10 @@ fn resolve_pattern(img: &Image, p: &DebayerParams, prefs: &DebayerPrefs, message
     if img.channels() != 1 {
         return Err(Error::param("debayer", "Cannot perform debayering on image with more than one channel"));
     }
-    if p.pattern == "auto" {
-        if let Some(idx) = detect_pattern_from_header(img).and_then(|name| pattern_index(&name)) {
-            return Ok(idx);
-        }
+    if p.pattern == "auto"
+        && let Some(idx) = detect_pattern_from_header(img).and_then(|name| pattern_index(&name))
+    {
+        return Ok(idx);
     }
     // TStar's "Auto (from header)" scores only when the header has no supported Bayer pattern;
     // `-pattern=detect` asks for scoring even when the header does have one.

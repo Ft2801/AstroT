@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -60,10 +59,10 @@ fn typed_value(text: &str) -> CardValue {
     if let Ok(i) = t.parse::<i64>() {
         return CardValue::Int(i);
     }
-    if let Ok(f) = t.parse::<f64>() {
-        if f.is_finite() {
-            return CardValue::Real(f);
-        }
+    if let Ok(f) = t.parse::<f64>()
+        && f.is_finite()
+    {
+        return CardValue::Real(f);
     }
     if t.is_empty() {
         return CardValue::None;

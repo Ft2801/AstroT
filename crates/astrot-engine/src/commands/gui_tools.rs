@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Seti Astro Suite
 // Pro (https://github.com/setiastro/setiastrosuitepro), Copyright (C)
 // 2024-2026 Franklin Marek (Seti Astro), licensed under GPL-3.0.  Modified
@@ -278,13 +277,13 @@ fn exec_imagepeeker(e: &mut Engine, _p: &Value) -> Result<Outcome> {
         out.messages.push(format!("File: {}", path.display()));
     }
     for (c, name) in ["R", "G", "B"].iter().enumerate().take(img.channels()) {
-        if let Some(plane) = img.plane(c) {
-            if let Some(s) = astrot_stats::channel_stats(plane, img.width(), img.height(), false) {
-                out.messages.push(format!(
-                    "channel {name}: min={:.5} max={:.5} mean={:.5} median={:.5} sigma={:.5} bgnoise={:.5}",
-                    s.min, s.max, s.mean, s.median, s.sigma, s.bgnoise
-                ));
-            }
+        if let Some(plane) = img.plane(c)
+            && let Some(s) = astrot_stats::channel_stats(plane, img.width(), img.height(), false)
+        {
+            out.messages.push(format!(
+                "channel {name}: min={:.5} max={:.5} mean={:.5} median={:.5} sigma={:.5} bgnoise={:.5}",
+                s.min, s.max, s.mean, s.median, s.sigma, s.bgnoise
+            ));
         }
     }
     let wcs = astrot_core::wcs::Wcs::from_meta(&img.meta);

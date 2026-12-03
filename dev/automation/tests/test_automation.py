@@ -5,10 +5,18 @@
 # AstroT is free software: you can redistribute it and/or modify it under the
 # terms of the GNU General Public License as published by the Free Software
 # Foundation, either version 3 of the License, or (at your option) any later
-# version. This software comes WITHOUT ANY WARRANTY. See the GNU General Public
-# License at <https://www.gnu.org/licenses/> for details.
+# version.
 #
-# This file is an original work of AstroT.
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
+# -----------------------------------------------------------------------------
+# This file is an original work of AstroT: no code of another suite is
+# incorporated in it.
 # -----------------------------------------------------------------------------
 """Offline tests for the gates and publication state machine."""
 
@@ -87,6 +95,21 @@ class ReportTests(QuietTests):
         with patch("common.sha256", side_effect=FileNotFoundError("missing lockfile")):
             host_details()
         self.assertIn("Cargo.lock SHA-256: unavailable", self.output.getvalue())
+
+    def test_failed_step_errors_reach_the_text_report(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"ASTROT_CI_REPORT_DIR": folder, "ASTROT_CI_REPORT_NAME": "job"}):
+            report = Report("errors")
+            # A coloured rustc error between other lines, as cargo prints it.
+            script = "import sys; e = chr(27); print('compiling'); print(e + '[31merror[E0382]: use of moved value' + e + '[0m'); print('  --> lib.rs:617:10'); print(''); print('done'); sys.exit(101)"
+            report.run("build", [sys.executable, "-c", script])
+            report.record("other", "PASS")
+            self.assertEqual(report.finish(), 1)
+            text = (Path(folder) / "job.txt").read_text(encoding="utf-8")
+        self.assertIn("[FAIL] build", text)
+        self.assertIn("[PASS] other", text)
+        self.assertIn("error[E0382]: use of moved value\n  --> lib.rs:617:10", text)
+        self.assertNotIn("compiling", text.split("--- build: errors ---")[1])
+        self.assertNotIn(chr(27), text)
 
     def test_duplicate_name_is_an_error(self):
         report = Report("duplicate")

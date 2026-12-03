@@ -6,10 +6,18 @@
 # AstroT is free software: you can redistribute it and/or modify it under the
 # terms of the GNU General Public License as published by the Free Software
 # Foundation, either version 3 of the License, or (at your option) any later
-# version. This software comes WITHOUT ANY WARRANTY. See the GNU General Public
-# License at <https://www.gnu.org/licenses/> for details.
+# version.
 #
-# This file is an original work of AstroT.
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
+# -----------------------------------------------------------------------------
+# This file is an original work of AstroT: no code of another suite is
+# incorporated in it.
 # -----------------------------------------------------------------------------
 """Local pre-commit CI and the exact same per-runner commands on GitHub Actions."""
 
@@ -93,6 +101,8 @@ def main() -> int:
     modes.add_argument("--smoke-only", action="store_true")
     parser.add_argument("--target", help="native target (defaults to this machine)")
     args = parser.parse_args()
+    # The text file with the errors of every failed step (GitHub sets its own folder and name).
+    os.environ.setdefault("ASTROT_CI_REPORT_DIR", str(ROOT / "target" / "ci-report"))
     report = Report("AstroT CI")
     ci_defaults()
     host_details()

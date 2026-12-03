@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -114,15 +113,15 @@ impl AstroTApp {
                 }
             });
         });
-        if let Some(w) = self.state.window_mut(id) {
-            if let WindowKind::Palette { filter: f } = &mut w.kind {
-                *f = filter;
-            }
+        if let Some(w) = self.state.window_mut(id)
+            && let WindowKind::Palette { filter: f } = &mut w.kind
+        {
+            *f = filter;
         }
-        if let Some(name) = open {
-            if let Err(err) = self.open_tool(&name) {
-                self.session.log(LogLevel::Warning, err);
-            }
+        if let Some(name) = open
+            && let Err(err) = self.open_tool(&name)
+        {
+            self.session.log(LogLevel::Warning, err);
         }
     }
 

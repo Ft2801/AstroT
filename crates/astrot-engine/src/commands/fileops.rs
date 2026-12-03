@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Seti Astro Suite
 // Pro (https://github.com/setiastro/setiastrosuitepro), Copyright (C)
 // 2024-2026 Franklin Marek (Seti Astro), licensed under GPL-3.0.  Modified
@@ -309,10 +308,10 @@ fn render_pattern(pattern: &str, cards: &[Card], index: usize, start: u32, file:
                     Some(CardValue::Str(s)) => s.trim().parse::<f64>().ok(),
                     _ => None,
                 };
-                if let Some(n) = number {
-                    if let Some(text) = format_number(n, fmt) {
-                        return apply_filters(&text, &filters);
-                    }
+                if let Some(n) = number
+                    && let Some(text) = format_number(n, fmt)
+                {
+                    return apply_filters(&text, &filters);
                 }
             }
             let _ = &failure;
@@ -427,20 +426,21 @@ fn exec_batch_rename(e: &mut Engine, v: &Value) -> Result<Outcome> {
         return Err(Error::param("folder", "no FITS file matches the mask"));
     }
     let dest = p.dest.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(PathBuf::from);
-    if let Some(d) = &dest {
-        if !d.is_dir() {
-            return Err(Error::param("dest", format!("{} is not a folder", d.display())));
-        }
+    if let Some(d) = &dest
+        && !d.is_dir()
+    {
+        return Err(Error::param("dest", format!("{} is not a folder", d.display())));
     }
     let mut planned: Vec<(PathBuf, PathBuf)> = Vec::new();
     for (i, file) in files.iter().enumerate() {
         let cards = astrot_fits::read_header_cards(file)?;
         let mut base = render_pattern(&p.pattern, &cards, i, p.start, file)?;
-        if p.keep_ext && !p.pattern.contains("{ext}") {
-            if let Some(ext) = file.extension().and_then(|x| x.to_str()) {
-                base.push('.');
-                base.push_str(ext);
-            }
+        if p.keep_ext
+            && !p.pattern.contains("{ext}")
+            && let Some(ext) = file.extension().and_then(|x| x.to_str())
+        {
+            base.push('.');
+            base.push_str(ext);
         }
         if p.lower {
             base = base.to_lowercase();
@@ -489,16 +489,16 @@ fn exec_batch_rename(e: &mut Engine, v: &Value) -> Result<Outcome> {
         if old == new {
             continue;
         }
-        if let Some(parent) = new.parent() {
-            if let Err(err) = std::fs::create_dir_all(parent) {
-                failures += 1;
-                crate::parx::each_mut(&mut (rows)[..], |row| {
-                    if row["from"] == old.display().to_string() {
-                        row["status"] = json!(format!("ERROR: {err}"));
-                    }
-                });
-                continue;
-            }
+        if let Some(parent) = new.parent()
+            && let Err(err) = std::fs::create_dir_all(parent)
+        {
+            failures += 1;
+            crate::parx::each_mut(&mut (rows)[..], |row| {
+                if row["from"] == old.display().to_string() {
+                    row["status"] = json!(format!("ERROR: {err}"));
+                }
+            });
+            continue;
         }
         match std::fs::rename(old, new) {
             Ok(()) => renamed += 1,
@@ -610,10 +610,10 @@ fn typed_batch_value(text: &str) -> CardValue {
         return CardValue::Real(f64::NAN);
     }
     let int_text = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X"));
-    if let Some(hex) = int_text {
-        if let Ok(i) = i64::from_str_radix(hex, 16) {
-            return CardValue::Int(i);
-        }
+    if let Some(hex) = int_text
+        && let Ok(i) = i64::from_str_radix(hex, 16)
+    {
+        return CardValue::Int(i);
     }
     if let Ok(i) = t.parse::<i64>() {
         return CardValue::Int(i);

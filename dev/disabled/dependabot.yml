@@ -15,9 +15,12 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# -----------------------------------------------------------------------------
 # This file is an original work of AstroT: no code of another suite is
 # incorporated in it.
+# -----------------------------------------------------------------------------
+# Dependabot is switched off while the project is being finished: GitHub reads
+# this file only as .github/dependabot.yml, so moving it back there turns the
+# weekly update pull requests on again.
 # -----------------------------------------------------------------------------
 
 version: 2

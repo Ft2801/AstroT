@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -153,10 +152,10 @@ fn exec_conesearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let args: RawParams = serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "exec".into(), message: e.to_string() })?;
     // the engine centres the search on the solved image; do not invent a sky position when WCS is absent.
     let mut radius = 1.0f64;
-    if let Some(first) = args.args.first() {
-        if let Ok(r) = first.parse::<f64>() {
-            radius = r;
-        }
+    if let Some(first) = args.args.first()
+        && let Ok(r) = first.parse::<f64>()
+    {
+        radius = r;
     }
     let img = e.image.as_ref().ok_or(Error::NoImage)?;
     let wcs = astrot_core::wcs::Wcs::from_meta(&img.meta)
@@ -204,10 +203,10 @@ fn exec_conesearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
     }
     for entry in CATALOG {
         if angular_sep(ra_c, dec_c, entry.ra, entry.dec) <= radius {
-            if let Some(k) = &kind_filter {
-                if entry.kind != k {
-                    continue;
-                }
+            if let Some(k) = &kind_filter
+                && entry.kind != k
+            {
+                continue;
             }
             hits.push(entry);
         }
@@ -1730,10 +1729,10 @@ fn exec_livestack(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut st = e.live_stack_state.take().ok_or_else(|| live_not_started("livestack"))?;
     let mut messages = Vec::new();
     let r = live_step(e, &mut st, &name, &mut messages);
-    if r.is_ok() {
-        if let Some(watch) = st.watch.as_mut() {
-            watch.mark(&e.resolve(&name), true);
-        }
+    if r.is_ok()
+        && let Some(watch) = st.watch.as_mut()
+    {
+        watch.mark(&e.resolve(&name), true);
     }
     let data = json!({ "stacked": st.count, "rejected": st.rejected });
     e.live_stack_state = Some(st);
@@ -1802,20 +1801,20 @@ fn live_step(e: &mut Engine, st: &mut LiveStackState, name: &str, messages: &mut
     if st.cfa.is_some_and(|first| first != cfa) {
         return Err(Error::param("livestack", "CFA and non-CFA frames cannot be mixed in a live session"));
     }
-    if let (Some(first), Some(current)) = (st.input_pattern.as_deref(), pattern.as_deref()) {
-        if !first.eq_ignore_ascii_case(current) {
-            return Err(Error::param("livestack", "light CFA pattern differs from the first frame"));
-        }
+    if let (Some(first), Some(current)) = (st.input_pattern.as_deref(), pattern.as_deref())
+        && !first.eq_ignore_ascii_case(current)
+    {
+        return Err(Error::param("livestack", "light CFA pattern differs from the first frame"));
     }
     for (kind, master, master_pattern) in [("dark", &st.dark, &st.dark_pattern), ("flat", &st.flat, &st.flat_pattern)] {
         if let Some((_, mw, mh, mc)) = master {
             if (*mw, *mh, *mc) != (w, h, channels) {
                 return Err(Error::param("livestack", format!("{kind} master is {mw}x{mh}x{mc}, light is {w}x{h}x{channels}")));
             }
-            if let (Some(a), Some(b)) = (pattern.as_deref(), master_pattern.as_deref()) {
-                if !a.eq_ignore_ascii_case(b) {
-                    return Err(Error::param("livestack", format!("{kind} master CFA pattern {b} differs from light pattern {a}")));
-                }
+            if let (Some(a), Some(b)) = (pattern.as_deref(), master_pattern.as_deref())
+                && !a.eq_ignore_ascii_case(b)
+            {
+                return Err(Error::param("livestack", format!("{kind} master CFA pattern {b} differs from light pattern {a}")));
             }
         }
     }
@@ -2028,10 +2027,10 @@ fn exec_start_ls(e: &mut Engine, p: &Value) -> Result<Outcome> {
         if d.0 == f.0 {
             return Err(Error::param("start_ls", "dark and flat masters must be different files"));
         }
-        if let (Some(a), Some(b)) = (&st.dark_pattern, &st.flat_pattern) {
-            if !a.eq_ignore_ascii_case(b) {
-                return Err(Error::param("start_ls", "dark and flat CFA patterns do not match"));
-            }
+        if let (Some(a), Some(b)) = (&st.dark_pattern, &st.flat_pattern)
+            && !a.eq_ignore_ascii_case(b)
+        {
+            return Err(Error::param("start_ls", "dark and flat CFA patterns do not match"));
         }
     }
     // Verify flat normalization up front, before registering the session.
@@ -2166,11 +2165,14 @@ fn exec_wcs_grid(e: &mut Engine, p: &Value) -> Result<Outcome> {
             0.6,
         );
         // Label at the bottom of the line.
-        if let Some(p) = wcs.world_to_pixel(ra, min_dec) {
-            if p[0] >= 0.0 && p[0] <= w as f64 && p[1] >= 0.0 && p[1] <= h as f64 {
-                let label = format_ra(ra);
-                svg.push_str(&format!("<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"10\" fill=\"#40a0ff\" text-anchor=\"middle\">{label}</text>", p[0], (p[1] + 12.0).min(h as f64 - 2.0)));
-            }
+        if let Some(p) = wcs.world_to_pixel(ra, min_dec)
+            && p[0] >= 0.0
+            && p[0] <= w as f64
+            && p[1] >= 0.0
+            && p[1] <= h as f64
+        {
+            let label = format_ra(ra);
+            svg.push_str(&format!("<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"10\" fill=\"#40a0ff\" text-anchor=\"middle\">{label}</text>", p[0], (p[1] + 12.0).min(h as f64 - 2.0)));
         }
         ra += step_ra_deg;
     }
@@ -2190,11 +2192,14 @@ fn exec_wcs_grid(e: &mut Engine, p: &Value) -> Result<Outcome> {
             "#40a0ff",
             0.6,
         );
-        if let Some(p) = wcs.world_to_pixel(min_ra, dec) {
-            if p[0] >= 0.0 && p[0] <= w as f64 && p[1] >= 0.0 && p[1] <= h as f64 {
-                let label = format_dec(dec);
-                svg.push_str(&format!("<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"10\" fill=\"#40a0ff\" text-anchor=\"start\">{label}</text>", (p[0] + 4.0).min(w as f64 - 30.0), p[1] - 2.0));
-            }
+        if let Some(p) = wcs.world_to_pixel(min_ra, dec)
+            && p[0] >= 0.0
+            && p[0] <= w as f64
+            && p[1] >= 0.0
+            && p[1] <= h as f64
+        {
+            let label = format_dec(dec);
+            svg.push_str(&format!("<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"10\" fill=\"#40a0ff\" text-anchor=\"start\">{label}</text>", (p[0] + 4.0).min(w as f64 - 30.0), p[1] - 2.0));
         }
         dec += step_dec_deg;
     }

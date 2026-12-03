@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -162,10 +161,10 @@ pub fn invert_mtf(data: &mut [f32], channels: usize, p: &MtfParams) {
 pub fn starnet_pad(width: usize, height: usize) -> (usize, usize) {
     let mut w = width.max(512);
     let mut h = height.max(512);
-    if w % 32 != 0 {
+    if !w.is_multiple_of(32) {
         w += 32 - (w % 32);
     }
-    if h % 32 != 0 {
+    if !h.is_multiple_of(32) {
         h += 32 - (h % 32);
     }
     (w, h)
@@ -239,10 +238,25 @@ pub fn word16(v: f32) -> u16 {
     (v * 65535.0).clamp(0.0, 65535.0) as u16
 }
 
-/// TStar `StarNetWorker::process`: the arguments StarNet++ is started with (the form used
-/// outside macOS, where the input, the output and the tile stride are positional).
+/// TStar `StarNetWorker::process`: the arguments StarNet++ is started with: `-i`, `-o` and `-s`
+/// on macOS, the input, the output and the tile stride as positionals elsewhere.
 pub fn starnet_args(input: &str, output: &str, stride: i64) -> Vec<String> {
-    vec![input.to_string(), output.to_string(), stride.to_string()]
+    if cfg!(target_os = "macos") {
+        vec!["-i".into(), input.into(), "-o".into(), output.into(), "-s".into(), stride.to_string()]
+    } else {
+        vec![input.to_string(), output.to_string(), stride.to_string()]
+    }
+}
+
+/// TStar `StarNetDialog::onRun`: the star mask of a StarNet run, `(original - starless) /
+/// (1 - starless)` clamped to `[0, 1]`, or the plain difference where the starless sample is 1.
+pub fn star_mask(original: &[f32], starless: &[f32]) -> Vec<f32> {
+    crate::parx::collect_range(original.len().min(starless.len()), |i| {
+        let (sll, orig) = (starless[i], original[i]);
+        let denom = 1.0 - sll;
+        let subtracted = orig - sll;
+        if denom > 1e-6 { (subtracted / denom).clamp(0.0, 1.0) } else { subtracted.clamp(0.0, 1.0) }
+    })
 }
 
 /// StarNet2 2.6 uses named options; the legacy `rgb_starnet++` CLI uses
@@ -288,6 +302,7 @@ pub fn graxpert_args(input: &str, is_denoise: bool, smoothing: f64, strength: f6
 /// Removal, whose model is a file the user points at. `models_dir` is the root of the model
 /// store the model comes from: the Intel macOS bridge loads only those models (ONNX Runtime
 /// 1.23.2 there), so the worker is told it.
+#[allow(clippy::too_many_arguments)]
 pub fn rar_args(
     script: &str,
     input: &str,
@@ -348,7 +363,9 @@ mod tests {
 
     #[test]
     fn starnet_legacy_and_current_cli_keep_distinct_arguments() {
-        assert_eq!(starnet_args_for_executable("/opt/rgb_starnet++", "in.tif", "out.tif", 256), ["in.tif", "out.tif", "256"]);
+        let legacy: &[&str] =
+            if cfg!(target_os = "macos") { &["-i", "in.tif", "-o", "out.tif", "-s", "256"] } else { &["in.tif", "out.tif", "256"] };
+        assert_eq!(starnet_args_for_executable("/opt/rgb_starnet++", "in.tif", "out.tif", 256), legacy);
         assert_eq!(
             starnet_args_for_executable(r"C:\Program Files\StarNet2\bin\starnet2.exe", "in file.tif", "out.tif", 256),
             ["--input", "in file.tif", "--output", "out.tif", "--stride", "256"]
@@ -373,6 +390,13 @@ mod tests {
         assert_eq!(starnet_pad(640, 480), (640, 512));
         assert_eq!(starnet_pad(100, 100), (512, 512));
         assert_eq!(starnet_pad(513, 513), (544, 544));
+    }
+
+    #[test]
+    fn star_mask_is_the_share_of_the_removed_stars() {
+        let m = star_mask(&[0.6, 0.2, 1.0, 0.1], &[0.2, 0.2, 1.0, 0.3]);
+        assert!((m[0] - 0.5).abs() < 1e-6);
+        assert_eq!(&m[1..], &[0.0, 0.0, 0.0]);
     }
 
     #[test]

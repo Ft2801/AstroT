@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -292,20 +291,20 @@ pub fn hand_over(package: &Path) -> Result<HandOver, String> {
         open_with_system(package.parent().unwrap_or(package))?;
         return Ok(HandOver::Folder);
     }
-    if name.ends_with(".appimage") {
-        if let Some(current) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file()) {
-            let staged = current.with_extension("new");
-            std::fs::copy(package, &staged).map_err(|e| format!("{}: {e}", staged.display()))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-            }
-            // The running image stays mounted from its own inode: the rename only swaps the name.
-            std::fs::rename(&staged, &current).map_err(|e| format!("{}: {e}", current.display()))?;
-            std::process::Command::new(&current).spawn().map_err(|e| e.to_string())?;
-            return Ok(HandOver::Replaced(current));
+    if name.ends_with(".appimage")
+        && let Some(current) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file())
+    {
+        let staged = current.with_extension("new");
+        std::fs::copy(package, &staged).map_err(|e| format!("{}: {e}", staged.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
         }
+        // The running image stays mounted from its own inode: the rename only swaps the name.
+        std::fs::rename(&staged, &current).map_err(|e| format!("{}: {e}", current.display()))?;
+        std::process::Command::new(&current).spawn().map_err(|e| e.to_string())?;
+        return Ok(HandOver::Replaced(current));
     }
     if name.ends_with(".deb") || name.ends_with(".appimage") {
         open_with_system(package)?;

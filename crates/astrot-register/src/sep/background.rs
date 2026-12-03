@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from SEP (https://github.com/sep-developers/sep),
 // background.c and util.c, Copyright 1993-2011 Emmanuel Bertin (IAP/CNRS/UPMC)
 // and 2014 the SEP developers, licensed under LGPL-3.0-or-later.  Modified by
@@ -105,7 +104,7 @@ fn backstat(meshes: &mut [Mesh], buf: &[f32], wbuf: Option<&[f32]>, bufsize: usi
     let step = (2.0 / std::f64::consts::PI).sqrt() * QUANTIF_NSIGMA as f64 / QUANTIF_AMIN as f64;
     let n = meshes.len();
     let work = |(m, bm): (usize, &mut Mesh)| {
-        let bw = if m == n - 1 && w % bw0 != 0 { w % bw0 } else { bw0 };
+        let bw = if m == n - 1 && !w.is_multiple_of(bw0) { w % bw0 } else { bw0 };
         let start = m * bw0;
         let ok = |i: usize| wbuf.is_none_or(|wb| wb[i] <= maskthresh);
         let (mut mean, mut sigma, mut npix) = (0.0f64, 0.0f64, 0i64);
@@ -175,7 +174,7 @@ fn backhisto(meshes: &mut [Mesh], buf: &[f32], wbuf: Option<&[f32]>, bufsize: us
         if f64::from(bm.mean) <= -BIG {
             return;
         }
-        let bw = if m == n - 1 && w % bw0 != 0 { w % bw0 } else { bw0 };
+        let bw = if m == n - 1 && !w.is_multiple_of(bw0) { w % bw0 } else { bw0 };
         let start = m * bw0;
         let nlevels = i64::from(bm.nlevels);
         let qscale = bm.qscale;
@@ -418,7 +417,7 @@ impl Background {
         let mut meshes = vec![Mesh::default(); nx];
         let mut offset = 0usize;
         for j in 0..ny {
-            if j == ny - 1 && npix % bufsize != 0 {
+            if j == ny - 1 && !npix.is_multiple_of(bufsize) {
                 bufsize = npix % bufsize;
             }
             let buf = &data[offset..offset + bufsize];

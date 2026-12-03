@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -174,11 +173,11 @@ impl crate::app::AstroTApp {
                 }
             }
             ui.separator();
-            if ui.add_enabled(!entry.undo.is_empty(), egui::Button::new(crate::l10n::t("Undo"))).clicked() {
-                if let Some(prev) = entry.undo.pop() {
-                    entry.points = prev;
-                    changed = true;
-                }
+            if ui.add_enabled(!entry.undo.is_empty(), egui::Button::new(crate::l10n::t("Undo"))).clicked()
+                && let Some(prev) = entry.undo.pop()
+            {
+                entry.points = prev;
+                changed = true;
             }
             if ui.add_enabled(entry.points.iter().any(Option::is_some), egui::Button::new(crate::l10n::t("Clear All"))).clicked() {
                 entry.undo.push(entry.points.clone());
@@ -321,10 +320,11 @@ impl crate::app::AstroTApp {
     ) -> Option<egui::TextureId> {
         let (iw, ih) = (pw as usize, ph as usize);
         let entry = self.defect_canvases.inner.entry(window_id).or_default();
-        if let Some((tex, cached_doc, cached_undo)) = &entry.bg {
-            if *cached_doc == doc_id && *cached_undo == undo_len {
-                return Some(tex.id());
-            }
+        if let Some((tex, cached_doc, cached_undo)) = &entry.bg
+            && *cached_doc == doc_id
+            && *cached_undo == undo_len
+        {
+            return Some(tex.id());
         }
         let doc = self.session.doc(doc_id)?.clone();
         let (w, h) = (doc.image.width(), doc.image.height());

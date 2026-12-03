@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from MINPACK (lmdif, lmpar, qrfac, qrsolv, enorm, fdjac2),
 // Argonne National Laboratory, J. J. More, B. S. Garbow and K. E. Hillstrom
 // (1980), as distributed with SciPy (https://github.com/scipy/scipy, the

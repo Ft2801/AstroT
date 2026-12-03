@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file reproduces the behaviour of the legacy random generator of NumPy
 // (numpy/random/src/mt19937 and legacy-distributions.c, BSD-3-Clause,
 // Copyright (c) 2005-2024 NumPy Developers), which implements the Mersenne

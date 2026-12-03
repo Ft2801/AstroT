@@ -5,11 +5,33 @@
 # AstroT is free software: you can redistribute it and/or modify it under the
 # terms of the GNU General Public License as published by the Free Software
 # Foundation, either version 3 of the License, or (at your option) any later
-# version. This software comes WITHOUT ANY WARRANTY. See the GNU General Public
-# License at <https://www.gnu.org/licenses/> for details.
+# version.
 #
-# This file is an original work of AstroT.
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
 # -----------------------------------------------------------------------------
+# This file is an original work of AstroT: no code of another suite is
+# incorporated in it.
+# -----------------------------------------------------------------------------
+
+# The continuous integration of AstroT, on every push to main:
+#
+#   checks   formatting (rustfmt, Prettier), style, layers, assets, licence headers,
+#            translations, clippy and the whole test suite, on Linux, Windows and macOS
+#            (dev/automation/ci.py --checks-only)
+#   build    the native command line built and started on each of the six release targets
+#            (dev/automation/ci.py --build-only)
+#
+# Every step runs to the end even after a failure (continue-on-error), and the final gate of each
+# job fails it when one of them did, so one run shows all the problems at once. Each job writes the
+# errors of its checks to a text file (dev/automation/common.py, Report.write_errors); the final gate
+# joins them into the artifact AstroT-CI-errors (AstroT-CI-errors.txt). A successful run starts the
+# Release workflow on the same commit.
 
 name: CI
 on:
@@ -31,6 +53,9 @@ jobs:
   checks:
     name: Full checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    env:
+      ASTROT_CI_REPORT_DIR: ci-report
+      ASTROT_CI_REPORT_NAME: checks-${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -102,20 +127,39 @@ jobs:
           CHECKS: ${{ steps.checks.outcome }}
         run: |
           fail=0
+          report="ci-report/$ASTROT_CI_REPORT_NAME.txt"
+          mkdir -p ci-report
+          [[ -f "$report" ]] || echo "=== $ASTROT_CI_REPORT_NAME ===" > "$report"
+          echo "" >> "$report"
+          echo "--- workflow steps ---" >> "$report"
           for name in CHECKOUT PYTHON RUST NODE PRETTIER CHECKS; do
             value="${!name}"
             echo "$name: $value"
+            echo "$name: $value" >> "$report"
             [[ "$value" == success ]] || fail=1
           done
           if [[ "$RUNNER_OS" == Linux ]]; then
             echo "NATIVE: $NATIVE"
+            echo "NATIVE: $NATIVE" >> "$report"
             [[ "$NATIVE" == success ]] || fail=1
           fi
           exit "$fail"
+      - name: Upload the error report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-report-${{ env.ASTROT_CI_REPORT_NAME }}
+          path: ci-report/
+          if-no-files-found: ignore
+          retention-days: 14
 
   build:
     name: Native build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    env:
+      ASTROT_CI_REPORT_DIR: ci-report
+      ASTROT_CI_REPORT_NAME: build-${{ matrix.target }}
     strategy:
       fail-fast: false
       matrix:
@@ -180,30 +224,45 @@ jobs:
           BUILD: ${{ steps.build.outcome }}
         run: |
           fail=0
+          report="ci-report/$ASTROT_CI_REPORT_NAME.txt"
+          mkdir -p ci-report
+          [[ -f "$report" ]] || echo "=== $ASTROT_CI_REPORT_NAME ===" > "$report"
+          echo "" >> "$report"
+          echo "--- workflow steps ---" >> "$report"
           for name in CHECKOUT PYTHON RUST BUILD; do
             value="${!name}"
             echo "$name: $value"
+            echo "$name: $value" >> "$report"
             [[ "$value" == success ]] || fail=1
           done
           if [[ "$RUNNER_OS" == Linux ]]; then
             echo "NATIVE: $NATIVE"
+            echo "NATIVE: $NATIVE" >> "$report"
             [[ "$NATIVE" == success ]] || fail=1
           fi
           exit "$fail"
+      - name: Upload the error report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-report-${{ env.ASTROT_CI_REPORT_NAME }}
+          path: ci-report/
+          if-no-files-found: ignore
+          retention-days: 14
 
   smoke:
     name: Portable packaging smoke (Linux ${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
+    env:
+      ASTROT_CI_REPORT_DIR: ci-report
+      ASTROT_CI_REPORT_NAME: smoke-${{ matrix.target }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - { os: ubuntu-22.04, arch: x86_64, target: x86_64-unknown-linux-gnu }
-          - {
-              os: ubuntu-24.04-arm,
-              arch: aarch64,
-              target: aarch64-unknown-linux-gnu,
-            }
+          - { os: ubuntu-24.04-arm, arch: aarch64, target: aarch64-unknown-linux-gnu }
     steps:
       - name: Checkout exact push
         id: checkout
@@ -272,12 +331,27 @@ jobs:
           UPLOAD: ${{ steps.upload.outcome }}
         run: |
           fail=0
+          report="ci-report/$ASTROT_CI_REPORT_NAME.txt"
+          mkdir -p ci-report
+          [[ -f "$report" ]] || echo "=== $ASTROT_CI_REPORT_NAME ===" > "$report"
+          echo "" >> "$report"
+          echo "--- workflow steps ---" >> "$report"
           for name in CHECKOUT PYTHON RUST NATIVE SMOKE UPLOAD; do
             value="${!name}"
             echo "$name: $value"
+            echo "$name: $value" >> "$report"
             [[ "$value" == success ]] || fail=1
           done
           exit "$fail"
+      - name: Upload the error report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-report-${{ env.ASTROT_CI_REPORT_NAME }}
+          path: ci-report/
+          if-no-files-found: ignore
+          retention-days: 14
 
   final-gate:
     name: CI final gate
@@ -289,6 +363,36 @@ jobs:
       BUILD: ${{ needs.build.result }}
       SMOKE: ${{ needs.smoke.result }}
     steps:
+      - name: Collect the error reports of every job
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ci-report-*
+          path: ci-report
+          merge-multiple: true
+      - name: Join them into one text file
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "AstroT CI errors: commit $GITHUB_SHA, run $GITHUB_RUN_ID"
+            echo "checks: $CHECKS / build: $BUILD / smoke: $SMOKE"
+            for file in ci-report/*.txt; do
+              [[ -f "$file" ]] || continue
+              echo ""
+              cat "$file"
+            done
+          } > AstroT-CI-errors.txt
+          cat AstroT-CI-errors.txt
+      - name: Upload AstroT-CI-errors.txt
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: AstroT-CI-errors
+          path: AstroT-CI-errors.txt
+          retention-days: 30
       - name: Require every matrix and every check
         shell: bash
         run: |

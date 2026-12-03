@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -1256,7 +1255,7 @@ pub fn read_zimage(bytes: &[u8], hdu: &Hdu) -> Result<DecodedImage> {
     // to read them, but write only the standard COMPRESSED_DATA primary column.
     let legacy_gzip_primary = primary.is_none() && matches!(lay.ctype, CompressType::GZip1 | CompressType::GZip2);
     let primary = primary
-        .or_else(|| if legacy_gzip_primary { gzip_fallback } else { None })
+        .or(if legacy_gzip_primary { gzip_fallback } else { None })
         .ok_or_else(|| Error::format("FITS", "no COMPRESSED_DATA column"))?;
     let scale = lay.column("ZSCALE");
     let zero = lay.column("ZZERO");
@@ -1302,7 +1301,7 @@ pub fn read_zimage(bytes: &[u8], hdu: &Hdu) -> Result<DecodedImage> {
                     let raw = gzip_tile(comp, count)?;
                     let raw = if lay.ctype == CompressType::GZip2 { gzip_unshuffle(&raw, itemsize) } else { raw };
                     if quantized {
-                        ints = Some(raw.chunks_exact(4).map(|k| u32::from_be_bytes([k[0], k[1], k[2], k[3]])).collect());
+                        ints = Some(raw.as_chunks::<4>().0.iter().map(|k| u32::from_be_bytes([k[0], k[1], k[2], k[3]])).collect());
                         Vec::new()
                     } else {
                         raw
@@ -1359,11 +1358,21 @@ pub fn read_zimage(bytes: &[u8], hdu: &Hdu) -> Result<DecodedImage> {
             }
             match lay.zbitpix {
                 8 => tile_bytes.iter().map(|&b| f32::from(b)).collect(),
-                16 => tile_bytes.chunks_exact(2).map(|k| f32::from(i16::from_be_bytes([k[0], k[1]]))).collect(),
-                32 => tile_bytes.chunks_exact(4).map(|k| i32::from_be_bytes([k[0], k[1], k[2], k[3]]) as f32).collect(),
-                64 => tile_bytes.chunks_exact(8).map(|k| i64::from_be_bytes(k.try_into().unwrap_or([0; 8])) as f32).collect(),
-                -32 => tile_bytes.chunks_exact(4).map(|k| f32::from_be_bytes([k[0], k[1], k[2], k[3]])).collect(),
-                -64 => tile_bytes.chunks_exact(8).map(|k| f64::from_be_bytes(k.try_into().unwrap_or([0; 8])) as f32).collect(),
+                16 => tile_bytes.as_chunks::<2>().0.iter().map(|k| f32::from(i16::from_be_bytes([k[0], k[1]]))).collect(),
+                32 => tile_bytes.as_chunks::<4>().0.iter().map(|k| i32::from_be_bytes([k[0], k[1], k[2], k[3]]) as f32).collect(),
+                64 => tile_bytes
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|k| i64::from_be_bytes(<[u8; 8]>::try_from(&k[..8]).unwrap_or([0; 8])) as f32)
+                    .collect(),
+                -32 => tile_bytes.as_chunks::<4>().0.iter().map(|k| f32::from_be_bytes([k[0], k[1], k[2], k[3]])).collect(),
+                -64 => tile_bytes
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|k| f64::from_be_bytes(<[u8; 8]>::try_from(&k[..8]).unwrap_or([0; 8])) as f32)
+                    .collect(),
                 _ => return Err(Error::format("FITS", "unsupported ZBITPIX")),
             }
         };
@@ -1423,7 +1432,7 @@ pub fn default_ztile(width: usize, height: usize) -> (usize, usize) {
         return (tw, height.max(1));
     }
     for cand in [16usize, 24, 20, 30, 28] {
-        if height % cand == 0 || height % cand > 3 {
+        if height.is_multiple_of(cand) || height % cand > 3 {
             return (tw, cand);
         }
     }
@@ -1545,8 +1554,8 @@ pub fn write_zimage_extension(
     let (tw, th) = plan.tile.unwrap_or_else(|| default_ztile(width, height));
     let (tw, th) = (tw.clamp(1, width), th.clamp(1, height));
     if ctype == CompressType::HCompress {
-        let edge_w = if width % tw == 0 { tw } else { width % tw };
-        let edge_h = if height % th == 0 { th } else { height % th };
+        let edge_w = if width.is_multiple_of(tw) { tw } else { width % tw };
+        let edge_h = if height.is_multiple_of(th) { th } else { height % th };
         // The HCOMPRESS codecs (this one and the Astropy one) need two dimensions
         // of at least 4 pixels in the last tile of every axis.
         if tw < 4 || edge_w < 4 {
@@ -2024,7 +2033,7 @@ mod tests {
         let raw = std::fs::read(format!("{dir}/sd2_astropy_seed42.fit.fz.ref.f32bin")).expect("reference dump");
         // astropy decodes to physical values; AstroT normalizes like the engine
         // (physical / 65535), so the reference is scaled the same way.
-        let expect: Vec<f32> = raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]) / 65535.0).collect();
+        let expect: Vec<f32> = raw.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]) / 65535.0).collect();
         let plane = img.plane(0).expect("mono plane");
         assert_eq!(plane.len(), expect.len());
         let mut exact = 0usize;
@@ -2040,7 +2049,7 @@ mod tests {
         // SD2 promise: exact zeros are restored exactly (indices from the
         // generation script: (3,10), (17,55), (40,2) in row-major 80 wide).
         let orig_raw = std::fs::read(format!("{dir}/sd2_astropy_seed42.fit.fz.orig.f32bin")).expect("orig dump");
-        let orig: Vec<f32> = orig_raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        let orig: Vec<f32> = orig_raw.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
         let zero_at: Vec<usize> = orig.iter().enumerate().filter(|(_, v)| **v == 0.0).map(|(i, _)| i).collect();
         assert_eq!(zero_at.len(), 3, "fixture has the planted zeros");
         for i in zero_at {

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -416,13 +415,13 @@ fn parse_seqcosme_impl(args: &[String], cfa: bool) -> Result<Value> {
         return Err(words::usage_err(usage));
     }
     let mut prefix = "cosme_".to_string();
-    if let Some(w) = args.get(2) {
-        if let Some(v) = w.strip_prefix("-prefix=") {
-            if v.is_empty() {
-                return Err(Error::param("-prefix", format!("Missing argument to {w}, aborting.")));
-            }
-            prefix = v.to_string();
+    if let Some(w) = args.get(2)
+        && let Some(v) = w.strip_prefix("-prefix=")
+    {
+        if v.is_empty() {
+            return Err(Error::param("-prefix", format!("Missing argument to {w}, aborting.")));
         }
+        prefix = v.to_string();
     }
     ser(&SeqCosmeParams { seq: args[0].clone(), file: lst_name(&args[1]), prefix, cfa })
 }
@@ -1754,12 +1753,12 @@ fn kernel_size(e: &Engine, ks: Option<usize>, fwhm: Option<f64>) -> Result<usize
         && ks < (f * 4.0) as usize
     {
         let mut new = (f * 4.0) as usize;
-        if new % 2 == 0 {
+        if new.is_multiple_of(2) {
             new += 1;
         }
         ks = new;
     }
-    if ks < 3 || ks % 2 == 0 || ks > limit {
+    if ks < 3 || ks.is_multiple_of(2) || ks > limit {
         return Err(Error::param("ks", "must be odd and between 3 and the smallest side of the image, aborting."));
     }
     Ok(ks)
@@ -1925,7 +1924,7 @@ pub(super) fn kernel_from_stars(
         (fwhmx, fwhmy, beta / n as f64, angle / n as f64, if fwhmy > 0.0 { fwhmx / fwhmy } else { 1.0 })
     };
     let size = ks.unwrap_or(15);
-    if size < 3 || size % 2 == 0 || size > limit {
+    if size < 3 || size.is_multiple_of(2) || size > limit {
         return Err(Error::param("ks", "must be odd and between 3 and the smallest side of the image, aborting."));
     }
     let mut data = vec![0f32; size * size];

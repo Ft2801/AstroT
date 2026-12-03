@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -390,10 +389,11 @@ fn great_circle(a: (f64, f64), b: (f64, f64), canvas: &Canvas<'_>) -> Vec<(f64, 
         let v = [v[0] / norm, v[1] / norm, v[2] / norm];
         let dec = v[2].clamp(-1.0, 1.0).asin().to_degrees();
         let ra = v[1].atan2(v[0]).to_degrees().rem_euclid(360.0);
-        if let Some(p) = canvas.project(Anchor::World { ra, dec }) {
-            if p.0.is_finite() && p.1.is_finite() {
-                points.push(p);
-            }
+        if let Some(p) = canvas.project(Anchor::World { ra, dec })
+            && p.0.is_finite()
+            && p.1.is_finite()
+        {
+            points.push(p);
         }
     }
     points

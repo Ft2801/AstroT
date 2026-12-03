@@ -21,7 +21,8 @@ The layout is one directory per bundle:
 <store>/graxpert/graxpert-denoise-3.0.2.onnx
 <store>/graxpert/graxpert-denoise-3.0.2.onnx.part      a download that is not finished
 <store>/rar/model_v2_5_0.onnx
-<store>/cosmic-clarity/SASPro_Models_AI4.zip
+<store>/cosmic-clarity/SASPro_Models_AI4.zip     during the download only
+<store>/cosmic-clarity/models/                    the extracted models
 ```
 
 The `.part` file of an interrupted download is resumed from the byte it reached, not restarted. A
@@ -70,7 +71,9 @@ arrives on disk:
   aberration model in the local model store, where the Aberration Remover dialog picks it up
   automatically;
 - `download_models` fetches the Cosmic Clarity archive through the store, checks it and extracts
-  it into the models directory the cosmic tools read (`core.cosmic_models_dir`, else the default).
+  it into the models directory the cosmic tools read (`core.cosmic_models_dir`, else the default);
+  the 1.8 GB archive is deleted once its models are out (`models list` then reports the bundle as
+  installed from the extracted models), and a new download fetches it again.
 
 ## The bundles
 

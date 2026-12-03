@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -322,10 +321,11 @@ pub fn shift_field_smooth(shifts: &mut MppShifts, aps: &MppAps, cfg: &MppConfig,
         .map(|f| {
             crate::parx::simd(|| {
                 let shifts = shifts_ro;
-                if let Some(inc) = included {
-                    if inc.len() == shifts.num_frames && inc[f] == 0 {
-                        return None;
-                    }
+                if let Some(inc) = included
+                    && inc.len() == shifts.num_frames
+                    && inc[f] == 0
+                {
+                    return None;
                 }
                 let s_row: Vec<f64> = shifts.shifts[f * m * 2..f * m * 2 + m * 2].to_vec();
                 let ok_row: Vec<u8> = shifts.success[f * m..f * m + m].to_vec();

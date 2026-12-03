@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -112,19 +111,19 @@ fn bridge_script(name: &str) -> Option<PathBuf> {
     if let Ok(d) = std::env::var("ASTROT_SCRIPTS_DIR") {
         candidates.push(PathBuf::from(d));
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            // Next to the binary, then the layout of each package: `{app}\scripts` of the
-            // Windows installer (the binary is in `{app}\bin`), `Contents/Resources/scripts` of
-            // the macOS bundle, `share/astrot/scripts` of the Linux packages and of the portable
-            // archive, and the `scripts` of a development checkout above `target/<profile>`.
-            candidates.push(dir.join("scripts"));
-            candidates.push(dir.join("../scripts"));
-            candidates.push(dir.join("../Resources/scripts"));
-            candidates.push(dir.join("../share/astrot/scripts"));
-            candidates.push(dir.join("../../scripts"));
-            candidates.push(dir.join("../../../scripts"));
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        // Next to the binary, then the layout of each package: `{app}\scripts` of the
+        // Windows installer (the binary is in `{app}\bin`), `Contents/Resources/scripts` of
+        // the macOS bundle, `share/astrot/scripts` of the Linux packages and of the portable
+        // archive, and the `scripts` of a development checkout above `target/<profile>`.
+        candidates.push(dir.join("scripts"));
+        candidates.push(dir.join("../scripts"));
+        candidates.push(dir.join("../Resources/scripts"));
+        candidates.push(dir.join("../share/astrot/scripts"));
+        candidates.push(dir.join("../../scripts"));
+        candidates.push(dir.join("../../../scripts"));
     }
     candidates.push(PathBuf::from("scripts"));
     candidates.into_iter().find(|d| d.join(name).is_file()).map(|d| d.join(name))
@@ -362,9 +361,6 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
     astrot_io::write_tiff_words(&input_file, pad_w, pad_h, 3, &export_words)?;
 
     messages.push("Running StarNet++...".into());
-    if gpu {
-        messages.push("WARNING: The external StarNet executable controls its backend; AstroT cannot verify GPU use.".into());
-    }
     // The legacy StarNet CLI has no portable CPU switch. Only a separately
     // configured CPU-only executable can implement a reliable process retry.
     let converter = bridge_script("starnet_converter.py").ok_or_else(|| Error::param("starnet", "Converter script not found."))?;
@@ -403,7 +399,7 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
                 format!("Output size mismatch. Expected {expected_rgb} or {expected_mono} bytes, got {}.", bytes.len()),
             ));
         }
-        if bytes.chunks_exact(4).any(|b| !f32::from_le_bytes([b[0], b[1], b[2], b[3]]).is_finite()) {
+        if bytes.as_chunks::<4>().0.iter().any(|b| !f32::from_le_bytes([b[0], b[1], b[2], b[3]]).is_finite()) {
             return Err(Error::param("starnet", "Output contains NaN or infinite samples."));
         }
         Ok((log, bytes))
@@ -422,7 +418,7 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
             format!("Output size mismatch. Expected {expected_rgb} or {expected_mono} bytes, got {}.", bytes.len()),
         ));
     };
-    let mut out: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    let mut out: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
     messages.push(format!("Output peak value: {}", fmt_g(out.iter().fold(-1e9f32, |a, v| a.max(*v)) as f64)));
     ai_tools::normalize_from_16bit(&mut out);
     let mut out_c = c;
@@ -448,6 +444,17 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
         out = ai_tools::crop(&out, pad_w, ow, oh, out_c);
     }
 
+    // `StarNetDialog::onRun`: the stars removed, (original - starless) / (1 - starless), as the
+    // view "<title>_starmask".
+    if get_b(p, "mask", false) {
+        messages.push("Generating Star Mask...".into());
+        if out.len() == interleaved.len() {
+            let star_mask = ai_tools::star_mask(&interleaved, &out);
+            e.extra_views.push(("_starmask".into(), Image::from_interleaved(ow, oh, oc, &star_mask)?));
+        } else {
+            messages.push("ERR: Dimension mismatch for mask.".into());
+        }
+    }
     let out = Image::from_interleaved(ow, oh, out_c, &out)?;
     let img = e.image_mut()?;
     img.replace_data(ow, oh, out_c, out.into_data())?;
@@ -889,7 +896,7 @@ fn read_f32(path: &Path) -> Result<Vec<f32>> {
     if bytes.len() % 4 != 0 {
         return Err(Error::format("raw", format!("{} is not a float32 file", path.display())));
     }
-    Ok(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+    Ok(bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
 }
 
 fn ensure_finite(label: &str, samples: &[f32]) -> Result<()> {
@@ -1021,10 +1028,10 @@ fn fits_keyword_value(content: &str, key: &str) -> f64 {
     while let Some(at) = content[search..].find(key) {
         let start = search + at + key.len();
         let rest = content[start..].trim_start();
-        if let Some(after) = rest.strip_prefix('=') {
-            if let Some(v) = leading_number(after.trim_start()) {
-                return v;
-            }
+        if let Some(after) = rest.strip_prefix('=')
+            && let Some(v) = leading_number(after.trim_start())
+        {
+            return v;
         }
         search = start + 1;
         if search >= content.len() {

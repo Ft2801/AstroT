@@ -5,10 +5,18 @@
 # AstroT is free software: you can redistribute it and/or modify it under the
 # terms of the GNU General Public License as published by the Free Software
 # Foundation, either version 3 of the License, or (at your option) any later
-# version. This software comes WITHOUT ANY WARRANTY. See the GNU General Public
-# License at <https://www.gnu.org/licenses/> for details.
+# version.
 #
-# This file is an original work of AstroT.
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
+# -----------------------------------------------------------------------------
+# This file is an original work of AstroT: no code of another suite is
+# incorporated in it.
 # -----------------------------------------------------------------------------
 """Shared, fail-closed orchestration for native CI and release builds."""
 
@@ -107,7 +115,8 @@ def verify_portable_archive(archive: Path, target: str, tag: str, require_fftw: 
     if windows:
         with zipfile.ZipFile(archive) as packaged:
             names = set(packaged.namelist())
-            if any("\\" in name for name in names):
+            # The names as stored: reading on Windows already turns a backslash into "/".
+            if any("\\" in info.orig_filename for info in packaged.infolist()):
                 raise ValueError("portable ZIP contains non-standard backslash paths")
         prefix = ""
         exe, python = "astrot.exe", "python.exe"
@@ -274,6 +283,8 @@ class Report:
     def __init__(self, title: str):
         self.title = title
         self.results: dict[str, tuple[str, str]] = {}
+        # The output of each failed step, for the error file of `finish`.
+        self.logs: dict[str, list[str]] = {}
 
     def record(self, name: str, status: str, detail: str = "") -> bool:
         if name in self.results or status not in {"PASS", "FAIL", "SKIP"}:
@@ -303,10 +314,26 @@ class Report:
             return self.record(name, "FAIL", f"{type(exc).__name__}: {exc}")
 
     def run(self, name: str, command: list[str], requires: tuple[str, ...] = (), env: dict[str, str] | None = None) -> bool:
+        lines: list[str] = []
+
         def execute() -> None:
-            print("$ " + shlex.join([str(x) for x in command]), flush=True)
-            subprocess.run([str(x) for x in command], cwd=ROOT, env=env, check=True)
-        return self.call(name, execute, requires)
+            argv = [str(x) for x in command]
+            print("$ " + shlex.join(argv), flush=True)
+            # The output goes on to the console as it comes and is kept for the error file.
+            with subprocess.Popen(argv, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+                assert child.stdout is not None
+                for raw in child.stdout:
+                    text = raw.decode("utf-8", errors="replace")
+                    sys.stdout.write(text)
+                    sys.stdout.flush()
+                    lines.append(text.rstrip("\r\n"))
+            if child.returncode:
+                raise subprocess.CalledProcessError(child.returncode, argv)
+
+        ok = self.call(name, execute, requires)
+        if not ok and lines:
+            self.logs[name] = lines
+        return ok
 
     def finish(self) -> int:
         if not self.results:
@@ -323,7 +350,57 @@ class Report:
                     output.write(text)
             except OSError as exc:
                 print(f"warning: could not write GitHub summary: {exc}", file=sys.stderr)
+        self.write_errors()
         return 0 if all(status == "PASS" for status, _ in self.results.values()) else 1
+
+    def write_errors(self) -> None:
+        """The errors of the run in one text file, in `ASTROT_CI_REPORT_DIR` (set by the CI and
+        the release scripts): every check with its result, then the error lines of each failed
+        step (or the end of its output when no line looks like an error)."""
+        folder = os.environ.get("ASTROT_CI_REPORT_DIR")
+        if not folder:
+            return
+        job = os.environ.get("ASTROT_CI_REPORT_NAME") or re.sub(r"[^A-Za-z0-9._-]+", "-", self.title).strip("-")
+        out = [f"=== {job} ===", f"host: {platform.platform()} / {machine()}"]
+        out += [f"[{status}] {name}{': ' + detail if detail else ''}" for name, (status, detail) in self.results.items()]
+        for name, lines in self.logs.items():
+            out += ["", f"--- {name}: errors ---"]
+            out += error_excerpt(lines)
+        try:
+            path = Path(folder) / f"{job}.txt"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("\n".join(out) + "\n", encoding="utf-8")
+            print(f"error report: {path}", flush=True)
+        except OSError as exc:
+            print(f"warning: could not write the error report: {exc}", file=sys.stderr)
+
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# The first line of a compiler, linter, formatter, test or Python error.
+ERROR_START = re.compile(
+    r"^(error(\[E\d+\])?:|warning: unused|\[warn\] |thread '.*' panicked|---- .* stdout ----|Traceback \(most recent call last\)"
+    r"|FAILED|failures:|Diff in |error |fatal:|ERROR:|AssertionError|E\s{3})"
+)
+
+
+def error_excerpt(lines: list[str], limit: int = 4000) -> list[str]:
+    """The error blocks of a step's output: each error line with the lines that follow it up to
+    the next blank line (the location and the help of rustc), at most `limit` lines; the last 80
+    lines when nothing looks like an error."""
+    clean = [ANSI.sub("", line) for line in lines]
+    out: list[str] = []
+    i = 0
+    while i < len(clean) and len(out) < limit:
+        if ERROR_START.search(clean[i].lstrip()):
+            j = i
+            while j < len(clean) and (j == i or clean[j].strip()) and j - i < 60:
+                out.append(clean[j])
+                j += 1
+            out.append("")
+            i = j
+        else:
+            i += 1
+    return out[:limit] if out else clean[-80:]
 
 
 def host_details() -> None:

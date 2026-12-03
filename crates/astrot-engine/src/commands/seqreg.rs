@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -446,15 +445,14 @@ fn exec_seqfindstar(e: &mut Engine, v: &Value) -> Result<Outcome> {
     );
     let found = astrot_seq::parallel::map_ordered(&chosen, workers, |&i| -> Result<(usize, Vec<String>)> {
         let cache = star_list_path(e, &seq, i);
-        if let Some(c) = cache.as_ref() {
-            if cache_is_newer(&seq, i, c) {
-                if let Some(stars) = super::stars::read_star_list(c, &e.starfinder, max_stars, layer) {
-                    return Ok((
-                        stars.len(),
-                        vec![format!("Found {} stars with same settings in {}, skipping detection", stars.len(), c.display())],
-                    ));
-                }
-            }
+        if let Some(c) = cache.as_ref()
+            && cache_is_newer(&seq, i, c)
+            && let Some(stars) = super::stars::read_star_list(c, &e.starfinder, max_stars, layer)
+        {
+            return Ok((
+                stars.len(),
+                vec![format!("Found {} stars with same settings in {}, skipping detection", stars.len(), c.display())],
+            ));
         }
         let path =
             seq.image_path(i).ok_or_else(|| Error::param("seqfindstar", format!("image {} of sequence {} not found", i + 1, seq.name)))?;
@@ -1387,25 +1385,25 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
     let match_bitpix = super::settings::pref_bool(e, "drizz_weight_match_bitpix");
     let force16_pref = e.save_format == astrot_core::SampleFormat::U16;
     let mut max_weight = [1.0f32; 3];
-    if let Some(sel) = &drizzle_sel {
-        if !(match_bitpix && !force16_pref) {
-            let rdisto: Option<&DistoData> = disto_setup.as_ref().and_then(|ds| match (&ds.map, &ds.per_frame) {
-                (Some(m), _) => Some(m),
-                (None, Some(pf)) => pf.get(reference).and_then(|x| x.as_ref()),
-                _ => None,
-            });
-            let flat = driz_flat.as_deref().map(|f| (f, seq.rx, seq.ry));
-            max_weight = compute_max_drizzle_weights(&sel.params, driz_cfa.as_ref(), flat, rdisto, (seq.rx, seq.ry), &mut messages)?;
-        }
+    if let Some(sel) = &drizzle_sel
+        && !(match_bitpix && !force16_pref)
+    {
+        let rdisto: Option<&DistoData> = disto_setup.as_ref().and_then(|ds| match (&ds.map, &ds.per_frame) {
+            (Some(m), _) => Some(m),
+            (None, Some(pf)) => pf.get(reference).and_then(|x| x.as_ref()),
+            _ => None,
+        });
+        let flat = driz_flat.as_deref().map(|f| (f, seq.rx, seq.ry));
+        max_weight = compute_max_drizzle_weights(&sel.params, driz_cfa.as_ref(), flat, rdisto, (seq.rx, seq.ry), &mut messages)?;
     }
     // could not init the map as apply_reg_prepare_hook does (drizzle uses the per-frame maps)
     let disto_setup = disto_setup.map(|mut ds| {
-        if ds.map.is_some() && drizzle_sel.is_none() {
-            if let Some(m) = ds.map.as_mut() {
-                if !init_disto_map(seq.rx.max(1) as usize, seq.ry.max(1) as usize, m) {
-                    messages.push("Could not init distortion mapping".to_string());
-                }
-            }
+        if ds.map.is_some()
+            && drizzle_sel.is_none()
+            && let Some(m) = ds.map.as_mut()
+            && !init_disto_map(seq.rx.max(1) as usize, seq.ry.max(1) as usize, m)
+        {
+            messages.push("Could not init distortion mapping".to_string());
         }
         ds
     });
@@ -1602,26 +1600,26 @@ pub(crate) fn seqapplyreg_on(e: &mut Engine, v: &Value, held: Option<Sequence>, 
         }
         // DISTO_FILE_COMET with a velocity: reframe_wcs of the comet shift before writing
         // (applyreg.c:420-429; a pure translation with h02 = -reg.x, h12 = +reg.y).
-        if let (Some(t0), Some(dp)) = (comet_ref_date, &distoparam) {
-            if dp.source == DistoSource::FileComet && dp.velocity.is_some_and(|(vx, vy)| vx != 0.0 || vy != 0.0) {
-                if let Some(dt_s) = out
-                    .meta
-                    .get_str("DATE-OBS")
-                    .and_then(|d| astrot_stack::dates::parse_fits_date(d.trim().trim_matches('\'')))
-                    .map(|dt| astrot_stack::dates::julian(&dt) * 86400.0)
-                {
-                    let (vx, vy) = dp.velocity.unwrap_or((0.0, 0.0));
-                    let dt_h = ((dt_s - t0) / 3600.0) as f32; // get_comet_shift: hours
-                    // Hshift: h02 = -reg.x, h12 = +reg.y (applyreg.c:425-426)
-                    // Hshift: h02 = -reg.x, h12 = +reg.y (applyreg.c:425-426)
-                    let (rx, ry) = (-(dt_h * vx), dt_h * vy);
-                    if out.meta.card("CRPIX1").is_some() && out.meta.card("CRPIX2").is_some() {
-                        if let (Some(c1), Some(c2)) = (out.meta.get_f64("CRPIX1"), out.meta.get_f64("CRPIX2")) {
-                            out.meta.set("CRPIX1", astrot_core::CardValue::Real(c1 + f64::from(rx)), "Axis1 reference pixel");
-                            out.meta.set("CRPIX2", astrot_core::CardValue::Real(c2 + f64::from(ry)), "Axis2 reference pixel");
-                        }
-                    }
-                }
+        if let (Some(t0), Some(dp)) = (comet_ref_date, &distoparam)
+            && dp.source == DistoSource::FileComet
+            && dp.velocity.is_some_and(|(vx, vy)| vx != 0.0 || vy != 0.0)
+            && let Some(dt_s) = out
+                .meta
+                .get_str("DATE-OBS")
+                .and_then(|d| astrot_stack::dates::parse_fits_date(d.trim().trim_matches('\'')))
+                .map(|dt| astrot_stack::dates::julian(&dt) * 86400.0)
+        {
+            let (vx, vy) = dp.velocity.unwrap_or((0.0, 0.0));
+            let dt_h = ((dt_s - t0) / 3600.0) as f32; // get_comet_shift: hours
+            // Hshift: h02 = -reg.x, h12 = +reg.y (applyreg.c:425-426)
+            // Hshift: h02 = -reg.x, h12 = +reg.y (applyreg.c:425-426)
+            let (rx, ry) = (-(dt_h * vx), dt_h * vy);
+            if out.meta.card("CRPIX1").is_some()
+                && out.meta.card("CRPIX2").is_some()
+                && let (Some(c1), Some(c2)) = (out.meta.get_f64("CRPIX1"), out.meta.get_f64("CRPIX2"))
+            {
+                out.meta.set("CRPIX1", astrot_core::CardValue::Real(c1 + f64::from(rx)), "Axis1 reference pixel");
+                out.meta.set("CRPIX2", astrot_core::CardValue::Real(c2 + f64::from(ry)), "Axis2 reference pixel");
             }
         }
         let mut r = RegParam { h: hs, ..regs[i] };

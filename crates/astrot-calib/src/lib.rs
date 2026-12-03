@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -673,35 +672,35 @@ fn calibrate_words(
     log: &mut Vec<String>,
 ) -> Result<()> {
     let invnorm = if norm < 256.0 { 1.0 / 255.0f32 } else { 1.0 };
-    if p.cfg.opt != DarkOpt::None {
-        if let Some(d) = &p.dark {
-            check_dims(d, w, h, c, "dark")?;
-            let k0 = if p.cfg.opt == DarkOpt::Exposure {
-                if d.exposure <= 0.0 {
-                    return Err(Error::param("dark", "The dark frame contains no exposure data or incorrect exposure data."));
-                }
-                if exposure <= 0.0 {
-                    return Err(Error::param(
-                        "light",
-                        format!("The light frame ({index}) contains no exposure data or incorrect exposure data."),
-                    ));
-                }
-                let k = (exposure / d.exposure) as f32;
-                if k > 1.0 {
-                    log.push("Warning: master dark is shorter than lights. It is recommended that the master dark be at least as long as the lights.".to_string());
-                }
-                k
-            } else {
-                golden_section_search_words(a, d, (w, h, c), norm, invnorm)
-            };
-            if k0 < 0.0 {
-                return Err(Error::param("dark", format!("Dark optimization of image {index} failed")));
+    if p.cfg.opt != DarkOpt::None
+        && let Some(d) = &p.dark
+    {
+        check_dims(d, w, h, c, "dark")?;
+        let k0 = if p.cfg.opt == DarkOpt::Exposure {
+            if d.exposure <= 0.0 {
+                return Err(Error::param("dark", "The dark frame contains no exposure data or incorrect exposure data."));
             }
-            words_sub(a, &scaled_master(d, k0, invnorm), norm);
-            log.push(format!("Dark optimization of image {index}: k0={k0:.3}"));
-            if !p.history.is_empty() {
-                hist.push(format!("Calibrated with an optimized master dark (factor: {k0:.3})"));
+            if exposure <= 0.0 {
+                return Err(Error::param(
+                    "light",
+                    format!("The light frame ({index}) contains no exposure data or incorrect exposure data."),
+                ));
             }
+            let k = (exposure / d.exposure) as f32;
+            if k > 1.0 {
+                log.push("Warning: master dark is shorter than lights. It is recommended that the master dark be at least as long as the lights.".to_string());
+            }
+            k
+        } else {
+            golden_section_search_words(a, d, (w, h, c), norm, invnorm)
+        };
+        if k0 < 0.0 {
+            return Err(Error::param("dark", format!("Dark optimization of image {index} failed")));
+        }
+        words_sub(a, &scaled_master(d, k0, invnorm), norm);
+        log.push(format!("Dark optimization of image {index}: k0={k0:.3}"));
+        if !p.history.is_empty() {
+            hist.push(format!("Calibrated with an optimized master dark (factor: {k0:.3})"));
         }
     }
     if let Some(level) = p.bias_level {
@@ -714,11 +713,11 @@ fn calibrate_words(
         check_dims(b, w, h, c, "bias")?;
         words_sub(a, b, norm);
     }
-    if p.cfg.opt == DarkOpt::None {
-        if let Some(d) = &p.dark {
-            check_dims(d, w, h, c, "dark")?;
-            words_sub(a, d, norm);
-        }
+    if p.cfg.opt == DarkOpt::None
+        && let Some(d) = &p.dark
+    {
+        check_dims(d, w, h, c, "dark")?;
+        words_sub(a, d, norm);
     }
     if let Some(f) = &p.flat {
         check_dims(f, w, h, c, "flat")?;
@@ -742,7 +741,7 @@ pub struct Prepared {
     bias_level: Option<f32>,
     dark: Option<Master>,
     flat: Option<Master>,
-    /// Independent normalization for every flat plane (mono retains the original behavior).
+    /// The normalisation of the flat for every plane (the same value, the one of the first plane).
     normalisation: Vec<f32>,
     deviants: Vec<Deviant>,
     history: Vec<String>,
@@ -835,32 +834,24 @@ pub fn prepare(dir: &Path, cfg: &CalibConfig, seq_bitpix: i64) -> Result<Prepare
             }
             grey_flat(f);
         }
-        if f.data.iter().any(|v| !v.is_finite()) {
-            return Err(Error::param("flat", "The master flat contains non-finite samples"));
-        }
+        // `prepro` of the reference: one normalisation for every channel, the mean of the centre
+        // of the first plane (the third of the frame starting at a third of its sides, away from
+        // the vignetting), so the flat corrects the colour balance of the frames as well.
         let (w, h) = (f.width, f.height);
         let (sx, sy) = ((w / 3).max(1), (h / 3).max(1));
-        let (x, y) = ((w - sx) / 2, (h - sy) / 2);
-        let np = w * h;
-        for ch in 0..f.channels {
-            let (count, mean, _) = selection_mean_sigma(&f.data[ch * np..(ch + 1) * np], w, h, x as i64, y as i64, sx as i64, sy as i64);
-            let mut value = mean as f32;
-            if count == 0 || !value.is_finite() || value <= 0.0 {
-                return Err(Error::param("flat", format!("Flat channel {} has no valid positive central normalization", ch + 1)));
-            }
-            // The special cases of the division factor, caused by how `imoper` works.
-            if cfg.force_16bit && !f.words {
-                value *= if seq_bitpix == 8 { 255.0 } else { 65535.0 };
-            }
-            normalisation.push(value);
-            if f.channels == 1 {
-                log.push(format!("Normalisation value auto evaluated: {value:.3}"));
-                history.push(format!("Calibrated with a master flat, normalization of {value:.3}"));
-            } else {
-                log.push(format!("Flat channel {} normalisation: {value:.6}", ch + 1));
-                history.push(format!("Calibrated with master flat channel {}, normalization {value:.6}", ch + 1));
-            }
+        let (count, mean, _) = selection_mean_sigma(&f.data[..w * h], w, h, (w / 3) as i64, (h / 3) as i64, sx as i64, sy as i64);
+        let mut value = mean as f32;
+        // A flat without a positive centre would divide every frame into garbage.
+        if count == 0 || !value.is_finite() || value <= 0.0 {
+            return Err(Error::param("flat", "The master flat has no valid positive central normalization"));
         }
+        // The special cases of the division factor, caused by how `imoper` works.
+        if cfg.force_16bit && !f.words {
+            value *= if seq_bitpix == 8 { 255.0 } else { 65535.0 };
+        }
+        normalisation = vec![value; f.channels];
+        log.push(format!("Normalisation value auto evaluated: {value:.3}"));
+        history.push(format!("Calibrated with a master flat, normalization of {value:.3}"));
     }
     if cfg.fix_xtrans {
         if let Some(master_dark) = dark.as_mut() {
@@ -943,8 +934,8 @@ pub fn calibrate_frame_cfa(
     for (name, master) in [("bias", &p.bias), ("dark", &p.dark), ("flat", &p.flat)] {
         if let Some(master) = master {
             check_dims(master, w, h, c, name)?;
-            if master.data.len() != n || master.data.iter().any(|v| !v.is_finite()) {
-                return Err(Error::param(name, "Master has incomplete or non-finite samples"));
+            if master.data.len() != n {
+                return Err(Error::param(name, "Master has incomplete samples"));
             }
         }
     }
@@ -962,38 +953,39 @@ pub fn calibrate_frame_cfa(
             *v = f32::from(word) * robust::INV_USHRT_MAX_SINGLE;
         });
     }
-    if p.words_norm.is_none() && p.cfg.opt != DarkOpt::None {
-        if let Some(d) = &p.dark {
-            check_dims(d, w, h, c, "dark")?;
-            let k0 = if p.cfg.opt == DarkOpt::Exposure {
-                if d.exposure <= 0.0 {
-                    return Err(Error::param("dark", "The dark frame contains no exposure data or incorrect exposure data."));
-                }
-                if exposure <= 0.0 {
-                    return Err(Error::param(
-                        "light",
-                        format!("The light frame ({}) contains no exposure data or incorrect exposure data.", index + 1),
-                    ));
-                }
-                let k = (exposure / d.exposure) as f32;
-                if k > 1.0 {
-                    log.push("Warning: master dark is shorter than lights. It is recommended that the master dark be at least as long as the lights.".into());
-                }
-                k
-            } else {
-                golden_section_search(data, &d.data, w, h, c)
-            };
-            if k0 < 0.0 {
-                return Err(Error::param("dark", format!("Dark optimization of image {index} failed")));
+    if p.words_norm.is_none()
+        && p.cfg.opt != DarkOpt::None
+        && let Some(d) = &p.dark
+    {
+        check_dims(d, w, h, c, "dark")?;
+        let k0 = if p.cfg.opt == DarkOpt::Exposure {
+            if d.exposure <= 0.0 {
+                return Err(Error::param("dark", "The dark frame contains no exposure data or incorrect exposure data."));
             }
-            let dk: Vec<f32> = crate::parx::map_collect(&d.data[..], |v| v * k0);
-            imoper(data, &dk, Oper::Sub, 1.0);
-            log.push(format!("Dark optimization of image {index}: k0={k0:.3}"));
-            // the engine appends to its per-image copy of the history list with g_slist_append on a
-            // local pointer: when that list is empty the new node is lost (quirk kept).
-            if !p.history.is_empty() {
-                hist.push(format!("Calibrated with an optimized master dark (factor: {k0:.3})"));
+            if exposure <= 0.0 {
+                return Err(Error::param(
+                    "light",
+                    format!("The light frame ({}) contains no exposure data or incorrect exposure data.", index + 1),
+                ));
             }
+            let k = (exposure / d.exposure) as f32;
+            if k > 1.0 {
+                log.push("Warning: master dark is shorter than lights. It is recommended that the master dark be at least as long as the lights.".into());
+            }
+            k
+        } else {
+            golden_section_search(data, &d.data, w, h, c)
+        };
+        if k0 < 0.0 {
+            return Err(Error::param("dark", format!("Dark optimization of image {index} failed")));
+        }
+        let dk: Vec<f32> = crate::parx::map_collect(&d.data[..], |v| v * k0);
+        imoper(data, &dk, Oper::Sub, 1.0);
+        log.push(format!("Dark optimization of image {index}: k0={k0:.3}"));
+        // the engine appends to its per-image copy of the history list with g_slist_append on a
+        // local pointer: when that list is empty the new node is lost (quirk kept).
+        if !p.history.is_empty() {
+            hist.push(format!("Calibrated with an optimized master dark (factor: {k0:.3})"));
         }
     }
     // preprocess()
@@ -1007,16 +999,17 @@ pub fn calibrate_frame_cfa(
         check_dims(b, w, h, c, "bias")?;
         imoper(data, &b.data, Oper::Sub, 1.0);
     }
-    if p.words_norm.is_none() && p.cfg.opt == DarkOpt::None {
-        if let Some(d) = &p.dark {
-            check_dims(d, w, h, c, "dark")?;
-            let neg = imoper(data, &d.data, Oper::Sub, 1.0);
-            if neg > 0.2 {
-                log.push(format!(
-                    "After dark subtraction, the image contains many negative pixels ({}%), calibration frames are probably incorrect",
-                    (100.0 * neg) as i32
-                ));
-            }
+    if p.words_norm.is_none()
+        && p.cfg.opt == DarkOpt::None
+        && let Some(d) = &p.dark
+    {
+        check_dims(d, w, h, c, "dark")?;
+        let neg = imoper(data, &d.data, Oper::Sub, 1.0);
+        if neg > 0.2 {
+            log.push(format!(
+                "After dark subtraction, the image contains many negative pixels ({}%), calibration frames are probably incorrect",
+                (100.0 * neg) as i32
+            ));
         }
     }
     if p.words_norm.is_none() {
@@ -1468,11 +1461,11 @@ mod tests {
         std::fs::remove_dir_all(dir).expect("temporary files are removed");
     }
 
-    /// A three-channel master flat is normalised with one mean per channel (the centre of
-    /// each plane), and every channel of the calibrated light is divided by its own value:
-    /// a grey star field comes out grey even when the flat of the red channel is brighter.
+    /// A three-channel master flat is normalised as the reference does it: one value, the mean of
+    /// the centre of the first plane, for every channel, so the flat corrects the colour balance
+    /// of the light as well (a channel twice as bright in the flat comes out half as bright).
     #[test]
-    fn a_three_channel_flat_normalises_every_channel_on_its_own() {
+    fn a_three_channel_flat_takes_the_normalisation_of_its_first_plane() {
         let (width, height) = (18usize, 12usize);
         let unique =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_nanos()).unwrap_or_default();
@@ -1496,25 +1489,24 @@ mod tests {
         let config = CalibConfig { flat: Some(dir.join("flat.fit")), ..CalibConfig::default() };
         let (path, log) = calibrate_single(&dir, "light.fit", &config).expect("the calibrated light");
         let joined = log.join("\n");
-        for ch in 0..3 {
-            assert!(
-                joined.contains(&format!("Flat channel {} normalisation: {:.6}", ch + 1, 0.3 * (ch + 1) as f32)),
-                "the normalisation of channel {} is logged: {joined}",
-                ch + 1
-            );
-        }
+        assert!(joined.contains("Normalisation value auto evaluated: 0.300"), "one normalisation is logged: {joined}");
         let out = crate::read_float(&path).expect("the calibrated output reads back");
         assert_eq!(out.channels, 3);
-        for (i, v) in out.data.iter().enumerate() {
-            assert!((v - 1.0).abs() < 1e-3, "the grey field is flat after the division: pixel {i} = {v}");
+        for ch in 0..3 {
+            // 0.5 / (0.3 (ch + 1) / 0.3)
+            let expected = 0.5 / (ch + 1) as f32;
+            for (i, v) in out.data[ch * np..(ch + 1) * np].iter().enumerate() {
+                assert!((v - expected).abs() < 1e-3, "channel {ch}, pixel {i}: {v} for {expected}");
+            }
         }
         std::fs::remove_dir_all(dir).expect("temporary files are removed");
     }
 
-    /// `prepare` refuses a flat whose normalisation is not a positive finite value before any
-    /// frame is written, so a bad master cannot produce a silently divided frame.
+    /// `prepare` refuses a flat whose normalisation (the centre of its first plane) is not a
+    /// positive finite value before any frame is written, so a bad master cannot divide frames
+    /// into garbage.
     #[test]
-    fn a_flat_with_a_black_channel_is_refused_before_any_frame() {
+    fn a_flat_with_a_black_first_plane_is_refused_before_any_frame() {
         let (width, height) = (12usize, 9usize);
         let unique =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_nanos()).unwrap_or_default();
@@ -1522,20 +1514,12 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("the temporary directory");
         let np = width * height;
         let mut flat = Image::new(width, height, 3).expect("the flat fixture");
-        flat.data_mut()[..np].fill(0.5);
-        flat.data_mut()[np..2 * np].fill(0.5);
-        flat.data_mut()[2 * np..].fill(0.0);
+        flat.data_mut()[..np].fill(0.0);
+        flat.data_mut()[np..].fill(0.5);
         astrot_fits::write_image(dir.join("flat.fit"), &flat, SampleFormat::F32).expect("the flat FITS");
         let config = CalibConfig { flat: Some(dir.join("flat.fit")), ..CalibConfig::default() };
-        let err = prepare(&dir, &config, -32).expect_err("the black channel is refused");
-        assert!(err.to_string().contains("Flat channel 3"), "{err}");
-        let mut non_finite = Image::new(width, height, 1).expect("the flat fixture");
-        non_finite.data_mut().fill(0.5);
-        non_finite.data_mut()[4] = f32::NAN;
-        astrot_fits::write_image(dir.join("nan.fit"), &non_finite, SampleFormat::F32).expect("the flat FITS");
-        let config = CalibConfig { flat: Some(dir.join("nan.fit")), ..CalibConfig::default() };
-        let err = prepare(&dir, &config, -32).expect_err("a non-finite sample is refused");
-        assert!(err.to_string().contains("non-finite"), "{err}");
+        let err = prepare(&dir, &config, -32).expect_err("the black first plane is refused");
+        assert!(err.to_string().contains("no valid positive central normalization"), "{err}");
         std::fs::remove_dir_all(dir).expect("temporary files are removed");
     }
 

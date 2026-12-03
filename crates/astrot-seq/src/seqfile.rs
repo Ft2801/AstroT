@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -414,12 +413,11 @@ impl Sequence {
     /// colour layer or `*` for a CFA sequence opened as monochrome (mapped to layer 0 here).
     pub fn distoparam(&self, layer: usize) -> Option<DistoParam> {
         for l in &self.extra_lines {
-            if l.starts_with('D') {
-                if let Some((lay, p)) = parse_disto_line(l) {
-                    if lay == layer {
-                        return Some(p);
-                    }
-                }
+            if l.starts_with('D')
+                && let Some((lay, p)) = parse_disto_line(l)
+                && lay == layer
+            {
+                return Some(p);
             }
         }
         None
@@ -894,10 +892,11 @@ impl Sequence {
                 }
             }
         }
-        if best == -1 && self.selnum > 0 {
-            if let Some(i) = self.imgparam.iter().position(|p| p.incl) {
-                best = i as i64;
-            }
+        if best == -1
+            && self.selnum > 0
+            && let Some(i) = self.imgparam.iter().position(|p| p.incl)
+        {
+            best = i as i64;
         }
         if best < 0 { 0 } else { best as usize }
     }

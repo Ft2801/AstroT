@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -160,10 +159,10 @@ pub(super) fn region_samples(img: &astrot_core::Image, layer: usize, area: PsfBo
     let row = super::engine_to_tstar(img, area.y as usize, area.h as usize)?;
     let crop = astrot_ops::crop(img, astrot_core::Rect::new(area.x.max(0) as usize, row, area.w as usize, area.h as usize))?;
     let (mut data, ushort) = super::stars::layer_samples(&crop, layer.min(crop.channels() - 1));
-    if super::stars::is_cfa(&crop) {
-        if let Some(b) = super::cfa::validated_bayer(&crop) {
-            super::stars::interpolate_nongreen(&mut data, crop.width(), crop.height(), b.compiled(), ushort);
-        }
+    if super::stars::is_cfa(&crop)
+        && let Some(b) = super::cfa::validated_bayer(&crop)
+    {
+        super::stars::interpolate_nongreen(&mut data, crop.width(), crop.height(), b.compiled(), ushort);
     }
     Ok((data, ushort, crop.width(), crop.height()))
 }
@@ -846,12 +845,12 @@ pub(crate) fn exec_register_3stars(e: &mut Engine, v: &Value) -> Result<Outcome>
             let crop = astrot_ops::crop(&img, astrot_core::Rect::new(area.x as usize, row, area.w as usize, area.h as usize))?;
             let (mut data, ushort) = super::stars::layer_samples(&crop, layer.min(crop.channels() - 1));
             let mut partial = super::stars::image_from_layer(&crop, &data, ushort)?;
-            if super::stars::is_cfa(&partial) {
-                if let Some(b) = super::cfa::validated_bayer(&partial) {
-                    super::stars::interpolate_nongreen(&mut data, partial.width(), partial.height(), b.compiled(), ushort);
-                    partial = super::stars::image_from_layer(&partial, &data, ushort)?;
-                    partial.meta.remove("BAYERPAT");
-                }
+            if super::stars::is_cfa(&partial)
+                && let Some(b) = super::cfa::validated_bayer(&partial)
+            {
+                super::stars::interpolate_nongreen(&mut data, partial.width(), partial.height(), b.compiled(), ushort);
+                partial = super::stars::image_from_layer(&partial, &data, ushort)?;
+                partial.meta.remove("BAYERPAT");
             }
             let phot_set = super::stars::phot_set_for_image(e, &partial);
             let mut frame_messages = Vec::new();

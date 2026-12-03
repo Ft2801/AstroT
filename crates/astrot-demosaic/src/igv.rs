@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from librtprocess (hosted at
 // https://github.com/CarVac/librtprocess), which is licensed under
 // GPL-3.0-or-later.  Original copyright (C) the RawTherapee contributors.
@@ -63,7 +62,7 @@ pub fn igv_demosaic(width: usize, height: usize, raw: &[f32], cfarray: &CfArray)
     let clip = |x: f32| lim(x, 0.0, 65535.0);
 
     // Raw data into the two half arrays.
-    if width % 2 == 0 && height > 14 && width > 14 {
+    if width.is_multiple_of(2) && height > 14 && width > 14 {
         let half_w = width / 2;
         {
             let (rgb0, rgb1) = rgbarray.split_at_mut(half);

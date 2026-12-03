@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -384,10 +383,10 @@ impl Walk {
         }
         let n = length as usize;
         let mut spacing = length / n as f64;
-        if cut.arcsec {
-            if let Some(f) = scale {
-                spacing *= f;
-            }
+        if cut.arcsec
+            && let Some(f) = scale
+        {
+            spacing *= f;
         }
         let (sx, sy) = (dx / n as f64, dy / n as f64);
         let hv = sx == 1.0 || sy == 1.0 || sx == -1.0 || sy == -1.0;

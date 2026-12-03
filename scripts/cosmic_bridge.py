@@ -17,7 +17,6 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# -----------------------------------------------------------------------------
 # This file is derived from or incorporates code from TStar
 # (https://github.com/Ft2801/TStar), a Professional Astrophotography
 # Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -58,7 +57,7 @@ import math
 _script_dir = os.path.dirname(os.path.abspath(__file__))
 if _script_dir not in sys.path:
     sys.path.insert(0, _script_dir)
-from astrot_onnx import require_pinned_model, run_with_cpu_fallback, session_options
+from astrot_onnx import all_models, require_pinned_model, run_with_cpu_fallback, session_options
 
 import numpy as np
 
@@ -1286,7 +1285,7 @@ def process(params_file: str, raw_in: str, raw_out: str, models_dir: str | None 
     # (checked by the host; see astrot_onnx.require_pinned_model).
     trusted = models_dir or params.get("models_dir")
     if trusted:
-        for path in require_pinned_model.all_models(trusted):
+        for path in all_models(trusted):
             require_pinned_model(path, trusted)
     requested = "Auto" if bool(params.get("use_gpu", True)) else "CPU"
     run_with_cpu_fallback(ort, requested, lambda sessions: _process(params, raw_in, raw_out, sessions))

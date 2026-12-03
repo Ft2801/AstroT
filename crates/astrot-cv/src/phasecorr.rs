@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file reproduces the behaviour of OpenCV 4.12 (hosted at
 // https://github.com/opencv/opencv), which is licensed under Apache-2.0.
 // Original copyright (C) 2000-2025 Intel Corporation, NVIDIA Corporation,
@@ -32,7 +31,7 @@ pub fn optimal_dft_size(size: usize) -> usize {
     loop {
         let mut m = n;
         for f in [2, 3, 5] {
-            while m % f == 0 {
+            while m.is_multiple_of(f) {
                 m /= f;
             }
         }
@@ -519,7 +518,7 @@ fn radix5(dst: &mut [C], c_n: usize, n: usize, dw0: usize, wave: &[C]) {
 }
 
 fn as_complex(v: &[f32]) -> Vec<C> {
-    v.chunks_exact(2).map(|p| C { re: p[0], im: p[1] }).collect()
+    v.as_chunks::<2>().0.iter().map(|p| C { re: p[0], im: p[1] }).collect()
 }
 
 /// `RealDFT`: packed output, `re0 re1 im1 re2 im2 ... [re(n/2)]`.

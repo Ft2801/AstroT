@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -338,13 +337,12 @@ pub fn compute_zero_points_rgb(
             continue;
         }
         for c in 0..3 {
-            if f[c] > 0.0 {
-                if let Some(mag) = mags[i][c] {
-                    if mag.is_finite() {
-                        zps[c].push(mag + 2.5 * f[c].log10());
-                        inst[c].push(-2.5 * f[c].log10());
-                    }
-                }
+            if f[c] > 0.0
+                && let Some(mag) = mags[i][c]
+                && mag.is_finite()
+            {
+                zps[c].push(mag + 2.5 * f[c].log10());
+                inst[c].push(-2.5 * f[c].log10());
             }
         }
         used += 1;

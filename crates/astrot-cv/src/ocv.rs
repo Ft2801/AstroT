@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -587,9 +586,8 @@ pub fn match_template_ccoeff_normed_f32(img: &[f32], w: usize, h: usize, tpl: &[
 fn dot_lanes(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len().min(b.len());
     let mut acc = [0f32; 8];
-    let (ca, cb) = (a[..n].chunks_exact(8), b[..n].chunks_exact(8));
-    let (ra, rb) = (ca.remainder(), cb.remainder());
-    for (x, y) in ca.zip(cb) {
+    let ((ca, ra), (cb, rb)) = (a[..n].as_chunks::<8>(), b[..n].as_chunks::<8>());
+    for (x, y) in ca.iter().zip(cb) {
         for l in 0..8 {
             acc[l] += x[l] * y[l];
         }
@@ -1592,7 +1590,7 @@ pub fn hsv_to_rgb_f32(src: &[f32]) -> Vec<f32> {
     const SECTORS: [[usize; 3]; 6] = [[1, 3, 0], [1, 0, 2], [3, 0, 1], [0, 2, 1], [0, 1, 3], [2, 1, 0]];
     let hscale = (6.0f64 / 360.0) as f32;
     let mut out = vec![0f32; src.len()];
-    for (o, px) in out.chunks_exact_mut(3).zip(src.chunks_exact(3)) {
+    for (o, px) in out.as_chunks_mut::<3>().0.iter_mut().zip(src.as_chunks::<3>().0.iter()) {
         let (h, s, v) = (px[0], px[1], px[2]);
         if s == 0.0 {
             o.copy_from_slice(&[v, v, v]);
@@ -1619,5 +1617,5 @@ pub fn hsv_to_rgb_f32(src: &[f32]) -> Vec<f32> {
 /// it: `fma(b, 0.114, fma(r, 0.299, g * 0.587))` for every pixel.
 pub fn rgb_to_gray_f32_411(src: &[f32]) -> Vec<f32> {
     use crate::fops::fma;
-    src.chunks_exact(3).map(|p| fma(p[2], 0.114, fma(p[0], 0.299, p[1] * 0.587))).collect()
+    src.as_chunks::<3>().0.iter().map(|p| fma(p[2], 0.114, fma(p[0], 0.299, p[1] * 0.587))).collect()
 }

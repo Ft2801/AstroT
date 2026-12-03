@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -133,7 +132,7 @@ fn median(v: &[f32]) -> f32 {
 }
 
 fn channel(rgb: &[f32], c: usize) -> Vec<f32> {
-    rgb.chunks_exact(3).map(|p| p[c]).collect()
+    rgb.as_chunks::<3>().0.iter().map(|p| p[c]).collect()
 }
 
 fn channel_median(rgb: &[f32], c: usize) -> f32 {
@@ -347,7 +346,7 @@ fn star_white_balance(e: &Engine, rgb: &mut Vec<f32>, w: usize, h: usize, thresh
             b[c] = gb;
         }
     }
-    let corrected: Vec<f32> = rgb.chunks_exact(3).flat_map(|p| [0, 1, 2].map(|c| (p[c] * a[c] + b[c]).clamp(0.0, 1.0))).collect();
+    let corrected: Vec<f32> = rgb.as_chunks::<3>().0.iter().flat_map(|p| [0, 1, 2].map(|c| (p[c] * a[c] + b[c]).clamp(0.0, 1.0))).collect();
     let n = w * h;
     let stride = (n / 100_000).max(1);
     for c in 0..3 {
@@ -368,7 +367,7 @@ fn star_white_balance(e: &Engine, rgb: &mut Vec<f32>, w: usize, h: usize, thresh
 
 /// `linearContinuumSubtract`.
 fn subtract(rgb: &[f32], q: f32, green_median: f32) -> Vec<f32> {
-    rgb.chunks_exact(3).map(|p| (p[0] - q * (p[1] - green_median)).clamp(0.0, 1.0)).collect()
+    rgb.as_chunks::<3>().0.iter().map(|p| (p[0] - q * (p[1] - green_median)).clamp(0.0, 1.0)).collect()
 }
 
 /// `nonLinearFinalize`: the statistical stretch to the target median, 70 % of the new median

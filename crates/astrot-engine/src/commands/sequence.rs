@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -2484,11 +2483,11 @@ fn parse_calibrate_words(args: &[String], is_seq: bool) -> Result<CalibParams> {
                         ));
                     }
                     let mut sig = [-1.0, 3.0];
-                    if i + 2 < args.len() {
-                        if let (Ok(a), Ok(b)) = (args[i + 1].parse::<f64>(), args[i + 2].parse::<f64>()) {
-                            sig = [if a == 0.0 { -1.0 } else { a }, if b == 0.0 { -1.0 } else { b }];
-                            i += 2;
-                        }
+                    if i + 2 < args.len()
+                        && let (Ok(a), Ok(b)) = (args[i + 1].parse::<f64>(), args[i + 2].parse::<f64>())
+                    {
+                        sig = [if a == 0.0 { -1.0 } else { a }, if b == 0.0 { -1.0 } else { b }];
+                        i += 2;
                     }
                     p.cc_dark = Some(sig);
                 }

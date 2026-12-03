@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -394,17 +393,16 @@ pub fn stack(seq: &mut Sequence, cfg: &StackConfig) -> Result<StackOutput> {
     let normalize = if !cfg.force_no_norm && matches!(cfg.method, Method::Median | Method::Mean) { cfg.norm } else { Normalization::None };
     let mut weighting = if cfg.method == Method::Mean { cfg.weighting } else { Weighting::None };
     let reglayer = seq.registration_layer();
-    if let Some(l) = reglayer {
-        if let Some(Some(regs)) = seq.regparam.get(l) {
-            if regs.iter().zip(&seq.imgparam).any(|(r, p)| p.incl && !r.is_shift_only()) {
-                return Err(Error::param(
-                    "registration",
-                    format!(
-                        "Stacking has detected registration data on layer {l} with more than simple shifts. You should apply existing registration before stacking"
-                    ),
-                ));
-            }
-        }
+    if let Some(l) = reglayer
+        && let Some(Some(regs)) = seq.regparam.get(l)
+        && regs.iter().zip(&seq.imgparam).any(|(r, p)| p.incl && !r.is_shift_only())
+    {
+        return Err(Error::param(
+            "registration",
+            format!(
+                "Stacking has detected registration data on layer {l} with more than simple shifts. You should apply existing registration before stacking"
+            ),
+        ));
     }
     // Reframing and upscale (`process_stackone`): `layer_has_usable_registration`, false when
     // every matrix is an identity or null (the output of a registration carries identities).
@@ -1008,7 +1006,7 @@ fn stack_mean_median(seq: &Sequence, cfg: &StackConfig, p: &Plan, coeffs: &Coeff
     let row_done = || {
         if live {
             let k = rows_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            if k % 16 == 0 {
+            if k.is_multiple_of(16) {
                 astrot_core::live::progress_fraction(k as f64 / rows_total);
             }
         }
@@ -1537,7 +1535,7 @@ fn block_plan(cfg: &StackConfig, p: &Plan, drizzle: bool) -> Option<BlockPlan> {
     let factor = if layers == 3 { 3 } else { 1 };
     let ceiling = |v: u64, m: u64| v.div_ceil(m) * m;
     let blocks = if threads < 4 {
-        let of = if factor != 1 && threads % factor == 0 { threads } else { factor * threads };
+        let of = if factor != 1 && threads.is_multiple_of(factor) { threads } else { factor * threads };
         ceiling(candidate, of)
     } else {
         let allowed = if threads < 8 { 1 } else { 3 };

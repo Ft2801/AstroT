@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -29,7 +28,7 @@ pub fn elliptical_gaussian_psf(radius: f64, kurtosis: f64, aspect: f64, rotation
     let sigma_x = radius;
     let sigma_y = radius / aspect.max(1e-8);
     let mut size = (6.0 * sigma_x).ceil() as usize;
-    if size % 2 == 0 {
+    if size.is_multiple_of(2) {
         size += 1;
     }
     size = size.max(1);
@@ -81,7 +80,7 @@ pub fn elliptical_gaussian_psf(radius: f64, kurtosis: f64, aspect: f64, rotation
 fn van_cittert_kernel() -> Vec<f32> {
     let sigma = 3.0_f64;
     let mut size = (6.0 * sigma).ceil() as usize;
-    if size % 2 == 0 {
+    if size.is_multiple_of(2) {
         size += 1;
     }
     let lo = -((size as f64) / 2.0).ceil();

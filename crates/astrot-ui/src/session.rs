@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -63,6 +62,9 @@ pub struct ApplyJob {
     pub doc: u64,
     pub canon: String,
     pub params: Value,
+    /// The title of the new view the result opens in, the document left as it was (TStar
+    /// `StarNetDialog`); `None` changes the document.
+    pub new_view: Option<String>,
     clears_mask: bool,
     before_mask: Option<Vec<f32>>,
 }
@@ -209,6 +211,8 @@ pub struct Session {
     /// The last console line is a progress line that the next progress line replaces.
     last_transient: bool,
     next_id: u64,
+    /// The views the last Apply opened (its new view and the extra images of the command).
+    pub created_docs: Vec<u64>,
 }
 
 impl Default for Session {
@@ -278,7 +282,15 @@ fn changes_mask_geometry(command: &str) -> bool {
 
 impl Session {
     pub fn new() -> Self {
-        Self { docs: Vec::new(), engine: Engine::new(), log: Vec::new(), log_bump: 0, last_transient: false, next_id: 1 }
+        Self {
+            docs: Vec::new(),
+            engine: Engine::new(),
+            log: Vec::new(),
+            log_bump: 0,
+            last_transient: false,
+            next_id: 1,
+            created_docs: Vec::new(),
+        }
     }
 
     pub fn log(&mut self, level: LogLevel, text: impl Into<String>) {
@@ -390,7 +402,8 @@ impl Session {
         self.engine.image = Some(image);
         self.engine.image_path = path;
         self.engine.mask = before_mask.clone();
-        Ok(ApplyJob { doc, canon, params: params.clone(), clears_mask, before_mask })
+        self.engine.extra_views.clear();
+        Ok(ApplyJob { doc, canon, params: params.clone(), new_view: None, clears_mask, before_mask })
     }
 
     /// The engine of the session handed to a worker thread for `job`; the session keeps a view of
@@ -408,9 +421,11 @@ impl Session {
     /// The second half of [`Session::apply`]: the new image replaces the one of the document, with
     /// an undo step and a history line, or the failure leaves the document as it was.
     pub fn finish_apply(&mut self, job: ApplyJob, result: Result<Outcome>) -> Result<Outcome> {
-        let ApplyJob { doc, canon, params, clears_mask, before_mask } = job;
+        let ApplyJob { doc, canon, params, new_view, clears_mask, before_mask } = job;
         let new_image = self.engine.image.take();
         let next_mask = self.engine.mask.clone();
+        let extra = std::mem::take(&mut self.engine.extra_views);
+        self.created_docs.clear();
         let mut out = match result {
             Ok(out) => out,
             Err(e) => {
@@ -418,6 +433,19 @@ impl Session {
                 self.engine.mask = before_mask;
                 return Err(e);
             }
+        };
+        let parent = self.doc(doc).map(|d| d.title.clone()).unwrap_or_default();
+        // A result for a new view leaves the document (and the mask of the engine) as they were.
+        let new_image = match (new_view, new_image) {
+            (Some(title), Some(image)) => {
+                let id = self.add_image(title, image, None);
+                if let Ok(d) = self.doc_mut(id) {
+                    d.history.push(format!("{canon} {params}"));
+                }
+                self.created_docs.push(id);
+                None
+            }
+            (_, image) => image,
         };
         if let Some(new_image) = new_image {
             let next_mask = match next_mask {
@@ -448,6 +476,10 @@ impl Session {
             self.engine.mask = d.mask.clone();
         } else {
             self.engine.mask = before_mask;
+        }
+        for (suffix, image) in extra {
+            let id = self.add_image(crate::mdi::child_title(&parent, &suffix), image, None);
+            self.created_docs.push(id);
         }
         Ok(out)
     }

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -246,7 +245,7 @@ impl Headless {
             if cx0 >= cx1 || cy0 >= cy1 {
                 continue;
             }
-            for tri in mesh.indices.chunks_exact(3) {
+            for tri in mesh.indices.as_chunks::<3>().0 {
                 let (Some(a), Some(b), Some(cc)) =
                     (mesh.vertices.get(tri[0] as usize), mesh.vertices.get(tri[1] as usize), mesh.vertices.get(tri[2] as usize))
                 else {
@@ -1232,7 +1231,7 @@ mod tests {
     #[test]
     fn annotation_overlay_draws_a_marker_and_label_on_an_opaque_snapshot() {
         let mut data = vec![0_u8; 48 * 48 * 4];
-        for pixel in data.chunks_exact_mut(4) {
+        for pixel in data.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
         let mut base = Rgba { width: 48, height: 48, data };
@@ -1242,14 +1241,14 @@ mod tests {
         );
         let marker = base.pixel(24, 10).expect("marker pixel");
         assert!(marker[1] > 100 && marker[1] > marker[0], "the green Pipeline-style crosshair is blended over the image");
-        let changed = base.data.chunks_exact(4).filter(|pixel| pixel[0] > 0 || pixel[1] > 0 || pixel[2] > 0).count();
+        let changed = base.data.as_chunks::<4>().0.iter().filter(|pixel| pixel[0] > 0 || pixel[1] > 0 || pixel[2] > 0).count();
         assert!(changed > 20, "the marker and its name are both rasterised");
     }
 
     #[test]
     fn catalogue_overlay_draws_a_scaled_circle_and_constellation_segment() {
         let mut data = vec![0_u8; 96 * 96 * 4];
-        for pixel in data.chunks_exact_mut(4) {
+        for pixel in data.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
         let mut base = Rgba { width: 96, height: 96, data };
@@ -1270,7 +1269,7 @@ mod tests {
     #[test]
     fn findstar_overlay_draws_fwhm_ellipses_and_distinguishes_saturated_stars() {
         let mut data = vec![0_u8; 64 * 64 * 4];
-        for pixel in data.chunks_exact_mut(4) {
+        for pixel in data.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
         let mut base = Rgba { width: 64, height: 64, data };
@@ -1281,8 +1280,8 @@ mod tests {
                 StarMark { center: (44.0, 32.0), radius_x: 12.0, radius_y: 7.0, angle_deg: 45.0, saturated: true },
             ],
         );
-        let orange = base.data.chunks_exact(4).filter(|pixel| pixel[0] > 180 && pixel[1] < 150 && pixel[2] < 80).count();
-        let violet = base.data.chunks_exact(4).filter(|pixel| pixel[0] > 100 && pixel[2] > 180 && pixel[1] < 100).count();
+        let orange = base.data.as_chunks::<4>().0.iter().filter(|pixel| pixel[0] > 180 && pixel[1] < 150 && pixel[2] < 80).count();
+        let violet = base.data.as_chunks::<4>().0.iter().filter(|pixel| pixel[0] > 100 && pixel[2] > 180 && pixel[1] < 100).count();
         assert!(orange > 20, "the measured PSF ellipse is orange: {orange}");
         assert!(violet > 30, "saturated stars use Pipeline's thicker violet ellipse: {violet}");
     }
@@ -1298,12 +1297,12 @@ mod tests {
         assert_eq!(geometry.labels, [1.0, 2.0, 3.0, 4.0, 2.5]);
 
         let mut data = vec![0_u8; 100 * 80 * 4];
-        for pixel in data.chunks_exact_mut(4) {
+        for pixel in data.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
         let mut base = Rgba { width: 100, height: 80, data };
         draw_tilt_overlay(&mut base, 100, 80, (0.0, 0.0, 100.0, 80.0), metrics);
-        let peach = base.data.chunks_exact(4).filter(|pixel| pixel[0] > 200 && pixel[1] > 100 && pixel[2] > 80).count();
+        let peach = base.data.as_chunks::<4>().0.iter().filter(|pixel| pixel[0] > 200 && pixel[1] > 100 && pixel[2] > 80).count();
         assert!(peach > 100, "the quadrilateral and FWHM labels are rasterised: {peach}");
     }
 
@@ -1334,12 +1333,16 @@ mod tests {
         draw_wcs_grid_overlay(&mut base, &wcs, 64, 64, (0.0, 0.0, 64.0, 64.0), 1);
         let red = base
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|pixel| u16::from(pixel[0]) > u16::from(pixel[1]) + 50 && u16::from(pixel[0]) > u16::from(pixel[2]) + 50)
             .count();
         let blue = base
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|pixel| u16::from(pixel[2]) > u16::from(pixel[0]) + 50 && u16::from(pixel[2]) > u16::from(pixel[1]) + 50)
             .count();
         assert!(red > 10, "the WCS grid has the red declination lines and north arrow: {red}");
@@ -1369,19 +1372,25 @@ mod tests {
         assert!(vectors.iter().any(|(a, b)| (a.0 - b.0).abs() > 1.0));
 
         let mut data = vec![0_u8; 64 * 64 * 4];
-        for pixel in data.chunks_exact_mut(4) {
+        for pixel in data.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
         let mut base = Rgba { width: 64, height: 64, data };
         draw_wcs_distortion_overlay(&mut base, &wcs, 64, 64, (0.0, 0.0, 64.0, 64.0));
-        let red = base.data.chunks_exact(4).filter(|pixel| pixel[0] > 80 && pixel[0] > pixel[1] + 30 && pixel[0] > pixel[2] + 30).count();
+        let red = base
+            .data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[0] > 80 && pixel[0] > pixel[1] + 30 && pixel[0] > pixel[2] + 30)
+            .count();
         assert!(red > 100, "the enabled WCS distortion layer paints its vectors and sample points");
     }
 
     #[test]
     fn constellation_name_is_label_only() {
         let mut data = vec![0_u8; 64 * 64 * 4];
-        for pixel in data.chunks_exact_mut(4) {
+        for pixel in data.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
         let mut base = Rgba { width: 64, height: 64, data };
@@ -1390,7 +1399,7 @@ mod tests {
             &[AnnotationMark { x: 32.0, y: 32.0, label: "Ori".into(), radius: None, end: None, label_only: true }],
         );
         assert_eq!(base.pixel(32, 17).expect("no crosshair")[1], 0);
-        assert!(base.data.chunks_exact(4).any(|p| p[1] > 100), "the constellation label is rasterised");
+        assert!(base.data.as_chunks::<4>().0.iter().any(|p| p[1] > 100), "the constellation label is rasterised");
     }
 
     #[test]

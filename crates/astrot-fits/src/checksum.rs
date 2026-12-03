@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -33,7 +32,7 @@ pub fn ones_complement_sum(bytes: &[u8], sum: u32) -> u32 {
     let mut hi = u64::from(sum >> 16);
     let mut lo = u64::from(sum & 0xffff);
     for record in bytes.chunks(BLOCK) {
-        for w in record.chunks_exact(4) {
+        for w in record.as_chunks::<4>().0 {
             hi += u64::from(u16::from_be_bytes([w[0], w[1]]));
             lo += u64::from(u16::from_be_bytes([w[2], w[3]]));
         }
@@ -89,7 +88,7 @@ pub fn add_checksum(bytes: &[u8], timestamp: &str) -> Result<Vec<u8>> {
         .ok_or_else(|| Error::format("FITS", "no END card"))?;
     let header_len = (end + 1) * 80;
     let header_len = header_len.div_ceil(BLOCK) * BLOCK;
-    if bytes.len() < header_len || (bytes.len() - header_len) % BLOCK != 0 {
+    if bytes.len() < header_len || !(bytes.len() - header_len).is_multiple_of(BLOCK) {
         return Err(Error::format("FITS", "data unit is not a whole number of records"));
     }
     let data = &bytes[header_len..];

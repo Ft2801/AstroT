@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -1333,7 +1332,7 @@ fn exec_selective_color(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let (sat, con) = (adj[7], adj[8]);
     let apply_block = |db: &mut [f32], mb: &[f32]| {
         crate::parx::simd(|| {
-            for (px, &m) in db.chunks_exact_mut(3).zip(mb.iter()) {
+            for (px, &m) in db.as_chunks_mut::<3>().0.iter_mut().zip(mb.iter()) {
                 let m = (m * intensity).clamp(0.0, 1.0);
                 if m < 0.001 {
                     continue;
@@ -1843,7 +1842,7 @@ fn fill_polygon(mask: &mut [f32], w: usize, h: usize, pts: &[[f32; 2]]) {
                 }
             }
             xs.sort_by(|a, b| crate::parx::cmp_nan_last(a, b));
-            for pair in xs.chunks_exact(2) {
+            for pair in xs.as_chunks::<2>().0 {
                 let (xa, xb) = (pair[0], pair[1]);
                 let mut x = (xa - 0.5).ceil().max(0.0) as usize;
                 while (x as f32) + 0.5 < xb && x < w {

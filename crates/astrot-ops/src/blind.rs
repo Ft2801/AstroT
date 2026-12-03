@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -926,7 +925,7 @@ fn optimal_size_down(size: usize) -> usize {
             return false;
         }
         for factor in [2, 3, 5, 7, 11, 13] {
-            while n % factor == 0 {
+            while n.is_multiple_of(factor) {
                 n /= factor;
             }
         }
@@ -1094,7 +1093,7 @@ pub fn estimate_kernel_l0(
     if planes.len() != width * height * channels {
         return Err(Error::param("blind_psf", "the planes do not match the image size"));
     }
-    if opts.kernel_size < 3 || opts.kernel_size % 2 == 0 {
+    if opts.kernel_size < 3 || opts.kernel_size.is_multiple_of(2) {
         return Err(Error::param("blind_psf", "the kernel size must be odd and at least 3"));
     }
     if opts.kernel_size > width.min(height) {

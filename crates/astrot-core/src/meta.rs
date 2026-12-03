@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -189,14 +188,15 @@ impl Metadata {
     /// Insert or replace a valued card (COMMENT/HISTORY are always appended).
     pub fn set(&mut self, key: &str, value: CardValue, comment: &str) {
         let upper = key.to_ascii_uppercase();
-        if upper != "COMMENT" && upper != "HISTORY" {
-            if let Some(c) = self.cards.iter_mut().find(|c| c.key == upper) {
-                c.value = value;
-                if !comment.is_empty() {
-                    c.comment = comment.to_string();
-                }
-                return;
+        if upper != "COMMENT"
+            && upper != "HISTORY"
+            && let Some(c) = self.cards.iter_mut().find(|c| c.key == upper)
+        {
+            c.value = value;
+            if !comment.is_empty() {
+                c.comment = comment.to_string();
             }
+            return;
         }
         self.cards.push(Card::new(upper, value, comment));
     }

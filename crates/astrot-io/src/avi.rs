@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // The container parser follows the published RIFF/AVI structure (Microsoft
 // RIFF and AVI documentation, OpenDML extensions), reimplemented for AstroT in
 // 2026. No source code of another program is copied here. The JPEG frames of an

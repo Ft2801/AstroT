@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
 // Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
@@ -1302,9 +1301,9 @@ gx.executeOn(view.image);",
         ty: r"process",
         props: &[
             (r"isLinear", r"Processing in linear space."),
-            (r"generateMask", r"Generate a star mask image."),
-            (r"stride", r"Batch processing stride."),
-            (r"upsample", r"Upsampling factor."),
+            (r"generateMask", r"Also open the stars removed as the view <title>_starmask."),
+            (r"stride", r"Size of the tiles StarNet++ processes at a time (16 to 2048)."),
+            (r"upsample", r"Reserved: recorded, not applied."),
             (r"useGpu", r"Enable GPU acceleration."),
         ],
         methods: &[],

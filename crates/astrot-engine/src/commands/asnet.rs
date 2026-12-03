@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
 // Richard, Vincent Hourdin and the Siril contributors (team free-astro),
@@ -116,7 +115,7 @@ pub(crate) fn write_xyls(path: &Path, stars: &[PsfStar], rx: usize, ry: usize) -
         if end {
             header.push_str(&format!("{:<80}", "END"));
         }
-        while header.len() % 2880 != 0 {
+        while !header.len().is_multiple_of(2880) {
             header.push(' ');
         }
         header.into_bytes()

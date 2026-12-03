@@ -38,9 +38,7 @@ var oiii = find("OIII") || find("O3");
 var sii = find("SII") || find("S2");
 
 if (!ha || !oiii) {
-  Console.error(
-    "Open at least an Ha and an OIII image (their titles must contain HA and OIII).",
-  );
+  Console.error("Open at least an Ha and an OIII image (their titles must contain HA and OIII).");
 } else {
   // ChannelCombination takes the image names; the result opens as a new window.
   var cc = new ChannelCombination();
@@ -48,9 +46,7 @@ if (!ha || !oiii) {
     cc.red = sii.title;
     cc.green = ha.title;
     cc.blue = oiii.title; // SHO
-    Console.log(
-      "Combining SHO: " + sii.title + ", " + ha.title + ", " + oiii.title,
-    );
+    Console.log("Combining SHO: " + sii.title + ", " + ha.title + ", " + oiii.title);
   } else {
     cc.red = ha.title;
     cc.green = oiii.title;
