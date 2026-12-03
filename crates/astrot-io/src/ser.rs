@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -471,6 +470,7 @@ mod tests {
         let path = tmp("bayer");
         let mut img = gray(4, 4, 10);
         img.meta.set("BAYERPAT", astrot_core::CardValue::Str("RGGB".into()), "");
+        img.meta.row_order = RowOrder::BottomUp;
         let mut w = SerWriter::create(&path).unwrap();
         let mut messages = Vec::new();
         w.append(&img, SerDepth::U8, &mut messages).unwrap();
@@ -486,6 +486,14 @@ mod tests {
         let path = tmp("bayer_td");
         let mut w = SerWriter::create(&path).unwrap();
         w.append(&top, SerDepth::U16, &mut messages).unwrap();
+        w.finish(&mut messages).unwrap();
+        assert_eq!(i32::from_le_bytes(read(&path)[18..22].try_into().unwrap()), 10);
+        // An unspecified source order uses the default top-down CFA convention too.
+        let mut unspecified = gray(4, 4, 10);
+        unspecified.meta.set("BAYERPAT", astrot_core::CardValue::Str("RGGB".into()), "");
+        let path = tmp("bayer_unspecified");
+        let mut w = SerWriter::create(&path).unwrap();
+        w.append(&unspecified, SerDepth::U8, &mut messages).unwrap();
         w.finish(&mut messages).unwrap();
         assert_eq!(i32::from_le_bytes(read(&path)[18..22].try_into().unwrap()), 10);
     }

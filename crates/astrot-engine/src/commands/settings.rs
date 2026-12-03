@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -110,34 +109,29 @@ fn exec_setcompress(e: &mut Engine, v: &Value) -> Result<Outcome> {
         e.save_preferences();
         return Ok(Outcome { messages: vec!["No compression enabled.".into()], data: Some(json!({"compress": false})) });
     }
-    let names = ["rice", "GZIP1", "GZIP2"];
+    // Method 3 is Hcompress: the `hcompress` crate writes the CFITSIO
+    // HCOMPRESS_1 tiles (lossless integer H-transform, `SCALE = 0`).
+    let names = ["rice", "GZIP1", "GZIP2", "hcompress"];
+    let stored = |e: &Engine| {
+        let method = e.prefs.get("compression.method").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(3);
+        let q = e.prefs.get("compression.quantization").and_then(|v| v.parse::<f64>().ok()).unwrap_or(16.0);
+        (method, q)
+    };
     let (method, q) = match (p.words.get(1), p.words.get(2)) {
         (Some(t), Some(qs)) if t.starts_with("-type=") => {
             let ty = &t[6..];
             let method = names
                 .iter()
                 .position(|n| n.eq_ignore_ascii_case(ty) || (ty.len() >= 4 && n.to_ascii_lowercase().starts_with(&ty.to_ascii_lowercase())))
-                .ok_or_else(|| Error::param("setcompress", "Wrong type of compression. Choices are rice, gzip1, gzip2"))?;
-            if method > 2 {
-                return Err(Error::param("setcompress", "Wrong type of compression. Choices are rice, gzip1, gzip2"));
-            }
+                .ok_or_else(|| Error::param("setcompress", "Wrong type of compression. Choices are rice, gzip1, gzip2, hcompress"))?;
             let q = match super::misc::strtod_prefix(qs) {
-                Some(q) if !(q == 0.0 && (method == 0)) => q,
+                Some(q) if !(q == 0.0 && method == 0) => q,
                 _ => return Err(Error::param("setcompress", "Quantization can only be equal to 0 for GZIP1 and GZIP2 algorithms.")),
             };
             (method, q)
         }
-        (None, None) => {
-            // Take the values from the preferences, like the engine does.
-            let method = e.prefs.get("compression.method").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(2);
-            let q = e.prefs.get("compression.quantization").and_then(|v| v.parse::<f64>().ok()).unwrap_or(16.0);
-            (method, q)
-        }
-        _ => {
-            let method = e.prefs.get("compression.method").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(2);
-            let q = e.prefs.get("compression.quantization").and_then(|v| v.parse::<f64>().ok()).unwrap_or(16.0);
-            (method, q)
-        }
+        // Take the values from the preferences, like the engine does.
+        _ => stored(e),
     };
     e.prefs.insert("compression.enabled".into(), "true".into());
     e.prefs.insert("compression.method".into(), method.to_string());
@@ -485,8 +479,8 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         s("get", "get { -a | -A | variable }", "Print preferences by their Pipeline names", exec_get),
         s(
             "setcompress",
-            "setcompress 0/1 [-type=rice|gzip1|gzip2] [q]",
-            "FITS compression setting (compressed writing is not available)",
+            "setcompress 0/1 [-type=rice|gzip1|gzip2|hcompress] [q]",
+            "FITS compression setting (the save commands write tile-compressed files)",
             exec_setcompress,
         ),
     ]
@@ -594,7 +588,7 @@ mod tests {
                 .exec_line("setcompress 1 -type=lz4 16")
                 .unwrap_err()
                 .to_string()
-                .contains("Wrong type of compression. Choices are rice, gzip1, gzip2")
+                .contains("Wrong type of compression. Choices are rice, gzip1, gzip2, hcompress")
         );
         assert!(
             engine
@@ -603,5 +597,18 @@ mod tests {
                 .to_string()
                 .contains("Quantization can only be equal to 0 for GZIP1 and GZIP2 algorithms.")
         );
+        // Hcompress is method 3 and is stored like the others; the prefix rule
+        // of the reference accepts `hcomp` (four characters and more).
+        let out = engine.exec_line("setcompress 1 -type=hcompress 16").expect("hcompress is a method");
+        assert_eq!(out.messages, vec!["Compression enabled with the hcompress algorithm and a quantization value of 16.00".to_string()]);
+        assert_eq!(engine.prefs.get("compression.method").map(String::as_str), Some("3"));
+        let plan = crate::commands::io::fits_compress_plan(&engine).expect("the plan").expect("compression on");
+        assert_eq!(plan.ctype, astrot_io::CompressType::HCompress);
+        let out = engine.exec_line("setcompress 1 -type=hcomp 8").expect("prefix accepted");
+        assert_eq!(out.data.unwrap()["method"], 3);
+        assert_eq!(engine.prefs.get("compression.quantization").map(String::as_str), Some("8"));
+        // Without arguments the stored method (3) is reused, as the engine does.
+        let out = engine.exec_line("setcompress 1").unwrap();
+        assert_eq!(out.messages, vec!["Compression enabled with the hcompress algorithm and a quantization value of 8.00".to_string()]);
     }
 }

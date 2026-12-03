@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -75,6 +74,7 @@ mod freqsep;
 mod gaia_library;
 mod geometry;
 mod gps;
+mod gpu_retry;
 pub(crate) mod gui_process;
 pub(crate) mod gui_stack;
 pub(crate) mod gui_tools;
@@ -91,6 +91,7 @@ mod inspect;
 mod io;
 mod isophote;
 mod lightcurve;
+pub(crate) mod live_run;
 mod masks;
 pub(crate) mod measure;
 mod misc;

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -268,9 +267,7 @@ pub fn rewrite_header_file(path: impl AsRef<Path>, mut edit: impl FnMut(usize, &
     while out.len() % BLOCK != 0 {
         out.push(0);
     }
-    let tmp = path.with_extension(format!("{}.astrot-tmp", path.extension().and_then(|e| e.to_str()).unwrap_or("fits")));
-    std::fs::write(&tmp, &out)?;
-    std::fs::rename(&tmp, path)?;
+    astrot_core::atomic::write_atomic(path, &out)?;
     Ok(changed)
 }
 
@@ -1147,9 +1144,11 @@ fn encode_samples(data: &[f32], format: SampleFormat, out: &mut Vec<u8>) {
 fn write_image_streamed(path: &Path, img: &Image, format: SampleFormat) -> Result<()> {
     const CHUNK: usize = 1 << 18;
     let header = hdu_header_bytes(img, format, true, BLOCK * 2)?;
-    let tmp = path.with_extension("astrot-tmp");
+    // Temporary file beside the destination, flushed and renamed by the publish:
+    // a failed save leaves the previous file intact.
+    let staged = astrot_core::atomic::StagedFile::new(path)?;
     {
-        let mut f = std::fs::File::create(&tmp).map_err(|e| Error::io(path, e))?;
+        let mut f = staged.create()?;
         f.write_all(&header).map_err(|e| Error::io(path, e))?;
         let mut buf = Vec::with_capacity(CHUNK * 8);
         let mut written = 0usize;
@@ -1165,7 +1164,7 @@ fn write_image_streamed(path: &Path, img: &Image, format: SampleFormat) -> Resul
             f.write_all(&icc_extension_bytes(profile)?).map_err(|e| Error::io(path, e))?;
         }
     }
-    std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
+    staged.publish()
 }
 
 /// Write a FITS file (atomically: temp file + rename).
@@ -1186,13 +1185,7 @@ pub fn write_image_checksum(path: impl AsRef<Path>, img: &Image, format: SampleF
     if let Some(profile) = &img.meta.icc_profile {
         bytes.extend_from_slice(&icc_extension_bytes(profile)?);
     }
-    let tmp = path.with_extension("astrot-tmp");
-    {
-        let mut f = std::fs::File::create(&tmp).map_err(|e| Error::io(path, e))?;
-        // No forced flush to the disk, as cfitsio: the rename publishes the file whole.
-        f.write_all(&bytes).map_err(|e| Error::io(path, e))?;
-    }
-    std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
+    astrot_core::atomic::write_atomic(path, &bytes)
 }
 
 #[cfg(test)]

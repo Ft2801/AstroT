@@ -6,7 +6,7 @@
 
 [![Continuous Integration](https://github.com/Ft2801/AstroT/actions/workflows/ci.yml/badge.svg)](https://github.com/Ft2801/AstroT/actions/workflows/ci.yml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
-[![MSRV: Rust 1.85+](https://img.shields.io/badge/MSRV-Rust%201.85%2B-orange?style=flat-square)](https://www.rust-lang.org/)
+[![MSRV: Rust 1.95+](https://img.shields.io/badge/MSRV-Rust%201.95%2B-orange?style=flat-square)](https://www.rust-lang.org/)
 [![Desktop platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-4c7a9f?style=flat-square)](#system-requirements)
 
 AstroT is a native, cross-platform astrophotography processing suite written in Rust. It provides a shared processing engine for the desktop application, the `astrot-cli` command-line tool, scripts, presets, and local UI automation.
@@ -84,15 +84,16 @@ The project checks its crate dependency rules with `cargo xtask layers`. Read [A
 
 | Platform | Supported target                           | Notes                                                                          |
 | -------- | ------------------------------------------ | ------------------------------------------------------------------------------ |
-| Windows  | Windows 10 or later, x86_64                | Requires a graphics driver with OpenGL 2.0 or later.                           |
-| macOS    | macOS 11 or later, Apple Silicon or Intel  | Packages are produced per architecture unless a universal bundle is assembled. |
+| Windows  | Windows 10/11 x86_64, Windows 11 ARM64     | Requires a graphics driver with OpenGL 2.0 or later.                           |
+| macOS    | macOS 14 or later, Apple Silicon or Intel  | Packages are produced per architecture unless a universal bundle is assembled. |
 | Linux    | x86_64 or AArch64 with glibc 2.31 or later | The desktop application uses host OpenGL and window-system libraries.          |
 
 Always verify a downloaded package against the checksum published with its release before installation.
 
 ### Source builds
 
-- Rust 1.85 or later, including `rustfmt` and `clippy`.
+- Rust 1.95 or later, including `rustfmt` and `clippy`. The lock holds crates whose
+  manifests declare 1.95 (`egui`/`eframe` 0.37); the CI and the releases build with stable.
 - A host-appropriate C toolchain and linker.
 - Python 3 for data, localization, and packaging helpers.
 - Git for runtime-data refresh operations.
@@ -149,15 +150,15 @@ Use `astrot-cli commands` and `astrot-cli help <command>` as the authoritative r
 
 ### Runtime data
 
-The checked-in `data/` directory contains catalogues, the SPCC database, and the spectral-reference FITS table used by runtime data discovery. `data.lock` records the intended source, revision, destination, license, and SHA-256 for each managed runtime artifact.
+Runtime data comprise catalogues, the SPCC database, and the spectral-reference FITS table. Some source archives do not include `data/`; `data.lock` records the source, revision, destination, license, and SHA-256 for each managed runtime artifact.
 
-To refresh the managed data from its pinned sources, use:
+To fetch or refresh the managed data from its pinned sources, use:
 
 ```bash
 cargo xtask data
 ```
 
-This command performs network access and may replace local data with the pinned artifacts. Read [ATTRIBUTION.md](ATTRIBUTION.md) before redistributing runtime data.
+By default, this writes to `~/.cache/astrot-data`, or to `ASTROT_DATA_DIR` if set. If `data/` is absent, set `ASTROT_DATA_DIR` to the downloaded directory before running `cargo test` directly; the automation scripts set it for their verified data automatically. The command performs network access and may replace local data with the pinned artifacts. Read [ATTRIBUTION.md](ATTRIBUTION.md) before redistributing runtime data.
 
 ### AI model bundles
 

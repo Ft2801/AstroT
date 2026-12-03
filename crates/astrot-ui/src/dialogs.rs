@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
@@ -5064,6 +5063,7 @@ impl AstroTApp {
                     for (label, field, want_dir) in [
                         (self.tr("GraXpert Executable:").to_string(), "graxpert_path", false),
                         (self.tr("StarNet Executable:").to_string(), "starnet_path", false),
+                        (self.tr("StarNet CPU-only Executable:").to_string(), "starnet_cpu_path", false),
                         (self.tr("ASTAP Executable:").to_string(), "astap_exe", false),
                         (self.tr("ASTAP Database Folder:").to_string(), "astap_database", true),
                         (self.tr("Project Files Root:").to_string(), "project_root", true),
@@ -5073,6 +5073,7 @@ impl AstroTApp {
                         let value = match field {
                             "graxpert_path" => &mut d.graxpert_path,
                             "starnet_path" => &mut d.starnet_path,
+                            "starnet_cpu_path" => &mut d.starnet_cpu_path,
                             "astap_exe" => &mut d.astap_exe,
                             "astap_database" => &mut d.astap_database,
                             "project_root" => &mut d.project_root,
@@ -5148,7 +5149,7 @@ impl AstroTApp {
                 ui.checkbox(&mut d.check_updates, self.tr("Check for updates on startup"));
                 ui.checkbox(&mut d.show_welcome, self.tr("Show welcome screen"));
                 ui.checkbox(&mut d.no_time_limits, self.tr("No time limit on long operations")).on_hover_text(crate::l10n::t(
-                    "AI tools, plate solving and large downloads run as long as they need (slow computers and connections); off, they stop after a fixed time",
+                    "AI tools, plate solving and large downloads stop after a generous deadline; on, they have no deadline at all (slow computers and connections)",
                 ));
                 // The reference only checks at start-up; the button opens the update window on
                 // demand, which is the same command the console runs (`check_updates`).

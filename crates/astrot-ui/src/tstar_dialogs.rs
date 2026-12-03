@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
@@ -2184,7 +2183,8 @@ fn rar(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
             let fw = ui.available_width();
             f.spin(ui, "overlap", fw);
         });
-        let labels: &[(&str, &str)] = &[("CPU", "CPU"), ("DirectML", "DirectML"), ("CUDA", "CUDA")];
+        let labels: &[(&str, &str)] =
+            &[("Auto", "Auto"), ("CPU", "CPU"), ("CUDA", "CUDA"), ("DirectML", "DirectML"), ("CoreML", "CoreML"), ("WebGPU", "WebGPU")];
         f.form_row(ui, w, "Provider:", |f, ui| {
             let fw = ui.available_width();
             f.combo(ui, "provider", Some(labels), fw - 8.0);

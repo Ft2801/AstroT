@@ -16,7 +16,6 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# Prominent Notice of Modification and Original Copyright
 # -----------------------------------------------------------------------------
 # This file is an original work of AstroT: no code of another suite is
 # incorporated in it.
@@ -41,7 +40,7 @@ if [ ! -x "${BIN_DIR}/astrot" ]; then
 fi
 for bin in astrot astrot-cli; do
     if [ ! -x "${BIN_DIR}/${bin}" ]; then
-        echo "error: ${BIN_DIR}/${bin} is missing; run cargo build --profile dist first" >&2
+        echo "error: ${BIN_DIR}/${bin} is missing; run cargo +stable build --locked --profile dist first" >&2
         exit 1
     fi
 done
@@ -50,12 +49,19 @@ WORK="${ROOT}/dist/.work-${NAME}"
 rm -rf "${WORK}"
 mkdir -p "${WORK}/${NAME}/bin" "${WORK}/${NAME}/share/astrot"
 cp "${BIN_DIR}/astrot" "${BIN_DIR}/astrot-cli" "${WORK}/${NAME}/bin/"
-if [ -d "${ROOT}/data" ]; then
-    cp -R "${ROOT}/data" "${WORK}/${NAME}/share/astrot/data"
+DATA_DIR="${ASTROT_PACKAGE_DATA_DIR:-${ROOT}/data}"
+if [ -d "${DATA_DIR}" ]; then
+    cp -R "${DATA_DIR}" "${WORK}/${NAME}/share/astrot/data"
+fi
+# When the release build has prepared FFTW, keep it next to the portable binaries.
+if [ -d "${ROOT}/deps/fftw/${TARGET}/lib" ]; then
+    cp -L "${ROOT}/deps/fftw/${TARGET}/lib/"* "${WORK}/${NAME}/bin/"
+    mkdir -p "${WORK}/${NAME}/licenses"
+    cp -R "${ROOT}/deps/fftw/${TARGET}/licenses/fftw" "${WORK}/${NAME}/licenses/"
 fi
 # The AI bridges and the Python runtime they run in (packaging/python/setup_python.py).
 mkdir -p "${WORK}/${NAME}/share/astrot/scripts"
-cp "${ROOT}"/scripts/{cosmic_bridge,graxpert_bridge,rar_worker,starnet_converter}.py "${WORK}/${NAME}/share/astrot/scripts/"
+cp "${ROOT}"/scripts/{astrot_onnx,cosmic_bridge,graxpert_bridge,rar_worker,starnet_converter}.py "${WORK}/${NAME}/share/astrot/scripts/"
 cp "${ROOT}"/scripts/*.tss "${WORK}/${NAME}/share/astrot/scripts/"
 if [ ! -d "${ROOT}/deps/python" ]; then
     echo "error: ${ROOT}/deps/python is missing; run packaging/python/setup_python.py first" >&2

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file reproduces the behaviour of OpenCV 4.5.3 (hosted at
 // https://github.com/opencv/opencv), which is licensed under Apache-2.0.

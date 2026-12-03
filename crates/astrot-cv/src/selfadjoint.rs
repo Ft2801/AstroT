@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file reproduces the behaviour of Eigen 5.0 (hosted at
 // https://gitlab.com/libeigen/eigen), which is licensed under MPL-2.0.

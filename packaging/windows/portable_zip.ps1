@@ -15,7 +15,6 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# Prominent Notice of Modification and Original Copyright
 # -----------------------------------------------------------------------------
 # This file is an original work of AstroT: no code of another suite is
 # incorporated in it.
@@ -40,7 +39,7 @@ Set-Location (Join-Path $PSScriptRoot "..\..")
 
 $bin = "target\$Target\dist"
 foreach ($exe in @("astrot.exe", "astrot-cli.exe")) {
-    if (-not (Test-Path "$bin\$exe")) { throw "$bin\$exe is missing; run cargo build --profile dist first" }
+    if (-not (Test-Path "$bin\$exe")) { throw "$bin\$exe is missing; run cargo +stable build --locked --profile dist first" }
 }
 $arm64 = $Target -like "aarch64-*"
 $python = if ($arm64) { "deps\python-arm64" } else { "deps\python" }
@@ -64,16 +63,22 @@ foreach ($doc in @("README.md", "CHANGELOG.md", "BUILDING.md", "CONTRIBUTING.md"
 Copy-Item -Recurse "docs" "$stage\docs"
 New-Item -ItemType Directory -Force -Path "$stage\packaging" | Out-Null
 Copy-Item "packaging\README.md" "$stage\packaging\"
-Copy-Item -Recurse "data" "$stage\share\astrot\data"
-foreach ($bridge in @("cosmic_bridge", "graxpert_bridge", "rar_worker", "starnet_converter")) {
+$dataDir = if ($env:ASTROT_PACKAGE_DATA_DIR) { $env:ASTROT_PACKAGE_DATA_DIR } else { "data" }
+if (-not (Test-Path (Join-Path $dataDir "spcc-database"))) { throw "SPCC database missing in $dataDir" }
+Copy-Item -Recurse $dataDir "$stage\share\astrot\data"
+foreach ($bridge in @("astrot_onnx", "cosmic_bridge", "graxpert_bridge", "rar_worker", "starnet_converter")) {
     Copy-Item "scripts\$bridge.py" "$stage\share\astrot\scripts\"
 }
-Copy-Item -Recurse $python "$stage\share\astrot\python"
-Get-ChildItem -Recurse -Directory -Filter "__pycache__" "$stage" | Remove-Item -Recurse -Force
+Copy-Item "scripts\*.tss" "$stage\share\astrot\scripts\"
+# Include hidden and system files and treat a failed directory copy as a packaging error.
+robocopy $python "$stage\share\astrot\python" /E /COPY:DAT /DCOPY:DAT /XJ /R:2 /W:1 /NFL /NDL /NJH /NJS /NP
+if ($LASTEXITCODE -ge 8) { throw "could not copy the Python runtime (robocopy exit $LASTEXITCODE)" }
+Get-ChildItem -Recurse -Force -Directory -Filter "__pycache__" "$stage" | Remove-Item -Recurse -Force
 
 $zip = "dist\$name.zip"
-if (Test-Path $zip) { Remove-Item -Force $zip }
-Compress-Archive -Path "$stage\*" -DestinationPath $zip -CompressionLevel Optimal
+# Python writes standard forward-slash ZIP paths even under Windows PowerShell 5.1.
+python packaging\windows\write_portable_zip.py "$stage" "$zip"
+if ($LASTEXITCODE -ne 0) { throw "could not create the portable ZIP" }
 Remove-Item -Recurse -Force "dist\.work"
 
 $number = $Version.TrimStart("v")

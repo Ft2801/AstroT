@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -629,10 +628,24 @@ mod tests {
         ]);
         let c = primary_cards(&m, SampleFormat::F32, "P", "D");
         let keys: Vec<&str> = c.iter().map(|c| c.key.as_str()).collect();
-        assert_eq!(keys, ["MIPS-FLO", "PROGRAM", "DATE", "DATE-OBS", "EXPTIME", "CVF", "STACKCNT", "HISTORY", "CUSTOM"]);
-        assert_eq!(c[3].value.as_str(), Some("2024-01-02T03:04:05.123000"));
-        assert_eq!(c[4].comment, "[s]  Exposure time duration");
-        assert_eq!(c[8].comment, "mine");
+        assert_eq!(keys, ["PROGRAM", "DATE", "DATE-OBS", "EXPTIME", "CVF", "STACKCNT", "HISTORY", "CUSTOM"]);
+        assert_eq!(c[2].value.as_str(), Some("2024-01-02T03:04:05.123000"));
+        assert_eq!(c[3].comment, "[s]  Exposure time duration");
+        assert_eq!(c[7].comment, "mine");
+    }
+
+    #[test]
+    fn float_cutoffs_are_written_only_when_the_high_cutoff_is_set() {
+        let m = meta(vec![Card::new("MIPS-LO", CardValue::Int(1000), "")]);
+        let c = primary_cards(&m, SampleFormat::F32, "P", "D");
+        assert!(c.iter().all(|card| card.key != "MIPS-FLO" && card.key != "MIPS-FHI"));
+
+        let m = meta(vec![Card::new("MIPS-LO", CardValue::Int(1000), ""), Card::new("MIPS-HI", CardValue::Int(40000), "")]);
+        let c = primary_cards(&m, SampleFormat::F32, "P", "D");
+        let keys: Vec<&str> = c.iter().map(|card| card.key.as_str()).collect();
+        assert_eq!(keys, ["MIPS-FLO", "MIPS-FHI", "PROGRAM", "DATE"]);
+        assert!((c[0].value.as_f64().unwrap() - 1000.0 / 65535.0).abs() < 1e-7);
+        assert!((c[1].value.as_f64().unwrap() - 40000.0 / 65535.0).abs() < 1e-7);
     }
 
     #[test]

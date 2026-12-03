@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is an original work of AstroT: no code of another suite is
 // incorporated in it.
@@ -263,11 +262,11 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "0=Abschneiden, 1=Neu skalieren, 2=RGB-Mischung, 3=Globale Neuskalierung.",
     ),
     (
-        "0=CPU, 1=CUDA, 2=DirectML.",
-        "0=CPU, 1=CUDA, 2=DirectML.",
-        "0=CPU, 1=CUDA, 2=DirectML.",
-        "0=CPU, 1=CUDA, 2=DirectML.",
-        "0=CPU, 1=CUDA, 2=DirectML.",
+        "0=CPU, 1=CUDA, 2=DirectML, 3=Auto, 4=CoreML, 5=WebGPU.",
+        "0=CPU, 1=CUDA, 2=DirectML, 3=Auto, 4=CoreML, 5=WebGPU.",
+        "0=CPU, 1=CUDA, 2=DirectML, 3=Auto, 4=CoreML, 5=WebGPU.",
+        "0=CPU, 1=CUDA, 2=DirectML, 3=Auto, 4=CoreML, 5=WebGPU.",
+        "0=CPU, 1=CUDA, 2=DirectML, 3=Auto, 4=CoreML, 5=WebGPU.",
     ),
     (
         "0=Difference, 1=Absolute difference.",
@@ -676,11 +675,11 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("AI Tools and Models", "Strumenti AI e modelli", "Herramientas de IA y modelos", "Outils IA et modèles", "KI-Werkzeuge und Modelle"),
     (
-        "AI tools, plate solving and large downloads run as long as they need (slow computers and connections); off, they stop after a fixed time",
-        "Strumenti IA, risoluzione astrometrica e download grandi durano quanto serve (PC e connessioni lente); disattivato, si fermano dopo un tempo fisso",
-        "Las herramientas de IA, la resolución astrométrica y las descargas grandes duran lo que necesiten (equipos y conexiones lentos); desactivado, se detienen tras un tiempo fijo",
-        "Les outils IA, la résolution astrométrique et les gros téléchargements durent le temps nécessaire (ordinateurs et connexions lents) ; désactivé, ils s'arrêtent après un temps fixe",
-        "KI-Werkzeuge, astrometrische Lösung und große Downloads laufen so lange wie nötig (langsame Rechner und Verbindungen); aus, sie stoppen nach einer festen Zeit",
+        "AI tools, plate solving and large downloads stop after a generous deadline; on, they have no deadline at all (slow computers and connections)",
+        "Strumenti IA, risoluzione astrometrica e download grandi si fermano dopo una scadenza generosa; attivato, non hanno alcuna scadenza (PC e connessioni lente)",
+        "Las herramientas de IA, la resolución astrométrica y las descargas grandes se detienen tras un plazo generoso; activado, no tienen ningún plazo (equipos y conexiones lentos)",
+        "Les outils IA, la résolution astrométrique et les gros téléchargements s'arrêtent après une échéance généreuse ; activé, ils n'ont aucune échéance (ordinateurs et connexions lents)",
+        "KI-Werkzeuge, astrometrische Lösung und große Downloads stoppen nach einer großzügigen Frist; ein, sie haben keine Frist (langsame Rechner und Verbindungen)",
     ),
     (
         "AI-powered background extraction and advanced noise reduction.",
@@ -3933,6 +3932,20 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Passt die vollständige 3x3-Farbmatrix statt dreier Kanalfaktoren an.",
     ),
     ("fits", "FITS", "FITS", "FITS", "FITS"),
+    (
+        "FITS compression setting (rice, gzip1, gzip2 or hcompress tiles)",
+        "Impostazione compressione FITS (tessere rice, gzip1, gzip2 o hcompress)",
+        "Ajuste de compresión FITS (teselas rice, gzip1, gzip2 o hcompress)",
+        "Réglage de compression FITS (tuiles rice, gzip1, gzip2 ou hcompress)",
+        "FITS-Kompression (rice-, gzip1-, gzip2- oder hcompress-Kacheln)",
+    ),
+    (
+        "FITS compression setting (the save commands write tile-compressed files)",
+        "Impostazione compressione FITS (i comandi di salvataggio scrivono file a tessere compresse)",
+        "Ajuste de compresión FITS (los comandos de guardado escriben archivos comprimidos por teselas)",
+        "Réglage de compression FITS (les commandes d'enregistrement écrivent des fichiers compressés par tuiles)",
+        "FITS-Kompression (die Speicherbefehle schreiben kachelkomprimierte Dateien)",
+    ),
     ("FITS Files", "File FITS", "Archivos FITS", "Fichiers FITS", "FITS-Dateien"),
     (
         "FITS Header Import",
@@ -11788,4 +11801,4 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of rows, checked by the tests of `l10n` against the table itself.
 #[cfg(test)]
-pub(crate) const EXTRA_LEN: usize = 2255;
+pub(crate) const EXTRA_LEN: usize = 2257;

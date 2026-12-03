@@ -17,7 +17,6 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# Prominent Notice of Modification and Original Copyright
 # -----------------------------------------------------------------------------
 # This file is derived from or incorporates code from TStar
 # (https://github.com/Ft2801/TStar), a Professional Astrophotography
@@ -54,6 +53,13 @@ import os
 import json
 import math
 
+# Python -I excludes the script directory; find the bundled helper beside the
+# bridge rather than relying on the current directory or PYTHONPATH.
+_script_dir = os.path.dirname(os.path.abspath(__file__))
+if _script_dir not in sys.path:
+    sys.path.insert(0, _script_dir)
+from astrot_onnx import require_pinned_model, run_with_cpu_fallback, session_options
+
 import numpy as np
 
 try:
@@ -61,6 +67,9 @@ try:
 except ImportError:
     print("Error: tifffile not found. pip install tifffile")
     sys.exit(1)
+
+# ONNX Runtime 1.29+ may enable POSIX telemetry at import time. Respect an explicit user choice.
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 
 try:
     import onnxruntime as ort
@@ -367,6 +376,10 @@ def stitch_chunks_rgb(chunks: list, shape: tuple, border: int = BORDER) -> np.nd
 # ===========================================================================
 # ONNX inference helpers
 # ===========================================================================
+
+def _session_options(providers):
+    return session_options(ort, providers)
+
 
 def _pick_io(session) -> tuple:
     """
@@ -742,7 +755,7 @@ def satellite_clip_trail(processed: np.ndarray, original: np.ndarray, sensitivit
     return np.clip(original - mask3, 0.0, 1.0).astype(np.float32)
 
 
-def process(params_file: str, raw_in: str, raw_out: str) -> None:
+def _process(params: dict, raw_in: str, raw_out: str, sessions) -> None:
     """
     Execute the full Cosmic Clarity processing pipeline as directed by the
     JSON parameter file produced by the AstroT host.
@@ -759,29 +772,20 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
       9. Validate the output shape against the expected dimensions.
      10. Write the result to the raw float32 binary output file.
 
-    The function terminates with a non-zero exit code on any unrecoverable
-    error rather than raising exceptions, to ensure clean error reporting
-    to the AstroT host via the process exit status.
+    The outer process() wrapper retries the complete operation on CPU after an
+    ONNX accelerator error. Unrecoverable errors still cause a non-zero exit.
 
     Parameters
     ----------
-    params_file : Path to the JSON file containing processing parameters.
+    params      : Processing parameters read from the JSON file.
     raw_in      : Path to the input raw float32 binary file.
     raw_out     : Path to the output raw float32 binary file.
     """
-    if ort is None:
-        print("Error: onnxruntime not found. pip install onnxruntime", flush=True)
-        sys.exit(1)
-
-    with open(params_file) as f:
-        params = json.load(f)
-
     w         = int(params["width"])
     h         = int(params["height"])
     c         = int(params["channels"])
     mode      = params.get("mode", "sharpen")
     mdir      = params.get("models_dir", "")
-    use_gpu   = bool(params.get("use_gpu", False))
 
     print(f"[Bridge] Image {w}x{h}x{c}  mode={mode}", flush=True)
 
@@ -882,26 +886,8 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
 
     img3 = np.stack([stretched, stretched, stretched], axis=-1) if was_mono else stretched
 
-    # -------------------------------------------------------------------
-    # ONNX execution provider selection
-    # -------------------------------------------------------------------
-
-    providers = ["CPUExecutionProvider"]
-    if use_gpu:
-        try:
-            avail = ort.get_available_providers()
-            print(f"[Bridge] Available ONNX providers: {avail}", flush=True)
-            if "DmlExecutionProvider" in avail:
-                providers.insert(0, "DmlExecutionProvider")
-            elif "CUDAExecutionProvider" in avail:
-                providers.insert(0, "CUDAExecutionProvider")
-        except Exception as e:
-            print(f"[Bridge] Error checking providers: {e}", flush=True)
-
-    print(f"[Bridge] Selected providers: {providers}", flush=True)
-
-    sess_opts = ort.SessionOptions()
-    sess_opts.intra_op_num_threads = max(1, os.cpu_count() or 4)
+    # Every model in the operation uses the same provider policy. If any GPU
+    # session or run fails, process() restarts the entire pipeline on CPU.
 
     result = img3.copy()
     print(
@@ -948,7 +934,7 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
                 model_path = os.path.join(mdir, "deep_sharp_stellar_AI4.onnx")
                 if os.path.exists(model_path):
                     print(f"[Bridge] Stellar sharpen ({label})  amount={stellar_amt:.2f}", flush=True)
-                    sess  = ort.InferenceSession(model_path, sess_options=sess_opts, providers=providers)
+                    sess  = sessions.create_session(model_path)
                     total = sum(1 for _ in split_chunks(plane))
                     out_chunks = []
 
@@ -973,7 +959,7 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
                 model_path = os.path.join(mdir, "deep_nonstellar_sharp_conditional_psf_AI4.onnx")
                 if os.path.exists(model_path):
                     print(f"[Bridge] Non-stellar sharpen ({label}) auto_psf={auto_psf}", flush=True)
-                    sess  = ort.InferenceSession(model_path, sess_options=sess_opts, providers=providers)
+                    sess  = sessions.create_session(model_path)
                     total = sum(1 for _ in split_chunks(plane))
                     out_chunks = []
                     for idx, (ch, i, j) in enumerate(split_chunks(plane), start=1):
@@ -1048,7 +1034,7 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
 
         if sep_denoise and not detected_mono:
             print("[Bridge] Denoise: RGB channels separately with mono model.", flush=True)
-            sess = ort.InferenceSession(model_path_mono, sess_options=sess_opts, providers=providers)
+            sess = sessions.create_session(model_path_mono)
             channels = []
             for channel in range(3):
                 plane = result[..., channel]
@@ -1062,7 +1048,7 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
             # Mono path: denoise the single luminance plane directly.
             if os.path.exists(model_path_mono):
                 print(f"[Bridge] Denoise (mono)  strength={dn_strength:.2f}", flush=True)
-                sess  = ort.InferenceSession(model_path_mono, sess_options=sess_opts, providers=providers)
+                sess  = sessions.create_session(model_path_mono)
                 plane = result[..., 0]
                 total = sum(1 for _ in split_chunks(plane))
                 out_chunks = []
@@ -1089,7 +1075,7 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
             # Step 1 - Luminance denoising.
             if os.path.exists(model_path_mono):
                 print(f"[Bridge] Denoise (luma)  strength={dn_strength:.2f}", flush=True)
-                sess  = ort.InferenceSession(model_path_mono, sess_options=sess_opts, providers=providers)
+                sess  = sessions.create_session(model_path_mono)
                 total = sum(1 for _ in split_chunks(y_in))
                 out_chunks = []
 
@@ -1110,9 +1096,7 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
             if dn_mode == "full" and dn_color > 0:
                 if model_path_color and os.path.isfile(model_path_color):
                     print(f"[Bridge] Denoise (color)  blend strength={dn_color:.2f}", flush=True)
-                    sess_color = ort.InferenceSession(
-                        model_path_color, sess_options=sess_opts, providers=providers
-                    )
+                    sess_color = sessions.create_session(model_path_color)
                     total = sum(1 for _ in split_chunks_rgb(result))
                     out_chunks = []
 
@@ -1160,7 +1144,7 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
         if missing:
             print(f"Error: satellite model not found: {missing[0]}", flush=True)
             sys.exit(3)
-        det1, det2, rem = (ort.InferenceSession(p, sess_options=sess_opts, providers=providers) for p in paths)
+        det1, det2, rem = (sessions.create_session(p) for p in paths)
 
         if sat_mode == "luminance":
             y_sat, cb_sat, cr_sat = extract_luminance(result)
@@ -1202,7 +1186,7 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
         if cv2 is None:
             raise RuntimeError("Super-resolution requires opencv-python-headless (bicubic pre-upscale).")
         model_path = resolve_model_path(mdir, f"superres_{scale}x.onnx")
-        sess = ort.InferenceSession(model_path, sess_options=sess_opts, providers=providers)
+        sess = sessions.create_session(model_path)
         img_name, _, out_name = _pick_io(sess)
         out_channels = []
         patch_sz = 256
@@ -1290,6 +1274,22 @@ def process(params_file: str, raw_in: str, raw_out: str) -> None:
     final.tofile(raw_out)
     print(f"RESULT: {w} {h} {c} (output shape verified)", flush=True)
     print("[Bridge] Done.", flush=True)
+
+
+def process(params_file: str, raw_in: str, raw_out: str, models_dir: str | None = None) -> None:
+    """Run Cosmic Clarity with GPU preferred and a full CPU retry on errors."""
+    if ort is None:
+        raise RuntimeError("onnxruntime not found. pip install onnxruntime")
+    with open(params_file, encoding="utf-8") as f:
+        params = json.load(f)
+    # On Intel macOS ONNX Runtime 1.23.2 loads only the models of this folder
+    # (checked by the host; see astrot_onnx.require_pinned_model).
+    trusted = models_dir or params.get("models_dir")
+    if trusted:
+        for path in require_pinned_model.all_models(trusted):
+            require_pinned_model(path, trusted)
+    requested = "Auto" if bool(params.get("use_gpu", True)) else "CPU"
+    run_with_cpu_fallback(ort, requested, lambda sessions: _process(params, raw_in, raw_out, sessions))
 
 
 # ===========================================================================
@@ -1404,9 +1404,18 @@ if __name__ == "__main__":
 
     if cmd == "process":
         if len(sys.argv) < 5:
-            print("Usage: process <params.json> <input.raw> <output.raw>", flush=True)
+            print("Usage: process <params.json> <input.raw> <output.raw> [--models-dir=DIR]", flush=True)
             sys.exit(1)
-        process(sys.argv[2], sys.argv[3], sys.argv[4])
+        # The host passes the model store explicitly (Intel macOS 1.23.2 loads
+        # only the models inside it); an unknown option is refused, not ignored.
+        models = None
+        for argument in sys.argv[5:]:
+            if argument.startswith("--models-dir="):
+                models = argument.split("=", 1)[1]
+            else:
+                print(f"Unknown option: {argument}", flush=True)
+                sys.exit(2)
+        process(sys.argv[2], sys.argv[3], sys.argv[4], models)
 
     elif cmd == "save":
         if len(sys.argv) < 7:

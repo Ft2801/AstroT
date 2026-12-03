@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is original AstroT code (Copyright (C) 2026 Fabio Tempera); it
 // reproduces no third-party source, only the behaviour the applications it
@@ -1528,11 +1527,11 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Bild %1: keine Sterne gefunden",
     ),
     (
-        "Wrong type of compression. Choices are rice, gzip1, gzip2",
-        "Tipo di compressione errato. Le scelte sono rice, gzip1, gzip2",
-        "Tipo de compresión incorrecto. Las opciones son rice, gzip1, gzip2",
-        "Type de compression incorrect. Les choix sont rice, gzip1, gzip2",
-        "Falscher Komprimierungstyp. Möglich sind rice, gzip1, gzip2",
+        "Wrong type of compression. Choices are rice, gzip1, gzip2, hcompress",
+        "Tipo di compressione errato. Le scelte sono rice, gzip1, gzip2, hcompress",
+        "Tipo de compresión incorrecto. Las opciones son rice, gzip1, gzip2, hcompress",
+        "Type de compression incorrect. Les choix sont rice, gzip1, gzip2, hcompress",
+        "Falscher Komprimierungstyp. Möglich sind rice, gzip1, gzip2, hcompress",
     ),
     (
         "Settings could not be loaded from %1: %2",
@@ -7221,11 +7220,11 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("missing file name", "nome del file mancante", "falta el nombre del archivo", "nom de fichier manquant", "Dateiname fehlt"),
     (
-        "Hcompress is not available; choose rice, gzip1 or gzip2",
-        "Hcompress non è disponibile; scegliere rice, gzip1 o gzip2",
-        "Hcompress no está disponible; elija rice, gzip1 o gzip2",
-        "Hcompress n'est pas disponible ; choisissez rice, gzip1 ou gzip2",
-        "Hcompress ist nicht verfügbar; rice, gzip1 oder gzip2 wählen",
+        "Unknown FITS compression method %1; choose rice, gzip1, gzip2 or hcompress",
+        "Metodo di compressione FITS sconosciuto %1; scegliere rice, gzip1, gzip2 o hcompress",
+        "Método de compresión FITS desconocido %1; elija rice, gzip1, gzip2 o hcompress",
+        "Méthode de compression FITS inconnue %1 ; choisissez rice, gzip1, gzip2 ou hcompress",
+        "Unbekannte FITS-Kompressionsmethode %1; rice, gzip1, gzip2 oder hcompress wählen",
     ),
     (
         "Could not parse the file name %1",

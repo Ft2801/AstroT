@@ -16,7 +16,6 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# Prominent Notice of Modification and Original Copyright
 # -----------------------------------------------------------------------------
 # This file is derived from or incorporates code from TStar
 # (https://github.com/Ft2801/TStar), a Professional Astrophotography
@@ -29,8 +28,8 @@
 Usage:
   python3 scripts/fetch_data.py [--dest DIR] [--only NAME] [--pin]
 
-* --dest  defaults to $ASTROT_DATA_DIR, else ~/.cache/astrot-data; the repository also carries
-          the same files under data/ so that the application works without the network.
+* --dest  defaults to $ASTROT_DATA_DIR, else ~/.cache/astrot-data. Some source archives
+          omit data/; fetched and verified data are included in distribution packages.
 * --pin   records the SHA-256 of artefacts whose hash is "-" in data.lock (first fetch only).
           A recorded hash is never overwritten: a mismatch is an error to investigate.
 
@@ -39,7 +38,9 @@ database as spcc-database/, the object and filter lists under celestial/, and pg
 VizieR VII/237.
 Only the Python standard library is used.
 """
-import argparse, hashlib, io, os, shutil, subprocess, sys, tempfile, urllib.request
+from __future__ import annotations
+
+import argparse, hashlib, io, math, os, shutil, subprocess, sys, tempfile, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,17 +61,41 @@ def sha256_file(p: Path) -> str:
 
 
 def tree_hash(d: Path) -> str:
-    lines = []
-    for p in sorted(d.rglob("*")):
-        if p.is_file() and ".git" not in p.relative_to(d).parts:
-            lines.append(f"{sha256_file(p)}  {p.relative_to(d).as_posix()}")
+    files = (p for p in d.rglob("*") if p.is_file() and ".git" not in p.relative_to(d).parts)
+    # Sort the same case-sensitive POSIX strings on every OS; Windows Path ordering folds case.
+    paths = sorted(files, key=lambda p: p.relative_to(d).as_posix())
+    lines = [f"{sha256_file(p)}  {p.relative_to(d).as_posix()}" for p in paths]
     return sha256_bytes(("\n".join(lines) + "\n").encode())
 
 
-def http_get(url: str, timeout: int = 600) -> bytes:
+def network_timeout() -> float:
+    """Bound stalled connections and Git fetches, while allowing slower local networks."""
+    timeout = float(os.environ.get("ASTROT_DATA_TIMEOUT_SECONDS", "180"))
+    if not math.isfinite(timeout) or not 1 <= timeout <= 3600:
+        raise ValueError("ASTROT_DATA_TIMEOUT_SECONDS must be between 1 and 3600")
+    return timeout
+
+
+def http_get(url: str, timeout: float | None = None) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": "astrot-fetch-data/1"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with urllib.request.urlopen(req, timeout=network_timeout() if timeout is None else timeout) as r:
         return r.read()
+
+
+def fetch_vizier(url: str) -> bytes:
+    """Use the CfA mirror only if the pinned CDS endpoint cannot be reached.
+
+    The converted catalogue is still checked against the original data.lock digest.
+    """
+    try:
+        return http_get(url)
+    except (OSError, TimeoutError) as exc:
+        prefix = "https://vizier.cds.unistra.fr/"
+        if not url.startswith(prefix):
+            raise
+        mirror = "https://vizier.cfa.harvard.edu/" + url[len(prefix):]
+        print(f"warning: CDS VizieR unavailable ({exc}); trying the CfA mirror", flush=True)
+        return http_get(mirror)
 
 
 def read_lock():
@@ -144,12 +169,15 @@ def fetch_gittree(row, dest: Path):
         t.mkdir()
         subprocess.run(["git", "-C", str(t), "init", "-q"], check=True)
         subprocess.run(["git", "-C", str(t), "remote", "add", "origin", row["source"]], check=True)
-        subprocess.run(["git", "-C", str(t), "fetch", "-q", "--depth", "1", "origin", row["rev"]], check=True)
-        subprocess.run(["git", "-C", str(t), "-c", "advice.detachedHead=false", "checkout", "-q", row["rev"]], check=True)
-        shutil.rmtree(t / ".git")
+        env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+        subprocess.run(["git", "-C", str(t), "fetch", "-q", "--depth", "1", "origin", row["rev"]], check=True, timeout=network_timeout(), env=env)
+        # Hash the pinned Git bytes, not the line endings of the host checkout.
+        subprocess.run(["git", "-C", str(t), "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "advice.detachedHead=false", "checkout", "-q", row["rev"]], check=True)
         if dest.exists():
             shutil.rmtree(dest)
-        shutil.copytree(t, dest)
+        # Do not explicitly delete Git's read-only objects on Windows. Exclude the metadata
+        # from the copied data and let TemporaryDirectory handle its own cleanup.
+        shutil.copytree(t, dest, ignore=shutil.ignore_patterns(".git"))
         prune_tree(dest)
 
 
@@ -195,38 +223,49 @@ def main():
     for row in read_lock():
         if a.only and a.only not in row["name"]:
             continue
-        dest = dest_root / row["dest"]
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        want = row["sha256"]
-        if row["kind"] == "gittree":
-            if not (dest.exists() and want != "-" and tree_hash(dest) == want):
-                fetch_gittree(row, dest)
-            have = tree_hash(dest)
-        else:
-            if dest.exists() and want != "-" and sha256_file(dest) == want:
-                print(f"ok      {row['name']:<28} {row['dest']}")
-                continue
-            if row["kind"] == "gitfile":
-                data = fetch_gitfile(row)
-            elif row["kind"] == "vizier":
-                data = vizier_to_siril_csv(http_get(row["source"], timeout=1800))
+        try:
+            dest = dest_root / row["dest"]
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            want = row["sha256"]
+            if row["kind"] == "gittree":
+                if not (dest.exists() and want != "-" and tree_hash(dest) == want):
+                    fetch_gittree(row, dest)
+                have = tree_hash(dest)
             else:
-                sys.exit(f"unknown kind {row['kind']}")
-            have = sha256_bytes(data)
-            if want == "-" or have == want:
-                dest.write_bytes(data)
-        if want == "-":
-            if a.pin:
-                write_pin(row["name"], have)
-                print(f"pinned  {row['name']:<28} {row['dest']} sha256:{have[:16]}")
-            else:
-                print(f"UNPINNED {row['name']:<27} {row['dest']} sha256:{have} (run with --pin)")
+                if dest.exists() and want != "-" and sha256_file(dest) == want:
+                    print(f"ok      {row['name']:<28} {row['dest']}")
+                    continue
+                if row["kind"] == "gitfile":
+                    data = fetch_gitfile(row)
+                elif row["kind"] == "vizier":
+                    data = vizier_to_siril_csv(fetch_vizier(row["source"]))
+                else:
+                    raise ValueError(f"unknown kind {row['kind']}")
+                have = sha256_bytes(data)
+                # The pinned TStar snapshot was recorded with Windows line endings; GitHub raw
+                # serves LF. Accept the CRLF form only when its digest is the unchanged pin.
+                if row["name"] == "pgc_bright" and want != "-" and have != want:
+                    crlf = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+                    if sha256_bytes(crlf) == want:
+                        data, have = crlf, want
+                        print("verified pgc_bright after CRLF normalization")
+                if want == "-" or have == want:
+                    dest.write_bytes(data)
+            if want == "-":
+                if a.pin:
+                    write_pin(row["name"], have)
+                    print(f"pinned  {row['name']:<28} {row['dest']} sha256:{have[:16]}")
+                else:
+                    print(f"UNPINNED {row['name']:<27} {row['dest']} sha256:{have} (run with --pin)")
+                    bad += 1
+            elif have != want:
+                print(f"MISMATCH {row['name']:<27} {row['dest']}: have {have}, data.lock pins {want}")
                 bad += 1
-        elif have != want:
-            print(f"MISMATCH {row['name']:<27} {row['dest']}: have {have}, data.lock pins {want}")
+            else:
+                print(f"fetched {row['name']:<28} {row['dest']}")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f"ERROR   {row['name']:<28} {exc}", flush=True)
             bad += 1
-        else:
-            print(f"fetched {row['name']:<28} {row['dest']}")
     (dest_root / "README.txt").write_text(
         "AstroT data directory, generated by scripts/fetch_data.py from data.lock.\n"
         "Provenance and licences: ATTRIBUTION.md in the AstroT repository.\n")

@@ -27,25 +27,30 @@ desktop entry, the icon and the uninstaller of the system.
 
 ## Build
 
-The installers carry only binaries of the `dist` profile (`cargo build --profile dist`: fat LTO, one
+The installers carry only binaries of the `dist` profile (`cargo +stable build --locked --profile dist`: fat LTO, one
 code generation unit, symbols stripped), verified by `scripts/check_binaries.py`, and the Python runtime
 of `packaging/python/setup_python.py`. From the root of the repository:
 
 ```bash
-# Windows: everything in one command (tools check, dist build, verification, Python runtime,
-# FFTW libraries of packaging/windows/fetch_fftw.py, installer, portable archive, checksums)
-packaging\windows\build_release.bat
-# Windows on ARM (AstroT_Setup_<version>_arm64.exe)
-packaging\windows\build_release.bat /arm64
+# Windows x86_64 or Windows ARM64, from the corresponding native machine
+# (use a PowerShell or cmd prompt for the .bat commands)
+.\dev\automation\build-windows-x86_64.bat
+.\dev\automation\build-windows-arm64.bat
 
-# macOS, one disk image per architecture, after the dist build of that triple and of FFTW
-bash packaging/scripts/build_fftw.sh aarch64-apple-darwin
-packaging/macos/package_macos.sh 1.0.0 aarch64-apple-darwin
+# macOS: run the command matching the native machine
+bash dev/automation/build-macos-intel.sh
+bash dev/automation/build-macos-apple-silicon.sh
 
-# Linux, after the dist build of that triple and of FFTW
-bash packaging/scripts/build_fftw.sh x86_64-unknown-linux-gnu
-packaging/linux/package_linux.sh 1.0.0 x86_64 x86_64-unknown-linux-gnu
+# Linux: run the command matching the native machine
+bash dev/automation/build-linux-x86_64.sh
+bash dev/automation/build-linux-aarch64.sh
 ```
+
+Each command uses the workspace version, runs the native tests, builds the `dist` binaries, verifies
+them, prepares the runtime and FFTW, and builds and checks the packages. The previous Windows
+`packaging\windows\build_release.bat` entry point delegates to the same automation. See
+[BUILDING.md](../BUILDING.md) and `dev/automation/README.md` in the source checkout for
+prerequisites and local versus GitHub checks.
 
 The results land in `dist/`: `AstroT_Setup_1.0.0.exe`, `AstroT_Setup_1.0.0_arm64.exe`, `AstroT-1.0.0-macos-arm64.dmg`,
 `AstroT-1.0.0-macos-x86_64.dmg`, `AstroT-1.0.0-x86_64.AppImage`, `astrot_1.0.0_amd64.deb` and the ARM64
@@ -74,9 +79,10 @@ on the glibc of the system that built it (2.31 for the release packages, built i
 
 ## The version
 
-The three scripts take the version as their first argument and default to `1.0.0`. The release workflow passes
-the tag of the release, so the name of the installer, the property list of the bundle and the control file of
-the Debian package always carry the version of the binaries.
+The native automation reads the version from `[workspace.package]` in `Cargo.toml` and passes it to
+the lower-level packaging scripts. After CI succeeds on a push to `main`, the release workflow builds
+the same commit and publishes or replaces the corresponding `v<version>` release after its final
+gate. See `dev/automation/README.md` in the source checkout for the publication policy.
 
 ## The update feed
 

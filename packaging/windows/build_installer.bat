@@ -16,7 +16,6 @@ rem You should have received a copy of the GNU General Public License along with
 rem AstroT.  If not, see <https://www.gnu.org/licenses/>.
 rem
 rem -----------------------------------------------------------------------------
-rem Prominent Notice of Modification and Original Copyright
 rem -----------------------------------------------------------------------------
 rem This file is an original work of AstroT: no code of another suite is
 rem incorporated in it.
@@ -46,11 +45,13 @@ if "%TRIPLE%"=="" set "RELEASE=target\dist"
 echo Building the AstroT %VERSION% installer from %RELEASE%
 
 if not exist "%RELEASE%\astrot.exe" (
-    echo error: %RELEASE%\astrot.exe is missing, run cargo build --profile dist -p astrot-app -p astrot-cli first
+    echo error: %RELEASE%\astrot.exe is missing, run cargo +stable build --locked --profile dist -p astrot-app -p astrot-cli first
     popd & exit /b 1
 )
-if not exist "data\spcc-database" (
-    echo error: data\spcc-database is missing, the installer would ship without the SPCC database
+set "DATA_DIR=data"
+if defined ASTROT_PACKAGE_DATA_DIR set "DATA_DIR=%ASTROT_PACKAGE_DATA_DIR%"
+if not exist "%DATA_DIR%\spcc-database" (
+    echo error: %DATA_DIR%\spcc-database is missing, the installer would ship without the SPCC database
     popd & exit /b 1
 )
 
@@ -73,7 +74,7 @@ mkdir "%STAGE%\share\astrot" 2>nul
 
 copy /y "%RELEASE%\astrot.exe" "%STAGE%\bin\" >nul || exit /b 1
 copy /y "%RELEASE%\astrot-cli.exe" "%STAGE%\bin\" >nul || exit /b 1
-if exist "data" xcopy /e /i /q /y "data" "%STAGE%\share\astrot\data" >nul
+if exist "%DATA_DIR%" xcopy /e /i /q /y "%DATA_DIR%" "%STAGE%\share\astrot\data" >nul || exit /b 1
 rem The AI bridges and the Python runtime they run in (packaging\python\setup_python.py), the one of
 rem deps\python-arm64 for ARM64.
 set "PYDIR=deps\python"
@@ -87,11 +88,21 @@ if not exist "%PYDIR%\python.exe" (
     popd & exit /b 1
 )
 mkdir "%STAGE%\scripts" 2>nul
-for %%S in (cosmic_bridge graxpert_bridge rar_worker starnet_converter) do (
+for %%S in (astrot_onnx cosmic_bridge graxpert_bridge rar_worker starnet_converter) do (
     copy /y "scripts\%%S.py" "%STAGE%\scripts\" >nul || exit /b 1
 )
 copy /y "scripts\*.tss" "%STAGE%\scripts\" >nul || exit /b 1
-xcopy /e /i /q /y "%PYDIR%" "%STAGE%\python" >nul || exit /b 1
+rem Robocopy includes hidden and system files; codes below 8 are non-fatal.
+robocopy "%PYDIR%" "%STAGE%\python" /E /COPY:DAT /DCOPY:DAT /XJ /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 (
+    echo error: failed to copy the Python runtime
+    popd & exit /b 1
+)
+rem Inno Setup skips hidden source entries in wildcard scans. The stage is disposable.
+attrib -h -s "%STAGE%\python\*" /s /d || (
+    echo error: failed to prepare Python files for the installer
+    popd & exit /b 1
+)
 rem The FFTW libraries of the target (packaging\windows\fetch_fftw.py) go next to the
 rem executables, where crates\astrot-fftw looks for them, and their licences with the others.
 set "FFTW_ARCH=x86_64"

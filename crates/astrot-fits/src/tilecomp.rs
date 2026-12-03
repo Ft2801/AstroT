@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -42,6 +41,8 @@ pub enum CompressType {
     Rice1,
     GZip1,
     GZip2,
+    /// FITS HCOMPRESS_1 (integer H-transform; float tiles are quantized first).
+    HCompress,
 }
 
 impl CompressType {
@@ -50,6 +51,7 @@ impl CompressType {
             Self::Rice1 => "RICE_1",
             Self::GZip1 => "GZIP_1",
             Self::GZip2 => "GZIP_2",
+            Self::HCompress => "HCOMPRESS_1",
         }
     }
 }
@@ -490,6 +492,8 @@ pub enum DitherMethod {
     /// (`SUBTRACTIVE_DITHER_2`, the method the engine forces in
     /// `fits_compress` to avoid border artifacts in stacking).
     Subtractive2,
+    /// CFITSIO subtractive dithering without the zero-preserving sentinel.
+    Subtractive1,
 }
 
 #[inline]
@@ -764,8 +768,10 @@ pub fn quantize_f32_dither(
     let irow: u64 = if dither_seed > 0 { tile_row + dither_seed - 1 } else { 0 };
     let dithering = method != DitherMethod::NoDither && irow > 0;
 
-    if fdata.len() <= 1 {
-        return Some(Quantized { idata: vec![0; fdata.len()], bscale: 1.0, bzero: 0.0 });
+    // An isolated pixel has no noise estimate; writing zero would lose it.
+    // Non-finite samples must also take the lossless GZIP fallback.
+    if fdata.len() <= 1 || fdata.iter().any(|v| !v.is_finite()) {
+        return None;
     }
     let (qlevel, delta_abs) = if qlevel_in < 0.0 { (qlevel_in, -qlevel_in) } else { (qlevel_in, 0.0) };
     let (_ng, minval, maxval, delta) = if qlevel_in >= 0.0 {
@@ -890,7 +896,7 @@ struct Column {
 enum ColKind {
     /// Variable-length descriptor (`P` -> 8 bytes, `Q` -> 16 bytes in-row;
     /// the heap cell holds the payload).
-    Descriptor { wide: bool },
+    Descriptor { wide: bool, elem_size: usize },
     /// Fixed-width data inside the row itself (e.g. ZSCALE `1D`,
     /// NULLPIXELMASK single int).
     Fixed { bytes: usize },
@@ -903,13 +909,17 @@ fn parse_tform(tform: &str) -> Option<ColKind> {
     if let Some(p) = t.find(['P', 'Q']) {
         // Make sure it is actually a descriptor: the letter must be followed
         // by a scalar code (B/I/J/E/D...) or end of string.
-        let wide = t.contains('Q');
+        let wide = t.as_bytes()[p] == b'Q';
         let after = &t[p + 1..];
-        let code_ok = after.is_empty() || after.starts_with(|c: char| c.is_ascii_alphabetic());
-        if code_ok {
-            let _ = code_ok;
-            return Some(ColKind::Descriptor { wide });
-        }
+        let elem_size = match after.as_bytes().first().copied()? {
+            b'B' | b'A' | b'L' => 1,
+            b'I' => 2,
+            b'J' | b'E' => 4,
+            b'K' | b'D' | b'C' => 8,
+            b'M' => 16,
+            _ => return None,
+        };
+        return Some(ColKind::Descriptor { wide, elem_size });
     }
     // Fixed: repeat * element size.
     let bytes: &[u8] = t.as_bytes();
@@ -949,6 +959,8 @@ struct TiledLayout {
     columns: Vec<(Column, usize)>,
     /// Quantization dithering requested on write (`ZQUANTIZ` + `ZDITHER0`).
     dither: DitherInfo,
+    dither_method: DitherMethod,
+    h_smooth: i32,
 }
 
 /// Dither information of a compressed HDU (`ZQUANTIZ`, `ZDITHER0`).
@@ -985,21 +997,34 @@ impl TiledLayout {
             "RICE_1" | "RICE_ONE" => CompressType::Rice1,
             "GZIP_1" => CompressType::GZip1,
             "GZIP_2" => CompressType::GZip2,
+            "HCOMPRESS_1" => CompressType::HCompress,
             other => {
                 return Err(Error::unsupported(
                     "read FITS",
-                    format!("tile compression {other} is outside the Pipeline setcompress surface (RICE_1/GZIP_1/GZIP_2 only)"),
+                    format!("unsupported tile compression {other}; supported: RICE_1, GZIP_1, GZIP_2, HCOMPRESS_1"),
                 ));
             }
         };
-        let bytepix = card_i64(hdu, "ZVAL2").map(|v| v.max(1) as usize).unwrap_or_else(|| match zbitpix.abs() {
+        let parameter = |name: &str| -> Option<&CardValue> {
+            (1..=9).find_map(|i| {
+                (card_str(hdu, &format!("ZNAME{i}")).as_deref() == Some(name))
+                    .then(|| hdu.cards.iter().find(|c| c.key == format!("ZVAL{i}")).map(|c| &c.value))
+                    .flatten()
+            })
+        };
+        let bytepix = parameter("BYTEPIX").and_then(CardValue::as_i64).map(|v| v.max(1) as usize).unwrap_or_else(|| match zbitpix.abs() {
             8 => 1,
             16 => 2,
             _ => 4,
         });
-        let nblock = card_i64(hdu, "ZVAL1").map(|v| v.max(1) as usize).unwrap_or(DEFAULT_NBLOCK);
+        let nblock = parameter("BLOCKSIZE").and_then(CardValue::as_i64).map(|v| v.max(1) as usize).unwrap_or(DEFAULT_NBLOCK);
+        let h_smooth = parameter("SMOOTH").map(|v| if v.as_bool() == Some(true) { 1 } else { v.as_i64().unwrap_or(0) as i32 }).unwrap_or(0);
         let rowlen = card_i64(hdu, "NAXIS1").ok_or_else(|| missing("NAXIS1"))?.max(0) as usize;
-        let tfields = card_i64(hdu, "TFIELDS").ok_or_else(|| missing("TFIELDS"))? as usize;
+        let tfields = card_i64(hdu, "TFIELDS").ok_or_else(|| missing("TFIELDS"))?;
+        if !(1..=999).contains(&tfields) {
+            return Err(Error::format("FITS", "invalid TFIELDS"));
+        }
+        let tfields = tfields as usize;
         let mut columns = Vec::with_capacity(tfields);
         let mut offset = 0usize;
         for i in 1..=tfields {
@@ -1007,7 +1032,7 @@ impl TiledLayout {
             let tform = card_str(hdu, &format!("TFORM{i}")).ok_or_else(|| missing("TFORMn"))?;
             let kind = parse_tform(&tform).ok_or_else(|| Error::format("FITS", format!("bad TFORM{i} {tform}")))?;
             let rowbytes = match &kind {
-                ColKind::Descriptor { wide } => {
+                ColKind::Descriptor { wide, .. } => {
                     if *wide {
                         16
                     } else {
@@ -1017,9 +1042,11 @@ impl TiledLayout {
                 ColKind::Fixed { bytes } => *bytes,
             };
             columns.push((Column { name, kind }, offset));
-            offset += rowbytes;
+            offset = offset.checked_add(rowbytes).ok_or_else(|| Error::format("FITS", "table columns overflow"))?;
         }
-        let _ = offset;
+        if offset > rowlen {
+            return Err(Error::format("FITS", "table columns exceed the declared row length"));
+        }
         // `ZQUANTIZ`/`ZDITHER0` tell how float tiles were quantized; the read
         // path undoes the dithering against the same CFITSIO random stream.
         let dither = {
@@ -1028,7 +1055,16 @@ impl TiledLayout {
             let seed = card_i64(hdu, "ZDITHER0").map(|v| v.max(0) as u64).unwrap_or(0);
             DitherInfo { sd2, seed }
         };
-        Ok(Self { dims: (w, h, c), ztile, zbitpix, ctype, bytepix, nblock, dither, rowlen, columns })
+        let dither_method = match card_str(hdu, "ZQUANTIZ").unwrap_or_default().to_ascii_uppercase().as_str() {
+            "" | "NONE" | "NO_DITHER" => DitherMethod::NoDither,
+            "SUBTRACTIVE_DITHER_1" => DitherMethod::Subtractive1,
+            "SUBTRACTIVE_DITHER_2" => DitherMethod::Subtractive2,
+            other => return Err(Error::unsupported("read FITS", format!("unknown quantization method {other}"))),
+        };
+        if dither_method != DitherMethod::NoDither && !(1..=N_RANDOM as u64).contains(&dither.seed) {
+            return Err(Error::format("FITS", "invalid or missing ZDITHER0"));
+        }
+        Ok(Self { dims: (w, h, c), ztile, zbitpix, ctype, bytepix, nblock, dither, dither_method, h_smooth, rowlen, columns })
     }
 
     fn column(&self, name: &str) -> Option<&(Column, usize)> {
@@ -1053,214 +1089,299 @@ pub struct DecodedImage {
     pub zbitpix: i64,
 }
 
+/// Decode one HCOMPRESS tile, validating its embedded geometry before decoding.
+/// The 64-bit codec packs decoded i32 values into the native-endian halves of
+/// its i64 work buffer. A corrupt tile must become an error, not unwind through
+/// the application even if a future codec version has an unchecked edge case.
+fn hcompress_decode(input: &[u8], width: usize, height: usize, wide: bool, smooth: i32) -> Result<Vec<u32>> {
+    let bad = || Error::format("FITS", "invalid HCOMPRESS tile header or dimensions");
+    if input.len() < 10 || input[..2] != [0xdd, 0x99] {
+        return Err(bad());
+    }
+    let sy = i32::from_be_bytes(input[2..6].try_into().map_err(|_| bad())?);
+    let sx = i32::from_be_bytes(input[6..10].try_into().map_err(|_| bad())?);
+    if sx <= 0 || sy <= 0 || sx as usize != width || sy as usize != height {
+        return Err(bad());
+    }
+    let n = width.checked_mul(height).ok_or_else(bad)?;
+    let decode = || -> Result<Vec<u32>> {
+        let mut dec = hcompress::read::HCDecoder::new();
+        if wide {
+            let mut work = vec![0i64; n];
+            let (ny, nx, _) =
+                dec.read64(input, smooth, &mut work).map_err(|e| Error::format("FITS", format!("HCOMPRESS decode failed: {e:?}")))?;
+            if (nx, ny) != (width, height) {
+                return Err(bad());
+            }
+            let mut out = Vec::with_capacity(n);
+            for word in work {
+                let bytes = word.to_ne_bytes();
+                out.push(i32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u32);
+                if out.len() < n {
+                    out.push(i32::from_ne_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as u32);
+                }
+                if out.len() == n {
+                    break;
+                }
+            }
+            Ok(out)
+        } else {
+            let mut work = vec![0i32; n];
+            let (ny, nx, _) =
+                dec.read(input, smooth, &mut work).map_err(|e| Error::format("FITS", format!("HCOMPRESS decode failed: {e:?}")))?;
+            if (nx, ny) != (width, height) {
+                return Err(bad());
+            }
+            Ok(work.into_iter().map(|v| v as u32).collect())
+        }
+    };
+    std::panic::catch_unwind(decode).map_err(|_| Error::format("FITS", "HCOMPRESS decoder rejected a corrupt tile"))?
+}
+
+/// Encode a two-dimensional tile using the CFITSIO-compatible lossless
+/// H-transform. The 64-bit work path handles 32-bit/quantized input safely.
+fn hcompress_encode(input: &[i32], width: usize, height: usize, wide: bool) -> Result<Vec<u8>> {
+    let encode = || -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        let mut enc = hcompress::write::HCEncoder::new(&mut bytes);
+        if wide {
+            let mut work: Vec<i64> = input.iter().map(|&v| i64::from(v)).collect();
+            enc.write64(&mut work, width, height, 0).map_err(|e| Error::format("FITS", format!("HCOMPRESS encode failed: {e:?}")))?;
+        } else {
+            let mut work = input.to_vec();
+            enc.write(&mut work, width, height, 0).map_err(|e| Error::format("FITS", format!("HCOMPRESS encode failed: {e:?}")))?;
+        }
+        Ok(bytes)
+    };
+    std::panic::catch_unwind(encode).map_err(|_| Error::format("FITS", "HCOMPRESS encoder failed on this tile"))?
+}
+
+/// Decompress a tile without permitting a small compressed stream to expand
+/// beyond the exact expected size. This also rejects truncated/oversized tiles.
+fn gzip_tile(input: &[u8], expected: usize) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let limit =
+        u64::try_from(expected).ok().and_then(|n| n.checked_add(1)).ok_or_else(|| Error::format("FITS", "gzip tile size overflow"))?;
+    let mut out = Vec::new();
+    for mut reader in [
+        Box::new(flate2::read::GzDecoder::new(input)) as Box<dyn Read>,
+        Box::new(flate2::read::ZlibDecoder::new(input)),
+        Box::new(flate2::read::DeflateDecoder::new(input)),
+    ] {
+        out.clear();
+        if reader.by_ref().take(limit).read_to_end(&mut out).is_ok() && out.len() == expected {
+            return Ok(out);
+        }
+    }
+    Err(Error::format("FITS", "gzip tile has an invalid decoded size or stream"))
+}
+
 /// Decode a tile-compressed image from the table bytes of `hdu`.
 pub fn read_zimage(bytes: &[u8], hdu: &Hdu) -> Result<DecodedImage> {
     let lay = TiledLayout::parse(hdu)?;
     let (w, h, c) = lay.dims;
     let (tw, th, tc) = lay.ztile;
+    if c > astrot_core::MAX_CHANNELS || tc != 1 {
+        return Err(Error::unsupported("read FITS", "compressed cubes require at most MAX_CHANNELS and ZTILE3=1"));
+    }
+    if !matches!(lay.zbitpix, 8 | 16 | 32 | 64 | -32 | -64) {
+        return Err(Error::format("FITS", format!("unsupported ZBITPIX {}", lay.zbitpix)));
+    }
+    let pixels = w
+        .checked_mul(h)
+        .and_then(|n| n.checked_mul(c))
+        .filter(|&n| n <= (1usize << 30))
+        .ok_or_else(|| Error::format("FITS", "compressed image dimensions are too large"))?;
     let (nx, ny, nz) = lay.tile_counts();
-    let ntiles = nx * ny * nz;
-    let zbitpix = lay.zbitpix;
-    let bytes_len = bytes.len();
-
+    let ntiles = nx.checked_mul(ny).and_then(|n| n.checked_mul(nz)).ok_or_else(|| Error::format("FITS", "tile count overflow"))?;
+    if card_i64(hdu, "NAXIS2") != i64::try_from(ntiles).ok() {
+        return Err(Error::format("FITS", "tile count does not match table rows"));
+    }
+    let table_bytes = lay.rowlen.checked_mul(ntiles).ok_or_else(|| Error::format("FITS", "table size overflow"))?;
     let data_start = hdu.data_offset;
-    // The heap lives right after the fixed table data.
-    let table_bytes = lay.rowlen * ntiles;
-    let heap_start = data_start + table_bytes;
-
+    let data_end =
+        data_start.checked_add(hdu.data_len).filter(|&n| n <= bytes.len()).ok_or_else(|| Error::format("FITS", "truncated table data"))?;
+    let heap_offset = card_i64(hdu, "THEAP")
+        .map(|n| usize::try_from(n).ok())
+        .unwrap_or(Some(table_bytes))
+        .ok_or_else(|| Error::format("FITS", "invalid THEAP"))?;
+    if heap_offset < table_bytes {
+        return Err(Error::format("FITS", "THEAP overlaps the table"));
+    }
+    let heap_start = data_start
+        .checked_add(heap_offset)
+        .filter(|&n| n <= data_end)
+        .ok_or_else(|| Error::format("FITS", "heap lies outside the table"))?;
     let read_desc = |row_off: usize, col: &(Column, usize)| -> Result<&[u8]> {
-        match &col.0.kind {
+        let start = data_start
+            .checked_add(row_off)
+            .and_then(|n| n.checked_add(col.1))
+            .ok_or_else(|| Error::format("FITS", "table offset overflow"))?;
+        match col.0.kind {
             ColKind::Fixed { bytes: n } => {
-                let s = data_start + row_off + col.1;
-                bytes.get(s..s + *n).ok_or_else(|| Error::format("FITS", "truncated table row"))
+                let end = start.checked_add(n).filter(|&n| n <= heap_start).ok_or_else(|| Error::format("FITS", "truncated table row"))?;
+                bytes.get(start..end).ok_or_else(|| Error::format("FITS", "truncated table row"))
             }
-            ColKind::Descriptor { wide } => {
-                let s = data_start + row_off + col.1;
-                let d = bytes.get(s..s + if *wide { 16 } else { 8 }).ok_or_else(|| Error::format("FITS", "truncated descriptor"))?;
-                if *wide {
-                    let len = u64::from_be_bytes(d[0..8].try_into().unwrap_or([0; 8])) as usize;
-                    let off = u64::from_be_bytes(d[8..16].try_into().unwrap_or([0; 8])) as usize;
-                    let start = heap_start + off;
-                    bytes.get(start..start + len).ok_or_else(|| Error::format("FITS", "descriptor out of heap"))
+            ColKind::Descriptor { wide, elem_size } => {
+                let end = start
+                    .checked_add(if wide { 16 } else { 8 })
+                    .filter(|&n| n <= heap_start)
+                    .ok_or_else(|| Error::format("FITS", "truncated descriptor"))?;
+                let d = bytes.get(start..end).ok_or_else(|| Error::format("FITS", "truncated descriptor"))?;
+                let (count, off) = if wide {
+                    (
+                        u64::from_be_bytes(d[0..8].try_into().map_err(|_| Error::format("FITS", "invalid descriptor"))?),
+                        u64::from_be_bytes(d[8..16].try_into().map_err(|_| Error::format("FITS", "invalid descriptor"))?),
+                    )
                 } else {
-                    let len = u32::from_be_bytes(d[0..4].try_into().unwrap_or([0; 4])) as usize;
-                    let off = u32::from_be_bytes(d[4..8].try_into().unwrap_or([0; 4])) as usize;
-                    let start = heap_start + off;
-                    if len == 0 || start + len > bytes_len {
-                        return Err(Error::format("FITS", "descriptor out of heap"));
-                    }
-                    bytes.get(start..start + len).ok_or_else(|| Error::format("FITS", "descriptor out of heap"))
-                }
+                    (
+                        u64::from(u32::from_be_bytes(d[0..4].try_into().map_err(|_| Error::format("FITS", "invalid descriptor"))?)),
+                        u64::from(u32::from_be_bytes(d[4..8].try_into().map_err(|_| Error::format("FITS", "invalid descriptor"))?)),
+                    )
+                };
+                let count = usize::try_from(count).map_err(|_| Error::format("FITS", "descriptor length overflow"))?;
+                let off = usize::try_from(off).map_err(|_| Error::format("FITS", "descriptor offset overflow"))?;
+                let size = count.checked_mul(elem_size).ok_or_else(|| Error::format("FITS", "descriptor length overflow"))?;
+                let start = heap_start.checked_add(off).ok_or_else(|| Error::format("FITS", "descriptor offset overflow"))?;
+                let end =
+                    start.checked_add(size).filter(|&n| n <= data_end).ok_or_else(|| Error::format("FITS", "descriptor out of heap"))?;
+                bytes.get(start..end).ok_or_else(|| Error::format("FITS", "descriptor out of heap"))
             }
         }
     };
-    let _ = bytes_len;
-
-    let col_comp = lay.column("COMPRESSED_DATA");
-    let col_gzip = lay.column("GZIP_COMPRESSED_DATA");
-    let col_uncomp = lay.column("UNCOMPRESSED_DATA");
-    let col_null = lay.column("NULLPIXELMASK");
-    let col_zscale = lay.column("ZSCALE");
-    let col_zzero = lay.column("ZZERO");
-    let data_col = col_comp.or(col_gzip).ok_or_else(|| Error::format("FITS", "no COMPRESSED_DATA column"))?;
-
+    let primary = lay.column("COMPRESSED_DATA");
+    let gzip_fallback = lay.column("GZIP_COMPRESSED_DATA");
+    let raw_fallback = lay.column("UNCOMPRESSED_DATA");
+    // Old AstroT files used GZIP_COMPRESSED_DATA as their main column. Continue
+    // to read them, but write only the standard COMPRESSED_DATA primary column.
+    let legacy_gzip_primary = primary.is_none() && matches!(lay.ctype, CompressType::GZip1 | CompressType::GZip2);
+    let primary = primary
+        .or_else(|| if legacy_gzip_primary { gzip_fallback } else { None })
+        .ok_or_else(|| Error::format("FITS", "no COMPRESSED_DATA column"))?;
+    let scale = lay.column("ZSCALE");
+    let zero = lay.column("ZZERO");
+    if scale.is_some() != zero.is_some() {
+        return Err(Error::format("FITS", "quantized tiles require both ZSCALE and ZZERO"));
+    }
+    let quantized = lay.zbitpix < 0 && scale.is_some();
+    let bpp = (lay.zbitpix.unsigned_abs() / 8) as usize;
     let npix_plane = w * h;
-    let mut data = vec![f32::NAN; npix_plane * c];
+    let mut data = vec![f32::NAN; pixels];
 
     let decode_tile = |tile: usize| -> Result<(usize, usize, usize, usize, usize, Vec<f32>)> {
         let row_off = tile * lay.rowlen;
-
-        // NULLPIXELMASK == 0 marks a tile stored raw in UNCOMPRESSED_DATA.
-        let mut uncompressed_tile = false;
-        if let Some(null_col) = col_null {
-            if let ColKind::Fixed { bytes: cell_bytes } = &null_col.0.kind {
-                let s = data_start + row_off + null_col.1;
-                let cell = bytes.get(s..s + *cell_bytes).ok_or_else(|| Error::format("FITS", "truncated NULLPIXELMASK"))?;
-                // Count of nulls: descriptor-legacy files store a single int.
-                let count = match *cell_bytes {
-                    8 => f64::from_be_bytes(cell.try_into().unwrap_or([0; 8])) as i64,
-                    4 => i64::from(i32::from_be_bytes(cell.try_into().unwrap_or([0; 4]))),
-                    2 => i64::from(i16::from_be_bytes(cell.try_into().unwrap_or([0; 2]))),
-                    _ => cell[0] as i64,
-                };
-                let _ = count;
-                uncompressed_tile = matches!(cell_bytes, 4 | 2) && count == 0;
-            }
-        }
-
-        // Row geometry: tiles index x fastest, then y, then channel.
         let tx = tile % nx;
         let ty = (tile / nx) % ny;
         let tz = tile / (nx * ny);
-        let px = tx * tw;
-        let py = ty * th;
-        let pz = tz * tc;
-        let sx = tw.min(w - px);
-        let sy = th.min(h - py);
-        let tile_n = sx * sy;
-
-        // Restore the tile bytes as big-endian uncompressed pixel bytes.
-        let tile_bytes: Vec<u8> = if uncompressed_tile {
-            let col = col_uncomp.ok_or_else(|| Error::format("FITS", "UNCOMPRESSED_DATA missing for a raw tile"))?;
-            read_desc(row_off, col)?.to_vec()
-        } else {
+        let (px, py, pz) = (tx * tw, ty * th, tz);
+        let (sx, sy) = (tw.min(w - px), th.min(h - py));
+        let tile_n = sx.checked_mul(sy).ok_or_else(|| Error::format("FITS", "tile size overflow"))?;
+        let expected = tile_n.checked_mul(bpp).ok_or_else(|| Error::format("FITS", "tile size overflow"))?;
+        let comp = read_desc(row_off, primary)?;
+        let mut ints: Option<Vec<u32>> = None;
+        let tile_bytes = if !comp.is_empty() {
             match lay.ctype {
                 CompressType::Rice1 => {
-                    let comp = read_desc(row_off, data_col)?;
-                    let quantized = col_zscale.is_some() && col_zzero.is_some();
-                    if zbitpix < 0 && quantized {
-                        let ints = rice_decompress(comp, tile_n, 4, lay.nblock)?;
-                        let (Some(zscale_col), Some(zzero_col)) = (col_zscale, col_zzero) else {
-                            return Err(Error::format("FITS", "a quantized tile is missing ZSCALE or ZZERO"));
-                        };
-                        let zs = f64::from_be_bytes(
-                            read_desc(row_off, zscale_col)?.try_into().map_err(|_| Error::format("FITS", "ZSCALE bad cell"))?,
-                        );
-                        let zz = f64::from_be_bytes(
-                            read_desc(row_off, zzero_col)?.try_into().map_err(|_| Error::format("FITS", "ZZERO bad cell"))?,
-                        );
-                        // cfitsio undithers with `row` = the tile's table row,
-                        // offset like the write side (`irow = row + ZDITHER0 - 1`);
-                        // `unquantize_dither` wants it 1-based like `unquantize_i4r4`.
-                        let irow = tile as u64 + lay.dither.seed.saturating_sub(1);
-                        let floats = unquantize_dither(
-                            &ints,
-                            zs,
-                            zz,
-                            irow + 1,
-                            if lay.dither.sd2 { DitherMethod::Subtractive2 } else { DitherMethod::NoDither },
-                        );
-                        let mut out = Vec::with_capacity(tile_n * 4);
-                        for v in floats {
-                            out.extend_from_slice(&v.to_be_bytes());
-                        }
-                        out
-                    } else if zbitpix < 0 {
-                        // Lossless float stored as raw int bits, RICE over 4-byte words.
-                        let ints = rice_decompress(comp, tile_n, 4, lay.nblock)?;
-                        let mut out = Vec::with_capacity(tile_n * 4);
-                        for v in ints {
-                            out.extend_from_slice(&v.to_be_bytes());
-                        }
-                        out
-                    } else {
-                        let bp = lay.bytepix.max(match zbitpix {
-                            8 => 1,
-                            16 => 2,
-                            _ => 4,
-                        });
-                        let ints = rice_decompress(comp, tile_n, bp, lay.nblock)?;
-                        let mut out = Vec::with_capacity(tile_n * bp);
-                        for v in ints {
-                            match bp {
-                                1 => out.push(v as u8),
-                                2 => out.extend_from_slice(&(v as u16).to_be_bytes()),
-                                _ => out.extend_from_slice(&v.to_be_bytes()),
-                            }
-                        }
-                        out
+                    if lay.zbitpix == 64 || (lay.zbitpix < 0 && !quantized) {
+                        return Err(Error::unsupported("read FITS", "RICE needs integer or quantized float tiles"));
                     }
+                    let bp = if quantized { 4 } else { lay.bytepix };
+                    ints = Some(rice_decompress(comp, tile_n, bp, lay.nblock)?);
+                    Vec::new()
+                }
+                CompressType::HCompress => {
+                    if lay.zbitpix == 64 || (lay.zbitpix < 0 && !quantized) {
+                        return Err(Error::unsupported("read FITS", "HCOMPRESS needs integer or quantized float tiles"));
+                    }
+                    ints = Some(hcompress_decode(comp, sx, sy, quantized || lay.zbitpix == 32, lay.h_smooth)?);
+                    Vec::new()
                 }
                 CompressType::GZip1 | CompressType::GZip2 => {
-                    let comp = read_desc(row_off, data_col)?;
-                    let raw = gzip_decompress(comp)?;
-                    if lay.ctype == CompressType::GZip2 {
-                        gzip_unshuffle(
-                            &raw,
-                            match zbitpix.abs() {
-                                8 => 1,
-                                16 => 2,
-                                64 | -64 => 8,
-                                _ => 4,
-                            },
-                        )
+                    let itemsize = if quantized { 4 } else { bpp };
+                    let count = tile_n.checked_mul(itemsize).ok_or_else(|| Error::format("FITS", "tile size overflow"))?;
+                    let raw = gzip_tile(comp, count)?;
+                    let raw = if lay.ctype == CompressType::GZip2 { gzip_unshuffle(&raw, itemsize) } else { raw };
+                    if quantized {
+                        ints = Some(raw.chunks_exact(4).map(|k| u32::from_be_bytes([k[0], k[1], k[2], k[3]])).collect());
+                        Vec::new()
                     } else {
                         raw
                     }
                 }
             }
+        } else if !legacy_gzip_primary && gzip_fallback.is_some() {
+            let raw = read_desc(row_off, gzip_fallback.ok_or_else(|| Error::format("FITS", "missing fallback column"))?)?;
+            if raw.is_empty() {
+                return Err(Error::format("FITS", "empty compressed and GZIP fallback tile"));
+            }
+            gzip_tile(raw, expected)?
+        } else if let Some(col) = raw_fallback {
+            let raw = read_desc(row_off, col)?;
+            if raw.len() != expected {
+                return Err(Error::format("FITS", "uncompressed tile has an invalid size"));
+            }
+            raw.to_vec()
+        } else {
+            return Err(Error::format("FITS", "empty compressed tile without a fallback"));
         };
-
-        // Scatter the tile into the planar image. Only z-index 1 per tile is
-        // produced (ZTILE3 is forced to 1 by both writers and this reader).
-        let bpp = (zbitpix.abs() / 8).max(1) as usize;
-        let samples: Vec<f32> = match zbitpix {
-            8 => tile_bytes.iter().map(|&b| f32::from(b)).collect(),
-            16 => tile_bytes.chunks_exact(2).map(|k| f32::from(i16::from_be_bytes([k[0], k[1]]))).collect(),
-            32 => tile_bytes.chunks_exact(4).map(|k| i32::from_be_bytes([k[0], k[1], k[2], k[3]]) as f32).collect(),
-            64 => tile_bytes
-                .chunks_exact(8)
-                .map(|k| i64::from_be_bytes(k.try_into().map_err(|_| Error::format("FITS", "bad 64-bit sample")).unwrap_or([0; 8])) as f32)
-                .collect(),
-            -32 => tile_bytes.chunks_exact(4).map(|k| f32::from_be_bytes([k[0], k[1], k[2], k[3]])).collect(),
-            -64 => tile_bytes
-                .chunks_exact(8)
-                .map(|k| f64::from_be_bytes(k.try_into().map_err(|_| Error::format("FITS", "bad 64-bit sample")).unwrap_or([0; 8])) as f32)
-                .collect(),
-            other => return Err(Error::format("FITS", format!("ZBITPIX {other} not supported"))),
+        let samples = if let Some(ints) = ints {
+            if ints.len() != tile_n {
+                return Err(Error::format("FITS", "decoded integer tile has an invalid size"));
+            }
+            if quantized {
+                let zscale = f64::from_be_bytes(
+                    read_desc(row_off, scale.ok_or_else(|| Error::format("FITS", "missing ZSCALE"))?)?
+                        .try_into()
+                        .map_err(|_| Error::format("FITS", "invalid ZSCALE"))?,
+                );
+                let zzero = f64::from_be_bytes(
+                    read_desc(row_off, zero.ok_or_else(|| Error::format("FITS", "missing ZZERO"))?)?
+                        .try_into()
+                        .map_err(|_| Error::format("FITS", "invalid ZZERO"))?,
+                );
+                if !zscale.is_finite() || zscale == 0.0 || !zzero.is_finite() {
+                    return Err(Error::format("FITS", "invalid quantization scale or zero"));
+                }
+                let row = tile as u64 + lay.dither.seed.max(1);
+                unquantize_dither(&ints, zscale, zzero, row, lay.dither_method)
+            } else {
+                ints.into_iter()
+                    .map(|v| match lay.zbitpix {
+                        8 => f32::from(v as u8),
+                        16 => f32::from(v as u16 as i16),
+                        _ => (v as i32) as f32,
+                    })
+                    .collect()
+            }
+        } else {
+            if tile_bytes.len() != expected {
+                return Err(Error::format("FITS", "tile data has an invalid size"));
+            }
+            match lay.zbitpix {
+                8 => tile_bytes.iter().map(|&b| f32::from(b)).collect(),
+                16 => tile_bytes.chunks_exact(2).map(|k| f32::from(i16::from_be_bytes([k[0], k[1]]))).collect(),
+                32 => tile_bytes.chunks_exact(4).map(|k| i32::from_be_bytes([k[0], k[1], k[2], k[3]]) as f32).collect(),
+                64 => tile_bytes.chunks_exact(8).map(|k| i64::from_be_bytes(k.try_into().unwrap_or([0; 8])) as f32).collect(),
+                -32 => tile_bytes.chunks_exact(4).map(|k| f32::from_be_bytes([k[0], k[1], k[2], k[3]])).collect(),
+                -64 => tile_bytes.chunks_exact(8).map(|k| f64::from_be_bytes(k.try_into().unwrap_or([0; 8])) as f32).collect(),
+                _ => return Err(Error::format("FITS", "unsupported ZBITPIX")),
+            }
         };
-        if samples.len() < tile_n {
-            return Err(Error::format("FITS", "tile data shorter than expected"));
-        }
-        let _ = bpp;
         Ok((px, py, pz, sx, sy, samples))
     };
-
     let decoded_tiles: Vec<_> = if ntiles <= 1 {
         (0..ntiles).map(decode_tile).collect::<Result<Vec<_>>>()?
     } else {
         use rayon::prelude::*;
         (0..ntiles).into_par_iter().map(decode_tile).collect::<Result<Vec<_>>>()?
     };
-
     for (px, py, pz, sx, sy, samples) in decoded_tiles {
         for yy in 0..sy {
             let dst = pz * npix_plane + (py + yy) * w + px;
             data[dst..dst + sx].copy_from_slice(&samples[yy * sx..yy * sx + sx]);
         }
     }
-
-    Ok(DecodedImage { data, width: w, height: h, channels: c, zbitpix })
+    Ok(DecodedImage { data, width: w, height: h, channels: c, zbitpix: lay.zbitpix })
 }
 
 /// Builder for the compressed writer: everything needed to emit a `.fz` file.
@@ -1379,7 +1500,7 @@ pub fn write_zimage_image(
     }
     let meta: Vec<Card> = img.meta.cards.iter().filter(|c| !crate::is_structural(&c.key)).cloned().collect();
     let bytes = write_zimage(img.width(), img.height(), channels, &planes, zbitpix, bzero, &meta, plan)?;
-    std::fs::write(path, bytes).map_err(|e| Error::io(path, e))
+    astrot_core::atomic::write_atomic_unless_identical(path, &bytes)
 }
 
 /// Serialise the `COMPRESSED_IMAGE` BINTABLE extension alone, without the
@@ -1404,20 +1525,53 @@ pub fn write_zimage_extension(
     if width == 0 || height == 0 || channels == 0 || planes.len() != channels {
         return Err(Error::param("save", "empty image or mismatched channel planes cannot be tile-compressed"));
     }
-    // 64-bit storage has no RICE byte width in this codec: force GZIP like
-    // lossless float compression does through cfitsio.
-    let ctype = if zbitpix.abs() == 64 { CompressType::GZip1 } else { plan.ctype };
+    let plane_size = width.checked_mul(height).ok_or_else(|| Error::param("save", "image dimensions overflow"))?;
+    if planes.iter().any(|plane| plane.len() != plane_size) {
+        return Err(Error::param("save", "channel plane length does not match the image"));
+    }
+    if !matches!(zbitpix, 8 | 16 | 32 | 64 | -32 | -64) || !plan.qlevel.is_finite() {
+        return Err(Error::param("save", "unsupported BITPIX or non-finite quantization"));
+    }
+    let ctype = plan.ctype;
+    if zbitpix == 64 && !matches!(ctype, CompressType::GZip1 | CompressType::GZip2) {
+        return Err(Error::unsupported("save FITS", "64-bit integer tiles require GZIP"));
+    }
+    if zbitpix < 0 && plan.qlevel == 0.0 && !matches!(ctype, CompressType::GZip1 | CompressType::GZip2) {
+        return Err(Error::param("save", "lossless floating-point tiles require GZIP1 or GZIP2"));
+    }
     let naxis = if channels == 1 { 2 } else { 3 };
     // cfitsio default: tiles spanning full rows, ~16 rows high
     // (`actual_tilesize[0] = naxes[0]`, pick 16/24/20/30/28 for the height).
     let (tw, th) = plan.tile.unwrap_or_else(|| default_ztile(width, height));
     let (tw, th) = (tw.clamp(1, width), th.clamp(1, height));
+    if ctype == CompressType::HCompress {
+        let edge_w = if width % tw == 0 { tw } else { width % tw };
+        let edge_h = if height % th == 0 { th } else { height % th };
+        // The HCOMPRESS codecs (this one and the Astropy one) need two dimensions
+        // of at least 4 pixels in the last tile of every axis.
+        if tw < 4 || edge_w < 4 {
+            return Err(Error::param(
+                "save",
+                format!(
+                    "HCOMPRESS requires at least 4 columns in every tile, including the last one: the {width}-column image with {tw}-column tiles leaves {edge_w}"
+                ),
+            ));
+        }
+        if th < 4 || edge_h < 4 {
+            return Err(Error::param(
+                "save",
+                format!(
+                    "HCOMPRESS requires at least 4 rows in every tile, including the last one: the {height}-row image with {th}-row tiles leaves {edge_h}"
+                ),
+            ));
+        }
+    }
     let nx = width.div_ceil(tw);
     let ny = height.div_ceil(th);
     let nz = channels; // ZTILE3 = 1 (one tile slice per channel)
-    let ntiles = nx * ny * nz;
+    let ntiles = nx.checked_mul(ny).and_then(|n| n.checked_mul(nz)).ok_or_else(|| Error::param("save", "tile count overflow"))?;
 
-    let quantized_float = zbitpix < 0 && plan.qlevel > 0.0;
+    let quantized_float = zbitpix < 0 && plan.qlevel != 0.0;
     let esize: usize = match zbitpix.abs() {
         8 => 1,
         16 => 2,
@@ -1467,6 +1621,7 @@ pub fn write_zimage_extension(
                         let ints: Vec<u32> = q.idata.iter().map(|&v| v as u32).collect();
                         rice_compress(&ints, 4, DEFAULT_NBLOCK)
                     }
+                    CompressType::HCompress => hcompress_encode(&q.idata, sx, sy, true)?,
                     CompressType::GZip1 | CompressType::GZip2 => {
                         let mut raw = Vec::with_capacity(q.idata.len() * 4);
                         for v in &q.idata {
@@ -1478,13 +1633,17 @@ pub fn write_zimage_extension(
                 };
                 return Ok(TileResult { compressed: Some(comp), raw: None, zscale: q.bscale, zzero: q.bzero });
             } else {
-                // CFITSIO fallback: a tile that cannot be quantized (flat /
-                // noiseless) is stored raw.
-                let mut raw = Vec::with_capacity(tile_f.len() * 4);
+                // FITS convention: a tile that cannot be quantized is stored
+                // losslessly in GZIP_COMPRESSED_DATA, as its original floats.
+                let mut raw = Vec::with_capacity(tile_f.len() * esize);
                 for v in &tile_f {
-                    raw.extend_from_slice(&v.to_be_bytes());
+                    if zbitpix == -64 {
+                        raw.extend_from_slice(&f64::from(*v).to_be_bytes());
+                    } else {
+                        raw.extend_from_slice(&v.to_be_bytes());
+                    }
                 }
-                return Ok(TileResult { compressed: None, raw: Some(raw), zscale: 1.0, zzero: 0.0 });
+                return Ok(TileResult { compressed: None, raw: Some(gzip_compress(&raw)?), zscale: 0.0, zzero: 0.0 });
             }
         }
 
@@ -1526,14 +1685,21 @@ pub fn write_zimage_extension(
             CompressType::Rice1 => rice_compress(&u32tile, rice_bytepix, DEFAULT_NBLOCK),
             CompressType::GZip1 => gzip_compress(&raw_bytes)?,
             CompressType::GZip2 => gzip_compress(&gzip_shuffle(&raw_bytes, esize))?,
+            CompressType::HCompress => {
+                let ints: Vec<i32> = u32tile
+                    .iter()
+                    .map(|&v| match zbitpix {
+                        8 => v as u8 as i32,
+                        16 => v as u16 as i16 as i32,
+                        _ => v as i32,
+                    })
+                    .collect();
+                hcompress_encode(&ints, sx, sy, zbitpix == 32)?
+            }
         };
-        // cfitsio fallback: a tile whose compressed form is not smaller than
-        // the raw data is stored uncompressed.
-        if comp.len() >= raw_bytes.len() && !raw_bytes.is_empty() {
-            Ok(TileResult { compressed: None, raw: Some(raw_bytes), zscale: 0.0, zzero: 0.0 })
-        } else {
-            Ok(TileResult { compressed: Some(comp), raw: None, zscale: 0.0, zzero: 0.0 })
-        }
+        // An incompressible integer tile is still valid COMPRESSED_DATA even
+        // when larger than its source; do not emit a nonstandard raw column.
+        Ok(TileResult { compressed: Some(comp), raw: None, zscale: 0.0, zzero: 0.0 })
     };
 
     let results: Vec<TileResult> = if ntiles <= 1 {
@@ -1545,15 +1711,13 @@ pub fn write_zimage_extension(
     let any_raw = results.iter().any(|r| r.raw.is_some());
 
     // --- Table layout -------------------------------------------------------
-    let mut columns: Vec<(&str, ColKind)> =
-        vec![(if gzip_file(ctype) { "GZIP_COMPRESSED_DATA" } else { "COMPRESSED_DATA" }, ColKind::Descriptor { wide: false })];
+    let mut columns: Vec<(&str, ColKind)> = vec![("COMPRESSED_DATA", ColKind::Descriptor { wide: false, elem_size: 1 })];
+    if any_raw {
+        columns.push(("GZIP_COMPRESSED_DATA", ColKind::Descriptor { wide: false, elem_size: 1 }));
+    }
     if quantized_float {
         columns.push(("ZSCALE", ColKind::Fixed { bytes: 8 }));
         columns.push(("ZZERO", ColKind::Fixed { bytes: 8 }));
-    }
-    if any_raw {
-        columns.push(("UNCOMPRESSED_DATA", ColKind::Descriptor { wide: false }));
-        columns.push(("NULLPIXELMASK", ColKind::Fixed { bytes: 4 }));
     }
     let rowlen: usize = columns
         .iter()
@@ -1571,15 +1735,21 @@ pub fn write_zimage_extension(
         for (name, kind) in &columns {
             let cell = &mut table[cursor..];
             match *name {
-                "COMPRESSED_DATA" | "GZIP_COMPRESSED_DATA" => match &res.compressed {
+                "COMPRESSED_DATA" => match &res.compressed {
                     Some(bytes) => {
+                        if bytes.len() > i32::MAX as usize || heap.len() > i32::MAX as usize {
+                            return Err(Error::param("save", "compressed FITS heap exceeds P descriptor limits"));
+                        }
                         cell[..8].copy_from_slice(&descriptor(bytes.len() as u32, heap.len() as u32));
                         heap.extend_from_slice(bytes);
                     }
                     None => cell[..8].copy_from_slice(&[0; 8]),
                 },
-                "UNCOMPRESSED_DATA" => match &res.raw {
+                "GZIP_COMPRESSED_DATA" => match &res.raw {
                     Some(bytes) => {
+                        if bytes.len() > i32::MAX as usize || heap.len() > i32::MAX as usize {
+                            return Err(Error::param("save", "compressed FITS heap exceeds P descriptor limits"));
+                        }
                         cell[..8].copy_from_slice(&descriptor(bytes.len() as u32, heap.len() as u32));
                         heap.extend_from_slice(bytes);
                     }
@@ -1587,11 +1757,6 @@ pub fn write_zimage_extension(
                 },
                 "ZSCALE" => cell[..8].copy_from_slice(&res.zscale.to_be_bytes()),
                 "ZZERO" => cell[..8].copy_from_slice(&res.zzero.to_be_bytes()),
-                "NULLPIXELMASK" => {
-                    // 0 marks a raw (uncompressed) tile.
-                    let count: i32 = if res.raw.is_some() { 0 } else { -1 };
-                    cell[..4].copy_from_slice(&count.to_be_bytes());
-                }
                 _ => {}
             }
             cursor += match kind {
@@ -1644,13 +1809,21 @@ pub fn write_zimage_extension(
         ext.push(Card::new("ZNAME2", s("BYTEPIX"), "RICE parameter name"));
         ext.push(Card::new("ZVAL2", int(rice_bytepix as i64), "bytes per pixel of original image"));
     }
+    if ctype == CompressType::HCompress {
+        ext.push(Card::new("ZNAME1", s("SCALE"), "HCOMPRESS parameter name"));
+        ext.push(Card::new("ZVAL1", int(0), "lossless H-transform scale"));
+        ext.push(Card::new("ZNAME2", s("SMOOTH"), "HCOMPRESS parameter name"));
+        ext.push(Card::new("ZVAL2", int(0), "no smoothing"));
+    }
     if zbitpix < 0 {
         let q = if !quantized_float {
             "NONE"
-        } else if plan.dither != DitherMethod::NoDither {
-            "SUBTRACTIVE_DITHER_2"
         } else {
-            "NO_DITHER"
+            match plan.dither {
+                DitherMethod::NoDither => "NO_DITHER",
+                DitherMethod::Subtractive1 => "SUBTRACTIVE_DITHER_1",
+                DitherMethod::Subtractive2 => "SUBTRACTIVE_DITHER_2",
+            }
         };
         ext.push(Card::new("ZQUANTIZ", s(q), "Pixel Quantization Algorithm"));
         if dither_seed > 0 {
@@ -1717,10 +1890,6 @@ pub fn write_zimage(
     // (cfitsio curhdu when the engine writes its frame through `savefits`).
     out.extend_from_slice(&write_zimage_extension(width, height, channels, planes, zbitpix, bzero, meta_cards, plan, 1)?);
     Ok(out)
-}
-
-fn gzip_file(ctype: CompressType) -> bool {
-    ctype != CompressType::Rice1
 }
 
 #[cfg(test)]
@@ -1945,6 +2114,23 @@ mod tests {
         assert_ne!(a.idata, c.idata, "different row -> different offsets");
     }
 
+    /// HCOMPRESS tiles need a last tile of at least 4 pixels on both axes: the
+    /// writer names the axis and the sizes instead of producing a file the other
+    /// decoders (Astropy's included) reject.
+    #[test]
+    fn hcompress_refuses_an_edge_tile_narrower_than_four_pixels() {
+        let mut planes = vec![vec![0.1f32; 34 * 20]];
+        let plan = CompressPlan { ctype: CompressType::HCompress, qlevel: 16.0, tile: Some((16, 16)), ..CompressPlan::default() };
+        let err = write_zimage(34, 20, 1, &planes, -32, None, &[], &plan).expect_err("34 columns leave 2");
+        let text = err.to_string();
+        assert!(text.contains("at least 4 columns"), "{text}");
+        assert!(text.contains("34-column image") && text.contains("leaves 2"), "{text}");
+        // 40 columns leave 8 and 20 rows leave 4: the geometry is accepted.
+        planes[0] = vec![0.1f32; 40 * 20];
+        let ok = write_zimage(40, 20, 1, &planes, -32, None, &[], &plan);
+        assert!(ok.is_ok(), "8-column and 4-row last tiles are within the rule: {ok:?}");
+    }
+
     #[test]
     fn default_ztile_full_rows_sixteen_rows() {
         // cfitsio (`actual_tilesize`): columns span the whole row, rows 16 for
@@ -2009,8 +2195,8 @@ mod tests {
 
     #[test]
     fn fz_roundtrip_high_entropy_uses_raw_fallback() {
-        // Pure noise cannot RICE-compress: every tile falls back to
-        // UNCOMPRESSED_DATA, which the reader must honour transparently.
+        // Incompressible tiles remain valid COMPRESSED_DATA even when larger
+        // than their original bytes; do not emit a nonstandard raw column.
         let planes = synth_planes(250, 250, 1, true);
         let bytes = write_zimage(250, 250, 1, &planes, 16, Some(32768), &[], &CompressPlan::default()).expect("write");
         let img = crate::read_image_bytes(&bytes, crate::ReadOptions { hdu: None, raw_values: true }).expect("read");

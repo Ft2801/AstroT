@@ -1,0 +1,33 @@
+# -----------------------------------------------------------------------------
+# This file is part of AstroT, a Professional Astrophotography Processing Suite.
+# Copyright (C) 2026 Fabio Tempera (Ft2801)
+#
+# AstroT is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version.
+#
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
+# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+# This file is derived from or incorporates code from TStar
+# (https://github.com/Ft2801/TStar), a Professional Astrophotography
+# Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
+# under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
+# -----------------------------------------------------------------------------
+# Isolated, hash-locked build tools for the two Windows ARM64 source packages.
+# sep 1.4.1 declares setuptools<72.2. We build
+# with a patched version using --no-build-isolation and test the resulting wheel.
+pip==26.3
+numpy==2.5.5
+setuptools==84.2.1
+setuptools-scm==10.3.4
+wheel==0.48.0
+Cython==3.3.2
+Jinja2==3.1.6

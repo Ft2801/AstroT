@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
@@ -246,6 +245,18 @@ pub fn starnet_args(input: &str, output: &str, stride: i64) -> Vec<String> {
     vec![input.to_string(), output.to_string(), stride.to_string()]
 }
 
+/// StarNet2 2.6 uses named options; the legacy `rgb_starnet++` CLI uses
+/// positional arguments. Recognize the vendor's `starnet2[.exe]` name without
+/// changing legacy scripts. Renamed binaries should retain a `starnet2` prefix.
+pub fn starnet_args_for_executable(program: &str, input: &str, output: &str, stride: i64) -> Vec<String> {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
+    if name.starts_with("starnet2") {
+        vec!["--input".into(), input.into(), "--output".into(), output.into(), "--stride".into(), stride.to_string()]
+    } else {
+        starnet_args(input, output, stride)
+    }
+}
+
 /// TStar `GraXpertWorker::process`: the arguments of the GraXpert command line interface.
 pub fn graxpert_args(input: &str, is_denoise: bool, smoothing: f64, strength: f64, ai_version: &str, use_gpu: bool) -> Vec<String> {
     let op = if is_denoise { "denoising" } else { "background-extraction" };
@@ -274,9 +285,20 @@ pub fn graxpert_args(input: &str, is_denoise: bool, smoothing: f64, strength: f6
 }
 
 /// TStar `RARRunner::run`: the arguments of the python worker of the Residual Aberration
-/// Removal, whose model is a file the user points at.
-pub fn rar_args(script: &str, input: &str, output: &str, model: &str, patch: i64, overlap: i64, provider: &str) -> Vec<String> {
-    vec![
+/// Removal, whose model is a file the user points at. `models_dir` is the root of the model
+/// store the model comes from: the Intel macOS bridge loads only those models (ONNX Runtime
+/// 1.23.2 there), so the worker is told it.
+pub fn rar_args(
+    script: &str,
+    input: &str,
+    output: &str,
+    model: &str,
+    patch: i64,
+    overlap: i64,
+    provider: &str,
+    models_dir: Option<&std::path::Path>,
+) -> Vec<String> {
+    let mut args = vec![
         script.to_string(),
         "--input".to_string(),
         input.to_string(),
@@ -290,7 +312,11 @@ pub fn rar_args(script: &str, input: &str, output: &str, model: &str, patch: i64
         overlap.to_string(),
         "--provider".to_string(),
         provider.to_string(),
-    ]
+    ];
+    if let Some(dir) = models_dir {
+        args.push(format!("--models-dir={}", dir.display()));
+    }
+    args
 }
 
 /// TStar `GraXpertWorker::process`: the file GraXpert writes next to the staged input, whose
@@ -319,6 +345,15 @@ pub fn cosmic_scale(scale_factor: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starnet_legacy_and_current_cli_keep_distinct_arguments() {
+        assert_eq!(starnet_args_for_executable("/opt/rgb_starnet++", "in.tif", "out.tif", 256), ["in.tif", "out.tif", "256"]);
+        assert_eq!(
+            starnet_args_for_executable(r"C:\Program Files\StarNet2\bin\starnet2.exe", "in file.tif", "out.tif", 256),
+            ["--input", "in file.tif", "--output", "out.tif", "--stride", "256"]
+        );
+    }
 
     #[test]
     fn mtf_round_trips() {

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Seti Astro Suite
 // Pro (https://github.com/setiastro/setiastrosuitepro), Copyright (C)
@@ -280,7 +279,7 @@ fn exec_fits_bundle(e: &mut Engine, v: &Value) -> Result<Outcome> {
         }
         entries.push(json!({ "ext": index, "name": title, "width": img.width(), "height": img.height(), "channels": img.channels() }));
     }
-    std::fs::write(&out, &bytes).map_err(|err| Error::io(&out, err))?;
+    astrot_core::atomic::write_atomic(&out, &bytes)?;
     Ok(Outcome {
         messages: vec![format!("Exported {} images to {}", entries.len(), out.display())],
         data: Some(json!({ "file": out.to_string_lossy(), "entries": entries })),
@@ -445,7 +444,7 @@ fn exec_table(e: &mut Engine, v: &Value) -> Result<Outcome> {
                 text.push_str(&crate::parx::map_collect(&row[..], |c| csv_field(c)).join(","));
             }
             text.push('\n');
-            std::fs::write(&path, text.as_bytes()).map_err(|err| Error::io(&path, err))?;
+            astrot_core::atomic::write_atomic(&path, text.as_bytes())?;
             Ok(Outcome {
                 messages: vec![format!("{} has been saved.", path.display())],
                 data: Some(json!({ "file": path.to_string_lossy(), "rows": table.rows.len() })),

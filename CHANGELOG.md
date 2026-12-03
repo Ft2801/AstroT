@@ -39,6 +39,47 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `OBJCTRA`/`OBJCTDEC` written in decimal degrees are read for the centre of the solve.
 - `requires` compares with script version 1.5.0.
 
+### Live stacking, FITS compression and AI runtime
+
+- `start_ls -watch_files`: the folder is polled (`Engine::poll_live_stack`) and every finished frame is
+  calibrated, registered and stacked. The frontends run the same loop (`Engine::run_live_session`):
+  the CLI inside `exec`/`script` (a line with `stop_ls` after the opening of the session is run once the
+  session stops; Ctrl+C stops it cleanly and leaves the running stack on disk) and the `live`
+  subcommand (`astrot-cli live -session=<script.ssf>` or the options of `start_ls`, with
+  `-frames=N`, `-warmup=MS` and `--quiet` for automation); the Live Stacking window of the application
+  runs it on its worker and follows it through `LiveStackControl` (progress counters, error text and a
+  Stop that never blocks the interface while a frame is processed).
+- `start_ls -gradient_removal`: a linear gradient is removed from every calibrated frame before the
+  stacking.
+- `setcompress 1 -type=hcompress [q]` writes FITS `HCOMPRESS_1` tiles (the `hcompress` crate, lossless
+  H-transform, `SCALE = 0`; quantized float tiles as the other methods); the codec, its licence notices
+  and the Astropy comparisons of `tests` cover the writer and the reader.
+- Intel macOS keeps ONNX Runtime 1.23.2, the last x86_64 wheel; the bridges load only models of the
+  AstroT store there (SHA-256 verified by the host, folder passed as `--models-dir`, symlinks and other
+  folders refused) and fall back to the CPU explicitly when no provider is available.
+
+### File safety and robustness
+
+- Every file the suite writes is published in one step: the bytes go to a `.astrot-write-`
+  temporary file in the destination directory, are flushed to the disk, and a rename makes them
+  visible. A crash, a full disk or a power loss during a save leaves the previous file intact
+  instead of a truncated one. This covers the image writers (FITS, XISF, TIFF, PNG, JPEG), the
+  exports of `astrot-io`, the tile-compressed writer and the live stacking result.
+- A settings file that cannot be parsed is copied aside as `settings.json.broken-<timestamp>`
+  (one copy per damaged text), the reason is written to the session log and the settings of the
+  session are the defaults: a damaged file is no longer replaced in silence. Every save keeps the
+  previous file as `settings.json.bak`.
+- The time limits of the long operations (AI tools, plate solving, downloads) are on by default:
+  a command that hangs stops after a generous deadline (never under half an hour) instead of
+  holding the process; the option "No time limit on long operations" removes them for the person
+  who wants to wait without a deadline.
+- A panic that escapes the dispatch or the interface is written to the session log (thread,
+  place and backtrace) by the logger hook, which the application installs before anything that
+  can panic runs; the log is the record a desktop launch without a console still keeps.
+- The translation check no longer checks Italian only: every painted label must have a row in all
+  four languages, and the report of the translators separates the labels missing from a language
+  from the ones missing from every table.
+
 ### Performance
 
 - Star extraction (SEP) builds its pixel stack lazily: White Balance runs about 30% faster.
@@ -51,8 +92,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `windows-11-arm` runner of the release workflow, with the ARM64 Python runtime of the AI tools;
   `build_release.bat /arm64` builds them locally. The update check picks the package of the
   architecture.
-- The release workflow builds every package on each push to `main` and publishes on a manual
-  dispatch.
+- macOS packages target macOS 14 or later, on both Intel and Apple Silicon; the bundled native
+  dependencies are checked against that minimum.
+- Pushes to `main` run CI first. A successful CI run triggers the six native release builds for the
+  same commit; publication replaces the existing release of the same version after all gates pass.
 
 ### Documentation
 

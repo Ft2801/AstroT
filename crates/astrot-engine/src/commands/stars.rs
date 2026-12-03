@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -2590,8 +2589,8 @@ mod psf_tests {
         let dir = std::env::temp_dir().join(format!("astrot_seqpsf_follow_{}", std::process::id()));
         star_sequence(&dir, 128, 32.0, 32.0, 6.0);
         let mut e = seq_engine(&dir);
-        // A box of eighteen pixels: an inner radius of four and an outer one of six.
-        e.exec_line("setphot -inner=4 -outer=6").expect("the settings");
+        // A box of eighteen pixels: aperture 3, inner radius 4 and outer radius 6.
+        e.exec_line("setphot -aperture=3 -inner=4 -outer=6").expect("the settings");
         // Without it the box stays where the star of the first frame was, and the star of the
         // third one has walked out of it.
         let out = e.exec_line("seqpsf psf_ -at=32,32").expect("the sequence runs");

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -222,8 +221,8 @@ fn save_exact(e: &Engine, name: &str, opts: SaveOptions) -> Result<Outcome> {
 
 /// FITS tile-compression plan from the `setcompress` preferences
 /// (`compression.enabled`, `compression.method`, `compression.quantization`).
-/// `None` = plain write. Method 3 (Hcompress) is rejected: the engine itself cannot
-/// select it from the CLI (cfitsio Hcompress mode 2 is broken, issue #696).
+/// `None` = plain write. Methods: 0 RICE_1, 1 GZIP_1, 2 GZIP_2, 3 HCOMPRESS_1
+/// (the lossless H-transform of the `hcompress` crate, `SCALE = 0`).
 pub(crate) fn fits_compress_plan(e: &Engine) -> Result<Option<astrot_io::CompressPlan>> {
     let enabled = e.prefs.get("compression.enabled").is_some_and(|v| v == "true");
     if !enabled {
@@ -235,7 +234,13 @@ pub(crate) fn fits_compress_plan(e: &Engine) -> Result<Option<astrot_io::Compres
         0 => astrot_io::CompressPlan::default().ctype,
         1 => astrot_io::CompressType::GZip1,
         2 => astrot_io::CompressType::GZip2,
-        _ => return Err(Error::param("compression.method", "Hcompress is not available; choose rice, gzip1 or gzip2")),
+        3 => astrot_io::CompressType::HCompress,
+        other => {
+            return Err(Error::param(
+                "compression.method",
+                format!("Unknown FITS compression method {other}; choose rice, gzip1, gzip2 or hcompress"),
+            ));
+        }
     };
     // the engine's `fits_compress` always quantizes with SUBTRACTIVE_DITHER_2.
     Ok(Some(astrot_io::CompressPlan { ctype, qlevel: q, tile: None, dither: astrot_io::DitherMethod::Subtractive2 }))
@@ -836,7 +841,9 @@ mod requires_tests {
         let err = exec_requires(&mut e, &json!({ "version": "9.0.0" })).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(err.contains("A newer version (>= 9.0.0-0)"), "{err}");
         assert!(exec_requires(&mut e, &json!({ "version": "1.2.0", "max_version": "1.3.0" })).is_err());
-        assert!(exec_requires(&mut e, &json!({ "version": "1.2.0", "max_version": "1.5.0" })).is_ok());
+        // The maximum is exclusive: the current script version is already obsolete at 1.5.0.
+        assert!(exec_requires(&mut e, &json!({ "version": "1.2.0", "max_version": "1.5.0" })).is_err());
+        assert!(exec_requires(&mut e, &json!({ "version": "1.2.0", "max_version": "1.6.0" })).is_ok());
     }
 }
 
@@ -1015,5 +1022,113 @@ mod tests {
         for (i, (&a, &b)) in data.iter().zip(loaded.plane(0).unwrap().iter()).enumerate() {
             assert!((b - a).abs() < 1.5 / 65535.0, "pixel {i} differs after the compressed round trip: {a} vs {b}");
         }
+    }
+
+    /// `setcompress 1 -type=hcompress` then `save` writes HCOMPRESS_1 tiles
+    /// (`ZCMPTYPE`, `SCALE = 0`) that the regular `load` path reads back
+    /// exactly, for a mono image and a three-channel one.
+    #[test]
+    fn save_with_setcompress_writes_hcompress_tiles_readable_again() {
+        let dir = scratch("hcomp");
+        let (w, h) = (37usize, 23usize);
+        for channels in [1usize, 3] {
+            let mut e = Engine::new();
+            e.cwd = dir.clone();
+            let data: Vec<f32> = (0..w * h * channels).map(|i| (i % 1000) as f32 / 1000.0).collect();
+            let mut img = Image::from_planar(w, h, channels, data.clone()).unwrap();
+            img.meta.source_format = Some(SampleFormat::U16);
+            img.meta.plan_float = false;
+            e.image = Some(img);
+            e.exec_line("setcompress 1 -type=hcompress 16").unwrap();
+            let name = format!("hc{channels}");
+            e.exec_line(&format!("save {name}")).expect("compressed save");
+            let path = dir.join(format!("{name}.fit.fz"));
+            let bytes = std::fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&bytes[..bytes.len().min(80 * 240)]);
+            assert!(text.contains("HCOMPRESS_1"), "HCOMPRESS_1 tiles, see {path:?}");
+            assert!(text.contains("ZNAME1= 'SCALE"), "the lossless SCALE parameter is recorded");
+            let mut e2 = Engine::new();
+            e2.cwd = dir.clone();
+            e2.exec_line(&format!("load {name}")).expect("compressed load");
+            let loaded = e2.image.unwrap();
+            assert_eq!((loaded.width(), loaded.height(), loaded.channels()), (w, h, channels));
+            for (i, (&a, &b)) in data.iter().zip(loaded.data().iter()).enumerate() {
+                assert!((b - a).abs() < 1.5 / 65535.0, "channel {channels} pixel {i}: {a} vs {b}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod hcompress_tests {
+    use super::*;
+    use astrot_core::Image;
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("astrot-io-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// `setcompress 1 -type=hcompress` then `save` writes HCOMPRESS_1 tiles
+    /// (`ZCMPTYPE`, `SCALE = 0`) that the regular `load` path reads back within
+    /// the quantization step, for a mono image and a three-channel one.
+    #[test]
+    fn save_with_setcompress_writes_hcompress_tiles_readable_again() {
+        let dir = scratch("hcomp");
+        let (w, h) = (37usize, 23usize);
+        for channels in [1usize, 3] {
+            let mut e = Engine::new();
+            e.cwd = dir.clone();
+            let data: Vec<f32> = (0..w * h * channels).map(|i| (i % 1000) as f32 / 1000.0).collect();
+            let mut img = Image::from_planar(w, h, channels, data.clone()).unwrap();
+            img.meta.source_format = Some(astrot_core::SampleFormat::U16);
+            img.meta.plan_float = false;
+            e.image = Some(img);
+            e.exec_line("setcompress 1 -type=hcompress 16").unwrap();
+            let name = format!("hc{channels}");
+            e.exec_line(&format!("save {name}")).expect("compressed save");
+            let path = dir.join(format!("{name}.fit.fz"));
+            let bytes = std::fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&bytes[..bytes.len().min(80 * 240)]).into_owned();
+            assert!(text.contains("HCOMPRESS_1"), "HCOMPRESS_1 tiles in {path:?}");
+            assert!(text.contains("SCALE"), "the HCOMPRESS parameters are recorded");
+            let mut e2 = Engine::new();
+            e2.cwd = dir.clone();
+            e2.exec_line(&format!("load {name}")).expect("compressed load");
+            let loaded = e2.image.unwrap();
+            assert_eq!((loaded.width(), loaded.height(), loaded.channels()), (w, h, channels));
+            // The quantization step is chosen from the noise of the tile; for this
+            // synthetic ramp it stays well under one 16-bit unit.
+            for (i, (&a, &b)) in data.iter().zip(loaded.data().iter()).enumerate() {
+                assert!((b - a).abs() < 1.5 / 65535.0, "channel {channels} pixel {i}: {a} vs {b}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod compression_plan_tests {
+    use super::*;
+
+    #[test]
+    fn every_setcompress_method_reaches_its_codec() {
+        let mut e = Engine::new();
+        for (line, expected) in [
+            ("setcompress 1 -type=rice 16", astrot_io::CompressType::Rice1),
+            ("setcompress 1 -type=gzip1 16", astrot_io::CompressType::GZip1),
+            ("setcompress 1 -type=gzip2 16", astrot_io::CompressType::GZip2),
+            ("setcompress 1 -type=hcompress 16", astrot_io::CompressType::HCompress),
+        ] {
+            e.exec_line(line).unwrap();
+            let plan = fits_compress_plan(&e).unwrap().expect("compression on");
+            assert_eq!(plan.ctype, expected, "{line}");
+            assert_eq!(plan.qlevel, 16.0, "{line}");
+        }
+        e.exec_line("setcompress 0").unwrap();
+        assert!(fits_compress_plan(&e).unwrap().is_none(), "off writes plain FITS");
     }
 }

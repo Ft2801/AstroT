@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file reproduces the behaviour of the legacy random generator of NumPy
 // (numpy/random/src/mt19937 and legacy-distributions.c, BSD-3-Clause,

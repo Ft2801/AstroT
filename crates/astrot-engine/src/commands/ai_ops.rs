@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
@@ -25,6 +24,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use astrot_core::cfmt::fmt_g;
@@ -135,12 +135,17 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(tag: &str) -> Result<Self> {
-        let mut path = std::env::temp_dir().join(format!("astrot-{tag}-{}-{}", std::process::id(), now_millis()));
-        if !path.exists() {
-            std::fs::create_dir_all(&path).map_err(|e| Error::io(&path, e))?;
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        for _ in 0..32 {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("astrot-{tag}-{}-{}-{id}", std::process::id(), now_millis()));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path.canonicalize().unwrap_or(path))),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(Error::io(&path, e)),
+            }
         }
-        path = path.canonicalize().unwrap_or(path);
-        Ok(Self(path))
+        Err(Error::param("temporary directory", "Could not create a unique directory after 32 attempts."))
     }
     fn path(&self) -> &Path {
         &self.0
@@ -172,7 +177,7 @@ fn run_tool(program: &str, args: &[String], timeout_ms: u64, label: &str) -> Res
         .stdout(Stdio::from(file.try_clone().map_err(|e| Error::io(&log, e))?))
         .stderr(Stdio::from(file));
     let mut child = cmd.spawn().map_err(|e| Error::param(label, format!("could not start '{program}': {e}")))?;
-    // no deadline when the time limits of the long operations are removed (the default)
+    // no deadline when the time limits of the long operations are removed (core.no_time_limits)
     let deadline = crate::limits::process_limit(Duration::from_millis(timeout_ms)).map(|d| Instant::now() + d);
     let status = loop {
         match child.try_wait() {
@@ -202,11 +207,36 @@ fn run_tool(program: &str, args: &[String], timeout_ms: u64, label: &str) -> Res
     Ok(lines)
 }
 
+/// A native GPU library can terminate the bridge process before Python can
+/// catch the error. Restart the complete external operation once on CPU, after
+/// the caller removes any partial result. Keep both errors if CPU also fails.
+fn run_with_cpu_retry<T>(gpu: bool, label: &str, run: impl FnMut(bool) -> Result<T>) -> Result<(T, Option<String>)> {
+    match super::gpu_retry::attempt(gpu, run) {
+        Ok((value, first)) => {
+            Ok((value, first.map(|e| format!("WARNING: {label} GPU attempt failed; restarted on CPU. First error: {e}"))))
+        }
+        Err(super::gpu_retry::Failure::Single(error)) => Err(error),
+        Err(super::gpu_retry::Failure::Both { gpu, cpu }) => {
+            Err(Error::param(label, format!("GPU attempt failed: {gpu}\n\nCPU retry also failed: {cpu}")))
+        }
+    }
+}
+
+/// Remove an output before each attempt so a partial GPU result cannot be
+/// mistaken for a completed CPU result.
+fn remove_partial(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(Error::io(path, e)),
+    }
+}
+
 // ----------------------------------------------------------------- starnet
 
 /// TStar `JSStarNetProcess`: star removal with StarNet++. `-nostretch` sends the data as it is
-/// instead of applying the auto-stretch on linear input, `-mask` and `-upsample` are the two
-/// reserved parameters of TStar dialog, and `-cpu` disables GPU inference.
+/// instead of applying the auto-stretch on linear input. The external program controls its own
+/// GPU; `-cpu` and process-level fallback require a separately configured CPU-only executable.
 /// The one star-removal tool. `-method=net` runs the external StarNet++ binary and
 /// `-method=sequence` the same removal over a whole sequence.
 fn parse_starnet_unified(args: &[String]) -> Result<Value> {
@@ -270,9 +300,18 @@ fn parse_starnet(args: &[String]) -> Result<Value> {
 fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let linear = get_b(p, "linear", true);
     let stride = get_i(p, "stride", 256);
-    let exe = tool_path(e, "core.starnet_exe", "ASTROT_STARNET_EXE")
-        .filter(|x| Path::new(x).exists())
-        .ok_or_else(|| Error::param("starnet", "StarNet executable not configured. Please set it in Settings."))?;
+    let gpu = get_b(p, "gpu", true);
+    let gpu_exe = tool_path(e, "core.starnet_exe", "ASTROT_STARNET_EXE").filter(|x| Path::new(x).is_file());
+    let cpu_exe = tool_path(e, "core.starnet_cpu_exe", "ASTROT_STARNET_CPU_EXE").filter(|x| Path::new(x).is_file());
+    if !gpu && cpu_exe.is_none() {
+        return Err(Error::param(
+            "starnet",
+            "A CPU-only StarNet executable is required for -cpu. Configure it in Settings or ASTROT_STARNET_CPU_EXE.",
+        ));
+    }
+    if gpu && gpu_exe.is_none() && cpu_exe.is_none() {
+        return Err(Error::param("starnet", "StarNet executable not configured. Please set it in Settings."));
+    }
 
     let img = e.image()?;
     let (ow, oh, oc) = (img.width(), img.height(), img.channels());
@@ -323,29 +362,56 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
     astrot_io::write_tiff_words(&input_file, pad_w, pad_h, 3, &export_words)?;
 
     messages.push("Running StarNet++...".into());
-    let args = ai_tools::starnet_args(&input_file.to_string_lossy(), &output_file.to_string_lossy(), stride);
-    let log = run_tool(&exe, &args, 10 * MINUTE, "StarNet")?;
-    messages.extend(log);
-    if !output_file.is_file() {
-        return Err(Error::param("starnet", "StarNet did not produce an output file."));
+    if gpu {
+        messages.push("WARNING: The external StarNet executable controls its backend; AstroT cannot verify GPU use.".into());
     }
-
-    // The TIFF StarNet++ wrote is turned into raw float32 by the converter script.
+    // The legacy StarNet CLI has no portable CPU switch. Only a separately
+    // configured CPU-only executable can implement a reliable process retry.
     let converter = bridge_script("starnet_converter.py").ok_or_else(|| Error::param("starnet", "Converter script not found."))?;
     let raw_output = dir.path().join("starnet_output.raw");
-    messages.push("Converting StarNet output via Python bridge...".into());
     let python = python_exe(e)?;
-    let conv_args = vec![
-        converter.to_string_lossy().into_owned(),
-        output_file.to_string_lossy().into_owned(),
-        raw_output.to_string_lossy().into_owned(),
-    ];
-    let log = run_tool(&python, &conv_args, 2 * MINUTE, "Output conversion")?;
-    messages.extend(log);
-
-    let bytes = std::fs::read(&raw_output).map_err(|e| Error::io(&raw_output, e))?;
     let expected_rgb = pad_w * pad_h * 3 * 4;
     let expected_mono = pad_w * pad_h * 4;
+    let ((log, bytes), warning) = run_with_cpu_retry(gpu, "StarNet", |use_gpu| {
+        remove_partial(&output_file)?;
+        remove_partial(&raw_output)?;
+        let program = if use_gpu {
+            gpu_exe.as_ref().ok_or_else(|| Error::param("starnet", "GPU/default StarNet executable not configured."))?
+        } else {
+            cpu_exe.as_ref().ok_or_else(|| {
+                Error::param(
+                    "starnet",
+                    "CPU retry requires a separately configured CPU-only StarNet executable in Settings or ASTROT_STARNET_CPU_EXE.",
+                )
+            })?
+        };
+        let args = ai_tools::starnet_args_for_executable(program, &input_file.to_string_lossy(), &output_file.to_string_lossy(), stride);
+        let mut log = run_tool(program, &args, 10 * MINUTE, "StarNet")?;
+        if !output_file.is_file() {
+            return Err(Error::param("starnet", "StarNet did not produce an output file."));
+        }
+        let conv_args = vec![
+            converter.to_string_lossy().into_owned(),
+            output_file.to_string_lossy().into_owned(),
+            raw_output.to_string_lossy().into_owned(),
+        ];
+        log.extend(run_tool(&python, &conv_args, 2 * MINUTE, "Output conversion")?);
+        let bytes = std::fs::read(&raw_output).map_err(|e| Error::io(&raw_output, e))?;
+        if bytes.len() != expected_rgb && bytes.len() != expected_mono {
+            return Err(Error::param(
+                "starnet",
+                format!("Output size mismatch. Expected {expected_rgb} or {expected_mono} bytes, got {}.", bytes.len()),
+            ));
+        }
+        if bytes.chunks_exact(4).any(|b| !f32::from_le_bytes([b[0], b[1], b[2], b[3]]).is_finite()) {
+            return Err(Error::param("starnet", "Output contains NaN or infinite samples."));
+        }
+        Ok((log, bytes))
+    })?;
+    if let Some(warning) = warning {
+        messages.push(warning);
+    }
+    messages.extend(log);
     let c = if bytes.len() == expected_rgb {
         3
     } else if bytes.len() == expected_mono {
@@ -403,6 +469,21 @@ fn parse_graxpert(args: &[String]) -> Result<Value> {
     Ok(json!({ "denoise": denoise, "smoothing": smoothing, "strength": strength, "ai_version": ai_version, "gpu": gpu }))
 }
 
+/// GraXpert uses an output derived from the input name, sometimes with a
+/// different extension. All matching files live in the private staging folder.
+fn graxpert_outputs(input: &Path, dir: &Path) -> Result<Vec<PathBuf>> {
+    let stem = format!("{}_GraXpert.", input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))? {
+        let path = entry.map_err(|e| Error::io(dir, e))?.path();
+        if path.is_file() && path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(&stem)) {
+            found.push(path);
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
 fn exec_graxpert(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let denoise = get_b(p, "denoise", false);
     let smoothing = get_f(p, "smoothing", 1.0) as f64;
@@ -439,38 +520,47 @@ fn exec_graxpert(e: &mut Engine, p: &Value) -> Result<Outcome> {
     messages.extend(log);
 
     messages.push("Running GraXpert...".into());
-    let args = ai_tools::graxpert_args(&input_file.to_string_lossy(), denoise, smoothing, strength, &ai_version, gpu);
-    let log = run_tool(&exe, &args, 10 * MINUTE, "GraXpert")?;
-    messages.extend(log);
-
-    // GraXpert names its result after the file it was given: <basename>_GraXpert.<ext>.
-    let mut output_file = ai_tools::graxpert_output(&input_file.to_string_lossy());
-    if !Path::new(&output_file).is_file() {
-        let stem =
-            format!("{}_GraXpert.", Path::new(&input_file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
-        let found = std::fs::read_dir(dir.path())
-            .map_err(|e| Error::io(dir.path(), e))?
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&stem)));
-        match found {
-            Some(f) => output_file = f.to_string_lossy().into_owned(),
-            None => return Err(Error::param("graxpert", "GraXpert output file not found.")),
-        }
-    }
-
     let raw_result = dir.path().join("result.raw");
-    let load_args = vec![bridge.to_string_lossy().into_owned(), "load".to_string(), output_file, raw_result.to_string_lossy().into_owned()];
-    let log = run_tool(&python, &load_args, MINUTE, "Bridge")?;
-    messages.extend(log.clone());
-    let (ow, oh, oc) = parse_result_marker(&log)?;
-    let out = read_f32(&raw_result)?;
-    if out.len() != ow * oh * oc {
-        return Err(Error::param(
-            "graxpert",
-            format!("Bridge returned {0} samples, expected {1} for {2}x{3}x{4}.", out.len(), ow * oh * oc, ow, oh, oc),
-        ));
+    let ((log, (ow, oh, oc), out), warning) = run_with_cpu_retry(gpu, "GraXpert", |use_gpu| {
+        // Never reuse an incomplete output left by a failed GPU process.
+        for partial in graxpert_outputs(&input_file, dir.path())? {
+            remove_partial(&partial)?;
+        }
+        remove_partial(&raw_result)?;
+        let args = ai_tools::graxpert_args(&input_file.to_string_lossy(), denoise, smoothing, strength, &ai_version, use_gpu);
+        let mut log = run_tool(&exe, &args, 10 * MINUTE, "GraXpert")?;
+        let preferred = PathBuf::from(ai_tools::graxpert_output(&input_file.to_string_lossy()));
+        let output = if preferred.is_file() {
+            preferred
+        } else {
+            graxpert_outputs(&input_file, dir.path())?
+                .into_iter()
+                .next()
+                .ok_or_else(|| Error::param("graxpert", "GraXpert output file not found."))?
+        };
+        let load_args = vec![
+            bridge.to_string_lossy().into_owned(),
+            "load".to_string(),
+            output.to_string_lossy().into_owned(),
+            raw_result.to_string_lossy().into_owned(),
+        ];
+        let conversion_log = run_tool(&python, &load_args, MINUTE, "Bridge")?;
+        let (ow, oh, oc) = parse_result_marker(&conversion_log)?;
+        let out = read_f32(&raw_result)?;
+        if out.len() != ow * oh * oc {
+            return Err(Error::param(
+                "graxpert",
+                format!("Bridge returned {0} samples, expected {1} for {2}x{3}x{4}.", out.len(), ow * oh * oc, ow, oh, oc),
+            ));
+        }
+        ensure_finite("graxpert", &out)?;
+        log.extend(conversion_log);
+        Ok((log, (ow, oh, oc), out))
+    })?;
+    if let Some(warning) = warning {
+        messages.push(warning);
     }
+    messages.extend(log);
     let out = Image::from_interleaved(ow, oh, oc, &out)?;
     let img = e.image_mut()?;
     img.replace_data(ow, oh, oc, out.into_data())?;
@@ -500,13 +590,25 @@ fn parse_result_marker(log: &[String]) -> Result<(usize, usize, usize)> {
 
 /// TStar `JSRARProcess` with `RARRunner::run`: the Residual Aberration Removal, an ONNX model
 /// run by the python worker of the tool on tiles of the image.
+fn rar_provider(value: &str) -> Result<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "auto" | "gpu" => Ok("Auto"),
+        "cpu" => Ok("CPU"),
+        "cuda" => Ok("CUDA"),
+        "directml" => Ok("DirectML"),
+        "coreml" => Ok("CoreML"),
+        "webgpu" => Ok("WebGPU"),
+        _ => Err(Error::param("provider", "Expected Auto, CPU, CUDA, DirectML, CoreML or WebGPU.")),
+    }
+}
+
 fn parse_rar(args: &[String]) -> Result<Value> {
     let model = words::opt(args, "model").unwrap_or_default().to_string();
     let patch = opt_int(args, "patch", 512)?;
     let overlap = opt_int(args, "overlap", 64)?;
-    let provider = words::opt(args, "provider").unwrap_or("CPU").to_string();
+    let provider = rar_provider(words::opt(args, "provider").unwrap_or("Auto"))?;
     if !words::positionals(args).is_empty() {
-        return Err(words::usage_err("rar [-model=file.onnx] [-patch=512] [-overlap=64] [-provider=CPU|CUDA|DirectML]"));
+        return Err(words::usage_err("rar [-model=file.onnx] [-patch=512] [-overlap=64] [-provider=Auto|CPU|CUDA|DirectML|CoreML|WebGPU]"));
     }
     Ok(json!({ "model": model, "patch": patch, "overlap": overlap, "provider": provider }))
 }
@@ -521,6 +623,14 @@ pub(crate) fn installed_rar_model_path() -> Option<String> {
     let dl = bundle.downloads.first()?;
     let path = store.path_of(bundle, dl);
     path.is_file().then(|| path.to_string_lossy().into_owned())
+}
+
+/// The local model store that holds the RAR model, when the model of this run comes from it.
+/// The Intel macOS bridge needs it: ONNX Runtime 1.23.2 loads only the models of the store.
+fn rar_model_store() -> Option<std::path::PathBuf> {
+    let bundle = astrot_net::models::bundle("rar")?;
+    let store = astrot_net::models::Store::at_default();
+    store.is_installed(bundle).then(|| store.root().to_path_buf())
 }
 
 fn exec_rar(e: &mut Engine, p: &Value) -> Result<Outcome> {
@@ -543,7 +653,7 @@ fn exec_rar(e: &mut Engine, p: &Value) -> Result<Outcome> {
         .ok_or_else(|| Error::param("rar", "Worker script (rar_worker.py) not found."))?;
     let patch = get_i(p, "patch", 512);
     let overlap = get_i(p, "overlap", 64);
-    let provider = p.get("provider").and_then(Value::as_str).unwrap_or("CPU").to_string();
+    let provider = rar_provider(p.get("provider").and_then(Value::as_str).unwrap_or("Auto"))?;
 
     let img = e.image()?;
     let (w, h, c) = (img.width(), img.height(), img.channels());
@@ -565,20 +675,37 @@ fn exec_rar(e: &mut Engine, p: &Value) -> Result<Outcome> {
 
     let python = python_exe(e)?;
     messages.push("Starting Aberration Removal AI worker...".into());
-    let a = ai_tools::rar_args(&worker, &input_file.to_string_lossy(), &output_file.to_string_lossy(), &model, patch, overlap, &provider);
-    let log = run_tool(&python, &a, 20 * MINUTE, "AI worker")?;
-    messages.extend(log);
-    if !output_file.is_file() {
-        return Err(Error::param("rar", "Worker did not produce an output file."));
-    }
-
-    let bytes = std::fs::read(&output_file).map_err(|e| Error::io(&output_file, e))?;
     let expected = w * h * c * 4;
-    if bytes.len() != expected {
-        return Err(Error::param("rar", format!("Result size mismatch. Expected {expected} bytes, got {}.", bytes.len())));
+    let ((log, out), warning) = run_with_cpu_retry(provider != "CPU", "AI worker", |use_gpu| {
+        remove_partial(&output_file)?;
+        let choice = if use_gpu { provider } else { "CPU" };
+        // Intel macOS keeps ONNX Runtime 1.23.2, which loads only the models of
+        // the store: the bridge refuses a model outside this folder there.
+        let store = rar_model_store();
+        let a = ai_tools::rar_args(
+            &worker,
+            &input_file.to_string_lossy(),
+            &output_file.to_string_lossy(),
+            &model,
+            patch,
+            overlap,
+            choice,
+            store.as_deref(),
+        );
+        let log = run_tool(&python, &a, 20 * MINUTE, "AI worker")?;
+        let size = std::fs::metadata(&output_file).map_err(|e| Error::io(&output_file, e))?.len();
+        if size != expected as u64 {
+            return Err(Error::param("rar", format!("Result size mismatch. Expected {expected} bytes, got {size}.")));
+        }
+        let out = read_f32(&output_file)?;
+        ensure_finite("rar", &out)?;
+        Ok((log, out))
+    })?;
+    if let Some(warning) = warning {
+        messages.push(warning);
     }
-    let out: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
-    messages.push(format!("Loaded RAW result: {} bytes.", bytes.len()));
+    messages.extend(log);
+    messages.push(format!("Loaded RAW result: {expected} bytes."));
     let out = Image::from_interleaved(w, h, c, &out)?;
     let img = e.image_mut()?;
     img.replace_data(w, h, c, out.into_data())?;
@@ -692,49 +819,51 @@ fn exec_cosmic_clarity(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut messages: Vec<String> = Vec::new();
 
     let python = python_exe(e)?;
-    // Cosmic Clarity works inside its own models directory, which TStar creates and purges.
-    let dir = PathBuf::from(&models_dir).join("temp_io");
-    if !dir.is_dir() {
-        std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
-    }
-    for entry in std::fs::read_dir(&dir).map_err(|e| Error::io(&dir, e))?.flatten() {
-        if entry.path().is_file() {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-
-    let params_file = dir.join("params.json");
-    std::fs::write(&params_file, cosmic_params_json(p, w, h, c, &models_dir)).map_err(|e| Error::io(&params_file, e))?;
-    let raw_in = dir.join("input.raw");
+    // A private directory prevents simultaneous jobs from deleting or reading
+    // each other's files, and makes a failed GPU attempt safe to restart.
+    let dir = TempDir::new("cosmic")?;
+    let params_file = dir.path().join("params.json");
+    let raw_in = dir.path().join("input.raw");
     write_f32(&raw_in, &interleaved)?;
-    let raw_out = dir.join("output.raw");
-    let _ = std::fs::remove_file(&raw_out);
-
-    messages.push("Launching Cosmic Clarity (ONNX)...".into());
-    let args = vec![
-        bridge,
-        "process".to_string(),
-        params_file.to_string_lossy().into_owned(),
-        raw_in.to_string_lossy().into_owned(),
-        raw_out.to_string_lossy().into_owned(),
-    ];
-    let log = run_tool(&python, &args, 20 * MINUTE, "Cosmic Clarity")?;
-    messages.extend(log);
-    if !raw_out.is_file() {
-        return Err(Error::param("cosmic_clarity", "Result file not found."));
-    }
-
+    let raw_out = dir.path().join("output.raw");
     let (out_w, out_h) = if get_i(p, "mode", 0) == 3 {
         let s = ai_tools::cosmic_scale(p.get("scale").and_then(Value::as_str).unwrap_or("2x")) as usize;
         (w * s, h * s)
     } else {
         (w, h)
     };
-    let out = read_f32(&raw_out)?;
     let expected = out_w * out_h * c;
-    if out.len() != expected {
-        return Err(Error::param("cosmic_clarity", format!("Size mismatch: expected {expected} got {}", out.len())));
+
+    messages.push("Launching Cosmic Clarity (ONNX)...".into());
+    let mut args = vec![
+        bridge,
+        "process".to_string(),
+        params_file.to_string_lossy().into_owned(),
+        raw_in.to_string_lossy().into_owned(),
+        raw_out.to_string_lossy().into_owned(),
+    ];
+    // Intel macOS keeps ONNX Runtime 1.23.2, which loads only the models of the
+    // store; the folder is told explicitly, never inferred by the bridge.
+    args.push(format!("--models-dir={models_dir}"));
+    let ((log, out), warning) = run_with_cpu_retry(get_b(p, "gpu", true), "Cosmic Clarity", |use_gpu| {
+        remove_partial(&raw_out)?;
+        let mut attempt_params = p.as_object().cloned().unwrap_or_default();
+        attempt_params.insert("gpu".into(), json!(use_gpu));
+        let params = cosmic_params_json(&Value::Object(attempt_params), w, h, c, &models_dir);
+        std::fs::write(&params_file, params).map_err(|e| Error::io(&params_file, e))?;
+        let log = run_tool(&python, &args, 20 * MINUTE, "Cosmic Clarity")?;
+        let bytes = std::fs::metadata(&raw_out).map_err(|e| Error::io(&raw_out, e))?.len();
+        if bytes != (expected * 4) as u64 {
+            return Err(Error::param("cosmic_clarity", format!("Size mismatch: expected {} bytes, got {bytes}.", expected * 4)));
+        }
+        let out = read_f32(&raw_out)?;
+        ensure_finite("cosmic_clarity", &out)?;
+        Ok((log, out))
+    })?;
+    if let Some(warning) = warning {
+        messages.push(warning);
     }
+    messages.extend(log);
     let out = Image::from_interleaved(out_w, out_h, c, &out)?;
     let img = e.image_mut()?;
     img.replace_data(out_w, out_h, c, out.into_data())?;
@@ -761,6 +890,13 @@ fn read_f32(path: &Path) -> Result<Vec<f32>> {
         return Err(Error::format("raw", format!("{} is not a float32 file", path.display())));
     }
     Ok(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+}
+
+fn ensure_finite(label: &str, samples: &[f32]) -> Result<()> {
+    if samples.iter().any(|v| !v.is_finite()) {
+        return Err(Error::param(label, "Output contains NaN or infinite samples."));
+    }
+    Ok(())
 }
 
 fn opt_num(args: &[String], key: &str, default: f64) -> Result<f64> {
@@ -1425,7 +1561,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             aliases: &["aberrationremover"],
             ..s(
                 "rar",
-                "rar [-model=file.onnx] [-patch=512] [-overlap=64] [-provider=CPU|CUDA|DirectML]",
+                "rar [-model=file.onnx] [-patch=512] [-overlap=64] [-provider=Auto|CPU|CUDA|DirectML|CoreML|WebGPU]",
                 "AstroT Residual Aberration Removal: the aberration taken away by an ONNX model run by the worker of the tool",
                 true,
                 parse_rar,
@@ -1446,6 +1582,67 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rar_auto_default_and_explicit_cpu_are_preserved() {
+        assert_eq!(parse_rar(&[]).unwrap()["provider"], "Auto");
+        assert_eq!(parse_rar(&["-provider=CPU".into()]).unwrap()["provider"], "CPU");
+        assert_eq!(parse_rar(&["-provider=directml".into()]).unwrap()["provider"], "DirectML");
+        assert!(parse_rar(&["-provider=typo".into()]).is_err());
+        let params: Value = serde_json::from_str(&cosmic_params_json(&parse_cosmic_clarity(&[]).unwrap(), 1, 1, 1, "/m")).unwrap();
+        assert_eq!(params["use_gpu"], true);
+        let params: Value =
+            serde_json::from_str(&cosmic_params_json(&parse_cosmic_clarity(&["-cpu".into()]).unwrap(), 1, 1, 1, "/m")).unwrap();
+        assert_eq!(params["use_gpu"], false);
+    }
+
+    #[test]
+    fn private_directories_are_unique_under_concurrency_and_are_cleaned() {
+        let threads: Vec<_> = (0..16).map(|_| std::thread::spawn(|| TempDir::new("parallel-test").unwrap())).collect();
+        let dirs: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        let paths: Vec<_> = dirs.iter().map(|d| d.path().to_path_buf()).collect();
+        let unique: std::collections::HashSet<_> = paths.iter().collect();
+        assert_eq!(unique.len(), paths.len());
+        for path in &paths {
+            std::fs::write(path.join("partial"), b"scratch").unwrap();
+        }
+        drop(dirs);
+        assert!(paths.iter().all(|p| !p.exists()));
+    }
+
+    #[test]
+    fn nan_and_infinite_output_are_errors() {
+        assert!(ensure_finite("test", &[0.0, 1.0]).is_ok());
+        assert!(ensure_finite("test", &[f32::NAN]).is_err());
+        assert!(ensure_finite("test", &[f32::INFINITY]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_process_death_discards_partial_and_retries_cpu() {
+        let dir = TempDir::new("crash-test").unwrap();
+        let output = dir.path().join("output");
+        let (value, warning) = run_with_cpu_retry(true, "Test", |gpu| {
+            remove_partial(&output)?;
+            if gpu {
+                let args = vec![
+                    "-c".into(),
+                    "printf partial > \"$1\"; kill -KILL $$".into(),
+                    "test".into(),
+                    output.to_string_lossy().into_owned(),
+                ];
+                run_tool("sh", &args, 5_000, "Test GPU")?;
+                unreachable!("the child is killed")
+            } else {
+                assert!(!output.exists(), "the CPU must not see partial GPU output");
+                std::fs::write(&output, b"cpu result").map_err(|e| Error::io(&output, e))?;
+                Ok(std::fs::read(&output).map_err(|e| Error::io(&output, e))?)
+            }
+        })
+        .unwrap();
+        assert_eq!(value, b"cpu result");
+        assert!(warning.unwrap().contains("restarted on CPU"));
+    }
 
     #[test]
     fn an_astap_database_folder_is_recognised_by_its_catalogue_files() {

@@ -16,7 +16,6 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# Prominent Notice of Modification and Original Copyright
 # -----------------------------------------------------------------------------
 # This file is an original work of AstroT: no code of another suite is
 # incorporated in it.
@@ -26,7 +25,11 @@
 #
 #   packaging/linux/package_linux.sh [version] [arch] [target-triple]
 #   packaging/linux/package_linux.sh 1.0.0 x86_64 x86_64-unknown-linux-gnu
+#   packaging/linux/package_linux.sh 1.0.0 x86_64 x86_64-unknown-linux-gnu appimage
+#   packaging/linux/package_linux.sh 1.0.0 x86_64 x86_64-unknown-linux-gnu deb
 #
+# The optional fourth argument builds one format at a time, so a failure in one format
+# does not prevent the other from being attempted by the release automation.
 # The AppImage needs appimagetool, the Debian package needs dpkg-deb; each one is skipped with a
 # warning when its tool is missing, and the script stops only when both are missing.
 set -euo pipefail
@@ -39,6 +42,8 @@ WORKSPACE_VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
 VERSION="${1:-${WORKSPACE_VERSION:-1.0.0}}"
 ARCH="${2:-$(uname -m)}"
 TRIPLE="${3:-}"
+MODE="${4:-all}"
+case "$MODE" in all | appimage | deb) ;; *) echo "error: mode must be all, appimage or deb" >&2; exit 1 ;; esac
 case "$ARCH" in
     x86_64 | amd64) ARCH="x86_64"; DEB_ARCH="amd64" ;;
     aarch64 | arm64) ARCH="aarch64"; DEB_ARCH="arm64" ;;
@@ -60,10 +65,13 @@ RELEASE="target/dist"
 if [ -n "$TRIPLE" ] && [ -x "target/${TRIPLE}/dist/astrot" ]; then
     RELEASE="target/${TRIPLE}/dist"
 fi
-[ -x "${RELEASE}/astrot" ] || { echo "error: ${RELEASE}/astrot is missing, run cargo build --profile dist first" >&2; exit 1; }
-[ -d data/spcc-database ] || { echo "error: data/spcc-database is missing" >&2; exit 1; }
+[ -x "${RELEASE}/astrot" ] || { echo "error: ${RELEASE}/astrot is missing, run cargo +stable build --locked --profile dist first" >&2; exit 1; }
+DATA_DIR="${ASTROT_PACKAGE_DATA_DIR:-data}"
+[ -d "${DATA_DIR}/spcc-database" ] || { echo "error: ${DATA_DIR}/spcc-database is missing" >&2; exit 1; }
 # The glibc the packages require is the one of the machine that built them.
-GLIBC="$(ldd --version | head -n1 | grep -oE '[0-9]+\.[0-9]+$')"
+# Consume all of ldd's output: `head` can provoke SIGPIPE under `set -o pipefail`.
+GLIBC="$(ldd --version | sed -n '1s/.* \([0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')"
+[ -n "$GLIBC" ] || { echo "error: could not determine the glibc version" >&2; exit 1; }
 
 # --- the AppDir shared by both packages ---------------------------------------
 rm -rf "packaging/stage/linux"
@@ -71,15 +79,15 @@ mkdir -p "${APPDIR}/${PREFIX}/bin" "${APPDIR}/${PREFIX}/share/astrot" "${APPDIR}
 cp "${RELEASE}/astrot" "${RELEASE}/astrot-cli" "${APPDIR}/${PREFIX}/bin/"
 # The AI bridges and the Python runtime they run in (packaging/python/setup_python.py).
 mkdir -p "${APPDIR}/${PREFIX}/share/astrot/scripts"
-cp scripts/{cosmic_bridge,graxpert_bridge,rar_worker,starnet_converter}.py "${APPDIR}/${PREFIX}/share/astrot/scripts/"
+cp scripts/{astrot_onnx,cosmic_bridge,graxpert_bridge,rar_worker,starnet_converter}.py "${APPDIR}/${PREFIX}/share/astrot/scripts/"
 cp scripts/*.tss "${APPDIR}/${PREFIX}/share/astrot/scripts/"
 if [ ! -x deps/python/bin/python3 ]; then
     echo "error: deps/python is missing; run packaging/python/setup_python.py first" >&2
     exit 1
 fi
 cp -R deps/python "${APPDIR}/${PREFIX}/share/astrot/python"
-if [ -d data ]; then
-    cp -R data "${APPDIR}/${PREFIX}/share/astrot/data"
+if [ -d "$DATA_DIR" ]; then
+    cp -R "$DATA_DIR" "${APPDIR}/${PREFIX}/share/astrot/data"
 fi
 # FFTW for the Fourier transforms (packaging/scripts/build_fftw.sh), in usr/lib/astrot where
 # crates/astrot-fftw looks for it, with its licence.
@@ -119,17 +127,27 @@ ln -sf "${PREFIX}/bin/astrot" "${APPDIR}/astrot"
 mkdir -p dist
 
 made_any=0
-if command -v appimagetool >/dev/null 2>&1; then
+if [ "$MODE" != "deb" ] && command -v appimagetool >/dev/null 2>&1; then
     echo "Building the AppImage with appimagetool"
-    APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$ARCH" appimagetool --no-appstream \
-        "${APPDIR}" "dist/${APP_NAME}-${VERSION}-${ARCH}.AppImage"
-    chmod +x "dist/${APP_NAME}-${VERSION}-${ARCH}.AppImage"
+    APPIMAGE_PATH="dist/${APP_NAME}-${VERSION}-${ARCH}.AppImage"
+    # The runtime is part of the resulting AppImage, not just a build tool.
+    # Check our snapshot before passing it explicitly; otherwise appimagetool
+    # downloads the changing upstream continuous runtime at packaging time.
+    RUNTIME="packaging/linux/appimage-runtime/runtime-${ARCH}"
+    case "$ARCH" in
+        x86_64) RUNTIME_SHA="617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46" ;;
+        aarch64) RUNTIME_SHA="9a72a744d221576c9347ec074243acc5c3c7568896b12714e0e82e9f0bf47900" ;;
+    esac
+    printf '%s  %s\n' "$RUNTIME_SHA" "$RUNTIME" | sha256sum --check --strict
+    APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$ARCH" appimagetool --no-appstream --runtime-file "$RUNTIME" \
+        "${APPDIR}" "$APPIMAGE_PATH"
+    chmod +x "$APPIMAGE_PATH"
     made_any=1
-else
+elif [ "$MODE" != "deb" ]; then
     echo "warning: appimagetool is missing, the AppImage is not built"
 fi
 
-if command -v dpkg-deb >/dev/null 2>&1; then
+if [ "$MODE" != "appimage" ] && command -v dpkg-deb >/dev/null 2>&1; then
     echo "Building the Debian package with dpkg-deb"
     DEB_ROOT="packaging/stage/linux/deb"
     mkdir -p "${DEB_ROOT}/DEBIAN"
@@ -143,7 +161,7 @@ Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_KB}
 Depends: libc6 (>= ${GLIBC}), libgcc-s1 | libgcc1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2, libgl1, libegl1
-Recommends: xdg-desktop-portal | zenity, xdg-utils
+Recommends: xdg-desktop-portal | zenity, xdg-utils, libvulkan1
 Maintainer: Fabio Tempera <ft2801@users.noreply.github.com>
 Homepage: https://github.com/Ft2801/AstroT
 Description: professional astrophotography processing suite
@@ -167,7 +185,7 @@ POSTINST
     chmod 755 "${DEB_ROOT}/DEBIAN/postrm"
     dpkg-deb --root-owner-group --build "${DEB_ROOT}" "dist/astrot_${VERSION}_${DEB_ARCH}.deb"
     made_any=1
-else
+elif [ "$MODE" != "appimage" ]; then
     echo "warning: dpkg-deb is missing, the Debian package is not built"
 fi
 

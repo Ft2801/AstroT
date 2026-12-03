@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -153,7 +152,7 @@ fn the_wavelet_round_trip_returns_the_frame() {
 /// asked to keep.
 #[test]
 fn the_wavelet_modes_keep_a_flat_field_and_the_unit_transform() {
-    for line in ["wavelets -mode=layers -layers=2 -strength=1", "wavelets -mode=atrous -layers=2 -type=1", "wavelets -layers=2 -w1=1.5"] {
+    for line in ["wavelets -mode=layers -layers=2 -type=1", "wavelets -mode=atrous -layers=2 -type=1", "wavelets -layers=2 -w1=1.5"] {
         let mut e = frame(32, 32, 1, vec![0.3; 32 * 32]);
         run(&mut e, line);
         assert_finite(&e, line);

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from MINPACK (lmdif, lmpar, qrfac, qrsolv, enorm, fdjac2),
 // Argonne National Laboratory, J. J. More, B. S. Garbow and K. E. Hillstrom

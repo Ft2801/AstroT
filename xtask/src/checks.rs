@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is original AstroT code (Copyright (C) 2026 Fabio Tempera); it
 // reproduces no third-party source, only the behaviour the applications it
@@ -181,7 +180,10 @@ pub fn banned_char(c: char) -> Option<&'static str> {
 }
 
 const TEXT_EXT: &[&str] = &["rs", "md", "toml", "py", "sh", "json", "txt", "cpp", "h", "ssf", "tss", "yml", "yaml", "lock", "jsonl", "svg"];
-const SKIP_DIRS: &[&str] = &["target", ".git", "data", "deps", "node_modules", "local"];
+// Packaging products can contain copied third-party source and generated documentation; they are
+// not project source and must not make a second pre-commit run fail after a local release build.
+const SKIP_DIRS: &[&str] =
+    &["target", ".git", "data", "deps", "dist", "stage", "generated", "__pycache__", ".venv", "venv", ".cache", "node_modules", "local"];
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
@@ -262,7 +264,8 @@ pub const HEADER_MARKER: &str = "This file is part of AstroT, a Professional Ast
 const HEADER_EXT: &[&str] = &["rs", "toml", "py", "sh", "yml", "yaml", "bat", "cmd", "iss", "js", "css", "html"];
 
 /// Directories whose files are generated or fetched, never written by hand.
-const HEADER_SKIP: &[&str] = &["target", ".git", "data", "deps", "node_modules", "generated", "stage", "local"];
+const HEADER_SKIP: &[&str] =
+    &["target", ".git", "data", "deps", "dist", "stage", "generated", "__pycache__", ".venv", "venv", ".cache", "node_modules", "local"];
 
 fn walk_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
@@ -335,6 +338,27 @@ mod tests {
         assert!(!has_header("fn main() {}\n"));
         let late = format!("{}// {HEADER_MARKER}\n", "x\n".repeat(40));
         assert!(!has_header(&late), "a block at line 41 does not open the file");
+    }
+
+    #[test]
+    fn generated_packages_are_not_treated_as_project_sources() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("astrot-xtask-walk-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src"))?;
+        let source = root.join("src/source.py");
+        fs::write(&source, format!("# {HEADER_MARKER}\n"))?;
+        for generated in ["dist", "packaging/stage", "packaging/generated", ".venv", ".cache"] {
+            let dir = root.join(generated);
+            fs::create_dir_all(&dir)?;
+            fs::write(dir.join("generated.py"), format!("# not a project header {}\n", '\u{2014}'))?;
+        }
+        assert!(style(&root).is_ok(), "generated text must not affect style");
+        assert!(headers(&root).is_ok(), "generated code must not affect headers");
+        fs::write(&source, format!("# no project header {}\n", '\u{2014}'))?;
+        assert!(style(&root).is_err(), "real project sources must still be checked");
+        assert!(headers(&root).is_err(), "real project headers must still be checked");
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

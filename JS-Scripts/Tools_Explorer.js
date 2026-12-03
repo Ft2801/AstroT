@@ -49,7 +49,14 @@ for (var i = 0; i < names.length; i++) {
         ? q.min + " .. " + q.max
         : "";
     Console.log(
-      "  " + q.key + " (" + q.type + ")  " + range + "  default " + JSON.stringify(q.default)
+      "  " +
+        q.key +
+        " (" +
+        q.type +
+        ")  " +
+        range +
+        "  default " +
+        JSON.stringify(q.default),
     );
   }
 }
@@ -57,7 +64,9 @@ Console.log(shown + " of " + names.length + " tools listed.");
 
 // Menu entries: App.menu(path) acts like a click on them.
 var menus = App.menus();
-Console.log(menus.length + " menu entries, e.g. " + menus.slice(0, 3).join(", "));
+Console.log(
+  menus.length + " menu entries, e.g. " + menus.slice(0, 3).join(", "),
+);
 
 // Calling a tool: new Tool(name) has the defaults of its window.
 //   var t = new Tool("asinh");

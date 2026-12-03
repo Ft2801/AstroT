@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
@@ -11779,6 +11778,13 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "StarNet abgeschlossen. Validiere...",
     ),
     ("StarNet Error", "Errore StarNet", "Error StarNet", "Erreur StarNet", "StarNet Fehler"),
+    (
+        "StarNet CPU-only Executable:",
+        "Eseguibile StarNet solo CPU:",
+        "Ejecutable StarNet solo CPU:",
+        "Exécutable StarNet CPU uniquement :",
+        "StarNet-Ausführung nur CPU:",
+    ),
     ("StarNet Executable:", "Eseguibile StarNet:", "Ejecutable StarNet:", "Exécutable StarNet :", "StarNet ausführbare Datei:"),
     (
         "StarNet process cancelled by user.",

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
@@ -3586,9 +3585,12 @@ fn push_mapped_arg(cmd: &str, prop: &str, val: &str, parts: &mut Vec<String>, po
             "provider" => parts.push(format!(
                 "-provider={}",
                 match val {
+                    "0" => "CPU",
                     "1" => "CUDA",
                     "2" => "DirectML",
-                    _ => "CPU",
+                    "4" => "CoreML",
+                    "5" => "WebGPU",
+                    _ => "Auto",
                 }
             )),
             _ => (),

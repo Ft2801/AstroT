@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -927,6 +926,9 @@ pub fn new_star_match(
     new_star_match_pairs(s1, s2, nobj_override, min_scale, max_scale, ttype).map(|(h, _)| h)
 }
 
+/// A homography and the matched star indices used to calculate it.
+pub type StarMatch = (Homography, Vec<(i32, i32)>);
+
 /// [`new_star_match`] with its `out_list_A` and `out_list_B`: the pairs `(index in s1, index in
 /// s2)` of the last matching, the one the homography was computed from.
 pub fn new_star_match_pairs(
@@ -936,7 +938,7 @@ pub fn new_star_match_pairs(
     min_scale: f64,
     max_scale: f64,
     ttype: Transformation,
-) -> Option<(Homography, Vec<(i32, i32)>)> {
+) -> Option<StarMatch> {
     if min_scale != -1.0 && max_scale != -1.0 && min_scale > max_scale {
         return None;
     }
@@ -980,11 +982,7 @@ pub fn new_star_match_pairs(
 /// `star_match_with_retries`: the stars of an image matched with those of the reference, first
 /// with bounded scales, then without bounds and with more stars to build the triangles. The
 /// homography, the matched pairs `(index in stars, index in ref_stars)` and the attempt reached.
-pub fn star_match_with_retries(
-    ref_stars: &[PsfStar],
-    stars: &[PsfStar],
-    ttype: Transformation,
-) -> (Option<(Homography, Vec<(i32, i32)>)>, i32) {
+pub fn star_match_with_retries(ref_stars: &[PsfStar], stars: &[PsfStar], ttype: Transformation) -> (Option<StarMatch>, i32) {
     let (mut scale_min, mut scale_max) = (0.9, 1.1);
     let mut attempt = 1;
     let mut nobj = 0;

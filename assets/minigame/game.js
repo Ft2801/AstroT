@@ -16,7 +16,6 @@ You should have received a copy of the GNU General Public License along with
 AstroT.  If not, see <https://www.gnu.org/licenses/>.
 
 -----------------------------------------------------------------------------
-Prominent Notice of Modification and Original Copyright
 -----------------------------------------------------------------------------
 This file is an original work of AstroT: no code of another suite is
 incorporated in it.
@@ -103,17 +102,25 @@ incorporated in it.
 
   /* ══ Button wiring ════════════════════════════════════════════ */
   document.getElementById("btn-start").addEventListener("click", startGame);
-  document.getElementById("btn-how").addEventListener("click", () => showScreen("how"));
-  document.getElementById("btn-back-how").addEventListener("click", () => showScreen("menu"));
+  document
+    .getElementById("btn-how")
+    .addEventListener("click", () => showScreen("how"));
+  document
+    .getElementById("btn-back-how")
+    .addEventListener("click", () => showScreen("menu"));
   document.getElementById("btn-upgrades-menu").addEventListener("click", () => {
     openShopMenu();
   });
-  document.getElementById("btn-shop-continue").addEventListener("click", shopContinue);
+  document
+    .getElementById("btn-shop-continue")
+    .addEventListener("click", shopContinue);
   document.getElementById("btn-resume").addEventListener("click", resumeGame);
   document.getElementById("btn-pause-menu").addEventListener("click", goMenu);
   document.getElementById("btn-restart").addEventListener("click", startGame);
   document.getElementById("btn-go-menu").addEventListener("click", goMenu);
-  document.getElementById("btn-win-restart").addEventListener("click", startGame);
+  document
+    .getElementById("btn-win-restart")
+    .addEventListener("click", startGame);
   document.getElementById("btn-win-menu").addEventListener("click", goMenu);
 
   function goMenu() {
@@ -130,7 +137,11 @@ incorporated in it.
     if (keys[e.code]) return;
     keys[e.code] = true;
     justPressed[e.code] = true;
-    if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code))
+    if (
+      ["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(
+        e.code,
+      )
+    )
       e.preventDefault();
     if (e.code === "Tab") {
       e.preventDefault();
@@ -239,14 +250,24 @@ incorporated in it.
       cost: [150, 280, 450, 650],
       desc: "Increases engine thrust and top speed.",
     },
-    fireRate: { level: 0, max: 4, cost: [120, 240, 400, 600], desc: "Reduces weapon cooldown." },
+    fireRate: {
+      level: 0,
+      max: 4,
+      cost: [120, 240, 400, 600],
+      desc: "Reduces weapon cooldown.",
+    },
     shieldRegen: {
       level: 0,
       max: 3,
       cost: [200, 380, 600],
       desc: "Shield slowly regenerates over time.",
     },
-    hullPlating: { level: 0, max: 3, cost: [180, 350, 550], desc: "Increases hull integrity." },
+    hullPlating: {
+      level: 0,
+      max: 3,
+      cost: [180, 350, 550],
+      desc: "Increases hull integrity.",
+    },
     bulletDamage: {
       level: 0,
       max: 4,
@@ -265,8 +286,18 @@ incorporated in it.
       cost: [220, 420, 680],
       desc: "Special ability charges faster.",
     },
-    weaponScatter: { level: 0, max: 1, cost: [350], desc: "Unlocks SCATTER weapon mode." },
-    weaponPlasma: { level: 0, max: 1, cost: [500], desc: "Unlocks PLASMA weapon mode." },
+    weaponScatter: {
+      level: 0,
+      max: 1,
+      cost: [350],
+      desc: "Unlocks SCATTER weapon mode.",
+    },
+    weaponPlasma: {
+      level: 0,
+      max: 1,
+      cost: [500],
+      desc: "Unlocks PLASMA weapon mode.",
+    },
   };
 
   let ship;
@@ -410,7 +441,8 @@ incorporated in it.
     ctx.translate(s.x, s.y);
     ctx.rotate(s.angle + Math.PI / 2);
 
-    const isThrusting = (keys["KeyW"] || keys["ArrowUp"]) && gameRunning && !gamePaused;
+    const isThrusting =
+      (keys["KeyW"] || keys["ArrowUp"]) && gameRunning && !gamePaused;
     const glowCol = timeWarpActive ? C.purple : empActive ? C.yellow : C.cyan;
 
     // Engine flame
@@ -502,7 +534,7 @@ incorporated in it.
           C.cyan,
           2,
           1.5,
-          true
+          true,
         );
       }
     } else {
@@ -544,7 +576,10 @@ incorporated in it.
 
     // Special charge
     if (specialCharge < SPECIAL_MAX) {
-      specialCharge = Math.min(SPECIAL_MAX, specialCharge + getSpecialChargeRate());
+      specialCharge = Math.min(
+        SPECIAL_MAX,
+        specialCharge + getSpecialChargeRate(),
+      );
     }
     if (specialCooldown > 0) specialCooldown--;
     if (shieldBurstCD > 0) shieldBurstCD--;
@@ -578,7 +613,7 @@ incorporated in it.
     if (fireCooldown > 0) return;
     const w = WEAPONS[currentWeapon];
     fireCooldown = Math.round(
-      getFireRate() * (currentWeapon === 0 ? 1 : currentWeapon === 1 ? 1.3 : 2)
+      getFireRate() * (currentWeapon === 0 ? 1 : currentWeapon === 1 ? 1.3 : 2),
     );
 
     const angles = [ship.angle];
@@ -614,7 +649,13 @@ incorporated in it.
     // Find nearest target
     let target = null,
       bestDist = Infinity;
-    [...asteroids, ...drones, ...carriers, ...mines, ...(boss ? [boss] : [])].forEach((e) => {
+    [
+      ...asteroids,
+      ...drones,
+      ...carriers,
+      ...mines,
+      ...(boss ? [boss] : []),
+    ].forEach((e) => {
       const d = Math.hypot(e.x - ship.x, e.y - ship.y);
       if (d < bestDist) {
         bestDist = d;
@@ -725,7 +766,13 @@ incorporated in it.
       // Trail
       ctx.globalAlpha = 0.25;
       ctx.beginPath();
-      ctx.arc(b.x - (b.vx || 0) * 0.6, b.y - (b.vy || 0) * 0.6, (b.r || 3.5) * 0.7, 0, Math.PI * 2);
+      ctx.arc(
+        b.x - (b.vx || 0) * 0.6,
+        b.y - (b.vy || 0) * 0.6,
+        (b.r || 3.5) * 0.7,
+        0,
+        Math.PI * 2,
+      );
       ctx.fill();
       ctx.restore();
     });
@@ -768,7 +815,9 @@ incorporated in it.
       spawnParticles(ship.x, ship.y, C.cyan, 50, 8);
       const range = 180;
       for (let ai = asteroids.length - 1; ai >= 0; ai--) {
-        if (Math.hypot(asteroids[ai].x - ship.x, asteroids[ai].y - ship.y) < range)
+        if (
+          Math.hypot(asteroids[ai].x - ship.x, asteroids[ai].y - ship.y) < range
+        )
           damageEnemy(asteroids[ai], 999);
       }
       for (let di = drones.length - 1; di >= 0; di--) {
@@ -776,10 +825,13 @@ incorporated in it.
           damageEnemy(drones[di], 999);
       }
       for (let ci = carriers.length - 1; ci >= 0; ci--) {
-        if (Math.hypot(carriers[ci].x - ship.x, carriers[ci].y - ship.y) < range)
+        if (
+          Math.hypot(carriers[ci].x - ship.x, carriers[ci].y - ship.y) < range
+        )
           damageEnemy(carriers[ci], 4);
       }
-      if (boss && Math.hypot(boss.x - ship.x, boss.y - ship.y) < range) damageBoss(8);
+      if (boss && Math.hypot(boss.x - ship.x, boss.y - ship.y) < range)
+        damageBoss(8);
       spawnFloatText(ship.x, ship.y - 50, "NOVA BURST!", C.cyan, 18);
     } else if (which === 1) {
       // Time warp
@@ -848,7 +900,8 @@ incorporated in it.
   function spawnAsteroid(tier = 0, x, y, vx, vy) {
     const t = AST_TIERS[tier];
     const pos = x !== undefined ? { x, y } : spawnEdge(t.r + 10);
-    const ang = Math.atan2(H / 2 - pos.y, W / 2 - pos.x) + (Math.random() - 0.5) * 1.3;
+    const ang =
+      Math.atan2(H / 2 - pos.y, W / 2 - pos.x) + (Math.random() - 0.5) * 1.3;
     const spd = Math.random() * 1.6 + 0.4 + waveGlobal * 0.07;
     const pts = [];
     const pc = 9 + Math.floor(Math.random() * 4);
@@ -901,7 +954,9 @@ incorporated in it.
       ctx.strokeStyle = col;
       ctx.lineWidth = 1.8;
       ctx.beginPath();
-      a.pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      a.pts.forEach((p, i) =>
+        i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y),
+      );
       ctx.closePath();
       ctx.stroke();
       if (a.maxHp > 1) drawHpBar(0, a.r + 9, a.r * 1.4, a.hp, a.maxHp, C.cyan);
@@ -913,9 +968,33 @@ incorporated in it.
   function spawnDrone(tier = 0) {
     const pos = spawnEdge(30);
     const types = [
-      { r: 13, speed: 1.8, hp: 2, score: 120, credits: 15, fireRate: 180, col: C.magenta },
-      { r: 17, speed: 1.3, hp: 4, score: 220, credits: 28, fireRate: 120, col: C.yellow },
-      { r: 11, speed: 2.6, hp: 1, score: 80, credits: 10, fireRate: 999, col: C.green }, // fast kamikaze
+      {
+        r: 13,
+        speed: 1.8,
+        hp: 2,
+        score: 120,
+        credits: 15,
+        fireRate: 180,
+        col: C.magenta,
+      },
+      {
+        r: 17,
+        speed: 1.3,
+        hp: 4,
+        score: 220,
+        credits: 28,
+        fireRate: 120,
+        col: C.yellow,
+      },
+      {
+        r: 11,
+        speed: 2.6,
+        hp: 1,
+        score: 80,
+        credits: 10,
+        fireRate: 999,
+        col: C.green,
+      }, // fast kamikaze
     ];
     const t = types[Math.min(tier, types.length - 1)];
     return {
@@ -985,7 +1064,8 @@ incorporated in it.
     drones.forEach((d) => {
       ctx.save();
       ctx.translate(d.x, d.y);
-      const col = d.flash > 0 || empActive ? (empActive ? C.yellow : "#fff") : d.col;
+      const col =
+        d.flash > 0 || empActive ? (empActive ? C.yellow : "#fff") : d.col;
       ctx.rotate(d.angle + Math.PI / 2);
       ctx.shadowBlur = 18;
       ctx.shadowColor = col;
@@ -1176,9 +1256,24 @@ incorporated in it.
       speed: 1.1,
       col: C.magenta,
       phases: [
-        { hpThreshold: 1.0, fireRate: 90, bulletCount: 4, spread: (Math.PI * 2) / 4 },
-        { hpThreshold: 0.5, fireRate: 55, bulletCount: 6, spread: (Math.PI * 2) / 6 },
-        { hpThreshold: 0.25, fireRate: 35, bulletCount: 8, spread: (Math.PI * 2) / 8 },
+        {
+          hpThreshold: 1.0,
+          fireRate: 90,
+          bulletCount: 4,
+          spread: (Math.PI * 2) / 4,
+        },
+        {
+          hpThreshold: 0.5,
+          fireRate: 55,
+          bulletCount: 6,
+          spread: (Math.PI * 2) / 6,
+        },
+        {
+          hpThreshold: 0.25,
+          fireRate: 35,
+          bulletCount: 8,
+          spread: (Math.PI * 2) / 8,
+        },
       ],
       score: 5000,
       credits: 500,
@@ -1191,9 +1286,24 @@ incorporated in it.
       speed: 0.9,
       col: C.orange,
       phases: [
-        { hpThreshold: 1.0, fireRate: 75, bulletCount: 5, spread: (Math.PI * 2) / 5 },
-        { hpThreshold: 0.6, fireRate: 48, bulletCount: 8, spread: (Math.PI * 2) / 8 },
-        { hpThreshold: 0.3, fireRate: 28, bulletCount: 12, spread: (Math.PI * 2) / 12 },
+        {
+          hpThreshold: 1.0,
+          fireRate: 75,
+          bulletCount: 5,
+          spread: (Math.PI * 2) / 5,
+        },
+        {
+          hpThreshold: 0.6,
+          fireRate: 48,
+          bulletCount: 8,
+          spread: (Math.PI * 2) / 8,
+        },
+        {
+          hpThreshold: 0.3,
+          fireRate: 28,
+          bulletCount: 12,
+          spread: (Math.PI * 2) / 12,
+        },
       ],
       score: 10000,
       credits: 1000,
@@ -1206,9 +1316,24 @@ incorporated in it.
       speed: 0.7,
       col: C.red,
       phases: [
-        { hpThreshold: 1.0, fireRate: 60, bulletCount: 6, spread: (Math.PI * 2) / 6 },
-        { hpThreshold: 0.6, fireRate: 38, bulletCount: 10, spread: (Math.PI * 2) / 10 },
-        { hpThreshold: 0.3, fireRate: 22, bulletCount: 16, spread: (Math.PI * 2) / 16 },
+        {
+          hpThreshold: 1.0,
+          fireRate: 60,
+          bulletCount: 6,
+          spread: (Math.PI * 2) / 6,
+        },
+        {
+          hpThreshold: 0.6,
+          fireRate: 38,
+          bulletCount: 10,
+          spread: (Math.PI * 2) / 10,
+        },
+        {
+          hpThreshold: 0.3,
+          fireRate: 22,
+          bulletCount: 16,
+          spread: (Math.PI * 2) / 16,
+        },
       ],
       score: 20000,
       credits: 2000,
@@ -1291,7 +1416,8 @@ incorporated in it.
 
     // Phase check
     const hpFrac = boss.hp / boss.maxHp;
-    const newPhase = boss.def.phases.filter((p) => hpFrac <= p.hpThreshold).length - 1;
+    const newPhase =
+      boss.def.phases.filter((p) => hpFrac <= p.hpThreshold).length - 1;
     if (newPhase > boss.phase) {
       boss.phase = newPhase;
       spawnShockwave(boss.x, boss.y, boss.r * 2, boss.col);
@@ -1613,7 +1739,10 @@ incorporated in it.
     // Enemy bullets vs ship
     if (ship.invincible <= 0) {
       for (let bi = enemyBullets.length - 1; bi >= 0; bi--) {
-        if (Math.hypot(ship.x - enemyBullets[bi].x, ship.y - enemyBullets[bi].y) < 16) {
+        if (
+          Math.hypot(ship.x - enemyBullets[bi].x, ship.y - enemyBullets[bi].y) <
+          16
+        ) {
           damageShip(14);
           enemyBullets.splice(bi, 1);
         }
@@ -1675,7 +1804,7 @@ incorporated in it.
               e.x,
               e.y,
               (Math.random() - 0.5) * 3 + e.vx * 0.4,
-              (Math.random() - 0.5) * 3 + e.vy * 0.4
+              (Math.random() - 0.5) * 3 + e.vy * 0.4,
             );
             asteroids.push(child);
           }
@@ -1726,13 +1855,15 @@ incorporated in it.
   /* ══ Score & Credits ══════════════════════════════════════════ */
   function addScore(amt, x, y) {
     score += Math.round(amt);
-    if (x !== undefined) spawnFloatText(x, y, "+" + Math.round(amt), C.white, 12);
+    if (x !== undefined)
+      spawnFloatText(x, y, "+" + Math.round(amt), C.white, 12);
     updateHUD();
   }
   function addCredits(amt, x, y) {
     amt = Math.round(amt);
     credits += amt;
-    if (x !== undefined) spawnFloatText(x, y + 14, "+" + amt + "cr", C.yellow, 11);
+    if (x !== undefined)
+      spawnFloatText(x, y + 14, "+" + amt + "cr", C.yellow, 11);
     updateHUD();
   }
 
@@ -1740,7 +1871,14 @@ incorporated in it.
   function increaseCombo() {
     comboTimer = COMBO_DECAY;
     combo = Math.min(combo + 1, 10);
-    if (combo > 1) spawnFloatText(ship.x, ship.y - 55, "x" + combo + " COMBO", C.magenta, 14);
+    if (combo > 1)
+      spawnFloatText(
+        ship.x,
+        ship.y - 55,
+        "x" + combo + " COMBO",
+        C.magenta,
+        14,
+      );
     updateHUD();
   }
   function comboReset() {
@@ -1758,11 +1896,19 @@ incorporated in it.
   /* ══ Wave objective system ════════════════════════════════════ */
   function generateObjective(w) {
     const opts = [
-      { desc: "Destroy all asteroids without getting hit", key: "nohit", bonus: 400 },
+      {
+        desc: "Destroy all asteroids without getting hit",
+        key: "nohit",
+        bonus: 400,
+      },
       { desc: "Kill 5 drones", key: "kill5d", bonus: 300 },
       { desc: "Finish wave with full shield", key: "fullshield", bonus: 350 },
       { desc: "Score a 5x combo", key: "combo5", bonus: 500 },
-      { desc: "Destroy carrier within 30 seconds", key: "carrier30", bonus: 600 },
+      {
+        desc: "Destroy carrier within 30 seconds",
+        key: "carrier30",
+        bonus: 600,
+      },
     ];
     const o = opts[w % opts.length];
     waveObjectives = { ...o, achieved: false, failed: false };
@@ -1770,7 +1916,8 @@ incorporated in it.
   }
 
   function checkObjectiveProgress() {
-    if (!waveObjectives.key || waveObjectives.achieved || waveObjectives.failed) return;
+    if (!waveObjectives.key || waveObjectives.achieved || waveObjectives.failed)
+      return;
     switch (waveObjectives.key) {
       case "nohit":
         if (objProgress.hitCount > 0) waveObjectives.failed = true;
@@ -1792,7 +1939,8 @@ incorporated in it.
     hudWave.textContent = sector + " - " + waveInSector;
     hudCredits.textContent = credits;
     hudCombo.textContent = "x" + combo;
-    missileCount.textContent = missiles + (getMissileMax() > 0 ? "/" + getMissileMax() : "-");
+    missileCount.textContent =
+      missiles + (getMissileMax() > 0 ? "/" + getMissileMax() : "-");
     specialName.textContent = SPECIALS[currentSpecial % SPECIALS.length];
   }
   function updateBars() {
@@ -1835,7 +1983,8 @@ incorporated in it.
   function openShopBetweenWaves() {
     shopFromMenu = false;
     renderShop(true);
-    shopWaveInfo.textContent = "SECTOR " + sector + " - WAVE " + waveInSector + " COMPLETE";
+    shopWaveInfo.textContent =
+      "SECTOR " + sector + " - WAVE " + waveInSector + " COMPLETE";
     showScreen("shop");
   }
 
@@ -1862,11 +2011,13 @@ incorporated in it.
       const canBuy = !maxed && credits >= cost;
 
       const card = document.createElement("div");
-      card.className = "shop-card" + (maxed ? " maxed" : !canBuy ? " disabled" : "");
+      card.className =
+        "shop-card" + (maxed ? " maxed" : !canBuy ? " disabled" : "");
 
       const dots = Array.from(
         { length: up.max },
-        (_, i) => `<div class="shop-dot${i < up.level ? " filled" : ""}"></div>`
+        (_, i) =>
+          `<div class="shop-dot${i < up.level ? " filled" : ""}"></div>`,
       ).join("");
 
       card.innerHTML = `
@@ -1886,7 +2037,8 @@ incorporated in it.
           if (u.id === "weaponScatter") weaponsUnlocked[1] = true;
           if (u.id === "weaponPlasma") weaponsUnlocked[2] = true;
           // Restore hull if upgraded
-          if (u.id === "hullPlating" && ship) ship.hull = Math.min(getMaxHull(), ship.hull + 30);
+          if (u.id === "hullPlating" && ship)
+            ship.hull = Math.min(getMaxHull(), ship.hull + 30);
           renderShop(showObjectives);
           renderWeaponSlots();
           updateHUD();
@@ -1946,7 +2098,8 @@ incorporated in it.
     const w = ((g - 1) % WAVES_PER_SECTOR) + 1; // wave in sector 1-5
     const isBossWave = w === WAVES_PER_SECTOR;
 
-    if (isBossWave) return { boss: s - 1, asteroids: [], drones: [], carriers: 0, mines: 0 };
+    if (isBossWave)
+      return { boss: s - 1, asteroids: [], drones: [], carriers: 0, mines: 0 };
 
     const diff = g;
     return {
@@ -1990,8 +2143,10 @@ incorporated in it.
 
     if (isBossWave) {
       // Boss wave - show boss warning then announce
-      bossTitle.textContent = BOSS_DEFS[Math.min(sector - 1, BOSS_DEFS.length - 1)].name;
-      bossSub.textContent = BOSS_DEFS[Math.min(sector - 1, BOSS_DEFS.length - 1)].sub;
+      bossTitle.textContent =
+        BOSS_DEFS[Math.min(sector - 1, BOSS_DEFS.length - 1)].name;
+      bossSub.textContent =
+        BOSS_DEFS[Math.min(sector - 1, BOSS_DEFS.length - 1)].sub;
       showScreen("boss");
       setTimeout(() => {
         if (!gameRunning) return;
@@ -2026,7 +2181,9 @@ incorporated in it.
     waveSector.textContent = SECTOR_NAMES[sector - 1] || "";
     waveText.textContent = isBoss ? "BOSS WAVE" : "WAVE " + waveInSector;
     waveSub.textContent = WAVE_SUBS[Math.min(g - 1, WAVE_SUBS.length - 1)];
-    waveObjective.textContent = waveObjectives.desc ? "OBJECTIVE: " + waveObjectives.desc : "";
+    waveObjective.textContent = waveObjectives.desc
+      ? "OBJECTIVE: " + waveObjectives.desc
+      : "";
     showScreen("hud", "wave");
     setTimeout(cb, 2200);
   }
@@ -2086,7 +2243,9 @@ incorporated in it.
     const isNew = score > bestScore;
     if (isNew) bestScore = score;
     goScore.textContent = score.toLocaleString();
-    goBest.textContent = isNew ? "NEW RECORD" : "BEST: " + bestScore.toLocaleString();
+    goBest.textContent = isNew
+      ? "NEW RECORD"
+      : "BEST: " + bestScore.toLocaleString();
     goStats.innerHTML =
       "SECTOR REACHED: " +
       sector +
@@ -2115,7 +2274,9 @@ incorporated in it.
     const isNew = score > bestScore;
     if (isNew) bestScore = score;
     winScore.textContent = score.toLocaleString();
-    winBest.textContent = isNew ? "NEW RECORD" : "BEST: " + bestScore.toLocaleString();
+    winBest.textContent = isNew
+      ? "NEW RECORD"
+      : "BEST: " + bestScore.toLocaleString();
     winSub.textContent = "ALL SECTORS CLEARED - VOID RUNNER VICTORIOUS";
     showScreen("win");
   }
@@ -2239,7 +2400,11 @@ incorporated in it.
       ctx.font = "9px 'Courier New'";
       ctx.textAlign = "left";
       ctx.fillStyle = C.cyan + "88";
-      ctx.fillText("SHIELD BURST: " + Math.ceil(shieldBurstCD / 60) + "s", 20, H - 24);
+      ctx.fillText(
+        "SHIELD BURST: " + Math.ceil(shieldBurstCD / 60) + "s",
+        20,
+        H - 24,
+      );
       ctx.restore();
     }
 
@@ -2268,7 +2433,9 @@ incorporated in it.
 
   /* ══ Helpers ══════════════════════════════════════════════════ */
   function outOfBounds(e, margin = 30) {
-    return e.x < -margin || e.x > W + margin || e.y < -margin || e.y > H + margin;
+    return (
+      e.x < -margin || e.x > W + margin || e.y < -margin || e.y > H + margin
+    );
   }
   function wrapEntity(e) {
     const m = (e.r || 20) + 20;

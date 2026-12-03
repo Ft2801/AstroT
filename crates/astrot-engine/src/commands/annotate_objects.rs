@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
@@ -267,7 +266,7 @@ mod tests {
     use astrot_core::{CardValue, Image};
 
     fn data() -> String {
-        format!("{}/../../data", env!("CARGO_MANIFEST_DIR"))
+        std::env::var("ASTROT_DATA_DIR").unwrap_or_else(|_| format!("{}/../../data", env!("CARGO_MANIFEST_DIR")))
     }
 
     fn m42_engine() -> Engine {
@@ -292,7 +291,7 @@ mod tests {
     #[test]
     fn messier_names_the_object_and_ngc_adds_no_second_one() {
         let mut e = m42_engine();
-        e.exec_line(&format!("annotate_objects -catalog=messier,ngc -dir={}", data())).expect("the objects");
+        e.exec_line(&format!("annotate_objects -catalog=messier,ngc \"-dir={}\"", data())).expect("the objects");
         let names: Vec<&str> = e.catalog_objects.iter().map(|o| o.name.as_str()).collect();
         assert!(names.contains(&"M42") && names.contains(&"M43"), "{names:?}");
         // NGC1982 sits exactly on M43: merged. NGC1976 is 11" from M42 in right ascension, past
@@ -332,9 +331,9 @@ mod tests {
     #[test]
     fn every_box_unticked_empties_the_overlay() {
         let mut e = m42_engine();
-        e.exec_line(&format!("annotate_objects -catalog=messier -dir={}", data())).expect("the objects");
+        e.exec_line(&format!("annotate_objects -catalog=messier \"-dir={}\"", data())).expect("the objects");
         assert!(!e.catalog_objects.is_empty());
-        e.exec_line(&format!("annotate_objects -catalog=none -dir={}", data())).expect("no catalogue");
+        e.exec_line(&format!("annotate_objects -catalog=none \"-dir={}\"", data())).expect("no catalogue");
         assert!(e.catalog_objects.is_empty());
     }
 }

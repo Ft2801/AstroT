@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
@@ -28,8 +27,11 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-/// The repository the suite is published from.
+/// The repository the suite is published from: the single source of every address below, so a
+/// fork changes one line instead of four documents that could disagree.
 pub const REPOSITORY: &str = "https://github.com/Ft2801/AstroT";
+/// The owner and the name of the repository, as the API addresses them (`Ft2801/AstroT`).
+pub const REPOSITORY_SLUG: &str = "Ft2801/AstroT";
 /// The asset the release publishes with the digest of every package.
 pub const CHECKSUMS_ASSET: &str = "SHA256SUMS.txt";
 
@@ -38,9 +40,10 @@ pub fn latest_release_url() -> String {
     format!("{REPOSITORY}/releases/latest")
 }
 
-/// The API document that describes the latest release.
+/// The API document that describes the latest release, derived from the one repository address
+/// instead of being written a second time.
 pub fn latest_release_api() -> String {
-    "https://api.github.com/repos/Ft2801/AstroT/releases/latest".to_string()
+    format!("https://api.github.com/repos/{REPOSITORY_SLUG}/releases/latest")
 }
 
 /// The page a user opens when the automatic installer is not the right way to update.
@@ -706,5 +709,9 @@ mod tests {
         assert_eq!(latest_release_url(), "https://github.com/Ft2801/AstroT/releases/latest");
         assert!(latest_release_api().ends_with("/repos/Ft2801/AstroT/releases/latest"));
         assert!(releases_page().ends_with("/releases"));
+        // One source: the slug and the repository address cannot disagree, and the API address
+        // is the one derived from them (a fork that edits REPOSITORY alone is caught here).
+        assert_eq!(REPOSITORY, format!("https://github.com/{REPOSITORY_SLUG}"));
+        assert_eq!(latest_release_api(), format!("https://api.github.com/repos/{REPOSITORY_SLUG}/releases/latest"));
     }
 }

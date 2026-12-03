@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
@@ -561,13 +560,11 @@ pub fn write_image_bytes(img: &Image, format: SampleFormat, opts: WriteOptions) 
     Ok(out)
 }
 
-/// Write an XISF file atomically.
+/// Write an XISF file atomically (temporary file, flush to the disk, rename).
 pub fn write_image(path: impl AsRef<Path>, img: &Image, format: SampleFormat, opts: WriteOptions) -> Result<()> {
     let path = path.as_ref();
     let bytes = write_image_bytes(img, format, opts)?;
-    let tmp = path.with_extension("astrot-tmp");
-    std::fs::write(&tmp, &bytes).map_err(|e| Error::io(path, e))?;
-    std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
+    astrot_core::atomic::write_atomic_unless_identical(path, &bytes)
 }
 
 #[cfg(test)]

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -310,10 +309,11 @@ impl eframe::App for AstroTWindow {
 }
 
 fn main() -> eframe::Result {
-    // Last-resort guard: report escaped panics clearly; dispatch and file
-    // import/export are additionally wrapped in catch_unwind, so user data is kept.
-    std::panic::set_hook(Box::new(|info| eprintln!("astrot: internal error, please report: {info}")));
-    // The session log (one file per run in the data folder), with every panic written to it.
+    // The session log first (one file per run in the data folder), so that a panic escaped before
+    // or during the start-up still lands in a file the person can send back. The hook of the
+    // logger writes the payload, place, thread and backtrace and then chains to the previous hook;
+    // dispatch and file import/export are additionally wrapped in catch_unwind, so user data is
+    // kept. The log is the record: stderr may not be attached to a desktop launch at all.
     astrot_core::logger::init(astrot_core::logger::Config::app(env!("CARGO_PKG_VERSION")));
     astrot_core::logger::install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();

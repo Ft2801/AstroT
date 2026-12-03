@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -270,7 +269,8 @@ const COSMIC_DENOISE_MODES: &[(&str, &str)] = &[("full", "full"), ("luminance", 
 const COSMIC_SCALES: &[(&str, &str)] = &[("2x", "2x"), ("3x", "3x"), ("4x", "4x")];
 
 /// TStar RARDialog: the execution providers of the combo box.
-const RAR_PROVIDERS: &[(&str, &str)] = &[("CPU", "CPU"), ("CUDA", "CUDA"), ("DirectML", "DirectML")];
+const RAR_PROVIDERS: &[(&str, &str)] =
+    &[("Auto", "Auto"), ("CPU", "CPU"), ("CUDA", "CUDA"), ("DirectML", "DirectML"), ("CoreML", "CoreML"), ("WebGPU", "WebGPU")];
 
 const fn ichoice(key: &'static str, label: &'static str, options: &'static [(i64, &'static str)], default: i64) -> Param {
     Param { key, label, kind: ParamKind::IntChoice { options, default }, tooltip: "" }
@@ -2247,7 +2247,9 @@ pub(crate) const TABLES: &[ParamTable] = &[
         params: &[
             i("stride", "Tile Stride:", 32, 1024, 256, "Size of the tiles StarNet++ processes at a time"),
             f("upsample", "Upscale Factor:", 0.5, 4.0, 1.0, 0.5, 2, "Reserved: scale factor applied before processing"),
+            b("linear", "Linear Data (Pre-stretch)", true, "Stretch linear data before star removal"),
             b("mask", "Generate Star Mask", false, "Reserved: keep a mask of the removed stars"),
+            b("gpu", "Use GPU", true, "The external executable chooses its backend; CPU requires a configured CPU-only executable"),
         ],
     },
     // TStar GraXpertDialog: the operation
@@ -2282,7 +2284,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
             Param {
                 key: "provider",
                 label: "Execution Provider:",
-                kind: ParamKind::Choice { options: RAR_PROVIDERS, default: "CPU" },
+                kind: ParamKind::Choice { options: RAR_PROVIDERS, default: "Auto" },
                 tooltip: "Where the model is run",
             },
         ],
@@ -5494,6 +5496,8 @@ pub(crate) const TABLES: &[ParamTable] = &[
             text("flat", "Flat:", "", false, "start live stacking"),
             b("rotate", "Rotate:", false, "start live stacking"),
             b("32bits", "32bits:", false, "start live stacking"),
+            b("gradient_removal", "Linear gradient removal:", false, "Remove a linear gradient from each calibrated frame"),
+            b("watch_files", "Watch files:", false, "The frontend must poll the live watcher until stop_ls"),
         ],
     },
     ParamTable { command: "stop_ls", defaults: "", params: &[] },
@@ -7217,7 +7221,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
     ParamTable {
         command: "setcompress",
         defaults: "",
-        params: &[text("words", "Words:", "", true, "FITS compression setting (compressed writing is not available)")],
+        params: &[text("words", "Words:", "", true, "FITS compression setting (rice, gzip1, gzip2 or hcompress tiles)")],
     },
     ParamTable {
         command: "setcpu",
@@ -8220,7 +8224,7 @@ const ROW_LINES: &[(&str, &str)] = &[
     ("seqsb", "{sequencename} -loadpsf={loadpsf} -alpha={alpha} -iters={iters}"),
     ("seqwiener", "{sequencename} -loadpsf={loadpsf} -alpha={alpha}"),
     ("starnet", "-stride={stride} -upsample={upsample}"),
-    ("start_ls", "-dark={dark} -flat={flat} [{rotate}] [{32bits}]"),
+    ("start_ls", "-dark={dark} -flat={flat} [{rotate}] [{32bits}] [{gradient_removal}] [{watch_files}]"),
     ("stop_ls", ""),
     ("threshold", "-lo={lo} -hi={hi}"),
     ("trixel", "[{p}]"),
@@ -8587,7 +8591,7 @@ mod tests {
             format!("histogram -bins=64 -out={svg}"),
             "histogram -channel=1 -dat".to_string(),
             "cosme -hot=0.9 -cold=0.05".to_string(),
-            "wavelets -mode=layers -layers=3 -strength=1".to_string(),
+            "wavelets -mode=layers -layers=3 -type=1".to_string(),
             "wavelets -mode=atrous -layers=3 -type=1".to_string(),
             "deconv -method=rl -iters=2 -sigma=1".to_string(),
             "pm \"$T*0.5\"".to_string(),

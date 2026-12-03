@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from FITPACK by P. Dierckx (curfit, fpcurf, fpbspl,
 // fpgivs, fprota, fpback, splev), as distributed with SciPy

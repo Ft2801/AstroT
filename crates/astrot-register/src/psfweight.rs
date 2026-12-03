@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -29,6 +28,8 @@
 //! fluxes and the median ratio of the amplitudes, both divided by the background noise of the
 //! image. The stacking weighs an image by `psf_flux * psf_mean_flux` (PSF signal weight) or by
 //! `psf_flux^2` (PSF SNR).
+
+use std::cmp::Ordering;
 
 use crate::atpmatch::{Transformation, star_match_with_retries};
 use crate::psf::PsfStar;
@@ -54,7 +55,8 @@ pub fn psf_signal_ratios(stars: &[PsfStar], ref_stars: &[PsfStar], pairs: &[(i32
             continue;
         }
         let (fs, fref) = (psf_model_flux(s), psf_model_flux(r));
-        if !(fs > 0.0) || !(fref > 0.0) || !(s.a > 0.0) || !(r.a > 0.0) {
+        // Keep non-positive and unordered values (NaN) out of the ratios.
+        if [fs, fref, s.a, r.a].iter().any(|value| value.partial_cmp(&0.0) != Some(Ordering::Greater)) {
             continue;
         }
         fr.push(fs / fref);
@@ -70,7 +72,7 @@ pub fn psf_signal_ratios(stars: &[PsfStar], ref_stars: &[PsfStar], pairs: &[(i32
 /// `compute_psf_terms`: `(psf_flux, psf_mean_flux)` of an image from its pairs with the
 /// reference and its background noise; zero when there are too few pairs or no noise.
 pub fn compute_psf_terms(stars: &[PsfStar], ref_stars: &[PsfStar], pairs: &[(i32, i32)], noise: f64) -> (f32, f32) {
-    if pairs.len() < PSF_WEIGHT_MIN_PAIRS || !(noise > 0.0) {
+    if pairs.len() < PSF_WEIGHT_MIN_PAIRS || noise.partial_cmp(&0.0) != Some(Ordering::Greater) {
         return (0.0, 0.0);
     }
     let (used, flux_ratio, peak_ratio) = psf_signal_ratios(stars, ref_stars, pairs);
@@ -79,7 +81,7 @@ pub fn compute_psf_terms(stars: &[PsfStar], ref_stars: &[PsfStar], pairs: &[(i32
 
 /// `reference_psf_terms`: the reference matched with itself, `1 / noise` for both terms.
 pub fn reference_psf_terms(noise: f64) -> (f32, f32) {
-    if !(noise > 0.0) {
+    if noise.partial_cmp(&0.0) != Some(Ordering::Greater) {
         return (0.0, 0.0);
     }
     let t = (1.0 / noise) as f32;
@@ -145,7 +147,12 @@ mod tests {
         assert!((f - 50.0).abs() < 1e-3 && (m - 50.0).abs() < 1e-3, "{f} {m}");
         assert_eq!(compute_psf_terms(&stars, &refs, &pairs[..9], 0.01), (0.0, 0.0), "too few pairs");
         assert_eq!(compute_psf_terms(&stars, &refs, &pairs, 0.0), (0.0, 0.0), "no noise");
+        assert_eq!(compute_psf_terms(&stars, &refs, &pairs, f64::NAN), (0.0, 0.0), "unordered noise");
         assert_eq!(reference_psf_terms(0.5), (2.0, 2.0));
+        assert_eq!(reference_psf_terms(f64::NAN), (0.0, 0.0), "unordered noise");
+        let mut invalid = stars.clone();
+        invalid[0].a = f64::NAN;
+        assert_eq!(psf_signal_ratios(&invalid, &refs, &pairs).0, 11, "unordered stellar values are skipped");
         assert_eq!(psf_weight(2.0, 3.0, true), 6.0);
         assert_eq!(psf_weight(2.0, 3.0, false), 4.0);
     }

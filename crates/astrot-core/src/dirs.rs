@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is original AstroT code (Copyright (C) 2026 Fabio Tempera); it
 // reproduces no third-party source, only the behaviour the applications it

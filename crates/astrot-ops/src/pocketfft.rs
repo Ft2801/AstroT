@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from pocketfft (https://github.com/mreineck/pocketfft),
 // Copyright (C) 2010-2022 Max-Planck-Society, Martin Reinecke, licensed under

@@ -16,139 +16,84 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# Prominent Notice of Modification and Original Copyright
 # -----------------------------------------------------------------------------
 # This file is derived from or incorporates code from TStar
 # (https://github.com/Ft2801/TStar), a Professional Astrophotography
 # Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
 # under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
 # -----------------------------------------------------------------------------
-"""Build the Python runtime AstroT ships for its AI bridges, in deps/python/.
+"""Build and validate the relocatable Python used by AstroT's AI bridges.
 
-TStar bundled the embeddable Python of python.org on Windows (setup_python_dist.ps1) and a
-virtual environment on macOS (setup_python_macos.sh). A virtual environment records the absolute
-path of the interpreter it was made from, so it breaks once an installer moves it; this script
-therefore installs a relocatable interpreter on every system and the packages into it:
+CPython 3.13.18 comes from python-build-standalone on all six native targets; each
+archive is pinned by SHA-256. Every published Python wheel, including transitive
+packages, is version- and hash-locked. Windows ARM64 builds the two unavailable
+wheels from verified upstream source using a separate hash-locked build environment.
+The locally built wheels are verified for architecture, installed without fetching
+anything and functionally tested; their hashes cannot be precomputed reproducibly.
+Linux ARM64 defaults the bundled OpenBLAS to ARMV8 kernels for numerical safety;
+an explicit OPENBLAS_CORETYPE environment setting is respected.
 
-    Windows         the embeddable package of python.org (the choice of TStar)
-    macOS, Linux    the install_only build of python-build-standalone (python.org publishes no
-                    relocatable interpreter for them)
+    python packaging/python/setup_python.py             build the native runtime
+    python packaging/python/setup_python.py --check     verify and exercise it
+    python packaging/python/setup_python.py --target aarch64  (native Windows ARM64)
+    python packaging/python/setup_python.py --bootstrap DIR    Linux packaging tools
 
-Every archive is pinned by URL and SHA-256, like data.lock pins the catalogues; a download that
-does not match is deleted and the script stops. pip is installed from its pinned wheel, the
-packages from packaging/python/requirements.txt as binary wheels only, and the result is tested
-by importing every module the bridges import.
-
-    python packaging/python/setup_python.py            build deps/python for this system
-    python packaging/python/setup_python.py --check    only test an existing deps/python
-    python packaging/python/setup_python.py --target aarch64    (Windows) build deps/python-arm64
-
-Windows on ARM: the runtime goes to deps/python-arm64, so one PC can hold both. Two packages the
-AI bridges need, pyerfa (for astropy) and sep, publish no ARM64 wheel for Windows: their pinned
-source archives are compiled into wheels by the full CPython of NuGet (the interpreter
-cibuildwheel uses on Windows), for ARM64 from an x86-64 PC as well, with the ARM64 import library
-of the NuGet package `pythonarm64`. The packages are then installed for the ARM64 interpreter by
-that same CPython (`pip install --platform win_arm64 --target`), so the runtime can be built on
-either machine; on an x86-64 PC it cannot run, and the check looks at the files instead.
-
-The installers of packaging/ copy deps/python next to the application; AstroT looks for it there
-before any interpreter of the system (crates/astrot-engine/src/commands/ai_ops.rs).
-
-Only the Python standard library is used, so any Python 3.9 or newer can run this script.
+Only the standard library is needed by this orchestrator (Python 3.9 or newer).
 """
 
 from __future__ import annotations
 
 import argparse
-import base64
 import hashlib
 import os
 import platform
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tarfile
+import tempfile
 import urllib.request
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
 DEST = ROOT / "deps" / "python"
 CACHE = ROOT / "deps" / "cache"
 REQUIREMENTS = Path(__file__).resolve().parent / "requirements.txt"
+BUILD_REQUIREMENTS = Path(__file__).resolve().parent / "build-requirements.txt"
+TOOLS_REQUIREMENTS = Path(__file__).resolve().parent / "tools-requirements.txt"
+SMOKE = Path(__file__).resolve().parent / "smoke_bridges.py"
+MACOS_RUNTIME_CHECK = Path(__file__).resolve().parent / "check_macos_runtime.py"
+LINUX_ARM64_SITE = Path(__file__).resolve().parent / "linux_arm64_sitecustomize.py"
 
-PYTHON_VERSION = "3.13.17"
-STANDALONE = "https://github.com/astral-sh/python-build-standalone/releases/download/20261021/"
+PYTHON_VERSION = "3.13.18"
+STANDALONE_RELEASE = "20261201"
+STANDALONE = f"https://github.com/astral-sh/python-build-standalone/releases/download/{STANDALONE_RELEASE}/"
 
-# (system, machine) -> (URL, SHA-256). The digests are the ones the publishers list
-# (python.org release files API, the SHA256SUMS of the python-build-standalone release).
+# The publisher's SHA256SUMS, 20261201, install_only_stripped variant. Do not
+# change a URL or version without independently checking its publisher's digest.
 INTERPRETERS = {
-    ("windows", "x86_64"): (
-        f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-embed-amd64.zip",
-        "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38",
-    ),
-    ("windows", "aarch64"): (
-        f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-embed-arm64.zip",
-        "7b58787a047b400edbfcb539aa3cdb4e2ed77bf0f22cae42b7c01cedd7dd6614",
-    ),
-    ("linux", "x86_64"): (
-        STANDALONE + f"cpython-{PYTHON_VERSION}%2B20261021-x86_64-unknown-linux-gnu-install_only.tar.gz",
-        "cbda6f7767884fc456860b11fd184391a9320cae00a86c0f49a1c7ac6e236f7a",
-    ),
-    ("linux", "aarch64"): (
-        STANDALONE + f"cpython-{PYTHON_VERSION}%2B20261021-aarch64-unknown-linux-gnu-install_only.tar.gz",
-        "616ab0a31b2a3f28119582f4d1943e342f13bac2ec5a8dfe8572c3c0bcadb95a",
-    ),
-    ("macos", "aarch64"): (
-        STANDALONE + f"cpython-{PYTHON_VERSION}%2B20261021-aarch64-apple-darwin-install_only.tar.gz",
-        "9c985cbf327425873469896ce748c7134b6deca8edb81e93c589ad2fc5aff445",
-    ),
-    ("macos", "x86_64"): (
-        STANDALONE + f"cpython-{PYTHON_VERSION}%2B20261021-x86_64-apple-darwin-install_only.tar.gz",
-        "b7d7c2dd63545cabe996191b6f20f0b652c7de123d9ca451dda7e5f1ebbcbbbc",
-    ),
+    ("windows", "x86_64"): ("x86_64-pc-windows-msvc", "cf57a88854708ab4db73fbc025cad94bc690edf199302e64c6dcad5723417382"),
+    ("windows", "aarch64"): ("aarch64-pc-windows-msvc", "bd6bf7cf6b5f7761336a0ea42cd7c054fe305932a0b0d9a3395d71c08817b145"),
+    ("linux", "x86_64"): ("x86_64-unknown-linux-gnu", "6b9a3ca15bd1a14613d89ad374d7bd2e020e7a5ac7df2ad0159fd10d8605a182"),
+    ("linux", "aarch64"): ("aarch64-unknown-linux-gnu", "13df21530cd9a7b6eb08dc9ee3d8a20ddfc68bf4ab8b06c209d026d59a893291"),
+    ("macos", "aarch64"): ("aarch64-apple-darwin", "268742d897c489ab565f7d6d00079ddf27cf5960abae4901dfb9abe51a774474"),
+    ("macos", "x86_64"): ("x86_64-apple-darwin", "da5273ffab2c8ea9dcade58c3f9fbf9df8cc43c7838b7d1e65b0a00b8c2e4e06"),
 }
 
-# The full CPython of NuGet for each Windows machine (the packages `python` and `pythonarm64`):
-# the interpreter that compiles the source packages below and installs the ARM64 runtime. The
-# SHA-256 were taken from the archives whose SHA-512 matched the `packageHash` of the NuGet catalog.
-NUGET_PYTHON = {
-    "x86_64": (
-        f"https://api.nuget.org/v3-flatcontainer/python/{PYTHON_VERSION}/python.{PYTHON_VERSION}.nupkg",
-        "dce409744b088f94c6e37ba41f8100c384c27e029e843237364c602d30d475e5",
-    ),
-    "aarch64": (
-        f"https://api.nuget.org/v3-flatcontainer/pythonarm64/{PYTHON_VERSION}/pythonarm64.{PYTHON_VERSION}.nupkg",
-        "aaa8c60c0adffde214ebd13e19bd79289aedb6452b4883eb08a59592c008456b",
-    ),
-}
-
-# The packages without an ARM64 wheel for Windows, built from their source archives (PyPI).
+# These upstream PyPI source distributions currently have no Windows ARM64 wheel.
 WINDOWS_ARM64_SOURCES = (
-    (
-        "https://files.pythonhosted.org/packages/71/39/63cc8291b0cf324ae710df41527faf7d331bce573899199d926b3e492260/pyerfa-2.0.1.5.tar.gz",
-        "17d6b24fe4846c65d5e7d8c362dcb08199dc63b30a236aedd73875cc83e1f6c0",
-    ),
-    (
-        "https://files.pythonhosted.org/packages/a5/34/14537815638e3878209ad14aa51099a5ec73aca7ef517ad49b2b85072241/sep-1.4.1.tar.gz",
-        "a0c8324ab66ee716080472cb212e4303e6c3e33b0d43763075b20d4cab793b25",
-    ),
+    ("pyerfa", "2.0.1.5", "https://files.pythonhosted.org/packages/71/39/63cc8291b0cf324ae710df41527faf7d331bce573899199d926b3e492260/pyerfa-2.0.1.5.tar.gz", "17d6b24fe4846c65d5e7d8c362dcb08199dc63b30a236aedd73875cc83e1f6c0"),
+    ("sep", "1.4.1", "https://files.pythonhosted.org/packages/a5/34/14537815638e3878209ad14aa51099a5ec73aca7ef517ad49b2b85072241/sep-1.4.1.tar.gz", "a0c8324ab66ee716080472cb212e4303e6c3e33b0d43763075b20d4cab793b25"),
 )
-
-# The modules the self test imports, looked for as files when the runtime cannot run here.
 SELF_TEST_MODULES = ("numpy", "tifffile", "imagecodecs", "astropy", "erfa", "onnxruntime", "cv2", "sep")
-
-# The embeddable package carries no pip: it is installed from this wheel (PyPI).
-PIP_WHEEL = (
-    "https://files.pythonhosted.org/packages/3f/06/3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl",
-    "fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70",
-)
-
-# Every module the bridges of scripts/ import, checked once the packages are in place.
 SELF_TEST = (
-    "import numpy, tifffile, imagecodecs, astropy, onnxruntime; "
+    "import sys, numpy, tifffile, imagecodecs, astropy, erfa, onnxruntime, cv2, sep; "
+    f"assert sys.version_info[:3] == {tuple(map(int, PYTHON_VERSION.split('.')))!r}, sys.version; "
     "from astropy.io import fits; "
-    "print('numpy', numpy.__version__, '| tifffile', tifffile.__version__, '| astropy', astropy.__version__, "
+    "print('Python', sys.version.split()[0], '| numpy', numpy.__version__, '| tifffile', tifffile.__version__, "
+    "'| astropy', astropy.__version__, '| OpenCV', cv2.__version__, "
     "'| onnxruntime', onnxruntime.__version__, onnxruntime.get_available_providers())"
 )
 
@@ -160,31 +105,38 @@ def host() -> tuple[str, str]:
     return system, machine
 
 
-# The machine the runtime is built for (--target), the host one unless asked otherwise.
 TARGET = host()[1]
+PE_MACHINE = {"x86_64": 0x8664, "aarch64": 0xAA64}
 
 
-def interpreter_path() -> Path:
-    return DEST / "python.exe" if host()[0] == "windows" else DEST / "bin" / "python3"
+def interpreter_path(folder: Path | None = None) -> Path:
+    root = DEST if folder is None else folder
+    return root / "python.exe" if host()[0] == "windows" else root / "bin" / "python3"
 
 
 def windows_arm64() -> bool:
     return host()[0] == "windows" and TARGET == "aarch64"
 
 
-def runs_here() -> bool:
-    """Whether the runtime can be started on this PC: Windows on ARM runs x86-64 programs too."""
-    return TARGET == host()[1] or (host()[0] == "windows" and host()[1] == "aarch64")
-
-
-PE_MACHINE = {"x86_64": 0x8664, "aarch64": 0xAA64}
+def require_native(target: str) -> None:
+    system, machine = host()
+    if target != machine:
+        raise SystemExit(f"error: Python target {target} requires its native {target} machine; this host is {machine}")
+    if system == "windows":
+        expected = "win-arm64" if machine == "aarch64" else "win-amd64"
+        if sysconfig.get_platform().lower() != expected:
+            raise SystemExit(f"error: use native {expected} Python, not {sysconfig.get_platform()}")
 
 
 def pe_machine(path: Path) -> int:
     with path.open("rb") as fh:
         head = fh.read(4096)
+    if head[:2] != b"MZ" or len(head) < 0x40:
+        raise ValueError(f"not a PE executable: {path}")
     pe = int.from_bytes(head[0x3C:0x40], "little")
-    return int.from_bytes(head[pe + 4 : pe + 6], "little")
+    if head[pe:pe + 4] != b"PE\0\0":
+        raise ValueError(f"invalid PE header: {path}")
+    return int.from_bytes(head[pe + 4:pe + 6], "little")
 
 
 def sha256(path: Path) -> str:
@@ -196,21 +148,36 @@ def sha256(path: Path) -> str:
 
 
 def fetch(url: str, expected: str) -> Path:
-    """The file of `url` in deps/cache, downloaded once and always checked against `expected`."""
+    """Download once, but always verify the bytes, including restored caches."""
+    if not url.startswith("https://"):
+        raise ValueError("downloads require HTTPS")
     CACHE.mkdir(parents=True, exist_ok=True)
     target = CACHE / url.rsplit("/", 1)[-1].replace("%2B", "+")
     if not target.is_file() or sha256(target) != expected:
-        print(f"downloading {url}")
+        print(f"downloading {url}", flush=True)
         partial = target.with_name(target.name + ".part")
-        with urllib.request.urlopen(url, timeout=120) as response, partial.open("wb") as out:
-            shutil.copyfileobj(response, out)
-        got = sha256(partial)
-        if got != expected:
-            partial.unlink()
-            raise SystemExit(f"error: {url} has SHA-256 {got}, the pin is {expected}; the download was deleted")
-        partial.replace(target)
-    print(f"verified {target.name} ({expected[:16]}...)")
+        try:
+            with urllib.request.urlopen(url, timeout=120) as response, partial.open("wb") as out:
+                if not response.geturl().startswith("https://"):
+                    raise ValueError("download redirected outside HTTPS")
+                shutil.copyfileobj(response, out)
+            got = sha256(partial)
+            if got != expected:
+                raise ValueError(f"{url} has SHA-256 {got}, expected {expected}")
+            partial.replace(target)
+        finally:
+            partial.unlink(missing_ok=True)
+    print(f"verified {target.name} ({expected[:16]}...)", flush=True)
     return target
+
+
+def runtime_archive(system: str, machine: str) -> Path:
+    key = (system, machine)
+    if key not in INTERPRETERS:
+        raise SystemExit(f"error: no pinned Python for {key}; supported targets: {sorted(INTERPRETERS)}")
+    triplet, digest = INTERPRETERS[key]
+    name = f"cpython-{PYTHON_VERSION}%2B{STANDALONE_RELEASE}-{triplet}-install_only_stripped.tar.gz"
+    return fetch(STANDALONE + name, digest)
 
 
 def run(*args: str, env: dict[str, str] | None = None) -> None:
@@ -218,30 +185,90 @@ def run(*args: str, env: dict[str, str] | None = None) -> None:
     subprocess.run(args, check=True, env=env)
 
 
-def install_windows(archive: Path) -> None:
-    with zipfile.ZipFile(archive) as zf:
-        zf.extractall(DEST)
-    # The embeddable package ships `import site` commented out in its ._pth file; pip and the
-    # packages need site-packages (the step 4 of TStar's setup_python_dist.ps1).
-    pth = next(DEST.glob("python3*._pth"))
-    text = pth.read_text(encoding="utf-8").replace("#import site", "import site")
-    if "Lib\\site-packages" not in text:
-        text += "Lib\\site-packages\n"
-    pth.write_text(text, encoding="utf-8")
-    wheel = fetch(*PIP_WHEEL)
-    # pip is pure Python: its wheel unpacked into site-packages is a working pip, which then
-    # reinstalls itself from the same wheel so that it is recorded like any other package.
-    site_packages = DEST / "Lib" / "site-packages"
-    site_packages.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(wheel) as zf:
-        zf.extractall(site_packages)
-    run(str(interpreter_path()), "-m", "pip", "install", "--force-reinstall", "--no-index", "--no-warn-script-location", str(wheel))
+def extract_legacy_member(tf: tarfile.TarFile, member: tarfile.TarInfo, base: Path) -> None:
+    """Extract a validated member on Python versions without tarfile.data_filter.
+
+    Do not restore archive ownership, special modes or timestamps. Links are
+    created only after the caller has checked their resolved targets. A hard link
+    must refer to an already extracted file; unsupported links fail closed.
+    """
+    path = base.joinpath(*PurePosixPath(member.name).parts)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if member.isdir():
+        if path.is_symlink():
+            raise ValueError(f"directory is an existing symlink: {member.name}")
+        path.mkdir(exist_ok=True)
+        path.chmod(0o755)
+    elif member.isfile():
+        source = tf.extractfile(member)
+        if source is None:
+            raise ValueError(f"cannot read archive member: {member.name}")
+        with source, path.open("xb") as output:
+            shutil.copyfileobj(source, output)
+        path.chmod(0o755 if member.mode & 0o111 else 0o644)
+    elif member.issym():
+        path.symlink_to(member.linkname)
+    elif member.islnk():
+        target = (base / member.linkname).resolve()
+        if not target.is_file():
+            raise ValueError(f"hard link target not yet extracted: {member.name}")
+        os.link(target, path)
+    else:
+        raise ValueError(f"unsupported archive member: {member.name}")
 
 
-# The Visual C++ runtime the native modules of the packages load (ONNX Runtime, numpy): the
-# embeddable package carries vcruntime140 alone, and a PC that never installed the Visual C++
-# Redistributable has none of the others. They are copied next to python.exe, the folder Windows
-# searches first, as the app-local deployment of the Visual Studio redistributable allows.
+def install_standalone(archive: Path, destination: Path) -> None:
+    """Unpack a pinned archive without letting members or links escape its python root."""
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="python-unpack-", dir=CACHE) as tmp:
+        base = Path(tmp).resolve()
+        root = base / "python"
+        seen: set[str] = set()
+        total = 0
+        with tarfile.open(archive) as tf:
+            tf.errorlevel = 2
+            for member in tf:
+                name = PurePosixPath(member.name)
+                if not name.parts or name.parts[0] != "python" or ".." in name.parts or "\\" in member.name or ":" in member.name or name.is_absolute():
+                    raise ValueError(f"unsafe archive member: {member.name}")
+                normalized = name.as_posix().rstrip("/")
+                key = normalized.casefold() if sys.platform in {"win32", "darwin"} else normalized
+                if key in seen or len(seen) >= 100_000:
+                    raise ValueError(f"duplicate or too many archive members: {member.name}")
+                seen.add(key)
+                if member.size < 0 or member.size > 4 * 1024**3:
+                    raise ValueError(f"invalid archive member size: {member.name}")
+                total += member.size
+                if total > 8 * 1024**3:
+                    raise ValueError("Python runtime archive is too large")
+                if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
+                    raise ValueError(f"unsupported archive member: {member.name}")
+                out = (base / member.name).resolve()
+                if not out.is_relative_to(root):
+                    raise ValueError(f"archive member escapes python/: {member.name}")
+                if member.issym() or member.islnk():
+                    link = PurePosixPath(member.linkname)
+                    if link.is_absolute() or "\\" in member.linkname or ":" in member.linkname:
+                        raise ValueError(f"unsafe archive link: {member.name}")
+                    dest = (out.parent / member.linkname).resolve() if member.issym() else (base / member.linkname).resolve()
+                    if not dest.is_relative_to(root):
+                        raise ValueError(f"archive link escapes python/: {member.name}")
+                if hasattr(tarfile, "data_filter"):
+                    # The filter is also available on many patched Python 3.9-3.11 builds.
+                    tf.extract(member, base, filter="data")
+                else:
+                    extract_legacy_member(tf, member, base)
+        if not root.is_dir():
+            raise ValueError("archive has no python/ directory")
+        if destination.exists():
+            shutil.rmtree(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(root), str(destination))
+
+
+# The Visual C++ runtime the native modules of the packages load (ONNX Runtime, numpy): a PC
+# without the Visual C++ Redistributable may be missing required DLLs. Copy them next to python.exe,
+# the folder Windows searches first, using the app-local deployment of the Visual Studio runtime.
 VC_RUNTIME = (
     "msvcp140.dll",
     "msvcp140_1.dll",
@@ -291,137 +318,110 @@ def bundle_vc_runtime() -> None:
         print(f"bundled {name} from {src.parent}")
 
 
-def nuget_python(machine: str) -> Path:
-    """The folder of the full NuGet CPython of `machine`, unpacked once in deps/cache."""
-    url, digest = NUGET_PYTHON[machine]
-    package = fetch(url, digest)
-    folder = CACHE / f"nuget-python-{PYTHON_VERSION}-{machine}"
-    if not (folder / "tools" / "python.exe").is_file():
-        shutil.rmtree(folder, ignore_errors=True)
-        with zipfile.ZipFile(package) as zf:
-            zf.extractall(folder)
-    return folder / "tools"
+
+def pip_install(python: Path, requirements: Path) -> None:
+    # The standalone archive includes pip. A normal pip install treats an already
+    # installed version as satisfied without checking its wheel hash. Reinstall
+    # just the locked pip entry first, then install the full transitive lock. The
+    # source-built ARM64 wheels are the only other preinstalled distributions.
+    lines = requirements.read_text(encoding="utf-8").splitlines()
+    entries = [i for i, line in enumerate(lines) if line.startswith("pip==")]
+    if len(entries) != 1:
+        raise ValueError(f"expected exactly one pip pin in {requirements}")
+    start = entries[0]
+    end = start + 1
+    while lines[end - 1].rstrip().endswith("\\"):
+        if end >= len(lines):
+            raise ValueError(f"truncated pip pin in {requirements}")
+        end += 1
+    pip_entry = "\n".join(lines[start:end]) + "\n"
+    if "--hash=sha256:" not in pip_entry:
+        raise ValueError(f"pip has no SHA-256 hashes in {requirements}")
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="pip-lock-", dir=CACHE) as tmp:
+        pip_lock = Path(tmp) / "pip.txt"
+        pip_lock.write_text(pip_entry, encoding="utf-8")
+        run(str(python), "-I", "-m", "pip", "--isolated", "install", "--disable-pip-version-check",
+            "--no-cache-dir", "--no-deps", "--force-reinstall", "--only-binary=:all:", "--require-hashes", "-r", str(pip_lock))
+    run(str(python), "-I", "-m", "pip", "--isolated", "install", "--disable-pip-version-check",
+        "--no-cache-dir", "--no-warn-script-location", "--only-binary=:all:", "--require-hashes", "-r", str(requirements))
 
 
-def resolved_requirements() -> Path:
-    """requirements.txt with its markers evaluated for Windows on ARM (pip would evaluate them
-    for the machine it runs on), written next to the cache."""
-    from pip._vendor.packaging.markers import Marker  # the pip of the interpreter running this
+def install_windows_arm64_sources() -> None:
+    """Build verified upstream sdists natively with patched, isolated, hashed tools.
 
-    env = {
-        "sys_platform": "win32",
-        "platform_system": "Windows",
-        "platform_machine": "ARM64",
-        "os_name": "nt",
-        "python_version": ".".join(PYTHON_VERSION.split(".")[:2]),
-        "python_full_version": PYTHON_VERSION,
-        "implementation_name": "cpython",
-        "platform_python_implementation": "CPython",
-    }
-    lines = []
-    for raw in REQUIREMENTS.read_text(encoding="utf-8").splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if not line:
-            continue
-        spec, _, marker = line.partition(";")
-        if not marker.strip() or Marker(marker.strip()).evaluate(env):
-            lines.append(spec.strip())
-    out = CACHE / "requirements-windows-arm64.txt"
-    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return out
-
-
-def install_windows_arm64(archive: Path) -> None:
-    """The embeddable ARM64 interpreter, the source packages compiled to ARM64 wheels and every
-    package installed into its site-packages by the NuGet CPython of this PC."""
-    with zipfile.ZipFile(archive) as zf:
-        zf.extractall(DEST)
-    pth = next(DEST.glob("python3*._pth"))
-    text = pth.read_text(encoding="utf-8").replace("#import site", "import site")
-    if "Lib\\site-packages" not in text:
-        text += "Lib\\site-packages\n"
-    pth.write_text(text, encoding="utf-8")
-    build = nuget_python(host()[1])
-    builder = str(build / "python.exe")
-    wheels = CACHE / f"wheels-windows-arm64-{PYTHON_VERSION}"
-    shutil.rmtree(wheels, ignore_errors=True)
-    wheels.mkdir(parents=True)
-    env = dict(os.environ)
-    if host()[1] != "aarch64":
-        # Cross compilation, the way cibuildwheel builds ARM64 wheels on x86-64 Windows: the
-        # compiler of Visual Studio for ARM64, the ARM64 import library of python313.lib, and
-        # the platform tag of the wheel and of the extension modules.
-        libs = nuget_python("aarch64") / "libs"
-        tag = "cp" + "".join(PYTHON_VERSION.split(".")[:2])
-        config = CACHE / "distutils-windows-arm64.cfg"
-        config.write_text(
-            f"[build]\nplat_name=win-arm64\n[build_ext]\nplat_name=win-arm64\nlibrary_dirs={libs}\n"
-            "[bdist_wheel]\nplat_name=win-arm64\n",
-            encoding="utf-8",
-        )
-        env.update(
-            {
-                "DIST_EXTRA_CONFIG": str(config),
-                "VSCMD_ARG_TGT_ARCH": "arm64",
-                "SETUPTOOLS_EXT_SUFFIX": f".{tag}-win_arm64.pyd",
-            }
-        )
-    for url, digest in WINDOWS_ARM64_SOURCES:
-        source = fetch(url, digest)
-        run(builder, "-m", "pip", "wheel", "--disable-pip-version-check", "--no-deps", "-w", str(wheels), str(source), env=env)
-    for wheel in wheels.glob("*.whl"):
-        if not wheel.name.endswith("win_arm64.whl"):
-            raise SystemExit(f"error: {wheel.name} is not an ARM64 wheel")
-        with zipfile.ZipFile(wheel) as zf:
-            for name in zf.namelist():
-                if name.endswith(".pyd"):
-                    zf.extract(name, CACHE / "pyd-check")
-                    if pe_machine(CACHE / "pyd-check" / name) != PE_MACHINE["aarch64"]:
-                        raise SystemExit(f"error: {name} of {wheel.name} is not ARM64 code")
-        print(f"built {wheel.name}")
-    shutil.rmtree(CACHE / "pyd-check", ignore_errors=True)
-    site_packages = DEST / "Lib" / "site-packages"
-    site_packages.mkdir(parents=True, exist_ok=True)
-    tag = "".join(PYTHON_VERSION.split(".")[:2])
-    target = ["--target", str(site_packages), "--platform", "win_arm64", "--python-version", tag, "--implementation", "cp"]
-    common = ["--disable-pip-version-check", "--no-warn-script-location", "--only-binary=:all:"]
-    run(builder, "-m", "pip", "install", *common, *target, "--no-deps", str(fetch(*PIP_WHEEL)))
-    run(builder, "-m", "pip", "install", *common, *target, "--find-links", str(wheels), "-r", str(resolved_requirements()))
+    sep 1.4.1 declares setuptools<72.2. The newer builder is deliberately used
+    with --no-build-isolation and has been
+    source-build tested on Linux; native Windows ARM64 CI must validate it too.
+    """
+    if not windows_arm64():
+        raise ValueError("source build is only intended for native Windows ARM64")
+    with tempfile.TemporaryDirectory(prefix="python-arm64-build-", dir=CACHE) as tmp:
+        folder = Path(tmp)
+        envdir = folder / "env"
+        wheels = folder / "wheels"
+        wheels.mkdir()
+        runtime = interpreter_path()
+        run(str(runtime), "-I", "-m", "venv", str(envdir))
+        builder = envdir / "Scripts" / "python.exe"
+        pip_install(builder, BUILD_REQUIREMENTS)
+        for name, version, url, digest in WINDOWS_ARM64_SOURCES:
+            source = fetch(url, digest)
+            run(str(builder), "-I", "-m", "pip", "--isolated", "wheel", "--disable-pip-version-check",
+                "--no-deps", "--no-index", "--no-build-isolation", "--no-cache-dir", "--wheel-dir", str(wheels), str(source))
+            candidates = list(wheels.glob(f"{name}-{version}-*.whl"))
+            if len(candidates) != 1 or not candidates[0].name.endswith("win_arm64.whl"):
+                raise ValueError(f"expected one Windows ARM64 wheel for {name}=={version}: {candidates}")
+            wheel = candidates[0]
+            with zipfile.ZipFile(wheel) as zf:
+                modules = [x for x in zf.namelist() if x.endswith(".pyd")]
+                if not modules:
+                    raise ValueError(f"{wheel.name} has no native extension")
+                for module in modules:
+                    data = zf.read(module)
+                    path = folder / "native-module.pyd"
+                    path.write_bytes(data)
+                    if pe_machine(path) != PE_MACHINE["aarch64"]:
+                        raise ValueError(f"{module} of {wheel.name} is not ARM64")
+            print(f"built {wheel.name} SHA-256 {sha256(wheel)}", flush=True)
+            run(str(runtime), "-I", "-m", "pip", "--isolated", "install", "--disable-pip-version-check",
+                "--no-index", "--no-deps", str(wheel))
 
 
-def install_standalone(archive: Path) -> None:
-    with tarfile.open(archive) as tf:
-        # The archive holds one top directory, `python/`, which becomes deps/python.
-        if sys.version_info >= (3, 12):
-            tf.extractall(DEST.parent, filter="data")
-        else:
-            tf.extractall(DEST.parent)
+def linux_arm64_site_path(folder: Path) -> Path:
+    major, minor = PYTHON_VERSION.split(".")[:2]
+    return folder / "lib" / f"python{major}.{minor}" / "site-packages" / "sitecustomize.py"
+
+
+def install_linux_arm64_site(folder: Path) -> None:
+    """Install the conservative OpenBLAS default without replacing other customizations."""
+    dest = linux_arm64_site_path(folder)
+    if not dest.parent.is_dir():
+        raise ValueError(f"Python site-packages is missing: {dest.parent}")
+    if dest.is_symlink() or (dest.exists() and dest.read_bytes() != LINUX_ARM64_SITE.read_bytes()):
+        raise ValueError(f"refusing to replace an existing sitecustomize: {dest}")
+    shutil.copyfile(LINUX_ARM64_SITE, dest)
+
+
+def check_linux_arm64_site(folder: Path) -> None:
+    dest = linux_arm64_site_path(folder)
+    if dest.is_symlink() or not dest.is_file() or dest.read_bytes() != LINUX_ARM64_SITE.read_bytes():
+        raise ValueError(f"missing or altered Linux ARM64 OpenBLAS safeguard: {dest}")
 
 
 def build() -> None:
-    key = (host()[0], TARGET)
-    if key not in INTERPRETERS:
-        raise SystemExit(f"error: no pinned Python for {key[0]} {key[1]}; the targets are {sorted(INTERPRETERS)}")
-    url, digest = INTERPRETERS[key]
-    archive = fetch(url, digest)
-    if DEST.exists():
-        print(f"removing the previous {DEST.relative_to(ROOT)}")
-        shutil.rmtree(DEST)
-    DEST.mkdir(parents=True)
+    system, _ = host()
+    archive = runtime_archive(system, TARGET)
+    install_standalone(archive, DEST)
+    if system == "windows":
+        bundle_vc_runtime()
     if windows_arm64():
-        install_windows_arm64(archive)
-        bundle_vc_runtime()
-        for cache in DEST.rglob("__pycache__"):
-            shutil.rmtree(cache, ignore_errors=True)
-        return
-    if key[0] == "windows":
-        install_windows(archive)
-        bundle_vc_runtime()
-    else:
-        install_standalone(archive)
-    python = str(interpreter_path())
-    run(python, "-m", "pip", "install", "--disable-pip-version-check", "--no-warn-script-location", "--only-binary=:all:", "-r", str(REQUIREMENTS))
-    # Byte code is written at run time where the folder is writable; none of it is shipped.
+        install_windows_arm64_sources()
+    # For Windows ARM64 pip observes the already-installed, locally built sep and
+    # pyerfa. All other installed wheels are checked against the universal lock.
+    pip_install(interpreter_path(), REQUIREMENTS)
+    if system == "linux" and TARGET == "aarch64":
+        install_linux_arm64_site(DEST)
     for cache in DEST.rglob("__pycache__"):
         shutil.rmtree(cache, ignore_errors=True)
 
@@ -429,36 +429,62 @@ def build() -> None:
 def check() -> None:
     python = interpreter_path()
     if not python.is_file():
-        raise SystemExit(f"error: {python.relative_to(ROOT)} is missing; run packaging/python/setup_python.py")
+        raise SystemExit(f"error: {python} is missing; run packaging/python/setup_python.py")
+    if host()[0] == "linux" and TARGET == "aarch64":
+        check_linux_arm64_site(DEST)
     if host()[0] == "windows":
         missing = [n for n in VC_REQUIRED if not (DEST / n).is_file()]
         if missing:
-            raise SystemExit(f"error: the Visual C++ runtime is not bundled ({', '.join(missing)}); run packaging/python/setup_python.py")
+            raise SystemExit(f"error: Visual C++ runtime is missing: {', '.join(missing)}")
         if pe_machine(python) != PE_MACHINE[TARGET]:
-            raise SystemExit(f"error: {python.relative_to(ROOT)} is not built for {TARGET}; run packaging/python/setup_python.py")
-    if runs_here():
-        run(str(python), "-I", "-c", SELF_TEST)
-        return
-    # An ARM64 runtime on an x86-64 PC: every module is there and its native code is ARM64.
-    site_packages = DEST / "Lib" / "site-packages"
-    absent = [m for m in SELF_TEST_MODULES if not (site_packages / m).exists() and not any(site_packages.glob(f"{m}.*.pyd"))]
-    if absent:
-        raise SystemExit(f"error: {', '.join(absent)} missing from {site_packages.relative_to(ROOT)}")
-    foreign = [p for p in site_packages.rglob("*.pyd") if pe_machine(p) != PE_MACHINE[TARGET]]
-    if foreign:
-        raise SystemExit(f"error: {len(foreign)} modules are not built for {TARGET}, the first {foreign[0]}")
-    print(f"{len(SELF_TEST_MODULES)} modules present, every native module built for {TARGET} (the runtime cannot start on this PC)")
+            raise SystemExit(f"error: {python} is not built for {TARGET}")
+    env = os.environ.copy()
+    env.setdefault("ORT_DISABLE_TELEMETRY", "1")
+    run(str(python), "-I", "-c", SELF_TEST, env=env)
+    run(str(python), "-I", "-m", "pip", "--isolated", "check", env=env)
+    if host()[0] == "linux":
+        # Import and file presence only: do not require a GPU or Vulkan driver on CI.
+        run(str(python), "-I", "-c", "from pathlib import Path; import onnxruntime_ep_webgpu as w; "
+            "assert Path(w.get_library_path()).is_file(); print('WebGPU plugin:', w.get_library_path())", env=env)
+    if host()[0] == "windows" and TARGET == "x86_64":
+        library = DEST / "Lib" / "site-packages" / "onnxruntime" / "capi" / "DirectML.dll"
+        if not library.is_file() or pe_machine(library) != PE_MACHINE[TARGET]:
+            raise ValueError(f"DirectML.dll is missing or not built for {TARGET}: {library}")
+        run(str(python), "-I", "-c", "import onnxruntime as ort; p = ort.get_available_providers(); "
+            "print('Available ONNX providers:', p); assert 'DmlExecutionProvider' in p", env=env)
+    if host()[0] == "macos":
+        arch = "arm64" if TARGET == "aarch64" else "x86_64"
+        run(sys.executable, str(MACOS_RUNTIME_CHECK), str(DEST), "--arch", arch, "--max-minimum", "14.0")
+    run(str(python), "-I", "-B", str(SMOKE), env=env)
+
+
+def bootstrap(destination: Path) -> None:
+    """Install a patched Linux interpreter and hash-locked Pillow for packaging tools."""
+    system, machine = host()
+    if system != "linux":
+        raise SystemExit("error: --bootstrap is for Linux release containers")
+    archive = runtime_archive(system, machine)
+    install_standalone(archive, destination)
+    python = interpreter_path(destination)
+    pip_install(python, TOOLS_REQUIREMENTS)
+    run(str(python), "-I", "-m", "pip", "--isolated", "check")
+    run(str(python), "-I", "-c", f"import sys, PIL; assert sys.version_info[:3] == {tuple(map(int, PYTHON_VERSION.split('.')))!r}; print('Pillow', PIL.__version__)")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--check", action="store_true", help="only test an existing deps/python")
-    parser.add_argument("--target", choices=["x86_64", "aarch64"], default=host()[1], help="the machine of the runtime (Windows only)")
+    parser.add_argument("--check", action="store_true", help="test an existing runtime")
+    parser.add_argument("--target", choices=["x86_64", "aarch64"], default=host()[1], help="native machine of the runtime")
+    parser.add_argument("--bootstrap", type=Path, help="install the Linux packaging tools to this directory")
     args = parser.parse_args()
     global DEST, TARGET
     TARGET = args.target
-    if TARGET != host()[1] and host()[0] != "windows":
-        raise SystemExit("error: --target is for Windows; the other systems build the runtime of their own machine")
+    require_native(TARGET)
+    if args.bootstrap is not None:
+        if args.check:
+            parser.error("--bootstrap and --check cannot be combined")
+        bootstrap(args.bootstrap.resolve())
+        return 0
     if windows_arm64():
         DEST = ROOT / "deps" / "python-arm64"
     if not args.check:

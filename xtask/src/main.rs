@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -113,17 +112,39 @@ fn main() -> ExitCode {
     let r = root();
     let ok = match task.as_str() {
         "ci" => {
-            step("fmt", "cargo", &["fmt", "--all", "--", "--check"])
-                && check("style", checks::style(&r))
-                && check("layers", checks::layers(&r))
-                && check("assets", checks::assets(&r))
-                && check("headers", checks::headers(&r))
-                && step("translations", &py, &["dev/scripts/check_l10n.py"])
-                && step("clippy", "cargo", &["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"])
-                // every failing test of every crate in one run (a CI run on another system shows
-                // them all at once instead of the first binary that fails)
-                && step("test", "cargo", &["test", "--workspace", "--no-fail-fast"])
-                && step("build binaries", "cargo", &["build", "-p", "astrot-cli", "-p", "astrot-app"])
+            // Do not short-circuit: independent checks run even after another failure.
+            // This legacy command is smaller than dev/automation/ci.py, which also checks
+            // Prettier, verified data and native packaging; use that script before a commit.
+            let results = [
+                ("fmt", step("fmt", "cargo", &["+stable", "fmt", "--all", "--", "--check"])),
+                ("style", check("style", checks::style(&r))),
+                ("layers", check("layers", checks::layers(&r))),
+                ("assets", check("assets", checks::assets(&r))),
+                ("headers", check("headers", checks::headers(&r))),
+                ("translations", step("translations", &py, &["dev/scripts/check_l10n.py"])),
+                (
+                    "clippy",
+                    step(
+                        "clippy",
+                        "cargo",
+                        &["+stable", "clippy", "--locked", "--workspace", "--all-targets", "--keep-going", "--", "-D", "warnings"],
+                    ),
+                ),
+                ("test", step("test", "cargo", &["+stable", "test", "--locked", "--workspace", "--no-fail-fast"])),
+                (
+                    "build binaries",
+                    step(
+                        "build binaries",
+                        "cargo",
+                        &["+stable", "build", "--locked", "--keep-going", "-p", "astrot-cli", "-p", "astrot-app"],
+                    ),
+                ),
+            ];
+            println!("\n==> CI summary");
+            for (name, passed) in &results {
+                println!("  {}: {name}", if *passed { "PASS" } else { "FAIL" });
+            }
+            results.iter().all(|(_, passed)| *passed)
         }
         "style" => check("style", checks::style(&r)),
         "pretty" => {
@@ -143,7 +164,7 @@ fn main() -> ExitCode {
         "perf" => {
             let mut a = vec!["dev/scripts/perf.py"];
             a.extend(args.iter().skip(1).map(String::as_str));
-            step("build release cli", "cargo", &["build", "--release", "-p", "astrot-cli"]) && step("perf", &py, &a)
+            step("build release cli", "cargo", &["+stable", "build", "--release", "--locked", "-p", "astrot-cli"]) && step("perf", &py, &a)
         }
         _ => {
             println!("usage: cargo xtask <ci|style|layers|assets|headers|pretty|data|perf>");

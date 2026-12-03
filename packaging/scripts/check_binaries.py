@@ -15,7 +15,6 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# Prominent Notice of Modification and Original Copyright
 # -----------------------------------------------------------------------------
 # This file is an original work of AstroT: no code of another suite is
 # incorporated in it.
@@ -25,10 +24,10 @@
     python packaging/scripts/check_binaries.py windows target/x86_64-pc-windows-msvc/dist
     python packaging/scripts/check_binaries.py windows target/aarch64-pc-windows-msvc/dist
     python packaging/scripts/check_binaries.py linux   target/x86_64-unknown-linux-gnu/dist --max-glibc 2.31
-    python packaging/scripts/check_binaries.py macos   target/aarch64-apple-darwin/dist --arch arm64 --min-macos 11.0
+    python packaging/scripts/check_binaries.py macos   target/aarch64-apple-darwin/dist --arch arm64 --min-macos 14.0
 
-Windows: the executables import no Visual C++ runtime and no universal CRT DLL (the C runtime is
-linked statically), only libraries every Windows 10 and 11 installation carries.
+Windows: the executables directly import no Visual C++ Redistributable DLL. Windows 10 and 11
+provide the Universal CRT, so its DLL and forwarders are allowed by this check.
 Linux: the executables need no glibc symbol newer than --max-glibc, and every library they link is
 part of a desktop installation.
 macOS: the executables link only the libraries and frameworks of the system, carry the expected
@@ -51,7 +50,7 @@ BINARIES = ("astrot", "astrot-cli")
 
 # DLLs that must not be imported: they are part of the Visual C++ Redistributable, not of Windows.
 # The Universal C Runtime (ucrtbase.dll and its api-ms-win-crt-* forwarders) is part of Windows 10
-# and 11 and is intentionally linked dynamically via the hybrid CRT in .cargo/config.toml.
+# and 11 and is allowed; target flags request a static CRT but this check only inspects direct imports.
 WINDOWS_FORBIDDEN = re.compile(r"^(vcruntime\d+(_\d+)?|msvcp\d+(_\w+)?|concrt\d+|vcomp\d+)\.dll$", re.I)
 
 # Libraries a Linux desktop provides; anything else must not be linked by the executables.
@@ -124,7 +123,7 @@ def check_windows(folder: Path) -> None:
         bad = [d for d in imports if WINDOWS_FORBIDDEN.match(d)]
         if bad:
             fail(f"{exe.name} imports {', '.join(bad)}: build with the static C runtime (.cargo/config.toml)")
-        print(f"{exe.name}: {PE_MACHINES[arch][1]}, {len(imports)} system DLLs, static C runtime ({', '.join(sorted(d.lower() for d in imports))})")
+        print(f"{exe.name}: {PE_MACHINES[arch][1]}, {len(imports)} direct DLL imports, no VC redistributable ({', '.join(sorted(d.lower() for d in imports))})")
 
 
 def tool(*args: str) -> str:
@@ -175,10 +174,10 @@ def main() -> int:
     parser.add_argument("folder", type=Path)
     parser.add_argument("--max-glibc", default="2.31")
     parser.add_argument("--arch", default="arm64")
-    parser.add_argument("--min-macos", default="11.0")
+    parser.add_argument("--min-macos", default="14.0")
     args = parser.parse_args()
     if args.folder.name != "dist":
-        fail(f"{args.folder} is not a dist profile folder: the packages carry only `cargo build --profile dist` binaries")
+        fail(f"{args.folder} is not a dist profile folder: the packages carry only `cargo +stable build --locked --profile dist` binaries")
     if args.system == "windows":
         check_windows(args.folder)
     elif args.system == "linux":

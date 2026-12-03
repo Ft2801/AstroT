@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -514,14 +513,14 @@ fn roundf_to_int(f: f32) -> i32 {
 }
 
 /// `imoper_to_ushort`, division by the flat with its normalisation.
-fn words_div(a: &mut [u16], b: &Master, norm: f32, factor: f32) {
-    crate::parx::each_mut_zip(&mut (a)[..], &(b.data)[..], |v, &m| {
+fn words_div(a: &mut [u16], b: &[f32], master_words: bool, norm: f32, factor: f32) {
+    crate::parx::each_mut_zip(a, b, |v, &m| {
         if m == 0.0 {
             *v = 0;
             return;
         }
         let aval = f32::from(*v);
-        let bval = if b.words { m } else { m * norm };
+        let bval = if master_words { m } else { m * norm };
         *v = robust::roundf_to_word(if factor != 1.0 { factor * (aval / bval) } else { aval / bval });
     });
 }
@@ -723,7 +722,11 @@ fn calibrate_words(
     }
     if let Some(f) = &p.flat {
         check_dims(f, w, h, c, "flat")?;
-        words_div(a, f, norm, p.normalisation);
+        let np = w * h;
+        for ch in 0..c {
+            let range = ch * np..(ch + 1) * np;
+            words_div(&mut a[range.clone()], &f.data[range], f.words, norm, p.normalisation[ch]);
+        }
     }
     if !p.deviants.is_empty() {
         cosmetic_correction_words(&mut a[..w * h], w, h, &p.deviants, p.cfg.cfa);
@@ -739,7 +742,8 @@ pub struct Prepared {
     bias_level: Option<f32>,
     dark: Option<Master>,
     flat: Option<Master>,
-    normalisation: f32,
+    /// Independent normalization for every flat plane (mono retains the original behavior).
+    normalisation: Vec<f32>,
     deviants: Vec<Deviant>,
     history: Vec<String>,
     pub log: Vec<String>,
@@ -823,21 +827,40 @@ pub fn prepare(dir: &Path, cfg: &CalibConfig, seq_bitpix: i64) -> Result<Prepare
         BiasSpec::Master(_) => history.insert(0, "Calibrated with a master bias".to_string()),
         BiasSpec::None => {}
     }
-    let mut normalisation = 1.0f32;
+    let mut normalisation = Vec::new();
     if let Some(f) = flat.as_mut() {
         if cfg.equalize_cfa {
+            if f.channels != 1 {
+                return Err(Error::param("flat", "CFA equalization requires a single-channel mosaic flat"));
+            }
             grey_flat(f);
         }
-        let (w, h) = (f.width, f.height);
-        let (sx, sy) = (w / 3, h / 3);
-        let (_, mean, _) = selection_mean_sigma(&f.data[..w * h], w, h, sx as i64, sy as i64, sx as i64, sy as i64);
-        normalisation = mean as f32;
-        // The special cases of the division factor, caused by how `imoper` works.
-        if cfg.force_16bit && !f.words {
-            normalisation *= if seq_bitpix == 8 { 255.0 } else { 65535.0 };
+        if f.data.iter().any(|v| !v.is_finite()) {
+            return Err(Error::param("flat", "The master flat contains non-finite samples"));
         }
-        log.push(format!("Normalisation value auto evaluated: {normalisation:.3}"));
-        history.push(format!("Calibrated with a master flat, normalization of {normalisation:.3}"));
+        let (w, h) = (f.width, f.height);
+        let (sx, sy) = ((w / 3).max(1), (h / 3).max(1));
+        let (x, y) = ((w - sx) / 2, (h - sy) / 2);
+        let np = w * h;
+        for ch in 0..f.channels {
+            let (count, mean, _) = selection_mean_sigma(&f.data[ch * np..(ch + 1) * np], w, h, x as i64, y as i64, sx as i64, sy as i64);
+            let mut value = mean as f32;
+            if count == 0 || !value.is_finite() || value <= 0.0 {
+                return Err(Error::param("flat", format!("Flat channel {} has no valid positive central normalization", ch + 1)));
+            }
+            // The special cases of the division factor, caused by how `imoper` works.
+            if cfg.force_16bit && !f.words {
+                value *= if seq_bitpix == 8 { 255.0 } else { 65535.0 };
+            }
+            normalisation.push(value);
+            if f.channels == 1 {
+                log.push(format!("Normalisation value auto evaluated: {value:.3}"));
+                history.push(format!("Calibrated with a master flat, normalization of {value:.3}"));
+            } else {
+                log.push(format!("Flat channel {} normalisation: {value:.6}", ch + 1));
+                history.push(format!("Calibrated with master flat channel {}, normalization {value:.6}", ch + 1));
+            }
+        }
     }
     if cfg.fix_xtrans {
         if let Some(master_dark) = dark.as_mut() {
@@ -911,6 +934,23 @@ pub fn calibrate_frame_cfa(
 ) -> Result<(Vec<String>, Vec<String>)> {
     let mut hist = Vec::new();
     let mut log = Vec::new();
+    let n = w.checked_mul(h).and_then(|n| n.checked_mul(c)).ok_or_else(|| Error::param("calibrate", "Image dimensions overflow"))?;
+    if data.len() != n || c == 0 {
+        return Err(Error::param("calibrate", "Image data length does not match its dimensions and channels"));
+    }
+    // Validate every master before touching a pixel: a later mismatch must not
+    // leave a caller with a partially calibrated image.
+    for (name, master) in [("bias", &p.bias), ("dark", &p.dark), ("flat", &p.flat)] {
+        if let Some(master) = master {
+            check_dims(master, w, h, c, name)?;
+            if master.data.len() != n || master.data.iter().any(|v| !v.is_finite()) {
+                return Err(Error::param(name, "Master has incomplete or non-finite samples"));
+            }
+        }
+    }
+    if p.flat.is_some() && p.normalisation.len() != c {
+        return Err(Error::param("flat", "Flat normalization does not match the image channels"));
+    }
     if p.cfg.force_16bit && p.words_norm.is_none() && (p.dark.is_some() || p.flat.is_some() || p.bias.is_some() || p.bias_level.is_some()) {
         return Err(Error::param("calibrate", "Image operations can only be kept 16 bits if first input images are 16 bits. Aborting."));
     }
@@ -982,7 +1022,11 @@ pub fn calibrate_frame_cfa(
     if p.words_norm.is_none() {
         if let Some(f) = &p.flat {
             check_dims(f, w, h, c, "flat")?;
-            imoper(data, &f.data, Oper::Div, p.normalisation);
+            let np = w * h;
+            for ch in 0..c {
+                let range = ch * np..(ch + 1) * np;
+                imoper(&mut data[range.clone()], &f.data[range], Oper::Div, p.normalisation[ch]);
+            }
         }
         if !p.deviants.is_empty() {
             cosmetic_correction(&mut data[..w * h], w, h, &p.deviants, p.cfg.cfa);
@@ -1421,6 +1465,77 @@ mod tests {
         assert!((out.data[5 * width + 3] - 0.5).abs() < 1e-3, "row 5: {}", out.data[5 * width + 3]);
         // ...and the bad row 8 was interpolated to the clean neighbours.
         assert!((out.data[8 * width + 3] - 0.5).abs() < 1e-3, "row 8: {}", out.data[8 * width + 3]);
+        std::fs::remove_dir_all(dir).expect("temporary files are removed");
+    }
+
+    /// A three-channel master flat is normalised with one mean per channel (the centre of
+    /// each plane), and every channel of the calibrated light is divided by its own value:
+    /// a grey star field comes out grey even when the flat of the red channel is brighter.
+    #[test]
+    fn a_three_channel_flat_normalises_every_channel_on_its_own() {
+        let (width, height) = (18usize, 12usize);
+        let unique =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_nanos()).unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!("astrot-calib-rgbflat-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the temporary directory");
+        let np = width * height;
+        let mut light = Image::new(width, height, 3).expect("the light fixture");
+        for v in light.data_mut().iter_mut() {
+            *v = 0.5;
+        }
+        light.meta.set("DATE-OBS", CardValue::Str("2026-01-01T00:00:00".to_string()), "exposure start");
+        astrot_fits::write_image(dir.join("light.fit"), &light, SampleFormat::F32).expect("the light FITS");
+        // The flat: 0.30 in the first plane, 0.60 in the second, 0.90 in the third.
+        let mut flat = Image::new(width, height, 3).expect("the flat fixture");
+        for ch in 0..3 {
+            for v in flat.data_mut()[ch * np..(ch + 1) * np].iter_mut() {
+                *v = 0.3 * (ch + 1) as f32;
+            }
+        }
+        astrot_fits::write_image(dir.join("flat.fit"), &flat, SampleFormat::F32).expect("the flat FITS");
+        let config = CalibConfig { flat: Some(dir.join("flat.fit")), ..CalibConfig::default() };
+        let (path, log) = calibrate_single(&dir, "light.fit", &config).expect("the calibrated light");
+        let joined = log.join("\n");
+        for ch in 0..3 {
+            assert!(
+                joined.contains(&format!("Flat channel {} normalisation: {:.6}", ch + 1, 0.3 * (ch + 1) as f32)),
+                "the normalisation of channel {} is logged: {joined}",
+                ch + 1
+            );
+        }
+        let out = crate::read_float(&path).expect("the calibrated output reads back");
+        assert_eq!(out.channels, 3);
+        for (i, v) in out.data.iter().enumerate() {
+            assert!((v - 1.0).abs() < 1e-3, "the grey field is flat after the division: pixel {i} = {v}");
+        }
+        std::fs::remove_dir_all(dir).expect("temporary files are removed");
+    }
+
+    /// `prepare` refuses a flat whose normalisation is not a positive finite value before any
+    /// frame is written, so a bad master cannot produce a silently divided frame.
+    #[test]
+    fn a_flat_with_a_black_channel_is_refused_before_any_frame() {
+        let (width, height) = (12usize, 9usize);
+        let unique =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_nanos()).unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!("astrot-calib-blackflat-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the temporary directory");
+        let np = width * height;
+        let mut flat = Image::new(width, height, 3).expect("the flat fixture");
+        flat.data_mut()[..np].fill(0.5);
+        flat.data_mut()[np..2 * np].fill(0.5);
+        flat.data_mut()[2 * np..].fill(0.0);
+        astrot_fits::write_image(dir.join("flat.fit"), &flat, SampleFormat::F32).expect("the flat FITS");
+        let config = CalibConfig { flat: Some(dir.join("flat.fit")), ..CalibConfig::default() };
+        let err = prepare(&dir, &config, -32).expect_err("the black channel is refused");
+        assert!(err.to_string().contains("Flat channel 3"), "{err}");
+        let mut non_finite = Image::new(width, height, 1).expect("the flat fixture");
+        non_finite.data_mut().fill(0.5);
+        non_finite.data_mut()[4] = f32::NAN;
+        astrot_fits::write_image(dir.join("nan.fit"), &non_finite, SampleFormat::F32).expect("the flat FITS");
+        let config = CalibConfig { flat: Some(dir.join("nan.fit")), ..CalibConfig::default() };
+        let err = prepare(&dir, &config, -32).expect_err("a non-finite sample is refused");
+        assert!(err.to_string().contains("non-finite"), "{err}");
         std::fs::remove_dir_all(dir).expect("temporary files are removed");
     }
 

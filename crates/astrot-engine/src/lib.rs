@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -44,6 +43,7 @@
 
 mod commands;
 pub mod limits;
+mod live_watch;
 use astrot_par as parx;
 mod registry;
 mod script;
@@ -52,6 +52,7 @@ pub mod words;
 pub use commands::aavso_batch::{AavsoRow, format_extended as aavso_extended, rows_of as aavso_rows};
 pub use commands::annotate::{BurnOptions as BurnAnnotations, burn as burn_annotations, items_of as annotation_items};
 pub use commands::debayer::detect_pattern_from_header;
+pub use commands::live_run::{LIVE_ERROR_FILE, LIVE_ERROR_SESSION, LiveStackControl};
 pub use commands::measure::kept_region_names;
 pub use commands::panelstats::{PanelStats, PanelStatus, tstar_panel_stats};
 pub use commands::params::normalize_lists;
@@ -159,6 +160,23 @@ impl Default for Photometry {
     }
 }
 
+/// The key of the outcome data that asks a frontend to run [`Engine::run_live_session`]:
+/// its value is the rest of the command line (`""` when the line ended with the arguments).
+pub const LIVE_WATCH: &str = "__live_watch__";
+
+/// Whether an outcome of `start_ls` opened a polling session (the files are watched).
+#[must_use]
+fn watch_started(out: &Outcome, state: Option<&LiveStackState>) -> bool {
+    let asked = out.data.as_ref().and_then(|d| d.get("watch_files")).and_then(serde_json::Value::as_bool);
+    asked == Some(true) && state.is_some_and(|st| st.watch_files && st.watch.is_some())
+}
+
+/// The rest of the command line when `start_ls -watch_files` opened a session.
+#[must_use]
+pub fn live_watch_request(out: &Outcome) -> Option<&str> {
+    out.data.as_ref()?.get(LIVE_WATCH)?.as_str()
+}
+
 /// Session state shared by all commands.
 #[derive(Debug)]
 pub struct Engine {
@@ -251,6 +269,10 @@ pub struct Engine {
     /// Each call to `livestack` adds one frame; the image is replaced with the running mean.
     /// `start_ls` resets the accumulator; `stop_ls` clears it and reports the frame count.
     pub live_stack_state: Option<LiveStackState>,
+    /// The handle a frontend keeps while it polls `start_ls -watch_files`: it stops the
+    /// session and publishes its progress even when the engine was moved to a worker thread
+    /// (cloning the `Arc` outlives the move; the atomics need no `&mut Engine`).
+    pub live_control: std::sync::Arc<LiveStackControl>,
     /// The registration hook of the live stacking (`live_stacking_star_align_prepare`): set by
     /// `livestack` around its `register`, it carries the stars of the first frame and whether the
     /// registered frames are written.
@@ -268,10 +290,18 @@ pub struct LiveStackState {
     pub count: usize,
     /// Frames refused because the registration failed.
     pub rejected: usize,
-    /// `start_ls -dark=`: the usable master dark (single channel), resolved path and size.
-    pub dark: Option<(std::path::PathBuf, usize, usize)>,
-    /// `start_ls -flat=`: the usable master flat (single channel), resolved path and size.
-    pub flat: Option<(std::path::PathBuf, usize, usize)>,
+    /// `start_ls -dark=`: resolved master path, width, height and channels.
+    pub dark: Option<(std::path::PathBuf, usize, usize, usize)>,
+    /// `start_ls -flat=`: resolved master path, width, height and channels.
+    pub flat: Option<(std::path::PathBuf, usize, usize, usize)>,
+    /// CFA metadata on the configured masters, when provided.
+    pub dark_pattern: Option<String>,
+    pub flat_pattern: Option<String>,
+    /// Remove a linear gradient from each calibrated input frame.
+    pub gradient_removal: bool,
+    /// The frontend must call `Engine::poll_live_stack` while this flag is set.
+    pub watch_files: bool,
+    pub(crate) watch: Option<live_watch::LiveWatch>,
     /// The flat is a CFA image: `equalize_cfa` on the calibration.
     pub flat_cfa: bool,
     /// `start_ls -32bits`: 32-bit calibrated frames and stack.
@@ -284,6 +314,10 @@ pub struct LiveStackState {
     pub cfa: Option<bool>,
     /// The size of the frames (`seq_rx`, `seq_ry`), known from the first pair.
     pub size: Option<(usize, usize)>,
+    /// Number of input channels before optional CFA demosaicing.
+    pub input_channels: Option<usize>,
+    /// CFA pattern of the first light (if present).
+    pub input_pattern: Option<String>,
     /// The stars of the first frame, the reference of every registration.
     pub ref_stars: Option<Vec<astrot_register::PsfStar>>,
     /// The statistics of the first frame (`refimage_stats`), the reference of the normalisation.
@@ -483,6 +517,7 @@ impl Engine {
             catalog_objects: Vec::new(),
             tables: Vec::new(),
             live_stack_state: None,
+            live_control: std::sync::Arc::new(commands::live_run::LiveStackControl::default()),
             live_reg: None,
             turned: false,
             registry: commands::all(),
@@ -701,6 +736,57 @@ impl Engine {
         self.exec_json(&canon, &params)
     }
 
+    /// Process at most one stable file for a `start_ls -watch_files` session.
+    /// Embedders must call this periodically; the CLI does so until stop/exit.
+    /// An unreadable or incompatible frame is explicitly reported and skipped
+    /// until the file changes; a directory error is returned to the frontend.
+    pub fn poll_live_stack(&mut self) -> Result<Option<Outcome>> {
+        let next = {
+            let Some(st) = self.live_stack_state.as_mut() else { return Ok(None) };
+            let Some(watch) = st.watch.as_mut() else { return Ok(None) };
+            match watch.next_ready(std::time::Instant::now()) {
+                Ok(next) => next,
+                Err(err) => {
+                    // A directory that cannot be scanned ends the session here: the frontends
+                    // cannot recover a watcher that lost its folder, and the loop must stop.
+                    self.live_stack_state = None;
+                    return Err(Error::param("watch_files", format!("Cannot scan watch directory: {err}")));
+                }
+            }
+        };
+        let Some(path) = next else { return Ok(None) };
+        let result = self.exec_json("livestack", &json!({ "args": [path.to_string_lossy()] }));
+        let Some(st) = self.live_stack_state.as_mut() else {
+            // `stop_ls` ran while the frame was processed: the session is over.
+            return Err(Error::param("watch_files", "live stacking session ended while processing a frame"));
+        };
+        if let Some(watch) = st.watch.as_mut() {
+            watch.mark(&path, result.is_ok());
+        }
+        match result {
+            Ok(mut out) => {
+                out.messages.insert(0, format!("Watching: {}", path.display()));
+                Ok(Some(out))
+            }
+            Err(err) => {
+                st.rejected += 1;
+                Ok(Some(Outcome {
+                    messages: vec![format!("Rejected watched frame {}: {err}", path.display())],
+                    data: Some(json!({ "stacked": st.count, "rejected": st.rejected, "error": err.to_string() })),
+                }))
+            }
+        }
+    }
+
+    /// Run the polling loop of a `start_ls -watch_files` session until it stops and give the
+    /// engine back (the session is left open: `stop_ls` reports its counters). `log` receives
+    /// the messages as they happen; they are also appended to `messages`. A failure on the
+    /// watched folder ends the loop and is returned together with the engine, never instead of it.
+    pub fn run_live_loop(self, log: impl FnMut(&str), messages: &mut Vec<String>) -> (Engine, Option<Error>) {
+        let control = self.live_control.clone();
+        commands::live_run::run_live_loop(self, &control, log, messages)
+    }
+
     /// Parse one script/console line without running it. Returns the canonical command name.
     /// The console uses it to prove that a generated process line is valid before an image is
     /// available.
@@ -714,15 +800,75 @@ impl Engine {
     /// Execute one script/console line (comments and blank lines are no-ops), with the syntax
     /// and the semantics of the commands of the reference.
     pub fn exec_line(&mut self, line: &str) -> Result<Outcome> {
-        let w = words::split(line)?;
+        // A line broken after `start_ls -watch_files` (or `start_ls -watch_files stop_ls`
+        // on one line) can read as an unknown option: the command that follows the
+        // opening of the session is taken out here and run once the session stops.
+        let mut after = String::new();
+        let mut cleaned = line.to_string();
+        if let Some(next) = commands::live_run::deferred_command(self, line) {
+            cleaned = "stop_ls".to_string();
+            after = next;
+        }
+        let w = words::split(&cleaned)?;
         if w.is_empty() {
             return Ok(Outcome::default());
         }
-        let mut out = self.exec_words(&w)?;
+        let mut out = match self.exec_words(&w) {
+            Ok(out) => out,
+            Err(err) => {
+                // The session was opened and the parser refused the rest of the line
+                // (a command typed after the options): run it after the session.
+                if self.live_stack_state.as_ref().is_some_and(|st| st.watch.is_some()) {
+                    let next = commands::live_run::deferred_command(self, line);
+                    if let Some(next) = next {
+                        let mut o = self.exec_line("stop_ls")?;
+                        let mut run = self.exec_line(&next)?;
+                        run.messages.splice(0..0, o.messages.drain(..));
+                        return Ok(run);
+                    }
+                }
+                return Err(err);
+            }
+        };
         if let Some(note) = words::quote_warning(&w) {
             out.messages.insert(0, note);
         }
+        // `start_ls -watch_files` hands the line back until the session stops: the
+        // frontend runs the loop (`run_live_session`) before the next command.
+        if watch_started(&out, self.live_stack_state.as_ref()) {
+            out.data = Some(json!({ LIVE_WATCH: after }));
+        }
         Ok(out)
+    }
+
+    /// Run the polling loop of the `start_ls -watch_files` session the last command opened,
+    /// then the command that followed on the line (`rest`, possibly empty).
+    ///
+    /// The loop runs on a copy of the engine, so the caller keeps its own state; when it ends
+    /// (a stop request, the window Stop button, Ctrl+C on the CLI) the finished engine, with
+    /// the running stack as its image, replaces this one and `stop_ls` closes the session.
+    /// `log` receives the messages of the frames as they are stacked.
+    pub fn run_live_session(&mut self, rest: &str, mut log: impl FnMut(&str)) -> Result<Outcome> {
+        // The loop owns the engine while it runs (an `Engine` is not `Clone`: its
+        // identity is kept with a move). The caller does not use it in the meantime:
+        // the CLI runs the loop inside the command line, the window on its worker.
+        let engine = std::mem::replace(self, Engine::new());
+        let mut collected = Vec::new();
+        let (engine, failure) = engine.run_live_loop(|m| log(m), &mut collected);
+        *self = engine;
+        if let Some(err) = failure {
+            return Err(err);
+        }
+        let control = self.live_control.clone();
+        let (frames, rejected) = (control.frames(), control.rejected());
+        let mut out = if self.live_stack_state.is_some() { self.exec_line("stop_ls")? } else { Outcome::default() };
+        out.data = Some(json!({ "stacked": frames, "rejected": rejected }));
+        if rest.trim().is_empty() {
+            return Ok(out);
+        }
+        let mut deferred = self.exec_line(rest)?;
+        deferred.messages.splice(0..0, out.messages);
+        Ok(deferred)
     }
 
     /// Run a whole script (`.ssf`, or `.tss`, which is the same language); stops at the first

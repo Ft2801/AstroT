@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file implements the reading and the rendering of the sky maps of K. M.
 // Gorski et al., "HEALPix: A Framework for High-Resolution Discretization and

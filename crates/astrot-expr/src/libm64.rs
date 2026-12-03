@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file reproduces the mathematics of the glibc libm (hosted at
 // https://www.gnu.org/software/libc/), which is licensed under

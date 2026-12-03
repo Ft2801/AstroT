@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -624,7 +623,7 @@ mod tests {
     }
 
     fn data() -> String {
-        format!("{}/../../data", env!("CARGO_MANIFEST_DIR"))
+        std::env::var("ASTROT_DATA_DIR").unwrap_or_else(|_| format!("{}/../../data", env!("CARGO_MANIFEST_DIR")))
     }
 
     fn cat_args(v: &[&str]) -> Vec<String> {
@@ -679,7 +678,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("astrot-catsearch-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("found.csv");
-        let line = format!("catalog_search -catalog=messier -name=M42 -out={} -dir={}", path.display(), data());
+        let line = format!("catalog_search -catalog=messier -name=M42 \"-out={}\" \"-dir={}\"", path.display(), data());
         let out = e.exec_line(&line).expect("the search");
         assert!(out.messages.iter().any(|m| m.starts_with("M42  RA 83.81817")), "{:?}", out.messages);
         let csv = std::fs::read_to_string(&path).expect("the csv");
@@ -690,7 +689,7 @@ mod tests {
     #[test]
     fn a_cone_search_uses_arcminutes_and_reports_the_nearest_first() {
         let mut e = engine();
-        let line = format!("catalog_search -catalog=messier -ra=83.82208 -dec=-5.39111 -radius=360 -max=5 -dir={}", data());
+        let line = format!("catalog_search -catalog=messier -ra=83.82208 -dec=-5.39111 -radius=360 -max=5 \"-dir={}\"", data());
         let out = e.exec_line(&line).expect("the search");
         assert!(out.messages[0].starts_with("M42"), "{:?}", out.messages);
         assert!(out.messages.iter().any(|m| m.contains("objects found")));

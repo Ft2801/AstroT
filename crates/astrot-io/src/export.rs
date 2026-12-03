@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -24,7 +23,6 @@
 // in 2026.
 // -----------------------------------------------------------------------------
 
-use std::io::Write;
 use std::path::Path;
 
 use astrot_core::{Error, Image, Result};
@@ -282,14 +280,10 @@ pub fn psb_bytes(img: &Image, reverse_rows: bool) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Write bytes atomically.
+/// Write bytes atomically (the temporary file, its flush and the rename are the
+/// shared ones of `astrot_core::atomic`).
 pub fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("astrot-tmp");
-    {
-        let mut f = std::fs::File::create(&tmp).map_err(|e| Error::io(path, e))?;
-        f.write_all(bytes).map_err(|e| Error::io(path, e))?;
-    }
-    std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
+    astrot_core::atomic::write_atomic(path, bytes)
 }
 
 #[cfg(test)]

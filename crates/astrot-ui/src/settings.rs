@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
@@ -50,8 +49,8 @@ pub struct AppSettings {
     /// TStar `general/show_welcome`.
     pub show_welcome: bool,
     /// No time limit on the long operations (AI tools, plate solving, model and database
-    /// downloads): on by default, a slow computer or connection needs more than any fixed
-    /// limit; off brings the limits back (`core.no_time_limits`).
+    /// downloads): off by default, they stop after a generous deadline (never under half an
+    /// hour, `limits::FLOOR`); on, they run for as long as they need (`core.no_time_limits`).
     pub no_time_limits: bool,
     // Display (TStar)
     /// TStar `display/default_stretch` (used for documents opened after the change).
@@ -75,6 +74,8 @@ pub struct AppSettings {
     pub graxpert_path: String,
     /// TStar `paths/starnet`.
     pub starnet_path: String,
+    /// Optional separately installed StarNet binary that the user confirms is CPU-only.
+    pub starnet_cpu_path: String,
     /// The ASTAP executable of the ASTAP plate solver (`core.astap_exe`); AstroT does not ship
     /// ASTAP, the native solver is the default.
     pub astap_exe: String,
@@ -146,7 +147,7 @@ impl Default for AppSettings {
             language: Lang::System,
             check_updates: true,
             show_welcome: true,
-            no_time_limits: true,
+            no_time_limits: false,
             // The applied default of the display toolbar: images open in linked Auto Stretch.
             // (TStar's Settings combo prefills "Linear" only for a missing key; every stored
             // value wins here and the combo defaults to the live application default.)
@@ -159,6 +160,7 @@ impl Default for AppSettings {
             auto_conversion: "Ask".into(),
             graxpert_path: String::new(),
             starnet_path: String::new(),
+            starnet_cpu_path: String::new(),
             astap_exe: String::new(),
             astap_database: String::new(),
             astap_extra_args: String::new(),
@@ -186,6 +188,51 @@ impl Default for AppSettings {
     }
 }
 
+/// The outcome of reading the settings file: the settings, the reason they could not be
+/// read as a file of settings (if any), and the path the damaged file was preserved under.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SettingsLoad {
+    pub(crate) settings: AppSettings,
+    pub(crate) problem: Option<String>,
+    pub(crate) preserved: Option<PathBuf>,
+}
+
+impl SettingsLoad {
+    /// Whether the file existed but could not be used.
+    pub(crate) fn is_damaged(&self) -> bool {
+        self.problem.is_some()
+    }
+}
+
+/// The backup name of the settings file (`settings.json.bak`).
+fn backup_path(path: &std::path::Path) -> PathBuf {
+    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".bak");
+    path.with_file_name(name)
+}
+
+/// Copy a settings file that does not parse aside, so the user can inspect or repair it.
+///
+/// The copy carries a timestamp and a longer damaged file never overwrites an earlier
+/// copy of the same text: the first broken file of a session is the one worth keeping.
+fn preserve_broken_settings(path: &std::path::Path, text: &str) -> Option<PathBuf> {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
+    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(format!(".broken-{stamp}"));
+    let target = path.with_file_name(name);
+    // The same damaged text is already preserved: do not multiply the copies.
+    if let Ok(existing) = std::fs::read_dir(path.parent().unwrap_or(std::path::Path::new("."))) {
+        for entry in existing.flatten() {
+            let candidate = entry.path();
+            let name = candidate.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            if name.starts_with("settings.json.broken-") && std::fs::read(&candidate).is_ok_and(|bytes| bytes == text.as_bytes()) {
+                return Some(candidate);
+            }
+        }
+    }
+    std::fs::write(&target, text).ok().map(|()| target)
+}
+
 impl AppSettings {
     /// Directory of the settings file: `$ASTROT_CONFIG`, else `~/.config/astrot` on Unix (the path
     /// of Qt's QSettings) and `%APPDATA%\astrot` on Windows.
@@ -200,25 +247,43 @@ impl AppSettings {
         Self::config_dir().join("settings.json")
     }
 
-    /// Load the persisted settings; missing files or corrupt JSON fall back to the defaults
-    /// for the missing keys (serde(default) keeps forward compatibility).
-    pub(crate) fn load() -> Self {
+    /// Load with the report of what happened to the file: the settings and, when the file
+    /// could not be read as settings, the text of the error and the path the damaged file
+    /// was preserved under. The window keeps the report to log the damage once at start-up
+    /// (see `AstroTApp::new`); `load` would drop it, and the defaults would be a silent reset.
+    pub(crate) fn load_report() -> SettingsLoad {
         Self::load_from(&Self::config_path())
     }
 
     /// Load from an explicit path (the test hook; `load` uses the config path).
-    pub(crate) fn load_from(path: &std::path::Path) -> Self {
-        let Ok(text) = std::fs::read_to_string(path) else { return Self::default() };
-        let mut s: Self = serde_json::from_str(&text).unwrap_or_default();
-        if s.stack_defaults_version < 1 {
+    ///
+    /// A file that is not valid JSON, or that holds a value of another shape, is copied
+    /// aside as `settings.json.broken-<timestamp>` (the first time only: later runs keep
+    /// that copy instead of overwriting it with the same damaged text) and the defaults are
+    /// returned with the reason. The migration of an older file runs on the values that
+    /// were read, so a settings file of an older version is upgraded in memory and written
+    /// back on the next save.
+    pub(crate) fn load_from(path: &std::path::Path) -> SettingsLoad {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return SettingsLoad { settings: Self::default(), problem: None, preserved: None };
+        };
+        let parsed = serde_json::from_str::<Self>(&text);
+        let (mut settings, problem) = match parsed {
+            Ok(s) => (s, None),
+            Err(err) => {
+                let preserved = preserve_broken_settings(path, &text);
+                (Self::default(), Some(format!("the settings file could not be read: {err}")))
+            }
+        };
+        if settings.stack_defaults_version < 1 {
             let d = Self::default();
-            s.stack_rejection = d.stack_rejection;
-            s.stack_norm = d.stack_norm;
-            s.drizzle_scale = d.drizzle_scale;
-            s.planet_stack_percent = d.planet_stack_percent;
-            s.stack_defaults_version = d.stack_defaults_version;
+            settings.stack_rejection = d.stack_rejection;
+            settings.stack_norm = d.stack_norm;
+            settings.drizzle_scale = d.drizzle_scale;
+            settings.planet_stack_percent = d.planet_stack_percent;
+            settings.stack_defaults_version = d.stack_defaults_version;
         }
-        s
+        SettingsLoad { settings, problem, preserved }
     }
 
     /// Persist the settings; creates the config directory if needed. Returns the file path.
@@ -230,9 +295,22 @@ impl AppSettings {
     }
 
     /// Persist to an explicit path (the test hook; `save` uses the config path).
+    ///
+    /// The write is atomic (temporary file, flush, rename) and keeps the previous file as
+    /// `settings.json.bak`: a crash during the save cannot leave a truncated settings file
+    /// behind, and the backup is what the user or a future load falls back to.
     pub(crate) fn save_to(&self, path: &std::path::Path) -> Result<PathBuf, String> {
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, text).map_err(|e| e.to_string())?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        if path.is_file() {
+            let backup = backup_path(path);
+            // A failed copy of the previous file must not stop the save: the atomic write
+            // still protects the new one.
+            let _ = std::fs::copy(path, backup);
+        }
+        astrot_core::atomic::write_atomic(path, text.as_bytes()).map_err(|e| e.to_string())?;
         Ok(path.to_path_buf())
     }
 
@@ -266,6 +344,7 @@ impl AppSettings {
         };
         push("core.graxpert_path", &self.graxpert_path);
         push("core.starnet_exe", &self.starnet_path);
+        push("core.starnet_cpu_exe", &self.starnet_cpu_path);
         // The platesolve command reads `core.astap_db` and TStar's `paths.astap_extra` group.
         push("core.astap_exe", &self.astap_exe);
         push("core.astap_db", &self.astap_database);
@@ -292,7 +371,8 @@ mod tests {
         let path = std::env::temp_dir().join(format!("astrot_cfg_{}.json", std::process::id()));
         std::fs::remove_file(&path).ok();
         let loaded_first = AppSettings::load_from(&path);
-        assert_eq!(loaded_first, AppSettings::default(), "missing file gives the defaults");
+        assert_eq!(loaded_first.settings, AppSettings::default(), "missing file gives the defaults");
+        assert!(!loaded_first.is_damaged(), "a missing file is not a damaged one");
         let s = AppSettings {
             language: crate::l10n::Lang::It,
             threads: 4,
@@ -303,7 +383,7 @@ mod tests {
         };
         s.save_to(&path).expect("settings persist");
         assert!(path.exists());
-        let back = AppSettings::load_from(&path);
+        let back = AppSettings::load_from(&path).settings;
         assert_eq!(back, s, "JSON roundtrip keeps every field");
         let mut engine = astrot_engine::Engine::new();
         back.apply_to_engine(&mut engine);
@@ -317,7 +397,7 @@ mod tests {
     fn partial_json_keeps_defaults_for_missing_keys() {
         let path = std::env::temp_dir().join(format!("astrot_cfg_partial_{}.json", std::process::id()));
         std::fs::write(&path, r#"{"language":"it","threads":2}"#).expect("test fixture");
-        let s = AppSettings::load_from(&path);
+        let s = AppSettings::load_from(&path).settings;
         assert_eq!(s.language, crate::l10n::Lang::It);
         assert_eq!(s.threads, 2);
         assert_eq!(s.planet_stack_percent, 20, "missing keys take the defaults");
@@ -333,13 +413,53 @@ mod tests {
         // A file of the version that saved the defaults without using them.
         std::fs::write(&path, r#"{"stack_rejection":"sigma","stack_norm":"additive","drizzle_scale":1.0,"planet_stack_percent":25}"#)
             .unwrap();
-        let s = AppSettings::load_from(&path);
+        let s = AppSettings::load_from(&path).settings;
         assert_eq!((s.stack_rejection.as_str(), s.stack_norm.as_str(), s.planet_stack_percent), ("winsorized", "additive+scaling", 20));
         assert_eq!((rejection_index(&s.stack_rejection), norm_index(&s.stack_norm)), (5, 3));
         // A choice made with the defaults in use stays.
         std::fs::write(&path, r#"{"stack_rejection":"mad","stack_norm":"none","stack_defaults_version":1}"#).unwrap();
-        let s = AppSettings::load_from(&path);
+        let s = AppSettings::load_from(&path).settings;
         assert_eq!((s.stack_rejection.as_str(), s.stack_norm.as_str()), ("mad", "none"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A settings file that does not parse is kept aside and the defaults come back with
+    /// the reason; a second load keeps the same copy instead of writing another one.
+    #[test]
+    fn a_damaged_settings_file_is_preserved_once_and_reported() {
+        let dir = std::env::temp_dir().join(format!("astrot_settings_broken_{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "{not json").unwrap();
+        let first = AppSettings::load_from(&path);
+        assert!(first.is_damaged());
+        assert_eq!(first.settings, AppSettings::default());
+        let preserved = first.preserved.clone().expect("the damaged file is kept");
+        assert_eq!(std::fs::read_to_string(&preserved).unwrap(), "{not json");
+        let second = AppSettings::load_from(&path);
+        assert_eq!(second.preserved, Some(preserved), "the same copy is reported, a new one is not made");
+        let copies = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".broken-")).count();
+        assert_eq!(copies, 1, "one preserved copy per damaged text");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Saving keeps the previous file as `settings.json.bak` and never leaves the settings
+    /// file half written: after a save the file parses and the backup holds the older text.
+    #[test]
+    fn a_save_keeps_the_previous_file_as_a_backup() {
+        let dir = std::env::temp_dir().join(format!("astrot_settings_bak_{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let first = AppSettings { threads: 2, ..AppSettings::default() };
+        first.save_to(&path).expect("the first save");
+        let second = AppSettings { threads: 6, ..AppSettings::default() };
+        second.save_to(&path).expect("the second save");
+        let back = AppSettings::load_from(&path).settings;
+        assert_eq!(back.threads, 6);
+        let bak = AppSettings::load_from(&backup_path(&path)).settings;
+        assert_eq!(bak.threads, 2, "the backup holds the previous settings");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

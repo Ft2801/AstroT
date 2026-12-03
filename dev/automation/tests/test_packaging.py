@@ -1,0 +1,167 @@
+# -----------------------------------------------------------------------------
+# This file is part of AstroT, a Professional Astrophotography Processing Suite.
+# Copyright (C) 2026 Fabio Tempera (Ft2801)
+#
+# AstroT is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version. This software comes WITHOUT ANY WARRANTY. See the GNU General Public
+# License at <https://www.gnu.org/licenses/> for details.
+#
+# This file is an original work of AstroT.
+# -----------------------------------------------------------------------------
+"""Small Linux packaging fixtures; these do not replace a real release build."""
+
+from __future__ import annotations
+
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+TARGET = "x86_64-unknown-linux-gnu"
+
+
+@unittest.skipIf(platform.system() == "Windows", "POSIX shell fixture")
+class FftwBuildSettings(unittest.TestCase):
+    def test_invalid_job_count_fails_before_download(self):
+        env = dict(os.environ, ASTROT_FFTW_BUILD_JOBS="0")
+        result = subprocess.run(["bash", str(ROOT / "packaging/scripts/build_fftw.sh"), TARGET], env=env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must be a positive integer", result.stderr)
+
+    def test_linux_build_invokes_fftw_relocator(self):
+        script = (ROOT / "packaging/scripts/build_fftw.sh").read_text(encoding="utf-8")
+        self.assertIn('bash "${ROOT}/packaging/scripts/relocate_fftw_linux.sh" "$DEST/lib"', script)
+        self.assertIn("patchelf", (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(platform.system() == "Linux" and shutil.which("cc") and shutil.which("patchelf"), "Linux, C compiler and patchelf required")
+    def test_linux_fftw_relocation_uses_only_origin_and_loads_threads(self):
+        with tempfile.TemporaryDirectory(prefix="astrot-fftw-relocate-") as tmp:
+            root = Path(tmp)
+            lib = root / "old"
+            lib.mkdir()
+            (root / "main.c").write_text("int fixture_main(void) { return 123; }\n", encoding="utf-8")
+            (root / "threads.c").write_text("extern int fixture_main(void); int fixture_threads(void) { return fixture_main(); }\n", encoding="utf-8")
+            subprocess.run(["cc", "-fPIC", "-shared", "-Wl,-soname,libfftw3f.so.3", "-o", str(lib / "libfftw3f.so.3"), str(root / "main.c")], check=True)
+            subprocess.run(["cc", "-fPIC", "-shared", "-Wl,-soname,libfftw3f_threads.so.3", "-Wl,-rpath,/old/build/path", "-o", str(lib / "libfftw3f_threads.so.3"), str(root / "threads.c"), "-L", str(lib), "-l:libfftw3f.so.3"], check=True)
+            helper = ROOT / "packaging/scripts/relocate_fftw_linux.sh"
+            subprocess.run(["bash", str(helper), str(lib)], check=True)
+            for path in lib.glob("*.so.3"):
+                self.assertEqual(subprocess.check_output(["patchelf", "--print-rpath", str(path)], text=True).strip(), "$ORIGIN")
+            moved = root / "relocated"
+            lib.rename(moved)
+            env = os.environ.copy()
+            env.pop("LD_LIBRARY_PATH", None)
+            env.pop("LD_PRELOAD", None)
+            code = "import ctypes, sys; lib = ctypes.CDLL(sys.argv[1]); assert lib.fixture_threads() == 123"
+            subprocess.run([sys.executable, "-I", "-B", "-c", code, str(moved / "libfftw3f_threads.so.3")], env=env, check=True)
+            (moved / "libfftw3f_threads.so.3").unlink()
+            missing = subprocess.run(["bash", str(helper), str(moved)], capture_output=True, text=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("is missing", missing.stderr)
+
+
+@unittest.skipUnless(platform.system() == "Linux", "Linux shell packaging fixture")
+class PackagingFixtures(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="astrot-packaging-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        for relative in ("dev/scripts/package_release.sh", "packaging/linux/package_linux.sh"):
+            destination = self.root / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, destination)
+        self.make_file("Cargo.toml", '[workspace.package]\nversion = "1.0.0"\n')
+        for name in ("astrot", "astrot-cli"):
+            self.make_file(f"target/{TARGET}/dist/{name}", "#!/bin/sh\nexit 0\n", executable=True)
+        self.make_file("deps/python/bin/python3", "#!/bin/sh\nexit 0\n", executable=True)
+        self.make_file(f"deps/fftw/{TARGET}/lib/libfftw3f.so.3", "fake FFTW")
+        self.make_file(f"deps/fftw/{TARGET}/lib/libfftw3f_threads.so.3", "fake threads")
+        self.make_file(f"deps/fftw/{TARGET}/licenses/fftw/COPYING", "fixture licence")
+        self.data = self.root / "verified data cache"
+        self.make_file("verified data cache/spcc-database/curve.json", "{}")
+        for name in ("astrot_onnx", "cosmic_bridge", "graxpert_bridge", "rar_worker", "starnet_converter"):
+            self.make_file(f"scripts/{name}.py", "# fixture\n")
+        self.make_file("scripts/example.tss", "fixture")
+        self.make_file("docs/licenses/sep/LGPL_LICENSE.txt", "fixture licence")
+        self.make_file("docs/licenses/python-build-standalone/licenses/LICENSE.openssl-3.txt", "fixture licence")
+        self.make_file("packaging/scripts/make_assets.py", "# fixture\n")
+        self.make_file("packaging/scripts/make_text_assets.py", "# fixture\n")
+        for size in (16, 24, 32, 48, 64, 128, 256, 512):
+            self.make_file(f"packaging/assets/astrot-{size}.png", "fixture")
+        for name in ("astrot.desktop", "AppRun", "astrot.metainfo.xml.in"):
+            self.make_file(f"packaging/linux/{name}", "fixture __VERSION__ __DATE__")
+        runtime_dir = self.root / "packaging/linux/appimage-runtime"
+        runtime_dir.mkdir()
+        for arch in ("x86_64", "aarch64"):
+            shutil.copy2(ROOT / f"packaging/linux/appimage-runtime/runtime-{arch}", runtime_dir)
+        self.trace = self.root / "tools.log"
+        self.make_file("tools/appimagetool", '#!/bin/sh\n'
+                       'test "$1" = --no-appstream && test "$2" = --runtime-file && test -f "$3" || exit 42\n'
+                       'test "$(basename "$3")" = "runtime-$ARCH" || exit 43\n'
+                       'echo appimage >> "$TRACE"\nfor last do :; done\nprintf appimage > "$last"\n', executable=True)
+        self.make_file("tools/dpkg-deb", '#!/bin/sh\necho deb >> "$TRACE"\nfor last do :; done\nprintf deb > "$last"\n', executable=True)
+        self.env = dict(os.environ, ASTROT_PACKAGE_DATA_DIR=str(self.data), TRACE=str(self.trace))
+        self.env["PATH"] = str(self.root / "tools") + os.pathsep + self.env.get("PATH", "")
+
+    def make_file(self, relative, text, executable=False):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        if executable:
+            path.chmod(0o755)
+
+    def run_script(self, *args):
+        result = subprocess.run(["bash", *args], cwd=self.root, env=self.env, text=True, capture_output=True)
+        if result.returncode:
+            self.fail(f"script {args} failed ({result.returncode}):\n{result.stdout}\n{result.stderr}")
+        return result
+
+    def test_portable_archive_uses_verified_data_and_fftw(self):
+        self.run_script("dev/scripts/package_release.sh", "v1.0.0", TARGET)
+        archive = self.root / f"dist/AstroT-v1.0.0-{TARGET}.tar.gz"
+        with tarfile.open(archive, "r:gz") as tar:
+            names = set(tar.getnames())
+        prefix = f"AstroT-v1.0.0-{TARGET}/"
+        self.assertIn(prefix + "share/astrot/data/spcc-database/curve.json", names)
+        self.assertIn(prefix + "bin/libfftw3f.so.3", names)
+        self.assertIn(prefix + "licenses/fftw/COPYING", names)
+        self.assertIn(prefix + "docs/licenses/sep/LGPL_LICENSE.txt", names)
+        self.assertIn(prefix + "docs/licenses/python-build-standalone/licenses/LICENSE.openssl-3.txt", names)
+
+    def test_linux_formats_can_be_attempted_independently(self):
+        script = "packaging/linux/package_linux.sh"
+        self.run_script(script, "1.0.0", "x86_64", TARGET, "appimage")
+        self.assertEqual(self.trace.read_text().splitlines(), ["appimage"])
+        self.run_script(script, "1.0.0", "x86_64", TARGET, "deb")
+        self.assertEqual(self.trace.read_text().splitlines(), ["appimage", "deb"])
+        self.assertTrue((self.root / "dist/AstroT-1.0.0-x86_64.AppImage").is_file())
+        self.assertTrue((self.root / "dist/astrot_1.0.0_amd64.deb").is_file())
+
+    def test_arm_appimage_selects_the_arm_runtime_in_fixture(self):
+        self.run_script("packaging/linux/package_linux.sh", "1.0.0", "aarch64", TARGET, "appimage")
+        self.assertEqual(self.trace.read_text().splitlines(), ["appimage"])
+        self.assertTrue((self.root / "dist/AstroT-1.0.0-aarch64.AppImage").is_file())
+
+    def test_changed_appimage_runtime_stops_packaging_before_tool(self):
+        runtime = self.root / "packaging/linux/appimage-runtime/runtime-x86_64"
+        runtime.write_bytes(runtime.read_bytes() + b"tampered")
+        command = ["bash", "packaging/linux/package_linux.sh", "1.0.0", "x86_64", TARGET, "appimage"]
+        result = subprocess.run(command, cwd=self.root, env=self.env, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("FAILED", result.stdout + result.stderr)
+        self.assertFalse(self.trace.exists(), "appimagetool ran despite a changed runtime")
+        # The Debian package is independent of the AppImage runtime.
+        self.run_script("packaging/linux/package_linux.sh", "1.0.0", "x86_64", TARGET, "deb")
+        self.assertEqual(self.trace.read_text().splitlines(), ["deb"])
+
+
+if __name__ == "__main__":
+    unittest.main()

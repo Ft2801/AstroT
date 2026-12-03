@@ -1,12 +1,13 @@
-# Third-Party Open Source Licenses
+# Third-Party Licenses and Notices
 
-AstroT is written in Rust and links only permissively licensed open source crates plus the copyleft
-sources listed in [ATTRIBUTION.md](ATTRIBUTION.md). This file compiles the copyright notices and
-license class of every crate in the distributed binaries, as required by their respective terms.
-The inventory below is regenerated from the pinned `Cargo.lock` with:
+AstroT is written in Rust and uses the crates listed below, as well as sources listed in
+[ATTRIBUTION.md](ATTRIBUTION.md). Release packages include additional components described in the
+later sections, including components with their own redistribution terms. This inventory summarises
+licence identifiers; it does not replace the licence texts supplied by their respective authors.
+The Rust inventory below is regenerated from the pinned `Cargo.lock` with:
 
 ```bash
-cargo metadata --format-version 1 | python3 -c \
+cargo +stable metadata --locked --format-version 1 | python3 -c \
   "import json,sys,collections; d=json.load(sys.stdin); \
    g=collections.defaultdict(set); \
    [g[p.get('license') or 'UNKNOWN'].add(p['name']) for p in d['packages']]; \
@@ -15,7 +16,7 @@ cargo metadata --format-version 1 | python3 -c \
 
 The sources AstroT carries from TStar, Siril, Seti Astro Suite Pro, RapidRAW and VeraLux Suite are licensed under
 GPL-3.0 / AGPL-3.0 and are documented, per file, in [ATTRIBUTION.md](ATTRIBUTION.md); they are not
-repeated here. None of the crates below conflicts with the GPL-3.0 licensing of the combined work.
+repeated here. Crate licence expressions below are those declared by their publishers.
 
 ---
 
@@ -28,6 +29,7 @@ repeated here. None of the crates below conflicts with the GPL-3.0 licensing of 
 5. [System libraries used at runtime](#5-system-libraries-used-at-runtime)
 6. [Python runtime of the AI bridges](#6-python-runtime-of-the-ai-bridges)
 7. [FFTW libraries (installers and archives)](#7-fftw-libraries-installers-and-archives)
+8. [AppImage type 2 runtime](#8-appimage-type-2-runtime)
 
 ---
 
@@ -35,24 +37,24 @@ repeated here. None of the crates below conflicts with the GPL-3.0 licensing of 
 
 Crates named directly in the workspace manifests, with the role they play in AstroT:
 
-| Crate | Version | License | Role |
-|---|---|---|---|
-| egui / eframe / epaint | 0.37 | MIT OR Apache-2.0 | GUI toolkit and rasteriser |
-| serde / serde_json | 1.x | MIT OR Apache-2.0 | JSON commands, state and protocol |
-| image, png, tiff, webp, zune-jpeg, jxl-oxide | current lock | MIT OR Apache-2.0 | Image I/O codecs |
-| rawloader | 0.37 | LGPL-2.1 | Camera RAW file decoding |
-| quick-xml | 0.x | MIT | FITS/XISF XML |
-| flate2, zlib-rs | 1.x | MIT OR Apache-2.0 / Zlib | DEFLATE compression |
-| lz4_flex | 0.x | MIT | XISF LZ4 compression |
-| ruzstd | 0.x | MIT | XISF Zstd decompression |
-| rayon | 1.x | MIT OR Apache-2.0 | Data parallelism |
-| ureq, rustls, webpki-roots | 2.x/0.x | MIT OR Apache-2.0 / ISC | HTTPS catalogue queries |
-| lcms2 | 6.x | MIT | ICC colour profiles |
-| jxl-encoder | 0.x | AGPL-3.0-only OR LicenseRef-Imazen-Commercial | JPEG XL writing |
-| regex | 1.x | MIT OR Apache-2.0 | Script parsing |
-| thiserror | 2.x | MIT OR Apache-2.0 | Error types |
-| base64 | 0.22 | MIT OR Apache-2.0 | Control protocol payloads |
-| libm | 0.2 | MIT | Exact portable float maths |
+| Crate                                        | Version      | License                                       | Role                              |
+| -------------------------------------------- | ------------ | --------------------------------------------- | --------------------------------- |
+| egui / eframe / epaint                       | 0.37         | MIT OR Apache-2.0                             | GUI toolkit and rasteriser        |
+| serde / serde_json                           | 1.x          | MIT OR Apache-2.0                             | JSON commands, state and protocol |
+| image, png, tiff, webp, zune-jpeg, jxl-oxide | current lock | MIT OR Apache-2.0                             | Image I/O codecs                  |
+| rawloader                                    | 0.37         | LGPL-2.1                                      | Camera RAW file decoding          |
+| quick-xml                                    | 0.x          | MIT                                           | FITS/XISF XML                     |
+| flate2, zlib-rs                              | 1.x          | MIT OR Apache-2.0 / Zlib                      | DEFLATE compression               |
+| lz4_flex                                     | 0.x          | MIT                                           | XISF LZ4 compression              |
+| ruzstd                                       | 0.x          | MIT                                           | XISF Zstd decompression           |
+| rayon                                        | 1.x          | MIT OR Apache-2.0                             | Data parallelism                  |
+| ureq, rustls, webpki-roots                   | 2.x/0.x      | MIT OR Apache-2.0 / ISC                       | HTTPS catalogue queries           |
+| lcms2                                        | 6.x          | MIT                                           | ICC colour profiles               |
+| jxl-encoder                                  | 0.x          | AGPL-3.0-only OR LicenseRef-Imazen-Commercial | JPEG XL writing                   |
+| regex                                        | 1.x          | MIT OR Apache-2.0                             | Script parsing                    |
+| thiserror                                    | 2.x          | MIT OR Apache-2.0                             | Error types                       |
+| base64                                       | 0.22         | MIT OR Apache-2.0                             | Control protocol payloads         |
+| libm                                         | 0.2          | MIT                                           | Exact portable float maths        |
 
 `jxl-encoder` is offered by its author under AGPL-3.0-only (with an alternative commercial
 license); it is used here under AGPL-3.0-only, which is compatible with AstroT's GPL-3.0
@@ -88,6 +90,7 @@ for it (`models get <bundle>`), verify its size and its SHA-256 against the pinn
 bundles stay the property of the projects that publish them and are governed by their own terms,
 not by the licence of AstroT:
 
+<!-- prettier-ignore -->
 | Bundle | Producer | Files | Terms |
 | --- | --- | --- | --- |
 | `graxpert` | GraXpert, Frank Sackenheim and Steffen Hirtle (<https://github.com/Steffenhir/GraXpert>) | background 1.0.1, denoise 3.0.2, deconvolution object 1.0.1, deconvolution stellar 1.0.0 | the terms of the GraXpert project (CC BY-NC-SA 4.0 for the published networks) |
@@ -124,26 +127,39 @@ The installers carry a Python interpreter with the packages the AI bridges of `s
 separate process, started by AstroT with a script and files to exchange: it is a program
 aggregated with AstroT, not linked into it.
 
-| Component                                          | Version             | Licence                                 |
-| -------------------------------------------------- | ------------------- | --------------------------------------- |
-| CPython (python.org embeddable, Windows)           | 3.13.17             | PSF-2.0                                 |
-| CPython (python-build-standalone, macOS and Linux) | 3.13.17             | PSF-2.0 (and the libraries it bundles)  |
-| numpy                                              | 2.5.4               | BSD-3-Clause AND 0BSD AND MIT AND Zlib  |
-| tifffile                                           | 2026.10.15          | BSD-3-Clause                            |
-| imagecodecs                                        | 2026.10.10          | BSD-3-Clause (and the codecs it wraps)  |
-| astropy, astropy-iers-data                         | 8.0.2, 0.2026.10.19 | BSD-3-Clause                            |
-| pyerfa                                             | 2.0.1.5             | BSD-3-Clause                            |
-| ONNX Runtime (DirectML build on Windows)           | 1.24.4              | MIT                                     |
-| ONNX Runtime (macOS and Linux)                     | 1.31.1, 1.23.2      | MIT                                     |
-| DirectML.dll (inside ONNX Runtime DirectML)        | as shipped          | Microsoft DirectML redistributable      |
-| protobuf                                           | 7.36.2              | BSD-3-Clause                            |
-| flatbuffers                                        | 25.12.19            | Apache-2.0                              |
-| sympy, mpmath                                      | 1.14.0, 1.3.0       | BSD-3-Clause                            |
-| PyYAML                                             | 6.0.3               | MIT                                     |
-| packaging                                          | 26.3                | Apache-2.0 OR BSD-2-Clause              |
-| pip                                                | 26.2.2              | MIT                                     |
+| Component                                               | Version                                        | Licence                                            |
+| ------------------------------------------------------- | ---------------------------------------------- | -------------------------------------------------- |
+| CPython (python-build-standalone, all platforms)        | 3.13.18                                        | Python and historical terms; bundled libraries     |
+| numpy                                                   | 2.5.5                                          | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 |
+| tifffile                                                | 2026.11.26                                     | BSD-3-Clause                                       |
+| imagecodecs                                             | 2026.11.11                                     | BSD-3-Clause (and the codecs it wraps)             |
+| astropy, astropy-iers-data                              | 8.0.3, 0.2026.11.30.0.36.9                     | BSD-3-Clause                                       |
+| pyerfa                                                  | 2.0.1.5                                        | BSD-3-Clause                                       |
+| sep                                                     | 1.4.1                                          | LGPL-3.0-or-later                                  |
+| opencv-python-headless                                  | 5.0.0.93 (macOS), 5.1.0.95 (Windows and Linux) | Apache-2.0 (and the libraries it wraps)            |
+| ONNX Runtime DirectML (Windows x86_64)                  | 1.24.4                                         | MIT                                                |
+| ONNX Runtime CPU (macOS Intel)                          | 1.23.2                                         | MIT                                                |
+| ONNX Runtime CPU (Linux, macOS ARM64 and Windows ARM64) | 1.32.0                                         | MIT                                                |
+| DirectML.dll (inside ONNX Runtime DirectML)             | as shipped                                     | Microsoft DirectML redistributable                 |
+| Visual C++ runtime DLLs (Windows, app-local)            | as supplied by the build machine               | Microsoft Visual C++ redistributable               |
+| protobuf                                                | 7.36.2                                         | BSD-3-Clause                                       |
+| flatbuffers                                             | 25.12.19                                       | Apache-2.0                                         |
+| sympy, mpmath                                           | 1.14.0, 1.3.0                                  | BSD-3-Clause                                       |
+| coloredlogs, humanfriendly                              | 15.0.1, 10.0                                   | MIT                                                |
+| PyYAML                                                  | 6.0.4                                          | MIT                                                |
+| packaging                                               | 26.4                                           | Apache-2.0 OR BSD-2-Clause                         |
+| pip                                                     | 26.3                                           | MIT                                                |
 
-Each package keeps its licence file in its `*.dist-info` directory inside the runtime.
+Most packages keep their licence and notice files in their `*.dist-info` or package directories
+inside the runtime. SEP's published wheel does not include the full licence texts: the files from
+its verified source distribution are included in `docs/licenses/sep/`. The FlatBuffers licence
+is included in `docs/licenses/flatbuffers/`. In the Windows installer these paths are under
+`docs/docs/licenses/`, relative to the installation directory. CPython's licence is in
+`lib/python3.13/LICENSE.txt` on Unix-like platforms, with platform-specific paths on Windows. The
+full standalone archives' licence texts and platform-specific metadata are supplied in
+`docs/licenses/python-build-standalone/`. The wheel notices describe additional components bundled
+by their respective publishers. The licence and notices from Microsoft's DirectML 1.15.4
+redistributable NuGet package are included as a reference in `docs/licenses/directml/`.
 
 ---
 
@@ -166,6 +182,7 @@ The licence texts are installed with the documentation (`docs/licenses` on Windo
 the portable archive, `share/doc/astrot/licenses` on Linux, `Contents/Resources/docs/licenses` on
 macOS).
 
+<!-- prettier-ignore -->
 | File | Package | Licence |
 | ---- | ------- | ------- |
 | `libfftw3f-3.dll`, `libfftw3f_omp-3.dll` | FFTW 3.3.11 (`mingw-w64-ucrt-x86_64-fftw` 3.3.11-1), Copyright (c) 2003, 2007-14 Matteo Frigo and the Massachusetts Institute of Technology | GPL-2.0-or-later |
@@ -178,3 +195,18 @@ The corresponding sources are those of the MSYS2 packages above (<https://packag
 source packages and PKGBUILDs) and of FFTW 3.3.11 (<https://www.fftw.org>,
 <https://github.com/FFTW/fftw3/releases/tag/fftw-3.3.11>).
 
+---
+
+## 8. AppImage type 2 runtime
+
+The Linux AppImage begins with the AppImage type 2 runtime, a separate program under the MIT
+licence. Its executable statically links libfuse (LGPL-2.1), squashfuse (BSD-2-Clause), musl (MIT),
+zstd (BSD-3-Clause), zlib (Zlib) and mimalloc (MIT). Copies of their licence texts are in
+`docs/licenses/appimage-runtime/`. The Python runtime and Debian package do not use this
+AppImage-specific launcher.
+
+The runtime's source, build scripts and libfuse patch are at
+<https://github.com/AppImage/type2-runtime/tree/fedfad51acc2860b2916a1eef32ba4a500ff31ef>.
+The build scripts identify libfuse 3.15.0 and squashfuse 0.5.2 and link to their source releases.
+The exact upstream runtime binaries, their signatures, key and hashes are recorded in
+`packaging/linux/appimage-runtime/README.md` in the source checkout.

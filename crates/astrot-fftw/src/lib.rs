@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is original AstroT code (Copyright (C) 2026 Fabio Tempera); it
 // calls FFTW 3 (Copyright (c) 2003, 2007-14 Matteo Frigo, Copyright (c) 2003,
@@ -531,19 +530,31 @@ mod tests {
         assert_eq!(c.len(), 37);
     }
 
-    /// Run with `ASTROT_FFTW_DIR` set: the library loads, with its threads.
+    /// Run with `ASTROT_FFTW_DIR` set: the specified library loads, with its threads.
     #[test]
     #[ignore = "needs the FFTW library"]
-    fn the_library_loads() {
+    fn the_library_loads() -> Result<(), String> {
+        let dir = PathBuf::from(std::env::var_os("ASTROT_FFTW_DIR").ok_or("set ASTROT_FFTW_DIR to the library directory")?);
+        assert!(dir.is_absolute(), "ASTROT_FFTW_DIR must be an absolute path");
+        let (main_name, threaded_names) = NAMES;
+        let main_path = dir.join(main_name);
+        assert!(main_path.is_file(), "{} is missing", main_path.display());
+        let _main = open(&main_path).ok_or_else(|| format!("cannot load {}", main_path.display()))?;
+        let _threaded = threaded_names
+            .iter()
+            .map(|name| dir.join(name))
+            .find_map(|path| path.is_file().then(|| open(&path)).flatten())
+            .ok_or("cannot load the specified FFTW threads library")?;
         assert!(available(), "FFTW not found");
-        assert!(threaded());
+        assert!(threaded(), "FFTW threads not initialised");
         assert!(version().is_some_and(|v| v.starts_with("fftw-3")), "{:?}", version());
+        Ok(())
     }
 
     #[test]
-    fn a_transform_comes_back_when_the_library_is_there() {
+    fn a_transform_comes_back_when_the_library_is_there() -> Result<(), &'static str> {
         if !available() {
-            return;
+            return Ok(());
         }
         let (h, w) = (6, 10);
         let mut buf = AlignedBuf::zeroed(h * w);
@@ -551,14 +562,14 @@ mod tests {
             *c = C32::new(i as f32, 0.0);
         }
         let orig = buf.clone();
-        let fwd = Plan::many_2d_in_place(h, w, 1, &mut buf, FORWARD, ESTIMATE);
-        let bwd = Plan::many_2d_in_place(h, w, 1, &mut buf, BACKWARD, ESTIMATE);
-        let (Some(fwd), Some(bwd)) = (fwd, bwd) else { return };
+        let fwd = Plan::many_2d_in_place(h, w, 1, &mut buf, FORWARD, ESTIMATE).ok_or("FFTW forward plan failed")?;
+        let bwd = Plan::many_2d_in_place(h, w, 1, &mut buf, BACKWARD, ESTIMATE).ok_or("FFTW backward plan failed")?;
         assert!(fwd.run_in_place(&mut buf));
         assert!((buf[0].re - (0..60).sum::<i32>() as f32).abs() < 1e-3);
         assert!(bwd.run_in_place(&mut buf));
         for (a, b) in buf.iter().zip(orig.iter()) {
             assert!((a.re / 60.0 - b.re).abs() < 1e-4);
         }
+        Ok(())
     }
 }

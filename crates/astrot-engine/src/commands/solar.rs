@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is an original work of AstroT; the processing it drives is the port of
 // ImPPG in astrot-ops (see crates/astrot-ops/src/imppg.rs).

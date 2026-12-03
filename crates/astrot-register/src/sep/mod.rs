@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from SEP (https://github.com/sep-developers/sep),
 // Copyright 1993-2011 Emmanuel Bertin (IAP/CNRS/UPMC) and 2014 the SEP

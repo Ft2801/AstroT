@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -315,7 +314,7 @@ pub fn save(path: impl AsRef<Path>, img: &Image, opts: &SaveOptions) -> Result<(
         FileFormat::Png => write_png(path, img, opts.sample),
         FileFormat::Jpeg => {
             let bytes = export::jpeg_bytes(img, opts.jpeg_quality, false)?;
-            std::fs::write(path, bytes).map_err(|e| Error::io(path, e))
+            astrot_core::atomic::write_atomic_unless_identical(path, &bytes)
         }
     }
 }
@@ -412,8 +411,10 @@ fn write_tiff(path: &Path, img: &Image, opts: &SaveOptions) -> Result<()> {
     if img.channels() != 1 && img.channels() != 3 {
         return Err(Error::unsupported("write TIFF", "only 1 or 3 channels"));
     }
-    let tmp = path.with_extension("astrot-tmp");
-    let f = File::create(&tmp).map_err(|e| Error::io(path, e))?;
+    // The bytes go to a temporary file beside the destination and are published
+    // by the rename: a failed export never truncates the previous one.
+    let staged = astrot_core::atomic::StagedFile::new(path)?;
+    let f = staged.create()?;
     let mut enc = TiffEncoder::new(BufWriter::new(f)).map_err(tiff_err)?;
     if opts.tiff_deflate {
         enc = enc.with_compression(Compression::Deflate(DeflateLevel::Balanced));
@@ -461,7 +462,7 @@ fn write_tiff(path: &Path, img: &Image, opts: &SaveOptions) -> Result<()> {
         }
     }?;
     drop(enc);
-    std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
+    staged.publish()
 }
 
 /// Write an uncompressed TIFF from samples that are already 16-bit words.
@@ -476,8 +477,8 @@ pub fn write_tiff_words(path: &Path, width: usize, height: usize, channels: usiz
     if words.len() != width * height * channels {
         return Err(Error::unsupported("write TIFF", "sample count does not match the dimensions"));
     }
-    let tmp = path.with_extension("astrot-tmp");
-    let f = File::create(&tmp).map_err(|e| Error::io(path, e))?;
+    let staged = astrot_core::atomic::StagedFile::new(path)?;
+    let f = staged.create()?;
     let mut enc = TiffEncoder::new(BufWriter::new(f)).map_err(tiff_err)?;
     let (w, h) = (width as u32, height as u32);
     let r = if channels == 3 {
@@ -487,7 +488,7 @@ pub fn write_tiff_words(path: &Path, width: usize, height: usize, channels: usiz
     };
     r?;
     drop(enc);
-    std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
+    staged.publish()
 }
 
 /// One TIFF image with the Software tag and an optional ImageDescription.
@@ -603,7 +604,8 @@ pub fn write_png_rgba(path: impl AsRef<Path>, width: usize, height: usize, data:
     if width == 0 || height == 0 || data.len() < width * height * 4 {
         return Err(Error::param("write PNG", "the raster does not hold four samples per pixel"));
     }
-    let f = File::create(path).map_err(|e| Error::io(path, e))?;
+    let staged = astrot_core::atomic::StagedFile::new(path)?;
+    let f = staged.create()?;
     let mut enc = png::Encoder::new(BufWriter::new(f), width as u32, height as u32);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
@@ -611,7 +613,9 @@ pub fn write_png_rgba(path: impl AsRef<Path>, width: usize, height: usize, data:
     let q = |v: f32| if v.is_nan() { 0u8 } else { (v * 255.0).round().clamp(0.0, 255.0) as u8 };
     let bytes: Vec<u8> = data[..width * height * 4].iter().map(|&v| q(v)).collect();
     w.write_image_data(&bytes).map_err(|e| Error::format("PNG", e.to_string()))?;
-    w.finish().map_err(|e| Error::format("PNG", e.to_string()))
+    w.finish().map_err(|e| Error::format("PNG", e.to_string()))?;
+    drop(w);
+    staged.publish()
 }
 
 fn write_png(path: &Path, img: &Image, sample: SampleFormat) -> Result<()> {
@@ -620,8 +624,8 @@ fn write_png(path: &Path, img: &Image, sample: SampleFormat) -> Result<()> {
         3 => png::ColorType::Rgb,
         _ => return Err(Error::unsupported("write PNG", "only 1 or 3 channels")),
     };
-    let tmp = path.with_extension("astrot-tmp");
-    let f = File::create(&tmp).map_err(|e| Error::io(path, e))?;
+    let staged = astrot_core::atomic::StagedFile::new(path)?;
+    let f = staged.create()?;
     let sixteen = matches!(sample, SampleFormat::U16 | SampleFormat::I16);
     // The profile of the frame goes into an `iCCP` chunk, so the file keeps its colour.
     let mut info = png::Info::with_size(img.width() as u32, img.height() as u32);
@@ -639,7 +643,8 @@ fn write_png(path: &Path, img: &Image, sample: SampleFormat) -> Result<()> {
     };
     w.write_image_data(&bytes).map_err(|e| Error::format("PNG", e.to_string()))?;
     w.finish().map_err(|e| Error::format("PNG", e.to_string()))?;
-    std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
+    drop(w);
+    staged.publish()
 }
 
 #[cfg(test)]

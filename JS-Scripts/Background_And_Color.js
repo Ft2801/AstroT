@@ -62,6 +62,6 @@ if (!view) {
         .map(function (m) {
           return m.toFixed(4);
         })
-        .join(" / ")
+        .join(" / "),
   );
 }

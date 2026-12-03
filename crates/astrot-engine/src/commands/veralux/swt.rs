@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file reproduces the stationary wavelet transform of PyWavelets 1.8.0
 // (hosted at https://github.com/PyWavelets/pywt), which is licensed under the

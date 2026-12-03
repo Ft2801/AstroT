@@ -70,8 +70,9 @@ if (!view) {
       lut.push(
         mtf(
           params.midtones,
-          (i / (numBins - 1) - params.shadows) / (params.highlights - params.shadows)
-        )
+          (i / (numBins - 1) - params.shadows) /
+            (params.highlights - params.shadows),
+        ),
       );
     }
 
@@ -119,7 +120,10 @@ if (!view) {
     var curve = [];
     for (var i = 0; i < 256; i++) {
       curve.push(
-        mtf(params.midtones, (i / 255.0 - params.shadows) / (params.highlights - params.shadows))
+        mtf(
+          params.midtones,
+          (i / 255.0 - params.shadows) / (params.highlights - params.shadows),
+        ),
       );
     }
     hist.setCurve(curve);
@@ -133,8 +137,9 @@ if (!view) {
           lut64k.push(
             mtf(
               params.midtones,
-              (i / 65535.0 - params.shadows) / (params.highlights - params.shadows)
-            )
+              (i / 65535.0 - params.shadows) /
+                (params.highlights - params.shadows),
+            ),
           );
         }
         var fullLut = [];

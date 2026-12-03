@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file reimplements the behaviour of `cv::seamlessClone` with `NORMAL_CLONE`
 // of OpenCV 4.12, Copyright (C) 2000-2025 Intel Corporation, NVIDIA

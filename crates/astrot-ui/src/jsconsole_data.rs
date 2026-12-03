@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from TStar
 // (https://github.com/Ft2801/TStar), a Professional Astrophotography
@@ -314,7 +313,7 @@ cc.executeOn(view.image);",
             Prop { name: r"modelPath", ty: r"S", dflt: "\"\"" },
             Prop { name: r"patchSize", ty: r"I", dflt: r"512" },
             Prop { name: r"overlap", ty: r"I", dflt: r"32" },
-            Prop { name: r"provider", ty: r"I", dflt: r"0" },
+            Prop { name: r"provider", ty: r"I", dflt: r"3" },
         ],
         example: r"var rar = new RAR();
 rar.overlap = 32;
@@ -1345,7 +1344,7 @@ cc.executeOn(view.image);",
             (r"modelPath", r"Path to the RAR ONNX model."),
             (r"patchSize", r"Processing patch size."),
             (r"overlap", r"Patch overlap in pixels."),
-            (r"provider", r"0=CPU, 1=CUDA, 2=DirectML."),
+            (r"provider", r"0=CPU, 1=CUDA, 2=DirectML, 3=Auto, 4=CoreML, 5=WebGPU."),
             (r"strength", r"Kept for TStar scripts: the process does not read it."),
         ],
         methods: &[],

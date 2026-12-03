@@ -16,7 +16,6 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# Prominent Notice of Modification and Original Copyright
 # -----------------------------------------------------------------------------
 # This file is an original work of AstroT: no code of another suite is
 # incorporated in it.
@@ -44,7 +43,6 @@ TRIPLES=("$@")
 APP_NAME="AstroT"
 BUNDLE="packaging/stage/macos/${APP_NAME}.app"
 CONTENTS="${BUNDLE}/Contents"
-IDENTIFIER="io.github.ft2801.astrot"
 # One disk image per architecture (Apple Silicon `arm64`, Intel `x86_64`), each with its own Python
 # runtime; two triples make one universal image instead.
 if [ "${#TRIPLES[@]}" -gt 1 ]; then
@@ -73,7 +71,8 @@ binary_for() {
     fi
 }
 
-[ -d data/spcc-database ] || { echo "error: data/spcc-database is missing" >&2; exit 1; }
+DATA_DIR="${ASTROT_PACKAGE_DATA_DIR:-data}"
+[ -d "${DATA_DIR}/spcc-database" ] || { echo "error: ${DATA_DIR}/spcc-database is missing" >&2; exit 1; }
 
 rm -rf "packaging/stage/macos"
 mkdir -p "${CONTENTS}/MacOS" "${CONTENTS}/Resources/docs"
@@ -99,8 +98,8 @@ fi
 chmod +x "${CONTENTS}/MacOS/astrot" "${CONTENTS}/MacOS/astrot-cli"
 
 cp packaging/assets/AstroT.icns "${CONTENTS}/Resources/AstroT.icns"
-if [ -d data ]; then
-    cp -R data "${CONTENTS}/Resources/data"
+if [ -d "$DATA_DIR" ]; then
+    cp -R "$DATA_DIR" "${CONTENTS}/Resources/data"
 fi
 for doc in README.md CHANGELOG.md BUILDING.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md LICENSE NOTICE ATTRIBUTION.md LICENSE-THIRD-PARTY.md data.lock; do
     [ -f "$doc" ] && cp "$doc" "${CONTENTS}/Resources/docs/"
@@ -117,7 +116,7 @@ fi
 # Resources/python-<arch>: from deps/python-<arch> (the release workflow gathers both there), or
 # from deps/python for the architecture of this machine.
 mkdir -p "${CONTENTS}/Resources/scripts"
-cp scripts/cosmic_bridge.py scripts/graxpert_bridge.py scripts/rar_worker.py scripts/starnet_converter.py "${CONTENTS}/Resources/scripts/"
+cp scripts/astrot_onnx.py scripts/cosmic_bridge.py scripts/graxpert_bridge.py scripts/rar_worker.py scripts/starnet_converter.py "${CONTENTS}/Resources/scripts/"
 cp scripts/*.tss "${CONTENTS}/Resources/scripts/"
 HOST_ARCH="$(uname -m)"
 [ "$HOST_ARCH" = "arm64" ] && HOST_ARCH="aarch64"

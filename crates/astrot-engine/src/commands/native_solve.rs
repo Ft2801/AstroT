@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -121,7 +120,8 @@ pub(crate) fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
             None if delta != 0.0 => Some(super::seq_platesolve::automatic_limit(img, (ra, dec), scale) + delta),
             other => other,
         };
-        super::seq_platesolve::solve_single(e, img, (ra, dec), scale, limitmag, order, &extras, &stem, &mut messages)?
+        let request = super::seq_platesolve::SingleSolve { centre: (ra, dec), scale, limitmag, order, extras: &extras, stem: &stem };
+        super::seq_platesolve::solve_single(e, img, &request, &mut messages)?
     };
     let Some((cards, sol_ra, sol_dec)) = solution else {
         return Err(Error::param(

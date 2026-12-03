@@ -15,7 +15,6 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# Prominent Notice of Modification and Original Copyright
 # -----------------------------------------------------------------------------
 # This file is derived from or incorporates code from Siril
 # (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -38,6 +37,8 @@ astrot-par.workspace = true
 rayon.workspace = true
 astrot-core.workspace = true
 flate2.workspace = true
+# Safe-Rust CFITSIO-compatible HCOMPRESS codec; see docs/licenses/hcompress.
+hcompress = "=0.4.1"
 
 [lints]
 workspace = true

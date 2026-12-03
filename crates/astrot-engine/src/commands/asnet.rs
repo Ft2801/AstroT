@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -282,7 +281,7 @@ pub(crate) fn solve(
     };
     let mut cards: Vec<astrot_core::Card> = meta.cards.into_iter().filter(|c| keep(c.key.trim())).collect();
     // the solver's own mark
-    cards.push(astrot_core::Card::new("PLTSOLVD", CardValue::Logical(true), &format!("Solved by Astrometry.net ({version})")));
+    cards.push(astrot_core::Card::new("PLTSOLVD", CardValue::Logical(true), format!("Solved by Astrometry.net ({version})")));
     Ok(Some(cards))
 }
 

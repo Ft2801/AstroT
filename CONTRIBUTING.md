@@ -48,6 +48,20 @@ CI runs exactly these commands (the `lint` job runs the two above and `clippy`, 
 `cargo xtask ci` on Linux, Windows and macOS, the `build` job compiles the four release targets); a
 red local gate is a red CI.
 
+## The fixtures of the tile-compressed reader
+
+`crates/astrot-fits/tests/data` holds the FITS files the reader is checked against, some of them
+written by Astropy (an independent implementation) and committed with the values Astropy decodes.
+`dev/scripts/gen_sd2_fixture.py` regenerates the `SUBTRACTIVE_DITHER_2` reference and
+`dev/scripts/gen_tilecomp_fixtures.py` regenerates the per-codec ones with their manifest; both
+need Astropy and are deterministic (the seeds are pinned). `dev/scripts/check_fits_external.py`
+repeats the comparison through `astrot-cli` for the cases the committed fixtures do not cover and
+also checks the write direction with Astropy as the reader:
+
+```bash
+python3 dev/scripts/check_fits_external.py --cli target/debug/astrot-cli
+```
+
 ## Copyright headers
 
 Every file of the repository opens with the same licence block, followed by the attribution of the

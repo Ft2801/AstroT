@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -34,9 +33,16 @@
 // by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-#![forbid(unsafe_code)]
+// `signals.rs` installs the Ctrl+C handler: that is the one module allowed to
+// cross the safety boundary (a `sigaction`/`SetConsoleCtrlHandler` registration
+// whose callbacks only store atomic flags). `forbid` cannot be lifted by an
+// attribute in a descendant module, so the file-scoped lint of this binary is
+// `deny`; the module itself carries `#![deny(unsafe_code)]` for its safe part.
+#![deny(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![allow(clippy::print_stdout)]
+
+mod signals;
 
 use std::process::ExitCode;
 
@@ -52,6 +58,153 @@ fn print_outcome(o: &astrot_engine::Outcome) {
     if let Some(data) = &o.data {
         println!("{}", serde_json::to_string(data).unwrap_or_default());
     }
+}
+
+/// Execute one line of the command line: a `start_ls -watch_files` session runs its polling
+/// loop here, before the next line, until `stop_ls`, Ctrl+C or the window asks it to stop.
+fn run_line(e: &mut astrot_engine::Engine, line: &str) -> Result<()> {
+    let out = e.exec_line(line)?;
+    let Some(rest) = astrot_engine::live_watch_request(&out) else {
+        print_outcome(&out);
+        return Ok(());
+    };
+    print_outcome(&out);
+    signals::watch_session(Some(e.live_control.clone()));
+    let stopped = e.run_live_session(rest, |m| println!("log: {m}"));
+    signals::watch_session(None);
+    // Ctrl+C belongs to the session that received it, not to the lines that follow.
+    signals::clear();
+    print_outcome(&stopped?);
+    Ok(())
+}
+
+/// `astrot-cli live`: run a `start_ls -watch_files` session until it stops.
+fn cmd_live(args: &[String]) -> Result<()> {
+    // `-session=<file>` (a script whose last line opens the session) or the options of
+    // `start_ls` given here; `-frames=N` stops after N stacked frames (`-warmup=MS` waits
+    // for the first frame, useful to start a session before the camera writes).
+    let mut session: Option<String> = None;
+    let mut ls_args: Vec<String> = vec!["-watch_files".into()];
+    let (mut want, mut warmup, mut quiet) = (None::<usize>, 0u64, false);
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if let Some(v) = a.strip_prefix("-session=") {
+            session = Some(v.to_string());
+        } else if a == "-session" {
+            i += 1;
+            session = args.get(i).cloned();
+        } else if a == "--quiet" {
+            quiet = true;
+        } else if let Some(v) = a.strip_prefix("-frames=") {
+            want = Some(v.parse().map_err(|_| Error::param("-frames", "expected a number"))?);
+        } else if let Some(v) = a.strip_prefix("-warmup=") {
+            warmup = v.parse().map_err(|_| Error::param("-warmup", "expected milliseconds"))?;
+        } else if a == "-dark" || a == "-flat" {
+            i += 1;
+            let v = args.get(i).ok_or_else(|| Error::param(a, "missing value"))?;
+            ls_args.push(format!("{a}={v}"));
+        } else if a == "-rotate" || a == "-32bits" || a == "-gradient_removal" {
+            ls_args.push(a.clone());
+        } else if let Some(v) = a.strip_prefix("-dark=").or_else(|| a.strip_prefix("-flat=")) {
+            ls_args.push(a.replace(v, v.trim()));
+        } else {
+            return Err(Error::param(
+                "live",
+                "usage: astrot-cli live (-session=<script.ssf> | [-dark=file] [-flat=file] [-rotate]                  [-32bits] [-gradient_removal]) [-frames=N] [-warmup=MS] [-d <dir>] [--quiet]",
+            ));
+        }
+        i += 1;
+    }
+    let mut e = Engine::new();
+    if let Some(dir) = flag_value(args, "-d") {
+        e.cwd = std::path::PathBuf::from(dir);
+    }
+    e.enable_preferences();
+    if let Some(session) = session {
+        return live_script(&mut e, &session, want, warmup, quiet);
+    }
+    let _ = signals::install();
+    if warmup > 0 {
+        if !quiet {
+            println!("log: waiting {warmup} ms for the first frame");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(warmup));
+    }
+    let line = format!("start_ls {}", ls_args.join(" "));
+    let out = e.exec_line(&line)?;
+    let Some(rest) = astrot_engine::live_watch_request(&out) else {
+        print_outcome(&out);
+        return Err(Error::param("live", "the session did not start watching the folder"));
+    };
+    print_outcome(&out);
+    if !quiet {
+        println!("log: watching for new frames; Ctrl+C stops the session");
+    }
+    let control = e.live_control.clone();
+    signals::watch_session(Some(control.clone()));
+    let mut seen = 0usize;
+    let frames_wanted = want;
+    let result = e.run_live_session(rest, |m| {
+        seen += 1;
+        if !quiet {
+            println!("log: {m}");
+        }
+        if frames_wanted.is_some_and(|n| seen >= n) {
+            control.request_stop();
+        }
+    });
+    signals::watch_session(None);
+    print_outcome(&result?);
+    Ok(())
+}
+
+/// `astrot-cli live -session=<script>`: the lines of the script that precede `start_ls`
+/// run first, the session runs until it stops, then the lines that follow run.
+fn live_script(e: &mut Engine, session: &str, want: Option<usize>, warmup: u64, quiet: bool) -> Result<()> {
+    let text = std::fs::read_to_string(session).map_err(|err| Error::io(session, err))?;
+    let _ = signals::install();
+    let steps = astrot_engine::parse_script(&text)?;
+    let opening = steps
+        .iter()
+        .position(|s| s.words.first().is_some_and(|w| w.eq_ignore_ascii_case("start_ls")) && s.words.iter().any(|w| w == "-watch_files"))
+        .ok_or_else(|| Error::param("live", "the session script has no `start_ls -watch_files` line"))?;
+    for step in &steps[..opening] {
+        print_outcome(&e.exec_line(&step.words.join(" "))?);
+    }
+    if warmup > 0 {
+        if !quiet {
+            println!("log: waiting {warmup} ms for the first frame");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(warmup));
+    }
+    let out = e.exec_line(&steps[opening].words.join(" "))?;
+    let Some(rest) = astrot_engine::live_watch_request(&out) else {
+        print_outcome(&out);
+        return Err(Error::param("live", "the session of the script is not watching the folder"));
+    };
+    print_outcome(&out);
+    if !quiet {
+        println!("log: watching for new frames; Ctrl+C stops the session");
+    }
+    let control = e.live_control.clone();
+    signals::watch_session(Some(control.clone()));
+    let mut seen = 0usize;
+    let result = e.run_live_session(rest, |m| {
+        seen += 1;
+        if !quiet {
+            println!("log: {m}");
+        }
+        if want.is_some_and(|n| seen >= n) {
+            control.request_stop();
+        }
+    });
+    signals::watch_session(None);
+    print_outcome(&result?);
+    for step in &steps[opening + 1..] {
+        print_outcome(&e.exec_line(&step.words.join(" "))?);
+    }
+    Ok(())
 }
 
 fn origins(o: &[Origin]) -> String {
@@ -96,8 +249,9 @@ fn cmd_help(name: &str) -> Result<()> {
 fn cmd_exec(lines: &[String]) -> Result<()> {
     let mut e = Engine::new();
     e.enable_preferences();
+    let _ = signals::install();
     for l in lines {
-        print_outcome(&e.exec_line(l)?);
+        run_line(&mut e, l)?;
     }
     Ok(())
 }
@@ -111,15 +265,14 @@ fn cmd_script(args: &[String]) -> Result<()> {
         let dir = args.get(i + 1).ok_or_else(|| Error::param("-d", "missing directory"))?;
         e.cwd = std::path::PathBuf::from(dir);
     }
+    let _ = signals::install();
     // Messages of the lines that ran are printed even when a later line fails (as the engine logs).
-    let (outs, err) = e.run_script_partial(&text);
-    for o in &outs {
-        print_outcome(o);
+    for line in astrot_engine::parse_script(&text)? {
+        if let Err(err) = run_line(&mut e, &line.words.join(" ")) {
+            return Err(err);
+        }
     }
-    match err {
-        Some(err) => Err(err),
-        None => Ok(()),
-    }
+    Ok(())
 }
 
 fn flag_value<'a>(args: &'a [String], f: &str) -> Option<&'a String> {
@@ -342,6 +495,7 @@ fn run(args: &[String]) -> Result<()> {
         "preset" => cmd_preset(rest),
         "info" => cmd_info(rest.first().ok_or_else(|| Error::param("info", "missing image"))?),
         "convert" => cmd_convert(rest),
+        "live" => cmd_live(rest),
         "snapshot" => cmd_snapshot(rest),
         "render" => cmd_render(rest),
         "data" => cmd_data(),
@@ -350,12 +504,14 @@ fn run(args: &[String]) -> Result<()> {
 }
 
 fn main() -> ExitCode {
-    // Last-resort guard: report escaped panics clearly; dispatch and file
+    // The session log first (a file only when a warning, an error or a panic is written), so a
+    // panic escaped during the start-up still lands in a file. The hook of the logger writes the
+    // payload, place, thread and backtrace and chains to the previous hook; dispatch and file
     // import/export are additionally wrapped in catch_unwind, so user data is kept.
-    std::panic::set_hook(Box::new(|info| eprintln!("astrot-cli: internal error, please report: {info}")));
-    // A log file only when a warning, an error or a panic is written.
     astrot_core::logger::init(astrot_core::logger::Config::cli(env!("CARGO_PKG_VERSION")));
     astrot_core::logger::install_panic_hook();
+    // Ctrl+C stops a live stacking loop instead of killing the session outright.
+    let _ = signals::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The console of the reference: every line is printed while the commands run.
     astrot_core::live::install(|kind, line| match kind {

@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is a faithful Rust port of the engine `src/drizzle/cdrizzlebox.c`,
 // `src/drizzle/cdrizzlemap.c` and `src/drizzle/cdrizzleutil.c`, which are

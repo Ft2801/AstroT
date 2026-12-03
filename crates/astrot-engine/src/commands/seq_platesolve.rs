@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -263,20 +262,16 @@ pub(super) fn solver_stars(
     Ok(stars)
 }
 
-/// The solution of an image by the local astrometry.net solver, as the cards and the centre the
-/// other solver gives.
-pub(super) fn asnet_outcome(
-    e: &Engine,
-    stars: &[PsfStar],
+/// Build the local solver request, applying the blind-position and blind-resolution options.
+fn asnet_request<'a>(
     img: &Image,
-    stem: &std::path::Path,
+    stem: &'a std::path::Path,
     scale: f64,
     centre: Option<(f64, f64)>,
     order: usize,
     extras: &SolverExtras,
-    log: &mut Vec<String>,
-) -> Result<Option<SolveOutcome>> {
-    let req = super::asnet::AsnetRequest {
+) -> super::asnet::AsnetRequest<'a> {
+    super::asnet::AsnetRequest {
         rx: img.width(),
         ry: img.height(),
         scale: if extras.blind_res { 0.0 } else { scale },
@@ -284,8 +279,18 @@ pub(super) fn asnet_outcome(
         radius: extras.radius,
         order,
         stem,
-    };
-    let Some(cards) = super::asnet::solve(e, stars, &req, log)? else { return Ok(None) };
+    }
+}
+
+/// The solution of an image by the local astrometry.net solver, as the cards and the centre the
+/// other solver gives.
+pub(super) fn asnet_outcome(
+    e: &Engine,
+    stars: &[PsfStar],
+    req: &super::asnet::AsnetRequest<'_>,
+    log: &mut Vec<String>,
+) -> Result<Option<SolveOutcome>> {
+    let Some(cards) = super::asnet::solve(e, stars, req, log)? else { return Ok(None) };
     let get = |k: &str| cards.iter().find(|c| c.key == k).and_then(|c| c.value.as_f64());
     let (Some(ra), Some(dec)) = (get("CRVAL1"), get("CRVAL2")) else { return Ok(None) };
     Ok(Some((cards.into_iter().map(|c| (c.key, c.value, c.comment)).collect(), ra, dec)))
@@ -780,17 +785,19 @@ pub(super) fn automatic_limit(img: &Image, centre: (f64, f64), scale: f64) -> f6
 /// What a solve of one frame gives: the WCS cards it writes, then the two numbers of its report.
 pub(super) type SolveOutcome = (Vec<(String, CardValue, String)>, f64, f64);
 
-pub(super) fn solve_single(
-    e: &Engine,
-    img: &Image,
-    centre: (f64, f64),
-    scale: f64,
-    limitmag: Option<f64>,
-    order: usize,
-    extras: &SolverExtras,
-    stem: &std::path::Path,
-    log: &mut Vec<String>,
-) -> Result<Option<SolveOutcome>> {
+/// The search parameters of the single-image plate solver.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SingleSolve<'a> {
+    pub centre: (f64, f64),
+    pub scale: f64,
+    pub limitmag: Option<f64>,
+    pub order: usize,
+    pub extras: &'a SolverExtras,
+    pub stem: &'a std::path::Path,
+}
+
+pub(super) fn solve_single(e: &Engine, img: &Image, request: &SingleSolve<'_>, log: &mut Vec<String>) -> Result<Option<SolveOutcome>> {
+    let SingleSolve { centre, scale, limitmag, order, extras, stem } = *request;
     let (rx, ry) = (img.width(), img.height());
     let (fov, area) = solve_area(scale, rx, ry, extras.autocrop && !extras.asnet);
     let mut stars = solver_stars(e, img, area, extras.downsample, log)?;
@@ -801,7 +808,8 @@ pub(super) fn solve_single(
     log.push(format!("Using {} detected stars from image.", stars.len()));
     if extras.asnet {
         log.push(format!("Plate solving image with astrometry.net for a field of view of {:.2} degrees", fov / 60.0));
-        return asnet_outcome(e, &stars, img, stem, scale, Some(centre), order, extras, log);
+        let req = asnet_request(img, stem, scale, Some(centre), order, extras);
+        return asnet_outcome(e, &stars, &req, log);
     }
     let limit = limitmag.unwrap_or_else(|| limit_magnitude(centre.0, centre.1, fov / 60.0, BRIGHTEST_STARS));
     let catalogue = extras.catalogue.unwrap_or_else(|| catalogue_for(limit, fov));
@@ -1011,11 +1019,12 @@ pub(super) fn solve_sequence(e: &mut Engine, mut seq: Sequence, o: &SolveOptions
             if o.extras.downsample || area.is_some() {
                 stars = solver_stars(e_shared, &img, area, o.extras.downsample, &mut log)?;
             }
-            let solution: Option<(Vec<(String, CardValue, String)>, f64, f64)> = if o.extras.asnet {
+            let solution: Option<SolveOutcome> = if o.extras.asnet {
                 if stars.len() < AT_MATCH_STARTN_LINEAR {
                     None
                 } else {
-                    asnet_outcome(e_shared, &stars, &img, &path, scale, Some(cat_centre), o.order, &o.extras, &mut log)?
+                    let req = asnet_request(&img, &path, scale, Some(cat_centre), o.order, &o.extras);
+                    asnet_outcome(e_shared, &stars, &req, &mut log)?
                 }
             } else {
                 let own_cat;

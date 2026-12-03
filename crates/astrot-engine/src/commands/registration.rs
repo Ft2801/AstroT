@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -2017,9 +2016,10 @@ fn register_two_pass(
         2 * astrot_seq::parallel::image_mb(seq.rx, seq.ry, seq.nb_layers.max(1) as usize, 4),
         chosen.len(),
     );
+    type FrameStars = (Vec<PsfStar>, Option<SeqStats>, f64, Vec<String>);
     let found = {
         let (e_shared, seq_shared): (&Engine, &Sequence) = (&*e, &seq);
-        astrot_seq::parallel::map_ordered(&chosen, workers, |&i| -> Result<(Vec<PsfStar>, Option<SeqStats>, f64, Vec<String>)> {
+        astrot_seq::parallel::map_ordered(&chosen, workers, |&i| -> Result<FrameStars> {
             let mut log = Vec::new();
             let path = seq_shared
                 .image_path(i)

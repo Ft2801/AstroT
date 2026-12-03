@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from VeraLux Revela version 1.0.2
 // (https://gitlab.com/RikyPate/vera-lux-siril-scripts), licensed under

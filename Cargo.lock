@@ -220,6 +220,7 @@ dependencies = [
  "astrot-io",
  "astrot-stretch",
  "astrot-ui",
+ "libc",
  "serde_json",
  "winresource",
 ]
@@ -331,6 +332,7 @@ dependencies = [
  "astrot-core",
  "astrot-par",
  "flate2",
+ "hcompress",
  "rayon",
 ]
 
@@ -1969,6 +1971,15 @@ dependencies = [
  "rustc-hash 2.1.3",
  "smallvec",
  "zune-jpeg",
+]
+
+[[package]]
+name = "hcompress"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6cc10f21b09169c3fac325570d042218b912fe69630e0b50634ec7eec08b5f1a"
+dependencies = [
+ "bytemuck",
 ]
 
 [[package]]

@@ -88,6 +88,19 @@ Clarity, `rar_worker.py` for the aberration remover, `graxpert_bridge.py` for th
 reads and writes, `starnet_converter.py` for StarNet. ONNX Runtime picks the GPU when the platform
 offers one (DirectML on Windows, CUDA where it is installed) and falls back to the CPU.
 
+On Intel Macs the pinned runtime is ONNX Runtime 1.23.2: it is the last release with an x86_64
+wheel, and newer official releases have none. That version predates the model-loading fixes of
+1.24.1 and 1.24.3, so the bridges apply a stricter rule there than elsewhere: they load only the
+files of the AstroT store, whose SHA-256 the host checks every time it looks the model up (`Store::is_installed`
+verifies the bundle before its folder is passed), and they receive the folder that
+holds them as `--models-dir` (for Cosmic Clarity the directory the archive was extracted into,
+`<store>/cosmic-clarity/models` unless `core.cosmic_models_dir` or `ASTROT_COSMIC_MODELS` names
+another one; for the aberration remover the store itself). The rule follows the runtime, not the
+system name: it applies wherever the installed `onnxruntime` is older than 1.24.3, so a build that
+pins an older runtime elsewhere is protected the same way. Any other path, a symbolic link, or a
+run without the folder is refused before the runtime sees the file: a model the user points at
+from another directory is refused there instead of being loaded.
+
 The Cosmic Clarity archive is unpacked into `<store>/cosmic-clarity/models` unless
 `core.cosmic_models_dir` names another directory; `download_models` writes there and
 `cosmic_clarity` reads there, and the installer empties only that directory before it writes the

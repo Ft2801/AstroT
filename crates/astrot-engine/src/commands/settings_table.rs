@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -220,6 +219,14 @@ pub(crate) const SETTINGS: &[S] = &[
     },
     S { group: "core", key: "copyright", kind: Kind::Str, default: None, range: None, desc: "user copyright to put in file header" },
     S { group: "core", key: "starnet_exe", kind: Kind::Str, default: None, range: None, desc: "location of the StarNet executable" },
+    S {
+        group: "core",
+        key: "starnet_cpu_exe",
+        kind: Kind::Str,
+        default: None,
+        range: None,
+        desc: "location of a separately installed CPU-only StarNet executable for explicit CPU and fallback",
+    },
     S {
         group: "core",
         key: "astap_exe",

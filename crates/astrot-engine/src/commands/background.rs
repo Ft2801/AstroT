@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -761,6 +760,28 @@ fn subsky_frame(img: &mut Image, o: &Opts, cfa_seq: bool, index: usize, rng: &mu
     astrot_background::apply(&mut planes, w, h, &samples, o.model, o.dither.then_some(rng), false, notes)
         .map_err(|m| Error::param("seqsubsky", m))?;
     store_planes(img, &planes);
+    Ok(())
+}
+
+/// Linear background removal for one live frame, after calibration and before
+/// demosaicing. `subsky_frame` prepares private planes and only replaces the
+/// image on success, including all four Bayer phases independently.
+pub(super) fn live_remove_gradient(img: &mut Image, cfa: bool, index: usize, notes: &mut Vec<String>) -> Result<()> {
+    if cfa && (img.width() % 2 != 0 || img.height() % 2 != 0) {
+        return Err(Error::param("livestack", "linear CFA gradient removal requires even image dimensions"));
+    }
+    let opts = Opts {
+        model: Model::Polynomial(1),
+        samples: 20,
+        tolerance: 1.0,
+        dither: false,
+        prefix: None,
+        positions: Vec::new(),
+        existing: false,
+    };
+    let mut rng = Dither::new(dither_seed(index as u64));
+    subsky_frame(img, &opts, cfa, index, &mut rng, notes)?;
+    notes.push("Linear background gradient removed from the calibrated frame".into());
     Ok(())
 }
 

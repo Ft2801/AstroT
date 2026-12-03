@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -547,6 +546,9 @@ pub struct AstroTApp {
     /// Combo selections pending reset (TStar resets the combo after firing).
     js_scripts_pick: Option<String>,
     js_template_pick: Option<usize>,
+    /// The report of the settings file read at startup: whether it was damaged and where
+    /// the preserved copy is (the window shows the message once).
+    pub(crate) settings_load: crate::settings::SettingsLoad,
     /// Persisted application settings (the data shown and edited by the Settings window).
     pub settings: crate::settings::AppSettings,
     /// When false the Settings OK applies the draft for the session only (tests and demos do
@@ -686,13 +688,21 @@ impl AstroTApp {
             resmon: crate::resmon::ResourceMonitor::default(),
             js_scripts_pick: None,
             js_template_pick: None,
-            settings: crate::settings::AppSettings::load(),
+            settings_load: crate::settings::AppSettings::load_report(),
+            settings: crate::settings::AppSettings::default(),
             settings_persist: true,
         };
         // Startup log lines predate the UI: they must not fire the console auto-open,
         // which hooks only lines logged after TStar is up (TStar timer starts
         // once the MainWindow exists).
         me.log_seen_bump = me.session.log_bump;
+        me.settings = me.settings_load.settings.clone();
+        // A settings file that could not be read is reported once, with the copy that
+        // preserved it: the defaults of this session are not a silent reset.
+        if let Some(problem) = me.settings_load.problem.clone() {
+            let detail = me.settings_load.preserved.as_ref().map(|p| format!(" The file was kept as {}.", p.display())).unwrap_or_default();
+            me.session.log(crate::session::LogLevel::Warning, format!("{problem}{detail} The settings of this session are the defaults."));
+        }
         me.settings.apply_to_engine(&mut me.session.engine);
         me
     }
@@ -4160,6 +4170,7 @@ impl AstroTApp {
                         match field {
                             "graxpert_path" => draft.graxpert_path = path,
                             "starnet_path" => draft.starnet_path = path,
+                            "starnet_cpu_path" => draft.starnet_cpu_path = path,
                             "astap_exe" => draft.astap_exe = path,
                             "astap_database" => draft.astap_database = path,
                             "project_root" => draft.project_root = path,
@@ -4821,8 +4832,9 @@ impl AstroTApp {
                     if let Some(l) = left.as_deref_mut() {
                         l.push(m.clone());
                     }
-                    if in_console {
-                        self.session.log(LogLevel::Info, m);
+                    let warning = m.starts_with("WARNING:") || m.starts_with("[Bridge] WARNING:");
+                    if in_console || warning {
+                        self.session.log(if warning { LogLevel::Warning } else { LogLevel::Info }, m);
                     }
                 }
                 // `close`: the image goes with its window.

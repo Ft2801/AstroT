@@ -35,7 +35,14 @@ for (var v = 0; v < views.length; v++) {
   var view = views[v];
   var img = view.image;
   Console.info(
-    view.title + "  " + img.width + "x" + img.height + "  " + img.channels + " channel(s)"
+    view.title +
+      "  " +
+      img.width +
+      "x" +
+      img.height +
+      "  " +
+      img.channels +
+      " channel(s)",
   );
   if (view.filePath) {
     Console.log("  File: " + view.filePath);
@@ -63,7 +70,7 @@ for (var v = 0; v < views.length; v++) {
         "  mean " +
         st.mean[c].toFixed(5) +
         "  max " +
-        st.max[c].toFixed(5)
+        st.max[c].toFixed(5),
     );
   }
 
@@ -78,7 +85,10 @@ for (var v = 0; v < views.length; v++) {
       }
     }
     Console.log(
-      "  Peak " + (img.channels === 1 ? "L" : names[h]) + ": " + (peak / (bins - 1)).toFixed(4)
+      "  Peak " +
+        (img.channels === 1 ? "L" : names[h]) +
+        ": " +
+        (peak / (bins - 1)).toFixed(4),
     );
   }
 }

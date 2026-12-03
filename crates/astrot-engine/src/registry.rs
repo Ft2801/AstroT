@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -175,9 +174,11 @@ pub struct CommandSpec {
 
 /// The reference of every command as Markdown, the text of `docs/commands.md`: one section per
 /// command with its usage, its summary, its other names and whether it needs a loaded image.
+#[cfg(test)]
 pub fn reference_markdown(specs: &[CommandSpec]) -> String {
     let mut out = String::from(
-        "# Command Reference\n\n\
+        "<!-- prettier-ignore-start -->\n\n\
+         # Command Reference\n\n\
          Every command of the engine, as the console, the scripts (`.ssf`, `.tss`) and `astrot-cli` run it. \
          Parameters in `[brackets]` are optional, `{a | b}` is a choice. `help <command>` prints the same \
          usage in the application.\n\n\
@@ -209,6 +210,7 @@ pub fn reference_markdown(specs: &[CommandSpec]) -> String {
             out.push_str("\n\n");
         }
     }
+    out.push_str("<!-- prettier-ignore-end -->\n");
     out
 }
 

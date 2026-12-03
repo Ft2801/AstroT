@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is an original work of AstroT: no code of another suite is
 // incorporated in it.
@@ -836,7 +835,6 @@ pub(crate) const UI_TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("Fit a radial model to what the polynomial leaves", "Adatta un modello radiale a ciò che lascia il polinomio", "Ajustar un modelo radial a lo que deja el polinomio", "Ajuster un modèle radial à ce que laisse le polynôme", "Radialmodell an das vom Polynom Verbleibende anpassen"),
     ("Fit grid", "Adatta griglia", "Ajustar rejilla", "Ajuster la grille", "Gitter anpassen"),
     ("Fit on a binned copy of the frame.", "Adatta su una copia ridotta del frame.", "Ajustar sobre una copia reducida del fotograma.", "Ajuster sur une copie réduite de l'image.", "An einer verkleinerten Kopie des Bildes anpassen."),
-    ("FITS compression setting (compressed writing is not available)", "Impostazione compressione FITS (la scrittura compressa non è disponibile)", "Ajuste de compresión FITS (la escritura comprimida no está disponible)", "Réglage de compression FITS (l'écriture compressée n'est pas disponible)", "FITS-Kompression (komprimiertes Schreiben ist nicht verfügbar)"),
     ("FITS holding the distortion map when Distortion is From file", "FITS con la mappa di distorsione quando Distorsione è Da file", "FITS con el mapa de distorsión cuando Distorsión es Desde archivo", "FITS contenant la carte de distorsion quand Distorsion est Depuis un fichier", "FITS mit der Verzeichnungskarte, wenn Verzeichnung auf Aus Datei steht"),
     ("FITS keyword, upper-cased", "Parola chiave FITS, in maiuscolo", "Palabra clave FITS, en mayúsculas", "Mot-clé FITS, en majuscules", "FITS-Schlüsselwort, in Großbuchstaben"),
     ("FITS keyword, upper-cased, at most eight characters", "Parola chiave FITS, in maiuscolo, massimo otto caratteri", "Palabra clave FITS, en mayúsculas, ocho caracteres como máximo", "Mot-clé FITS, en majuscules, huit caractères au plus", "FITS-Schlüsselwort, in Großbuchstaben, höchstens acht Zeichen"),

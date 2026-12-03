@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // The container parser follows the published RIFF/AVI structure (Microsoft
 // RIFF and AVI documentation, OpenDML extensions), reimplemented for AstroT in

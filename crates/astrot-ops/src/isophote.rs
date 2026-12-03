@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file reimplements the behaviour of the elliptical isophote analysis of
 // photutils (hosted at https://github.com/astropy/photutils), which is licensed
@@ -31,7 +30,7 @@
 // by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-use astrot_core::{Error, Image, Result};
+use astrot_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 
 /// Convergence criterion of the reference: the largest harmonic amplitude must fall below

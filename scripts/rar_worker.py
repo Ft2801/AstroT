@@ -17,7 +17,6 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# Prominent Notice of Modification and Original Copyright
 # -----------------------------------------------------------------------------
 # This file is derived from or incorporates code from TStar
 # (https://github.com/Ft2801/TStar), a Professional Astrophotography
@@ -35,9 +34,9 @@ visible seams on large images.
 
 Usage:
     python rar_worker.py --input <image> --output <result> --model <model.onnx>
-                         [--patch 512] [--overlap 64] [--provider CPU]
+                         [--patch 512] [--overlap 64] [--provider Auto]
 
-Providers: CPU | CUDA | DirectML | CoreML
+Providers: Auto (GPU preferred) | CPU | CUDA | DirectML | CoreML | WebGPU
 """
 
 import sys
@@ -45,8 +44,18 @@ import os
 import time
 import argparse
 
+# Python -I excludes the script directory; the bundled helper is deliberately
+# loaded from the same trusted directory as this bridge.
+_script_dir = os.path.dirname(os.path.abspath(__file__))
+if _script_dir not in sys.path:
+    sys.path.insert(0, _script_dir)
+from astrot_onnx import canonical_provider, require_pinned_model, run_with_cpu_fallback, session_options
+
 import numpy as np
 import tifffile
+
+# ONNX Runtime 1.29+ may enable POSIX telemetry at import time. Respect an explicit user choice.
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 
 try:
     import onnxruntime as ort
@@ -304,6 +313,10 @@ def run_onnx_tiled(
 # Main entry point
 # ---------------------------------------------------------------------------
 
+def _session_options(providers):
+    return session_options(ort, providers)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Tiled ONNX image restoration worker")
     parser.add_argument("--input",    required=True,           help="Input image path (TIFF or FITS)")
@@ -311,7 +324,12 @@ def main() -> None:
     parser.add_argument("--model",    required=True,           help="ONNX model path")
     parser.add_argument("--patch",    type=int, default=512,   help="Tile size in pixels (default: 512)")
     parser.add_argument("--overlap",  type=int, default=64,    help="Tile overlap in pixels (default: 64)")
-    parser.add_argument("--provider", default="CPU",           help="Execution provider: CPU | CUDA | DirectML | CoreML")
+    parser.add_argument("--provider", type=canonical_provider, default="Auto",
+                        help="Execution provider: Auto | CPU | CUDA | DirectML | CoreML | WebGPU")
+    parser.add_argument("--models-dir", default=None,
+                        help="the AstroT model store the model comes from (required by the "
+                             "Intel macOS runtime 1.23.2, which loads only those models)",
+                        dest="models_dir")
     args = parser.parse_args()
 
     if not os.path.exists(args.input):
@@ -331,45 +349,28 @@ def main() -> None:
             print(f"Error: Failed to load input image: {e}")
             sys.exit(1)
 
-    # Build the provider list, honouring the requested accelerator with CPU fallback.
-    available = ort.get_available_providers()
-    providers = []
+    # The Intel macOS runtime 1.23.2 loads only the models of the store, whose
+    # SHA-256 the host verifies; this fails before any inference otherwise.
+    require_pinned_model(args.model, args.models_dir)
 
-    provider_map = {
-        "DirectML": "DmlExecutionProvider",
-        "CUDA":     "CUDAExecutionProvider",
-        "CoreML":   "CoreMLExecutionProvider",
-    }
+    # Restart the whole tiled operation on CPU after an accelerator error so a
+    # single result is never assembled from partially GPU- and CPU-processed tiles.
+    def infer(manager):
+        session = manager.create_session(args.model)
+        patch_size = args.patch
+        fixed_patch = _get_model_fixed_patch(session)
+        if fixed_patch is not None:
+            print(f"INFO: Model enforces fixed patch size: {fixed_patch}", flush=True)
+            patch_size = fixed_patch
+        if patch_size <= 0 or not 0 <= args.overlap < patch_size:
+            raise ValueError("patch must be positive and overlap must be in [0, patch)")
+        return run_onnx_tiled(session, data, patch_size, args.overlap)
 
-    requested = provider_map.get(args.provider)
-    if requested and requested in available:
-        providers.append(requested)
-
-    if "CPUExecutionProvider" in available:
-        providers.append("CPUExecutionProvider")
-
-    print(f"INFO: Requesting providers: {providers}")
-
-    # Load model.
-    try:
-        session = ort.InferenceSession(args.model, providers=providers)
-    except Exception as e:
-        print(f"Error: Failed to load model: {e}")
-        sys.exit(1)
-
-    # Override patch size if the model enforces fixed spatial dimensions.
-    patch_size = args.patch
-    fixed_patch = _get_model_fixed_patch(session)
-    if fixed_patch is not None:
-        print(f"INFO: Model enforces fixed patch size: {fixed_patch}")
-        patch_size = fixed_patch
-
-    # Run tiled inference.
     start = time.time()
     try:
-        result = run_onnx_tiled(session, data, patch_size, args.overlap)
+        result = run_with_cpu_fallback(ort, args.provider, infer)
     except Exception as e:
-        print(f"Error: Inference failed: {e}")
+        print(f"Error: Inference failed: {e}", flush=True)
         import traceback
         traceback.print_exc()
         sys.exit(1)

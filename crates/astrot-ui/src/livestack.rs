@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Seti Astro Suite
 // Pro (https://github.com/setiastro/setiastrosuitepro), Copyright (C)
@@ -25,15 +24,17 @@
 
 //! The Live Stacking window: a folder is watched, every new frame that has finished writing is
 //! calibrated, registered on the first one and added to the running stack by the engine's
-//! `start_ls` / `livestack` commands, on a worker thread so the interface keeps answering. The
+//! `start_ls -watch_files` session, on a worker thread so the interface keeps answering. The
+//! window never scans the folder itself: it runs `Engine::run_live_session` (the polling loop
+//! built on `poll_live_stack`, the one the CLI runs too) and follows it through the
+//! `LiveStackControl` of the engine, publishing the running stack as the frames arrive. The
 //! stack shows in its own image window and grows with every frame.
 
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use crate::app::{AstroTApp, Pending};
 use crate::state::WindowKind;
@@ -58,64 +59,44 @@ pub struct LiveStackForm {
     pub doc: Option<u64>,
 }
 
-/// What the worker hands back: the engine, the frame and the result of `livestack`.
-type Job = std::thread::JoinHandle<(astrot_engine::Engine, PathBuf, Result<astrot_engine::Outcome, String>)>;
+/// The image the loop published on the last tick (the stack it is building).
+type SharedImage = Arc<Mutex<Option<astrot_core::Image>>>;
 
-/// The worker side of a Live Stacking window: the engine of the session (lent to the thread
-/// while a frame is stacked), the files already handled and the sizes seen at the last scan.
+/// What the worker hands back: the engine of the session (with the running stack as its
+/// image), the image it shares while it runs and the result of the session.
+type Job = std::thread::JoinHandle<(astrot_engine::Engine, SharedImage, Result<(astrot_core::Image, Vec<String>), String>)>;
+
+/// The worker side of a Live Stacking window: the background loop of the engine.
 #[derive(Default)]
 pub(crate) struct LiveRun {
-    engine: Option<astrot_engine::Engine>,
+    /// The stop/progress handle of the session (the same `Arc` the engine owns).
+    control: Option<Arc<astrot_engine::LiveStackControl>>,
     job: Option<Job>,
-    seen: HashSet<PathBuf>,
-    sizes: HashMap<PathBuf, u64>,
-    last_scan: Option<Instant>,
+    /// The stack as the loop last published it, taken by the window on its next tick.
+    shared: SharedImage,
 }
 
-/// The files a camera or a capture program writes, by extension.
-const FRAME_EXTENSIONS: &[&str] =
-    &["fit", "fits", "fts", "fz", "xisf", "tif", "tiff", "cr2", "cr3", "nef", "arw", "dng", "raf", "orf", "rw2"];
-
-/// The frames of `dir` with their sizes, oldest name first.
-fn frames_in(dir: &Path) -> Vec<(PathBuf, u64)> {
-    let mut out: Vec<(PathBuf, u64)> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let p = e.path();
-            // the files the stacking itself writes in the folder (the running stack, the
-            // registered and the calibrated frames) are not new frames.
-            let name = p.file_name()?.to_string_lossy().to_ascii_lowercase();
-            if ["live_stack_", "r_live_stack_", "live_pp_"].iter().any(|pre| name.starts_with(pre)) {
-                return None;
-            }
-            let ext = p.extension()?.to_string_lossy().to_ascii_lowercase();
-            if !FRAME_EXTENSIONS.contains(&ext.as_str()) {
-                return None;
-            }
-            Some((p, e.metadata().ok()?.len()))
-        })
-        .collect();
-    out.sort();
-    out
-}
-
-/// The next frame to stack: one not handled yet whose size did not change since the last scan
-/// (a file the camera is still writing grows between two scans).
-fn next_frame(run: &mut LiveRun, dir: &Path) -> Option<PathBuf> {
-    let now = frames_in(dir);
-    let mut ready = None;
-    for (path, size) in &now {
-        if run.seen.contains(path) {
-            continue;
-        }
-        if ready.is_none() && *size > 0 && run.sizes.get(path) == Some(size) {
-            ready = Some(path.clone());
+impl LiveRun {
+    /// Stop the session now: the loop closes the engine and the poll is taken back on the
+    /// next tick (the window keeps answering while a frame is processed).
+    fn stop_now(&mut self) {
+        if let Some(c) = &self.control {
+            c.request_stop();
         }
     }
-    run.sizes = now.into_iter().collect();
-    ready
+
+    /// The frames, refused frames and last error of the session, from its control.
+    fn progress(&self) -> (usize, usize, Option<String>) {
+        match &self.control {
+            Some(c) => (c.frames(), c.rejected(), c.error()),
+            None => (0, 0, None),
+        }
+    }
+
+    /// The stack published by the loop since the last tick, if it changed.
+    fn current_stack(&self) -> Option<astrot_core::Image> {
+        self.shared.lock().ok().and_then(|mut g| g.take())
+    }
 }
 
 impl AstroTApp {
@@ -195,7 +176,7 @@ impl AstroTApp {
         ui.add_space(qt::SPACING);
         qt::row(ui, |ui| {
             if f.running {
-                stop = qt::button(ui, "Stop", false).clicked();
+                ui.add_enabled_ui(!busy, |ui| stop = qt::button(ui, "Stop", false).clicked());
             } else {
                 start = qt::button(ui, "Start", false).clicked();
             }
@@ -208,8 +189,10 @@ impl AstroTApp {
             self.live_start(id, &mut f);
         }
         if stop {
-            f.running = false;
-            f.log.push("Live stacking stopped.".into());
+            if let Some(run) = self.live_runs.get_mut(&id) {
+                run.stop_now();
+            }
+            f.log.push("Stopping live stacking...".into());
         }
         if save && let Some(doc) = f.doc {
             if let Some(win) = self.state.image_window_of(doc) {
@@ -231,16 +214,16 @@ impl AstroTApp {
     }
 
     /// Start: a new session with the masters and the rotation of the window; the frames already
-    /// in the folder are stacked first, then each one that arrives.
+    /// in the folder are stacked first, then each one that arrives. The engine's polling loop
+    /// (`start_ls -watch_files` + `run_live_session`) runs on a worker thread with a copy of the
+    /// engine; its `LiveStackControl` carries the progress and the stop request.
     fn live_start(&mut self, id: u64, f: &mut LiveStackForm) {
         let dir = PathBuf::from(f.folder.trim());
         if f.folder.trim().is_empty() || !dir.is_dir() {
             f.log.push("Choose the folder the frames are written to.".into());
             return;
         }
-        let mut engine = astrot_engine::Engine::new();
-        engine.cwd = dir.clone();
-        let mut args: Vec<String> = Vec::new();
+        let mut args: Vec<String> = vec!["-watch_files".into()];
         if !f.dark.trim().is_empty() {
             args.push(format!("-dark={}", f.dark.trim()));
         }
@@ -250,63 +233,123 @@ impl AstroTApp {
         if f.rotate {
             args.push("-rotate".into());
         }
-        match engine.exec_json("start_ls", &json!({ "args": args })) {
-            Ok(out) => f.log.extend(out.messages),
+        let mut engine = astrot_engine::Engine::new();
+        engine.cwd = dir.clone();
+        let out = match engine.exec_line(&format!("start_ls {}", args.join(" "))) {
+            Ok(out) => out,
             Err(e) => {
                 f.log.push(format!("Cannot start: {e}"));
                 return;
             }
+        };
+        if astrot_engine::live_watch_request(&out).is_none() {
+            f.log.push("Cannot start: the session is not watching the folder.".into());
+            return;
         }
+        f.log.extend(out.messages);
         f.running = true;
         (f.frames, f.rejected) = (0, 0);
         f.last.clear();
         f.log.push(format!("Watching {}", dir.display()));
-        self.live_runs.insert(id, LiveRun { engine: Some(engine), ..LiveRun::default() });
-    }
-
-    /// One step of the session: a finished frame is taken back from the worker and shown, then
-    /// the folder is scanned (once a second) and the next frame sent to the worker.
-    fn live_tick(&mut self, id: u64, f: &mut LiveStackForm) {
-        let Some(run) = self.live_runs.get_mut(&id) else { return };
-        if run.job.as_ref().is_some_and(|j| j.is_finished())
-            && let Some(job) = run.job.take()
-        {
-            match job.join() {
-                Ok((engine, path, result)) => {
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    match result {
-                        Ok(out) => f.log.extend(out.messages.into_iter().map(|m| format!("{name}: {m}"))),
-                        Err(e) => f.log.push(format!("{name}: {e}")),
-                    }
-                    if let Some(state) = engine.live_stack_state.as_ref() {
-                        (f.frames, f.rejected) = (state.count, state.rejected);
-                    }
-                    f.last = name;
-                    let stack = engine.image.clone();
-                    run.engine = Some(engine);
-                    if let Some(image) = stack {
-                        self.live_show(f, image);
+        let control = engine.live_control.clone();
+        let shared: SharedImage = Arc::new(Mutex::new(None));
+        let worker_shared = shared.clone();
+        let worker = std::thread::Builder::new().name("astrot-live-stack".into()).spawn(move || {
+            // The line of the session is parsed again after the loop: an empty rest
+            // means "no command after start_ls".
+            let mut messages = Vec::new();
+            let result = engine.run_live_session("", |m| messages.push(m.to_string())).map_err(|e| e.to_string());
+            let finished = match result {
+                Ok(out) => {
+                    messages.extend(out.messages.iter().cloned());
+                    match engine.image.clone() {
+                        Some(image) => Ok((image, messages)),
+                        None => Err("the live stacking session did not produce a stack".to_string()),
                     }
                 }
-                Err(_) => f.log.push("The stacking worker stopped unexpectedly.".into()),
+                Err(e) => Err(e),
+            };
+            (engine, worker_shared, finished)
+        });
+        match worker {
+            Ok(job) => {
+                self.live_runs.insert(id, LiveRun { control: Some(control), job: Some(job), shared });
+            }
+            Err(e) => {
+                f.log.push(format!("Cannot start the stacking worker: {e}"));
+                f.running = false;
             }
         }
+    }
+
+    /// One step of the session: the stack the loop published is shown, the counters of the
+    /// control are copied in the window and, when the worker ends (a stop, an error), its engine
+    /// and log lines are taken back.
+    fn live_tick(&mut self, id: u64, f: &mut LiveStackForm) {
+        // The state of the worker is read in a short scope: showing the stack borrows the
+        // session, and a stack shown while a frame is processed must not wait for the worker.
+        let (progress, stack, finished, job) = {
+            let Some(run) = self.live_runs.get_mut(&id) else { return };
+            let stack = run.current_stack();
+            let finished = run.job.as_ref().is_some_and(std::thread::JoinHandle::is_finished);
+            let job = finished.then(|| run.job.take()).flatten();
+            (run.progress(), stack, finished, job)
+        };
+        // The engine loop publishes its progress on every poll: the window follows it as the
+        // frames are stacked, without waiting for a frame to finish.
+        let (frames, rejected, error) = progress;
+        if f.running {
+            (f.frames, f.rejected) = (frames, rejected);
+            if let Some(text) = error
+                && text != f.last
+            {
+                f.last = text;
+            }
+        }
+        if let Some(image) = stack {
+            self.live_show(f, image);
+        }
+        if !finished {
+            let keep = 200;
+            if f.log.len() > keep {
+                f.log.drain(..f.log.len() - keep);
+            }
+            return;
+        }
+        let Some(job) = job else { return };
+        match job.join() {
+            Ok((engine, shared, result)) => {
+                if let Some(state) = engine.live_stack_state.as_ref() {
+                    (f.frames, f.rejected) = (state.count, state.rejected);
+                }
+                match result {
+                    Ok((image, messages)) => {
+                        f.log.extend(messages);
+                        // The stack of the session as it was left on disk.
+                        if let Some(doc) = f.doc
+                            && let Some(d) = self.session.docs.iter_mut().find(|d| d.id == doc)
+                        {
+                            d.image = image;
+                            d.revision = d.revision.wrapping_add(1);
+                        } else {
+                            self.live_show(f, image);
+                        }
+                    }
+                    Err(e) => f.log.push(format!("The stacking session ended: {e}")),
+                }
+                // The loop publishes the last stack when it stops; nothing is lost if the
+                // window takes it here before the shared image is dropped.
+                if let Some(image) = shared.lock().ok().and_then(|mut g| g.take()) {
+                    self.live_show(f, image);
+                }
+            }
+            Err(_) => f.log.push("The stacking worker stopped unexpectedly.".into()),
+        }
+        f.running = false;
         let keep = 200;
         if f.log.len() > keep {
             f.log.drain(..f.log.len() - keep);
         }
-        let Some(run) = self.live_runs.get_mut(&id) else { return };
-        if !f.running || run.job.is_some() || run.last_scan.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
-            return;
-        }
-        run.last_scan = Some(Instant::now());
-        let Some(path) = next_frame(run, Path::new(f.folder.trim())) else { return };
-        let Some(mut engine) = run.engine.take() else { return };
-        run.seen.insert(path.clone());
-        run.job = Some(std::thread::spawn(move || {
-            let result = engine.exec_json("livestack", &json!({ "args": [path.to_string_lossy()] })).map_err(|e| e.to_string());
-            (engine, path, result)
-        }));
     }
 
     /// The stack in its image window: created with the first frame, refreshed in place after
@@ -330,23 +373,20 @@ impl AstroTApp {
 mod tests {
     use super::*;
 
-    /// A file is stacked once its size stays the same between two scans, oldest name first, and
-    /// never twice.
+    /// A failed session reports its error through the control, and a stop request reaches the
+    /// loop: the window reads both without owning the engine.
     #[test]
-    fn a_frame_is_taken_once_it_has_finished_writing() {
-        let dir = std::env::temp_dir().join(format!("astrot_live_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("b.fit"), [1u8; 10]).unwrap();
-        std::fs::write(dir.join("a.fit"), [1u8; 10]).unwrap();
-        std::fs::write(dir.join("notes.txt"), [1u8; 10]).unwrap();
-        let mut run = LiveRun::default();
-        assert_eq!(next_frame(&mut run, &dir), None, "the first scan only measures the files");
-        assert_eq!(next_frame(&mut run, &dir), Some(dir.join("a.fit")));
-        run.seen.insert(dir.join("a.fit"));
-        std::fs::write(dir.join("b.fit"), [1u8; 20]).unwrap();
-        assert_eq!(next_frame(&mut run, &dir), None, "a file that grew is still being written");
-        assert_eq!(next_frame(&mut run, &dir), Some(dir.join("b.fit")));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn the_control_carries_the_progress_and_the_stop_of_the_worker() {
+        let run = LiveRun { control: Some(Arc::new(astrot_engine::LiveStackControl::default())), ..LiveRun::default() };
+        assert_eq!(run.progress(), (0, 0, None));
+        assert!(!run.busy());
+        let run = run;
+        run.stop_now();
+        assert!(run.control.as_ref().unwrap().stop_requested(), "Stop reaches the loop");
+        // No image was published yet: nothing to show.
+        assert!(run.current_stack().is_none());
+        *run.shared.lock().unwrap() = Some(astrot_core::Image::from_planar(2, 2, 1, vec![0.0; 4]).unwrap());
+        assert!(run.current_stack().is_some(), "the published stack is taken once");
+        assert!(run.current_stack().is_none(), "and not shown twice");
     }
 }

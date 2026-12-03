@@ -1,0 +1,10 @@
+{
+  "comment": "Fixtures of the tile-compressed reader, written by Astropy; file, decoded dump, width, height, channels, kind, method, q, dither.",
+  "noise": 0.01,
+  "cases": [
+    "tilecomp_gzip2_partial.fit.fz\ttilecomp_gzip2_partial.decoded.f64bin\t20\t18\t1\tu16\tGZIP_2\t16\t0",
+    "tilecomp_rice_partial.fit.fz\ttilecomp_rice_partial.decoded.f64bin\t29\t25\t1\tu16\tRICE_1\t16\t0",
+    "tilecomp_hcompress_partial.fit.fz\ttilecomp_hcompress_partial.decoded.f64bin\t37\t23\t1\tu16\tHCOMPRESS_1\t16\t0",
+    "tilecomp_rgb_hcompress.fit.fz\ttilecomp_rgb_hcompress.decoded.f64bin\t45\t31\t3\tfloat\tHCOMPRESS_1\t16\t0"
+  ]
+}

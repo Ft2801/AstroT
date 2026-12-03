@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is original AstroT code (Copyright (C) 2026 Fabio Tempera); it
 // reproduces no third-party source, only the behaviour the applications it
@@ -110,29 +109,53 @@ fn scan() -> BTreeMap<String, BTreeSet<String>> {
     seen
 }
 
+/// The four languages every painted label must be translated into (`System` and `En` paint the
+/// origin, so they say nothing about a missing row).
+const TRANSLATED: [Lang; 4] = [Lang::It, Lang::Es, Lang::Fr, Lang::De];
+
+/// The report of the scan: the count and the lines of each defect, in file order.
+fn report_of(defects: &BTreeMap<&'static str, Vec<String>>) -> String {
+    let mut out = String::new();
+    for (title, lines) in defects {
+        out.push_str(&format!("# {title}: {}\n{}\n\n", lines.len(), lines.join("\n")));
+    }
+    out
+}
+
 #[test]
 #[ignore = "a report for the translators: cargo test -p astrot-ui --lib l10n_scan -- --ignored"]
-fn every_painted_label_is_italian() {
-    let italian: BTreeSet<String> = crate::l10n::all_rows().map(|r| r.1.to_ascii_lowercase()).collect();
-    let mut english = Vec::new();
-    let mut unknown = Vec::new();
+fn every_painted_label_is_translated() {
+    // Every painted label must have a row in all four languages, not only in Italian: a label
+    // that only Italian translates is an English label in the Spanish, French and German
+    // windows. Two kinds of defect are reported separately:
+    //  - in no table: no row has the text at all, so no language can translate it;
+    //  - missing for a language: the row exists but that language keeps the English origin.
+    let table: BTreeSet<String> = crate::l10n::all_rows().map(|r| r.0.to_ascii_lowercase()).collect();
+    let mut defects: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
+    defects.insert("In no table (no language can translate it)", Vec::new());
+    defects.insert("Missing for a language (the row keeps the English origin)", Vec::new());
     for (text, origins) in scan() {
         let first = origins.iter().next().cloned().unwrap_or_default();
-        if tr(Lang::It, &text) != text {
-            english.push(format!("{text}\t{first}"));
-        } else if !italian.contains(&text.to_ascii_lowercase())
-            && !italian.contains(&text.trim_end_matches(':').trim_end().to_ascii_lowercase())
-        {
-            unknown.push(format!("{text}\t{first}"));
+        let in_table =
+            table.contains(&text.to_ascii_lowercase()) || table.contains(&text.trim_end_matches(':').trim_end().to_ascii_lowercase());
+        if !in_table {
+            defects.get_mut("In no table (no language can translate it)").unwrap().push(format!("{text}\t{first}"));
+            continue;
+        }
+        let mut missing = Vec::new();
+        for lang in TRANSLATED {
+            let translated = tr(lang, &text);
+            if translated == text {
+                missing.push(lang.tag().to_string());
+            }
+        }
+        if !missing.is_empty() {
+            defects
+                .get_mut("Missing for a language (the row keeps the English origin)")
+                .unwrap()
+                .push(format!("{text}\t{first}\t{}", missing.join(",")));
         }
     }
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/l10n_scan.txt");
-    let report = format!(
-        "# English keys painted untranslated: {}\n{}\n\n# Texts in no table: {}\n{}\n",
-        english.len(),
-        english.join("\n"),
-        unknown.len(),
-        unknown.join("\n")
-    );
-    std::fs::write(&out, report).unwrap();
+    std::fs::write(&out, report_of(&defects)).unwrap();
 }

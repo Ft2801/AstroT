@@ -15,7 +15,6 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// Prominent Notice of Modification and Original Copyright
 // -----------------------------------------------------------------------------
 // This file is derived from or incorporates code from Siril
 // (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
@@ -1731,115 +1730,165 @@ fn exec_livestack(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let mut st = e.live_stack_state.take().ok_or_else(|| live_not_started("livestack"))?;
     let mut messages = Vec::new();
     let r = live_step(e, &mut st, &name, &mut messages);
+    if r.is_ok() {
+        if let Some(watch) = st.watch.as_mut() {
+            watch.mark(&e.resolve(&name), true);
+        }
+    }
     let data = json!({ "stacked": st.count, "rejected": st.rejected });
     e.live_stack_state = Some(st);
     r?;
     Ok(Outcome { messages, data: Some(data) })
 }
 
-/// The format a frame is saved with by `savefits`: 16-bit when it was read as 16-bit integers.
-fn live_native_format(e: &Engine, img: &astrot_core::Image) -> astrot_core::SampleFormat {
-    use astrot_core::SampleFormat::{F32, U8, U16};
-    if e.save_format == U16 && matches!(img.meta.source_format, Some(U8 | U16)) { U16 } else { F32 }
+/// Remove temporary FITS files even when a later preprocessing stage fails.
+struct LiveTemp(std::path::PathBuf);
+impl Drop for LiveTemp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn live_temp_tag() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Publish a complete live result without truncating the previous one: the
+/// writer of `save_live_result` publishes through [`astrot_core::atomic`], so
+/// the bytes land in a `.astrot-write-` file beside the destination and the
+/// rename is the only step an external viewer can observe. Saving over the
+/// output itself is safe because every frame writes the whole FITS from
+/// scratch. The function stays a named step of the loop so the "no parent"
+/// case is a parameter error of the command, not an I/O one.
+fn live_save_atomic(path: &std::path::Path, img: &astrot_core::Image, fmt: astrot_core::SampleFormat) -> Result<()> {
+    if path.parent().is_none() {
+        return Err(Error::param("livestack", "output has no parent directory"));
+    }
+    super::sequence::save_live_result(path, img, fmt)
 }
 
 fn live_step(e: &mut Engine, st: &mut LiveStackState, name: &str, messages: &mut Vec<String>) -> Result<()> {
     let src = e.resolve(name);
+    let src = std::fs::canonicalize(&src).map_err(|err| Error::io(&src, err))?;
     if !src.is_file() {
         return Err(Error::param("livestack", format!("Could not open file: {name}")));
     }
-    let ext = format!(".{}", e.fits_ext);
-    // init demosaicing: the first file tells whether the frames are CFA images; the masters of
-    // another size are dropped (`seq_rx` checks of the first pair).
-    let cfa = match st.cfa {
-        Some(c) => c,
-        None => {
-            let first = astrot_io::load(&src)?;
-            let c = first.meta.bayer_pattern().is_some_and(|p| !p.is_empty());
-            messages.push(if c { "live stacking will debayer images" } else { "live stacking will not debayer images" }.into());
-            let (w, h) = (first.width(), first.height());
-            if let Some((_, dw, dh)) = st.dark.as_ref().filter(|d| (d.1, d.2) != (w, h)) {
-                messages.push(format!("Dark image is not the same size, not using ({dw}x{dh})"));
-                st.dark = None;
-            }
-            if let Some((_, fw, fh)) = st.flat.as_ref().filter(|f| (f.1, f.2) != (w, h)) {
-                messages.push(format!("Flat image is not the same size, not using ({fw}x{fh})"));
-                st.flat = None;
-            }
-            st.cfa = Some(c);
-            st.size = Some((w, h));
-            c
+    for (kind, master) in [("dark", &st.dark), ("flat", &st.flat)] {
+        if master.as_ref().is_some_and(|m| m.0 == src) {
+            return Err(Error::param("livestack", format!("the configured {kind} master cannot be stacked as a light")));
         }
-    };
+    }
+    let ext = format!(".{}", e.fits_ext);
     let target = format!("live_stack_{:05}{ext}", st.index);
     let target_path = e.cwd.join(&target);
-    let prepro = st.dark.is_some() || st.flat.is_some();
-    let mut done = false;
-    if prepro {
-        // prepro_image_hook with the live settings: no cosmetic correction (`cc_from_dark` is never
-        // set), the flat brought to its mean level, CFA equalisation for a CFA flat, demosaicing
-        // for CFA frames, 32-bit output only with `-32bits`.
-        let mut v =
-            json!({ "target": src.to_string_lossy(), "prefix": "live_pp_", "debayer": cfa, "equalize_cfa": st.flat_cfa, "cfa": cfa });
-        if let Some((d, ..)) = &st.dark {
-            v["dark"] = json!(d.to_string_lossy());
+    if std::fs::canonicalize(&target_path).ok().as_ref() == Some(&src) {
+        return Err(Error::param("livestack", "the running live stack cannot be used as an input frame"));
+    }
+    let mut img = astrot_io::load(&src)?;
+    let (w, h, channels) = (img.width(), img.height(), img.channels());
+    if !matches!(channels, 1 | 3) {
+        return Err(Error::param("livestack", format!("light must be mono or RGB, not {channels} channels")));
+    }
+    if img.data().iter().any(|v| !v.is_finite()) {
+        return Err(Error::param("livestack", "light contains non-finite samples"));
+    }
+    if st.size.is_some_and(|size| size != (w, h)) || st.input_channels.is_some_and(|c| c != channels) {
+        return Err(Error::param("livestack", "Images must have same dimensions and channel count."));
+    }
+    let pattern = (channels == 1).then(|| img.meta.bayer_pattern().map(str::to_string)).flatten().filter(|p| !p.is_empty());
+    let cfa = pattern.is_some();
+    if st.cfa.is_some_and(|first| first != cfa) {
+        return Err(Error::param("livestack", "CFA and non-CFA frames cannot be mixed in a live session"));
+    }
+    if let (Some(first), Some(current)) = (st.input_pattern.as_deref(), pattern.as_deref()) {
+        if !first.eq_ignore_ascii_case(current) {
+            return Err(Error::param("livestack", "light CFA pattern differs from the first frame"));
         }
-        if let Some((f, ..)) = &st.flat {
-            v["flat"] = json!(f.to_string_lossy());
-        }
-        let keep = e.save_format;
-        e.save_format = if st.use_32b { astrot_core::SampleFormat::F32 } else { astrot_core::SampleFormat::U16 };
-        let r = e.exec_json("calibrate_single", &v);
-        e.save_format = keep;
-        match r {
-            Ok(out) => {
-                let dest = out.data.as_ref().and_then(|d| d.get("result")).and_then(Value::as_str).map(std::path::PathBuf::from);
-                if let Some(dest) = dest {
-                    if std::fs::rename(&dest, &target_path).is_err() {
-                        std::fs::copy(&dest, &target_path).map_err(|err| Error::io(&target_path, err))?;
-                        let _ = std::fs::remove_file(&dest);
-                    }
-                    messages.push(format!("Preprocessed image to {target}"));
-                    done = true;
+    }
+    for (kind, master, master_pattern) in [("dark", &st.dark, &st.dark_pattern), ("flat", &st.flat, &st.flat_pattern)] {
+        if let Some((_, mw, mh, mc)) = master {
+            if (*mw, *mh, *mc) != (w, h, channels) {
+                return Err(Error::param("livestack", format!("{kind} master is {mw}x{mh}x{mc}, light is {w}x{h}x{channels}")));
+            }
+            if let (Some(a), Some(b)) = (pattern.as_deref(), master_pattern.as_deref()) {
+                if !a.eq_ignore_ascii_case(b) {
+                    return Err(Error::param("livestack", format!("{kind} master CFA pattern {b} differs from light pattern {a}")));
                 }
             }
-            Err(err) => messages.push(format!("preprocessing failed: {err}")),
         }
     }
-    if !done && cfa {
-        let img = astrot_io::load(&src)?;
-        let fmt = live_native_format(e, &img);
-        let prefs = super::debayer::DebayerPrefs::from_engine(e);
-        let out = match super::debayer::debayer_if_needed(&img, &prefs, true, messages)? {
-            Some(rgb) => rgb,
-            None => img,
-        };
-        super::sequence::save_live_result(&target_path, &out, fmt)?;
-        done = true;
+    if st.cfa.is_none() {
+        messages.push(if cfa { "live stacking will debayer images" } else { "live stacking will not debayer images" }.into());
     }
-    if !done {
-        // `symlink_uniq_file` renames the input; the input is kept here and copied.
-        if src.to_string_lossy().to_ascii_lowercase().ends_with(&ext.to_ascii_lowercase()) {
-            std::fs::copy(&src, &target_path).map_err(|err| Error::io(&target_path, err))?;
+    use astrot_core::SampleFormat::{F32, I16, U8, U16};
+    let integer_source = matches!(img.meta.source_format, Some(U8 | U16 | I16));
+    let fmt = if st.use_32b || !integer_source { F32 } else { U16 };
+    let prepro = st.dark.is_some() || st.flat.is_some();
+    if prepro {
+        // `calibrate_single_with` is the common calibration implementation.
+        // Convert non-FITS inputs to a temporary FITS first; never silently
+        // fall back to an uncalibrated frame when any part of this fails.
+        let is_fits = src
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ["fit", "fits", "fts", "fz"].iter().any(|v| ext.eq_ignore_ascii_case(v)));
+        let mut input_guard = None;
+        let input = if is_fits {
+            src.clone()
         } else {
-            let img = astrot_io::load(&src)?;
-            let fmt = live_native_format(e, &img);
-            super::sequence::save_live_result(&target_path, &img, fmt)?;
+            let tmp = LiveTemp(e.cwd.join(format!(".astrot-live-input-{}.fit", live_temp_tag())));
+            super::sequence::save_live_result(&tmp.0, &img, fmt)?;
+            let path = tmp.0.clone();
+            input_guard = Some(tmp);
+            path
+        };
+        let prefix = format!(".astrot-live-pp-{}-", live_temp_tag());
+        let stem = input.file_stem().and_then(|s| s.to_str()).ok_or_else(|| Error::param("livestack", "input file name is not UTF-8"))?;
+        let output_guard = LiveTemp(e.cwd.join(format!("{prefix}{stem}.{}", e.fits_ext)));
+        let cfg = astrot_calib::CalibConfig {
+            dark: st.dark.as_ref().map(|m| m.0.clone()),
+            flat: st.flat.as_ref().map(|m| m.0.clone()),
+            prefix,
+            ext: e.fits_ext.clone(),
+            force_16bit: fmt == U16,
+            cfa,
+            equalize_cfa: st.flat_cfa && cfa,
+            ..Default::default()
+        };
+        let input_name = input.to_str().ok_or_else(|| Error::param("livestack", "input path is not UTF-8"))?;
+        let (dest, log) = astrot_calib::calibrate_single(&e.cwd, input_name, &cfg)?;
+        if dest != output_guard.0 {
+            return Err(Error::param("livestack", "calibration returned an unexpected temporary path"));
         }
+        img = astrot_io::load(&dest)?;
+        messages.extend(log);
+        messages.push("Calibration completed using all configured masters".into());
+        drop(input_guard);
+        drop(output_guard);
     }
-
-    // `seq_rx` / `seq_ry`: every frame has the size of the first (Siril reads it from the first
-    // file of the pair only, the new frame is checked here).
-    let (_, w, h) = astrot_fits::read_metadata(&target_path)?;
-    if st.size.is_some_and(|s| s != (w, h)) {
-        let _ = std::fs::remove_file(&target_path);
-        return Err(Error::param("livestack", "Images must have same dimensions."));
+    if st.gradient_removal {
+        super::background::live_remove_gradient(&mut img, cfa, st.index as usize, messages)?;
     }
+    if cfa {
+        let prefs = super::debayer::DebayerPrefs::from_engine(e);
+        img = super::debayer::debayer_if_needed(&img, &prefs, true, messages)?
+            .ok_or_else(|| Error::param("livestack", "CFA demosaicing did not produce an RGB frame"))?;
+    }
+    // Nothing is published until calibration, gradient removal and demosaicing
+    // have all succeeded. In particular the first failed frame cannot establish
+    // the session dimensions or replace a previous running stack.
+    live_save_atomic(&target_path, &img, fmt)?;
     if st.index == 1 {
+        st.cfa = Some(cfa);
+        st.size = Some((w, h));
+        st.input_channels = Some(channels);
+        st.input_pattern = pattern;
         st.index = 2;
         st.count = 1;
         messages.push("Waiting for second image".into());
-        e.image = Some(astrot_io::load(&target_path)?);
+        e.image = Some(img);
         return Ok(());
     }
 
@@ -1884,7 +1933,7 @@ fn live_step(e: &mut Engine, st: &mut LiveStackState, name: &str, messages: &mut
 
     // the stack of the pair into live_stack_00001
     let seqname = if st.rotate { "r_live_stack_" } else { "live_stack_" };
-    let use32 = st.use_32b && (prepro || cfa);
+    let use32 = st.use_32b;
     let (img, fmt, stats0, log) = super::sequence::live_stack_pair(e, seqname, st.ref_stats.as_deref(), use32)?;
     messages.extend(log);
     if st.ref_stats.is_none() {
@@ -1894,7 +1943,7 @@ fn live_step(e: &mut Engine, st: &mut LiveStackState, name: &str, messages: &mut
         st.ref_stats = stats0;
     }
     let result = format!("live_stack_00001{ext}");
-    super::sequence::save_live_result(&e.cwd.join(&result), &img, fmt)?;
+    live_save_atomic(&e.cwd.join(&result), &img, fmt)?;
     messages.push(format!("Stacked image {}", st.index));
     st.index += 1;
     st.count += 1;
@@ -1904,31 +1953,35 @@ fn live_step(e: &mut Engine, st: &mut LiveStackState, name: &str, messages: &mut
 
 fn parse_start_ls(args: &[String]) -> Result<Value> {
     for a in args {
-        if a.starts_with("-dark=") || a.starts_with("-flat=") || *a == "-rotate" || *a == "-32bits" {
+        if a.starts_with("-dark=")
+            || a.starts_with("-flat=")
+            || ["-rotate", "-32bits", "-gradient_removal", "-watch_files"].contains(&a.as_str())
+        {
             continue;
         }
-        return Err(match a.as_str() {
-            "-gradient_removal" => Error::param("start_ls", "gradient removal in live stacking is not yet implemented"),
-            "-watch_files" => Error::param("start_ls", "file watcher in headless live stacking is not yet implemented"),
-            _ => Error::param("start_ls", format!("Unknown option provided: {a}")),
-        });
+        return Err(Error::param("start_ls", format!("Unknown option provided: {a}")));
     }
     parse_any(args)
 }
 
-/// A master of `start_ls` (`init_preprocessing_from_command`): its path, size, whether it is a
-/// CFA image (pattern of at least 4 letters), or the message why it is not used.
-fn live_master(e: &Engine, name: &str, what: &str) -> std::result::Result<(std::path::PathBuf, usize, usize, Option<String>), String> {
-    let name = words::shell_unquote(name).unwrap_or_else(|| name.to_string());
-    let path = e.resolve(&name);
-    let Ok(img) = astrot_io::load(&path) else {
-        return Err(format!("NOT USING {what}: cannot open file '{name}'"));
-    };
-    if img.channels() > 1 {
-        return Err("Calibration with color images is not yet supported".into());
+/// Resolve and validate a configured FITS/SER master. A missing, incompatible,
+/// or invalid master is fatal: a live session must not silently drop it.
+fn live_master(e: &Engine, name: &str, what: &str) -> Result<(std::path::PathBuf, usize, usize, usize, Option<String>)> {
+    let name = words::shell_unquote(name).ok_or_else(|| Error::param("start_ls", format!("Unmatched quotes in {what} path")))?;
+    if name.trim().is_empty() {
+        return Err(Error::param("start_ls", format!("The {what} master path is empty")));
     }
-    let pattern = img.meta.bayer_pattern().map(str::to_string);
-    Ok((path, img.width(), img.height(), pattern))
+    let path = astrot_calib::resolve_master(&e.cwd, &name)?;
+    let path = std::fs::canonicalize(&path).map_err(|err| Error::io(&path, err))?;
+    let master = astrot_calib::read_float(&path)
+        .map_err(|err| Error::param("start_ls", format!("Cannot read {what} master {}: {err}", path.display())))?;
+    if !matches!(master.channels, 1 | 3) {
+        return Err(Error::param("start_ls", format!("{what} master must be mono or RGB, not {} channels", master.channels)));
+    }
+    if master.data.iter().any(|v| !v.is_finite()) {
+        return Err(Error::param("start_ls", format!("{what} master contains non-finite samples")));
+    }
+    Ok((path, master.width, master.height, master.channels, master.bayer.filter(|p| !p.trim().is_empty())))
 }
 
 fn exec_start_ls(e: &mut Engine, p: &Value) -> Result<Outcome> {
@@ -1936,38 +1989,76 @@ fn exec_start_ls(e: &mut Engine, p: &Value) -> Result<Outcome> {
     if e.live_stack_state.is_some() {
         return Err(Error::param("start_ls", "live stacking is already running, stop it first"));
     }
+    // exec_json is also public; enforce the same validation as the CLI parser.
+    parse_start_ls(&args.args)?;
     let mut st = LiveStackState { index: 1, ..LiveStackState::default() };
     let mut messages = Vec::new();
     for a in &args.args {
         if let Some(f) = a.strip_prefix("-dark=") {
-            match live_master(e, f, "DARK") {
-                Ok((path, w, h, pattern)) => {
-                    let len = pattern.as_deref().map_or(0, str::len);
-                    let cc = if len > 4 { "without" } else { "with" };
-                    messages.push(format!("Master dark {w} x {h} configured for live stacking ({cc} cosmetic correction)"));
-                    st.dark = Some((path, w, h));
-                }
-                Err(m) => messages.push(m),
+            if st.dark.is_some() {
+                return Err(Error::param("start_ls", "dark master specified more than once"));
             }
+            let (path, w, h, c, pattern) = live_master(e, f, "dark")?;
+            messages.push(format!("Master dark {w} x {h}, {c} channel(s), configured for live stacking"));
+            st.dark = Some((path, w, h, c));
+            st.dark_pattern = pattern;
         } else if let Some(f) = a.strip_prefix("-flat=") {
-            match live_master(e, f, "FLAT") {
-                Ok((path, w, h, pattern)) => {
-                    st.flat_cfa = pattern.as_deref().map_or(0, str::len) >= 4;
-                    messages.push(format!("Master flat {w} x {h} configured for live stacking"));
-                    st.flat = Some((path, w, h));
-                }
-                Err(m) => messages.push(m),
+            if st.flat.is_some() {
+                return Err(Error::param("start_ls", "flat master specified more than once"));
             }
+            let (path, w, h, c, pattern) = live_master(e, f, "flat")?;
+            st.flat_cfa = c == 1 && pattern.as_deref().map_or(0, str::len) >= 4;
+            messages.push(format!("Master flat {w} x {h}, {c} channel(s), configured for live stacking"));
+            st.flat = Some((path, w, h, c));
+            st.flat_pattern = pattern;
         } else if a == "-rotate" {
             st.rotate = true;
         } else if a == "-32bits" {
             st.use_32b = true;
+        } else if a == "-gradient_removal" {
+            st.gradient_removal = true;
+        } else if a == "-watch_files" {
+            st.watch_files = true;
         }
     }
+    if let (Some(d), Some(f)) = (&st.dark, &st.flat) {
+        if (d.1, d.2, d.3) != (f.1, f.2, f.3) {
+            return Err(Error::param("start_ls", "dark and flat masters have different dimensions or channels"));
+        }
+        if d.0 == f.0 {
+            return Err(Error::param("start_ls", "dark and flat masters must be different files"));
+        }
+        if let (Some(a), Some(b)) = (&st.dark_pattern, &st.flat_pattern) {
+            if !a.eq_ignore_ascii_case(b) {
+                return Err(Error::param("start_ls", "dark and flat CFA patterns do not match"));
+            }
+        }
+    }
+    // Verify flat normalization up front, before registering the session.
+    if st.flat.is_some() {
+        let cfg = astrot_calib::CalibConfig { flat: st.flat.as_ref().map(|m| m.0.clone()), ..Default::default() };
+        astrot_calib::prepare(&e.cwd, &cfg, -32).map_err(|err| Error::param("start_ls", format!("Invalid flat master: {err}")))?;
+    }
     messages.push(if st.dark.is_some() || st.flat.is_some() { "Preprocessing is ready" } else { "Preprocessing not used" }.into());
+    if st.gradient_removal {
+        messages.push("Linear gradient removal enabled after calibration".into());
+    }
+    if st.watch_files {
+        let excluded = st.dark.iter().chain(st.flat.iter()).map(|m| m.0.clone());
+        st.watch = Some(
+            crate::live_watch::LiveWatch::new(&e.cwd, excluded)
+                .map_err(|err| Error::param("start_ls", format!("Cannot watch {}: {err}", e.cwd.display())))?,
+        );
+        messages.push(format!("Watching {} (files must be stable for at least 2 seconds)", e.cwd.display()));
+    }
+    let watch = st.watch_files;
     e.live_stack_state = Some(st);
     e.live_reg = None;
-    Ok(Outcome { messages, ..Outcome::default() })
+    Ok(Outcome {
+        messages,
+        // The frontend must run the polling loop before the next command.
+        data: Some(json!({ "watch_files": watch })),
+    })
 }
 fn parse_stop_ls(args: &[String]) -> Result<Value> {
     if !args.is_empty() {
@@ -2321,7 +2412,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         s("livestack", "livestack filename", "Pipeline livestack: live stack", parse_livestack, exec_livestack, false),
         s(
             "start_ls",
-            "start_ls [-dark=filename] [-flat=filename] [-rotate] [-32bits]",
+            "start_ls [-dark=filename] [-flat=filename] [-rotate] [-32bits] [-gradient_removal] [-watch_files]",
             "Pipeline start_ls: start live stacking",
             parse_start_ls,
             exec_start_ls,
@@ -3131,7 +3222,9 @@ mod tests {
         assert!(err.to_string().contains("START_LS"), "{err}");
         let err = e.exec_line("stop_ls").expect_err("no session");
         assert!(err.to_string().contains("START_LS"), "{err}");
-        assert!(e.exec_line("start_ls -watch_files").is_err());
+        e.exec_line("start_ls -watch_files").expect("the watcher can start");
+        assert!(e.live_stack_state.as_ref().unwrap().watch_files);
+        e.exec_line("stop_ls").expect("the watcher stops");
         e.exec_line("start_ls").expect("the session starts");
         assert!(e.exec_line("start_ls").expect_err("already running").to_string().contains("already running"));
         e.exec_line("livestack f1.fit").expect("the first frame");
@@ -3142,6 +3235,49 @@ mod tests {
         assert!(err.to_string().contains("same dimensions"), "{err}");
         let out = e.exec_line("stop_ls").expect("the session stops");
         assert!(out.messages.iter().any(|m| m.contains("Stopping live stacking")), "{:?}", out.messages);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `start_ls -gradient_removal` takes the linear gradient out of the first frame before
+    /// it establishes the session; the frame is otherwise unchanged where the sky is flat.
+    /// (The registration of a second frame is not exercised: no live stacking test is run.)
+    #[test]
+    fn the_first_frame_of_a_session_can_lose_its_linear_gradient() {
+        let dir = dir_scratch("livestack-gradient");
+        let (w, h) = (160usize, 120usize);
+        let base = live_star_field(0.0, 0.0);
+        let mut px = base.plane(0).expect("the field").to_vec();
+        for y in 0..h {
+            for x in 0..w {
+                px[y * w + x] += 0.02 + 0.10 * (x as f32 / w as f32) + 0.06 * (y as f32 / h as f32);
+            }
+        }
+        let frame = Image::from_planar(w, h, 1, px).expect("the gradient frame");
+        astrot_fits::write_image(dir.join("g1.fit"), &frame, astrot_core::SampleFormat::F32).expect("written");
+        let mut e = crate::Engine::new();
+        e.cwd = dir.clone();
+        let out = e.exec_line("start_ls -gradient_removal").expect("the session starts");
+        assert!(out.messages.iter().any(|m| m.contains("Linear gradient removal enabled")), "{:?}", out.messages);
+        let out = e.exec_line("livestack g1.fit").expect("the first frame");
+        assert!(
+            out.messages.iter().any(|m| m.contains("Linear background gradient removed from the calibrated frame")),
+            "{:?}",
+            out.messages
+        );
+        let stack = e.image.clone().expect("the running stack");
+        // The corner that held the brightest end of the gradient is close to the opposite one.
+        let mean = |x0: usize, y0: usize| {
+            let mut sum = 0.0f32;
+            for y in y0..y0 + 8 {
+                for x in x0..x0 + 8 {
+                    sum += stack.plane(0).expect("mono")[y * w + x];
+                }
+            }
+            sum / 64.0
+        };
+        let (left, right) = (mean(0, 0), mean(w - 8, 0));
+        assert!((left - right).abs() < 0.02, "the gradient is gone: {left} vs {right}");
+        let _ = e.exec_line("stop_ls");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

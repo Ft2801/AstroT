@@ -15,14 +15,13 @@
 # AstroT.  If not, see <https://www.gnu.org/licenses/>.
 #
 # -----------------------------------------------------------------------------
-# Prominent Notice of Modification and Original Copyright
 # -----------------------------------------------------------------------------
 # This file is an original work of AstroT: no code of another suite is
 # incorporated in it.
 # -----------------------------------------------------------------------------
 
 [alias]
-xtask = "run --quiet -p xtask --"
+xtask = "run --quiet --locked -p xtask --"
 
 # Always compile Little CMS statically from the bundled source so macOS and Linux release binaries
 # never link a Homebrew or distribution shared liblcms2.
