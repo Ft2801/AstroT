@@ -24,7 +24,7 @@
 Every job writes `ci-report/<job>.txt` with the result of each of its checks and the error lines
 of the ones that failed (``Report.write_errors`` in `dev/automation/common.py`). The final gate of
 the CI and the one of the release call this script, which reads those files and writes one
-document — *not* a generic table — with a section for every pipeline stage and, inside it, a
+document (not a generic table) with a section for every pipeline stage and, inside it, a
 subsection for every operating system the stage runs on:
 
     AstroT CI summary: commit <sha>, run <id>
@@ -37,9 +37,9 @@ subsection for every operating system the stage runs on:
           <the error lines of clippy, indented>
     ...
 
-The file is `AstroT-CI-summary.txt` or `AstroT-release-summary.txt`, uploaded as one artifact of the
-run and appended to the GitHub step summary. The detailed error files of every job are joined next
-to it in `<run>-details.txt`, so the summary can stay short and the full output is one link away.
+The file is `AstroT-CI-summary.txt` or `AstroT-release-summary.txt`: one artifact of the run, also
+appended to the GitHub step summary. The full report of every job is appended below the summary in
+the same file, so one document carries both the short verdict and the complete output.
 
     python3 dev/automation/summary.py --kind ci --report ci-report --title "AstroT CI"
     python3 dev/automation/summary.py --kind release --report ci-report --sha <sha> --run <id>
@@ -228,10 +228,10 @@ def main(argv: list[str] | None = None) -> int:
 
     title = args.title or ("AstroT CI summary" if args.kind == "ci" else "AstroT release summary")
     summary_path = Path("AstroT-CI-summary.txt" if args.kind == "ci" else "AstroT-release-summary.txt")
-    details_path = Path("AstroT-CI-details.txt" if args.kind == "ci" else "AstroT-release-details.txt")
     summary = render(args.kind, reports, args.sha, args.run, title)
-    summary_path.write_text(summary, encoding="utf-8")
-    details_path.write_text(details(args.kind, reports, raw), encoding="utf-8")
+    # One file: the short verdict first, then the full report of every job appended below it.
+    document = summary.rstrip() + "\n\n\n" + details(args.kind, reports, raw)
+    summary_path.write_text(document, encoding="utf-8")
     print(summary, flush=True)
     step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if step_summary:

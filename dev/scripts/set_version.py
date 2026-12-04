@@ -49,8 +49,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Where the version of the suite is written, and how to recognise it:
 #
-#   * `Cargo.toml` — the one source, `version = "x.y.z"` inside `[workspace.package]`.
-#   * The Markdown documents — every `AstroT_Setup_<version>`, `AstroT-<version>-macos`,
+#   * `Cargo.toml`: the one source, `version = "x.y.z"` inside `[workspace.package]`.
+#   * The Markdown documents: every `AstroT_Setup_<version>`, `AstroT-<version>-macos`,
 #     `AstroT-<version>-<arch>.AppImage`, `astrot_<version>_<arch>.deb` and the example
 #     `... <version> <triple>` command lines of the packaging scripts.
 #
