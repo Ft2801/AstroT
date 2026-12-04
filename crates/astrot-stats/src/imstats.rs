@@ -227,7 +227,7 @@ const INV_SQRT2_CFITSIO: f64 = 0.707_106_78;
 
 pub use crate::robust::{fn_mean_sigma_f32, fn_mean_sigma_u16};
 
-/// `FnDiffMeanSigma_int` (Siril 1.5, #1817): mean and RMS of first differences, every one
+/// `FnDiffMeanSigma_int` (#1817): mean and RMS of first differences, every one
 /// counted: a zero difference (two equal neighbours) is a sample, leaving it out biased the noise
 /// upwards. Returns `(mean, sigma)`.
 fn fn_diff_mean_sigma_i32(data: &[i32]) -> (f64, f64) {
@@ -256,7 +256,7 @@ fn fn_diff_mean_sigma_f32(data: &[f32]) -> (usize, f64, f64) {
 }
 
 /// `FnNoise1_float`: per row, the 5-sigma clipped (3 passes) RMS of the first differences
-/// between consecutive valid pixels (zero differences counted, Siril 1.5); median over rows
+/// between consecutive valid pixels (zero differences counted); median over rows
 /// (glibc `qsort`, middle pair averaged); times `0.70710678`. Rows shorter than 3 pixels
 /// give 0.
 pub fn fn_noise1_f32(array: &[f32], nx: usize, ny: usize) -> f64 {

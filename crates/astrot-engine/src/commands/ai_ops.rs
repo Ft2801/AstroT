@@ -1095,7 +1095,7 @@ fn centre_coordinate(text: &str, hours: bool) -> Option<f64> {
 }
 
 /// `platesolve` takes the options of the suite (`-ra= -dec= -pixelscale= -fov= -solver=`) and the
-/// line of Siril 1.5: `platesolve [-force] [ra,dec] [-focal=] [-pixelsize=] [-noflip] [-order=]
+/// line of the reference: `platesolve [-force] [ra,dec] [-focal=] [-pixelsize=] [-noflip] [-order=]
 /// [-radius=] [-limitmag=[+-]] [-nocache] [-catalog=] [-nocrop] [-downscale] [-disto=]
 /// [-localasnet [-blindpos] [-blindres]]`.
 fn parse_platesolve(args: &[String]) -> Result<Value> {
@@ -1690,7 +1690,7 @@ mod tests {
         assert_eq!((v["ra"].clone(), v["pixelscale"].clone()), (json!(10.0), json!(1.5)));
         assert!(parse_platesolve(&args("-focal=400")).is_err(), "the focal length alone");
         assert!(parse_platesolve(&args("-order=9")).is_err());
-        // the options of Siril 1.5
+        // the options of the reference implementation
         let v = parse_platesolve(&args("-catalog=gaia -nocrop -downscale -disto=d.fit")).expect("read");
         assert_eq!(
             (v["catalog"].clone(), v["nocrop"].clone(), v["downscale"].clone(), v["disto"].clone()),

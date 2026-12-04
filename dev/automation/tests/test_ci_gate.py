@@ -51,13 +51,26 @@ class CliGateTests(unittest.TestCase):
             # Keep the real CLI and fake Rust executables, but intercept the independent
             # runtime step: this offline gate test must never download or alter deps/.
             launcher = """
-import runpy, subprocess, sys
+import os, runpy, subprocess, sys
 real_run = subprocess.run
+real_popen = subprocess.Popen
 def isolated_run(command, *args, **kwargs):
-    if len(command) >= 2 and command[1] == 'packaging/python/setup_python.py':
+    # `ci.py` runs the runtime step with the absolute interpreter of this test
+    # (`sys.executable packaging/python/setup_python.py`): match the script by name,
+    # not by its argument index, or the test downloads the runtime.
+    if any(os.path.basename(str(part)) == 'setup_python.py' for part in command):
         print('Simulated native Python runtime (offline test)', flush=True)
         return subprocess.CompletedProcess(command, 0)
     return real_run(command, *args, **kwargs)
+class IsolatedPopen(real_popen):
+    # `common.Report.run` starts the steps with Popen, not run: the runtime step has to be
+    # intercepted there as well.
+    def __init__(self, command, *args, **kwargs):
+        if any(os.path.basename(str(part)) == 'setup_python.py' for part in command):
+            print('Simulated native Python runtime (offline test)', flush=True)
+            command = [sys.executable, '-c', 'pass']
+        super().__init__(command, *args, **kwargs)
+subprocess.Popen = IsolatedPopen
 subprocess.run = isolated_run
 sys.path.insert(0, 'dev/automation')
 sys.argv = ['dev/automation/ci.py', '--github', '--build-only']

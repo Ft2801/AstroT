@@ -491,8 +491,8 @@ impl StackParams {
     }
 }
 
-/// `string_is_a_number` of Siril 1.5: a finite number, scientific notation included, whose first
-/// character is a sign, a dot or a digit (no leading space, no `inf` or `nan`).
+/// `string_is_a_number` of the reference implementation: a finite number, scientific notation
+/// included, whose first character is a sign, a dot or a digit (no leading space, no `inf` or `nan`).
 fn is_number(s: &str) -> bool {
     s.starts_with(|c: char| c == '-' || c == '+' || c == '.' || c.is_ascii_digit()) && s.parse::<f64>().is_ok_and(f64::is_finite)
 }

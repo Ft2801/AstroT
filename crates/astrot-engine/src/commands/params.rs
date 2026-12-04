@@ -352,7 +352,7 @@ const VERALUX_SENSORS: &[(&str, &str)] = &[
     ("ZWO Seestar S50", "ZWO Seestar S50"),
 ];
 
-/// VeraLux `SENSOR_PROFILES` (database v2.2), in the order of the script.
+/// VeraLux `SENSOR_PROFILES`, in the order of the script.
 const VERALUX_HMS_SPACES: &[(&str, &str)] = &[
     ("Rec.709 (Recommended)", "Rec.709 (Recommended)"),
     ("Sony IMX571 (ASI2600/QHY268)", "Sony IMX571 (ASI2600/QHY268)"),

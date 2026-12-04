@@ -7,7 +7,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Engine parity with Siril 1.5.0
+### Engine parity with the reference suite
 
 - Stacking weights `-weight=psfsw` (PSF signal weight) and `-weight=psfsnr` (PSF SNR): the global
   registration (one pass and `-2pass`) measures the PSF terms of every frame against the reference,
@@ -54,9 +54,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `setcompress 1 -type=hcompress [q]` writes FITS `HCOMPRESS_1` tiles (the `hcompress` crate, lossless
   H-transform, `SCALE = 0`; quantized float tiles as the other methods); the codec, its licence notices
   and the Astropy comparisons of `tests` cover the writer and the reader.
-- Intel macOS keeps ONNX Runtime 1.23.2, the last x86_64 wheel; the bridges load only models of the
-  AstroT store there (SHA-256 verified by the host, folder passed as `--models-dir`, symlinks and other
-  folders refused) and fall back to the CPU explicitly when no provider is available.
+- ONNX inference selects a provider per platform: DirectML on Windows x86_64, the WebGPU plugin on
+  Linux (Vulkan and a physical GPU required), CoreML where the macOS runtime provides it, and the
+  CPU fallback everywhere. `rar -provider=Auto|CPU|CUDA|DirectML|CoreML|WebGPU` selects one
+  explicitly; provider availability is not taken as proof of physical-GPU execution.
+- Intel macOS keeps ONNX Runtime 1.23.2, the last x86_64 wheel; the bridges receive the trusted
+  model folder as `--models-dir` and refuse paths outside it, the RAR store bundle is verified by
+  the host before use, and the CPU fallback is explicit when no provider is available.
 
 ### StarNet and AI tools
 
@@ -94,8 +98,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   place and backtrace) by the logger hook, which the application installs before anything that
   can panic runs; the log is the record a desktop launch without a console still keeps.
 - The translation check no longer checks Italian only: every painted label must have a row in all
-  four languages, and the report of the translators separates the labels missing from a language
-  from the ones missing from every table.
+  five languages (English, Italian, Spanish, French and German), and the report of the translators
+  separates the labels missing from a language from the ones missing from every table.
 
 ### Performance
 
@@ -122,6 +126,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Documentation
 
 - `docs/commands.md`: the reference of every command, generated from the registry.
+- `docs/models.md`: the licence of every AI bundle, the Hugging Face mirror of the GraXpert networks
+  and the requirements of the Python AI tools.
+- `LICENSE-THIRD-PARTY.md`: the network files of the AI bundles are listed by name next to the
+  upstream project of their licence.
 
 ## [1.0.0] - 2026-11-01
 

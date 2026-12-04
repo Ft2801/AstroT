@@ -131,8 +131,8 @@ pub const BUNDLES: &[Bundle] = &[
         id: "graxpert",
         title: "GraXpert background, denoise and object deconvolution",
         provider: Provider::Graxpert,
-        license: "as published by GraXpert (see the project page)",
-        homepage: "https://github.com/Graxpert-Astro/GraXpert",
+        license: "CC BY-NC-SA 4.0 (networks), GPL-3.0 (application)",
+        homepage: "https://github.com/Steffenhir/GraXpert",
         downloads: &[
             Download {
                 file: "graxpert-background-1.0.1.onnx",
@@ -168,7 +168,7 @@ pub const BUNDLES: &[Bundle] = &[
         id: "rar",
         title: "Aberration remover network",
         provider: Provider::StarRemoval,
-        license: "as published by the aberration models project (see the project page)",
+        license: "CC BY-NC-SA 4.0",
         homepage: "https://github.com/riccardoalberghi/abberation_models",
         downloads: &[Download {
             file: "model_v2_5_0.onnx",
@@ -280,9 +280,10 @@ impl Store {
         Ok(())
     }
 
-    /// True when the bundle is present and the bytes verify.
+    /// True when the bundle is pinned, present and its bytes verify. An unpinned bundle is never
+    /// reported as usable: the store must not be the reason to trust bytes no checksum covers.
     pub fn is_installed(&self, bundle: &Bundle) -> bool {
-        self.is_present(bundle) && self.verify(bundle).is_ok()
+        bundle.is_pinned() && self.is_present(bundle) && self.verify(bundle).is_ok()
     }
 
     /// The bundles of the manifest that are installed, in manifest order.
@@ -553,6 +554,9 @@ pub fn download_file(
 }
 
 /// Downloads every file of a bundle, in manifest order.
+///
+/// A bundle without a checksum is refused before any URL is tried: the store never installs
+/// bytes it cannot verify.
 pub fn download(
     store: &Store,
     bundle: &Bundle,
@@ -560,6 +564,9 @@ pub fn download(
     policy: &Policy,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Vec<Outcome>, String> {
+    if !bundle.is_pinned() {
+        return Err(format!("{}: the manifest entry has no SHA-256, refusing to download it", bundle.id));
+    }
     let mut out = Vec::with_capacity(bundle.downloads.len());
     for download in bundle.downloads {
         out.push(download_file(store, bundle, download, transport, policy, progress)?);
@@ -817,6 +824,11 @@ mod tests {
         }));
         assert_eq!(status(&store, unpinned), Status::Unpinned);
         assert!(!store.is_installed(unpinned));
+        let fake = Fake::new(&[("https://example.invalid/x", b"unverified".to_vec())]);
+        let policy = Policy { attempts: 1, backoff: Duration::ZERO, timeout: Duration::from_secs(1) };
+        let err = download(&store, unpinned, &fake, &policy, &mut |_| {}).expect_err("an unpinned bundle must not be downloaded");
+        assert!(err.contains("no SHA-256"), "{err}");
+        assert!(!store.dir_of(unpinned).exists(), "the store must not be created for an unpinned bundle");
         let _ = std::fs::remove_dir_all(store.root());
     }
 

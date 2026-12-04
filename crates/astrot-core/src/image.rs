@@ -88,7 +88,7 @@ impl Image {
         Ok(Self { width, height, channels, data, meta: Metadata::default() })
     }
 
-    /// Build from interleaved data (`RGBRGB…`, TStar 1.x / numpy layout).
+    /// Build from interleaved data (`RGBRGB…`, the interleaved layout of the reference suite and numpy).
     pub fn from_interleaved(width: usize, height: usize, channels: usize, src: &[f32]) -> Result<Self> {
         let n = check_dims(width, height, channels)?;
         if src.len() != n {

@@ -1,4 +1,4 @@
-# GHT saturation stretch (`ght ... -sat`): reference values from the Siril 1.4.4 sources.
+# GHT saturation stretch (`ght ... -sat`): reference values from the Siril sources.
 # Chain: `apply_sat_ght_to_fits` (filters/ght.c) with `rgb_to_hslf`, `hsl_to_rgbf`,
 # `rgbw_to_hslw`, `hslw_to_rgbw` (algos/colors.c) and the curve `GHTsetup`/`GHTp`.
 # Regenerate with dev/scripts/ght_sat_reference.sh.

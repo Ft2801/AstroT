@@ -1,24 +1,28 @@
 # Pinned data artefacts (catalogues, spectral databases) used by AstroT at runtime.
-# They are the published files of the projects named in ATTRIBUTION.md, bundled in the repository
-# `data/` folder so the application works offline; `cargo xtask data` (scripts/fetch_data.py)
-# refetches every artefact at the pinned revision and verifies its SHA-256.
+# They are the published files of the projects named in ATTRIBUTION.md, bundled in the `data/`
+# folder of release packages so the application works offline; a source archive may omit that
+# folder. `cargo xtask data` (scripts/fetch_data.py) refetches every artefact at the pinned
+# revision and verifies its SHA-256.
 # Default destination: $ASTROT_DATA_DIR, else ~/.cache/astrot-data (runtime lookup order in
 # crates/astrot-core/src/datadir.rs: <exe>/data, <exe>/../Resources/data, ...).
 # Format: name<TAB>kind<TAB>source<TAB>revision<TAB>sha256<TAB>dest<TAB>licence
 # kinds: gitfile (raw file at a commit), gittree (whole repository at a commit; sha256 is the
 #        hash of the sorted "sha256  path" manifest), vizier (ASU-TSV query converted to the
 #        catalogue CSV layout name,ra,dec,diameter,mag,alias).
-messier	gitfile	https://gitlab.com/free-astro/siril/-/raw/{rev}/data/messier.csv	e89421cddc55f671f8132741441fc0d5ecc7aaf4	aef76b5672f1d80a7c2f23851f12a2b40233d47853c9fb75dae0afac416da7fa	messier.csv	GPL-3.0-or-later (Siril 1.4.4)
-ngc	gitfile	https://gitlab.com/free-astro/siril/-/raw/{rev}/data/ngc.csv	e89421cddc55f671f8132741441fc0d5ecc7aaf4	ede9f020124dffe7b82eea1a0794c17669f820fe5b5e332c753e1b75527d27eb	ngc.csv	GPL-3.0-or-later (Siril 1.4.4)
-ic	gitfile	https://gitlab.com/free-astro/siril/-/raw/{rev}/data/ic.csv	e89421cddc55f671f8132741441fc0d5ecc7aaf4	de2efa18ef5ab385640e724fd42aea222d15c495a5ad50f40fb607fb4daafa1c	ic.csv	GPL-3.0-or-later (Siril 1.4.4)
-ldn	gitfile	https://gitlab.com/free-astro/siril/-/raw/{rev}/data/ldn.csv	e89421cddc55f671f8132741441fc0d5ecc7aaf4	993cc30a1e97122df125ccae7f4259d2abaefa3e05bc111d44221d9af4155059	ldn.csv	GPL-3.0-or-later (Siril 1.4.4)
-sh2	gitfile	https://gitlab.com/free-astro/siril/-/raw/{rev}/data/sh2.csv	e89421cddc55f671f8132741441fc0d5ecc7aaf4	ea1dc11be4a04882bce38730d5edd9211b6f6a48c1c9f261ef3ffbe1e02ad187	sh2.csv	GPL-3.0-or-later (Siril 1.4.4)
-stars	gitfile	https://gitlab.com/free-astro/siril/-/raw/{rev}/data/stars.csv	e89421cddc55f671f8132741441fc0d5ecc7aaf4	21adb775ad507564fbbaec1bb6904f336f456bba9fde270ea4c3ac0da4babb62	stars.csv	GPL-3.0-or-later (Siril 1.4.4)
-constellations	gitfile	https://gitlab.com/free-astro/siril/-/raw/{rev}/data/constellations.csv	e89421cddc55f671f8132741441fc0d5ecc7aaf4	df273c270b86c9258b9c175db6d60284176c3e6631942d5a865ca7b97fdc6eb0	constellations.csv	GPL-3.0-or-later (Siril 1.4.4)
-constellationsnames	gitfile	https://gitlab.com/free-astro/siril/-/raw/{rev}/data/constellationsnames.csv	e89421cddc55f671f8132741441fc0d5ecc7aaf4	cfdd50e3327119585548ff284a744704881b3f1fae0391dac437f1ea9c144099	constellationsnames.csv	GPL-3.0-or-later (Siril 1.4.4)
-spcc-database	gittree	https://gitlab.com/free-astro/siril-spcc-database.git	87af70a92ec1d0ff780bd3ea833aaa7b3b169cc2	32b846605f8fe5b3ceb6a04c5cbc17370556fd01d74cfb6c4e76e49f67f84104	spcc-database	GPL-3.0
+# The VizieR rows are sorted before hashing, and the paths of a Git tree that differ only by case
+# are renamed deterministically: the digest does not depend on the answering mirror or on the
+# case sensitivity of the host filesystem.
+messier	gitfile	https://gitlab.com/free-astro/siril/-/raw/{rev}/data/messier.csv	e89421cddc55f671f8132741441fc0d5ecc7aaf4	aef76b5672f1d80a7c2f23851f12a2b40233d47853c9fb75dae0afac416da7fa	messier.csv	GPL-3.0-or-later (Siril distribution)
+ngc	gitfile	https://gitlab.com/free-astro/siril/-/raw/{rev}/data/ngc.csv	e89421cddc55f671f8132741441fc0d5ecc7aaf4	ede9f020124dffe7b82eea1a0794c17669f820fe5b5e332c753e1b75527d27eb	ngc.csv	GPL-3.0-or-later (Siril distribution)
+ic	gitfile	https://gitlab.com/free-astro/siril/-/raw/{rev}/data/ic.csv	e89421cddc55f671f8132741441fc0d5ecc7aaf4	de2efa18ef5ab385640e724fd42aea222d15c495a5ad50f40fb607fb4daafa1c	ic.csv	GPL-3.0-or-later (Siril distribution)
+ldn	gitfile	https://gitlab.com/free-astro/siril/-/raw/{rev}/data/ldn.csv	e89421cddc55f671f8132741441fc0d5ecc7aaf4	993cc30a1e97122df125ccae7f4259d2abaefa3e05bc111d44221d9af4155059	ldn.csv	GPL-3.0-or-later (Siril distribution)
+sh2	gitfile	https://gitlab.com/free-astro/siril/-/raw/{rev}/data/sh2.csv	e89421cddc55f671f8132741441fc0d5ecc7aaf4	ea1dc11be4a04882bce38730d5edd9211b6f6a48c1c9f261ef3ffbe1e02ad187	sh2.csv	GPL-3.0-or-later (Siril distribution)
+stars	gitfile	https://gitlab.com/free-astro/siril/-/raw/{rev}/data/stars.csv	e89421cddc55f671f8132741441fc0d5ecc7aaf4	21adb775ad507564fbbaec1bb6904f336f456bba9fde270ea4c3ac0da4babb62	stars.csv	GPL-3.0-or-later (Siril distribution)
+constellations	gitfile	https://gitlab.com/free-astro/siril/-/raw/{rev}/data/constellations.csv	e89421cddc55f671f8132741441fc0d5ecc7aaf4	df273c270b86c9258b9c175db6d60284176c3e6631942d5a865ca7b97fdc6eb0	constellations.csv	GPL-3.0-or-later (Siril distribution)
+constellationsnames	gitfile	https://gitlab.com/free-astro/siril/-/raw/{rev}/data/constellationsnames.csv	e89421cddc55f671f8132741441fc0d5ecc7aaf4	cfdd50e3327119585548ff284a744704881b3f1fae0391dac437f1ea9c144099	constellationsnames.csv	GPL-3.0-or-later (Siril distribution)
+spcc-database	gittree	https://gitlab.com/free-astro/siril-spcc-database.git	87af70a92ec1d0ff780bd3ea833aaa7b3b169cc2	b747c757bbf811f7de242986f62b2d7868d62d5d57c1c7173926c51757888a94	spcc-database	GPL-3.0
 sample-spectral-data	gitfile	https://raw.githubusercontent.com/setiastro/setiastrosuitepro/{rev}/src/setiastro/data/SASP_data.fits	eb52f66d3c9eb1ac9640e5f86d1262f8de3e925c	25773eedb039c042185df2356b89506ad688ffe49fe8f31e6a1c4613a927cbfe	sample_data.fits	GPL-3.0 (Seti Astro Suite Pro)
-pgc	vizier	https://vizier.cds.unistra.fr/viz-bin/asu-tsv?-source=VII/237/pgc&-out=PGC,logD25,ANames&-out.add=_RAJ2000,_DEJ2000&-oc.form=dec&-out.max=unlimited	VII/237	871a7c4ec9a39c4173dc590317dcc2e0197e3f476e4d4d603d62c8a61669342c	pgc.csv	CDS VizieR terms (HyperLEDA, Paturel+ 2003); the catalogue Siril queries for -cat=pgc
+pgc	vizier	https://vizier.cds.unistra.fr/viz-bin/asu-tsv?-source=VII/237/pgc&-out=PGC,logD25,ANames&-out.add=_RAJ2000,_DEJ2000&-oc.form=dec&-out.max=unlimited	VII/237	6ea65f22b002e29ddabad0ac63dedb081b3097912ca669c61cc729335f8d19f4	pgc.csv	CDS VizieR terms (HyperLEDA, Paturel+ 2003); the catalogue Siril queries for -cat=pgc
 pgc_bright	gitfile	https://raw.githubusercontent.com/Ft2801/TStar/{rev}/data/pgc.csv	abb0b5bd669956ee1c1fa5a9011a99e11ccdd288	74842b01fc0cfe87a8e2821ee778c2a725d97bf171ef4dea794f12934f00accc	pgc_bright.csv	GPL-3.0 (TStar)
 celestial-catalog	gitfile	https://raw.githubusercontent.com/setiastro/setiastrosuitepro/{rev}/src/setiastro/data/catalogs/celestial_catalog.csv	eb52f66d3c9eb1ac9640e5f86d1262f8de3e925c	2d6c3ffb29681efbf8c1b8776a206d0b68a872194475d8de5e225085eab5e231	celestial/celestial_catalog.csv	GPL-3.0 (Seti Astro Suite Pro)
 astrobin-filters	gitfile	https://raw.githubusercontent.com/setiastro/setiastrosuitepro/{rev}/src/setiastro/data/catalogs/astrobin_filters.csv	eb52f66d3c9eb1ac9640e5f86d1262f8de3e925c	d58a0e4a09f09fdaf4e7eb40d166f609ba7c1afd5f852bc9bab2c6d5466dc21e	celestial/astrobin_filters.csv	GPL-3.0 (Seti Astro Suite Pro)

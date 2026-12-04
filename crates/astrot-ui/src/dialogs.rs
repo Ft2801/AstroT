@@ -5089,7 +5089,7 @@ impl AstroTApp {
                             _ => &mut d.model_dir,
                         };
                         let download_url = match field {
-                            "graxpert_path" => Some("https://github.com/Graxpert-Astro/GraXpert/releases"),
+                            "graxpert_path" => Some("https://github.com/Steffenhir/GraXpert/releases"),
                             "starnet_path" => Some("https://www.starnetastro.com/download/"),
                             "astap_exe" => Some("https://www.hnsky.org/astap.htm"),
                             _ => None,

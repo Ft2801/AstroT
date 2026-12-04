@@ -39,7 +39,7 @@ Only the Python standard library is used.
 """
 from __future__ import annotations
 
-import argparse, hashlib, io, math, os, shutil, subprocess, sys, tempfile, urllib.request
+import argparse, hashlib, io, math, os, posixpath, shutil, subprocess, sys, tempfile, tarfile, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -146,6 +146,12 @@ KEEP_TREE = {"LICENSE.md"}
 KEEP_DIRS = {"mono_filters", "mono_sensors", "osc_filters", "osc_sensors", "wb_refs"}
 
 
+def keep_tree_path(path: str) -> bool:
+    """Whether a path of the upstream tree is runtime data (the rule of `prune_tree`)."""
+    parts = path.split("/")
+    return (posixpath.splitext(path)[1] == ".json" and (len(parts) == 1 or parts[0] in KEEP_DIRS)) or path in KEEP_TREE
+
+
 def prune_tree(dest: Path) -> None:
     """Keep the database files of a fetched tree and nothing else.
 
@@ -162,6 +168,37 @@ def prune_tree(dest: Path) -> None:
             p.rmdir()
 
 
+def case_safe_paths(paths: list[str]) -> dict[str, str]:
+    """Map the paths of a Git tree to names that coexist on a case-insensitive filesystem.
+
+    The SPCC loader reads every JSON curve by content, so a file name carries no meaning; the
+    upstream white references `wb_refs/Star_M9iii.json` and `wb_refs/star_m9iii.json` differ only
+    by case, and a macOS or Windows checkout silently loses one of them. Rename the later paths
+    of each case-insensitive group deterministically, on every host, so the fetched tree and its
+    digest are identical everywhere and both curves stay installed.
+    """
+    groups: dict[str, list[str]] = {}
+    for path in paths:
+        groups.setdefault(path.casefold(), []).append(path)
+    used = set(groups)
+    renamed: dict[str, str] = {}
+    for group in groups.values():
+        group.sort()
+        for index, path in enumerate(group):
+            if index == 0:
+                renamed[path] = path
+                continue
+            stem, ext = posixpath.splitext(path)
+            suffix = index + 1
+            candidate = f"{stem}~{suffix}{ext}"
+            while candidate.casefold() in used:
+                suffix += 1
+                candidate = f"{stem}~{suffix}{ext}"
+            used.add(candidate.casefold())
+            renamed[path] = candidate
+    return renamed
+
+
 def fetch_gittree(row, dest: Path):
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp) / "repo"
@@ -170,13 +207,22 @@ def fetch_gittree(row, dest: Path):
         subprocess.run(["git", "-C", str(t), "remote", "add", "origin", row["source"]], check=True)
         env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
         subprocess.run(["git", "-C", str(t), "fetch", "-q", "--depth", "1", "origin", row["rev"]], check=True, timeout=network_timeout(), env=env)
-        # Hash the pinned Git bytes, not the line endings of the host checkout.
-        subprocess.run(["git", "-C", str(t), "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "advice.detachedHead=false", "checkout", "-q", row["rev"]], check=True)
+        # Read the pinned Git blobs, not the line endings or the case-insensitive names of the
+        # host checkout: `git archive` streams every path, including ones a checkout would merge.
+        archive = subprocess.run(["git", "-C", str(t), "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", "--format=tar", row["rev"]], check=True, capture_output=True).stdout
         if dest.exists():
             shutil.rmtree(dest)
-        # Do not explicitly delete Git's read-only objects on Windows. Exclude the metadata
-        # from the copied data and let TemporaryDirectory handle its own cleanup.
-        shutil.copytree(t, dest, ignore=shutil.ignore_patterns(".git"))
+        dest.mkdir(parents=True)
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
+            members = [member for member in tar.getmembers() if member.isfile() and keep_tree_path(member.name)]
+            names = case_safe_paths([member.name for member in members])
+            for member in members:
+                target = dest / names[member.name]
+                target.parent.mkdir(parents=True, exist_ok=True)
+                source = tar.extractfile(member)
+                if source is None:
+                    raise OSError(f"cannot read {member.name} from the fetched Git tree")
+                target.write_bytes(source.read())
         prune_tree(dest)
 
 
@@ -186,8 +232,9 @@ def vizier_to_siril_csv(tsv: bytes) -> bytes:
     diameter is D25 in arcmin = 0.1 * 10**logD25 (empty when unknown), mag is empty (VII/237
     has none), alias is the first alternate name.
     """
-    out = io.StringIO()
-    out.write("name,ra,dec,diameter,mag,alias\n")
+    # The mirrors of VizieR do not guarantee the same row order for a live query. Sort the
+    # converted records so the digest pins the catalogue content, not the answering server.
+    rows: list[str] = []
     header = None
     for raw in tsv.decode("utf-8", "replace").splitlines():
         if not raw or raw.startswith("#"):
@@ -206,8 +253,9 @@ def vizier_to_siril_csv(tsv: bytes) -> bytes:
         d = rec.get("logD25", "").strip()
         diam = f"{0.1 * 10 ** float(d):.2f}" if d else ""
         alias = rec.get("ANames", "").strip().split("  ")[0].replace(",", " ").strip()
-        out.write(f"PGC {pgc},{ra:.6f},{dec:.6f},{diam},,{alias}\n")
-    return out.getvalue().encode()
+        rows.append(f"PGC {pgc},{ra:.6f},{dec:.6f},{diam},,{alias}\n")
+    rows.sort()
+    return ("name,ra,dec,diameter,mag,alias\n" + "".join(rows)).encode()
 
 
 def main():

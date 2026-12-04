@@ -731,7 +731,7 @@ fn put(cards: &mut Vec<Card>, key: &str, value: CardValue, comment: &str) {
 
 /// `get_eqs_from_header`.
 fn centre_from_header(meta: &astrot_core::Metadata) -> Option<(f64, f64)> {
-    // OBJCTRA and OBJCTDEC are read as sexagesimal, else as decimal degrees (Siril 1.5,
+    // OBJCTRA and OBJCTDEC are read as sexagesimal, else as decimal degrees (as the reference,
     // `parse_deg_string`)
     let hms = |v: &str| -> Option<f64> {
         let f: Vec<f64> = v.split([' ', ':']).filter_map(|p| p.parse().ok()).collect();

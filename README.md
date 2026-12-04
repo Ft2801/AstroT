@@ -4,18 +4,28 @@
   <img src="assets/images/logo.png" alt="AstroT logo" width="180">
 </p>
 
-[![Continuous Integration](https://github.com/Ft2801/AstroT/actions/workflows/ci.yml/badge.svg)](https://github.com/Ft2801/AstroT/actions/workflows/ci.yml)
-[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
-[![MSRV: Rust 1.95+](https://img.shields.io/badge/MSRV-Rust%201.95%2B-orange?style=flat-square)](https://www.rust-lang.org/)
-[![Desktop platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-4c7a9f?style=flat-square)](#system-requirements)
+<p align="center">
+  <a href="https://github.com/Ft2801/AstroT/actions/workflows/ci.yml"><img src="https://github.com/Ft2801/AstroT/actions/workflows/ci.yml/badge.svg" alt="Continuous Integration"></a>
+  <a href="https://github.com/Ft2801/AstroT/releases"><img src="https://img.shields.io/github/v/release/Ft2801/AstroT?style=flat-square" alt="Latest release"></a>
+  <a href="https://github.com/Ft2801/AstroT/releases"><img src="https://img.shields.io/github/downloads/Ft2801/AstroT/total?style=flat-square" alt="Release downloads"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License: GPL-3.0-or-later"></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/MSRV-Rust%201.95%2B-orange?style=flat-square" alt="MSRV: Rust 1.95+"></a>
+  <a href="#system-requirements"><img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-4c7a9f?style=flat-square" alt="Desktop platforms"></a>
+  <a href="docs/commands.md"><img src="https://img.shields.io/badge/engine-commands%20%2B%20scripts-6f42c1?style=flat-square" alt="Command reference"></a>
+</p>
 
-AstroT is a native, cross-platform astrophotography processing suite written in Rust. It provides a shared processing engine for the desktop application, the `astrot-cli` command-line tool, scripts, presets, and local UI automation.
+AstroT is a native, cross-platform astrophotography workstation written in Rust. It brings calibration,
+registration, deep-sky and planetary stacking, image processing, astrometry, photometry and
+annotation into one deterministic engine, exposed through a desktop application, a headless CLI,
+scripts and a local automation protocol. It is designed for reproducible processing: the same
+command contract drives interactive work, batch runs and UI automation.
 
 ## Contents
 
 - [Purpose](#purpose)
-- [Capabilities](#capabilities)
 - [Architecture at a glance](#architecture-at-a-glance)
+- [Functional coverage](#functional-coverage)
+- [External integrations](#external-integrations)
 - [System requirements](#system-requirements)
 - [Installation and quick start](#installation-and-quick-start)
 - [Command-line use](#command-line-use)
@@ -29,64 +39,127 @@ AstroT is a native, cross-platform astrophotography processing suite written in 
 
 AstroT supports a complete astrophotography workflow:
 
-1. Import astronomical, raster, camera RAW, and sequence data.
-2. Calibrate, register, normalize, and stack exposures.
-3. Inspect, solve, measure, annotate, and manage image metadata.
-4. Apply display transforms and image-processing operations.
-5. Reproduce work through commands, scripts, presets, history, and headless execution.
+1. Import astronomical, raster, camera RAW, video and sequence data.
+2. Calibrate, register, normalize and stack exposures; reconstruct planetary detail by lucky imaging.
+3. Process, restore, measure, annotate and export the result.
+4. Reproduce the work through commands, scripts, presets, history and headless execution.
 
-A processing capability is represented by a shared engine command. The desktop application, CLI, scripts, presets, and local control protocol use that same command contract rather than independent implementations.
-
-## Capabilities
-
-### Image processing
-
-- FITS, compressed FITS, XISF, TIFF, PNG, JPEG, WebP, JXL, BMP, NetPBM, PSB, SER, AVI, and camera RAW workflows.
-- Calibration with master frames, cosmetic correction, debayering, registration, weighting, rejection, stacking, drizzle, live stacking, and planetary workflows.
-- Display and stretch operations including Auto Stretch, ArcSinh, generalized hyperbolic stretch, histogram transformation, curves, and logarithmic transforms.
-- Colour management, photometric and spectrophotometric calibration, background extraction, narrowband processing, and channel operations.
-- Analysis tools including plate solving, WCS-aware operations, FITS header editing, star and PSF measurement, pixel math, annotation, and mosaic workflows.
-
-### Restoration and AI-assisted operations
-
-- Native restoration, denoise, convolution, and deconvolution operations.
-- Optional integrations for GraXpert, Cosmic Clarity, the Aberration Remover, and StarNet-related workflows.
-- Opt-in model bundles stored outside the repository and validated against the source manifest. See [AI model bundles](docs/models.md).
-
-### Desktop, scripting, and automation
-
-- Multi-document workspace with history, undo and redo, masks, display modes, command search, and configurable panels.
-- `astrot-cli` for command execution, scripts, presets, conversion, inspection, rendering, and headless snapshots.
-- Script and console interfaces backed by the same engine registry as the desktop application. See the [Command reference](docs/commands.md) for every command and its options.
-- Loopback-only JSON Lines control protocol for trusted local automation and UI testing. See [Local control protocol](docs/control-protocol.md).
+Every processing capability is represented by an engine command. The desktop application, CLI,
+scripts, presets and local control protocol use that same contract rather than independent
+implementations, so an interactive session can be replayed in a batch job or a test.
 
 ## Architecture at a glance
 
-The workspace has explicit layers. Core crates define image types, metadata, statistics, formats, and numerical primitives. Processing crates implement algorithms. The engine exposes commands, while the UI and executable hosts sit at the outer boundary.
+AstroT is a layered Rust workspace. The lower crates define the image model, metadata, statistics,
+formats and numerical primitives; the processing crates implement deterministic algorithms; the
+engine exposes every operation as a command; the UI and the two binaries (`astrot` and
+`astrot-cli`) sit at the outer boundary. Only the interface crates may depend on the windowing and
+dialog libraries. The same command registry drives the desktop, the CLI, scripts, presets and the
+local control protocol. Read [Architecture](docs/architecture.md) for the crate map and the
+extension rules.
 
-```text
-    astrot-app and astrot-cli
-                |
-            astrot-ui
-                |
-          astrot-engine
-                |
-    processing and I/O crates
-                |
-  core, parallelism, statistics
-```
+## Functional coverage
 
-The project checks its crate dependency rules with `cargo xtask layers`. Read [Architecture](docs/architecture.md) for the crate map, data flow, command model, and extension guidance.
+### Stacking
+
+The Stacking area covers the reconstruction path: calibration with bias, dark, flat and master
+frames, cosmetic correction and debayering; global, comet and three-star registration; Drizzle
+output; normalization, weighting (including PSF signal and PSF SNR) and rejection maps with
+sigma-clipping variants; and live stacking. Its **Planet Stacking** section includes planetary and
+solar work: Lucky Imaging selection of the sharpest frames, multipoint (`warp`/`patch`) alignment,
+derotation, planetary wavelets, solar post-processing and planet projection. The same engines are
+available from scripts (`planetarystacker`, `register_mpp`, `stack_mpp`, `mpp`). Entry points
+include New/Open Project, Preprocessing, Registration, Stacking, Planet Stacking, A-Kombat
+Register+Stack, Run Script and sequence conversion from FITS, images, RAW and SER/AVI sources.
+
+### Masks and selective processing
+
+- Build masks from luminance, colour range, stars, channels, gradients and thresholding
+  (`create_mask`, `mask_from_lum`, `mask_from_color`, `mask_from_stars`, `mask_from_channel`,
+  `mask_from_gradient`, `mask_threshold`).
+- Refine and store them at 8/16/32 bits, blur or feather the boundary, scale weights, autostretch,
+  invert and show/hide the overlay.
+- Apply the mask to an image (`apply_mask`), or pass a mask file directly to supported operations,
+  so local adjustments and restorations affect only the selected structures.
+
+### Process menu
+
+The Process menu is grouped into the areas below. Each area gathers the commands for one kind of
+work; the full command list and its options are in [docs/commands.md](docs/commands.md).
+
+- **Stretch Tools**: brings linear data to a displayable image with automatic, ArcSinh,
+  hyperbolic, curve, histogram and star stretches.
+- **Color Management**: extracts and neutralizes background, calibrates colour and applies
+  selective corrections, channel matching and ICC/soft proofing.
+- **AI Processing**: runs the optional Cosmic Clarity, GraXpert, StarNet++, Aberration Remover and
+  RC-Astro integrations.
+- **Channel Operations**: splits and recombines RGB and luminance, debayers, blends images and
+  builds narrowband combinations.
+- **Filters & Enhancement**: denoises, deconvolves, sharpens and applies wavelets, morphology,
+  defect correction, HDR and local-contrast tools.
+- **Stars, PSF & Optics**: measures stars and PSFs and inspects aberrations, sensor tilt, focal
+  plane, dithering and trails.
+- **Astrometry & Photometry**: solves and annotates fields, handles WCS products, queries
+  catalogues, measures magnitudes, SNR and light curves, and exports results.
+- **Planetary & Solar**: provides SLaP recipes, derotation, planetary wavelets, solar
+  post-processing and planet projection.
+- **Utilities**: covers pixel math, geometry, FITS headers and batch work, sequences, blink
+  comparison, metadata, tables and the VeraLux tools.
+- **Effects**: applies RawEditor adjustments, Orton/bloom/vignette effects, diffraction spikes and
+  signature overlays.
+
+### Formats, data and automation
+
+- FITS, compressed FITS, XISF, TIFF, PNG, JPEG, WebP, JXL, BMP, NetPBM, PSB, SER, AVI and camera RAW
+  workflows, with ICC colour management, WCS metadata, history, presets and checkpoints.
+- Offline Messier/NGC/IC catalogues, PGC galaxies, the SPCC spectral database and local Gaia data;
+  the data set is pinned in `data.lock` and bundled for offline use.
+- Multi-document desktop workspace with undo/redo, masks, display modes, command search and panels;
+  headless CLI, SSF/TSS scripts, JSON presets and a loopback-only JSON Lines control protocol for
+  trusted automation and UI testing.
+
+## External integrations
+
+AstroT orchestrates the following third-party programs. They are optional, are not bundled, and
+are never contacted without an explicit request. Configure paths in Settings or install models
+with the commands shown.
+
+- **ASTAP**: external plate solver, alternative to the built-in native solver.
+  `download_astap` fetches and launches the D50 star-database installer for the platform.
+  Configure `core.astap_exe`, `core.astap_db` and `paths.astap_extra`, or use `ASTROT_ASTAP_EXE`
+  and `ASTROT_ASTAP_DB`.
+- **GraXpert**: background extraction and AI denoise through the external executable, used by the
+  `graxpert` command. Configure `core.graxpert_path` or `ASTROT_GRAXPERT_EXE`. GraXpert manages its
+  own models: the bundle downloaded by `models get graxpert` is verified by AstroT but is not passed
+  to the external executable.
+- **StarNet++**: star removal through the external engine, used by the `starnet` command. Configure
+  `core.starnet_exe` or `ASTROT_STARNET_EXE`; a CPU-only executable can be set with
+  `core.starnet_cpu_exe` or `ASTROT_STARNET_CPU_EXE`.
+- **Cosmic Clarity**: AI4 sharpening, denoise, star removal and super-resolution;
+  `models get cosmic-clarity` installs the bundle.
+- **Aberration Remover**: ONNX residual-aberration removal run by AstroT's worker;
+  `models get rar` installs the bundle.
+- **RC-Astro**: BlurXTerminator, StarXTerminator and NoiseXTerminator through the external
+  `rc-astro` CLI, with licence activation, status, model download and CLI upgrade. Set
+  `rcastro.exe_path` or `ASTROT_RCASTRO_EXE`; check it with
+  `rcastro -status -product=bxt|sxt|nxt`.
+- **Local astrometry.net**: optional blind/local solving with `solve-field`, configured through
+  `core.asnet_dir` or `ASTROT_ASNET_DIR`.
+- **HiPS surveys**: reference imagery for colour and background work through `hips_fetch`.
+
+AI model bundles are downloaded on demand, verified by size and SHA-256, and kept outside the
+repository. See [Model bundles](docs/models.md).
 
 ## System requirements
 
 ### Desktop packages
 
-| Platform | Supported target                           | Notes                                                                          |
-| -------- | ------------------------------------------ | ------------------------------------------------------------------------------ |
-| Windows  | Windows 10/11 x86_64, Windows 11 ARM64     | Requires a graphics driver with OpenGL 2.0 or later.                           |
-| macOS    | macOS 14 or later, Apple Silicon or Intel  | Packages are produced per architecture unless a universal bundle is assembled. |
-| Linux    | x86_64 or AArch64 with glibc 2.31 or later | The desktop application uses host OpenGL and window-system libraries.          |
+- **Windows**: Windows 10/11 x86_64 and Windows 11 ARM64; requires a graphics driver with
+  OpenGL 2.0 or later.
+- **macOS**: macOS 14 or later on Apple Silicon or Intel; packages are produced per architecture
+  unless a universal bundle is assembled.
+- **Linux**: x86_64 or AArch64 with glibc 2.31 or later; the desktop application uses host OpenGL
+  and window-system libraries.
 
 Always verify a downloaded package against the checksum published with its release before installation.
 
@@ -104,7 +177,9 @@ See [Building from source](BUILDING.md) for supported build hosts and package-pr
 
 Obtain a release package for the target platform from the project release channel, verify its checksum, then install or open the package using the platform mechanism. Package creation and verification are documented in [BUILDING.md](BUILDING.md) and [Packaging guide](packaging/README.md).
 
-The repository includes the runtime data required for offline catalog and SPCC workflows. A normal source build does not require a data download.
+Release packages include the runtime data required for offline catalog and SPCC workflows. Source
+archives may omit `data/`; a source build still compiles without it, and `cargo xtask data` fetches
+the pinned data before those workflows are used.
 
 ```bash
 cargo build --release -p astrot-app -p astrot-cli
@@ -178,7 +253,10 @@ From the CLI, send the engine command through `exec`:
 ./target/release/astrot-cli exec "models get graxpert"
 ```
 
-See [AI model bundles](docs/models.md) for model-store locations, integrity behavior, bundle sizes, specialized download commands, and licensing boundaries.
+See [AI model bundles](docs/models.md) for model-store locations, integrity behavior, bundle sizes,
+specialized download commands, and licensing boundaries. The settings and environment variables
+for data, model, Python and bridge locations are listed under
+[Runtime locations and overrides](BUILDING.md#runtime-locations-and-overrides).
 
 ## Building and verification
 
@@ -199,19 +277,23 @@ cargo xtask pretty
 
 ## Documentation
 
-| Document                                             | Purpose                                                                                   |
-| ---------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| [BUILDING.md](BUILDING.md)                           | Source builds, verification, runtime data, and package production.                        |
-| [CONTRIBUTING.md](CONTRIBUTING.md)                   | Contribution process, review expectations, testing, documentation, and licensing hygiene. |
-| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)             | Community standards and enforcement process.                                              |
-| [SECURITY.md](SECURITY.md)                           | Supported versions and responsible vulnerability reporting.                               |
-| [docs/architecture.md](docs/architecture.md)         | Workspace layers, command model, data flow, and extension boundaries.                     |
-| [docs/control-protocol.md](docs/control-protocol.md) | Local JSON Lines automation protocol.                                                     |
-| [docs/models.md](docs/models.md)                     | AI model manifest, storage, integrity controls, and licenses.                             |
-| [packaging/README.md](packaging/README.md)           | Windows, macOS, and Linux package assembly.                                               |
-| [CHANGELOG.md](CHANGELOG.md)                         | Versioned release history.                                                                |
-| [ATTRIBUTION.md](ATTRIBUTION.md)                     | Provenance and licensing records for copied code, data, and assets.                       |
-| [LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md)     | Third-party dependency and bundled component notices.                                     |
+- [BUILDING.md](BUILDING.md): source builds, verification, runtime data and package production.
+- [CONTRIBUTING.md](CONTRIBUTING.md): contribution process, review expectations, testing,
+  documentation and licensing hygiene.
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): community standards and enforcement.
+- [SECURITY.md](SECURITY.md): supported versions and responsible vulnerability reporting.
+- [docs/architecture.md](docs/architecture.md): workspace layers, command model, data flow and
+  extension boundaries.
+- [docs/commands.md](docs/commands.md): every engine command, alias and option, as used by the
+  console, scripts and the CLI.
+- [docs/control-protocol.md](docs/control-protocol.md): the local JSON Lines automation protocol.
+- [docs/models.md](docs/models.md): AI model manifest, storage, integrity controls and licenses.
+- [packaging/README.md](packaging/README.md): Windows, macOS and Linux package assembly.
+- [CHANGELOG.md](CHANGELOG.md): versioned release history.
+- [ATTRIBUTION.md](ATTRIBUTION.md): provenance and licensing records for copied code, data and
+  assets.
+- [LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md): third-party dependency and bundled component
+  notices.
 
 ## Contributing and support
 

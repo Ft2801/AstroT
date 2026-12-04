@@ -316,7 +316,7 @@ fn build_light_curve(
             }
             None => (i + 1) as f64,
         };
-        // the fluxes of the references and their variances (Siril 1.5)
+        // the fluxes of the references and their variances, as the reference does
         let mut cflux = 0.0f64;
         let mut cvar = 0.0f64;
         let mut nb_ref = 0usize;

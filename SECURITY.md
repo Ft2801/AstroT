@@ -34,10 +34,12 @@ smallest reproducing sample joins the suite of the reader, so that the problem c
 - **Archive extraction** of the model installer rejects absolute paths, `..` components and
   symlinks: nothing is written outside the models directory.
 - **Model downloads** are checked against the size and the SHA-256 pinned in
-  `crates/astrot-net/src/models.rs`. A payload that does not match is deleted. A model is never
-  executed; the external programs that run it are installed by the user.
-- **External tools** (the AI runners, the planetary stacker) are launched with a command line built
-  from validated parameters, never through a shell, so a file name cannot become a command.
+  `crates/astrot-net/src/models.rs`. A payload that does not match is deleted. A model is data, not
+  program code: inference runs in the bundled Python runtime, or in the optional external program
+  the user installed for that tool.
+- **External tools** (the AI runners, the planetary stacker) are launched directly with a command
+  line built from validated parameters, never through a shell, so a file name cannot become a
+  command.
 - **Network access** is limited to the servers the command names: the TAP endpoints, the HiPS
   servers, the data and model mirrors. No telemetry is sent, and `offline` disables every request.
 

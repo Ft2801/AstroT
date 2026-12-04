@@ -39,6 +39,16 @@ writer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(writer)
 
 
+def case_insensitive(directory: Path) -> bool:
+    """Whether two names that differ only by case denote the same file here."""
+    probe = directory / ".astrot-case-probe"
+    probe.write_bytes(b"probe")
+    try:
+        return (directory / ".ASTROT-CASE-PROBE").exists()
+    finally:
+        probe.unlink()
+
+
 class WindowsPortableZipTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="astrot-zip-test-")
@@ -106,6 +116,10 @@ class WindowsPortableZipTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsafe"):
             writer.create_portable_zip(self.stage, self.archive)
         (self.stage / "item\\outside").unlink()
+        if case_insensitive(self.stage):
+            # APFS and NTFS cannot hold both names, so the collision cannot be staged: the
+            # writer still rejects it, as the case-sensitive run on Linux proves.
+            self.skipTest("a case-insensitive filesystem cannot stage a case collision")
         self.put("same")
         self.put("SAME")
         with self.assertRaisesRegex(ValueError, "duplicate"):

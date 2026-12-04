@@ -1199,7 +1199,7 @@ pub(crate) fn phot_set_for_image(e: &Engine, img: &Image) -> PhotConfig {
     if let Some(cvf) = img.meta.get_f64("CVF").filter(|v| *v > 0.0) {
         c.gain = cvf;
     }
-    // a mean of N frames has N times more electrons per ADU (Siril 1.5)
+    // a mean of N frames has N times more electrons per ADU (as the reference does)
     if let Some(n) = img.meta.get_i64("STACKCNT").filter(|n| *n > 1 && *n != i64::from(u32::MAX)) {
         c.gain *= n as f64;
     }
@@ -1457,7 +1457,7 @@ fn exec_setphot(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let mut c = phot_prefs(e);
     let mut error = false;
     let mut messages = Vec::new();
-    // Siril 1.5: the rings and the aperture are validated together and applied only if all are
+    // The rings and the aperture are validated together and applied only if all are
     // valid; the aperture mode changes only when asked (a ratio in range makes it dynamic, a
     // ratio out of range or an explicit aperture forces it)
     let new_inner = if p.inner > 0.0 { p.inner } else { c.inner };
