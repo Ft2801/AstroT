@@ -27,16 +27,15 @@ import argparse
 import os
 import subprocess
 import sys
-from pathlib import Path
 
-from common import ROOT, Report, ci_defaults, check_windows_crt_environment, host_details, machine, native_target, prepare_data, require_native_target, sha256, smoke_portable_archive, toolchain, verify_portable_archive
+from common import ROOT, Report, ci_defaults, check_windows_crt_environment, host_details, machine, native_target, prepare_data, require_native_target, sha256, toolchain
 
 
 def check_prettier_version() -> None:
     exe = os.environ.get("PRETTIER") or ("prettier.cmd" if machine()[0] == "windows" else "prettier")
     result = subprocess.run([exe, "--version"], cwd=ROOT, text=True, capture_output=True, check=True).stdout.strip()
-    if result != "3.10.1":
-        raise ValueError(f"Prettier 3.10.1 required, found {result}")
+    if result != "3.10.2":
+        raise ValueError(f"Prettier 3.10.2 required, found {result}")
     print(f"Prettier {result}", flush=True)
 
 
@@ -68,37 +67,12 @@ def compile_release(report: Report, target: str) -> None:
     report.run("CI native Python runtime", python_args, ("Native target",))
 
 
-def packaging_smoke(report: Report, target: str, have_data: bool = False) -> None:
-    if not have_data:
-        prepare_data(report)
-    report.call("Linux native target", lambda: require_native_target(target) if machine()[0] == "linux" else (_ for _ in ()).throw(ValueError("Linux required")))
-    report.run("CI dist binaries", ["cargo", "+stable", "build", "--profile", "dist", "--locked", "--keep-going", "-p", "astrot-app", "-p", "astrot-cli", "--target", target], ("Linux native target", "Rust compiler host", "Windows CRT configuration"))
-    report.run("CI Python runtime", [sys.executable, "packaging/python/setup_python.py"], ("Linux native target",))
-    commit = os.environ.get("GITHUB_SHA", "local")
-    # workflow_run uses a different github.sha; use HEAD when available.
-    try:
-        commit = subprocess.run(["git", "rev-parse", "--short=12", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        commit = "local"
-    tag = "ci-" + "".join(c for c in commit if c.isalnum())[:12]
-    archive = ROOT / "dist" / f"AstroT-{tag}-{target}.tar.gz"
-    report.call("CI clean previous archive", lambda: archive.unlink(missing_ok=True))
-    report.run("CI portable archive", ["bash", "dev/scripts/package_release.sh", tag, target], ("CI clean previous archive", "CI dist binaries", "CI Python runtime", "Verified data from data.lock"))
-
-    def inspect_archive() -> None:
-        verify_portable_archive(archive, target, tag, require_fftw=False)
-        (ROOT / "dist" / "CI-SHA256SUMS.txt").write_text(f"{sha256(archive)}  {archive.name}\n", encoding="ascii")
-    report.call("CI archive and checksum", inspect_archive, ("CI portable archive",))
-    report.call("CI portable executable smoke", lambda: smoke_portable_archive(archive, target, tag), ("CI archive and checksum",))
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--github", action="store_true", help="GitHub installed Rust stable in an earlier action")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--checks-only", action="store_true")
     modes.add_argument("--build-only", action="store_true")
-    modes.add_argument("--smoke-only", action="store_true")
     parser.add_argument("--target", help="native target (defaults to this machine)")
     args = parser.parse_args()
     # The text file with the errors of every failed step (GitHub sets its own folder and name).
@@ -114,14 +88,10 @@ def main() -> int:
         return report.finish()
     report.call("Windows CRT configuration", lambda: check_windows_crt_environment(target))
     toolchain(report, args.github, target)
-    if not args.build_only and not args.smoke_only:
+    if not args.build_only:
         checks(report)
-    if args.build_only or not (args.checks_only or args.smoke_only):
+    if args.build_only or not args.checks_only:
         compile_release(report, target)
-    if args.smoke_only or (not (args.checks_only or args.build_only) and machine()[0] == "linux"):
-        packaging_smoke(report, target, have_data=not args.smoke_only)
-    elif not (args.checks_only or args.build_only or args.smoke_only):
-        print("Linux packaging smoke is run by GitHub on Linux, not on this host.", flush=True)
     return report.finish()
 
 

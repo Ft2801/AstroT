@@ -7,6 +7,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Windows installer and release automation
+
+- The Windows installer is a native Windows Installer package (`.msi`, `AstroT_Setup_<version>.msi`
+  and `AstroT_Setup_<version>_arm64.msi`) built with the WiX Toolset 5 — MS-RL, no fee, no end-user
+  licence to accept, no third-party engine at build time or on the machine of the user. Inno Setup
+  and its `.iss` project are gone, with every reference to them in the scripts, the documentation
+  and the CI. `packaging/windows/wix_installer.py` stages the installation (the same layout as
+  before: `bin`, `data`, `scripts`, `python`, `docs`, `docs/licenses`) and writes the WiX source:
+  one component per file with a stable GUID, Start menu and desktop shortcuts, the GPL-3.0 licence
+  page in RTF, the logo, the major-upgrade rule and a clear message on a system older than the
+  binaries. The update check hands the MSI to `msiexec /i`.
+- The CI and the release no longer publish a set of per-job error files: the final gate of each
+  writes **one** summary (`AstroT-CI-summary.txt`, `AstroT-release-summary.txt`) with a section per
+  pipeline stage and a subsection per operating system, holding the real error lines of each failed
+  check, plus a details file with the whole job output (`dev/automation/summary.py`).
+- `dev/scripts/set_version.py` moves the version of the whole project: it rewrites
+  `[workspace.package]` in `Cargo.toml` and every document that quotes the version; `--check` fails
+  when a document drifted. `package_linux.sh` and `package_macos.sh` refuse to run without a
+  workspace version instead of falling back to a stale one.
+- The version check follows the limits of the Windows Installer (major and minor up to 255, build
+  up to 65535), so an out-of-range version is refused by the automation and not by the WiX compiler.
+- The installed smoke of the Windows package installs the MSI silently under the temporary folder of
+  the runner, exercises the CLI, the bundled Python and the notices, and uninstalls it at the end
+  (the checks run before the files are removed).
+- Prettier is pinned to 3.10.2, the current stable release, in the CI and in the documentation.
+
 ### Engine parity with the reference suite
 
 - Stacking weights `-weight=psfsw` (PSF signal weight) and `-weight=psfsnr` (PSF SNR): the global
@@ -109,17 +135,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Packaging
 
-- Windows ARM64 packages (`AstroT_Setup_<version>_arm64.exe` and the portable archive), built on the
-  `windows-11-arm` runner of the release workflow, with the ARM64 Python runtime of the AI tools;
-  `build_release.bat /arm64` builds them locally. The update check picks the package of the
-  architecture.
+- A release carries only the six platform installers: the native MSI of Windows, the disk
+  image of macOS and the AppImage with the Debian package of Linux, one per architecture. The
+  portable archives and the Linux packaging smoke job of CI are gone; `publish` verifies the eight
+  packages and writes `SHA256SUMS.txt`.
+- Windows ARM64 packages (`AstroT_Setup_<version>_arm64.msi`), built on the `windows-11-arm` runner
+  of the release workflow, with the ARM64 Python runtime of the AI tools; `build_release.bat /arm64`
+  builds them locally. The update check picks the package of the architecture.
 - macOS packages target macOS 14 or later, on both Intel and Apple Silicon; the bundled native
   dependencies are checked against that minimum.
 - Pushes to `main` run CI first. A successful CI run triggers the six native release builds for the
   same commit; publication replaces the existing release of the same version after all gates pass.
 - Every CI and release job writes the errors of its checks to a text file; the final gates join them
-  into the artifacts `AstroT-CI-errors` and `AstroT-release-errors`. Dependabot is switched off until
-  the project is finished (`dev/disabled/dependabot.yml`).
+  into the one summary of the run (`AstroT-CI-summary.txt`, `AstroT-release-summary.txt`, see above).
+  No Dependabot configuration is kept: dependency updates are deliberate, reviewed commits.
 - The Windows ARM64 Python runtime no longer requires `vcruntime140_1.dll`, which only x64 code loads.
 - The local tools follow the newest stable Rust as the CI does (`cargo xtask` updates it once a day).
 
@@ -275,11 +304,10 @@ First public release.
 - Every package is built with fat link-time optimisation in one code generation unit and includes
   the Python runtime of the AI tools, the catalogues and the spectral database.
 - Windows 10 and 11 x86_64: installer in English and Italian with licence page, Start menu entry,
-  optional desktop icon and uninstaller, and a portable archive; no Visual C++ Redistributable is
-  required.
+  optional desktop icon and uninstaller; no Visual C++ Redistributable is required.
 - macOS 11 or newer: one disk image for Apple Silicon and one for Intel, each with the Python runtime of
   its architecture.
-- Linux x86_64 and ARM64: AppImage, Debian package and portable archive, for glibc 2.31 or newer.
+- Linux x86_64 and ARM64: AppImage and Debian package, for glibc 2.31 or newer.
 - A message with the reason and its remedy when the graphics driver cannot open the window.
 - Update check against the release feed, with the release notes, the download of the platform package
   and verification against the published checksum; it can be switched off in the settings.

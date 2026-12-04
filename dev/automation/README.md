@@ -20,13 +20,13 @@ Lo script verifica o installa rustup se manca, aggiorna il canale Rust `stable`,
 
 Le verifiche comprendono unit test degli strumenti di automazione, Prettier, traduzioni, rustfmt, controlli `xtask`, Clippy con `-D warnings`, tutti i test del workspace, build di sviluppo, build `--release`, avvio della CLI e preparazione del runtime Python nativo. Su Linux viene inoltre costruito, estratto ed eseguito un archivio portabile di prova, con binari `dist`, runtime Python e bridge. Gli smoke dei bridge usano un modello ONNX sintetico su CPU; non verificano modelli reali o GPU. I controlli indipendenti continuano anche dopo un errore; quelli senza prerequisiti vengono segnati come `SKIP`. Il risultato finale è negativo se anche un solo controllo richiesto fallisce o è saltato. Cargo non può eseguire test che non compilano: `--no-fail-fast` prosegue tra i test compilati, non elimina questo limite.
 
-Occorrono Git, Python 3.10 o successivo (consigliato 3.14 aggiornato), Node.js e Prettier 3.10.1. GitHub usa Node 24 e Python 3.14 aggiornato nei job ordinari; il container Debian 11 conserva il suo Python di sistema 3.9. Installare Prettier prima del controllo:
+Occorrono Git, Python 3.10 o successivo (consigliato 3.14 aggiornato), Node.js e Prettier 3.10.2. GitHub usa Node 24 e Python 3.14 aggiornato nei job ordinari; il container Debian 11 conserva il suo Python di sistema 3.9. Installare Prettier prima del controllo:
 
 ```bash
-npm install --global --ignore-scripts prettier@3.10.1
+npm install --global --ignore-scripts prettier@3.10.2
 ```
 
-Servono anche gli strumenti di compilazione nativi, spazio su disco e accesso alla rete. Per FFTW il numero di compilazioni parallele segue `CARGO_BUILD_JOBS` (due per impostazione predefinita) oppure il valore intero positivo `ASTROT_FFTW_BUILD_JOBS`, se impostato. La prima esecuzione può richiedere molto tempo: scarica le dipendenze Rust, i dati verificati e, per lo smoke Linux, un runtime Python e i suoi pacchetti. La cartella dei dati predefinita è `~/.cache/astrot-automation/data`, separata dal sorgente. Si può cambiare con `ASTROT_AUTOMATION_DATA_DIR`. Gli script impostano `ASTROT_DATA_DIR` per i test sui cataloghi e non avviano quei test se la verifica dei dati fallisce.
+Servono anche gli strumenti di compilazione nativi, spazio su disco e accesso alla rete. Per FFTW il numero di compilazioni parallele segue `CARGO_BUILD_JOBS` (due per impostazione predefinita) oppure il valore intero positivo `ASTROT_FFTW_BUILD_JOBS`, se impostato. La prima esecuzione può richiedere molto tempo: scarica le dipendenze Rust, i dati verificati, un runtime Python e i suoi pacchetti. La cartella dei dati predefinita è `~/.cache/astrot-automation/data`, separata dal sorgente. Si può cambiare con `ASTROT_AUTOMATION_DATA_DIR`. Gli script impostano `ASTROT_DATA_DIR` per i test sui cataloghi e non avviano quei test se la verifica dei dati fallisce.
 
 Il log riporta sistema, architettura, SHA del commit se disponibile, eventuali modifiche locali, checksum di `Cargo.lock` e principali impostazioni Cargo. La verifica locale avviene sul contenuto effettivo della directory, incluse modifiche non ancora committate. Variabili Cargo, tool installati e SDK locali possono rendere l'ambiente diverso da GitHub.
 
@@ -45,13 +45,13 @@ Ogni comando richiede il sistema e l'architettura indicati. Non simula build di 
 
 Ogni script aggiorna Rust stable e il target nativo, verifica i dati di `data.lock`, esegue i test, compila i binari con il profilo `dist`, ne controlla la compatibilità, prepara e verifica il runtime Python e FFTW e costruisce i pacchetti previsti. Dopo la preparazione di FFTW vengono eseguiti anche i test del relativo crate con la libreria inclusa, compreso quello normalmente ignorato. I test, la build e i preparativi indipendenti sono tentati anche in presenza di altri errori. I pacchetti dipendenti da un prerequisito non riuscito vengono segnati come saltati e il risultato finale è negativo. I file dello stesso target e della stessa versione prodotti da un'esecuzione precedente vengono eliminati prima di iniziare, per non scambiare un vecchio pacchetto per uno nuovo.
 
-I pacchetti sono in `dist/`, con un checksum per target. Windows produce installer e archivio ZIP; macOS DMG e archivio tar.gz; Linux AppImage, Debian e archivio tar.gz. Ogni archivio portabile viene estratto e vengono provati la CLI, il runtime Python e i bridge contenuti al suo interno. Sui computer locali gli script non installano silenziosamente l'applicazione: la prova dell'installer Windows e dell'installazione Debian viene eseguita solo sui runner GitHub temporanei. Il DMG viene montato, verificato ed eseguito anche in locale; l'AppImage viene avviata con `--version`, poi estratta per verificare runtime e bridge.
+I pacchetti sono in `dist/`, con un checksum per target. Windows produce l'installer; macOS il DMG; Linux AppImage e pacchetto Debian. Sui computer locali gli script non installano silenziosamente l'applicazione: la prova dell'installer Windows e dell'installazione Debian viene eseguita solo sui runner GitHub temporanei. Il DMG viene montato, verificato ed eseguito anche in locale; l'AppImage viene avviata con `--version`, poi estratta per verificare runtime e bridge.
 
 Questi smoke confrontano anche i file di `docs/licenses` nel pacchetto estratto o installato con quelli del sorgente. Per l'installer Windows e il pacchetto Debian il confronto avviene durante la prova di installazione su GitHub; non sostituisce la verifica delle altre licenze distribuite con le dipendenze.
 
 ### Prerequisiti di piattaforma
 
-- **Windows:** Visual Studio Build Tools con C++ e Windows SDK; per ARM64 anche gli strumenti MSVC ARM64 e Clang. Servono Inno Setup 6, Python nativo e Pillow 13.0.0. GitHub usa Python 3.14. Il tool controlla gli import diretti dei binari e rifiuta variabili d'ambiente che sovrascrivono i flag CRT in `.cargo/config.toml`. In questa versione non viene applicata una firma Authenticode agli installer.
+- **Windows:** Visual Studio Build Tools con C++ e Windows SDK; per ARM64 anche gli strumenti MSVC ARM64 e Clang. Servono il .NET SDK (lo script di build installa da sé il WiX Toolset 5), Python nativo e Pillow 13.0.0. GitHub usa Python 3.14. Il tool controlla gli import diretti dei binari e rifiuta variabili d'ambiente che sovrascrivono i flag CRT in `.cargo/config.toml`. In questa versione non viene applicata una firma Authenticode agli installer.
 - **macOS:** obiettivo macOS 14 o successivo, su Intel e Apple Silicon. Servono Xcode Command Line Tools, Python nativo, Pillow 13.0.0 e `create-dmg` (`brew install create-dmg`). GitHub usa Python 3.14. I controlli verificano architettura e versione minima effettiva dei file Mach-O dell'applicazione, del runtime Python e delle librerie FFTW; rimane necessario provarli su macOS 14. Senza `CODESIGN_IDENTITY` la firma è ad hoc; senza `NOTARIZE_PROFILE` il DMG non è notarizzato e Gatekeeper può mostrarne il blocco. Configurare le credenziali Apple separatamente per una distribuzione pubblica.
 - **Linux:** compilatore C/C++, `pkg-config`, librerie di sviluppo Wayland e XKB, Python, Pillow, `dpkg-deb`, `file`, `binutils`, `patchelf`, `curl` e `appimagetool` per l'architettura nativa. Su Debian/Ubuntu: `sudo apt-get install build-essential pkg-config libxkbcommon-dev libwayland-dev python3 python3-pip file dpkg-dev binutils patchelf curl`. `patchelf` rimuove i percorsi di build dalle librerie FFTW e imposta il percorso relativo `$ORIGIN`. Servono entrambi gli strumenti AppImage e Debian. Il runtime tipo 2 incorporato nell’AppImage è una copia verificata con SHA-256 conservata nel repository. GitHub compila le release nel container Debian 11, con glibc 2.31, e usa un Python bootstrap verificato per gli strumenti di packaging; su una distribuzione più recente il controllo glibc può fallire anche se il programma funziona su quel computer. Per riprodurre la compatibilità GitHub usare Debian 11 o un container Linux della stessa architettura.
 
@@ -87,16 +87,43 @@ lock.write_text(header + lock.read_text(encoding='utf-8'), encoding='utf-8')
 PY
 ```
 
-Per un aggiornamento intenzionale scegliere una nuova data e ricontrollare le wheel e i test sulle piattaforme. Dependabot è disattivato finché il progetto non è finito: la sua configurazione (Actions, Cargo e `uv`) è in `dev/disabled/dependabot.yml` e si riattiva riportandola in `.github/dependabot.yml`. Una sua modifica va poi revisionata, inclusi i lock rigenerati; per la politica dei soli push a `main`, le sue pull request non avviano questa CI prima del merge.
+Per un aggiornamento intenzionale scegliere una nuova data e ricontrollare le wheel e i test sulle piattaforme. Non esiste alcun aggiornamento automatico delle dipendenze: ogni bump è un commit rivisto da una persona, con i lock rigenerati e la suite rilanciata.
 
 I cataloghi sono scaricati e confrontati con i checksum già presenti in `data.lock`; il lockfile non viene modificato. Se il servizio VizieR principale non risponde, lo script prova il mirror CfA e accetta il risultato solo se il checksum coincide. Il catalogo `pgc_bright` viene convertito a CRLF solo se quella rappresentazione coincide con il checksum già registrato. Un dato non disponibile o non corrispondente fa fallire il gate, non viene ignorato. Le connessioni HTTP inattive e i fetch Git hanno un timeout predefinito di 180 secondi; per reti lente si può impostare `ASTROT_DATA_TIMEOUT_SECONDS` tra 1 e 3600. Il limite HTTP riguarda le operazioni sul socket, non la durata totale di uno scaricamento attivo.
+
+## Versione unica
+
+La versione del progetto vive in un solo posto, `[workspace.package]` del `Cargo.toml` radice: i
+crate la ereditano, i binari la incorporano con `env!("CARGO_PKG_VERSION")`, `make_assets.py` la
+stampa negli installer e l'automazione la legge con `workspace_version()`. Per portarla a una nuova
+versione, con tutti i documenti che la citano (comandi di esempio e nomi dei pacchetti):
+
+```bash
+python3 dev/scripts/set_version.py 1.1.0            # scrive la versione ovunque
+python3 dev/scripts/set_version.py 1.1.0 --dry-run  # mostra solo le modifiche
+python3 dev/scripts/set_version.py --check          # fallisce se un documento è rimasto indietro
+```
+
+Le versioni che non sono quelle della suite (i modelli delle reti AI in `docs/models.md` e
+`ATTRIBUTION.md`, le fixture dei test, le versioni delle librerie) non vengono toccate.
+
+## Il riepilogo unico della CI
+
+Ogni job scrive `ci-report/<job>.txt` con il risultato di ogni suo controllo e le righe di errore di
+quelli falliti (`Report.write_errors` in `common.py`). La final gate di CI e quella della release
+chiamano `dev/automation/summary.py`, che unisce quei file in **un solo documento**: una sezione per
+ogni fase della pipeline e, dentro, una sottosezione per ogni sistema operativo, con il dettaglio
+vero di ogni controllo fallito — non una tabella generica. Il file è `AstroT-CI-summary.txt` (o
+`AstroT-release-summary.txt`); accanto c'è `AstroT-CI-details.txt` (o `-release-details.txt`) con
+l'output completo di ogni job. Entrambi finiscono in un artefatto unico della run, oltre che nel
+riepilogo del passo su GitHub.
 
 ## GitHub: da main alla release
 
 1. Ogni push a `main` avvia la CI. Non sono previsti trigger per pull request, altri branch o esecuzione manuale.
-2. La CI verifica Linux, Windows e macOS, compila sei target nativi e prova il packaging Linux x86_64 e ARM64. I job e le varianti indipendenti non si cancellano al primo errore; il gate finale richiede il successo di tutti.
+2. La CI verifica Linux, Windows e macOS e compila sei target nativi. I job e le varianti indipendenti non si cancellano al primo errore; il gate finale richiede il successo di tutti.
 3. Un evento `workflow_run` viene generato anche quando la CI fallisce, ma i job di build della release partono solo se la CI è riuscita per un push di `main`. Tutti i checkout della release usano esattamente lo SHA di quella CI, non il valore predefinito del nuovo workflow.
-4. Le sei build e i loro controlli proseguono indipendentemente. Solo dopo il gate di tutte le piattaforme vengono scaricati e verificati i 14 pacchetti e i checksum. Viene pubblicata una release GitHub stabile `vX.Y.Z` con i 14 pacchetti e `SHA256SUMS.txt`.
+4. Le sei build e i loro controlli proseguono indipendentemente. Solo dopo il gate di tutte le piattaforme vengono scaricati e verificati gli 8 pacchetti e i checksum. Viene pubblicata una release GitHub stabile `vX.Y.Z` con gli 8 pacchetti e `SHA256SUMS.txt`.
 5. Se la stessa versione esiste già, come concordato per l'attuale fase privata, la release viene temporaneamente riportata a bozza, il tag viene spostato sul commit verificato, i vecchi asset vengono sostituiti e la release viene ripubblicata solo dopo la verifica degli asset. I caricamenti usano l'ID della bozza e il suo endpoint GitHub verificato, senza dipendere dalla ricerca per tag. L'operazione non è atomica: durante la sostituzione la release non è disponibile. Se un caricamento o un altro passo fallisce, la bozza può restare incompleta; controllare il log e rieseguire il workflow. Una bozza non riconoscibile o più bozze per la stessa versione bloccano la pubblicazione e richiedono un controllo manuale. Gli artifact della build sono conservati per 30 giorni secondo la configurazione GitHub.
 
 Le pubblicazioni sono serializzate. GitHub consente fino a 100 job in attesa e non garantisce l'ordine dei push; se un commit più recente è già stato pubblicato, una build precedente non può sovrascriverlo. Anche un force-push che rimuove il commit verificato da `main` blocca la pubblicazione. In tali casi il relativo job di pubblicazione fallisce esplicitamente invece di pubblicare una versione superata.
@@ -105,8 +132,8 @@ La sostituzione richiede release **non immutabili** e permessi GitHub `contents:
 
 L'updater attuale confronta i numeri di versione: sostituire una `1.0.0` con un'altra `1.0.0` **non** viene rilevato come aggiornamento. Inoltre, finché il repository è privato, l'updater attuale usa l'API GitHub senza credenziali e non può leggere la release privata. Questo comportamento non viene modificato dagli script. Prima della distribuzione pubblica è consigliabile passare a versioni crescenti e release immutabili.
 
-Ogni job della CI e della release scrive gli errori dei suoi controlli in un file di testo (l'esito di ogni controllo, poi le righe di errore di ogni passo fallito, senza colori). Il gate finale li unisce in un solo file: l'artifact `AstroT-CI-errors` contiene `AstroT-CI-errors.txt`, quello della release `AstroT-release-errors.txt`. In locale `ci.py` e `build_release.py` scrivono lo stesso report in `target/ci-report/`.
+Ogni job della CI e della release scrive gli errori dei suoi controlli in un file di testo (l'esito di ogni controllo, poi le righe di errore di ogni passo fallito, senza colori). Il gate finale li unisce in un unico artefatto con `dev/automation/summary.py`: `AstroT-CI-summary.txt` per la CI e `AstroT-release-summary.txt` per la release, una sezione per ogni fase e una sottosezione per ogni sistema operativo, accanto al dettaglio completo dei job (`-details.txt`). In locale `ci.py` e `build_release.py` scrivono gli stessi report per job in `target/ci-report/`.
 
-Rust segue sempre l'ultima stable, sia su GitHub sia in locale: `ci.py` e `build_release.py` eseguono `rustup update stable`, e `cargo xtask` lo fa da solo una volta al giorno (`ASTROT_NO_RUST_UPDATE=1` lo salta). Una toolchain locale più vecchia di quella dei runner non vede i nuovi lint di Clippy: è successo con 1.99 in locale contro 1.100 su GitHub. Anche Prettier va installato alla versione fissata (`npm install --global prettier@3.10.1`), altrimenti il suo controllo locale non parte.
+Rust segue sempre l'ultima stable, sia su GitHub sia in locale: `ci.py` e `build_release.py` eseguono `rustup update stable`, e `cargo xtask` lo fa da solo una volta al giorno (`ASTROT_NO_RUST_UPDATE=1` lo salta). Una toolchain locale più vecchia di quella dei runner non vede i nuovi lint di Clippy: è successo con 1.99 in locale contro 1.100 su GitHub. Anche Prettier va installato alla versione fissata (`npm install --global prettier@3.10.2`), altrimenti il suo controllo locale non parte.
 
 Le versioni dei runner, degli SDK e di Rust stable possono cambiare tra un'esecuzione locale e una su GitHub. Solo GitHub può verificare realmente i sei ambienti remoti: una CI locale verde non garantisce da sola una release GitHub verde.

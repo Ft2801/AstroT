@@ -54,7 +54,8 @@ tool.
 ## Windows (x86_64 and ARM64)
 
 Requirements: Windows 10 or 11, 64 bit; the Visual Studio Build Tools with the C++ workload and the
-Windows SDK; Inno Setup 6 for the installer ([jrsoftware.org](https://jrsoftware.org/isdl.php)).
+Windows SDK; the .NET SDK for the installer: the build script installs the WiX Toolset 5
+([wixtoolset.org](https://wixtoolset.org)) as a local .NET tool.
 
 Development build:
 
@@ -63,7 +64,7 @@ cargo +stable build --locked --release -p astrot-app -p astrot-cli
 .\target\release\astrot.exe
 ```
 
-Complete native releases (installer, portable archive and checksums):
+Complete native releases (installers and checksums):
 
 ```powershell
 # Run on Windows x86_64
@@ -189,48 +190,35 @@ cargo +stable xtask ci
 
 `cargo +stable xtask ci` runs the formatting, style, layering, asset, header and translation checks, clippy,
 the test suites and the build of the binaries. `cargo +stable xtask pretty` checks Markdown, YAML, HTML,
-CSS and JavaScript with Prettier; the CI-pinned version is 3.10.1 on Node 24. Apply formatting with
-`cargo fmt --all` and `npx --yes prettier@3.10.1 --write` on the files being changed.
+CSS and JavaScript with Prettier; the CI-pinned version is 3.10.2 on Node 24. Apply formatting with
+`cargo fmt --all` and `npx --yes prettier@3.10.2 --write` on the files being changed.
 
 ## Release Packages
 
 A push to `main` starts the CI workflow. After that CI succeeds, the release workflow
 (`.github/workflows/release.yml`) checks out the same commit and builds every target natively.
 Publication requires all six target jobs and the final gate to succeed. The version comes from
-`Cargo.toml`; the official release is published or replaced as `v<version>`.
+`[workspace.package]` in `Cargo.toml`; the official release is published or replaced as
+`v<version>`. To move to a new version, run `python3 dev/scripts/set_version.py <version>`: it
+rewrites the manifest and every document that quotes the version, and `--check` verifies that no
+document drifted from the manifest.
 
-| Runner                        | Target                      | Packages                                                                     |
-| ----------------------------- | --------------------------- | ---------------------------------------------------------------------------- |
-| `windows-2022`                | `x86_64-pc-windows-msvc`    | `AstroT_Setup_<version>.exe`, portable `.zip`                                |
-| `windows-11-arm`              | `aarch64-pc-windows-msvc`   | `AstroT_Setup_<version>_arm64.exe`, portable `.zip`                          |
-| `macos-15`                    | `aarch64-apple-darwin`      | `AstroT-<version>-macos-arm64.dmg`, `.tar.gz`                                |
-| `macos-15-intel`              | `x86_64-apple-darwin`       | `AstroT-<version>-macos-x86_64.dmg`, `.tar.gz`                               |
-| `ubuntu-24.04`, Debian 11     | `x86_64-unknown-linux-gnu`  | `AstroT-<version>-x86_64.AppImage`, `astrot_<version>_amd64.deb`, `.tar.gz`  |
-| `ubuntu-24.04-arm`, Debian 11 | `aarch64-unknown-linux-gnu` | `AstroT-<version>-aarch64.AppImage`, `astrot_<version>_arm64.deb`, `.tar.gz` |
+| Runner                        | Target                      | Packages                                                          |
+| ----------------------------- | --------------------------- | ----------------------------------------------------------------- |
+| `windows-2022`                | `x86_64-pc-windows-msvc`    | `AstroT_Setup_<version>.msi`                                      |
+| `windows-11-arm`              | `aarch64-pc-windows-msvc`   | `AstroT_Setup_<version>_arm64.msi`                                |
+| `macos-15`                    | `aarch64-apple-darwin`      | `AstroT-<version>-macos-arm64.dmg`                                |
+| `macos-15-intel`              | `x86_64-apple-darwin`       | `AstroT-<version>-macos-x86_64.dmg`                               |
+| `ubuntu-24.04`, Debian 11     | `x86_64-unknown-linux-gnu`  | `AstroT-<version>-x86_64.AppImage`, `astrot_<version>_amd64.deb`  |
+| `ubuntu-24.04-arm`, Debian 11 | `aarch64-unknown-linux-gnu` | `AstroT-<version>-aarch64.AppImage`, `astrot_<version>_arm64.deb` |
 
 Each job runs the target tests, builds and checks the `dist` binaries and the Python runtime, then
-builds the packages. The portable archive is extracted and its CLI and bundled Python bridges are
-smoke-tested. On GitHub, the Windows setup and Debian package are installed in disposable runners
-and their CLI and bridges are tested; the macOS disk image is mounted and its signature, CLI and
-bridges are checked, and the AppImage is started. The bridge smoke uses a synthetic CPU model, not
-real models or a GPU. The `publish` job verifies 14 packages and writes `SHA256SUMS.txt` for the
-release. See `dev/automation/README.md` in the source checkout for replacement behavior and local
-versus GitHub checks.
-
-The Unix portable archives carry this layout; the Windows ZIP has the same entries at its root:
-
-```
-AstroT-<tag>-<target>/
-  bin/astrot            desktop application
-  bin/astrot-cli        headless tool
-  share/astrot/data/    offline catalogues, SPCC database, spectral library
-  share/astrot/python/  Python runtime of the AI tools
-  share/astrot/scripts/ AI bridges
-  README.md  CHANGELOG.md  BUILDING.md  CONTRIBUTING.md  CODE_OF_CONDUCT.md  SECURITY.md
-  LICENSE  LICENSE-THIRD-PARTY.md  ATTRIBUTION.md  NOTICE  data.lock
-  docs/                 architecture, control-protocol and model documentation
-  packaging/README.md   package-assembly guide
-```
+builds the installer of its platform. On GitHub, the Windows MSI and the Debian package are installed
+in disposable runners and their CLI and bridges are tested; the macOS disk image is mounted and its
+signature, CLI and bridges are checked, and the AppImage is started. The bridge smoke uses a
+synthetic CPU model, not real models or a GPU. The `publish` job verifies 8 packages and writes
+`SHA256SUMS.txt` for the release. See `dev/automation/README.md` in the source checkout for
+replacement behavior and local versus GitHub checks.
 
 The icons and the pictures of the installers are rendered by `packaging/scripts/make_assets.py` from
 `assets/images/logo.png`, so a change of the logo reaches every installer in one run.
@@ -276,7 +264,7 @@ setting takes precedence and may re-enable a path that has not been verified.
 
 Installers copy the runtime and bridges next to the application: `{app}\python` and `{app}\scripts`
 on Windows, `Contents/Resources/python-<arch>` and `Contents/Resources/scripts` on macOS, and
-`share/astrot/python` and `share/astrot/scripts` on Linux and in portable archives. AstroT runs the
+`share/astrot/python` and `share/astrot/scripts` on Linux. AstroT runs the
 interpreter it finds there unless `core.python_exe` or `ASTROT_PYTHON` names another one; a development
 build uses `deps/python` or `deps/python-arm64` of the checkout.
 

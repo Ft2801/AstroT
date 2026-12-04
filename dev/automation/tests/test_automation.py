@@ -33,10 +33,8 @@ import os
 import re
 import subprocess
 import sys
-import tarfile
 import tempfile
 import unittest
-import zipfile
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -44,8 +42,13 @@ AUTOMATION = Path(__file__).resolve().parents[1]
 ROOT = AUTOMATION.parents[1]
 sys.path.insert(0, str(AUTOMATION))
 
+# The fixture Report objects of this suite must never reach the summary or the error files of a
+# real CI run: the job inherits GITHUB_STEP_SUMMARY and ASTROT_CI_REPORT_DIR from the workflow.
+os.environ.pop("GITHUB_STEP_SUMMARY", None)
+os.environ.pop("ASTROT_CI_REPORT_DIR", None)
+
 from build_release import clean_previous_outputs, expected_files
-from common import Report, TARGETS, check_windows_crt_environment, host_details, require_native_rust, require_native_target, rosetta_translated, verify_portable_archive, workspace_version
+from common import Report, TARGETS, check_windows_crt_environment, host_details, require_native_rust, require_native_target, rosetta_translated, workspace_version
 from publish import GitHub, publish, verify_local_assets
 
 
@@ -121,18 +124,17 @@ class ReportTests(QuietTests):
 class WorkflowSafetyTests(unittest.TestCase):
     def test_pinned_rust_action_explicitly_installs_stable(self):
         pattern = re.compile(r"(?m)^\s*uses: dtolnay/rust-toolchain@([0-9a-f]{40})[^\n]*\n\s*with:\n\s*toolchain: stable\s*$")
-        for filename, expected in (("ci.yml", 3), ("release.yml", 2)):
+        for filename, expected in (("ci.yml", 2), ("release.yml", 2)):
             text = (ROOT / ".github/workflows" / filename).read_text(encoding="utf-8")
             self.assertEqual(len(pattern.findall(text)), expected, filename)
 
     def test_already_compressed_artifacts_are_uploaded_without_recompression(self):
-        for filename, expected in (("ci.yml", 1), ("release.yml", 3)):
-            text = (ROOT / ".github/workflows" / filename).read_text(encoding="utf-8")
-            self.assertEqual(text.count("compression-level: 0"), expected, filename)
+        text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertEqual(text.count("compression-level: 0"), 3, "release.yml")
 
     def test_python_action_uses_native_architecture(self):
         expression = "architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}"
-        for filename, expected in (("ci.yml", 3), ("release.yml", 2)):
+        for filename, expected in (("ci.yml", 2), ("release.yml", 2)):
             text = (ROOT / ".github/workflows" / filename).read_text(encoding="utf-8")
             self.assertEqual(text.count(expression), expected, filename)
             self.assertEqual(text.count('python-version: "3.14"'), expected, filename)
@@ -231,52 +233,18 @@ class VersionAndAssetsTests(QuietTests):
             with self.assertRaises(ValueError):
                 workspace_version(root)
 
-    def test_portable_archives_require_runtime_data_scripts_and_fftw(self):
+    def test_workspace_version_follows_the_windows_installer_limits(self):
+        # Major and minor go up to 255 and the build number up to 65535; anything else would be
+        # rejected by the WiX compiler, so the version is refused here first.
         with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
-            for target in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"):
-                windows = target.endswith("-pc-windows-msvc")
-                prefix = "" if windows else f"AstroT-v1.0.0-{target}/"
-                exe, cli = ("astrot.exe", "astrot-cli.exe") if windows else ("astrot", "astrot-cli")
-                python = "python.exe" if windows else "bin/python3"
-                if windows:
-                    fftw = ["libfftw3f-3.dll", "libfftw3f_threads-3.dll"] if target.startswith("aarch64-") else ["libfftw3f-3.dll", "libfftw3f_omp-3.dll", "libgomp-1.dll", "libwinpthread-1.dll"]
-                else:
-                    fftw = ["libfftw3f.3.dylib", "libfftw3f_threads.3.dylib"] if "darwin" in target else ["libfftw3f.so.3", "libfftw3f_threads.so.3"]
-                members = [f"{prefix}bin/{exe}", f"{prefix}bin/{cli}", f"{prefix}share/astrot/python/{python}", f"{prefix}share/astrot/scripts/test.tss", f"{prefix}share/astrot/data/spcc-database/curve.json", f"{prefix}licenses/fftw/COPYING"]
-                members += [f"{prefix}bin/{name}" for name in fftw]
-                members += [f"{prefix}share/astrot/scripts/{name}.py" for name in ("astrot_onnx", "cosmic_bridge", "graxpert_bridge", "rar_worker", "starnet_converter")]
-                members += [prefix + p.relative_to(ROOT).as_posix() for p in (ROOT / "docs/licenses").rglob("*") if p.is_file()]
-                if target == "aarch64-unknown-linux-gnu":
-                    members.append(f"{prefix}share/astrot/python/lib/python3.13/site-packages/sitecustomize.py")
-                archive = folder / ("test.zip" if windows else "test.tar.gz")
-                def create(names):
-                    if windows:
-                        with zipfile.ZipFile(archive, "w") as out:
-                            for name in names:
-                                out.writestr(name, b"x")
-                    else:
-                        with tarfile.open(archive, "w:gz") as out:
-                            for name in names:
-                                entry = tarfile.TarInfo(name)
-                                entry.size = 1
-                                out.addfile(entry, io.BytesIO(b"x"))
-                create(members)
-                verify_portable_archive(archive, target, "v1.0.0")
-                if target == "aarch64-unknown-linux-gnu":
-                    create([name for name in members if not name.endswith("sitecustomize.py")])
-                    with self.assertRaisesRegex(ValueError, "OpenBLAS safeguard"):
-                        verify_portable_archive(archive, target, "v1.0.0")
-                create([name for name in members if not name.endswith("cosmic_bridge.py")])
-                with self.assertRaisesRegex(ValueError, "cosmic_bridge.py"):
-                    verify_portable_archive(archive, target, "v1.0.0")
-                create([name for name in members if not name.endswith(fftw[-1])])
-                with self.assertRaisesRegex(ValueError, re.escape(fftw[-1])):
-                    verify_portable_archive(archive, target, "v1.0.0")
-                verify_portable_archive(archive, target, "v1.0.0", require_fftw=False)
-                create([name for name in members if not name.endswith("sep/LGPL_LICENSE.txt")])
-                with self.assertRaisesRegex(ValueError, "sep/LGPL_LICENSE.txt"):
-                    verify_portable_archive(archive, target, "v1.0.0")
+            root = Path(tmp)
+            for version in ("0.0.0", "255.255.65535", "1.0.0"):
+                (root / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n', encoding="utf-8")
+                self.assertEqual(workspace_version(root), version)
+            for version in ("256.0.0", "1.256.0", "1.0.65536"):
+                (root / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n', encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    workspace_version(root)
 
     def test_cleanup_failure_does_not_stop_independent_release_steps(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -313,14 +281,14 @@ class VersionAndAssetsTests(QuietTests):
                 lines.append(f"{hashlib.sha256(payload).hexdigest()}  {name}\n")
             (folder / f"release-{target}.SHA256SUMS.txt").write_text("".join(lines), encoding="ascii")
 
-    def test_all_fourteen_assets_and_checksum(self):
+    def test_all_eight_packages_and_checksum(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             self.make_assets(folder)
             paths = verify_local_assets(folder, "1.0.0")
-            self.assertEqual(len(paths), 15)
-            self.assertEqual(len({path.name for path in paths}), 15)
-            self.assertEqual(len((folder / "SHA256SUMS.txt").read_text().splitlines()), 14)
+            self.assertEqual(len(paths), 9)
+            self.assertEqual(len({path.name for path in paths}), 9)
+            self.assertEqual(len((folder / "SHA256SUMS.txt").read_text().splitlines()), 8)
 
     def test_corrupted_or_missing_asset_blocks_publication(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -410,7 +378,7 @@ class FakeGitHub:
 
 class PublicationTests(QuietTests):
     commit = "b" * 40
-    assets = [Path(f"package-{n}") for n in range(14)] + [Path("SHA256SUMS.txt")]
+    assets = [Path(f"package-{n}") for n in range(8)] + [Path("SHA256SUMS.txt")]
 
     def test_complete_replacement_drafts_before_moving_tag(self):
         api = FakeGitHub()

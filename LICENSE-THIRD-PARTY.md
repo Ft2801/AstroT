@@ -235,7 +235,7 @@ redistributable NuGet package are included as a reference in `docs/licenses/dire
 Every package carries the FFTW libraries AstroT loads at run time for the Fourier transforms of
 its Siril-compatible tools (`crates/astrot-fftw`); without them AstroT uses its own transforms.
 
-- Windows x86_64 (installer and portable archive, next to `astrot.exe`): the binaries of the MSYS2
+- Windows x86_64 (installer, next to `astrot.exe`): the binaries of the MSYS2
   UCRT64 repository, unmodified, fetched and checked by `packaging/windows/fetch_fftw.py` (pinned
   versions and SHA-256); the FFTW files are the very build Siril ships.
 - Windows ARM64: `libfftw3f-3.dll` and `libfftw3f_threads-3.dll` of the MSYS2 CLANGARM64 repository
@@ -246,7 +246,7 @@ its Siril-compatible tools (`crates/astrot-fftw`); without them AstroT uses its 
   the SIMD kernels of the architecture.
 
 The licence texts are installed with the documentation (`docs/licenses` on Windows, `licenses/` in
-the portable archive, `share/doc/astrot/licenses` on Linux, `Contents/Resources/docs/licenses` on
+the installer, `share/doc/astrot/licenses` on Linux, `Contents/Resources/docs/licenses` on
 macOS).
 
 <!-- prettier-ignore -->

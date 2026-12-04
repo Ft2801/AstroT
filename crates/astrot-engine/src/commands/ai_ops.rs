@@ -116,8 +116,8 @@ fn bridge_script(name: &str) -> Option<PathBuf> {
     {
         // Next to the binary, then the layout of each package: `{app}\scripts` of the
         // Windows installer (the binary is in `{app}\bin`), `Contents/Resources/scripts` of
-        // the macOS bundle, `share/astrot/scripts` of the Linux packages and of the portable
-        // archive, and the `scripts` of a development checkout above `target/<profile>`.
+        // the macOS bundle, `share/astrot/scripts` of the Linux packages, and the `scripts`
+        // of a development checkout above `target/<profile>`.
         candidates.push(dir.join("scripts"));
         candidates.push(dir.join("../scripts"));
         candidates.push(dir.join("../Resources/scripts"));
