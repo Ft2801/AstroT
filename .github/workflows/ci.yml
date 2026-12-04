@@ -262,10 +262,19 @@ jobs:
     if: always()
     needs: [checks, build]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write
     env:
       CHECKS: ${{ needs.checks.result }}
       BUILD: ${{ needs.build.result }}
     steps:
+      - name: Checkout the automation scripts
+        if: always()
+        continue-on-error: true
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Collect the error reports of every job
         if: always()
         continue-on-error: true
@@ -274,24 +283,35 @@ jobs:
           pattern: ci-report-*
           path: ci-report
           merge-multiple: true
-      - name: One summary, per stage and per system, plus the full details
+      - name: One summary file, per stage and per system, with the full details
         if: always()
         shell: bash
         run: >-
           python3 dev/automation/summary.py --kind ci --report ci-report
           --sha "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --title "AstroT CI summary"
-      - name: Upload the summary and the detailed reports
+      - name: Upload the one summary file
         if: always()
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: AstroT-CI-summary
-          path: |
-            AstroT-CI-summary.txt
-            AstroT-CI-details.txt
+          path: AstroT-CI-summary.txt
           if-no-files-found: warn
           retention-days: 30
+      - name: Remove the intermediate per-job reports
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --paginate \
+            --jq '.artifacts[] | select(.name | startswith("ci-report-")) | .id')
+          for id in $ids; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" || true
+          done
       - name: Require every matrix and every check
+        if: always()
         shell: bash
         run: |
           fail=0

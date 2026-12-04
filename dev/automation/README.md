@@ -113,9 +113,9 @@ Ogni job scrive `ci-report/<job>.txt` con il risultato di ogni suo controllo e l
 quelli falliti (`Report.write_errors` in `common.py`). La final gate di CI e quella della release
 chiamano `dev/automation/summary.py`, che unisce quei file in **un solo documento**: una sezione per
 ogni fase della pipeline e, dentro, una sottosezione per ogni sistema operativo, con il dettaglio
-vero di ogni controllo fallito — non una tabella generica. Il file è `AstroT-CI-summary.txt` (o
-`AstroT-release-summary.txt`); accanto c'è `AstroT-CI-details.txt` (o `-release-details.txt`) con
-l'output completo di ogni job. Entrambi finiscono in un artefatto unico della run, oltre che nel
+vero di ogni controllo fallito, non una tabella generica. Il file unico è `AstroT-CI-summary.txt` (o
+`AstroT-release-summary.txt`): contiene il riepilogo e, in coda, l'output completo di ogni job. Finisce
+in un solo artefatto della run (gli artefatti intermedi `ci-report-*` vengono rimossi), oltre che nel
 riepilogo del passo su GitHub.
 
 ## GitHub: da main alla release
