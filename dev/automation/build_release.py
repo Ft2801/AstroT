@@ -31,22 +31,20 @@ import sys
 import tempfile
 from pathlib import Path
 
-from common import ROOT, Report, ci_defaults, check_windows_crt_environment, host_details, machine, prepare_data, require_native_target, sha256, smoke_bundled_runtime, smoke_portable_archive, toolchain, verify_packaged_licenses, verify_portable_archive, workspace_version
+from common import ROOT, Report, ci_defaults, check_windows_crt_environment, host_details, machine, prepare_data, require_native_target, sha256, smoke_bundled_runtime, toolchain, verify_packaged_licenses, workspace_version
 
 
 def expected_files(version: str, target: str) -> list[str]:
     arch = target.split("-")[0]
-    tag = "v" + version
-    portable = f"AstroT-{tag}-{target}"
     if target.endswith("-pc-windows-msvc"):
         setup_suffix = "_arm64" if arch == "aarch64" else ""
-        return [f"AstroT_Setup_{version}{setup_suffix}.exe", portable + ".zip"]
+        return [f"AstroT_Setup_{version}{setup_suffix}.msi"]
     if target.endswith("-apple-darwin"):
         dmg_arch = "arm64" if arch == "aarch64" else "x86_64"
-        return [f"AstroT-{version}-macos-{dmg_arch}.dmg", portable + ".tar.gz"]
+        return [f"AstroT-{version}-macos-{dmg_arch}.dmg"]
     if target.endswith("-unknown-linux-gnu"):
         deb_arch = "arm64" if arch == "aarch64" else "amd64"
-        return [f"AstroT-{version}-{arch}.AppImage", f"astrot_{version}_{deb_arch}.deb", portable + ".tar.gz"]
+        return [f"AstroT-{version}-{arch}.AppImage", f"astrot_{version}_{deb_arch}.deb"]
     raise ValueError(f"unsupported target: {target}")
 
 
@@ -71,19 +69,24 @@ def clean_previous_outputs(folder: Path, names: list[str], target: str) -> None:
 def windows_installed_smoke(setup: Path) -> None:
     # The GitHub runner is disposable; never silently install on the developer's computer.
     dest = Path(os.environ["RUNNER_TEMP"]) / "AstroT-release-smoke"
-    script = (
-        "$ErrorActionPreference='Stop'; "
-        "$p=Start-Process -Wait -PassThru -FilePath $env:ASTROT_SETUP "
-        "-ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER',('/DIR='+$env:ASTROT_SMOKE_DEST)); "
-        "if ($p.ExitCode -ne 0) { throw ('installer exit code '+$p.ExitCode) }"
-    )
     env = os.environ.copy()
-    env.update(ASTROT_SETUP=str(setup), ASTROT_SMOKE_DEST=str(dest))
     env.pop("ASTROT_DATA_DIR", None)
-    subprocess.run(["powershell.exe", "-NoProfile", "-Command", script], cwd=ROOT, env=env, check=True)
-    verify_packaged_licenses(dest / "docs/docs/licenses")
-    subprocess.run([str(dest / "bin/astrot-cli.exe"), "--version"], cwd=dest, env=env, check=True)
-    smoke_bundled_runtime(dest / "python/python.exe", dest / "scripts")
+    # The MSI installs under Program Files for every user; `INSTALLFOLDER` is a public property, so
+    # this one run redirects it under the temp folder of the runner. Every argument is one element
+    # of a list: Python quotes an element with spaces the way Windows expects, so the smoke never
+    # builds a command line of its own (no PowerShell, and no escaping of its own to get wrong).
+    log = dest.with_name(dest.name + ".log")
+    install = ["msiexec.exe", "/i", str(setup), "/qn", "/norestart", f"INSTALLFOLDER={dest}", "/l*v", str(log)]
+    uninstall = ["msiexec.exe", "/x", str(setup), "/qn", "/norestart"]
+    try:
+        subprocess.run(install, cwd=ROOT, env=env, check=True)
+        verify_packaged_licenses(dest / "docs/docs/licenses")
+        subprocess.run([str(dest / "bin/astrot-cli.exe"), "--version"], cwd=dest, env=env, check=True)
+        smoke_bundled_runtime(dest / "python/python.exe", dest / "scripts")
+    finally:
+        # The uninstaller is part of the package: it runs here, and a failure above never leaves a
+        # half installation behind on a runner that is kept for later jobs.
+        subprocess.run(uninstall, cwd=ROOT, env=env, check=False)
 
 
 def macos_dmg_smoke(image: Path) -> None:
@@ -181,27 +184,18 @@ def main() -> int:
         base += ("FFTW binary compatibility",)
     if system == "windows":
         report.run("Windows installer", ["cmd.exe", "/d", "/c", "packaging\\windows\\build_installer.bat", version, target], base)
-        report.run("Windows portable archive", ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "packaging/windows/portable_zip.ps1", "-Version", "v" + version, "-Target", target], base)
-        report.call("Portable archive contents", lambda: verify_portable_archive(ROOT / "dist" / names[1], target, "v" + version), ("Windows portable archive",))
-        report.call("Portable archive executable smoke", lambda: smoke_portable_archive(ROOT / "dist" / names[1], target, "v" + version), ("Portable archive contents",))
         if args.github:
             report.call("Installed Windows smoke", lambda: windows_installed_smoke(ROOT / "dist" / names[0]), ("Windows installer",))
         else:
             print("Installed Windows smoke: GitHub disposable runner only; not installed on the local PC.", flush=True)
-        packages = ("Windows installer", "Windows portable archive", "Portable archive contents", "Portable archive executable smoke")
+        packages = ("Windows installer",)
         if args.github:
             packages += ("Installed Windows smoke",)
     elif system == "macos":
-        report.run("Portable archive", ["bash", "dev/scripts/package_release.sh", "v" + version, target], base)
-        report.call("Portable archive contents", lambda: verify_portable_archive(ROOT / "dist" / names[1], target, "v" + version), ("Portable archive",))
-        report.call("Portable archive executable smoke", lambda: smoke_portable_archive(ROOT / "dist" / names[1], target, "v" + version), ("Portable archive contents",))
         report.run("macOS disk image", ["bash", "packaging/macos/package_macos.sh", version, target], base)
         report.call("macOS disk image smoke", lambda: macos_dmg_smoke(ROOT / "dist" / names[0]), ("macOS disk image",))
-        packages = ("Portable archive", "Portable archive contents", "Portable archive executable smoke", "macOS disk image", "macOS disk image smoke")
+        packages = ("macOS disk image", "macOS disk image smoke")
     else:
-        report.run("Portable archive", ["bash", "dev/scripts/package_release.sh", "v" + version, target], base)
-        report.call("Portable archive contents", lambda: verify_portable_archive(ROOT / "dist" / names[2], target, "v" + version), ("Portable archive",))
-        report.call("Portable archive executable smoke", lambda: smoke_portable_archive(ROOT / "dist" / names[2], target, "v" + version), ("Portable archive contents",))
         report.run("AppImage", ["bash", "packaging/linux/package_linux.sh", version, arch, target, "appimage"], base)
         report.run("Debian package", ["bash", "packaging/linux/package_linux.sh", version, arch, target, "deb"], base)
         clean_env = os.environ.copy()
@@ -216,7 +210,7 @@ def main() -> int:
             report.call("Installed Debian notices", lambda: verify_packaged_licenses(Path("/usr/share/doc/astrot/docs/licenses")), ("Install Debian package",))
         else:
             print("Debian installation smoke: GitHub disposable container only; not installed on the local PC.", flush=True)
-        packages = ("Portable archive", "Portable archive contents", "Portable archive executable smoke", "AppImage", "AppImage smoke", "AppImage contents smoke", "Debian package")
+        packages = ("AppImage", "AppImage smoke", "AppImage contents smoke", "Debian package")
         if args.github:
             packages += ("Install Debian package", "Installed Debian CLI", "Installed Debian Python", "Installed Debian notices")
     report.call("Required packages and checksums", lambda: verify_files(names, target), packages + ("Release version", "Binary compatibility", "Dist CLI smoke", "Release target tests"))

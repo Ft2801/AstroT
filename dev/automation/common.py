@@ -30,16 +30,13 @@ import platform
 import re
 import shlex
 import shutil
-import stat
 import subprocess
 import sys
 import sysconfig
-import tarfile
 import tempfile
 import traceback
 import urllib.request
-import zipfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGETS = {
@@ -77,8 +74,11 @@ def workspace_version(root: Path = ROOT) -> str:
     # Installers require a stable numeric version; reject prereleases and invalid SemVer.
     if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
         raise ValueError("[workspace.package] must contain a stable numeric X.Y.Z version")
-    if any(int(part) > 65535 for part in version.split(".")):
-        raise ValueError("Windows installer version components must not exceed 65535")
+    # Windows Installer accepts major and minor up to 255 and the build number up to 65535: a
+    # version outside those ranges is refused here, not by the WiX compiler half an hour later.
+    major, minor, build = (int(part) for part in version.split("."))
+    if major > 255 or minor > 255 or build > 65535:
+        raise ValueError("Windows installer versions allow major and minor up to 255 and build up to 65535")
     return version
 
 
@@ -109,135 +109,6 @@ def verify_packaged_licenses(folder: Path) -> None:
     print(f"Verified packaged third-party licences: {folder}", flush=True)
 
 
-def verify_portable_archive(archive: Path, target: str, tag: str, require_fftw: bool = True) -> None:
-    """Check important package members without executing or extracting the archive."""
-    windows = target.endswith("-pc-windows-msvc")
-    if windows:
-        with zipfile.ZipFile(archive) as packaged:
-            names = set(packaged.namelist())
-            # The names as stored: reading on Windows already turns a backslash into "/".
-            if any("\\" in info.orig_filename for info in packaged.infolist()):
-                raise ValueError("portable ZIP contains non-standard backslash paths")
-        prefix = ""
-        exe, python = "astrot.exe", "python.exe"
-        fftw = ["libfftw3f-3.dll", "libfftw3f_threads-3.dll"] if target.startswith("aarch64-") else ["libfftw3f-3.dll", "libfftw3f_omp-3.dll", "libgomp-1.dll", "libwinpthread-1.dll"]
-    else:
-        with tarfile.open(archive, "r:gz") as packaged:
-            names = set(packaged.getnames())
-        prefix = f"AstroT-{tag}-{target}/"
-        exe, python = "astrot", "bin/python3"
-        fftw = ["libfftw3f.3.dylib", "libfftw3f_threads.3.dylib"] if target.endswith("-apple-darwin") else ["libfftw3f.so.3", "libfftw3f_threads.so.3"]
-    cli = "astrot-cli.exe" if windows else "astrot-cli"
-    required = [f"{prefix}bin/{exe}", f"{prefix}bin/{cli}", f"{prefix}share/astrot/python/{python}"]
-    required += [f"{prefix}share/astrot/scripts/{name}.py" for name in ("astrot_onnx", "cosmic_bridge", "graxpert_bridge", "rar_worker", "starnet_converter")]
-    # Every notice maintained in the source checkout must be present in a portable package.
-    required += [prefix + path.relative_to(ROOT).as_posix() for path in source_licenses()]
-    if require_fftw:
-        required += [f"{prefix}bin/{name}" for name in fftw] + [f"{prefix}licenses/fftw/COPYING"]
-    missing = [name for name in required if name not in names]
-    if target == "aarch64-unknown-linux-gnu":
-        site = re.escape(prefix + "share/astrot/python/lib/") + r"python3\.\d+/site-packages/sitecustomize\.py"
-        if not any(re.fullmatch(site, name) for name in names):
-            missing.append("Linux ARM64 OpenBLAS safeguard sitecustomize.py")
-    scripts = f"{prefix}share/astrot/scripts/"
-    database = f"{prefix}share/astrot/data/spcc-database/"
-    if not any(name.startswith(scripts) and name.endswith(".tss") for name in names):
-        missing.append(scripts + "*.tss")
-    if not any(name.startswith(database) and name.endswith(".json") for name in names):
-        missing.append(database + "*.json")
-    if missing:
-        raise ValueError("portable archive is missing required content: " + ", ".join(missing))
-    print(f"Verified portable archive contents: {archive.name}", flush=True)
-
-
-def extract_legacy_tar_member(packaged: tarfile.TarFile, member: tarfile.TarInfo, root: Path) -> None:
-    """Extract a validated member without restoring ownership or special modes."""
-    path = root.joinpath(*PurePosixPath(member.name).parts)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if member.isdir():
-        if path.is_symlink():
-            raise ValueError(f"directory is an existing symlink: {member.name}")
-        path.mkdir(exist_ok=True)
-        path.chmod(0o755)
-    elif member.isfile():
-        source = packaged.extractfile(member)
-        if source is None:
-            raise ValueError(f"cannot read archive member: {member.name}")
-        with source, path.open("xb") as output:
-            shutil.copyfileobj(source, output)
-        path.chmod(0o755 if member.mode & 0o111 else 0o644)
-    elif member.issym():
-        path.symlink_to(member.linkname)
-    elif member.islnk():
-        target = (root / member.linkname).resolve()
-        if not target.is_file():
-            raise ValueError(f"hard link target not yet extracted: {member.name}")
-        os.link(target, path)
-    else:
-        raise ValueError(f"unsupported archive member: {member.name}")
-
-
-def extract_portable_archive(archive: Path, destination: Path) -> None:
-    """Extract a build artifact to a fresh directory without escaping it."""
-    root = destination.resolve()
-    root.mkdir(parents=True, exist_ok=True)
-    if any(root.iterdir()):
-        raise ValueError("portable extraction directory must be empty")
-    seen: set[str] = set()
-    total = 0
-
-    def member_path(name: str, size: int) -> Path:
-        nonlocal total
-        path = PurePosixPath(name)
-        if not path.parts or path.is_absolute() or ".." in path.parts or "\\" in name or ":" in name:
-            raise ValueError(f"unsafe archive path: {name}")
-        normalized = path.as_posix().rstrip("/")
-        key = normalized.casefold() if sys.platform in {"win32", "darwin"} else normalized
-        if key in seen or len(seen) >= 100_000:
-            raise ValueError(f"duplicate or too many archive members: {name}")
-        seen.add(key)
-        if size < 0 or size > 4 * 1024**3:
-            raise ValueError(f"invalid archive member size: {name}")
-        total += size
-        if total > 8 * 1024**3:
-            raise ValueError("portable archive is too large")
-        result = (root / normalized).resolve()
-        if not result.is_relative_to(root):
-            raise ValueError(f"archive path escapes extraction directory: {name}")
-        return result
-
-    if archive.suffix.lower() == ".zip":
-        with zipfile.ZipFile(archive) as packaged:
-            for member in packaged.infolist():
-                path = member_path(member.filename, member.file_size)
-                if stat.S_ISLNK(member.external_attr >> 16):
-                    raise ValueError(f"unsupported zip symlink: {member.filename}")
-                if member.is_dir():
-                    path.mkdir(parents=True, exist_ok=True)
-                else:
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    with packaged.open(member) as source, path.open("xb") as output:
-                        shutil.copyfileobj(source, output)
-    else:
-        with tarfile.open(archive, "r:gz") as packaged:
-            packaged.errorlevel = 2
-            for member in packaged:
-                path = member_path(member.name, member.size)
-                if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
-                    raise ValueError(f"unsupported archive member: {member.name}")
-                if member.issym() or member.islnk():
-                    link = PurePosixPath(member.linkname)
-                    if link.is_absolute() or "\\" in member.linkname or ":" in member.linkname:
-                        raise ValueError(f"unsafe archive link: {member.name}")
-                    target = (path.parent / member.linkname).resolve() if member.issym() else (root / member.linkname).resolve()
-                    if not target.is_relative_to(root):
-                        raise ValueError(f"archive link escapes extraction directory: {member.name}")
-                if hasattr(tarfile, "data_filter"):
-                    packaged.extract(member, root, filter="data")
-                else:
-                    extract_legacy_tar_member(packaged, member, root)
-
-
 def smoke_bundled_runtime(python: Path, bridges: Path) -> None:
     """Exercise bundled libraries and bridge scripts without any AI downloads."""
     if not python.is_file() or not bridges.is_dir():
@@ -251,25 +122,6 @@ def smoke_bundled_runtime(python: Path, bridges: Path) -> None:
     env.setdefault("ORT_DISABLE_TELEMETRY", "1")
     env.pop("ASTROT_DATA_DIR", None)
     subprocess.run([str(python), "-I", "-B", str(ROOT / "packaging/python/smoke_bridges.py"), "--scripts", str(bridges)], cwd=ROOT, env=env, check=True)
-
-
-def smoke_portable_archive(archive: Path, target: str, tag: str) -> None:
-    """Extract and run the actual portable CLI, Python, and bridge scripts."""
-    with tempfile.TemporaryDirectory(prefix="astrot-portable-smoke-") as tmp:
-        dest = Path(tmp)
-        extract_portable_archive(archive, dest)
-        windows = target.endswith("-pc-windows-msvc")
-        package = dest if windows else dest / f"AstroT-{tag}-{target}"
-        verify_packaged_licenses(package / "docs/licenses")
-        cli = package / "bin" / ("astrot-cli.exe" if windows else "astrot-cli")
-        python_dir = package / "share/astrot/python"
-        python = python_dir / "python.exe" if windows else python_dir / "bin/python3"
-        bridges = package / "share/astrot/scripts"
-        env = os.environ.copy()
-        env.pop("ASTROT_DATA_DIR", None)
-        subprocess.run([str(cli), "--version"], cwd=package, env=env, check=True)
-        smoke_bundled_runtime(python, bridges)
-    print(f"Portable archive executable smoke passed: {archive.name}", flush=True)
 
 
 def data_directory() -> Path:

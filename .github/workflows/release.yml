@@ -19,24 +19,31 @@
 # incorporated in it.
 # -----------------------------------------------------------------------------
 
-# The release of AstroT, started by every successful CI run of a push to main: every package is built
+# The release of AstroT, started by the CI final gate of a push to main only when every check passed:
+# it is a reusable workflow (`workflow_call`), never started by GitHub on its own. Every package is built
 # natively on its own system with the dist profile (fat LTO, one code generation unit, symbols
 # stripped), its binaries are verified, the Python runtime of the AI tools is built and
 # self-tested, and the finished package is started once (dev/automation/build_release.py).
 #
-#   Windows x86_64 and ARM64    installer (Inno Setup) and portable archive
-#   macOS Apple Silicon, Intel  disk image and archive, macOS 14 or newer
-#   Linux x86_64 and ARM64      AppImage, Debian package and archive
+#   Windows x86_64 and ARM64    native MSI (WiX Toolset 5)
+#   macOS Apple Silicon, Intel  disk image, macOS 14 or newer
+#   Linux x86_64 and ARM64      AppImage and Debian package
 #
 # When the six targets pass, the publish job verifies every package against its checksums and
 # publishes, or replaces, the release of the workspace version (dev/automation/publish.py).
 
 name: Release
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [main]
+  workflow_call:
+    inputs:
+      sha:
+        description: The commit that passed every CI check
+        required: true
+        type: string
+      ci_run_id:
+        description: The CI workflow run that passed
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -50,11 +57,6 @@ env:
 
 jobs:
   windows:
-    if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
     name: Windows (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
     env:
@@ -72,7 +74,7 @@ jobs:
         continue-on-error: true
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ inputs.sha }}
           persist-credentials: false
       - name: Python 3.14 (latest patch)
         id: python
@@ -96,10 +98,24 @@ jobs:
           python -m pip --isolated install --disable-pip-version-check --no-cache-dir
           --force-reinstall --no-deps --only-binary=:all: --require-hashes
           -r packaging/python/tools-requirements.txt
-      - name: Inno Setup
-        id: inno
+      - name: .NET SDK and WiX Toolset 5
+        id: wix
         continue-on-error: true
-        run: choco install innosetup --no-progress -y
+        run: |
+          if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+            $installer = Join-Path $env:RUNNER_TEMP "dotnet-install.ps1"
+            Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile $installer
+            & $installer -Channel 10.0 -InstallDir "$env:RUNNER_TEMP\dotnet"
+            "$env:RUNNER_TEMP\dotnet" | Out-File -FilePath $env:GITHUB_PATH -Append
+            $env:DOTNET_ROOT = "$env:RUNNER_TEMP\dotnet"
+          }
+          dotnet tool install --tool-path "$env:RUNNER_TEMP\wix" wix --version 5.0.2
+          "$env:RUNNER_TEMP\wix" | Out-File -FilePath $env:GITHUB_PATH -Append
+          & "$env:RUNNER_TEMP\wix\wix.exe" extension add -g WixToolset.UI.wixext/5.0.2
+        shell: pwsh
+        env:
+          DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+          DOTNET_NOLOGO: "1"
       - name: Cache Cargo and verified data (optional)
         continue-on-error: true
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -132,8 +148,7 @@ jobs:
         with:
           name: AstroT-release-${{ matrix.target }}
           path: |
-            dist/AstroT_Setup_*.exe
-            dist/AstroT-*.zip
+            dist/AstroT_Setup_*.msi
             dist/release-${{ matrix.target }}.SHA256SUMS.txt
           if-no-files-found: error
           compression-level: 0 # The packages are already compressed.
@@ -146,12 +161,12 @@ jobs:
           PYTHON: ${{ steps.python.outcome }}
           RUST: ${{ steps.rust.outcome }}
           PILLOW: ${{ steps.pillow.outcome }}
-          INNO: ${{ steps.inno.outcome }}
+          WIX: ${{ steps.wix.outcome }}
           BUILD: ${{ steps.build.outcome }}
           UPLOAD: ${{ steps.upload.outcome }}
         run: |
           fail=0
-          for name in CHECKOUT PYTHON RUST PILLOW INNO BUILD UPLOAD; do
+          for name in CHECKOUT PYTHON RUST PILLOW WIX BUILD UPLOAD; do
             value="${!name}"
             echo "$name: $value"
             [[ "$value" == success ]] || fail=1
@@ -159,11 +174,6 @@ jobs:
           exit "$fail"
 
   macos:
-    if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
     name: macOS (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
     env:
@@ -183,7 +193,7 @@ jobs:
         continue-on-error: true
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ inputs.sha }}
           persist-credentials: false
       - name: Python 3.14 (latest patch)
         id: python
@@ -244,7 +254,6 @@ jobs:
           name: AstroT-release-${{ matrix.target }}
           path: |
             dist/AstroT-*.dmg
-            dist/AstroT-*.tar.gz
             dist/release-${{ matrix.target }}.SHA256SUMS.txt
           if-no-files-found: error
           compression-level: 0 # The packages are already compressed.
@@ -270,11 +279,6 @@ jobs:
           exit "$fail"
 
   linux:
-    if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
     name: Linux (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
     env:
@@ -345,7 +349,7 @@ jobs:
         continue-on-error: true
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ inputs.sha }}
           persist-credentials: false
       - name: Verified Python and hash-locked packaging tools
         id: pillow
@@ -389,7 +393,6 @@ jobs:
           path: |
             dist/AstroT-*.AppImage
             dist/astrot_*.deb
-            dist/AstroT-*.tar.gz
             dist/release-${{ matrix.target }}.SHA256SUMS.txt
           if-no-files-found: error
           compression-level: 0 # The packages are already compressed.
@@ -416,11 +419,7 @@ jobs:
 
   final-gate:
     name: Release final gate
-    if: >-
-      always() && github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
+    if: always()
     needs: [windows, macos, linux]
     runs-on: ubuntu-24.04
     env:
@@ -436,37 +435,30 @@ jobs:
           pattern: ci-report-*
           path: ci-report
           merge-multiple: true
-      - name: Join them into one text file
+      - name: One summary, per stage and per system, plus the full details
         if: always()
         shell: bash
-        run: |
-          {
-            echo "AstroT release errors: commit ${{ github.event.workflow_run.head_sha }}, run $GITHUB_RUN_ID"
-            echo "windows: $WINDOWS / macos: $MACOS / linux: $LINUX"
-            for file in ci-report/*.txt; do
-              [[ -f "$file" ]] || continue
-              echo ""
-              cat "$file"
-            done
-          } > AstroT-release-errors.txt
-          cat AstroT-release-errors.txt
-      - name: Upload AstroT-release-errors.txt
+        run: >-
+          python3 dev/automation/summary.py --kind release --report ci-report
+          --sha "${{ inputs.sha }}" --run "$GITHUB_RUN_ID" --title "AstroT release summary"
+      - name: Upload the summary and the detailed reports
         if: always()
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: AstroT-release-errors
-          path: AstroT-release-errors.txt
+          name: AstroT-release-summary
+          path: |
+            AstroT-release-summary.txt
+            AstroT-release-details.txt
+          if-no-files-found: warn
           retention-days: 30
       - name: Require all six machines
         shell: bash
         run: |
           fail=0
-          echo '## Release final gate' >> "$GITHUB_STEP_SUMMARY"
           for name in WINDOWS MACOS LINUX; do
             value="${!name}"
             echo "$name: $value"
-            echo "- $name: $value" >> "$GITHUB_STEP_SUMMARY"
             [[ "$value" == success ]] || fail=1
           done
           exit "$fail"
@@ -485,7 +477,7 @@ jobs:
       - name: Checkout the commit that passed CI
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ inputs.sha }}
           persist-credentials: false
       - name: Download all six build artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -496,6 +488,6 @@ jobs:
       - name: Verify assets, align tag and publish the complete release
         env:
           GH_TOKEN: ${{ github.token }}
-          ASTROT_RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
-          ASTROT_CI_RUN_ID: ${{ github.event.workflow_run.id }}
+          ASTROT_RELEASE_SHA: ${{ inputs.sha }}
+          ASTROT_CI_RUN_ID: ${{ inputs.ci_run_id }}
         run: python3 dev/automation/publish.py

@@ -35,7 +35,11 @@ cd "$ROOT"
 
 # Without an argument the version is the one of the workspace ([workspace.package] in Cargo.toml).
 WORKSPACE_VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
-VERSION="${1:-${WORKSPACE_VERSION:-1.0.0}}"
+if [ -z "$WORKSPACE_VERSION" ]; then
+    echo "error: cannot read the version from [workspace.package] in Cargo.toml" >&2
+    exit 1
+fi
+VERSION="${1:-$WORKSPACE_VERSION}"
 shift || true
 TRIPLES=("$@")
 

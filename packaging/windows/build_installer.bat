@@ -20,15 +20,18 @@ rem This file is an original work of AstroT: no code of another suite is
 rem incorporated in it.
 rem -----------------------------------------------------------------------------
 
-rem Builds the Windows installer of AstroT with Inno Setup 6.
+rem Builds the native Windows Installer package (MSI) of AstroT with the WiX Toolset v5.
 rem
 rem     packaging\windows\build_installer.bat [version] [target-triple]
 rem
 rem The binaries come from target\<triple>\dist, or from target\dist without a triple: only the
 rem dist profile of Cargo.toml (fat LTO, one code generation unit, static C runtime) is packaged.
-rem The installer lands in dist\ as AstroT_Setup_<version>.exe, AstroT_Setup_<version>_arm64.exe for
-rem the triple aarch64-pc-windows-msvc.
+rem The package lands in dist\ as AstroT_Setup_<version>.msi; the ARM64 triple adds _arm64.
 rem
+rem Requirements: the .NET SDK, Python 3.10 or newer with Pillow, the dist binaries, the Python
+rem runtime of the AI tools (packaging\python\setup_python.py) and the FFTW libraries
+rem (packaging\windows\fetch_fftw.py). WiX itself is a .NET tool: the first run installs it, the
+rem following ones use it.
 setlocal enabledelayedexpansion
 
 set "ROOT=%~dp0..\.."
@@ -36,120 +39,56 @@ pushd "%ROOT%" || exit /b 1
 
 set "VERSION=%~1"
 rem Without an argument the version is the one of the workspace ([workspace.package] in Cargo.toml).
-if "%VERSION%"=="" for /f "usebackq delims=" %%V in (`powershell -NoProfile -Command "((Get-Content Cargo.toml) -match '^version = ')[0] -replace '[^0-9.]',''"`) do set "VERSION=%%V"
-if "%VERSION%"=="" set "VERSION=1.0.0"
+if "%VERSION%"=="" for /f "usebackq delims=" %%V in (`python -c "import sys; sys.path.insert(0,'dev/automation'); from common import workspace_version; print(workspace_version())"`) do set "VERSION=%%V"
+if "%VERSION%"=="" (
+    echo error: cannot read the workspace version from Cargo.toml
+    popd & exit /b 1
+)
 set "TRIPLE=%~2"
-set "RELEASE=target\%TRIPLE%\dist"
-if "%TRIPLE%"=="" set "RELEASE=target\dist"
-echo Building the AstroT %VERSION% installer from %RELEASE%
+set "ARCH=x64"
+if /i "%TRIPLE%"=="aarch64-pc-windows-msvc" set "ARCH=arm64"
 
-if not exist "%RELEASE%\astrot.exe" (
-    echo error: %RELEASE%\astrot.exe is missing, run cargo +stable build --locked --profile dist -p astrot-app -p astrot-cli first
-    popd & exit /b 1
-)
-set "DATA_DIR=data"
-if defined ASTROT_PACKAGE_DATA_DIR set "DATA_DIR=%ASTROT_PACKAGE_DATA_DIR%"
-if not exist "%DATA_DIR%\spcc-database" (
-    echo error: %DATA_DIR%\spcc-database is missing, the installer would ship without the SPCC database
+where dotnet >nul 2>&1 || (
+    echo error: the .NET SDK is required for the WiX Toolset, see https://dotnet.microsoft.com
     popd & exit /b 1
 )
 
-rem The icon and the wizard pictures, rendered from the master logo like on macOS and Linux.
-python packaging\scripts\make_assets.py || (
-    echo error: python packaging\scripts\make_assets.py failed
+echo Building the AstroT %VERSION% MSI from target\%TRIPLE%\dist
+
+rem The WiX toolset v5 and its UI extension. The release workflow installs WiX itself and puts it on
+rem the PATH, so the build uses that one; on a developer PC the script installs it once, per user.
+set "WIX_VERSION=5.0.2"
+set "WIX="
+for %%W in (wix.exe) do if not defined WIX if exist "%%~$PATH:W" set "WIX=%%~$PATH:W"
+if not defined WIX if exist "%USERPROFILE%\.dotnet\tools\wix.exe" set "WIX=%USERPROFILE%\.dotnet\tools\wix.exe"
+if not defined WIX (
+    echo Installing the WiX Toolset %WIX_VERSION%...
+    dotnet tool install --global wix --version %WIX_VERSION% || (
+        echo error: could not install the WiX Toolset
+        popd & exit /b 1
+    )
+    set "WIX=%USERPROFILE%\.dotnet\tools\wix.exe"
+)
+"%WIX%" extension add -g WixToolset.UI.wixext/%WIX_VERSION% 2>nul
+
+rem Stage the binaries, catalogues, runtime, licences and documentation, write the .wxs, and
+rem validate it with the WiX compiler before the package is built.
+python packaging\windows\wix_installer.py --version %VERSION% --target %TRIPLE% --check --wix "%WIX%" || (
+    echo error: staging or WiX authoring failed
     popd & exit /b 1
 )
 
-rem The plain text copies the licence page and the changelog page of the setup read.
-python packaging\scripts\make_text_assets.py || (
-    echo error: python packaging\scripts\make_text_assets.py failed
-    popd & exit /b 1
-)
-
-set "STAGE=packaging\stage\windows"
-if exist "%STAGE%" rmdir /s /q "%STAGE%"
-mkdir "%STAGE%\bin" 2>nul
-mkdir "%STAGE%\share\astrot" 2>nul
-
-copy /y "%RELEASE%\astrot.exe" "%STAGE%\bin\" >nul || exit /b 1
-copy /y "%RELEASE%\astrot-cli.exe" "%STAGE%\bin\" >nul || exit /b 1
-if exist "%DATA_DIR%" xcopy /e /i /q /y "%DATA_DIR%" "%STAGE%\share\astrot\data" >nul || exit /b 1
-rem The AI bridges and the Python runtime they run in (packaging\python\setup_python.py), the one of
-rem deps\python-arm64 for ARM64.
-set "PYDIR=deps\python"
-set "PYARG="
-if /i "%TRIPLE%"=="aarch64-pc-windows-msvc" (
-    set "PYDIR=deps\python-arm64"
-    set "PYARG= --target aarch64"
-)
-if not exist "%PYDIR%\python.exe" (
-    echo error: %PYDIR% is missing, run python packaging\python\setup_python.py%PYARG% first
-    popd & exit /b 1
-)
-mkdir "%STAGE%\scripts" 2>nul
-for %%S in (astrot_onnx cosmic_bridge graxpert_bridge rar_worker starnet_converter) do (
-    copy /y "scripts\%%S.py" "%STAGE%\scripts\" >nul || exit /b 1
-)
-copy /y "scripts\*.tss" "%STAGE%\scripts\" >nul || exit /b 1
-rem Robocopy includes hidden and system files; codes below 8 are non-fatal.
-robocopy "%PYDIR%" "%STAGE%\python" /E /COPY:DAT /DCOPY:DAT /XJ /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >nul
-if errorlevel 8 (
-    echo error: failed to copy the Python runtime
-    popd & exit /b 1
-)
-rem Inno Setup skips hidden source entries in wildcard scans. The stage is disposable.
-attrib -h -s "%STAGE%\python\*" /s /d || (
-    echo error: failed to prepare Python files for the installer
-    popd & exit /b 1
-)
-rem The FFTW libraries of the target (packaging\windows\fetch_fftw.py) go next to the
-rem executables, where crates\astrot-fftw looks for them, and their licences with the others.
-set "FFTW_ARCH=x86_64"
-if /i "%TRIPLE%"=="aarch64-pc-windows-msvc" set "FFTW_ARCH=aarch64"
-set "FFTW=deps\fftw\%FFTW_ARCH%"
-python packaging\windows\fetch_fftw.py --target %FFTW_ARCH% --check || (
-    echo error: %FFTW% is missing or altered, run python packaging\windows\fetch_fftw.py --target %FFTW_ARCH% first
-    popd & exit /b 1
-)
-copy /y "%FFTW%\*.dll" "%STAGE%\bin\" >nul || exit /b 1
-xcopy /e /i /q /y "%FFTW%\licenses" "%STAGE%\licenses" >nul || exit /b 1
-for %%D in (README.md CHANGELOG.md BUILDING.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md) do (
-    if exist "%%D" copy /y "%%D" "%STAGE%\" >nul
-)
-for %%D in (LICENSE NOTICE ATTRIBUTION.md LICENSE-THIRD-PARTY.md data.lock) do (
-    if exist "%%D" copy /y "%%D" "%STAGE%\" >nul
-)
-rem Keep the relative documentation links in README.md usable after installation.
-if exist "docs" xcopy /e /i /q /y "docs" "%STAGE%\docs" >nul
-if exist "packaging\README.md" (
-    mkdir "%STAGE%\packaging" 2>nul
-    copy /y "packaging\README.md" "%STAGE%\packaging\" >nul
-)
-
-set "ISCC=ISCC.exe"
-if not exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" goto found
-set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
-:found
-if not exist "%ProgramFiles%\Inno Setup 6\ISCC.exe" goto run
-if "%ISCC%"=="ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
-:run
-rem the per-user install of Inno Setup (winget without administrator rights)
-if "%ISCC%"=="ISCC.exe" if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
-
+rem -arch selects the package architecture; the per-file platform check happens at install time.
+set "MSI=dist\AstroT_Setup_%VERSION%.msi"
+if /i "%TRIPLE%"=="aarch64-pc-windows-msvc" set "MSI=dist\AstroT_Setup_%VERSION%_arm64.msi"
 if not exist "dist" mkdir "dist"
-set "ISS_ARCH="
-set "SETUP=AstroT_Setup_%VERSION%.exe"
-if /i "%TRIPLE%"=="aarch64-pc-windows-msvc" (
-    set "ISS_ARCH=/DArm64"
-    set "SETUP=AstroT_Setup_%VERSION%_arm64.exe"
-)
-"%ISCC%" /DAppVersion=%VERSION% %ISS_ARCH% /Qp packaging\windows\astrot.iss || (
-    echo error: Inno Setup failed, install it from https://jrsoftware.org/isdl.php
+"%WIX%" build -ext WixToolset.UI.wixext -arch %ARCH% -o "%MSI%" packaging\stage\windows\AstroT.wxs || (
+    echo error: wix build failed
     popd & exit /b 1
 )
 
 echo.
-echo dist\%SETUP%
+echo %MSI%
 popd
 endlocal
 exit /b 0

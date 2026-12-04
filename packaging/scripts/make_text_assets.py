@@ -22,10 +22,11 @@
 
 """Turn the two documents the installers show into plain text.
 
-Inno Setup accepts `.txt` or `.rtf` for the licence page and for the page before the
-installation, and neither of them renders Markdown: this script writes the licence verbatim and
-the changelog with the Markdown markers removed, in `packaging/generated/`, from the documents of
-the repository root, so the pages of the Windows installer can never show a stale copy.
+The Windows MSI shows the licence before the installation and neither a plain text page nor an
+RTF page renders Markdown: this script writes the licence verbatim and the changelog with the
+Markdown markers removed, in `packaging/generated/`, from the documents of the repository root, so
+the pages of the Windows installer can never show a stale copy. `write_licence_rtf` in
+`wix_installer.py` turns the plain text into the RTF page the MSI reads.
 
     python3 packaging/scripts/make_text_assets.py
 """
@@ -61,9 +62,9 @@ def to_plain_text(markdown: str) -> str:
 
 
 def write_plain(source: Path, target: Path) -> None:
-    # Inno Setup reads a text page without a byte order mark in the ANSI code page of the system,
-    # which garbles every character outside ASCII (the copyright sign, accented names); the BOM
-    # makes it read UTF-8.
+    # A text page without a byte order mark is read in the ANSI code page of the system, which
+    # garbles every character outside ASCII (the copyright sign, accented names); the BOM makes
+    # every reader use UTF-8.
     target.write_text(to_plain_text(source.read_text(encoding="utf-8")), encoding="utf-8-sig")
     print(f"{target.relative_to(ROOT)}  ({len(target.read_text(encoding='utf-8-sig').splitlines())} lines)")
 

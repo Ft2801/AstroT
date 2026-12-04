@@ -1,8 +1,7 @@
 # Pinned data artefacts (catalogues, spectral databases) used by AstroT at runtime.
 # They are the published files of the projects named in ATTRIBUTION.md, bundled in the `data/`
-# folder of release packages so the application works offline; a source archive may omit that
-# folder. `cargo xtask data` (scripts/fetch_data.py) refetches every artefact at the pinned
-# revision and verifies its SHA-256.
+# folder of release packages so the application works offline. `cargo xtask data`
+# (scripts/fetch_data.py) refetches every artefact at the pinned revision and verifies its SHA-256.
 # Default destination: $ASTROT_DATA_DIR, else ~/.cache/astrot-data (runtime lookup order in
 # crates/astrot-core/src/datadir.rs: <exe>/data, <exe>/../Resources/data, ...).
 # Format: name<TAB>kind<TAB>source<TAB>revision<TAB>sha256<TAB>dest<TAB>licence

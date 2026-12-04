@@ -32,7 +32,7 @@ Before submitting, run and pass:
 
 ```bash
 cargo xtask ci        # fmt, style, layers, assets, headers, translations, clippy, tests, build
-cargo xtask pretty    # prettier --check (CI-pinned prettier@3.10.1)
+cargo xtask pretty    # prettier --check (CI-pinned prettier@3.10.2)
 ```
 
 `cargo xtask ci` runs, in order: `cargo fmt` check, the text style gate, the crate layering check,
@@ -42,12 +42,12 @@ the translations of every interface string (`dev/scripts/check_l10n.py`), `clipp
 `$ASTROT_PY`, else `python` on Windows and `python3` elsewhere.
 
 `cargo xtask pretty` fails when a Markdown, YAML, HTML, CSS or JavaScript file is not formatted.
-Install the CI-pinned formatter with `npm install --global --ignore-scripts prettier@3.10.1` (CI uses
+Install the CI-pinned formatter with `npm install --global --ignore-scripts prettier@3.10.2` (CI uses
 Node 24), and apply it with `prettier --write`; Rust formatting is applied by `cargo fmt --all`.
 
 CI runs the same checks through `dev/automation/ci.py`: the `checks` matrix runs on Linux, Windows
-and macOS; six native `build` jobs compile the release targets; two Linux `smoke` jobs exercise the
-portable packages; and the final gate requires every job. A red local gate is a red CI.
+and macOS; six native `build` jobs compile the release targets; and the final gate requires every
+job. A red local gate is a red CI.
 
 ## The fixtures of the tile-compressed reader
 

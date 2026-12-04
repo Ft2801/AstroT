@@ -177,9 +177,7 @@ See [Building from source](BUILDING.md) for supported build hosts and package-pr
 
 Obtain a release package for the target platform from the project release channel, verify its checksum, then install or open the package using the platform mechanism. Package creation and verification are documented in [BUILDING.md](BUILDING.md) and [Packaging guide](packaging/README.md).
 
-Release packages include the runtime data required for offline catalog and SPCC workflows. Source
-archives may omit `data/`; a source build still compiles without it, and `cargo xtask data` fetches
-the pinned data before those workflows are used.
+Release packages include the runtime data required for offline catalog and SPCC workflows.
 
 ```bash
 cargo build --release -p astrot-app -p astrot-cli
@@ -225,7 +223,7 @@ Use `astrot-cli commands` and `astrot-cli help <command>` as the authoritative r
 
 ### Runtime data
 
-Runtime data comprise catalogues, the SPCC database, and the spectral-reference FITS table. Some source archives do not include `data/`; `data.lock` records the source, revision, destination, license, and SHA-256 for each managed runtime artifact.
+Runtime data comprise catalogues, the SPCC database, and the spectral-reference FITS table. `data.lock` records the source, revision, destination, license, and SHA-256 for each managed runtime artifact.
 
 To fetch or refresh the managed data from its pinned sources, use:
 

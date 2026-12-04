@@ -64,8 +64,8 @@ def verify_local_assets(folder: Path, version: str) -> list[Path]:
                 raise ValueError(f"checksum mismatch for {name}")
             seen.add(name)
             packages.append(path)
-    if len(packages) != 14:
-        raise ValueError(f"expected 14 packages, found {len(packages)}")
+    if len(packages) != 8:
+        raise ValueError(f"expected 8 packages, found {len(packages)}")
     sums = folder / "SHA256SUMS.txt"
     sums.write_text("".join(f"{sha256(p)}  {p.name}\n" for p in sorted(packages)), encoding="ascii")
     return sorted(packages) + [sums]
@@ -237,8 +237,8 @@ class GitHub:
 
 
 def publish(api: GitHub, version: str, commit: str, ci_run: str, assets: list[Path]) -> None:
-    if len(assets) != 15 or sum(p.name == "SHA256SUMS.txt" for p in assets) != 1:
-        raise ValueError("publication requires all 14 packages and SHA256SUMS.txt")
+    if len(assets) != 9 or sum(p.name == "SHA256SUMS.txt" for p in assets) != 1:
+        raise ValueError("publication requires all 8 packages and SHA256SUMS.txt")
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("CI commit must be a complete lowercase 40-character SHA")
     if not re.fullmatch(r"[0-9]+", ci_run):
@@ -300,7 +300,7 @@ def main() -> int:
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a", encoding="utf-8") as out:
-                out.write(f"\n## Published release\n\n- Tag: v{version}\n- CI commit: `{commit}`\n- Packages: 14, plus SHA256SUMS.txt\n")
+                out.write(f"\n## Published release\n\n- Tag: v{version}\n- CI commit: `{commit}`\n- Packages: 8, plus SHA256SUMS.txt\n")
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyError) as exc:
         print(f"Publication failed: {exc}. If replacement had begun, inspect the draft and rerun the workflow.", file=sys.stderr, flush=True)

@@ -27,7 +27,6 @@ import platform
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -82,7 +81,7 @@ class PackagingFixtures(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="astrot-packaging-test-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        for relative in ("dev/scripts/package_release.sh", "packaging/linux/package_linux.sh"):
+        for relative in ("packaging/linux/package_linux.sh",):
             destination = self.root / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / relative, destination)
@@ -131,18 +130,6 @@ class PackagingFixtures(unittest.TestCase):
         if result.returncode:
             self.fail(f"script {args} failed ({result.returncode}):\n{result.stdout}\n{result.stderr}")
         return result
-
-    def test_portable_archive_uses_verified_data_and_fftw(self):
-        self.run_script("dev/scripts/package_release.sh", "v1.0.0", TARGET)
-        archive = self.root / f"dist/AstroT-v1.0.0-{TARGET}.tar.gz"
-        with tarfile.open(archive, "r:gz") as tar:
-            names = set(tar.getnames())
-        prefix = f"AstroT-v1.0.0-{TARGET}/"
-        self.assertIn(prefix + "share/astrot/data/spcc-database/curve.json", names)
-        self.assertIn(prefix + "bin/libfftw3f.so.3", names)
-        self.assertIn(prefix + "licenses/fftw/COPYING", names)
-        self.assertIn(prefix + "docs/licenses/sep/LGPL_LICENSE.txt", names)
-        self.assertIn(prefix + "docs/licenses/python-build-standalone/licenses/LICENSE.openssl-3.txt", names)
 
     def test_linux_formats_can_be_attempted_independently(self):
         script = "packaging/linux/package_linux.sh"

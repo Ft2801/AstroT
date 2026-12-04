@@ -220,7 +220,8 @@ pub enum LinuxInstall {
     AppImage,
     /// The Debian package, under `/usr`.
     Deb,
-    /// The portable archive, unpacked anywhere.
+    /// An unpacked build outside /usr (a development checkout or a manually copied folder):
+    /// no package of the release replaces it, the folder is opened instead.
     Portable,
 }
 
@@ -243,14 +244,11 @@ pub fn linux_install_of(appimage: bool, exe: Option<&std::path::Path>) -> LinuxI
 }
 
 /// The packages of Linux for one architecture, the kind of the installation first: an AppImage is
-/// replaced by an AppImage, the Debian package by the Debian package, the archive by the archive.
+/// replaced by an AppImage, the Debian package by the Debian package. A folder unpacked outside
+/// `/usr` has no package of its own, so it falls back to the AppImage first.
 pub fn linux_suffixes(arch: &str, install: LinuxInstall) -> Vec<String> {
     let all = suffixes_for("linux", arch);
-    let first = match install {
-        LinuxInstall::AppImage => 0,
-        LinuxInstall::Deb => 1,
-        LinuxInstall::Portable => 2,
-    };
+    let first = if install == LinuxInstall::Deb { 1 } else { 0 };
     let mut out = vec![all[first].clone()];
     out.extend(all.iter().enumerate().filter(|(i, _)| *i != first).map(|(_, s)| s.clone()));
     out
@@ -259,16 +257,16 @@ pub fn linux_suffixes(arch: &str, install: LinuxInstall) -> Vec<String> {
 /// What [`hand_over`] did with a verified package.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HandOver {
-    /// The installer of the package was started (the wizard, the disk image, the package manager).
+    /// The installer of the package was started (the MSI wizard, the disk image, the package manager).
     Installer,
     /// The running AppImage was replaced by the new one, which was started.
     Replaced(PathBuf),
-    /// The folder of the package was opened (a portable archive to unpack).
+    /// The folder of the package was opened.
     Folder,
 }
 
 /// Hands a downloaded and verified package to the system, the way the reference does it: the
-/// wizard of Windows (which removes the installed version before it copies the new one), the disk
+/// MSI of Windows (which removes the installed version before it copies the new one), the disk
 /// image of macOS (the new bundle replaces the whole old one), the package manager for a Debian
 /// package (it removes the files the new version no longer has). A running AppImage is replaced by
 /// the new file, made executable and started. The settings and the downloaded models live in the
@@ -276,8 +274,9 @@ pub enum HandOver {
 pub fn hand_over(package: &Path) -> Result<HandOver, String> {
     let name = package.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_ascii_lowercase();
     if cfg!(target_os = "windows") {
-        if name.ends_with(".exe") {
-            std::process::Command::new(package).spawn().map_err(|e| e.to_string())?;
+        if name.ends_with(".msi") {
+            // A Windows Installer package is not an executable: the visible wizard is `msiexec /i`.
+            std::process::Command::new("msiexec.exe").arg("/i").arg(package).spawn().map_err(|e| e.to_string())?;
             return Ok(HandOver::Installer);
         }
         open_with_system(package.parent().unwrap_or(package))?;
@@ -328,36 +327,26 @@ fn open_with_system(target: &Path) -> Result<(), String> {
 
 /// The name fragments of the package of one system, in order of preference.
 ///
-/// The installers of `packaging/` come first: the wizard of Windows, the disk image of macOS, the
-/// AppImage and the Debian package of Linux. A release that carries only the portable archive still
-/// works, because the name of the archive is at the end of each list. The function takes the system
-/// and the architecture as arguments so the choice is testable for all three platforms from any
-/// one of them.
+/// The installers of `packaging/`: the MSI of Windows, the disk image of macOS, the AppImage and
+/// the Debian package of Linux. The function takes the system and the architecture as arguments so
+/// the choice is testable for all three platforms from any one of them.
 pub fn suffixes_for(os: &str, arch: &str) -> Vec<String> {
     let arch = if arch == "aarch64" || arch == "arm64" { "aarch64" } else { "x86_64" };
     if os == "windows" {
-        // The wizard, then the portable archive of the Windows triple; a bare `.zip` is not
-        // enough, since it may be the archive of another system. Windows on ARM takes its own
-        // wizard (`AstroT_Setup_<version>_arm64.exe`) and archive first, then the x86-64 ones of
-        // a release without them, which Windows 11 on ARM runs; an x86-64 PC never takes an ARM64
-        // package (`foreign_fragments`).
-        let x64 = ["AstroT_Setup_".to_string(), ".exe".into(), "x86_64-pc-windows-msvc.zip".into()];
-        if arch == "aarch64" {
-            ["_arm64.exe".to_string(), "aarch64-pc-windows-msvc.zip".into()].into_iter().chain(x64).collect()
-        } else {
-            x64.into()
-        }
+        // The MSI of the architecture, else the x86-64 one, which Windows 11 on ARM runs; an
+        // x86-64 PC never takes an ARM64 package (`foreign_fragments`).
+        let x64 = ["AstroT_Setup_".to_string(), ".msi".into()];
+        if arch == "aarch64" { ["_arm64.msi".to_string()].into_iter().chain(x64).collect() } else { x64.into() }
     } else if os == "macos" {
         // One disk image per architecture (`macos-arm64.dmg`, `macos-x86_64.dmg`), then a
-        // universal one, then the portable archive of the triple; a disk image of the other
-        // architecture is never picked.
+        // universal one; a disk image of the other architecture is never picked.
         let dmg_arch = if arch == "aarch64" { "arm64" } else { "x86_64" };
-        vec![format!("macos-{dmg_arch}.dmg"), "macos-universal.dmg".into(), format!("{arch}-apple-darwin")]
+        vec![format!("macos-{dmg_arch}.dmg"), "macos-universal.dmg".into()]
     } else {
-        // Linux names the architecture in every package: `x86_64.AppImage`, `_amd64.deb` and
-        // the triple of the archive, so an ARM machine never receives an x86_64 build.
+        // Linux names the architecture in every package: `x86_64.AppImage` and `_amd64.deb`, so
+        // an ARM machine never receives an x86_64 build.
         let deb = if arch == "aarch64" { "_arm64.deb" } else { "_amd64.deb" };
-        vec![format!("{arch}.AppImage"), deb.into(), format!("{arch}-unknown-linux-gnu.tar.gz")]
+        vec![format!("{arch}.AppImage"), deb.into()]
     }
 }
 
@@ -370,7 +359,7 @@ pub fn platform_asset(release: &Release) -> Option<&Asset> {
 }
 
 /// The name fragments of the packages of another architecture that share the fragments of this
-/// one: the Windows wizard of ARM64 starts with `AstroT_Setup_` and ends with `.exe` like the
+/// one: the Windows package of ARM64 starts with `AstroT_Setup_` and ends with `.msi` like the
 /// x86-64 one.
 pub fn foreign_fragments(os: &str, arch: &str) -> &'static [&'static str] {
     if os == "windows" && arch != "aarch64" && arch != "arm64" { &["arm64", "aarch64"] } else { &[] }
@@ -509,10 +498,14 @@ mod tests {
       "body": "## Added\n- the update window",
       "html_url": "https://github.com/Ft2801/AstroT/releases/tag/v1.2.0",
       "assets": [
-        {"name": "AstroT-v1.2.0-x86_64-unknown-linux-gnu.tar.gz", "size": 42, "browser_download_url": "https://example.invalid/linux.tar.gz"},
-        {"name": "AstroT-v1.2.0-aarch64-apple-darwin.tar.gz", "size": 43, "browser_download_url": "https://example.invalid/mac-arm.tar.gz"},
-        {"name": "AstroT-v1.2.0-x86_64-apple-darwin.tar.gz", "size": 44, "browser_download_url": "https://example.invalid/mac-intel.tar.gz"},
-        {"name": "AstroT-v1.2.0-x86_64-pc-windows-msvc.zip", "size": 45, "browser_download_url": "https://example.invalid/win.zip"},
+        {"name": "AstroT_Setup_1.2.0.msi", "size": 41, "browser_download_url": "https://example.invalid/win.msi"},
+        {"name": "AstroT_Setup_1.2.0_arm64.msi", "size": 42, "browser_download_url": "https://example.invalid/win-arm64.msi"},
+        {"name": "AstroT-1.2.0-macos-arm64.dmg", "size": 43, "browser_download_url": "https://example.invalid/macos-arm64.dmg"},
+        {"name": "AstroT-1.2.0-macos-x86_64.dmg", "size": 44, "browser_download_url": "https://example.invalid/macos-x86_64.dmg"},
+        {"name": "AstroT-1.2.0-x86_64.AppImage", "size": 45, "browser_download_url": "https://example.invalid/x86_64.AppImage"},
+        {"name": "astrot_1.2.0_amd64.deb", "size": 46, "browser_download_url": "https://example.invalid/amd64.deb"},
+        {"name": "AstroT-1.2.0-aarch64.AppImage", "size": 47, "browser_download_url": "https://example.invalid/aarch64.AppImage"},
+        {"name": "astrot_1.2.0_arm64.deb", "size": 48, "browser_download_url": "https://example.invalid/arm64.deb"},
         {"name": "SHA256SUMS.txt", "size": 300, "browser_download_url": "https://example.invalid/SHA256SUMS.txt"}
       ]
     }"###;
@@ -522,7 +515,7 @@ mod tests {
         let release = parse_release(DOC).expect("a release");
         assert_eq!(release.tag, "v1.2.0");
         assert_eq!(release.version, "1.2.0");
-        assert_eq!(release.assets.len(), 5);
+        assert_eq!(release.assets.len(), 9);
         assert!(release.notes.contains("update window"));
         assert_eq!(release.checksums().map(|a| a.name.as_str()), Some("SHA256SUMS.txt"));
     }
@@ -577,11 +570,11 @@ mod tests {
         assert_eq!(mac_intel[0], "macos-x86_64.dmg");
         assert!(mac_intel.iter().all(|s| !s.contains("arm64") && !s.contains("aarch64")), "{mac_intel:?}");
         let windows = suffixes_for("windows", "x86_64");
-        assert!(!windows.iter().any(|s| s == ".zip"), "a bare .zip may be the archive of another system: {windows:?}");
+        assert!(!windows.iter().any(|s| s.contains(".zip")), "the release carries no portable archive: {windows:?}");
     }
 
     #[test]
-    fn windows_takes_the_wizard_of_its_own_architecture() {
+    fn windows_takes_the_msi_of_its_own_architecture() {
         let asset = |name: &str| Asset { name: name.into(), size: 1, url: String::new() };
         let both = Release {
             tag: "v1.2.0".into(),
@@ -589,24 +582,18 @@ mod tests {
             name: String::new(),
             notes: String::new(),
             page: String::new(),
-            assets: vec![
-                asset("AstroT_Setup_1.2.0_arm64.exe"),
-                asset("windows-arm64.SHA256SUMS.txt"),
-                asset("AstroT_Setup_1.2.0.exe"),
-                asset("AstroT-v1.2.0-aarch64-pc-windows-msvc.zip"),
-                asset("AstroT-v1.2.0-x86_64-pc-windows-msvc.zip"),
-            ],
+            assets: vec![asset("AstroT_Setup_1.2.0_arm64.msi"), asset("windows-arm64.SHA256SUMS.txt"), asset("AstroT_Setup_1.2.0.msi")],
         };
         let pick = |release: &Release, arch: &str| {
             asset_for(release, &suffixes_for("windows", arch), foreign_fragments("windows", arch)).map(|a| a.name.clone())
         };
-        assert_eq!(pick(&both, "x86_64").as_deref(), Some("AstroT_Setup_1.2.0.exe"));
-        assert_eq!(pick(&both, "aarch64").as_deref(), Some("AstroT_Setup_1.2.0_arm64.exe"));
+        assert_eq!(pick(&both, "x86_64").as_deref(), Some("AstroT_Setup_1.2.0.msi"));
+        assert_eq!(pick(&both, "aarch64").as_deref(), Some("AstroT_Setup_1.2.0_arm64.msi"));
         // a release with the x86-64 packages only: Windows 11 on ARM runs them
-        let x64_only = Release { assets: vec![asset("AstroT_Setup_1.2.0.exe")], ..both.clone() };
-        assert_eq!(pick(&x64_only, "aarch64").as_deref(), Some("AstroT_Setup_1.2.0.exe"));
+        let x64_only = Release { assets: vec![asset("AstroT_Setup_1.2.0.msi")], ..both.clone() };
+        assert_eq!(pick(&x64_only, "aarch64").as_deref(), Some("AstroT_Setup_1.2.0.msi"));
         // a release with the ARM64 packages only: never for an x86-64 PC
-        let arm_only = Release { assets: vec![asset("AstroT_Setup_1.2.0_arm64.exe")], ..both };
+        let arm_only = Release { assets: vec![asset("AstroT_Setup_1.2.0_arm64.msi")], ..both };
         assert_eq!(pick(&arm_only, "x86_64"), None);
     }
 
@@ -619,15 +606,15 @@ mod tests {
         assert_eq!(linux_suffixes("x86_64", LinuxInstall::AppImage)[0], "x86_64.AppImage");
         assert_eq!(linux_suffixes("x86_64", LinuxInstall::Deb)[0], "_amd64.deb");
         assert_eq!(linux_suffixes("aarch64", LinuxInstall::Deb)[0], "_arm64.deb");
-        assert_eq!(linux_suffixes("x86_64", LinuxInstall::Portable)[0], "x86_64-unknown-linux-gnu.tar.gz");
+        assert_eq!(linux_suffixes("x86_64", LinuxInstall::Portable)[0], "x86_64.AppImage", "no package of its own");
         for kind in [LinuxInstall::AppImage, LinuxInstall::Deb, LinuxInstall::Portable] {
-            assert_eq!(linux_suffixes("x86_64", kind).len(), 3, "every package stays as a fall back");
+            assert_eq!(linux_suffixes("x86_64", kind).len(), 2, "every package stays as a fall back");
         }
     }
 
     #[test]
     fn a_package_name_from_the_network_is_a_plain_file_name() {
-        assert_eq!(package_file_name("AstroT_Setup_1.2.0.exe"), Ok("AstroT_Setup_1.2.0.exe"));
+        assert_eq!(package_file_name("AstroT_Setup_1.2.0.msi"), Ok("AstroT_Setup_1.2.0.msi"));
         for bad in ["", ".", "..", "../evil.exe", "dir/x.exe", "dir\\x.exe", "C:x.exe", "a\nb"] {
             assert!(package_file_name(bad).is_err(), "{bad:?}");
         }
@@ -669,12 +656,17 @@ mod tests {
         let asset = platform_asset(&release).expect("one package of this platform");
         assert_ne!(asset.name, CHECKSUMS_ASSET);
         if cfg!(target_os = "linux") {
-            assert!(asset.name.contains("linux"), "{}", asset.name);
+            assert!(asset.name.ends_with(".AppImage") || asset.name.ends_with(".deb"), "{}", asset.name);
+            assert!(
+                asset.name.contains(if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" })
+                    || asset.name.contains(if cfg!(target_arch = "aarch64") { "_arm64" } else { "_amd64" }),
+                "{}",
+                asset.name
+            );
         } else if cfg!(target_os = "macos") {
-            assert!(asset.name.contains(if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" }), "{}", asset.name);
-            assert!(asset.name.contains("apple-darwin"), "{}", asset.name);
+            assert!(asset.name.contains(if cfg!(target_arch = "aarch64") { "macos-arm64" } else { "macos-x86_64" }), "{}", asset.name);
         } else if cfg!(target_os = "windows") {
-            assert!(asset.name.contains("windows"), "{}", asset.name);
+            assert!(asset.name.starts_with("AstroT_Setup_") && asset.name.ends_with(".msi"), "{}", asset.name);
         }
         assert!(asset.size > 0);
     }
@@ -683,15 +675,15 @@ mod tests {
     fn the_checksum_file_is_read_by_name() {
         let sums = "\
 # a comment
-3f79bb7b435b05321651daefd374cdc681dc06faa65e374e9d28d8f2d4d6b0f4  AstroT-v1.2.0-x86_64-unknown-linux-gnu.tar.gz
-0b5b6f6f1ecb1b2a1a4fbd4bd4e5b1e9a7ef0f7d4e9d1a37d0e6b4f8d4f0a1b2 *AstroT-v1.2.0-x86_64-pc-windows-msvc.zip
+3f79bb7b435b05321651daefd374cdc681dc06faa65e374e9d28d8f2d4d6b0f4  AstroT-1.2.0-x86_64.AppImage
+0b5b6f6f1ecb1b2a1a4fbd4bd4e5b1e9a7ef0f7d4e9d1a37d0e6b4f8d4f0a1b2 *AstroT_Setup_1.2.0.msi
 ";
         assert_eq!(
-            expected_sha256(sums, "AstroT-v1.2.0-x86_64-unknown-linux-gnu.tar.gz").as_deref(),
+            expected_sha256(sums, "AstroT-1.2.0-x86_64.AppImage").as_deref(),
             Some("3f79bb7b435b05321651daefd374cdc681dc06faa65e374e9d28d8f2d4d6b0f4")
         );
-        assert!(expected_sha256(sums, "AstroT-v1.2.0-x86_64-pc-windows-msvc.zip").is_some());
-        assert!(expected_sha256(sums, "not-there.tar.gz").is_none());
+        assert!(expected_sha256(sums, "AstroT_Setup_1.2.0.msi").is_some());
+        assert!(expected_sha256(sums, "not-there.AppImage").is_none());
         assert!(expected_sha256("garbage", "x").is_none());
     }
 

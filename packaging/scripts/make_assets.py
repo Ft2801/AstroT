@@ -34,8 +34,8 @@ Outputs, relative to the root of the repository:
     packaging/assets/AstroT.ico                 multi-size icon for Windows (16 to 256 px)
     packaging/assets/AstroT.icns                icon bundle for macOS (16 to 1024 px)
     packaging/assets/astrot-{16..512}.png       hicolor icons for Linux
-    packaging/assets/WizardImage.bmp            left panel of the Inno Setup wizard (164 x 314)
-    packaging/assets/WizardSmallImage.bmp       top right corner of the wizard (55 x 55)
+    packaging/assets/wix-banner.bmp             top banner of the MSI wizard (493 x 58)
+    packaging/assets/wix-dialog.bmp             side panel of the MSI wizard (493 x 312)
     packaging/assets/dmg-background.png         background of the macOS disk image (660 x 430)
     assets/icons/app/logo_{16..256}.png         the icons the application embeds (window, splash)
 
@@ -174,36 +174,38 @@ def write_icns(path: Path) -> None:
     path.write_bytes(b"icns" + struct.pack(">I", len(body) + 8) + body)
 
 
-def write_wizard_image(path: Path) -> None:
-    """164 x 314, the left panel of the Inno Setup wizard (the role of WizardImage.bmp)."""
-    width, height = 164, 314
-    panel = vertical_gradient((width, height), NAVY_TOP, NAVY_BOTTOM).convert("RGBA")
-    panel.alpha_composite(star_field((width, height), 150))
 
-    logo_size = 92
-    logo = load_logo(logo_size)
-    panel.alpha_composite(glow(logo_size + 36), ((width - logo_size - 36) // 2, 34))
-    panel.alpha_composite(logo, ((width - logo_size) // 2, 52))
 
+def write_wix_banner(path: Path) -> None:
+    """493 x 58, the banner across the top of the pages of the MSI wizard (WiX `WixUIBannerBmp`)."""
+    width, height = 493, 58
+    panel = vertical_gradient((width, height), NAVY_TOP, NAVY_MID).convert("RGBA")
+    panel.alpha_composite(star_field((width, height), 90))
+    logo = load_logo(40)
+    panel.alpha_composite(glow(56), (14, 9))
+    panel.alpha_composite(logo, (22, 9))
     draw = ImageDraw.Draw(panel)
-    y = 168
-    y = centered_text(draw, width, y, APP_NAME, font(30), WHITE)
-    draw.line((54, y + 2, width - 54, y + 2), fill=ORANGE, width=2)
-    y += 14
-    for line in TAGLINE.split("\n"):
-        y = centered_text(draw, width, y, line, font(11), GREY)
-    y += 6
-    centered_text(draw, width, y, f"Version {VERSION}", font(10), ORANGE)
-    centered_text(draw, width, height - 26, "GPL-3.0-or-later", font(9), GREY)
-
+    centered_text(draw, width + 86, 12, APP_NAME, font(24), WHITE)
+    centered_text(draw, width + 86, 38, TAGLINE.replace("\n", " "), font(10), GREY)
     panel.convert("RGB").save(path, format="BMP")
 
 
-def write_wizard_small_image(path: Path) -> None:
-    size = 55
-    panel = vertical_gradient((size, size), NAVY_MID, NAVY_BOTTOM).convert("RGBA")
-    logo = load_logo(48)
-    panel.alpha_composite(logo, ((size - 48) // 2, (size - 48) // 2))
+def write_wix_dialog(path: Path) -> None:
+    """493 x 312, the picture beside the first and last page of the MSI wizard (`WixUIDialogBmp`)."""
+    width, height = 493, 312
+    panel = vertical_gradient((width, height), NAVY_TOP, NAVY_BOTTOM).convert("RGBA")
+    panel.alpha_composite(star_field((width, height), 420))
+    logo_size = 128
+    panel.alpha_composite(glow(logo_size + 48), ((width - logo_size - 48) // 2, 44))
+    panel.alpha_composite(load_logo(logo_size), ((width - logo_size) // 2, 68))
+    draw = ImageDraw.Draw(panel)
+    y = 220
+    y = centered_text(draw, width, y, APP_NAME, font(34), WHITE)
+    draw.line((170, y + 2, width - 170, y + 2), fill=ORANGE, width=2)
+    y += 14
+    for line in TAGLINE.split("\n"):
+        y = centered_text(draw, width, y, line, font(12), GREY)
+    centered_text(draw, width, height - 28, f"Version {VERSION} - GPL-3.0-or-later", font(10), ORANGE)
     panel.convert("RGB").save(path, format="BMP")
 
 
@@ -255,8 +257,8 @@ def main() -> int:
     write_ico(ASSETS / "AstroT.ico")
     write_icns(ASSETS / "AstroT.icns")
     write_linux_icons()
-    write_wizard_image(ASSETS / "WizardImage.bmp")
-    write_wizard_small_image(ASSETS / "WizardSmallImage.bmp")
+    write_wix_banner(ASSETS / "wix-banner.bmp")
+    write_wix_dialog(ASSETS / "wix-dialog.bmp")
     write_dmg_background(ASSETS / "dmg-background.png")
     produced = sorted(p.name for p in ASSETS.iterdir() if p.is_file())
     print(f"{len(produced)} assets in {ASSETS.relative_to(ROOT)}: {', '.join(produced)}")

@@ -1,24 +1,25 @@
 # Installers of AstroT
 
-This directory contains the installers of AstroT for the three desktop systems: a wizard on Windows, a
-signed application bundle in a disk image on macOS, an AppImage and a Debian package on Linux. Every
-package carries the logo, the licence and the changelog; the platform packages also carry the desktop
-entry and icons, and the Windows wizard installs the uninstaller and can create a desktop shortcut.
+This directory contains the installers of AstroT for the three desktop systems: a native Windows
+Installer package (`.msi`) on Windows, a signed application bundle in a disk image on macOS, an
+AppImage and a Debian package on Linux. Every package carries the logo, the licence and the
+changelog; the platform packages also carry the desktop entry and icons, and the Windows MSI
+installs the uninstaller and can create a desktop shortcut.
 
 ## What is here
 
 | Path                          | Role                                                                                                      |
 | ----------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `scripts/make_assets.py`      | renders every icon and bitmap from `assets/images/logo.png` and the Space Grotesk font of the application |
-| `scripts/make_text_assets.py` | writes `generated/LICENSE.txt` and `generated/CHANGELOG.txt`, the plain text the Windows wizard shows     |
+| `scripts/make_text_assets.py` | writes `generated/LICENSE.txt`, `LICENSE.rtf` and `CHANGELOG.txt`, the pages the Windows MSI shows        |
 | `assets/AstroT.ico`           | multi-size icon of Windows (16 to 256 px)                                                                 |
 | `assets/AstroT.icns`          | icon bundle of macOS (16 to 1024 px)                                                                      |
 | `assets/astrot-*.png`         | hicolor icons of Linux (16 to 512 px)                                                                     |
-| `assets/WizardImage.bmp`      | left panel of the Windows wizard, 164 x 314                                                               |
-| `assets/WizardSmallImage.bmp` | small picture of the pages of the wizard, 55 x 55                                                         |
+| `assets/wix-banner.bmp`       | top banner of the pages of the Windows MSI wizard, 493 x 58                                               |
+| `assets/wix-dialog.bmp`       | picture beside the first and last page of the MSI wizard, 493 x 312                                       |
 | `assets/dmg-background.png`   | background of the macOS disk image, 660 x 430                                                             |
-| `windows/astrot.iss`          | Inno Setup script: wizard picture, icon, licence page, changelog page, English and Italian                |
-| `windows/build_installer.bat` | stages the binaries and runs Inno Setup                                                                   |
+| `windows/wix_installer.py`    | stages the installation and writes the WiX source of the MSI                                              |
+| `windows/build_installer.bat` | stages the binaries and runs the WiX Toolset                                                              |
 | `macos/Info.plist.in`         | property list of the bundle: identifier, version, icon, document types                                    |
 | `macos/package_macos.sh`      | bundles, signs, notarises and packs the disk image                                                        |
 | `linux/astrot.desktop`        | desktop entry, in the five languages of the suite                                                         |
@@ -52,18 +53,20 @@ them, prepares the runtime and FFTW, and builds and checks the packages. The pre
 [BUILDING.md](../BUILDING.md) and `dev/automation/README.md` in the source checkout for
 prerequisites and local versus GitHub checks.
 
-The results land in `dist/`: `AstroT_Setup_1.0.0.exe`, `AstroT_Setup_1.0.0_arm64.exe`, `AstroT-1.0.0-macos-arm64.dmg`,
+The results land in `dist/`: `AstroT_Setup_1.0.0.msi`, `AstroT_Setup_1.0.0_arm64.msi`, `AstroT-1.0.0-macos-arm64.dmg`,
 `AstroT-1.0.0-macos-x86_64.dmg`, `AstroT-1.0.0-x86_64.AppImage`, `astrot_1.0.0_amd64.deb` and the ARM64
 packages of Linux. See [BUILDING.md](../BUILDING.md) for the complete steps.
 
 ## What each installer does
 
-**Windows.** The Inno Setup wizard shows the licence of the suite (the full GPL-3.0) before the installation
-and the changelog on the page before it, opens with the logo on the left panel, offers English and Italian,
-installs the two binaries in `Program Files\AstroT`, the catalogues in `data` next to `bin`, the documentation
-in `docs`, and adds the Start menu entry, the optional desktop icon and the uninstaller. It requires Windows
-10 or newer, 64 bit, and asks for elevation because it installs for every user of the machine (the dialog can
-still install for the current user only).
+**Windows.** The MSI is a native Windows Installer package and nothing is left behind outside the
+package. Its wizard shows the licence of the suite
+(the full GPL-3.0) before the installation, uses the logo and the same pictures as the other installers,
+installs the two binaries in `Program Files\AstroT\bin`, the catalogues in `data` next to `bin`, the
+documentation and the licences in `docs`, and adds the Start menu entry, the optional desktop icon and a
+standard Windows uninstaller (Apps & features). It requires Windows 10 or newer on x86-64 and Windows 11
+on ARM, 64 bit; a newer package replaces the previous version before copying anything (`MajorUpgrade`).
+The package is built with the WiX Toolset 5, installed as a .NET tool by the build script.
 
 **macOS.** `AstroT.app` carries the icon, the catalogues in `Contents/Resources/data` (the second directory
 the data lookup of the binary searches), the documentation and the licence, and declares the project and image
@@ -87,7 +90,7 @@ gate. See `dev/automation/README.md` in the source checkout for the publication 
 ## The update feed
 
 The application checks `https://github.com/Ft2801/AstroT/releases/latest` and downloads the asset whose name
-matches the platform and its architecture: `AstroT_Setup_*.exe` on Windows (`AstroT_Setup_*_arm64.exe` on Windows on ARM), `AstroT-*-macos-arm64.dmg` or
+matches the platform and its architecture: `AstroT_Setup_*.msi` on Windows (`AstroT_Setup_*_arm64.msi` on Windows on ARM), `AstroT-*-macos-arm64.dmg` or
 `AstroT-*-macos-x86_64.dmg` on macOS, `AstroT-*-x86_64.AppImage` or `AstroT-*-aarch64.AppImage` on Linux. The checksums of the assets of a release are published in
 `SHA256SUMS.txt`, and the download is verified against that file before it can be started. The names of the
 assets of this directory are chosen to match.

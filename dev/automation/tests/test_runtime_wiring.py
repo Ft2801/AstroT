@@ -22,14 +22,11 @@
 
 from __future__ import annotations
 
-import io
 import os
 import plistlib
 import sys
-import tarfile
 import tempfile
 import unittest
-import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -114,43 +111,22 @@ class RuntimeWiringTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "OpenBLAS safeguard"):
                     common.smoke_bundled_runtime(python, bridges)
 
-    def test_portable_smoke_uses_windows_and_unix_layouts(self):
-        for windows in (False, True):
-            with self.subTest(windows=windows), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                target = "x86_64-pc-windows-msvc" if windows else "x86_64-unknown-linux-gnu"
-                prefix = "" if windows else f"AstroT-v1.0.0-{target}/"
-                cli = prefix + ("bin/astrot-cli.exe" if windows else "bin/astrot-cli")
-                runtime = prefix + ("share/astrot/python/python.exe" if windows else "share/astrot/python/bin/python3")
-                bridge = prefix + "share/astrot/scripts/cosmic_bridge.py"
-                archive = root / ("fixture.zip" if windows else "fixture.tar.gz")
-                if windows:
-                    with zipfile.ZipFile(archive, "w") as out:
-                        for name in (cli, runtime, bridge):
-                            out.writestr(name, b"fixture")
-                else:
-                    with tarfile.open(archive, "w:gz") as out:
-                        for name in (cli, runtime, bridge):
-                            member = tarfile.TarInfo(name)
-                            member.size = len(b"fixture")
-                            member.mode = 0o755
-                            out.addfile(member, io.BytesIO(b"fixture"))
-                with patch.object(common.subprocess, "run") as run, patch.object(common, "smoke_bundled_runtime") as smoke, \
-                     patch.object(common, "verify_packaged_licenses") as notices:
-                    common.smoke_portable_archive(archive, target, "v1.0.0")
-                self.assertTrue(Path(notices.call_args.args[0]).as_posix().endswith(prefix + "docs/licenses"))
-                self.assertTrue(Path(run.call_args.args[0][0]).as_posix().endswith(cli))
-                self.assertTrue(Path(smoke.call_args.args[0]).as_posix().endswith(runtime))
-                self.assertTrue(Path(smoke.call_args.args[1]).as_posix().endswith(prefix + "share/astrot/scripts"))
-
     def test_windows_installer_exercises_installed_runtime_and_bridges(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"RUNNER_TEMP": tmp}), \
              patch.object(build_release.subprocess, "run") as run, \
              patch.object(build_release, "smoke_bundled_runtime") as smoke, \
              patch.object(build_release, "verify_packaged_licenses") as notices:
-            build_release.windows_installed_smoke(Path("fixture-setup.exe"))
+            build_release.windows_installed_smoke(Path("fixture-setup.msi"))
             dest = Path(tmp) / "AstroT-release-smoke"
-            self.assertEqual(run.call_args.args[0], [str(dest / "bin/astrot-cli.exe"), "--version"])
+            # The MSI is installed silently under the temporary folder, the package is exercised,
+            # and the uninstaller is the last command: the licence and runtime checks must not run
+            # after the files are gone.
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertEqual(commands[0][0], "msiexec.exe")
+            self.assertIn("/i", commands[0])
+            self.assertIn(f"INSTALLFOLDER={dest}", commands[0])
+            self.assertEqual(commands[-1][:3], ["msiexec.exe", "/x", "fixture-setup.msi"])
+            self.assertIn([str(dest / "bin/astrot-cli.exe"), "--version"], commands)
             smoke.assert_called_once_with(dest / "python/python.exe", dest / "scripts")
             notices.assert_called_once_with(dest / "docs/docs/licenses")
 
@@ -241,18 +217,16 @@ class RuntimeWiringTests(unittest.TestCase):
                     self.assertEqual(build_release.main(), 0)
                 gate = report.calls["Required packages and checksums"]
                 self.assertIn(required, gate)
-                self.assertIn("Portable archive executable smoke", gate)
                 self.assertIn("Binary compatibility", gate)
                 self.assertIn("Release target tests", gate)
                 self.assertEqual(report.calls["Release target tests"], ("Rust compiler host", "Windows CRT configuration", "Verified data from data.lock"))
-                self.assertEqual(report.calls["Portable archive executable smoke"], ("Portable archive contents",))
                 self.assertEqual(report.calls["FFTW runtime tests"], ("Rust compiler host", "Windows CRT configuration", "FFTW libraries"))
                 fftw_command = report.commands["FFTW runtime tests"]
                 self.assertIn("--include-ignored", fftw_command)
                 self.assertEqual(fftw_command[fftw_command.index("--target") + 1], target)
                 fftw_dir = build_release.ROOT / "deps/fftw" / (arch if system == "windows" else target + "/lib")
                 self.assertEqual(report.environments["FFTW runtime tests"]["ASTROT_FFTW_DIR"], str(fftw_dir))
-                package_step = "Windows installer" if system == "windows" else "Portable archive"
+                package_step = {"windows": "Windows installer", "macos": "macOS disk image", "linux": "AppImage"}[system]
                 self.assertIn("FFTW runtime tests", report.calls[package_step])
                 if system == "linux":
                     self.assertIn("AppImage contents smoke", gate)
@@ -263,7 +237,6 @@ class RuntimeWiringTests(unittest.TestCase):
                     self.assertEqual(report.commands["Binary compatibility"][-2:], ["--min-macos", "14.0"])
                     self.assertEqual(report.commands["FFTW binary compatibility"][-2:], ["--max-minimum", "14.0"])
                     self.assertEqual(report.calls["FFTW binary compatibility"], ("FFTW libraries",))
-                    self.assertIn("FFTW binary compatibility", report.calls["Portable archive"])
                     self.assertIn("FFTW binary compatibility", report.calls["macOS disk image"])
 
 

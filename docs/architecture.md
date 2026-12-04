@@ -40,9 +40,9 @@ rasteriser of the tessellated meshes, used by `astrot-cli snapshot` and the test
 ## Data
 
 `data.lock` pins every runtime catalogue and the spectral database with its source and its
-SHA-256. Release packages carry them in `data/` and work offline; a source archive that omits the
-folder uses the same files after `cargo xtask data` fetches them into the runtime lookup path. That
-command verifies every digest and is the only data-preparation step that needs the network.
+SHA-256. Release packages carry them in `data/` and work offline. `cargo xtask data` fetches them
+into the runtime lookup path. That command verifies every digest and is the only data-preparation
+step that needs the network.
 
 ## External tools
 
@@ -57,15 +57,14 @@ in the README; the downloadable networks, their store and their licences are in 
 
 ## Distribution (the `packaging/` directory)
 
-The installers are part of the source tree, not of a build farm: `packaging/windows/astrot.iss` is
-the Inno Setup project of the wizard, `packaging/macos/` bundles, signs and packs the disk image,
+The installers are part of the source tree, not of a build farm: `packaging/windows/` stages the
+installation and writes the WiX source of the native MSI, `packaging/macos/` bundles, signs and packs the disk image,
 `packaging/linux/` builds the AppImage and the Debian package. The pictures of all three come from
 `packaging/scripts/make_assets.py`, which renders them from the same logo and the same typeface the
 application uses, so no installer carries a stale mark.
 
 The update check of the application reads the same names those scripts produce: a release publishes
-`AstroT_Setup_<version>.exe`, `AstroT-<version>-macos-arm64.dmg`, `AstroT-<version>-macos-x86_64.dmg`,
-the x86_64 and aarch64 AppImages and Debian packages, next to the portable archives, and `SHA256SUMS.txt`
-lists them all.
+`AstroT_Setup_<version>.msi`, `AstroT-<version>-macos-arm64.dmg`, `AstroT-<version>-macos-x86_64.dmg`,
+the x86_64 and aarch64 AppImages and Debian packages, and `SHA256SUMS.txt` lists them all.
 `docs/models.md` covers the other half of the distribution: the AI networks, which are never
 bundled and are downloaded on request with a pinned size and SHA-256.

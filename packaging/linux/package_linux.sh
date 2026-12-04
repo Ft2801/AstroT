@@ -20,7 +20,7 @@
 # incorporated in it.
 # -----------------------------------------------------------------------------
 
-# Builds the Linux packages of AstroT: the portable AppImage and the Debian package.
+# Builds the Linux packages of AstroT: the AppImage and the Debian package.
 #
 #   packaging/linux/package_linux.sh [version] [arch] [target-triple]
 #   packaging/linux/package_linux.sh 1.0.0 x86_64 x86_64-unknown-linux-gnu
@@ -38,7 +38,11 @@ cd "$ROOT"
 
 # Without an argument the version is the one of the workspace ([workspace.package] in Cargo.toml).
 WORKSPACE_VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
-VERSION="${1:-${WORKSPACE_VERSION:-1.0.0}}"
+if [ -z "$WORKSPACE_VERSION" ]; then
+    echo "error: cannot read the version from [workspace.package] in Cargo.toml" >&2
+    exit 1
+fi
+VERSION="${1:-$WORKSPACE_VERSION}"
 ARCH="${2:-$(uname -m)}"
 TRIPLE="${3:-}"
 MODE="${4:-all}"

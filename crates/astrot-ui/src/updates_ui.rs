@@ -496,7 +496,7 @@ mod tests {
     fn release() -> Release {
         update::parse_release(
             r#"{"tag_name":"v9.9.9","name":"later","body":"notes","html_url":"https://example.invalid/r",
-                "assets":[{"name":"AstroT-v9.9.9-x86_64-unknown-linux-gnu.tar.gz","size":7,"browser_download_url":"https://example.invalid/p"},
+                "assets":[{"name":"AstroT-v9.9.9-x86_64.AppImage","size":7,"browser_download_url":"https://example.invalid/p"},
                           {"name":"SHA256SUMS.txt","size":9,"browser_download_url":"https://example.invalid/s"}]}"#,
         )
         .expect("a release")
