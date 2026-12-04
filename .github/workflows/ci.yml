@@ -19,7 +19,7 @@
 # incorporated in it.
 # -----------------------------------------------------------------------------
 
-# The continuous integration of AstroT, on every push to main:
+# The continuous integration of AstroT, run manually from the Actions tab (workflow_dispatch):
 #
 #   checks   formatting (rustfmt, Prettier), style, layers, assets, licence headers,
 #            translations, clippy and the whole test suite, on Linux, Windows and macOS
@@ -28,21 +28,20 @@
 #            (dev/automation/ci.py --build-only)
 #
 # The release itself is packaged only by the Release workflow, in the platform installers. It is a
-# reusable workflow, called by the `release` job of this file only when `final-gate` succeeded, so a
-# failed CI never starts it.
+# reusable workflow, called by the `release` job of this file only when `final-gate` succeeded on
+# main, so a failed CI never starts it.
 #
 # Every step runs to the end even after a failure (continue-on-error), and the final gate of each
 # job fails it when one of them did, so one run shows all the problems at once. Each job writes the
 # errors of its checks to a text file (dev/automation/common.py, Report.write_errors); the final gate
-# joins them into the one artifact AstroT-CI-summary (AstroT-CI-summary.txt: one section per stage,
-# one subsection per operating system, with the error lines of each failed check) next to the full
-# job output (AstroT-CI-details.txt), through dev/automation/summary.py. A successful run starts the
+# joins them through dev/automation/summary.py into the one artifact AstroT-CI-summary
+# (AstroT-CI-summary.txt: one section per stage, one subsection per operating system, with the error
+# lines of each failed check and the full job output appended). A successful run on main starts the
 # Release workflow on the same commit.
 
 name: CI
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -327,7 +326,7 @@ jobs:
   release:
     name: Call the release workflow
     needs: [final-gate]
-    if: needs.final-gate.result == 'success'
+    if: needs.final-gate.result == 'success' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml

@@ -14,11 +14,12 @@
   <a href="docs/commands.md"><img src="https://img.shields.io/badge/engine-commands%20%2B%20scripts-6f42c1?style=flat-square" alt="Command reference"></a>
 </p>
 
-AstroT is a native, cross-platform astrophotography workstation written in Rust. It brings calibration,
-registration, deep-sky and planetary stacking, image processing, astrometry, photometry and
-annotation into one deterministic engine, exposed through a desktop application, a headless CLI,
-scripts and a local automation protocol. It is designed for reproducible processing: the same
-command contract drives interactive work, batch runs and UI automation.
+AstroT is a professional astrophotography suite written in Rust for Windows, macOS and Linux. It
+covers the full imaging workflow, from calibration, registration and deep-sky or planetary
+stacking to processing, astrometry and photometry, in one deterministic engine available as a
+desktop application, a headless CLI and scripts. An embedded JavaScript engine and a
+machine-readable command interface make it equally suited to interactive work, automated
+pipelines and AI agents.
 
 ## Contents
 
@@ -62,25 +63,13 @@ extension rules.
 
 ### Stacking
 
-The Stacking area covers the reconstruction path: calibration with bias, dark, flat and master
-frames, cosmetic correction and debayering; global, comet and three-star registration; Drizzle
-output; normalization, weighting (including PSF signal and PSF SNR) and rejection maps with
-sigma-clipping variants; and live stacking. Its **Planet Stacking** section includes planetary and
-solar work: Lucky Imaging selection of the sharpest frames, multipoint (`warp`/`patch`) alignment,
-derotation, planetary wavelets, solar post-processing and planet projection. The same engines are
-available from scripts (`planetarystacker`, `register_mpp`, `stack_mpp`, `mpp`). Entry points
-include New/Open Project, Preprocessing, Registration, Stacking, Planet Stacking, A-Kombat
-Register+Stack, Run Script and sequence conversion from FITS, images, RAW and SER/AVI sources.
-
-### Masks and selective processing
-
-- Build masks from luminance, colour range, stars, channels, gradients and thresholding
-  (`create_mask`, `mask_from_lum`, `mask_from_color`, `mask_from_stars`, `mask_from_channel`,
-  `mask_from_gradient`, `mask_threshold`).
-- Refine and store them at 8/16/32 bits, blur or feather the boundary, scale weights, autostretch,
-  invert and show/hide the overlay.
-- Apply the mask to an image (`apply_mask`), or pass a mask file directly to supported operations,
-  so local adjustments and restorations affect only the selected structures.
+The Stacking area turns a set of exposures into a single, cleaner image. It calibrates the frames
+with bias, dark and flat masters, aligns them globally, on a comet or on selected stars, and
+stacks them with quality weighting and outlier rejection; live stacking builds the result as new
+frames arrive. The **Planet Stacking** section brings the same workflow to planetary, lunar and
+solar videos: it keeps the sharpest frames, aligns them on multiple points, compensates planet
+rotation and refines detail. FITS, images, camera RAW and SER/AVI sources are all supported, and
+every step can be replayed from a script or the CLI.
 
 ### Process menu
 
@@ -97,6 +86,9 @@ work; the full command list and its options are in [docs/commands.md](docs/comma
   builds narrowband combinations.
 - **Filters & Enhancement**: denoises, deconvolves, sharpens and applies wavelets, morphology,
   defect correction, HDR and local-contrast tools.
+- **Masks & Selective Processing**: builds masks from luminance, colour ranges, stars, channels
+  or gradients, refines them with blur, feathering and inversion, and confines adjustments and
+  restorations to the selected structures.
 - **Stars, PSF & Optics**: measures stars and PSFs and inspects aberrations, sensor tilt, focal
   plane, dithering and trails.
 - **Astrometry & Photometry**: solves and annotates fields, handles WCS products, queries
@@ -114,9 +106,11 @@ work; the full command list and its options are in [docs/commands.md](docs/comma
   workflows, with ICC colour management, WCS metadata, history, presets and checkpoints.
 - Offline Messier/NGC/IC catalogues, PGC galaxies, the SPCC spectral database and local Gaia data;
   the data set is pinned in `data.lock` and bundled for offline use.
-- Multi-document desktop workspace with undo/redo, masks, display modes, command search and panels;
-  headless CLI, SSF/TSS scripts, JSON presets and a loopback-only JSON Lines control protocol for
-  trusted automation and UI testing.
+- Multi-document desktop workspace with undo/redo, masks, display modes, command search and panels.
+- Automation for people and agents: a headless CLI, SSF/TSS scripts, an embedded JavaScript
+  console, JSON presets and a loopback-only JSON Lines control protocol expose the same commands,
+  with runtime discovery of usage, parameters and schemas, so batch pipelines, UI tests and AI
+  agents can drive the full workflow programmatically.
 
 ## External integrations
 
