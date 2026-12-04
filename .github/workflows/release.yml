@@ -25,7 +25,7 @@
 # stripped), its binaries are verified, the Python runtime of the AI tools is built and
 # self-tested, and the finished package is started once (dev/automation/build_release.py).
 #
-#   Windows x86_64 and ARM64    native MSI (WiX Toolset 5, no third-party engine)
+#   Windows x86_64 and ARM64    native MSI (WiX Toolset 5)
 #   macOS Apple Silicon, Intel  disk image, macOS 14 or newer
 #   Linux x86_64 and ARM64      AppImage and Debian package
 #

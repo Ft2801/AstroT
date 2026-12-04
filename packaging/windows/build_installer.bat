@@ -31,7 +31,7 @@ rem
 rem Requirements: the .NET SDK, Python 3.10 or newer with Pillow, the dist binaries, the Python
 rem runtime of the AI tools (packaging\python\setup_python.py) and the FFTW libraries
 rem (packaging\windows\fetch_fftw.py). WiX itself is a .NET tool: the first run installs it, the
-rem following ones use it. WiX v5 is MS-RL licensed with no maintenance fee and no EULA to accept.
+rem following ones use it.
 setlocal enabledelayedexpansion
 
 set "ROOT=%~dp0..\.."

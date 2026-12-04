@@ -22,9 +22,7 @@
 """Stage the Windows installation and generate its native MSI authoring.
 
 The Windows installer of AstroT is a native Windows Installer package (`.msi`), built with the
-WiX Toolset v5 (Microsoft Reciprocal License: no maintenance fee, no end-user licence to accept, no
-third-party installer engine involved at build time or on the machine of the user).  The toolset is
-installed as a .NET local tool, so the build needs only the .NET SDK and Python.
+WiX Toolset v5, installed as a .NET local tool, so the build needs only the .NET SDK and Python.
 
 The script does the two halves of the job, identically on a developer PC and on the GitHub runner:
 

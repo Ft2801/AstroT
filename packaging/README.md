@@ -59,15 +59,14 @@ packages of Linux. See [BUILDING.md](../BUILDING.md) for the complete steps.
 
 ## What each installer does
 
-**Windows.** The MSI is a native Windows Installer package: no third-party engine runs on the machine
-of the user and nothing is left behind outside the package. Its wizard shows the licence of the suite
+**Windows.** The MSI is a native Windows Installer package and nothing is left behind outside the
+package. Its wizard shows the licence of the suite
 (the full GPL-3.0) before the installation, uses the logo and the same pictures as the other installers,
 installs the two binaries in `Program Files\AstroT\bin`, the catalogues in `data` next to `bin`, the
 documentation and the licences in `docs`, and adds the Start menu entry, the optional desktop icon and a
 standard Windows uninstaller (Apps & features). It requires Windows 10 or newer on x86-64 and Windows 11
 on ARM, 64 bit; a newer package replaces the previous version before copying anything (`MajorUpgrade`).
-The package is built with the WiX Toolset 5 (MS-RL licence, no fee and no end-user licence to accept),
-installed as a .NET tool by the build script.
+The package is built with the WiX Toolset 5, installed as a .NET tool by the build script.
 
 **macOS.** `AstroT.app` carries the icon, the catalogues in `Contents/Resources/data` (the second directory
 the data lookup of the binary searches), the documentation and the licence, and declares the project and image
