@@ -14,12 +14,9 @@
   <a href="docs/commands.md"><img src="https://img.shields.io/badge/engine-commands%20%2B%20scripts-6f42c1?style=flat-square" alt="Command reference"></a>
 </p>
 
-AstroT is a professional astrophotography suite written in Rust for Windows, macOS and Linux. It
-covers the full imaging workflow, from calibration, registration and deep-sky or planetary
-stacking to processing, astrometry and photometry, in one deterministic engine available as a
-desktop application, a headless CLI and scripts. An embedded JavaScript engine and a
-machine-readable command interface make it equally suited to interactive work, automated
-pipelines and AI agents.
+AstroT is a complete and professional astrophotography suite written in Rust for Windows, macOS
+and Linux. It covers the full imaging workflow in one deterministic engine, available as a
+desktop application or a headless CLI.
 
 ## Contents
 
@@ -100,17 +97,49 @@ work; the full command list and its options are in [docs/commands.md](docs/comma
 - **Effects**: applies RawEditor adjustments, Orton/bloom/vignette effects, diffraction spikes and
   signature overlays.
 
-### Formats, data and automation
+### Scripting
+
+AstroT embeds a JavaScript engine (Boa) in the desktop application. The Script panel
+(View > Script Console) edits and runs `.js` scripts on a worker thread, with syntax
+highlighting, an output console, ready-made templates and a built-in API reference. Scripts
+drive the same commands as the UI: `App.run` executes any engine command line, process classes
+such as `Curves`, `GHS` and `SPCC` expose the Process menu as objects with typed properties and
+`executeOn(view)`, `Tools` describes every command with its parameters and defaults, and `Image`
+reads and writes pixels, statistics, histograms and FITS headers. A widget toolkit (dialogs,
+sliders, spin boxes, combo boxes, histograms) lets a script build its own modal windows.
+SSF/TSS command scripts and JSON presets complete the picture and run unchanged from the CLI.
+See [Scripting](docs/scripting.md).
+
+### Built for agents
+
+Every menu item, tool and dialog runs a command from one registry. The desktop UI, the headless
+CLI, scripts and the JSON control channel all call the same commands, so anything you can click,
+a script or an AI agent can do too: batch jobs and agents get the full engine, not a reduced API.
+
+```bash
+# Headless: open, process, save
+astrot-cli exec "load m42.fit" "asinh -human 20" "save m42.tif"
+
+# Every command explains itself, also as machine-readable JSON
+astrot-cli commands --json
+astrot-cli help asinh
+
+# Replay a whole workflow
+astrot-cli script workflow.ssf
+```
+
+The desktop app also offers an authenticated, loopback-only control channel
+(`astrot --control PORT`) for inspecting UI state, driving tools with pointer and key events, and
+taking screenshots: an agent can discover every command and its parameter schema at runtime, run
+it, and look at the result. See [Control protocol](docs/control-protocol.md).
+
+### Formats and data
 
 - FITS, compressed FITS, XISF, TIFF, PNG, JPEG, WebP, JXL, BMP, NetPBM, PSB, SER, AVI and camera RAW
   workflows, with ICC colour management, WCS metadata, history, presets and checkpoints.
 - Offline Messier/NGC/IC catalogues, PGC galaxies, the SPCC spectral database and local Gaia data;
   the data set is pinned in `data.lock` and bundled for offline use.
 - Multi-document desktop workspace with undo/redo, masks, display modes, command search and panels.
-- Automation for people and agents: a headless CLI, SSF/TSS scripts, an embedded JavaScript
-  console, JSON presets and a loopback-only JSON Lines control protocol expose the same commands,
-  with runtime discovery of usage, parameters and schemas, so batch pipelines, UI tests and AI
-  agents can drive the full workflow programmatically.
 
 ## External integrations
 
@@ -278,6 +307,8 @@ cargo xtask pretty
   extension boundaries.
 - [docs/commands.md](docs/commands.md): every engine command, alias and option, as used by the
   console, scripts and the CLI.
+- [docs/scripting.md](docs/scripting.md): the embedded JavaScript engine, the Script panel,
+  process classes, custom dialogs and headless scripting.
 - [docs/control-protocol.md](docs/control-protocol.md): the local JSON Lines automation protocol.
 - [docs/models.md](docs/models.md): AI model manifest, storage, integrity controls and licenses.
 - [packaging/README.md](packaging/README.md): Windows, macOS and Linux package assembly.
