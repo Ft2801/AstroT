@@ -1,9 +1,9 @@
 # Installers of AstroT
 
 This directory contains the installers of AstroT for the three desktop systems: a wizard on Windows, a
-signed application bundle in a disk image on macOS, an AppImage and a Debian package on Linux. Every installer
-carries the logo of the application, a wizard picture, the licence and the changelog, and registers the
-desktop entry, the icon and the uninstaller of the system.
+signed application bundle in a disk image on macOS, an AppImage and a Debian package on Linux. Every
+package carries the logo, the licence and the changelog; the platform packages also carry the desktop
+entry and icons, and the Windows wizard installs the uninstaller and can create a desktop shortcut.
 
 ## What is here
 

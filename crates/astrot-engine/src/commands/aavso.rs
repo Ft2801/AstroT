@@ -119,7 +119,7 @@ fn row(p: &Point, name: &str, filter: &str, chart: &str, kname: &str, kmag: Opti
 }
 
 /// A field of the file never carries the delimiter, and an empty one is `na` as the format asks
-/// (`aavso_field` of Siril 1.5).
+/// (`aavso_field` of the reference implementation).
 fn clean(field: &str) -> String {
     let f = field.trim();
     if f.is_empty() { "na".to_string() } else { f.replace(',', ";") }

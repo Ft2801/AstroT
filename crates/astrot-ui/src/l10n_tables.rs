@@ -3897,11 +3897,11 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Denoise Mode:", "Modo Denoise:", "Modo Denoise:", "Mode Denoise :", "Denoise-Modus:"),
     (
-        "Denoise with Cosmic Clarity (0.9)",
-        "Denoise con Cosmic Clarity (0.9)",
-        "Denoise con Cosmic Clarity (0.9)",
-        "Denoise con Cosmic Clarity (0.9)",
-        "Rauschunterdrückung mit Cosmic Clarity (0.9)",
+        "Denoise with Cosmic Clarity",
+        "Denoise con Cosmic Clarity",
+        "Denoise con Cosmic Clarity",
+        "Denoise con Cosmic Clarity",
+        "Rauschunterdrückung mit Cosmic Clarity",
     ),
     ("Denoise:", "Denoise:", "Denoise:", "Denoise:", "Entrauschen:"),
     (

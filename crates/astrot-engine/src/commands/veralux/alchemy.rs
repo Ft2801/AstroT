@@ -15,7 +15,7 @@
 // AstroT.  If not, see <https://www.gnu.org/licenses/>.
 //
 // -----------------------------------------------------------------------------
-// This file is derived from VeraLux Alchemy version 1.0.3
+// This file is derived from the VeraLux Alchemy script
 // (https://gitlab.com/RikyPate/vera-lux-siril-scripts), licensed under
 // GPL-3.0-or-later.
 // Copyright (C) 2025 Riccardo Paterniti.

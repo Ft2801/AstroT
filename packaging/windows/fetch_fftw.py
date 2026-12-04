@@ -19,11 +19,11 @@
 
 AstroT computes the Fourier transforms of its Siril-compatible tools (fftd/ffti, wiener, rl, sb,
 the blind PSF estimators) with FFTW 3.3.11 in single precision, loaded at run time
-(crates/astrot-fftw). Siril for Windows ships the build of the MSYS2 UCRT64 repository; the very
-same files make AstroT give the same numbers, so the packages are pinned by version and SHA-256 and
-the two FFTW libraries are checked against the hashes of Siril's own copies. Windows on ARM takes
-the build of the MSYS2 CLANGARM64 repository (Siril has none for it): the library and its POSIX
-threads variant, which need nothing but the C runtime of Windows.
+(crates/astrot-fftw). The Windows build of Siril uses the same MSYS2 UCRT64 binaries, so the
+packages are pinned by version and SHA-256 and the two FFTW libraries are checked against the
+hashes of Siril's own copies. Windows on ARM takes the build of the MSYS2 CLANGARM64 repository
+(Siril has none for it): the library and its POSIX threads variant, which need nothing but the C
+runtime of Windows.
 
     python packaging/windows/fetch_fftw.py [--target x86_64|aarch64] [--check]
 
@@ -88,7 +88,7 @@ FFTW_COPYING = (
     "231f7edcc7352d7734a96eef0b8030f77982678c516876fcb81e25b32d68564c",
     "licenses/fftw/COPYING",
 )
-# The files that decide the numbers: on x86_64 byte for byte the copies Siril 1.4.4 ships.
+# The files that decide the numbers: on x86_64 byte for byte the copies Siril ships.
 EXPECTED = {
     "x86_64": {
         "libfftw3f-3.dll": "8342e0ea84f21c00946a573232621f0fcdc6cd08b9a9dc98446828585dbe031e",
@@ -172,7 +172,7 @@ def main() -> int:
             print(f"error: {p}", file=sys.stderr)
         return 1
     what = {
-        "x86_64": "FFTW 3.3.11 (the build of Siril 1.4.4), libgomp, libwinpthread and their licences",
+        "x86_64": "FFTW 3.3.11 (the build of Siril), libgomp, libwinpthread and their licences",
         "aarch64": "FFTW 3.3.11 (MSYS2 CLANGARM64) with its threads and its licence",
     }[args.target]
     print(f"{dest.relative_to(ROOT)}: {what}")

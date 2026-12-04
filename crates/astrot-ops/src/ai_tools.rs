@@ -259,8 +259,8 @@ pub fn star_mask(original: &[f32], starless: &[f32]) -> Vec<f32> {
     })
 }
 
-/// StarNet2 2.6 uses named options; the legacy `rgb_starnet++` CLI uses
-/// positional arguments. Recognize the vendor's `starnet2[.exe]` name without
+/// The current StarNet2 build uses named options; the legacy `rgb_starnet++` CLI
+/// uses positional arguments. Recognize the vendor's `starnet2[.exe]` name without
 /// changing legacy scripts. Renamed binaries should retain a `starnet2` prefix.
 pub fn starnet_args_for_executable(program: &str, input: &str, output: &str, stride: i64) -> Vec<String> {
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();

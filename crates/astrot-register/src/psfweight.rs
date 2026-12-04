@@ -22,7 +22,7 @@
 // in 2026.
 // -----------------------------------------------------------------------------
 
-//! The PSF weighting terms of Siril 1.5 (`registration/global.c`, `algos/star_finder.c`): from
+//! The PSF weighting terms of the reference implementation (`registration/global.c`, `algos/star_finder.c`): from
 //! the stars of an image matched with those of the reference, the median ratio of the fitted
 //! fluxes and the median ratio of the amplitudes, both divided by the background noise of the
 //! image. The stacking weighs an image by `psf_flux * psf_mean_flux` (PSF signal weight) or by

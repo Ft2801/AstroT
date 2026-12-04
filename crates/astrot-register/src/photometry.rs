@@ -241,7 +241,7 @@ pub fn get_photometry_data(z: &Matrix, psf: &PsfStar, phot_set: &PhotConfig) -> 
     }
 
     // The bounding box of the outer radius around the star, pixel x centred on x + 0.5 as in
-    // the PSF fit (Siril 1.5).
+    // the PSF fit.
     let x1 = (xc - 0.5 - r2).floor().max(0.0) as i64;
     let x2 = ((xc - 0.5 + r2).ceil() as i64).min(width as i64 - 1);
     let y1 = (yc - 0.5 - r2).floor().max(0.0) as i64;

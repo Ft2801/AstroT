@@ -7052,7 +7052,7 @@ fn continuum_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                             f.set("linear", json!(linear));
                         }
                         let mut denoise = f.values.get("denoise").and_then(Value::as_bool).unwrap_or(false);
-                        let r = qt::check(ui, &mut denoise, "Denoise with Cosmic Clarity (0.9)");
+                        let r = qt::check(ui, &mut denoise, "Denoise with Cosmic Clarity");
                         if r.changed() {
                             f.set("denoise", json!(denoise));
                         }

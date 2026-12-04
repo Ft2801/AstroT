@@ -14,6 +14,7 @@ installers. Read the section that applies to your operating system.
 - [Verifying the Build](#verifying-the-build)
 - [Release Packages](#release-packages)
   - [The Python Runtime of the AI Tools](#the-python-runtime-of-the-ai-tools)
+  - [Runtime Locations and Overrides](#runtime-locations-and-overrides)
   - [Binary Verification](#binary-verification)
 - [Supported Systems](#supported-systems)
 - [Troubleshooting](#troubleshooting)
@@ -92,7 +93,7 @@ imports. The Python runtime carries the Visual C++ libraries its native modules 
 The x86_64 packages also carry FFTW 3.3.11 next to the executables (`libfftw3f-3.dll`,
 `libfftw3f_omp-3.dll`, `libgomp-1.dll`, `libwinpthread-1.dll`). `python packaging\windows\fetch_fftw.py`
 downloads the pinned MSYS2 UCRT64 packages into `deps\fftw\x86_64` and checks every file by SHA-256: the
-two FFTW libraries and `libgomp` are byte for byte the ones Siril 1.4.4 ships, which is what makes the
+two FFTW libraries and `libgomp` are byte for byte the ones Siril ships, which is what makes the
 Fourier tools (`fftd`, `ffti`, `wiener`, `rl`, `sb`, the blind PSF estimators) give Siril's numbers.
 `--check` only verifies an existing folder. For tests, `ASTROT_FFTW_DIR` points the application at a
 folder holding these files; without them AstroT uses its own transforms. The ARM64 packages carry the
@@ -187,7 +188,9 @@ cargo +stable xtask ci
 ```
 
 `cargo +stable xtask ci` runs the formatting, style, layering, asset, header and translation checks, clippy,
-the test suites and the build of the binaries.
+the test suites and the build of the binaries. `cargo +stable xtask pretty` checks Markdown, YAML, HTML,
+CSS and JavaScript with Prettier; the CI-pinned version is 3.10.1 on Node 24. Apply formatting with
+`cargo fmt --all` and `npx --yes prettier@3.10.1 --write` on the files being changed.
 
 ## Release Packages
 
@@ -237,7 +240,15 @@ The icons and the pictures of the installers are rendered by `packaging/scripts/
 The Python bridges in `scripts/` use NumPy, tifffile, Astropy, ONNX Runtime and other pinned
 libraries. Packages carry their own interpreter and these bridge dependencies. AI models remain
 external and are downloaded separately as before. GraXpert and StarNet also require their separately
-distributed executables; the Python runtime does not install those tools.
+distributed executables; the Python runtime does not install those tools. The packages likewise
+do not install the other optional programs the engine can drive: ASTAP (an alternative plate
+solver, with its D50 star database downloadable from Settings), the RC-Astro CLI (BlurXTerminator,
+StarXTerminator and NoiseXTerminator), or a local astrometry.net `solve-field` installation. They
+are configured in Settings or through the environment: `ASTROT_ASTAP_EXE` and `ASTROT_ASTAP_DB`,
+`ASTROT_GRAXPERT_EXE`, `ASTROT_STARNET_EXE` and `ASTROT_STARNET_CPU_EXE`, `ASTROT_RCASTRO_EXE`,
+and `ASTROT_ASNET_DIR`. The corresponding settings are `core.astap_exe`, `core.astap_db` and
+`paths.astap_extra`, `core.graxpert_path`, `core.starnet_exe` and `core.starnet_cpu_exe`,
+`rcastro.exe_path`, and `core.asnet_dir`.
 
 ```bash
 python packaging/python/setup_python.py           # build the native runtime
@@ -247,10 +258,16 @@ python packaging/python/setup_python.py --check   # imports, pip check and bridg
 The script downloads the native CPython 3.13.18 archive from python-build-standalone, verifies its
 pinned SHA-256 and installs the frozen, hash-checked wheels in `packaging/python/requirements.txt`.
 Windows x86_64 uses the DirectML build of ONNX Runtime; Windows ARM64 uses the CPU build. Linux and
-macOS use the platform's ONNX Runtime wheels. Provider availability does not by itself demonstrate
-GPU execution. On Windows the required Visual C++ runtime libraries are copied next to `python.exe`.
-The Windows ARM64 source builds use `packaging/python/build-requirements.txt`; asset-generation tools
-use `packaging/python/tools-requirements.txt`.
+macOS use the platform's ONNX Runtime wheels, and Linux also carries the WebGPU execution-provider
+plugin. `Auto` probes the providers of the platform in order and falls back to the CPU; `rar`
+accepts `-provider=Auto|CPU|CUDA|DirectML|CoreML|WebGPU`. Provider availability or initialization
+does not by itself demonstrate physical-GPU execution, and an initialized provider may still leave
+individual nodes on the CPU. WebGPU on Linux needs a Vulkan loader and a physical GPU unless the
+software adapter is enabled explicitly. See [Model bundles](docs/models.md) for the provider order
+and the Intel macOS model-loading rule. On Windows the required Visual C++ runtime libraries are
+copied next to `python.exe`. The Windows ARM64 source builds use
+`packaging/python/build-requirements.txt`; asset-generation tools use
+`packaging/python/tools-requirements.txt`.
 
 On Linux ARM64 the bundled interpreter defaults `OPENBLAS_CORETYPE` to `ARMV8`. An emulated ARMv9 SME
 path produced incorrect matrix results, so this conservative choice remains until numerical testing
@@ -262,6 +279,33 @@ on Windows, `Contents/Resources/python-<arch>` and `Contents/Resources/scripts` 
 `share/astrot/python` and `share/astrot/scripts` on Linux and in portable archives. AstroT runs the
 interpreter it finds there unless `core.python_exe` or `ASTROT_PYTHON` names another one; a development
 build uses `deps/python` or `deps/python-arm64` of the checkout.
+
+### Runtime Locations and Overrides
+
+The paths can be set from Settings or from the environment. An explicitly configured Python
+interpreter or external-tool executable that does not exist is reported instead of being silently
+replaced.
+
+| Setting or variable                              | Meaning                                                                                      |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `ASTROT_CONFIG`                                  | Directory of `settings.json`; otherwise the platform configuration directory is used.        |
+| `ASTROT_DATA_DIR`                                | Runtime data directory; release layouts and `~/.cache/astrot-data` are also searched.        |
+| `ASTROT_MODELS_DIR`                              | Root of the AI model store; otherwise the platform data directory holds `AstroT/models`.     |
+| `core.python_exe`, `ASTROT_PYTHON`               | Python interpreter of the AI bridges and `pyscript`.                                         |
+| `ASTROT_SCRIPTS_DIR`                             | Directory searched first for the Python bridge scripts.                                      |
+| `core.cosmic_bridge`, `ASTROT_COSMIC_BRIDGE`     | Cosmic Clarity bridge script.                                                                |
+| `core.cosmic_models_dir`, `ASTROT_COSMIC_MODELS` | Extracted Cosmic Clarity models.                                                             |
+| `ASTROT_RAR_MODEL`, `ASTROT_RAR_WORKER`          | Aberration-remover model file and worker script.                                             |
+| `ASTROT_ONNX_THREADS`                            | Positive integer limiting the ONNX Runtime CPU thread pool.                                  |
+| `ORT_WEBGPU_EP_ALLOW_SOFTWARE_ADAPTER`           | Set to `1` to permit a WebGPU software adapter; the result is not hardware acceleration.     |
+| `ASTROT_GAIA_LIBRARY`                            | Local Gaia library directory.                                                                |
+| `ASTROT_HIPS_CACHE`                              | HiPS tile-cache directory.                                                                   |
+| `ASTROT_NO_NETWORK`                              | Set to refuse transfers in the network layer; the `offline` command is the normal interface. |
+| `ASTROT_PACKAGE_DATA_DIR`                        | Data directory copied by the packaging scripts, when it is not `data/`.                      |
+| `ASTROT_FFTW_BUILD_JOBS`, `CARGO_BUILD_JOBS`     | Parallelism of the FFTW build helper.                                                        |
+
+The AI-specific paths and the trust rules of the Intel macOS runtime are documented in
+[Model bundles](docs/models.md).
 
 ### Binary Verification
 

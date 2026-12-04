@@ -280,7 +280,7 @@ impl SerWriter {
     pub fn append(&mut self, img: &Image, depth: SerDepth, messages: &mut Vec<String>) -> Result<()> {
         // the engine flips Bayer patterns of images declared top-down, and always stores frames
         // top-down: an image whose row 0 is already the top needs no reversal.
-        // `cfa_is_top_down` (Siril 1.5, #2034): the row order as the debayering reads it, the
+        // `cfa_is_top_down` (#2034): the row order as the debayering reads it, the
         // header's, else the default of the settings (top-down)
         let top_down = matches!(img.meta.row_order, astrot_core::RowOrder::TopDown | astrot_core::RowOrder::Unspecified);
         let flip_rows = !img.meta.display_top_down;

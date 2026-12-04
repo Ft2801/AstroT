@@ -40,9 +40,20 @@ rasteriser of the tessellated meshes, used by `astrot-cli snapshot` and the test
 ## Data
 
 `data.lock` pins every runtime catalogue and the spectral database with its source and its
-SHA-256. The catalogues are in `data/`, so a checkout and every package work offline; `cargo xtask
-data` fetches the same revisions again and verifies the digest, and it is the only step that needs
-the network.
+SHA-256. Release packages carry them in `data/` and work offline; a source archive that omits the
+folder uses the same files after `cargo xtask data` fetches them into the runtime lookup path. That
+command verifies every digest and is the only data-preparation step that needs the network.
+
+## External tools
+
+The optional third-party programs are reached through ordinary engine commands, never by linking
+their code into the engine. Each integration resolves its executable from the Settings (or the
+environment override), validates any database or model it needs, stages the input in a temporary
+directory and reports a missing tool instead of degrading silently. ASTAP solves fields, the
+GraXpert and StarNet++ executables process images, the RC-Astro CLI runs the three RC-Astro
+products, and a local astrometry.net `solve-field` can solve blind or locally. None of them is
+bundled or contacted without an explicit request. Their commands, settings and setup are listed
+in the README; the downloadable networks, their store and their licences are in `docs/models.md`.
 
 ## Distribution (the `packaging/` directory)
 

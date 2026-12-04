@@ -410,7 +410,7 @@ impl Problem for Model<'_> {
         let p = x.len();
         let (a, x0, y0) = (x[1], x[2], x[3]);
         let sxx = x[4].abs();
-        // the model uses |SX|, the derivative follows its sign (Siril 1.5, #2015)
+        // the model uses |SX|, the derivative follows its sign (#2015)
         let sx_sign = if x[4] < 0.0 { -1.0 } else { 1.0 };
         let r = 0.5 * (x[5].cos() + 1.0);
         let syy = (r * r) * sxx;

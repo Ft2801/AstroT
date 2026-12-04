@@ -25,7 +25,7 @@ of each of them:
   * **Seti Astro Suite Pro**, https://github.com/setiastro/setiastrosuitepro, Copyright (C)
     2024-2026 **Franklin Marek (Seti Astro)**, GPL-3.0.
   * **RapidRAW**, https://github.com/CyberTimon/RapidRAW, Copyright (C) **Timon Kach**,
-    AGPL-3.0, used by the RawEditor module under the section 13 compatibility with GPL-3.0.
+    AGPL-3.0-only, used by the RawEditor module under the section 13 compatibility with GPL-3.0.
 
 The header of every file names the projects that file carries, with the same names and links.
 
@@ -36,17 +36,20 @@ The header of every file names the projects that file carries, with the same nam
   * The **Space Grotesk** typeface, designed by **Florian Karsten** and released by The Space
     Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk), Copyright (C) 2020,
     under the SIL Open Font License 1.1.  The licence text is assets/fonts/OFL.txt.
-  * Astronomical catalogues and spectral data, bundled for offline use and refreshed by
-    `cargo xtask data` from the sources pinned in data.lock, under the terms of those sources
+  * Astronomical catalogues and spectral data, bundled in release packages for offline use and
+    refreshed by `cargo xtask data` from the sources pinned in data.lock, under the terms of those
+    sources
     (Siril annotation catalogues and SPCC database, Seti Astro Suite Pro data files, VizieR VII/237
     for the PGC catalogue).
   * AI model files, which the suite does not redistribute either: `models` downloads them from
-    the projects that publish them.  The GraXpert networks belong to the GraXpert project
+    the project release endpoint or the pinned mirror of the manifest. The GraXpert networks belong
+    to the GraXpert project
     (initiated by Frank Sackenheim, developed by Steffen Hirtle and contributors,
     https://github.com/Steffenhir/GraXpert); the aberration remover belongs to **Riccardo
-    Alberghi** (https://github.com/riccardoalberghi/aberration_models); the Cosmic Clarity networks
-    belong to **Franklin Marek (Seti Astro)**.  docs/models.md records the source, the size, the
-    SHA-256 and the licence of each bundle.
+    Alberghi** (https://github.com/riccardoalberghi/abberation_models); the Cosmic Clarity networks
+    belong to **Franklin Marek (Seti Astro)**. `crates/astrot-net/src/models.rs` records the
+    source, size, SHA-256 and licence of every file; docs/models.md describes the store and its
+    integrity rules.
 
 Names of other programs are used only to state provenance and to describe the behaviour the suite
 implements; they remain the trademarks of their respective owners.

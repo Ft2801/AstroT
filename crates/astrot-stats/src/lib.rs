@@ -141,7 +141,7 @@ pub fn mean_sigma(data: &[f32], ignore_zeros: bool) -> (usize, f64, f64) {
 /// Background noise estimate, the engine/CFITSIO `FnNoise1_float` (exact port in
 /// [`imstats::fn_noise1_f32`]): per row, the 5-sigma clipped (3 iterations) RMS of
 /// first-order differences between consecutive valid (non-zero, non-NaN) pixels, the zero
-/// differences counted (Siril 1.5); median over rows; times 0.70710678.
+/// differences counted; median over rows; times 0.70710678.
 pub fn bgnoise(plane: &[f32], width: usize, height: usize) -> f64 {
     imstats::fn_noise1_f32(plane, width, height)
 }

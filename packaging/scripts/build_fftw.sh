@@ -25,8 +25,8 @@
 #   packaging/scripts/build_fftw.sh <rust target triple>
 #
 # AstroT loads FFTW at run time (crates/astrot-fftw) for the Fourier transforms of its
-# Siril-compatible tools; the Windows packages ship the build of Siril for Windows
-# (packaging/windows/fetch_fftw.py). Here the official source, pinned by SHA-256, is built with
+# Siril-compatible tools; the Windows packages carry the same build of FFTW as the Windows
+# build of Siril (packaging/windows/fetch_fftw.py). Here the official source, pinned by SHA-256, is built with
 # the SIMD kernels of the architecture and the threads of POSIX (no OpenMP runtime to carry):
 #   - Linux: inside the build container of the release (glibc 2.31), with $ORIGIN as run path;
 #   - macOS: for macOS 14, the install names rewritten to @loader_path so the libraries load
