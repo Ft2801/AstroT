@@ -283,6 +283,10 @@ jobs:
     env:
       ASTROT_CI_REPORT_DIR: ci-report
       ASTROT_CI_REPORT_NAME: release-${{ matrix.target }}
+      # The ARM64 runner has 16 GB: two parallel fat-LTO links of the dist profile exhaust it and
+      # the OOM killer stops the container (exit 137). One job at a time keeps a single link in
+      # memory; x86_64 keeps two. ci_defaults() only sets this when it is not already present.
+      CARGO_BUILD_JOBS: ${{ matrix.arch == 'aarch64' && '1' || '2' }}
     container: debian@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
     strategy:
       fail-fast: false

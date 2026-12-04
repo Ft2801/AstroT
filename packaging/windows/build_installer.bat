@@ -82,10 +82,17 @@ rem -arch selects the package architecture; the per-file platform check happens 
 set "MSI=dist\AstroT_Setup_%VERSION%.msi"
 if /i "%TRIPLE%"=="aarch64-pc-windows-msvc" set "MSI=dist\AstroT_Setup_%VERSION%_arm64.msi"
 if not exist "dist" mkdir "dist"
-"%WIX%" build -ext WixToolset.UI.wixext -arch %ARCH% -o "%MSI%" packaging\stage\windows\AstroT.wxs || (
-    echo error: wix build failed
+rem WiX resolves File/@Source and the WixVariable paths against the working directory: build
+rem from the stage, where the .wxs and the payload sit, and write the MSI back under the root.
+pushd "packaging\stage\windows" || (
+    echo error: cannot enter the stage directory
     popd & exit /b 1
 )
+"%WIX%" build -ext WixToolset.UI.wixext -arch %ARCH% -o "%ROOT%\%MSI%" AstroT.wxs || (
+    echo error: wix build failed
+    popd & popd & exit /b 1
+)
+popd
 
 echo.
 echo %MSI%
