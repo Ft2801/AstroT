@@ -61,10 +61,10 @@ executable the user configured, or downloads the ASTAP star database at the user
 
 ## Runtime data (`data/`, pinned by `data.lock`)
 
-Release packages carry these files in their `data/` folder for offline use. A source archive may omit
-that folder; `cargo xtask data` (`scripts/fetch_data.py`) fetches the same revisions and verifies
-their SHA-256 into `~/.cache/astrot-data`, one of the runtime lookup locations. The generated
-`README.txt` of a data directory points back here for provenance and licences.
+Release packages carry these files in their `data/` folder for offline use. `cargo xtask data`
+(`scripts/fetch_data.py`) fetches the same revisions and verifies their SHA-256 into
+`~/.cache/astrot-data`, one of the runtime lookup locations. The generated `README.txt` of a data
+directory points back here for provenance and licences.
 
 | Artefact (path in the data dir)   | Author / origin                                                                                                          | Source                                                                           | Licence                                            |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- | -------------------------------------------------- |

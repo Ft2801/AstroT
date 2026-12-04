@@ -148,7 +148,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   same commit; publication replaces the existing release of the same version after all gates pass.
 - Every CI and release job writes the errors of its checks to a text file; the final gates join them
   into the one summary of the run (`AstroT-CI-summary.txt`, `AstroT-release-summary.txt`, see above).
-  No Dependabot configuration is kept: dependency updates are deliberate, reviewed commits.
 - The Windows ARM64 Python runtime no longer requires `vcruntime140_1.dll`, which only x64 code loads.
 - The local tools follow the newest stable Rust as the CI does (`cargo xtask` updates it once a day).
 

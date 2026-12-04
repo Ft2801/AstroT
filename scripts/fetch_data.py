@@ -27,8 +27,8 @@
 Usage:
   python3 scripts/fetch_data.py [--dest DIR] [--only NAME] [--pin]
 
-* --dest  defaults to $ASTROT_DATA_DIR, else ~/.cache/astrot-data. Some source archives
-          omit data/; fetched and verified data are included in distribution packages.
+* --dest  defaults to $ASTROT_DATA_DIR, else ~/.cache/astrot-data. Fetched and verified data
+          are included in distribution packages.
 * --pin   records the SHA-256 of artefacts whose hash is "-" in data.lock (first fetch only).
           A recorded hash is never overwritten: a mismatch is an error to investigate.
 
