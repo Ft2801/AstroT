@@ -296,6 +296,9 @@ def author(version: str, triple: str, staged: Path) -> Path:
             "Component",
             Id=wix_id("Cmp_", relative.as_posix()),
             Guid=component_guid(relative.as_posix()),
+            # WiX v4/v5 rejects every component that no feature references ("orphaned component"),
+            # so each one is assigned to the single Main feature (the ComponentRef shorthand).
+            Feature="Main",
         )
         # The path of the source is relative to the .wxs file, which sits at the root of the stage.
         file_element = sub(
@@ -339,7 +342,7 @@ def author(version: str, triple: str, staged: Path) -> Path:
     # component carries a registry value as key path because a directory has none of its own.
     menu = sub(package, "StandardDirectory", Id="ProgramMenuFolder")
     menu_dir = sub(menu, "Directory", Id="ProgramMenuDir", Name=PRODUCT_NAME)
-    remove = sub(menu_dir, "Component", Id="Cmp_ProgramMenuDir", Guid=component_guid("ProgramMenuDir"))
+    remove = sub(menu_dir, "Component", Id="Cmp_ProgramMenuDir", Guid=component_guid("ProgramMenuDir"), Feature="Main")
     sub(remove, "RemoveFolder", Id="RemoveProgramMenuDir", On="uninstall")
     sub(
         remove,
@@ -384,11 +387,14 @@ def main() -> int:
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "check.msi"
+            # WiX resolves File/@Source and the WixVariable file paths against the working
+            # directory, so the build runs from the stage (where the .wxs and the payload sit):
+            # "bin/..." and "../../generated/..." then resolve to the staged files and the repo.
             result = subprocess.run(
                 [args.wix, "build", "-ext", WIX_UI_EXTENSION, "-arch",
                  "arm64" if args.target == "aarch64-pc-windows-msvc" else "x64",
-                 "-o", str(output), str(source)],
-                cwd=ROOT, text=True, capture_output=True,
+                 "-o", str(output), source.name],
+                cwd=staged, text=True, capture_output=True,
             )
             errors = [line for line in (result.stdout + result.stderr).splitlines() if line.startswith(source.name) or " : error " in line]
             # WIX0389 is the open upstream bug of WiX on Linux (a fake C:\ root resolving Directory/@Name

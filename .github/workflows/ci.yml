@@ -19,7 +19,7 @@
 # incorporated in it.
 # -----------------------------------------------------------------------------
 
-# The continuous integration of AstroT, run manually from the Actions tab (workflow_dispatch):
+# The continuous integration of AstroT, on every push to main:
 #
 #   checks   formatting (rustfmt, Prettier), style, layers, assets, licence headers,
 #            translations, clippy and the whole test suite, on Linux, Windows and macOS
@@ -41,7 +41,8 @@
 
 name: CI
 on:
-  workflow_dispatch:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
