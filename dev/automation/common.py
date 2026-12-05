@@ -203,7 +203,21 @@ class Report:
             except OSError as exc:
                 print(f"warning: could not write GitHub summary: {exc}", file=sys.stderr)
         self.write_errors()
+        self.github_annotations()
         return 0 if all(status == "PASS" for status, _ in self.results.values()) else 1
+
+    def github_annotations(self) -> None:
+        """Each failed check as a GitHub workflow annotation, so the exact error (rustc location,
+        clippy lint, test panic, rustfmt diff) is readable from the run's Annotations panel and
+        the checks API even when the raw logs and the report artifact need a sign-in to download."""
+        if not os.environ.get("GITHUB_ACTIONS"):
+            return
+        for name, lines in self.logs.items():
+            text = "\n".join(error_excerpt(lines)).strip()
+            if not text:
+                continue
+            msg = text[:2000].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::error title=CI {name}::{msg}", flush=True)
 
     def write_errors(self) -> None:
         """The errors of the run in one text file, in `ASTROT_CI_REPORT_DIR` (set by the CI and
