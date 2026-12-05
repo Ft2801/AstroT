@@ -1624,45 +1624,44 @@ impl Form<'_> {
 /// the checkable "Luminance-Only Mode" and "High-Range Rescaling (VeraLux)" groups; the Preview
 /// button, the credit and Cancel / Apply below.
 fn stat_stretch(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
-    let h = (ui.available_height() - qt::ROW_H - 2.0 * qt::SPACING).max(80.0);
-    let scroll_out =
-        egui::ScrollArea::vertical().id_salt(("stat_stretch", f.id)).max_height(h).auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 12.0;
-            qt::group(ui, crate::l10n::t("Statistical Parameters"), |ui| {
-                ui.spacing_mut().item_spacing.y = qt::SPACING;
-                let w = Form::form_width(ui, &["Target Median:", "Black Point Sigma:"]);
-                f.form_spin(ui, w, "Target Median:", "target_median");
-                f.form_spin(ui, w, "Black Point Sigma:", "blackpoint_sigma");
-                f.form_row(ui, w, "", |f, ui| {
-                    f.check(ui, "Link Channels", "linked");
-                    f.check(ui, "No Clipping", "no_black_clip");
-                    f.check(ui, "Normalize", "normalize");
-                });
-            });
-            qt::group(ui, crate::l10n::t("Curves & HDR"), |ui| {
-                ui.spacing_mut().item_spacing.y = qt::SPACING;
-                let w = Form::form_width(ui, &["Curve Strength:"]);
-                f.form_row(ui, w, "", |f, ui| f.check(ui, "Apply S-Curve Boost", "apply_curves"));
-                f.form_spin(ui, w, "Curve Strength:", "curves_boost");
-                ui.separator();
-                f.group_check(ui, "HDR Highlight Compression", "hdr_compress", |f, ui| {
-                    let w = Form::form_width(ui, &["Amount:", "Knee Point:"]);
-                    f.form_spin(ui, w, "Amount:", "hdr_amount");
-                    f.form_spin(ui, w, "Knee Point:", "hdr_knee");
-                });
-            });
-            f.group_check(ui, "Luminance-Only Mode", "luma_only", |f, ui| {
-                let w = Form::form_width(ui, &["Formula:"]);
-                f.form_combo(ui, w, "Formula:", "luma_mode");
-            });
-            f.group_check(ui, "High-Range Rescaling (VeraLux)", "high_range", |f, ui| {
-                let w = Form::form_width(ui, &["Pedestal:", "Soft Ceiling %:", "Hard Ceiling %:", "Softclip Start:"]);
-                f.form_spin(ui, w, "Pedestal:", "hr_pedestal");
-                f.form_spin(ui, w, "Soft Ceiling %:", "hr_soft_ceil_pct");
-                f.form_spin(ui, w, "Hard Ceiling %:", "hr_hard_ceil_pct");
-                f.form_spin(ui, w, "Softclip Start:", "hr_softclip_threshold");
+    let h = (ui.available_height() - qt::ROW_H - qt::SPACING - 2.0).max(80.0);
+    let scroll_out = egui::ScrollArea::vertical().id_salt(("stat_stretch", f.id)).max_height(h).auto_shrink([false, true]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 12.0;
+        qt::group(ui, crate::l10n::t("Statistical Parameters"), |ui| {
+            ui.spacing_mut().item_spacing.y = qt::SPACING;
+            let w = Form::form_width(ui, &["Target Median:", "Black Point Sigma:"]);
+            f.form_spin(ui, w, "Target Median:", "target_median");
+            f.form_spin(ui, w, "Black Point Sigma:", "blackpoint_sigma");
+            f.form_row(ui, w, "", |f, ui| {
+                f.check(ui, "Link Channels", "linked");
+                f.check(ui, "No Clipping", "no_black_clip");
+                f.check(ui, "Normalize", "normalize");
             });
         });
+        qt::group(ui, crate::l10n::t("Curves & HDR"), |ui| {
+            ui.spacing_mut().item_spacing.y = qt::SPACING;
+            let w = Form::form_width(ui, &["Curve Strength:"]);
+            f.form_row(ui, w, "", |f, ui| f.check(ui, "Apply S-Curve Boost", "apply_curves"));
+            f.form_spin(ui, w, "Curve Strength:", "curves_boost");
+            ui.separator();
+            f.group_check(ui, "HDR Highlight Compression", "hdr_compress", |f, ui| {
+                let w = Form::form_width(ui, &["Amount:", "Knee Point:"]);
+                f.form_spin(ui, w, "Amount:", "hdr_amount");
+                f.form_spin(ui, w, "Knee Point:", "hdr_knee");
+            });
+        });
+        f.group_check(ui, "Luminance-Only Mode", "luma_only", |f, ui| {
+            let w = Form::form_width(ui, &["Formula:"]);
+            f.form_combo(ui, w, "Formula:", "luma_mode");
+        });
+        f.group_check(ui, "High-Range Rescaling (VeraLux)", "high_range", |f, ui| {
+            let w = Form::form_width(ui, &["Pedestal:", "Soft Ceiling %:", "Hard Ceiling %:", "Softclip Start:"]);
+            f.form_spin(ui, w, "Pedestal:", "hr_pedestal");
+            f.form_spin(ui, w, "Soft Ceiling %:", "hr_soft_ceil_pct");
+            f.form_spin(ui, w, "Hard Ceiling %:", "hr_hard_ceil_pct");
+            f.form_spin(ui, w, "Softclip Start:", "hr_softclip_threshold");
+        });
+    });
     qt::note_hidden(ui, f.id, scroll_out.content_size.y - scroll_out.inner_rect.height());
 }
 
@@ -2996,18 +2995,10 @@ fn spcc(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
 fn spcc_left(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     ui.spacing_mut().item_spacing.y = 10.0;
     qt::row(ui, |ui| {
-        // Two buttons at their size hints, sharing what is left.
-        let font = egui::FontId::proportional(13.0);
-        let text_w =
-            |t: &str| ui.painter().layout_no_wrap(crate::l10n::t(t).to_string(), font.clone(), egui::Color32::WHITE).size().x + 16.0;
-        let (step1, viewer) = ("Step 1: Fetch Stars from Active Image", "Open Spectral Viewer");
-        let extra = ((ui.available_width() - qt::SPACING - text_w(step1) - text_w(viewer)) / 2.0).max(0.0);
-        let (w1, w2) = (text_w(step1) + extra, text_w(viewer) + extra);
-        // AstroT fetches the stars of the field in the run itself, as Siril does.
-        ui.add_enabled(false, egui::Button::new(egui::RichText::new(crate::l10n::t(step1)).strong()).min_size(egui::vec2(w1, qt::ROW_H)))
-            .on_disabled_hover_text(crate::l10n::t("AstroT fetches the Gaia stars of the field in Step 2, with the calibration"));
+        let w = ui.available_width();
         let r = ui.add(
-            egui::Button::new(egui::RichText::new(crate::l10n::t(viewer)).color(egui::Color32::WHITE)).min_size(egui::vec2(w2, qt::ROW_H)),
+            egui::Button::new(egui::RichText::new(crate::l10n::t("Open Spectral Viewer")).color(egui::Color32::WHITE))
+                .min_size(egui::vec2(w, qt::ROW_H)),
         );
         f.notes.push(("spectral_viewer", r.rect));
         if r.clicked() {
@@ -3122,21 +3113,7 @@ fn spcc_left(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
         );
     });
     qt::group(ui, crate::l10n::t("Options"), |ui| {
-        // The stars come from the catalogue positions, so there is no detection threshold: the
-        // field stays at the value TStar opens on, unused.
-        let lw = Form::form_width(ui, &["White Reference (SED):", "Star Detect Threshold (sigma):", "Gradient Surface Method:"]);
-        qt::row(ui, |ui| {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(lw, qt::ROW_H), egui::Sense::hover());
-            ui.painter().text(
-                r.left_center(),
-                egui::Align2::LEFT_CENTER,
-                crate::l10n::t("Star Detect Threshold (sigma):"),
-                egui::FontId::proportional(13.0),
-                egui::Color32::GRAY,
-            );
-            ui.add_enabled(false, egui::DragValue::new(&mut 5.0).fixed_decimals(2))
-                .on_disabled_hover_text(crate::l10n::t("The stars are the catalogue ones: no detection threshold is needed"));
-        });
+        let lw = Form::form_width(ui, &["White Reference (SED):", "Background Method:", "Gradient Surface Method:"]);
         f.form_row(ui, lw, "Background Method:", |f, ui| {
             let w = ui.available_width() - 8.0;
             f.combo(ui, "bg_method", None, w);
@@ -3146,8 +3123,6 @@ fn spcc_left(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
             f.combo(ui, "gradient", None, w);
         });
         f.check(ui, "Estimate full 3x3 correction matrix", "matrix");
-        ui.add_enabled(false, egui::Checkbox::new(&mut true, crate::l10n::t("Standard Linear Application (Recommended)")))
-            .on_disabled_hover_text(crate::l10n::t("The calibration is always applied to the linear image"));
     });
 }
 
@@ -3212,8 +3187,7 @@ fn spcc_combo(f: &mut Form, ui: &mut Ui, lw: f32, label: &str, key: &'static str
 }
 
 /// The "Results" group of `SPCCDialog::showResults`: matched stars, RMS residual, the scale
-/// factors, the model and the 3 x 3 correction matrix (`R'`, `G'`, `B'` rows; 120 px high). The
-/// Siril calibration is diagonal: the matrix holds the three factors.
+/// factors, the model and the 3 x 3 correction matrix (`R'`, `G'`, `B'` rows; 120 px high).
 fn spcc_results(ui: &mut Ui, ctx: &DialogCtx) {
     ui.spacing_mut().item_spacing.y = 10.0;
     let data = ctx.result.as_ref().and_then(|r| r.data.as_ref());
@@ -3229,6 +3203,11 @@ fn spcc_results(ui: &mut Ui, ctx: &DialogCtx) {
         [Some(r), Some(g), Some(b)] => Some([r, g, b]),
         _ => None,
     };
+    let matrix: Option<[[f64; 3]; 3]> = data
+        .and_then(|d| d.get("matrix"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .or_else(|| k.map(|[r, g, b]| [[r, 0.0, 0.0], [0.0, g, 0.0], [0.0, 0.0, b]]));
+    let model_name = data.and_then(|d| d.get("model")).and_then(|v| v.as_str()).or_else(|| k.map(|_| "diagonal"));
     qt::group(ui, crate::l10n::t("Results"), |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         let stars = match (num(&["stars"]), num(&["offered"])) {
@@ -3244,18 +3223,21 @@ fn spcc_results(ui: &mut Ui, ctx: &DialogCtx) {
             Some([r, g, b]) => format!("Scale factors (R, G, B): {r:.4}, {g:.4}, {b:.4}"),
             None => "Scale factors (R, G, B): -, -, -".to_string(),
         };
-        let model = if k.is_some() { "Model: diagonal" } else { "Model: -" };
-        for line in [stars.as_str(), rms.as_str(), scales.as_str(), model] {
+        let model = match model_name {
+            Some(m) => format!("Model: {m}"),
+            None => "Model: -".to_string(),
+        };
+        for line in [stars.as_str(), rms.as_str(), scales.as_str(), model.as_str()] {
             qt::row(ui, |ui| qt::label(ui, line));
         }
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 120.0), egui::Sense::hover());
-        matrix_table(ui, rect, k);
+        matrix_table(ui, rect, matrix);
     });
 }
 
 /// The `QTableWidget` of the correction matrix: `R G B` columns, `R' G' B'` rows, the cells
 /// stretched and centred, empty until a run.
-fn matrix_table(ui: &Ui, rect: egui::Rect, k: Option<[f64; 3]>) {
+fn matrix_table(ui: &Ui, rect: egui::Rect, matrix: Option<[[f64; 3]; 3]>) {
     let p = ui.painter();
     let font = egui::FontId::proportional(12.0);
     let (vh, hh) = (28.0, 22.0);
@@ -3273,9 +3255,8 @@ fn matrix_table(ui: &Ui, rect: egui::Rect, k: Option<[f64; 3]>) {
         let white = egui::Color32::WHITE;
         p.text(egui::pos2(x + cw / 2.0, rect.top() + hh / 2.0), egui::Align2::CENTER_CENTER, ["R", "G", "B"][i], font.clone(), white);
         p.text(egui::pos2(rect.left() + vh / 2.0, y + ch / 2.0), egui::Align2::CENTER_CENTER, ["R'", "G'", "B'"][i], font.clone(), white);
-        if let Some(k) = k {
-            for (j, kj) in k.iter().enumerate() {
-                let value = if i == j { *kj } else { 0.0 };
+        if let Some(m) = matrix {
+            for (j, &value) in m[i].iter().enumerate() {
                 let at = egui::pos2(rect.left() + vh + cw * (j as f32 + 0.5), y + ch / 2.0);
                 p.text(at, egui::Align2::CENTER_CENTER, format!("{value:.4}"), font.clone(), white);
             }

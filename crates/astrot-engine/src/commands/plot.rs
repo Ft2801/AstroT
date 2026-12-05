@@ -63,8 +63,8 @@ fn parse(args: &[String]) -> Result<Value> {
             _ => return Err(Error::param("plot", format!("Unknown parameter {a}, aborting."))),
         }
     }
-    if p.dat.is_some() && (p.series.is_some() || p.x.is_some()) {
-        return Err(Error::param("plot", "-dat reads a saved profile; -series and -x plot one array of the loaded image instead"));
+    if p.dat.is_some() && p.series.is_some() {
+        return Err(Error::param("plot", "-dat reads a saved profile; -series plots one array of the loaded image instead"));
     }
     if p.dat.is_none() && p.series.is_none() {
         return Err(words::usage_err(USAGE));
@@ -79,15 +79,27 @@ struct Curve {
     y: Vec<f64>,
 }
 
-/// Read the `plot_save_dat` layout: `#x curve1 curve2`, then one line per sample.
-fn read_dat(text: &str) -> Result<(Vec<f64>, Vec<Curve>)> {
+fn read_dat_with_x(text: &str, x_col: Option<&str>) -> Result<(Vec<f64>, Vec<Curve>, String)> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let header = lines.next().ok_or_else(|| Error::param("plot", "the file is empty"))?;
     let names: Vec<&str> = header.split_whitespace().collect();
     if names.first() != Some(&"#x") || names.len() < 2 {
         return Err(Error::param("plot", "the first line must be #x followed by the series names"));
     }
-    let mut curves: Vec<Curve> = names[1..].iter().map(|n| Curve { label: (*n).to_string(), y: Vec::new() }).collect();
+    let clean_names: Vec<&str> = names.iter().enumerate().map(|(i, n)| if i == 0 { n.trim_start_matches('#') } else { *n }).collect();
+    let x_idx = match x_col.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(wanted) => {
+            let clean_wanted = wanted.trim_start_matches('#');
+            clean_names
+                .iter()
+                .position(|&c| c.eq_ignore_ascii_case(clean_wanted))
+                .ok_or_else(|| Error::param("plot", format!("column {wanted} not found in .dat header")))?
+        }
+        None => 0,
+    };
+    let xlabel = clean_names[x_idx].to_string();
+    let y_indices: Vec<usize> = (0..names.len()).filter(|&i| i != x_idx).collect();
+    let mut curves: Vec<Curve> = y_indices.iter().map(|&i| Curve { label: clean_names[i].to_string(), y: Vec::new() }).collect();
     let mut xs = Vec::new();
     for (number, line) in lines.enumerate() {
         let fields: Vec<&str> = line.split_whitespace().collect();
@@ -102,15 +114,15 @@ fn read_dat(text: &str) -> Result<(Vec<f64>, Vec<Curve>)> {
             }
             values.push(v);
         }
-        xs.push(values[0]);
-        crate::parx::each_mut_zip(&mut (curves)[..], &(values[1..])[..], |c, v| {
-            c.y.push(*v);
-        });
+        xs.push(values[x_idx]);
+        for (c, &idx) in curves.iter_mut().zip(&y_indices) {
+            c.y.push(values[idx]);
+        }
     }
     if xs.is_empty() {
         return Err(Error::param("plot", "the file has no sample"));
     }
-    Ok((xs, curves))
+    Ok((xs, curves, xlabel))
 }
 
 const COLOURS: &[&str] = &["#1f77b4", "#d62728", "#2ca02c", "#9467bd", "#ff7f0e", "#17becf"];
@@ -197,10 +209,10 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
         let file = e.resolve(path);
         let text =
             std::fs::read_to_string(&file).map_err(|err| Error::param("plot", format!("could not read {}: {err}", file.display())))?;
-        let (xs, curves) = read_dat(&text)?;
+        let (xs, curves, xlabel) = read_dat_with_x(&text, p.x.as_deref())?;
         let title =
             p.title.clone().unwrap_or_else(|| file.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Plot".into()));
-        (xs, curves, title, "x".to_string())
+        (xs, curves, title, xlabel)
     } else {
         let series = p.series.clone().unwrap_or_default().to_ascii_lowercase();
         let img = e.image.as_ref().ok_or(Error::NoImage)?;
@@ -294,11 +306,11 @@ mod tests {
 
     #[test]
     fn a_broken_profile_is_reported_with_its_line() {
-        let err = read_dat("#x a b\n0 1\n").expect_err("the row is short");
+        let err = read_dat_with_x("#x a b\n0 1\n", None).expect_err("the row is short");
         assert!(err.to_string().contains("line 2"), "{err}");
-        let err = read_dat("x a\n0 1\n").expect_err("the header");
+        let err = read_dat_with_x("x a\n0 1\n", None).expect_err("the header");
         assert!(err.to_string().contains("#x"), "{err}");
-        let err = read_dat("#x a\n0 nan\n").expect_err("not finite");
+        let err = read_dat_with_x("#x a\n0 nan\n", None).expect_err("not finite");
         assert!(err.to_string().contains("not finite"), "{err}");
     }
 
@@ -308,5 +320,21 @@ mod tests {
         e.image = Some(Image::new(8, 8, 1).expect("the image"));
         let err = e.exec_line("plot -series=diagonal").expect_err("the series");
         assert!(err.to_string().contains("it is one of row, col, mean"), "{err}");
+    }
+
+    #[test]
+    fn dat_plot_supports_custom_x_column() {
+        let dir = std::env::temp_dir().join(format!("astrot-plot-x-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let dat = dir.join("profile_x.dat");
+        std::fs::write(&dat, "#x red green\n0 10 100\n1 20 200\n").expect("the profile");
+        let out = dir.join("px.svg");
+        let mut e = engine();
+        e.exec_line(&format!("plot -dat={} -x=red -out={}", dat.display(), out.display())).expect("custom x");
+        let svg = std::fs::read_to_string(&out).expect("svg");
+        assert!(svg.contains(">green<") && svg.contains(">red<"), "{svg}");
+        assert!(svg.contains("10.0000") && svg.contains("200.0000"), "{svg}");
+        assert!(read_dat_with_x("#x red green\n0 1 2\n", Some("missing")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

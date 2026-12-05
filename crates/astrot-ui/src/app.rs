@@ -430,8 +430,8 @@ pub struct AstroTApp {
     pub sample_canvases: crate::bgcanvas::SampleCanvases,
     /// Point canvases of the repair windows (spot heal, clone stamp, linear defect).
     pub defect_canvases: crate::defectcanvas::DefectCanvases,
-    /// Mosaics of the Image Peeker windows.
-    pub peeker_panels: crate::peekerpanel::PeekerPanels,
+    /// Mosaics of the DistPlot / SpectralViewer windows.
+    pub(crate) spectral_views: HashMap<u64, crate::spectralview::CachedSpectralCurves>,
     /// Darkness mask previews of the dark enhancement windows.
     pub dark_masks: crate::darkmask::DarkMaskPreviews,
     /// Rendered pages of the document windows: window id, page and zoom rendered, texture.
@@ -633,7 +633,7 @@ impl AstroTApp {
             mask_canvases: crate::maskcanvas::MaskCanvases::default(),
             sample_canvases: crate::bgcanvas::SampleCanvases::default(),
             defect_canvases: crate::defectcanvas::DefectCanvases::default(),
-            peeker_panels: crate::peekerpanel::PeekerPanels::default(),
+            spectral_views: HashMap::new(),
             dark_masks: crate::darkmask::DarkMaskPreviews::default(),
             ghs_panels: HashMap::new(),
             dist_plots: HashMap::new(),
@@ -4276,7 +4276,7 @@ impl AstroTApp {
             self.mask_canvases.drop_window(id);
             self.sample_canvases.drop_window(id);
             self.defect_canvases.drop_window(id);
-            self.peeker_panels.drop_window(id);
+            self.spectral_views.remove(&id);
             self.drop_dark_mask(id);
         }
     }
@@ -4314,7 +4314,7 @@ impl AstroTApp {
         self.mask_canvases.drop_window(id);
         self.sample_canvases.drop_window(id);
         self.defect_canvases.drop_window(id);
-        self.peeker_panels.drop_window(id);
+        self.spectral_views.remove(&id);
         self.analyses.remove(&id);
         self.drop_dark_mask(id);
         if self.state.window(id).is_some_and(|w| w.linked) {

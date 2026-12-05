@@ -6,7 +6,7 @@ Every command of the engine, as the console, the scripts (`.ssf`, `.tss`) and `a
 
 This file is generated from the command registry: run `ASTROT_BLESS=1 cargo test -p astrot-engine --lib command_reference` after changing a command.
 
-378 commands.
+373 commands.
 
 ## aavso_batch
 
@@ -379,6 +379,8 @@ catsearch name
 ```
 
 Pipeline catsearch: catalog search
+
+Needs a loaded image.
 
 ## cbe
 
@@ -1197,12 +1199,12 @@ Needs a loaded image.
 ## healpix
 
 ```text
-healpix map.fits [-out=skymap.fit] [-proj=aitoff|mollweide|car|tan] [-w=2048] [-h=1024] [-scaledeg=0.5] [-center=lon,lat] [-interp=bilinear|nearest] [-frame=map|gal|eq] [-channel=0] [-fill=0]
+healpix
 ```
 
-Draw a HEALPix sky map on a plane image
+Pipeline healpix: list NESTED HEALPix pixels (level 1 and 8) covering the solved image
 
-Also: `skymap`, `draw_healpix`.
+Needs a loaded image.
 
 ## help
 

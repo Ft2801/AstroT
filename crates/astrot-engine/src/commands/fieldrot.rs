@@ -92,12 +92,20 @@ fn parse(args: &[String]) -> Result<Value> {
     if az.is_some() != alt.is_some() {
         return Err(Error::param("az", "the azimuth and the altitude come together, or the position follows from -ra= and -dec="));
     }
+    let explicit_mode = words::opt(args, "mode");
+    if let Some(m) = explicit_mode
+        && !matches!(m, "altaz" | "radec")
+    {
+        return Err(Error::param("mode", format!("unknown mode {m}; expected altaz or radec")));
+    }
     if az.is_none() && (ra.is_none() || dec.is_none()) {
         return Err(words::usage_err(
             "field_rotation [-lat=45] {-az=0 -alt=45 | -ra=deg -dec=deg [-lon=deg] [-date=YYYY-MM-DDThh:mm:ss]} [-exposure=600] [-sw=36] [-sh=24] [-pitch=3.76] [-maxpix=1]",
         ));
     }
+    let mode = explicit_mode.unwrap_or(if az.is_some() { "altaz" } else { "radec" });
     Ok(json!({
+        "mode": mode,
         "lat": lat,
         "az": az,
         "alt": alt,
@@ -115,19 +123,24 @@ fn parse(args: &[String]) -> Result<Value> {
 
 fn exec(_e: &mut Engine, p: &Value) -> Result<Outcome> {
     let lat = p.get("lat").and_then(Value::as_f64).unwrap_or(45.0);
-    let (az, alt) = match (p.get("az").and_then(Value::as_f64), p.get("alt").and_then(Value::as_f64)) {
-        (Some(az), Some(alt)) => (az, alt),
-        _ => {
-            let (ra, dec) = (p.get("ra").and_then(Value::as_f64).unwrap_or(0.0), p.get("dec").and_then(Value::as_f64).unwrap_or(0.0));
-            let lon = p.get("lon").and_then(Value::as_f64).unwrap_or(0.0);
-            let seconds = match p.get("date").and_then(Value::as_str) {
-                Some(text) => parse_utc(text)?,
-                None => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0),
-            };
-            let lst = astrot_ops::sky::lst_deg(seconds, lon);
-            let (alt, az) = astrot_ops::sky::alt_az(ra, dec, lat, lst);
-            (az, alt)
-        }
+    let mode = p.get("mode").and_then(Value::as_str);
+    let use_radec = match mode {
+        Some("radec") => true,
+        Some("altaz") => false,
+        _ => !(p.get("az").and_then(Value::as_f64).is_some() && p.get("alt").and_then(Value::as_f64).is_some()),
+    };
+    let (az, alt) = if !use_radec {
+        (p.get("az").and_then(Value::as_f64).unwrap_or(90.0), p.get("alt").and_then(Value::as_f64).unwrap_or(45.0))
+    } else {
+        let (ra, dec) = (p.get("ra").and_then(Value::as_f64).unwrap_or(0.0), p.get("dec").and_then(Value::as_f64).unwrap_or(0.0));
+        let lon = p.get("lon").and_then(Value::as_f64).unwrap_or(0.0);
+        let seconds = match p.get("date").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            Some(text) => parse_utc(text)?,
+            None => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0),
+        };
+        let lst = astrot_ops::sky::lst_deg(seconds, lon);
+        let (alt, az) = astrot_ops::sky::alt_az(ra, dec, lat, lst);
+        (az, alt)
     };
     if !(-90.0..=90.0).contains(&alt) {
         return Err(Error::param("alt", "the altitude is between -90 and 90 degrees"));
@@ -171,6 +184,15 @@ fn exec(_e: &mut Engine, p: &Value) -> Result<Outcome> {
 
 pub(super) fn params() -> &'static [Param] {
     &[
+        Param {
+            key: "mode",
+            label: "Coordinates:",
+            kind: ParamKind::Choice {
+                options: &[("altaz", "Azimuth / Altitude"), ("radec", "Right ascension / Declination")],
+                default: "altaz",
+            },
+            tooltip: "Coordinate pair used to compute the field rotation",
+        },
         Param {
             key: "lat",
             label: "Latitude",
@@ -345,5 +367,32 @@ mod tests {
         assert!(e.exec_words(&["field_rotation", "-az=10"].map(str::to_string).to_vec()).is_err());
         assert!(e.exec_words(&["field_rotation", "-date=31/01/2026", "-ra=0", "-dec=0"].map(str::to_string).to_vec()).is_err());
         assert!((parse_utc("2026-01-31T23:00:00Z").unwrap() - 1_769_900_400.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn gui_radec_mode_ignores_default_altaz_fields() {
+        let mut e = Engine::new();
+        let out = e
+            .exec_json(
+                "field_rotation",
+                &json!({
+                    "mode": "radec",
+                    "lat": 45.5,
+                    "az": 90.0,
+                    "alt": 45.0,
+                    "ra": 0.0,
+                    "dec": 90.0,
+                    "lon": 0.0,
+                    "date": "2026-01-31T23:00:00",
+                    "exposure": 600.0,
+                    "sw": 36.0,
+                    "sh": 24.0,
+                    "pitch": 3.76,
+                    "maxpix": 1.0,
+                }),
+            )
+            .expect("gui radec runs");
+        let data = out.data.expect("result");
+        assert!((data["alt"].as_f64().unwrap() - 45.5).abs() < 1e-6, "pole alt from radec: {data}");
     }
 }

@@ -56,6 +56,8 @@ struct Params {
     model: String,
     residual: String,
     table: String,
+    #[serde(default)]
+    open_views: bool,
 }
 
 fn parse_isophote(args: &[String]) -> Result<Value> {
@@ -108,6 +110,7 @@ fn parse_isophote(args: &[String]) -> Result<Value> {
         model: String::new(),
         residual: String::new(),
         table: String::new(),
+        open_views: false,
     };
     let num = |k: &str, p: &mut Params| -> Result<()> {
         let Some(v) = words::opt(args, k) else { return Ok(()) };
@@ -139,6 +142,7 @@ fn parse_isophote(args: &[String]) -> Result<Value> {
     p.fix_pa = words::flag(args, "fix_pa");
     p.fix_eps = words::flag(args, "fix_eps");
     p.high_harm = words::flag(args, "high_harm");
+    p.open_views = words::flag(args, "open_views");
     p.wedge = words::opt(args, "wedge").unwrap_or("").to_string();
     p.model = words::opt(args, "model").unwrap_or("").to_string();
     p.residual = words::opt(args, "residual").unwrap_or("").to_string();
@@ -211,17 +215,22 @@ fn exec_isophote(e: &mut Engine, v: &Value) -> Result<Outcome> {
         downsample: p.downsample,
     };
     let result = analyse(&plane, &params)?;
-    if !p.model.is_empty() {
+    for (dest, label, buf) in [
+        (&p.model, "Isophote Model", &result.model),
+        (&p.residual, "Isophote Residual", &result.residual),
+    ] {
+        if dest.is_empty() && !p.open_views {
+            continue;
+        }
         let mut out = astrot_core::Image::filled(w, h, 1, 0.0)?;
-        out.data_mut().copy_from_slice(&result.model);
+        out.data_mut().copy_from_slice(buf);
         out.meta = img.meta.clone();
-        super::top_down::save_like_source(e, &p.model, &out)?;
-    }
-    if !p.residual.is_empty() {
-        let mut out = astrot_core::Image::filled(w, h, 1, 0.0)?;
-        out.data_mut().copy_from_slice(&result.residual);
-        out.meta = img.meta.clone();
-        super::top_down::save_like_source(e, &p.residual, &out)?;
+        if !dest.is_empty() {
+            super::top_down::save_like_source(e, dest, &out)?;
+        }
+        if p.open_views {
+            e.extra_views.push((label.into(), super::top_down::like_source(e, &out)));
+        }
     }
     if !p.table.is_empty() {
         std::fs::write(e.resolve(&p.table), table_csv(&result.rows))?;
@@ -264,7 +273,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
         name: "isophote",
         aliases: &["isophote_model"],
-        usage: "isophote [-cx=x] [-cy=y] [-sma0=10] [-eps=0.2] [-pa=0] [-minsma=0] [-maxsma=0] [-step=0.1] [-sclip=3] [-nclip=0] [-fix_center] [-fix_pa] [-fix_eps] [-high_harm] [-wedge=pa,width] [-downsample=1] [-model=file] [-residual=file] [-table=file.csv]",
+        usage: "isophote [-cx=x] [-cy=y] [-sma0=10] [-eps=0.2] [-pa=0] [-minsma=0] [-maxsma=0] [-step=0.1] [-sclip=3] [-nclip=0] [-fix_center] [-fix_pa] [-fix_eps] [-high_harm] [-wedge=pa,width] [-downsample=1] [-model=file] [-residual=file] [-table=file.csv] [-open_views]",
         summary: "Isophote model: fit elliptical isophotes to a galaxy and write the model, the residual and the table",
         origins: &[Origin::Toolkit],
         needs_image: true,
@@ -322,6 +331,19 @@ mod tests {
     }
 
     #[test]
+    fn open_views_pushes_model_and_residual_extra_views() {
+        let mut e = Engine::new();
+        e.image = Some(galaxy());
+        let out = e.exec_line("isophote -cx=60 -cy=60 -sma0=15 -eps=0.37 -maxsma=45 -open_views").expect("the fit");
+        let rows = out.data.as_ref().and_then(|d| d["rows"].as_array()).expect("rows");
+        assert!(!rows.is_empty());
+        let names: Vec<&str> = e.extra_views.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["Isophote Model", "Isophote Residual"]);
+        assert_eq!(e.extra_views[0].1.width(), 120);
+        assert_eq!(e.extra_views[1].1.height(), 120);
+    }
+
+    #[test]
     fn the_line_is_checked() {
         let dir = scratch("check");
         let mut e = Engine::new();
@@ -342,5 +364,18 @@ mod tests {
         let err = e.exec_line("isophote -cx=16 -cy=16 -sma0=5").expect_err("colour");
         assert!(format!("{err}").contains("monochrome"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_views_pushes_model_and_residual_extra_views() {
+        let mut e = Engine::new();
+        e.image = Some(galaxy());
+        let out = e.exec_line("isophote -cx=60 -cy=60 -sma0=15 -eps=0.37 -maxsma=45 -open_views").expect("the fit");
+        let rows = out.data.as_ref().and_then(|d| d["rows"].as_array()).expect("rows");
+        assert!(!rows.is_empty());
+        let names: Vec<&str> = e.extra_views.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["Isophote Model", "Isophote Residual"]);
+        assert_eq!(e.extra_views[0].1.width(), 120);
+        assert_eq!(e.extra_views[1].1.height(), 120);
     }
 }

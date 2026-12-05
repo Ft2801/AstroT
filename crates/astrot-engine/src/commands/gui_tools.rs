@@ -75,71 +75,6 @@ pub(crate) fn exec_satchroma(e: &mut Engine, p: &Value) -> Result<Outcome> {
     Ok(Outcome::msg(format!("satchroma: mode={name} strength={strength:.3} points={}", points.len())))
 }
 
-// ------------------------------------------------------------------ blink comparator
-/// Frame-review table: print per-file dimensions and min/max/mean for the listed files (or the
-/// folders' FITS when no file is given), so frames can be compared before stacking.
-fn parse_blink(args: &[String]) -> Result<Value> {
-    let mut files = Vec::new();
-    for a in args {
-        if a.starts_with('-') {
-            return Err(Error::param("blink", format!("Unknown parameter {a}, aborting.")));
-        }
-        files.push(a.clone());
-    }
-    Ok(json!({ "files": files }))
-}
-
-fn exec_blink(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let mut files: Vec<String> = p
-        .get("files")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|v| v.as_str().map(String::from))
-        .collect();
-    if files.is_empty() {
-        let ext = e.fits_ext.clone();
-        files = std::fs::read_dir(&e.cwd)
-            .map(|rd| {
-                rd.flatten()
-                    .filter_map(|en| {
-                        let name = en.file_name().to_string_lossy().into_owned();
-                        (name.ends_with(&format!(".{ext}")) || name.ends_with(".fits")).then(|| en.path().display().to_string())
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        files.sort();
-    }
-    let mut out = Outcome::default();
-    for f in &files {
-        let path = e.resolve(f);
-        match astrot_io::load(&path) {
-            Ok(img) => {
-                let stats: Vec<String> = img
-                    .planes()
-                    .filter_map(|plane| astrot_stats::channel_stats(plane, img.width(), img.height(), false))
-                    .map(|s| format!("mean={:.4} median={:.4} sigma={:.4}", s.mean, s.median, s.sigma))
-                    .collect();
-                out.messages.push(format!(
-                    "{}: {}x{}x{} [{}]",
-                    path.display(),
-                    img.width(),
-                    img.height(),
-                    img.channels(),
-                    stats.join("; ")
-                ));
-            }
-            Err(err) => {
-                out.messages.push(format!("{f}: cannot read ({err})"));
-            }
-        }
-    }
-    out.messages.push(format!("blink: {} frame(s) reviewed", files.len()));
-    Ok(out)
-}
-
 // ------------------------------------------------------------------ remove stars
 
 // ------------------------------------------------------------------ pedestal (the engine Setiastro's own)
@@ -209,8 +144,6 @@ fn parse_convo(args: &[String]) -> Result<Value> {
             aspect = words::num(v, "aspect")?;
         } else if let Some(v) = a.strip_prefix("-rotation=") {
             rotation = words::num(v, "rotation")?;
-        } else if let Some(v) = a.strip_prefix("-kernel=") {
-            let _ = v; // preset aliases map to default Gaussian below
         } else {
             return Err(Error::param("convo", format!("Unknown parameter {a}, aborting.")));
         }
@@ -242,57 +175,6 @@ fn exec_convo(e: &mut Engine, p: &Value) -> Result<Outcome> {
     write_planes_back(img, &out);
     super::convo_extra::apply_strength(img, &before, p.get("strength").and_then(Value::as_f64).unwrap_or(1.0));
     Ok(Outcome::msg(format!("convo: elliptical Gaussian kernel {}x{} applied", ksize, ksize)))
-}
-
-// ------------------------------------------------------------------ image peeker
-/// `the engine Image Peeker console: dimensions, channel stats, bit depth equivalent, WCS
-/// presence and the file the image came from, printed to the log.`
-fn parse_imagepeeker(args: &[String]) -> Result<Value> {
-    // The mosaic of the window: the grid, the side of a panel and the gap between the panels.
-    let grid = words::opt(args, "grid").map_or(Ok(3), |v| words::int(v, "grid"))?;
-    if !(2..=10).contains(&grid) {
-        return Err(Error::param("imagepeeker", "-grid runs from 2 to 10"));
-    }
-    let panel = words::opt(args, "panel").map_or(Ok(256), |v| words::int(v, "panel"))?;
-    if !(32..=1024).contains(&panel) {
-        return Err(Error::param("imagepeeker", "-panel runs from 32 to 1024 pixels"));
-    }
-    let sep = words::opt(args, "sep").map_or(Ok(4), |v| words::int(v, "sep"))?;
-    if !(0..=64).contains(&sep) {
-        return Err(Error::param("imagepeeker", "-sep runs from 0 to 64 pixels"));
-    }
-    for a in args {
-        if !(a.starts_with("-grid=") || a.starts_with("-panel=") || a.starts_with("-sep=")) {
-            return Err(Error::param("imagepeeker", format!("Unknown parameter {a}, aborting.")));
-        }
-    }
-    Ok(json!({ "grid": grid, "panel": panel, "sep": sep }))
-}
-
-fn exec_imagepeeker(e: &mut Engine, _p: &Value) -> Result<Outcome> {
-    let img = e.image()?;
-    let mut out = Outcome::default();
-    out.messages.push(format!("Image: {} x {} x {}", img.width(), img.height(), img.channels()));
-    if let Some(path) = e.image_path.as_ref() {
-        out.messages.push(format!("File: {}", path.display()));
-    }
-    for (c, name) in ["R", "G", "B"].iter().enumerate().take(img.channels()) {
-        if let Some(plane) = img.plane(c)
-            && let Some(s) = astrot_stats::channel_stats(plane, img.width(), img.height(), false)
-        {
-            out.messages.push(format!(
-                "channel {name}: min={:.5} max={:.5} mean={:.5} median={:.5} sigma={:.5} bgnoise={:.5}",
-                s.min, s.max, s.mean, s.median, s.sigma, s.bgnoise
-            ));
-        }
-    }
-    let wcs = astrot_core::wcs::Wcs::from_meta(&img.meta);
-    out.messages.push(match wcs {
-        Some(_) => "WCS: present (plate solved header)".into(),
-        None => "WCS: absent".into(),
-    });
-    out.messages.push(format!("FITS header cards: {}", img.meta.cards.len()));
-    Ok(out)
 }
 
 // ------------------------------------------------------------------ planetary wavelets
@@ -1242,7 +1124,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "export through the verified FITS writer",
             &[Toolkit],
             true,
-            true,
+            false,
             parse_exportfits,
             exec_exportfits,
         ),
@@ -1260,16 +1142,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                 exec_whitebalance,
             )
         },
-        s(
-            "blink",
-            "blink [file1 file2 ...]",
-            "Blink-table comparator: per-file stats of the listed frames or of the working folder",
-            &[Toolkit, Application],
-            false,
-            false,
-            parse_blink,
-            exec_blink,
-        ),
         CommandSpec {
             // The menu's "Remove Pedestal (Auto)" and the earlier spellings run this one tool.
             aliases: &["removepedestal", "remove_pedestal"],
@@ -1293,16 +1165,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             true,
             parse_convo,
             exec_convo,
-        ),
-        s(
-            "imagepeeker",
-            "imagepeeker [-grid=3] [-panel=256] [-sep=4]",
-            "Image Peeker: mosaic of the crops of the frame with geometry, per-channel statistics, file origin and WCS state",
-            &[Toolkit],
-            true,
-            false,
-            parse_imagepeeker,
-            exec_imagepeeker,
         ),
         s(
             "planetproj",

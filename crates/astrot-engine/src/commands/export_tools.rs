@@ -452,7 +452,12 @@ fn exec_table(e: &mut Engine, v: &Value) -> Result<Outcome> {
         _ => {
             let names: Vec<Value> =
                 crate::parx::map_collect(&e.tables[..], |t| json!({ "name": t.name, "columns": t.columns, "rows": t.rows.len() }));
-            Ok(Outcome { messages: Vec::new(), data: Some(json!({ "tables": names })) })
+            let messages = if e.tables.is_empty() {
+                vec!["No tables loaded.".to_string()]
+            } else {
+                e.tables.iter().map(|t| format!("{}: {} columns, {} rows", t.name, t.columns.len(), t.rows.len())).collect()
+            };
+            Ok(Outcome { messages, data: Some(json!({ "tables": names })) })
         }
     }
 }

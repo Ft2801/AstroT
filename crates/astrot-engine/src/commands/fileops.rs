@@ -852,10 +852,12 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             exec_copy_astrometry,
         ),
     ];
-    // `copy_astrometry` needs the loaded image; the two batch tools work on files.
+    // `copy_astrometry` needs the loaded image; the two batch tools are SASPro Toolkit commands on files.
     for c in &mut v {
         if c.name == "copy_astrometry" {
             c.needs_image = true;
+        } else {
+            c.origins = &[Origin::Toolkit];
         }
     }
     v

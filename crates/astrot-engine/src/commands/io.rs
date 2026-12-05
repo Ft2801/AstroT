@@ -1076,7 +1076,7 @@ mod hcompress_tests {
     /// the quantization step, for a mono image and a three-channel one.
     #[test]
     fn save_with_setcompress_writes_hcompress_tiles_readable_again() {
-        let dir = scratch("hcomp");
+        let dir = scratch("hcompress_mod");
         let (w, h) = (37usize, 23usize);
         for channels in [1usize, 3] {
             let mut e = Engine::new();

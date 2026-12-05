@@ -50,10 +50,9 @@ fn parse_one(args: &[String], usage: &str) -> Result<Value> {
 }
 
 // ------------------------------------------------------------------ catalog
-// Minimal Messier/NGC catalog for offline search (J2000, ~30 objects).
-// the engine's catsearch/conesearch query online services; AstroT serves the same
-// syntax offline from this table and, when a plate solution exists, filters by
-// the image's WCS footprint.
+// Offline bundled catalogues (Messier/NGC/IC/Stars/...) and Siril 1.5
+// `catsearch` / `conesearch` parity with WCS projection, annotations, SIMBAD /
+// IMCCE Miriade and TAP catalogue queries.
 #[derive(Debug, Clone)]
 struct CatalogEntry {
     name: &'static str,
@@ -86,170 +85,536 @@ const CATALOG: &[CatalogEntry] = &[
 fn angular_sep(ra1: f64, dec1: f64, ra2: f64, dec2: f64) -> f64 {
     let to_rad = std::f64::consts::PI / 180.0;
     let (r1, d1, r2, d2) = (ra1 * to_rad, dec1 * to_rad, ra2 * to_rad, dec2 * to_rad);
-    let sep = (d1.sin() * d2.sin() + d1.cos() * d2.cos() * (r1 - r2).cos()).acos();
+    let sep = (d1.sin() * d2.sin() + d1.cos() * d2.cos() * (r1 - r2).cos()).clamp(-1.0, 1.0).acos();
     sep / to_rad
 }
 
-fn parse_catsearch(args: &[String]) -> Result<Value> {
-    parse_one(args, "catsearch name")
-}
-fn exec_catsearch(_e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let args: RawParams = serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "exec".into(), message: e.to_string() })?;
-    // A window without its rows filled sends no words: the usage says what is missing.
-    let arg = |i: usize| args.args.get(i).ok_or_else(|| words::usage_err("catsearch name"));
-    let needle = arg(0)?.as_str();
-    let Some(dir) = super::catalogue_folder(None) else {
-        return Err(Error::param("catsearch", "the catalogues are not installed: put the data folder next to the programme"));
+fn sso_prefix(raw: &str) -> Option<(&'static str, &str)> {
+    let (pre, rest) = raw.split_once(':')?;
+    let obj = rest.trim();
+    if obj.is_empty() {
+        return None;
+    }
+    let norm = match pre.trim().to_ascii_lowercase().as_str() {
+        "a" => "a",
+        "p" => "p",
+        "c" => "c",
+        "dp" => "dp",
+        "s" => "s",
+        _ => return None,
     };
+    Some((norm, obj))
+}
+
+fn observer_coords(meta: &astrot_core::Metadata) -> Option<(f64, f64, f64)> {
+    let lon = meta.get_f64("SITELONG")?;
+    let lat = meta.get_f64("SITELAT")?;
+    let elev = meta.get_f64("SITEELEV").unwrap_or(0.0);
+    (lon.is_finite() && lat.is_finite() && elev.is_finite()).then_some((lon, lat, elev))
+}
+
+fn annotation_inside_image(wcs: &astrot_core::wcs::Wcs, width: usize, height: usize, ra: f64, dec: f64) -> Option<(f64, f64)> {
+    let p = wcs.world_to_pixel(ra, dec)?;
+    let (px, py) = (p[0] - 1.0, p[1] - 1.0);
+    (px >= 0.0 && px < width as f64 && py >= 0.0 && py < height as f64).then_some((px, py))
+}
+
+fn push_unique_annotation(annotations: &mut Vec<crate::Annotation>, item: crate::Annotation) {
+    if !item.name.is_empty() && annotations.iter().any(|a| a.name.eq_ignore_ascii_case(&item.name)) {
+        return;
+    }
+    annotations.push(item);
+}
+
+fn parse_catsearch(args: &[String]) -> Result<Value> {
+    if args.is_empty() {
+        return Err(words::usage_err("catsearch name"));
+    }
+    let query = args.join(" ");
+    if query.trim().is_empty() {
+        return Err(words::usage_err("catsearch name"));
+    }
+    ser(&RawParams { args: vec![query] })
+}
+
+fn exec_catsearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let args: RawParams = serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "exec".into(), message: e.to_string() })?;
+    let query = args.args.first().map(|s| s.trim()).filter(|s| !s.is_empty()).ok_or_else(|| words::usage_err("catsearch name"))?;
+    let img = e.image.as_ref().ok_or(Error::NoImage)?;
+    let (w, h) = (img.width(), img.height());
+    let wcs = astrot_core::wcs::Wcs::from_meta(&img.meta)
+        .ok_or_else(|| Error::param("catsearch", "This command only works on plate solved images"))?;
+
     let mut out = Outcome::default();
-    let mut found = 0usize;
-    for name in astrot_ops::catalog::NAMES.iter().copied().filter(|n| *n != "pgc") {
-        let Ok(entries) = astrot_ops::catalog::load(name, &dir) else { continue };
-        if let Some(entry) = astrot_ops::catalog::find(&entries, needle) {
-            found += 1;
-            let mag = entry.mag.map(|m| format!("{m:.2}")).unwrap_or_else(|| "-".into());
-            out.messages.push(format!(
-                "{}: {} RA {:.4} Dec {:.4} mag {} [{}]",
-                name,
-                entry.name,
+    let (obj_name, ra, dec, mag, kind, source_label) = if let Some((prefix, target)) = sso_prefix(query) {
+        if let Some(existing) = e.annotations.iter().find(|a| a.name.eq_ignore_ascii_case(target) || a.name.eq_ignore_ascii_case(query)) {
+            (existing.name.clone(), existing.ra, existing.dec, existing.mag, existing.kind.clone(), "user sso catalogue".to_string())
+        } else {
+            let date_obs = img
+                .meta
+                .get_str("DATE-OBS")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| Error::param("catsearch", "This command only works on images that have observation date information"))?;
+            e.require_online("catsearch")?;
+            let obs = observer_coords(&img.meta);
+            let sso = astrot_net::miriade_lookup(prefix, target, date_obs, obs)
+                .map_err(|err| Error::param("catsearch", format!("IMCCE query failed: {err}")))?;
+            (sso.name, sso.ra, sso.dec, sso.mag, Some(sso.kind), "IMCCE Miriade".to_string())
+        }
+    } else if let Some(existing) = e.annotations.iter().find(|a| a.name.eq_ignore_ascii_case(query)) {
+        (existing.name.clone(), existing.ra, existing.dec, existing.mag, existing.kind.clone(), "annotations".to_string())
+    } else {
+        let mut local_hit: Option<(String, astrot_ops::catalog::Entry)> = None;
+        if let Some(dir) = super::catalogue_folder(None) {
+            for name in astrot_ops::catalog::NAMES.iter().copied().filter(|n| *n != "pgc") {
+                if let Ok(entries) = astrot_ops::catalog::load(name, &dir)
+                    && let Some(entry) = astrot_ops::catalog::find(&entries, query)
+                {
+                    local_hit = Some((name.to_string(), entry.clone()));
+                    break;
+                }
+            }
+        }
+        if let Some((cat_name, entry)) = local_hit {
+            (entry.name, entry.ra, entry.dec, entry.mag, Some(entry.kind.as_str().to_string()), format!("{cat_name} catalogue"))
+        } else if let Some(entry) = CATALOG.iter().find(|c| c.name.eq_ignore_ascii_case(query)) {
+            (
+                entry.name.to_string(),
                 entry.ra,
                 entry.dec,
-                mag,
-                entry.kind.as_str()
-            ));
+                Some(f64::from(entry.mag)),
+                Some(entry.kind.to_string()),
+                "bundled catalogue".to_string(),
+            )
+        } else {
+            e.require_online("catsearch")?;
+            let simbad =
+                astrot_net::simbad_lookup(query).map_err(|err| Error::param("catsearch", format!("Object {query} not found: {err}")))?;
+            (simbad.name, simbad.ra, simbad.dec, simbad.mag, Some("simbad".to_string()), "SIMBAD".to_string())
         }
-    }
-    if found == 0 {
-        return Ok(Outcome::msg(format!("catsearch: no match for '{needle}'")));
-    }
-    out.messages.push(format!("catsearch: {found} object(s) found"));
+    };
+
+    let Some(pos) = annotation_inside_image(&wcs, w, h, ra, dec) else {
+        out.messages.push(format!("Object {query} record was found but is not within the bounds of the image"));
+        return Ok(out);
+    };
+
+    push_unique_annotation(
+        &mut e.annotations,
+        crate::Annotation {
+            name: obj_name.clone(),
+            ra,
+            dec,
+            mag,
+            kind: kind.clone(),
+            diameter_arcmin: None,
+            world_end: None,
+            end_position: None,
+            position: Some(pos),
+        },
+    );
+    let mag_txt = mag.map(|m| format!("{m:.2}")).unwrap_or_else(|| "-".into());
+    out.messages.push(format!(
+        "Found {obj_name} ({source_label}) at RA {} Dec {} mag {mag_txt}",
+        astrot_core::wcs::format_ra(ra),
+        astrot_core::wcs::format_dec(dec)
+    ));
+    out.data = Some(json!({
+        "name": obj_name,
+        "ra": ra,
+        "dec": dec,
+        "mag": mag,
+        "source": source_label,
+        "in_image": true,
+    }));
     Ok(out)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ConeParams {
+    #[serde(default)]
+    limit_mag: Option<f64>,
+    #[serde(default)]
+    cat: Option<String>,
+    #[serde(default)]
+    phot: bool,
+    #[serde(default)]
+    obscode: Option<String>,
+    #[serde(default)]
+    tag: Option<bool>,
+    #[serde(default)]
+    log: Option<bool>,
+    #[serde(default)]
+    trix: Option<usize>,
+    #[serde(default)]
+    out: Option<String>,
+}
+
+fn cone_cat_supported(cat: &str) -> bool {
+    matches!(
+        cat,
+        "auto"
+            | "tycho2"
+            | "nomad"
+            | "gaia"
+            | "gaiadr3"
+            | "ppmxl"
+            | "bsc"
+            | "apass"
+            | "apass_r"
+            | "gcvs"
+            | "vsx"
+            | "varisum"
+            | "simbad"
+            | "pgc"
+            | "hyperleda"
+            | "exo"
+            | "aavso_chart"
+            | "solsys"
+            | "localgaia"
+            | "offline"
+            | "star"
+            | "galaxy"
+            | "nebula"
+            | "cluster"
+            | "messier"
+            | "ngc"
+            | "ic"
+            | "ldn"
+            | "sh2"
+            | "stars"
+            | "constellations"
+            | "catalog"
+    )
+}
+
 fn parse_conesearch(args: &[String]) -> Result<Value> {
+    let mut p = ConeParams { limit_mag: None, cat: None, phot: false, obscode: None, tag: None, log: None, trix: None, out: None };
     for a in args {
-        if a.starts_with("-cat=")
-            || a.starts_with("-limit")
-            || *a == "-phot"
-            || a.starts_with("-obscode=")
-            || a.starts_with("-tag=")
-            || a.starts_with("-log=")
-            || a.starts_with("-trix=")
-            || a.starts_with("-out=")
-        {
-            continue;
-        }
-        if a.parse::<f64>().is_ok() && args.first().map(|x| x == a).unwrap_or(false) {
-            continue;
-        }
-        if a.starts_with("-") {
+        if let Some(v) = a.strip_prefix("-cat=") {
+            let name = v.trim().to_ascii_lowercase();
+            if name.is_empty() || !cone_cat_supported(&name) {
+                return Err(Error::param("conesearch", format!("Unknown catalogue {v}, aborting.")));
+            }
+            p.cat = Some(name);
+        } else if *a == "-phot" {
+            p.phot = true;
+        } else if let Some(v) = a.strip_prefix("-obscode=") {
+            let code = v.trim();
+            if code.len() != 3 {
+                return Err(Error::param("-obscode", "The observatory should be coded as a 3-letter word, aborting."));
+            }
+            p.obscode = Some(code.to_string());
+        } else if let Some(v) = a.strip_prefix("-tag=") {
+            match v.to_ascii_lowercase().as_str() {
+                "on" => p.tag = Some(true),
+                "off" => p.tag = Some(false),
+                _ => return Err(Error::param("-tag", format!("Invalid argument {a}, aborting."))),
+            }
+        } else if let Some(v) = a.strip_prefix("-log=") {
+            match v.to_ascii_lowercase().as_str() {
+                "on" => p.log = Some(true),
+                "off" => p.log = Some(false),
+                _ => return Err(Error::param("-log", format!("Invalid argument {a}, aborting."))),
+            }
+        } else if let Some(v) = a.strip_prefix("-trix=") {
+            let t: usize = v.parse().map_err(|_| Error::param("-trix", format!("Invalid trixel {v}, aborting.")))?;
+            p.trix = Some(t);
+        } else if let Some(v) = a.strip_prefix("-out=") {
+            if v.trim().is_empty() {
+                return Err(Error::param("-out", format!("Missing argument to {a}, aborting.")));
+            }
+            p.out = Some(v.trim().to_string());
+        } else if a.starts_with('-') {
+            return Err(Error::param("conesearch", format!("Unknown parameter {a}, aborting.")));
+        } else if p.limit_mag.is_none() {
+            let mag = a.parse::<f64>().map_err(|_| Error::param("conesearch", format!("Invalid argument {a}, aborting.")))?;
+            if !mag.is_finite() {
+                return Err(Error::param("conesearch", format!("Invalid argument {a}, aborting.")));
+            }
+            p.limit_mag = Some(mag);
+        } else {
             return Err(Error::param("conesearch", format!("Unknown parameter {a}, aborting.")));
         }
     }
-    parse_any(args)
+    ser(&p)
 }
+
+#[derive(Debug, Clone)]
+struct ConeItem {
+    name: String,
+    ra: f64,
+    dec: f64,
+    mag: Option<f64>,
+    bmag: Option<f64>,
+    pmra: Option<f64>,
+    pmdec: Option<f64>,
+    teff: Option<f64>,
+    kind: String,
+    diameter_arcmin: Option<f64>,
+}
+
 fn exec_conesearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let args: RawParams = serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "exec".into(), message: e.to_string() })?;
-    // the engine centres the search on the solved image; do not invent a sky position when WCS is absent.
-    let mut radius = 1.0f64;
-    if let Some(first) = args.args.first()
-        && let Ok(r) = first.parse::<f64>()
-    {
-        radius = r;
-    }
+    let params: ConeParams = de(p)?;
     let img = e.image.as_ref().ok_or(Error::NoImage)?;
+    let (w, h) = (img.width(), img.height());
     let wcs = astrot_core::wcs::Wcs::from_meta(&img.meta)
         .ok_or_else(|| Error::unsupported("conesearch", "an astrometric WCS is required; no default coordinates are substituted."))?;
     let [ra_c, dec_c] = wcs
-        .pixel_to_world([img.width() as f64 / 2.0, img.height() as f64 / 2.0])
+        .pixel_to_world([w as f64 / 2.0, h as f64 / 2.0])
         .ok_or_else(|| Error::unsupported("conesearch", "the image centre cannot be transformed through its WCS."))?;
-    // also allow -cat name to filter kind
-    let mut kind_filter: Option<String> = None;
-    let mut out_path: Option<String> = None;
-    for a in &args.args {
-        if let Some(v) = a.strip_prefix("-cat=") {
-            kind_filter = Some(v.to_ascii_lowercase());
+    let fov = wcs.field_of_view(w, h);
+    let radius = (fov[0].hypot(fov[1]) * 0.5).max(0.05);
+
+    let has_local_gaia = !super::gaia_library::read_sources().is_empty();
+    let cat = match params.cat.as_deref() {
+        Some("auto") | None => {
+            if has_local_gaia {
+                "localgaia"
+            } else if e.online {
+                "nomad"
+            } else {
+                "offline"
+            }
         }
-        if let Some(v) = a.strip_prefix("-out=") {
-            out_path = Some(v.to_string());
+        Some(c) => c,
+    };
+
+    let default_mag = match cat {
+        "pgc" | "hyperleda" | "exo" | "offline" | "star" | "galaxy" | "nebula" | "cluster" | "messier" | "ngc" | "ic" | "ldn" | "sh2"
+        | "stars" | "constellations" | "catalog" => None,
+        "aavso_chart" => Some(14.5),
+        "solsys" => Some(20.0),
+        _ => Some(13.0),
+    };
+    let limit_mag = match params.limit_mag {
+        Some(v) if (v + 1.0).abs() < 1e-6 => {
+            let fov_deg = fov[0].max(fov[1]);
+            Some(super::catalogue::compute_mag_limit_from_position_and_fov(ra_c, dec_c, fov_deg, super::catalogue::BRIGHTEST_STARS))
         }
-    }
-    let mut hits: Vec<&CatalogEntry> = Vec::new();
-    let mut gaia_hits: Vec<(String, f64, f64, f64, f64)> = Vec::new();
-    // Check if the user requested an online Gaia search.
-    let use_gaia = args.args.iter().any(|a| a == "-cat=gaia" || a == "-cat=gaiadr3");
-    let limit_mag = args.args.iter().find_map(|a| a.strip_prefix("-limit=")).and_then(|v| v.parse::<f64>().ok());
-    if use_gaia && e.online {
-        // Query Gaia DR3 via TAP.  An offline session skips the query and falls back to the
-        // bundled catalogue below, which is what `offline` is for.
-        let mag_limit = limit_mag.unwrap_or(18.0).min(20.0);
-        if let Some(table) = astrot_net::table("gaia").or_else(|| astrot_net::table("gaiadr3")) {
-            match astrot_net::cone_search(table, ra_c, dec_c, radius, Some(mag_limit), 5000) {
-                Ok(rows) => {
-                    for r in &rows {
-                        let sep = angular_sep(ra_c, dec_c, r.ra, r.dec);
-                        let mag = r.mag.unwrap_or(99.0);
-                        let star_name = if r.name.is_empty() { "Gaia DR3".into() } else { r.name.clone() };
-                        gaia_hits.push((star_name, r.ra, r.dec, mag, sep));
+        Some(v) if v < 0.0 => None,
+        Some(v) => Some(v),
+        None => default_mag,
+    };
+
+    let mut out = Outcome::default();
+    let mut items: Vec<ConeItem> = Vec::new();
+    let mut cat_epoch = astrot_net::J2000;
+    let mut has_names = true;
+
+    let collect_bundled = |kind_filter: Option<&str>, out_items: &mut Vec<ConeItem>| {
+        if let Some(dir) = super::catalogue_folder(None) {
+            let names: Vec<&str> = match kind_filter {
+                Some(k) if astrot_ops::catalog::file_of(k).is_some() => vec![k],
+                _ => astrot_ops::catalog::NAMES.iter().copied().filter(|n| *n != "pgc").collect(),
+            };
+            for cname in names {
+                if let Ok(entries) = astrot_ops::catalog::load(cname, &dir) {
+                    for (sep, entry) in astrot_ops::catalog::cone_search(&entries, ra_c, dec_c, radius) {
+                        let _ = sep;
+                        if let Some(kf) = kind_filter
+                            && astrot_ops::catalog::file_of(kf).is_none()
+                            && entry.kind.as_str() != kf
+                        {
+                            continue;
+                        }
+                        if let Some(lim) = limit_mag
+                            && entry.mag.is_some_and(|m| m > lim)
+                        {
+                            continue;
+                        }
+                        out_items.push(ConeItem {
+                            name: entry.name,
+                            ra: entry.ra,
+                            dec: entry.dec,
+                            mag: entry.mag,
+                            bmag: None,
+                            pmra: None,
+                            pmdec: None,
+                            teff: None,
+                            kind: entry.kind.as_str().to_string(),
+                            diameter_arcmin: entry.diameter_arcmin,
+                        });
                     }
                 }
-                Err(err) => {
-                    return Err(Error::param("conesearch", format!("the Gaia query failed: {err}")));
+            }
+        }
+        if out_items.is_empty() {
+            for entry in CATALOG {
+                if angular_sep(ra_c, dec_c, entry.ra, entry.dec) <= radius {
+                    if let Some(kf) = kind_filter
+                        && entry.kind != kf
+                    {
+                        continue;
+                    }
+                    if let Some(lim) = limit_mag
+                        && f64::from(entry.mag) > lim
+                    {
+                        continue;
+                    }
+                    out_items.push(ConeItem {
+                        name: entry.name.to_string(),
+                        ra: entry.ra,
+                        dec: entry.dec,
+                        mag: Some(f64::from(entry.mag)),
+                        bmag: None,
+                        pmra: None,
+                        pmdec: None,
+                        teff: None,
+                        kind: entry.kind.to_string(),
+                        diameter_arcmin: None,
+                    });
                 }
             }
-        } else {
-            return Err(Error::param("conesearch", "the Gaia catalogue is not available; check the network"));
+        }
+    };
+
+    let net_rows_to_items = |rows: Vec<astrot_net::Row>, kind: &str, default_label: &str| -> Vec<ConeItem> {
+        rows.into_iter()
+            .map(|r| ConeItem {
+                name: if r.name.is_empty() { default_label.to_string() } else { r.name },
+                ra: r.ra,
+                dec: r.dec,
+                mag: r.mag,
+                bmag: r.bmag,
+                pmra: r.pmra,
+                pmdec: r.pmdec,
+                teff: r.teff,
+                kind: kind.to_string(),
+                diameter_arcmin: None,
+            })
+            .collect()
+    };
+
+    match cat {
+        "localgaia" => {
+            cat_epoch = astrot_net::J2016;
+            has_names = false;
+            let rows =
+                super::gaia_library::local_cone(ra_c, dec_c, radius, limit_mag, 5000).map_err(|err| Error::param("conesearch", err))?;
+            items = net_rows_to_items(rows, "star", "Gaia DR3");
+        }
+        "offline" | "catalog" => {
+            collect_bundled(None, &mut items);
+        }
+        "star" | "galaxy" | "nebula" | "cluster" | "messier" | "ngc" | "ic" | "ldn" | "sh2" | "stars" | "constellations" => {
+            collect_bundled(Some(cat), &mut items);
+        }
+        "exo" => {
+            e.require_online("conesearch")?;
+            let rows = astrot_net::exo_cone_search(ra_c, dec_c, radius, 5000)
+                .map_err(|err| Error::param("conesearch", format!("the exoplanet query failed: {err}")))?;
+            items = net_rows_to_items(rows, "exo", "Exoplanet");
+        }
+        "aavso_chart" => {
+            return Err(Error::param("conesearch", "the AAVSO chart service is not supported; use aavso_batch or simbad/apass"));
+        }
+        "solsys" => {
+            let date_obs = img.meta.get_str("DATE-OBS").map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
+                Error::param("conesearch", "The solsys catalogue requires observation date information from a loaded image, aborting.")
+            })?;
+            e.require_online("conesearch")?;
+            let obscode = params.obscode.as_deref().unwrap_or_else(|| {
+                out.messages.push("Did not specify an observatory code, using geocentric (500) by default".to_string());
+                "500"
+            });
+            let rows = astrot_net::skybot_cone_search(ra_c, dec_c, radius * 3600.0, date_obs, obscode)
+                .map_err(|err| Error::param("conesearch", format!("the solsys query failed: {err}")))?;
+            items = net_rows_to_items(rows, "sso", "SSO");
+        }
+        other => {
+            e.require_online("conesearch")?;
+            let table = astrot_net::table(other).ok_or_else(|| Error::param("conesearch", format!("Unknown catalogue {other}")))?;
+            cat_epoch = table.epoch_jd();
+            has_names = table.name_col.is_some();
+            let rows = astrot_net::cone_search(table, ra_c, dec_c, radius, limit_mag, 5000)
+                .map_err(|err| Error::param("conesearch", format!("the {other} query failed: {err}")))?;
+            items = net_rows_to_items(rows, if matches!(other, "pgc" | "hyperleda") { "galaxy" } else { "star" }, table.name);
         }
     }
-    for entry in CATALOG {
-        if angular_sep(ra_c, dec_c, entry.ra, entry.dec) <= radius {
-            if let Some(k) = &kind_filter
-                && entry.kind != k
-            {
-                continue;
+
+    if params.phot {
+        items.retain(|it| {
+            it.mag.is_some() && (it.bmag.is_some() || it.teff.is_some() || cat == "offline" || cat == "apass" || cat == "nomad")
+        });
+    }
+    if let Some(trix_target) = params.trix {
+        items.retain(|it| htm_index(it.ra, it.dec, 3) as usize == trix_target);
+    }
+
+    let years = super::catalogue::proper_motion_years(&img.meta, cat_epoch);
+    let mut projected: Vec<(ConeItem, (f64, f64))> = Vec::new();
+    for mut it in items {
+        if years.abs() >= f64::EPSILON {
+            let cos_dec = it.dec.to_radians().cos();
+            if cos_dec.abs() > 1e-9 {
+                it.ra += it.pmra.unwrap_or(0.0) / cos_dec * years * 2.77777778e-7;
             }
-            hits.push(entry);
+            it.dec += it.pmdec.unwrap_or(0.0) * years * 2.77777778e-7;
+        }
+        if let Some(pos) = annotation_inside_image(&wcs, w, h, it.ra, it.dec) {
+            projected.push((it, pos));
         }
     }
-    crate::parx::sort_stable(&mut hits[..], |a, b| a.mag.total_cmp(&b.mag));
-    crate::parx::sort_stable(&mut gaia_hits[..], |a, b| crate::parx::cmp_nan_last(a.3, b.3));
-    let mut out = Outcome::default();
-    for h in &hits {
-        out.messages.push(format!(
-            "{} RA {:.4} Dec {:.4} mag {:.1} {} sep {:.2} deg",
-            h.name,
-            h.ra,
-            h.dec,
-            h.mag,
-            h.kind,
-            angular_sep(ra_c, dec_c, h.ra, h.dec)
-        ));
+    crate::parx::sort_stable(&mut projected[..], |a, b| {
+        crate::parx::cmp_nan_last(a.0.mag.unwrap_or(f64::NAN), b.0.mag.unwrap_or(f64::NAN))
+    });
+
+    let show_log = params.log.unwrap_or(has_names);
+    let show_tag = params.tag.unwrap_or(has_names);
+
+    for (it, pos) in &projected {
+        let sep = angular_sep(ra_c, dec_c, it.ra, it.dec);
+        if show_log {
+            let mag_s = it.mag.map(|m| format!("{m:.2}")).unwrap_or_else(|| "-".into());
+            out.messages.push(format!("{} RA {:.4} Dec {:.4} mag {mag_s} {} sep {sep:.2} deg", it.name, it.ra, it.dec, it.kind));
+        }
+        e.annotations.push(crate::Annotation {
+            name: if show_tag { it.name.clone() } else { String::new() },
+            ra: it.ra,
+            dec: it.dec,
+            mag: it.mag,
+            kind: Some(it.kind.clone()),
+            diameter_arcmin: it.diameter_arcmin,
+            world_end: None,
+            end_position: None,
+            position: Some(*pos),
+        });
     }
-    for (name, ra, dec, mag, sep) in &gaia_hits {
-        out.messages.push(format!("{name} RA {ra:.4} Dec {dec:.4} mag {mag:.1} star sep {sep:.2} deg"));
-    }
-    let total = hits.len() + gaia_hits.len();
-    out.messages.push(format!("conesearch: {} object(s) within {:.2} deg of RA {:.2} Dec {:.2}", total, radius, ra_c, dec_c));
-    if let Some(path) = out_path {
-        let full = e.cwd.join(&path);
-        let mut txt = String::from("name,ra,dec,mag,type,sep_deg\n");
-        for h in &hits {
+
+    out.messages.push(format!("conesearch: {} object(s) within {:.2} deg of RA {:.2} Dec {:.2}", projected.len(), radius, ra_c, dec_c));
+    if let Some(path) = params.out.as_deref() {
+        let full = e.resolve(path);
+        let mut txt = String::from("name,ra,dec,mag,bmag,pmra,pmdec,teff,type,sep_deg\n");
+        for (it, _) in &projected {
+            let clean = |s: &str| s.replace(',', " ");
+            let opt = |v: Option<f64>| v.map(|x| format!("{x:.3}")).unwrap_or_default();
             txt.push_str(&format!(
-                "{},{:.6},{:.6},{:.2},{},{:.4}\n",
-                h.name,
-                h.ra,
-                h.dec,
-                h.mag,
-                h.kind,
-                angular_sep(ra_c, dec_c, h.ra, h.dec)
+                "{},{:.6},{:.6},{},{},{},{},{},{},{:.4}\n",
+                clean(&it.name),
+                it.ra,
+                it.dec,
+                opt(it.mag),
+                opt(it.bmag),
+                opt(it.pmra),
+                opt(it.pmdec),
+                it.teff.map(|t| format!("{t:.0}")).unwrap_or_default(),
+                it.kind,
+                angular_sep(ra_c, dec_c, it.ra, it.dec)
             ));
-        }
-        for (name, ra, dec, mag, sep) in &gaia_hits {
-            txt.push_str(&format!("{name},{ra:.6},{dec:.6},{mag:.2},star,{sep:.4}\n"));
         }
         std::fs::write(&full, txt).map_err(|e2| Error::param("io", format!("{}: {}", full.display(), e2)))?;
         out.messages.push(format!("conesearch: written {}", full.display()));
     }
+    out.data = Some(json!({
+        "catalogue": cat,
+        "count": projected.len(),
+        "log": show_log,
+        "tag": show_tag,
+        "phot": params.phot,
+        "trix": params.trix,
+    }));
     Ok(out)
 }
 
@@ -2345,7 +2710,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         params: &[],
     };
     vec![
-        s("catsearch", "catsearch name", "Pipeline catsearch: catalog search", parse_catsearch, exec_catsearch, false),
+        s("catsearch", "catsearch name", "Pipeline catsearch: catalog search", parse_catsearch, exec_catsearch, true),
         s(
             "conesearch",
             "conesearch [limit_magnitude] [-cat=] [-phot] [-obscode=] [-tag={on|off}] [-log={on|off}] [-trix=] [-out=]",
@@ -2806,7 +3171,47 @@ fn exec_eqcrop(e: &mut Engine, p: &Value) -> Result<Outcome> {
         })?
     };
     let image_size = width.max(height);
-    let margin_px = match (p.get("marginpx").and_then(Value::as_i64), p.get("marginasec").and_then(Value::as_f64)) {
+    let parse_int_opt = |k: &str| -> Result<Option<i64>> {
+        match p.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Number(n)) => {
+                n.as_i64().ok_or_else(|| Error::param("eqcrop", format!("margin in pixels is incorrect (-marginpx={n})"))).map(Some)
+            }
+            Some(Value::String(s)) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    Ok(None)
+                } else {
+                    t.parse::<i64>().map(Some).map_err(|_| Error::param("eqcrop", format!("margin in pixels is incorrect (-marginpx={t})")))
+                }
+            }
+            _ => Err(Error::param("eqcrop", "margin in pixels is incorrect")),
+        }
+    };
+    let parse_float_opt = |k: &str| -> Result<Option<f64>> {
+        match p.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Number(n)) => n
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| Error::param("eqcrop", format!("margin in arcsec is incorrect (-marginasec={n})")))
+                .map(Some),
+            Some(Value::String(s)) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    Ok(None)
+                } else {
+                    t.parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .ok_or_else(|| Error::param("eqcrop", format!("margin in arcsec is incorrect (-marginasec={t})")))
+                        .map(Some)
+                }
+            }
+            _ => Err(Error::param("eqcrop", "margin in arcsec is incorrect")),
+        }
+    };
+    let margin_px = match (parse_int_opt("marginpx")?, parse_float_opt("marginasec")?) {
         (Some(px), None) => {
             if px < 0 || px as usize >= image_size {
                 return Err(Error::param("eqcrop", format!("margin in pixels is incorrect (-marginpx={px})")));
@@ -2814,6 +3219,9 @@ fn exec_eqcrop(e: &mut Engine, p: &Value) -> Result<Outcome> {
             Some(px)
         }
         (None, Some(asec)) => {
+            if asec < 0.0 {
+                return Err(Error::param("eqcrop", format!("margin in arcsec is incorrect (-marginasec={asec})")));
+            }
             // `get_wcs_image_resolution` is the scale in degrees per pixel.
             let resolution = wcs.pixel_scale().iter().sum::<f64>() * 0.5;
             if resolution.is_nan() || resolution <= 0.0 {
@@ -3075,6 +3483,21 @@ mod tests {
         e.image = Some(Image::new(20, 20, 1).expect("a frame"));
         let err = e.exec_line("eqcrop 0 0 0.001 0.001").expect_err("no solution");
         assert!(err.to_string().contains("WCS"), "{err}");
+
+        // GUI dialog submits string margins and negative declinations; both must work.
+        let mut e = crate::Engine::new();
+        e.image = Some(solved_image(120, 120, 83.82, -5.39));
+        let gui_json = json!({
+            "ra1": 83.82 - 0.005,
+            "dec1": -5.39 - 0.005,
+            "ra2": 83.82 + 0.005,
+            "dec2": -5.39 + 0.005,
+            "marginpx": "0",
+            "marginasec": "",
+            "minsize": 0
+        });
+        e.exec_json("eqcrop", &gui_json).expect("GUI JSON negative dec + string margin");
+        assert_eq!(e.image.as_ref().unwrap().width(), 38);
     }
 
     #[test]
@@ -3127,6 +3550,52 @@ mod tests {
         e.image = Some(Image::new(8, 8, 1).expect("unsolved"));
         let err = e.exec_line("findcompstars Vega -catalog=offline").expect_err("no WCS no companions");
         assert!(err.to_string().contains("astrometric WCS"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn catsearch_resolves_local_objects_inside_wcs_and_checks_sso_and_bounds() {
+        let mut e = crate::Engine::new();
+        e.online = false;
+        e.image = Some(Image::new(16, 16, 1).expect("unsolved"));
+        assert!(e.exec_line("catsearch Vega").is_err(), "requires plate solve");
+
+        // Image centred on Vega (RA 279.2347, Dec 38.7837).
+        e.image = Some(solved_image(640, 640, 279.2347, 38.7837));
+        let out = e.exec_line("catsearch Vega").expect("Vega resolved locally");
+        assert!(out.messages.iter().any(|m| m.contains("Found Vega")), "{:?}", out.messages);
+        assert!(e.annotations.iter().any(|a| a.name == "Vega" && a.position.is_some()));
+
+        // An object outside the FOV is reported cleanly and not added to annotations.
+        let out = e.exec_line("catsearch M31").expect("out-of-bounds object reports cleanly");
+        assert!(out.messages.iter().any(|m| m.contains("not within the bounds")), "{:?}", out.messages);
+        assert!(!e.annotations.iter().any(|a| a.name == "M31"));
+
+        // SSO requires DATE-OBS and online mode.
+        let err = e.exec_line("catsearch a:Ceres").expect_err("needs DATE-OBS");
+        assert!(err.to_string().contains("observation date"), "{err}");
+    }
+
+    #[test]
+    fn conesearch_validates_options_annotates_image_and_respects_tag_log_out() {
+        let dir = dir_scratch("conesearch");
+        let mut e = crate::Engine::new();
+        e.online = false;
+        e.cwd = dir.clone();
+        // Centred on Vega so bundled Vega falls inside frame.
+        e.image = Some(solved_image(1200, 1200, 279.2347, 38.7837));
+        assert!(e.exec_line("conesearch -obscode=AB").is_err());
+        assert!(e.exec_line("conesearch -tag=maybe").is_err());
+        assert!(e.exec_line("conesearch -log=maybe").is_err());
+        assert!(e.exec_line("conesearch -trix=notnum").is_err());
+        assert!(e.exec_line("conesearch -cat=nonsense").is_err());
+
+        let out = e.exec_line("conesearch -cat=offline -tag=off -log=off -out=cone.csv").expect("offline conesearch");
+        assert_eq!(out.messages.len(), 2, "log=off hides per-object lines: {:?}", out.messages);
+        assert!(!e.annotations.is_empty(), "projected objects annotated");
+        assert!(e.annotations.iter().all(|a| a.name.is_empty()), "tag=off hides labels");
+        let csv = std::fs::read_to_string(dir.join("cone.csv")).expect("csv written");
+        assert!(csv.contains("Vega,"), "{csv}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

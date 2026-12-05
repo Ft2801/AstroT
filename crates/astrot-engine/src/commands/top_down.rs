@@ -239,13 +239,13 @@ pub(crate) fn leave(img: &mut Image, mask: Option<&mut Vec<f32>>, view: View) {
     }
 }
 
-/// Saves a frame a command made, in the order the rows of its source are held.
-pub(crate) fn save_like_source(e: &crate::Engine, name: &str, img: &Image) -> astrot_core::Result<()> {
-    let options = astrot_io::SaveOptions::default();
-    if !e.turned {
-        return astrot_io::save(e.resolve(name), img, &options);
-    }
+/// Converts a top-down image produced by a command back to the orientation and
+/// WCS convention of its source image.
+pub(crate) fn like_source(e: &crate::Engine, img: &Image) -> Image {
     let mut out = img.clone();
+    if !e.turned {
+        return out;
+    }
     let h = out.height();
     let snapshot = out.meta.cards.clone();
     for card in &mut out.meta.cards {
@@ -255,6 +255,16 @@ pub(crate) fn save_like_source(e: &crate::Engine, name: &str, img: &Image) -> as
     }
     astrot_ops::mirror_x(&mut out);
     out.meta.display_top_down = false;
+    out
+}
+
+/// Saves a frame a command made, in the order the rows of its source are held.
+pub(crate) fn save_like_source(e: &crate::Engine, name: &str, img: &Image) -> astrot_core::Result<()> {
+    let options = astrot_io::SaveOptions::default();
+    if !e.turned {
+        return astrot_io::save(e.resolve(name), img, &options);
+    }
+    let out = like_source(e, img);
     astrot_io::save(e.resolve(name), &out, &options)
 }
 

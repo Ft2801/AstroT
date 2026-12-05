@@ -27,215 +27,13 @@
 // by Fabio Tempera (Ft2801) in 2026.
 // -----------------------------------------------------------------------------
 
-use std::path::PathBuf;
-
 use astrot_core::{Error, Result};
-use astrot_ops::catalog::{self, Entry};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{de, ser};
 use crate::registry::{CommandSpec, Origin};
 use crate::{Engine, Outcome, words};
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct SearchParams {
-    catalog: String,
-    name: Option<String>,
-    ra: Option<f64>,
-    dec: Option<f64>,
-    radius: Option<f64>,
-    mag: Option<f64>,
-    max: usize,
-    out: Option<String>,
-    dir: Option<String>,
-}
-
-const USAGE: &str = "catalog_search -catalog=messier|ngc|ic|ldn|sh2|stars|constellations|constellationsnames|pgc|celestial|all \
-[-name=text] [-ra=deg -dec=deg -radius=arcmin] [-mag=limit] [-max=50] [-out=file.csv] [-dir=data folder]";
-
-/// The data folder that holds the bundled catalogues: `-dir`, the first data folder with
-/// `messier.csv`, or the `data` folder of the working directory.
-fn data_folder(explicit: Option<&str>) -> Option<PathBuf> {
-    super::catalogue_folder(explicit)
-}
-
-fn parse(args: &[String]) -> Result<Value> {
-    let mut p =
-        SearchParams { catalog: "all".into(), name: None, ra: None, dec: None, radius: None, mag: None, max: 50, out: None, dir: None };
-    for a in args {
-        if !a.starts_with('-') {
-            return Err(words::usage_err(USAGE));
-        }
-        let key = a.trim_start_matches('-').split('=').next().unwrap_or("");
-        match key {
-            "catalog" | "cat" => p.catalog = words::opt(args, key).unwrap_or("all").to_ascii_lowercase(),
-            "name" => p.name = words::opt(args, "name").map(str::to_string),
-            "ra" => p.ra = Some(words::num(words::opt(args, "ra").unwrap_or("0"), "ra")?),
-            "dec" => p.dec = Some(words::num(words::opt(args, "dec").unwrap_or("0"), "dec")?),
-            "radius" => p.radius = Some(words::num(words::opt(args, "radius").unwrap_or("0"), "radius")?),
-            "mag" => p.mag = Some(words::num(words::opt(args, "mag").unwrap_or("0"), "mag")?),
-            "max" => p.max = words::int(words::opt(args, "max").unwrap_or("50"), "max")?.clamp(1, 100_000) as usize,
-            "out" => p.out = words::opt(args, "out").map(str::to_string),
-            "dir" => p.dir = words::opt(args, "dir").map(str::to_string),
-            _ => return Err(Error::param("catalog_search", format!("Unknown parameter {a}, aborting."))),
-        }
-    }
-    if p.name.is_none() && (p.ra.is_none() || p.dec.is_none()) {
-        return Err(words::usage_err(USAGE));
-    }
-    if p.radius.is_some() && (p.ra.is_none() || p.dec.is_none()) {
-        return Err(Error::param("catalog_search", "-radius needs -ra and -dec"));
-    }
-    if p.radius.unwrap_or(0.0) < 0.0 {
-        return Err(Error::param("catalog_search", "-radius is a positive number of arcminutes"));
-    }
-    if !["all", "catalogue"].contains(&p.catalog.as_str()) && catalog::file_of(&p.catalog).is_none() {
-        return Err(Error::param("catalog_search", format!("-catalog={}, it is one of all, {}", p.catalog, catalog::NAMES.join(", "))));
-    }
-    ser(&p)
-}
-
-fn selected(name: &str) -> Vec<&'static str> {
-    if name == "all" {
-        // The engine annotation set and the object list; `pgc.csv` is forty megabytes
-        // and is only read when it is asked for, like the annotation menu of the suite.
-        catalog::NAMES.iter().copied().filter(|n| *n != "pgc").collect()
-    } else {
-        catalog::NAMES.iter().copied().filter(|n| *n == name).collect()
-    }
-}
-
-fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
-    let p: SearchParams = de(v)?;
-    let Some(dir) = data_folder(p.dir.as_deref()) else {
-        return Err(Error::param("catalog_search", "the catalogues are not installed: pass -dir=<data folder> or bundle the data folder"));
-    };
-    let mut outcome = Outcome::default();
-    let mut rows: Vec<(String, Entry)> = Vec::new();
-    let mut loaded = 0usize;
-    for name in selected(&p.catalog) {
-        let entries = match catalog::load(name, &dir) {
-            Ok(entries) => entries,
-            Err(err) => {
-                outcome.messages.push(format!("{name}: {err}"));
-                continue;
-            }
-        };
-        loaded += 1;
-        let mut found: Vec<(f64, Entry)> = if let Some(query) = p.name.as_deref() {
-            match catalog::find(&entries, query) {
-                Some(entry) => vec![(0.0, entry.clone())],
-                None => Vec::new(),
-            }
-        } else {
-            let (ra, dec, radius) = (p.ra.unwrap_or(0.0), p.dec.unwrap_or(0.0), p.radius.unwrap_or(0.0) / 60.0);
-            catalog::cone_search(&entries, ra, dec, radius)
-        };
-        found.retain(|(_, entry)| p.mag.map(|limit| entry.mag.map(|m| m <= limit).unwrap_or(true)).unwrap_or(true));
-        found.truncate(p.max);
-        for (_, entry) in found {
-            rows.push((name.to_string(), entry));
-        }
-    }
-    if rows.is_empty() {
-        return Err(Error::param("catalog_search", format!("no object found in {loaded} catalogues for the search, nothing to report")));
-    }
-    for (catalogue, entry) in rows.iter().take(200) {
-        let size = entry.diameter_arcmin.map(|d| format!("{d:.1}'")).unwrap_or_else(|| "-".into());
-        let mag = entry.mag.map(|m| format!("{m:.2}")).unwrap_or_else(|| "-".into());
-        let alias = if entry.alias.is_empty() { String::new() } else { format!("  ({})", entry.alias) };
-        outcome
-            .messages
-            .push(format!("{}  RA {:.5}  Dec {:+.5}  mag {}  size {}  [{}]{alias}", entry.name, entry.ra, entry.dec, mag, size, catalogue));
-    }
-    if let Some(path) = p.out.as_deref() {
-        let target = e.resolve(path);
-        std::fs::write(&target, catalog::to_csv(&rows))
-            .map_err(|err| Error::param("catalog_search", format!("could not write {}: {err}", target.display())))?;
-        outcome.messages.push(format!("{} objects written to {}", rows.len(), target.display()));
-    }
-    outcome.messages.push(format!("{} objects found", rows.len()));
-    Ok(outcome)
-}
-
-/// Online catalogue query: the TAP cone search of `astrot-net`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct QueryParams {
-    catalog: String,
-    ra: f64,
-    dec: f64,
-    radius: f64,
-    limitmag: Option<f64>,
-    max: usize,
-    out: Option<String>,
-}
-
-const QUERY_USAGE: &str = "catalog_query -catalog=gaia|gaiadr3|apass|nomad|tycho2|bsc|ppmxl|gcvs|vsx|varisum|pgc|hyperleda|simbad -ra=deg -dec=deg [-radius=30] [-limitmag=] [-max=3000] [-out=file.csv]";
-
-fn parse_query(args: &[String]) -> Result<Value> {
-    let mut catalog = String::new();
-    let mut ra = None;
-    let mut dec = None;
-    let mut p = QueryParams { catalog: String::new(), ra: 0.0, dec: 0.0, radius: 30.0, limitmag: None, max: 3000, out: None };
-    for a in args {
-        if !a.starts_with('-') {
-            return Err(words::usage_err(QUERY_USAGE));
-        }
-        let key = a.trim_start_matches('-').split('=').next().unwrap_or("");
-        match key {
-            "catalog" | "cat" => catalog = words::opt(args, key).unwrap_or("").to_ascii_lowercase(),
-            "ra" => ra = Some(words::num(words::opt(args, "ra").unwrap_or("0"), "ra")?),
-            "dec" => dec = Some(words::num(words::opt(args, "dec").unwrap_or("0"), "dec")?),
-            "radius" => p.radius = words::num(words::opt(args, "radius").unwrap_or("30"), "radius")?,
-            "limitmag" => p.limitmag = Some(words::num(words::opt(args, "limitmag").unwrap_or("0"), "limitmag")?),
-            "max" => p.max = words::int(words::opt(args, "max").unwrap_or("3000"), "max")?.clamp(1, 100_000) as usize,
-            "out" => p.out = words::opt(args, "out").map(str::to_string),
-            _ => return Err(Error::param("catalog_query", format!("Unknown parameter {a}, aborting."))),
-        }
-    }
-    if astrot_net::table(&catalog).is_none() {
-        let names: Vec<&str> = astrot_net::TABLES.iter().map(|t| t.name).collect();
-        return Err(Error::param("catalog_query", format!("-catalog={catalog}, it is one of {}", names.join(", "))));
-    }
-    let (Some(ra), Some(dec)) = (ra, dec) else {
-        return Err(words::usage_err(QUERY_USAGE));
-    };
-    if !(0.0..=360.0).contains(&ra) || !(-90.0..=90.0).contains(&dec) {
-        return Err(Error::param("catalog_query", "the position is not on the sky"));
-    }
-    if !(0.001..=600.0).contains(&p.radius) {
-        return Err(Error::param("catalog_query", "-radius runs from 0.001 to 600 arcminutes"));
-    }
-    p.catalog = catalog;
-    p.ra = ra;
-    p.dec = dec;
-    ser(&p)
-}
-
-fn exec_query(e: &mut Engine, v: &Value) -> Result<Outcome> {
-    e.require_online("catalog_query")?;
-    let p: QueryParams = de(v)?;
-    let table = astrot_net::table(&p.catalog).ok_or_else(|| Error::param("catalog_query", "the catalogue is not known"))?;
-    let rows = astrot_net::cone_search(table, p.ra, p.dec, p.radius / 60.0, p.limitmag, p.max)
-        .map_err(|err| Error::param("catalog_query", format!("the catalogue query failed: {err}")))?;
-    if rows.is_empty() {
-        return Err(Error::param("catalog_query", "the server answered with no object in the cone"));
-    }
-    let mut outcome = Outcome::default();
-    for row in rows.iter().take(200) {
-        let mag = row.mag.map(|m| format!("{m:.2}")).unwrap_or_else(|| "-".into());
-        outcome.messages.push(format!("{}  RA {:.5}  Dec {:+.5}  mag {}", row.name, row.ra, row.dec, mag));
-    }
-    if let Some(path) = p.out.as_deref() {
-        let target = e.resolve(path);
-        std::fs::write(&target, astrot_net::to_csv(table, &rows))
-            .map_err(|err| Error::param("catalog_query", format!("could not write {}: {err}", target.display())))?;
-        outcome.messages.push(format!("{} stars written to {}", rows.len(), target.display()));
-    }
-    outcome.messages.push(format!("{} stars found in {} around RA {:.4} Dec {:+.4}", rows.len(), table.name, p.ra, p.dec));
-    Ok(outcome)
-}
 
 // ------------------------------------------------------------------------- catquery
 
@@ -469,8 +267,6 @@ fn exec_catmag(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&img.meta) else {
         return Err(Error::param("catmag", "Image is not plate solved!"));
     };
-    e.require_online("catmag")?;
-    let table = astrot_net::table("gaia").ok_or_else(|| Error::param("catmag", "Failed to initialize the catalogue query"))?;
     let (width, height) = (img.width(), img.height());
     let Some(centre) = wcs.pixel_to_world([width as f64 * 0.5, height as f64 * 0.5]) else {
         return Err(Error::param("catmag", "the centre of the image does not project through its WCS"));
@@ -491,8 +287,19 @@ fn exec_catmag(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let limit_mag = compute_mag_limit_from_position_and_fov(centre[0], centre[1], fov_degrees, nb_stars_in_image.max(1)) + 1.0;
     messages.push(format!("catalogue limit magnitude set to {limit_mag:.1}"));
     let radius = (fov_degrees / 2.0).max(0.001);
-    let mut rows = astrot_net::cone_search(table, centre[0], centre[1], radius, Some(limit_mag), 5000)
-        .map_err(|err| Error::param("catmag", format!("Failed to get stars from catalog: {err}")))?;
+    // Prefer the offline local Gaia library when it already covers this field; otherwise query remote Gaia.
+    let mut rows = match super::gaia_library::local_cone(centre[0], centre[1], radius, Some(limit_mag), 5000) {
+        Ok(local_rows) if !local_rows.is_empty() => {
+            messages.push(format!("Using local Gaia catalogue ({} stars in cone)", local_rows.len()));
+            local_rows
+        }
+        _ => {
+            e.require_online("catmag")?;
+            let table = astrot_net::table("gaia").ok_or_else(|| Error::param("catmag", "Failed to initialize the catalogue query"))?;
+            astrot_net::cone_search(table, centre[0], centre[1], radius, Some(limit_mag), 5000)
+                .map_err(|err| Error::param("catmag", format!("Failed to get stars from catalog: {err}")))?
+        }
+    };
     if rows.is_empty() {
         return Err(Error::param("catmag", "Failed to get stars from catalog"));
     }
@@ -570,18 +377,6 @@ fn exec_catmag(e: &mut Engine, v: &Value) -> Result<Outcome> {
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
-            name: "catalog_search",
-            aliases: &["catalog_lookup"],
-            usage: USAGE,
-            summary: "Search the bundled offline catalogues (deep-sky and stellar lists) by name or around a position",
-            origins: &[Origin::Engine, Origin::Toolkit],
-            needs_image: false,
-            records_history: false,
-            parse,
-            exec,
-            params: &[],
-        },
-        CommandSpec {
             name: "catmag",
             aliases: &[],
             usage: CATMAG_USAGE,
@@ -605,32 +400,12 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             exec: exec_catquery,
             params: &[],
         },
-        CommandSpec {
-            name: "catalog_query",
-            aliases: &["online_catalog"],
-            usage: QUERY_USAGE,
-            summary: "Query SIMBAD, VizieR or Gaia through TAP around a position, with the columns of Pipeline's catalogue interface",
-            origins: &[Origin::Engine, Origin::Toolkit],
-            needs_image: false,
-            records_history: false,
-            parse: parse_query,
-            exec: exec_query,
-            params: &[],
-        },
     ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn engine() -> Engine {
-        Engine::new()
-    }
-
-    fn data() -> String {
-        std::env::var("ASTROT_DATA_DIR").unwrap_or_else(|_| format!("{}/../../data", env!("CARGO_MANIFEST_DIR")))
-    }
 
     fn cat_args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
@@ -687,63 +462,5 @@ mod tests {
         assert!(parse_catquery(&cat_args(&["-ra=10"])).is_err(), "the pair goes together");
         assert!(parse_catquery(&cat_args(&["-obscode=AB"])).is_err(), "three letters");
         assert!(parse_catquery(&cat_args(&["-out="])).is_err());
-    }
-
-    #[test]
-    fn search_by_name_and_write_the_csv() {
-        let mut e = engine();
-        let dir = std::env::temp_dir().join(format!("astrot-catsearch-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("found.csv");
-        let line = format!("catalog_search -catalog=messier -name=M42 \"-out={}\" \"-dir={}\"", path.display(), data());
-        let out = e.exec_line(&line).expect("the search");
-        assert!(out.messages.iter().any(|m| m.starts_with("M42  RA 83.81817")), "{:?}", out.messages);
-        let csv = std::fs::read_to_string(&path).expect("the csv");
-        assert!(csv.starts_with("catalogue,name,alias,ra,dec,diameter,mag,kind"), "{csv}");
-        assert!(csv.contains("messier,M42,"), "{csv}");
-    }
-
-    #[test]
-    fn a_cone_search_uses_arcminutes_and_reports_the_nearest_first() {
-        let mut e = engine();
-        let line = format!("catalog_search -catalog=messier -ra=83.82208 -dec=-5.39111 -radius=360 -max=5 \"-dir={}\"", data());
-        let out = e.exec_line(&line).expect("the search");
-        assert!(out.messages[0].starts_with("M42"), "{:?}", out.messages);
-        assert!(out.messages.iter().any(|m| m.contains("objects found")));
-    }
-
-    #[test]
-    fn the_shipped_data_folder_is_found_from_the_environment_or_the_argument() {
-        let p: SearchParams = serde_json::from_value(serde_json::json!({
-            "catalog":"messier","name":"M42","ra":null,"dec":null,"radius":null,"mag":null,"max":50,"out":null,"dir":data()
-        }))
-        .expect("the parameters");
-        let dir = data_folder(p.dir.as_deref()).expect("the data folder");
-        assert!(dir.join("messier.csv").exists());
-    }
-
-    #[test]
-    fn the_online_query_refuses_an_unknown_table_and_a_missing_position() {
-        let mut e = engine();
-        let err = e.exec_line("catalog_query -catalog=hubble -ra=10 -dec=20").expect_err("unknown");
-        assert!(err.to_string().contains("it is one of"), "{err}");
-        let err = e.exec_line("catalog_query -catalog=gaia -dec=20").expect_err("no ra");
-        assert!(err.to_string().contains("catalog_query"), "{err}");
-        let err = e.exec_line("catalog_query -catalog=gaia -ra=10 -dec=95").expect_err("off the sky");
-        assert!(err.to_string().contains("not on the sky"), "{err}");
-    }
-
-    #[test]
-    fn an_unknown_catalogue_is_refused_with_the_list() {
-        let mut e = engine();
-        let err = e.exec_line("catalog_search -catalog=hubble -name=M42").expect_err("unknown");
-        assert!(err.to_string().contains("it is one of all"), "{err}");
-    }
-
-    #[test]
-    fn a_search_without_a_name_or_a_position_is_refused() {
-        let mut e = engine();
-        let err = e.exec_line("catalog_search -catalog=messier").expect_err("no query");
-        assert!(err.to_string().contains("catalog_search"), "{err}");
     }
 }

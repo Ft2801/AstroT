@@ -204,11 +204,14 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
             .map_err(|err| Error::param("pcc", format!("the catalogue query failed: {err}")))?;
         // `photometric_cc`: the stars are projected at the date of the image (proper motions).
         let years = super::catalogue::proper_motion_years(&e.image()?.meta, table.epoch_jd());
+        let is_bv_catalogue = matches!(p.catalog.as_str(), "apass" | "apass_r" | "nomad" | "tycho2" | "bsc" | "simbad");
         rows.iter()
             .map(|r| {
-                let bv = match (r.bmag, r.mag) {
-                    (Some(bp), Some(g)) => gaia_bp_rp_to_bv(bp - g),
-                    _ => 0.6,
+                let bv = match (r.bmag, r.rpmag, r.mag) {
+                    (Some(bp), Some(rp), _) => gaia_bp_rp_to_bv(bp - rp),
+                    (Some(b), None, Some(v)) if is_bv_catalogue => b - v,
+                    (Some(bp), None, Some(g)) => bp - g,
+                    _ => 0.65,
                 };
                 let (ra, dec) = r.moved(years);
                 Star { ra, dec, bv, teff: r.teff.unwrap_or(0.0) }

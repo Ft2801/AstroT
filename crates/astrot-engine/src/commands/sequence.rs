@@ -1028,9 +1028,6 @@ fn exec_setref(e: &mut Engine, v: &Value) -> Result<Outcome> {
 /// The directories a TStar stacking project is made of, all of them hanging from its root.
 const PROJECT_DIRS: [&str; 6] = ["biases", "darks", "flats", "lights", "process", "output"];
 
-/// The extensions TStar takes for raw material when a pattern is read as a prefix.
-const RAW_EXTENSIONS: [&str; 10] = ["cr2", "nef", "arw", "dng", "orf", "rw2", "raf", "pef", "tif", "tiff"];
-
 /// The root of a project: an absolute path stands on its own, a relative one hangs from the
 /// working directory, as TStar resolves it.
 fn project_root(cwd: &std::path::Path, path: &str) -> std::path::PathBuf {
@@ -1042,21 +1039,6 @@ fn project_root(cwd: &std::path::Path, path: &str) -> std::path::PathBuf {
 fn project_file(root: &std::path::Path) -> std::path::PathBuf {
     let name = root.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "project".to_string());
     root.join(format!("{name}.astrot_project.json"))
-}
-
-/// The files of a directory whose name ends in one of the given extensions, in order.
-fn files_with_ext(dir: &std::path::Path, exts: &[&str]) -> Result<Vec<std::path::PathBuf>> {
-    let mut out: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
-        .map_err(|e| Error::io(dir, e))?
-        .filter_map(|r| r.ok())
-        .map(|r| r.path())
-        .filter(|p| {
-            let name = p.file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-            exts.iter().any(|e| name.ends_with(e))
-        })
-        .collect();
-    out.sort();
-    Ok(out)
 }
 
 /// The one "new" tool. Three things used to answer to this word: a blank image of a given size

@@ -59,8 +59,8 @@ pub use commands::process_dialogs::resize_bilinear as mask_resize_bilinear;
 pub use commands::shapes_mask as mask_preview_from_shapes;
 pub use commands::solar::{preset_values as solar_preset_values, preset_xml as solar_preset_xml};
 pub use commands::{
-    CalibrationPoint, SpccLists, display_luts as tstar_display_luts, generate_tstar_mask, lut_lookup as tstar_lut_lookup,
-    parse_distribution, read_distribution, spcc_lists,
+    CalibrationPoint, SpccCurveRole, SpccLists, SpccPlotCurve, SpccViewerQuery, display_luts as tstar_display_luts, generate_tstar_mask,
+    lut_lookup as tstar_lut_lookup, parse_distribution, read_distribution, spcc_lists, spcc_selection_curves,
 };
 pub use registry::{CommandSpec, InfoSource, Origin, Param, ParamKind};
 pub use script::{ScriptLine, parse_script};

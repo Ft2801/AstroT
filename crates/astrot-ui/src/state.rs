@@ -151,6 +151,8 @@ pub enum WindowKind {
     LiveStack(Box<crate::livestack::LiveStackForm>),
     /// SASPro Function Bundles, View Bundles and Workflow Assistant, in one window.
     Bundles(Box<crate::bundles::BundlesForm>),
+    /// SPCC Spectral Viewer plotting the selected SED, filter, and sensor QE curves.
+    SpectralViewer(Box<crate::spectralview::SpectralViewerState>),
     /// Planet stacking window: the multipoint engine of the discs (`planetarystacker`).
     PlanetStacking(Box<crate::seqtools::PlanetForm>),
     /// TStar `AboutDialog`.

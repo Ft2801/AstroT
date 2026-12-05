@@ -741,4 +741,42 @@ mod tests {
         let err = rolling_shutter_stamp(&img, 20, "middle", &mut messages).expect_err("not locked").to_string();
         assert!(err.contains("not locked"), "{err}");
     }
+
+    #[test]
+    fn seqgps_extracts_qhy_metadata_across_a_sequence() {
+        let dir = std::env::temp_dir().join(format!("astrot-seqgps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut frame = Image::filled(256, 32, 1, 0.0).expect("frame");
+        frame.meta.source_format = Some(SampleFormat::U16);
+        let mut b = [0u8; QHY_HEADER_BYTES];
+        b[5..7].copy_from_slice(&1936u16.to_be_bytes());
+        b[7..9].copy_from_slice(&1024u16.to_be_bytes());
+        b[17] = 51;
+        b[18..22].copy_from_slice(&1_000u32.to_be_bytes());
+        b[25] = 51;
+        b[26..30].copy_from_slice(&1_060u32.to_be_bytes());
+        b[33] = 51;
+        b[34..38].copy_from_slice(&1_060u32.to_be_bytes());
+        b[41..44].copy_from_slice(&[0x98, 0x96, 0x7F]);
+        let words: Vec<f32> = b.chunks(2).map(|p| f32::from(u16::from_be_bytes([p[0], p[1]])) / 65535.0).collect();
+        frame.plane_mut(0).unwrap()[..words.len()].copy_from_slice(&words);
+        frame.meta.set("EXPTIME", CardValue::Real(60.0), "");
+        for i in 1..=2 {
+            astrot_io::save(
+                dir.join(format!("light_{i:05}.fit")),
+                &frame,
+                &astrot_io::SaveOptions { format: Some(astrot_io::FileFormat::Fits), sample: SampleFormat::U16, ..Default::default() },
+            )
+            .unwrap();
+        }
+        let mut e = Engine::new();
+        e.cwd = dir.clone();
+        let out = e.exec_line("seqgps light_ -crop=1").expect("seqgps");
+        assert!(out.messages.iter().any(|m| m.contains("Sequence processing")), "{:?}", out.messages);
+        let first = astrot_io::load(dir.join("gps_light_00001.fit")).unwrap();
+        assert_eq!(first.height(), 31);
+        assert_eq!(first.meta.get_str("DATE-OBS"), Some("1995-10-10T00:16:40"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

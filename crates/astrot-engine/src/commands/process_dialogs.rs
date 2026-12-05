@@ -3224,7 +3224,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             aliases: &[],
             usage: "checkpoint_save [-name=<label>]",
             summary: "checkpoint: a named copy of the image kept inside the project",
-            origins: &[Application],
+            origins: &[Toolkit],
             needs_image: true,
             records_history: false,
             parse: parse_checkpoint_save,

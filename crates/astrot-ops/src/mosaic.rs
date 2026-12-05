@@ -57,7 +57,9 @@ fn frame_bbox(input: &MosaicInput) -> Result<SkyBBox> {
     let corners = [(0.0, 0.0), (input.width as f64, 0.0), (0.0, input.height as f64), (input.width as f64, input.height as f64)];
     let (mut ra_min, mut ra_max, mut dec_min, mut dec_max) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
     for (px, py) in corners {
-        let sky = input.wcs.pixel_to_world([px, py]).ok_or_else(|| Error::param("mosaic", "a frame corner cannot be projected"))?;
+        // Wcs coordinates are 1-based FITS pixel coordinates; image buffers are 0-based.
+        let sky =
+            input.wcs.pixel_to_world([px + 1.0, py + 1.0]).ok_or_else(|| Error::param("mosaic", "a frame corner cannot be projected"))?;
         ra_min = ra_min.min(sky[0]);
         ra_max = ra_max.max(sky[0]);
         dec_min = dec_min.min(sky[1]);
@@ -131,7 +133,7 @@ pub fn build_mosaic(inputs: &[MosaicInput]) -> Result<MosaicOutput> {
     let out_h = (sky_h / pixel_scale).ceil().max(1.0) as usize;
     let mosaic_wcs = Wcs {
         crval: [ra_center, dec_center],
-        crpix: [out_w as f64 / 2.0, out_h as f64 / 2.0],
+        crpix: [out_w as f64 / 2.0 + 1.0, out_h as f64 / 2.0 + 1.0],
         cd: [first.wcs.cd[0].signum() * pixel_scale, 0.0, 0.0, -first.wcs.cd[3].signum() * pixel_scale],
         sip_a: Vec::new(),
         sip_b: Vec::new(),
@@ -145,9 +147,9 @@ pub fn build_mosaic(inputs: &[MosaicInput]) -> Result<MosaicOutput> {
         for input in inputs {
             let plane_len = input.width * input.height;
             for ox in 0..out_w {
-                let Some(sky) = mosaic_wcs.pixel_to_world([ox as f64, oy as f64]) else { continue };
+                let Some(sky) = mosaic_wcs.pixel_to_world([ox as f64 + 1.0, oy as f64 + 1.0]) else { continue };
                 let Some(pixel) = input.wcs.world_to_pixel(sky[0], sky[1]) else { continue };
-                let (fx, fy) = (pixel[0], pixel[1]);
+                let (fx, fy) = (pixel[0] - 1.0, pixel[1] - 1.0);
                 if fx < 0.0 || fy < 0.0 || fx >= input.width as f64 - 1.0 || fy >= input.height as f64 - 1.0 {
                     continue;
                 }
@@ -225,13 +227,14 @@ pub fn build_anchored_mosaic(inputs: &[MosaicInput], anchor: usize, feather: usi
         let (w, h) = (input.width as f64, input.height as f64);
         let mut b = (1e9_f64, -1e9_f64, 1e9_f64, -1e9_f64);
         for (cx, cy) in [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)] {
-            let Some(sky) = input.wcs.pixel_to_world([cx, cy]) else { continue };
+            let Some(sky) = input.wcs.pixel_to_world([cx + 1.0, cy + 1.0]) else { continue };
             let Some(p) = a.wcs.world_to_pixel(sky[0], sky[1]) else { continue };
-            min_x = min_x.min(p[0]);
-            max_x = max_x.max(p[0]);
-            min_y = min_y.min(p[1]);
-            max_y = max_y.max(p[1]);
-            b = (b.0.min(p[0]), b.1.max(p[0]), b.2.min(p[1]), b.3.max(p[1]));
+            let (px, py) = (p[0] - 1.0, p[1] - 1.0);
+            min_x = min_x.min(px);
+            max_x = max_x.max(px);
+            min_y = min_y.min(py);
+            max_y = max_y.max(py);
+            b = (b.0.min(px), b.1.max(px), b.2.min(py), b.3.max(py));
         }
         boxes.push(b);
     }
@@ -286,9 +289,9 @@ pub fn build_anchored_mosaic(inputs: &[MosaicInput], anchor: usize, feather: usi
                 if dx < b.0 - 50.0 || dx > b.1 + 50.0 {
                     continue;
                 }
-                let Some(sky) = a.wcs.pixel_to_world([dx, dy]) else { continue };
+                let Some(sky) = a.wcs.pixel_to_world([dx + 1.0, dy + 1.0]) else { continue };
                 let Some(p) = input.wcs.world_to_pixel(sky[0], sky[1]) else { continue };
-                let (px, py) = (p[0], p[1]);
+                let (px, py) = (p[0] - 1.0, p[1] - 1.0);
                 if px < 0.0 || px >= (sw - 1) as f64 || py < 0.0 || py >= (sh - 1) as f64 {
                     continue;
                 }
@@ -490,5 +493,37 @@ mod tests {
         let broken = MosaicInput { data: vec![0.0; 10], width: w, height: h, channels: 1, wcs: test_wcs(w, h) };
         let err = build_mosaic(&[mono, broken]).unwrap_err().to_string();
         assert!(err.contains("inconsistent dimensions"), "{err}");
+    }
+
+    #[test]
+    fn anchored_mosaic_with_sip_and_nonzero_anchor_preserves_distortion() {
+        use astrot_core::wcs::SipTerm;
+        let (w, h) = (64_usize, 64_usize);
+        let sip = vec![SipTerm { i: 2, j: 0, c: 0.002 }];
+        let wcs_a = Wcs {
+            crval: [10.0, 20.0],
+            crpix: [32.0, 32.0],
+            cd: [-1.0 / 3600.0, 0.0, 0.0, 1.0 / 3600.0],
+            sip_a: Vec::new(),
+            sip_b: Vec::new(),
+            sip_ap: Vec::new(),
+            sip_bp: Vec::new(),
+        };
+        let mut wcs_b = wcs_a.clone();
+        wcs_b.crval[0] -= 20.0 / 3600.0;
+        wcs_b.sip_a = sip.clone();
+        let a = MosaicInput { data: flat(w, h, 1, 0.25), width: w, height: h, channels: 1, wcs: wcs_a };
+        let b = MosaicInput { data: flat(w, h, 1, 0.75), width: w, height: h, channels: 1, wcs: wcs_b };
+        let out = build_anchored_mosaic(&[a, b], 1, 8).unwrap();
+        assert!(out.wcs.has_distortion());
+        assert_eq!(out.wcs.sip_a, sip);
+        // Self-consistency on anchor frame: a 0-based anchor pixel projects through out.wcs and
+        // lands right back on its 1-based FITS coordinate offset by the shifted CRPIX.
+        let p_out = out.wcs.pixel_to_world([out.wcs.crpix[0] + 12.0, out.wcs.crpix[1] + 5.0]).unwrap();
+        let p_anc = out.wcs.world_to_pixel(p_out[0], p_out[1]).unwrap();
+        assert!((p_anc[0] - (out.wcs.crpix[0] + 12.0)).abs() < 1e-4, "{p_anc:?}");
+        assert!((p_anc[1] - (out.wcs.crpix[1] + 5.0)).abs() < 1e-4, "{p_anc:?}");
+        assert!(out.data.iter().any(|&v| (v - 0.75).abs() < 1e-3), "anchor value present");
+        assert!(out.data.iter().any(|&v| (v - 0.25).abs() < 1e-3), "secondary value present");
     }
 }

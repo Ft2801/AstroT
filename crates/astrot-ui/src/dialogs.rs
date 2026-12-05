@@ -216,10 +216,7 @@ pub fn tool_title(command: &str) -> String {
         "multiscale_decomp" => "Multiscale Decomposition",
         "wavescale_hdr" => "Wavescale HDR",
         "pm" => "Pixel Math (Pro)",
-        "catalog_search" => "Catalogue Search",
-        "catalog_query" => "Online Catalogue Query",
         "supernova_scan" => "Supernova Hunter",
-        "healpix" => "Sky Map Projection",
         "pcc_distribution" => "PCC Distribution",
         "plot" => "Intensity Plot",
         // RegistrationDialog.cpp: DialogBase(this, "Registration (Star Alignment)").
@@ -561,12 +558,13 @@ pub(crate) fn completion_notice(command: &str, data: Option<&Value>) -> Option<(
             let (r, b) = if g != 0.0 { (num(k, 0) / g, num(k, 2) / g) } else { (num(k, 0), num(k, 2)) };
             let sigma = |key: &str| d.get(key).and_then(|f| f.get("sigma")).and_then(Value::as_f64).unwrap_or(0.0);
             let rms = (sigma("rg") + sigma("bg")) / 2.0;
+            let model = d.get("model").and_then(Value::as_str).unwrap_or("affine");
             let text =
                 crate::l10n::t("Calibration applied using %1 stars.\nModel: %2\nR scale @ x=1: %3\nB scale @ x=1: %4\nRMS residual: %5")
                     .replace("%5", &format!("{rms:.4}"))
                     .replace("%4", &format!("{b:.4}"))
                     .replace("%3", &format!("{r:.4}"))
-                    .replace("%2", "affine")
+                    .replace("%2", model)
                     .replace("%1", &stars.to_string());
             Some((crate::l10n::t("SPCC Complete").to_string(), text))
         }
@@ -639,7 +637,6 @@ pub(crate) const PARAM_GROUPS: &[(&str, &[(&str, &str)])] = &[
     ("profile", &[("from", "Cut"), ("savedat", "Output")]),
     ("seqccm", &[("m00", "Colour Matrix"), ("prefix", "Output")]),
     ("astrobin_export", &[("frames_dir", "Light Frames"), ("fnumber", "Acquisition Details"), ("filters", "Filters"), ("out", "Output")]),
-    ("healpix", &[("input", "Files"), ("projection", "Projection"), ("interpolation", "Sampling")]),
 ];
 
 /// Where the group boxes of a two-column window pass to the right column: the cut, in the order
@@ -924,11 +921,6 @@ impl AstroTApp {
         let mode = values.get("mode").and_then(serde_json::Value::as_str).unwrap_or("");
         if !crate::defectcanvas::slots_of(&command, mode).is_empty() {
             changed |= self.defect_canvas_ui(ui, id, target, &command, &mut values);
-            ui.add_space(4.0);
-        }
-        // Image Peeker window: the mosaic of the crops above the parameter rows.
-        if command == "imagepeeker" {
-            self.peeker_panel_ui(ui, id, target, &values);
             ui.add_space(4.0);
         }
         // Background extraction window: the samples of the model, picked on the frame.
@@ -1324,6 +1316,7 @@ impl AstroTApp {
         let slots: Vec<(&'static str, egui::Rect)>;
         let mut annot_action: Option<&'static str> = None;
         let nb_action;
+        let open_spectral;
         let inner_clicked: Option<crate::tstar_dialogs::Clicked>;
         {
             let mut form = crate::tstar_dialogs::Form::new(id, &command, &mut values, params);
@@ -1440,23 +1433,13 @@ impl AstroTApp {
                 }
                 _ => {}
             }
-            if form.action == Some("spectral_viewer") {
-                let text = match &ctx.spcc {
-                    Some(l) => format!(
-                        "Spectral database path:\n{}\n\nSEDs: {}    Filters: {}    Sensors: {}",
-                        l.dir.display(),
-                        l.white_references.len(),
-                        l.mono_filters.iter().map(Vec::len).sum::<usize>() + l.osc_filters.len() + l.osc_lpf.len(),
-                        l.mono_sensors.len() + l.osc_sensors.len()
-                    ),
-                    None => "Spectral database path:\n(not installed)\n\nSEDs: 0    Filters: 0    Sensors: 0".to_string(),
-                };
-                self.session.log(LogLevel::Info, text);
-                self.show_console_temporarily(2.0);
-            }
+            open_spectral = form.action == Some("spectral_viewer");
             rest = form.rest();
             slots = form.notes.clone();
             inner_clicked = form.inner_clicked.take();
+        }
+        if open_spectral {
+            self.open_spectral_viewer(&values, ctx.spcc.as_deref());
         }
         // The viewer shows the result while Preview is on (always, for the dialogs without the box).
         let live = preview || !layout.preview;
@@ -5544,7 +5527,6 @@ mod tests {
         assert_eq!(role("jsonmetadata", "out"), Some(FileRole::Save));
         assert_eq!(role("copy_astrometry", "from"), Some(FileRole::Open));
         assert_eq!(role("hips_fetch", "out"), Some(FileRole::Save));
-        assert_eq!(role("catalog_search", "dir"), Some(FileRole::Folder));
         // a name or the coordinates of a line are not files
         assert_eq!(role("flythrough", "prefix"), None);
         if std::env::var_os("ASTROT_DUMP_ROLES").is_some() {
@@ -5573,6 +5555,12 @@ mod tests {
         let (title, text) = completion_notice("spcc", Some(&data)).expect("the SPCC box");
         assert_eq!(title, t("SPCC Complete"));
         assert!(text.contains("42") && text.contains("affine") && text.contains("1.2000") && text.contains("0.0300"), "{text}");
+        let data_diag = json!({ "k": [1.2, 1.0, 0.8], "model": "diagonal", "stars": 42, "rg": {"sigma": 0.02}, "bg": {"sigma": 0.04} });
+        let (_, text_diag) = completion_notice("spcc", Some(&data_diag)).expect("the diagonal SPCC box");
+        assert!(text_diag.contains("diagonal") && !text_diag.contains("affine"), "{text_diag}");
+        let data_mat = json!({ "k": [1.2, 1.0, 0.8], "model": "matrix", "stars": 42, "rg": {"sigma": 0.02}, "bg": {"sigma": 0.04} });
+        let (_, text_mat) = completion_notice("spcc", Some(&data_mat)).expect("the matrix SPCC box");
+        assert!(text_mat.contains("matrix"), "{text_mat}");
         assert!(completion_notice("asinh", None).is_none());
     }
 

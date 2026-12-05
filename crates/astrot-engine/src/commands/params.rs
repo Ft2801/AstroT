@@ -103,20 +103,6 @@ const HIPS_ONLY: &[(&str, &str)] = &[
     ("CDS/P/unWISE/color-W2-W1W2-W1", "unWISE color"),
 ];
 
-/// The projections `healpix -proj=` can draw.
-const SKY_PROJECTIONS: &[(&str, &str)] = &[
-    ("aitoff", "Hammer-Aitoff (whole sky)"),
-    ("mollweide", "Mollweide (whole sky)"),
-    ("car", "Cylindrical (whole sky)"),
-    ("tan", "Gnomonic (one field)"),
-];
-
-/// How the value of a direction is read from the cells of a sky map.
-const MAP_SAMPLING: &[(&str, &str)] = &[("bilinear", "Weighted cells"), ("nearest", "Nearest cell")];
-
-/// The coordinates the drawing of a sky map is written in.
-const MAP_FRAMES: &[(&str, &str)] = &[("map", "The frame of the map"), ("gal", "Galactic"), ("eq", "Equatorial")];
-
 const GHS_MODE: &[(&str, &str)] = &[
     ("PayneNormal", "Generalized Hyperbolic Stretch"),
     ("PayneInverse", "Inverse GHS"),
@@ -1104,6 +1090,12 @@ pub(crate) const TABLES: &[ParamTable] = &[
                 label: "Table file",
                 kind: ParamKind::Text { default: "", multiline: false },
                 tooltip: "Where the table of the isophotes is written, empty for nowhere.",
+            },
+            Param {
+                key: "open_views",
+                label: "Open Model & Residual views",
+                kind: ParamKind::Bool { default: true },
+                tooltip: "Open the fitted model and residual frames as new workspace views.",
             },
         ],
     },
@@ -3088,72 +3080,6 @@ Essential for linear images.",
             f("radius", "Field radius (deg)", 0.01, 3.0, 1.0, 0.05, 2, "Radius of the catalogue query around the centre"),
         ],
     },
-    // The offline catalogue search over the annotation set and the object list.
-    ParamTable {
-        command: "catalog_search",
-        defaults: "-catalog=messier -name=M42",
-        params: &[
-            Param {
-                key: "catalog",
-                label: "Catalogue",
-                kind: ParamKind::Choice {
-                    options: &[
-                        ("all", "All catalogues"),
-                        ("messier", "Messier"),
-                        ("ngc", "NGC"),
-                        ("ic", "IC"),
-                        ("ldn", "LDN"),
-                        ("sh2", "Sharpless 2"),
-                        ("stars", "Named stars"),
-                        ("constellations", "Constellation lines"),
-                        ("constellationsnames", "Constellation names"),
-                        ("pgc", "PGC (HyperLEDA)"),
-                        ("celestial", "astrometric object list"),
-                    ],
-                    default: "all",
-                },
-                tooltip: "",
-            },
-            text("name", "Object name", "M42", false, "Designation or alias, compared without spaces and dashes"),
-            f("ra", "Right ascension (deg)", 0.0, 360.0, 0.0, 0.01, 4, "Cone search centre"),
-            f("dec", "Declination (deg)", -90.0, 90.0, 0.0, 0.01, 4, "Cone search centre"),
-            f("radius", "Radius (arcmin)", 0.0, 3600.0, 60.0, 0.5, 1, "Cone search radius"),
-            f("mag", "Magnitude limit", 0.0, 30.0, 20.0, 0.1, 1, "Faintest object reported"),
-            i("max", "Maximum objects", 1, 100000, 50, ""),
-            text("out", "CSV output", "", false, "Written when not empty"),
-            text("dir", "Data folder", "", false, "Left empty for the bundled folder"),
-        ],
-    },
-    // The online counterpart: a TAP cone search of the same interface.
-    ParamTable {
-        command: "catalog_query",
-        defaults: "-catalog=gaia -ra=0 -dec=0",
-        params: &[
-            Param {
-                key: "catalog",
-                label: "Catalogue",
-                kind: ParamKind::Choice {
-                    options: &[
-                        ("gaia", "Gaia DR3 (ESA TAP)"),
-                        ("gaiadr3", "Gaia DR3 (VizieR TAP)"),
-                        ("apass", "APASS"),
-                        ("nomad", "NOMAD"),
-                        ("tycho2", "Tycho-2"),
-                        ("bsc", "Bright Star Catalogue"),
-                        ("simbad", "SIMBAD"),
-                    ],
-                    default: "gaia",
-                },
-                tooltip: "",
-            },
-            f("ra", "Right ascension (deg)", 0.0, 360.0, 0.0, 0.01, 4, "Centre of the cone"),
-            f("dec", "Declination (deg)", -90.0, 90.0, 0.0, 0.01, 4, "Centre of the cone"),
-            f("radius", "Radius (arcmin)", 0.001, 600.0, 30.0, 0.5, 1, "Radius of the cone"),
-            f("limitmag", "Magnitude limit", 0.0, 30.0, 18.0, 0.1, 1, "Faintest star of the query"),
-            i("max", "Maximum rows", 1, 100000, 3000, ""),
-            text("out", "CSV output", "", false, "Written when not empty"),
-        ],
-    },
     // The objects of the Annotation Tool (`AnnotationToolDialog`): the ticked catalogues.
     ParamTable {
         command: "annotate_objects",
@@ -3203,7 +3129,7 @@ Essential for linear images.",
             Param {
                 key: "series",
                 label: "Series:",
-                kind: ParamKind::Choice { options: &[("row", "Row"), ("col", "Column"), ("mean", "Mean diagonal")], default: "mean" },
+                kind: ParamKind::Choice { options: &[("row", "Row"), ("col", "Column"), ("mean", "Column mean")], default: "mean" },
                 tooltip: "What is plotted when no .dat is given",
             },
             text("x", "X column:", "", false, "X column of the .dat file (empty: the first)"),
@@ -3241,11 +3167,6 @@ Essential for linear images.",
             f("target", "Target median:", 0.10, 0.50, 0.25, 0.01, 2, "Median every frame lands on after the auto stretch"),
         ],
     },
-    ParamTable {
-        command: "blink",
-        defaults: "",
-        params: &[text("files", "Frames:", "", false, "Space-separated FITS files; empty compares the frames of the working folder")],
-    },
     // The Pedestal Removal window: what is subtracted, the percentile of that mode, and one value
     // per channel or one for the whole image.
     ParamTable {
@@ -3265,16 +3186,6 @@ Essential for linear images.",
             f("kurtosis", "Kurtosis:", 0.1, 10.0, 2.0, 0.1, 2, "Exponent of the Gaussian wings"),
             f("aspect", "Aspect:", 0.1, 10.0, 1.0, 0.1, 2, "Aspect ratio of the kernel axes"),
             f("rotation", "Rotation (deg):", 0.0, 360.0, 0.0, 1.0, 1, "Orientation of the long axis"),
-        ],
-    },
-    // Image Peeker window: the crops of the frame, their side and the gap between them.
-    ParamTable {
-        command: "imagepeeker",
-        defaults: "-grid=3 -panel=256 -sep=4",
-        params: &[
-            i("grid", "Grid:", 2, 10, 3, "Crops per row and per column of the mosaic"),
-            i("panel", "Panel side (px):", 32, 1024, 256, "Side of every crop of the mosaic"),
-            i("sep", "Separation (px):", 0, 64, 4, "Gap between the crops of the mosaic"),
         ],
     },
     ParamTable {
@@ -4496,39 +4407,6 @@ Essential for linear images.",
             },
         ],
     },
-    // The sky map viewer: the map file, the projection of the drawing and the size of the image.
-    ParamTable {
-        command: "healpix",
-        defaults: "map.fits -out=skymap.fit -proj=aitoff -w=2048 -interp=bilinear",
-        params: &[
-            path("input", "Map file:", false, "A FITS map of the sphere, either an image or the first column of a binary table"),
-            text("out", "Output file:", "skymap.fit", false, "The FITS image written"),
-            Param {
-                key: "projection",
-                label: "Projection:",
-                kind: ParamKind::Choice { options: SKY_PROJECTIONS, default: "aitoff" },
-                tooltip: "Projection of the drawing; the tangent one is centred on a field of the sky",
-            },
-            i("width", "Width (px):", 64, 16384, 2048, "Width of the image written"),
-            i("height", "Height (px):", 0, 16384, 0, "Height of the image written; 0 takes the shape of the projection"),
-            f("scale_deg", "Pixel size (deg):", 0.001, 10.0, 0.5, 0.01, 3, "Angular size of a pixel of the tangent projection"),
-            text("centre", "Centre lon,lat (deg):", "", false, "Centre of the field in degrees, longitude first"),
-            Param {
-                key: "interpolation",
-                label: "Sampling:",
-                kind: ParamKind::Choice { options: MAP_SAMPLING, default: "bilinear" },
-                tooltip: "How the value of a direction is read from the cells of the map",
-            },
-            Param {
-                key: "frame",
-                label: "Output frame:",
-                kind: ParamKind::Choice { options: MAP_FRAMES, default: "map" },
-                tooltip: "Coordinates of the drawing; the frame of the map keeps it unchanged",
-            },
-            i("channel", "Component:", 0, 63, 0, "Which row of the table is drawn, when the map holds several"),
-            f("fill", "Outside value:", -1.0e9, 1.0e9, 0.0, 0.01, 3, "Value given to the pixels the projection leaves empty"),
-        ],
-    },
     // TStar WCSMosaicDialog (the engine `wcs_mosaic_builder`): the plate-solved frames and the
     // mosaic written.
     ParamTable {
@@ -5242,7 +5120,7 @@ Essential for linear images.",
                     options: &[
                         ("extract", "Extract the acquisition time"),
                         ("read", "Read the GPS metadata"),
-                        ("header", "Timestamp of every row"),
+                        ("header", "Read GPS headers"),
                         ("row", "Timestamp of one row"),
                     ],
                     default: "extract",
@@ -5681,13 +5559,13 @@ Essential for linear images.",
         command: "eqcrop",
         defaults: "1 1 1 1",
         params: &[
-            f("dec1", "Dec1:", 0.0, 1000.0, 1.0, 0.01, 3, "Declination of the first point, in degrees"),
-            f("dec2", "Dec2:", 0.0, 1000.0, 1.0, 0.01, 3, "Declination of the second point, in degrees"),
+            f("dec1", "Dec1:", -90.0, 90.0, 0.0, 0.01, 4, "Declination of the first point, in degrees"),
+            f("dec2", "Dec2:", -90.0, 90.0, 0.0, 0.01, 4, "Declination of the second point, in degrees"),
             text("marginasec", "Margin (arcsec):", "", false, "Margin left around the result, in arc seconds"),
             text("marginpx", "Margin (px):", "", false, "Margin left around the result, in pixels"),
             i("minsize", "Minsize:", 0, 255, 0, "crop the rectangle the two equatorial corners describe"),
-            f("ra1", "Ra1:", 0.0, 1000.0, 1.0, 0.01, 3, "Right ascension of the first point, in degrees"),
-            f("ra2", "Ra2:", 0.0, 1000.0, 1.0, 0.01, 3, "Right ascension of the second point, in degrees"),
+            f("ra1", "Ra1:", 0.0, 360.0, 0.0, 0.01, 4, "Right ascension of the first point, in degrees"),
+            f("ra2", "Ra2:", 0.0, 360.0, 0.0, 0.01, 4, "Right ascension of the second point, in degrees"),
         ],
     },
     ParamTable {
@@ -7407,6 +7285,7 @@ Essential for linear images.",
     ParamTable { command: "exit", defaults: "", params: &[] },
     ParamTable { command: "extract_green", defaults: "", params: &[] },
     ParamTable { command: "fix_xtrans", defaults: "", params: &[] },
+    ParamTable { command: "healpix", defaults: "", params: &[] },
     ParamTable { command: "mask_autostretch", defaults: "", params: &[] },
     ParamTable { command: "offline", defaults: "", params: &[] },
     ParamTable { command: "online", defaults: "", params: &[] },

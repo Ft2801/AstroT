@@ -394,6 +394,123 @@ fn exec_spcc_list(_e: &mut Engine, p: &Value) -> Result<Outcome> {
     Ok(out)
 }
 
+/// Role of a curve displayed by the SPCC Spectral Viewer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpccCurveRole {
+    WhiteRef,
+    Red,
+    Green,
+    Blue,
+    SensorMono,
+    FilterLp,
+    FilterCut,
+}
+
+/// One curve prepared for plotting in the SPCC Spectral Viewer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpccPlotCurve {
+    pub label: String,
+    pub role: SpccCurveRole,
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+}
+
+/// Equipment and white-reference names passed from the SPCC dialog to the Spectral Viewer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SpccViewerQuery {
+    pub white_ref: String,
+    pub mono_sensor: String,
+    pub osc_sensor: String,
+    pub r_filter: String,
+    pub g_filter: String,
+    pub b_filter: String,
+    pub osc_filter: String,
+    pub osc_lpf: String,
+    pub narrowband: bool,
+}
+
+fn push_curve(out: &mut Vec<SpccPlotCurve>, label: String, role: SpccCurveRole, curve: &Curve, normalize: bool) {
+    if curve.x.is_empty() || curve.x.len() != curve.y.len() {
+        return;
+    }
+    let y = if normalize {
+        let peak = curve.y.iter().copied().filter(|v| v.is_finite()).fold(0.0_f64, f64::max);
+        if peak > 0.0 { curve.y.iter().map(|v| v / peak).collect() } else { curve.y.clone() }
+    } else {
+        curve.y.clone()
+    };
+    out.push(SpccPlotCurve { label, role, x: curve.x.clone(), y });
+}
+
+/// Collect the spectral curves of the selected white reference, sensor(s), and filters from `database`.
+pub fn curves_for_database(database: &SpccDatabase, query: &SpccViewerQuery) -> Vec<SpccPlotCurve> {
+    let mut out = Vec::new();
+    let white = if query.white_ref.trim().is_empty() { "Average Spiral Galaxy" } else { query.white_ref.trim() };
+    if let Some(i) = find_object(&database.white_references, white) {
+        let obj = &database.white_references[i];
+        push_curve(&mut out, format!("{} (SED, norm)", obj.name), SpccCurveRole::WhiteRef, &obj.curve, true);
+    }
+    let mono = query.mono_sensor.trim();
+    if !mono.is_empty()
+        && let Some(i) = find_object(&database.mono_sensors, mono)
+    {
+        let obj = &database.mono_sensors[i];
+        push_curve(&mut out, format!("{} (QE)", obj.name), SpccCurveRole::SensorMono, &obj.curve, false);
+    }
+    let osc = query.osc_sensor.trim();
+    if !osc.is_empty()
+        && let Some(i) = find_osc(&database.osc_sensors, osc)
+    {
+        let sensor = &database.osc_sensors[i];
+        let roles = [
+            (0usize, "R", SpccCurveRole::Red),
+            (1usize, "G", SpccCurveRole::Green),
+            (2usize, "B", SpccCurveRole::Blue),
+        ];
+        for (ch, suffix, role) in roles {
+            if let Some(obj) = sensor.channel(ch) {
+                push_curve(&mut out, format!("{} ({suffix})", sensor.model), role, &obj.curve, false);
+            }
+        }
+    }
+    if !query.narrowband {
+        let filters = [
+            (0usize, query.r_filter.trim(), "R Filter", SpccCurveRole::Red),
+            (1usize, query.g_filter.trim(), "G Filter", SpccCurveRole::Green),
+            (2usize, query.b_filter.trim(), "B Filter", SpccCurveRole::Blue),
+        ];
+        for (ch, name, kind_label, role) in filters {
+            if !name.is_empty()
+                && let Some(i) = find_object(&database.mono_filters[ch], name)
+            {
+                let obj = &database.mono_filters[ch][i];
+                push_curve(&mut out, format!("{} ({kind_label})", obj.name), role, &obj.curve, false);
+            }
+        }
+        let osc_f = query.osc_filter.trim();
+        if !osc_f.is_empty()
+            && let Some(i) = find_object(&database.osc_filters, osc_f)
+        {
+            let obj = &database.osc_filters[i];
+            push_curve(&mut out, format!("{} (LP / Cut 1)", obj.name), SpccCurveRole::FilterLp, &obj.curve, false);
+        }
+    }
+    let lpf = query.osc_lpf.trim();
+    if !lpf.is_empty()
+        && let Some(i) = find_object(&database.osc_lpf, lpf)
+    {
+        let obj = &database.osc_lpf[i];
+        push_curve(&mut out, format!("{} (LP / Cut 2)", obj.name), SpccCurveRole::FilterCut, &obj.curve, false);
+    }
+    out
+}
+
+/// Load the SPCC database and return the curves matching the user's current dialog selections.
+pub fn spcc_selection_curves(query: &SpccViewerQuery) -> Result<Vec<SpccPlotCurve>> {
+    let database = load_database(&database_dir()?)?;
+    Ok(curves_for_database(&database, query))
+}
+
 /// `-limitmag=`: an absolute magnitude or an offset, as the leading sign selects in the reference.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LimitMag {
@@ -899,9 +1016,12 @@ fn star_spectrum(row: &astrot_net::Row, table: &[astrot_ops::spcc_gaia::XpStar],
     let teff = row.teff.filter(|t| t.is_finite() && *t > 0.0).unwrap_or_else(|| {
         // No effective temperature: the colour of the star gives the one a star of that colour
         // would have, the same polynomial the PCC port uses.
-        match (row.bmag, row.mag) {
-            (Some(bp), Some(g)) => astrot_ops::pcc::bv_to_temp(astrot_ops::pcc::gaia_bp_rp_to_bv(bp - g)),
-            _ => 6500.0,
+        if let (Some(bp), Some(rp)) = (row.bmag, row.rpmag) {
+            astrot_ops::pcc::bv_to_temp(astrot_ops::pcc::gaia_bp_rp_to_bv(bp - rp))
+        } else if let (Some(bp), Some(g)) = (row.bmag, row.mag) {
+            astrot_ops::pcc::bv_to_temp(astrot_ops::pcc::gaia_bp_rp_to_bv(bp - g))
+        } else {
+            6500.0
         }
     });
     astrot_ops::spcc_gaia::XpStar::from_blackbody(row.ra, row.dec, row.mag.unwrap_or(0.0), teff)
@@ -1233,11 +1353,15 @@ fn exec_spcc(e: &mut Engine, p: &Value) -> Result<Outcome> {
     for (channel, value) in bg.iter().enumerate() {
         messages.push(format!("B{channel}: {:+.5e}", -value * solution.k[channel] + bg_mean));
     }
+    let model_name = if matrix.is_some() { "matrix" } else { "diagonal" };
+    let mat = matrix.unwrap_or([[solution.k[0], 0.0, 0.0], [0.0, solution.k[1], 0.0], [0.0, 0.0, solution.k[2]]]);
     Ok(Outcome {
         messages,
         data: Some(json!({
             "k": [solution.k[0], solution.k[1], solution.k[2]],
             "r": solution.k[0], "g": solution.k[1], "b": solution.k[2],
+            "model": model_name,
+            "matrix": mat,
             "stars": solution.stars,
             "excluded": excluded,
             "offered": offered,
@@ -1513,6 +1637,21 @@ mod tests {
         assert_eq!(db.list("redfilter").unwrap().1, vec!["Red filter".to_string()]);
         assert_eq!(db.list("whiteref").unwrap().1, vec!["White".to_string()]);
         assert!(db.list("nonsense").is_none());
+        let curves = curves_for_database(
+            &db,
+            &SpccViewerQuery {
+                white_ref: "White".into(),
+                mono_sensor: "Mono one".into(),
+                r_filter: "Red filter".into(),
+                g_filter: String::new(),
+                b_filter: "Blue filter".into(),
+                osc_lpf: "Clear".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(curves.len(), 5, "{curves:?}");
+        assert_eq!(curves[0].role, SpccCurveRole::WhiteRef);
+        assert!(curves[0].y.iter().copied().fold(0.0_f64, f64::max) <= 1.0 + 1e-12);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1577,6 +1716,7 @@ mod tests {
             dec: world[1],
             mag: Some(12.0),
             bmag: None,
+            rpmag: None,
             pmra: None,
             pmdec: None,
             teff: Some(teff),

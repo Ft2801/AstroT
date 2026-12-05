@@ -396,17 +396,13 @@ View and edit FITS header metadata.
 Writes several images into one multi-extension FITS file:
 - One cube of frames, or one image extension per frame
 - 32-bit or 64-bit float, 16-bit or 8-bit integer samples
-### Table Documents
-Tables of named columns and rows kept in the session:
-- Create a table, add, delete or clear rows, and list the open tables
-- Save a table as a comma separated file
 ### Blink Comparator
 Overlay and compare two active views by alternating their display:
 - Select two views from the dropdown menus
 - Adjust blink rate (ms) and use Play/Pause to toggle the animation
 - Use zoom controls (+, -, Fit) and AutoStretch for better inspection
 ### Sequences, Files and Geometry
-Sequence and file utilities apply wavelets to whole sequences, browse frames in a blink list, batch-edit headers or rename files, inspect GPS metadata, and organize tables, bundles, and workflows. Finishing tools add soft proofing and signatures; an additional exporter prepares images for online sharing or analysis.
+Sequence and file utilities apply wavelets to whole sequences, batch-edit headers or rename files, inspect GPS metadata, and organize bundles and workflows. Finishing tools add soft proofing and signatures; an additional exporter prepares images for online sharing or analysis.
 Image utilities resize the canvas, generate flythrough sequences, crop to an equatorial rectangle, and convert images, RAW captures, or entire folders into sequences. Live stacking incorporates incoming frames, while a combined registration-and-stacking workflow aligns and combines a sequence in one run.
 ### VeraLux
 The VeraLux submenu inside Utilities groups narrowband alchemy, curves, HyperMetric stretch, background and gradient correction (Nox), structure enhancement (Revela), denoising (Silentium), star-layer composition, and color grading (Vectra).

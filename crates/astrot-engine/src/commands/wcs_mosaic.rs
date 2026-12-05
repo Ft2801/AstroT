@@ -67,9 +67,55 @@ fn parse(args: &[String]) -> Result<Value> {
     ser(&MosaicParams { files, out, reference, feather })
 }
 
+fn is_wcs_card(key: &str) -> bool {
+    let k = key.trim().to_ascii_uppercase();
+    matches!(
+        k.as_str(),
+        "CRVAL1"
+            | "CRVAL2"
+            | "CRPIX1"
+            | "CRPIX2"
+            | "CD1_1"
+            | "CD1_2"
+            | "CD2_1"
+            | "CD2_2"
+            | "CDELT1"
+            | "CDELT2"
+            | "PC1_1"
+            | "PC1_2"
+            | "PC2_1"
+            | "PC2_2"
+            | "CROTA1"
+            | "CROTA2"
+            | "CTYPE1"
+            | "CTYPE2"
+            | "CUNIT1"
+            | "CUNIT2"
+            | "A_ORDER"
+            | "B_ORDER"
+            | "AP_ORDER"
+            | "BP_ORDER"
+    ) || k.starts_with("A_")
+        || k.starts_with("B_")
+        || k.starts_with("AP_")
+        || k.starts_with("BP_")
+}
+
+fn write_sip_cards(meta: &mut astrot_core::Metadata, prefix: &str, order_key: &str, terms: &[astrot_core::wcs::SipTerm]) {
+    if terms.is_empty() {
+        return;
+    }
+    let order = terms.iter().map(|t| t.i + t.j).max().unwrap_or(0);
+    meta.set(order_key, CardValue::Int(i64::from(order)), "");
+    for t in terms {
+        meta.set(&format!("{prefix}_{}_{}", t.i, t.j), CardValue::Real(t.c), "");
+    }
+}
+
 fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: MosaicParams = de(v)?;
     let mut inputs = Vec::with_capacity(p.files.len());
+    let mut metas = Vec::with_capacity(p.files.len());
     for name in &p.files {
         let path = e.resolve(name);
         let img = astrot_io::load(&path)
@@ -78,18 +124,25 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
             .ok_or_else(|| Error::param("wcs_mosaic_builder", format!("{} has no valid WCS; plate-solve it first", path.display())))?;
         let (w, h, ch) = (img.width(), img.height(), img.channels());
         let data: Vec<f32> = img.data().to_vec();
+        metas.push(img.meta.clone());
         inputs.push(MosaicInput { data, width: w, height: h, channels: ch, wcs });
     }
     // With a reference or a feathering distance the mosaic is TStar's, on the plane of the
     // reference frame; otherwise the frames are averaged on a plane centred on the field.
-    let output = if p.reference.is_some() || p.feather.is_some() {
-        build_anchored_mosaic(&inputs, p.reference.unwrap_or(0), p.feather.unwrap_or(100))?
-    } else {
-        build_mosaic(&inputs)?
-    };
+    let anchored = p.reference.is_some() || p.feather.is_some();
+    let ref_idx = if anchored { p.reference.unwrap_or(0) } else { 0 };
+    let output = if anchored { build_anchored_mosaic(&inputs, ref_idx, p.feather.unwrap_or(100))? } else { build_mosaic(&inputs)? };
     let mut mosaic_img = Image::new(output.width, output.height, output.channels)?;
     mosaic_img.data_mut().copy_from_slice(&output.data);
-    // Write the WCS of the mosaic into the metadata.
+    // Preserve non-WCS metadata cards from the reference frame before writing the mosaic WCS.
+    if let Some(ref_meta) = metas.get(ref_idx) {
+        for card in &ref_meta.cards {
+            if !is_wcs_card(&card.key) {
+                mosaic_img.meta.cards.push(card.clone());
+            }
+        }
+    }
+    // Write the WCS and any SIP distortion keywords of the mosaic into the metadata.
     mosaic_img.meta.set("CRVAL1", CardValue::Real(output.wcs.crval[0]), "");
     mosaic_img.meta.set("CRVAL2", CardValue::Real(output.wcs.crval[1]), "");
     mosaic_img.meta.set("CRPIX1", CardValue::Real(output.wcs.crpix[0]), "");
@@ -98,8 +151,13 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
     mosaic_img.meta.set("CD1_2", CardValue::Real(output.wcs.cd[1]), "");
     mosaic_img.meta.set("CD2_1", CardValue::Real(output.wcs.cd[2]), "");
     mosaic_img.meta.set("CD2_2", CardValue::Real(output.wcs.cd[3]), "");
-    mosaic_img.meta.set("CTYPE1", CardValue::Str("RA---TAN".into()), "");
-    mosaic_img.meta.set("CTYPE2", CardValue::Str("DEC--TAN".into()), "");
+    let has_sip = output.wcs.has_distortion();
+    mosaic_img.meta.set("CTYPE1", CardValue::Str(if has_sip { "RA---TAN-SIP" } else { "RA---TAN" }.into()), "");
+    mosaic_img.meta.set("CTYPE2", CardValue::Str(if has_sip { "DEC--TAN-SIP" } else { "DEC--TAN" }.into()), "");
+    write_sip_cards(&mut mosaic_img.meta, "A", "A_ORDER", &output.wcs.sip_a);
+    write_sip_cards(&mut mosaic_img.meta, "B", "B_ORDER", &output.wcs.sip_b);
+    write_sip_cards(&mut mosaic_img.meta, "AP", "AP_ORDER", &output.wcs.sip_ap);
+    write_sip_cards(&mut mosaic_img.meta, "BP", "BP_ORDER", &output.wcs.sip_bp);
     let out_path = e.resolve(&p.out);
     astrot_io::save(&out_path, &mosaic_img, &astrot_io::SaveOptions { format: Some(astrot_io::FileFormat::Fits), ..Default::default() })?;
     let covered = inputs.len();
@@ -217,5 +275,36 @@ mod tests {
         let mut e = Engine::new();
         let err = e.exec_line("wcs_mosaic_builder a.fit b.fit -bogus=1").expect_err("unknown");
         assert!(err.to_string().contains("unknown parameter"), "{err}");
+    }
+
+    #[test]
+    fn anchored_mosaic_saves_sip_keywords_and_reference_metadata() {
+        let dir = std::env::temp_dir().join(format!("astrot-mosaic-sip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = write_frames(&dir, 32, 32);
+        let mut img_b = astrot_io::load(&dir.join(&b)).unwrap();
+        img_b.meta.set("OBJECT", CardValue::Str("M42".into()), "");
+        img_b.meta.set("CTYPE1", CardValue::Str("RA---TAN-SIP".into()), "");
+        img_b.meta.set("CTYPE2", CardValue::Str("DEC--TAN-SIP".into()), "");
+        img_b.meta.set("A_ORDER", CardValue::Int(2), "");
+        img_b.meta.set("A_2_0", CardValue::Real(0.001), "");
+        img_b.meta.set("B_ORDER", CardValue::Int(2), "");
+        img_b.meta.set("B_0_2", CardValue::Real(-0.001), "");
+        astrot_io::save(dir.join(&b), &img_b, &astrot_io::SaveOptions { format: Some(astrot_io::FileFormat::Fits), ..Default::default() })
+            .unwrap();
+        let mut e = Engine::new();
+        e.cwd = dir.clone();
+        e.exec_line(&format!("wcs_mosaic_builder {a} {b} -reference=1 -feather=8 -out=mosaic_sip.fit")).unwrap();
+        let mosaic = astrot_io::load(&dir.join("mosaic_sip.fit")).unwrap();
+        assert_eq!(mosaic.meta.get_str("OBJECT"), Some("M42"));
+        assert_eq!(mosaic.meta.get_str("CTYPE1"), Some("RA---TAN-SIP"));
+        assert_eq!(mosaic.meta.get_str("CTYPE2"), Some("DEC--TAN-SIP"));
+        assert_eq!(mosaic.meta.get_i64("A_ORDER"), Some(2));
+        assert_eq!(mosaic.meta.get_f64("A_2_0"), Some(0.001));
+        assert_eq!(mosaic.meta.get_f64("B_0_2"), Some(-0.001));
+        let wcs = Wcs::from_meta(&mosaic.meta).unwrap();
+        assert!(wcs.has_distortion());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

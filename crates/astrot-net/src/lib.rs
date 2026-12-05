@@ -276,6 +276,7 @@ pub struct Table {
     pub dec: &'static str,
     pub mag: &'static str,
     pub bmag: &'static str,
+    pub rpmag: &'static str,
     pub pmra: &'static str,
     pub pmdec: &'static str,
     pub teff: Option<&'static str>,
@@ -305,6 +306,7 @@ pub const TABLES: &[Table] = &[
         dec: "dec",
         mag: "phot_g_mean_mag",
         bmag: "phot_bp_mean_mag",
+        rpmag: "phot_rp_mean_mag",
         pmra: "pmra",
         pmdec: "pmdec",
         teff: Some("teff_gspphot"),
@@ -318,6 +320,7 @@ pub const TABLES: &[Table] = &[
         dec: "DE_ICRS",
         mag: "Gmag",
         bmag: "BPmag",
+        rpmag: "RPmag",
         pmra: "pmRA",
         pmdec: "pmDE",
         teff: Some("teff_gspphot"),
@@ -331,6 +334,7 @@ pub const TABLES: &[Table] = &[
         dec: "DEJ2000",
         mag: "Vmag",
         bmag: "Bmag",
+        rpmag: "",
         pmra: "",
         pmdec: "",
         teff: None,
@@ -345,6 +349,7 @@ pub const TABLES: &[Table] = &[
         dec: "DEJ2000",
         mag: "r_mag",
         bmag: "Bmag",
+        rpmag: "",
         pmra: "",
         pmdec: "",
         teff: None,
@@ -358,6 +363,7 @@ pub const TABLES: &[Table] = &[
         dec: "DEJ2000",
         mag: "Vmag",
         bmag: "Bmag",
+        rpmag: "",
         pmra: "pmRA",
         pmdec: "pmDE",
         teff: None,
@@ -371,6 +377,7 @@ pub const TABLES: &[Table] = &[
         dec: "DEmdeg",
         mag: "VTmag",
         bmag: "BTmag",
+        rpmag: "",
         pmra: "pmRA",
         pmdec: "pmDE",
         teff: None,
@@ -384,6 +391,7 @@ pub const TABLES: &[Table] = &[
         dec: "DEJ2000",
         mag: "Vmag",
         bmag: "",
+        rpmag: "",
         pmra: "pmRA",
         pmdec: "pmDE",
         teff: None,
@@ -397,6 +405,7 @@ pub const TABLES: &[Table] = &[
         dec: "DEJ2000",
         mag: "Jmag",
         bmag: "",
+        rpmag: "",
         pmra: "pmRA",
         pmdec: "pmDE",
         teff: None,
@@ -410,6 +419,7 @@ pub const TABLES: &[Table] = &[
         dec: "DEJ2000",
         mag: "magMax",
         bmag: "",
+        rpmag: "",
         pmra: "",
         pmdec: "",
         teff: None,
@@ -423,6 +433,7 @@ pub const TABLES: &[Table] = &[
         dec: "DEJ2000",
         mag: "max",
         bmag: "",
+        rpmag: "",
         pmra: "",
         pmdec: "",
         teff: None,
@@ -436,6 +447,7 @@ pub const TABLES: &[Table] = &[
         dec: "DE_ICRS",
         mag: "Gmagmax",
         bmag: "",
+        rpmag: "",
         pmra: "",
         pmdec: "",
         teff: None,
@@ -449,6 +461,7 @@ pub const TABLES: &[Table] = &[
         dec: "DEJ2000",
         mag: "",
         bmag: "",
+        rpmag: "",
         pmra: "",
         pmdec: "",
         teff: None,
@@ -462,6 +475,7 @@ pub const TABLES: &[Table] = &[
         dec: "DEJ2000",
         mag: "",
         bmag: "",
+        rpmag: "",
         pmra: "",
         pmdec: "",
         teff: None,
@@ -477,6 +491,7 @@ pub const TABLES: &[Table] = &[
         dec: "dec",
         mag: "V",
         bmag: "B",
+        rpmag: "",
         pmra: "",
         pmdec: "",
         teff: None,
@@ -491,6 +506,7 @@ pub const TABLES: &[Table] = &[
         dec: "dec",
         mag: "R",
         bmag: "",
+        rpmag: "",
         pmra: "",
         pmdec: "",
         teff: None,
@@ -504,6 +520,7 @@ pub const TABLES: &[Table] = &[
         dec: "dec",
         mag: "V",
         bmag: "B",
+        rpmag: "",
         pmra: "pmra",
         pmdec: "pmdec",
         teff: None,
@@ -532,6 +549,7 @@ pub fn cone_url(t: &Table, ra: f64, dec: f64, radius_deg: f64, limit_mag: Option
     push(t.dec, "dec");
     push(t.mag, "mag");
     push(t.bmag, "bmag");
+    push(t.rpmag, "rpmag");
     push(t.pmra, "pmra");
     push(t.pmdec, "pmdec");
     if let Some(teff) = t.teff {
@@ -569,6 +587,7 @@ pub struct Row {
     pub dec: f64,
     pub mag: Option<f64>,
     pub bmag: Option<f64>,
+    pub rpmag: Option<f64>,
     pub pmra: Option<f64>,
     pub pmdec: Option<f64>,
     pub teff: Option<f64>,
@@ -647,6 +666,7 @@ pub fn parse_csv(text: &str) -> Result<Vec<Row>, String> {
             dec,
             mag: number("mag"),
             bmag: number("bmag"),
+            rpmag: number("rpmag"),
             pmra: number("pmra"),
             pmdec: number("pmdec"),
             teff: number("teff"),
@@ -848,8 +868,15 @@ fn cone_search_with(
             // The mirrors carry the same tables under the same names, but for the Sloan magnitudes: the
             // TAP server writes the prime of r' as an underscore.
             let asu = |name: &'static str| if name == "r_mag" { "r'mag" } else { name };
-            let mut columns: Vec<(&str, &str)> =
-                vec![(t.ra, "ra"), (t.dec, "dec"), (asu(t.mag), "mag"), (t.bmag, "bmag"), (t.pmra, "pmra"), (t.pmdec, "pmdec")];
+            let mut columns: Vec<(&str, &str)> = vec![
+                (t.ra, "ra"),
+                (t.dec, "dec"),
+                (asu(t.mag), "mag"),
+                (t.bmag, "bmag"),
+                (t.rpmag, "rpmag"),
+                (t.pmra, "pmra"),
+                (t.pmdec, "pmdec"),
+            ];
             if let Some(teff) = t.teff {
                 columns.push((teff, "teff"));
             }
@@ -980,6 +1007,254 @@ pub fn to_csv(t: &Table, rows: &[Row]) -> String {
     out
 }
 
+/// An object returned by SIMBAD (`sim-id?output.format=ASCII`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SimbadObject {
+    pub name: String,
+    pub ra: f64,
+    pub dec: f64,
+    pub mag: Option<f64>,
+    pub bmag: Option<f64>,
+    pub pmra: Option<f64>,
+    pub pmdec: Option<f64>,
+}
+
+fn parse_hms_str(text: &str) -> Option<f64> {
+    let parts: Vec<&str> = text.split(':').collect();
+    if parts.len() != 3 {
+        return text.trim().parse::<f64>().ok();
+    }
+    let h = parts[0].trim().parse::<f64>().ok()?;
+    let m = parts[1].trim().parse::<f64>().ok()?;
+    let s = parts[2].trim().parse::<f64>().ok()?;
+    Some((h + m / 60.0 + s / 3600.0) * 15.0)
+}
+
+fn parse_dms_str(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    let parts: Vec<&str> = trimmed.split(':').collect();
+    if parts.len() != 3 {
+        return trimmed.parse::<f64>().ok();
+    }
+    let sign = if trimmed.starts_with('-') { -1.0 } else { 1.0 };
+    let d = parts[0].trim().trim_start_matches(['+', '-']).parse::<f64>().ok()?;
+    let m = parts[1].trim().parse::<f64>().ok()?;
+    let s = parts[2].trim().parse::<f64>().ok()?;
+    Some(sign * (d + m / 60.0 + s / 3600.0))
+}
+
+/// Parse the ASCII response of SIMBAD `/simbad/sim-id?output.format=ASCII&Ident=...`.
+pub fn parse_simbad_ascii(text: &str, query: &str) -> Result<SimbadObject, String> {
+    if text.lines().count() <= 2
+        || text.contains("No known catalog")
+        || text.contains("incorrect id")
+        || text.starts_with("!!")
+        || text.contains("No astronomical object found")
+    {
+        let hint = text.lines().map(str::trim).filter(|l| !l.is_empty()).take(3).collect::<Vec<_>>().join("; ");
+        return Err(if hint.is_empty() { format!("SIMBAD found no object for {query}") } else { hint });
+    }
+    let mut name: Option<String> = None;
+    let mut coords: Option<(f64, f64)> = None;
+    let mut vmag: Option<f64> = None;
+    let mut bmag: Option<f64> = None;
+    let mut pmra: Option<f64> = None;
+    let mut pmdec: Option<f64> = None;
+
+    for line in text.lines() {
+        let l = line.trim();
+        if let Some(rest) = l.strip_prefix("Object ") {
+            if let Some((left, _)) = rest.split_once(" ---") {
+                let id = left.trim();
+                if !id.is_empty() {
+                    name = Some(id.to_string());
+                }
+            }
+        } else if l.starts_with("Coordinates(ICRS") {
+            if let Some((_, rest)) = l.split_once(':') {
+                let fields: Vec<&str> = rest.split_whitespace().collect();
+                // HH MM SS.sss [+-]DD MM SS.sss
+                if fields.len() >= 6
+                    && let (Ok(h), Ok(rm), Ok(rs), Ok(d), Ok(dm), Ok(ds)) = (
+                        fields[0].parse::<f64>(),
+                        fields[1].parse::<f64>(),
+                        fields[2].parse::<f64>(),
+                        fields[3].trim_start_matches(['+', '-']).parse::<f64>(),
+                        fields[4].parse::<f64>(),
+                        fields[5].parse::<f64>(),
+                    )
+                {
+                    let ra = (h + rm / 60.0 + rs / 3600.0) * 15.0;
+                    let sign = if fields[3].starts_with('-') { -1.0 } else { 1.0 };
+                    let dec = sign * (d + dm / 60.0 + ds / 3600.0);
+                    if ra.is_finite() && dec.is_finite() {
+                        coords = Some((ra, dec));
+                    }
+                }
+            }
+        } else if l.starts_with("Flux B") {
+            if let Some((_, rest)) = l.split_once(':')
+                && let Some(tok) = rest.split_whitespace().next()
+                && !tok.starts_with('~')
+                && let Ok(v) = tok.parse::<f64>()
+            {
+                bmag = Some(v);
+            }
+        } else if l.starts_with("Flux V") {
+            if let Some((_, rest)) = l.split_once(':')
+                && let Some(tok) = rest.split_whitespace().next()
+                && !tok.starts_with('~')
+                && let Ok(v) = tok.parse::<f64>()
+            {
+                vmag = Some(v);
+            }
+        } else if l.starts_with("Proper motions")
+            && let Some((_, rest)) = l.split_once(':')
+        {
+            let fields: Vec<&str> = rest.split_whitespace().collect();
+            if fields.len() >= 2
+                && !fields[0].starts_with('~')
+                && let (Ok(pr), Ok(pd)) = (fields[0].parse::<f64>(), fields[1].parse::<f64>())
+            {
+                pmra = Some(pr);
+                pmdec = Some(pd);
+            }
+        }
+    }
+
+    let (ra, dec) = coords.ok_or_else(|| format!("SIMBAD returned no ICRS coordinates for {query}"))?;
+    Ok(SimbadObject { name: name.unwrap_or_else(|| query.to_string()), ra, dec, mag: vmag, bmag, pmra, pmdec })
+}
+
+/// Query SIMBAD for a single object by identifier (primary CDS server then CfA mirror).
+pub fn simbad_lookup(name: &str) -> Result<SimbadObject, String> {
+    let query = name.trim();
+    if query.is_empty() {
+        return Err("empty object identifier".into());
+    }
+    let path = format!("/simbad/sim-id?output.format=ASCII&Ident={}", uri_escape(query));
+    let urls = [format!("https://simbad.u-strasbg.fr{path}"), format!("https://simbad.harvard.edu{path}")];
+    let mut last_err = String::new();
+    for url in &urls {
+        match fetch(url, Duration::from_secs(30)) {
+            Ok(body) => return parse_simbad_ascii(&body, query),
+            Err(err) => last_err = err,
+        }
+    }
+    Err(last_err)
+}
+
+/// Ephemeris of a Solar System object returned by IMCCE Miriade (`ephemcc.php`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SsoEphemeris {
+    pub name: String,
+    pub kind: String,
+    pub ra: f64,
+    pub dec: f64,
+    pub mag: Option<f64>,
+}
+
+/// Parse IMCCE Miriade CSV response (`-tcoor=5 -mime=text/csv`).
+pub fn parse_miriade_ephemcc(text: &str) -> Result<SsoEphemeris, String> {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() || !lines[0].starts_with("# Flag: 1") {
+        let hint = lines.iter().take(3).copied().collect::<Vec<_>>().join("; ");
+        return Err(if hint.is_empty() { "empty IMCCE Miriade response".into() } else { hint });
+    }
+    let header_line = lines.get(2).copied().unwrap_or("");
+    let (kind, objname) = if let Some(after_hash) = header_line.strip_prefix('#') {
+        let before_pipe = after_hash.split('|').next().unwrap_or(after_hash);
+        if let Some((k, n)) = before_pipe.split_once(':') {
+            (k.trim().to_string(), n.trim().to_string())
+        } else {
+            return Err(format!("Unsupported object type in response: {header_line}"));
+        }
+    } else {
+        return Err(format!("Unsupported object type in response: {header_line}"));
+    };
+    let data_line = lines.get(4).copied().ok_or_else(|| "missing ephemeris row in IMCCE response".to_string())?;
+    let fields: Vec<&str> = data_line.split(',').map(str::trim).collect();
+    let (ra_str, dec_str, mag_str) = match fields.len() {
+        16 => (fields[2], fields[3], fields[9]),
+        11 => (fields[1], fields[2], fields[5]),
+        _ => return Err(format!("Could not parse the server response: {data_line}")),
+    };
+    let ra = parse_hms_str(ra_str).filter(|v| v.is_finite()).ok_or_else(|| format!("bad RA in Miriade response: {ra_str}"))?;
+    let dec = parse_dms_str(dec_str).filter(|v| v.is_finite()).ok_or_else(|| format!("bad Dec in Miriade response: {dec_str}"))?;
+    let mag = mag_str.parse::<f64>().ok().filter(|v| v.is_finite());
+    Ok(SsoEphemeris { name: objname, kind, ra, dec, mag })
+}
+
+/// Query IMCCE Miriade for a Solar System object ephemeris at `date_obs` (ISO `DATE-OBS`).
+pub fn miriade_lookup(prefix: &str, name: &str, date_obs: &str, observer: Option<(f64, f64, f64)>) -> Result<SsoEphemeris, String> {
+    let obs = match observer {
+        Some((lon, lat, elev)) => format!("{lon:.6},{lat:.6},{elev:.1}"),
+        None => "@500".to_string(),
+    };
+    let url = format!(
+        "https://ssp.imcce.fr/webservices/miriade/api/ephemcc.php?-tcoor=5&-mime=text/csv&-output=--jd&-from=AstroT&-name={}:{}&-ep={}&-observer={}",
+        uri_escape(prefix),
+        uri_escape(name.trim()),
+        uri_escape(date_obs.trim()),
+        uri_escape(&obs)
+    );
+    let body = fetch(&url, Duration::from_secs(30))?;
+    parse_miriade_ephemcc(&body)
+}
+
+/// Query the NASA Exoplanet Archive TAP (`pscomppars`) in a sky cone.
+pub fn exo_cone_search(ra: f64, dec: f64, radius_deg: f64, max: usize) -> Result<Vec<Row>, String> {
+    let url = format!(
+        "https://exoplanetarchive.ipac.caltech.edu/TAP/sync?format=csv&query=select+pl_name+as+name,ra,dec,sy_vmag+as+mag+from+pscomppars+where+contains(point('ICRS',ra,dec),circle('ICRS',{ra:.6},{dec:.6},{radius_deg:.6}))=1"
+    );
+    let body = fetch(&url, Duration::from_secs(60))?;
+    let mut rows = parse_csv(&body)?;
+    rows.truncate(max.max(1));
+    Ok(rows)
+}
+
+/// Parse IMCCE SkyBoT cone search CSV (`-mime=text -output=object`).
+pub fn parse_skybot_csv(text: &str) -> Result<Vec<Row>, String> {
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let l = line.trim();
+        if l.is_empty() || l.starts_with('#') || l.starts_with("Num") {
+            continue;
+        }
+        let cols: Vec<&str> = l.split('|').map(str::trim).collect();
+        if cols.len() >= 6
+            && let (Some(ra), Some(dec)) = (
+                parse_hms_str(cols[2]).or_else(|| cols[2].parse::<f64>().ok()),
+                parse_dms_str(cols[3]).or_else(|| cols[3].parse::<f64>().ok()),
+            )
+        {
+            rows.push(Row {
+                name: cols[1].to_string(),
+                ra,
+                dec,
+                mag: cols[5].parse::<f64>().ok().filter(|v| v.is_finite()),
+                bmag: None,
+                rpmag: None,
+                pmra: None,
+                pmdec: None,
+                teff: None,
+            });
+        }
+    }
+    Ok(rows)
+}
+
+/// Query IMCCE SkyBoT solar system objects in the field at `date_obs`.
+pub fn skybot_cone_search(ra: f64, dec: f64, radius_arcsec: f64, date_obs: &str, obscode: &str) -> Result<Vec<Row>, String> {
+    let url = format!(
+        "https://ssp.imcce.fr/webservices/skybot/skybotresolver.php?-ep={}&-ra={ra:.6}&-dec={dec:.6}&-sr={radius_arcsec:.1}&-loc={}&-mime=text&-from=AstroT",
+        uri_escape(date_obs.trim()),
+        uri_escape(obscode.trim())
+    );
+    let body = fetch(&url, Duration::from_secs(60))?;
+    parse_skybot_csv(&body)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1030,8 +1305,17 @@ mod tests {
         assert_eq!(table("gaia").map(Table::epoch_jd), Some(J2016));
         assert_eq!(table("gaiadr3").map(Table::epoch_jd), Some(J2016), "RA_ICRS is the Gaia epoch");
         assert_eq!(table("apass").map(Table::epoch_jd), Some(J2000));
-        let row =
-            Row { name: String::new(), ra: 10.0, dec: 60.0, mag: None, bmag: None, pmra: Some(1000.0), pmdec: Some(-500.0), teff: None };
+        let row = Row {
+            name: String::new(),
+            ra: 10.0,
+            dec: 60.0,
+            mag: None,
+            bmag: None,
+            rpmag: None,
+            pmra: Some(1000.0),
+            pmdec: Some(-500.0),
+            teff: None,
+        };
         assert_eq!(row.moved(0.0), (10.0, 60.0));
         // 1 arcsecond a year in RA at dec 60 is 2 arcseconds of right ascension, over 10 years.
         let (ra, dec) = row.moved(10.0);
@@ -1132,11 +1416,57 @@ mod tests {
 
     #[test]
     fn the_csv_written_by_the_command_keeps_the_columns() {
-        let rows =
-            vec![Row { name: "M 42".into(), ra: 83.8, dec: -5.4, mag: Some(4.0), bmag: None, pmra: None, pmdec: None, teff: Some(5800.0) }];
+        let rows = vec![Row {
+            name: "M 42".into(),
+            ra: 83.8,
+            dec: -5.4,
+            mag: Some(4.0),
+            bmag: None,
+            rpmag: None,
+            pmra: None,
+            pmdec: None,
+            teff: Some(5800.0),
+        }];
         let csv = to_csv(table("gaia").unwrap_or(&TABLES[0]), &rows);
         assert!(csv.starts_with("# catalogue gaia\nname,ra,dec,mag,bmag,pmra,pmdec,teff\n"), "{csv}");
         assert!(csv.contains("M 42,83.800000,-5.400000,4.000,,,,"), "{csv}");
+    }
+
+    #[test]
+    fn simbad_ascii_parser_extracts_id_icrs_and_magnitudes() {
+        let sample = "\
+C.D.S.  -  SIMBAD4 rel 1.8  -  2026
+Object M 31  ---  Active Galaxy Nucleus
+Coordinates(ICRS,ep=J2000,eq=2000): 00 42 44.330  +41 16 07.50
+Proper motions mas/yr: ~ ~
+Flux B : 4.36 [~] D ~
+Flux V : 3.44 [~] D ~
+";
+        let obj = parse_simbad_ascii(sample, "M31").expect("simbad parsed");
+        assert_eq!(obj.name, "M 31");
+        assert!((obj.ra - 10.684708).abs() < 1e-4, "ra {}", obj.ra);
+        assert!((obj.dec - 41.26875).abs() < 1e-4, "dec {}", obj.dec);
+        assert_eq!(obj.mag, Some(3.44));
+        assert_eq!(obj.bmag, Some(4.36));
+        assert!(parse_simbad_ascii("!!\nNo known catalog: XX", "XX").is_err());
+    }
+
+    #[test]
+    fn miriade_csv_parser_reads_geocentric_and_topocentric_rows() {
+        let geo = "\
+# Flag: 1
+# Request: ...
+# Asteroid: 1 Ceres | ephemeris
+# Date,RA,DEC,Dobs,Dhelio,VMag,Phase,Elong,dRAcosD,dDEC,RV
+2461042.0, 12:00:00.000, +10:30:00.00, 2.1, 2.8, 7.6, 15.0, 140.0, -0.5, 0.2, -5.0
+";
+        let sso = parse_miriade_ephemcc(geo).expect("miriade parsed");
+        assert_eq!(sso.name, "1 Ceres");
+        assert_eq!(sso.kind, "Asteroid");
+        assert!((sso.ra - 180.0).abs() < 1e-6);
+        assert!((sso.dec - 10.5).abs() < 1e-6);
+        assert_eq!(sso.mag, Some(7.6));
+        assert!(parse_miriade_ephemcc("# Flag: -1\n# Error").is_err());
     }
 }
 

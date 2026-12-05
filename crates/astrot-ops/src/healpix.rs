@@ -787,6 +787,156 @@ fn mollweide_theta(lat: f64) -> f64 {
     0.5 * (low + high)
 }
 
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn norm3(v: [f64; 3]) -> [f64; 3] {
+    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if len > 0.0 { [v[0] / len, v[1] / len, v[2] / len] } else { [0.0, 0.0, 1.0] }
+}
+
+type PolyEdge = ([f64; 3], [f64; 3], [f64; 3]);
+
+/// Oriented great-circle edges `(a, b, inward_normal)` of a convex spherical polygon.
+fn poly_edges(vertices: &[Sky]) -> Option<Vec<PolyEdge>> {
+    if vertices.len() < 3 {
+        return None;
+    }
+    let pts: Vec<[f64; 3]> = vertices.iter().map(Sky::unit).collect();
+    let mut sum = [0.0, 0.0, 0.0];
+    for p in &pts {
+        sum[0] += p[0];
+        sum[1] += p[1];
+        sum[2] += p[2];
+    }
+    let interior = norm3(sum);
+    let mut edges = Vec::with_capacity(pts.len());
+    for i in 0..pts.len() {
+        let a = pts[i];
+        let b = pts[(i + 1) % pts.len()];
+        let c = cross3(a, b);
+        let len = dot3(c, c).sqrt();
+        if len <= 1e-14 {
+            continue;
+        }
+        let n = [c[0] / len, c[1] / len, c[2] / len];
+        if dot3(n, interior) >= 0.0 {
+            edges.push((a, b, n));
+        } else {
+            edges.push((b, a, [-n[0], -n[1], -n[2]]));
+        }
+    }
+    (!edges.is_empty()).then_some(edges)
+}
+
+/// Minimum spherical angular distance (radians) from unit vector `p` to a convex spherical polygon.
+fn dist_to_poly(p: [f64; 3], edges: &[([f64; 3], [f64; 3], [f64; 3])]) -> f64 {
+    if edges.iter().all(|(_, _, n)| dot3(*n, p) >= -1e-12) {
+        return 0.0;
+    }
+    let mut best = PI;
+    for &(a, b, n) in edges {
+        let d_a = dot3(p, a).clamp(-1.0, 1.0).acos();
+        let d_b = dot3(p, b).clamp(-1.0, 1.0).acos();
+        best = best.min(d_a).min(d_b);
+        let side = dot3(p, n);
+        let proj = [p[0] - side * n[0], p[1] - side * n[1], p[2] - side * n[2]];
+        let plen = dot3(proj, proj).sqrt();
+        if plen > 1e-12 {
+            let u = [proj[0] / plen, proj[1] / plen, proj[2] / plen];
+            if dot3(cross3(a, u), n) >= 0.0 && dot3(cross3(u, b), n) >= 0.0 {
+                best = best.min(side.abs().clamp(0.0, 1.0).asin());
+            }
+        }
+    }
+    best
+}
+
+/// Level 1 (`nside = 2`) and level 8 (`nside = 256`) NESTED HEALPix pixels overlapping a convex
+/// spherical footprint polygon (inclusive).
+pub fn footprint_nest_pixels(vertices: &[Sky]) -> Option<(Vec<u64>, Vec<u64>)> {
+    let edges = poly_edges(vertices)?;
+    let mut levels: Vec<Healpix> = Vec::with_capacity(8);
+    for l in 1..=8u32 {
+        levels.push(Healpix::new(1u64 << l)?);
+    }
+    let hp_low = &levels[0];
+    let hp_high = &levels[7];
+    // Conservative bounding radius for pruning at each hierarchy level (1..=8).
+    let prune_r = |lvl_idx: usize| -> f64 {
+        let cs = levels[lvl_idx].cell_size();
+        if lvl_idx == 0 { 0.85 } else { 1.50 * cs }
+    };
+    let leaf_r = 1.15 * hp_high.cell_size();
+
+    let mut low_set = std::collections::BTreeSet::new();
+    let mut high_set = std::collections::BTreeSet::new();
+
+    // Seed with exact vertices, edge midpoints and polygon interior.
+    let mut seeds: Vec<Sky> = vertices.to_vec();
+    for i in 0..vertices.len() {
+        let a = vertices[i].unit();
+        let b = vertices[(i + 1) % vertices.len()].unit();
+        seeds.push(Sky::from_unit(norm3([a[0] + b[0], a[1] + b[1], a[2] + b[2]])));
+    }
+    let mut center = [0.0, 0.0, 0.0];
+    for v in vertices {
+        let u = v.unit();
+        center[0] += u[0];
+        center[1] += u[1];
+        center[2] += u[2];
+    }
+    seeds.push(Sky::from_unit(norm3(center)));
+    for s in seeds {
+        if let Some(p) = hp_low.ang2pix_nest(s) {
+            low_set.insert(p);
+        }
+        if let Some(p) = hp_high.ang2pix_nest(s) {
+            high_set.insert(p);
+        }
+    }
+
+    // Hierarchical traversal from level 1 (index 0, 48 cells) down to level 8 (index 7).
+    // Note: `prune_r(0)` is a generous search bound for descending into finer children, so we do
+    // NOT add unrefined candidates directly to `low_set`; `low_set` receives seeds + parents of
+    // matched level-8 pixels (`p8 >> 14`).
+    let mut queue: Vec<(usize, u64)> = Vec::new();
+    for p1 in 0..hp_low.npix() {
+        if let Some(c) = hp_low.pix2ang_nest(p1)
+            && dist_to_poly(c.unit(), &edges) <= prune_r(0)
+        {
+            queue.push((0, p1));
+        }
+    }
+    while let Some((lvl_idx, pix)) = queue.pop() {
+        let next_idx = lvl_idx + 1;
+        let next_hp = &levels[next_idx];
+        let limit = if next_idx == 7 { leaf_r } else { prune_r(next_idx) };
+        for child in 0..4u64 {
+            let npix = pix * 4 + child;
+            if let Some(c) = next_hp.pix2ang_nest(npix)
+                && dist_to_poly(c.unit(), &edges) <= limit
+            {
+                if next_idx == 7 {
+                    high_set.insert(npix);
+                } else {
+                    queue.push((next_idx, npix));
+                }
+            }
+        }
+    }
+    // Every level-8 parent is also present in level-1.
+    for &p8 in &high_set {
+        low_set.insert(p8 >> 14);
+    }
+    Some((low_set.into_iter().collect(), high_set.into_iter().collect()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1136,5 +1286,35 @@ mod tests {
         // And it comes back.
         let back = a.to_galactic().to_equatorial();
         assert!(back.distance(&a) < 1e-9, "{}", back.distance(&a));
+    }
+
+    #[test]
+    fn footprint_nest_pixels_covers_small_quad_with_level1_and_level8_parents() {
+        let corners = [
+            Sky::new(44.5_f64.to_radians(), 41.3_f64.to_radians()),
+            Sky::new(45.5_f64.to_radians(), 41.3_f64.to_radians()),
+            Sky::new(45.5_f64.to_radians(), 42.3_f64.to_radians()),
+            Sky::new(44.5_f64.to_radians(), 42.3_f64.to_radians()),
+        ];
+        let (low, high) = footprint_nest_pixels(&corners).expect("footprint");
+        assert!(!low.is_empty() && low.len() <= 4, "level 1: {low:?}");
+        assert!(!high.is_empty(), "level 8 must be non-empty");
+        let hp8 = Healpix::new(256).expect("256");
+        for &c in &corners {
+            let p8 = hp8.ang2pix_nest(c).expect("corner pixel");
+            assert!(high.contains(&p8), "corner pixel {p8} missing");
+        }
+        for &p8 in &high {
+            assert!(low.contains(&(p8 >> 14)), "parent of {p8} missing in {low:?}");
+        }
+        // Check wraparound across RA = 0 deg.
+        let wrap = [
+            Sky::new(359.5_f64.to_radians(), -0.5_f64.to_radians()),
+            Sky::new(0.5_f64.to_radians(), -0.5_f64.to_radians()),
+            Sky::new(0.5_f64.to_radians(), 0.5_f64.to_radians()),
+            Sky::new(359.5_f64.to_radians(), 0.5_f64.to_radians()),
+        ];
+        let (w_low, w_high) = footprint_nest_pixels(&wrap).expect("wrap footprint");
+        assert!(!w_low.is_empty() && !w_high.is_empty() && w_high.len() < 200);
     }
 }

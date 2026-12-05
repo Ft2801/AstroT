@@ -921,15 +921,13 @@ fn parse_ddp(args: &[String]) -> Result<Value> {
 fn exec_ddp(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: DdpParams = de(v)?;
     let img = e.image_mut()?;
-    if img.meta.source_format == Some(SampleFormat::U8) {
-        // ddp 8b: convert to 16b, process, then back (full handling)
-        // Process as is (full handling)
-    }
+    let is_u8 = img.meta.source_format == Some(SampleFormat::U8) && !img.meta.plan_float;
+    let is_float = img.meta.plan_float || matches!(img.meta.source_format, None | Some(SampleFormat::F32 | SampleFormat::F64));
     let mut level = p.level;
-    if level < 1.0 && img.meta.plan_float {
+    if level < 1.0 && (is_float || is_u8) {
         level *= 65535.0;
     }
-    let l = (level as u16) as f32 * robust::INV_USHRT_MAX_SINGLE;
+    let l = if is_float { (level as f32) * robust::INV_USHRT_MAX_SINGLE } else { (level as u16) as f32 * robust::INV_USHRT_MAX_SINGLE };
     let mut fit = img.clone();
     unsharp_image(&mut fit, p.sigma, 0.0);
     let channels = img.channels();
@@ -950,9 +948,14 @@ fn exec_ddp(e: &mut Engine, v: &Value) -> Result<Outcome> {
         crate::parx::each_mut(&mut a[..], |x| {
             *x *= p.coeff as f32;
         });
+        if is_u8 {
+            crate::parx::each_mut(&mut a[..], |x| {
+                *x = ((*x * 255.0).round() / 255.0).clamp(0.0, 1.0);
+            });
+        }
         cfa::set_plan_plane(img, c, &Samples::Floats(a));
     }
-    img.meta.plan_float = true;
+    img.meta.plan_float = !is_u8;
     Ok(Outcome::msg(format!("DDP stretch, threshold: {:.2}, multiplier: {:.2}, sigma: {:.1}", level, p.coeff, p.sigma)))
 }
 
@@ -3411,5 +3414,36 @@ mod synthstar_tests {
         assert!((at(g) - at(b)).abs() < 1e-6, "green and blue agree: {} {}", at(g), at(b));
         let far = |p: &[f32]| p[0];
         assert!(far(r) == 0.0 && far(g) == 0.0 && far(b) == 0.0, "the corner is black");
+    }
+
+    #[test]
+    fn ddp_processes_both_float_and_u8_images() {
+        let mut e = crate::Engine::new();
+        let mut f_img = star_field(1);
+        f_img.meta.plan_float = true;
+        e.image = Some(f_img);
+        e.exec_line("ddp 0.1 1.5 2.0").expect("float ddp");
+        let after_f = e.image().unwrap();
+        assert!(after_f.meta.plan_float);
+        assert!(after_f.plane(0).unwrap().iter().any(|&v| v > 0.01));
+
+        // 32-bit FITS loaded from disk has `source_format = F32` with `plan_float = false`.
+        let mut fits_f32 = star_field(1);
+        fits_f32.meta.source_format = Some(SampleFormat::F32);
+        fits_f32.meta.plan_float = false;
+        e.image = Some(fits_f32);
+        e.exec_line("ddp 0.01 1.5 2.0").expect("f32 fits ddp");
+        let after_f32 = e.image().unwrap();
+        assert!(after_f32.plane(0).unwrap().iter().any(|&v| v > 0.01), "f32 ddp must not zero out normalized levels");
+
+        let mut u8_img = star_field(1);
+        u8_img.meta.source_format = Some(SampleFormat::U8);
+        u8_img.meta.plan_float = false;
+        e.image = Some(u8_img);
+        e.exec_line("ddp 6553 1.5 2.0").expect("u8 ddp");
+        let after_u8 = e.image().unwrap();
+        assert!(!after_u8.meta.plan_float);
+        assert!(after_u8.plane(0).unwrap().iter().any(|&v| v > 0.01));
+        assert!(after_u8.plane(0).unwrap().iter().all(|v| v.is_finite() && *v >= 0.0 && *v <= 1.0));
     }
 }

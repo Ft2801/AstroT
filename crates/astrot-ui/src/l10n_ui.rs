@@ -2683,5 +2683,11 @@ pub(crate) const UI_TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ("The percentage beside the image name shows the current zoom.", "La percentuale accanto al nome dell'immagine indica il livello di zoom attuale.", "El porcentaje junto al nombre de la imagen indica el nivel de zoom actual.", "Le pourcentage à côté du nom de l’image indique le niveau de zoom actuel.", "Der Prozentwert neben dem Bildnamen zeigt die aktuelle Zoomstufe."),
     ("Use the wheel over the image to zoom in or out around the pointer.", "Ruota la rotella sull'immagine per ingrandire o ridurre mantenendo fermo il punto sotto il puntatore.", "Usa la rueda sobre la imagen para acercar o alejar manteniendo fijo el punto bajo el puntero.", "Utilisez la molette sur l’image pour zoomer en avant ou en arrière tout en gardant fixe le point sous le pointeur.", "Drehen Sie das Mausrad über dem Bild, um zu vergrößern oder zu verkleinern; der Punkt unter dem Zeiger bleibt fixiert."),
     ("Zoom and selection", "Zoom e selezione", "Zoom y selección", "Zoom et sélection", "Zoom und Auswahl"),
+    ("Azimuth / Altitude", "Azimut / Altitudine", "Acimut / Altitud", "Azimut / Altitude", "Azimut / Höhe"),
+    ("Column mean", "Media colonna", "Media de columna", "Moyenne par colonne", "Spaltenmittelwert"),
+    ("Coordinate pair used to compute the field rotation", "Coppia di coordinate usata per calcolare la rotazione di campo", "Par de coordenadas usado para calcular la rotación de campo", "Paire de coordonnées utilisée pour calculer la rotation de champ", "Koordinatenpaar zur Berechnung der Bildfelddrehung"),
+    ("Coordinates", "Coordinate", "Coordenadas", "Coordonnées", "Koordinaten"),
+    ("Read GPS headers", "Leggi intestazioni GPS", "Leer encabezados GPS", "Lire les en-têtes GPS", "GPS-Header lesen"),
+    ("Right ascension / Declination", "Ascensione retta / Declinazione", "Ascensión recta / Declinación", "Ascension droite / Déclinaison", "Rektaszension / Deklination"),
 
 ];

@@ -203,6 +203,66 @@ pub fn hampel_mean(values: &mut [f64]) -> f64 {
     a
 }
 
+/// Intensity-weighted centroid refinement around `(x, y)` inside `radius` px, clamped within
+/// `max_shift` px so it snaps onto a slightly offset star peak without jumping to a neighbour.
+pub fn refine_centroid(plane: &[f32], w: usize, h: usize, x: f64, y: f64, radius: f64, max_shift: f64) -> (f64, f64) {
+    if w == 0 || h == 0 || plane.len() < w * h {
+        return (x, y);
+    }
+    let r = radius.clamp(3.0, 9.0);
+    let (mut cx, mut cy) = (x, y);
+    for _ in 0..3 {
+        let x1 = (cx - r).max(0.0) as usize;
+        let x2 = ((cx + r).min(w as f64 - 1.0)) as usize;
+        let y1 = (cy - r).max(0.0) as usize;
+        let y2 = ((cy + r).min(h as f64 - 1.0)) as usize;
+        if x2 <= x1 || y2 <= y1 {
+            break;
+        }
+        let mut ring = Vec::new();
+        for py in y1..=y2 {
+            for px in x1..=x2 {
+                let d2 = (px as f64 - cx).powi(2) + (py as f64 - cy).powi(2);
+                if d2 >= (r * 0.65).powi(2) && d2 <= r * r {
+                    let v = plane[py * w + px] as f64;
+                    if v.is_finite() {
+                        ring.push(v);
+                    }
+                }
+            }
+        }
+        if ring.len() < 4 {
+            break;
+        }
+        let bg = median(&mut ring);
+        let (mut sw, mut sx, mut sy) = (0.0, 0.0, 0.0);
+        let r2 = r * r;
+        for py in y1..=y2 {
+            for px in x1..=x2 {
+                let d2 = (px as f64 - cx).powi(2) + (py as f64 - cy).powi(2);
+                if d2 <= r2 {
+                    let wgt = (plane[py * w + px] as f64 - bg).max(0.0);
+                    if wgt.is_finite() && wgt > 0.0 {
+                        sw += wgt;
+                        sx += wgt * px as f64;
+                        sy += wgt * py as f64;
+                    }
+                }
+            }
+        }
+        if sw <= 1e-9 {
+            break;
+        }
+        let (nx, ny) = (sx / sw, sy / sw);
+        if (nx - x).hypot(ny - y) > max_shift {
+            break;
+        }
+        cx = nx;
+        cy = ny;
+    }
+    (cx, cy)
+}
+
 /// `measure`: the flux of a circular aperture at `(x, y)`, sky subtracted.
 pub fn measure_flux(plane: &[f32], w: usize, h: usize, x: f64, y: f64, cfg: ApertureConfig) -> Option<f64> {
     if w == 0 || h == 0 || plane.len() < w * h {
@@ -319,7 +379,7 @@ pub fn calibrate_with_aperture(
     let mut img_bg = Vec::new();
     for star in stars {
         let Some(p) = wcs.world_to_pixel(star.ra, star.dec) else { continue };
-        let (px, py) = (p[0], p[1]);
+        let (px, py) = refine_centroid(planes[1], w, h, p[0] - 1.0, p[1] - 1.0, cfg.aperture.clamp(4.0, 8.0), 4.0);
         if !(15.0..(w as f64 - 15.0)).contains(&px) || !(15.0..(h as f64 - 15.0)).contains(&py) {
             continue;
         }

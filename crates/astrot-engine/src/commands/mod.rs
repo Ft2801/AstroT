@@ -146,7 +146,7 @@ mod updates;
 pub(crate) mod veralux;
 pub use pcc_distribution::{CalibrationPoint, parse_distribution, read_distribution};
 pub use process_dialogs::{display_luts, generate_tstar_mask, lut_lookup, shapes_mask};
-pub use spectral::{SpccLists, spcc_lists};
+pub use spectral::{SpccCurveRole, SpccLists, SpccPlotCurve, SpccViewerQuery, spcc_lists, spcc_selection_curves};
 
 /// The canned arguments an absorbed spelling adds before its own words.
 ///
