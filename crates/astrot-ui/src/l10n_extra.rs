@@ -3397,6 +3397,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Chaque exécution d'un outil est une étape de l'historique de l'image : App.undo() et App.redo() le parcourent, view.pushUndo(name) marque une étape avant les modifications par setPixel.",
         "Jeder Werkzeuglauf ist ein Schritt im Verlauf des Bildes: App.undo() und App.redo() bewegen sich darin, view.pushUndo(name) markiert einen Schritt vor setPixel-Änderungen.",
     ),
+    ("Ellipticity", "Ellitticità", "Elipticidad", "Ellipticité", "Elliptizität"),
     ("Ellipticity (1 - b/a)", "Ellitticità (1 - b/a)", "Elipticidad (1 - b/a)", "Ellipticité (1 - b/a)", "Elliptizität (1 - b/a)"),
     (
         "Emboss Directional Gradient",
@@ -4873,6 +4874,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Isophoten-Modell: passt elliptische Isophoten an eine Galaxie an und schreibt Modell, Residuum und Tabelle",
     ),
     ("Isophote Modeler", "Modellatore di isofote", "Modelador de isofotas", "Modélisateur d'isophotes", "Isophoten-Modellierer"),
+    ("Isophote profiles", "Profili isofoti", "Perfiles de isofotas", "Profils d'isophotes", "Isophoten-Profile"),
     ("JavaScript Console", "Console JavaScript", "Consola JavaScript", "Console JavaScript", "JavaScript-Konsole"),
     ("JD:", "JD:", "JD:", "JD :", "JD:"),
     (
@@ -6180,6 +6182,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Kein Bild: bitte zuerst ein Bild auswählen",
     ),
     (
+        "No isophote rows to plot.",
+        "Nessuna riga isofota da tracciare.",
+        "No hay filas de isofotas para trazar.",
+        "Aucune ligne d'isophote à tracer.",
+        "Keine Isophoten-Zeilen zum Zeichnen.",
+    ),
+    (
         "No orientation map: only %1 of %2 stars are elongated enough for their axis to mean anything.",
         "Nessuna mappa di orientamento: solo %1 stelle su %2 sono abbastanza allungate perché il loro asse abbia un senso.",
         "Sin mapa de orientación: solo %1 de %2 estrellas están lo bastante alargadas para que su eje tenga sentido.",
@@ -7452,6 +7461,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Degré du polynôme (0-10).",
         "Polynomgrad (0-10).",
     ),
+    ("Position angle", "Angolo di posizione", "Ángulo de posición", "Angle de position", "Positionswinkel"),
     (
         "Position angle of the rings, or of the galaxy disc",
         "Angolo di posizione degli anelli o del disco della galassia",
@@ -8692,6 +8702,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "page HTML autonome des commandes enregistrées",
         "eigenständige HTML-Seite der registrierten Befehle",
     ),
+    ("Semi-major axis (px)", "Semiasse maggiore (px)", "Semieje mayor (px)", "Demi-grand axe (px)", "Große Halbachse (px)"),
     ("Sensor Profile", "Profilo sensore", "Perfil del sensor", "Profil du capteur", "Sensorprofil"),
     (
         "Sensor Profile (Luminance Weights)",
@@ -11756,4 +11767,4 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of rows, checked by the tests of `l10n` against the table itself.
 #[cfg(test)]
-pub(crate) const EXTRA_LEN: usize = 2249;
+pub(crate) const EXTRA_LEN: usize = 2254;

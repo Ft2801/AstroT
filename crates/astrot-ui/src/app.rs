@@ -480,6 +480,8 @@ pub struct AstroTApp {
     pub(crate) spike_base: HashMap<u64, (u64, std::sync::Arc<astrot_core::Image>)>,
     /// Pending debounced full-resolution preview key and the time it was first seen.
     pub(crate) preview_debounce: HashMap<u64, (String, f64)>,
+    /// Soft-proof tool windows holding "Original": their preview shows the frame, not the print.
+    pub(crate) proof_original: HashSet<u64>,
     /// The clipping line of the stretch windows (TStar `computeClippingStats` on the whole frame),
     /// computed on a worker thread per window: the key of the shown value, the value, and the key
     /// and channel of the computation in flight.
@@ -665,6 +667,7 @@ impl AstroTApp {
             spike_stars: HashMap::new(),
             spike_base: HashMap::new(),
             preview_debounce: HashMap::new(),
+            proof_original: HashSet::new(),
             clip_stats: HashMap::new(),
             analyses: HashMap::new(),
             slider_drag: false,
@@ -3313,6 +3316,12 @@ impl AstroTApp {
                     Some(StreakOverlay { x1: number("x1")?, y1: number("y1")?, x2: number("x2")?, y2: number("y2")? })
                 })
                 .collect();
+        } else if command.eq_ignore_ascii_case("isophote") {
+            // The fitted ellipses open their profile window: intensity, ellipticity and position
+            // angle against the semi-major axis, the same rows the command can write to a CSV.
+            if let Some(rows) = data.and_then(|value| value.get("rows")).and_then(Value::as_array) {
+                self.open_isophote_viewer(rows);
+            }
         }
     }
 
@@ -4355,6 +4364,7 @@ impl AstroTApp {
         self.fit_passes.remove(&id);
         self.preview_cache.remove(&id);
         self.preview_debounce.remove(&id);
+        self.proof_original.remove(&id);
         if let Some(doc) = doc
             && self.state.image_window_of(doc).is_none()
         {
@@ -5258,6 +5268,82 @@ mod tests {
         let distribution = app.dist_plots.get(&tool_id).and_then(|c| c.shown()).expect("the plot again");
         assert_eq!(distribution.rg.points.len(), 1, "the new file has a single R/G point");
         std::fs::remove_dir_all(dir).expect("the scratch directory is removed");
+    }
+
+    #[test]
+    fn soft_proof_previews_the_print_without_touching_the_frame_until_apply() {
+        let (w, h) = (48usize, 32usize);
+        // The proof of a print needs a colour frame.
+        let mut data = vec![0.0f32; w * h * 3];
+        for i in 0..w * h {
+            let t = i as f32 / (w * h) as f32;
+            data[i] = 0.2 + 0.6 * t;
+            data[w * h + i] = 0.3 + 0.4 * t;
+            data[2 * w * h + i] = 0.5 + 0.3 * t;
+        }
+        let source = astrot_core::Image::from_planar(w, h, 3, data).unwrap();
+        let mut app = AstroTApp::new().without_splash();
+        let doc = app.session.add_image("soft_proof_test.fit", source.clone(), None);
+        app.show_doc(doc);
+        let tool_id = app.open_tool("soft_proof").expect("the soft proof tool opens");
+        if let WindowKind::Tool { preview, .. } = &mut app.state.window_mut(tool_id).unwrap().kind {
+            *preview = true;
+        }
+        let mut host = crate::snapshot::Headless::new(1200.0, 900.0, 1.0);
+        for _ in 0..8 {
+            host.frame(&mut app);
+        }
+        // The print renders over the frame, but the document pixels stay as they were.
+        assert!(app.preview_for(doc).is_some(), "the soft proof preview renders over the frame");
+        assert_eq!(app.session.doc(doc).unwrap().image.data(), source.data(), "the preview does not write the frame");
+        assert!(app.widget_rects.contains_key(&format!("window.{tool_id}.original")), "the before/after toggle is drawn");
+        // "Original" shows the frame as it is, not the print.
+        app.proof_original.insert(tool_id);
+        assert!(app.preview_for(doc).is_none(), "Original shows the frame, not the print");
+        app.proof_original.remove(&tool_id);
+        // Apply is the only step that writes the proof into the frame.
+        app.apply_tool_in(tool_id, false).expect("Apply runs the proof");
+        assert_ne!(app.session.doc(doc).unwrap().image.data(), source.data(), "Apply writes the proof into the frame");
+    }
+
+    #[test]
+    fn isophote_result_opens_the_profile_viewer_and_a_second_fit_refreshes_it() {
+        let mut app = AstroTApp::new().without_splash();
+        let data = serde_json::json!({"rows": [
+            {"sma": 1.0, "intens": 100.0, "eps": 0.1, "pa_deg": 10.0},
+            {"sma": 2.0, "intens": 80.0, "eps": 0.2, "pa_deg": 12.0},
+            {"sma": 3.0, "intens": 50.0, "eps": 0.3, "pa_deg": 15.0},
+        ]});
+        app.update_display_overlays(1, "isophote", false, Some(&data));
+        let id = app
+            .state
+            .windows
+            .iter()
+            .find_map(|w| match &w.kind {
+                WindowKind::IsophoteViewer(st) => {
+                    assert_eq!(st.rows.len(), 3);
+                    assert!((st.rows[0].sma - 1.0).abs() < 1e-9);
+                    assert!((st.rows[2].intens - 50.0).abs() < 1e-9);
+                    Some(w.id)
+                }
+                _ => None,
+            })
+            .expect("the isophote fit opens its profile window");
+        let mut host = crate::snapshot::Headless::new(1200.0, 900.0, 1.0);
+        for _ in 0..6 {
+            host.frame(&mut app);
+        }
+        // A second fit refreshes the same window instead of opening another one.
+        let more = serde_json::json!({"rows": [{"sma": 5.0, "intens": 20.0, "eps": 0.4, "pa_deg": 20.0}]});
+        app.update_display_overlays(1, "isophote", false, Some(&more));
+        let count = app.state.windows.iter().filter(|w| matches!(w.kind, WindowKind::IsophoteViewer(_))).count();
+        assert_eq!(count, 1, "a second fit refreshes the same window");
+        if let Some(w) = app.state.window(id)
+            && let WindowKind::IsophoteViewer(st) = &w.kind
+        {
+            assert_eq!(st.rows.len(), 1);
+            assert!((st.rows[0].sma - 5.0).abs() < 1e-9);
+        }
     }
 
     #[test]

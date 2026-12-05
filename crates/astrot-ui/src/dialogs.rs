@@ -982,7 +982,7 @@ impl AstroTApp {
             }
         }
         // Under the rows: the Preview box when the tool has one, the button row and the padding.
-        let below = crate::qt::ROW_H + 22.0 + if previewable(&command) { 26.0 } else { 0.0 };
+        let below = crate::qt::ROW_H + 22.0 + if previewable(&command) { 26.0 } else { 0.0 } + if command == "soft_proof" { 26.0 } else { 0.0 };
         let params_height = if command == "clahe" { 240.0 } else { (ui.available_height() - below).max(48.0) };
         let scroll =
             egui::ScrollArea::vertical().id_salt(("tool.params", id)).auto_shrink([false, true]).max_height(params_height).show(ui, |ui| {
@@ -1080,6 +1080,22 @@ impl AstroTApp {
             self.note_rect(&format!("window.{id}.preview"), r.rect);
             changed |= r.changed();
             clahe_preview_now = command == "clahe" && !was_preview && preview && r.changed();
+        }
+        // Soft proof: the preview renders the print over the frame without touching it; holding
+        // "Original" shows the frame as it is, releasing it the proof, so the two can be compared
+        // before Apply writes the result. The pixels change only when Apply runs.
+        if command == "soft_proof" {
+            let mut original = self.proof_original.contains(&id);
+            let r = ui.add_enabled(preview, egui::Checkbox::new(&mut original, crate::l10n::t("Original")));
+            self.note_rect(&format!("window.{id}.original"), r.rect);
+            if r.changed() {
+                if original {
+                    self.proof_original.insert(id);
+                } else {
+                    self.proof_original.remove(&id);
+                }
+                ui.ctx().request_repaint();
+            }
         }
         if command == "clahe" {
             ui.add_space(4.0);
@@ -4534,8 +4550,9 @@ impl AstroTApp {
                 }
                 self.after_geometry_change(doc);
                 // The trail overlay of the tool window: the console path draws it through
-                // run_on_doc, the Apply button reaches the same overlay here.
-                if command.eq_ignore_ascii_case("detect_streaks") {
+                // run_on_doc, the Apply button reaches the same overlay here. The isophote fit
+                // opens its profile window through the same path.
+                if matches!(command.to_ascii_lowercase().as_str(), "detect_streaks" | "isophote") {
                     self.update_display_overlays(doc, &command, false, out.data.as_ref());
                 }
                 if let Some(mut values) = next_ghs_values.take() {
