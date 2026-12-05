@@ -539,13 +539,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Une deuxième courbe de filtre optionnelle (par ex. en combinant L-Pro con un filtre IR-cut).",
         "Eine zweite optionale Filterkurve (z. B. Kombination von L-Pro mit einem IR-Cut).",
     ),
-    (
-        "A-Kombat Register+Stack...",
-        "A-Kombat Registra+Integra...",
-        "A-Kombat Registro+Apilado...",
-        "A-Kombat Enregistrer+Empiler...",
-        "A-Kombat Registrieren+Stapeln...",
-    ),
     ("ABE", "ABE", "ABE", "ABE", "ABE"),
     ("ABE applied", "ABE applicato.", "ABE aplicado.", "ABE appliqué.", "ABE angewendet."),
     ("ABE applied.", "ABE applicato.", "ABE aplicado.", "ABE appliqué.", "ABE angewendet."),
@@ -1522,13 +1515,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Niveles automáticos (estiramiento por percentiles)",
         "Niveaux automatiques (étirement par percentiles)",
         "Automatische Tonwerte (Perzentil-Streckung)",
-    ),
-    (
-        "Auto Stack a Project (autostack)",
-        "Integra Automaticamente un Progetto (autostack)",
-        "Apilar Automáticamente un Proyecto (autostack)",
-        "Empiler Automatiquement un Projet (autostack)",
-        "Projekt automatisch stapeln (autostack)",
     ),
     ("Auto Stretch", "Auto-Stretch", "Auto-Stretch", "Auto-Stretch", "Auto-Stretch"),
     (
@@ -3166,13 +3152,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Konvertierung abgeschlossen: %1 erfolgreich, %2 fehlgeschlagen",
     ),
     ("Convert", "Converti", "Convertir", "Convertir", "Konvertieren"),
-    (
-        "Convert All Frames to Sequence (CLI)",
-        "Converti Tutti i Frame in Sequenza (CLI)",
-        "Convertir Todos los Frames en Secuencia (CLI)",
-        "Convertir Toutes les Images en Séquence (CLI)",
-        "Alle Einzelbilder in Sequenz umwandeln (CLI)",
-    ),
     (
         "Convert Images to Sequence (CLI)",
         "Converti le Immagini in Sequenza (CLI)",
@@ -11080,13 +11059,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Définir la Magnitude de l'Étoile (setmag)",
         "Helligkeit des Sterns setzen (setmag)",
     ),
-    (
-        "Set Master Calibration Frame (setmaster)",
-        "Set Master Calibration Frame (setmaster)",
-        "Set Master Calibration Frame (setmaster)",
-        "Set Master Calibration Frame (setmaster)",
-        "Set Master Calibration Frame (setmaster)",
-    ),
     ("Set Pixel Value (CLI)", "Set Pixel Value (CLI)", "Set Pixel Value (CLI)", "Set Pixel Value (CLI)", "Set Pixel Value (CLI)"),
     (
         "Set Preference Variable (set)",
@@ -13600,4 +13572,4 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of translated labels (informational; asserted by a test).
 #[cfg(test)]
-pub(crate) const TABLE_LEN: usize = 3361;
+pub(crate) const TABLE_LEN: usize = 3357;

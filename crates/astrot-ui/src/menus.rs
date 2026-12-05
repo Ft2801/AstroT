@@ -277,7 +277,6 @@ pub const MENU: &[MenuItem] = &[
     m("Process/Astrometry & Photometry/Unwarp (Remove SIP Distortion)...", Tool("unwarp")),
     m("Process/Astrometry & Photometry/Crop to Equatorial Rectangle...", Tool("eqcrop")),
     m("Process/Astrometry & Photometry/Sky Map Projection...", Tool("healpix")),
-    m("Process/Astrometry & Photometry/Orbit Explorer...", Tool("orbit_explorer")),
     m("Process/Astrometry & Photometry/Field Rotation (Alt-Az)...", Tool("field_rotation")),
     sep("Process/Astrometry & Photometry/Catalogue Search...", Tool("catalog_search")),
     m("Process/Astrometry & Photometry/Online Catalogue Query...", Tool("catalog_query")),
@@ -340,11 +339,9 @@ pub const MENU: &[MenuItem] = &[
     m("Stacking/Registration (Star Alignment)...", Ui(UiAction::Registration)),
     m("Stacking/Stacking...", Ui(UiAction::Stacking)),
     sep("Stacking/Run Script...", Ui(UiAction::RunScript)),
-    sep("Stacking/A-Kombat Register+Stack...", Tool("alignkombat")),
-    m("Stacking/Planet Stacking...", Ui(UiAction::PlanetStacking)),
+    sep("Stacking/Planet Stacking...", Ui(UiAction::PlanetStacking)),
     m("Stacking/Live Stacking...", Ui(UiAction::LiveStacking)),
-    sep("Stacking/Convert All Frames to Sequence", Tool("convertall")),
-    m("Stacking/Convert Images to Sequence", Tool("convert")),
+    sep("Stacking/Convert Images to Sequence", Tool("convert")),
     m("Stacking/Convert RAW to Sequence", Tool("convertraw")),
     // --- Mask: the TStar entries in TStar order, then the other tools ---
     // TStar MainWindow mask menu: Create / Apply, Remove / Invert, the checkable Show Overlay.

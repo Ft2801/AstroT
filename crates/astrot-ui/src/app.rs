@@ -3524,7 +3524,7 @@ impl AstroTApp {
                 form.norm = crate::settings::norm_index(&self.settings.stack_norm);
                 form.drizzle_scale = self.settings.drizzle_scale.clamp(0.1, 3.0);
                 form.sync_rejection_values();
-                self.state.add_window("Image Stacking", WindowKind::Stacking(Box::new(form)), [1000.0, 700.0]);
+                self.state.add_window("Image Stacking", WindowKind::Stacking(Box::new(form)), [960.0, 600.0]);
                 Ok(())
             }
             UiAction::PlanetStacking => {
@@ -3536,7 +3536,7 @@ impl AstroTApp {
                         form.keep = self.settings.planet_stack_percent.clamp(1, 100) as i32;
                         form
                     })),
-                    [1000.0, 760.0],
+                    [960.0, 620.0],
                 );
                 Ok(())
             }
@@ -3569,7 +3569,7 @@ impl AstroTApp {
                 self.state.add_window(
                     "Image Calibration",
                     WindowKind::Preprocessing(Box::new(crate::seqtools::PrepForm::new(dir))),
-                    [800.0, 700.0],
+                    [760.0, 600.0],
                 );
                 Ok(())
             }
@@ -3676,7 +3676,7 @@ impl AstroTApp {
                 self.state.add_window(
                     "Image Registration",
                     WindowKind::Registration(Box::new(crate::seqtools::RegisterForm::new(dir))),
-                    [906.0, 736.0],
+                    [760.0, 560.0],
                 );
                 Ok(())
             }

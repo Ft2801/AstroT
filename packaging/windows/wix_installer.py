@@ -282,9 +282,9 @@ def author(version: str, triple: str, staged: Path) -> Path:
     sub(package, "WixVariable", Id="WixUIBannerBmp", Value=f"{outside}/assets/wix-banner.bmp")
     sub(package, "WixVariable", Id="WixUIDialogBmp", Value=f"{outside}/assets/wix-dialog.bmp")
     sub(package, "Icon", Id="AppIcon", SourceFile=f"{outside}/assets/AstroT.ico")
-    # `WixUI_InstallDir` reads the directory from the `WIXUI_INSTALLDIR` property (its page of the
-    # install folder is built from it) and the attribute names the same id for the compiler checks.
-    sub(package, "Property", Id="WIXUI_INSTALLDIR", Value="INSTALLFOLDER")
+    # `WixUI_InstallDir` reads the directory from the `WIXUI_INSTALLDIR` property; in WiX 4 and 5 the
+    # `InstallDirectory` attribute defines that property itself, so a Property element of the same id
+    # would be a duplicate symbol (WIX0091).
     ET.SubElement(package, f"{{{WIX_UI_NS}}}WixUI", {"Id": "WixUI_InstallDir", "InstallDirectory": "INSTALLFOLDER"})
 
     # The default installation folder: Program Files\<Product>, 64-bit, whatever the language of

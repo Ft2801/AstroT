@@ -180,8 +180,47 @@ pub fn child_title(parent: &str, suffix: &str) -> String {
     format!("{}{suffix}", t.trim())
 }
 
+/// The mouse wheel of a frame, kept away from the windows under the top one at the pointer.
+struct HeldWheel {
+    smooth: Vec2,
+    events: Vec<egui::Event>,
+    raw_events: Vec<egui::Event>,
+}
+
+impl HeldWheel {
+    fn is_wheel(e: &egui::Event) -> bool {
+        matches!(e, egui::Event::MouseWheel { .. })
+    }
+
+    /// Takes the scroll of the frame (the smoothed delta the scroll areas read and the wheel
+    /// events the image zoom reads) out of the input.
+    fn take(ctx: &egui::Context) -> Self {
+        ctx.input_mut(|i| {
+            let smooth = std::mem::take(&mut i.smooth_scroll_delta);
+            let (events, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut i.events).into_iter().partition(Self::is_wheel);
+            i.events = rest;
+            let (raw_events, raw_rest): (Vec<_>, Vec<_>) = std::mem::take(&mut i.raw.events).into_iter().partition(Self::is_wheel);
+            i.raw.events = raw_rest;
+            Self { smooth, events, raw_events }
+        })
+    }
+
+    /// Puts it back for the windows drawn after.
+    fn give_back(self, ctx: &egui::Context) {
+        ctx.input_mut(|i| {
+            i.smooth_scroll_delta += self.smooth;
+            i.events.extend(self.events);
+            i.raw.events.extend(self.raw_events);
+        });
+    }
+}
+
 /// The frames a compact dialog takes to fit its height to its rows.
 const FIT_PASSES: u8 = 6;
+
+/// The frames a dialog may grow in when it opens with less room than its content asks: two
+/// columns sharing the width take half of each step, so the growth needs a few more frames.
+const GROW_PASSES: u8 = 12;
 
 /// The dialogs of a few rows and their buttons, which open as tall as their content.
 fn is_compact(kind: &WindowKind) -> bool {
@@ -350,6 +389,12 @@ impl AstroTApp {
         // hidden from the MDI area until the preference is switched off again.
         let hide_min = self.settings.hide_minimized_views;
         let ids: Vec<u64> = self.state.windows.iter().filter(|w| !(hide_min && w.shaded)).map(|w| w.id).collect();
+        // The windows are drawn bottom first in one layer, and a scroll area takes the mouse wheel
+        // as soon as the pointer is over it: a window underneath would scroll in place of the one
+        // on screen. Only the top window under the pointer gets the wheel.
+        let pointer = ui.ctx().pointer_hover_pos();
+        let top_under_pointer = pointer
+            .and_then(|p| ids.iter().rev().copied().find(|id| self.state.window(*id).is_some_and(|w| self.outer_rect(mdi, w).contains(p))));
         for id in ids {
             // `CustomMdiSubWindow::startFadeIn` (250 ms OutQuad on show) and `animateClose`
             // (150 ms linear, then the window closes).
@@ -371,10 +416,14 @@ impl AstroTApp {
             if alpha < 1.0 {
                 ui.ctx().request_repaint();
             }
+            let held = (top_under_pointer.is_some() && top_under_pointer != Some(id)).then(|| HeldWheel::take(ui.ctx()));
             ui.scope(|ui| {
                 ui.set_opacity(alpha);
                 self.draw_window(ui, mdi, id);
             });
+            if let Some(held) = held {
+                held.give_back(ui.ctx());
+            }
         }
         self.sync_linked_views();
         self.strip_drag_ui(ui, mdi);
@@ -625,29 +674,36 @@ impl AstroTApp {
             p.rect_filled(content, CornerRadius::ZERO, crate::qt::WINDOW);
             let kind = w.kind.clone();
             let compact = is_compact(&kind);
-            // A content larger than the window (a small screen, a large scaling) is laid out on
-            // the size it asked for in the frame before and scrolls: its rows keep their layout and
-            // the buttons at the bottom stay within reach.
-            let virt = self.content_need.get(&id).copied().filter(|n| n[0] > area.width() + 1.0 || n[1] > area.height() + 1.0);
-            let used = match virt {
-                None => {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-                        ui.set_clip_rect(content.intersect(ui.clip_rect()));
-                        self.window_content(ui, id, kind);
-                        if compact && self.fit_compact_height(id, ui.available_height(), mdi.height()) {
-                            ui.ctx().request_repaint();
-                        }
-                    })
-                    .response
-                    .rect
+            // A content larger than the window (a small screen, a large scaling) scrolls: the
+            // buttons at the bottom stay within reach.
+            let virt = self.content_need.contains_key(&id);
+            let (used, view) = match virt {
+                false => {
+                    let used = ui
+                        .scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                            ui.set_clip_rect(content.intersect(ui.clip_rect()));
+                            self.window_content(ui, id, kind);
+                            if compact && self.fit_compact_height(id, ui.available_height(), mdi.height()) {
+                                ui.ctx().request_repaint();
+                            }
+                        })
+                        .response
+                        .rect;
+                    (used, area)
                 }
-                Some(n) => {
-                    let size = Vec2::new(n[0].max(area.width()), n[1].max(area.height()));
-                    let mut inner = Rect::from_min_size(area.min, size);
+                true => {
+                    // The content is laid out on the size of the window and scrolls what passes
+                    // it. Laid out on the size it took in the frame before, a table or a log that
+                    // fills the space left would take that larger size and grow the content again
+                    // in every frame, without end.
+                    let mut inner = area;
+                    let mut view = area;
                     ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
                         ui.set_clip_rect(content.intersect(ui.clip_rect()));
                         egui::ScrollArea::both().id_salt(("window.scroll", id)).auto_shrink([false, false]).show(ui, |ui| {
-                            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                            // The visible part of the scroll area: the window less its bars.
+                            let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+                            view = rect;
                             let r = ui
                                 .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| self.window_content(ui, id, kind))
                                 .response
@@ -655,10 +711,12 @@ impl AstroTApp {
                             inner = Rect::from_min_size(area.min, r.size().max(Vec2::ZERO));
                         });
                     });
-                    inner
+                    (inner, view)
                 }
             };
-            self.fit_to_content(id, area, used, mdi);
+            if self.fit_to_content(id, view, used, mdi) {
+                ui.ctx().request_repaint();
+            }
         }
         // Resize zones (TStar CustomMdiSubWindow::getResizeEdge: an 8 px margin on every
         // edge + corners, minimum geometry 250x350, resize against the drag-start geometry).
@@ -716,28 +774,48 @@ impl AstroTApp {
 
     /// Qt `QWidget::adjustSize` for the dialog windows: a window whose content needs more room
     /// than it has grows to the size the content asks for (inside the MDI area) when it opens.
-    fn fit_to_content(&mut self, id: u64, area: Rect, used: Rect, mdi: Rect) {
-        // Subwindows keep the size assigned at creation. Layout measurements must never resize
-        // a tool after it opens: only direct edge/corner dragging may change a window. What the
-        // content needs beyond the window is remembered: the next frame lays it out on that size
-        // in a scroll area (see `draw_window`); a window large enough again drops the scrolling.
-        let _ = mdi;
+    /// `view` is the part of the window the content was laid out on (the window, or the visible
+    /// part of its scroll area). True when the window was resized and the next frame is needed.
+    fn fit_to_content(&mut self, id: u64, view: Rect, used: Rect, mdi: Rect) -> bool {
         // The tool windows grow to their rows and scroll them on their own (`tool_ui`).
-        if matches!(self.state.window(id).map(|w| &w.kind), Some(WindowKind::Tool { .. })) {
+        let Some(kind) = self.state.window(id).map(|w| w.kind.clone()) else { return false };
+        if matches!(kind, WindowKind::Tool { .. }) {
             self.content_need.remove(&id);
-            return;
+            return false;
         }
         // A compact dialog still fitting its height has no scroll area.
-        if self.fit_passes.get(&id).is_some_and(|p| *p < FIT_PASSES) && !self.user_sized.contains(&id) {
+        if is_compact(&kind) && self.compact_fitting(id) {
             self.content_need.remove(&id);
-            return;
+            return false;
         }
-        let need = [used.width(), used.height()];
-        if need[0] > area.width() + 1.0 || need[1] > area.height() + 1.0 {
-            self.content_need.insert(id, need);
+        let over = [used.width() - view.width(), used.height() - view.height()];
+        let overflow = over[0] > 1.0 || over[1] > 1.0;
+        // In its first frames a window that lacks some room grows by it, within the workspace,
+        // rather than scroll a few pixels; a window sized by hand keeps its size and scrolls.
+        if overflow && !is_compact(&kind) && !self.user_sized.contains(&id) {
+            let passes = self.fit_passes.entry(id).or_insert(0);
+            if *passes < GROW_PASSES {
+                *passes += 1;
+                let (mdi_w, mdi_h) = (mdi.width(), mdi.height());
+                if let Some(w) = self.state.window_mut(id) {
+                    let (old_w, old_h) = (w.rect[2], w.rect[3]);
+                    w.rect[2] = (w.rect[2] + over[0].max(0.0).ceil()).min((mdi_w * 0.9).floor().max(old_w));
+                    w.rect[3] = (w.rect[3] + over[1].max(0.0).ceil()).min((mdi_h * 0.9).floor().max(old_h));
+                    w.rect[0] = w.rect[0].min((mdi_w - 10.0 - w.rect[2]).max(0.0)).floor();
+                    w.rect[1] = w.rect[1].min((mdi_h - 10.0 - w.rect[3]).max(0.0)).floor();
+                    if w.rect[2] > old_w || w.rect[3] > old_h {
+                        self.content_need.remove(&id);
+                        return true;
+                    }
+                }
+            }
+        }
+        if overflow {
+            self.content_need.insert(id, [used.width(), used.height()]);
         } else {
             self.content_need.remove(&id);
         }
+        false
     }
 
     /// The compact dialogs open as tall as their rows, as the tool windows do (`tool_ui`): in their

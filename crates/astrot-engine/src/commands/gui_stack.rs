@@ -306,56 +306,6 @@ fn exec_stackall_multi(e: &mut Engine, p: &Value) -> Result<Outcome> {
     Ok(out)
 }
 
-// -------------------------------------------------------------------------- alignkombat
-// `alignkombat <seq> [-trans=shift|similarity|affine|homography] [-2pass]`: A-Kombat pipeline =
-// registration plus integration of the aligned sequence (real `register` + `stack` engines).
-fn parse_alignkombat(args: &[String]) -> Result<Value> {
-    let pos = positionals(args);
-    if pos.len() != 1 {
-        return Err(words::usage_err("alignkombat sequencename [-trans=shift|similarity|affine|homography] [-2pass]"));
-    }
-    reject_unknown(args, "alignkombat", &["-trans", "-2pass"])?;
-    let mut trans = "shift";
-    let mut twopass = false;
-    for a in args {
-        if let Some(v) = a.strip_prefix("-trans=") {
-            match v {
-                "shift" | "similarity" | "affine" | "homography" => trans = v,
-                _ => return Err(Error::param("alignkombat", format!("Unknown transformation {v}"))),
-            }
-        } else if a == "-2pass" {
-            twopass = true;
-        }
-    }
-    Ok(json!({ "sequence": pos[0], "trans": trans, "twopass": twopass }))
-}
-
-fn exec_alignkombat(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let seq = p
-        .get("sequence")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::param("sequence", "Sequence: no sequence name given."))?;
-    let trans = p.get("trans").and_then(Value::as_str).unwrap_or("shift");
-    let twopass = p.get("twopass").and_then(Value::as_bool).unwrap_or(false);
-    let mut out = Outcome::default();
-    let mut line = format!("register {seq} -transf={trans}");
-    if twopass {
-        line.push_str(" -2pass");
-    }
-    out.messages.push(format!("alignkombat: running `{line}`"));
-    let r = e.exec_line(&line)?;
-    out.messages.extend(r.messages);
-    let stack_line = format!("stack {seq} rej s 3 3 -norm=addscale -32b");
-    out.messages.push(format!("alignkombat: running `{stack_line}`"));
-    let s = e.exec_line(&stack_line)?;
-    out.messages.extend(s.messages);
-    out.data = s.data;
-    Ok(out)
-}
-
-// -------------------------------------------------------------------------- alignkombat
 // -------------------------------------------------------------------------- planetarystacker
 // `planetarystacker <seq>` (planetary stacking): the multipoint engine, driven with the settings
 // a planetary or lunar capture needs. Every frame gets its own grid of alignment points, each of
@@ -953,14 +903,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             exec_stackall_multi,
         ),
         s(
-            "alignkombat",
-            "alignkombat sequencename [-trans=shift|similarity|affine|homography] [-2pass]",
-            "A-Kombat pipeline: registration with the requested transformation followed by stacking, through the Pipeline engines",
-            &[Engine],
-            parse_alignkombat,
-            exec_alignkombat,
-        ),
-        s(
             "planetarystacker",
             "planetarystacker sequencename [-out=file] [-keep=percent] [-stack-frames=N] [-align={planet|surface}] [-engine={lucky|warp|patch}] [-ap-size=N] [-ap-spacing=N] [-ap-min=F] [-disc-threshold=F] [-center] [-quality={lapl|classic}] [-noise=N] [-global] [-debayer=method] [-32b] [-derot ...]",
             "planetary stacker: Lucky Imaging selection of the sharpest frames, combined by the stacking engine with the working-directory sequence",
@@ -1014,20 +956,6 @@ mod tests {
             }
         }
         panic!("unknown command {name}");
-    }
-
-    #[test]
-    fn alignkombat_requires_the_sequence_name() {
-        let err = parse_err("alignkombat");
-        assert!(err.to_string().contains("alignkombat sequencename"), "{err}");
-        let err = parse_err("alignkombat seq extra");
-        assert!(err.to_string().contains("alignkombat sequencename"), "{err}");
-        let err = parse_err("alignkombat light_ -bogus=1");
-        assert!(err.to_string().contains("Unknown parameter"), "{err}");
-        let v = parse_ok("alignkombat light_ -trans=similarity -2pass");
-        assert_eq!(v["sequence"], json!("light_"));
-        assert_eq!(v["trans"], json!("similarity"));
-        assert_eq!(v["twopass"], json!(true));
     }
 
     /// A capture on disk reached by its name: the frames have a bright disc that moves by whole
@@ -1303,21 +1231,6 @@ mod tests {
         assert!(e2.exec_line("stackall_multi").is_err(), "empty directory must not pretend a stack");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir2);
-    }
-
-    #[test]
-    fn alignkombat_registers_then_stacks_with_the_requested_transform() {
-        let dir = scratch("kombat");
-        write_blob_frames(&dir, "light_", &[0.9, 0.9, 0.9]);
-        let mut e = engine_in(&dir);
-        e.exec_line("convert light_").expect("convert");
-        let r = e.exec_line("alignkombat light_ -trans=shift").expect("A-Kombat runs");
-        assert!(r.messages.iter().any(|m| m.contains("light_stacked")), "the integration result is named: {:?}", r.messages);
-        assert!(
-            dir.join("light_stacked.fit").exists() || r.data.as_ref().map(|d| !d.is_null()).unwrap_or(false),
-            "a result artifact exists"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A planetary clip: one textured disc on dark sky, moved by the given shifts, one frame

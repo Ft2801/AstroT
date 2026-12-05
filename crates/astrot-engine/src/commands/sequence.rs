@@ -1148,155 +1148,6 @@ fn exec_newproject(e: &mut Engine, v: &Value) -> Result<Outcome> {
     Ok(Outcome::msg(format!("Project created: {} with the directories {}", root.display(), PROJECT_DIRS.join(", "))))
 }
 
-/// `setmaster <type> <file>`: the master calibration frame the calibrations fall back on.
-/// TStar answers with a failure unless the frame really loads.
-fn parse_setmaster(args: &[String]) -> Result<Value> {
-    let kind = args.first().ok_or_else(|| Error::param("setmaster", "give the type and the file of the master"))?.to_ascii_lowercase();
-    let kind = match kind.as_str() {
-        "bias" | "offset" => "bias",
-        "dark" => "dark",
-        "flat" => "flat",
-        "darkflat" => "darkflat",
-        other => return Err(Error::param("setmaster", format!("unknown master type {other}: use bias, dark, flat or darkflat"))),
-    };
-    let file = args.get(1).ok_or_else(|| Error::param("setmaster", "give the file of the master"))?.clone();
-    Ok(json!({ "kind": kind, "file": file }))
-}
-
-fn exec_setmaster(e: &mut Engine, v: &Value) -> Result<Outcome> {
-    let kind = v.get("kind").and_then(Value::as_str).unwrap_or("bias").to_string();
-    let file = v.get("file").and_then(Value::as_str).unwrap_or_default().to_string();
-    let path = project_root(&e.cwd, &file);
-    let img = astrot_io::load(&path)?;
-    e.prefs.insert(format!("master_{kind}"), path.to_string_lossy().to_string());
-    Ok(Outcome::msg(format!("Master {kind}: {} ({}x{}, {} layer(s))", path.display(), img.width(), img.height(), img.channels())))
-}
-
-/// `convertall <pattern> [--out=<dir>]`: every raw frame the pattern names, converted in one
-/// sequence. A pattern without a star is read as the beginning of a name, and if nothing
-/// answers to it every raw frame of the directory is taken, which is what TStar does.
-fn parse_convertall(args: &[String]) -> Result<Value> {
-    let pattern = args.first().ok_or_else(|| Error::param("convertall", "give a pattern or a prefix"))?.clone();
-    let mut out = None;
-    for a in args.iter().skip(1) {
-        if let Some(v) = a.strip_prefix("-out=") {
-            out = Some(v.to_string());
-        }
-    }
-    Ok(json!({ "pattern": pattern, "out": out }))
-}
-
-fn exec_convertall(e: &mut Engine, v: &Value) -> Result<Outcome> {
-    let pattern = v.get("pattern").and_then(Value::as_str).unwrap_or_default().to_string();
-    let out = v.get("out").and_then(Value::as_str).map(str::to_string);
-    let entries: Vec<std::path::PathBuf> =
-        std::fs::read_dir(&e.cwd).map_err(|err| Error::io(&e.cwd, err))?.filter_map(|r| r.ok()).map(|r| r.path()).collect();
-    let name_of = |p: &std::path::Path| p.file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let mut files: Vec<std::path::PathBuf> = Vec::new();
-    if let Some(star) = pattern.find('*') {
-        let lower = pattern.to_ascii_lowercase();
-        let (pre, suf) = lower.split_at(star);
-        let suf = &suf[1..];
-        for p in &entries {
-            let name = name_of(p);
-            if name.starts_with(pre) && name.ends_with(suf) {
-                files.push(p.clone());
-            }
-        }
-    } else {
-        for p in &entries {
-            let name = name_of(p);
-            if name.starts_with(&pattern.to_ascii_lowercase()) && RAW_EXTENSIONS.iter().any(|e| name.ends_with(e)) {
-                files.push(p.clone());
-            }
-        }
-        if files.is_empty() {
-            files = files_with_ext(&e.cwd, &RAW_EXTENSIONS)?;
-        }
-    }
-    files.sort();
-    files.dedup();
-    if files.is_empty() {
-        return Err(Error::param("convertall", format!("no file matches {pattern}")));
-    }
-    let seq = pattern.trim_end_matches('*').to_string();
-    let seq = if seq.is_empty() { "converted".to_string() } else { seq };
-    let opts =
-        ConvertOptions { dest_root: seq.clone(), start: 0, out_dir: out, sort_by_date: false, raw_only: false, ext: e.fits_ext.clone() };
-    let r = convert_files(&e.cwd, &opts, &files, None)?;
-    let mut messages = r.messages;
-    messages.insert(0, format!("Converting {} file(s) into the sequence {seq}", files.len()));
-    Ok(Outcome { messages, data: Some(json!({ "sequence": seq, "files": files.len() })) })
-}
-
-/// `autostack <project>`: the whole pipeline of TStar over a project, which is to lay it out
-/// if it is not there yet, stand in its lights, calibrate them with the masters of the project,
-/// register them and stack them.
-fn parse_autostack(args: &[String]) -> Result<Value> {
-    let project = args.first().ok_or_else(|| Error::param("autostack", "give the directory of the project"))?.clone();
-    Ok(json!({ "project": project }))
-}
-
-/// The beginning the names of a directory of frames have in common, cut at the last separator:
-/// the name of the sequence, as the registration and the stacking read it.
-fn common_prefix(files: &[std::path::PathBuf]) -> String {
-    let names: Vec<String> =
-        crate::parx::map_collect(files, |p| p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
-    let Some(first) = names.first() else { return String::new() };
-    let mut n = first.len();
-    for other in names.iter().skip(1) {
-        n = n.min(first.char_indices().zip(other.chars()).take_while(|((_, a), b)| a == b).count());
-    }
-    let prefix: String = first.chars().take(n).collect();
-    match prefix.rfind(|c: char| !c.is_alphanumeric()) {
-        // The separator belongs to the name of the sequence, as in `light_`.
-        Some(i) => prefix[..=i].to_string(),
-        None => prefix,
-    }
-}
-
-fn exec_autostack(e: &mut Engine, v: &Value) -> Result<Outcome> {
-    let project = v.get("project").and_then(Value::as_str).ok_or_else(|| Error::param("autostack", "give the directory of the project"))?;
-    let root = project_root(&e.cwd, project);
-    if !project_file(&root).exists() {
-        // A directory that is not a project yet becomes one, as TStar has it.
-        let line = format!("newproject {}", root.display());
-        e.exec_line(&line)?;
-    } else {
-        e.cwd = root.clone();
-    }
-    let lights = root.join("lights");
-    let files = files_with_ext(&lights, &["fit", "fits", "fts"])?;
-    if files.is_empty() {
-        return Err(Error::param("autostack", format!("no light frame in {}", lights.display())));
-    }
-    let seq = common_prefix(&files);
-    // The masters are the ones `setmaster` named, or the first frame each directory holds.
-    let mut masters = Vec::new();
-    for (kind, dir) in [("bias", "biases"), ("dark", "darks"), ("flat", "flats")] {
-        let mut path = e.prefs.get(&format!("master_{kind}")).cloned();
-        if path.is_none() {
-            let d = root.join(dir);
-            if let Ok(f) = files_with_ext(&d, &["fit", "fits", "fts"]) {
-                path = f.first().map(|p| p.to_string_lossy().to_string());
-            }
-        }
-        if let Some(p) = path {
-            masters.push(format!("-{kind}={p}"));
-        }
-    }
-    let lines = if masters.is_empty() {
-        vec![format!("register {seq}"), format!("stack r_{seq}")]
-    } else {
-        vec![format!("calibrate {seq} {}", masters.join(" ")), format!("register pp_{seq}"), format!("stack r_pp_{seq}")]
-    };
-    let mut messages = vec![format!("Autostack: {} light frame(s), sequence {seq}", files.len())];
-    for line in lines {
-        messages.extend(e.exec_line(&line)?.messages);
-    }
-    Ok(Outcome { messages, data: Some(json!({ "project": root, "sequence": seq })) })
-}
-
 pub(super) fn specs() -> Vec<CommandSpec> {
     use Origin::*;
     let s = |name, aliases, usage, summary, origins, parse, exec| CommandSpec {
@@ -1320,33 +1171,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             &[Application],
             parse_newproject_unified,
             exec_newproject_unified,
-        ),
-        s(
-            "setmaster",
-            &[],
-            "setmaster <bias|dark|flat|darkflat> <file>",
-            "Set the master calibration frame the calibrations fall back on",
-            &[Application],
-            parse_setmaster,
-            exec_setmaster,
-        ),
-        s(
-            "convertall",
-            &[],
-            "convertall <pattern> [--out=<dir>]",
-            "Convert every raw frame the pattern names into one sequence",
-            &[Application],
-            parse_convertall,
-            exec_convertall,
-        ),
-        s(
-            "autostack",
-            &[],
-            "autostack <project>",
-            "Run the whole pipeline of a project: calibrate, register and stack",
-            &[Application],
-            parse_autostack,
-            exec_autostack,
         ),
         s(
             "link",
@@ -1468,17 +1292,6 @@ mod tests {
         assert_eq!(e.cwd, dir, "the working directory moves into the project");
         assert!(out.messages.iter().any(|m| m.contains("Project created")));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// `setmaster` refuses a frame that does not load, and keeps the one that does.
-    #[test]
-    fn setmaster_needs_a_frame_that_loads() {
-        let mut e = crate::Engine::new();
-        let missing = std::env::temp_dir().join("astrot_no_such_master.fit");
-        let err = e.exec_line(&format!("setmaster bias {}", missing.display()));
-        assert!(err.is_err(), "a master that does not load is refused");
-        assert!(e.exec_line("setmaster biaspippo x.fit").is_err(), "unknown type");
-        assert!(e.exec_line("setmaster bias").is_err(), "the file is required");
     }
 
     /// Masters that were themselves written compressed calibrate a FITSEQ sequence: bias, dark
@@ -2142,55 +1955,6 @@ mod tests {
         assert_eq!(ser_rej.width(), 4);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&ser_dir);
-    }
-
-    /// `convertall` reads a star as a glob, a bare word as the beginning of a name, and falls
-    /// back on every raw frame of the directory when nothing answers to it.
-    #[test]
-    fn convertall_reads_the_pattern() {
-        let mut e = crate::Engine::new();
-        let dir = std::env::temp_dir().join(format!("astrot_convertall_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("the scratch directory");
-        e.cwd = dir.clone();
-        assert!(e.exec_line("convertall light_*.cr2").is_err(), "nothing matches yet");
-        std::fs::write(dir.join("light_0001.cr2"), b"not a real raw file").expect("written");
-        std::fs::write(dir.join("light_0002.cr2"), b"not a real raw file").expect("written");
-        let p = parse_convertall(&w("light_*.cr2")).expect("the pattern parses");
-        assert_eq!(p["pattern"], json!("light_*.cr2"));
-        assert_eq!(p["out"], json!(null));
-        let p = parse_convertall(&w("light_ -out=conv")).expect("the prefix parses");
-        assert_eq!(p["out"], json!("conv"));
-        // The two frames answer to both readings of the pattern, the prefix and the glob.
-        let files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir).unwrap().filter_map(|r| r.ok()).map(|r| r.path()).collect();
-        assert_eq!(files.len(), 2);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// `autostack` lays the project out and stops when it holds no light frame.
-    #[test]
-    fn autostack_stops_without_lights() {
-        let mut e = crate::Engine::new();
-        let dir = std::env::temp_dir().join(format!("astrot_autostack_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        e.cwd = std::env::temp_dir();
-        let err = e.exec_line(&format!("autostack {}", dir.display()));
-        assert!(err.is_err(), "a project without lights cannot be stacked");
-        let text = format!("{:?}", err.err());
-        assert!(text.contains("no light frame"), "{text}");
-        assert!(dir.join("lights").is_dir(), "the project was laid out");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The name of a sequence is what the names of the frames have in common, cut at the last
-    /// separator: `light_00001.fit` and `light_00002.fit` are the sequence `light_`.
-    #[test]
-    fn sequence_name_is_the_common_beginning() {
-        let f = |names: &[&str]| common_prefix(&names.iter().map(std::path::PathBuf::from).collect::<Vec<_>>());
-        assert_eq!(f(&["light_00001.fit", "light_00002.fit"]), "light_");
-        assert_eq!(f(&["M42_1.fit", "M42_2.fit"]), "M42_");
-        assert_eq!(f(&["one.fit"]), "one.");
-        assert_eq!(f(&[]), "");
     }
 
     /// the engine `merge`: three words at least, the last one the output name, whose forbidden

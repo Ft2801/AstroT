@@ -639,7 +639,6 @@ pub(crate) const PARAM_GROUPS: &[(&str, &[(&str, &str)])] = &[
     ("profile", &[("from", "Cut"), ("savedat", "Output")]),
     ("seqccm", &[("m00", "Colour Matrix"), ("prefix", "Output")]),
     ("astrobin_export", &[("frames_dir", "Light Frames"), ("fnumber", "Acquisition Details"), ("filters", "Filters"), ("out", "Output")]),
-    ("orbit_explorer", &[("name", "Orbital Elements"), ("jd", "Date and Track")]),
     ("healpix", &[("input", "Files"), ("projection", "Projection"), ("interpolation", "Sampling")]),
 ];
 
@@ -1520,9 +1519,10 @@ impl AstroTApp {
         }
         ui.data_mut(|d| d.insert_temp(sig_key, sig));
         let frames: u32 = ui.data(|d| d.get_temp(fit_key)).unwrap_or(0);
-        // The rows a scroll area hides ask for room too, for a few more frames if need be.
+        // The rows a scroll area hides ask for room too. The fit goes on for a few frames after
+        // them, so a window that grew for rows not yet measured takes back what it does not use.
         let hidden: f32 = ui.data(|d| d.get_temp(egui::Id::unique(("tool.hidden", id)))).unwrap_or(0.0);
-        if frames < 6 || (frames < 16 && hidden > 0.5) {
+        if frames < 16 {
             ui.data_mut(|d| d.insert_temp(fit_key, frames + 1));
             // The windows of a fixed size (a preview fills them) only grow, for rows they hide.
             let fixed = crate::tstar_dialogs::previews_inside(&command) || crate::tstar_dialogs::keeps_size(&command);
@@ -5006,9 +5006,29 @@ impl AstroTApp {
             });
         });
         egui::ScrollArea::vertical().id_salt(("settings.body", id)).auto_shrink([false, false]).show(ui, |ui| {
-            ui.columns(2, |cols| {
-                // -------------------------------------------------------- left column
-                let ui = &mut cols[0];
+            // One column: every group under the one before, so the window never needs a
+            // horizontal scroll to reach OK and Cancel.
+                crate::qt::group(ui, self.tr("Updates"), |ui| {
+                ui.checkbox(&mut d.check_updates, self.tr("Check for updates on startup"));
+                ui.checkbox(&mut d.show_welcome, self.tr("Show welcome screen"));
+                ui.checkbox(&mut d.no_time_limits, self.tr("No time limit on long operations")).on_hover_text(crate::l10n::t(
+                    "AI tools, plate solving and large downloads stop after a generous deadline; on, they have no deadline at all (slow computers and connections)",
+                ));
+                // The reference only checks at start-up; the button opens the update window on
+                // demand, which is the same command the console runs (`check_updates`).
+                ui.horizontal(|ui| {
+                    if ui.button(self.tr("Check for updates now")).clicked() {
+                        check_now = true;
+                    }
+                    if ui.button(self.tr("Welcome to AstroT")).clicked() {
+                        self.pending.push(Pending::Ui(crate::menus::UiAction::WelcomeScreen));
+                    }
+                    if ui.button(self.tr("Open Log Folder")).clicked() {
+                        self.pending.push(Pending::Ui(crate::menus::UiAction::OpenLogFolder));
+                    }
+                });
+                });
+                ui.add_space(4.0);
                 crate::qt::group(ui, self.tr("General"), |ui| {
                 egui::Grid::new(("settings.general", id)).num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
                     ui.label(self.tr("Language:"));
@@ -5076,7 +5096,7 @@ impl AstroTApp {
                         (self.tr("ASTAP Executable:").to_string(), "astap_exe", false),
                         (self.tr("ASTAP Database Folder:").to_string(), "astap_database", true),
                         (self.tr("Project Files Root:").to_string(), "project_root", true),
-                        (self.tr("Model directory (Cosmic Clarity/RCastro):").to_string(), "model_dir", true),
+                        (self.tr("Cosmic Clarity models folder:").to_string(), "model_dir", true),
                     ] {
                         ui.label(label);
                         let value = match field {
@@ -5152,28 +5172,6 @@ impl AstroTApp {
                 });
                 });
 
-                // -------------------------------------------------------- right column
-                let ui = &mut cols[1];
-                crate::qt::group(ui, self.tr("Updates"), |ui| {
-                ui.checkbox(&mut d.check_updates, self.tr("Check for updates on startup"));
-                ui.checkbox(&mut d.show_welcome, self.tr("Show welcome screen"));
-                ui.checkbox(&mut d.no_time_limits, self.tr("No time limit on long operations")).on_hover_text(crate::l10n::t(
-                    "AI tools, plate solving and large downloads stop after a generous deadline; on, they have no deadline at all (slow computers and connections)",
-                ));
-                // The reference only checks at start-up; the button opens the update window on
-                // demand, which is the same command the console runs (`check_updates`).
-                ui.horizontal(|ui| {
-                    if ui.button(self.tr("Check for updates now")).clicked() {
-                        check_now = true;
-                    }
-                    if ui.button(self.tr("Welcome to AstroT")).clicked() {
-                        self.pending.push(Pending::Ui(crate::menus::UiAction::WelcomeScreen));
-                    }
-                    if ui.button(self.tr("Open Log Folder")).clicked() {
-                        self.pending.push(Pending::Ui(crate::menus::UiAction::OpenLogFolder));
-                    }
-                });
-                });
                 ui.add_space(4.0);
                 // TStar SettingsDialog: ASTAP Star Database group with its own downloader.
                 crate::qt::group(ui, self.tr("ASTAP Star Database"), |ui| {
@@ -5193,7 +5191,83 @@ impl AstroTApp {
                     }
                 });
                 });
+                // `rcastro.py`: the executable, the licenses and the model managers of the RC-Astro tools.
                 ui.add_space(4.0);
+                crate::qt::group(ui, crate::l10n::t("RC-Astro Command Line"), |ui| {
+                    let exe = d.rcastro_exe.trim().to_string();
+                    let line = |app: &mut Self, text: String| {
+                        app.session.engine.prefs.insert("rcastro.exe_path".into(), exe.clone());
+                        app.pending.push(Pending::ExecLine(text));
+                    };
+                    egui::Grid::new(("settings.rcastro", id)).num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                        ui.label(crate::l10n::t("Executable:"));
+                        ui.horizontal(|ui| {
+                            ui.add_sized([300.0, 18.0], egui::TextEdit::singleline(&mut d.rcastro_exe));
+                            ui.label(path_mark(&d.rcastro_exe, false));
+                            if ui.button(crate::l10n::t("Browse...")).clicked() {
+                                self.pending.push(Pending::PickToolFile { window: id, key: "settings_rcastro_exe".into() });
+                            }
+                        });
+                        ui.end_row();
+                        ui.label(crate::l10n::t("Compute Device:"));
+                        egui::ComboBox::from_id_salt(("settings.rcengine", id)).selected_text(d.rcastro_engine.clone()).show_ui(ui, |ui| {
+                            for v in ["auto", "gpu", "cpu", "gpu0", "gpu1"] {
+                                ui.selectable_label(d.rcastro_engine == v, crate::l10n::t(v)).clicked().then(|| d.rcastro_engine = v.to_string());
+                            }
+                        });
+                        ui.end_row();
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button(crate::l10n::t("Download All Models")).clicked() {
+                            line(self, "rcastro -download_models".into());
+                        }
+                        if ui.button(crate::l10n::t("Upgrade RC-Astro CLI")).clicked() {
+                            line(self, "rcastro -upgrade".into());
+                        }
+                        if ui.button(crate::l10n::t("List Devices")).clicked() {
+                            line(self, "rcastro -list_devices".into());
+                        }
+                        if ui.button(crate::l10n::t("Probe Version")).clicked() {
+                            line(self, "rcastro -probe".into());
+                        }
+                    });
+                    ui.separator();
+                    egui::Grid::new(("settings.rclicenses", id)).num_columns(5).spacing([8.0, 4.0]).show(ui, |ui| {
+                        ui.label("");
+                        ui.label(crate::l10n::t("Email"));
+                        ui.label(crate::l10n::t("License key"));
+                        ui.label("");
+                        ui.label("");
+                        ui.end_row();
+                        for (product, label) in [("bxt", "BlurXTerminator"), ("sxt", "StarXTerminator"), ("nxt", "NoiseXTerminator")] {
+                            ui.label(label);
+                            let (email, key) = match product {
+                                "bxt" => (&mut d.rcastro_bxt_email, &mut d.rcastro_bxt_key),
+                                "sxt" => (&mut d.rcastro_sxt_email, &mut d.rcastro_sxt_key),
+                                _ => (&mut d.rcastro_nxt_email, &mut d.rcastro_nxt_key),
+                            };
+                            ui.add_sized([170.0, 18.0], egui::TextEdit::singleline(email).hint_text(crate::l10n::t("license@example.com")));
+                            ui.add_sized([170.0, 18.0], egui::TextEdit::singleline(key).password(true).hint_text(crate::l10n::t("XXXX-XXXX-XXXX-XXXX")));
+                            let (email, key) = (email.trim().to_string(), key.trim().to_string());
+                            if ui.button(crate::l10n::t("Activate")).clicked() {
+                                if email.is_empty() || key.is_empty() {
+                                    self.session.log(
+                                        LogLevel::Warning,
+                                        format!("Enter the {label} email and license key first, then Apply the settings (OK) so the engine can see them."),
+                                    );
+                                } else if exe.is_empty() {
+                                    self.session.log(LogLevel::Warning, "Set the RC-Astro executable path first.".to_string());
+                                } else {
+                                    line(self, format!("rcastro -email={email} -key={key} -product={product}"));
+                                }
+                            }
+                            if ui.button(crate::l10n::t("Check Status")).clicked() {
+                                line(self, format!("rcastro -status -product={product}"));
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
                 ui.add_space(4.0);
                 crate::qt::group(ui, self.tr("Stacking defaults"), |ui| {
                 egui::Grid::new(("settings.stacking", id)).num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
@@ -5257,82 +5331,6 @@ impl AstroTApp {
                     ui.end_row();
                 });
                 });
-            });
-        // `rcastro.py`: the executable, the licenses and the model managers of the RC-Astro tools,
-        // under both columns and by theme.
-        ui.add_space(4.0);
-        crate::qt::group(ui, crate::l10n::t("RC-Astro Command Line"), |ui| {
-            let exe = d.rcastro_exe.trim().to_string();
-            let line = |app: &mut Self, text: String| {
-                app.session.engine.prefs.insert("rcastro.exe_path".into(), exe.clone());
-                app.pending.push(Pending::ExecLine(text));
-            };
-            egui::Grid::new(("settings.rcastro", id)).num_columns(6).spacing([8.0, 4.0]).show(ui, |ui| {
-                ui.label(crate::l10n::t("Executable:"));
-                ui.add_sized([420.0, 18.0], egui::TextEdit::singleline(&mut d.rcastro_exe));
-                ui.label(path_mark(&d.rcastro_exe, false));
-                if ui.button(crate::l10n::t("Browse...")).clicked() {
-                    self.pending.push(Pending::PickToolFile { window: id, key: "settings_rcastro_exe".into() });
-                }
-                ui.label(crate::l10n::t("Compute Device:"));
-                egui::ComboBox::from_id_salt(("settings.rcengine", id)).selected_text(d.rcastro_engine.clone()).show_ui(ui, |ui| {
-                    for v in ["auto", "gpu", "cpu", "gpu0", "gpu1"] {
-                        ui.selectable_label(d.rcastro_engine == v, crate::l10n::t(v)).clicked().then(|| d.rcastro_engine = v.to_string());
-                    }
-                });
-                ui.end_row();
-            });
-            ui.horizontal(|ui| {
-                if ui.button(crate::l10n::t("Download All Models")).clicked() {
-                    line(self, "rcastro -download_models".into());
-                }
-                if ui.button(crate::l10n::t("Upgrade RC-Astro CLI")).clicked() {
-                    line(self, "rcastro -upgrade".into());
-                }
-                if ui.button(crate::l10n::t("List Devices")).clicked() {
-                    line(self, "rcastro -list_devices".into());
-                }
-                if ui.button(crate::l10n::t("Probe Version")).clicked() {
-                    line(self, "rcastro -probe".into());
-                }
-            });
-            ui.separator();
-            egui::Grid::new(("settings.rclicenses", id)).num_columns(5).spacing([8.0, 4.0]).show(ui, |ui| {
-                ui.label("");
-                ui.label(crate::l10n::t("Email"));
-                ui.label(crate::l10n::t("License key"));
-                ui.label("");
-                ui.label("");
-                ui.end_row();
-                for (product, label) in [("bxt", "BlurXTerminator"), ("sxt", "StarXTerminator"), ("nxt", "NoiseXTerminator")] {
-                    ui.label(label);
-                    let (email, key) = match product {
-                        "bxt" => (&mut d.rcastro_bxt_email, &mut d.rcastro_bxt_key),
-                        "sxt" => (&mut d.rcastro_sxt_email, &mut d.rcastro_sxt_key),
-                        _ => (&mut d.rcastro_nxt_email, &mut d.rcastro_nxt_key),
-                    };
-                    ui.add_sized([260.0, 18.0], egui::TextEdit::singleline(email).hint_text(crate::l10n::t("license@example.com")));
-                    ui.add_sized([260.0, 18.0], egui::TextEdit::singleline(key).password(true).hint_text(crate::l10n::t("XXXX-XXXX-XXXX-XXXX")));
-                    let (email, key) = (email.trim().to_string(), key.trim().to_string());
-                    if ui.button(crate::l10n::t("Activate")).clicked() {
-                        if email.is_empty() || key.is_empty() {
-                            self.session.log(
-                                LogLevel::Warning,
-                                format!("Enter the {label} email and license key first, then Apply the settings (OK) so the engine can see them."),
-                            );
-                        } else if exe.is_empty() {
-                            self.session.log(LogLevel::Warning, "Set the RC-Astro executable path first.".to_string());
-                        } else {
-                            line(self, format!("rcastro -email={email} -key={key} -product={product}"));
-                        }
-                    }
-                    if ui.button(crate::l10n::t("Check Status")).clicked() {
-                        line(self, format!("rcastro -status -product={product}"));
-                    }
-                    ui.end_row();
-                }
-            });
-        });
         });
 
         if check_now {
@@ -5366,7 +5364,7 @@ impl AstroTApp {
             return existing;
         }
         let id =
-            self.state.add_window(self.tr("Settings"), WindowKind::Settings { draft: Box::new(self.settings.clone()) }, [1120.0, 775.0]);
+            self.state.add_window(self.tr("Settings"), WindowKind::Settings { draft: Box::new(self.settings.clone()) }, [720.0, 775.0]);
         self.state.activate(id);
         id
     }

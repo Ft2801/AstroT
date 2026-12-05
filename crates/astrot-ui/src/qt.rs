@@ -280,6 +280,41 @@ pub fn combo_with_response(
     (changed, response.response)
 }
 
+/// The width a button with `text` takes in a row, its spacing included: a field that fills the
+/// row before it leaves that much, in every language.
+pub fn button_width(ui: &Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, Color32::WHITE);
+    galley.size().x + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x
+}
+
+/// The height of a table, a list or a log that fills what a window has left, so that the last
+/// row of the window ends on its bottom edge: the room left where it is asked less the height of
+/// everything else from there to the end (the group titles and margins, the rows before the
+/// element inside its group and the rows after it) as measured in the frame before (`guess` in
+/// the first frame), at least `min`. [`fill_end`] goes after the last row of the window. A fixed
+/// guess would leave a gap or push the last row out, and the window would scroll it.
+pub fn fill_height(ui: &Ui, key: egui::Id, guess: f32, min: f32) -> f32 {
+    let rest: f32 = ui.data(|d| d.get_temp(key.with("fill.rest"))).unwrap_or(guess);
+    let height = (ui.available_height() - rest).max(min);
+    let top = ui.cursor().min.y;
+    ui.data_mut(|d| d.insert_temp(key.with("fill.start"), (top, height)));
+    height
+}
+
+/// After the last row: what the window took besides the filling element, for the next frame.
+pub fn fill_end(ui: &Ui, key: egui::Id) {
+    if let Some((top, height)) = ui.data(|d| d.get_temp::<(f32, f32)>(key.with("fill.start"))) {
+        let rest = (ui.min_rect().bottom() - top - height).max(0.0);
+        let old: Option<f32> = ui.data(|d| d.get_temp(key.with("fill.rest")));
+        ui.data_mut(|d| d.insert_temp(key.with("fill.rest"), rest));
+        // A change shows on the next frame: draw it now rather than at the next input.
+        if old.is_none_or(|o| (o - rest).abs() > 0.5) {
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 /// A `QGroupBox`: the title over the top line of a 1 px frame, the content inside with the
 /// layout margins.
 pub fn group<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {

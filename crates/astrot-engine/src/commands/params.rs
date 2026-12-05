@@ -2894,23 +2894,6 @@ Essential for linear images.",
         ],
     },
     ParamTable {
-        command: "orbit_explorer",
-        defaults: "-name=body -a=2.77 -e=0.0785 -i=10.59 -node=80.3 -argp=73.6 -m=77.4 -epoch=2460000.5 -jd=2460000.5 -n=0 -track=0",
-        params: &[
-            text("name", "Body:", "body", false, "Name of the body in the report"),
-            f("a", "Semi-major axis (AU):", 0.01, 1000.0, 2.77, 0.01, 6, ""),
-            f("e", "Eccentricity:", 0.0, 0.999, 0.0785, 0.001, 6, "Below one"),
-            f("i", "Inclination (deg):", 0.0, 180.0, 10.59, 0.1, 5, ""),
-            f("node", "Ascending node (deg):", 0.0, 360.0, 80.3, 0.1, 5, ""),
-            f("argp", "Argument of perihelion (deg):", 0.0, 360.0, 73.6, 0.1, 5, ""),
-            f("m", "Mean anomaly (deg):", 0.0, 360.0, 77.4, 0.1, 5, "At the epoch"),
-            f("epoch", "Epoch (JD):", 2_000_000.0, 3_000_000.0, 2_460_000.5, 1.0, 5, ""),
-            f("jd", "Date (JD):", 2_000_000.0, 3_000_000.0, 2_460_000.5, 1.0, 5, ""),
-            f("n", "Mean motion (deg/day):", 0.0, 10.0, 0.0, 0.000_001, 6, "0 follows k / a^1.5"),
-            f("track", "Track (days):", 0.0, 400.0, 0.0, 0.5, 2, "0 writes no track"),
-        ],
-    },
-    ParamTable {
         command: "psf_viewer",
         defaults: "-auto=on",
         params: &[
@@ -3891,23 +3874,6 @@ Essential for linear images.",
         ],
     },
     ParamTable {
-        command: "alignkombat",
-        defaults: "light_ -trans=shift",
-        params: &[
-            text("sequence", "Sequence:", "", false, "Name of the sequence to register and stack"),
-            Param {
-                key: "trans",
-                label: "Transformation:",
-                kind: ParamKind::Choice {
-                    options: &[("shift", "Shift"), ("similarity", "Similarity"), ("affine", "Affine"), ("homography", "Homography")],
-                    default: "shift",
-                },
-                tooltip: "Registration model applied to the sequence",
-            },
-            b("twopass", "Two-pass registration", false, "Run the registration twice with the second pass on the first result"),
-        ],
-    },
-    ParamTable {
         command: "planetarystacker",
         defaults: "seq_ -keep=20",
         params: &[
@@ -4342,14 +4308,6 @@ Essential for linear images.",
             b("fix_xtrans", "Fix X-Trans AF pixels", false, "Repair the auto-focus pixels of a Fuji X-Trans frame before the demosaicing"),
             b("fitseq", "FITS sequence container", false, "Write one FITSEQ file instead of one FITS per frame"),
             b("ser", "SER container", false, "Write one SER file instead of one FITS per frame"),
-        ],
-    },
-    ParamTable {
-        command: "convertall",
-        defaults: "*.fit -out=converted",
-        params: &[
-            text("pattern", "File pattern:", "*.fit", false, "Prefix or wildcard of the files converted"),
-            text("out", "Output directory:", "converted", false, "Directory the converted frames are written to"),
         ],
     },
     // the engine `show` (TStar's annotation overlay): the catalogue file
@@ -5588,7 +5546,6 @@ Essential for linear images.",
             ),
         ],
     },
-    ParamTable { command: "autostack", defaults: "1", params: &[text("project", "Project:", "1", false, "calibrate, register and stack")] },
     ParamTable {
         command: "autostretch",
         defaults: "",
@@ -7241,14 +7198,6 @@ Essential for linear images.",
         }],
     },
     ParamTable {
-        command: "setmaster",
-        defaults: "dark image.fit",
-        params: &[
-            text("file", "File:", "image.fit", false, "File the command reads"),
-            text("kind", "Kind:", "dark", false, "Set the master calibration frame the calibrations fall back on"),
-        ],
-    },
-    ParamTable {
         command: "setmem",
         defaults: "",
         params: &[text("words", "Words:", "", true, "Ratio of the available memory used for stacking, in [0.05, 4]")],
@@ -8492,7 +8441,6 @@ mod tests {
             ("seqmerge_cfa", "lights_ lights_ lights_ lights_ RGGB"),
             ("seqmtf", "lights_ 0.1 0.5 0.9"),
             ("setext", "fit"),
-            ("setmaster", "dark image.fit"),
         ];
         for c in e.commands() {
             if super::table(c.name).is_some() {

@@ -84,14 +84,6 @@ AstroT Align Channels: registers the image against a reference image and warps i
 
 Also: `alignpsf`, `aligndft`, `alinglobal`.
 
-## alignkombat
-
-```text
-alignkombat sequencename [-trans=shift|similarity|affine|homography] [-2pass]
-```
-
-A-Kombat pipeline: registration with the requested transformation followed by stacking, through the Pipeline engines
-
 ## annotate
 
 ```text
@@ -171,14 +163,6 @@ autoghs [-linked] shadows_clipping amount [-b=] [-lp=] [-hp=] [-clipmode=]
 Generalised hyperbolic stretch whose symmetry point comes from the statistics of the image
 
 Needs a loaded image.
-
-## autostack
-
-```text
-autostack <project>
-```
-
-Run the whole pipeline of a project: calibrate, register and stack
 
 ## autostretch
 
@@ -551,14 +535,6 @@ convert_raw_fits file... [-outdir=dir] [-format=fits|xisf|tiff] [-bits=32] [-deb
 ```
 
 AstroT Convert RAW Files to FITS: a list of RAW, FITS or TIFF files written as FITS, XISF or TIFF, 16 or 32 bits
-
-## convertall
-
-```text
-convertall <pattern> [--out=<dir>]
-```
-
-Convert every raw frame the pattern names into one sequence
 
 ## convertraw
 
@@ -1988,14 +1964,6 @@ open_project <dir>
 
 AstroT StackingProject load: open an existing stacking project and activate its directory
 
-## orbit_explorer
-
-```text
-orbit_explorer [-name=body] [-a=AU] [-e=0..0.999] [-i=deg] [-node=deg] [-argp=deg] [-m=deg] [-epoch=JD] [-jd=JD] [-n=deg/day] [-track=days]
-```
-
-Position of a minor body from its orbital elements, with its orbit and its apparent track
-
 ## parse
 
 ```text
@@ -2901,14 +2869,6 @@ setmag magnitude
 Pipeline setmag: measure the star of the selection and give it that magnitude
 
 Needs a loaded image.
-
-## setmaster
-
-```text
-setmaster <bias|dark|flat|darkflat> <file>
-```
-
-Set the master calibration frame the calibrations fall back on
 
 ## setmem
 

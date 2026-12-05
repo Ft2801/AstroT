@@ -81,6 +81,20 @@ class WixIdentifiers(unittest.TestCase):
             ids = [e.get("Id") for e in self.wix.ET.parse(source).getroot().iter() if e.get("Id")]
         self.assertEqual(len(ids), len(set(ids)), "duplicate WiX identifier in the authored source")
 
+    def test_the_install_folder_page_is_declared_once(self):
+        # WiX 4/5: InstallDirectory on ui:WixUI defines WIXUI_INSTALLDIR; a Property of the same id
+        # fails the build with WIX0091.
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = Path(tmp)
+            (staged / "a.txt").write_text("x", encoding="utf-8")
+            source = self.wix.author("1.0.0", "x86_64-pc-windows-msvc", staged)
+            root = self.wix.ET.parse(source).getroot()
+        local = lambda e: e.tag.rsplit("}", 1)[-1]
+        props = [e for e in root.iter() if local(e) == "Property" and e.get("Id") == "WIXUI_INSTALLDIR"]
+        self.assertEqual(props, [])
+        ui = [e for e in root.iter() if local(e) == "WixUI"]
+        self.assertEqual([e.get("InstallDirectory") for e in ui], ["INSTALLFOLDER"])
+
     def test_author_rejects_a_duplicate_identifier(self):
         with tempfile.TemporaryDirectory() as tmp:
             staged = Path(tmp)

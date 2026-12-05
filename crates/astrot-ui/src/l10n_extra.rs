@@ -501,20 +501,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Un projet d'espace de travail conserve le dossier, les documents et l'état de la session ; chaque image a son propre historique, et toute étape peut être resélectionnée depuis le panneau d'historique.",
         "Ein Arbeitsbereichsprojekt bewahrt Ordner, Dokumente und Sitzungszustand; jedes Bild hat seinen eigenen Verlauf, und jeder Schritt kann im Verlaufsfenster erneut gewählt werden.",
     ),
-    (
-        "A-Kombat pipeline: registration with the requested transformation followed by stacking, through the Pipeline engines",
-        "Pipeline A-Kombat: registrazione con la trasformazione richiesta seguita dallo stacking, tramite i motori Pipeline",
-        "Flujo A-Kombat: registro con la transformación solicitada seguido del apilado, mediante los motores Pipeline",
-        "Chaîne A-Kombat : recalage avec la transformation demandée suivi de l'empilement, via les moteurs Pipeline",
-        "A-Kombat-Ablauf: Registrierung mit der gewünschten Transformation, gefolgt vom Stacking, über die Pipeline-Engines",
-    ),
-    (
-        "A-Kombat Register+Stack",
-        "A-Kombat registrazione e stacking",
-        "A-Kombat registro y apilado",
-        "A-Kombat alignement et empilement",
-        "A-Kombat Registrierung und Stacking",
-    ),
     ("AAVSO Batch...", "Lotto AAVSO...", "Lote AAVSO...", "Lot AAVSO...", "AAVSO-Stapel..."),
     ("AAVSO Export", "Esportazione AAVSO", "Exportación AAVSO", "Export AAVSO", "AAVSO-Export"),
     ("AAVSO observer code", "Codice osservatore AAVSO", "Código de observador AAVSO", "Code observateur AAVSO", "AAVSO-Beobachtercode"),
@@ -2575,13 +2561,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Controla el estiramiento global del brillo. Auméntalo para hacer aparecer las estrellas débiles.",
         "Contrôle l'étirement global de la luminosité. Augmentez-le pour faire ressortir les étoiles faibles.",
         "Steuert die globale Helligkeitsstreckung. Erhöhen, um schwache Sterne hervorzuheben.",
-    ),
-    (
-        "Convert All Frames to Sequence",
-        "Converti tutti i frame in sequenza",
-        "Convertir todos los fotogramas en secuencia",
-        "Convertir toutes les images en séquence",
-        "Alle Bilder in eine Sequenz umwandeln",
     ),
     (
         "Convert Images to Sequence",
@@ -6685,7 +6664,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Second filtre optionnel de pollution lumineuse ou de coupure.",
         "Optionaler zweiter Lichtverschmutzungs- oder Sperrfilter.",
     ),
-    ("Orbit Explorer", "Esploratore di orbite", "Explorador de órbitas", "Explorateur d'orbites", "Bahn-Explorer"),
     ("Orientation", "Orientamento", "Orientación", "Orientation", "Ausrichtung"),
     (
         "Orientation: %1 stars, +/-%2 degrees",
@@ -7480,13 +7458,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Ángulo de posición de los anillos o del disco de la galaxia",
         "Angle de position des anneaux ou du disque de la galaxie",
         "Positionswinkel der Ringe oder der Galaxienscheibe",
-    ),
-    (
-        "Position of a minor body from its orbital elements, with its orbit and its apparent track",
-        "Posizione di un corpo minore dai parametri orbitali, con orbita e traiettoria apparente",
-        "Posición de un cuerpo menor a partir de sus elementos orbitales, con órbita y trayectoria aparente",
-        "Position d'un corps céleste mineur depuis ses éléments orbitaux, avec orbite et trajectoire apparente",
-        "Position eines Kleinkörpers aus Bahnelementen, mit Umlaufbahn und scheinbarer Bahn",
     ),
     ("Preferred direction", "Direzione prevalente", "Dirección preferente", "Direction préférée", "Bevorzugte Richtung"),
     (
@@ -11785,4 +11756,4 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of rows, checked by the tests of `l10n` against the table itself.
 #[cfg(test)]
-pub(crate) const EXTRA_LEN: usize = 2254;
+pub(crate) const EXTRA_LEN: usize = 2249;

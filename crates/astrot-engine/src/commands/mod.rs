@@ -99,7 +99,6 @@ mod mpp;
 mod narrowband;
 mod native_solve;
 mod nbextract;
-mod orbits;
 mod palette;
 pub(crate) mod panelstats;
 pub(crate) mod params;
@@ -319,8 +318,6 @@ pub(crate) fn all() -> Vec<CommandSpec> {
     v.extend(psfview::specs());
 
     v.extend(proof::specs());
-
-    v.extend(orbits::specs());
 
     v.extend(flythrough::specs());
 

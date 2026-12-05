@@ -1498,7 +1498,10 @@ impl AstroTApp {
                     group(ui, crate::l10n::t("Image Sequence"), |ui| {
                         ui.horizontal(|ui| {
                             ui.label(crate::l10n::t("Folder:"));
-                            ui.add(egui::TextEdit::singleline(&mut f.folder).desired_width(ui.available_width() - 110.0));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut f.folder)
+                                    .desired_width(ui.available_width() - crate::qt::button_width(ui, crate::l10n::t("Load Folder..."))),
+                            );
                             if ui.button(crate::l10n::t("Load Folder...")).clicked() {
                                 f.scan();
                             }
@@ -1645,7 +1648,8 @@ impl AstroTApp {
             });
         });
         // The log takes what the rows above leave, so the buttons sit on the bottom edge.
-        let log_h = (ui.available_height() - 84.0).max(60.0);
+        let fill = egui::Id::unique(("stack_log.fill", id));
+        let log_h = crate::qt::fill_height(ui, fill, 84.0, 60.0);
         group(ui, crate::l10n::t("Progress"), |ui| {
             egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
                 egui::ScrollArea::vertical()
@@ -1663,24 +1667,27 @@ impl AstroTApp {
                         }
                     });
             });
-            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = ui.add(
-                    egui::Button::new(RichText::new(crate::l10n::t("Start Stacking")).color(Color32::WHITE))
-                        .fill(t.highlight)
-                        .min_size(egui::vec2(120.0, 0.0)),
-                );
-                self.note_rect(&format!("window.{id}.start"), r.rect);
-                if r.clicked() {
-                    start = true;
-                }
-                if f.done && ui.button(crate::l10n::t("Open Result")).clicked() {
-                    open_result = true;
-                }
-                if ui.button(crate::l10n::t("Cancel")).clicked() {
-                    self.pending.push(Pending::CloseWindow(id));
-                }
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = ui.add(
+                        egui::Button::new(RichText::new(crate::l10n::t("Start Stacking")).color(Color32::WHITE))
+                            .fill(t.highlight)
+                            .min_size(egui::vec2(120.0, 0.0)),
+                    );
+                    self.note_rect(&format!("window.{id}.start"), r.rect);
+                    if r.clicked() {
+                        start = true;
+                    }
+                    if f.done && ui.button(crate::l10n::t("Open Result")).clicked() {
+                        open_result = true;
+                    }
+                    if ui.button(crate::l10n::t("Cancel")).clicked() {
+                        self.pending.push(Pending::CloseWindow(id));
+                    }
+                });
             });
         });
+        crate::qt::fill_end(ui, fill);
         if start {
             clear_previous_links(&std::path::Path::new(&f.folder).join(STACK_WORKDIR));
             f.run_counter += 1;
@@ -1897,7 +1904,8 @@ impl AstroTApp {
             });
         });
         // The log takes what the rows above leave, so the buttons sit on the bottom edge.
-        let log_h = (ui.available_height() - 84.0).max(60.0);
+        let fill = egui::Id::unique(("prep_log.fill", id));
+        let log_h = crate::qt::fill_height(ui, fill, 84.0, 60.0);
         group(ui, crate::l10n::t("Progress"), |ui| {
             egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
                 egui::ScrollArea::vertical()
@@ -1915,21 +1923,24 @@ impl AstroTApp {
                         }
                     });
             });
-            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = ui.add(
-                    egui::Button::new(RichText::new(crate::l10n::t("Start Calibration")).color(Color32::WHITE))
-                        .fill(t.highlight)
-                        .min_size(egui::vec2(120.0, 0.0)),
-                );
-                self.note_rect(&format!("window.{id}.start"), r.rect);
-                if r.clicked() {
-                    start = true;
-                }
-                if ui.button(crate::l10n::t("Cancel")).clicked() {
-                    self.pending.push(Pending::CloseWindow(id));
-                }
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = ui.add(
+                        egui::Button::new(RichText::new(crate::l10n::t("Start Calibration")).color(Color32::WHITE))
+                            .fill(t.highlight)
+                            .min_size(egui::vec2(120.0, 0.0)),
+                    );
+                    self.note_rect(&format!("window.{id}.start"), r.rect);
+                    if r.clicked() {
+                        start = true;
+                    }
+                    if ui.button(crate::l10n::t("Cancel")).clicked() {
+                        self.pending.push(Pending::CloseWindow(id));
+                    }
+                });
             });
         });
+        crate::qt::fill_end(ui, fill);
         if let Some(key) = pick {
             self.pending.push(Pending::PickToolFile { window: id, key });
         }
@@ -2082,7 +2093,7 @@ impl AstroTApp {
             group(ui, crate::l10n::t("Image Sequence"), |ui| {
                 ui.horizontal(|ui| {
                     ui.label(crate::l10n::t("Folder:"));
-                    ui.add(egui::TextEdit::singleline(&mut f.folder).desired_width(ui.available_width() - 110.0));
+                    ui.add(egui::TextEdit::singleline(&mut f.folder).desired_width(ui.available_width() - crate::qt::button_width(ui, crate::l10n::t("Load Folder..."))));
                     if ui.button(crate::l10n::t("Load Folder...")).clicked() {
                         f.scan();
                     }
@@ -2267,7 +2278,8 @@ impl AstroTApp {
                 }
             });
             // The log takes what the rows above leave, so the buttons sit on the bottom edge.
-            let log_h = (ui.available_height() - 84.0).max(60.0);
+            let fill = egui::Id::unique(("planet_log.fill", id));
+            let log_h = crate::qt::fill_height(ui, fill, 84.0, 60.0);
             group(ui, crate::l10n::t("Progress"), |ui| {
                 egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
                     egui::ScrollArea::vertical()
@@ -2286,23 +2298,26 @@ impl AstroTApp {
                         });
                 });
             });
-            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = ui.add(
-                    egui::Button::new(RichText::new(crate::l10n::t("Start Stacking")).color(Color32::WHITE))
-                        .fill(t.highlight)
-                        .min_size(egui::vec2(120.0, 0.0)),
-                );
-                self.note_rect(&format!("window.{id}.start"), r.rect);
-                if r.clicked() {
-                    start = true;
-                }
-                if f.done && ui.button(crate::l10n::t("Open Result")).clicked() {
-                    open_result = true;
-                }
-                if ui.button(crate::l10n::t("Cancel")).clicked() {
-                    self.pending.push(Pending::CloseWindow(id));
-                }
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = ui.add(
+                        egui::Button::new(RichText::new(crate::l10n::t("Start Stacking")).color(Color32::WHITE))
+                            .fill(t.highlight)
+                            .min_size(egui::vec2(120.0, 0.0)),
+                    );
+                    self.note_rect(&format!("window.{id}.start"), r.rect);
+                    if r.clicked() {
+                        start = true;
+                    }
+                    if f.done && ui.button(crate::l10n::t("Open Result")).clicked() {
+                        open_result = true;
+                    }
+                    if ui.button(crate::l10n::t("Cancel")).clicked() {
+                        self.pending.push(Pending::CloseWindow(id));
+                    }
+                });
             });
+            crate::qt::fill_end(ui, fill);
         });
         if start {
             match f.script_error() {
@@ -2383,7 +2398,8 @@ impl AstroTApp {
         let mut auto_ref = false;
         // The rows under the table (parameters, progress, summary, buttons) keep their room, so the
         // Start button stays on the bottom edge of the window.
-        let table_h = (ui.available_height() - 410.0).max(80.0);
+        let fill = egui::Id::unique(("reg_table.fill", id));
+        let table_h = crate::qt::fill_height(ui, fill, 410.0, 80.0);
         group(ui, crate::l10n::t("Image Sequence"), |ui| {
             ui.horizontal(|ui| {
                 if ui.button(crate::l10n::t("Load Images...")).clicked() {
@@ -2483,20 +2499,23 @@ impl AstroTApp {
                     });
             });
             ui.label(&f.summary);
-            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = ui.add_enabled(
-                    !f.files.is_empty(),
-                    egui::Button::new(RichText::new(crate::l10n::t("Start Registration")).color(Color32::WHITE))
-                        .fill(t.highlight)
-                        .min_size(egui::vec2(130.0, 0.0)),
-                );
-                self.note_rect(&format!("window.{id}.start"), r.rect);
-                if r.clicked() {
-                    start = true;
-                }
-                ui.add_enabled(false, egui::Button::new(crate::l10n::t("Cancel")));
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = ui.add_enabled(
+                        !f.files.is_empty(),
+                        egui::Button::new(RichText::new(crate::l10n::t("Start Registration")).color(Color32::WHITE))
+                            .fill(t.highlight)
+                            .min_size(egui::vec2(130.0, 0.0)),
+                    );
+                    self.note_rect(&format!("window.{id}.start"), r.rect);
+                    if r.clicked() {
+                        start = true;
+                    }
+                    ui.add_enabled(false, egui::Button::new(crate::l10n::t("Cancel")));
+                });
             });
         });
+        crate::qt::fill_end(ui, fill);
         if load {
             f.scan();
             f.log.clear();
