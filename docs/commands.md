@@ -6,7 +6,7 @@ Every command of the engine, as the console, the scripts (`.ssf`, `.tss`) and `a
 
 This file is generated from the command registry: run `ASTROT_BLESS=1 cargo test -p astrot-engine --lib command_reference` after changing a command.
 
-371 commands.
+369 commands.
 
 ## aavso_batch
 
@@ -261,14 +261,6 @@ blend -with=file [-mode=normal|multiply|screen|overlay|add|subtract|difference|s
 AstroT Image Blending: blend modes with intensity range mask
 
 Also: `image_blend`, `image_combine`. Needs a loaded image.
-
-## blink
-
-```text
-blink [file1 file2 ...]
-```
-
-Blink-table comparator: per-file stats of the listed frames or of the working folder
 
 ## blink_comparator
 
@@ -1305,16 +1297,6 @@ idiv filename
 ```
 
 Divide the loaded image by an image
-
-Needs a loaded image.
-
-## imagepeeker
-
-```text
-imagepeeker [-grid=3] [-panel=256] [-sep=4]
-```
-
-Image Peeker: mosaic of the crops of the frame with geometry, per-channel statistics, file origin and WCS state
 
 Needs a loaded image.
 
