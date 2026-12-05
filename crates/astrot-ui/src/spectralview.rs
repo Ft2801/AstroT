@@ -226,8 +226,7 @@ impl AstroTApp {
                 let pad_b = 30.0;
                 let axes = Rect::from_min_max(rect.min + Vec2::new(pad_l, pad_t), rect.max - Vec2::new(pad_r, pad_b));
                 if axes.width() > 20.0 && axes.height() > 20.0 {
-                    let visible_curves: Vec<&SpccPlotCurve> =
-                        curves.iter().filter(|c| !st.hidden.iter().any(|h| h == &c.label)).collect();
+                    let visible_curves: Vec<&SpccPlotCurve> = curves.iter().filter(|c| !st.hidden.iter().any(|h| h == &c.label)).collect();
                     let (mut x_min, mut x_max) = (340.0_f64, 1020.0_f64);
                     let mut y_max = 1.05_f64;
                     if let (Some(lo), Some(hi)) = (
@@ -235,8 +234,8 @@ impl AstroTApp {
                         visible_curves.iter().flat_map(|c| c.x.iter().copied()).reduce(f64::max),
                     ) && hi > lo
                     {
-                        x_min = lo.max(300.0).min(380.0);
-                        x_max = hi.min(1150.0).max(750.0);
+                        x_min = lo.clamp(300.0, 380.0);
+                        x_max = hi.clamp(750.0, 1150.0);
                     }
                     for c in &visible_curves {
                         for &y in &c.y {
@@ -293,8 +292,13 @@ impl AstroTApp {
                     } else {
                         let clipped = ui.painter_at(axes);
                         for curve in &visible_curves {
-                            let pts: Vec<Pos2> =
-                                curve.x.iter().zip(&curve.y).filter(|(x, y)| x.is_finite() && y.is_finite()).map(|(&x, &y)| to_screen(x, y)).collect();
+                            let pts: Vec<Pos2> = curve
+                                .x
+                                .iter()
+                                .zip(&curve.y)
+                                .filter(|(x, y)| x.is_finite() && y.is_finite())
+                                .map(|(&x, &y)| to_screen(x, y))
+                                .collect();
                             let width = match curve.role {
                                 SpccCurveRole::FilterLp | SpccCurveRole::FilterCut => 2.2,
                                 SpccCurveRole::WhiteRef => 1.8,

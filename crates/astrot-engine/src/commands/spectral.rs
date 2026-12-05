@@ -462,11 +462,7 @@ pub fn curves_for_database(database: &SpccDatabase, query: &SpccViewerQuery) -> 
         && let Some(i) = find_osc(&database.osc_sensors, osc)
     {
         let sensor = &database.osc_sensors[i];
-        let roles = [
-            (0usize, "R", SpccCurveRole::Red),
-            (1usize, "G", SpccCurveRole::Green),
-            (2usize, "B", SpccCurveRole::Blue),
-        ];
+        let roles = [(0usize, "R", SpccCurveRole::Red), (1usize, "G", SpccCurveRole::Green), (2usize, "B", SpccCurveRole::Blue)];
         for (ch, suffix, role) in roles {
             if let Some(obj) = sensor.channel(ch) {
                 push_curve(&mut out, format!("{} ({suffix})", sensor.model), role, &obj.curve, false);

@@ -1548,6 +1548,17 @@ impl AstroTApp {
                 }
             }
         }
+        if self.streak_overlay_doc == Some(doc) {
+            let color = Color32::from_rgba_unmultiplied(0, 220, 255, 230);
+            let stroke = Stroke::new(2.0, color);
+            for seg in &self.streak_overlays {
+                let a = to_view(seg.x1 as f32, seg.y1 as f32);
+                let b = to_view(seg.x2 as f32, seg.y2 as f32);
+                p.line_segment([a, b], stroke);
+                p.circle_filled(a, 3.0, color);
+                p.circle_filled(b, 3.0, color);
+            }
+        }
         if self.wcs_grid_visible
             && let Some(wcs) = self.session.doc(doc).and_then(|image| astrot_core::wcs::Wcs::from_meta(&image.image.meta))
         {
