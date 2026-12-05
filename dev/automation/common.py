@@ -121,7 +121,11 @@ def smoke_bundled_runtime(python: Path, bridges: Path) -> None:
     env = os.environ.copy()
     env.setdefault("ORT_DISABLE_TELEMETRY", "1")
     env.pop("ASTROT_DATA_DIR", None)
-    subprocess.run([str(python), "-I", "-B", str(ROOT / "packaging/python/smoke_bridges.py"), "--scripts", str(bridges)], cwd=ROOT, env=env, check=True)
+    argv = [str(python), "-I", "-B", str(ROOT / "packaging/python/smoke_bridges.py"), "--scripts", str(bridges)]
+    proc = subprocess.run(argv, cwd=ROOT, env=env, capture_output=True, text=True, errors="replace")
+    if proc.returncode:
+        out = ((proc.stdout or "") + (proc.stderr or "")).strip()
+        raise RuntimeError(f"{shlex.join(argv)} -> exit {proc.returncode}\n{out[-4000:]}")
 
 
 def data_directory() -> Path:
@@ -220,12 +224,21 @@ class Report:
             r"^\s*(Compiling|Checking|Downloaded|Downloading|Updating|Locking|Adding|Finished|Fresh|Running|Doc-tests)\b"
             r"|^test .* \.\.\. |^running \d+ tests?$|^test result: ok\b|^\s*$"
         )
-        for name, lines in self.logs.items():
-            clean = [ANSI.sub("", ln) for ln in lines]
-            kept = [ln for ln in clean if not noise.match(ln)]
-            text = "\n".join(kept).strip()
-            if not text:
+        for name, (status, detail) in self.results.items():
+            if status != "FAIL":
                 continue
+            lines = self.logs.get(name)
+            if lines:
+                clean = [ANSI.sub("", ln) for ln in lines]
+                kept = [ln for ln in clean if not noise.match(ln)]
+                text = "\n".join(kept).strip()
+            else:
+                # A `call` step (the installed-package smokes, the native-target gate) keeps no
+                # console log: its failure detail is the exception message, which names the command
+                # that failed and its exit code. Surface it too, or the run shows only "exit code 1".
+                text = ANSI.sub("", detail).strip()
+            if not text:
+                text = "failed (no captured output)"
             msg = text[:6000].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
             print(f"::error title=CI {name}::{msg}", flush=True)
 

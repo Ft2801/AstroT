@@ -84,12 +84,13 @@ class RuntimeWiringTests(unittest.TestCase):
             python.touch()
             bridges.mkdir()
             with patch.dict(os.environ, {"ASTROT_DATA_DIR": "should-not-leak"}), patch.object(common.subprocess, "run") as run:
+                run.return_value.returncode = 0
                 common.smoke_bundled_runtime(python, bridges)
             command = run.call_args.args[0]
             self.assertEqual(command[:3], [str(python), "-I", "-B"])
             self.assertEqual(command[-2:], ["--scripts", str(bridges)])
             self.assertNotIn("ASTROT_DATA_DIR", run.call_args.kwargs["env"])
-            self.assertTrue(run.call_args.kwargs["check"])
+            self.assertTrue(run.call_args.kwargs["capture_output"])
 
     def test_linux_arm64_packaged_smoke_requires_unmodified_openblas_guard(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -102,6 +103,7 @@ class RuntimeWiringTests(unittest.TestCase):
             site = root / "lib/python3.13/site-packages/sitecustomize.py"
             site.parent.mkdir(parents=True)
             with patch.object(common, "machine", return_value=("linux", "aarch64")), patch.object(common.subprocess, "run") as run:
+                run.return_value.returncode = 0
                 with self.assertRaisesRegex(ValueError, "OpenBLAS safeguard"):
                     common.smoke_bundled_runtime(python, bridges)
                 site.write_bytes((common.ROOT / "packaging/python/linux_arm64_sitecustomize.py").read_bytes())
@@ -116,6 +118,7 @@ class RuntimeWiringTests(unittest.TestCase):
              patch.object(build_release.subprocess, "run") as run, \
              patch.object(build_release, "smoke_bundled_runtime") as smoke, \
              patch.object(build_release, "verify_packaged_licenses") as notices:
+            run.return_value.returncode = 0
             build_release.windows_installed_smoke(Path("fixture-setup.msi"))
             dest = Path(tmp) / "AstroT-release-smoke"
             # The MSI is installed silently under the temporary folder, the package is exercised,
