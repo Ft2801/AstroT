@@ -207,8 +207,9 @@ class Report:
 
     def write_errors(self) -> None:
         """The errors of the run in one text file, in `ASTROT_CI_REPORT_DIR` (set by the CI and
-        the release scripts): every check with its result, then the error lines of each failed
-        step (or the end of its output when no line looks like an error)."""
+        the release scripts): every check with its result, then for each failed step a short
+        error excerpt and its COMPLETE output, verbatim and never truncated, so the exact
+        failure (test name, panic location, full message) can be read from the report alone."""
         folder = os.environ.get("ASTROT_CI_REPORT_DIR")
         if not folder:
             return
@@ -218,6 +219,8 @@ class Report:
         for name, lines in self.logs.items():
             out += ["", f"--- {name}: errors ---"]
             out += error_excerpt(lines)
+            out += ["", f"--- {name}: full output ---"]
+            out += [ANSI.sub("", line) for line in lines]
         try:
             path = Path(folder) / f"{job}.txt"
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -228,10 +231,11 @@ class Report:
 
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-# The first line of a compiler, linter, formatter, test or Python error.
+# The first line of a compiler, linter, formatter, test or Python error. WiX reports its
+# errors as `AstroT.wxs(12) : error WIX0104: ...`, so a file(line) prefix counts too.
 ERROR_START = re.compile(
     r"^(error(\[E\d+\])?:|warning: unused|\[warn\] |thread '.*' panicked|---- .* stdout ----|Traceback \(most recent call last\)"
-    r"|FAILED|failures:|Diff in |error |fatal:|ERROR:|AssertionError|E\s{3})"
+    r"|FAILED|failures:|Diff in |error |fatal:|ERROR:|AssertionError|E\s{3}|\S+\(\d+\) : error)"
 )
 
 

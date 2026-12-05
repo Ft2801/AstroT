@@ -21,8 +21,9 @@
 # -----------------------------------------------------------------------------
 """Join the per-job reports of a workflow run into the one summary the run publishes.
 
-Every job writes `ci-report/<job>.txt` with the result of each of its checks and the error lines
-of the ones that failed (``Report.write_errors`` in `dev/automation/common.py`). The final gate of
+Every job writes `ci-report/<job>.txt` with the result of each of its checks and, for the ones
+that failed, a short error excerpt followed by their complete output, verbatim and never
+truncated (``Report.write_errors`` in `dev/automation/common.py`). The final gate of
 the CI and the one of the release call this script, which reads those files and writes one
 document (not a generic table) with a section for every pipeline stage and, inside it, a
 subsection for every operating system the stage runs on:
@@ -39,7 +40,8 @@ subsection for every operating system the stage runs on:
 
 The file is `AstroT-CI-summary.txt` or `AstroT-release-summary.txt`: one artifact of the run, also
 appended to the GitHub step summary. The full report of every job is appended below the summary in
-the same file, so one document carries both the short verdict and the complete output.
+the same file, so one document carries both the short verdict and the exact, complete output of
+every failed step (test name, panic location and full message included).
 
     python3 dev/automation/summary.py --kind ci --report ci-report --title "AstroT CI"
     python3 dev/automation/summary.py --kind release --report ci-report --sha <sha> --run <id>
@@ -90,19 +92,27 @@ def parse_report(path: Path) -> tuple[str, list[tuple[str, str, str]], dict[str,
     results: list[tuple[str, str, str]] = []
     errors: dict[str, list[str]] = {}
     current: str | None = None
+    full = False
     for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
         line = raw.rstrip()
+        marker = re.match(r"^--- (.+): (errors|full output) ---$", line)
+        if marker:
+            # The errors section feeds the summary; the full output section is the complete
+            # log of the failed step, kept verbatim in the report for the details file. Its
+            # lines are not parsed: they can look like result lines but belong to the log.
+            current = marker.group(1) if marker.group(2) == "errors" else None
+            full = current is None
+            if current is not None:
+                errors[current] = []
+            continue
+        if full:
+            continue
         if not header and line.startswith("=== ") and line.endswith(" ==="):
             header = line[4:-4].strip()
             continue
         match = re.match(r"^\[(PASS|FAIL|SKIP|MISSING)\] (.+?)(?:: (.*))?$", line)
         if match and current is None:
             results.append((match.group(1), match.group(2), match.group(3) or ""))
-            continue
-        marker = re.match(r"^--- (.+): errors ---$", line)
-        if marker:
-            current = marker.group(1)
-            errors[current] = []
             continue
         if current is not None:
             errors[current].append(line)
