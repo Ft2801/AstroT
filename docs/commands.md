@@ -1419,7 +1419,7 @@ Needs a loaded image.
 ## isophote
 
 ```text
-isophote [-cx=x] [-cy=y] [-sma0=10] [-eps=0.2] [-pa=0] [-minsma=0] [-maxsma=0] [-step=0.1] [-sclip=3] [-nclip=0] [-fix_center] [-fix_pa] [-fix_eps] [-high_harm] [-wedge=pa,width] [-downsample=1] [-model=file] [-residual=file] [-table=file.csv]
+isophote [-cx=x] [-cy=y] [-sma0=10] [-eps=0.2] [-pa=0] [-minsma=0] [-maxsma=0] [-step=0.1] [-sclip=3] [-nclip=0] [-fix_center] [-fix_pa] [-fix_eps] [-high_harm] [-wedge=pa,width] [-downsample=1] [-model=file] [-residual=file] [-table=file.csv] [-open_views]
 ```
 
 Isophote model: fit elliptical isophotes to a galaxy and write the model, the residual and the table
