@@ -24,9 +24,12 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 import os
 import plistlib
+import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -76,6 +79,32 @@ def smoke_command(argv: list[str], env: dict, cwd: Path = ROOT) -> None:
         raise RuntimeError(f"{shlex.join(argv)} -> exit {proc.returncode}\n{out[-4000:]}")
 
 
+def msiexec_log_excerpt(log: Path, limit: int = 5200) -> str:
+    """The readable reason of a failed installation, out of a Windows Installer verbose log.
+
+    msiexec writes that log in UTF-16: read as ordinary text it is one null byte per character, which
+    no annotation can show. Its tail is only the rollback epilogue ("Installation failed", the 1603
+    status); the reason sits earlier, at the first action that returned 3, right after the operation
+    it was performing. This keeps that window, decoded, so the failing file or action is named.
+    """
+    if not log.is_file():
+        return "(no install log)"
+    raw = log.read_bytes()
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        text = raw.decode("utf-16", errors="replace")
+    elif raw.count(b"\x00") > len(raw) // 4:
+        text = raw.decode("utf-16-le", errors="replace")
+    else:
+        text = raw.decode("utf-8", errors="replace")
+    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+    failure = re.compile(r"Return value 3|returned actual error code|MainEngineThread is returning (?!0)")
+    first = next((index for index, line in enumerate(lines) if failure.search(line)), None)
+    if first is None:
+        return "\n".join(lines)[-limit:]
+    window = lines[max(0, first - 40):first + 3]
+    return "\n".join(window)[-limit:]
+
+
 def windows_installed_smoke(setup: Path) -> None:
     # The GitHub runner is disposable; never silently install on the developer's computer.
     dest = Path(os.environ["RUNNER_TEMP"]) / "AstroT-release-smoke"
@@ -93,8 +122,13 @@ def windows_installed_smoke(setup: Path) -> None:
         # tail of that log is the only place the actual installation error can be read.
         proc = subprocess.run(install, cwd=ROOT, env=env, capture_output=True, text=True, errors="replace")
         if proc.returncode:
-            tail = log.read_text(encoding="utf-8", errors="replace")[-4000:] if log.is_file() else "(no install log)"
-            raise RuntimeError(f"msiexec install -> exit {proc.returncode}\n{tail}")
+            # A full disk fails InstallFiles with the same 1603 as any other fatal error: the free
+            # space of the installation drive tells the two apart without another run.
+            try:
+                free = f"; free on {log.parent.anchor or '/'}: {shutil.disk_usage(log.parent).free // (1024 * 1024)} MiB"
+            except OSError:
+                free = ""
+            raise RuntimeError(f"msiexec install -> exit {proc.returncode}{free}\n{msiexec_log_excerpt(log)}")
         verify_packaged_licenses(dest / "docs/docs/licenses")
         smoke_command([str(dest / "bin/astrot-cli.exe"), "--version"], env, dest)
         smoke_bundled_runtime(dest / "python/python.exe", dest / "scripts")
