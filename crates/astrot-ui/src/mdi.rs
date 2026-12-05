@@ -371,6 +371,7 @@ pub(crate) fn previewable(command: &str) -> bool {
                 | "background_neutralization"
                 | "recombine_luminance"
                 | "astrospike"
+                | "soft_proof"
         )
 }
 
@@ -378,7 +379,8 @@ pub(crate) fn previewable(command: &str) -> bool {
 /// in-dialog preview canvas instead of temporarily replacing the main view.
 fn mdi_previewable(command: &str) -> bool {
     // AstroSpike draws on its own canvas only: the image changes on Apply, as in the reference.
-    matches!(command, "asinh" | "ghs" | "stat_stretch" | "mtf" | "scnr")
+    // Soft proof previews the print over the frame and writes it only on Apply.
+    matches!(command, "asinh" | "ghs" | "stat_stretch" | "mtf" | "scnr" | "soft_proof")
         || command.starts_with("veralux_")
         || (crate::tstar_dialogs::layout_for(command).is_some_and(|l| l.preview) && !crate::tstar_dialogs::previews_inside(command))
 }
@@ -1241,6 +1243,10 @@ impl AstroTApp {
             }
             _ => None,
         })?;
+        // Soft proof "Original": while it is held the frame shows as it is, not as the print.
+        if tool.1 == "soft_proof" && self.proof_original.contains(&tool.0) {
+            return None;
+        }
         self.tool_preview_for(tool.0, doc, &tool.1, &tool.2, false).0
     }
 
