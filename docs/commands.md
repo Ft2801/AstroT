@@ -6,7 +6,7 @@ Every command of the engine, as the console, the scripts (`.ssf`, `.tss`) and `a
 
 This file is generated from the command registry: run `ASTROT_BLESS=1 cargo test -p astrot-engine --lib command_reference` after changing a command.
 
-373 commands.
+371 commands.
 
 ## aavso_batch
 
@@ -323,26 +323,6 @@ capabilities
 ```
 
 Print what this build can do: version, threads, memory and file formats
-
-## catalog_query
-
-```text
-catalog_query -catalog=gaia|gaiadr3|apass|nomad|tycho2|bsc|ppmxl|gcvs|vsx|varisum|pgc|hyperleda|simbad -ra=deg -dec=deg [-radius=30] [-limitmag=] [-max=3000] [-out=file.csv]
-```
-
-Query SIMBAD, VizieR or Gaia through TAP around a position, with the columns of Pipeline's catalogue interface
-
-Also: `online_catalog`.
-
-## catalog_search
-
-```text
-catalog_search -catalog=messier|ngc|ic|ldn|sh2|stars|constellations|constellationsnames|pgc|celestial|all [-name=text] [-ra=deg -dec=deg -radius=arcmin] [-mag=limit] [-max=50] [-out=file.csv] [-dir=data folder]
-```
-
-Search the bundled offline catalogues (deep-sky and stellar lists) by name or around a position
-
-Also: `catalog_lookup`.
 
 ## catalogue_export
 

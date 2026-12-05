@@ -226,6 +226,39 @@ mod reference_tests {
             return;
         }
         let on_disk = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
-        assert!(on_disk == text, "docs/commands.md is out of date: run ASTROT_BLESS=1 cargo test -p astrot-engine --lib command_reference");
+        if on_disk != text {
+            // Name the sections that differ so the fix is readable from the failure alone.
+            let sections = |s: &str| {
+                let mut m = std::collections::BTreeMap::new();
+                for chunk in s.split("\n## ").skip(1) {
+                    let name = chunk.lines().next().unwrap_or("").trim().to_string();
+                    m.insert(name, chunk.to_string());
+                }
+                m
+            };
+            let disk = sections(&on_disk);
+            let want = sections(&text);
+            let mut diff = Vec::new();
+            for (name, body) in &want {
+                match disk.get(name) {
+                    None => diff.push(format!("+{name}")),
+                    Some(old) if old != body => diff.push(format!("~{name}")),
+                    _ => {}
+                }
+            }
+            for name in disk.keys() {
+                if !want.contains_key(name) {
+                    diff.push(format!("-{name}"));
+                }
+            }
+            let count = |s: &str| s.lines().find(|l| l.ends_with(" commands.")).unwrap_or("").to_string();
+            panic!(
+                "docs/commands.md is out of date: run ASTROT_BLESS=1 cargo test -p astrot-engine --lib command_reference; \
+                 disk [{}] want [{}]; sections: {}",
+                count(&on_disk),
+                count(&text),
+                diff.join(", ")
+            );
+        }
     }
 }

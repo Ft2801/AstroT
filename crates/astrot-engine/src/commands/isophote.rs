@@ -81,6 +81,7 @@ fn parse_isophote(args: &[String]) -> Result<Value> {
         "model",
         "residual",
         "table",
+        "open_views",
     ];
     for a in args {
         if a.starts_with('-') {
