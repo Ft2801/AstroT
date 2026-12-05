@@ -212,14 +212,18 @@ class Report:
         the checks API even when the raw logs and the report artifact need a sign-in to download."""
         if not os.environ.get("GITHUB_ACTIONS"):
             return
+        # Drop build chatter and the per-test progress lines, keep everything else verbatim: the
+        # panic/assertion text, the rustfmt diff and the clippy errors, wherever cargo prints them.
+        noise = re.compile(
+            r"^\s*(Compiling|Checking|Downloaded|Downloading|Updating|Locking|Adding|Finished|Fresh)\b"
+            r"|^test .* \.\.\. |^running \d+ tests?$|^\s*$"
+        )
         for name, lines in self.logs.items():
-            # Drop the per-test progress lines ("test ... ok/FAILED"): consecutive FAILED lines
-            # otherwise drag in sixty lines of neighbours each and bury the panic/assertion detail.
-            kept = [ln for ln in lines if not re.match(r"^test .* \.\.\. ", ln)]
-            text = "\n".join(error_excerpt(kept)).strip()
+            kept = [ln for ln in lines if not noise.match(ln)]
+            text = "\n".join(kept).strip()
             if not text:
                 continue
-            msg = text[:6000].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            msg = text[-12000:].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
             print(f"::error title=CI {name}::{msg}", flush=True)
 
     def write_errors(self) -> None:
