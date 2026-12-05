@@ -1036,6 +1036,32 @@ impl AstroTApp {
                     }
                 });
             });
+        // detect_streaks keeps its window open with the trails it found: the summary counts them
+        // and the grid lists each segment (the same segments are drawn on the image).
+        let streaks = self.tool_results.get(&id).and_then(|r| r.data.as_ref()).and_then(|d| d.get("list")).and_then(Value::as_array);
+        if command == "detect_streaks" && let Some(list) = streaks {
+            ui.add_space(4.0);
+            ui.label(RichText::new(format!("Trails: {}", list.len())).strong().color(t.title_text));
+            if !list.is_empty() {
+                egui::ScrollArea::vertical().id_salt(("streak.list", id)).max_height(140.0).show(ui, |ui| {
+                    egui::Grid::new(("streak.grid", id)).num_columns(5).spacing([10.0, 2.0]).striped(true).show(ui, |ui| {
+                        for h in ["#", "Angle", "Length", "Mag", "SNR"] {
+                            ui.label(RichText::new(h).size(9.0).strong().color(t.status_text));
+                        }
+                        ui.end_row();
+                        for (i, s) in list.iter().enumerate() {
+                            let num = |k: &str| s.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+                            ui.label(RichText::new((i + 1).to_string()).size(10.0).monospace());
+                            ui.label(RichText::new(format!("{:.1}", num("angle"))).size(10.0).monospace());
+                            ui.label(RichText::new(format!("{:.1}", num("length"))).size(10.0).monospace());
+                            ui.label(RichText::new(format!("{:.2}", num("mag"))).size(10.0).monospace());
+                            ui.label(RichText::new(format!("{:.1}", num("snr"))).size(10.0).monospace());
+                            ui.end_row();
+                        }
+                    });
+                });
+            }
+        }
         // The window takes over from the command line as soon as one of its controls changes: the
         // structured fields then build the words of the command.
         if matches!(command.as_str(), "subsky" | "seqsubsky")
@@ -4505,6 +4531,11 @@ impl AstroTApp {
                     });
                 }
                 self.after_geometry_change(doc);
+                // The trail overlay of the tool window: the console path draws it through
+                // run_on_doc, the Apply button reaches the same overlay here.
+                if command.eq_ignore_ascii_case("detect_streaks") {
+                    self.update_display_overlays(doc, &command, false, out.data.as_ref());
+                }
                 if let Some(mut values) = next_ghs_values.take() {
                     // TStar keeps GHSDialog open for iterative stretches and clears only D/B/BP;
                     // symmetry, clipping, colour model, channels, and the preview state persist.
@@ -4532,6 +4563,9 @@ impl AstroTApp {
                         if let Some([a, b]) = crval {
                             entry.log.push(format!("CRVAL: {a:.5}, {b:.5}"));
                         }
+                    } else if command == "detect_streaks" {
+                        let n = out.data.as_ref().and_then(|d| d.get("streaks")).and_then(Value::as_u64).unwrap_or(0);
+                        entry.status = format!("Found {n} trail(s)");
                     } else {
                         entry.status = "Calibration complete.".into();
                     }

@@ -3259,7 +3259,7 @@ impl AstroTApp {
     }
 
     /// Apply structured command results to the overlays shown by MDI and Snapshot.
-    fn update_display_overlays(&mut self, doc: u64, command: &str, clear: bool, data: Option<&Value>) {
+    pub(crate) fn update_display_overlays(&mut self, doc: u64, command: &str, clear: bool, data: Option<&Value>) {
         if command.eq_ignore_ascii_case("findstar") {
             self.star_overlay_doc = Some(doc);
             self.star_overlays = data

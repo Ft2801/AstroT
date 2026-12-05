@@ -653,7 +653,7 @@ pub struct ToolResult {
 
 /// The dialogs that keep their window open after a run, with their results.
 pub fn stays_open(command: &str) -> bool {
-    matches!(command, "spcc" | "platesolve" | "abe")
+    matches!(command, "spcc" | "platesolve" | "abe" | "detect_streaks")
 }
 
 /// The dialogs whose tool draws exclusion polygons on its image (`ImageViewer::setAbeMode`).
