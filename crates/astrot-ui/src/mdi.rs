@@ -869,6 +869,7 @@ impl AstroTApp {
             WindowKind::LiveStack(_) => self.live_stacking_window_ui(ui, id),
             WindowKind::Bundles(_) => self.bundles_window_ui(ui, id),
             WindowKind::SpectralViewer(_) => self.spectral_viewer_ui(ui, id),
+            WindowKind::IsophoteViewer(_) => self.isophote_viewer_ui(ui, id),
             WindowKind::About => self.about_ui(ui, id),
             WindowKind::Help => self.help_ui(ui, id),
             WindowKind::Welcome => self.welcome_ui(ui, id),

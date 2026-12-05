@@ -46,6 +46,7 @@ pub mod distplot;
 mod filedlg;
 pub mod ghsdialog;
 mod help_manual;
+mod isophoteview;
 pub mod jsconsole;
 pub mod jsconsole_data;
 pub mod l10n;

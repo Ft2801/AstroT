@@ -3316,6 +3316,12 @@ impl AstroTApp {
                     Some(StreakOverlay { x1: number("x1")?, y1: number("y1")?, x2: number("x2")?, y2: number("y2")? })
                 })
                 .collect();
+        } else if command.eq_ignore_ascii_case("isophote") {
+            // The fitted ellipses open their profile window: intensity, ellipticity and position
+            // angle against the semi-major axis, the same rows the command can write to a CSV.
+            if let Some(rows) = data.and_then(|value| value.get("rows")).and_then(Value::as_array) {
+                self.open_isophote_viewer(rows);
+            }
         }
     }
 
@@ -5298,6 +5304,46 @@ mod tests {
         // Apply is the only step that writes the proof into the frame.
         app.apply_tool_in(tool_id, false).expect("Apply runs the proof");
         assert_ne!(app.session.doc(doc).unwrap().image.data(), source.data(), "Apply writes the proof into the frame");
+    }
+
+    #[test]
+    fn isophote_result_opens_the_profile_viewer_and_a_second_fit_refreshes_it() {
+        let mut app = AstroTApp::new().without_splash();
+        let data = serde_json::json!({"rows": [
+            {"sma": 1.0, "intens": 100.0, "eps": 0.1, "pa_deg": 10.0},
+            {"sma": 2.0, "intens": 80.0, "eps": 0.2, "pa_deg": 12.0},
+            {"sma": 3.0, "intens": 50.0, "eps": 0.3, "pa_deg": 15.0},
+        ]});
+        app.update_display_overlays(1, "isophote", false, Some(&data));
+        let id = app
+            .state
+            .windows
+            .iter()
+            .find_map(|w| match &w.kind {
+                WindowKind::IsophoteViewer(st) => {
+                    assert_eq!(st.rows.len(), 3);
+                    assert!((st.rows[0].sma - 1.0).abs() < 1e-9);
+                    assert!((st.rows[2].intens - 50.0).abs() < 1e-9);
+                    Some(w.id)
+                }
+                _ => None,
+            })
+            .expect("the isophote fit opens its profile window");
+        let mut host = crate::snapshot::Headless::new(1200.0, 900.0, 1.0);
+        for _ in 0..6 {
+            host.frame(&mut app);
+        }
+        // A second fit refreshes the same window instead of opening another one.
+        let more = serde_json::json!({"rows": [{"sma": 5.0, "intens": 20.0, "eps": 0.4, "pa_deg": 20.0}]});
+        app.update_display_overlays(1, "isophote", false, Some(&more));
+        let count = app.state.windows.iter().filter(|w| matches!(w.kind, WindowKind::IsophoteViewer(_))).count();
+        assert_eq!(count, 1, "a second fit refreshes the same window");
+        if let Some(w) = app.state.window(id)
+            && let WindowKind::IsophoteViewer(st) = &w.kind
+        {
+            assert_eq!(st.rows.len(), 1);
+            assert!((st.rows[0].sma - 5.0).abs() < 1e-9);
+        }
     }
 
     #[test]

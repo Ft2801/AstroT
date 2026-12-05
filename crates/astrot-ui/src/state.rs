@@ -153,6 +153,8 @@ pub enum WindowKind {
     Bundles(Box<crate::bundles::BundlesForm>),
     /// SPCC Spectral Viewer plotting the selected SED, filter, and sensor QE curves.
     SpectralViewer(Box<crate::spectralview::SpectralViewerState>),
+    /// Isophote Viewer plotting the intensity, ellipticity and position-angle profiles of a fit.
+    IsophoteViewer(Box<crate::isophoteview::IsophoteViewerState>),
     /// Planet stacking window: the multipoint engine of the discs (`planetarystacker`).
     PlanetStacking(Box<crate::seqtools::PlanetForm>),
     /// TStar `AboutDialog`.

@@ -4550,8 +4550,9 @@ impl AstroTApp {
                 }
                 self.after_geometry_change(doc);
                 // The trail overlay of the tool window: the console path draws it through
-                // run_on_doc, the Apply button reaches the same overlay here.
-                if command.eq_ignore_ascii_case("detect_streaks") {
+                // run_on_doc, the Apply button reaches the same overlay here. The isophote fit
+                // opens its profile window through the same path.
+                if matches!(command.to_ascii_lowercase().as_str(), "detect_streaks" | "isophote") {
                     self.update_display_overlays(doc, &command, false, out.data.as_ref());
                 }
                 if let Some(mut values) = next_ghs_values.take() {
