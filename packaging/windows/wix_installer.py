@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import hashlib
 import re
 import shutil
 import subprocess
@@ -96,9 +97,20 @@ def component_guid(relative: str) -> str:
 
 
 def wix_id(prefix: str, relative: str) -> str:
-    """A WiX identifier (letters, digits, underscores, 72 characters at most)."""
+    """A WiX identifier (letters, digits, underscores, 72 characters at most), unique per path.
+
+    The Python runtime lives under python/Lib/site-packages, where many paths are longer than 72
+    characters and share their head (astropy's ``lombscargle`` and ``lombscargle_multiband`` for
+    example). Truncating alone would give two files the same identifier, which WiX rejects as a
+    duplicate symbol, so an over-long identifier keeps a readable head and ends with a short hash
+    of the whole path: different paths always give different identifiers.
+    """
     cleaned = re.sub(r"[^A-Za-z0-9]", "_", relative)
-    return (prefix + cleaned)[:72]
+    ident = prefix + cleaned
+    if len(ident) <= 72:
+        return ident
+    digest = hashlib.sha1(relative.encode("utf-8")).hexdigest()[:12].upper()
+    return ident[:59] + "_" + digest
 
 
 def rtf_escape(text: str) -> str:
@@ -359,6 +371,18 @@ def author(version: str, triple: str, staged: Path) -> Path:
     sub(package, "StandardDirectory", Id="DesktopFolder")
 
     sub(package, "Feature", Id="Main", Title=PRODUCT_NAME, Level="1")
+
+    # WiX rejects duplicate identifiers ("duplicate symbol") within each element kind: fail here
+    # with the offending id rather than let the installer build discover it deep in the log.
+    seen: set[tuple[str, str]] = set()
+    for element in wix.iter():
+        ident = element.get("Id")
+        if not ident:
+            continue
+        key = (element.tag.rsplit("}", 1)[-1], ident)
+        if key in seen:
+            raise SystemExit(f"error: duplicate WiX identifier {ident!r} on {key[0]}")
+        seen.add(key)
 
     ET.indent(wix, space="  ")
     target = staged / "AstroT.wxs"
