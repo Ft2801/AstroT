@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import platform
 import shutil
@@ -33,6 +34,54 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 TARGET = "x86_64-unknown-linux-gnu"
+
+
+class WixIdentifiers(unittest.TestCase):
+    """The MSI authoring must give every staged file a unique WiX identifier, even for the deep
+    paths of the bundled Python runtime that share their first 72 characters."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("wix_installer_fixture", ROOT / "packaging/windows/wix_installer.py")
+        cls.wix = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.wix)
+
+    def test_deep_paths_that_share_a_head_get_distinct_identifiers(self):
+        base = "python/Lib/site-packages/astropy/timeseries/periodograms/"
+        a, b = base + "lombscargle/core.py", base + "lombscargle_multiband/core.py"
+        for prefix in ("Cmp_", "Fil_", "Dir_"):
+            ia, ib = self.wix.wix_id(prefix, a), self.wix.wix_id(prefix, b)
+            self.assertNotEqual(ia, ib, f"{prefix} collides on the lombscargle head")
+            self.assertLessEqual(len(ia), 72)
+            self.assertLessEqual(len(ib), 72)
+            self.assertRegex(ia, r"^[A-Za-z0-9_]+$")
+            self.assertEqual(ia, self.wix.wix_id(prefix, a))  # deterministic across builds
+
+    def test_author_gives_every_staged_file_a_unique_identifier(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = Path(tmp)
+            base = staged / "python/Lib/site-packages/astropy/timeseries/periodograms"
+            for rel in ("lombscargle/core.py", "lombscargle_multiband/core.py",
+                        "lombscargle/implementations/main.py", "lombscargle_multiband/implementations/main.py"):
+                p = base / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("x", encoding="utf-8")
+            source = self.wix.author("1.0.0", "x86_64-pc-windows-msvc", staged)
+            ids = [e.get("Id") for e in self.wix.ET.parse(source).getroot().iter() if e.get("Id")]
+        self.assertEqual(len(ids), len(set(ids)), "duplicate WiX identifier in the authored source")
+
+    def test_author_rejects_a_duplicate_identifier(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = Path(tmp)
+            for name in ("a.txt", "b.txt"):
+                (staged / name).write_text("x", encoding="utf-8")
+            original = self.wix.wix_id
+            self.wix.wix_id = lambda prefix, relative: prefix + "same"  # force a clash
+            try:
+                with self.assertRaises(SystemExit):
+                    self.wix.author("1.0.0", "x86_64-pc-windows-msvc", staged)
+            finally:
+                self.wix.wix_id = original
 
 
 @unittest.skipIf(platform.system() == "Windows", "POSIX shell fixture")
