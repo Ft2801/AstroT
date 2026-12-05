@@ -76,8 +76,11 @@ impl IsophoteViewerState {
     }
 }
 
+/// A profile panel: its label, its colour and the value it reads from a row.
+type Profile = (&'static str, Color32, fn(&IsophoteRow) -> f64);
+
 /// The three profiles the viewer draws: a label, its colour and the value read from a row.
-const PROFILES: [(&str, Color32, fn(&IsophoteRow) -> f64); 3] = [
+const PROFILES: [Profile; 3] = [
     ("Intensity", Color32::from_rgb(0xff, 0xd1, 0x66), |r| r.intens),
     ("Ellipticity", Color32::from_rgb(0x5c, 0xd6, 0x7d), |r| r.eps),
     ("Position angle", Color32::from_rgb(0x5c, 0xa8, 0xff), |r| r.pa_deg),

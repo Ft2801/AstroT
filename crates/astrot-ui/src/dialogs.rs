@@ -982,7 +982,8 @@ impl AstroTApp {
             }
         }
         // Under the rows: the Preview box when the tool has one, the button row and the padding.
-        let below = crate::qt::ROW_H + 22.0 + if previewable(&command) { 26.0 } else { 0.0 } + if command == "soft_proof" { 26.0 } else { 0.0 };
+        let below =
+            crate::qt::ROW_H + 22.0 + if previewable(&command) { 26.0 } else { 0.0 } + if command == "soft_proof" { 26.0 } else { 0.0 };
         let params_height = if command == "clahe" { 240.0 } else { (ui.available_height() - below).max(48.0) };
         let scroll =
             egui::ScrollArea::vertical().id_salt(("tool.params", id)).auto_shrink([false, true]).max_height(params_height).show(ui, |ui| {
