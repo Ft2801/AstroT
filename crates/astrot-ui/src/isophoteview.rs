@@ -141,7 +141,7 @@ impl AstroTApp {
             for &i in &active {
                 let (label, color, y_of) = PROFILES[i];
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), plot_h), egui::Sense::hover());
-                draw_profile(ui, rect, &resp, &st.rows, y_of, color, crate::l10n::t(label), sma_min, sma_max);
+                draw_profile(ui, rect, resp, &st.rows, y_of, color, crate::l10n::t(label), sma_min, sma_max);
                 ui.add_space(4.0);
             }
         }
@@ -163,7 +163,7 @@ impl AstroTApp {
 fn draw_profile(
     ui: &mut egui::Ui,
     rect: Rect,
-    resp: &egui::Response,
+    resp: egui::Response,
     rows: &[IsophoteRow],
     y_of: fn(&IsophoteRow) -> f64,
     color: Color32,
@@ -218,7 +218,7 @@ fn draw_profile(
     let clipped = ui.painter_at(axes);
     let pts: Vec<Pos2> = rows.iter().filter(|r| r.sma.is_finite() && y_of(r).is_finite()).map(|r| to_screen(r.sma, y_of(r))).collect();
     if pts.len() >= 2 {
-        clipped.add(egui::Shape::line(pts, Stroke::new(1.8, color)));
+        clipped.add(egui::Shape::line(pts.clone(), Stroke::new(1.8, color)));
     }
     for pt in &pts {
         clipped.circle_filled(*pt, 1.6, color);
