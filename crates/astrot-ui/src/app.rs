@@ -327,6 +327,15 @@ pub(crate) struct TiltOverlay {
     pub centre_fwhm: f32,
 }
 
+/// A satellite-trail segment returned by `detect_streaks`, in image coordinates (top-down).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StreakOverlay {
+    pub x1: f64,
+    pub y1: f64,
+    pub x2: f64,
+    pub y2: f64,
+}
+
 /// TStar: session (documents + engine) and interface state.
 pub struct AstroTApp {
     pub session: Session,
@@ -525,6 +534,9 @@ pub struct AstroTApp {
     /// Image document whose `tilt` command produced the current sensor-tilt overlay.
     pub(crate) tilt_overlay_doc: Option<u64>,
     pub(crate) tilt_overlay: Option<TiltOverlay>,
+    /// Image document whose `detect_streaks` command produced the current trail overlay.
+    pub(crate) streak_overlay_doc: Option<u64>,
+    pub(crate) streak_overlays: Vec<StreakOverlay>,
     /// Filter of the FITS Header panel (TStar HeaderViewerDialog "Filter keys...").
     pub(crate) header_filter: String,
     /// Script console runtime: TStar JavaScript script console
@@ -676,6 +688,8 @@ impl AstroTApp {
             star_overlays: Vec::new(),
             tilt_overlay_doc: None,
             tilt_overlay: None,
+            streak_overlay_doc: None,
+            streak_overlays: Vec::new(),
             header_filter: String::new(),
             resize_drag: None,
             js_rt: crate::jsconsole::ScriptRuntime::new(),
@@ -3287,6 +3301,18 @@ impl AstroTApp {
                         .then_some(TiltOverlay { quadrants, centre_fwhm })
                 });
             }
+        } else if command.eq_ignore_ascii_case("detect_streaks") {
+            self.streak_overlay_doc = Some(doc);
+            self.streak_overlays = data
+                .and_then(|value| value.get("list"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|seg| {
+                    let number = |key: &str| seg.get(key).and_then(Value::as_f64).filter(|v| v.is_finite());
+                    Some(StreakOverlay { x1: number("x1")?, y1: number("y1")?, x2: number("x2")?, y2: number("y2")? })
+                })
+                .collect();
         }
     }
 

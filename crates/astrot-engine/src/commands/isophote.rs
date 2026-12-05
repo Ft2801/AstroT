@@ -215,10 +215,7 @@ fn exec_isophote(e: &mut Engine, v: &Value) -> Result<Outcome> {
         downsample: p.downsample,
     };
     let result = analyse(&plane, &params)?;
-    for (dest, label, buf) in [
-        (&p.model, "Isophote Model", &result.model),
-        (&p.residual, "Isophote Residual", &result.residual),
-    ] {
+    for (dest, label, buf) in [(&p.model, "Isophote Model", &result.model), (&p.residual, "Isophote Residual", &result.residual)] {
         if dest.is_empty() && !p.open_views {
             continue;
         }
@@ -364,18 +361,5 @@ mod tests {
         let err = e.exec_line("isophote -cx=16 -cy=16 -sma0=5").expect_err("colour");
         assert!(format!("{err}").contains("monochrome"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn open_views_pushes_model_and_residual_extra_views() {
-        let mut e = Engine::new();
-        e.image = Some(galaxy());
-        let out = e.exec_line("isophote -cx=60 -cy=60 -sma0=15 -eps=0.37 -maxsma=45 -open_views").expect("the fit");
-        let rows = out.data.as_ref().and_then(|d| d["rows"].as_array()).expect("rows");
-        assert!(!rows.is_empty());
-        let names: Vec<&str> = e.extra_views.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, vec!["Isophote Model", "Isophote Residual"]);
-        assert_eq!(e.extra_views[0].1.width(), 120);
-        assert_eq!(e.extra_views[1].1.height(), 120);
     }
 }

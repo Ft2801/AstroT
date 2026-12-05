@@ -984,19 +984,31 @@ fn exec_detect_streaks(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let tracks = detect_streaks(&frame, &mut conf, &mut messages).unwrap_or_default();
     if tracks.is_empty() {
         messages.push("No satellite detected".into());
-        return Ok(Outcome { messages, data: Some(json!({ "streaks": 0 })) });
+        return Ok(Outcome { messages, data: Some(json!({ "streaks": 0, "list": [] })) });
     }
     messages.push(format!("Found {} trail(s)", tracks.len()));
+    // The segments in image coordinates (top-down, as the overlay and the tool window draw them):
+    // the transform works in display coordinates, whose y grows upwards, so it is flipped here.
+    let list: Vec<Value> = tracks
+        .iter()
+        .map(|t| {
+            json!({
+                "x1": t.start.0, "y1": height as i32 - 1 - t.start.1,
+                "x2": t.end.0, "y2": height as i32 - 1 - t.end.1,
+                "angle": t.angle, "length": t.length(), "mag": t.mag, "snr": t.snr,
+            })
+        })
+        .collect();
 
     let Some(wcs) = Wcs::from_meta(&img.meta) else {
         messages.push("The image was not plate solved, the results will not be saved".into());
-        return Ok(Outcome { messages, data: Some(json!({ "streaks": tracks.len() })) });
+        return Ok(Outcome { messages, data: Some(json!({ "streaks": tracks.len(), "list": list })) });
     };
     let date_obs = img.meta.get_str("DATE-OBS").and_then(parse_fits_date_secs);
     let exposure = img.meta.exposure().unwrap_or(0.0);
     let Some(date_obs) = date_obs else {
         messages.push("The image has no DATE-OBS, the results will not be saved".into());
-        return Ok(Outcome { messages, data: Some(json!({ "streaks": tracks.len() })) });
+        return Ok(Outcome { messages, data: Some(json!({ "streaks": tracks.len(), "list": list })) });
     };
     let centre = wcs.pixel_to_world([width as f64 * 0.5, height as f64 * 0.5]);
 
@@ -1045,14 +1057,14 @@ fn exec_detect_streaks(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     if written == 0 {
         messages.push("The trails are outside the projection, the results will not be saved".into());
-        return Ok(Outcome { messages, data: Some(json!({ "streaks": tracks.len() })) });
+        return Ok(Outcome { messages, data: Some(json!({ "streaks": tracks.len(), "list": list })) });
     }
     let path = streak_csv_path(e);
     match std::fs::File::create(&path).and_then(|mut f| f.write_all(csv.as_bytes())) {
         Ok(()) => messages.push(format!("Saving results to {}", path.display())),
         Err(err) => messages.push(format!("Could not save the result CSV file {}: {err}", path.display())),
     }
-    Ok(Outcome { messages, data: Some(json!({ "streaks": tracks.len(), "file": path.display().to_string() })) })
+    Ok(Outcome { messages, data: Some(json!({ "streaks": tracks.len(), "list": list, "file": path.display().to_string() })) })
 }
 
 /// `display_to_the reference implementation(x, y, &fx, &fy, ry)` then `pix2wcs`: the sky position of a track end, which
