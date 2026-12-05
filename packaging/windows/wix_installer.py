@@ -253,18 +253,39 @@ def author(version: str, triple: str, staged: Path) -> Path:
     sub(package, "MediaTemplate", EmbedCab="yes")
     # Windows Installer evaluates these before copying a single file: a clear message instead of a
     # half installation on a system older than the binaries.
+    #
+    # `VersionNT` alone cannot express "Windows 10 or later": Windows Installer derives it from the
+    # version a process is allowed to see, and a process without a Windows 10 manifest is told
+    # Windows 8.1 (603). On the release runners (Server 2022 and Windows 11 ARM) the property is
+    # 603, so `VersionNT >= 1000` refused the very systems the package targets and every
+    # installation ended with 1603. The registry major version does not lie: it is 10 on Windows 10
+    # and 11, and absent on older systems. A raw REG_DWORD search reads it as the string "#10".
+    major = sub(package, "Property", Id="ASTROT_OS_MAJOR")
+    sub(
+        major,
+        "RegistrySearch",
+        Id="AstrotOsMajor",
+        Root="HKLM",
+        Key="SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+        Name="CurrentMajorVersionNumber",
+        Type="raw",
+        Bitness="always64",
+    )
+    # Either signal is enough: the registry one on a system that hides its version, the property one
+    # wherever Windows Installer reports it. Windows 8.1 has neither, and is still refused.
+    windows10 = '(ASTROT_OS_MAJOR = "#10" OR VersionNT >= 1000)'
     if arm64:
         sub(
             package,
             "Launch",
-            Condition="Installed OR (VersionNT >= 1000 AND VersionNT64 >= 1000 AND ARM64)",
+            Condition=f"Installed OR ({windows10} AND VersionNT64 AND ARM64)",
             Message="[ProductName] requires Windows 11 on ARM (64-bit).",
         )
     else:
         sub(
             package,
             "Launch",
-            Condition="Installed OR (VersionNT >= 1000 AND NOT ARM64)",
+            Condition=f"Installed OR ({windows10} AND NOT ARM64)",
             Message="[ProductName] requires Windows 10 (64-bit) or later.",
         )
     sub(package, "Property", Id="ARPPRODUCTICON", Value="AppIcon")

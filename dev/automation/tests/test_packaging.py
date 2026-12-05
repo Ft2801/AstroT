@@ -95,6 +95,35 @@ class WixIdentifiers(unittest.TestCase):
         ui = [e for e in root.iter() if local(e) == "WixUI"]
         self.assertEqual([e.get("InstallDirectory") for e in ui], ["INSTALLFOLDER"])
 
+    def test_the_launch_conditions_accept_windows_10_when_versionnt_reports_603(self):
+        # Windows Installer tells a process without a Windows 10 manifest that it is on Windows 8.1,
+        # so VersionNT is 603 on the release runners: a condition of `VersionNT >= 1000` alone
+        # refused Windows Server 2022 and Windows 11 ARM, and every install ended with 1603. The
+        # registry major version (10 on Windows 10 and 11, absent before) must be accepted too.
+        local = lambda e: e.tag.rsplit("}", 1)[-1]
+        for triple, arch in (("x86_64-pc-windows-msvc", "NOT ARM64"), ("aarch64-pc-windows-msvc", "ARM64")):
+            with self.subTest(triple=triple), tempfile.TemporaryDirectory() as tmp:
+                staged = Path(tmp)
+                (staged / "a.txt").write_text("x", encoding="utf-8")
+                source = self.wix.author("1.0.0", triple, staged)
+                root = self.wix.ET.parse(source).getroot()
+                searches = [
+                    e for e in root.iter()
+                    if local(e) == "RegistrySearch" and e.get("Name") == "CurrentMajorVersionNumber"
+                ]
+                self.assertEqual(len(searches), 1)
+                self.assertEqual(searches[0].get("Root"), "HKLM")
+                self.assertEqual(searches[0].get("Type"), "raw")
+                self.assertEqual(searches[0].get("Bitness"), "always64")
+                self.assertEqual(searches[0].get("Key"), "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
+                launch = [e for e in root.iter() if local(e) == "Launch"]
+                self.assertEqual(len(launch), 1)
+                condition = launch[0].get("Condition")
+                self.assertIn('ASTROT_OS_MAJOR = "#10"', condition)
+                self.assertIn("OR VersionNT >= 1000", condition)
+                self.assertIn(arch, condition)
+                self.assertTrue(condition.startswith("Installed OR ("))
+
     def test_author_rejects_a_duplicate_identifier(self):
         with tempfile.TemporaryDirectory() as tmp:
             staged = Path(tmp)
