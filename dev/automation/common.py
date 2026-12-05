@@ -212,18 +212,21 @@ class Report:
         the checks API even when the raw logs and the report artifact need a sign-in to download."""
         if not os.environ.get("GITHUB_ACTIONS"):
             return
-        # Drop build chatter and the per-test progress lines, keep everything else verbatim: the
-        # panic/assertion text, the rustfmt diff and the clippy errors, wherever cargo prints them.
+        # Strip colour, drop build chatter, per-test progress and the passing summaries; keep the
+        # failure detail (the panic/assertion text, the rustfmt diff, the clippy errors). GitHub
+        # keeps only the first ~6000 chars of an annotation, so take the head: cargo runs the test
+        # binaries in alphabetical order and the engine failures come first.
         noise = re.compile(
-            r"^\s*(Compiling|Checking|Downloaded|Downloading|Updating|Locking|Adding|Finished|Fresh)\b"
-            r"|^test .* \.\.\. |^running \d+ tests?$|^\s*$"
+            r"^\s*(Compiling|Checking|Downloaded|Downloading|Updating|Locking|Adding|Finished|Fresh|Running|Doc-tests)\b"
+            r"|^test .* \.\.\. |^running \d+ tests?$|^test result: ok\b|^\s*$"
         )
         for name, lines in self.logs.items():
-            kept = [ln for ln in lines if not noise.match(ln)]
+            clean = [ANSI.sub("", ln) for ln in lines]
+            kept = [ln for ln in clean if not noise.match(ln)]
             text = "\n".join(kept).strip()
             if not text:
                 continue
-            msg = text[-12000:].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            msg = text[:6000].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
             print(f"::error title=CI {name}::{msg}", flush=True)
 
     def write_errors(self) -> None:
@@ -255,7 +258,7 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # The first line of a compiler, linter, formatter, test or Python error. WiX reports its
 # errors as `AstroT.wxs(12) : error WIX0104: ...`, so a file(line) prefix counts too.
 ERROR_START = re.compile(
-    r"^(error(\[E\d+\])?:|warning: unused|\[warn\] |thread '.*' panicked|---- .* stdout ----|Traceback \(most recent call last\)"
+    r"^(error(\[E\d+\])?:|warning: unused|\[warn\] |thread '.*' panicked|---- .* (stdout|stderr) ----|Traceback \(most recent call last\)"
     r"|FAILED|failures:|Diff in |error |fatal:|ERROR:|AssertionError|E\s{3}|\S+\(\d+\) : error)"
 )
 
