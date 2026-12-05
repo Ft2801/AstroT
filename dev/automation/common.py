@@ -213,10 +213,13 @@ class Report:
         if not os.environ.get("GITHUB_ACTIONS"):
             return
         for name, lines in self.logs.items():
-            text = "\n".join(error_excerpt(lines)).strip()
+            # Drop the per-test progress lines ("test ... ok/FAILED"): consecutive FAILED lines
+            # otherwise drag in sixty lines of neighbours each and bury the panic/assertion detail.
+            kept = [ln for ln in lines if not re.match(r"^test .* \.\.\. ", ln)]
+            text = "\n".join(error_excerpt(kept)).strip()
             if not text:
                 continue
-            msg = text[:2000].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            msg = text[:6000].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
             print(f"::error title=CI {name}::{msg}", flush=True)
 
     def write_errors(self) -> None:
