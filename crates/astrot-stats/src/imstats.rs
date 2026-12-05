@@ -47,7 +47,6 @@ pub const STATS_IKSS: u32 = 1 << 6;
 /// work on CFA channels
 pub const STATS_FOR_CFA: u32 = 1 << 7;
 pub const STATS_MAIN: u32 = STATS_BASIC | STATS_AVGDEV | STATS_MAD | STATS_BWMV;
-pub const STATS_EXTRA: u32 = STATS_MAIN | STATS_IKSS;
 pub const STATS_NORM: u32 = STATS_BASIC | STATS_MAD | STATS_IKSS;
 pub const STATS_LITENORM: u32 = STATS_BASIC | STATS_MAD;
 

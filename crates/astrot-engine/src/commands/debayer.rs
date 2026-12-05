@@ -198,13 +198,6 @@ pub(crate) fn validated_pattern(img: &Image, p: &DebayerPrefs, force: bool, verb
     Some(pat)
 }
 
-fn demosaic_error(e: astrot_demosaic::Error, cannot: Error) -> Error {
-    match e {
-        astrot_demosaic::Error::NotPorted(m) => Error::unsupported("debayer", format!("{m} demosaicing not available")),
-        _ => cannot,
-    }
-}
-
 /// the engine `debayer(fit, interpolation, pattern)` for Bayer and X-Trans CFA images: the demosaiced
 /// RGB image (same sample type, CFA keywords and ICC profile removed). X-Trans uses only the engine's
 /// default one-pass CIELab Markesteijn configuration.
@@ -232,7 +225,7 @@ pub(crate) fn debayer_image(img: &Image, method: i64, pattern: usize, prefs: &De
             Samples::Words(v) => {
                 let raw: Vec<f32> = crate::parx::map_collect(&v[..], |&value| f32::from(value));
                 let rgb = astrot_demosaic::markesteijn::markesteijn_demosaic_passes(w, h, &raw, &cfa, prefs.xtrans_passes)
-                    .map_err(|e| demosaic_error(e, cannot()))?;
+                    .map_err(|_| cannot())?;
                 [word_samples(img, rgb.red), word_samples(img, rgb.green), word_samples(img, rgb.blue)]
             }
             Samples::Floats(mut raw) => {
@@ -255,7 +248,7 @@ pub(crate) fn debayer_image(img: &Image, method: i64, pattern: usize, prefs: &De
                     *value = (*value - min) * factor;
                 });
                 let rgb = astrot_demosaic::markesteijn::markesteijn_demosaic_passes(w, h, &raw, &cfa, prefs.xtrans_passes)
-                    .map_err(|e| demosaic_error(e, cannot()))?;
+                    .map_err(|_| cannot())?;
                 let back = |plane: &[f32]| -> Vec<f32> { crate::parx::map_collect(plane, |&value| value * invfactor + min) };
                 [Samples::Floats(back(&rgb.red)), Samples::Floats(back(&rgb.green)), Samples::Floats(back(&rgb.blue))]
             }
@@ -272,14 +265,13 @@ pub(crate) fn debayer_image(img: &Image, method: i64, pattern: usize, prefs: &De
     }
     // `debayer_buffer_new_*` default to RCD for values outside the Bayer methods.
     let m = Method::from_plan_index(method).unwrap_or(Method::Rcd);
-    // If method was NotPorted, fallback to Rcd
     let (w, h) = (img.width(), img.height());
     let name = FILTER_PATTERN[pattern];
     let cannot = || Error::param("debayer", "Cannot perform debayering");
     let planes: [Samples; 3] = match plan_plane(img, 0) {
         Samples::Words(v) => {
             let raw: Vec<f32> = crate::parx::map_collect(&v[..], |&x| f32::from(x));
-            let out = astrot_demosaic::demosaic_plan(m, w, h, &raw, name, 65535.0).map_err(|e| demosaic_error(e, cannot()))?;
+            let out = astrot_demosaic::demosaic_plan(m, w, h, &raw, name, 65535.0).map_err(|_| cannot())?;
             let byte = matches!(img.meta.source_format, Some(astrot_core::SampleFormat::U8)) && !img.meta.plan_float;
             let round = |p: &[f32]| -> Vec<u16> {
                 p.iter()
@@ -308,7 +300,7 @@ pub(crate) fn debayer_image(img: &Image, method: i64, pattern: usize, prefs: &De
             crate::parx::each_mut(&mut buf[..], |v| {
                 *v = (*v - min) * factor;
             });
-            let out = astrot_demosaic::demosaic_plan(m, w, h, &buf, name, 1.0).map_err(|e| demosaic_error(e, cannot()))?;
+            let out = astrot_demosaic::demosaic_plan(m, w, h, &buf, name, 1.0).map_err(|_| cannot())?;
             // The planes are scaled back in place and laid out once in the output buffer (what
             // `set_plan_plane` does for float samples, rows back in AstroT's order).
             let mut data = Vec::with_capacity(w * h * 3);

@@ -430,6 +430,13 @@ const CATMAG_STARS: usize = 20;
 
 /// `BRIGHTEST_STARS`, the star count the solver and the photometry aim for.
 pub(super) const BRIGHTEST_STARS: usize = 2000;
+
+/// `siril_catalog_project_with_WCS` with `use_proper_motion`: the Julian years from the epoch of a
+/// catalogue to the DATE-OBS of the image (the start of the exposure), over which its stars move
+/// by their proper motions; 0 when the image has no date, and then no star moves.
+pub(super) fn proper_motion_years(meta: &astrot_core::Metadata, epoch_jd: f64) -> f64 {
+    meta.get_str("DATE-OBS").and_then(super::aavso_batch::julian).map_or(0.0, |jd| (jd - epoch_jd) / 365.25)
+}
 const CATMAG_MIN_SNR: f64 = 3.0;
 
 /// `compute_mag_limit_from_position_and_fov`: the brightest magnitude the frame can hold, from the
@@ -627,6 +634,17 @@ mod tests {
 
     fn cat_args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_proper_motion_span_runs_from_the_catalogue_epoch_to_date_obs() {
+        let mut meta = astrot_core::Metadata::default();
+        assert_eq!(proper_motion_years(&meta, astrot_net::J2016), 0.0, "no date, no motion");
+        // 2026-01-01 12:00 UTC is JD 2461042.0, 3653 days after J2016.0.
+        meta.set("DATE-OBS", astrot_core::CardValue::Str("2026-01-01T12:00:00".into()), "");
+        let years = proper_motion_years(&meta, astrot_net::J2016);
+        assert!((years - 3653.0 / 365.25).abs() < 1e-9, "{years}");
+        assert!(proper_motion_years(&meta, astrot_net::J2000) > 25.9, "J2000 is 26 years before");
     }
 
     /// The reference temperature and its tolerance follow the ranges of the reference.

@@ -62,8 +62,6 @@ pub enum Error {
     WrongCfa,
     /// The raw buffer does not hold `width * height` samples.
     Size,
-    /// The method is not available.
-    NotPorted(&'static str),
 }
 
 impl std::fmt::Display for Error {
@@ -71,7 +69,6 @@ impl std::fmt::Display for Error {
         match self {
             Self::WrongCfa => write!(f, "wrong colour filter array"),
             Self::Size => write!(f, "raw buffer size does not match the image dimensions"),
-            Self::NotPorted(m) => write!(f, "{m} demosaicing not available"),
         }
     }
 }

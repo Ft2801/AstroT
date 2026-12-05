@@ -289,16 +289,28 @@ fn parse_starnet(args: &[String]) -> Result<Value> {
     let mask = words::flag(args, "mask");
     let gpu = !words::flag(args, "cpu");
     let stride = opt_int(args, "stride", 256)?;
-    let upsample = opt_num(args, "upsample", 1.0)?;
+    // Siril `-upscale` is the 2x enlargement; `-upsample=` gives the factor itself.
+    let upsample = if words::flag(args, "upscale") { 2.0 } else { opt_num(args, "upsample", 1.0)? };
+    if !(upsample.is_finite() && (MIN_UPSAMPLE..=MAX_UPSAMPLE).contains(&upsample)) {
+        return Err(Error::param("upsample", format!("the factor must be between {MIN_UPSAMPLE} and {MAX_UPSAMPLE}")));
+    }
     if !words::positionals(args).is_empty() {
-        return Err(words::usage_err("starnet [-nostretch] [-stride=256] [-upsample=1] [-mask] [-cpu]"));
+        return Err(words::usage_err("starnet [-nostretch] [-stride=256] [-upscale | -upsample=1] [-mask] [-cpu]"));
     }
     Ok(json!({ "linear": linear, "mask": mask, "gpu": gpu, "stride": stride, "upsample": upsample }))
 }
 
+/// The limits of the StarNet scale factor (Siril `-upscale` is 2).
+const MIN_UPSAMPLE: f64 = 0.5;
+const MAX_UPSAMPLE: f64 = 4.0;
+
 fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let linear = get_b(p, "linear", true);
     let stride = get_i(p, "stride", 256);
+    let upsample = p.get("upsample").and_then(Value::as_f64).unwrap_or(1.0);
+    if !(upsample.is_finite() && (MIN_UPSAMPLE..=MAX_UPSAMPLE).contains(&upsample)) {
+        return Err(Error::param("upsample", format!("the factor must be between {MIN_UPSAMPLE} and {MAX_UPSAMPLE}")));
+    }
     let gpu = get_b(p, "gpu", true);
     let gpu_exe = tool_path(e, "core.starnet_exe", "ASTROT_STARNET_EXE").filter(|x| Path::new(x).is_file());
     let cpu_exe = tool_path(e, "core.starnet_cpu_exe", "ASTROT_STARNET_CPU_EXE").filter(|x| Path::new(x).is_file());
@@ -350,6 +362,21 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
         (MtfParams::default(), 1.0)
     };
 
+    // Siril `starnet -upscale`: the stretched image is enlarged before StarNet
+    // (`cvResizeGaussian`, `OPENCV_AREA`) and the starless result reduced back before the stretch
+    // is undone.
+    let scaled = (upsample - 1.0).abs() > 1e-9;
+    let (run_w, run_h) = if scaled {
+        let size = |v: usize| ((v as f64 * upsample).round() as usize).max(1);
+        (size(pad_w), size(pad_h))
+    } else {
+        (pad_w, pad_h)
+    };
+    if scaled {
+        messages.push(format!("StarNet: {}x upscaling selected. Upscaling image...", fmt_g(upsample)));
+        working = ai_tools::resize_area(&working, pad_w, pad_h, oc, run_w, run_h);
+    }
+
     let dir = TempDir::new("starnet")?;
     let input_file = dir.path().join("starnet_input.tif");
     let output_file = dir.path().join("starnet_output.tif");
@@ -358,7 +385,7 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let export = if oc == 1 { ai_tools::mono_to_rgb(&working) } else { working };
     let export_words: Vec<u16> = crate::parx::map_collect(&export[..], |v| ai_tools::word16(*v));
     messages.push("Saving temporary input TIFF (16-bit)...".into());
-    astrot_io::write_tiff_words(&input_file, pad_w, pad_h, 3, &export_words)?;
+    astrot_io::write_tiff_words(&input_file, run_w, run_h, 3, &export_words)?;
 
     messages.push("Running StarNet++...".into());
     // The legacy StarNet CLI has no portable CPU switch. Only a separately
@@ -366,8 +393,8 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
     let converter = bridge_script("starnet_converter.py").ok_or_else(|| Error::param("starnet", "Converter script not found."))?;
     let raw_output = dir.path().join("starnet_output.raw");
     let python = python_exe(e)?;
-    let expected_rgb = pad_w * pad_h * 3 * 4;
-    let expected_mono = pad_w * pad_h * 4;
+    let expected_rgb = run_w * run_h * 3 * 4;
+    let expected_mono = run_w * run_h * 4;
     let ((log, bytes), warning) = run_with_cpu_retry(gpu, "StarNet", |use_gpu| {
         remove_partial(&output_file)?;
         remove_partial(&raw_output)?;
@@ -426,6 +453,10 @@ fn exec_starnet(e: &mut Engine, p: &Value) -> Result<Outcome> {
         messages.push("Reverting to mono channel...".into());
         out = ai_tools::rgb_to_mono(&out);
         out_c = 1;
+    }
+    if scaled {
+        messages.push("StarNet: re-scaling starless image to original size...".into());
+        out = ai_tools::resize_area(&out, run_w, run_h, out_c, pad_w, pad_h);
     }
 
     // Undo what was done before the call: the stretch, the scale and the padding.
@@ -1549,7 +1580,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             needs_image: false,
             ..s(
                 "starnet",
-                "starnet [-method=net|sequence] [-nostretch] [-stride=256] [-upsample=1] [-mask] [-cpu] | starnet seqname",
+                "starnet [-method=net|sequence] [-nostretch] [-stride=256] [-upscale | -upsample=1] [-mask] [-cpu] | starnet seqname",
                 "Star removal: the external StarNet++ engine on the image or on a whole sequence",
                 true,
                 parse_starnet_unified,
@@ -1601,6 +1632,15 @@ mod tests {
         let params: Value =
             serde_json::from_str(&cosmic_params_json(&parse_cosmic_clarity(&["-cpu".into()]).unwrap(), 1, 1, 1, "/m")).unwrap();
         assert_eq!(params["use_gpu"], false);
+    }
+
+    #[test]
+    fn starnet_upscale_is_the_two_times_factor() {
+        assert_eq!(parse_starnet(&[]).unwrap()["upsample"], 1.0);
+        assert_eq!(parse_starnet(&["-upscale".into()]).unwrap()["upsample"], 2.0, "Siril -upscale");
+        assert_eq!(parse_starnet(&["-upsample=1.5".into()]).unwrap()["upsample"], 1.5);
+        assert!(parse_starnet(&["-upsample=9".into()]).is_err(), "a factor above 4 is refused");
+        assert!(parse_starnet(&["-upsample=0".into()]).is_err(), "a factor below 0.5 is refused");
     }
 
     #[test]

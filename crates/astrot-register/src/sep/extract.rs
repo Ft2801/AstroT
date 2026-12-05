@@ -47,7 +47,6 @@ const RAND_MAX: f32 = 32767.0;
 /// The object flags.
 pub const OBJ_MERGED: i16 = 0x0001;
 pub const OBJ_TRUNC: i16 = 0x0002;
-pub const OBJ_DOVERFLOW: i16 = 0x0004;
 pub const OBJ_SINGU: i16 = 0x0008;
 
 thread_local! {

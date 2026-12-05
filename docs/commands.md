@@ -3173,7 +3173,7 @@ Needs a loaded image.
 ## starnet
 
 ```text
-starnet [-method=net|sequence] [-nostretch] [-stride=256] [-upsample=1] [-mask] [-cpu] | starnet seqname
+starnet [-method=net|sequence] [-nostretch] [-stride=256] [-upscale | -upsample=1] [-mask] [-cpu] | starnet seqname
 ```
 
 Star removal: the external StarNet++ engine on the image or on a whole sequence

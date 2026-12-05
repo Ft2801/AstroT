@@ -928,7 +928,9 @@ pub struct Measured {
 /// `table` holds the XP spectra the local catalogue has; a star that is not there falls back to
 /// the Planck spectrum at its effective temperature (see [`star_spectrum`]). A star whose
 /// selection leaves the frame is dropped by `make_selection_around_a_star`, one whose photometry
-/// is not valid by the aperture itself, exactly as the reference drops them.
+/// is not valid by the aperture itself, exactly as the reference drops them. The stars are
+/// projected at the date of the image, moved by their proper motions over `years` Julian years
+/// from the epoch of the catalogue (`siril_catalog_project_with_WCS`).
 #[allow(clippy::too_many_arguments)] // the planes, the raster, the solution, the catalogue and the responses
 pub fn measure_catalogue_stars(
     planes: &[Vec<f32>],
@@ -936,6 +938,7 @@ pub fn measure_catalogue_stars(
     height: usize,
     wcs: &astrot_core::wcs::Wcs,
     rows: &[astrot_net::Row],
+    years: f64,
     table: &[astrot_ops::spcc_gaia::XpStar],
     responses: &[astrot_ops::spcc::XpSampled; 3],
     ranges: &astrot_ops::spcc_gaia::ChannelRange,
@@ -948,7 +951,8 @@ pub fn measure_catalogue_stars(
         let star = star_spectrum(row, table, 2.0 / 3600.0);
         let spectrum = star.relcount();
         let expected = astrot_ops::spcc_gaia::expected_fluxes(responses, &spectrum, ranges);
-        let Some(pixel) = wcs.world_to_pixel(row.ra, row.dec) else { continue };
+        let (ra, dec) = row.moved(years);
+        let Some(pixel) = wcs.world_to_pixel(ra, dec) else { continue };
         let (px, py) = (pixel[0], pixel[1]);
         // `make_selection_around_a_star`: the box of the outer radius has to sit inside the frame.
         if !px.is_finite()
@@ -1168,7 +1172,9 @@ fn exec_spcc(e: &mut Engine, p: &Value) -> Result<Outcome> {
             messages.push("Background model removed before the measurement of the stars.".to_string());
         }
     }
-    let measured = measure_catalogue_stars(&planes, w, h, &wcs, &rows, &table, &responses, &ranges, config);
+    // Both sources are Gaia DR3 positions at J2016.0: the archive and the local library.
+    let years = super::catalogue::proper_motion_years(&img.meta, astrot_net::J2016);
+    let measured = measure_catalogue_stars(&planes, w, h, &wcs, &rows, years, &table, &responses, &ranges, config);
     let samples = measured.samples.clone();
     let offered = measured.offered;
     let measured = measured.measured;
@@ -1610,7 +1616,7 @@ mod tests {
         let rows: Vec<astrot_net::Row> = positions.iter().zip(teffs).map(|(&(x, y), teff)| row_at(&wcs, x, y, teff)).collect();
         let planes: Vec<Vec<f32>> = img.planes().map(<[f32]>::to_vec).collect();
         let ranges = astrot_ops::spcc_gaia::channel_ranges(false, [0.0; 3], [0.0; 3]);
-        let measured = measure_catalogue_stars(&planes, 200, 200, &wcs, &rows, &[], &responses, &ranges, test_aperture());
+        let measured = measure_catalogue_stars(&planes, 200, 200, &wcs, &rows, 0.0, &[], &responses, &ranges, test_aperture());
         assert_eq!(measured.offered, 6);
         assert_eq!(measured.measured, 6);
         assert_eq!(measured.samples.len(), 6, "every star of the field is measured");
@@ -1644,7 +1650,7 @@ mod tests {
         rows.push(row_at(&wcs, 120.0, 160.0, 4000.0));
         let planes: Vec<Vec<f32>> = img.planes().map(<[f32]>::to_vec).collect();
         let ranges = astrot_ops::spcc_gaia::channel_ranges(false, [0.0; 3], [0.0; 3]);
-        let measured = measure_catalogue_stars(&planes, 200, 200, &wcs, &rows, &[], &responses, &ranges, test_aperture());
+        let measured = measure_catalogue_stars(&planes, 200, 200, &wcs, &rows, 0.0, &[], &responses, &ranges, test_aperture());
         assert_eq!(measured.offered, 8);
         assert_eq!(measured.measured, 6, "the border star and the star without blue light are dropped");
         assert_eq!(measured.samples.len(), 6);

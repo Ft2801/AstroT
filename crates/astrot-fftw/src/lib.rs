@@ -42,10 +42,6 @@ pub const FORWARD: i32 = -1;
 pub const BACKWARD: i32 = 1;
 /// `FFTW_MEASURE`.
 pub const MEASURE: u32 = 0;
-/// `FFTW_EXHAUSTIVE`.
-pub const EXHAUSTIVE: u32 = 1 << 3;
-/// `FFTW_PATIENT`.
-pub const PATIENT: u32 = 1 << 5;
 /// `FFTW_ESTIMATE`.
 pub const ESTIMATE: u32 = 1 << 6;
 /// `FFTW_WISDOM_ONLY`.

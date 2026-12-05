@@ -282,6 +282,19 @@ pub struct Table {
     pub name_col: Option<&'static str>,
 }
 
+/// The Julian dates of J2000.0 and J2016.0, the epochs of the catalogue positions.
+pub const J2000: f64 = 2_451_545.0;
+pub const J2016: f64 = 2_457_389.0;
+
+impl Table {
+    /// `siril_catalog_epoch`: the epoch of the positions of the table. The Gaia archive (`ra`,
+    /// `dec`) and the `RA_ICRS`/`DE_ICRS` columns of the VizieR Gaia tables give them at J2016.0,
+    /// the `RAJ2000`/`DEJ2000` columns at J2000.0.
+    pub fn epoch_jd(&self) -> f64 {
+        if matches!(self.ra, "ra" | "RA_ICRS") { J2016 } else { J2000 }
+    }
+}
+
 /// The catalogue tables of `catalog_to_tap_fields`, with the names the command accepts.
 pub const TABLES: &[Table] = &[
     Table {
@@ -559,6 +572,22 @@ pub struct Row {
     pub pmra: Option<f64>,
     pub pmdec: Option<f64>,
     pub teff: Option<f64>,
+}
+
+impl Row {
+    /// `siril_catalog_project_with_WCS` with `use_proper_motion`: the position in degrees moved
+    /// by the proper motion (mas/yr, `pmra` already multiplied by cos(dec)) over `years` Julian
+    /// years. A motion the row does not have counts as zero, as in the reference.
+    pub fn moved(&self, years: f64) -> (f64, f64) {
+        // Without a time span nothing moves (and a star at a pole is not divided by cos(dec)).
+        if years.abs() < f64::EPSILON {
+            return (self.ra, self.dec);
+        }
+        let cos_dec = self.dec.to_radians().cos();
+        let ra = self.ra + self.pmra.unwrap_or(0.0) / cos_dec * years * 2.77777778e-7;
+        let dec = self.dec + self.pmdec.unwrap_or(0.0) * years * 2.77777778e-7;
+        (ra, dec)
+    }
 }
 
 /// The fields of a CSV line: a field in double quotes may hold commas, and two double quotes
@@ -995,6 +1024,22 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn proper_motions_move_the_rows_from_the_epoch_of_their_table() {
+        assert_eq!(table("gaia").map(Table::epoch_jd), Some(J2016));
+        assert_eq!(table("gaiadr3").map(Table::epoch_jd), Some(J2016), "RA_ICRS is the Gaia epoch");
+        assert_eq!(table("apass").map(Table::epoch_jd), Some(J2000));
+        let row =
+            Row { name: String::new(), ra: 10.0, dec: 60.0, mag: None, bmag: None, pmra: Some(1000.0), pmdec: Some(-500.0), teff: None };
+        assert_eq!(row.moved(0.0), (10.0, 60.0));
+        // 1 arcsecond a year in RA at dec 60 is 2 arcseconds of right ascension, over 10 years.
+        let (ra, dec) = row.moved(10.0);
+        assert!((ra - (10.0 + 20.0 / 3600.0)).abs() < 1e-9, "{ra}");
+        assert!((dec - (60.0 - 5.0 / 3600.0)).abs() < 1e-9, "{dec}");
+        let still = Row { pmra: None, pmdec: None, ..row };
+        assert_eq!(still.moved(10.0), (10.0, 60.0));
+    }
 
     #[test]
     fn the_gaia_query_is_the_reference_request_with_the_expected_columns() {

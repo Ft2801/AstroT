@@ -29,8 +29,6 @@ use crate::card::format_card;
 
 const BLOCK: usize = 2880;
 
-/// Default tile side in pixels (CFITSIO / fpack default).
-pub const DEFAULT_TILE: usize = 100;
 /// Default RICE block size (`ZVAL1`).
 pub const DEFAULT_NBLOCK: usize = 32;
 

@@ -202,13 +202,16 @@ fn exec(e: &mut Engine, v: &Value) -> Result<Outcome> {
         limit = limit.min(20.0);
         let rows = astrot_net::cone_search(table, centre[0], centre[1], p.radius, Some(limit), p.max)
             .map_err(|err| Error::param("pcc", format!("the catalogue query failed: {err}")))?;
+        // `photometric_cc`: the stars are projected at the date of the image (proper motions).
+        let years = super::catalogue::proper_motion_years(&e.image()?.meta, table.epoch_jd());
         rows.iter()
             .map(|r| {
                 let bv = match (r.bmag, r.mag) {
                     (Some(bp), Some(g)) => gaia_bp_rp_to_bv(bp - g),
                     _ => 0.6,
                 };
-                Star { ra: r.ra, dec: r.dec, bv, teff: r.teff.unwrap_or(0.0) }
+                let (ra, dec) = r.moved(years);
+                Star { ra, dec, bv, teff: r.teff.unwrap_or(0.0) }
             })
             .collect()
     };

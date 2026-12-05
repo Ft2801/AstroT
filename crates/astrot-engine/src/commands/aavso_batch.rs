@@ -212,7 +212,7 @@ pub fn filter_to_aavso(raw: &str) -> (Option<&'static str>, &'static str) {
 }
 
 /// Days of a civil date and time `YYYY-MM-DD[Thh:mm:ss[.s]][Z|+hh:mm|-hhmm]` as a Julian date (UTC).
-fn julian(text: &str) -> Option<f64> {
+pub(super) fn julian(text: &str) -> Option<f64> {
     let t = text.trim();
     let (body, offset) = match t.rfind(['+', '-']).filter(|i| *i > 10) {
         Some(i) => {

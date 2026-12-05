@@ -202,6 +202,19 @@ pub fn crop(data: &[f32], pad_w: usize, width: usize, height: usize, channels: u
     out
 }
 
+/// Siril `starnet -upscale`: an interleaved image resized to `nw` x `nh` by `cvResizeGaussian`
+/// with `OPENCV_AREA` on float data and without the de-ringing clamp, as Siril enlarges the
+/// stretched image 2x before StarNet and brings the starless result back to its size.
+pub fn resize_area(data: &[f32], w: usize, h: usize, channels: usize, nw: usize, nh: usize) -> Vec<f32> {
+    if channels == 0 || w == 0 || h == 0 || nw == 0 || nh == 0 {
+        return vec![0.0; nw * nh * channels];
+    }
+    let planes: Vec<Vec<f32>> = (0..channels).map(|c| crate::parx::collect_range(w * h, |i| data[i * channels + c])).collect();
+    let refs: Vec<&[f32]> = planes.iter().map(Vec::as_slice).collect();
+    let res = crate::cvresize::cv_resize(&refs, w, h, nw, nh, crate::cvresize::CvInterp::Area, crate::cvresize::CvDepth::F32, false);
+    crate::parx::collect_range(nw * nh * channels, |i| res[i % channels][i / channels])
+}
+
 /// TStar `StarNetWorker::process`: a single channel repeated three times, because StarNet++
 /// only accepts three-channel TIFF files.
 pub fn mono_to_rgb(data: &[f32]) -> Vec<f32> {
@@ -390,6 +403,22 @@ mod tests {
         assert_eq!(starnet_pad(640, 480), (640, 512));
         assert_eq!(starnet_pad(100, 100), (512, 512));
         assert_eq!(starnet_pad(513, 513), (544, 544));
+    }
+
+    #[test]
+    fn area_resize_keeps_channels_apart_and_halves_by_block_means() {
+        // Two channels, 4 x 2: the halving of an area resize is the mean of each 2 x 2 block.
+        let data: Vec<f32> = (0..8).flat_map(|i| [i as f32 / 8.0, 0.5]).collect();
+        let half = resize_area(&data, 4, 2, 2, 2, 1);
+        assert_eq!(half.len(), 4);
+        // The blocks hold the pixels 0, 1, 4, 5 and 2, 3, 6, 7 (values i / 8).
+        for (k, expected) in [(0usize, 10.0 / 32.0), (2, 18.0 / 32.0)] {
+            assert!((half[k] - expected).abs() < 1e-6, "{k}: {} vs {expected}", half[k]);
+        }
+        assert!(half.iter().skip(1).step_by(2).all(|v| (v - 0.5).abs() < 1e-6), "the flat channel stays flat");
+        let double = resize_area(&data, 4, 2, 2, 8, 4);
+        assert_eq!(double.len(), 8 * 4 * 2);
+        assert!(double.iter().skip(1).step_by(2).all(|v| (v - 0.5).abs() < 1e-6));
     }
 
     #[test]

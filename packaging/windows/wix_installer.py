@@ -104,10 +104,15 @@ def wix_id(prefix: str, relative: str) -> str:
     example). Truncating alone would give two files the same identifier, which WiX rejects as a
     duplicate symbol, so an over-long identifier keeps a readable head and ends with a short hash
     of the whole path: different paths always give different identifiers.
+
+    The underscore that replaces every other character is not one to one either: the tzdata of
+    Tcl holds ``Etc/GMT+0``, ``Etc/GMT-0`` and ``Etc/GMT0``, the first two both ``Etc_GMT_0``.
+    Any path that loses a character to the cleaning therefore ends with the hash as well; only a
+    short path of letters and digits alone keeps its plain name.
     """
     cleaned = re.sub(r"[^A-Za-z0-9]", "_", relative)
     ident = prefix + cleaned
-    if len(ident) <= 72:
+    if cleaned == relative and len(ident) <= 72:
         return ident
     digest = hashlib.sha1(relative.encode("utf-8")).hexdigest()[:12].upper()
     return ident[:59] + "_" + digest

@@ -57,6 +57,17 @@ class WixIdentifiers(unittest.TestCase):
             self.assertRegex(ia, r"^[A-Za-z0-9_]+$")
             self.assertEqual(ia, self.wix.wix_id(prefix, a))  # deterministic across builds
 
+    def test_paths_that_differ_only_in_replaced_characters_get_distinct_identifiers(self):
+        # The tzdata of the bundled Tcl: "+" and "-" both become "_" in a WiX identifier.
+        base = "python/tcl/tcl8.6/tzdata/Etc/"
+        names = [base + n for n in ("GMT+0", "GMT-0", "GMT0", "GMT_0")]
+        for prefix in ("Cmp_", "Fil_"):
+            ids = [self.wix.wix_id(prefix, n) for n in names]
+            self.assertEqual(len(ids), len(set(ids)), ids)
+            for ident in ids:
+                self.assertLessEqual(len(ident), 72)
+                self.assertRegex(ident, r"^[A-Za-z0-9_]+$")
+
     def test_author_gives_every_staged_file_a_unique_identifier(self):
         with tempfile.TemporaryDirectory() as tmp:
             staged = Path(tmp)
