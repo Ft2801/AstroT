@@ -41,6 +41,13 @@ host: Linux-6.1.0 / ('linux', 'x86_64')
 --- clippy: errors ---
 error[E0308]: mismatched types
 error: could not compile `astrot-core` (lib)
+
+--- clippy: full output ---
+   Compiling astrot-core v1.0.0
+[FAIL] not a result line: it is inside the log of the step
+error[E0308]: mismatched types
+  --> crates/astrot-core/src/lib.rs:12:5
+error: could not compile `astrot-core` (lib)
 """,
     "checks-windows-latest.txt": """=== checks-windows-latest ===
 host: Windows-11 / ('windows', 'AMD64')
@@ -104,6 +111,24 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("error WIX0104: 'ui' is an undeclared prefix.", text)
         self.assertIn("PASS rustfmt", text)
         self.assertIn("**SKIP** l10n: prerequisite(s): clippy", text)
+
+    def test_the_complete_step_output_reaches_the_single_file_not_the_short_summary(self) -> None:
+        reports = {}
+        raw = {}
+        for path in sorted(self.folder.glob("*.txt")):
+            name, results, errors = summary.parse_report(path)
+            reports[path.stem] = (name, results, errors)
+            raw[path.stem] = path.read_text(encoding="utf-8")
+            # The full output is not parsed as results nor mixed into the excerpt.
+            self.assertNotIn("not a result line", [check for _, check, _ in results])
+            self.assertNotIn("Compiling astrot-core", "\n".join(errors.get("clippy", [])))
+        text = summary.render("ci", reports, "abc123", "456", "AstroT CI summary")
+        self.assertNotIn("Compiling astrot-core", text)
+        self.assertNotIn("not a result line", text)
+        details = summary.details("ci", reports, raw)
+        self.assertIn("--- clippy: full output ---", details)
+        self.assertIn("Compiling astrot-core", details)
+        self.assertIn("--> crates/astrot-core/src/lib.rs:12:5", details)
 
     def test_a_stage_that_did_not_report_is_named(self) -> None:
         reports = {}

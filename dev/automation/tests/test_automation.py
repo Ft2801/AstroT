@@ -111,8 +111,34 @@ class ReportTests(QuietTests):
         self.assertIn("[FAIL] build", text)
         self.assertIn("[PASS] other", text)
         self.assertIn("error[E0382]: use of moved value\n  --> lib.rs:617:10", text)
-        self.assertNotIn("compiling", text.split("--- build: errors ---")[1])
+        excerpt = text.split("--- build: errors ---")[1].split("--- build: full output ---")[0]
+        self.assertNotIn("compiling", excerpt)
+        # The complete output of the failed step is in the same file, verbatim.
+        full = text.split("--- build: full output ---")[1]
+        self.assertIn("compiling", full)
+        self.assertIn("error[E0382]: use of moved value\n  --> lib.rs:617:10", full)
+        self.assertIn("done", full)
         self.assertNotIn(chr(27), text)
+
+    def test_failed_step_full_output_is_complete_even_without_error_markers(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"ASTROT_CI_REPORT_DIR": folder, "ASTROT_CI_REPORT_NAME": "job"}):
+            report = Report("errors")
+            # 5000 plain lines with one WiX-style error in the middle: the excerpt is capped,
+            # the full output must keep every line, from the first to the last.
+            script = (
+                "import sys\n"
+                "print('\\n'.join('AstroT.wxs(12) : error WIX0104: undeclared prefix.' if i == 2500 else f'line {i}' for i in range(5000)))\n"
+                "sys.exit(1)"
+            )
+            report.run("installer", [sys.executable, "-c", script])
+            self.assertEqual(report.finish(), 1)
+            text = (Path(folder) / "job.txt").read_text(encoding="utf-8")
+        excerpt = text.split("--- installer: errors ---")[1].split("--- installer: full output ---")[0]
+        self.assertIn("AstroT.wxs(12) : error WIX0104: undeclared prefix.", excerpt)
+        full = text.split("--- installer: full output ---")[1]
+        self.assertIn("line 0\n", full)
+        self.assertIn("AstroT.wxs(12) : error WIX0104: undeclared prefix.", full)
+        self.assertIn("line 4999", full)
 
     def test_duplicate_name_is_an_error(self):
         report = Report("duplicate")

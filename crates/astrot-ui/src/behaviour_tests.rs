@@ -363,6 +363,10 @@ fn the_tstar_histogram_script_runs_as_in_tstar() {
 /// The output of one example script of the Scripts combo, run to its end on `app`.
 fn run_example(h: &mut Headless, app: &mut AstroTApp, name: &str) -> Vec<String> {
     let src = crate::jsconsole_data::EXAMPLE_SCRIPTS.iter().find(|(n, _)| *n == name).map(|(_, t)| *t).unwrap();
+    // The worker reads the view list the interface publishes on every frame: render one
+    // before starting, as in the real console where the windows are on screen before Run
+    // is pressed. Without it the worker can read the still-empty list on a fast scheduler.
+    h.frame(app);
     app.js_rt.start(src.to_string());
     let t0 = std::time::Instant::now();
     while t0.elapsed().as_secs() < 120 && app.js_rt.is_running() {
@@ -439,6 +443,8 @@ fn every_example_script_runs_and_does_what_it_says() {
     let doc = ramp_doc(&mut app);
     let before = pixels(&app, doc).0;
     let src = crate::jsconsole_data::EXAMPLE_SCRIPTS.iter().find(|(n, _)| *n == "Interactive_Arcsinh_Preview.js").unwrap().1;
+    // One frame first so the worker sees the open window (see run_example).
+    h.frame(&mut app);
     app.js_rt.start(src.to_string());
     let t0 = std::time::Instant::now();
     while t0.elapsed().as_secs() < 60 && !app.js_dialog.as_ref().is_some_and(|d| d.root.is_some()) && app.js_rt.is_running() {
