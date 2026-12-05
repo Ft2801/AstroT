@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import os
 import plistlib
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -66,6 +67,15 @@ def clean_previous_outputs(folder: Path, names: list[str], target: str) -> None:
         (folder / name).unlink(missing_ok=True)
 
 
+def smoke_command(argv: list[str], env: dict, cwd: Path = ROOT) -> None:
+    """Run a smoke command capturing its output, so a failure names the command, its exit code and
+    the reason it printed (a missing DLL, a Python traceback) instead of a bare exit status."""
+    proc = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, errors="replace")
+    if proc.returncode:
+        out = ((proc.stdout or "") + (proc.stderr or "")).strip()
+        raise RuntimeError(f"{shlex.join(argv)} -> exit {proc.returncode}\n{out[-4000:]}")
+
+
 def windows_installed_smoke(setup: Path) -> None:
     # The GitHub runner is disposable; never silently install on the developer's computer.
     dest = Path(os.environ["RUNNER_TEMP"]) / "AstroT-release-smoke"
@@ -79,9 +89,14 @@ def windows_installed_smoke(setup: Path) -> None:
     install = ["msiexec.exe", "/i", str(setup), "/qn", "/norestart", f"INSTALLFOLDER={dest}", "/l*v", str(log)]
     uninstall = ["msiexec.exe", "/x", str(setup), "/qn", "/norestart"]
     try:
-        subprocess.run(install, cwd=ROOT, env=env, check=True)
+        # msiexec writes its reason to the verbose log, not to the console: on a non-zero exit the
+        # tail of that log is the only place the actual installation error can be read.
+        proc = subprocess.run(install, cwd=ROOT, env=env, capture_output=True, text=True, errors="replace")
+        if proc.returncode:
+            tail = log.read_text(encoding="utf-8", errors="replace")[-4000:] if log.is_file() else "(no install log)"
+            raise RuntimeError(f"msiexec install -> exit {proc.returncode}\n{tail}")
         verify_packaged_licenses(dest / "docs/docs/licenses")
-        subprocess.run([str(dest / "bin/astrot-cli.exe"), "--version"], cwd=dest, env=env, check=True)
+        smoke_command([str(dest / "bin/astrot-cli.exe"), "--version"], env, dest)
         smoke_bundled_runtime(dest / "python/python.exe", dest / "scripts")
     finally:
         # The uninstaller is part of the package: it runs here, and a failure above never leaves a

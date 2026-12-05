@@ -140,6 +140,21 @@ class ReportTests(QuietTests):
         self.assertIn("AstroT.wxs(12) : error WIX0104: undeclared prefix.", full)
         self.assertIn("line 4999", full)
 
+    def test_failed_call_without_a_log_still_emits_its_detail_annotation(self):
+        # The installed-package smokes are `call` steps: they keep no console log, so their failure
+        # detail (the command that failed and its exit code) must still reach the Annotations panel,
+        # otherwise a release failure shows only the generic "Process completed with exit code 1".
+        def boom():
+            raise RuntimeError("msiexec install -> exit 1603\nfatal error during installation")
+
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "ASTROT_CI_REPORT_DIR": ""}):
+            report = Report("smoke")
+            report.call("Installed Windows smoke", boom)
+            self.assertEqual(report.finish(), 1)
+        out = self.output.getvalue()
+        self.assertIn("::error title=CI Installed Windows smoke::", out)
+        self.assertIn("msiexec install -> exit 1603", out)
+
     def test_duplicate_name_is_an_error(self):
         report = Report("duplicate")
         report.record("item", "PASS")
