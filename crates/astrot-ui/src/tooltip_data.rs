@@ -18,7 +18,7 @@
 // Generated from the reviewed 140-field tooltip catalog. Do not key by tooltip source
 // text: every lookup is intentionally specific to the canonical command and parameter key.
 #[cfg(test)]
-pub(crate) const TOOLTIP_COUNT: usize = 140;
+pub(crate) const TOOLTIP_COUNT: usize = 143;
 
 pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
     (
@@ -1561,4 +1561,37 @@ pub(crate) static TOOLTIP_ROWS: &[(&str, &str, [&str; 5])] = &[
             "Legt den Beitrag der Detailebene 6 zur Rekonstruktion fest: 1 erhält sie, 0 lässt sie aus und Werte über 1 verstärken sie.",
         ],
     ), // tip118
+    (
+        "copy_astrometry",
+        "from_view",
+        [
+            "An open image with the astrometric solution, used instead of the file above",
+            "Un’immagine aperta con la soluzione astrometrica, usata al posto del file qui sopra",
+            "Una imagen abierta con la solución astrométrica, usada en lugar del archivo de arriba",
+            "Une image ouverte portant la solution astrométrique, utilisée à la place du fichier ci-dessus",
+            "Ein geöffnetes Bild mit der astrometrischen Lösung, das anstelle der obigen Datei verwendet wird",
+        ],
+    ), // tip119
+    (
+        "isophote",
+        "open_views",
+        [
+            "Open the fitted model and residual frames as new workspace views.",
+            "Apre i fotogrammi del modello adattato e del residuo come nuove viste dell’area di lavoro.",
+            "Abre los fotogramas del modelo ajustado y del residuo como nuevas vistas del área de trabajo.",
+            "Ouvre les images du modèle ajusté et du résidu comme nouvelles vues de l’espace de travail.",
+            "Öffnet die angepassten Modell- und Residualbilder als neue Ansichten im Arbeitsbereich.",
+        ],
+    ), // tip120
+    (
+        "fits_bundle",
+        "view",
+        [
+            "An open image appended to the bundled frames",
+            "Un’immagine aperta aggiunta ai fotogrammi del bundle",
+            "Una imagen abierta añadida a los fotogramas del paquete",
+            "Une image ouverte ajoutée aux images du paquet",
+            "Ein geöffnetes Bild, das an die Frames des Bundles angehängt wird",
+        ],
+    ), // tip121
 ];

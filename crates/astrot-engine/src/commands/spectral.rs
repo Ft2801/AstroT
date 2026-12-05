@@ -1639,7 +1639,9 @@ mod tests {
                 white_ref: "White".into(),
                 mono_sensor: "Mono one".into(),
                 r_filter: "Red filter".into(),
-                g_filter: String::new(),
+                // "Red filter" is tagged RED GREEN: the same record serves the G channel too,
+                // so the curve list carries it once per channel with its own prefix.
+                g_filter: "Red filter".into(),
                 b_filter: "Blue filter".into(),
                 osc_lpf: "Clear".into(),
                 ..Default::default()

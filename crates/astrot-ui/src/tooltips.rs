@@ -186,7 +186,7 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn catalogue_has_140_unique_command_parameter_pairs_and_five_languages() {
+    fn catalogue_has_143_unique_command_parameter_pairs_and_five_languages() {
         let pairs: HashSet<(&str, &str)> = TOOLTIP_ROWS.iter().map(|(command, key, _)| (*command, *key)).collect();
         assert_eq!(catalog_len(), TOOLTIP_COUNT);
         assert_eq!(pairs.len(), TOOLTIP_COUNT);

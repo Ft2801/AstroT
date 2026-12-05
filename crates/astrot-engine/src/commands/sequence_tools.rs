@@ -177,7 +177,14 @@ fn exec_catsearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
             }
         }
         if let Some((cat_name, entry)) = local_hit {
-            (entry.name, entry.ra, entry.dec, entry.mag, Some(entry.kind.as_str().to_string()), format!("{cat_name} catalogue"))
+            (
+                astrot_ops::catalog::display_name(&entry).to_string(),
+                entry.ra,
+                entry.dec,
+                entry.mag,
+                Some(entry.kind.as_str().to_string()),
+                format!("{cat_name} catalogue"),
+            )
         } else if let Some(entry) = CATALOG.iter().find(|c| c.name.eq_ignore_ascii_case(query)) {
             (
                 entry.name.to_string(),
@@ -425,7 +432,7 @@ fn exec_conesearch(e: &mut Engine, p: &Value) -> Result<Outcome> {
                             continue;
                         }
                         out_items.push(ConeItem {
-                            name: entry.name,
+                            name: astrot_ops::catalog::display_name(&entry).to_string(),
                             ra: entry.ra,
                             dec: entry.dec,
                             mag: entry.mag,

@@ -295,6 +295,12 @@ pub fn find<'a>(entries: &'a [Entry], query: &str) -> Option<&'a Entry> {
         .or_else(|| entries.iter().find(|e| e.alias.split('/').any(|a| normalize(a) == needle)))
 }
 
+/// The name a search reports to the user: the first common name of the alias column when the
+/// record carries one ("Vega" rather than the designation "alf Lyr"), the catalogue name otherwise.
+pub fn display_name(entry: &Entry) -> &str {
+    entry.alias.split('/').next().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&entry.name)
+}
+
 /// Angular distance in degrees, haversine on the sphere.
 pub fn separation(ra1: f64, dec1: f64, ra2: f64, dec2: f64) -> f64 {
     let (a1, d1, a2, d2) = (ra1.to_radians(), dec1.to_radians(), ra2.to_radians(), dec2.to_radians());
