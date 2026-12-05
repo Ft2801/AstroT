@@ -113,6 +113,35 @@ class RuntimeWiringTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "OpenBLAS safeguard"):
                     common.smoke_bundled_runtime(python, bridges)
 
+    def test_msiexec_log_excerpt_decodes_utf16_and_names_the_failing_action(self):
+        # A verbose install log: UTF-16, thousands of copied files, then the action that returned 3
+        # and a long rollback epilogue. The reason must survive, readable, without the epilogue.
+        head = [f"MSI (s) (E4:9C) [13:53:4{i % 10}:000]: Executing op: FileCopy(SourceName=file{i}.py)" for i in range(300)]
+        reason = "MSI (s) (E4:9C) [13:53:51:900]: Note: 1: 1320 2: D:\\a\\_temp\\AstroT-release-smoke\\python\\Lib\\site-packages\\long.py"
+        failed = "Action ended 13:53:52: InstallFiles. Return value 3."
+        tail = ["MSI (s) (E4:9C) [13:53:52:032]: Product: AstroT -- Installation failed."] * 200
+        text = "\r\n".join(head + [reason, failed] + tail)
+        for name, raw in (("bom", text.encode("utf-16")), ("no-bom", text.encode("utf-16-le")), ("ansi", text.encode("utf-8"))):
+            with self.subTest(encoding=name), tempfile.TemporaryDirectory() as tmp:
+                log = Path(tmp) / "install.log"
+                log.write_bytes(raw)
+                excerpt = build_release.msiexec_log_excerpt(log)
+                self.assertNotIn("\x00", excerpt)
+                self.assertIn("InstallFiles. Return value 3.", excerpt)
+                self.assertIn("Note: 1: 1320", excerpt)
+                self.assertIn("long.py", excerpt)
+                # The operation right before the failure is kept, the 200-line rollback epilogue is not.
+                self.assertIn("file299.py", excerpt)
+                self.assertLessEqual(excerpt.count("Installation failed."), 3)
+                self.assertLessEqual(len(excerpt), 5200)
+
+    def test_msiexec_log_excerpt_falls_back_to_the_tail_and_reports_a_missing_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "install.log"
+            self.assertEqual(build_release.msiexec_log_excerpt(log), "(no install log)")
+            log.write_bytes("first line\r\nlast line\r\n".encode("utf-16"))
+            self.assertEqual(build_release.msiexec_log_excerpt(log), "first line\nlast line")
+
     def test_windows_installer_exercises_installed_runtime_and_bridges(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"RUNNER_TEMP": tmp}), \
              patch.object(build_release.subprocess, "run") as run, \
