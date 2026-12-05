@@ -1039,7 +1039,9 @@ impl AstroTApp {
         // detect_streaks keeps its window open with the trails it found: the summary counts them
         // and the grid lists each segment (the same segments are drawn on the image).
         let streaks = self.tool_results.get(&id).and_then(|r| r.data.as_ref()).and_then(|d| d.get("list")).and_then(Value::as_array);
-        if command == "detect_streaks" && let Some(list) = streaks {
+        if command == "detect_streaks"
+            && let Some(list) = streaks
+        {
             ui.add_space(4.0);
             ui.label(RichText::new(format!("Trails: {}", list.len())).strong().color(t.title_text));
             if !list.is_empty() {
