@@ -722,6 +722,10 @@ fn apply_header_edit(file: &Path, p: &HeaderBatchParams, key: &str) -> (Result<u
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CopyAstrometryParams {
     from: String,
+    /// An open view chosen in the window instead of a disk file; `resolve_views` writes its
+    /// temporary FITS path here. Null (no view selected) deserializes to None.
+    #[serde(default)]
+    from_view: Option<String>,
     #[serde(default)]
     nosip: bool,
 }
@@ -729,6 +733,7 @@ struct CopyAstrometryParams {
 fn parse_copy_astrometry(args: &[String]) -> Result<Value> {
     let usage = "copy_astrometry -from=<file> [-nosip]";
     let mut from: Option<String> = None;
+    let mut from_view: Option<String> = None;
     let mut nosip = false;
     for a in args {
         if a == "-nosip" {
@@ -740,11 +745,12 @@ fn parse_copy_astrometry(args: &[String]) -> Result<Value> {
         };
         match k {
             "from" => from = Some(v.to_string()),
+            "from_view" => from_view = Some(v.to_string()),
             _ => return Err(crate::words::usage_err(usage)),
         }
     }
     let from = from.ok_or_else(|| Error::param("from", usage))?;
-    ser(&CopyAstrometryParams { from, nosip })
+    ser(&CopyAstrometryParams { from, from_view, nosip })
 }
 
 /// True for a card that belongs to the astrometric solution (`copyastro.py` keeps every WCS
@@ -765,10 +771,13 @@ fn is_wcs_key(key: &str, nosip: bool) -> bool {
 
 fn exec_copy_astrometry(e: &mut Engine, v: &Value) -> Result<Outcome> {
     let p: CopyAstrometryParams = de(v)?;
-    if p.from.trim().is_empty() {
+    // An open view chosen in the window wins over the disk file: `resolve_views` has written its
+    // temporary FITS (with the meta that carries the solution) into `from_view`.
+    let from = p.from_view.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or_else(|| p.from.trim());
+    if from.is_empty() {
         return Err(Error::param("from", "no source image given"));
     }
-    let mut source = astrot_fits::read_header_cards(&p.from)?;
+    let mut source = astrot_fits::read_header_cards(from)?;
     if p.nosip {
         source.retain(|c| is_wcs_key(&c.key, true));
         for card in &mut source {
@@ -787,7 +796,7 @@ fn exec_copy_astrometry(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     let has_pointing = source.iter().any(|c| c.key == "CRVAL1") && source.iter().any(|c| c.key == "CRVAL2");
     if !has_pointing {
-        return Err(Error::param("from", format!("{} carries no astrometric solution (no CRVAL1/CRVAL2)", p.from)));
+        return Err(Error::param("from", format!("{from} carries no astrometric solution (no CRVAL1/CRVAL2)")));
     }
     let cards_out = source.clone();
     let n = cards_out.len();
@@ -800,8 +809,8 @@ fn exec_copy_astrometry(e: &mut Engine, v: &Value) -> Result<Outcome> {
             img.meta.cards.push(card);
         }
     }
-    let mut out = Outcome::msg(format!("Copied the astrometric solution of {}: {n} card(s)", p.from));
-    out.data = Some(json!({ "from": p.from, "cards": n, "sip": !p.nosip }));
+    let mut out = Outcome::msg(format!("Copied the astrometric solution of {from}: {n} card(s)"));
+    out.data = Some(json!({ "from": from, "cards": n, "sip": !p.nosip }));
     Ok(out)
 }
 

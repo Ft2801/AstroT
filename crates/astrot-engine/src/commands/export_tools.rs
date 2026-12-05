@@ -181,6 +181,10 @@ struct BundleParams {
     /// (names separated by commas, semicolons or whitespace).
     #[serde(default, deserialize_with = "bundle_files")]
     files: Vec<String>,
+    /// An open view chosen in the window, appended to the frames; `resolve_views` writes its
+    /// temporary FITS path here. Null (no view selected) deserializes to None.
+    #[serde(default)]
+    view: Option<String>,
     #[serde(default)]
     separate: bool,
     #[serde(default = "bundle_format")]
@@ -210,7 +214,7 @@ fn parse_fits_bundle(args: &[String]) -> Result<Value> {
     if args.is_empty() {
         return Err(words::usage_err("fits_bundle -out=<file.fit> <file> [<file> ...] [-separate] [-format=f32|f64|u16|u8]"));
     }
-    let mut p = BundleParams { out: String::new(), files: Vec::new(), separate: false, format: "f32".into() };
+    let mut p = BundleParams { out: String::new(), files: Vec::new(), view: None, separate: false, format: "f32".into() };
     for a in args {
         if a == "-separate" {
             p.separate = true;
@@ -218,6 +222,8 @@ fn parse_fits_bundle(args: &[String]) -> Result<Value> {
         }
         if let Some(v) = a.strip_prefix("-out=") {
             p.out = v.to_string();
+        } else if let Some(v) = a.strip_prefix("-view=") {
+            p.view = Some(v.to_string());
         } else if let Some(v) = a.strip_prefix("-format=") {
             p.format = v.to_ascii_lowercase();
         } else if a.starts_with('-') {
@@ -229,7 +235,7 @@ fn parse_fits_bundle(args: &[String]) -> Result<Value> {
     if p.out.trim().is_empty() {
         return Err(Error::param("fits_bundle", "Missing argument to -out=, aborting."));
     }
-    if p.files.is_empty() {
+    if p.files.is_empty() && p.view.as_deref().unwrap_or("").trim().is_empty() {
         return Err(Error::param("fits_bundle", "There are no open image or table views to export."));
     }
     if !matches!(p.format.as_str(), "f32" | "f64" | "u16" | "u8") {
@@ -254,7 +260,16 @@ fn exec_fits_bundle(e: &mut Engine, v: &Value) -> Result<Outcome> {
     }
     let mut bytes: Vec<u8> = Vec::new();
     let mut entries: Vec<Value> = Vec::new();
-    for (index, file) in p.files.iter().enumerate() {
+    // The open view chosen in the window is appended to the frames of the list; `resolve_views`
+    // has written its temporary FITS path into `view`.
+    let mut files = p.files.clone();
+    if let Some(view) = p.view.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        files.push(view.to_string());
+    }
+    if files.is_empty() {
+        return Err(Error::param("fits_bundle", "There are no open image or table views to export."));
+    }
+    for (index, file) in files.iter().enumerate() {
         let path = e.resolve(file);
         let mut img =
             astrot_io::load(&path).map_err(|err| Error::param("fits_bundle", format!("Could not read {}: {err}", path.display())))?;

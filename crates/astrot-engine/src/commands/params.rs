@@ -801,6 +801,7 @@ pub(crate) const TABLES: &[ParamTable] = &[
         defaults: "-from=",
         params: &[
             text("from", "Copy From", "", false, "Image that carries the astrometric solution"),
+            view("from_view", "Copy From Open View", true, "An open image with the astrometric solution, used instead of the file above"),
             b("nosip", "Ignore SIP Terms", false, "Copy only the TAN solution, dropping the SIP polynomial"),
         ],
     },
@@ -4603,6 +4604,7 @@ Essential for linear images.",
         defaults: "-out=bundle.fit frame.fit",
         params: &[
             text("files", "Frames:", "", true, "The FITS frames to bundle, one per line (or separated by commas)"),
+            view("view", "Add Open View", true, "An open image appended to the bundled frames"),
             path("out", "Bundle file:", false, "The FITS file that receives the frames as extensions"),
             b("separate", "One extension per frame", false, "Write every frame as its own image extension instead of a cube"),
             Param {
