@@ -64,11 +64,9 @@ def verify_local_assets(folder: Path, version: str) -> list[Path]:
                 raise ValueError(f"checksum mismatch for {name}")
             seen.add(name)
             packages.append(path)
-    if len(packages) != 8:
-        raise ValueError(f"expected 8 packages, found {len(packages)}")
-    sums = folder / "SHA256SUMS.txt"
-    sums.write_text("".join(f"{sha256(p)}  {p.name}\n" for p in sorted(packages)), encoding="ascii")
-    return sorted(packages) + [sums]
+    if len(packages) != 6:
+        raise ValueError(f"expected 6 packages, found {len(packages)}")
+    return sorted(packages)
 
 
 class GitHub:
@@ -237,8 +235,8 @@ class GitHub:
 
 
 def publish(api: GitHub, version: str, commit: str, ci_run: str, assets: list[Path]) -> None:
-    if len(assets) != 9 or sum(p.name == "SHA256SUMS.txt" for p in assets) != 1:
-        raise ValueError("publication requires all 8 packages and SHA256SUMS.txt")
+    if len(assets) != 6:
+        raise ValueError("publication requires all 6 packages")
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("CI commit must be a complete lowercase 40-character SHA")
     if not re.fullmatch(r"[0-9]+", ci_run):
@@ -249,7 +247,7 @@ def publish(api: GitHub, version: str, commit: str, ci_run: str, assets: list[Pa
     release = api.release_for_tag(tag)
     if release and release.get("immutable"):
         raise ValueError("this release is immutable; replacing its assets or moving its tag is not allowed")
-    body = f"Official AstroT {version}.\n\nCommit: `{commit}`\n\nCI run: {ci_run}\n\nThe assets and SHA256SUMS.txt were verified before publication."
+    body = f"Official AstroT {version}.\n\nCommit: `{commit}`\n\nCI run: {ci_run}\n\nThe assets were verified before publication."
     if release:
         release_id = release["id"]
         # Hide the old release before any asset is removed or the tag is moved.
@@ -300,7 +298,7 @@ def main() -> int:
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a", encoding="utf-8") as out:
-                out.write(f"\n## Published release\n\n- Tag: v{version}\n- CI commit: `{commit}`\n- Packages: 8, plus SHA256SUMS.txt\n")
+                out.write(f"\n## Published release\n\n- Tag: v{version}\n- CI commit: `{commit}`\n- Packages: 6\n")
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyError) as exc:
         print(f"Publication failed: {exc}. If replacement had begun, inspect the draft and rerun the workflow.", file=sys.stderr, flush=True)

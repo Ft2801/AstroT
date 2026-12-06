@@ -79,8 +79,8 @@ python packaging\windows\wix_installer.py --version %VERSION% --target %TRIPLE% 
 )
 
 rem -arch selects the package architecture; the per-file platform check happens at install time.
-set "MSI=dist\AstroT_Setup_%VERSION%.msi"
-if /i "%TRIPLE%"=="aarch64-pc-windows-msvc" set "MSI=dist\AstroT_Setup_%VERSION%_arm64.msi"
+set "MSI=dist\AstroT-%VERSION%-windows-x86_64.msi"
+if /i "%TRIPLE%"=="aarch64-pc-windows-msvc" set "MSI=dist\AstroT-%VERSION%-windows-arm64.msi"
 if not exist "dist" mkdir "dist"
 rem WiX resolves File/@Source and the WixVariable paths against the working directory: build
 rem from the stage, where the .wxs and the payload sit, and write the MSI back under the root.

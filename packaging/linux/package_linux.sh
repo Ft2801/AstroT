@@ -186,7 +186,9 @@ POSTINST
     chmod 755 "${DEB_ROOT}/DEBIAN/postinst"
     printf '#!/bin/sh\nset -e\nexit 0\n' > "${DEB_ROOT}/DEBIAN/postrm"
     chmod 755 "${DEB_ROOT}/DEBIAN/postrm"
-    dpkg-deb --root-owner-group --build "${DEB_ROOT}" "dist/astrot_${VERSION}_${DEB_ARCH}.deb"
+    LINUX_ARCH="${ARCH}"
+    [ "${ARCH}" = "aarch64" ] && LINUX_ARCH="arm64"
+    dpkg-deb --root-owner-group --build "${DEB_ROOT}" "dist/AstroT-${VERSION}-linux-${LINUX_ARCH}.deb"
     made_any=1
 elif [ "$MODE" != "appimage" ]; then
     echo "warning: dpkg-deb is missing, the Debian package is not built"

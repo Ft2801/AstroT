@@ -258,12 +258,10 @@ class RuntimeWiringTests(unittest.TestCase):
                 self.assertEqual(fftw_command[fftw_command.index("--target") + 1], target)
                 fftw_dir = build_release.ROOT / "deps/fftw" / (arch if system == "windows" else target + "/lib")
                 self.assertEqual(report.environments["FFTW runtime tests"]["ASTROT_FFTW_DIR"], str(fftw_dir))
-                package_step = {"windows": "Windows installer", "macos": "macOS disk image", "linux": "AppImage"}[system]
+                package_step = {"windows": "Windows installer", "macos": "macOS disk image", "linux": "Debian package"}[system]
                 self.assertIn("FFTW runtime tests", report.calls[package_step])
                 if system == "linux":
-                    self.assertIn("AppImage contents smoke", gate)
                     self.assertIn("Installed Debian notices", gate)
-                    self.assertEqual(report.calls["AppImage contents smoke"], ("AppImage",))
                     self.assertEqual(report.calls["Installed Debian notices"], ("Install Debian package",))
                 if system == "macos":
                     self.assertEqual(report.commands["Binary compatibility"][-2:], ["--min-macos", "14.0"])
