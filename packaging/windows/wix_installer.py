@@ -271,6 +271,20 @@ def author(version: str, triple: str, staged: Path) -> Path:
         Type="raw",
         Bitness="always64",
     )
+    # Windows Installer defines no `ARM64` property: on Windows 11 ARM that term was false and the
+    # arm64 package refused its own machine ("requires Windows 11 on ARM") even with the version
+    # fixed. The native architecture is read from the registry instead, which holds the architecture
+    # of the system and not the one an emulated process sees in its own environment.
+    native = sub(package, "Property", Id="ASTROT_NATIVE_ARCH")
+    sub(
+        native,
+        "RegistrySearch",
+        Id="AstrotNativeArch",
+        Root="HKLM",
+        Key="SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
+        Name="PROCESSOR_ARCHITECTURE",
+        Type="raw",
+    )
     # Either signal is enough: the registry one on a system that hides its version, the property one
     # wherever Windows Installer reports it. Windows 8.1 has neither, and is still refused.
     windows10 = '(ASTROT_OS_MAJOR = "#10" OR VersionNT >= 1000)'
@@ -278,14 +292,14 @@ def author(version: str, triple: str, staged: Path) -> Path:
         sub(
             package,
             "Launch",
-            Condition=f"Installed OR ({windows10} AND VersionNT64 AND ARM64)",
+            Condition=f'Installed OR ({windows10} AND VersionNT64 AND ASTROT_NATIVE_ARCH = "ARM64")',
             Message="[ProductName] requires Windows 11 on ARM (64-bit).",
         )
     else:
         sub(
             package,
             "Launch",
-            Condition=f"Installed OR ({windows10} AND NOT ARM64)",
+            Condition=f'Installed OR ({windows10} AND ASTROT_NATIVE_ARCH <> "ARM64")',
             Message="[ProductName] requires Windows 10 (64-bit) or later.",
         )
     sub(package, "Property", Id="ARPPRODUCTICON", Value="AppIcon")
