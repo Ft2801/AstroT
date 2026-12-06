@@ -101,7 +101,7 @@ class WixIdentifiers(unittest.TestCase):
         # refused Windows Server 2022 and Windows 11 ARM, and every install ended with 1603. The
         # registry major version (10 on Windows 10 and 11, absent before) must be accepted too.
         local = lambda e: e.tag.rsplit("}", 1)[-1]
-        for triple, arch in (("x86_64-pc-windows-msvc", "NOT ARM64"), ("aarch64-pc-windows-msvc", "ARM64")):
+        for triple, arch in (("x86_64-pc-windows-msvc", 'ASTROT_NATIVE_ARCH <> "ARM64"'), ("aarch64-pc-windows-msvc", 'ASTROT_NATIVE_ARCH = "ARM64"')):
             with self.subTest(triple=triple), tempfile.TemporaryDirectory() as tmp:
                 staged = Path(tmp)
                 (staged / "a.txt").write_text("x", encoding="utf-8")
@@ -116,6 +116,12 @@ class WixIdentifiers(unittest.TestCase):
                 self.assertEqual(searches[0].get("Type"), "raw")
                 self.assertEqual(searches[0].get("Bitness"), "always64")
                 self.assertEqual(searches[0].get("Key"), "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
+                # Windows Installer defines no ARM64 property: the native architecture comes from the
+                # registry, which reports the system and not the architecture of an emulated process.
+                native = [e for e in root.iter() if local(e) == "RegistrySearch" and e.get("Name") == "PROCESSOR_ARCHITECTURE"]
+                self.assertEqual(len(native), 1)
+                self.assertEqual(native[0].get("Root"), "HKLM")
+                self.assertEqual(native[0].get("Key"), "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment")
                 launch = [e for e in root.iter() if local(e) == "Launch"]
                 self.assertEqual(len(launch), 1)
                 condition = launch[0].get("Condition")
