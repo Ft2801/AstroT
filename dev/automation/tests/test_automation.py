@@ -327,9 +327,8 @@ class VersionAndAssetsTests(QuietTests):
             folder = Path(tmp)
             self.make_assets(folder)
             paths = verify_local_assets(folder, "1.0.0")
-            self.assertEqual(len(paths), 9)
-            self.assertEqual(len({path.name for path in paths}), 9)
-            self.assertEqual(len((folder / "SHA256SUMS.txt").read_text().splitlines()), 8)
+            self.assertEqual(len(paths), 6)
+            self.assertEqual(len({path.name for path in paths}), 6)
 
     def test_corrupted_or_missing_asset_blocks_publication(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -350,7 +349,7 @@ class VersionAndAssetsTests(QuietTests):
             target = next(iter(TARGETS.values()))
             manifest = folder / f"release-{target}.SHA256SUMS.txt"
             lines = manifest.read_text().splitlines()
-            manifest.write_text(lines[0] + "\n")
+            manifest.write_text("")
             with self.assertRaises(ValueError):
                 verify_local_assets(folder, "1.0.0")
             manifest.write_text(lines[0] + "\n" + lines[0] + "\n")
@@ -419,7 +418,7 @@ class FakeGitHub:
 
 class PublicationTests(QuietTests):
     commit = "b" * 40
-    assets = [Path(f"package-{n}") for n in range(8)] + [Path("SHA256SUMS.txt")]
+    assets = [Path(f"package-{n}") for n in range(6)]
 
     def test_complete_replacement_drafts_before_moving_tag(self):
         api = FakeGitHub()

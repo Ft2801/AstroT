@@ -247,7 +247,7 @@ class PackagingFixtures(unittest.TestCase):
         self.run_script(script, "1.0.0", "x86_64", TARGET, "deb")
         self.assertEqual(self.trace.read_text().splitlines(), ["appimage", "deb"])
         self.assertTrue((self.root / "dist/AstroT-1.0.0-x86_64.AppImage").is_file())
-        self.assertTrue((self.root / "dist/astrot_1.0.0_amd64.deb").is_file())
+        self.assertTrue((self.root / "dist/AstroT-1.0.0-linux-x86_64.deb").is_file())
 
     def test_arm_appimage_selects_the_arm_runtime_in_fixture(self):
         self.run_script("packaging/linux/package_linux.sh", "1.0.0", "aarch64", TARGET, "appimage")

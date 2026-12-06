@@ -40,15 +40,13 @@ from common import ROOT, Report, ci_defaults, check_windows_crt_environment, hos
 
 def expected_files(version: str, target: str) -> list[str]:
     arch = target.split("-")[0]
+    arch_label = "arm64" if arch == "aarch64" else "x86_64"
     if target.endswith("-pc-windows-msvc"):
-        setup_suffix = "_arm64" if arch == "aarch64" else ""
-        return [f"AstroT_Setup_{version}{setup_suffix}.msi"]
+        return [f"AstroT-{version}-windows-{arch_label}.msi"]
     if target.endswith("-apple-darwin"):
-        dmg_arch = "arm64" if arch == "aarch64" else "x86_64"
-        return [f"AstroT-{version}-macos-{dmg_arch}.dmg"]
+        return [f"AstroT-{version}-macos-{arch_label}.dmg"]
     if target.endswith("-unknown-linux-gnu"):
-        deb_arch = "arm64" if arch == "aarch64" else "amd64"
-        return [f"AstroT-{version}-{arch}.AppImage", f"astrot_{version}_{deb_arch}.deb"]
+        return [f"AstroT-{version}-linux-{arch_label}.deb"]
     raise ValueError(f"unsupported target: {target}")
 
 
@@ -245,21 +243,17 @@ def main() -> int:
         report.call("macOS disk image smoke", lambda: macos_dmg_smoke(ROOT / "dist" / names[0]), ("macOS disk image",))
         packages = ("macOS disk image", "macOS disk image smoke")
     else:
-        report.run("AppImage", ["bash", "packaging/linux/package_linux.sh", version, arch, target, "appimage"], base)
         report.run("Debian package", ["bash", "packaging/linux/package_linux.sh", version, arch, target, "deb"], base)
         clean_env = os.environ.copy()
         clean_env.pop("ASTROT_DATA_DIR", None)
-        clean_env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
-        report.run("AppImage smoke", [str(ROOT / "dist" / names[0]) if names else "missing", "--version"], ("AppImage",), clean_env)
-        report.call("AppImage contents smoke", lambda: appimage_contents_smoke(ROOT / "dist" / names[0]), ("AppImage",))
         if args.github:
-            report.run("Install Debian package", ["apt-get", "install", "-y", "./dist/" + names[1] if names else "missing"], ("Debian package",))
+            report.run("Install Debian package", ["apt-get", "install", "-y", "./dist/" + names[0] if names else "missing"], ("Debian package",))
             report.run("Installed Debian CLI", ["astrot-cli", "--version"], ("Install Debian package",), clean_env)
             report.call("Installed Debian Python", lambda: smoke_bundled_runtime(Path("/usr/share/astrot/python/bin/python3"), Path("/usr/share/astrot/scripts")), ("Install Debian package",))
             report.call("Installed Debian notices", lambda: verify_packaged_licenses(Path("/usr/share/doc/astrot/docs/licenses")), ("Install Debian package",))
         else:
             print("Debian installation smoke: GitHub disposable container only; not installed on the local PC.", flush=True)
-        packages = ("AppImage", "AppImage smoke", "AppImage contents smoke", "Debian package")
+        packages = ("Debian package",)
         if args.github:
             packages += ("Install Debian package", "Installed Debian CLI", "Installed Debian Python", "Installed Debian notices")
     report.call("Required packages and checksums", lambda: verify_files(names, target), packages + ("Release version", "Binary compatibility", "Dist CLI smoke", "Release target tests"))
