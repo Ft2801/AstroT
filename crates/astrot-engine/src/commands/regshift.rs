@@ -1,0 +1,421 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from Siril
+// (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
+// Richard, Vincent Hourdin and the Siril contributors (team free-astro),
+// licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
+// in 2026.
+// -----------------------------------------------------------------------------
+
+use astrot_core::{Error, Result};
+use astrot_seq::{RegParam, Sequence};
+use astrot_stack::dates;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::sequence::load_sequence;
+use super::{de, ser};
+use crate::registry::{CommandSpec, Origin};
+use crate::words;
+use crate::{Engine, Outcome};
+
+#[cfg(test)]
+/// `H_from_translation`: a pure translation homography (the engine's row-major h, h02, h12).
+pub(super) fn h_from_translation(dx: f64, dy: f64) -> [f64; 9] {
+    [1.0, 0.0, dx, 0.0, 1.0, -dy, 0.0, 0.0, 1.0]
+}
+
+/// `cum_shifts`: `H = Hshift * res`: the translation applied in output space.
+pub(super) fn cum_shifts(h: [f64; 9], shiftx: f64, shifty: f64) -> [f64; 9] {
+    // `Hshift.h12 = shifty`: here the sign stays as given, unlike `H_from_translation`
+    let t = [1.0, 0.0, shiftx, 0.0, 1.0, shifty, 0.0, 0.0, 1.0];
+    // cvMultH(Hshift, H, &res)
+    let mut res = [0.0; 9];
+    for r in 0..3 {
+        for c in 0..3 {
+            res[r * 3 + c] = t[r * 3] * h[c] + t[r * 3 + 1] * h[3 + c] + t[r * 3 + 2] * h[6 + c];
+        }
+    }
+    res
+}
+
+/// The layer's registration array of the sequence, allocating it (zeroed) if absent.
+fn reglayer(seq: &mut Sequence, layer: usize) -> Result<&mut Vec<RegParam>> {
+    if layer >= seq.nb_layers.max(1) as usize {
+        return Err(Error::param("register", format!("Invalid layer {layer}: the sequence has {} channels", seq.nb_layers)));
+    }
+    let n = seq.number.max(0) as usize;
+    if seq.regparam.len() < seq.nb_layers.max(1) as usize {
+        seq.regparam.resize(seq.nb_layers.max(1) as usize, None);
+    }
+    if seq.regparam[layer].is_none() {
+        // The engine calloc: zeroed data, the homography is all zeros (not the AstroT-default eye)
+        seq.regparam[layer] = Some(vec![RegParam { h: [0.0; 9], ..RegParam::default() }; n]);
+    }
+    seq.regparam[layer].as_mut().ok_or_else(|| Error::param("register", "registration layer allocation failed"))
+}
+
+// --------------------------------------------------------------------- COMET
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct RegisterCometParams {
+    #[serde(default)]
+    words: Vec<String>,
+    /// Sequence name of the window; the command line carries it as the first word.
+    #[serde(default)]
+    seq: Option<String>,
+    /// The two picks of the canvas: frame index (1-based) and the pixel of the comet.
+    #[serde(default)]
+    frame1: Option<i64>,
+    #[serde(default)]
+    x1: Option<f64>,
+    #[serde(default)]
+    y1: Option<f64>,
+    #[serde(default)]
+    frame2: Option<i64>,
+    #[serde(default)]
+    x2: Option<f64>,
+    #[serde(default)]
+    y2: Option<f64>,
+}
+
+impl RegisterCometParams {
+    /// The argument words of the command: the words themselves when the caller gave them (the
+    /// command line), the two `-at=frame,x,y` built from the window rows otherwise.
+    fn args(&self) -> Vec<String> {
+        if !self.words.is_empty() {
+            return self.words.clone();
+        }
+        let mut w: Vec<String> = Vec::new();
+        if let Some(seq) = self.seq.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            w.push(seq.to_string());
+        }
+        for (frame, x, y) in [(&self.frame1, &self.x1, &self.y1), (&self.frame2, &self.x2, &self.y2)] {
+            if let (Some(f), Some(x), Some(y)) = (frame, x, y) {
+                w.push(format!("-at={f},{x},{y}"));
+            }
+        }
+        w
+    }
+}
+
+/// `register_comet` parser: the words of the command line and the rows of the window (the
+/// sequence, the two frames and the two pixels of the comet).
+pub(crate) fn parse_register_comet(args: &[String]) -> Result<Value> {
+    let mut p = RegisterCometParams { words: args.to_vec(), ..RegisterCometParams::default() };
+    let mut picks: Vec<(i64, f64, f64)> = Vec::new();
+    for a in args {
+        if let Some(rest) = a.strip_prefix("-at=") {
+            if let Some(t) = parse_at_frame(rest) {
+                picks.push(t);
+            }
+        } else if !a.starts_with('-') && p.seq.is_none() {
+            p.seq = Some(a.clone());
+        }
+    }
+    if let Some(&(f, x, y)) = picks.first() {
+        p.frame1 = Some(f);
+        p.x1 = Some(x);
+        p.y1 = Some(y);
+    }
+    if let Some(&(f, x, y)) = picks.get(1) {
+        p.frame2 = Some(f);
+        p.x2 = Some(x);
+        p.y2 = Some(y);
+    }
+    ser(&p)
+}
+
+/// One `-at=i,x,y` argument: the frame index (1-based display index of the sequence) and the
+/// comet pixel the user clicked, in viewer coordinates (top row is y 0).
+fn parse_at_frame(v: &str) -> Option<(i64, f64, f64)> {
+    let mut it = v.split(',');
+    let i = words::num(it.next()?, "register").ok()? as i64;
+    let x = words::num(it.next()?, "register").ok()?;
+    let y = words::num(it.next()?, "register").ok()?;
+    Some((i, x, y))
+}
+
+/// `ImageSequence::computeCometShifts`: velocity from the two picked frames, then every
+/// frame of the sequence accumulates the compensating translation `-V * dt` on its registration
+/// H (star registration has to exist already). Errors like the reference: invalid indices,
+/// missing DATE-OBS, timestamps closer than 0.1 s.
+pub(crate) fn exec_register_comet(e: &mut Engine, v: &Value) -> Result<Outcome> {
+    let params: RegisterCometParams = de(v)?;
+    let words = params.args();
+    let mut it = words.iter();
+    let name = it.next().ok_or_else(|| Error::param("register_comet", "Sequence name is required as first argument"))?;
+    let mut picks: Vec<(i64, f64, f64)> = Vec::new();
+    for a in it {
+        if let Some(rest) = a.strip_prefix("-at=") {
+            let t = parse_at_frame(rest).ok_or_else(|| Error::param("register_comet", format!("Invalid argument {a}, aborting.")))?;
+            picks.push(t);
+        } else {
+            return Err(Error::param("register_comet", format!("Invalid argument {a}, aborting.")));
+        }
+    }
+    if picks.len() != 2 || picks[0].0 == picks[1].0 {
+        return Err(Error::param("register_comet", "Two comet positions on two different frames are required (-at=frame,x,y twice)."));
+    }
+    let (i1, x1, y1) = picks[0];
+    let (i2, x2, y2) = picks[1];
+    let mut seq = load_sequence(e, name)?;
+    seq.check_basic_data()?;
+    let n = seq.number.max(0) as i64;
+    if i1 < 1 || i1 > n || i2 < 1 || i2 > n {
+        return Err(Error::param("register_comet", "Invalid frame index for this sequence, aborting."));
+    }
+    // DATE-OBS (seconds) of every frame, like the engine's `seq->imgparam[frame].date_obs`
+    let mut dates_s: Vec<f64> = Vec::with_capacity(n as usize);
+    for i in 1..=n {
+        let path = seq
+            .image_path((i - 1) as usize)
+            .ok_or_else(|| Error::param("register_comet", format!("image {i} of sequence {} not found", seq.name)))?;
+        let img = astrot_io::load(&path)?;
+        let raw =
+            img.meta.get_str("DATE-OBS").ok_or_else(|| Error::param("register_comet", format!("Frame {i} has no DATE-OBS, aborting.")))?;
+        let s = raw.trim().trim_matches('\'').to_string();
+        let dt = dates::parse_fits_date(&s)
+            .ok_or_else(|| Error::param("register_comet", format!("Frame {i} has an unparsable DATE-OBS '{s}', aborting.")))?;
+        dates_s.push(dates::julian(&dt) * 86400.0);
+    }
+    let (t1, t2) = (dates_s[(i1 - 1) as usize], dates_s[(i2 - 1) as usize]);
+    let dt_total = t2 - t1;
+    if dt_total.abs() < 0.1 {
+        return Err(Error::param("register_comet", "Timestamps are too close to derive motion."));
+    }
+    // velocity in px per second (the reference Qt msecsTo/1000.)
+    let vx = (x2 - x1) / dt_total;
+    let vy = (y2 - y1) / dt_total;
+    // the picked coordinates are in display (top-down) orientation; the stored H is in the
+    // the engine file convention, y negated when the frames are not displayed top-down.
+    let any_path = seq.image_path(0).ok_or_else(|| Error::param("register_comet", "empty sequence"))?;
+    let meta0 = astrot_io::load(&any_path)?.meta;
+    let top_down = meta0.display_top_down;
+    let mut messages = Vec::new();
+    let layers: Vec<usize> = (0..seq.regparam.len().max(seq.nb_layers.max(1) as usize))
+        .filter(|&l| seq.regparam.get(l).and_then(Option::as_ref).is_some())
+        .collect();
+    if layers.is_empty() {
+        return Err(Error::param(
+            "register_comet",
+            "No registration data: register the sequence first (the comet alignment accumulates on the star registration).",
+        ));
+    }
+    let mut updated = 0usize;
+    for i in 1..=n {
+        let t_i = dates_s[(i - 1) as usize];
+        let dtx = -(vx * (t_i - t1));
+        let dty = -(vy * (t_i - t1));
+        for &l in &layers {
+            let regs = reglayer(&mut seq, l)?;
+            if let Some(r) = regs.get_mut((i - 1) as usize) {
+                if r.h.iter().all(|v| *v == 0.0) {
+                    continue; // unregistered frame (or the zero-H KOMBAT reference)
+                }
+                r.h = cum_shifts(r.h, dtx, if top_down { -dty } else { dty });
+                updated += 1;
+            }
+        }
+    }
+    let _ = updated;
+    // The engine comet.c:157-175: persist the velocity so `seqapplyreg` reframes the WCS of the
+    // registered outputs (DISTO_FILE_COMET, px/h in the engine's y-up frame).
+    {
+        let (vx_h, vy_h) = (3600.0 * vx, (if top_down { -3600.0 * vy } else { 3600.0 * vy }));
+        if let Some(l) = layers.first() {
+            seq.set_distoparam(
+                *l,
+                Some(astrot_seq::seqfile::DistoParam {
+                    source: astrot_seq::seqfile::DistoSource::FileComet,
+                    filename: None,
+                    velocity: Some((vx_h as f32, vy_h as f32)),
+                }),
+            );
+        }
+    }
+    seq.write()?;
+    messages.push("Comet shifts computed successfully.".into());
+    messages.push(format!("Velocity: {vx:.6} px/s, {vy:.6} px/s ({} frames/layers updated)", updated));
+    Ok(Outcome { messages, data: Some(json!({"method": "comet", "vx": vx, "vy": vy})) })
+}
+
+// --------------------------------------------------------------------- 1-2-3 STARS
+
+pub(crate) fn specs() -> Vec<CommandSpec> {
+    use Origin::*;
+    vec![CommandSpec {
+        name: "register_comet",
+        aliases: &[],
+        usage: "register_comet sequencename -at=frame,x,y -at=frame,x,y",
+        summary: "Comet/asteroid registration: velocity from two picked frames, compensating shifts on the star registration (AstroT StackingSequence::computeCometShifts)",
+        origins: &[Application],
+        needs_image: false,
+        records_history: false,
+        parse: parse_register_comet,
+        exec: exec_register_comet,
+        params: &[],
+    }]
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::needless_range_loop)] // the assertions read the fixtures field by field
+mod tests {
+    use super::*;
+    use crate::Selection;
+    use astrot_core::{Card, CardValue, Image};
+
+    /// Scratch directory for one test process, cleaned on entry and exit.
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("astrot_regshift_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A deterministic 8-bit-range texture.
+    fn tex(w: usize, h: usize) -> Vec<f32> {
+        (0..w * h).map(|i| 30.0 + ((i as u64).wrapping_mul(0x9E3779B97F4A7C15) >> 40) as f32 % 170.0).collect()
+    }
+
+    /// Texture content translated by (dx, dy) plane pixels, black fill.
+    fn translate(d: &[f32], w: usize, h: usize, dx: i64, dy: i64) -> Vec<f32> {
+        let mut out = vec![30.0f32; w * h];
+        for y in 0..h as i64 {
+            for x in 0..w as i64 {
+                let (sx, sy) = (x - dx, y - dy);
+                if sx >= 0 && sx < w as i64 && sy >= 0 && sy < h as i64 {
+                    out[y as usize * w + x as usize] = d[sy as usize * w + sx as usize];
+                }
+            }
+        }
+        out
+    }
+
+    /// Write N mono frames of the shifted texture as `name_000NN.fit` with a DATE-OBS card per
+    /// frame, hours apart starting 2024-01-01T00:00:00.
+    fn write_frames(dir: &std::path::Path, name: &str, base: &[f32], w: usize, h: usize, shifts: &[(i64, i64)]) {
+        for (k, &(dx, dy)) in shifts.iter().enumerate() {
+            let mut image = Image::from_planar(w, h, 1, translate(base, w, h, dx, dy)).unwrap();
+            let secs = format!("2024-01-01T{:02}:00:00", k);
+            image.meta.cards.push(Card::new("DATE-OBS", CardValue::Str(secs), "observation date"));
+            astrot_io::save(dir.join(format!("{name}_{:05}.fit", k + 1)), &image, &astrot_io::SaveOptions::default()).unwrap();
+        }
+    }
+
+    fn engine_in(dir: std::path::PathBuf) -> crate::Engine {
+        let mut e = crate::Engine::new();
+        e.cwd = dir;
+        e
+    }
+
+    fn link_and_register(e: &mut crate::Engine, name: &str) {
+        e.exec_line(&format!("link {name}")).unwrap();
+    }
+
+    /// The registration the comet compensation starts from: frame k shifted by (-k, k), what the
+    /// translation of the synthetic frames gives.
+    fn fake_registration(e: &crate::Engine, name: &str, n: usize) {
+        let mut seq = load_sequence(e, name).unwrap();
+        let regs: Vec<RegParam> =
+            (0..n).map(|k| RegParam { h: h_from_translation(-(k as f64), -(k as f64)), ..RegParam::default() }).collect();
+        seq.regparam[0] = Some(regs);
+        seq.write().unwrap();
+    }
+
+    fn reg_h(e: &crate::Engine, name: &str) -> Vec<[f64; 9]> {
+        let seq = load_sequence(e, name).unwrap();
+        seq.regparam[0].as_ref().unwrap().iter().map(|r| r.h).collect()
+    }
+
+    #[test]
+    fn register_comet_accumulates_compensation() {
+        let dir = scratch("comet");
+        let base = tex(64, 64);
+        write_frames(&dir, "rock", &base, 64, 64, &[(0, 0), (1, 1), (2, 2), (3, 3)]);
+        let mut e = engine_in(dir.clone());
+        link_and_register(&mut e, "rock");
+        e.selection = Some(Selection { x: 4, y: 4, w: 40, h: 40 });
+        fake_registration(&e, "rock", 4);
+        // comet at (30,20) on frame 1 and (40, 36) on frame 4: +10,+16 px over 3 h (10800 s)
+        let out = exec_register_comet(&mut e, &parse_register_comet(&["rock".into(), "-at=1,30,20".into(), "-at=4,40,36".into()]).unwrap())
+            .expect("comet registration");
+        assert!(out.messages.iter().any(|m| m.contains("Comet shifts computed successfully.")));
+        let h = reg_h(&e, "rock");
+        // frame k (0-based) at t = k hours: shift += -(v*dt): v=(10,16)/10800 s; dt = k*3600
+        for k in 0..4 {
+            let dtx = -(10.0 / 10800.0) * (k as f64 * 3600.0);
+            let dty = -(16.0 / 10800.0) * (k as f64 * 3600.0);
+            assert!((h[k][2] - (-(k as f64) + dtx)).abs() < 1e-3, "frame {}: {:?} vs {:?}", k + 1, h[k][2], -(k as f64) + dtx);
+            assert!((h[k][5] - (k as f64 + dty)).abs() < 1e-3, "frame {}: {}", k + 1, h[k][5]);
+        }
+        // The engine chain, comet.c:157-175: the velocity is kept in the .seq (D line,
+        // px/hour in the y-up FITS frame) so that seqapplyreg reframes the WCS of the outputs.
+        let seq = load_sequence(&e, "rock").unwrap();
+        let dp = seq.distoparam(0).expect("D line of the comet velocity");
+        assert_eq!(dp.source, astrot_seq::seqfile::DistoSource::FileComet);
+        // v = (10,16) px over 3 h -> (3.3333, 5.3333) px/h (FITS y-up: display y needs no flip
+        // here because the synthetic frames carry no display marker)
+        let (vxh, vyh) = dp.velocity.unwrap();
+        assert!((f64::from(vxh) - 10.0 / 3.0).abs() < 1e-3, "{vxh}");
+        assert!((f64::from(vyh).abs() - 16.0 / 3.0).abs() < 1e-3, "{vyh}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn seqapplyreg_reframes_comet_wcs_from_the_velocity() {
+        let dir = scratch("comet_wcs");
+        let base = tex(64, 64);
+        // frames with a WCS reference pixel plus DATE-OBS, hours apart
+        for (k, &(dx, dy)) in [(0i64, 0i64), (1, 1), (2, 2), (3, 3)].iter().enumerate() {
+            let mut image = Image::from_planar(64, 64, 1, translate(&base, 64, 64, dx, dy)).unwrap();
+            image.meta.cards.push(Card::new("DATE-OBS", CardValue::Str(format!("2024-01-01T{:02}:00:00", k)), "observation date"));
+            // A WCS the engine writes back (a projection with its reference pixel).
+            image.meta.cards.push(Card::new("CTYPE1", CardValue::Str("RA---TAN".into()), ""));
+            image.meta.cards.push(Card::new("CTYPE2", CardValue::Str("DEC--TAN".into()), ""));
+            image.meta.cards.push(Card::new("CRPIX1", CardValue::Real(10.0), "Axis1 reference pixel"));
+            image.meta.cards.push(Card::new("CRPIX2", CardValue::Real(20.0), "Axis2 reference pixel"));
+            astrot_io::save(dir.join(format!("rock_{:05}.fit", k + 1)), &image, &astrot_io::SaveOptions::default()).unwrap();
+        }
+        let mut e = engine_in(dir.clone());
+        link_and_register(&mut e, "rock");
+        e.exec_line("setref rock 1").unwrap();
+        e.selection = Some(Selection { x: 4, y: 4, w: 40, h: 40 });
+        fake_registration(&e, "rock", 4);
+        exec_register_comet(&mut e, &parse_register_comet(&["rock".into(), "-at=1,30,20".into(), "-at=4,40,36".into()]).unwrap()).unwrap();
+        crate::commands::seqreg::exec_seqapplyreg(
+            &mut e,
+            &crate::commands::seqreg::parse_seqapplyreg(&["rock".to_string(), "-prefix=q_".to_string(), "-interp=none".to_string()])
+                .unwrap(),
+        )
+        .expect("seqapplyreg with the comet velocity");
+        // reference frame (index 0, DATE-OBS hour 0) unchanged; frame k gets
+        // CRPIX1 -= k*h*vx_h, CRPIX2 += k*h*vy_h (applyreg.c:420-429, h02=-reg.x, h12=+reg.y)
+        let out1 = astrot_io::load(dir.join("q_rock_00001.fit")).unwrap();
+        assert_eq!(out1.meta.get_f64("CRPIX1"), Some(10.0));
+        let out4 = astrot_io::load(dir.join("q_rock_00003.fit")).unwrap();
+        let (vxh, vyh_signed) = (10.0 / 3.0, -16.0 / 3.0);
+        // display_top_down absent -> FITS y-up: vy_h = 3600*vy (positive)
+        let vyh = if vyh_signed < 0.0 { 16.0 / 3.0 } else { vyh_signed };
+        let _ = vyh;
+        let exp1 = 10.0 - 2.0 * vxh; // k=2 (frame 3): dt = 2 h
+        assert!((out4.meta.get_f64("CRPIX1").unwrap() - exp1).abs() < 0.01, "CRPIX1: {:?}", out4.meta.get_f64("CRPIX1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

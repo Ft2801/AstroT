@@ -1,0 +1,54 @@
+# -----------------------------------------------------------------------------
+# This file is part of AstroT, a Professional Astrophotography Processing Suite.
+# Copyright (C) 2026 Fabio Tempera (Ft2801)
+#
+# AstroT is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version.
+#
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
+# -----------------------------------------------------------------------------
+# This file is an original work of AstroT: no code of another suite is
+# incorporated in it.
+# -----------------------------------------------------------------------------
+
+[alias]
+xtask = "run --quiet --locked -p xtask --"
+
+# Always compile Little CMS statically from the bundled source so macOS and Linux release binaries
+# never link a Homebrew or distribution shared liblcms2.
+[env]
+LCMS2_STATIC = "1"
+
+# Windows: the Visual C++ runtime is linked statically and the Universal C Runtime dynamically
+# (the "hybrid" CRT), so the executables run on every Windows 10 and 11 PC without the Visual C++
+# Redistributable (the UCRT, ucrtbase.dll, is part of the system). The maths functions are then
+# the ones of the system runtime that Python, NumPy and the reference engine call: the static UCRT has an FMA3
+# `pow` that differs from it by one ulp in a few cases in ten thousand. The target CPU stays the
+# baseline of the target triple (no target-cpu=native), so the binaries run on every processor.
+# The link step runs the LLVM linker that ships with Rust (rust-lld, in the lld-link flavour):
+# it links on all the cores, where the linker of Visual Studio works on one; the libraries of
+# Visual Studio and of the Windows SDK are still the ones it links against.
+# ARM64 keeps the linker of Visual Studio: it is built on the windows-11-arm runner, whose Rust
+# toolchain is not guaranteed to carry rust-lld.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=/NODEFAULTLIB:libucrt.lib",
+    "-C", "link-arg=/DEFAULTLIB:ucrt.lib",
+]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=/NODEFAULTLIB:libucrt.lib",
+    "-C", "link-arg=/DEFAULTLIB:ucrt.lib",
+]

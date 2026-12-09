@@ -1,0 +1,13 @@
+# AstroT UI tour (control-protocol requests, one per line). Run:
+#   astrot-cli snapshot --script crates/astrot-ui/tours/main.jsonl -o docs/ui/04_applied.png
+{"method":"ui.screenshot","params":{"path":"docs/ui/01_empty.png"}}
+{"method":"doc.synthetic","params":{"width":900,"height":600,"channels":3,"seed":42,"title":"synthetic_sky.fit"}}
+{"method":"ui.set","params":{"path":"display.mode","value":"AutoStretch"}}
+{"method":"ui.screenshot","params":{"path":"docs/ui/02_image_autostretch.png"}}
+{"method":"ui.menu.invoke","params":{"path":"Process/Stretch Tools/ArcSinh Stretch"}}
+{"method":"ui.tool.set","params":{"window":2,"key":"beta","value":30.0}}
+{"method":"ui.tool.set","params":{"window":2,"key":"preview","value":true}}
+{"method":"ui.screenshot","params":{"path":"docs/ui/03_arcsinh_preview.png"}}
+{"method":"ui.tool.apply","params":{"window":2}}
+{"method":"ui.set","params":{"path":"display.mode","value":"Linear"}}
+{"method":"ui.set","params":{"path":"left_tab","value":"History"}}

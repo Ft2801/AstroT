@@ -1,0 +1,38 @@
+# -----------------------------------------------------------------------------
+# This file is part of AstroT, a Professional Astrophotography Processing Suite.
+# Copyright (C) 2026 Fabio Tempera (Ft2801)
+#
+# AstroT is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version.
+#
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
+# -----------------------------------------------------------------------------
+# This file is an original work of AstroT: no code of another suite is
+# incorporated in it.
+# -----------------------------------------------------------------------------
+
+# Performance budgets (seconds of processing time, image load excluded), release build.
+# `cargo xtask perf` uses a 2048 x 2048 x 3 float image, `cargo xtask perf --quick` 1024 x 1024 x 3
+# with the budgets divided by 4. Reference machine: the 2-core CI sandbox. A run fails when a
+# measured median exceeds its budget; raise a budget only with a written reason in log/devlog.md.
+
+[budgets]
+"mtf 0.02 0.2 0.95" = 0.6
+"asinh -human 20 0.01" = 1.2
+"ght -D=3 -B=1 -SP=0.05" = 2.0
+"autostretch -linked" = 2.0
+"stat_stretch" = 3.0
+"rmgreen 0" = 1.5
+"scnr" = 0.6
+"binxy 2" = 0.6
+"resample 0.5 -interp=cubic" = 2.0
+"rot90cw" = 0.8
+"neg" = 0.4

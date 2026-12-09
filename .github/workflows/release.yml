@@ -1,0 +1,470 @@
+# -----------------------------------------------------------------------------
+# This file is part of AstroT, a Professional Astrophotography Processing Suite.
+# Copyright (C) 2026 Fabio Tempera (Ft2801)
+#
+# AstroT is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version.
+#
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
+# -----------------------------------------------------------------------------
+# This file is an original work of AstroT: no code of another suite is
+# incorporated in it.
+# -----------------------------------------------------------------------------
+
+# The packages of AstroT, started by the CI of a push to main at the start of its run, alongside the
+# checks: it is a reusable workflow (`workflow_call`), never started by GitHub on its own. It runs no
+# tests (the CI runs the whole suite on all six targets) and publishes nothing. Every package is built
+# natively on its own system with the dist profile (fat LTO, one code generation unit, symbols
+# stripped), its binaries are verified, the Python runtime of the AI tools is built and
+# self-tested, and the finished package is started once (dev/automation/build_release.py).
+#
+#   Windows x86_64 and ARM64    native MSI (WiX Toolset 5)
+#   macOS Apple Silicon, Intel  disk image, macOS 14 or newer
+#   Linux x86_64 and ARM64      AppImage and Debian package
+#
+# The publish job of the CI verifies every package against its checksums and publishes, or replaces,
+# the release of the workspace version (dev/automation/publish.py), only when the CI gate and the
+# final gate below both passed.
+
+name: Release
+on:
+  workflow_call:
+    inputs:
+      sha:
+        description: The pushed commit the CI is checking
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_BUILD_JOBS: "2"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  LCMS2_STATIC: "1"
+
+jobs:
+  windows:
+    name: Windows (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    env:
+      ASTROT_CI_REPORT_DIR: ci-report
+      ASTROT_CI_REPORT_NAME: release-${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, arch: x86_64, target: x86_64-pc-windows-msvc }
+          - { os: windows-11-arm, arch: arm64, target: aarch64-pc-windows-msvc }
+    steps:
+      - name: Checkout the pushed commit
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - name: Python 3.14 (latest patch)
+        id: python
+        continue-on-error: true
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          check-latest: true
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - name: Latest Rust stable
+        id: rust
+        continue-on-error: true
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master commit; stable toolchain below
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - name: Hash-locked packaging tools
+        id: pillow
+        continue-on-error: true
+        run: >-
+          python -m pip --isolated install --disable-pip-version-check --no-cache-dir
+          --force-reinstall --no-deps --only-binary=:all: --require-hashes
+          -r packaging/python/tools-requirements.txt
+      - name: .NET SDK and WiX Toolset 5
+        id: wix
+        continue-on-error: true
+        run: |
+          if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+            $installer = Join-Path $env:RUNNER_TEMP "dotnet-install.ps1"
+            Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile $installer
+            & $installer -Channel 10.0 -InstallDir "$env:RUNNER_TEMP\dotnet"
+            "$env:RUNNER_TEMP\dotnet" | Out-File -FilePath $env:GITHUB_PATH -Append
+            $env:DOTNET_ROOT = "$env:RUNNER_TEMP\dotnet"
+          }
+          dotnet tool install --tool-path "$env:RUNNER_TEMP\wix" wix --version 5.0.2
+          "$env:RUNNER_TEMP\wix" | Out-File -FilePath $env:GITHUB_PATH -Append
+          & "$env:RUNNER_TEMP\wix\wix.exe" extension add -g WixToolset.UI.wixext/5.0.2
+        shell: pwsh
+        env:
+          DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+          DOTNET_NOLOGO: "1"
+      - name: Cache Cargo and verified data (optional)
+        continue-on-error: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/astrot-automation/data
+            target
+          key: release-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'data.lock', '.cargo/config.toml') }}
+          restore-keys: release-${{ matrix.target }}-
+      - name: Test, build, package and smoke
+        id: build
+        continue-on-error: true
+        run: python dev/automation/build_release.py --github --target ${{ matrix.target }}
+      - name: Upload the error report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-report-${{ env.ASTROT_CI_REPORT_NAME }}
+          path: ci-report/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload available outputs for inspection
+        id: upload
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AstroT-release-${{ matrix.target }}
+          path: |
+            dist/AstroT-*-windows-*.msi
+            dist/release-${{ matrix.target }}.SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0 # The packages are already compressed.
+          retention-days: 30
+      - name: Final per-target gate
+        if: always()
+        shell: bash
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          PYTHON: ${{ steps.python.outcome }}
+          RUST: ${{ steps.rust.outcome }}
+          PILLOW: ${{ steps.pillow.outcome }}
+          WIX: ${{ steps.wix.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          UPLOAD: ${{ steps.upload.outcome }}
+        run: |
+          fail=0
+          for name in CHECKOUT PYTHON RUST PILLOW WIX BUILD UPLOAD; do
+            value="${!name}"
+            echo "$name: $value"
+            [[ "$value" == success ]] || fail=1
+          done
+          exit "$fail"
+
+  macos:
+    name: macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    env:
+      ASTROT_CI_REPORT_DIR: ci-report
+      ASTROT_CI_REPORT_NAME: release-${{ matrix.target }}
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15-intel, arch: x86_64, target: x86_64-apple-darwin }
+          - { os: macos-15, arch: arm64, target: aarch64-apple-darwin }
+    steps:
+      - name: Checkout the pushed commit
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - name: Python 3.14 (latest patch)
+        id: python
+        continue-on-error: true
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          check-latest: true
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - name: Latest Rust stable
+        id: rust
+        continue-on-error: true
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master commit; stable toolchain below
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - name: Hash-locked packaging tools
+        id: pillow
+        continue-on-error: true
+        run: >-
+          python -m pip --isolated install --disable-pip-version-check --no-cache-dir
+          --force-reinstall --no-deps --only-binary=:all: --require-hashes
+          -r packaging/python/tools-requirements.txt
+      - name: create-dmg
+        id: dmg
+        continue-on-error: true
+        run: command -v create-dmg || brew install create-dmg
+      - name: Cache Cargo and verified data (optional)
+        continue-on-error: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/astrot-automation/data
+            target
+          key: release-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'data.lock', '.cargo/config.toml') }}
+          restore-keys: release-${{ matrix.target }}-
+      - name: Test, build, package and smoke
+        id: build
+        continue-on-error: true
+        run: python dev/automation/build_release.py --github --target ${{ matrix.target }}
+      - name: Upload the error report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-report-${{ env.ASTROT_CI_REPORT_NAME }}
+          path: ci-report/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload available outputs for inspection
+        id: upload
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AstroT-release-${{ matrix.target }}
+          path: |
+            dist/AstroT-*.dmg
+            dist/release-${{ matrix.target }}.SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0 # The packages are already compressed.
+          retention-days: 30
+      - name: Final per-target gate
+        if: always()
+        shell: bash
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          PYTHON: ${{ steps.python.outcome }}
+          RUST: ${{ steps.rust.outcome }}
+          PILLOW: ${{ steps.pillow.outcome }}
+          DMG: ${{ steps.dmg.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          UPLOAD: ${{ steps.upload.outcome }}
+        run: |
+          fail=0
+          for name in CHECKOUT PYTHON RUST PILLOW DMG BUILD UPLOAD; do
+            value="${!name}"
+            echo "$name: $value"
+            [[ "$value" == success ]] || fail=1
+          done
+          exit "$fail"
+
+  linux:
+    name: Linux (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    env:
+      ASTROT_CI_REPORT_DIR: ci-report
+      ASTROT_CI_REPORT_NAME: release-${{ matrix.target }}
+      # The ARM64 runner has 16 GB: two parallel fat-LTO links of the dist profile exhaust it and
+      # the OOM killer stops the container (exit 137). One job at a time keeps a single link in
+      # memory; x86_64 keeps two. ci_defaults() only sets this when it is not already present.
+      CARGO_BUILD_JOBS: ${{ matrix.arch == 'aarch64' && '1' || '2' }}
+    container: debian@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, arch: x86_64, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, arch: aarch64, target: aarch64-unknown-linux-gnu }
+    steps:
+      - name: Native tools in Debian 11
+        id: native
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+            if [ -f "$source" ]; then
+              sed -i \
+                -e 's|security.debian.org/debian-security|archive.debian.org/debian-security|g' \
+                -e 's|deb.debian.org/debian-security|archive.debian.org/debian-security|g' \
+                -e 's|deb.debian.org/debian|archive.debian.org/debian|g' "$source"
+            fi
+          done
+          printf 'Acquire::Check-Valid-Until "false";\n' > /etc/apt/apt.conf.d/99bullseye-archive
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config \
+            libxkbcommon-dev libwayland-dev python3 python3-pip file dpkg-dev binutils xz-utils patchelf
+      - name: Latest Rust stable (verified rustup)
+        id: rust
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.arch }}" in
+            x86_64) sha=dda7234360b7f578ca8b0ddcb80145646fa61a67c1720a5abc7051b35c9fcb71 ;;
+            aarch64) sha=15f6e4ce9f583b929c996c91562bad6d4454f3281de858b02cdfdef615fac433 ;;
+            *) exit 1 ;;
+          esac
+          curl --fail --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
+            --output /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/1.29.1/${{ matrix.target }}/rustup-init"
+          printf '%s  %s\n' "$sha" /tmp/rustup-init | sha256sum --check --strict
+          chmod 755 /tmp/rustup-init
+          /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain stable
+          rm -f /tmp/rustup-init
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Verified appimagetool
+        id: appimage
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.arch }}" in
+            x86_64) sha=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 ;;
+            aarch64) sha=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158 ;;
+            *) exit 1 ;;
+          esac
+          curl --fail --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
+            --output /tmp/appimagetool "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-${{ matrix.arch }}.AppImage"
+          printf '%s  %s\n' "$sha" /tmp/appimagetool | sha256sum --check --strict
+          install -m 755 /tmp/appimagetool /usr/local/bin/appimagetool
+          rm -f /tmp/appimagetool
+      - name: Checkout the pushed commit
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - name: Verified Python and hash-locked packaging tools
+        id: pillow
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 packaging/python/setup_python.py --bootstrap /tmp/astrot-release-tools
+          echo "/tmp/astrot-release-tools/bin" >> "$GITHUB_PATH"
+      - name: Cache Cargo and verified data (optional)
+        continue-on-error: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/astrot-automation/data
+            target
+          key: release-${{ matrix.target }}-bullseye-${{ hashFiles('Cargo.lock', 'data.lock', '.cargo/config.toml') }}
+          restore-keys: release-${{ matrix.target }}-bullseye-
+      - name: Test, build, package and smoke
+        id: build
+        continue-on-error: true
+        run: python3 dev/automation/build_release.py --github --target ${{ matrix.target }}
+      - name: Upload the error report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-report-${{ env.ASTROT_CI_REPORT_NAME }}
+          path: ci-report/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload available outputs for inspection
+        id: upload
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AstroT-release-${{ matrix.target }}
+          path: |
+            dist/AstroT-*-linux-*.deb
+            dist/release-${{ matrix.target }}.SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0 # The packages are already compressed.
+          retention-days: 30
+      - name: Final per-target gate
+        if: always()
+        shell: bash
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          NATIVE: ${{ steps.native.outcome }}
+          RUST: ${{ steps.rust.outcome }}
+          APPIMAGE: ${{ steps.appimage.outcome }}
+          PILLOW: ${{ steps.pillow.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          UPLOAD: ${{ steps.upload.outcome }}
+        run: |
+          fail=0
+          for name in CHECKOUT NATIVE RUST APPIMAGE PILLOW BUILD UPLOAD; do
+            value="${!name}"
+            echo "$name: $value"
+            [[ "$value" == success ]] || fail=1
+          done
+          exit "$fail"
+
+  final-gate:
+    name: Release final gate
+    if: always()
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-24.04
+    env:
+      WINDOWS: ${{ needs.windows.result }}
+      MACOS: ${{ needs.macos.result }}
+      LINUX: ${{ needs.linux.result }}
+    steps:
+      - name: Checkout the automation scripts
+        if: always()
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - name: Collect the error reports of every machine
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ci-report-release-*
+          path: ci-report
+          merge-multiple: true
+      - name: One summary file, per stage and per system, with the full details
+        if: always()
+        shell: bash
+        run: >-
+          python3 dev/automation/summary.py --kind release --report ci-report
+          --sha "${{ inputs.sha }}" --run "$GITHUB_RUN_ID" --title "AstroT release summary"
+      - name: Upload the one summary file
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AstroT-release-summary
+          path: AstroT-release-summary.txt
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Require all six machines
+        if: always()
+        shell: bash
+        run: |
+          fail=0
+          for name in WINDOWS MACOS LINUX; do
+            value="${!name}"
+            echo "$name: $value"
+            [[ "$value" == success ]] || fail=1
+          done
+          exit "$fail"

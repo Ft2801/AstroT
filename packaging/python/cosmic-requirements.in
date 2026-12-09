@@ -1,0 +1,49 @@
+# -----------------------------------------------------------------------------
+# This file is part of AstroT, a Professional Astrophotography Processing Suite.
+# Copyright (C) 2026 Fabio Tempera (Ft2801)
+#
+# AstroT is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version.
+#
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
+# -----------------------------------------------------------------------------
+# This file is an original work of AstroT: no code of another suite is
+# incorporated in it.
+# -----------------------------------------------------------------------------
+# Cosmic Clarity: the unmodified upstream package and only the libraries its `cc`
+# command line, its AI runtime installer and its model downloader import. Installed
+# after requirements.txt with --no-deps, so that its optional GUI dependencies are
+# not pulled in; numpy, tifffile, imagecodecs, astropy, sep and OpenCV come from
+# requirements.txt. Compile with --no-deps (see BUILDING.md).
+
+setiastrosuitepro==2.2.2
+pillow==13.0.0
+lz4==4.4.5
+zstandard==0.26.0
+exifread==3.5.1
+# PyQt6 has to fit every system the packages promise, and no single release does:
+#   Linux   the packages run from glibc 2.31 (Debian 11, Ubuntu 20.04), and PyQt6 6.8 and
+#           later ship only manylinux_2_34/2_39 wheels: 6.7.1 and its Qt 6.7.3 are the
+#           newest with manylinux_2_28 wheels for both architectures.
+#   macOS   the packages target macOS 14.0, while PyQt6 6.12 declares 14.4 in its Mach-O
+#           libraries, which packaging/python/setup_python.py refuses: 6.11.0 declares 13.0.
+#   Windows 6.7 has no ARM64 wheel: 6.11.0 ships win_amd64 and win_arm64.
+# Keep the pair of each line together, and move both when a promise above changes.
+pyqt6==6.7.1 ; sys_platform == "linux"
+pyqt6-qt6==6.7.3 ; sys_platform == "linux"
+pyqt6==6.11.0 ; sys_platform == "darwin" or sys_platform == "win32"
+pyqt6-qt6==6.11.0 ; sys_platform == "darwin" or sys_platform == "win32"
+pyqt6-sip==13.13.1
+requests==2.34.2
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.21
+urllib3==2.8.0

@@ -1,0 +1,48 @@
+#####################################################################
+# This script is derived from original Siril scripts
+# (hosted at https://gitlab.com/free-astro/siril-scripts).
+# Modified by Ft2801 in 2026.
+# Original copyright (c) 2012-2026 team free-astro.
+# Released under the GNU General Public License v3.0.
+#####################################################################
+
+############################################
+# OSC_Preprocessing_BGE_Undistort
+# OSC preprocessing with background extraction and distortion correction
+#
+# Folder structure (in the working directory):
+#   biases/, flats/, darks/, lights/
+############################################
+
+requires 1.2.0
+cd biases
+convert bias -out=../process
+cd ../process
+stack bias rej 3 3 -nonorm -out=../masters/bias_stacked
+cd ..
+cd flats
+convert flat -out=../process
+cd ../process
+calibrate flat -bias=../masters/bias_stacked
+stack pp_flat rej 3 3 -norm=mul -out=../masters/pp_flat_stacked
+cd ..
+cd darks
+convert dark -out=../process
+cd ../process
+stack dark rej 3 3 -nonorm -out=../masters/dark_stacked
+cd ..
+cd lights
+convert light -out=../process
+cd ../process
+calibrate light -dark=../masters/dark_stacked -flat=../masters/pp_flat_stacked -cc=dark -cfa -equalize_cfa -debayer
+seqsubsky pp_light 1
+load bkg_pp_light_00001
+parse $RA:ra$_$DEC:dec$
+platesolve -force -disto=platesolve_data.wcs
+register bkg_pp_light -disto=file platesolve_data.wcs
+stack r_bkg_pp_light rej 3 3 -norm=addscale -output_norm -rgb_equal -out=result
+load result
+mirrorx -bottomup
+save ../result_$LIVETIME:%d$s
+cd ..
+close

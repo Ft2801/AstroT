@@ -1,0 +1,38 @@
+# -----------------------------------------------------------------------------
+# This file is part of AstroT, a Professional Astrophotography Processing Suite.
+# Copyright (C) 2026 Fabio Tempera (Ft2801)
+#
+# AstroT is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version.
+#
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
+# -----------------------------------------------------------------------------
+# This file is derived from or incorporates code from the GNU Scientific
+# Library (hosted at https://www.gnu.org/software/gsl/), which is licensed
+# under GPL-3.0-or-later.
+# Original copyright (C) 1996-2020 Gerard Jungman, Brian Gough and contributors.
+# -----------------------------------------------------------------------------
+
+# under GPL-3.0-or-later.
+
+[package]
+name = "astrot-gsl"
+description = "Linear algebra: reference CBLAS, Householder, Golub-Reinsch SVD, weighted least squares, recursive LU"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

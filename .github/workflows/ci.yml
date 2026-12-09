@@ -1,0 +1,379 @@
+# -----------------------------------------------------------------------------
+# This file is part of AstroT, a Professional Astrophotography Processing Suite.
+# Copyright (C) 2026 Fabio Tempera (Ft2801)
+#
+# AstroT is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version.
+#
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
+# -----------------------------------------------------------------------------
+# This file is an original work of AstroT: no code of another suite is
+# incorporated in it.
+# -----------------------------------------------------------------------------
+
+# The continuous integration of AstroT, run on every push to main:
+#
+#   checks   formatting (rustfmt, Prettier), style, layers, assets, licence headers,
+#            translations, clippy and the whole test suite, on Linux, Windows and macOS
+#            (dev/automation/ci.py --checks-only)
+#   build    the native command line built and started on each of the six release targets, and
+#            the whole test suite on the three the full checks do not cover (ARM Linux and
+#            Windows, Intel macOS): every release target is tested here
+#            (dev/automation/ci.py --build-only [--tests])
+#
+# The release itself is packaged only by the Release workflow, in the platform installers. It is a
+# reusable workflow, called by the `release` job of this file at the start of the run, so the
+# packages are built while the checks run; it runs no tests of its own. The `publish` job of this
+# file publishes them only when `final-gate` and every release machine succeeded, so a failed CI
+# never publishes anything.
+#
+# Every step runs to the end even after a failure (continue-on-error), and the final gate of each
+# job fails it when one of them did, so one run shows all the problems at once. Each job writes the
+# errors of its checks to a text file (dev/automation/common.py, Report.write_errors); the final gate
+# joins them through dev/automation/summary.py into the one artifact AstroT-CI-summary
+# (AstroT-CI-summary.txt: one section per stage, one subsection per operating system, with the error
+# lines of each failed check and the full job output appended). The Release workflow writes its own
+# summary, AstroT-release-summary.
+
+name: CI
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_BUILD_JOBS: "2"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  LCMS2_STATIC: "1"
+
+jobs:
+  checks:
+    name: Full checks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    env:
+      ASTROT_CI_REPORT_DIR: ci-report
+      ASTROT_CI_REPORT_NAME: checks-${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022, macos-15]
+    steps:
+      - name: Checkout exact push
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Python 3.14 (latest patch)
+        id: python
+        continue-on-error: true
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          check-latest: true
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - name: Latest Rust stable
+        id: rust
+        continue-on-error: true
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master commit; stable toolchain below
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - name: Node
+        id: node
+        continue-on-error: true
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - name: Prettier
+        id: prettier
+        continue-on-error: true
+        run: npm install --global --ignore-scripts prettier@3.10.2
+      - name: Native Linux prerequisites
+        id: native
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libwayland-dev patchelf
+      - name: Cache Cargo and verified data (optional)
+        continue-on-error: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/astrot-automation/data
+            target
+          key: ci-checks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'data.lock', '.cargo/config.toml', 'scripts/fetch_data.py') }}
+          restore-keys: ci-checks-${{ runner.os }}-${{ runner.arch }}-
+      - name: Run every independent check
+        id: checks
+        continue-on-error: true
+        run: python dev/automation/ci.py --github --checks-only
+      - name: Final per-machine gate
+        if: always()
+        shell: bash
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          PYTHON: ${{ steps.python.outcome }}
+          RUST: ${{ steps.rust.outcome }}
+          NODE: ${{ steps.node.outcome }}
+          PRETTIER: ${{ steps.prettier.outcome }}
+          NATIVE: ${{ steps.native.outcome }}
+          CHECKS: ${{ steps.checks.outcome }}
+        run: |
+          fail=0
+          report="ci-report/$ASTROT_CI_REPORT_NAME.txt"
+          mkdir -p ci-report
+          [[ -f "$report" ]] || echo "=== $ASTROT_CI_REPORT_NAME ===" > "$report"
+          echo "" >> "$report"
+          echo "--- workflow steps ---" >> "$report"
+          for name in CHECKOUT PYTHON RUST NODE PRETTIER CHECKS; do
+            value="${!name}"
+            echo "$name: $value"
+            echo "$name: $value" >> "$report"
+            [[ "$value" == success ]] || fail=1
+          done
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            echo "NATIVE: $NATIVE"
+            echo "NATIVE: $NATIVE" >> "$report"
+            [[ "$NATIVE" == success ]] || fail=1
+          fi
+          exit "$fail"
+      - name: Upload the error report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-report-${{ env.ASTROT_CI_REPORT_NAME }}
+          path: ci-report/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  build:
+    name: Native build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    env:
+      ASTROT_CI_REPORT_DIR: ci-report
+      ASTROT_CI_REPORT_NAME: build-${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, tests: false }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, tests: true }
+          - { os: windows-2022, target: x86_64-pc-windows-msvc, tests: false }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, tests: true }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, tests: true }
+          - { os: macos-15, target: aarch64-apple-darwin, tests: false }
+    steps:
+      - name: Checkout exact push
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Python 3.14 (latest patch)
+        id: python
+        continue-on-error: true
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          check-latest: true
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
+      - name: Latest Rust stable
+        id: rust
+        continue-on-error: true
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master commit; stable toolchain below
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - name: Native Linux prerequisites
+        id: native
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libwayland-dev
+      - name: Cache Cargo and verified data (optional)
+        continue-on-error: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/astrot-automation/data
+            target
+          key: ci-build-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'data.lock', '.cargo/config.toml', 'scripts/fetch_data.py') }}
+          restore-keys: ci-build-${{ matrix.target }}-
+      - name: Build and start native CLI (and the whole test suite where the full checks do not run)
+        id: build
+        continue-on-error: true
+        run: python dev/automation/ci.py --github --build-only --target ${{ matrix.target }} ${{ matrix.tests && '--tests' || '' }}
+      - name: Final per-target gate
+        if: always()
+        shell: bash
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          PYTHON: ${{ steps.python.outcome }}
+          RUST: ${{ steps.rust.outcome }}
+          NATIVE: ${{ steps.native.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+        run: |
+          fail=0
+          report="ci-report/$ASTROT_CI_REPORT_NAME.txt"
+          mkdir -p ci-report
+          [[ -f "$report" ]] || echo "=== $ASTROT_CI_REPORT_NAME ===" > "$report"
+          echo "" >> "$report"
+          echo "--- workflow steps ---" >> "$report"
+          for name in CHECKOUT PYTHON RUST BUILD; do
+            value="${!name}"
+            echo "$name: $value"
+            echo "$name: $value" >> "$report"
+            [[ "$value" == success ]] || fail=1
+          done
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            echo "NATIVE: $NATIVE"
+            echo "NATIVE: $NATIVE" >> "$report"
+            [[ "$NATIVE" == success ]] || fail=1
+          fi
+          exit "$fail"
+      - name: Upload the error report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-report-${{ env.ASTROT_CI_REPORT_NAME }}
+          path: ci-report/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  final-gate:
+    name: CI final gate
+    if: always()
+    needs: [checks, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write
+    env:
+      CHECKS: ${{ needs.checks.result }}
+      BUILD: ${{ needs.build.result }}
+    steps:
+      - name: Checkout the automation scripts
+        if: always()
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The reports of the checks and of the native builds only: the release machines of the same
+      # run write ci-report-release-* for the summary of the Release workflow.
+      - name: Collect the error reports of the checks
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ci-report-checks-*
+          path: ci-report
+          merge-multiple: true
+      - name: Collect the error reports of the native builds
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ci-report-build-*
+          path: ci-report
+          merge-multiple: true
+      - name: One summary file, per stage and per system, with the full details
+        if: always()
+        shell: bash
+        run: >-
+          python3 dev/automation/summary.py --kind ci --report ci-report
+          --sha "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --title "AstroT CI summary"
+      - name: Upload the one summary file
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AstroT-CI-summary
+          path: AstroT-CI-summary.txt
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Remove the intermediate per-job reports
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --paginate \
+            --jq '.artifacts[] | select(.name | test("^ci-report-(checks|build)-")) | .id')
+          for id in $ids; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" || true
+          done
+      - name: Require every matrix and every check
+        if: always()
+        shell: bash
+        run: |
+          fail=0
+          for name in CHECKS BUILD; do
+            value="${!name}"
+            echo "$name: $value"
+            [[ "$value" == success ]] || fail=1
+          done
+          exit "$fail"
+
+  # The packages are built from the start of the run, alongside the checks: the Release workflow is
+  # reusable (`workflow_call`), so GitHub starts it only from here. It publishes nothing itself.
+  release:
+    name: Call the release workflow
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release.yml
+    with:
+      sha: ${{ github.sha }}
+
+  # The only publication: after the CI gate and the release gate both passed, so a failed check, a
+  # failed test or a failed package never reaches the release page.
+  publish:
+    name: Publish or replace official release
+    needs: [final-gate, release]
+    if: needs.final-gate.result == 'success' && needs.release.result == 'success' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: astrot-publish-main
+      queue: max
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the commit that passed CI
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download all six build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: AstroT-release-*
+          path: dist
+          merge-multiple: true
+      - name: Verify assets, align tag and publish the complete release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASTROT_RELEASE_SHA: ${{ github.sha }}
+          ASTROT_CI_RUN_ID: ${{ github.run_id }}
+        run: python3 dev/automation/publish.py

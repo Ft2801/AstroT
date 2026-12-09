@@ -1,0 +1,30 @@
+#####################################################################
+# This script is derived from original Siril scripts
+# (hosted at https://gitlab.com/free-astro/siril-scripts).
+# Modified by Ft2801 in 2026.
+# Original copyright (c) 2012-2026 team free-astro.
+# Released under the GNU General Public License v3.0.
+#####################################################################
+
+# Batch Stacking Script
+
+
+# Process multiple folders
+# Assumes logical structure lights001, lights002 etc.
+
+cd lights001
+stack r_pp_light rej 3 3 -norm=addscale -output_norm -out=../stacked/result001
+
+cd ../lights002
+stack r_pp_light rej 3 3 -norm=addscale -output_norm -out=../stacked/result002
+
+cd ../lights003
+stack r_pp_light rej 3 3 -norm=addscale -output_norm -out=../stacked/result003
+
+cd ../lights004
+stack r_pp_light rej 3 3 -norm=addscale -output_norm -out=../stacked/result004
+
+cd ../lights005
+stack r_pp_light rej 3 3 -norm=addscale -output_norm -out=../stacked/result005
+
+# Add more as needed...

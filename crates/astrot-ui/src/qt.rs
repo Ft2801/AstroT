@@ -1,0 +1,375 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from TStar
+// (https://github.com/Ft2801/TStar), a Professional Astrophotography
+// Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
+// under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
+// -----------------------------------------------------------------------------
+
+//! The widgets of the dialogs, in the layout of the reference's Qt dialogs (`QDoubleSpinBox` with its
+//! arrow column, `QSlider`, `QGroupBox`, push buttons, the 6 px spacing of the box layouts) and a
+//! flat modern look: dark fields with rounded corners, a thin outline that turns orange on hover
+//! and focus, an orange track and a round handle on the sliders, filled check boxes.
+
+use egui::{Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
+
+/// The background of every dialog.
+pub const WINDOW: Color32 = Color32::from_rgb(27, 27, 27);
+/// The background of the editable fields.
+pub const BASE: Color32 = Color32::from_rgb(13, 13, 13);
+/// The accent: selections, focus, the filled part of the sliders, the default button.
+pub const HIGHLIGHT: Color32 = Color32::from_rgb(255, 120, 0);
+/// The accent under the pointer.
+pub const HIGHLIGHT_HOVER: Color32 = Color32::from_rgb(255, 146, 46);
+/// The outline of buttons and fields.
+pub const OUTLINE: Color32 = Color32::from_rgb(56, 56, 56);
+/// Face of the buttons.
+pub const BUTTON_FACE: Color32 = Color32::from_rgb(38, 38, 38);
+/// Face of a button under the pointer.
+pub const BUTTON_HOVER: Color32 = Color32::from_rgb(50, 50, 50);
+/// Frame of a group box.
+pub const GROUP_FRAME: Color32 = Color32::from_rgb(48, 48, 48);
+/// Corner radius of the fields and buttons.
+pub const RADIUS: u8 = 4;
+/// Height of a line edit, spin box, combo box or push button at the default font.
+pub const ROW_H: f32 = 22.0;
+/// `QLayout` spacing.
+pub const SPACING: f32 = 6.0;
+
+/// Sets the visuals of `ui` to the dark palette of the dialogs.
+pub fn style(ui: &mut Ui) {
+    let v = ui.visuals_mut();
+    v.override_text_color = Some(Color32::WHITE);
+    v.extreme_bg_color = BASE;
+    v.text_edit_bg_color = Some(BASE);
+    v.selection.bg_fill = Color32::from_rgb(120, 58, 4);
+    v.selection.stroke = Stroke::new(1.0, Color32::from_rgb(255, 176, 96));
+    for (w, face, stroke) in [
+        (&mut v.widgets.inactive, BUTTON_FACE, OUTLINE),
+        (&mut v.widgets.hovered, BUTTON_HOVER, HIGHLIGHT),
+        (&mut v.widgets.active, Color32::from_rgb(30, 30, 30), HIGHLIGHT),
+        (&mut v.widgets.open, Color32::from_rgb(30, 30, 30), HIGHLIGHT),
+    ] {
+        w.bg_fill = face;
+        w.weak_bg_fill = face;
+        w.bg_stroke = Stroke::new(1.0, stroke);
+        w.corner_radius = CornerRadius::same(RADIUS);
+        w.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+        w.expansion = 0.0;
+    }
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, GROUP_FRAME);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    let s = ui.spacing_mut();
+    s.item_spacing = Vec2::new(SPACING, SPACING);
+    s.button_padding = Vec2::new(10.0, 3.0);
+    s.interact_size.y = ROW_H;
+    s.slider_rail_height = 4.0;
+}
+
+/// A `QLabel`.
+pub fn label(ui: &mut Ui, text: &str) -> Response {
+    let text = crate::l10n::t_dyn(text);
+    ui.add(egui::Label::new(egui::RichText::new(text.as_ref()).color(Color32::WHITE)).wrap_mode(egui::TextWrapMode::Extend))
+}
+
+/// A `QDoubleSpinBox` (or a `QSpinBox` with `decimals == 0`): the value on the field background,
+/// the up and down arrows in a column of their own, wheel and drag to change it.
+pub fn spin(ui: &mut Ui, value: &mut f64, min: f64, max: f64, decimals: usize, step: f64, width: f32) -> Response {
+    spin_suffix(ui, value, (min, max, decimals, step), width, "")
+}
+
+/// A chevron pointing up or down, centred on `c`.
+fn chevron(ui: &Ui, c: Pos2, up: bool, color: Color32) {
+    let dy = if up { -1.6 } else { 1.6 };
+    let pts = vec![c + Vec2::new(-3.2, -dy), c + Vec2::new(0.0, dy), c + Vec2::new(3.2, -dy)];
+    ui.painter().add(egui::Shape::line(pts, Stroke::new(1.4, color)));
+}
+
+/// [`spin`] with the `setSuffix` text after the number (" px").
+pub fn spin_suffix(ui: &mut Ui, value: &mut f64, (min, max, decimals, step): (f64, f64, usize, f64), width: f32, suffix: &str) -> Response {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
+    let radius = CornerRadius::same(RADIUS);
+    ui.painter().rect_filled(rect, radius, BASE);
+    let arrows = Rect::from_min_max(Pos2::new(rect.max.x - 18.0, rect.min.y), rect.max);
+    let up = Rect::from_min_max(arrows.min, Pos2::new(arrows.max.x, arrows.center().y));
+    let down = Rect::from_min_max(Pos2::new(arrows.min.x, arrows.center().y), arrows.max);
+    let field = Rect::from_min_max(rect.min, Pos2::new(arrows.min.x, rect.max.y)).shrink2(Vec2::new(4.0, 1.0));
+    let before = *value;
+    // The field is a child of the box: the layout cursor stays after the whole box.
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field).layout(Layout::left_to_right(Align::Center)));
+    child.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    child.visuals_mut().widgets.hovered.weak_bg_fill = Color32::TRANSPARENT;
+    child.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
+    child.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
+    let mut resp = child.add_sized(
+        field.size(),
+        egui::DragValue::new(value)
+            .range(min..=max)
+            .speed(step.max(f64::EPSILON))
+            .fixed_decimals(decimals)
+            .suffix(suffix)
+            .update_while_editing(false),
+    );
+    let enabled = ui.is_enabled();
+    let mut over_arrows = false;
+    for (r, dir) in [(up, 1.0), (down, -1.0)] {
+        let a = ui.interact(r, resp.id.with(dir as i32), Sense::click());
+        over_arrows |= a.hovered();
+        if a.hovered() && enabled {
+            let corners = if dir > 0.0 {
+                CornerRadius { ne: RADIUS, ..CornerRadius::ZERO }
+            } else {
+                CornerRadius { se: RADIUS, ..CornerRadius::ZERO }
+            };
+            ui.painter().rect_filled(r.shrink(1.0), corners, BUTTON_HOVER);
+        }
+        let col = if a.hovered() && enabled { HIGHLIGHT_HOVER } else { Color32::from_gray(190) };
+        chevron(ui, r.center() + Vec2::new(0.0, if dir > 0.0 { 1.0 } else { -1.0 }), dir > 0.0, col);
+        if a.clicked() {
+            *value = (*value + dir * step).clamp(min, max);
+        }
+    }
+    if resp.hovered() {
+        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        if scroll != 0.0 {
+            *value = (*value + scroll.signum() as f64 * step).clamp(min, max);
+        }
+    }
+    let hot = enabled && (resp.has_focus() || resp.hovered() || over_arrows);
+    ui.painter().vline(arrows.min.x, arrows.y_range().shrink(4.0), Stroke::new(1.0, OUTLINE));
+    ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, if hot { HIGHLIGHT } else { OUTLINE }), StrokeKind::Inside);
+    if *value != before {
+        resp.mark_changed();
+    }
+    resp
+}
+
+/// A horizontal `QSlider`: a rounded track filled in orange up to a round handle.
+pub fn slider(ui: &mut Ui, value: &mut f64, min: f64, max: f64) -> Response {
+    let width = ui.available_width().max(40.0);
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::click_and_drag());
+    let handle_r = 7.0;
+    let track = Rect::from_min_max(
+        Pos2::new(rect.min.x + handle_r, rect.center().y - 2.0),
+        Pos2::new(rect.max.x - handle_r, rect.center().y + 2.0),
+    );
+    let span = (max - min).max(f64::EPSILON);
+    if let Some(pos) = resp.interact_pointer_pos()
+        && (resp.dragged() || resp.clicked())
+    {
+        let t = ((pos.x - track.min.x) / track.width().max(1.0)).clamp(0.0, 1.0) as f64;
+        let v = min + t * span;
+        if v != *value {
+            *value = v;
+            resp.mark_changed();
+        }
+    }
+    let t = ((*value - min) / span).clamp(0.0, 1.0) as f32;
+    let x = track.min.x + t * track.width();
+    let enabled = ui.is_enabled();
+    let p = ui.painter();
+    p.rect_filled(track, CornerRadius::same(2), Color32::from_gray(52));
+    let filled = Rect::from_min_max(track.min, Pos2::new(x, track.max.y));
+    p.rect_filled(filled, CornerRadius::same(2), if enabled { HIGHLIGHT } else { Color32::from_gray(80) });
+    let hot = enabled && (resp.hovered() || resp.dragged());
+    let centre = Pos2::new(x, rect.center().y);
+    p.circle_filled(centre, handle_r, if hot { Color32::WHITE } else { Color32::from_gray(225) });
+    p.circle_stroke(centre, handle_r, Stroke::new(if hot { 2.0 } else { 1.0 }, if hot { HIGHLIGHT } else { Color32::from_gray(20) }));
+    resp
+}
+
+/// A `QCheckBox`: a rounded box, filled in orange with a white tick when checked.
+pub fn check(ui: &mut Ui, value: &mut bool, text: &str) -> Response {
+    let text = crate::l10n::t(text);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, Color32::WHITE);
+    let box_side = 16.0;
+    let size = Vec2::new(box_side + 8.0 + galley.size().x, ROW_H.max(galley.size().y));
+    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.clicked() {
+        *value = !*value;
+        resp.mark_changed();
+    }
+    let enabled = ui.is_enabled();
+    let hot = enabled && resp.hovered();
+    let b = Rect::from_center_size(Pos2::new(rect.min.x + box_side / 2.0, rect.center().y), Vec2::splat(box_side));
+    let p = ui.painter();
+    if *value {
+        let fill = if !enabled {
+            Color32::from_gray(80)
+        } else if hot {
+            HIGHLIGHT_HOVER
+        } else {
+            HIGHLIGHT
+        };
+        p.rect_filled(b, CornerRadius::same(RADIUS), fill);
+        let tick = vec![b.min + Vec2::new(3.8, 8.4), b.min + Vec2::new(6.8, 11.4), b.min + Vec2::new(12.4, 5.0)];
+        p.add(egui::Shape::line(tick, Stroke::new(2.0, Color32::WHITE)));
+    } else {
+        p.rect_filled(b, CornerRadius::same(RADIUS), BASE);
+        p.rect_stroke(
+            b,
+            CornerRadius::same(RADIUS),
+            Stroke::new(1.0, if hot { HIGHLIGHT } else { Color32::from_gray(90) }),
+            StrokeKind::Inside,
+        );
+    }
+    let text_color = if enabled { Color32::WHITE } else { Color32::from_gray(120) };
+    p.galley(Pos2::new(b.max.x + 8.0, rect.center().y - galley.size().y / 2.0), galley, text_color);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, *value, text));
+    resp
+}
+
+/// A `QPushButton`. Every push button of the dialogs has the same dark face, the default one
+/// (`setDefault(true)`) included.
+pub fn button(ui: &mut Ui, text: &str, _default: bool) -> Response {
+    let text = crate::l10n::t(text);
+    ui.add(
+        egui::Button::new(egui::RichText::new(text).color(Color32::WHITE))
+            .min_size(Vec2::new(75.0, ROW_H))
+            .corner_radius(CornerRadius::same(RADIUS)),
+    )
+}
+
+/// A `QComboBox` with the items of `options` (value, label); returns true when the choice changes.
+pub fn combo(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    current: &mut String,
+    options: &[(String, String)],
+    width: f32,
+) -> bool {
+    combo_with_response(ui, id, current, options, width).0
+}
+
+/// A combo box that also returns its selected-value response for a field-specific tooltip.
+pub fn combo_with_response(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    current: &mut String,
+    options: &[(String, String)],
+    width: f32,
+) -> (bool, Response) {
+    let shown = options.iter().find(|(v, _)| v == current).map(|(_, l)| crate::l10n::t(l).to_string()).unwrap_or_else(|| current.clone());
+    let mut changed = false;
+    // The list shows every option up to 400 px (egui stops at 200 and scrolls the rest).
+    let list_h = (options.len() as f32 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y) + 12.0).clamp(200.0, 400.0);
+    let response = egui::ComboBox::from_id_salt(id).width(width).height(list_h).selected_text(shown).show_ui(ui, |ui| {
+        for (v, l) in options {
+            if ui.selectable_label(v == current, crate::l10n::t(l)).clicked() && v != current {
+                *current = v.clone();
+                changed = true;
+            }
+        }
+    });
+    (changed, response.response)
+}
+
+/// The width a button with `text` takes in a row, its spacing included: a field that fills the
+/// row before it leaves that much, in every language.
+pub fn button_width(ui: &Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, Color32::WHITE);
+    galley.size().x + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x
+}
+
+/// The height of a table, a list or a log that fills what a window has left, so that the last
+/// row of the window ends on its bottom edge: the room left where it is asked less the height of
+/// everything else from there to the end (the group titles and margins, the rows before the
+/// element inside its group and the rows after it) as measured in the frame before (`guess` in
+/// the first frame), at least `min`. [`fill_end`] goes after the last row of the window. A fixed
+/// guess would leave a gap or push the last row out, and the window would scroll it.
+pub fn fill_height(ui: &Ui, key: egui::Id, guess: f32, min: f32) -> f32 {
+    let rest: f32 = ui.data(|d| d.get_temp(key.with("fill.rest"))).unwrap_or(guess);
+    let height = (ui.available_height() - rest).max(min);
+    let top = ui.cursor().min.y;
+    ui.data_mut(|d| d.insert_temp(key.with("fill.start"), (top, height)));
+    height
+}
+
+/// After the last row: what the window took besides the filling element, for the next frame.
+pub fn fill_end(ui: &Ui, key: egui::Id) {
+    if let Some((top, height)) = ui.data(|d| d.get_temp::<(f32, f32)>(key.with("fill.start"))) {
+        let rest = (ui.min_rect().bottom() - top - height).max(0.0);
+        let old: Option<f32> = ui.data(|d| d.get_temp(key.with("fill.rest")));
+        ui.data_mut(|d| d.insert_temp(key.with("fill.rest"), rest));
+        // A change shows on the next frame: draw it now rather than at the next input.
+        if old.is_none_or(|o| (o - rest).abs() > 0.5) {
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// A `QGroupBox`: the title over the top line of a 1 px frame, the content inside with the
+/// layout margins.
+pub fn group<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let title = crate::l10n::t(title);
+    let font = FontId::proportional(13.0);
+    let title_h = if title.is_empty() { 0.0 } else { 8.0 };
+    ui.add_space(title_h);
+    let out = egui::Frame::NONE
+        .stroke(Stroke::new(1.0, GROUP_FRAME))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin { left: 9, right: 9, top: if title.is_empty() { 9 } else { 14 }, bottom: 9 })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        });
+    if !title.is_empty() {
+        let r = out.response.rect;
+        let galley = ui.painter().layout_no_wrap(title.to_string(), font, Color32::WHITE);
+        let pos = Pos2::new(r.min.x + 8.0, r.min.y - galley.size().y / 2.0);
+        let bg = Rect::from_min_size(pos - Vec2::new(3.0, 0.0), galley.size() + Vec2::new(6.0, 0.0));
+        ui.painter().rect_filled(bg, CornerRadius::ZERO, WINDOW);
+        ui.painter().galley(pos, galley, Color32::WHITE);
+    }
+    out.inner
+}
+
+/// A row of a `QHBoxLayout` whose children keep their size (labels, spin boxes, combos).
+pub fn row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let w = ui.available_width();
+    ui.allocate_ui_with_layout(Vec2::new(w, ROW_H), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_size(Vec2::new(w, ROW_H));
+        add(ui)
+    })
+    .inner
+}
+
+/// The right part of a row after `addStretch()`.
+pub fn right<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.with_layout(Layout::right_to_left(Align::Center), add).inner
+}
+
+/// A bold `QLabel` run: the bundled face has no bold weight, so the text is drawn twice, the second
+/// time 0.6 px to the right, as the splash does with its title.
+pub fn bold_label(ui: &mut Ui, text: &str, color: Color32) -> Response {
+    let text = crate::l10n::t(text);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, color);
+    let (rect, resp) = ui.allocate_exact_size(galley.size() + Vec2::new(0.6, 0.0), Sense::hover());
+    ui.painter().galley(rect.min, galley.clone(), color);
+    ui.painter().galley(rect.min + Vec2::new(0.6, 0.0), galley, color);
+    resp
+}
+
+/// A scroll area of a tool window reports, every frame, the height of the rows it hides: the
+/// window grows by it while it opens.
+pub(crate) fn note_hidden(ui: &egui::Ui, window: u64, hidden: f32) {
+    ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tool.hidden", window)), hidden.max(0.0)));
+}

@@ -1,0 +1,317 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from Siril
+// (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
+// Richard, Vincent Hourdin and the Siril contributors (team free-astro),
+// licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
+// in 2026.
+// -----------------------------------------------------------------------------
+
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+// The policy above is about production code: a test that cannot fail loudly is not a test.
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable))]
+// The element loops run on every core through `parx`, which indexes rows by position.
+#![allow(clippy::needless_range_loop)]
+
+pub use astrot_core::cfmt;
+pub mod convert;
+pub mod filter;
+pub mod frames;
+pub mod import;
+pub mod parallel;
+use astrot_par as parx;
+pub mod seqfile;
+
+pub use frames::{Frame, Lane, StatsLevel, frame_stats};
+pub use seqfile::{ImgParam, NULL_OVERLAP_STAT, OverlapStats, RegParam, SeqStats, SeqType, Sequence, pair_index};
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use astrot_core::{Error, Image, Result, SampleFormat};
+
+/// the engine `get_index_and_basename`: `base` + digits + `ext` (case-sensitive suffix). Returns
+/// `(basename, index, fixed)`; `fixed` is the digit count when the number has leading zeros.
+pub fn index_and_basename(file: &str, ext: &str) -> Option<(String, i32, i32)> {
+    let stem = file.strip_suffix(ext)?;
+    if file.len() < ext.len() + 2 {
+        return None;
+    }
+    let b = stem.as_bytes();
+    let digit_idx = b.len().checked_sub(1)?;
+    if !b[digit_idx].is_ascii_digit() {
+        return None;
+    }
+    let mut i = digit_idx as i64;
+    let mut first_zero: i64 = -1;
+    while i >= 0 && b[i as usize].is_ascii_digit() {
+        if b[i as usize] == b'0' && first_zero < 0 {
+            first_zero = i;
+        }
+        if b[i as usize] != b'0' && first_zero > 0 {
+            first_zero = -1;
+        }
+        i -= 1;
+    }
+    let start = (i + 1) as usize;
+    if start == 0 {
+        return None;
+    }
+    let fixed = if first_zero >= 0 { (digit_idx - start + 1) as i32 } else { 0 };
+    let index = stem[start..].parse::<i64>().ok()?.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    Some((stem[..start].to_string(), index, fixed))
+}
+
+/// the engine `check_seq` + `buildseqfile` for regular FITS sequences: scan `dir` for files named
+/// `<base><number><ext>` and write a `.seq` file for every base with at least two images that
+/// has none yet. Returns the names of the sequences found.
+pub fn check_seq(dir: &Path, ext: &str) -> Result<Vec<String>> {
+    let mut found: BTreeMap<String, (i32, i32, i32)> = BTreeMap::new();
+    let mut names = Vec::new();
+    for ent in std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))?.flatten() {
+        let name = ent.file_name().to_string_lossy().into_owned();
+        // A SER capture is a sequence by itself.
+        if let Some(base) = name.strip_suffix(".ser").or_else(|| name.strip_suffix(".SER"))
+            && !dir.join(format!("{base}.seq")).exists()
+            && let Ok(reader) = astrot_io::ser::SerReader::open(dir.join(&name))
+        {
+            let head = reader.header();
+            let mut seq = Sequence::new_regular(dir.to_path_buf(), base, 0, head.frame_count as i32, 0);
+            seq.seq_type = SeqType::Ser;
+            seq.rx = head.width;
+            seq.ry = head.height;
+            seq.nb_layers = head.color.planes() as i32;
+            seq.bitpix = if matches!(head.depth, astrot_io::ser::SerDepth::U8) { 8 } else { 20 };
+            seq.write()?;
+            names.push(base.to_string());
+        }
+        let Some(file_ext) = Path::new(&name).extension().and_then(|e| e.to_str()) else { continue };
+        if name.len() < 4 || !file_ext.eq_ignore_ascii_case(ext.trim_start_matches('.')) {
+            continue;
+        }
+        if let Some((base, idx, fixed)) = index_and_basename(&name, ext) {
+            let e = found.entry(base).or_insert((i32::MAX, 0, fixed));
+            e.0 = e.0.min(idx);
+            e.1 = e.1.max(idx);
+            e.2 = e.2.max(fixed);
+        }
+    }
+    for (base, (beg, end, fixed)) in found {
+        if beg == end || end <= 0 {
+            continue;
+        }
+        let mut seq = Sequence::new_regular(dir.to_path_buf(), base.clone(), beg, 0, fixed);
+        seq.imgparam.clear();
+        for i in beg..=end {
+            let fname = if fixed <= 1 { format!("{base}{i}{ext}") } else { format!("{base}{i:0width$}{ext}", width = fixed as usize) };
+            if dir.join(&fname).is_file() {
+                seq.imgparam.push(ImgParam { filenum: i, incl: true, rx: 0, ry: 0 });
+            }
+        }
+        seq.number = seq.imgparam.len() as i32;
+        seq.selnum = seq.number;
+        if !seq.seq_path().exists() {
+            seq.write()?;
+        }
+        names.push(base);
+    }
+    Ok(names)
+}
+
+/// the engine `create_one_regular_seq` (headless end of the generic sequence worker): files named
+/// `<root><5 digits><ext>` in `dir` (regular expression `^root(\d{5})\ext$`, `fixed` = 5) form
+/// a new sequence, written over any existing `<root>.seq`. Fewer than two matching files: no
+/// sequence (the engine logs "Need at least 2 frames to be usable in the engine"), `Ok(None)`.
+pub fn create_one_regular_seq(dir: &Path, root: &str, ext: &str) -> Result<Option<Sequence>> {
+    const FIXED: usize = 5;
+    let (mut beg, mut end, mut n) = (i32::MAX, 0i32, 0usize);
+    for ent in std::fs::read_dir(dir).map_err(|e| Error::io(dir, e))?.flatten() {
+        let name = ent.file_name().to_string_lossy().into_owned();
+        let Some(digits) = name.strip_prefix(root).and_then(|r| r.strip_suffix(ext)) else { continue };
+        if digits.len() != FIXED || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(number) = digits.parse::<i32>() else { continue };
+        beg = beg.min(number);
+        end = end.max(number);
+        n += 1;
+    }
+    if n < 2 {
+        return Ok(None);
+    }
+    let mut seq = Sequence::new_regular(dir.to_path_buf(), root.to_string(), beg, 0, FIXED as i32);
+    seq.imgparam.clear();
+    for i in beg..=end {
+        if dir.join(format!("{root}{i:05}{ext}")).is_file() {
+            seq.imgparam.push(ImgParam { filenum: i, incl: true, rx: 0, ry: 0 });
+        }
+    }
+    seq.number = seq.imgparam.len() as i32;
+    seq.selnum = seq.number;
+    seq.write()?;
+    Ok(Some(seq))
+}
+
+/// the engine `load_sequence`: `<name>.seq`, then `<name>_.seq`, else build the `.seq` files of the
+/// directory ([`check_seq`]) and retry; finally `seq_check_basic_data`.
+pub fn load_sequence(dir: &Path, name: &str, ext: &str) -> Result<Sequence> {
+    // an empty field of a window: nothing to look for (and no `.seq` files to build)
+    if name.trim().is_empty() {
+        return Err(Error::param("sequence", "No sequence loaded"));
+    }
+    let base = name.strip_suffix(".seq").unwrap_or(name);
+    let file = dir.join(format!("{base}.seq"));
+    let alt = (!name.ends_with(".seq") && !base.ends_with('_')).then(|| dir.join(format!("{base}_.seq")));
+    let exists = |p: &Path| p.is_file();
+    if !exists(&file) && !alt.as_deref().is_some_and(exists) {
+        if astrot_core::live::active() {
+            astrot_core::live::log(&format!("Checking sequences in the directory: {}.", dir.display()));
+        }
+        check_seq(dir, ext)?;
+    }
+    let mut seq = if exists(&file) {
+        Sequence::read(&file)?
+    } else if let Some(a) = alt.as_deref().filter(|p| exists(p)) {
+        Sequence::read(a)?
+    } else {
+        return Err(Error::param("sequence", format!("No sequence `{name}' found.")));
+    };
+    seq.check_basic_data()?;
+    Ok(seq)
+}
+
+impl Sequence {
+    /// Load a frame using its sequence representation. FITSEQ frames are selected by image-HDU
+    /// ordinal; regular FITS sequences continue to resolve one file per frame.
+    pub fn load_image(&self, i: usize) -> Result<Image> {
+        let path = self.image_path(i).ok_or_else(|| {
+            Error::io(
+                self.dir.join(self.image_basename(i).unwrap_or_default()),
+                std::io::Error::new(std::io::ErrorKind::NotFound, "sequence image not found"),
+            )
+        })?;
+        let mut image = match self.seq_type {
+            SeqType::Regular => astrot_io::load(&path)?,
+            SeqType::FitSeq => astrot_fits::read_image_index(&path, i, false)?,
+            SeqType::Ser => {
+                let mut r = astrot_io::ser::SerReader::open(&path)?;
+                let (w, height, c) = {
+                    let h = r.header();
+                    (h.width, h.height, h.color.planes())
+                };
+                let planes = r.frame_planes(i)?;
+                let (pattern, depth) = {
+                    let h = r.header();
+                    (h.color.bayer_pattern().map(str::to_string), h.depth)
+                };
+                let mut img = Image::from_planar(w, height, c, planes)?;
+                img.meta.source_format = Some(match depth {
+                    astrot_io::ser::SerDepth::U8 => SampleFormat::U8,
+                    astrot_io::ser::SerDepth::U16 => SampleFormat::U16,
+                });
+                if let Some(p) = pattern {
+                    img.meta.set("BAYERPAT", astrot_core::CardValue::Str(p), "");
+                }
+                // SER frames are stored top down (`ser_read_frame` fills the FITS buffer that
+                // way after flipping); the reader hands planes in FITS data order already, so
+                // the display convention is the same as a freshly loaded FITS frame.
+                img
+            }
+        };
+        image.meta.history.clear();
+        Ok(image)
+    }
+
+    /// the engine `seq_check_basic_data`: open the first image to learn size, layers and type.
+    pub fn check_basic_data(&mut self) -> Result<()> {
+        let first = (0..self.imgparam.len())
+            .find(|&i| self.image_path(i).is_some())
+            .ok_or_else(|| Error::format("sequence", format!("no image of sequence {} found in {}", self.name, self.dir.display())))?;
+        let f = Frame::open_sequence(self, first)?;
+        self.rx = f.width();
+        self.ry = f.height();
+        self.bitpix = frames::plan_bitpix(f.format());
+        let layers = f.channels() as i32;
+        if self.nb_layers != layers {
+            self.nb_layers = layers;
+            let n = self.number.max(0) as usize;
+            self.regparam.resize(layers as usize, None);
+            self.stats.resize(layers as usize, vec![None; n]);
+        }
+        Ok(())
+    }
+
+    /// Data representation the engine uses for this sequence (needs [`Sequence::check_basic_data`]).
+    pub fn lane(&self) -> Lane {
+        match self.bitpix {
+            8 | 16 | 20 => Lane::U16,
+            _ => Lane::F32,
+        }
+    }
+
+    /// Store freshly computed statistics of image `i` (all layers).
+    pub fn set_stats(&mut self, i: usize, stats: &[SeqStats]) {
+        let n = self.number.max(0) as usize;
+        if self.stats.len() < stats.len() {
+            self.stats.resize(stats.len(), vec![None; n]);
+        }
+        for (l, s) in stats.iter().enumerate() {
+            if let Some(slot) = self.stats.get_mut(l).and_then(|v| v.get_mut(i)) {
+                *slot = Some(*s);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fitseq_tests {
+    use super::*;
+    use astrot_core::{Card, CardValue, SampleFormat};
+    use astrot_fits::FitsSequenceWriter;
+
+    #[test]
+    fn fitseq_sequence_reads_each_frame_from_its_image_hdu() {
+        let dir = std::env::temp_dir().join(format!("astrot-seq-fitseq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temporary directory");
+        let path = dir.join("cube.fit");
+        let first = Image::from_planar(3, 2, 1, vec![0.0, 0.1, 0.2, 0.3, 0.4, 0.5]).expect("first image");
+        let mut second = Image::from_planar(3, 2, 1, vec![0.9, 0.8, 0.7, 0.6, 0.5, 0.4]).expect("second image");
+        second.meta.cards.push(Card::new("FILTER", CardValue::Str("R".into()), ""));
+        let mut writer = FitsSequenceWriter::create(&path, &first, SampleFormat::F32).expect("writer");
+        writer.append(&second).expect("second frame");
+        writer.finish().expect("finish");
+
+        let mut seq = Sequence::new_regular(&dir, "cube", 0, 2, 0);
+        seq.seq_type = SeqType::FitSeq;
+        assert_eq!(seq.image_path(0), Some(path.clone()));
+        assert_eq!(seq.image_path(1), Some(path.clone()));
+        assert!(seq.image_path(2).is_none());
+        seq.check_basic_data().expect("sequence metadata");
+        assert_eq!((seq.rx, seq.ry, seq.nb_layers), (3, 2, 1));
+
+        let loaded = seq.load_image(1).expect("second HDU image");
+        assert_eq!(loaded.data(), second.data());
+        assert_eq!(loaded.meta.get_str("FILTER"), Some("R"));
+        let mut frame = Frame::open_sequence(&seq, 1).expect("stream second HDU");
+        assert_eq!(frame.read_rows_f32(0, 0, 2).expect("read rows"), second.data());
+        assert_eq!(frame.reader().expect("FITS-backed frame").value("FILTER").and_then(|v| v.as_str()), Some("R"));
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+}

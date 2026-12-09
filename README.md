@@ -1,0 +1,332 @@
+# AstroT
+
+<p align="center">
+  <img src="assets/images/logo.png" alt="AstroT logo" width="180">
+</p>
+
+<p align="center">
+  <a href="https://github.com/Ft2801/AstroT/actions/workflows/ci.yml"><img src="https://github.com/Ft2801/AstroT/actions/workflows/ci.yml/badge.svg" alt="Continuous Integration"></a>
+  <a href="https://github.com/Ft2801/AstroT/releases"><img src="https://img.shields.io/github/v/release/Ft2801/AstroT?style=flat-square" alt="Latest release"></a>
+  <a href="https://github.com/Ft2801/AstroT/releases"><img src="https://img.shields.io/github/downloads/Ft2801/AstroT/total?style=flat-square&color=2e9e5b" alt="Release downloads"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License: GPL-3.0-or-later"></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/MSRV-Rust%201.95%2B-orange?style=flat-square" alt="MSRV: Rust 1.95+"></a>
+  <a href="#system-requirements"><img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-4c7a9f?style=flat-square" alt="Desktop platforms"></a>
+  <a href="docs/commands.md"><img src="https://img.shields.io/badge/engine-commands%20%2B%20scripts-6f42c1?style=flat-square" alt="Command reference"></a>
+</p>
+
+AstroT is a complete and professional astrophotography suite written in Rust for Windows, macOS
+and Linux. It covers the full imaging workflow in one deterministic engine, available as a
+desktop application or a headless CLI.
+
+## Contents
+
+- [Purpose](#purpose)
+- [Architecture at a glance](#architecture-at-a-glance)
+- [Functional coverage](#functional-coverage)
+- [External integrations](#external-integrations)
+- [System requirements](#system-requirements)
+- [Installation and quick start](#installation-and-quick-start)
+- [Command-line use](#command-line-use)
+- [Runtime data and AI models](#runtime-data-and-ai-models)
+- [Building and verification](#building-and-verification)
+- [Documentation](#documentation)
+- [Contributing and support](#contributing-and-support)
+- [License and notices](#license-and-notices)
+
+## Purpose
+
+AstroT supports a complete astrophotography workflow:
+
+1. Import astronomical, raster, camera RAW, video and sequence data.
+2. Calibrate, register, normalize and stack exposures; reconstruct planetary detail by lucky imaging.
+3. Process, restore, measure, annotate and export the result.
+4. Reproduce the work through commands, scripts, presets, history and headless execution.
+
+Every processing capability is represented by an engine command. The desktop application, CLI,
+scripts, presets and local control protocol use that same contract rather than independent
+implementations, so an interactive session can be replayed in a batch job or a test.
+
+## Architecture at a glance
+
+AstroT is a layered Rust workspace. The lower crates define the image model, metadata, statistics,
+formats and numerical primitives; the processing crates implement deterministic algorithms; the
+engine exposes every operation as a command; the UI and the two binaries (`astrot` and
+`astrot-cli`) sit at the outer boundary. Only the interface crates may depend on the windowing and
+dialog libraries. The same command registry drives the desktop, the CLI, scripts, presets and the
+local control protocol. Read [Architecture](docs/architecture.md) for the crate map and the
+extension rules.
+
+## Functional coverage
+
+### Stacking
+
+The Stacking area turns a set of exposures into a single, cleaner image. It calibrates the frames
+with bias, dark and flat masters, aligns them globally, on a comet or on selected stars, and
+stacks them with quality weighting and outlier rejection; live stacking builds the result as new
+frames arrive. The **Planet Stacking** section brings the same workflow to planetary, lunar and
+solar videos: it keeps the sharpest frames, aligns them on multiple points, compensates planet
+rotation and refines detail. FITS, images, camera RAW and SER/AVI sources are all supported, and
+every step can be replayed from a script or the CLI.
+
+### Process menu
+
+The Process menu is grouped into the areas below. Each area gathers the commands for one kind of
+work; the full command list and its options are in [docs/commands.md](docs/commands.md).
+
+- **Stretch Tools**: brings linear data to a displayable image with automatic, ArcSinh,
+  hyperbolic, curve, histogram and star stretches.
+- **Color Management**: extracts and neutralizes background, calibrates colour and applies
+  selective corrections, channel matching and ICC/soft proofing.
+- **AI Processing**: runs the optional Cosmic Clarity, GraXpert, StarNet++, Aberration Remover and
+  RCAstro integrations.
+- **Channel Operations**: splits and recombines RGB and luminance, debayers, blends images and
+  builds narrowband combinations.
+- **Filters & Enhancement**: denoises, deconvolves, sharpens and applies wavelets, morphology,
+  defect correction, HDR and local-contrast tools.
+- **Masks & Selective Processing**: builds masks from luminance, colour ranges, stars, channels
+  or gradients, refines them with blur, feathering and inversion, and confines adjustments and
+  restorations to the selected structures.
+- **Stars, PSF & Optics**: measures stars and PSFs and inspects aberrations, sensor tilt, focal
+  plane, dithering and trails.
+- **Astrometry & Photometry**: solves and annotates fields, handles WCS products, queries
+  catalogues, measures magnitudes, SNR and light curves, and exports results.
+- **Planetary & Solar**: provides SLaP recipes, derotation, planetary wavelets, solar
+  post-processing and planet projection.
+- **Utilities**: covers pixel math, geometry, FITS headers and batch work, sequences, blink
+  comparison, metadata, tables and the VeraLux tools.
+- **Effects**: applies RawEditor adjustments, Orton/bloom/vignette effects, diffraction spikes and
+  signature overlays.
+
+### Scripting
+
+AstroT embeds a JavaScript engine (Boa) in the desktop application. The Script panel
+(View > Script Console) edits and runs `.js` scripts on a worker thread, with syntax
+highlighting, an output console, ready-made templates and a built-in API reference. Scripts
+drive the same commands as the UI: `App.run` executes any engine command line, process classes
+such as `Curves`, `GHS` and `SPCC` expose the Process menu as objects with typed properties and
+`executeOn(view)`, `Tools` describes every command with its parameters and defaults, and `Image`
+reads and writes pixels, statistics, histograms and FITS headers. A widget toolkit (dialogs,
+sliders, spin boxes, combo boxes, histograms) lets a script build its own modal windows.
+AstroT command scripts (`.atsf`) and JSON presets complete the picture and run unchanged from the CLI.
+See [Scripting](docs/scripting.md).
+
+### Built for agents
+
+Every menu item, tool and dialog runs a command from one registry. The desktop UI, the headless
+CLI, scripts and the JSON control channel all call the same commands, so anything you can click,
+a script or an AI agent can do too: batch jobs and agents get the full engine, not a reduced API.
+
+```bash
+# Headless: open, process, save
+astrot-cli exec "load m42.fit" "asinh -human 20" "save m42.tif"
+
+# Every command explains itself, also as machine-readable JSON
+astrot-cli commands --json
+astrot-cli help asinh
+
+# Replay a whole workflow
+astrot-cli script workflow.atsf
+```
+
+The desktop app also offers an authenticated, loopback-only control channel
+(`astrot --control PORT`) for inspecting UI state, driving tools with pointer and key events, and
+taking screenshots: an agent can discover every command and its parameter schema at runtime, run
+it, and look at the result. See [Control protocol](docs/control-protocol.md).
+
+### Formats and data
+
+- FITS, compressed FITS, XISF, TIFF, PNG, JPEG, WebP, JXL, BMP, NetPBM, PSB, SER, AVI and camera RAW
+  workflows, with ICC colour management, WCS metadata, history, presets and checkpoints.
+- Offline Messier/NGC/IC catalogues, PGC galaxies, the SPCC spectral database and local Gaia data;
+  the data set is pinned in `data.lock` and bundled for offline use.
+- Multi-document desktop workspace with undo/redo, masks, display modes, command search and panels.
+
+## External integrations
+
+AstroT orchestrates the following third-party programs. They are optional, are not bundled, and
+are never contacted without an explicit request. Configure paths in Settings or install models
+with the commands shown.
+
+- **ASTAP**: external plate solver, alternative to the built-in native solver.
+  `download_astap` fetches and launches the D50 star-database installer for the platform.
+  Configure `core.astap_exe`, `core.astap_db` and `paths.astap_extra`, or use `ASTROT_ASTAP_EXE`
+  and `ASTROT_ASTAP_DB`.
+- **GraXpert**: background extraction and AI denoise through the external executable, used by the
+  `graxpert` command. Configure `core.graxpert_path` or `ASTROT_GRAXPERT_EXE`. GraXpert manages its
+  own models: the bundle downloaded by `models get graxpert` is verified by AstroT but is not passed
+  to the external executable.
+- **StarNet++**: star removal through the external engine, used by the `starnet` command. Configure
+  `core.starnet_exe` or `ASTROT_STARNET_EXE`; a CPU-only executable can be set with
+  `core.starnet_cpu_exe` or `ASTROT_STARNET_CPU_EXE`.
+- **Cosmic Clarity**: sharpening, denoise, super-resolution, satellite and star removal and
+  aberration correction. Its unmodified package ships in the bundled Python; the first time the
+  tool runs, the package's own installer sets up its AI runtime (PyTorch) and downloads the
+  proprietary models, with the progress on the console. Settings > Cosmic Clarity can install them
+  in advance or repair the runtime.
+- **Aberration Remover**: ONNX residual-aberration removal run by AstroT's worker;
+  `models get rar` installs the bundle.
+- **RCAstro**: BlurXTerminator, StarXTerminator and NoiseXTerminator through the external
+  `RCAstro` CLI, with licence activation, status, model download and CLI upgrade. Set
+  `rcastro.exe_path` or `ASTROT_RCASTRO_EXE`; check it with
+  `rcastro -status -product=bxt|sxt|nxt`.
+- **Local astrometry.net**: optional blind/local solving with `solve-field`, configured through
+  `core.asnet_dir` or `ASTROT_ASNET_DIR`.
+- **HiPS surveys**: reference imagery for colour and background work through `hips_fetch`.
+
+AI model bundles are downloaded on demand, verified by size and SHA-256, and kept outside the
+repository. See [Model bundles](docs/models.md).
+
+## System requirements
+
+### Desktop packages
+
+- **Windows**: Windows 10/11 x86_64 and Windows 11 ARM64; requires a graphics driver with
+  OpenGL 2.0 or later.
+- **macOS**: macOS 14 or later on Apple Silicon or Intel; packages are produced per architecture
+  unless a universal bundle is assembled.
+- **Linux**: x86_64 or AArch64 with glibc 2.31 or later; the desktop application uses host OpenGL
+  and window-system libraries.
+
+Always verify a downloaded package against the checksum published with its release before installation.
+
+### Source builds
+
+- Rust 1.95 or later, including `rustfmt` and `clippy`. The lock holds crates whose
+  manifests declare 1.95 (`egui`/`eframe` 0.37); the CI and the releases build with stable.
+- A host-appropriate C toolchain and linker.
+- Python 3 for data, localization, and packaging helpers.
+- Git for runtime-data refresh operations.
+
+See [Building from source](BUILDING.md) for supported build hosts and package-production instructions.
+
+## Installation and quick start
+
+Obtain a release package for the target platform from the project release channel, verify its checksum, then install or open the package using the platform mechanism. Package creation and verification are documented in [BUILDING.md](BUILDING.md) and [Packaging guide](packaging/README.md).
+
+Release packages include the runtime data required for offline catalog and SPCC workflows.
+
+```bash
+cargo build --release -p astrot-app -p astrot-cli
+./target/release/astrot
+```
+
+On Windows, use `target\release\astrot.exe`.
+
+The desktop application accepts image paths as positional arguments:
+
+```bash
+./target/release/astrot path/to/image.fit
+```
+
+## Command-line use
+
+`astrot-cli` exposes the same command registry used by the desktop application. Start with discovery commands:
+
+```bash
+./target/release/astrot-cli --version
+./target/release/astrot-cli commands
+./target/release/astrot-cli help asinh
+```
+
+Execute one or more engine commands:
+
+```bash
+./target/release/astrot-cli exec "load input.fit" "autostretch -linked" "save output.fit"
+```
+
+Other supported operations include scripts, JSON presets, conversion, image inspection, display rendering, data checks, and headless UI snapshots:
+
+```bash
+./target/release/astrot-cli script workflow.atsf
+./target/release/astrot-cli convert input.fit output.tiff -f 16
+./target/release/astrot-cli info input.fit
+./target/release/astrot-cli snapshot --script tour.jsonl -o snapshot.png
+```
+
+Use `astrot-cli commands` and `astrot-cli help <command>` as the authoritative runtime interface reference for the version being used.
+
+## Runtime data and AI models
+
+### Runtime data
+
+Runtime data comprise catalogues, the SPCC database, and the spectral-reference FITS table. `data.lock` records the source, revision, destination, license, and SHA-256 for each managed runtime artifact.
+
+To fetch or refresh the managed data from its pinned sources, use:
+
+```bash
+cargo xtask data
+```
+
+By default, this writes to `~/.cache/astrot-data`, or to `ASTROT_DATA_DIR` if set. If `data/` is absent, set `ASTROT_DATA_DIR` to the downloaded directory before running `cargo test` directly; the automation scripts set it for their verified data automatically. The command performs network access and may replace local data with the pinned artifacts. Read [ATTRIBUTION.md](ATTRIBUTION.md) before redistributing runtime data.
+
+### AI model bundles
+
+AI model bundles are separate from the source tree and are downloaded only after explicit user action. From the desktop console or an AstroT script:
+
+```text
+models list
+models get graxpert
+models verify graxpert
+models remove graxpert
+```
+
+From the CLI, send the engine command through `exec`:
+
+```bash
+./target/release/astrot-cli exec "models list"
+./target/release/astrot-cli exec "models get graxpert"
+```
+
+See [AI model bundles](docs/models.md) for model-store locations, integrity behavior, bundle sizes,
+specialized download commands, and licensing boundaries. The settings and environment variables
+for data, model, Python and bridge locations are listed under
+[Runtime locations and overrides](BUILDING.md#runtime-locations-and-overrides).
+
+## Building and verification
+
+The normal development path is:
+
+```bash
+rustup component add rustfmt clippy
+cargo build -p astrot-app -p astrot-cli
+cargo xtask ci
+```
+
+Before requesting review or preparing a release, run the complete verification and formatting gates described in [BUILDING.md](BUILDING.md):
+
+```bash
+cargo xtask ci
+cargo xtask pretty
+```
+
+## Documentation
+
+- [BUILDING.md](BUILDING.md): source builds, verification, runtime data and package production.
+- [CONTRIBUTING.md](CONTRIBUTING.md): contribution process, review expectations, testing,
+  documentation and licensing hygiene.
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): community standards and enforcement.
+- [SECURITY.md](SECURITY.md): supported versions and responsible vulnerability reporting.
+- [docs/architecture.md](docs/architecture.md): workspace layers, command model, data flow and
+  extension boundaries.
+- [docs/commands.md](docs/commands.md): every engine command, alias and option, as used by the
+  console, scripts and the CLI.
+- [docs/scripting.md](docs/scripting.md): the embedded JavaScript engine, the Script panel,
+  process classes, custom dialogs and headless scripting.
+- [docs/control-protocol.md](docs/control-protocol.md): the local JSON Lines automation protocol.
+- [docs/models.md](docs/models.md): AI model manifest, storage, integrity controls and licenses.
+- [packaging/README.md](packaging/README.md): Windows, macOS and Linux package assembly.
+- [CHANGELOG.md](CHANGELOG.md): versioned release history.
+- [ATTRIBUTION.md](ATTRIBUTION.md): provenance and licensing records for copied code, data and
+  assets.
+- [LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md): third-party dependency and bundled component
+  notices.
+
+## Contributing and support
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and follow the [Code of Conduct](CODE_OF_CONDUCT.md) before participating. Security vulnerabilities must be reported through [SECURITY.md](SECURITY.md), not through public issues or discussions.
+
+## License and notices
+
+Copyright 2026 Fabio Tempera.
+
+AstroT is distributed under the [GNU General Public License, version 3 or later](LICENSE). The source tree incorporates and interoperates with material governed by additional notices and licenses. Read [NOTICE](NOTICE), [ATTRIBUTION.md](ATTRIBUTION.md), and [LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md) before redistributing the project or its packages.

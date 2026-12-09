@@ -1,0 +1,74 @@
+target/
+*.astrot-tmp
+/reference suites/out/
+/reference suites/corpus/
+plan/
+log/
+scratch/
+# Local work files: parity checks, temporary tests and notes, never committed.
+/local/
+tmp_*.rs
+__pycache__/
+# release packaging output
+/dist/
+*.tar.gz
+.DS_Store
+
+# Trees the installer scripts stage and generate: the installers carry them, the repository does
+# not. The images themselves (`packaging/assets/`) are versioned, because the wizard of Windows and
+# the disk image of macOS are part of the source of a release.
+/packaging/stage/
+/packaging/generated/
+
+# Model bundles of the AI tools and the archives the installers fetch: they live in the store of
+# the suite (`models`, see docs/models.md), never in the repository.
+*.onnx
+*.part
+/models/
+/Models/
+
+# The Python runtime of the AI bridges and its download cache (packaging/python/setup_python.py).
+/deps/
+
+# Display snapshots and console logs the application saves in its working directory.
+AstroT-Snapshot-*.png
+AstrotLog-*.txt
+
+# Files commands write beside the working directory when a test or a dev run starts from a crate
+# folder (the spectra of `fftd`, the plots of `histogram` and `wcs_grid`, saved images).
+/crates/*/modulus
+/crates/*/phase
+/crates/*/*.svg
+/crates/*/*.fit
+/crates/*/*.fits
+/crates/*/*.fit.fz
+/crates/*/*.tif
+/crates/*/*.tiff
+/crates/*/*.png
+/crates/*/*.xisf
+/crates/*/*.seq
+/modulus
+/phase
+/flythrough/
+/flythrough_*
+
+# Root-level defaults written by image-analysis commands. They are generated outputs,
+# not source fixtures. Use an explicit output path when an artifact must be preserved.
+/plot.svg
+/psf.fit
+
+# Local IDE, operating-system, profiling, and diagnostic artifacts.
+/.idea/
+/.vscode/
+*.iml
+*.swp
+*.swo
+*~
+Thumbs.db
+Desktop.ini
+*.log
+*.profraw
+*.gcda
+*.gcno
+startup-error.log
+*.token

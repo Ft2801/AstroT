@@ -1,0 +1,48 @@
+# -----------------------------------------------------------------------------
+# This file is part of AstroT, a Professional Astrophotography Processing Suite.
+# Copyright (C) 2026 Fabio Tempera (Ft2801)
+#
+# AstroT is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version.
+#
+# AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+# A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with
+# AstroT.  If not, see <https://www.gnu.org/licenses/>.
+#
+# -----------------------------------------------------------------------------
+# This file is derived from or incorporates code from TStar
+# (https://github.com/Ft2801/TStar), a Professional Astrophotography
+# Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
+# under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
+# -----------------------------------------------------------------------------
+# The AI runtime ships CPython 3.12. Exact pins and a complete hashed lock are deliberate.
+# Use the supported native target; see BUILDING.md and the lock-maintenance instructions.
+# OpenCV 5.1 requires macOS 15, so macOS uses the latest wheel compatible with macOS 14.
+# Intel macOS uses ONNX Runtime 1.23.2: newer official releases no longer provide Intel
+# wheels. That runtime predates the model-loading fixes of 1.24.1/1.24.3 (external-data
+# path traversal, crafted-model heap overruns), so there the bridges load only models from
+# the AstroT store whose SHA-256 the host verifies (scripts/astrot_onnx.py,
+# require_pinned_model) and refuse any other file.
+# Windows x64 uses DirectML; Windows ARM64 uses the CPU wheel, not DirectML.
+# Linux uses the open-source WebGPU plugin where a Vulkan GPU and driver are available.
+# The Windows WebGPU wheel also carries an Agility preview; it is not bundled here.
+# sep and pyerfa have no Windows ARM64 wheel and are built from pinned sources there.
+
+pip==26.3
+numpy==2.5.5
+tifffile==2026.11.26
+imagecodecs==2026.11.11
+astropy==8.0.3
+pyerfa==2.0.1.5
+sep==1.4.1
+opencv-python-headless==5.0.0.93 ; sys_platform == "darwin"
+opencv-python-headless==5.1.0.95 ; sys_platform != "darwin"
+onnxruntime-directml==1.24.4 ; sys_platform == "win32" and platform_machine != "ARM64"
+onnxruntime==1.32.0 ; sys_platform == "linux" or (sys_platform == "darwin" and platform_machine == "arm64") or (sys_platform == "win32" and platform_machine == "ARM64")
+onnxruntime==1.23.2 ; sys_platform == "darwin" and platform_machine == "x86_64"
+onnxruntime-ep-webgpu==0.6.0 ; sys_platform == "linux"

@@ -1,0 +1,160 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from TStar
+// (https://github.com/Ft2801/TStar), a Professional Astrophotography
+// Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
+// under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
+// -----------------------------------------------------------------------------
+
+//! `convert_raw_fits`: `ConversionDialog`, a list of RAW (or FITS / TIFF) files written
+//! one by one as FITS, XISF or TIFF files of 16 or 32 bits, next to the input or in a folder.
+
+use std::path::{Path, PathBuf};
+
+use astrot_core::{Error, Result, SampleFormat};
+use serde_json::{Value, json};
+
+use crate::registry::{CommandSpec, Origin};
+use crate::{Engine, Outcome, words};
+
+const USAGE: &str = "convert_raw_fits file... [-outdir=dir] [-format=fits|xisf|tiff] [-bits=32] [-debayer=1]";
+
+fn parse(args: &[String]) -> Result<Value> {
+    let files: Vec<String> = words::positionals(args).into_iter().map(str::to_string).collect();
+    let format = words::opt(args, "format").unwrap_or("fits").to_ascii_lowercase();
+    if !matches!(format.as_str(), "fits" | "xisf" | "tiff") {
+        return Err(Error::param("format", format!("{format} is not fits, xisf or tiff, aborting.")));
+    }
+    let bits = match words::opt(args, "bits").unwrap_or("32") {
+        "16" => 16,
+        "32" => 32,
+        other => return Err(Error::param("bits", format!("{other} is not 16 or 32, aborting."))),
+    };
+    let debayer = match words::opt(args, "debayer").unwrap_or("1") {
+        "1" | "true" => true,
+        "0" | "false" => false,
+        other => return Err(Error::param("debayer", format!("{other} is not 0 or 1, aborting."))),
+    };
+    let outdir = words::opt(args, "outdir").unwrap_or_default();
+    Ok(json!({ "files": files.join("\n"), "outdir": outdir, "format": format, "bits": bits, "debayer": debayer }))
+}
+
+/// The files of the parameter: one per line (the dialog) or separated by spaces (the command).
+fn file_list(p: &Value) -> Vec<String> {
+    p.get("files")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn exec(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let files = file_list(p);
+    if files.is_empty() {
+        return Err(words::usage_err(USAGE));
+    }
+    let outdir = p.get("outdir").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    let format = p.get("format").and_then(Value::as_str).unwrap_or("fits");
+    let bits = p.get("bits").and_then(Value::as_i64).unwrap_or(32);
+    let debayer = p.get("debayer").and_then(Value::as_bool).unwrap_or(true);
+    let (ext, container) = match format {
+        "xisf" => ("xisf", astrot_io::FileFormat::Xisf),
+        "tiff" => ("tif", astrot_io::FileFormat::Tiff),
+        _ => ("fit", astrot_io::FileFormat::Fits),
+    };
+    let opts = astrot_io::SaveOptions {
+        format: Some(container),
+        sample: if bits == 16 { SampleFormat::U16 } else { SampleFormat::F32 },
+        ..Default::default()
+    };
+    let prefs = super::debayer::DebayerPrefs::from_engine(e);
+    let mut messages = Vec::new();
+    let mut done = 0usize;
+    let mut written = Vec::new();
+    for file in &files {
+        let input = e.resolve(file);
+        let target_dir: PathBuf =
+            if outdir.is_empty() { input.parent().map(Path::to_path_buf).unwrap_or_else(|| e.cwd.clone()) } else { e.resolve(&outdir) };
+        let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "converted".into());
+        let output = target_dir.join(format!("{stem}.{ext}"));
+        let result = (|| -> Result<()> {
+            let mut img = astrot_io::load(&input)?;
+            if debayer && img.channels() == 1 && img.meta.get_str("BAYERPAT").is_some() {
+                let mut log = Vec::new();
+                if let Some(rgb) = super::debayer::debayer_if_needed(&img, &prefs, true, &mut log)? {
+                    img = rgb;
+                }
+            }
+            std::fs::create_dir_all(&target_dir).map_err(|err| Error::io(&target_dir, err))?;
+            astrot_io::save(&output, &img, &opts)
+        })();
+        match result {
+            Ok(()) => {
+                done += 1;
+                written.push(output.to_string_lossy().into_owned());
+                messages.push(format!("Converted {} -> {}", input.display(), output.display()));
+            }
+            Err(err) => messages.push(format!("{}: {err}", input.display())),
+        }
+    }
+    if done == 0 {
+        return Err(Error::param("convert_raw_fits", format!("none of the {} file(s) could be converted", files.len())));
+    }
+    messages.push(format!("Converted {done} of {} file(s)", files.len()));
+    Ok(Outcome { messages, data: Some(json!({ "converted": done, "total": files.len(), "files": written })) })
+}
+
+pub(crate) fn specs() -> Vec<CommandSpec> {
+    vec![CommandSpec {
+        name: "convert_raw_fits",
+        aliases: &[],
+        usage: USAGE,
+        summary: "AstroT Convert RAW Files to FITS: a list of RAW, FITS or TIFF files written as FITS, XISF or TIFF, 16 or 32 bits",
+        origins: &[Origin::Application],
+        needs_image: false,
+        records_history: false,
+        parse,
+        exec,
+        params: &[],
+    }]
+}
+
+#[cfg(test)]
+mod tests {
+    use astrot_core::Image;
+
+    #[test]
+    fn a_fits_file_is_written_again_in_the_folder_asked_for_with_the_depth_asked_for() {
+        let dir = std::env::temp_dir().join(format!("astrot_convfits_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = Image::from_planar(8, 8, 1, (0..64).map(|i| i as f32 / 64.0).collect()).unwrap();
+        astrot_io::save(dir.join("a.fit"), &img, &astrot_io::SaveOptions::default()).unwrap();
+        let mut e = crate::Engine::new();
+        e.cwd = dir.clone();
+        let out = e.exec_line("convert_raw_fits a.fit -outdir=out -format=tiff -bits=16").unwrap();
+        assert!(out.messages.iter().any(|m| m.starts_with("Converted 1 of 1")));
+        let back = astrot_io::load(dir.join("out").join("a.tif")).unwrap();
+        assert_eq!((back.width(), back.height()), (8, 8));
+        assert!(e.exec_line("convert_raw_fits").is_err());
+        assert!(e.exec_line("convert_raw_fits a.fit -bits=8").is_err());
+    }
+}

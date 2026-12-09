@@ -1,0 +1,583 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from TStar
+// (https://github.com/Ft2801/TStar), a Professional Astrophotography
+// Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
+// under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
+// -----------------------------------------------------------------------------
+
+//! The manual of the Help & Tutorial window: one text, in a plain markup the window draws
+//! (`# `, `## ` and `### ` headings, `- ` bullets, `**bold**` and `` `code` `` spans).
+
+pub const MANUAL: &str = r#"# Astrophotography Processing Guide
+Welcome! This guide covers the tools and workflows available in this application.
+This single guide explains the whole application from the first start to the final image. Scroll through it, or use the Tool Search panel to reach a tool directly.
+## Before You Start
+- **Optional models:** manage downloadable AI models in Settings; configure any required external processing tool there.
+- **Plate solving:** the native solver needs nothing to install: it matches the stars with the Gaia catalogue online, from the centre of the field and the pixel scale. ASTAP, when installed, solves offline with its own star database.
+- **External processing tools:** set their locations in Settings when a model or workflow requires them.
+- **Online catalogues:** some astrometric and photometric tools query remote services; the console reports connection problems, and the tools are available again when service resumes.
+## Recommended Workflow
+Follow these steps in order. The order matters: every step prepares the data for the next one, and some tools only work on linear data, before the stretch.
+### 1. From Frames to a Stacked Image
+- **Convert:** turn the lights, darks, flats and biases into sequences (Stacking, Conversion).
+- **Calibrate:** subtract the master bias and the master dark and divide by the master flat (Stacking, Preprocessing).
+- **Register:** align every frame on the reference with the stars (Stacking, Registration). Mosaics are registered from their plate solutions.
+- **Stack:** combine the aligned frames with rejection and normalization (Stacking, Stacking). For a mosaic add the overlap normalization and the feathering.
+- **Or run a script:** the scripts of the Script Runner chain these four steps in one click, for color cameras, mono cameras and mosaics.
+### 2. On the Linear Image
+- **Crop:** remove the dark or uneven edges that the alignment leaves around the image.
+- **Remove gradients:** correct the uneven sky background before color calibration, using a background-extraction or gradient-removal tool.
+- **Solve the field:** Plate Solving writes the sky coordinates in the header. The color calibration and the annotations need them.
+- **Calibrate the color:** use SPCC or PCC for a color based on the real spectra of the stars, then remove any residual green with SCNR.
+- **Sharpen and denoise:** run the deconvolution and the first noise reduction now, while the data is still linear.
+### 3. The Stretch
+- **Separate the stars (optional):** create starless and stars-only layers so the background object and stars can be processed separately, then recombine them.
+- **Stretch:** make the image visible for good with Histogram or GHS. The Auto Stretch of the display never changes the pixels: it only shows them.
+### 4. On the Stretched Image
+- **Refine:** adjust contrast and color with Curves and Saturation, using masks to work only where it is needed.
+- **Final noise reduction:** remove what the stretch has made visible, without flattening the details.
+- **Put the stars back:** Star Recomposition returns the stars to the processed nebula, with their own intensity.
+- **Save and export:** keep a 32-bit FITS or XISF master of the work, and export a TIFF, PNG, JPEG or WebP for publication.
+## Consoles and Logs
+The console on the left shows the messages of the application and of the commands you type there. Conversion, calibration, registration, stacking, planetary stacking, scripts and the other tools with a console of their own keep their log in their own window, line by line while they work.
+## Getting Started
+Supported inputs and outputs include FITS/FIT, XISF, TIFF/TIF, PNG, JPG/JPEG, BMP, plus common camera RAW formats when the necessary decoder is available.
+- **Open Image:** Click Open or press Ctrl+O
+- **Save Image:** Click Save or press Ctrl+S
+- **Drag & Drop:** Drag files directly onto the workspace
+## Tool Search & Discovery
+Find and launch any tool quickly using the integrated Tool Search panel. Use arrow keys to navigate and Enter to launch.
+### Image Stats Widget
+Panel widget that computes and displays global pixel statistics, FWHM, roundness, and photometry for the active image.
+### Welcome Dialog
+Startup screen displaying a quick start guide and preliminary setup instructions for new users.
+## Workspace Projects
+Organize your astrophotography workflow using Workspace Projects. A project maintains a dedicated working directory where all associated images, calibration files, and processing results are stored.
+### Creating a New Project
+To create a new workspace project:
+- Open the Project menu and choose New Workspace Project...
+- Enter a project name and select a directory location
+- The project becomes active and sets its directory as the working location
+- All subsequent Open and Save operations default to the project directory
+### Opening an Existing Project
+To work with an existing project:
+- Open the Project menu, choose Open Workspace Project..., and select the saved project file.
+- Opening another project closes the current one and makes the new folder the working directory
+- The project's working directory automatically becomes the default location for file operations
+### Project Benefits
+- Isolation: Keep different imaging sessions completely separate
+- Organization: All related files (lights, darks, flats, processed results) in one place
+- Context: Scripts and processing operations maintain awareness of project-specific paths
+- Portability: Move entire projects to different machines with all relative paths intact
+### Working with Projects
+- One Project at a Time: opening a project closes the current one; closing it keeps the current working directory
+- Unsaved Changes: closing the project, opening another one or quitting the application asks whether to save the changes
+- Save and Delete: Save the current project or create a named copy; deleting a project removes its data folder and offers to delete the project files that point to it
+- Closing Project: Use Project > Close Workspace Project to deactivate the current project
+### History Panel
+The History panel, located in the sidebar, shows the complete undo/redo stack for the currently active image window:
+- The topmost entry represents the original unmodified state of the image
+- Each subsequent entry corresponds to a processing operation that has been applied
+- The current state is displayed in bold so you can immediately locate your position in the history
+## Navigation Controls
+- **Zoom In/Out:** Mouse wheel or Ctrl + and Ctrl -
+- **Pan:** Click and drag to move around the image
+- **Fit to Window:** Press Ctrl+0
+- **1:1 Zoom:** Click the 1:1 button for 100% zoom
+- **Undo/Redo:** Ctrl+Z / Ctrl+Shift+Z
+### View Management
+- Open multiple image views in independent subwindows with preserved image aspect ratio
+- Tile views automatically (grid, horizontal, vertical) for side-by-side analysis
+- Collapse (shade) views to title bars and monitor them from the right-side preview panel
+- Optionally hide minimized/collapsed views from the workspace while keeping quick preview access
+- Use the magnifier (cursor-following loupe) for precise focus checks while navigating
+## Display Modes
+Use the dropdown menu in the toolbar to change visualization:
+- **Linear:** Raw pixel values without stretch
+- **Auto Stretch:** Automatic histogram stretch for best visibility
+- **Histogram:** Histogram equalization
+- **ArcSinh:** Non-linear stretch preserving star colors
+- **Square Root / Logarithmic:** Alternative stretches
+Tip: Toggle RGB Link to stretch channels independently or together.
+### 24-bit Display Stretch
+Enable in Settings for smoother gradients and reduced banding in auto-stretched previews. Uses high-precision floating-point calculations instead of 16-bit histogram binning. Burn Display follows the same setting in every mode, inversion and false color included.
+## Stretch Tools
+### Auto Stretch (Statistical)
+Automatically stretches the image based on statistical analysis. Ideal for quick previews.
+### GHS (Generalized Hyperbolic Stretch)
+Advanced stretch tool with full control:
+- **D (Stretch):** Controls stretch intensity (0-10)
+- **B (Intensity):** Local intensity adjustment (-5 to 15)
+- **SP (Symmetry Point):** Focus point for stretch (click on image to pick)
+- **LP/HP (Protection):** Protect shadows/highlights from clipping
+- **BP (Black Point):** Set black clipping level
+### Curves Transformation
+Adjust tonal curves for each RGB channel independently or together.
+### Histogram Transformation
+Manual histogram stretch with shadows, midtones, and highlights controls.
+### ArcSinh Stretch
+Specialized stretch that preserves star colors while increasing contrast.
+### Star Stretch
+Specialized tool to stretch stars while preserving their color and size:
+- **Stretch Amount:** Controls the non-linear expansion of stars.
+- **Color Boost:** Increases color saturation specifically for stars.
+- **SCNR:** Optional green noise removal during the stretch.
+## Color Management
+### Auto Background Extraction (ABE)
+Removes gradients and light pollution from your image:
+- Draw exclusion areas on the image to keep the object out of the samples; Clear Selections removes them
+- Set the degree of the polynomial background model, with an optional radial (RBF) refinement
+- Normalize Background aligns the backgrounds of the channels; leave it off after a photometric color calibration
+### Photometric Color Calibration (PCC)
+Calibrates colors using star catalog data:
+- Requires plate-solved image (WCS data)
+- Uses reference stars for accurate color calibration
+### Background Neutralization
+Neutralizes color casts in the background sky:
+- Select a region of pure background
+- The tool will balance RGB channels
+### PCC Distribution
+Visualizes the color distribution of stars after Photometric Color Calibration:
+- Shows Red/Green and Blue/Green scatter plots
+- Compares measured star colors (Image) vs expected colors (Catalog)
+- Useful for verifying calibration accuracy
+### SCNR (Selective Color Noise Reduction)
+Removes green color cast common in OSC/DSLR images.
+### SPCC (Spectrophotometric Color Calibration)
+Scientific color calibration based on spectral response curves and stellar photometry:
+- Uses spectral database data (filters, sensors, SED curves) for physically grounded calibration
+- Works with plate-solved images and measured star photometry
+- Supports model fitting and optional chromatic gradient correction
+### Saturation
+Adjust color saturation with protection for highlights and shadows.
+### Workspace Color Management
+Workspace-level color management keeps display and processing behavior consistent across tools and sessions.
+### Catalog Background Extraction (CBE)
+Advanced background extraction using catalog reference images:
+- Retrieves a reference image from an online sky survey using the image's WCS coordinates.
+- Analyzes the difference between your image and the reference to build a highly accurate gradient model
+- Requires a plate-solved image to accurately determine the sky region
+### Temperature & Tint
+Adjust the color balance of the image by shifting towards warm (red) or cool (blue) tones and balancing green/magenta tints. Useful for manual white balance correction.
+### Magenta Correction
+Reduces the magenta cast of stars and nebulae by pulling the blue channel toward the green one in magenta pixels:
+- **Amount:** strength of the correction
+- **Luma Threshold:** only the pixels brighter than the threshold are corrected
+- **Restrict to Stars:** only the stars are corrected, through a star mask
+### Selective Color Correction
+Adjust colors within a specific hue range without affecting other colors:
+- Select a color range using presets (Red, Green, Blue, etc.) or custom hue values
+- Adjust Cyan/Magenta/Yellow, RGB, Luminance, Saturation, and Contrast for the selected range
+- Use Smoothness to feather the selection edges
+### Color and Reference Tools
+Color management also includes selective luminance correction, white balance, Digital Development (DDP), linear matching to a reference, HiPS sky-survey references, ICC-profile tools, and soft proofing.
+## AI Processing
+### AI-Assisted Processing
+Optional model-based tools support deconvolution, denoising, gradient removal, and star separation. Manage compatible model packages in Settings; availability depends on the selected model and platform.
+### Aberration Remover (RAR)
+Removes chromatic aberration and optical artifacts.
+## Image Pipeline
+The image pipeline moves from preprocessing to stacking in this order: Conversion -> Calibration -> Registration -> Stacking.
+### Image Conversion
+Convert raw images to a standardized format before processing:
+- **RAW to FITS:** Converts camera RAW (CR2, NEF, ARW, etc.) to FITS format with metadata preservation
+- **Debayer:** Converts Bayer pattern (OSC/DSLR) images to full RGB color
+- **Format Normalization:** Ensures all input images are in the same format (FITS recommended for astrophotography)
+- **Batch Processing:** Convert multiple files at once
+- **Metadata Handling:** FITS keywords and image properties are automatically transferred to preserve EXIF data
+### Image Calibration
+Corrects light frames using master calibration images to remove instrumental signature and improve image quality:
+- **Master Bias:** Removes the electronic noise floor introduced by the camera sensor
+- **Master Dark:** Removes thermal noise that accumulates over exposure time
+- **Master Flat:** Corrects vignetting and uneven illumination across the field of view
+Calibration Workflow:
+- Create Master Frames: stack multiple bias/dark/flat exposures per filter
+- Load Light Frames: Select all science images to be calibrated
+- Apply Calibration: The Calibration Dialog applies masters in the correct order
+- Optional Normalization: Flat field normalization normalizes the flat frame before division
+- Output: Calibrated light frames ready for registration
+Tip: Create separate master frames for each filter (e.g., L, R, G, B, Ha, OIII, SII)
+### Image Registration
+Aligns a sequence of calibrated images to a common reference frame using star-based registration with sub-pixel accuracy:
+- **Star Detection:** Identifies bright stars in each image as reference points
+- **Transformation:** Computes translation, rotation, and optional scale corrections
+- **Sub-pixel Accuracy:** Aligns images with precision better than a single pixel for optimal stacking results
+- **Reference Frame:** First image in sequence used as reference (or manually selected)
+Registration Parameters:
+- **Transformation:** shift, similarity, affine or homography
+- **Min Star Pairs and Max Stars:** the matched stars a frame needs, and the most stars detected on it
+- **Two-pass and Drizzle:** pick the best reference in a first pass; drizzle the frames to a larger scale
+Tip: Registration must be completed before stacking; misaligned frames will produce low-quality stacks
+### Image Stacking
+Combines registered images to reduce noise and increase signal-to-noise ratio (SNR). Different stacking modes offer various trade-offs between noise reduction and artifact rejection:
+- **Average:** Simple mean of all pixels. Fast but sensitive to outliers (cosmic rays, hot pixels).
+- **Median:** Middle value of sorted pixels. Excellent outlier rejection but slower than average.
+- **Sigma and MAD Clipping:** reject, iteratively, the pixels beyond N standard deviations (or median absolute deviations) from the median
+- **Winsorized Sigma:** Similar to Kappa-Sigma but replaces outliers with clipped values instead of rejecting them completely.
+- **Linear Fit and Generalized ESD:** rejection around a fitted line, and the Generalized Extreme Studentized Deviate test for large stacks
+Advanced Stacking Options:
+- **Image Weighting:** weight the frames by noise, weighted FWHM, star count or the number of stacked images
+- **Scaling:** Normalize brightness variations between frames
+- **Normalization Mode:** additive or multiplicative, with or without scaling; Fast normalization uses quicker estimators
+- **Overlap Normalization:** Levels the frames of a mosaic by measuring only the areas they share, using the statistics stored in the sequence file.
+- **Feathering:** Blends the edges of the frames over the chosen distance, using distance masks kept in the cache folder of the sequence.
+- **Percentile Clipping:** rejects the pixels too far from the median in proportion to it, for small stacks
+- **Drizzle:** enabled at registration, it stacks undersampled frames at a larger scale
+Stacking Workflow:
+- Load Registered Images: Select the aligned image sequence
+- Choose Stacking Mode: Select algorithm matching your needs and data quality
+- Configure Rejection: Set sigma levels or percentages based on frame count
+- Configure Weighting: Optionally weight by quality metrics
+- Configure Normalization: Select normalization method for frame scaling
+- Execute Stack: Combine and output final integrated image
+Tip: More frames allow aggressive rejection. With N=3 frames, use median. With N>10, sigma clipping with sigma=2.5 works well
+### Output & Quality Assessment
+After stacking, the result is ready for post-processing:
+- Statistical Quality: Check SNR improvement from number of stacked frames
+- Visual Inspection: Inspect for comet trails, airplane tracks, or registration errors
+- Background Removal: Apply ABE or CBE to eliminate gradients
+- Color Correction: Calibrate colors using PCC or manual temperature adjustment
+- Stretching & Enhancement: Apply GHS, curves, or AI tools for final presentation
+## Channel Operations
+### Extract Channels
+Splits RGB image into separate R, G, B windows.
+### Combine Channels
+Combines separate channel images into one RGB image.
+### Linear Fit
+Fits the channels of a color image linearly to a reference channel (the brightest, the faintest, or R, G or B), or a mono image to a reference file. Useful before combining separate channels into a color image.
+### Star Recomposition
+Blends starless and star-only images with adjustable parameters.
+### Image Blending
+Advanced tool to blend two images (Base and Top) with common layer-blending modes and range masking:
+- **Supported Modes:** Normal, Multiply, Screen, Overlay, Add, Subtract, Difference, Soft Light, Hard Light.
+- **Range Masking:** Control the range of pixels from the top image that are applied using Low/High range and feathering.
+- **Channel Choice:** Select specific channels (R, G, B, or All) when blending a monochrome image onto a color one.
+### Debayer
+Converts RAW Bayer pattern images to full color.
+### Extract Luminance
+Extracts the luminance (brightness) channel from an RGB image into a separate grayscale window. Useful for processing the L channel independently before recombining.
+### Recombine Luminance
+Replaces the luminance channel of an RGB image with a processed version. Select the source luminance and target color image, then blend with adjustable intensity.
+### Remove Pedestal
+Subtracts the black floor of the image: its minimum, a low percentile or the first non-zero value, per channel or on all channels together. Useful before stretching to ensure true black levels.
+### Perfect Palette Picker
+Create stunning narrowband composites with full control:
+- Mix Ha, OIII, and SII channels with adjustable intensity
+- Choose from presets like SHO (Hubble), HOO, HSO, Foraxx, and more
+- Real-time preview of the color palette
+### Continuum Subtraction
+Enhances narrowband details by subtracting broadband continuum/star light:
+- Subtracts a scaled continuum image (or RGB channel) from narrowband data
+- Adjust Q-Factor to control subtraction strength
+- Reveals faint nebular structures hidden by stars
+### Align Channels
+Aligns multiple open images to a reference using star registration:
+- Ideal for aligning separate narrowband or RGB channel exposures
+- Supports translation, rotation, and scale correction
+- Second mode: aligns the R, G and B channels of one colour image on a reference channel
+### NB to RGB Stars
+Blends narrowband star channels with RGB star data:
+- Load Ha, OIII, and SII narrowband star channels
+- Optionally add OSC broadband star data
+- Adjust Ha:OIII ratio, star stretch, and color saturation
+### Narrowband Normalization
+Normalizes and balances narrowband channels for compositing:
+- Supports Ha/OIII/SII with multiple blend and lightness modes
+- Dynamic range compression with highlight recovery
+- Compatible with pure narrowband and mixed narrowband/OSC workflows
+Channel operations also include red/blue swapping, monochrome-to-RGB conversion, and narrowband extraction.
+## Filters & Enhancement
+### CLAHE
+Contrast Limited Adaptive Histogram Equalization. Enhances local contrast in different regions of the image:
+- **Clip Limit:** Controls contrast amplification. Higher values increase contrast but may introduce noise.
+- **Grid Size:** Size of tiles for local processing. Smaller tiles increase local detail.
+### Wavescale HDR
+Multiscale HDR transformation to reveal details in both highlights and shadows:
+- Uses wavelet decomposition to process different structural scales
+- **Compression:** Controls dynamic range compression strength
+- **Scales:** Number of wavelet layers to process
+- **Mask Gamma:** Adjusts protection of bright areas
+### Multiscale Decomposition
+Decomposes the image into multiple wavelet layers for local editing:
+- Each layer represents structures at a specific spatial scale
+- Independently adjust gain, threshold, and noise reduction per layer
+- Preview individual layers or the final recomposed result
+- Send the result to a new image or apply it to the current one
+### Star Halo Removal
+Tool to detect and subtract halos around bright stars, improving image clarity and preventing halo overlaps.
+### Morphology
+Applies morphological operations (Erosion, Dilation, Opening, Closing, Gradient, Top Hat, Black Hat) to modify the shape and size of structures in the image, such as stars. Useful for star reduction or enhancing fine details.
+### Additional Filters
+Additional filters cover deconvolution, denoising, unsharp sharpening, wavelets, frequency separation, edge-preserving filtering, banding and linear-defect removal, cosmetic correction, isophote modeling, negative processing, and dark-structure enhancement.
+## Stars, PSF & Optics
+### Star Analysis
+Analyzes star quality metrics (FWHM, roundness, etc.)
+### Aberration Inspector
+Displays a 3x3 grid of zoomed panels from the corners, edges, and center of your image. Useful for evaluating optical quality, coma, and field curvature across your frame.
+### PSF and Optical Diagnostics
+Star tools synthesize stars, fit and inspect point-spread functions, display kernels and profiles, and analyze dithering. Optical diagnostics cover sensor tilt, focal-plane quality, intensity plots, image-region inspection, and trail detection.
+## Astrometry & Photometry
+### Plate Solving
+Identifies the exact sky coordinates of your image:
+- Adds WCS (World Coordinate System) metadata
+- Required for PCC and annotation tools
+- The native solver matches the stars with the Gaia catalogue online, from the centre of the field and the pixel scale (read from the header when present)
+- ASTAP, when installed, solves offline with its own star database, also without a known centre
+### Image Annotator
+Manual + automatic annotation system for scientific overlays and presentation exports:
+- Automatic catalogs: Messier, NGC, IC, LdN, Sh2, HyperLeda (PGC), Stars and Constellations, with a compass
+- Optional WCS RA/Dec grid overlay with dynamic spacing
+- Manual drawing tools: circles, rectangles, arrows, and text labels
+- Undo/Redo editing workflow with persistent annotations across reopen
+- Use Save with Burn Annotations to imprint overlays into exported display images
+### WCS Mosaic Builder
+Assembles multiple plate-solved images into a single seamless mosaic:
+- Select two or more open images - all must carry valid WCS astrometric solutions
+- Choose a reference anchor image that defines the output projection plane and pixel scale
+- Set the feathering distance (pixels) to control the width of the blending transition between panels
+### Astrometry and Sky Views
+Copy, add, or remove astrometric solutions; inspect or correct field distortion, remove SIP distortion, create sky-map projections, explore object positions, and calculate field rotation for alt-az mounts.
+### Catalogues and Photometry
+Search, query, and export catalogues; manage local catalogue data; compare or offset magnitudes; measure stars, find comparison stars, estimate signal-to-noise, build light curves, screen for transient objects, and export observations.
+## Planetary & Solar
+Planetary tools add solar, lunar, and planetary processing (SLaP), derotation, planetary wavelets, projections, and solar post-processing.
+## Utilities
+### Pixel Math
+Apply mathematical expressions to images:
+- Combine images with formulas
+- Use $T for the target image, image files between $ signs ($file.fit$), the channels r, g, b and the references I1 to I10
+### Rotate & Crop
+Crop and rotate the image with precision:
+- Draw a crop selection directly on the image
+- Set an aspect ratio constraint or crop freely
+- Rotate by any angle in degrees
+- Batch Crop: applies the same crop to all currently open images
+### Image Binning
+Reduce image dimensions by combining adjacent pixels:
+- Improves signal-to-noise ratio by coherent data aggregation
+- Supported binning factors: 2x2 and 3x3
+- Useful for reducing file size while preserving essential data integrity
+- Ideal for preprocessing undersampled or noisy data
+### Image Upscale
+Enlarge images with selectable interpolation methods:
+- **Nearest Neighbor:** Fastest method, preserves sharp transitions, suitable for specific use cases
+- **Bilinear:** Good balance between speed and quality
+- **Bicubic:** Higher quality with smooth gradations (recommended for most astrophotography images)
+- **Lanczos4:** Highest quality interpolation, best for detailed astronomical data (slower)
+### Correction Brush
+Interactive tool to remove artifacts and blemishes:
+- **Content-Aware:** fills the disc with the best matching patch of the surroundings, blended seamlessly (slower but best quality)
+- **Standard:** Uses median sampling from surrounding areas (faster)
+- **Clone Stamp:** Ctrl+click sets the source; every click copies the disc from the same offset
+### RAW to FITS Converter
+Batch converts camera RAW files to FITS format:
+- Supports common camera RAW formats
+- Preserves capture metadata in FITS headers
+### FITS Header Editor
+View and edit FITS header metadata.
+### FITS Bundle Export
+Writes several images into one multi-extension FITS file:
+- One cube of frames, or one image extension per frame
+- 32-bit or 64-bit float, 16-bit or 8-bit integer samples
+### Blink Comparator
+Overlay and compare two active views by alternating their display:
+- Select two views from the dropdown menus
+- Adjust blink rate (ms) and use Play/Pause to toggle the animation
+- Use zoom controls (+, -, Fit) and AutoStretch for better inspection
+### Sequences, Files and Geometry
+Sequence and file utilities apply wavelets to whole sequences, batch-edit headers or rename files, inspect GPS metadata, and organize bundles and workflows. Finishing tools add soft proofing and signatures; an additional exporter prepares images for online sharing or analysis.
+Image utilities resize the canvas, crop to an equatorial rectangle, and convert images, RAW captures, or entire folders into sequences. Live stacking incorporates incoming frames, while a combined registration-and-stacking workflow aligns and combines a sequence in one run.
+### VeraLux
+The VeraLux submenu inside Utilities groups narrowband alchemy, curves, HyperMetric stretch, background and gradient correction (Nox), structure enhancement (Revela), denoising (Silentium), star-layer composition, and color grading (Vectra).
+### Exports and Views
+Save Checkpoint preserves a restorable working state; metadata export records image information as JSON. Save also writes WebP pictures, and FITS files can be gathered into multi-extension bundles.
+The View menu offers a coordinate grid and compass, display-only PNG snapshots (save or copy), a PDF viewer, and a script console.
+### Updates and Diagnostics
+For troubleshooting, use Settings, Help, or the Console to check update information or open the session log folder.
+## Masks
+Create and apply masks for selective processing:
+- **Create Mask:** Generate masks using Binary, Range Selection, Lightness, Chrominance, Star Mask, and Color-based workflows
+- **Apply Mask:** Load and apply existing mask
+- **Invert Mask:** Invert mask selection
+- **Range Selection:** Control lower/upper limits, fuzziness, linked limits, inversion, and screening options
+- **Color Range:** Target Red/Orange/Yellow/Green/Cyan/Blue/Violet/Magenta with hue fuzziness
+- **Show Overlay:** Toggle mask visualization
+## Main Toolbar & View Controls
+- **Display Modes:** Linear, Auto Stretch, Histogram, ArcSinh, Square Root, and Logarithmic
+- **Channel View:** Switch display between RGB, R, G, and B channels
+- **RGB Link:** Toggle linked/unlinked channel stretching in preview
+- **AutoStretch Target:** Quick target-median presets for display stretch behavior
+- **Burn Display:** Permanently apply current display transform to image data, in full precision when the 24-bit setting is on
+- **Invert Colors:** Diagnostic inverted display toggle
+- **False Color:** False-color visualization for tonal/structural inspection
+- **Link Views:** Synchronize zoom/pan across multiple image windows
+- **View Tiling:** Smart grid, vertical, and horizontal tiling modes
+- **Magnifier Loupe:** Cursor-following magnifier for precise local inspection
+## Effects
+### AstroSpike
+Adds artificial diffraction spikes to bright stars for aesthetic effect:
+- Detection threshold and star size range of the stars that receive spikes
+- Primary and secondary spikes, halos and rainbow effects with their own sliders
+- Add Star and Eraser tools to place or remove stars by hand on the canvas
+### Diffraction Spikes (Telescope Pupil)
+Spikes computed from a simulated telescope pupil rather than drawn as lines:
+- Pupil radius, central obstruction, number and width of the spider vanes and rotation
+- Brightness range of the stars that receive spikes and the scale of each spike
+### RawEditor (Light and Color)
+Global light and color adjustments on one view, with a live preview:
+- Exposure, brightness, contrast, highlights, shadows, whites and blacks
+- White balance, saturation, vibrance, HSL per color band and color grading
+- Tone curves, sharpness, clarity, structure, dehaze, noise reduction, vignette and grain
+## Scripting & Automation
+Scripts automate repeatable processing workflows:
+### Scripts
+Browse and execute built-in processing scripts:
+- Pre-built workflows for common astrophotography tasks
+- Preview script content before executing
+- Double-click a script, or use Run Script or Edit Script, to open it in the Script Runner
+### Script Runner
+Write and run custom processing scripts (.atsf):
+- Define named variables to parameterize script execution
+- Automate complex multi-step image processing workflows
+### Two Kinds of Scripts
+- **AstroT scripts (.atsf):** AstroT commands, one per line. Script Runner, the command line of the Console panel, the console window and astrot-cli run them in the same way; .ssf files open too.
+- **JavaScript (.js):** programs for the Script Console, with logic, dialogs and previews; they run the same commands through App.run.
+## Keyboard Shortcuts
+- Ctrl+O | Open file
+- Ctrl+S | Save file
+- Ctrl+Z | Undo
+- Ctrl+Shift+Z | Redo
+- Ctrl+Y | Redo
+- Ctrl+0 | Fit to window
+- Ctrl+1 | Zoom 100%
+- Ctrl + | Zoom in
+- Ctrl - | Zoom out
+- F1 | Help
+## Tips & Best Practices
+- Always work on a copy of your original data
+- Use Undo frequently - every operation is reversible
+- For best results, stretch AFTER background removal
+- Enable RGB Link for color images to maintain color balance
+- Check the Console panel for processing messages
+## Commands of the Scripts
+Scripts (.atsf and .ssf) contain one command per line. Parameters in [brackets] are optional, and a line that starts with # is a comment shown in the log.
+- `cd <path>`: Change the working directory
+- `load <file>`: Load an image
+- `save <file>`: Save the current image, at the depth chosen with set16bits or set32bits
+- `close`: Close the current image
+- `convert <name> [-debayer] [-out=<folder>]`: Convert the files of the folder into a sequence
+- `link <name> [-out=<folder>]`: Link the FITS files of the folder into a sequence
+- `calibrate <seq> [-bias=<file>] [-dark=<file>] [-flat=<file>] [-cfa] [-debayer]`: Calibrate a sequence
+- `register <seq> [-2pass] [-drizzle]`: Register a sequence on its stars
+- `seqplatesolve <seq> [-force] [-noreg] [-catalog=<name>] [-localasnet]`: Solve every frame of a sequence, skipping those already solved
+- `seqapplyreg <seq> [-framing=max]`: Write the aligned frames of a registered sequence
+- `stack <seq> rej <low> <high> [-norm=addscale] [-weight=<noise|wfwhm|nbstars|nbstack|psfsw|psfsnr>] [-overlap_norm] [-feather=<px>] [-out=<name>]`: Stack a sequence
+- `rgbcomp <r> <g> <b> [-out=<name>]`: Create a color image from three mono images
+- `pm "<expression>"`: Run a PixelMath formula
+- `rotate <angle>`, `resample <factor>`, `crop [x y w h]`: Geometric transformations
+- `fmul <value>`, `offset <value>`, `neg`: Basic pixel operations
+Every command, with all its options, is listed by `help` in the console and in the Command Reference of the documentation (docs/commands.md).
+"#;
+
+/// The opening of the guide, the text of the welcome window: what to set up and the recommended
+/// workflow.
+pub fn welcome_text() -> &'static str {
+    let opening = MANUAL.split_once("## Getting Started").map_or(MANUAL, |(opening, _)| opening);
+    // The window has its own title.
+    opening.split_once('\n').map_or(opening, |(_, rest)| rest)
+}
+
+/// Draws the whole guide.
+pub fn render(ui: &mut egui::Ui, lang: crate::l10n::Lang) {
+    render_text(ui, MANUAL, lang);
+}
+
+/// Draws a part of the guide in a language: headings, bullets and paragraphs, with the bold and
+/// code spans of the markup.
+pub fn render_text(ui: &mut egui::Ui, source: &str, lang: crate::l10n::Lang) {
+    use crate::theme::PALETTE;
+    for line in source.lines() {
+        let (text, size, color, bullet) = if let Some(t) = line.strip_prefix("### ") {
+            (t, 15.0, PALETTE.help_h3, false)
+        } else if let Some(t) = line.strip_prefix("## ") {
+            ui.add_space(8.0);
+            (t, 17.0, PALETTE.help_h2, false)
+        } else if let Some(t) = line.strip_prefix("# ") {
+            (t, 22.0, PALETTE.help_h1, false)
+        } else if let Some(t) = line.strip_prefix("- ") {
+            (t, 13.0, PALETTE.help_body, true)
+        } else {
+            (line, 13.0, PALETTE.help_body, false)
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        let text = crate::l10n::tr(lang, text);
+        let heading = size > 13.5;
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = ui.available_width() - if bullet { 18.0 } else { 0.0 };
+        let mut bold = false;
+        let mut code = false;
+        let mut rest = text;
+        while !rest.is_empty() {
+            let (cut, toggle) = match (rest.find("**"), rest.find('`')) {
+                (Some(a), Some(b)) if a < b => (a, 1),
+                (Some(a), None) => (a, 1),
+                (_, Some(b)) => (b, 2),
+                (None, None) => (rest.len(), 0),
+            };
+            let piece = &rest[..cut];
+            if !piece.is_empty() {
+                let mut format = egui::TextFormat {
+                    font_id: if code { egui::FontId::monospace(size - 1.0) } else { egui::FontId::proportional(size) },
+                    color: if bold && !heading { PALETTE.help_h3 } else { color },
+                    ..Default::default()
+                };
+                if code {
+                    format.background = egui::Color32::from_gray(51);
+                }
+                job.append(piece, 0.0, format);
+            }
+            match toggle {
+                1 => {
+                    bold = !bold;
+                    rest = &rest[cut + 2..];
+                }
+                2 => {
+                    code = !code;
+                    rest = &rest[cut + 1..];
+                }
+                _ => break,
+            }
+        }
+        if bullet {
+            ui.horizontal_top(|ui| {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("\u{2022}").color(PALETTE.help_body));
+                // In a row a label takes the width of its text unless it is told to wrap.
+                ui.add(egui::Label::new(job).wrap());
+            });
+        } else if heading {
+            ui.label(job);
+        } else {
+            ui.label(job);
+            ui.add_space(2.0);
+        }
+    }
+}

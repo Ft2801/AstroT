@@ -1,0 +1,55 @@
+AstroT, a Professional Astrophotography Processing Suite
+Copyright (C) 2026 Fabio Tempera (Ft2801) and the AstroT contributors
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+General Public License for more details.
+
+The full text of the licence is in the file LICENSE.  The attribution of every source file, and of
+every project whose algorithms, formats or data the suite implements or uses, is in ATTRIBUTION.md,
+in LICENSE-THIRD-PARTY.md and in the header of each file.
+
+## Copyright holders of the sources the suite derives from
+
+AstroT carries code of the following projects, and implements algorithms, formats and workflows
+of each of them:
+
+  * **TStar**, a Professional Astrophotography Processing Suite,
+    https://github.com/Ft2801/TStar, Copyright (C) 2026 **Fabio Tempera (Ft2801)**, GPL-3.0.
+  * **Siril**, https://gitlab.com/free-astro/siril, Copyright (C) 2012-2026 **Cyril Richard,
+    Vincent Hourdin and the Siril contributors (team free-astro)**, GPL-3.0-or-later.
+  * **Seti Astro Suite Pro**, https://github.com/setiastro/setiastrosuitepro, Copyright (C)
+    2024-2026 **Franklin Marek (Seti Astro)**, GPL-3.0.
+  * **RapidRAW**, https://github.com/CyberTimon/RapidRAW, Copyright (C) **Timon Kach**,
+    AGPL-3.0-only, used by the RawEditor module under the section 13 compatibility with GPL-3.0.
+
+The header of every file names the projects that file carries, with the same names and links.
+
+## Third-party components of this distribution
+
+  * Rust crates, linked into the binaries.  The inventory, with the licence class of every crate,
+    is in LICENSE-THIRD-PARTY.md.
+  * The **Space Grotesk** typeface, designed by **Florian Karsten** and released by The Space
+    Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk), Copyright (C) 2020,
+    under the SIL Open Font License 1.1.  The licence text is assets/fonts/OFL.txt.
+  * Astronomical catalogues and spectral data, bundled in release packages for offline use and
+    refreshed by `cargo xtask data` from the sources pinned in data.lock, under the terms of those
+    sources
+    (Siril annotation catalogues and SPCC database, Seti Astro Suite Pro data files, VizieR VII/237
+    for the PGC catalogue).
+  * AI model files, which the suite does not redistribute either: `models` downloads them from
+    the project release endpoint or the pinned mirror of the manifest. The GraXpert networks belong
+    to the GraXpert project
+    (initiated by Frank Sackenheim, developed by Steffen Hirtle and contributors,
+    https://github.com/Steffenhir/GraXpert); the aberration remover belongs to **Riccardo
+    Alberghi** (https://github.com/riccardoalberghi/abberation_models); the Cosmic Clarity networks
+    belong to **Franklin Marek (Seti Astro)**. `crates/astrot-net/src/models.rs` records the
+    source, size, SHA-256 and licence of every file; docs/models.md describes the store and its
+    integrity rules.
+
+Names of other programs are used only to state provenance and to describe the behaviour the suite
+implements; they remain the trademarks of their respective owners.

@@ -1,0 +1,249 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from Siril
+// (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
+// Richard, Vincent Hourdin and the Siril contributors (team free-astro),
+// licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
+// in 2026.
+// -----------------------------------------------------------------------------
+
+//! The shooting data of a RAW file built on TIFF (CR2, NEF, ARW, DNG, PEF, ORF, RW2 and the
+//! others): exposure, aperture, ISO, focal length and the date of the shot, written to the
+//! header as `readraw_in_cfa` of the reference writes them from LibRaw.
+
+use astrot_core::{CardValue, Metadata};
+
+const EXPOSURE_TIME: u16 = 0x829a;
+const F_NUMBER: u16 = 0x829d;
+const EXIF_IFD: u16 = 0x8769;
+const ISO_SPEED: u16 = 0x8827;
+const DATE_TIME_ORIGINAL: u16 = 0x9003;
+const FOCAL_LENGTH: u16 = 0x920a;
+const DATE_TIME: u16 = 0x0132;
+
+/// A TIFF stream in its byte order.
+struct Tiff<'a> {
+    bytes: &'a [u8],
+    little: bool,
+}
+
+impl Tiff<'_> {
+    fn u16_at(&self, at: usize) -> Option<u16> {
+        let b = self.bytes.get(at..at + 2)?;
+        Some(if self.little { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) })
+    }
+
+    fn u32_at(&self, at: usize) -> Option<u32> {
+        let b = self.bytes.get(at..at + 4)?;
+        let a = [b[0], b[1], b[2], b[3]];
+        Some(if self.little { u32::from_le_bytes(a) } else { u32::from_be_bytes(a) })
+    }
+
+    /// The entries of the directory at `offset`: tag, type, count and the offset of the value
+    /// (the entry itself when the value fits in four bytes).
+    fn entries(&self, offset: usize) -> Vec<(u16, u16, u32, usize)> {
+        let Some(n) = self.u16_at(offset) else { return Vec::new() };
+        (0..usize::from(n))
+            .filter_map(|i| {
+                let at = offset + 2 + 12 * i;
+                let (tag, kind, count) = (self.u16_at(at)?, self.u16_at(at + 2)?, self.u32_at(at + 4)?);
+                let size = match kind {
+                    1 | 2 | 6 | 7 => 1,
+                    3 | 8 => 2,
+                    4 | 9 | 11 => 4,
+                    5 | 10 | 12 => 8,
+                    _ => return None,
+                } * count as usize;
+                let value = if size <= 4 { at + 8 } else { self.u32_at(at + 8)? as usize };
+                Some((tag, kind, count, value))
+            })
+            .collect()
+    }
+
+    /// LibRaw `getreal`: the value of an entry as a number, whatever its type.
+    fn real(&self, kind: u16, at: usize) -> Option<f64> {
+        match kind {
+            3 => self.u16_at(at).map(f64::from),
+            4 => self.u32_at(at).map(f64::from),
+            8 => self.u16_at(at).map(|v| f64::from(v as i16)),
+            9 => self.u32_at(at).map(|v| f64::from(v as i32)),
+            5 | 10 => {
+                let (num, den) = (self.u32_at(at)?, self.u32_at(at + 4)?);
+                if den == 0 {
+                    return None;
+                }
+                Some(if kind == 5 { f64::from(num) / f64::from(den) } else { f64::from(num as i32) / f64::from(den as i32) })
+            }
+            _ => None,
+        }
+    }
+
+    fn text(&self, at: usize, count: u32) -> Option<String> {
+        let b = self.bytes.get(at..at + count as usize)?;
+        let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+        Some(String::from_utf8_lossy(&b[..end]).trim().to_string())
+    }
+}
+
+/// The shooting data found in the TIFF directories of the file.
+#[derive(Debug, Default, PartialEq)]
+struct Shot {
+    exposure: Option<f32>,
+    aperture: Option<f32>,
+    iso: Option<f32>,
+    focal: Option<f32>,
+    date: Option<String>,
+}
+
+fn read_shot(bytes: &[u8]) -> Option<Shot> {
+    let little = match bytes.get(..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let tiff = Tiff { bytes, little };
+    let mut shot = Shot::default();
+    let mut exif = None;
+    let mut ifd = tiff.u32_at(4)? as usize;
+    let mut seen = Vec::new();
+    // Every directory of the chain, then the EXIF directory the first one points to.
+    while ifd != 0 && ifd < bytes.len() && !seen.contains(&ifd) && seen.len() < 16 {
+        seen.push(ifd);
+        let entries = tiff.entries(ifd);
+        for &(tag, _, count, at) in &entries {
+            match tag {
+                EXIF_IFD if exif.is_none() => exif = tiff.u32_at(at).map(|v| v as usize),
+                DATE_TIME if shot.date.is_none() => shot.date = tiff.text(at, count),
+                _ => {}
+            }
+        }
+        let next = ifd + 2 + 12 * entries.len();
+        ifd = tiff.u32_at(next).unwrap_or(0) as usize;
+    }
+    if let Some(exif) = exif {
+        for (tag, kind, count, at) in tiff.entries(exif) {
+            let real = || tiff.real(kind, at).filter(|v| v.is_finite()).map(|v| v as f32);
+            match tag {
+                EXPOSURE_TIME => shot.exposure = real(),
+                F_NUMBER => shot.aperture = real(),
+                ISO_SPEED => shot.iso = real(),
+                FOCAL_LENGTH => shot.focal = real(),
+                DATE_TIME_ORIGINAL => shot.date = tiff.text(at, count).or(shot.date.take()),
+                _ => {}
+            }
+        }
+    }
+    Some(shot)
+}
+
+/// LibRaw `get_timestamp` then the engine `g_date_time_new_from_unix_utc`: the date of the camera
+/// is local time, turned into the instant of the shot and written in UTC.
+fn date_obs(exif: &str) -> Option<String> {
+    use chrono::TimeZone;
+    let naive = chrono::NaiveDateTime::parse_from_str(exif.trim(), "%Y:%m:%d %H:%M:%S").ok()?;
+    let local = chrono::Local.from_local_datetime(&naive).earliest()?;
+    Some(local.with_timezone(&chrono::Utc).format("%Y-%m-%dT%H:%M:%S").to_string())
+}
+
+/// Write the shooting data of the RAW file to the header: `DATE-OBS`, `EXPTIME`, `APERTURE`,
+/// `ISOSPEED` and `FOCALLEN`, each only when the file carries a positive value.
+pub(crate) fn shooting_cards(bytes: &[u8], meta: &mut Metadata) {
+    let Some(shot) = read_shot(bytes) else { return };
+    if let Some(date) = shot.date.as_deref().and_then(date_obs) {
+        meta.set("DATE-OBS", CardValue::Str(date), "YYYY-MM-DDThh:mm:ss observation start, UT");
+    }
+    let positive = |v: Option<f32>| v.filter(|v| *v > 0.0).map(f64::from);
+    if let Some(v) = positive(shot.exposure) {
+        meta.set("EXPTIME", CardValue::Real(v), "[s] Exposure time duration");
+    }
+    if let Some(v) = positive(shot.aperture) {
+        meta.set("APERTURE", CardValue::Real(v), "Aperture of the instrument");
+    }
+    if let Some(v) = positive(shot.iso) {
+        meta.set("ISOSPEED", CardValue::Real(v), "ISO camera setting");
+    }
+    if let Some(v) = positive(shot.focal) {
+        meta.set("FOCALLEN", CardValue::Real(v), "[mm] Focal length");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A little-endian TIFF with IFD0 pointing to an EXIF directory of five entries.
+    fn sample() -> Vec<u8> {
+        let mut b = b"II*\0".to_vec();
+        b.extend(8u32.to_le_bytes());
+        // IFD0 at 8: one entry (the EXIF pointer), next IFD 0.
+        b.extend(1u16.to_le_bytes());
+        b.extend(EXIF_IFD.to_le_bytes());
+        b.extend(4u16.to_le_bytes());
+        b.extend(1u32.to_le_bytes());
+        b.extend(26u32.to_le_bytes());
+        b.extend(0u32.to_le_bytes());
+        // EXIF IFD at 26: five entries, values after it at 26 + 2 + 60 + 4 = 92.
+        let entries: [(u16, u16, u32, u32); 5] = [
+            (EXPOSURE_TIME, 5, 1, 92),
+            (F_NUMBER, 5, 1, 100),
+            (ISO_SPEED, 3, 1, 1600),
+            (DATE_TIME_ORIGINAL, 2, 20, 108),
+            (FOCAL_LENGTH, 5, 1, 128),
+        ];
+        b.extend(5u16.to_le_bytes());
+        for (tag, kind, count, value) in entries {
+            b.extend(tag.to_le_bytes());
+            b.extend(kind.to_le_bytes());
+            b.extend(count.to_le_bytes());
+            b.extend(value.to_le_bytes());
+        }
+        b.extend(0u32.to_le_bytes());
+        for (num, den) in [(612u32, 10u32), (2, 1)] {
+            b.extend(num.to_le_bytes());
+            b.extend(den.to_le_bytes());
+        }
+        b.extend(b"2015:06:20 00:18:33\0");
+        b.extend(100u32.to_le_bytes());
+        b.extend(1u32.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn the_shooting_data_of_the_exif_directory_is_read() {
+        let shot = read_shot(&sample()).unwrap();
+        assert_eq!(shot.exposure, Some(61.2));
+        assert_eq!(shot.aperture, Some(2.0));
+        assert_eq!(shot.iso, Some(1600.0));
+        assert_eq!(shot.focal, Some(100.0));
+        assert_eq!(shot.date.as_deref(), Some("2015:06:20 00:18:33"));
+        let mut meta = Metadata::default();
+        shooting_cards(&sample(), &mut meta);
+        // The single precision value of LibRaw, as the reference writes it.
+        assert_eq!(meta.get_f64("EXPTIME"), Some(f64::from(61.2f32)));
+        assert_eq!(meta.get_f64("ISOSPEED"), Some(1600.0));
+        assert!(meta.get_str("DATE-OBS").is_some_and(|d| d.len() == 19 && d.contains('T')));
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_tiff_has_no_shooting_data() {
+        let mut meta = Metadata::default();
+        shooting_cards(b"not a tiff", &mut meta);
+        assert!(meta.get_str("DATE-OBS").is_none());
+    }
+}

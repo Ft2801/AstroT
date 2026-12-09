@@ -1,0 +1,1130 @@
+// -----------------------------------------------------------------------------
+// This file is part of AstroT, a Professional Astrophotography Processing Suite.
+// Copyright (C) 2026 Fabio Tempera (Ft2801)
+//
+// AstroT is free software: you can redistribute it and/or modify it under the
+// terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version.
+//
+// AstroT is distributed in the hope that it will be useful, but WITHOUT ANY
+// WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+// A PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along with
+// AstroT.  If not, see <https://www.gnu.org/licenses/>.
+//
+// -----------------------------------------------------------------------------
+// This file is derived from or incorporates code from Siril
+// (https://gitlab.com/free-astro/siril), Copyright (C) 2012-2026 Cyril
+// Richard, Vincent Hourdin and the Siril contributors (team free-astro),
+// licensed under GPL-3.0-or-later.  Modified by Fabio Tempera (Ft2801)
+// in 2026.
+//
+// This file is derived from or incorporates code from TStar
+// (https://github.com/Ft2801/TStar), a Professional Astrophotography
+// Processing Suite, Copyright (C) 2026 Fabio Tempera (Ft2801), licensed
+// under GPL-3.0.  Modified by Fabio Tempera (Ft2801) in 2026.
+// -----------------------------------------------------------------------------
+
+use astrot_core::{Error, Image, Rect, Result};
+use astrot_ops::Interpolation;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{de, engine_to_tstar, ser};
+use crate::registry::{CommandSpec, Origin};
+use crate::{Engine, Outcome, words};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+enum Frame {
+    /// The engine display frame (bottom-up rows).
+    BottomUp,
+    /// the viewer frame (row 0 = first stored row, on top).
+    #[default]
+    TopDown,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CropCmd {
+    #[serde(default)]
+    x: usize,
+    #[serde(default)]
+    y: usize,
+    #[serde(default)]
+    w: usize,
+    #[serde(default)]
+    h: usize,
+    #[serde(default)]
+    frame: Frame,
+    /// `crop` without coordinates: the engine crops to the selection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    selection: bool,
+}
+
+fn parse_crop(args: &[String]) -> Result<Value> {
+    // `-mask` is not one of the mask-aware commands: the reference rejects it as an argument.
+    for a in args {
+        let key = a.split('=').next().unwrap_or(a);
+        if a.starts_with('-') && key != "-frame" {
+            return Err(Error::param("crop", format!("Unknown parameter {a}, aborting.")));
+        }
+    }
+    let pos = words::positionals(args);
+    if pos.is_empty() {
+        return ser(&CropCmd { x: 0, y: 0, w: 0, h: 0, frame: Frame::BottomUp, selection: true });
+    }
+    let [x, y, w, h] = pos.as_slice() else { return Err(words::usage_err("crop x y width height [-frame=bottomup|topdown]")) };
+    let c = CropCmd {
+        x: words::uint(x, "x")? as usize,
+        y: words::uint(y, "y")? as usize,
+        w: words::uint(w, "width")? as usize,
+        h: words::uint(h, "height")? as usize,
+        frame: match words::opt(args, "frame").map(str::to_ascii_lowercase).as_deref() {
+            None | Some("bottomup") => Frame::BottomUp,
+            Some("topdown") => Frame::TopDown,
+            Some(other) => return Err(Error::param("frame", format!("unknown frame {other} (bottomup|topdown)"))),
+        },
+        selection: false,
+    };
+    if c.w == 0 || c.h == 0 {
+        return Err(Error::param("crop", "width and height must be > 0"));
+    }
+    ser(&c)
+}
+
+/// The engine X-Trans patterns (`filter_pattern` in `demosaicing.c`).
+pub(crate) const XTRANS: [&str; 4] = [
+    "GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG",
+    "RBGBRGGGRGGBGGBGGRBRGRBGGGBGGRGGRGGB",
+    "GRGGBGBGBRGRGRGGBGGBGGRGRGRBGBGBGGRG",
+    "GBGGRGRGRBGBGBGGRGGRGGBGBGBRGRGRGGBG",
+];
+
+/// The engine `crop()` on a CFA image rounds the area in its own frame (ROW-002): Bayer images to
+/// even x, y, width and height, X-Trans images to multiples of 6, width and height at least 2.
+pub(super) fn plan_cfa_crop_area(img: &astrot_core::Image, a: [usize; 4]) -> [usize; 4] {
+    let Some(b) = img.meta.get_str("BAYERPAT").map(str::trim_end) else { return a };
+    let bayer = ["RGGB", "BGGR", "GBRG", "GRBG"].iter().any(|p| p.eq_ignore_ascii_case(b));
+    let xtrans = XTRANS.iter().any(|p| p.eq_ignore_ascii_case(b));
+    let [mut x, mut y, mut w, mut h] = a;
+    if bayer {
+        x &= !1;
+        y &= !1;
+        w &= !1;
+        h &= !1;
+    } else if xtrans {
+        x -= x % 6;
+        y -= y % 6;
+        w -= w % 6;
+        h -= h % 6;
+    } else {
+        return a;
+    }
+    [x, y, w.max(2), h.max(2)]
+}
+
+/// Crop with the engine's semantics in the engine frame (CFA rounding included); returns the area
+/// actually used, in the requested frame.
+pub(super) fn crop_image(img: &astrot_core::Image, c: [usize; 4], plan_frame: bool) -> Result<(astrot_core::Image, [usize; 4])> {
+    let [x, y, w, h] = c;
+    if x + w > img.width() || y + h > img.height() {
+        return Err(Error::param("crop", "crop: invalid area (exceeds the image)"));
+    }
+    let a = if plan_frame { plan_cfa_crop_area(img, c) } else { c };
+    let [x, y, w, h] = a;
+    if x + w > img.width() || y + h > img.height() {
+        return Err(Error::param("crop", "crop: invalid area (exceeds the image)"));
+    }
+    let row = if plan_frame { engine_to_tstar(img, y, h)? } else { y };
+    Ok((astrot_ops::crop(img, Rect::new(x, row, w, h))?, a))
+}
+
+/// The engine `process_crop`: a selection (`boxselect`) takes precedence over the coordinates.
+fn exec_crop(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let c: CropCmd = de(p)?;
+    let plan_frame = c.frame == Frame::BottomUp;
+    let area = match e.selection.filter(|s| plan_frame && s.w > 0 && s.h > 0) {
+        Some(s) => [s.x, s.y, s.w, s.h],
+        None if c.selection => return Err(Error::param("crop", "Crop: select a region or provide x, y, width, height")),
+        None => [c.x, c.y, c.w, c.h],
+    };
+    let (out, [x, y, w, h]) = crop_image(e.image()?, area, plan_frame)?;
+    // WCS propagation (AST-001): adjust CRPIX for the crop offset.
+    let mut out = out;
+    if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&out.meta) {
+        let new_crpix = [wcs.crpix[0] - x as f64, wcs.crpix[1] - y as f64];
+        out.meta.set("CRPIX1", astrot_core::CardValue::Real(new_crpix[0]), "reference pixel X (cropped)");
+        out.meta.set("CRPIX2", astrot_core::CardValue::Real(new_crpix[1]), "reference pixel Y (cropped)");
+    }
+    e.image = Some(out);
+    Ok(Outcome::msg(format!("Crop (x={x}, y={y}, w={w}, h={h})")))
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CropRotateCmd {
+    #[serde(default)]
+    left: i64,
+    #[serde(default)]
+    top: i64,
+    #[serde(default)]
+    width: i64,
+    #[serde(default)]
+    height: i64,
+    #[serde(default)]
+    angle: f64,
+    /// The rectangle itself is turned by `angle` (the crop tool of the viewer) instead of the
+    /// cropped image being rotated afterwards.
+    #[serde(default)]
+    rotated: bool,
+    /// The ratio the rectangle keeps while it is drawn: `-1` free, else width over height.
+    #[serde(default = "free_aspect")]
+    aspect: String,
+    /// The crop of the viewer as the reference's `getCropState` gives it: the centre of the turned
+    /// rectangle and its size, in the pixels of the frame as it is shown (row 0 at the top).
+    #[serde(default)]
+    cx: Option<f64>,
+    #[serde(default)]
+    cy: Option<f64>,
+    #[serde(default)]
+    crop_w: Option<f64>,
+    #[serde(default)]
+    crop_h: Option<f64>,
+}
+
+fn free_aspect() -> String {
+    "-1".to_string()
+}
+
+/// The world coordinates `ImageBuffer::cropRotated` gives the cut frame, in double from the
+/// float cosine and sine of the pixels: the reference pixel turned about the centre of the
+/// rectangle, `CD = CD R(theta)`.
+fn crop_rotated_wcs(img: &mut Image, cx: f64, cy: f64, crop_w: f64, crop_h: f64, angle: f64) {
+    let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&img.meta) else { return };
+    let theta = angle as f32 * std::f32::consts::PI / 180.0;
+    let (ct, st) = (f64::from(theta.cos()), f64::from(theta.sin()));
+    let (half_w, half_h) = (f64::from(crop_w as f32 / 2.0), f64::from(crop_h as f32 / 2.0));
+    let (cx, cy) = (f64::from(cx as f32), f64::from(cy as f32));
+    let u = wcs.crpix[0] - 1.0 - cx;
+    let v = wcs.crpix[1] - 1.0 - cy;
+    let new_u = u * ct + v * st;
+    let new_v = -u * st + v * ct;
+    let cd = wcs.cd;
+    let set = |img: &mut Image, key: &str, value: f64| img.meta.set(key, astrot_core::CardValue::Real(value), "");
+    set(img, "CRPIX1", new_u + half_w + 1.0);
+    set(img, "CRPIX2", new_v + half_h + 1.0);
+    set(img, "CD1_1", cd[0] * ct + cd[1] * st);
+    set(img, "CD1_2", cd[0] * (-st) + cd[1] * ct);
+    set(img, "CD2_1", cd[2] * ct + cd[3] * st);
+    set(img, "CD2_2", cd[2] * (-st) + cd[3] * ct);
+}
+
+/// `CropRotate` (`JSCropRotateProcess`): every parameter is optional.
+fn parse_crop_rotate(args: &[String]) -> Result<Value> {
+    let int = |name: &str| -> Result<i64> {
+        match words::opt(args, name) {
+            Some(v) => Ok(words::num(v, name)?.round() as i64),
+            None => Ok(0),
+        }
+    };
+    let angle = match words::opt(args, "angle") {
+        Some(v) => words::num(v, "angle")?,
+        None => 0.0,
+    };
+    let rotated = args.iter().any(|a| a == "-rotated") || words::opt(args, "rotated").is_some_and(|v| v == "1" || v == "true");
+    let aspect = words::opt(args, "aspect").map_or_else(free_aspect, str::to_string);
+    ser(&CropRotateCmd {
+        left: int("left")?,
+        top: int("top")?,
+        width: int("width")?,
+        height: int("height")?,
+        angle,
+        rotated,
+        aspect,
+        cx: None,
+        cy: None,
+        crop_w: None,
+        crop_h: None,
+    })
+}
+
+/// The crop is applied first, and only when the rectangle has an area; the rotation then takes
+/// an angle in degrees, ignored below a thousandth (the scripting process) and again below a
+/// tenth (`ImageBuffer::rotate` itself).
+fn exec_crop_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let c: CropRotateCmd = de(p)?;
+    let img = e.image()?;
+    // `CropRotateDialog::onApply`: `cropRotated(cx, cy, w, h, angle)` in the frame as the viewer
+    // shows it. A FITS frame is held with its first row at the bottom: it is turned top down for
+    // the crop and back after, so the box drawn is the box cut whatever the rows.
+    if let (Some(cx), Some(cy), Some(cw), Some(ch)) = (c.cx, c.cy, c.crop_w, c.crop_h) {
+        if cw <= 1.0 || ch <= 1.0 {
+            return Err(Error::param("crop_rotate", "Please draw a crop rectangle first."));
+        }
+        let top_down = img.meta.display_top_down;
+        let (sw, sh) = (img.width(), img.height());
+        let mut src = img.clone();
+        let mut mask = e.mask.clone().filter(|m| m.len() == sw * sh);
+        // the frame and its world coordinates as the viewer shows them, row 0 at the top
+        let view = (!top_down).then(|| super::top_down::enter(&mut src, mask.as_mut()));
+        let mut out = astrot_ops::crop_rotated(&src, cx, cy, cw, ch, c.angle)?;
+        crop_rotated_wcs(&mut out, cx, cy, cw, ch, c.angle);
+        // `ImageBuffer::cropRotated` gives the mask the same transform
+        let mask = match mask {
+            Some(m) => Some(astrot_ops::crop_rotated(&Image::from_planar(sw, sh, 1, m)?, cx, cy, cw, ch, c.angle)?),
+            None => None,
+        };
+        let mut mask = mask.map(|m| m.data().to_vec());
+        if let Some(view) = view {
+            super::top_down::leave(&mut out, mask.as_mut(), view);
+        }
+        let (w, h) = (out.width(), out.height());
+        e.image = Some(out);
+        if e.mask.is_some() {
+            e.mask = mask;
+        }
+        return Ok(Outcome::msg(format!("Crop applied: {w}x{h} (angle {})", c.angle)));
+    }
+    if c.rotated && c.width > 0 && c.height > 0 {
+        // the rectangle is centred on the middle of the box the dialog gives.
+        let (cx, cy) = (c.left as f64 + c.width as f64 / 2.0, c.top as f64 + c.height as f64 / 2.0);
+        let (cw, ch) = (c.width as f64, c.height as f64);
+        let (sw, sh) = (img.width(), img.height());
+        let mut out = astrot_ops::crop_rotated(img, cx, cy, cw, ch, c.angle)?;
+        crop_rotated_wcs(&mut out, cx, cy, cw, ch, c.angle);
+        let mask = match e.mask.clone().filter(|m| m.len() == sw * sh) {
+            Some(m) => Some(astrot_ops::crop_rotated(&Image::from_planar(sw, sh, 1, m)?, cx, cy, cw, ch, c.angle)?.data().to_vec()),
+            None => None,
+        };
+        let (w, h) = (out.width(), out.height());
+        e.image = Some(out);
+        if e.mask.is_some() {
+            e.mask = mask;
+        }
+        return Ok(Outcome::msg(format!("Crop applied: {w}x{h} (angle {})", c.angle)));
+    }
+    // `JSCropRotateProcess::executeOn`: `crop` then `rotate`, the mask following both
+    let (sw, sh) = (img.width(), img.height());
+    let transform = |src: &Image| -> Result<Image> {
+        let mut out =
+            if c.width > 0 && c.height > 0 { astrot_ops::crop_clamped(src, c.left, c.top, c.width, c.height)? } else { src.clone() };
+        if c.angle.abs() > 0.001 {
+            out = astrot_ops::rotate_bilinear(&out, c.angle as f32)?;
+        }
+        Ok(out)
+    };
+    let out = transform(img)?;
+    let mask = match e.mask.clone().filter(|m| m.len() == sw * sh) {
+        Some(m) => Some(transform(&Image::from_planar(sw, sh, 1, m)?)?.data().to_vec()),
+        None => None,
+    };
+    if e.mask.is_some() {
+        e.mask = mask;
+    }
+    let (w, h) = (out.width(), out.height());
+    e.image = Some(out);
+    Ok(Outcome::msg(format!("Crop/Rotate: {}x{} (crop {}x{} at {},{} angle {})", w, h, c.width, c.height, c.left, c.top, c.angle)))
+}
+
+/// `mirrorx [-bottomup]`: the engine only looks for `-bottomup` as the single argument.
+/// `mirror [-axis=x|y] [-bottomup]`: `mirrorx` (about the horizontal axis, top/bottom) and
+/// `mirrory` (about the vertical axis, left/right) are its two settings.
+fn parse_mirror(args: &[String]) -> Result<Value> {
+    let mut p = json!({ "bottomup": false, "axis": "x" });
+    for a in args {
+        if a == "-bottomup" {
+            p["bottomup"] = json!(true);
+        } else if let Some(v) = a.strip_prefix("-axis=") {
+            match v.to_ascii_lowercase().as_str() {
+                "x" | "horizontal" | "h" => p["axis"] = json!("x"),
+                "y" | "vertical" | "v" => p["axis"] = json!("y"),
+                other => return Err(Error::param("axis", format!("unknown axis {other} (x, y)"))),
+            }
+        } else {
+            return Err(Error::param("mirror", format!("Unknown parameter {a}, aborting.")));
+        }
+    }
+    Ok(p)
+}
+
+/// The unified mirror: the axis picks the vertical or the horizontal flip, the `-bottomup` flag
+/// keeps the engine behaviour of a data-order fix that does nothing on bottom-up data.
+fn exec_mirror(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let axis = p.get("axis").and_then(Value::as_str).unwrap_or("x");
+    if axis == "y" {
+        if p.get("bottomup").and_then(Value::as_bool).unwrap_or(false) {
+            return Err(Error::param("mirror", "-bottomup only applies to the horizontal axis"));
+        }
+        return exec_mirrory(e, p);
+    }
+    exec_mirrorx_axis(e, p.get("bottomup").and_then(Value::as_bool).unwrap_or(false))
+}
+
+/// The engine `mirrorx`: rows reversed and `ROWORDER` toggled (BOTTOM-UP becomes TOP-DOWN, anything
+/// else BOTTOM-UP); with `-bottomup` nothing happens when the data is already bottom-up.
+fn exec_mirrorx_axis(e: &mut Engine, bottomup: bool) -> Result<Outcome> {
+    let img = e.image_mut()?;
+    let is_bottom_up = img.meta.get_str("ROWORDER").map(str::trim_end) == Some("BOTTOM-UP");
+    if bottomup && is_bottom_up {
+        return Ok(Outcome::msg("Image data is already bottom-up"));
+    }
+    // WCS propagation (AST-001): horizontal flip negates cd[0] and cd[1], and adjusts CRPIX1.
+    if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&img.meta) {
+        let w = img.width() as f64;
+        let new_crpix1 = w + 1.0 - wcs.crpix[0];
+        img.meta.set("CRPIX1", astrot_core::CardValue::Real(new_crpix1), "reference pixel X (mirrored)");
+        img.meta.set("CD1_1", astrot_core::CardValue::Real(-wcs.cd[0]), "CD matrix (mirrored X)");
+        img.meta.set("CD1_2", astrot_core::CardValue::Real(-wcs.cd[1]), "CD matrix (mirrored X)");
+    }
+    astrot_ops::mirror_x(img);
+    let next = if is_bottom_up { "TOP-DOWN" } else { "BOTTOM-UP" };
+    img.meta.set("ROWORDER", astrot_core::CardValue::Str(next.into()), "Order of the rows in image array");
+    Ok(if bottomup { Outcome::msg("Mirroring image to convert to bottom-up data") } else { Outcome::default() })
+}
+fn exec_mirrory(e: &mut Engine, _: &Value) -> Result<Outcome> {
+    // WCS propagation (AST-001): vertical flip negates cd[2] and cd[3], and adjusts CRPIX2.
+    if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&e.image()?.meta) {
+        let h = e.image()?.height() as f64;
+        let new_crpix2 = h + 1.0 - wcs.crpix[1];
+        let img = e.image_mut()?;
+        img.meta.set("CRPIX2", astrot_core::CardValue::Real(new_crpix2), "reference pixel Y (mirrored)");
+        img.meta.set("CD2_1", astrot_core::CardValue::Real(-wcs.cd[2]), "CD matrix (mirrored Y)");
+        img.meta.set("CD2_2", astrot_core::CardValue::Real(-wcs.cd[3]), "CD matrix (mirrored Y)");
+    }
+    astrot_ops::mirror_y(e.image_mut()?);
+    Ok(Outcome::default())
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct RotateCmd {
+    degrees: f64,
+    interp: Interpolation,
+    clamp: bool,
+    crop: bool,
+}
+
+/// The engine `process_rotate`: the angle is the first word and is refused outside [0, 360] or when
+/// it is 0 or 360; the defaults are Lanczos-4 with clamping and a cropped frame.
+fn parse_rotate(args: &[String]) -> Result<Value> {
+    // `rotate degree` (the engine), `rotate -angle=degree` (the older Room spelling) and
+    // `rotate -turn=cw|ccw|180` (the lossless quarter and half turns of the viewers) are the
+    // three faces of the same tool: the exact turn wins when it is given.
+    let mut degrees: Option<f64> = None;
+    let mut turn: Option<&str> = None;
+    let mut c = RotateCmd { degrees: 0.0, interp: Interpolation::Lanczos4, clamp: true, crop: true };
+    for a in args {
+        if let Some(v) = a.strip_prefix("-angle=") {
+            degrees = Some(words::num(v, "angle")?);
+        } else if let Some(v) = a.strip_prefix("-turn=") {
+            match v.to_ascii_lowercase().as_str() {
+                "cw" | "90" | "right" => turn = Some("cw"),
+                "ccw" | "270" | "-90" | "left" => turn = Some("ccw"),
+                "180" | "half" | "pi" => turn = Some("180"),
+                other => return Err(Error::param("turn", format!("unknown turn {other} (cw, ccw, 180)"))),
+            }
+        } else if let Some(v) = a.strip_prefix("-interp=") {
+            if v.is_empty() {
+                return Err(Error::param("interp", format!("Missing argument to {a}, aborting.")));
+            }
+            c.interp =
+                Interpolation::parse(v).ok_or_else(|| Error::param("interp", format!("Unknown transformation type {v}, aborting.")))?;
+        } else if a == "-noclamp" {
+            c.clamp = false;
+        } else if a == "-nocrop" {
+            c.crop = false;
+        } else if a.starts_with('-') {
+            return Err(Error::param("arguments", format!("Unknown parameter {a}, aborting.")));
+        } else if degrees.is_none() {
+            degrees = Some(words::num(a, "degree")?);
+        } else {
+            return Err(Error::param("arguments", format!("Unknown parameter {a}, aborting.")));
+        }
+    }
+    if let Some(t) = turn {
+        return Ok(json!({ "turn": t, "crop": c.crop, "interp": c.interp, "clamp": c.clamp }));
+    }
+    let d = degrees.ok_or_else(|| words::usage_err("rotate degree | rotate -turn=cw|ccw|180 | rotate -angle=degree"))?;
+    if !(0.0..=360.0).contains(&d) {
+        return Err(Error::param("degree", format!("Angle {d} not allowed. Should be between 0.0 and 360.0.")));
+    }
+    if d == 0.0 || d == 360.0 {
+        return Err(Error::param("degree", "Angle is 0.0 or 360.0 degrees. Doing nothing..."));
+    }
+    c.degrees = d;
+    // The dialog shows the exact-turn choice next to the free angle: the key is always there.
+    let mut v = ser(&c)?;
+    if let Value::Object(map) = &mut v {
+        map.insert("turn".to_string(), Value::Null);
+    }
+    Ok(v)
+}
+
+/// The engine `verbose_rotate_image` (`src/algos/geometry.c`): the frame is the whole image, or the
+/// selection when there is one (the result is then always cropped), the target size and the
+/// homography come from `GetMatrixReframe`, the half-pixel `cvdisplay2ocv` shift is applied, and
+/// `cvTransformImage` does the warp with the de-ringing clamp of Lanczos-4 and bicubic.
+fn exec_rotate(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    // The exact turns reuse the lossless kernels of the viewers, WCS included.
+    if let Some(turn) = p.get("turn").and_then(Value::as_str) {
+        return match turn {
+            "cw" => exec_rot90cw(e, p),
+            "ccw" => exec_rot90ccw(e, p),
+            _ => exec_rotatepi(e, p),
+        };
+    }
+    let c: RotateCmd = de(p)?;
+    let (w, h, channels) = {
+        let img = e.image()?;
+        (img.width(), img.height(), img.channels())
+    };
+    let selection = e.selection.filter(|s| s.w > 0 && s.h > 0);
+    let (ax, ay, aw, ah) = match selection {
+        Some(s) => (s.x, s.y, s.w, s.h),
+        None => (0, 0, w, h),
+    };
+    // With a selection the engine ignores `-nocrop`: the result is always the size of the selection.
+    let cropped = c.crop || selection.is_some();
+    let (tw, th, homography) = astrot_cv::rotate::reframe(w, h, (ax, ay, aw, ah), c.degrees, cropped);
+    if tw == 0 || th == 0 {
+        return Err(Error::param("degree", "the rotated image has no area"));
+    }
+    let homography = astrot_cv::rotate::display_to_ocv(&homography);
+    let interp = match c.interp {
+        Interpolation::Nearest => astrot_cv::Interpolation::Nearest,
+        Interpolation::Bilinear => astrot_cv::Interpolation::Linear,
+        Interpolation::Bicubic => astrot_cv::Interpolation::Cubic,
+        Interpolation::Area => astrot_cv::Interpolation::Area,
+        Interpolation::Lanczos4 => astrot_cv::Interpolation::Lanczos4,
+    };
+    let planes: Vec<Vec<f32>> = e.image()?.planes().map(<[f32]>::to_vec).collect();
+    let data: Vec<f32> = if super::plan_ushort(e.image()?) {
+        let adu: Vec<Vec<u16>> = crate::parx::map_collect(&planes[..], |p| p.iter().map(|&v| astrot_stats::robust::word_of(v)).collect());
+        let out = astrot_register::global::transform_planes(&adu, w, h, tw, th, &homography, 1.0, interp, c.clamp);
+        out.iter().flat_map(|p| p.iter().map(|&v| f32::from(v) / 65535.0)).collect()
+    } else {
+        let out = astrot_register::global::transform_planes(&planes, w, h, tw, th, &homography, 1.0, interp, c.clamp);
+        out.concat()
+    };
+    let img = e.image_mut()?;
+    // Propagate the WCS (AST-001) before replacing the pixel data.
+    if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&img.meta) {
+        let rad = c.degrees.to_radians();
+        let (cos_a, sin_a) = (rad.cos(), rad.sin());
+        // Rotate the CD matrix: new_CD = R(θ) · old_CD.
+        let new_cd = [
+            cos_a * wcs.cd[0] - sin_a * wcs.cd[2],
+            cos_a * wcs.cd[1] - sin_a * wcs.cd[3],
+            sin_a * wcs.cd[0] + cos_a * wcs.cd[2],
+            sin_a * wcs.cd[1] + cos_a * wcs.cd[3],
+        ];
+        // Rotate the CRPIX around the centre of the source area, then shift to the new origin.
+        let cx = ax as f64 + aw as f64 / 2.0;
+        let cy = ay as f64 + ah as f64 / 2.0;
+        let dx = wcs.crpix[0] - cx;
+        let dy = wcs.crpix[1] - cy;
+        let new_crpix = [cos_a * dx - sin_a * dy + tw as f64 / 2.0, sin_a * dx + cos_a * dy + th as f64 / 2.0];
+        img.meta.set("CRPIX1", astrot_core::CardValue::Real(new_crpix[0]), "reference pixel X (rotated)");
+        img.meta.set("CRPIX2", astrot_core::CardValue::Real(new_crpix[1]), "reference pixel Y (rotated)");
+        img.meta.set("CD1_1", astrot_core::CardValue::Real(new_cd[0]), "CD matrix (rotated)");
+        img.meta.set("CD1_2", astrot_core::CardValue::Real(new_cd[1]), "CD matrix (rotated)");
+        img.meta.set("CD2_1", astrot_core::CardValue::Real(new_cd[2]), "CD matrix (rotated)");
+        img.meta.set("CD2_2", astrot_core::CardValue::Real(new_cd[3]), "CD matrix (rotated)");
+    }
+    let new = img.with_data(tw, th, channels, data)?;
+    *img = new;
+    // The engine resets the selection to the new image.
+    if selection.is_some() {
+        e.selection = None;
+    }
+    let name = match c.interp {
+        Interpolation::Nearest => "Nearest-Neighbor",
+        Interpolation::Bilinear => "Bilinear",
+        Interpolation::Bicubic => "Bicubic",
+        Interpolation::Area => "Pixel Area Relation",
+        Interpolation::Lanczos4 => "Lanczos4",
+    };
+    Ok(Outcome::msg(format!("Rotation ({} interpolation, angle={}): {}x{}", name, c.degrees, tw, th)))
+}
+
+fn exec_rotatepi(e: &mut Engine, _: &Value) -> Result<Outcome> {
+    let (w, h) = {
+        let img = e.image()?;
+        (img.width(), img.height())
+    };
+    // WCS propagation (AST-001): 180° rotation inverts both axes.
+    if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&e.image()?.meta) {
+        let new_crpix = [w as f64 + 1.0 - wcs.crpix[0], h as f64 + 1.0 - wcs.crpix[1]];
+        let new_cd = [-wcs.cd[0], -wcs.cd[1], -wcs.cd[2], -wcs.cd[3]];
+        let img = e.image_mut()?;
+        img.meta.set("CRPIX1", astrot_core::CardValue::Real(new_crpix[0]), "reference pixel X (rotated 180)");
+        img.meta.set("CRPIX2", astrot_core::CardValue::Real(new_crpix[1]), "reference pixel Y (rotated 180)");
+        img.meta.set("CD1_1", astrot_core::CardValue::Real(new_cd[0]), "CD matrix (rotated 180)");
+        img.meta.set("CD1_2", astrot_core::CardValue::Real(new_cd[1]), "CD matrix (rotated 180)");
+        img.meta.set("CD2_1", astrot_core::CardValue::Real(new_cd[2]), "CD matrix (rotated 180)");
+        img.meta.set("CD2_2", astrot_core::CardValue::Real(new_cd[3]), "CD matrix (rotated 180)");
+    }
+    astrot_ops::rotate180(e.image_mut()?);
+    Ok(Outcome::default())
+}
+fn exec_rot90cw(e: &mut Engine, _: &Value) -> Result<Outcome> {
+    // WCS propagation (AST-001): 90° CW swaps axes, CRPIX transforms as (h+1-crpix2, crpix1).
+    if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&e.image()?.meta) {
+        let h = e.image()?.height() as f64;
+        let new_crpix = [h + 1.0 - wcs.crpix[1], wcs.crpix[0]];
+        // CD rotated by -90°: [[cd0,cd1],[cd2,cd3]] → [[cd2,cd3],[-cd0,-cd1]]
+        let new_cd = [wcs.cd[2], wcs.cd[3], -wcs.cd[0], -wcs.cd[1]];
+        let img = e.image_mut()?;
+        img.meta.set("CRPIX1", astrot_core::CardValue::Real(new_crpix[0]), "reference pixel X (rotated 90 CW)");
+        img.meta.set("CRPIX2", astrot_core::CardValue::Real(new_crpix[1]), "reference pixel Y (rotated 90 CW)");
+        img.meta.set("CD1_1", astrot_core::CardValue::Real(new_cd[0]), "CD matrix (rotated 90 CW)");
+        img.meta.set("CD1_2", astrot_core::CardValue::Real(new_cd[1]), "CD matrix (rotated 90 CW)");
+        img.meta.set("CD2_1", astrot_core::CardValue::Real(new_cd[2]), "CD matrix (rotated 90 CW)");
+        img.meta.set("CD2_2", astrot_core::CardValue::Real(new_cd[3]), "CD matrix (rotated 90 CW)");
+    }
+    let img = e.image_mut()?;
+    *img = astrot_ops::rotate90_cw(img)?;
+    Ok(Outcome::default())
+}
+fn exec_rot90ccw(e: &mut Engine, _: &Value) -> Result<Outcome> {
+    // WCS propagation (AST-001): 90° CCW swaps axes, CRPIX transforms as (crpix2, w+1-crpix1).
+    if let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&e.image()?.meta) {
+        let w = e.image()?.width() as f64;
+        let new_crpix = [wcs.crpix[1], w + 1.0 - wcs.crpix[0]];
+        // CD rotated by +90°: [[cd0,cd1],[cd2,cd3]] → [[-cd2,-cd3],[cd0,cd1]]
+        let new_cd = [-wcs.cd[2], -wcs.cd[3], wcs.cd[0], wcs.cd[1]];
+        let img = e.image_mut()?;
+        img.meta.set("CRPIX1", astrot_core::CardValue::Real(new_crpix[0]), "reference pixel X (rotated 90 CCW)");
+        img.meta.set("CRPIX2", astrot_core::CardValue::Real(new_crpix[1]), "reference pixel Y (rotated 90 CCW)");
+        img.meta.set("CD1_1", astrot_core::CardValue::Real(new_cd[0]), "CD matrix (rotated 90 CCW)");
+        img.meta.set("CD1_2", astrot_core::CardValue::Real(new_cd[1]), "CD matrix (rotated 90 CCW)");
+        img.meta.set("CD2_1", astrot_core::CardValue::Real(new_cd[2]), "CD matrix (rotated 90 CCW)");
+        img.meta.set("CD2_2", astrot_core::CardValue::Real(new_cd[3]), "CD matrix (rotated 90 CCW)");
+    }
+    let img = e.image_mut()?;
+    *img = astrot_ops::rotate90_ccw(img)?;
+    Ok(Outcome::default())
+}
+
+fn parse_binxy(args: &[String]) -> Result<Value> {
+    let pos = words::positionals(args);
+    let [f] = pos.as_slice() else { return Err(words::usage_err("binxy coefficient [-sum]")) };
+    let factor = words::uint(f, "coefficient")?;
+    if factor < 1 {
+        return Err(Error::param("coefficient", "must be >= 1"));
+    }
+    Ok(json!({ "factor": factor, "sum": words::flag(args, "sum") }))
+}
+
+/// `JSBinningProcess`: `ImageBuffer::bin`, the mean of each block in double precision
+/// (the engine `binxy` divides in the sample type instead). The factor is the first word or
+/// `-factor=`, two when neither is given; the reference stores a method the process never reads.
+fn parse_binning(args: &[String]) -> Result<Value> {
+    let factor = match words::opt(args, "factor") {
+        Some(v) => words::uint(v, "factor")?,
+        None => match args.first() {
+            Some(v) if !v.starts_with('-') => words::uint(v, "factor")?,
+            _ => 2,
+        },
+    };
+    if factor < 2 {
+        return Err(Error::param("factor", "must be >= 2"));
+    }
+    Ok(json!({ "factor": factor }))
+}
+
+fn exec_binning(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let factor = p.get("factor").and_then(Value::as_u64).ok_or_else(|| Error::param("factor", "missing"))? as usize;
+    let img = e.image_mut()?;
+    *img = astrot_ops::bin_block(img, factor)?;
+    let (w, h) = (img.width(), img.height());
+    Ok(Outcome::msg(format!("Binning x{factor}: {w}x{h}")))
+}
+
+fn exec_binxy(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let factor = p.get("factor").and_then(Value::as_u64).ok_or_else(|| Error::param("factor", "missing"))? as usize;
+    let sum = p.get("sum").and_then(Value::as_bool).unwrap_or(false);
+    let img = e.image_mut()?;
+    *img = if super::plan_ushort(img) { astrot_ops::bin_u16(img, factor, sum)? } else { astrot_ops::bin(img, factor, sum)? };
+    // `fits_binning`: the binning keywords are multiplied by the factor, or set to it when they
+    // are 0 or 1. A missing keyword holds the engine's default (INT_MAX, `set_to_default_not_used`)
+    // and is multiplied as a `guint`, wrapping around; a value read as 0 or less is 1
+    // (`binning_x_handler_read`). The pixel size stays (`binning_update` on by default).
+    let read = |m: &astrot_core::Metadata, keys: [&str; 2]| -> u32 {
+        match keys.iter().find_map(|k| m.get_f64(k)) {
+            Some(v) if v <= 0.0 => 1,
+            Some(v) => v as u32,
+            None => i32::MAX as u32,
+        }
+    };
+    let (bx, by) = (read(&img.meta, ["XBINNING", "BINX"]), read(&img.meta, ["YBINNING", "BINY"]));
+    let f = factor as u32;
+    let (nx, ny) = if bx == 0 || bx == 1 { (f, f) } else { (bx.wrapping_mul(f), by.wrapping_mul(f)) };
+    img.meta.set("XBINNING", astrot_core::CardValue::Int(i64::from(nx)), "Camera binning mode");
+    img.meta.set("YBINNING", astrot_core::CardValue::Int(i64::from(ny)), "Camera binning mode");
+    Ok(Outcome::msg(format!("Binning x{factor} ({})", if sum { "sum" } else { "average" })))
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ResampleCmd {
+    #[serde(default)]
+    factor: Option<f64>,
+    #[serde(default)]
+    width: Option<usize>,
+    #[serde(default)]
+    height: Option<usize>,
+    #[serde(default)]
+    maxdim: Option<usize>,
+    interp: Interpolation,
+    clamp: bool,
+}
+
+fn parse_resample(args: &[String]) -> Result<Value> {
+    let usage = "resample { factor | -width= | -height= | -maxdim= } [-interp=] [-noclamp]";
+    let first = args.first().ok_or_else(|| words::usage_err(usage))?;
+    // The engine `process_resample`: Lanczos4 with clamping unless told otherwise.
+    let mut c = ResampleCmd { factor: None, width: None, height: None, maxdim: None, interp: Interpolation::Lanczos4, clamp: true };
+    if first.starts_with('-') && first.parse::<f64>().is_err() {
+        if let Some(v) = first.strip_prefix("-height=") {
+            c.height = Some(words::uint(v, "height")? as usize);
+        } else if let Some(v) = first.strip_prefix("-width=") {
+            c.width = Some(words::uint(v, "width")? as usize);
+        } else if let Some(v) = first.strip_prefix("-maxdim=") {
+            c.maxdim = Some(words::uint(v, "maxdim")? as usize);
+        } else {
+            return Err(Error::param("arguments", format!("Unknown parameter {first}, aborting.")));
+        }
+    } else {
+        let f = super::misc::strtod_prefix(first).filter(|f| *f > 0.2 && *f <= 5.0);
+        let f = f.ok_or_else(|| Error::param("factor", format!("Scale {first} not allowed. Should be between 0.2 and 5.0.")))?;
+        if f == 1.0 {
+            return Err(Error::param("factor", "Scale is 1.0. Not doing anything."));
+        }
+        c.factor = Some(f);
+    }
+    for a in &args[1..] {
+        if let Some(v) = a.strip_prefix("-interp=") {
+            if v.is_empty() {
+                return Err(Error::param("interp", format!("Missing argument to {a}, aborting.")));
+            }
+            c.interp =
+                Interpolation::parse(v).ok_or_else(|| Error::param("interp", format!("Unknown transformation type {v}, aborting.")))?;
+        } else if a == "-noclamp" {
+            c.clamp = false;
+        } else {
+            return Err(Error::param("arguments", format!("Unknown parameter {a}, aborting.")));
+        }
+    }
+    ser(&c)
+}
+
+fn exec_resample(e: &mut Engine, p: &Value) -> Result<Outcome> {
+    let c: ResampleCmd = de(p)?;
+    let img = e.image_mut()?;
+    let (w, h) = (img.width() as f64, img.height() as f64);
+    // A dialog sends 0 for a side it does not constrain: the other one and the aspect ratio
+    // decide it, as the linked spin boxes of the reference do.
+    let (c_width, c_height) = (c.width.filter(|v| *v > 0), c.height.filter(|v| *v > 0));
+    let (nw, nh) = match (c.factor.filter(|f| *f > 0.0), c_width, c_height, c.maxdim) {
+        (Some(f), ..) => ((f * w).round() as usize, (f * h).round() as usize),
+        (_, Some(nw), ..) => (nw, (h * nw as f64 / w).round() as usize),
+        (_, _, Some(nh), _) => ((w * nh as f64 / h).round() as usize, nh),
+        (.., Some(m)) if w > h => (m, (h * m as f64 / w).round() as usize),
+        (.., Some(m)) => ((w * m as f64 / h).round() as usize, m),
+        _ => return Err(Error::param("resample", "factor, width or height required")),
+    };
+    if nw == 0 || nh == 0 {
+        return Err(Error::param("resample", "the resulting image would be empty"));
+    }
+    *img = if super::plan_ushort(img) {
+        astrot_ops::resample_u16(img, nw, nh, c.interp, c.clamp)?
+    } else {
+        astrot_ops::resample(img, nw, nh, c.interp, c.clamp)?
+    };
+    Ok(Outcome::msg(format!("Resample to {nw}x{nh}")))
+}
+
+/// The engine `geom_resize_canvas`: the canvas is enlarged or cropped without resampling, with the
+/// old frame pinned to one of the nine anchors of the dialog and the new area filled.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ResizeCanvasParams {
+    width: usize,
+    height: usize,
+    anchor: String,
+    fill: f32,
+    /// The padding form (`-left= -right= -top= -bottom=`): the frame placed at this offset.
+    #[serde(default)]
+    at: Option<(i64, i64)>,
+}
+
+fn parse_resize_canvas(args: &[String]) -> Result<Value> {
+    let mut p = ResizeCanvasParams { width: 0, height: 0, anchor: "center".into(), fill: 0.0, at: None };
+    for a in args {
+        if a.starts_with('-') {
+            let key = a.trim_start_matches('-').split('=').next().unwrap_or("");
+            if !matches!(key, "width" | "height" | "anchor" | "fill" | "left" | "right" | "top" | "bottom") {
+                return Err(Error::param("resizecanvas", format!("Unknown parameter {a}, aborting.")));
+            }
+        }
+    }
+    // The padding form: a border of the given width on each side (the `pad` word).
+    if ["left", "right", "top", "bottom"].iter().any(|k| words::opt(args, k).is_some()) {
+        let side = |k: &str| -> Result<i64> {
+            words::opt(args, k).map_or(Ok(0), |v| v.parse::<i64>().map_err(|_| Error::param("resizecanvas", format!("Bad value for -{k}"))))
+        };
+        let (l, r, t, b) = (side("left")?, side("right")?, side("top")?, side("bottom")?);
+        if let Some(v) = words::opt(args, "fill") {
+            p.fill = v.parse().map_err(|_| Error::param("resize_canvas", "Bad value for -fill"))?;
+        }
+        p.at = Some((l, t));
+        // The size is the one of the frame plus the borders, known when the frame is.
+        p.width = (l + r).max(0) as usize;
+        p.height = (t + b).max(0) as usize;
+        p.anchor = "pad".into();
+        return ser(&p);
+    }
+    p.width = words::opt(args, "width")
+        .ok_or_else(|| Error::param("resizecanvas", "The new width is required: resize_canvas -width=W -height=H"))?
+        .parse()
+        .map_err(|_| Error::param("resizecanvas", "Bad value for -width"))?;
+    p.height = words::opt(args, "height")
+        .ok_or_else(|| Error::param("resize_canvas", "The new height is required: resize_canvas -width=W -height=H"))?
+        .parse()
+        .map_err(|_| Error::param("resize_canvas", "Bad value for -height"))?;
+    if let Some(v) = words::opt(args, "anchor") {
+        p.anchor = v.to_string();
+    }
+    if let Some(v) = words::opt(args, "fill") {
+        p.fill = v.parse().map_err(|_| Error::param("resize_canvas", "Bad value for -fill"))?;
+    }
+    if p.width == 0 || p.height == 0 {
+        return Err(Error::param("resize_canvas", "The canvas size must be positive, aborting."));
+    }
+    if astrot_ops::CanvasAnchor::parse(&p.anchor).is_none() {
+        return Err(Error::param("resize_canvas", format!("Unknown anchor {}, aborting.", p.anchor)));
+    }
+    ser(&p)
+}
+
+fn exec_resize_canvas(e: &mut Engine, v: &Value) -> Result<Outcome> {
+    let p: ResizeCanvasParams = de(v)?;
+    let img = e.image()?;
+    let (w, h) = (img.width(), img.height());
+    // The anchors and the borders name the frame as it is shown (the reference turns a frame
+    // stored bottom up over on load): a frame held bottom up takes the vertical offset from the
+    // other edge.
+    let shown = |nh: usize, dy: i64| if img.meta.display_top_down { dy } else { (nh as i64 - h as i64) - dy };
+    if let Some((dx, dy)) = p.at {
+        let (nw, nh) = (w + p.width, h + p.height);
+        let out = astrot_ops::resize_canvas_at(img, nw, nh, dx, shown(nh, dy), p.fill)?;
+        *e.image_mut()? = out;
+        return Ok(Outcome::msg(format!("Resize Canvas: {w}x{h} -> {nw}x{nh}, frame at ({dx}, {dy}), fill {:.6}", p.fill)));
+    }
+    let anchor = astrot_ops::CanvasAnchor::parse(&p.anchor)
+        .ok_or_else(|| Error::param("resize_canvas", format!("Unknown anchor {}, aborting.", p.anchor)))?;
+    let (dx, dy) = astrot_ops::anchor_offsets(w, h, p.width, p.height, anchor);
+    let out = if w == p.width && h == p.height {
+        img.clone()
+    } else {
+        astrot_ops::resize_canvas_at(img, p.width, p.height, dx, shown(p.height, dy), p.fill)?
+    };
+    *e.image_mut()? = out;
+    Ok(Outcome {
+        messages: vec![format!("Resize Canvas: {}x{} -> {}x{}, anchor {}, fill {:.6}", w, h, p.width, p.height, anchor.name(), p.fill)],
+        data: Some(json!({"width": p.width, "height": p.height, "anchor": anchor.name(), "fill": p.fill})),
+    })
+}
+
+pub(super) fn specs() -> Vec<CommandSpec> {
+    use Origin::*;
+    let s = |name, aliases, usage, summary, origins, parse, exec| CommandSpec {
+        name,
+        aliases,
+        usage,
+        summary,
+        origins,
+        needs_image: true,
+        records_history: true,
+        parse,
+        exec,
+        params: &[],
+    };
+    vec![
+        CommandSpec {
+            name: "resizecanvas",
+            aliases: &["resize_canvas", "canvas_resize", "pad"],
+            usage: "resizecanvas -width=W -height=H [-anchor=center] [-fill=0] | -left=n -right=n -top=n -bottom=n [-fill=0]",
+            summary: "Resize Canvas: a new canvas without resampling, the frame pinned to one of nine anchors",
+            origins: &[Toolkit, Application, Engine],
+            needs_image: true,
+            records_history: true,
+            parse: parse_resize_canvas,
+            exec: exec_resize_canvas,
+            params: &[],
+        },
+        s(
+            "crop",
+            &[],
+            "crop x y width height [-frame=bottomup|topdown]",
+            "Crop (Pipeline frame: y from the top of Pipeline's bottom-up display)",
+            &[Engine, Application, Toolkit],
+            parse_crop,
+            exec_crop,
+        ),
+        s(
+            "mirror",
+            &["mirrorx", "mirrory", "flip_vertical", "flip_horizontal"],
+            "mirror [-axis=x|y] [-bottomup]",
+            "Mirror about the horizontal axis (top/bottom) or the vertical one (left/right)",
+            &[Engine, Application, Toolkit],
+            parse_mirror,
+            exec_mirror,
+        ),
+        s(
+            "rotate",
+            &[
+                "rotateany",
+                "rotation",
+                "rotatepi",
+                "rotate_180",
+                "rot180",
+                "rot90cw",
+                "rotate_clockwise",
+                "rotation90",
+                "rot90ccw",
+                "rotate_counterclockwise",
+                "rotation270",
+            ],
+            "rotate degree [-interp=] [-nocrop] [-noclamp] | rotate -turn=cw|ccw|180 | rotate -angle=degree",
+            "Rotate by any angle, or by an exact quarter/half turn (lossless, WCS kept)",
+            &[Engine, Application, Toolkit],
+            parse_rotate,
+            exec_rotate,
+        ),
+        s(
+            "crop_rotate",
+            &[],
+            "crop_rotate [-left=] [-top=] [-width=] [-height=] [-angle=]",
+            "Crop and rotate (AstroT CropRotate)",
+            &[Application],
+            parse_crop_rotate,
+            exec_crop_rotate,
+        ),
+        s("binxy", &["bin"], "binxy coefficient [-sum]", "Software binning", &[Engine, Application, Toolkit], parse_binxy, exec_binxy),
+        s(
+            "binning",
+            &[],
+            "binning [factor]",
+            "Binning (mean of each block in double precision)",
+            &[Application],
+            parse_binning,
+            exec_binning,
+        ),
+        s(
+            "resample",
+            &["rescale"],
+            "resample { factor | -width= | -height= | -maxdim= } [-interp=] [-noclamp]",
+            "Resize",
+            &[Engine, Application, Toolkit],
+            parse_resample,
+            exec_resample,
+        ),
+    ]
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// A frame with one bright sample at (`x`, `y`) of memory.
+    fn marked(top_down: bool, x: usize, y: usize) -> Image {
+        let (w, h) = (100usize, 80usize);
+        let mut data = vec![0.0f32; w * h];
+        data[y * w + x] = 1.0;
+        let mut img = Image::from_planar(w, h, 1, data).unwrap();
+        img.meta.display_top_down = top_down;
+        img
+    }
+
+    fn crop(img: Image, cx: f64, cy: f64, angle: f64) -> Image {
+        let mut e = Engine::new();
+        e.image = Some(img);
+        let v = serde_json::json!({ "cx": cx, "cy": cy, "crop_w": 20.0, "crop_h": 10.0, "angle": angle, "rotated": true });
+        e.exec_json("crop_rotate", &v).unwrap();
+        e.image.unwrap()
+    }
+
+    /// Where the brightest sample of a cut lands, in the rows as the viewer shows them.
+    fn shown_peak(img: &Image) -> (usize, usize) {
+        let (w, h) = (img.width(), img.height());
+        let i = img.data().iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(i, _)| i).unwrap();
+        let (x, y) = (i % w, i / w);
+        if img.meta.display_top_down { (x, y) } else { (x, h - 1 - y) }
+    }
+
+    #[test]
+    fn the_box_drawn_on_the_view_is_the_box_cut_whatever_the_rows() {
+        // the mark is shown at (55, 30) from the top in both frames
+        for top_down in [true, false] {
+            let (mx, my) = if top_down { (55, 30) } else { (55, 80 - 1 - 30) };
+            // a box centred on the mark (integer centres sample the pixels exactly): the mark lands
+            // in its middle
+            let out = crop(marked(top_down, mx, my), 55.0, 30.0, 0.0);
+            assert_eq!((out.width(), out.height()), (20, 10));
+            assert_eq!(shown_peak(&out), (10, 5), "top_down {top_down}");
+            // a box whose centre is 4 px to the left of the mark, turned by 90 degrees clockwise:
+            // the mark then lies 4 px above the middle of the cut (`cropRotated`)
+            let out = crop(marked(top_down, mx, my), 51.0, 30.0, 90.0);
+            let (px, py) = shown_peak(&out);
+            assert_eq!(px, 10, "top_down {top_down}");
+            assert_eq!(py, 1, "top_down {top_down}");
+        }
+    }
+    use astrot_core::{CardValue, Image};
+
+    #[test]
+    fn resample_scales_a_gradient_frame_with_the_engine_options() {
+        let mut e = crate::Engine::new();
+        let data: Vec<f32> = (0..64).map(|i| (i % 8) as f32 / 7.0).collect();
+        e.image = Some(Image::from_planar(8, 8, 1, data).expect("gradient"));
+        let out = e.exec_line("resample 2").expect("the factor doubles both sides");
+        assert!(out.messages.iter().any(|m| m == "Resample to 16x16"), "{:?}", out.messages);
+        let img = e.image().expect("the upscaled image");
+        assert_eq!((img.width(), img.height()), (16, 16));
+        // Left edge stays near 0, right edge near 1 after a Lanczos4 clamp on a monotone ramp.
+        let plane = img.plane(0).expect("plane");
+        assert!(plane[0].abs() < 0.15 && (plane[15] - 1.0).abs() < 0.15, "edges kept: {} {}", plane[0], plane[15]);
+        // Explicit -width/-height/-maxdim forms.
+        let out = e.exec_line("resample -width=8").expect("width target");
+        assert!(out.messages.iter().any(|m| m == "Resample to 8x8"), "{:?}", out.messages);
+        let out = e.exec_line("resample -maxdim=4").expect("maxdim target");
+        assert!(out.messages.iter().any(|m| m == "Resample to 4x4"), "{:?}", out.messages);
+        // Missing targets and out-of-bound factors are refused; an unknown flag aborts.
+        let err = e.exec_line("resample -width=8 -interp=catmull").expect_err("an unknown interpolation is refused");
+        assert!(err.to_string().contains("Unknown transformation type catmull"), "{err}");
+        let err = e.exec_line("resample 9").expect_err("factor out of bounds");
+        assert!(err.to_string().contains("Scale 9 not allowed"), "{err}");
+        e.image = Some(Image::from_planar(8, 8, 1, vec![0.0; 64]).expect("frame"));
+        let err = e.exec_line("resample 1.0").expect_err("identity is pointless");
+        assert!(err.to_string().contains("Not doing anything"), "{err}");
+        assert!(e.exec_line("resample 2 -bogus").is_err(), "unknown flags abort");
+    }
+
+    #[test]
+    fn resample_reads_the_zero_of_a_dialog_box_as_no_constraint() {
+        // The reference UpscaleDialog keeps the aspect ratio and lets one side decide the other: a window
+        // that sends 0 for a side means "derive it", not "make it empty".
+        let mut e = crate::Engine::new();
+        e.image = Some(Image::filled(8, 4, 3, 0.5).expect("frame"));
+        let out = e
+            .exec_json("resample", &serde_json::json!({ "width": 16, "height": 0, "factor": 2.0, "interp": "Lanczos4", "clamp": true }))
+            .expect("the width decides the length");
+        assert!(out.messages.iter().any(|m| m == "Resample to 16x8"), "{:?}", out.messages);
+        let out = e
+            .exec_json("resample", &serde_json::json!({ "width": 0, "height": 0, "factor": 2.0, "interp": "Lanczos4", "clamp": true }))
+            .expect("the factor decides both sides");
+        assert!(out.messages.iter().any(|m| m == "Resample to 32x16"), "{:?}", out.messages);
+        let img = e.image().expect("frame");
+        assert_eq!(img.channels(), 3, "the channels of the frame are kept");
+    }
+
+    fn wcs_image(w: usize, h: usize) -> Image {
+        let mut img = Image::new(w, h, 1).expect("a frame");
+        let s = 1.0 / 3600.0;
+        img.meta.set("CTYPE1", CardValue::Str("RA---TAN".into()), "");
+        img.meta.set("CTYPE2", CardValue::Str("DEC--TAN".into()), "");
+        img.meta.set("CRPIX1", CardValue::Real(50.0), "");
+        img.meta.set("CRPIX2", CardValue::Real(40.0), "");
+        img.meta.set("CRVAL1", CardValue::Real(180.0), "");
+        img.meta.set("CRVAL2", CardValue::Real(45.0), "");
+        img.meta.set("CD1_1", CardValue::Real(-s), "");
+        img.meta.set("CD1_2", CardValue::Real(0.0), "");
+        img.meta.set("CD2_1", CardValue::Real(0.0), "");
+        img.meta.set("CD2_2", CardValue::Real(s), "");
+        img
+    }
+
+    #[test]
+    fn rotate180_propagates_the_wcs() {
+        let mut engine = Engine::new();
+        let wcs_before = astrot_core::wcs::Wcs::from_meta(&wcs_image(100, 80).meta).unwrap();
+        engine.image = Some(wcs_image(100, 80));
+        engine.exec_line("rotatepi").unwrap();
+        let wcs_after = astrot_core::wcs::Wcs::from_meta(&engine.image().unwrap().meta).unwrap();
+        // CRPIX should be reflected: (101-50, 81-40) = (51, 41)
+        assert!((wcs_after.crpix[0] - 51.0).abs() < 0.01, "crpix1={}", wcs_after.crpix[0]);
+        assert!((wcs_after.crpix[1] - 41.0).abs() < 0.01, "crpix2={}", wcs_after.crpix[1]);
+        // CD matrix should be negated.
+        assert!((wcs_after.cd[0] + wcs_before.cd[0]).abs() < 1e-12, "cd[0]={}", wcs_after.cd[0]);
+        assert!((wcs_after.cd[3] + wcs_before.cd[3]).abs() < 1e-12, "cd[3]={}", wcs_after.cd[3]);
+    }
+
+    #[test]
+    fn rot90cw_propagates_the_wcs() {
+        let mut engine = Engine::new();
+        engine.image = Some(wcs_image(100, 80));
+        engine.exec_line("rot90cw").unwrap();
+        let wcs = astrot_core::wcs::Wcs::from_meta(&engine.image().unwrap().meta).unwrap();
+        // After 90 CW: new_w=80, new_h=100. new_crpix = (h+1-old_crpix2, old_crpix1) = (81-40, 50) = (41, 50)
+        assert!((wcs.crpix[0] - 41.0).abs() < 0.01, "crpix1={}", wcs.crpix[0]);
+        assert!((wcs.crpix[1] - 50.0).abs() < 0.01, "crpix2={}", wcs.crpix[1]);
+        // Verify round-trip: the tangent point should project back correctly.
+        let centre = wcs.pixel_to_world([wcs.crpix[0], wcs.crpix[1]]).unwrap();
+        assert!((centre[0] - 180.0).abs() < 0.01, "ra={}", centre[0]);
+        assert!((centre[1] - 45.0).abs() < 0.01, "dec={}", centre[1]);
+    }
+
+    #[test]
+    fn crop_propagates_the_wcs() {
+        use astrot_core::CardValue;
+        let mut engine = Engine::new();
+        let mut img = Image::new(100, 80, 1).expect("a frame");
+        let s = 1.0 / 3600.0;
+        img.meta.set("CTYPE1", CardValue::Str("RA---TAN".into()), "");
+        img.meta.set("CTYPE2", CardValue::Str("DEC--TAN".into()), "");
+        img.meta.set("CRPIX1", CardValue::Real(50.0), "");
+        img.meta.set("CRPIX2", CardValue::Real(40.0), "");
+        img.meta.set("CRVAL1", CardValue::Real(180.0), "");
+        img.meta.set("CRVAL2", CardValue::Real(45.0), "");
+        img.meta.set("CD1_1", CardValue::Real(-s), "");
+        img.meta.set("CD1_2", CardValue::Real(0.0), "");
+        img.meta.set("CD2_1", CardValue::Real(0.0), "");
+        img.meta.set("CD2_2", CardValue::Real(s), "");
+        engine.image = Some(img);
+        engine.exec_line("crop 10 20 60 40").unwrap();
+        let wcs = astrot_core::wcs::Wcs::from_meta(&engine.image().unwrap().meta).unwrap();
+        // After crop at (10,20): new CRPIX = (50-10, 40-20) = (40, 20)
+        assert!((wcs.crpix[0] - 40.0).abs() < 0.01, "crpix1={}", wcs.crpix[0]);
+        assert!((wcs.crpix[1] - 20.0).abs() < 0.01, "crpix2={}", wcs.crpix[1]);
+        // Verify the tangent point is preserved.
+        let centre = wcs.pixel_to_world([wcs.crpix[0], wcs.crpix[1]]).unwrap();
+        assert!((centre[0] - 180.0).abs() < 0.01, "ra={}", centre[0]);
+        assert!((centre[1] - 45.0).abs() < 0.01, "dec={}", centre[1]);
+    }
+
+    #[test]
+    fn mirrorx_propagates_the_wcs() {
+        use astrot_core::CardValue;
+        let mut engine = Engine::new();
+        let mut img = Image::new(100, 80, 1).expect("a frame");
+        let s = 1.0 / 3600.0;
+        img.meta.set("CTYPE1", CardValue::Str("RA---TAN".into()), "");
+        img.meta.set("CTYPE2", CardValue::Str("DEC--TAN".into()), "");
+        img.meta.set("CRPIX1", CardValue::Real(50.0), "");
+        img.meta.set("CRPIX2", CardValue::Real(40.0), "");
+        img.meta.set("CRVAL1", CardValue::Real(180.0), "");
+        img.meta.set("CRVAL2", CardValue::Real(45.0), "");
+        img.meta.set("CD1_1", CardValue::Real(-s), "");
+        img.meta.set("CD1_2", CardValue::Real(0.0), "");
+        img.meta.set("CD2_1", CardValue::Real(0.0), "");
+        img.meta.set("CD2_2", CardValue::Real(s), "");
+        engine.image = Some(img);
+        engine.exec_line("mirrorx").unwrap();
+        let wcs = astrot_core::wcs::Wcs::from_meta(&engine.image().unwrap().meta).unwrap();
+        // After horizontal mirror of width 100: new CRPIX1 = 101 - 50 = 51
+        assert!((wcs.crpix[0] - 51.0).abs() < 0.01, "crpix1={}", wcs.crpix[0]);
+        // CD should be negated: original -s becomes +s.
+        assert!((wcs.cd[0] - s).abs() < 1e-12, "cd[0]={}", wcs.cd[0]);
+    }
+}
