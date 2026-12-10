@@ -127,7 +127,7 @@ export MACOSX_DEPLOYMENT_TARGET=14.0
 cargo +stable build --profile dist --locked -p astrot-app -p astrot-cli --target aarch64-apple-darwin
 python3 packaging/scripts/check_binaries.py macos target/aarch64-apple-darwin/dist --arch arm64 --min-macos 14.0
 python3 packaging/python/setup_python.py
-bash packaging/macos/package_macos.sh 1.0.0 aarch64-apple-darwin
+bash packaging/macos/package_macos.sh 1.0.1 aarch64-apple-darwin
 ```
 
 The disk image is `dist/AstroT-<version>-macos-arm64.dmg` (Apple Silicon) or
@@ -168,7 +168,7 @@ Release packages:
 cargo +stable build --profile dist --locked -p astrot-app -p astrot-cli --target x86_64-unknown-linux-gnu
 python3 packaging/scripts/check_binaries.py linux target/x86_64-unknown-linux-gnu/dist --max-glibc 2.31
 python3 packaging/python/setup_python.py
-bash packaging/linux/package_linux.sh 1.0.0 x86_64 x86_64-unknown-linux-gnu
+bash packaging/linux/package_linux.sh 1.0.1 x86_64 x86_64-unknown-linux-gnu
 ```
 
 The script builds the AppImage (with `appimagetool`) and the Debian package (with `dpkg-deb`). The

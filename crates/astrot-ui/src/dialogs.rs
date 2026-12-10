@@ -1538,6 +1538,15 @@ impl AstroTApp {
                 annot_action = Some(a);
             }
             nb_action = form.action.filter(|a| a.starts_with("nb_"));
+            // the file the Save sheet of macOS picked: the export runs with it once
+            if let Some(path) = form.values.as_object_mut().and_then(|m| m.remove("av_resume")).and_then(|v| v.as_str().map(str::to_string))
+            {
+                let typed = form.values.get("av_out").cloned();
+                form.set("av_out", json!(path));
+                self.aavso_action(ui, id, target, "aavso_batch_export", &mut form);
+                form.set("av_out", typed.unwrap_or(Value::Null));
+                changed = true;
+            }
             match form.action {
                 // `DistortionGridDialog._open_unwarp` and its Close
                 Some(a @ ("aavso_add" | "aavso_delete" | "aavso_clear" | "aavso_batch_export")) => {
@@ -3320,13 +3329,16 @@ impl AstroTApp {
                 // QFileDialog.getSaveFileName("Save AAVSO File", "Text files (*.txt *.dat *.csv)") in the
                 // application; the File field for the headless host and the tests
                 let out = if self.native_dialogs && typed.is_none() && !parsed.is_empty() && names.len() == 1 && !code.is_empty() {
-                    let picked = rfd::FileDialog::new()
-                        .set_title(crate::l10n::t("Save AAVSO File"))
-                        .set_file_name(&default_out)
-                        .add_filter(crate::l10n::t("Text files"), &["txt", "dat", "csv"])
-                        .save_file();
+                    let picked = match crate::filedlg::save_text(crate::l10n::t("Save AAVSO File"), &default_out) {
+                        crate::filedlg::Shown::Done(picked) => picked.into_iter().next(),
+                        // The sheet of macOS answers later: the export runs again with the file picked.
+                        crate::filedlg::Shown::Waiting(waiting) => {
+                            self.file_sheet = Some((waiting, Box::new(move |app, chosen| app.aavso_resume(id, chosen))));
+                            None
+                        }
+                    };
                     match picked {
-                        Some(p) => p.to_string_lossy().into_owned(),
+                        Some(p) => p,
                         None => {
                             form.set("av_rows", Value::Array(rows));
                             return;
@@ -3380,6 +3392,15 @@ impl AstroTApp {
         form.set("av_rows", Value::Array(rows));
         self.session.log(level, msg);
         self.show_console_temporarily(2.0);
+    }
+
+    /// The file the Save sheet of macOS picked for the AAVSO export: the export of the window runs
+    /// again with it, at its next frame.
+    pub(crate) fn aavso_resume(&mut self, window: u64, chosen: Vec<String>) {
+        let Some(path) = chosen.into_iter().next() else { return };
+        if let Some(WindowKind::Tool { values, .. }) = self.state.window_mut(window).map(|w| &mut w.kind) {
+            values["av_resume"] = json!(path);
+        }
     }
 
     pub(crate) fn analysis(&mut self, ui: &egui::Ui, id: u64, doc: u64, line: String) -> Option<Result<std::sync::Arc<Value>, String>> {

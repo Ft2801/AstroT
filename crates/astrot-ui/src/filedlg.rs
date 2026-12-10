@@ -24,8 +24,12 @@
 //! The file dialogs of the system (`QFileDialog`): the dialog of Windows, of macOS and the
 //! portal dialog of GNOME or KDE, with the titles and the filters of the reference
 //! (`MainWindow::openFile`, `MainWindow::saveFile`, the Set Home button, the script console).
+//!
+//! On macOS the panel is a sheet of the main window that answers later: a modal panel runs its own
+//! event loop inside the one of the window, and an event that reaches the window meanwhile
+//! aborts the application. Windows and Linux show the dialog and answer at once.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::state::BrowserMode;
 
@@ -44,13 +48,156 @@ const IMAGE_EXT: &[&str] = &["fits", "fit", "tiff", "tif", "png", "jpg", "jpeg",
 const SAVE_FILTERS: &[(&str, &[&str])] =
     &[("FITS", &["fits"]), ("XISF", &["xisf"]), ("TIFF", &["tif", "tiff"]), ("PNG", &["png"]), ("JPG", &["jpg"]), ("WebP", &["webp"])];
 
-fn base(title: &str, dir: &str) -> rfd::FileDialog {
-    let dialog = rfd::FileDialog::new().set_title(title);
-    if !dir.is_empty() && Path::new(dir).is_dir() { dialog.set_directory(dir) } else { dialog }
+/// What the dialog picks.
+#[derive(Clone, Copy)]
+enum Kind {
+    File,
+    Files,
+    Folder,
+    Save,
+}
+
+/// A dialog to show: its title, folder, filters and proposed name.
+struct Spec {
+    kind: Kind,
+    title: String,
+    dir: String,
+    name: String,
+    filters: Vec<(String, Vec<String>)>,
+    /// The extension a saved name without one takes.
+    ext: Option<&'static str>,
+}
+
+impl Spec {
+    fn new(kind: Kind, title: &str, dir: &str, name: &str) -> Self {
+        Self { kind, title: title.to_string(), dir: dir.to_string(), name: name.to_string(), filters: Vec::new(), ext: None }
+    }
+
+    fn filter(mut self, label: &str, exts: &[&str]) -> Self {
+        self.filters.push((label.to_string(), exts.iter().map(|e| (*e).to_string()).collect()));
+        self
+    }
+
+    fn named(mut self, name: &str) -> Self {
+        self.name = name.to_string();
+        self
+    }
+
+    fn extension(mut self, ext: &'static str) -> Self {
+        self.ext = Some(ext);
+        self
+    }
+
+    fn folder(&self) -> Option<&str> {
+        Some(self.dir.as_str()).filter(|d| !d.is_empty() && Path::new(d).is_dir())
+    }
+
+    fn paths(&self, picked: Vec<PathBuf>) -> Vec<String> {
+        picked
+            .into_iter()
+            .map(|p| match self.ext {
+                Some(ext) => with_extension(p, ext),
+                None => p.to_string_lossy().into_owned(),
+            })
+            .collect()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn show(self) -> Shown {
+        let mut d = rfd::FileDialog::new().set_title(&self.title);
+        if let Some(dir) = self.folder() {
+            d = d.set_directory(dir);
+        }
+        for (label, exts) in &self.filters {
+            d = d.add_filter(label, exts);
+        }
+        if !self.name.is_empty() {
+            d = d.set_file_name(&self.name);
+        }
+        let picked: Vec<PathBuf> = match self.kind {
+            Kind::File => d.pick_file().into_iter().collect(),
+            Kind::Files => d.pick_files().unwrap_or_default(),
+            Kind::Folder => d.pick_folder().into_iter().collect(),
+            Kind::Save => d.save_file().into_iter().collect(),
+        };
+        Shown::Done(self.paths(picked))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn show(self) -> Shown {
+        use rfd::FileHandle;
+        let mut d = rfd::AsyncFileDialog::new().set_title(&self.title);
+        if let Some(dir) = self.folder() {
+            d = d.set_directory(dir);
+        }
+        for (label, exts) in &self.filters {
+            d = d.add_filter(label, exts);
+        }
+        if !self.name.is_empty() {
+            d = d.set_file_name(&self.name);
+        }
+        let all = |v: Vec<FileHandle>| v.into_iter().map(|h| h.path().to_path_buf()).collect::<Vec<_>>();
+        let one = |h: Option<FileHandle>| h.map(|h| h.path().to_path_buf()).into_iter().collect::<Vec<_>>();
+        let future: Answer = match self.kind {
+            Kind::File => {
+                let f = d.pick_file();
+                Box::pin(async move { one(f.await) })
+            }
+            Kind::Files => {
+                let f = d.pick_files();
+                Box::pin(async move { all(f.await.unwrap_or_default()) })
+            }
+            Kind::Folder => {
+                let f = d.pick_folder();
+                Box::pin(async move { one(f.await) })
+            }
+            Kind::Save => {
+                let f = d.save_file();
+                Box::pin(async move { one(f.await) })
+            }
+        };
+        Shown::Waiting(Waiting { future, spec: self })
+    }
+}
+
+#[cfg(target_os = "macos")]
+type Answer = std::pin::Pin<Box<dyn std::future::Future<Output = Vec<PathBuf>>>>;
+
+/// A dialog shown: what was picked (nothing when it was cancelled), or the sheet still open.
+pub(crate) enum Shown {
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Done(Vec<String>),
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Waiting(Waiting),
+}
+
+/// The sheet of macOS still open.
+pub(crate) struct Waiting {
+    #[cfg(target_os = "macos")]
+    future: Answer,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    spec: Spec,
+}
+
+impl Waiting {
+    /// What was picked, once the sheet has closed.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn poll(&mut self) -> Option<Vec<String>> {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        match self.future.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(picked) => Some(self.spec.paths(picked)),
+            std::task::Poll::Pending => None,
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn poll(&mut self) -> Option<Vec<String>> {
+        Some(Vec::new())
+    }
 }
 
 /// `path` with `ext` appended when it has no extension of its own.
-fn with_extension(path: std::path::PathBuf, ext: &str) -> String {
+fn with_extension(path: PathBuf, ext: &str) -> String {
     let mut path = path;
     if path.extension().is_none() {
         path.set_extension(ext);
@@ -58,72 +205,51 @@ fn with_extension(path: std::path::PathBuf, ext: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Shows the dialog of `mode` and returns what the user chose: several images for Open (the reference opens
-/// a selection of files at once), one path otherwise, nothing when the dialog is cancelled.
-pub(crate) fn run(mode: BrowserMode, title: &str, dir: &str, name: &str) -> Vec<String> {
-    let dialog = base(title, dir);
-    let one = |p: Option<std::path::PathBuf>| p.map(|p| p.to_string_lossy().into_owned()).into_iter().collect::<Vec<_>>();
-    match mode {
+/// Shows the dialog of `mode`: several images for Open (the reference opens a selection of files
+/// at once), one path otherwise, nothing when the dialog is cancelled.
+pub(crate) fn run(mode: BrowserMode, title: &str, dir: &str, name: &str) -> Shown {
+    let t = crate::l10n::t;
+    let spec = match mode {
         BrowserMode::Open => {
             let all: Vec<&str> = IMAGE_EXT.iter().chain(RAW_EXT).copied().collect();
-            dialog
-                .add_filter(crate::l10n::t("All Supported"), &all)
-                .add_filter(crate::l10n::t("FITS Files"), &["fits", "fit"])
-                .add_filter(crate::l10n::t("XISF Files"), &["xisf"])
-                .add_filter(crate::l10n::t("TIFF Files"), &["tiff", "tif"])
-                .add_filter(crate::l10n::t("Images"), &["png", "jpg", "jpeg"])
-                .add_filter(crate::l10n::t("RAW Camera Files"), RAW_EXT)
-                .add_filter(crate::l10n::t("All Files"), &["*"])
-                .pick_files()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect()
+            Spec::new(Kind::Files, title, dir, "")
+                .filter(t("All Supported"), &all)
+                .filter(t("FITS Files"), &["fits", "fit"])
+                .filter(t("XISF Files"), &["xisf"])
+                .filter(t("TIFF Files"), &["tiff", "tif"])
+                .filter(t("Images"), &["png", "jpg", "jpeg"])
+                .filter(t("RAW Camera Files"), RAW_EXT)
+                .filter(t("All Files"), &["*"])
         }
         BrowserMode::Save => {
-            let mut dialog = dialog;
+            let mut spec = Spec::new(Kind::Save, title, dir, "").extension(SAVE_FILTERS[0].1[0]);
             for (label, exts) in SAVE_FILTERS {
-                dialog = dialog.add_filter(*label, exts);
+                spec = spec.filter(label, exts);
             }
-            dialog.save_file().map(|p| with_extension(p, SAVE_FILTERS[0].1[0])).into_iter().collect()
+            spec
         }
-        BrowserMode::Home | BrowserMode::PickDir | BrowserMode::ProjectRelink => one(dialog.pick_folder()),
-        BrowserMode::PickMany => dialog
-            .add_filter(crate::l10n::t("RAW Files"), RAW_EXT)
-            .add_filter(crate::l10n::t("FITS Files"), &["fits", "fit", "fts"])
-            .add_filter(crate::l10n::t("TIFF Files"), &["tiff", "tif"])
-            .add_filter(crate::l10n::t("All Files"), &["*"])
-            .pick_files()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect(),
-        BrowserMode::Script => {
-            one(dialog.add_filter(crate::l10n::t("Scripts"), &["atsf", "ssf"]).add_filter(crate::l10n::t("All Files"), &["*"]).pick_file())
-        }
-        BrowserMode::JsEdit => {
-            one(dialog.add_filter(crate::l10n::t("JavaScript"), &["js"]).add_filter(crate::l10n::t("All Files"), &["*"]).pick_file())
-        }
-        BrowserMode::JsSave => {
-            let dialog = dialog.add_filter(crate::l10n::t("JavaScript"), &["js"]);
-            let dialog = if name.is_empty() { dialog } else { dialog.set_file_name(name) };
-            dialog.save_file().map(|p| with_extension(p, "js")).into_iter().collect()
-        }
-        BrowserMode::Pick => {
-            let dialog = if name.is_empty() { dialog } else { dialog.set_file_name(name) };
-            one(dialog.pick_file())
-        }
-        BrowserMode::PickSave => {
-            let dialog = if name.is_empty() { dialog } else { dialog.set_file_name(name) };
-            one(dialog.save_file())
-        }
-        BrowserMode::ProjectOpen => one(dialog.add_filter(crate::l10n::t("AstroT Workspace Project"), &["astrotproj"]).pick_file()),
+        BrowserMode::Home | BrowserMode::PickDir | BrowserMode::ProjectRelink => Spec::new(Kind::Folder, title, dir, ""),
+        BrowserMode::PickMany => Spec::new(Kind::Files, title, dir, "")
+            .filter(t("RAW Files"), RAW_EXT)
+            .filter(t("FITS Files"), &["fits", "fit", "fts"])
+            .filter(t("TIFF Files"), &["tiff", "tif"])
+            .filter(t("All Files"), &["*"]),
+        BrowserMode::Script => Spec::new(Kind::File, title, dir, "").filter(t("Scripts"), &["atsf", "ssf"]).filter(t("All Files"), &["*"]),
+        BrowserMode::JsEdit => Spec::new(Kind::File, title, dir, "").filter(t("JavaScript"), &["js"]).filter(t("All Files"), &["*"]),
+        BrowserMode::JsSave => Spec::new(Kind::Save, title, dir, name).filter(t("JavaScript"), &["js"]).extension("js"),
+        BrowserMode::Pick => Spec::new(Kind::File, title, dir, name),
+        BrowserMode::PickSave => Spec::new(Kind::Save, title, dir, name),
+        BrowserMode::ProjectOpen => Spec::new(Kind::File, title, dir, "").filter(t("AstroT Workspace Project"), &["astrotproj"]),
         BrowserMode::ProjectSave => {
-            let dialog = dialog.add_filter(crate::l10n::t("AstroT Workspace Project"), &["astrotproj"]);
-            let dialog = if name.is_empty() { dialog } else { dialog.set_file_name(name) };
-            dialog.save_file().map(|p| with_extension(p, "astrotproj")).into_iter().collect()
+            Spec::new(Kind::Save, title, dir, name).filter(t("AstroT Workspace Project"), &["astrotproj"]).extension("astrotproj")
         }
-    }
+    };
+    spec.show()
+}
+
+/// The Save dialog of the AAVSO export (`QFileDialog.getSaveFileName`, text files).
+pub(crate) fn save_text(title: &str, name: &str) -> Shown {
+    Spec::new(Kind::Save, title, "", "").named(name).filter(crate::l10n::t("Text files"), &["txt", "dat", "csv"]).show()
 }
 
 #[cfg(test)]
@@ -132,9 +258,9 @@ mod tests {
 
     #[test]
     fn a_name_without_extension_takes_the_format_of_the_first_filter() {
-        let fits = with_extension(std::path::PathBuf::from("m42"), SAVE_FILTERS[0].1[0]);
+        let fits = with_extension(PathBuf::from("m42"), SAVE_FILTERS[0].1[0]);
         assert!(fits.ends_with("m42.fits"), "{fits}");
-        let kept = with_extension(std::path::PathBuf::from("m42.tif"), "fits");
+        let kept = with_extension(PathBuf::from("m42.tif"), "fits");
         assert!(kept.ends_with("m42.tif"), "{kept}");
     }
 

@@ -52,7 +52,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 # The oldest toolchain the locked dependency graph compiles on: egui/eframe 0.37
 # declare 1.95 (hayro 1.92, boa 1.91). This is a floor read from the manifests of

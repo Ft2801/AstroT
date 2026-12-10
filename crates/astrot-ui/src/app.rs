@@ -193,6 +193,9 @@ pub(crate) struct TextPrompt {
 /// An object name resolving on a worker thread: its coordinates or the error.
 pub(crate) type Lookup = std::sync::mpsc::Receiver<Result<(f64, f64), String>>;
 
+/// What follows the answer of a file dialog: the paths picked, none when it was cancelled.
+pub(crate) type FileAnswer = Box<dyn FnOnce(&mut AstroTApp, Vec<String>)>;
+
 /// A tool command running on a worker thread with the engine of the session.
 pub(crate) struct ToolJob {
     pub(crate) rx: std::sync::mpsc::Receiver<(astrot_engine::Engine, astrot_core::Result<astrot_engine::Outcome>)>,
@@ -344,6 +347,8 @@ pub struct AstroTApp {
     /// The file dialogs of the system (the application window) instead of the in-app browser
     /// (the headless renderer and the tests, which have no desktop to show a dialog on).
     pub native_dialogs: bool,
+    /// The file dialog of macOS still open, and what follows its answer.
+    pub(crate) file_sheet: Option<(crate::filedlg::Waiting, FileAnswer)>,
     /// Images read in the background and shown one at a time (the reference's image load queue).
     pub loader: crate::loader::Loader,
     /// The vector logo of the empty workspace, rendered for one size in physical pixels.
@@ -607,6 +612,7 @@ impl AstroTApp {
             state: UiState::default(),
             icons: None,
             native_dialogs: false,
+            file_sheet: None,
             loader: crate::loader::Loader::default(),
             logo_ui: None,
             textures: HashMap::new(),
@@ -955,6 +961,7 @@ impl AstroTApp {
         self.pump_job(&ctx);
         self.pump_line_job(&ctx);
         self.pump_continuum(&ctx);
+        self.pump_file_sheet(&ctx);
         // The views a command opened beside its image (the star mask of StarNet), whatever ran it:
         // a dialog, the console, a script or a bundle.
         for view in std::mem::take(&mut self.session.created_docs) {
@@ -3201,7 +3208,37 @@ impl AstroTApp {
             self.state.add_window(title, WindowKind::Browser { mode, dir, name }, [520.0, 460.0]);
             return;
         }
-        let chosen = crate::filedlg::run(mode, title, &dir, &name);
+        // one file dialog at a time: the open sheet answers first
+        if self.file_sheet.is_some() {
+            return;
+        }
+        self.file_dialog(crate::filedlg::run(mode, title, &dir, &name), Box::new(move |app, chosen| app.browse_answer(mode, chosen)));
+    }
+
+    /// The answer of a file dialog now, or once its sheet closes (macOS).
+    pub(crate) fn file_dialog(&mut self, shown: crate::filedlg::Shown, then: FileAnswer) {
+        match shown {
+            crate::filedlg::Shown::Done(chosen) => then(self, chosen),
+            crate::filedlg::Shown::Waiting(waiting) => self.file_sheet = Some((waiting, then)),
+        }
+    }
+
+    /// The sheet of the file dialog, polled at every frame until it answers.
+    fn pump_file_sheet(&mut self, ctx: &egui::Context) {
+        let Some((waiting, _)) = self.file_sheet.as_mut() else { return };
+        match waiting.poll() {
+            Some(chosen) => {
+                if let Some((_, then)) = self.file_sheet.take() {
+                    then(self, chosen);
+                }
+                ctx.request_repaint();
+            }
+            None => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+        }
+    }
+
+    /// What the dialog of [`Self::browse`] picked.
+    fn browse_answer(&mut self, mode: crate::state::BrowserMode, chosen: Vec<String>) {
         if chosen.is_empty()
             && matches!(
                 mode,
