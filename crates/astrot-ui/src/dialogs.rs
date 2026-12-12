@@ -285,33 +285,9 @@ pub fn tool_title(command: &str) -> String {
     .to_string()
 }
 
-/// Tools whose result opens in a new view (the reference "Apply to New View").
-/// The suffix of the new image an AI tool opens its result in: StarNet `_starless`, GraXpert
-/// `_graxpert`, Cosmic Clarity `_cc`, the aberration remover `_rar`, and RCAstro the name of its
-/// product when it processes the image (its licence and model actions open nothing).
-pub fn ai_result_suffix(command: &str, values: &Value) -> Option<&'static str> {
-    match command {
-        "starnet" => (values.get("method").and_then(Value::as_str) != Some("sequence")).then_some("_starless"),
-        "graxpert" => Some("_graxpert"),
-        "cosmic_clarity" => Some("_cc"),
-        "rar" => Some("_rar"),
-        "rcastro" => {
-            let action = ["probe", "list_devices", "download_models", "upgrade", "status", "key"]
-                .iter()
-                .any(|k| values.get(*k).is_some_and(|v| v.as_bool() == Some(true) || v.as_str().is_some_and(|s| !s.is_empty())));
-            if action {
-                return None;
-            }
-            match values.get("product").and_then(Value::as_str).unwrap_or("bxt") {
-                "sxt" => Some("_sxt"),
-                "nxt" => Some("_nxt"),
-                _ => Some("_bxt"),
-            }
-        }
-        _ => None,
-    }
-}
+pub use crate::session::ai_result_suffix;
 
+/// Tools whose result opens in a new view (the reference "Apply to New View").
 pub fn new_view_command(command: &str) -> bool {
     matches!(command, "perfectpalette" | "nb_rgb_stars" | "star_recomposition" | "blend")
 }
@@ -691,10 +667,7 @@ pub(crate) const PARAM_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("derot", "Derotation"),
         ],
     ),
-    (
-        "rcastro",
-        &[("product", "Tool"), ("correct_only", "Sharpening"), ("stars", "Stars and Tiles"), ("mode", "Denoise"), ("overwrite", "Output")],
-    ),
+    ("rcastro", &[("product", "Tool"), ("correct_only", "Sharpening"), ("stars", "Stars and Tiles"), ("mode", "Denoise")]),
     ("isophote", &[("cx", "Starting Ellipse"), ("minsma", "Fitting"), ("fix_center", "Constraints"), ("model", "Output Files")]),
     ("selective_lum", &[("mode", "Selection"), ("intensity", "Adjustments"), ("luminance", "Tone")]),
     ("fx", &[("effect", "Effect"), ("blur_radius", "Parameters"), ("blend_mode", "Blending")]),
@@ -1468,173 +1441,198 @@ impl AstroTApp {
                 Vec::new()
             },
         };
-        let mut changed;
-        let rest: Vec<&'static astrot_engine::Param>;
-        let slots: Vec<(&'static str, egui::Rect)>;
-        let mut annot_action: Option<&'static str> = None;
-        let nb_action;
-        let open_spectral;
-        let inner_clicked: Option<crate::tstar_dialogs::Clicked>;
-        {
-            let mut form = crate::tstar_dialogs::Form::new(id, &command, &mut values, params);
-            form.preview = preview;
-            (layout.body)(&mut form, ui, &ctx);
-            changed = form.changed || resolved;
-            if !form.log.is_empty() {
-                self.tool_results.entry(id).or_default().log.append(&mut form.log);
-            }
-            // `SimbadSearcher::search`, on a worker thread.
-            if form.action == Some("simbad")
-                && let Some(name) = form.arg.take()
-            {
-                if self.session.engine.online {
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    let repaint = self.repaint.clone();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(astrot_net::sesame(&name));
-                        if let Some(c) = repaint {
-                            c.request_repaint();
-                        }
-                    });
-                    self.lookups.push((id, rx));
-                } else {
-                    let line = "Simbad Error: the session is offline: run `online` to allow the network".to_string();
-                    self.tool_results.entry(id).or_default().log.push(line);
-                }
-            }
-            preview = form.preview;
-            if let Some(r) = form.preview_rect {
-                self.note_rect(&format!("window.{id}.preview"), r);
-            }
-            for (name, r) in &form.notes {
-                self.note_rect(&format!("window.{id}.{name}"), *r);
-            }
-            if let Some(key) = form.pick {
-                self.pending.push(Pending::PickToolFile { window: id, key: key.to_string() });
-            }
-            if let Some(line) = form.exec {
-                self.pending.push(Pending::ExecLine(line.to_string()));
-            }
-            changed |= self.channel_action(ui, id, &command, target, &mut form);
-            // `HistogramStretchDialog::onAutoStretch`: the linked parameters of the display auto
-            // stretch on the active channels, at the target median of the toolbar.
-            if form.action == Some("auto_stretch")
-                && let Some(d) = target.and_then(|d| self.session.doc(d))
-            {
-                let mask: Vec<bool> = form
-                    .values
-                    .get("channels")
-                    .and_then(Value::as_array)
-                    .map(|a| crate::parx::map_collect(&a[..], |v| v.as_bool().unwrap_or(true)))
-                    .unwrap_or_else(|| vec![true; 3]);
-                let p = astrot_stretch::stf::active_params(&d.image, self.state.display.target_median, &mask);
-                form.set("shadows", json!(p.shadows));
-                form.set("midtones", json!(p.midtones));
-                form.set("highlights", json!(p.highlights));
-                changed = true;
-            }
-            // `SPCCDialog::onOpenSaspViewer`: the summary of the spectral database.
-            if let Some(a) = form.action.filter(|a| a.starts_with("annot_")) {
-                annot_action = Some(a);
-            }
-            nb_action = form.action.filter(|a| a.starts_with("nb_"));
-            // the file the Save sheet of macOS picked: the export runs with it once
-            if let Some(path) = form.values.as_object_mut().and_then(|m| m.remove("av_resume")).and_then(|v| v.as_str().map(str::to_string))
-            {
-                let typed = form.values.get("av_out").cloned();
-                form.set("av_out", json!(path));
-                self.aavso_action(ui, id, target, "aavso_batch_export", &mut form);
-                form.set("av_out", typed.unwrap_or(Value::Null));
-                changed = true;
-            }
-            match form.action {
-                // `DistortionGridDialog._open_unwarp` and its Close
-                Some(a @ ("aavso_add" | "aavso_delete" | "aavso_clear" | "aavso_batch_export")) => {
-                    self.aavso_action(ui, id, target, a, &mut form);
-                    changed = true;
-                }
-                Some("region_forget") => {
-                    if let Some(name) = form.arg.clone() {
-                        self.pending.push(Pending::ExecLine(format!("magnitude_measure \"-forget={name}\"")));
+        // The body scrolls above the bar of the buttons, which stays on the bottom edge of the
+        // window whatever its size: Apply, Cancel and the other buttons are always in view.
+        let bar_key = egui::Id::unique(("tstar.bar", id));
+        let bar_guess = crate::qt::ROW_H + layout.footer.map_or(0.0, |(_, h)| h) + 2.0 * crate::qt::SPACING;
+        let bar_h: f32 = ui.data(|d| d.get_temp(bar_key)).unwrap_or(bar_guess);
+        let body_max = (ui.available_height() - bar_h).max(60.0);
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tool.hidden", id)), 0.0_f32));
+        let body =
+            egui::ScrollArea::vertical().id_salt(("tstar.body", id)).max_height(body_max).auto_shrink([false, true]).show(ui, |ui| {
+                let mut changed;
+                let rest: Vec<&'static astrot_engine::Param>;
+                let slots: Vec<(&'static str, egui::Rect)>;
+                let mut annot_action: Option<&'static str> = None;
+                let nb_action;
+                let open_spectral;
+                let inner_clicked: Option<crate::tstar_dialogs::Clicked>;
+                {
+                    let mut form = crate::tstar_dialogs::Form::new(id, &command, &mut values, params);
+                    form.preview = preview;
+                    (layout.body)(&mut form, ui, &ctx);
+                    changed = form.changed || resolved;
+                    if !form.log.is_empty() {
+                        self.tool_results.entry(id).or_default().log.append(&mut form.log);
                     }
-                }
-                Some("psf_save") => {
-                    let v = |k: &str| form.values.get(k).cloned().unwrap_or(Value::Null);
-                    let out = v("out").as_str().unwrap_or("").to_string();
-                    let detection = if v("auto").as_bool().unwrap_or(true) {
-                        format!("-auto=on -stars={}", v("stars").as_f64().unwrap_or(1000.0))
-                    } else {
-                        format!("-thresh={}", v("thresh").as_f64().unwrap_or(15.0))
-                    };
-                    self.pending.push(Pending::ExecLine(format!("psf_viewer {detection} \"-out={out}\"")));
-                }
-                Some("distortion_unwarp") => self.pending.push(Pending::OpenTool("unwarp".into())),
-                Some("distortion_close") => self.pending.push(Pending::CloseWindow(id)),
-                Some("deconv_psf_save") => {
-                    let title = target.and_then(|t| self.session.doc(t)).map(|d| d.title.clone()).unwrap_or_default();
-                    let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                    let name = if stem.is_empty() { "psf.fit".to_string() } else { format!("{stem}_psf.fit") };
-                    self.pending.push(Pending::ExecLine(format!("makepsf save \"{name}\"")));
-                }
-                Some("deconv_psf_stars") => self.pending.push(Pending::ExecLine("makepsf stars".into())),
-                Some("deconv_psf_clear") => self.pending.push(Pending::ExecLine("makepsf clear".into())),
-                _ => {}
-            }
-            open_spectral = form.action == Some("spectral_viewer");
-            rest = form.rest();
-            slots = form.notes.clone();
-            inner_clicked = form.inner_clicked.take();
-        }
-        if open_spectral {
-            self.open_spectral_viewer(&values, ctx.spcc.as_deref());
-        }
-        // The viewer shows the result while Preview is on (always, for the dialogs without the box).
-        let live = preview || !layout.preview;
-        self.fill_slots(ui, id, target, &command, &values, live, &slots);
-        if let Some(a) = annot_action {
-            self.annot_action(id, target, a, &values);
-        }
-        match nb_action {
-            Some("nb_library") => self.pending.push(Pending::OpenTool("gaia_library".into())),
-            Some("nb_calibrate") => changed |= self.nbextract_calibrate(ui, id, target, &mut values),
-            _ => {}
-        }
-        if command == "annotate" {
-            self.text_prompt_ui(ui);
-        }
-        let extras_top = ui.cursor().min.y;
-        // The options of the engine and the reference versions of the tool, after the reference rows.
-        let in_buttons = |key: &str| layout.buttons.iter().any(|b| matches!(b, crate::tstar_dialogs::Btn::Check(_, k) if *k == key));
-        let rest: Vec<&'static astrot_engine::Param> =
-            rest.into_iter().filter(|p| !matches!(p.kind, ParamKind::Info { .. }) && !in_buttons(p.key)).collect();
-        if !rest.is_empty() {
-            // The window grows with the options up to the height of the workspace, then they
-            // scroll: the buttons and the footer stay in view.
-            let below = crate::qt::ROW_H + layout.footer.map_or(0.0, |(_, h)| h) + 2.0 * crate::qt::SPACING + 4.0;
-            let above = ui.cursor().min.y - ui.max_rect().top();
-            // The title bar and the margins: what the window has around its content.
-            let chrome = self.state.window(id).map_or(48.0, |w| (w.rect[3] - ui.max_rect().height()).max(0.0));
-            let limit = (self.state.mdi_size[1] - chrome - above - below).max(80.0);
-            let extras_out =
-                egui::ScrollArea::vertical().id_salt(("tstar.extras", id)).max_height(limit).auto_shrink([false, true]).show(ui, |ui| {
-                    crate::qt::group(ui, "", |ui| {
-                        for p in rest {
-                            let enabled = param_enabled(&command, p.key, &values);
-                            changed |= ui
-                                .add_enabled_ui(enabled, |ui| match p.kind {
-                                    ParamKind::Path { .. } => self.path_row_ui(ui, id, &command, p, &mut values),
-                                    _ if file_role(&command, p).is_some() => self.path_row_ui(ui, id, &command, p, &mut values),
-                                    _ => param_row(&command, ui, p, &mut values, &docs, &[]),
-                                })
-                                .inner;
+                    // `SimbadSearcher::search`, on a worker thread.
+                    if form.action == Some("simbad")
+                        && let Some(name) = form.arg.take()
+                    {
+                        if self.session.engine.online {
+                            let (tx, rx) = std::sync::mpsc::channel();
+                            let repaint = self.repaint.clone();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(astrot_net::sesame(&name));
+                                if let Some(c) = repaint {
+                                    c.request_repaint();
+                                }
+                            });
+                            self.lookups.push((id, rx));
+                        } else {
+                            let line = "Simbad Error: the session is offline: run `online` to allow the network".to_string();
+                            self.tool_results.entry(id).or_default().log.push(line);
                         }
-                    });
-                });
-            let hidden = (extras_out.content_size.y - extras_out.inner_rect.height()).max(0.0);
-            ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tool.hidden", id)), hidden));
-        }
-        let extras_h = ui.cursor().min.y - extras_top;
-        ui.data_mut(|d| d.insert_temp(reserve_id, extras_h.max(0.0)));
+                    }
+                    preview = form.preview;
+                    if let Some(r) = form.preview_rect {
+                        self.note_rect(&format!("window.{id}.preview"), r);
+                    }
+                    for (name, r) in &form.notes {
+                        self.note_rect(&format!("window.{id}.{name}"), *r);
+                    }
+                    if let Some(key) = form.pick {
+                        self.pending.push(Pending::PickToolFile { window: id, key: key.to_string() });
+                    }
+                    if let Some(line) = form.exec {
+                        self.pending.push(Pending::ExecLine(line.to_string()));
+                    }
+                    changed |= self.channel_action(ui, id, &command, target, &mut form);
+                    // `HistogramStretchDialog::onAutoStretch`: the linked parameters of the display auto
+                    // stretch on the active channels, at the target median of the toolbar.
+                    if form.action == Some("auto_stretch")
+                        && let Some(d) = target.and_then(|d| self.session.doc(d))
+                    {
+                        let mask: Vec<bool> = form
+                            .values
+                            .get("channels")
+                            .and_then(Value::as_array)
+                            .map(|a| crate::parx::map_collect(&a[..], |v| v.as_bool().unwrap_or(true)))
+                            .unwrap_or_else(|| vec![true; 3]);
+                        let p = astrot_stretch::stf::active_params(&d.image, self.state.display.target_median, &mask);
+                        form.set("shadows", json!(p.shadows));
+                        form.set("midtones", json!(p.midtones));
+                        form.set("highlights", json!(p.highlights));
+                        changed = true;
+                    }
+                    // `SPCCDialog::onOpenSaspViewer`: the summary of the spectral database.
+                    if let Some(a) = form.action.filter(|a| a.starts_with("annot_")) {
+                        annot_action = Some(a);
+                    }
+                    nb_action = form.action.filter(|a| a.starts_with("nb_"));
+                    // the file the Save sheet of macOS picked: the export runs with it once
+                    if let Some(path) =
+                        form.values.as_object_mut().and_then(|m| m.remove("av_resume")).and_then(|v| v.as_str().map(str::to_string))
+                    {
+                        let typed = form.values.get("av_out").cloned();
+                        form.set("av_out", json!(path));
+                        self.aavso_action(ui, id, target, "aavso_batch_export", &mut form);
+                        form.set("av_out", typed.unwrap_or(Value::Null));
+                        changed = true;
+                    }
+                    match form.action {
+                        // `DistortionGridDialog._open_unwarp` and its Close
+                        Some(a @ ("aavso_add" | "aavso_delete" | "aavso_clear" | "aavso_batch_export")) => {
+                            self.aavso_action(ui, id, target, a, &mut form);
+                            changed = true;
+                        }
+                        Some("region_forget") => {
+                            if let Some(name) = form.arg.clone() {
+                                self.pending.push(Pending::ExecLine(format!("magnitude_measure \"-forget={name}\"")));
+                            }
+                        }
+                        Some("psf_save") => {
+                            let v = |k: &str| form.values.get(k).cloned().unwrap_or(Value::Null);
+                            let out = v("out").as_str().unwrap_or("").to_string();
+                            let detection = if v("auto").as_bool().unwrap_or(true) {
+                                format!("-auto=on -stars={}", v("stars").as_f64().unwrap_or(1000.0))
+                            } else {
+                                format!("-thresh={}", v("thresh").as_f64().unwrap_or(15.0))
+                            };
+                            self.pending.push(Pending::ExecLine(format!("psf_viewer {detection} \"-out={out}\"")));
+                        }
+                        Some("distortion_unwarp") => self.pending.push(Pending::OpenTool("unwarp".into())),
+                        Some("distortion_close") => self.pending.push(Pending::CloseWindow(id)),
+                        Some("deconv_psf_save") => {
+                            let title = target.and_then(|t| self.session.doc(t)).map(|d| d.title.clone()).unwrap_or_default();
+                            let stem =
+                                std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                            let name = if stem.is_empty() { "psf.fit".to_string() } else { format!("{stem}_psf.fit") };
+                            self.pending.push(Pending::ExecLine(format!("makepsf save \"{name}\"")));
+                        }
+                        Some("deconv_psf_stars") => self.pending.push(Pending::ExecLine("makepsf stars".into())),
+                        Some("deconv_psf_clear") => self.pending.push(Pending::ExecLine("makepsf clear".into())),
+                        _ => {}
+                    }
+                    open_spectral = form.action == Some("spectral_viewer");
+                    rest = form.rest();
+                    slots = form.notes.clone();
+                    inner_clicked = form.inner_clicked.take();
+                }
+                if open_spectral {
+                    self.open_spectral_viewer(&values, ctx.spcc.as_deref());
+                }
+                // The viewer shows the result while Preview is on (always, for the dialogs without the box).
+                let live = preview || !layout.preview;
+                self.fill_slots(ui, id, target, &command, &values, live, &slots);
+                if let Some(a) = annot_action {
+                    self.annot_action(id, target, a, &values);
+                }
+                match nb_action {
+                    Some("nb_library") => self.pending.push(Pending::OpenTool("gaia_library".into())),
+                    Some("nb_calibrate") => changed |= self.nbextract_calibrate(ui, id, target, &mut values),
+                    _ => {}
+                }
+                if command == "annotate" {
+                    self.text_prompt_ui(ui);
+                }
+                let extras_top = ui.cursor().min.y;
+                // The options of the engine and the reference versions of the tool, after the reference rows.
+                let in_buttons =
+                    |key: &str| layout.buttons.iter().any(|b| matches!(b, crate::tstar_dialogs::Btn::Check(_, k) if *k == key));
+                let rest: Vec<&'static astrot_engine::Param> =
+                    rest.into_iter().filter(|p| !matches!(p.kind, ParamKind::Info { .. }) && !in_buttons(p.key)).collect();
+                if !rest.is_empty() {
+                    // The window grows with the options up to the height of the workspace, then they
+                    // scroll: the buttons and the footer stay in view.
+                    let below = crate::qt::ROW_H + layout.footer.map_or(0.0, |(_, h)| h) + 2.0 * crate::qt::SPACING + 4.0;
+                    let above = ui.cursor().min.y - ui.max_rect().top();
+                    // The title bar and the margins: what the window has around its content.
+                    let chrome = self.state.window(id).map_or(48.0, |w| (w.rect[3] - ui.max_rect().height()).max(0.0));
+                    let limit = (self.state.mdi_size[1] - chrome - above - below).max(80.0);
+                    let extras_out = egui::ScrollArea::vertical()
+                        .id_salt(("tstar.extras", id))
+                        .max_height(limit)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            crate::qt::group(ui, "", |ui| {
+                                for p in rest {
+                                    let enabled = param_enabled(&command, p.key, &values);
+                                    changed |= ui
+                                        .add_enabled_ui(enabled, |ui| match p.kind {
+                                            ParamKind::Path { .. } => self.path_row_ui(ui, id, &command, p, &mut values),
+                                            _ if file_role(&command, p).is_some() => self.path_row_ui(ui, id, &command, p, &mut values),
+                                            _ => param_row(&command, ui, p, &mut values, &docs, &[]),
+                                        })
+                                        .inner;
+                                }
+                            });
+                        });
+                    let hidden = (extras_out.content_size.y - extras_out.inner_rect.height()).max(0.0);
+                    ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tool.hidden", id)), hidden));
+                }
+                let extras_h = ui.cursor().min.y - extras_top;
+                ui.data_mut(|d| d.insert_temp(reserve_id, extras_h.max(0.0)));
+                (changed, inner_clicked)
+            });
+        let (mut changed, inner_clicked) = body.inner;
+        // Rows the body scrolls ask for room too, as the rows of the options do.
+        let body_hidden = (body.content_size.y - body.inner_rect.height()).max(0.0);
+        ui.data_mut(|d| {
+            let key = egui::Id::unique(("tool.hidden", id));
+            let hidden: f32 = d.get_temp(key).unwrap_or(0.0);
+            d.insert_temp(key, hidden.max(body_hidden));
+        });
         let footer_h = layout.footer.map_or(0.0, |(_, h)| h);
         let room = ui.available_height() - crate::qt::ROW_H - 2.0 - footer_h;
         // A window opens as tall as its content: the space left under the last row is taken off
@@ -1655,11 +1653,12 @@ impl AstroTApp {
         let always = self.state.window(id).is_some_and(|w| crate::mdi::sized_by_content(&w.kind));
         if always || frames < 16 {
             ui.data_mut(|d| d.insert_temp(fit_key, frames.saturating_add(1)));
-            // The windows of a fixed size (a preview fills them) only grow, for rows they hide.
+            // The windows of a fixed size (a preview fills them) only grow: for rows they hide,
+            // or for a content that passes their bottom edge (the buttons would be cut off).
             let fixed = crate::tstar_dialogs::previews_inside(&command) || crate::tstar_dialogs::keeps_size(&command);
             let room = match (fixed, hidden > 0.5) {
                 (_, true) => room.min(0.0).min(-hidden),
-                (true, false) => 0.0,
+                (true, false) => room.min(0.0),
                 (false, false) => room,
             };
             if (room.abs() > 2.0 || hidden > 0.5) && self.fit_tool_height(id, room) {
@@ -1669,6 +1668,7 @@ impl AstroTApp {
         if room > 0.0 {
             ui.add_space(room);
         }
+        let bar_top = ui.cursor().min.y;
         let clicked = if let Some(c) = inner_clicked {
             c
         } else if layout.buttons.is_empty() {
@@ -1695,6 +1695,12 @@ impl AstroTApp {
         if let Some((footer, _)) = layout.footer {
             let mut form = crate::tstar_dialogs::Form::new(id, &command, &mut values, params);
             footer(&mut form, ui, &ctx);
+        }
+        // What the buttons and the footer take, for the room of the body in the next frame.
+        let bar = (ui.cursor().min.y - bar_top).max(crate::qt::ROW_H);
+        if ui.data(|d| d.get_temp::<f32>(bar_key)).is_none_or(|old| (old - bar).abs() > 0.5) {
+            ui.data_mut(|d| d.insert_temp(bar_key, bar));
+            ui.ctx().request_repaint();
         }
         if clicked.apply && command == "newproject" {
             self.new_project_create(ui, id, &values);
@@ -4708,7 +4714,12 @@ impl AstroTApp {
                     self.session.log(LogLevel::Info, m);
                 }
                 let doc_title = self.session.doc(doc).map(|d| d.title.clone()).unwrap_or_default();
-                self.session.log(LogLevel::Success, format!("{title} Applied to {doc_title}"));
+                // An AI tool opens its result as a new image, named in its messages above.
+                if ai_result_suffix(&command, &values).is_some() && !self.session.created_docs.is_empty() {
+                    self.session.log(LogLevel::Success, format!("{title} completed"));
+                } else {
+                    self.session.log(LogLevel::Success, format!("{title} Applied to {doc_title}"));
+                }
                 self.show_console_temporarily(2.0);
                 // the box the reference opens once a solution or a calibration is in the image
                 if let Some((box_title, text)) = completion_notice(&command, out.data.as_ref()) {
@@ -5445,53 +5456,31 @@ impl AstroTApp {
                         ui.end_row();
                     });
                     ui.horizontal(|ui| {
-                        if ui.button(crate::l10n::t("Download All Models")).clicked() {
+                        if ui.button(crate::l10n::t("Download All Models")).on_hover_text(crate::l10n::t("Downloads now the AI models of the activated tools. Without it, RCAstro downloads each model the first time the tool runs.")).clicked() {
                             line(self, "rcastro -download_models".into());
                         }
-                        if ui.button(crate::l10n::t("Upgrade RCAstro CLI")).clicked() {
+                        if ui.button(crate::l10n::t("Upgrade RCAstro CLI")).on_hover_text(crate::l10n::t("Downloads and starts the installer of the latest RCAstro command line.")).clicked() {
                             line(self, "rcastro -upgrade".into());
                         }
-                        if ui.button(crate::l10n::t("List Devices")).clicked() {
+                        if ui.button(crate::l10n::t("List Devices")).on_hover_text(crate::l10n::t("Lists the graphics cards and processors RCAstro can use.")).clicked() {
                             line(self, "rcastro -list_devices".into());
                         }
-                        if ui.button(crate::l10n::t("Probe Version")).clicked() {
+                        if ui.button(crate::l10n::t("Probe Version")).on_hover_text(crate::l10n::t("Reads the version of RCAstro and the options it supports.")).clicked() {
                             line(self, "rcastro -probe".into());
                         }
                     });
                     ui.separator();
-                    egui::Grid::new(("settings.rclicenses", id)).num_columns(5).spacing([8.0, 4.0]).show(ui, |ui| {
-                        ui.label("");
-                        ui.label(crate::l10n::t("Email"));
-                        ui.label(crate::l10n::t("License key"));
-                        ui.label("");
-                        ui.label("");
-                        ui.end_row();
+                    // The licenses are activated once by RCAstro itself: AstroT asks for no email
+                    // or key and only reads their status.
+                    ui.label(crate::l10n::t(
+                        "Activate the licenses once with RCAstro itself (in a terminal: rc-astro license). AstroT never asks for them.",
+                    ));
+                    ui.horizontal(|ui| {
+                        ui.label(crate::l10n::t("License status:"));
                         for (product, label) in [("bxt", "BlurXTerminator"), ("sxt", "StarXTerminator"), ("nxt", "NoiseXTerminator")] {
-                            ui.label(label);
-                            let (email, key) = match product {
-                                "bxt" => (&mut d.rcastro_bxt_email, &mut d.rcastro_bxt_key),
-                                "sxt" => (&mut d.rcastro_sxt_email, &mut d.rcastro_sxt_key),
-                                _ => (&mut d.rcastro_nxt_email, &mut d.rcastro_nxt_key),
-                            };
-                            ui.add_sized([170.0, 18.0], egui::TextEdit::singleline(email).hint_text(crate::l10n::t("license@example.com")));
-                            ui.add_sized([170.0, 18.0], egui::TextEdit::singleline(key).password(true).hint_text(crate::l10n::t("XXXX-XXXX-XXXX-XXXX")));
-                            let (email, key) = (email.trim().to_string(), key.trim().to_string());
-                            if ui.button(crate::l10n::t("Activate")).clicked() {
-                                if email.is_empty() || key.is_empty() {
-                                    self.session.log(
-                                        LogLevel::Warning,
-                                        format!("Enter the {label} email and license key first, then Apply the settings (OK) so the engine can see them."),
-                                    );
-                                } else if exe.is_empty() {
-                                    self.session.log(LogLevel::Warning, "Set the RCAstro executable path first.".to_string());
-                                } else {
-                                    line(self, format!("rcastro -email={email} -key={key} -product={product}"));
-                                }
-                            }
-                            if ui.button(crate::l10n::t("Check Status")).clicked() {
+                            if ui.button(label).on_hover_text(crate::l10n::t("Shows whether this tool is activated on this computer.")).clicked() {
                                 line(self, format!("rcastro -status -product={product}"));
                             }
-                            ui.end_row();
                         }
                     });
                 });

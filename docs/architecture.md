@@ -64,7 +64,7 @@ installation and writes the WiX source of the native MSI, `packaging/macos/` bun
 application uses, so no installer carries a stale mark.
 
 The update check of the application reads the same names those scripts produce: a release publishes
-`AstroT_Setup_<version>.msi`, `AstroT-<version>-macos-arm64.dmg`, `AstroT-<version>-macos-x86_64.dmg`,
-the x86_64 and aarch64 AppImages and Debian packages, and `SHA256SUMS.txt` lists them all.
+`AstroT-<version>-windows-<arch>.msi`, `AstroT-<version>-macos-<arch>.dmg` and
+`AstroT-<version>-linux-<arch>.deb` for `x86_64` and `arm64`, and `SHA256SUMS.txt` lists them all.
 `docs/models.md` covers the other half of the distribution: the AI networks, which are never
 bundled and are downloaded on request with a pinned size and SHA-256.

@@ -189,9 +189,13 @@ Adjust colors within a specific hue range without affecting other colors:
 Color management also includes selective luminance correction, white balance, Digital Development (DDP), linear matching to a reference, HiPS sky-survey references, ICC-profile tools, and soft proofing.
 ## AI Processing
 ### AI-Assisted Processing
-Optional model-based tools support deconvolution, denoising, gradient removal, and star separation. Manage compatible model packages in Settings; availability depends on the selected model and platform.
+Optional AI tools handle deconvolution, noise reduction, background extraction and star separation: GraXpert, StarNet, Cosmic Clarity, the Aberration Remover and the RCAstro tools. Each tool leaves the current image unchanged and opens its result as a new image named after the tool (for example _starless, _graxpert, _cc, _bxt). Models and external programs are configured in Settings.
+### RCAstro
+BlurXTerminator, StarXTerminator and NoiseXTerminator run through the RCAstro command line, installed separately from the RCAstro website.
+Activate each license once with RCAstro itself (rc-astro license in a terminal): AstroT never asks for license codes. In Settings, set the executable if it is not found automatically and use the license status buttons to check the activation.
+RCAstro downloads each AI model the first time a tool runs; Download All Models in Settings fetches them in advance. StarXTerminator can also create a stars-only image, opened beside the starless one.
 ### Aberration Remover (RAR)
-Removes chromatic aberration and optical artifacts.
+Corrects residual optical aberrations of the stars, such as coma and astigmatism, with an ONNX model.
 ## Image Pipeline
 The image pipeline moves from preprocessing to stacking in this order: Conversion -> Calibration -> Registration -> Stacking.
 ### Image Conversion

@@ -395,6 +395,8 @@ impl AstroTApp {
             "widgets": self.widget_rects,
             "log": self.log_tail(30),
             "frame": self.frame,
+            // The windows whose content passes their size, with the size it needs (they scroll).
+            "overflow": self.content_need.iter().map(|(id, need)| (id.to_string(), json!(need))).collect::<serde_json::Map<_, _>>(),
         })
     }
 }

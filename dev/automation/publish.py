@@ -37,6 +37,19 @@ from build_release import expected_files
 from common import ROOT, TARGETS, sha256, workspace_version
 
 
+# The file the update window of AstroT reads to verify a downloaded package (`<sha256>  <name>`).
+CHECKSUMS = "SHA256SUMS.txt"
+
+
+def write_checksums(folder: Path, packages: list[Path]) -> Path:
+    """One SHA256SUMS.txt for the packages of every target, published beside them."""
+    path = folder / CHECKSUMS
+    with open(path, "w", encoding="ascii", newline="\n") as out:
+        for package in sorted(packages, key=lambda p: p.name):
+            out.write(f"{sha256(package)}  {package.name}\n")
+    return path
+
+
 def verify_local_assets(folder: Path, version: str) -> list[Path]:
     """Require every expected target, each exact per-target manifest and matching digests."""
     packages: list[Path] = []
@@ -235,8 +248,9 @@ class GitHub:
 
 
 def publish(api: GitHub, version: str, commit: str, ci_run: str, assets: list[Path]) -> None:
-    if len(assets) != 6:
-        raise ValueError("publication requires all 6 packages")
+    packages = [a for a in assets if a.name != CHECKSUMS]
+    if len(packages) != 6 or len(assets) != 7:
+        raise ValueError(f"publication requires all 6 packages and {CHECKSUMS}")
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("CI commit must be a complete lowercase 40-character SHA")
     if not re.fullmatch(r"[0-9]+", ci_run):
@@ -292,7 +306,8 @@ def main() -> int:
         if checkout != commit:
             raise ValueError("checked-out commit differs from the CI commit")
         version = workspace_version()
-        assets = verify_local_assets(ROOT / "dist", version)
+        packages = verify_local_assets(ROOT / "dist", version)
+        assets = packages + [write_checksums(ROOT / "dist", packages)]
         api = GitHub(os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GH_TOKEN", ""), os.environ.get("GITHUB_API_URL", "https://api.github.com"))
         publish(api, version, commit, os.environ.get("ASTROT_CI_RUN_ID", ""), assets)
         summary = os.environ.get("GITHUB_STEP_SUMMARY")

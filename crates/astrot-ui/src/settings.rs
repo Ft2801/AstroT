@@ -97,20 +97,12 @@ pub struct AppSettings {
     pub save_format: SaveBits,
     /// The engine swap directory for sequences; empty means the swap facility stays off.
     pub swap_dir: String,
-    // RCAstro (`rcastro.py` QSettings keys): executable, engine and license panels.
-    /// The engine `rcastro/exe_path`.
+    // RCAstro: the executable and the compute device. The licenses are activated by the CLI
+    // itself and never stored here.
+    /// The engine `rcastro.exe_path`.
     pub rcastro_exe: String,
-    /// The engine `rcastro/engine` default compute device (auto/gpu/cpu/gpuN).
+    /// The engine `rcastro.engine` default compute device (auto/gpu/cpu/gpuN).
     pub rcastro_engine: String,
-    /// The engine `rcastro/bxt_email` and `rcastro/bxt_key` (BlurXTerminator panel).
-    pub rcastro_bxt_email: String,
-    pub rcastro_bxt_key: String,
-    /// The engine `rcastro/sxt_email` and `rcastro/sxt_key` (StarXTerminator panel).
-    pub rcastro_sxt_email: String,
-    pub rcastro_sxt_key: String,
-    /// The engine `rcastro/nxt_email` and `rcastro/nxt_key` (NoiseXTerminator panel).
-    pub rcastro_nxt_email: String,
-    pub rcastro_nxt_key: String,
     /// Extra user scripts directory for the Script Browser (the engine user scripts folders).
     pub scripts_dir: String,
     // Stacking defaults: the Image Stacking and Planet Stacking windows open on these. They are
@@ -172,12 +164,6 @@ impl Default for AppSettings {
             swap_dir: String::new(),
             rcastro_exe: String::new(),
             rcastro_engine: "auto".into(),
-            rcastro_bxt_email: String::new(),
-            rcastro_bxt_key: String::new(),
-            rcastro_sxt_email: String::new(),
-            rcastro_sxt_key: String::new(),
-            rcastro_nxt_email: String::new(),
-            rcastro_nxt_key: String::new(),
             scripts_dir: String::new(),
             stack_rejection: "winsorized".into(),
             stack_norm: "additive+scaling".into(),
@@ -206,6 +192,30 @@ impl SettingsLoad {
 }
 
 /// The backup name of the settings file (`settings.json.bak`).
+/// The RCAstro license emails and keys that versions up to 1.0.1 kept in the settings.
+const LICENCE_FIELDS: [&str; 6] =
+    ["rcastro_bxt_email", "rcastro_bxt_key", "rcastro_sxt_email", "rcastro_sxt_key", "rcastro_nxt_email", "rcastro_nxt_key"];
+
+/// Remove the license fields an older version saved in a settings file (or its backup), at once
+/// and without a backup copy: the CLI keeps its own activation, so they serve nothing and should
+/// not stay on disk. A file that does not parse is left as it is; nothing of it is logged.
+fn purge_license_fields(path: &std::path::Path) {
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    if !LICENCE_FIELDS.iter().any(|k| text.contains(k)) {
+        return;
+    }
+    let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+    let before = map.len();
+    for k in LICENCE_FIELDS {
+        map.remove(k);
+    }
+    if map.len() != before
+        && let Ok(clean) = serde_json::to_string_pretty(&serde_json::Value::Object(map))
+    {
+        let _ = astrot_core::atomic::write_atomic(path, clean.as_bytes());
+    }
+}
+
 fn backup_path(path: &std::path::Path) -> PathBuf {
     let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     name.push(".bak");
@@ -265,6 +275,8 @@ impl AppSettings {
     /// were read, so a settings file of an older version is upgraded in memory and written
     /// back on the next save.
     pub(crate) fn load_from(path: &std::path::Path) -> SettingsLoad {
+        purge_license_fields(path);
+        purge_license_fields(&backup_path(path));
         let Ok(text) = std::fs::read_to_string(path) else {
             return SettingsLoad { settings: Self::default(), problem: None, preserved: None };
         };
@@ -352,12 +364,6 @@ impl AppSettings {
         push("paths.astap_extra", &self.astap_extra_args);
         push("rcastro.exe_path", &self.rcastro_exe);
         push("rcastro.engine", &self.rcastro_engine);
-        push("rcastro.bxt_email", &self.rcastro_bxt_email);
-        push("rcastro.bxt_key", &self.rcastro_bxt_key);
-        push("rcastro.sxt_email", &self.rcastro_sxt_email);
-        push("rcastro.sxt_key", &self.rcastro_sxt_key);
-        push("rcastro.nxt_email", &self.rcastro_nxt_email);
-        push("rcastro.nxt_key", &self.rcastro_nxt_key);
         engine.prefs.insert(astrot_engine::limits::PREF.into(), if self.no_time_limits { "1" } else { "0" }.into());
     }
 }
@@ -365,6 +371,27 @@ impl AppSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The license emails and keys of an older version leave the settings file and its backup on
+    /// the first load; every other setting stays.
+    #[test]
+    fn old_license_fields_are_removed() {
+        let dir = std::env::temp_dir().join(format!("astrot_lic_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("settings.json");
+        let old = r#"{"rcastro_exe":"C:/rc/rc-astro.exe","rcastro_bxt_email":"a@b.c","rcastro_bxt_key":"1111-2222","threads":3}"#;
+        std::fs::write(&path, old).expect("write");
+        std::fs::write(backup_path(&path), old).expect("write");
+        let loaded = AppSettings::load_from(&path);
+        assert_eq!(loaded.settings.rcastro_exe, "C:/rc/rc-astro.exe");
+        assert_eq!(loaded.settings.threads, 3);
+        for f in [path.clone(), backup_path(&path)] {
+            let text = std::fs::read_to_string(&f).expect("read");
+            assert!(!text.contains("a@b.c") && !text.contains("1111-2222") && !text.contains("rcastro_bxt"), "{text}");
+            assert!(text.contains("rc-astro.exe"), "{text}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn settings_roundtrip_and_defaults_apply_to_engine() {

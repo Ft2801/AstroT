@@ -81,6 +81,27 @@ class WixIdentifiers(unittest.TestCase):
             ids = [e.get("Id") for e in self.wix.ET.parse(source).getroot().iter() if e.get("Id")]
         self.assertEqual(len(ids), len(set(ids)), "duplicate WiX identifier in the authored source")
 
+    def test_the_files_of_a_directory_share_one_component(self):
+        # Thousands of components make Windows Installer spend minutes computing the disk space
+        # before the wizard accepts a click: one component per directory, the executable apart.
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = Path(tmp)
+            for rel in ("bin/astrot.exe", "bin/astrot-cli.exe", "bin/a.dll", "python/Lib/x.py", "python/Lib/y.py", "README.txt"):
+                p = staged / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("x", encoding="utf-8")
+            source = self.wix.author("1.0.0", "x86_64-pc-windows-msvc", staged)
+            root = self.wix.ET.parse(source).getroot()
+        local = lambda e: e.tag.rsplit("}", 1)[-1]
+        payload = [c for c in root.iter() if local(c) == "Component" and any(local(f) == "File" for f in c)]
+        sources = sorted(sorted(f.get("Source") for f in c if local(f) == "File") for c in payload)
+        self.assertEqual(sources, [["README.txt"], ["bin/a.dll", "bin/astrot-cli.exe"], ["bin/astrot.exe"], ["python/Lib/x.py", "python/Lib/y.py"]])
+        for component in payload:
+            keys = [f for f in component if local(f) == "File" and f.get("KeyPath") == "yes"]
+            self.assertEqual(len(keys), 1, component.get("Id"))
+        guids = [c.get("Guid") for c in payload]
+        self.assertEqual(len(guids), len(set(guids)))
+
     def test_the_install_folder_page_is_declared_once(self):
         # WiX 4/5: InstallDirectory on ui:WixUI defines WIXUI_INSTALLDIR; a Property of the same id
         # fails the build with WIX0091.

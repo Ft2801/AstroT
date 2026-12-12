@@ -923,6 +923,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "`stack <seq> rej <low> <high> [-norm=addscale] [-weight=<noise|wfwhm|nbstars|nbstack|psfsw|psfsnr>] [-overlap_norm] [-feather=<px>] [-out=<name>]`: Stackt eine Sequenz",
     ),
     (
+        "Activate each license once with RCAstro itself (rc-astro license in a terminal): AstroT never asks for license codes. In Settings, set the executable if it is not found automatically and use the license status buttons to check the activation.",
+        "Attiva ogni licenza una volta con RCAstro stesso (rc-astro license in un terminale): AstroT non chiede mai codici di licenza. Nelle Impostazioni indica l’eseguibile se non viene trovato da solo e usa i pulsanti di stato licenza per verificare l’attivazione.",
+        "Activa cada licencia una vez con RCAstro mismo (rc-astro license en un terminal): AstroT nunca pide códigos de licencia. En Ajustes, indica el ejecutable si no se encuentra solo y usa los botones de estado de la licencia para comprobar la activación.",
+        "Activez chaque licence une fois avec RCAstro lui-même (rc-astro license dans un terminal) : AstroT ne demande jamais de code de licence. Dans les Paramètres, indiquez l’exécutable s’il n’est pas trouvé automatiquement et utilisez les boutons d’état de licence pour vérifier l’activation.",
+        "Aktivieren Sie jede Lizenz einmal mit RCAstro selbst (rc-astro license im Terminal): AstroT fragt nie nach Lizenzcodes. Legen Sie in den Einstellungen die ausführbare Datei fest, falls sie nicht automatisch gefunden wird, und prüfen Sie die Aktivierung mit den Lizenzstatus-Schaltflächen.",
+    ),
+    (
         "Add Star and Eraser tools to place or remove stars by hand on the canvas",
         "Strumenti Aggiungi stella e Gomma per inserire o togliere stelle a mano sull'area di disegno",
         "Herramientas Añadir estrella y Borrador para colocar o quitar estrellas a mano en el lienzo",
@@ -1023,6 +1030,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Before You Start", "Prima di iniziare", "Antes de empezar", "Avant de commencer", "Bevor Sie beginnen"),
     (
+        "BlurXTerminator, StarXTerminator and NoiseXTerminator run through the RCAstro command line, installed separately from the RCAstro website.",
+        "BlurXTerminator, StarXTerminator e NoiseXTerminator funzionano tramite la riga di comando RCAstro, da installare a parte dal sito di RCAstro.",
+        "BlurXTerminator, StarXTerminator y NoiseXTerminator funcionan mediante la línea de comandos de RCAstro, que se instala aparte desde el sitio de RCAstro.",
+        "BlurXTerminator, StarXTerminator et NoiseXTerminator fonctionnent via la ligne de commande RCAstro, à installer séparément depuis le site de RCAstro.",
+        "BlurXTerminator, StarXTerminator und NoiseXTerminator laufen über die RCAstro-Befehlszeile, die separat von der RCAstro-Website installiert wird.",
+    ),
+    (
         "Brightness range of the stars that receive spikes and the scale of each spike",
         "Intervallo di luminosità delle stelle che ricevono gli spike e scala di ciascuno spike",
         "Rango de brillo de las estrellas que reciben picos y escala de cada pico",
@@ -1079,6 +1093,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Copia, añade o elimina soluciones astrométricas; inspecciona o corrige la distorsión del campo, elimina la distorsión SIP, crea proyecciones de mapas celestes, explora posiciones de objetos y calcula la rotación de campo para monturas altazimutales.",
         "Copiez, ajoutez ou supprimez des solutions astrométriques ; examinez ou corrigez la distorsion du champ, supprimez la distorsion SIP, créez des projections cartographiques du ciel, explorez la position des objets et calculez la rotation de champ pour les montures altazimutales.",
         "Astrometrische Lösungen lassen sich kopieren, hinzufügen oder entfernen; außerdem können Sie Feldverzerrungen prüfen oder korrigieren, SIP-Verzerrungen aufheben, Himmelskarten projizieren, Objektpositionen erkunden und die Feldrotation für Alt-Az-Montierungen berechnen.",
+    ),
+    (
+        "Corrects residual optical aberrations of the stars, such as coma and astigmatism, with an ONNX model.",
+        "Corregge le aberrazioni ottiche residue delle stelle, come coma e astigmatismo, con un modello ONNX.",
+        "Corrige las aberraciones ópticas residuales de las estrellas, como el coma y el astigmatismo, con un modelo ONNX.",
+        "Corrige les aberrations optiques résiduelles des étoiles, comme la coma et l’astigmatisme, avec un modèle ONNX.",
+        "Korrigiert verbleibende optische Abbildungsfehler der Sterne wie Koma und Astigmatismus mit einem ONNX-Modell.",
     ),
     (
         "Create a table, add, delete or clear rows, and list the open tables",
@@ -1292,11 +1313,11 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Beim Öffnen eines anderen Projekts wird das aktuelle geschlossen und der neue Ordner zum Arbeitsverzeichnis",
     ),
     (
-        "Optional model-based tools support deconvolution, denoising, gradient removal, and star separation. Manage compatible model packages in Settings; availability depends on the selected model and platform.",
-        "Gli strumenti facoltativi basati su modelli supportano deconvoluzione, riduzione del rumore, rimozione dei gradienti e separazione delle stelle. Gestisci i pacchetti compatibili nelle Impostazioni; la disponibilità dipende dal modello e dalla piattaforma.",
-        "Las herramientas opcionales basadas en modelos permiten deconvolución, reducción de ruido, eliminación de gradientes y separación de estrellas. Gestiona los paquetes compatibles en Ajustes; la disponibilidad depende del modelo y la plataforma.",
-        "Les outils facultatifs reposant sur des modèles prennent en charge la déconvolution, la réduction du bruit, la suppression des gradients et la séparation des étoiles. Gérez les modèles compatibles dans les Paramètres ; leur disponibilité dépend du modèle et de la plateforme.",
-        "Optionale modellbasierte Werkzeuge unterstützen Dekonvolution, Rauschminderung, Gradientenentfernung und Sterntrennung. Verwalten Sie kompatible Modellpakete in den Einstellungen; die Verfügbarkeit hängt vom Modell und der Plattform ab.",
+        "Optional AI tools handle deconvolution, noise reduction, background extraction and star separation: GraXpert, StarNet, Cosmic Clarity, the Aberration Remover and the RCAstro tools. Each tool leaves the current image unchanged and opens its result as a new image named after the tool (for example _starless, _graxpert, _cc, _bxt). Models and external programs are configured in Settings.",
+        "Gli strumenti IA opzionali eseguono deconvoluzione, riduzione del rumore, estrazione del fondo cielo e separazione delle stelle: GraXpert, StarNet, Cosmic Clarity, Aberration Remover e gli strumenti RCAstro. Ogni strumento lascia invariata l’immagine corrente e apre il risultato come nuova immagine con il nome dello strumento (per esempio _starless, _graxpert, _cc, _bxt). Modelli e programmi esterni si configurano nelle Impostazioni.",
+        "Las herramientas de IA opcionales realizan deconvolución, reducción de ruido, extracción del fondo y separación de estrellas: GraXpert, StarNet, Cosmic Clarity, Aberration Remover y las herramientas RCAstro. Cada herramienta deja sin cambios la imagen actual y abre el resultado como una imagen nueva con el nombre de la herramienta (por ejemplo _starless, _graxpert, _cc, _bxt). Los modelos y programas externos se configuran en Ajustes.",
+        "Les outils IA optionnels assurent la déconvolution, la réduction du bruit, l’extraction du fond et la séparation des étoiles : GraXpert, StarNet, Cosmic Clarity, Aberration Remover et les outils RCAstro. Chaque outil laisse l’image courante inchangée et ouvre son résultat comme nouvelle image portant le nom de l’outil (par exemple _starless, _graxpert, _cc, _bxt). Les modèles et les programmes externes se configurent dans les Paramètres.",
+        "Optionale KI-Werkzeuge übernehmen Dekonvolution, Rauschreduzierung, Hintergrundextraktion und Sterntrennung: GraXpert, StarNet, Cosmic Clarity, Aberration Remover und die RCAstro-Werkzeuge. Jedes Werkzeug lässt das aktuelle Bild unverändert und öffnet sein Ergebnis als neues Bild mit dem Namen des Werkzeugs (zum Beispiel _starless, _graxpert, _cc, _bxt). Modelle und externe Programme werden in den Einstellungen eingerichtet.",
     ),
     (
         "Other filters cover deconvolution, denoising, unsharp sharpening, digital development, frequency separation, edge-preserving and threshold filtering, banding and line-defect correction, cosmetic correction, isophote modeling, negative processing, and glow, bloom, or vignette effects.",
@@ -1339,6 +1360,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Radio de la pupila, obstrucción central, número y anchura de las aspas de la araña y rotación",
         "Rayon de la pupille, obstruction centrale, nombre et largeur des branches de l'araignée et rotation",
         "Pupillenradius, zentrale Obstruktion, Anzahl und Breite der Spinnenstreben und Drehung",
+    ),
+    (
+        "RCAstro downloads each AI model the first time a tool runs; Download All Models in Settings fetches them in advance. StarXTerminator can also create a stars-only image, opened beside the starless one.",
+        "RCAstro scarica ogni modello IA la prima volta che uno strumento viene usato; Scarica tutti i modelli nelle Impostazioni li scarica in anticipo. StarXTerminator può anche creare un’immagine con le sole stelle, aperta accanto a quella senza stelle.",
+        "RCAstro descarga cada modelo de IA la primera vez que se usa una herramienta; Descargar todos los modelos en Ajustes los obtiene por adelantado. StarXTerminator también puede crear una imagen solo de estrellas, abierta junto a la imagen sin estrellas.",
+        "RCAstro télécharge chaque modèle IA à la première utilisation d’un outil ; Télécharger tous les modèles dans les Paramètres les récupère à l’avance. StarXTerminator peut aussi créer une image des étoiles seules, ouverte à côté de l’image sans étoiles.",
+        "RCAstro lädt jedes KI-Modell bei der ersten Verwendung eines Werkzeugs herunter; Alle Modelle herunterladen in den Einstellungen holt sie im Voraus. StarXTerminator kann auch ein Bild nur mit Sternen erzeugen, das neben dem sternlosen Bild geöffnet wird.",
     ),
     (
         "Recommended Workflow",

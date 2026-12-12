@@ -533,6 +533,17 @@ impl Engine {
         &self.registry
     }
 
+    /// Whether the command, with these parameters, works on the current image: the commands that
+    /// need one, and the RCAstro tools unless they only manage the CLI (probe, devices, models,
+    /// upgrade, license status).
+    pub fn works_on_image(&self, canon: &str, params: &serde_json::Value) -> bool {
+        match self.find(canon) {
+            Some(s) if s.name == "rcastro" => !commands::rcastro_is_management(params),
+            Some(s) => s.needs_image,
+            None => false,
+        }
+    }
+
     /// Look a command up by name or alias (case-insensitive).
     pub fn find(&self, name: &str) -> Option<&CommandSpec> {
         let l = name.to_ascii_lowercase();

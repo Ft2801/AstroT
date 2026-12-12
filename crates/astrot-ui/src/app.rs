@@ -385,6 +385,10 @@ pub struct AstroTApp {
     pub(crate) content_need: std::collections::HashMap<u64, [f32; 2]>,
     /// Content fitting passes done per window (see `fit_to_content`).
     pub(crate) fit_passes: HashMap<u64, u8>,
+    /// During a resize by hand: the last size at which the content of the window fitted, and the
+    /// smallest size the drag may reach (see `learn_min_size`).
+    pub(crate) fit_dims: HashMap<u64, [f32; 2]>,
+    pub(crate) min_dims: HashMap<u64, [f32; 2]>,
     /// The strip drag in progress: what it does and the window it started from.
     pub(crate) strip_drag: Option<(crate::mdi::StripKind, u64)>,
     /// The Shift + drag selection in progress: its window and its start in image pixels.
@@ -634,6 +638,8 @@ impl AstroTApp {
             user_sized: std::collections::HashSet::new(),
             content_need: std::collections::HashMap::new(),
             fit_passes: HashMap::new(),
+            fit_dims: HashMap::new(),
+            min_dims: HashMap::new(),
             strip_drag: None,
             roi_drag: None,
             sel_drag: None,
@@ -4546,6 +4552,8 @@ impl AstroTApp {
         self.closing.remove(&id);
         self.user_sized.remove(&id);
         self.fit_passes.remove(&id);
+        self.fit_dims.remove(&id);
+        self.min_dims.remove(&id);
         self.preview_cache.remove(&id);
         self.preview_debounce.remove(&id);
         if let Some(doc) = doc

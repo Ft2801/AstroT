@@ -2031,10 +2031,10 @@ Also: `raweditor`, `raw_edit`. Needs a loaded image.
 ## rcastro
 
 ```text
-rcastro -product=bxt|sxt|nxt [-engine=auto|gpu|cpu|gpuN] [bxt: -correct_only -sharpen_stars=v -adjust_star_halos=v -manual_nsr -nonstellar_psf=v -sharpen_nonstellar=v -lp] [sxt: -nostars -unscreen -overlap=v] [nxt: -mode=simple|ic|freq|icfreq -denoise=v -denoise_intensity=v -denoise_color=v -high_freq=v -low_freq=v -intensity_high_freq=v -intensity_low_freq=v -color_high_freq=v -color_low_freq=v -frequency_scale=v -iterations=v] [-ml_version=v] [-nooverwrite] | rcastro -probe | -list_devices | -download_models | -upgrade | -status -product=... | -email=e -key=k -product=...
+rcastro -product=bxt|sxt|nxt [-engine=auto|gpu|cpu|gpuN] [bxt: -correct_only -sharpen_stars=v -adjust_star_halos=v -manual_nsr -nonstellar_psf=v -sharpen_nonstellar=v -lp] [sxt: -nostars -unscreen -overlap=v] [nxt: -mode=simple|ic|freq|icfreq -denoise=v -denoise_intensity=v -denoise_color=v -high_freq=v -low_freq=v -intensity_high_freq=v -intensity_low_freq=v -color_high_freq=v -color_low_freq=v -frequency_scale=v -iterations=v] [-ml_version=v] [-nooverwrite] | rcastro -probe | -list_devices | -download_models | -upgrade | -status -product=...
 ```
 
-RCAstro: BlurX/StarX/NoiseXTerminator through the external RCAstro CLI, with license activation, status, model download and CLI upgrade management
+RCAstro: BlurX/StarX/NoiseXTerminator through the external RCAstro CLI, with license status, model download and CLI upgrade
 
 Also: `blurxterminator`, `starxterminator`, `noisexterminator`, `rc-astro`, `rc_astro`.
 

@@ -49,7 +49,7 @@ os.environ.pop("ASTROT_CI_REPORT_DIR", None)
 
 from build_release import clean_previous_outputs, expected_files
 from common import Report, TARGETS, check_windows_crt_environment, host_details, require_native_rust, require_native_target, rosetta_translated, workspace_version
-from publish import GitHub, publish, verify_local_assets
+from publish import GitHub, publish, verify_local_assets, write_checksums
 
 
 class QuietTests(unittest.TestCase):
@@ -418,7 +418,19 @@ class FakeGitHub:
 
 class PublicationTests(QuietTests):
     commit = "b" * 40
-    assets = [Path(f"package-{n}") for n in range(6)]
+    assets = [Path(f"package-{n}") for n in range(6)] + [Path("SHA256SUMS.txt")]
+
+    def test_the_checksums_are_published_with_the_packages(self):
+        with self.assertRaises(ValueError):
+            publish(FakeGitHub(), "1.0.0", self.commit, "123", self.assets[:6])
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            packages = []
+            for name in ("b.msi", "a.dmg"):
+                (folder / name).write_bytes(name.encode())
+                packages.append(folder / name)
+            text = write_checksums(folder, packages).read_text(encoding="ascii")
+        self.assertEqual(text, "".join(f"{hashlib.sha256(n.encode()).hexdigest()}  {n}\n" for n in ("a.dmg", "b.msi")))
 
     def test_complete_replacement_drafts_before_moving_tag(self):
         api = FakeGitHub()
@@ -573,6 +585,32 @@ class DataFetchTests(QuietTests):
         with patch.object(self.fetch, "http_get", side_effect=[OSError("offline"), b"mirror"]) as get:
             self.assertEqual(self.fetch.fetch_vizier(url), b"mirror")
         self.assertEqual(get.call_args_list[1].args[0], url.replace("vizier.cds.unistra.fr", "vizier.cfa.harvard.edu"))
+
+    def test_vizier_tries_every_mirror_and_then_retries(self):
+        url = "https://vizier.cds.unistra.fr/viz-bin/asu-tsv?-source=VII/237/pgc"
+        answers = [OSError("404"), OSError("504"), OSError("down"), OSError("404"), OSError("504"), b"idia"]
+        with patch.object(self.fetch, "http_get", side_effect=answers) as get, patch.object(self.fetch.time, "sleep") as pause:
+            self.assertEqual(self.fetch.fetch_vizier(url), b"idia")
+        hosts = [c.args[0].split("/viz-bin")[0] for c in get.call_args_list]
+        self.assertEqual(hosts[:3], ["https://vizier.cds.unistra.fr", "https://vizier.cfa.harvard.edu", "https://vizier.idia.ac.za"])
+        self.assertEqual(hosts[3:], hosts[:3])
+        pause.assert_called_once()
+        with patch.object(self.fetch, "http_get", side_effect=OSError("down")), patch.object(self.fetch.time, "sleep"):
+            with self.assertRaises(OSError):
+                self.fetch.fetch_vizier(url)
+
+    def test_an_unreachable_source_only_warns_when_the_network_is_optional(self):
+        row = {"name": "pgc", "kind": "vizier", "source": "https://vizier.cds.unistra.fr/x", "rev": "-", "sha256": "0" * 64, "dest": "pgc.csv", "licence": "-"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(self.fetch, "read_lock", return_value=[row]), \
+             patch.object(self.fetch, "fetch_vizier", side_effect=OSError("HTTP Error 504")):
+            with patch.object(sys, "argv", ["fetch_data.py", "--dest", tmp, "--network-optional"]):
+                self.fetch.main()
+            with patch.object(sys, "argv", ["fetch_data.py", "--dest", tmp]), self.assertRaises(SystemExit):
+                self.fetch.main()
+        bad = dict(row, kind="unknown")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(self.fetch, "read_lock", return_value=[bad]):
+            with patch.object(sys, "argv", ["fetch_data.py", "--dest", tmp, "--network-optional"]), self.assertRaises(SystemExit):
+                self.fetch.main()
 
     def test_network_timeout_is_bounded_and_configurable(self):
         with patch.dict(os.environ, {"ASTROT_DATA_TIMEOUT_SECONDS": "12"}):

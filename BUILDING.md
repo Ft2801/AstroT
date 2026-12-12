@@ -127,7 +127,7 @@ export MACOSX_DEPLOYMENT_TARGET=14.0
 cargo +stable build --profile dist --locked -p astrot-app -p astrot-cli --target aarch64-apple-darwin
 python3 packaging/scripts/check_binaries.py macos target/aarch64-apple-darwin/dist --arch arm64 --min-macos 14.0
 python3 packaging/python/setup_python.py
-bash packaging/macos/package_macos.sh 1.0.1 aarch64-apple-darwin
+bash packaging/macos/package_macos.sh 1.0.2 aarch64-apple-darwin
 ```
 
 The disk image is `dist/AstroT-<version>-macos-arm64.dmg` (Apple Silicon) or
@@ -168,7 +168,7 @@ Release packages:
 cargo +stable build --profile dist --locked -p astrot-app -p astrot-cli --target x86_64-unknown-linux-gnu
 python3 packaging/scripts/check_binaries.py linux target/x86_64-unknown-linux-gnu/dist --max-glibc 2.31
 python3 packaging/python/setup_python.py
-bash packaging/linux/package_linux.sh 1.0.1 x86_64 x86_64-unknown-linux-gnu
+bash packaging/linux/package_linux.sh 1.0.2 x86_64 x86_64-unknown-linux-gnu
 ```
 
 The script builds the AppImage (with `appimagetool`) and the Debian package (with `dpkg-deb`). The
@@ -204,20 +204,20 @@ requires the CI final gate, all six target jobs and the release final gate to su
 rewrites the manifest and every document that quotes the version, and `--check` verifies that no
 document drifted from the manifest.
 
-| Runner                        | Target                      | Packages                                                          |
-| ----------------------------- | --------------------------- | ----------------------------------------------------------------- |
-| `windows-2022`                | `x86_64-pc-windows-msvc`    | `AstroT_Setup_<version>.msi`                                      |
-| `windows-11-arm`              | `aarch64-pc-windows-msvc`   | `AstroT_Setup_<version>_arm64.msi`                                |
-| `macos-15`                    | `aarch64-apple-darwin`      | `AstroT-<version>-macos-arm64.dmg`                                |
-| `macos-15-intel`              | `x86_64-apple-darwin`       | `AstroT-<version>-macos-x86_64.dmg`                               |
-| `ubuntu-24.04`, Debian 11     | `x86_64-unknown-linux-gnu`  | `AstroT-<version>-x86_64.AppImage`, `astrot_<version>_amd64.deb`  |
-| `ubuntu-24.04-arm`, Debian 11 | `aarch64-unknown-linux-gnu` | `AstroT-<version>-aarch64.AppImage`, `astrot_<version>_arm64.deb` |
+| Runner                        | Target                      | Packages                              |
+| ----------------------------- | --------------------------- | ------------------------------------- |
+| `windows-2022`                | `x86_64-pc-windows-msvc`    | `AstroT-<version>-windows-x86_64.msi` |
+| `windows-11-arm`              | `aarch64-pc-windows-msvc`   | `AstroT-<version>-windows-arm64.msi`  |
+| `macos-15`                    | `aarch64-apple-darwin`      | `AstroT-<version>-macos-arm64.dmg`    |
+| `macos-15-intel`              | `x86_64-apple-darwin`       | `AstroT-<version>-macos-x86_64.dmg`   |
+| `ubuntu-24.04`, Debian 11     | `x86_64-unknown-linux-gnu`  | `AstroT-<version>-linux-x86_64.deb`   |
+| `ubuntu-24.04-arm`, Debian 11 | `aarch64-unknown-linux-gnu` | `AstroT-<version>-linux-arm64.deb`    |
 
 Each job runs the target tests, builds and checks the `dist` binaries and the Python runtime, then
 builds the installer of its platform. On GitHub, the Windows MSI and the Debian package are installed
 in disposable runners and their CLI and bridges are tested; the macOS disk image is mounted and its
 signature, CLI and bridges are checked, and the AppImage is started. The bridge smoke uses a
-synthetic CPU model, not real models or a GPU. The `publish` job verifies 8 packages and writes
+synthetic CPU model, not real models or a GPU. The `publish` job verifies the 6 packages and writes
 `SHA256SUMS.txt` for the release. See `dev/automation/README.md` in the source checkout for
 replacement behavior and local versus GitHub checks.
 

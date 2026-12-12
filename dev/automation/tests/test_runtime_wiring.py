@@ -43,7 +43,7 @@ class RuntimeWiringTests(unittest.TestCase):
         report = Mock()
         with patch.object(ci, "prepare_data") as prepare:
             ci.checks(report)
-        prepare.assert_called_once_with(report)
+        prepare.assert_called_once_with(report, network_optional=True)
         workspace = [call.args for call in report.run.call_args_list if call.args[0] == "All workspace tests"]
         self.assertEqual(len(workspace), 1)
         self.assertIn("--locked", workspace[0][1])

@@ -257,48 +257,59 @@ impl AstroTApp {
                 save = true;
             }
         });
-        let room = ui.available_height();
-        let editor_h = (room * 0.42).max(120.0);
-        ui.label(RichText::new(crate::l10n::t("Script")).color(t.title_text));
-        egui::ScrollArea::vertical().id_salt(("script_text", id)).max_height(editor_h).auto_shrink([false, false]).show(ui, |ui| {
-            ui.add(egui::TextEdit::multiline(&mut f.text).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).desired_rows(10));
-        });
-        ui.label(RichText::new(crate::l10n::t("Variables")).color(t.title_text));
-        egui::Frame::NONE.fill(t.base).show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt(("script_vars", id)).max_height(90.0).auto_shrink([false, false]).show(ui, |ui| {
-                egui::Grid::new(("script_vars_grid", id)).num_columns(2).striped(true).show(ui, |ui| {
-                    ui.label(RichText::new(crate::l10n::t("Name")).strong());
-                    ui.label(RichText::new(crate::l10n::t("Value")).strong());
-                    ui.end_row();
-                    let ScriptRunnerForm { vars, selected_var, .. } = &mut *f;
-                    for (i, (name, value)) in vars.iter_mut().enumerate() {
-                        if ui.add(egui::TextEdit::singleline(name).desired_width(140.0)).gained_focus() {
-                            *selected_var = Some(i);
-                        }
-                        if ui.add(egui::TextEdit::singleline(value).desired_width(380.0)).gained_focus() {
-                            *selected_var = Some(i);
-                        }
+        let bar_key = egui::Id::unique(("script.bar", id));
+        let bar_h: f32 = ui.data(|d| d.get_temp(bar_key)).unwrap_or(115.0);
+        let body_max = (ui.available_height() - bar_h).max(60.0);
+        egui::ScrollArea::vertical().id_salt(("script.body", id)).max_height(body_max).auto_shrink([false, true]).show(ui, |ui| {
+            let editor_h = (body_max * 0.55).clamp(80.0, 260.0);
+            ui.label(RichText::new(crate::l10n::t("Script")).color(t.title_text));
+            egui::ScrollArea::vertical().id_salt(("script_text", id)).max_height(editor_h).auto_shrink([false, false]).show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut f.text).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).desired_rows(10),
+                );
+            });
+            ui.label(RichText::new(crate::l10n::t("Variables")).color(t.title_text));
+            let val_w = (ui.available_width() - 165.0).clamp(100.0, 380.0);
+            egui::Frame::NONE.fill(t.base).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt(("script_vars", id)).max_height(80.0).auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Grid::new(("script_vars_grid", id)).num_columns(2).striped(true).show(ui, |ui| {
+                        ui.label(RichText::new(crate::l10n::t("Name")).strong());
+                        ui.label(RichText::new(crate::l10n::t("Value")).strong());
                         ui.end_row();
-                    }
+                        let ScriptRunnerForm { vars, selected_var, .. } = &mut *f;
+                        for (i, (name, value)) in vars.iter_mut().enumerate() {
+                            if ui.add(egui::TextEdit::singleline(name).desired_width(130.0)).gained_focus() {
+                                *selected_var = Some(i);
+                            }
+                            if ui.add(egui::TextEdit::singleline(value).desired_width(val_w)).gained_focus() {
+                                *selected_var = Some(i);
+                            }
+                            ui.end_row();
+                        }
+                    });
                 });
             });
+            ui.horizontal(|ui| {
+                if ui.button(crate::l10n::t("Add")).clicked() {
+                    f.vars.push((String::new(), String::new()));
+                }
+                if ui.button(crate::l10n::t("Remove")).clicked()
+                    && let Some(i) = f.selected_var.take().filter(|i| *i < f.vars.len())
+                {
+                    f.vars.remove(i);
+                }
+            });
         });
-        ui.horizontal(|ui| {
-            if ui.button(crate::l10n::t("Add")).clicked() {
-                f.vars.push((String::new(), String::new()));
-            }
-            if ui.button(crate::l10n::t("Remove")).clicked()
-                && let Some(i) = f.selected_var.take().filter(|i| *i < f.vars.len())
-            {
-                f.vars.remove(i);
-            }
-        });
+        let room = ui.available_height() - bar_h;
+        if room > 0.0 {
+            ui.add_space(room);
+        }
+        let bar_top = ui.cursor().min.y;
         ui.label(RichText::new(crate::l10n::t("Output")).color(t.title_text));
-        let log_h = (ui.available_height() - 40.0).max(60.0);
         egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt(("script_log", id))
-                .max_height(log_h)
+                .max_height(64.0)
                 .auto_shrink([false, false])
                 .stick_to_bottom(true)
                 .show(ui, |ui| {
@@ -334,6 +345,11 @@ impl AstroTApp {
                 );
             }
         });
+        let bar = (ui.cursor().min.y - bar_top).max(95.0);
+        if ui.data(|d| d.get_temp::<f32>(bar_key)).is_none_or(|old| (old - bar).abs() > 0.5) {
+            ui.data_mut(|d| d.insert_temp(bar_key, bar));
+            ui.ctx().request_repaint();
+        }
         if load {
             self.pending.push(Pending::PickToolFile { window: id, key: "script_runner_load".into() });
         }

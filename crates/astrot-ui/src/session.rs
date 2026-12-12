@@ -475,6 +475,7 @@ impl Session {
         // A result for a new view leaves the document (and the mask of the engine) as they were.
         let new_image = match (new_view, new_image) {
             (Some(title), Some(image)) => {
+                out.messages.push(format!("New image: {title}"));
                 let id = self.add_image(title, image, None);
                 if let Ok(d) = self.doc_mut(id) {
                     d.history.push(format!("{canon} {params}"));
@@ -515,7 +516,9 @@ impl Session {
             self.engine.mask = before_mask;
         }
         for (suffix, image) in extra {
-            let id = self.add_image(crate::mdi::child_title(&parent, &suffix), image, None);
+            let title = crate::mdi::child_title(&parent, &suffix);
+            out.messages.push(format!("New image: {title}"));
+            let id = self.add_image(title, image, None);
             self.created_docs.push(id);
         }
         Ok(out)
@@ -740,8 +743,14 @@ impl Session {
 
     /// Whether a command line runs on the image `doc`: the commands that need one, and Pixel Math
     /// when an image is active (it also runs on files alone, as in the engine, when none is).
-    fn works_on_image(&self, canon: &str, doc: Option<u64>) -> bool {
-        self.engine.find(canon).is_some_and(|s| s.needs_image) || (doc.is_some() && canon == "pm")
+    /// The new image an AI tool run from the console opens its result in, as its window does: the
+    /// image it ran on stays as it was.
+    fn console_new_view(&self, doc: u64, canon: &str, params: &Value) -> Option<String> {
+        ai_result_suffix(canon, params).and_then(|s| self.doc(doc).map(|d| crate::mdi::child_title(&d.title, s)))
+    }
+
+    fn works_on_image(&self, canon: &str, params: &Value, doc: Option<u64>) -> bool {
+        self.engine.works_on_image(canon, params) || (doc.is_some() && canon == "pm")
     }
 
     /// The first half of [`Session::exec_line`] for a worker thread: `load` and the saves work on
@@ -758,8 +767,14 @@ impl Session {
             }
             return Ok(LineStart::Done(d, out));
         }
-        let apply =
-            if self.works_on_image(&canon, doc) { Some(self.prepare_apply(doc.ok_or(Error::NoImage)?, &canon, &params)?) } else { None };
+        let apply = if self.works_on_image(&canon, &params, doc) {
+            let d = doc.ok_or(Error::NoImage)?;
+            let mut job = self.prepare_apply(d, &canon, &params)?;
+            job.new_view = self.console_new_view(d, &canon, &params);
+            Some(job)
+        } else {
+            None
+        };
         Ok(LineStart::Work(LineWork { doc, canon, params, apply, note }))
     }
 
@@ -795,9 +810,12 @@ impl Session {
                 Ok((doc, r?))
             }
             _ => {
-                if self.works_on_image(&canon, doc) {
+                if self.works_on_image(&canon, &params, doc) {
                     let d = doc.ok_or(Error::NoImage)?;
-                    Ok((doc, self.apply(d, &canon, &params)?))
+                    let mut job = self.prepare_apply(d, &canon, &params)?;
+                    job.new_view = self.console_new_view(d, &canon, &params);
+                    let result = ApplyJob::run(&mut self.engine, &job);
+                    Ok((doc, self.finish_apply(job, result)?))
                 } else {
                     Ok((doc, self.engine.exec_json(&canon, &params)?))
                 }
@@ -980,6 +998,32 @@ pub fn synthetic_sky(width: usize, height: usize, channels: usize, seed: u64) ->
     Image::from_planar(w, h, c, data)
 }
 
+/// The suffix of the new image an AI tool opens its result in: StarNet `_starless`, GraXpert
+/// `_graxpert`, Cosmic Clarity `_cc`, the aberration remover `_rar`, and RCAstro the name of its
+/// product when it processes the image (its licence and model actions open nothing).
+pub fn ai_result_suffix(command: &str, values: &Value) -> Option<&'static str> {
+    match command {
+        "starnet" => (values.get("method").and_then(Value::as_str) != Some("sequence")).then_some("_starless"),
+        "graxpert" => Some("_graxpert"),
+        "cosmic_clarity" => Some("_cc"),
+        "rar" => Some("_rar"),
+        "rcastro" => {
+            let action = ["probe", "list_devices", "download_models", "upgrade", "status"]
+                .iter()
+                .any(|k| values.get(*k).is_some_and(|v| v.as_bool() == Some(true) || v.as_str().is_some_and(|s| !s.is_empty())));
+            if action {
+                return None;
+            }
+            match values.get("product").and_then(Value::as_str).unwrap_or("bxt") {
+                "sxt" => Some("_sxt"),
+                "nxt" => Some("_nxt"),
+                _ => Some("_bxt"),
+            }
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -1086,6 +1130,19 @@ mod tests {
         assert_eq!(d, Some(id));
         assert_eq!(s.doc(id).unwrap().image.width(), 3);
         assert!(s.exec_line(None, "neg").is_err());
+    }
+
+    /// From the console an AI tool opens its result as a new image, as its window does; a
+    /// command that manages the tool opens nothing.
+    #[test]
+    fn console_ai_tools_open_a_new_image() {
+        let (s, id) = session_with_image();
+        let title = s.doc(id).unwrap().title.clone();
+        let p = |line: &[&str]| s.engine.parse_words("rcastro", &line.iter().map(|x| x.to_string()).collect::<Vec<_>>()).unwrap().1;
+        assert_eq!(s.console_new_view(id, "rcastro", &p(&["-product=sxt"])), Some(crate::mdi::child_title(&title, "_sxt")));
+        assert_eq!(s.console_new_view(id, "rcastro", &p(&["-status"])), None);
+        assert!(s.console_new_view(id, "graxpert", &json!({})).is_some());
+        assert_eq!(s.console_new_view(id, "rot90cw", &json!({})), None);
     }
 
     #[test]

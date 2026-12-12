@@ -249,6 +249,26 @@ pub(crate) fn sized_by_content(kind: &WindowKind) -> bool {
 pub const MIN_WINDOW_WIDTH: f32 = 250.0;
 pub const MIN_WINDOW_HEIGHT: f32 = 350.0;
 
+/// Minimum subwindow dimensions (width, height) tailored to the window's layout so split panels,
+/// tables and preview canvases remain legible when resized.
+fn min_window_size(kind: &WindowKind) -> [f32; 2] {
+    match kind {
+        WindowKind::Tool { command, .. } => crate::tstar_dialogs::min_size_for(command),
+        WindowKind::Stacking(_) => [700.0, 460.0],
+        WindowKind::PlanetStacking(_) => [740.0, 460.0],
+        WindowKind::Preprocessing(_) => [580.0, 440.0],
+        WindowKind::Registration(_) => [640.0, 460.0],
+        WindowKind::ScriptRunner(_) => [580.0, 440.0],
+        WindowKind::Bundles(_) => [600.0, 420.0],
+        WindowKind::LiveStack(_) => [680.0, 440.0],
+        WindowKind::SpectralViewer(_) => [580.0, 400.0],
+        WindowKind::IsophoteViewer(_) => [620.0, 420.0],
+        WindowKind::ScriptBrowser(_) => [480.0, 380.0],
+        WindowKind::Palette { .. } | WindowKind::Settings { .. } => [440.0, 380.0],
+        _ => [MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT],
+    }
+}
+
 /// Size available to the image inside a window (rect minus border, title bar and left strip).
 pub fn image_area_size(w: &SubWindow) -> Vec2 {
     let [cw, ch] = view_chrome();
@@ -896,7 +916,7 @@ impl AstroTApp {
                     (inner, view)
                 }
             };
-            if self.fit_to_content(id, view, used, mdi) {
+            if self.learn_min_size(id, view, used) | self.fit_to_content(id, view, used, mdi) {
                 ui.ctx().request_repaint();
             }
         }
@@ -929,6 +949,9 @@ impl AstroTApp {
                     self.user_sized.insert(id);
                     let start = self.state.window(id).map(|w| w.rect).unwrap_or([0.0; 4]);
                     self.resize_drag = Some((id, mask, start));
+                    // Each drag learns again how small the content lets the window go.
+                    self.min_dims.remove(&id);
+                    self.fit_dims.insert(id, [start[2], start[3]]);
                 }
                 if h.dragged() {
                     // The geometry is recomputed from the drag-start rectangle, so the offset is
@@ -1000,6 +1023,44 @@ impl AstroTApp {
             self.content_need.remove(&id);
         }
         false
+    }
+
+    /// While the user resizes a window, the size at which its content stops fitting becomes the
+    /// smallest size of the drag (`apply_resize_drag`), and a frame that already overflowed takes
+    /// the window back to the last size that fitted. True when the window changed.
+    fn learn_min_size(&mut self, id: u64, view: Rect, used: Rect) -> bool {
+        let Some((rid, mask, start)) = self.resize_drag else { return false };
+        if rid != id {
+            return false;
+        }
+        let Some(rect) = self.state.window(id).map(|w| w.rect) else { return false };
+        let over = [used.width() - view.width() > 1.0, used.height() - view.height() > 1.0];
+        let fit = self.fit_dims.entry(id).or_insert([rect[2], rect[3]]);
+        let mut min = self.min_dims.get(&id).copied().unwrap_or([0.0, 0.0]);
+        let mut back = rect;
+        for axis in 0..2 {
+            if over[axis] && rect[2 + axis] < fit[axis] {
+                min[axis] = min[axis].max(fit[axis]);
+                back[2 + axis] = fit[axis];
+            } else if !over[axis] {
+                fit[axis] = rect[2 + axis];
+            }
+        }
+        self.min_dims.insert(id, min);
+        if back == rect {
+            return false;
+        }
+        // The edge that moves is the one dragged: the opposite one stays where it is.
+        if mask & 4 != 0 {
+            back[0] = start[0] + start[2] - back[2];
+        }
+        if mask & 1 != 0 {
+            back[1] = start[1] + start[3] - back[3];
+        }
+        if let Some(w) = self.state.window_mut(id) {
+            w.rect = back;
+        }
+        true
     }
 
     /// The compact dialogs are always as tall as their rows, as the tool windows are (`tool_ui`):
@@ -1076,7 +1137,14 @@ impl AstroTApp {
         }
         // A window already smaller than the minimum keeps its size as its minimum: a touch of the
         // edge never makes it jump taller or wider.
-        let (min_w, min_h) = (MIN_WINDOW_WIDTH.min(start[2]), MIN_WINDOW_HEIGHT.min(start[3]));
+        let [floor_w, floor_h] = self.state.window(id).map_or([MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT], |w| min_window_size(&w.kind));
+        let (mut min_w, mut min_h) = (floor_w.min(start[2]), floor_h.min(start[3]));
+        // Never smaller than its content, as a Qt dialog stops at its minimum size: no row is
+        // cut off and nothing has to be scrolled into view.
+        if let Some([w, h]) = self.min_dims.get(&id) {
+            min_w = min_w.max(*w);
+            min_h = min_h.max(*h);
+        }
         if r[2] < min_w {
             if m & 4 != 0 {
                 r[0] = start[0] + start[2] - min_w;

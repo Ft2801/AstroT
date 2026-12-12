@@ -378,11 +378,20 @@ def toolchain(report: Report, github: bool, target: str, components: bool = True
     report.call("Rust compiler host", lambda: require_native_rust(target), ("Rust stable available",))
 
 
-def prepare_data(report: Report) -> Path:
+def prepare_data(report: Report, network_optional: bool = False) -> Path:
+    """Fetch and verify the data of data.lock.
+
+    The checks pass `network_optional`: a data server that is down (an outage of VizieR) only
+    warns, so it cannot fail a run whose code is fine. The release packages need every file, so
+    they keep the strict default.
+    """
     data = data_directory()
     os.environ["ASTROT_DATA_DIR"] = str(data)
     os.environ["ASTROT_PACKAGE_DATA_DIR"] = str(data)
-    report.run("Verified data from data.lock", [sys.executable, "scripts/fetch_data.py", "--dest", str(data)])
+    command = [sys.executable, "scripts/fetch_data.py", "--dest", str(data)]
+    if network_optional:
+        command.append("--network-optional")
+    report.run("Verified data from data.lock", command)
     return data
 
 

@@ -183,7 +183,10 @@ impl AstroTApp {
             }
         });
         ui.add_space(qt::SPACING);
-        let room = (ui.available_height() - 150.0).max(160.0);
+        // The page fills what the window has left above the Apply To box, the log and the Close
+        // button, as measured in the frame before: the button row ends on the bottom edge.
+        let fill = egui::Id::unique(("bundles.fill", id));
+        let room = crate::qt::fill_height(ui, fill, 150.0, 80.0);
         match f.tab {
             0 => self.function_bundles_tab(ui, id, &mut f, room),
             1 => self.view_bundles_tab(ui, id, &mut f, room),
@@ -218,6 +221,7 @@ impl AstroTApp {
         });
         let mut close = false;
         qt::row(ui, |ui| qt::right(ui, |ui| close = qt::button(ui, "Close", false).clicked()));
+        crate::qt::fill_end(ui, fill);
         if f.bundles != before
             && let Err(e) = save_bundles(&f.bundles)
         {
@@ -256,7 +260,7 @@ impl AstroTApp {
             ui.allocate_ui_with_layout(egui::vec2(width * 0.32, room), egui::Layout::top_down(egui::Align::Min), |ui| {
                 qt::group(ui, crate::l10n::t("Bundles"), |ui| {
                     let names: Vec<String> = crate::parx::map_collect(&f.bundles[..], |b| format!("{} ({})", b.name, b.steps.len()));
-                    if let Some(i) = Self::name_list(ui, ("bundles.list", id), &names, f.bundle, room - 110.0) {
+                    if let Some(i) = Self::name_list(ui, ("bundles.list", id), &names, f.bundle, (room - 110.0).max(32.0)) {
                         f.bundle = Some(i);
                         f.step = None;
                         f.cursor = 0;
@@ -297,7 +301,7 @@ impl AstroTApp {
                     egui::Frame::NONE.fill(qt::BASE).corner_radius(4).inner_margin(4).show(ui, |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt(("bundles.steps", id))
-                            .max_height(room - 140.0)
+                            .max_height((room - 140.0).max(32.0))
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 let n = f.bundles[bi].steps.len();
@@ -407,7 +411,7 @@ impl AstroTApp {
             ui.allocate_ui_with_layout(egui::vec2(width * 0.32, room), egui::Layout::top_down(egui::Align::Min), |ui| {
                 qt::group(ui, crate::l10n::t("View Bundles"), |ui| {
                     let names: Vec<String> = crate::parx::map_collect(&f.views[..], |v| format!("{} ({})", v.name, v.docs.len()));
-                    if let Some(i) = Self::name_list(ui, ("views.list", id), &names, f.view, room - 110.0) {
+                    if let Some(i) = Self::name_list(ui, ("views.list", id), &names, f.view, (room - 110.0).max(32.0)) {
                         f.view = Some(i);
                     }
                     qt::row(ui, |ui| {
@@ -438,9 +442,11 @@ impl AstroTApp {
                     // Every open image, ticked when it belongs to the bundle.
                     let docs: Vec<(u64, String)> = crate::parx::map_collect(&self.session.docs[..], |d| (d.id, d.title.clone()));
                     egui::Frame::NONE.fill(qt::BASE).corner_radius(4).inner_margin(4).show(ui, |ui| {
-                        egui::ScrollArea::vertical().id_salt(("views.docs", id)).max_height(room - 60.0).auto_shrink([false, false]).show(
-                            ui,
-                            |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt(("views.docs", id))
+                            .max_height((room - 60.0).max(32.0))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
                                 if docs.is_empty() {
                                     ui.label(crate::l10n::t("No open image."));
                                 }
@@ -454,8 +460,7 @@ impl AstroTApp {
                                         }
                                     }
                                 }
-                            },
-                        );
+                            });
                     });
                     qt::row(ui, |ui| {
                         if ui.button(crate::l10n::t("Add All Open Images")).clicked() {
@@ -488,9 +493,11 @@ impl AstroTApp {
             };
             let steps = f.bundles[bi].steps.clone();
             egui::Frame::NONE.fill(qt::BASE).corner_radius(4).inner_margin(6).show(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt("bundles.workflow.steps").max_height(room - 90.0).auto_shrink([false, false]).show(
-                    ui,
-                    |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("bundles.workflow.steps")
+                    .max_height((room - 90.0).max(32.0))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                         for (i, s) in steps.iter().enumerate() {
                             let mark = if i < f.cursor {
                                 "done"
@@ -526,8 +533,7 @@ impl AstroTApp {
                                 );
                             }
                         }
-                    },
-                );
+                    });
             });
             qt::row(ui, |ui| {
                 let left = f.cursor < steps.len();

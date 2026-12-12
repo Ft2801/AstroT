@@ -1475,7 +1475,9 @@ impl AstroTApp {
         let mut open_result = false;
         // The two columns scroll when they are taller than the window: the progress log and the
         // Start button under them always keep their room on the bottom edge.
-        let columns_h = (ui.available_height() - 170.0).max(120.0);
+        let bar_key = egui::Id::unique(("stack.bar", id));
+        let bar_h: f32 = ui.data(|d| d.get_temp(bar_key)).unwrap_or(150.0);
+        let columns_h = (ui.available_height() - bar_h).max(60.0);
         egui::ScrollArea::vertical().id_salt(("stack_cols", id)).max_height(columns_h).auto_shrink([false, true]).show(ui, |ui| {
             ui.columns(2, |cols| {
                 let ui = &mut cols[0];
@@ -1645,14 +1647,16 @@ impl AstroTApp {
                 }
             });
         });
-        // The log takes what the rows above leave, so the buttons sit on the bottom edge.
-        let fill = egui::Id::unique(("stack_log.fill", id));
-        let log_h = crate::qt::fill_height(ui, fill, 84.0, 60.0);
+        let room = ui.available_height() - bar_h;
+        if room > 0.0 {
+            ui.add_space(room);
+        }
+        let bar_top = ui.cursor().min.y;
         group(ui, crate::l10n::t("Progress"), |ui| {
             egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt(("stack_log", id))
-                    .max_height(log_h)
+                    .max_height(72.0)
                     .auto_shrink([false, false])
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
@@ -1685,7 +1689,11 @@ impl AstroTApp {
                 });
             });
         });
-        crate::qt::fill_end(ui, fill);
+        let bar = (ui.cursor().min.y - bar_top).max(90.0);
+        if ui.data(|d| d.get_temp::<f32>(bar_key)).is_none_or(|old| (old - bar).abs() > 0.5) {
+            ui.data_mut(|d| d.insert_temp(bar_key, bar));
+            ui.ctx().request_repaint();
+        }
         if start {
             clear_previous_links(&std::path::Path::new(&f.folder).join(STACK_WORKDIR));
             f.run_counter += 1;
@@ -1752,6 +1760,10 @@ impl AstroTApp {
                 f.log.extend(lines);
             }
         }
+        let bar_key = egui::Id::unique(("prep.bar", id));
+        let bar_h: f32 = ui.data(|d| d.get_temp(bar_key)).unwrap_or(150.0);
+        let body_max = (ui.available_height() - bar_h).max(60.0);
+        egui::ScrollArea::vertical().id_salt(("prep.body", id)).max_height(body_max).auto_shrink([false, true]).show(ui, |ui| {
         group(ui, crate::l10n::t("Master Calibration Frames"), |ui| {
             ui.columns(4, |cols| {
                 for (i, (label, kind)) in [("Bias:", "bias"), ("Dark:", "dark"), ("Flat:", "flat")].into_iter().enumerate() {
@@ -1805,7 +1817,7 @@ impl AstroTApp {
                 ui.checkbox(&mut f.fix_xtrans, crate::l10n::t("Fix X-Trans"))
                     .on_hover_text(crate::l10n::t("corrects the auto-focus pixels of the Fuji X-Trans masters (calibrate -fix_xtrans)"));
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(crate::l10n::t("Bias value:"));
                 ui.add(egui::DragValue::new(&mut f.bias_value).range(0..=65535))
                     .on_hover_text(crate::l10n::t("synthetic offset in ADU (0: use the master bias)"));
@@ -1816,7 +1828,7 @@ impl AstroTApp {
                 ui.label(crate::l10n::t("Prefix:"));
                 ui.add(egui::TextEdit::singleline(&mut f.prefix).desired_width(60.0));
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut f.debayer, crate::l10n::t("Debayer:")).on_hover_text(crate::l10n::t(
                     "demosaic the calibrated frames with the debayer preferences (Pipeline calibrate -debayer)",
                 ));
@@ -1840,7 +1852,7 @@ impl AstroTApp {
                 });
                 ui.checkbox(&mut f.cfa_equalize, crate::l10n::t("Equalize CFA"));
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut f.cosmetic, crate::l10n::t("Cosmetic correction:"));
                 ui.label(crate::l10n::t("From Master Dark"));
                 ui.label(crate::l10n::t("Hot sigma:"));
@@ -1901,14 +1913,17 @@ impl AstroTApp {
                 }
             });
         });
-        // The log takes what the rows above leave, so the buttons sit on the bottom edge.
-        let fill = egui::Id::unique(("prep_log.fill", id));
-        let log_h = crate::qt::fill_height(ui, fill, 84.0, 60.0);
+        });
+        let room = ui.available_height() - bar_h;
+        if room > 0.0 {
+            ui.add_space(room);
+        }
+        let bar_top = ui.cursor().min.y;
         group(ui, crate::l10n::t("Progress"), |ui| {
             egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt(("prep_log", id))
-                    .max_height(log_h)
+                    .max_height(72.0)
                     .auto_shrink([false, false])
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
@@ -1938,7 +1953,11 @@ impl AstroTApp {
                 });
             });
         });
-        crate::qt::fill_end(ui, fill);
+        let bar = (ui.cursor().min.y - bar_top).max(90.0);
+        if ui.data(|d| d.get_temp::<f32>(bar_key)).is_none_or(|old| (old - bar).abs() > 0.5) {
+            ui.data_mut(|d| d.insert_temp(bar_key, bar));
+            ui.ctx().request_repaint();
+        }
         if let Some(key) = pick {
             self.pending.push(Pending::PickToolFile { window: id, key });
         }
@@ -2162,7 +2181,7 @@ impl AstroTApp {
                         }
                     });
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(crate::l10n::t("Stacks (%):"));
                     ui.add(egui::TextEdit::singleline(&mut f.keeps).desired_width(110.0).hint_text("5,10,20,40"))
                         .on_hover_text(crate::l10n::t("several shares stacked from one analysis, one file each (empty: Keep)"));
@@ -2195,7 +2214,7 @@ impl AstroTApp {
                     ui.add(egui::DragValue::new(&mut f.ap_step).range(0..=512).speed(1.0).fixed_decimals(0))
                         .on_hover_text(crate::l10n::t("spacing of the alignment point grid in pixels (0: engine default)"));
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(crate::l10n::t("Half box:"));
                     ui.add(egui::DragValue::new(&mut f.half_box).range(1..=256).speed(1.0).fixed_decimals(0));
                     ui.label(crate::l10n::t("Search:"));
@@ -2205,13 +2224,13 @@ impl AstroTApp {
                     ui.add(egui::DragValue::new(&mut f.search_global).range(1..=256).speed(1.0).fixed_decimals(0))
                         .on_hover_text(crate::l10n::t("search width of the global pass that seeds the points"));
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(crate::l10n::t("Min structure:"));
                     ui.add(egui::DragValue::new(&mut f.min_structure).range(0.0..=1.0).speed(0.005).fixed_decimals(3));
                     ui.label(crate::l10n::t("Min brightness:"));
                     ui.add(egui::DragValue::new(&mut f.min_brightness).range(0..=65535).speed(1.0).fixed_decimals(0));
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(crate::l10n::t("Min contrast:"));
                     ui.add(egui::DragValue::new(&mut f.min_contrast).range(0..=65535).speed(1.0).fixed_decimals(0));
                     ui.label(crate::l10n::t("Shift smooth:"));
@@ -2234,6 +2253,13 @@ impl AstroTApp {
             });
             });
             let ui = &mut cols[1];
+            let bar_key = egui::Id::unique(("planet.bar", id));
+            let bar_h: f32 = ui.data(|d| d.get_temp(bar_key)).unwrap_or(150.0);
+            egui::ScrollArea::vertical()
+                .id_salt(("planet_right", id))
+                .max_height((ui.available_height() - bar_h).max(60.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
             group(ui, crate::l10n::t("Rotation of the Disc"), |ui| {
                 if f.engine != 0 {
                     f.derot = false;
@@ -2253,7 +2279,7 @@ impl AstroTApp {
                         ui.add(egui::DragValue::new(&mut f.derot_r).range(0.0..=100000.0).speed(1.0).fixed_decimals(1))
                             .on_hover_text(crate::l10n::t("radius of the disc (0: 45% of the shorter side)"));
                     });
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(crate::l10n::t("Step:"));
                         ui.add(egui::DragValue::new(&mut f.derot_step).range(-90.0..=90.0).speed(0.01).fixed_decimals(3))
                             .on_hover_text(crate::l10n::t("degrees per frame"));
@@ -2275,14 +2301,17 @@ impl AstroTApp {
                     ui.label(RichText::new(err).color(t.log_error).size(11.0));
                 }
             });
-            // The log takes what the rows above leave, so the buttons sit on the bottom edge.
-            let fill = egui::Id::unique(("planet_log.fill", id));
-            let log_h = crate::qt::fill_height(ui, fill, 84.0, 60.0);
+            });
+            let room = ui.available_height() - bar_h;
+            if room > 0.0 {
+                ui.add_space(room);
+            }
+            let bar_top = ui.cursor().min.y;
             group(ui, crate::l10n::t("Progress"), |ui| {
                 egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt(("planet_log", id))
-                        .max_height(log_h)
+                        .max_height(72.0)
                         .auto_shrink([false, false])
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
@@ -2315,7 +2344,11 @@ impl AstroTApp {
                     }
                 });
             });
-            crate::qt::fill_end(ui, fill);
+            let bar = (ui.cursor().min.y - bar_top).max(90.0);
+            if ui.data(|d| d.get_temp::<f32>(bar_key)).is_none_or(|old| (old - bar).abs() > 0.5) {
+                ui.data_mut(|d| d.insert_temp(bar_key, bar));
+                ui.ctx().request_repaint();
+            }
         });
         if start {
             match f.script_error() {
@@ -2394,94 +2427,105 @@ impl AstroTApp {
         let mut load = false;
         let mut set_ref = false;
         let mut auto_ref = false;
-        // The rows under the table (parameters, progress, summary, buttons) keep their room, so the
-        // Start button stays on the bottom edge of the window.
-        let fill = egui::Id::unique(("reg_table.fill", id));
-        let table_h = crate::qt::fill_height(ui, fill, 410.0, 80.0);
-        group(ui, crate::l10n::t("Image Sequence"), |ui| {
-            ui.horizontal(|ui| {
-                if ui.button(crate::l10n::t("Load Images...")).clicked() {
-                    load = true;
-                }
-                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(crate::l10n::t("Auto")).clicked() {
-                        auto_ref = true;
+        // The sequence and parameter groups scroll above the progress log and Start button, which stay pinned.
+        let bar_key = egui::Id::unique(("reg.bar", id));
+        let bar_h: f32 = ui.data(|d| d.get_temp(bar_key)).unwrap_or(160.0);
+        let body_max = (ui.available_height() - bar_h).max(60.0);
+        egui::ScrollArea::vertical().id_salt(("reg.body", id)).max_height(body_max).auto_shrink([false, true]).show(ui, |ui| {
+            let table_h = (body_max * 0.45).clamp(80.0, 320.0);
+            group(ui, crate::l10n::t("Image Sequence"), |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button(crate::l10n::t("Load Images...")).clicked() {
+                        load = true;
                     }
-                    if ui.button(crate::l10n::t("Set Reference")).clicked() {
-                        set_ref = true;
-                    }
-                    let text = match f.reference.and_then(|r| f.files.get(r).map(|n| (r, n))) {
-                        Some((r, n)) => format!("{} {n} ({})", crate::l10n::t("Reference:"), r + 1),
-                        None => crate::l10n::t("Reference: Not set").to_string(),
-                    };
-                    ui.label(text);
-                });
-            });
-            egui::Frame::NONE.fill(t.base).show(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt(("reg_table", id)).max_height(table_h).auto_shrink([false, false]).show(ui, |ui| {
-                    egui::Grid::new(("reg_grid", id)).striped(true).num_columns(5).min_col_width(60.0).show(ui, |ui| {
-                        for h in ["Filename", "Status", "Shift X", "Shift Y", "Stars"] {
-                            ui.label(RichText::new(crate::l10n::t(h)).strong().color(t.text));
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(crate::l10n::t("Auto")).clicked() {
+                            auto_ref = true;
                         }
-                        ui.end_row();
-                        for (i, name) in f.files.clone().iter().enumerate() {
-                            let label = if f.reference == Some(i) { format!("{name} [REF]") } else { name.clone() };
-                            if ui.selectable_label(f.selected_row == Some(i), label).clicked() {
-                                f.selected_row = Some(i);
-                            }
-                            match f.results.get(i).copied().flatten() {
-                                Some((dx, dy, n)) => {
-                                    ui.label(crate::l10n::t("OK"));
-                                    ui.label(format!("{dx:.1}"));
-                                    ui.label(format!("{dy:.1}"));
-                                    ui.label(n.to_string());
-                                }
-                                None => {
-                                    for _ in 0..4 {
-                                        ui.label("-");
-                                    }
-                                }
-                            }
-                            ui.end_row();
+                        if ui.button(crate::l10n::t("Set Reference")).clicked() {
+                            set_ref = true;
                         }
+                        let text = match f.reference.and_then(|r| f.files.get(r).map(|n| (r, n))) {
+                            Some((r, n)) => format!("{} {n} ({})", crate::l10n::t("Reference:"), r + 1),
+                            None => crate::l10n::t("Reference: Not set").to_string(),
+                        };
+                        ui.label(text);
                     });
                 });
+                egui::Frame::NONE.fill(t.base).show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt(("reg_table", id)).max_height(table_h).auto_shrink([false, false]).show(
+                        ui,
+                        |ui| {
+                            egui::Grid::new(("reg_grid", id)).striped(true).num_columns(5).min_col_width(60.0).show(ui, |ui| {
+                                for h in ["Filename", "Status", "Shift X", "Shift Y", "Stars"] {
+                                    ui.label(RichText::new(crate::l10n::t(h)).strong().color(t.text));
+                                }
+                                ui.end_row();
+                                for (i, name) in f.files.clone().iter().enumerate() {
+                                    let label = if f.reference == Some(i) { format!("{name} [REF]") } else { name.clone() };
+                                    if ui.selectable_label(f.selected_row == Some(i), label).clicked() {
+                                        f.selected_row = Some(i);
+                                    }
+                                    match f.results.get(i).copied().flatten() {
+                                        Some((dx, dy, n)) => {
+                                            ui.label(crate::l10n::t("OK"));
+                                            ui.label(format!("{dx:.1}"));
+                                            ui.label(format!("{dy:.1}"));
+                                            ui.label(n.to_string());
+                                        }
+                                        None => {
+                                            for _ in 0..4 {
+                                                ui.label("-");
+                                            }
+                                        }
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                        },
+                    );
+                });
+            });
+            group(ui, crate::l10n::t("Registration Parameters"), |ui| {
+                let path_w = (ui.available_width() - 200.0).clamp(100.0, 260.0);
+                egui::Grid::new(("reg_params", id)).num_columns(4).show(ui, |ui| {
+                    ui.label(crate::l10n::t("Detection Sigma:"));
+                    ui.add(egui::DragValue::new(&mut f.sigma).range(1.0..=10.0).speed(0.1).fixed_decimals(1));
+                    ui.label(crate::l10n::t("Min Stars:"));
+                    ui.add(egui::DragValue::new(&mut f.min_stars).range(5..=100));
+                    ui.end_row();
+                    ui.label(crate::l10n::t("Max Stars:"));
+                    ui.add(egui::DragValue::new(&mut f.max_stars).range(50..=2000));
+                    ui.end_row();
+                    ui.checkbox(&mut f.allow_rotation, crate::l10n::t("Allow Rotation"));
+                    ui.label("");
+                    ui.checkbox(&mut f.high_precision, crate::l10n::t("High Precision (subpixel)"));
+                    ui.end_row();
+                    ui.label(crate::l10n::t("Output Directory:"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut f.output_dir)
+                            .desired_width(path_w)
+                            .hint_text(crate::l10n::t("Leave empty for the astrot_process folder of the source")),
+                    );
+                    ui.label("");
+                    if ui.button("...").clicked() {
+                        self.pending.push(Pending::PickToolFile { window: id, key: "reg_output_dir".into() });
+                    }
+                    ui.end_row();
+                });
             });
         });
-        group(ui, crate::l10n::t("Registration Parameters"), |ui| {
-            egui::Grid::new(("reg_params", id)).num_columns(4).show(ui, |ui| {
-                ui.label(crate::l10n::t("Detection Sigma:"));
-                ui.add(egui::DragValue::new(&mut f.sigma).range(1.0..=10.0).speed(0.1).fixed_decimals(1));
-                ui.label(crate::l10n::t("Min Stars:"));
-                ui.add(egui::DragValue::new(&mut f.min_stars).range(5..=100));
-                ui.end_row();
-                ui.label(crate::l10n::t("Max Stars:"));
-                ui.add(egui::DragValue::new(&mut f.max_stars).range(50..=2000));
-                ui.end_row();
-                ui.checkbox(&mut f.allow_rotation, crate::l10n::t("Allow Rotation"));
-                ui.label("");
-                ui.checkbox(&mut f.high_precision, crate::l10n::t("High Precision (subpixel)"));
-                ui.end_row();
-                ui.label(crate::l10n::t("Output Directory:"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut f.output_dir)
-                        .desired_width(260.0)
-                        .hint_text(crate::l10n::t("Leave empty for the astrot_process folder of the source")),
-                );
-                ui.label("");
-                if ui.button("...").clicked() {
-                    self.pending.push(Pending::PickToolFile { window: id, key: "reg_output_dir".into() });
-                }
-                ui.end_row();
-            });
-        });
-        let log_h = (ui.available_height() - 110.0).clamp(40.0, 100.0);
+        let room = ui.available_height() - bar_h;
+        if room > 0.0 {
+            ui.add_space(room);
+        }
+        let bar_top = ui.cursor().min.y;
         group(ui, crate::l10n::t("Progress"), |ui| {
             ui.add(egui::ProgressBar::new(f.progress).show_percentage());
             egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt(("reg_log", id))
-                    .max_height(log_h)
+                    .max_height(64.0)
                     .auto_shrink([false, false])
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
@@ -2511,7 +2555,11 @@ impl AstroTApp {
                 });
             });
         });
-        crate::qt::fill_end(ui, fill);
+        let bar = (ui.cursor().min.y - bar_top).max(110.0);
+        if ui.data(|d| d.get_temp::<f32>(bar_key)).is_none_or(|old| (old - bar).abs() > 0.5) {
+            ui.data_mut(|d| d.insert_temp(bar_key, bar));
+            ui.ctx().request_repaint();
+        }
         if load {
             f.scan();
             f.log.clear();

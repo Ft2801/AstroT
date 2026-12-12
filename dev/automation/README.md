@@ -218,9 +218,9 @@ summary), as well as in the step summary on GitHub.
    its build jobs package the six targets while the checks run, and run no tests of their own.
    All the release checkouts use exactly the SHA the CI verifies.
 4. The six builds and their checks continue independently. Only after the CI final gate and the
-   gate of all the platforms does the `publish` job of the CI download and verify the 8 packages
+   gate of all the platforms does the `publish` job of the CI download and verify the 6 packages
    and the checksums. A stable GitHub
-   release `vX.Y.Z` is published with the 8 packages and `SHA256SUMS.txt`.
+   release `vX.Y.Z` is published with the 6 packages and `SHA256SUMS.txt`.
 5. If the same version already exists, as agreed for the current phase, the release is
    temporarily turned back to a draft, the tag is moved to the verified commit, the old assets
    are replaced and the release is republished only after the assets are verified. The uploads

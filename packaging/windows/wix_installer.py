@@ -346,15 +346,40 @@ def author(version: str, triple: str, staged: Path) -> Path:
     # `InstallDirectory` attribute defines that property itself, so a Property element of the same id
     # would be a duplicate symbol (WIX0091).
     ET.SubElement(package, f"{{{WIX_UI_NS}}}WixUI", {"Id": "WixUI_InstallDir", "InstallDirectory": "INSTALLFOLDER"})
+    # The finish page offers to start AstroT, ticked by default: the check box of the standard exit
+    # dialog runs the executable once the user presses Finish after an installation (not after a
+    # removal or a repair). The command needs no WiX extension: the full path of the installed
+    # executable, started without waiting for it.
+    sub(package, "Property", Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT", Value=f"Launch {PRODUCT_NAME}")
+    sub(package, "Property", Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX", Value="1")
+    sub(
+        package,
+        "CustomAction",
+        Id="LaunchAstroT",
+        Directory="INSTALLFOLDER",
+        ExeCommand=f'"[#{wix_id("Fil_", "bin/astrot.exe")}]"',
+        Return="asyncNoWait",
+    )
+    ui = sub(package, "UI")
+    sub(
+        ui,
+        "Publish",
+        Dialog="ExitDialog",
+        Control="Finish",
+        Event="DoAction",
+        Value="LaunchAstroT",
+        Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed",
+    )
 
     # The default installation folder: Program Files\<Product>, 64-bit, whatever the language of
     # the Windows in use.
     standard = sub(package, "StandardDirectory", Id="ProgramFiles64Folder")
     install = sub(standard, "Directory", Id="INSTALLFOLDER", Name=PRODUCT_NAME)
 
-    # One component per staged file, nested in the directory of its relative path. A component
-    # holds one file with its shortcuts; the GUID depends on the path, so an upgrade keeps them.
+    # The staged files nested in the directories of their relative paths, one component per
+    # directory (see below); the GUID depends on the path, so every build gives the same one.
     directories: dict[str, ET.Element] = {"": install}
+    components: dict[str, ET.Element] = {}
     files = sorted(p for p in staged.rglob("*") if p.is_file() and p.name != "AstroT.wxs")
     for path in files:
         relative = path.relative_to(staged)
@@ -368,23 +393,32 @@ def author(version: str, triple: str, staged: Path) -> Path:
                 if key not in directories:
                     directories[key] = sub(element, "Directory", Id=wix_id("Dir_", key), Name=part)
                 element = directories[key]
-        component = sub(
-            directories[parent_key],
-            "Component",
-            Id=wix_id("Cmp_", relative.as_posix()),
-            Guid=component_guid(relative.as_posix()),
-            # WiX v4/v5 rejects every component that no feature references ("orphaned component"),
-            # so each one is assigned to the single Main feature (the ComponentRef shorthand).
-            Feature="Main",
-        )
+        # One component per directory, not per file: Windows Installer computes the disk space and
+        # migrates the feature states component by component before the first page of the wizard
+        # accepts a click, and the Python runtime alone holds more than ten thousand files. The
+        # executable keeps a component of its own (its shortcuts and the launch at the end point
+        # to it). An upgrade removes the previous installation before it copies the new one
+        # (`MajorUpgrade`), so the components of older installers never meet these.
+        own = relative.as_posix() == "bin/astrot.exe"
+        group_key = relative.as_posix() if own else "dir:" + parent_key
+        component = components.get(group_key)
+        first = component is None
+        if first:
+            component = sub(
+                directories[parent_key],
+                "Component",
+                Id=wix_id("Cmp_", relative.as_posix() if own else parent_key + "/"),
+                Guid=component_guid(group_key),
+                # WiX v4/v5 rejects every component that no feature references ("orphaned
+                # component"), so each one is assigned to the single Main feature.
+                Feature="Main",
+            )
+            components[group_key] = component
         # The path of the source is relative to the .wxs file, which sits at the root of the stage.
-        file_element = sub(
-            component,
-            "File",
-            Id=wix_id("Fil_", relative.as_posix()),
-            Source=relative.as_posix(),
-            KeyPath="yes",
-        )
+        file_attrs = {"Id": wix_id("Fil_", relative.as_posix()), "Source": relative.as_posix()}
+        if first:
+            file_attrs["KeyPath"] = "yes"
+        file_element = sub(component, "File", **file_attrs)
         if relative.as_posix() == "bin/astrot.exe":
             # Plain shortcuts to the executable: an advertised one makes Windows Installer verify
             # the installation at every start and run a repair (the "installer not responding"

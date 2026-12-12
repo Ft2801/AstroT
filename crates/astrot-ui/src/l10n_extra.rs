@@ -557,6 +557,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Das Aberrationsmuster ist nicht im Feld zentriert",
     ),
     ("Aborted.", "Interrotto.", "Cancelado.", "Abandonné.", "Abgebrochen."),
+    (
+        "Activate the licenses once with RCAstro itself (in a terminal: rc-astro license). AstroT never asks for them.",
+        "Attiva le licenze una volta con RCAstro stesso (in un terminale: rc-astro license). AstroT non le chiede mai.",
+        "Activa las licencias una vez con RCAstro mismo (en un terminal: rc-astro license). AstroT nunca las pide.",
+        "Activez les licences une fois avec RCAstro lui-même (dans un terminal : rc-astro license). AstroT ne les demande jamais.",
+        "Aktivieren Sie die Lizenzen einmal mit RCAstro selbst (im Terminal: rc-astro license). AstroT fragt nie danach.",
+    ),
     ("Adaptive Anchor", "Ancora adattiva", "Ancla adaptativa", "Ancrage adaptatif", "Adaptiver Anker"),
     ("Adaptive Noise Map", "Mappa di rumore adattiva", "Mapa de ruido adaptativo", "Carte de bruit adaptative", "Adaptive Rauschkarte"),
     ("Adaptive smoothing", "Levigatura adattiva", "Suavizado adaptativo", "Lissage adaptatif", "Adaptive Glättung"),
@@ -637,6 +644,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Erweiterter Weißabgleich mit Farbmatrix",
     ),
     ("Aggression", "Aggressività", "Agresividad", "Agressivité", "Aggressivität"),
+    (
+        "AI Model (empty = latest):",
+        "Modello IA (vuoto = il più recente):",
+        "Modelo de IA (vacío = el más reciente):",
+        "Modèle IA (vide = le plus récent) :",
+        "KI-Modell (leer = neuestes):",
+    ),
     (
         "AI model store: list the pinned bundles (GraXpert, aberration remover, Cosmic Clarity), download and verify one, check or delete what is installed",
         "Gestore modelli IA: elenca i pacchetti (GraXpert, correzione aberrazioni, Cosmic Clarity), scarica e verifica, controlla o elimina gli installati",
@@ -753,6 +767,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Todos los formatos admitidos",
         "Tous les formats pris en charge",
         "Alle unterstützten Formate",
+    ),
+    (
+        "Also create a stars-only image",
+        "Crea anche un’immagine con le sole stelle",
+        "Crear también una imagen solo de estrellas",
+        "Créer aussi une image des étoiles seules",
+        "Auch ein Bild nur mit Sternen erzeugen",
     ),
     (
         "Also remove the colour gradient over the field.",
@@ -1793,6 +1814,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ("BSpline", "BSpline", "BSpline", "BSpline", "BSpline"),
     ("Build", "Build", "Compilación", "Compilation", "Build"),
     (
+        "Builds the stars image for a Screen recombination with the starless image. Off: plain difference, for an additive recombination.",
+        "Crea l’immagine delle stelle per ricombinarla con la fusione Screen. Disattivato: semplice differenza, per una ricombinazione additiva.",
+        "Crea la imagen de estrellas para recombinarla con la fusión Trama. Desactivado: diferencia simple, para una recombinación aditiva.",
+        "Crée l’image des étoiles pour une recombinaison en mode Superposition. Désactivé : simple différence, pour une recombinaison additive.",
+        "Erzeugt das Sternbild für eine Rekombination im Modus Negativ multiplizieren. Aus: einfache Differenz, für eine additive Rekombination.",
+    ),
+    (
         "built-in profile conversion of the RGB image",
         "conversione di profilo integrata dell'immagine RGB",
         "conversión de perfil integrada de la imagen RGB",
@@ -1835,34 +1863,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Brennt die Anzeige in die Pixel ein, in voller Genauigkeit (24 Bit oder feiner) in jedem Modus",
     ),
     ("Button label.", "Testo del pulsante.", "Texto del botón.", "Texte du bouton.", "Beschriftung der Schaltfläche."),
-    (
-        "BXT/NXT: --ml-version (CLI 0.9.8+); empty is the latest model",
-        "BXT/NXT: --ml-version (CLI 0.9.8+); vuoto indica il modello più recente",
-        "BXT/NXT: --ml-version (CLI 0.9.8+); vacío es el modelo más reciente",
-        "BXT/NXT : --ml-version (CLI 0.9.8+) ; vide désigne le modèle le plus récent",
-        "BXT/NXT: --ml-version (CLI 0.9.8+); leer ist das neueste Modell",
-    ),
-    (
-        "BXT: --adjust-star-halos, negative values widen the halos",
-        "BXT: --adjust-star-halos, i valori negativi allargano gli aloni",
-        "BXT: --adjust-star-halos, los valores negativos ensanchan los halos",
-        "BXT : --adjust-star-halos, les valeurs négatives élargissent les halos",
-        "BXT: --adjust-star-halos, negative Werte verbreitern die Halos",
-    ),
-    (
-        "BXT: --correct-only; the star sliders are disabled",
-        "BXT: --correct-only; i cursori delle stelle sono disattivati",
-        "BXT: --correct-only; los controles de estrellas quedan desactivados",
-        "BXT : --correct-only ; les curseurs des étoiles sont désactivés",
-        "BXT: --correct-only; die Sternregler sind deaktiviert",
-    ),
-    (
-        "BXT: --nonstellar-diameter (--nonstellar-radius on the older CLI)",
-        "BXT: --nonstellar-diameter (--nonstellar-radius nella CLI precedente)",
-        "BXT: --nonstellar-diameter (--nonstellar-radius en la CLI anterior)",
-        "BXT : --nonstellar-diameter (--nonstellar-radius dans l'ancienne CLI)",
-        "BXT: --nonstellar-diameter (--nonstellar-radius in der älteren CLI)",
-    ),
     (
         "Calibrate the three channels from the narrowband centres instead of a broadband sensor",
         "Calibra i tre canali dai centri di banda stretta invece che da un sensore a banda larga",
@@ -2014,6 +2014,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "alineación por traslación con coincidencia de centroides de la vista con un fotograma de referencia",
         "alignement par translation avec appariement des centroïdes de la vue sur une image de référence",
         "Verschiebungsausrichtung der Ansicht per Schwerpunktabgleich an einem Referenzbild",
+    ),
+    (
+        "Changes the faint halos around the stars: negative values dim them, positive values brighten them.",
+        "Modifica i deboli aloni attorno alle stelle: i valori negativi li attenuano, quelli positivi li rendono più luminosi.",
+        "Modifica los halos débiles alrededor de las estrellas: los valores negativos los atenúan, los positivos los aclaran.",
+        "Modifie les halos faibles autour des étoiles : les valeurs négatives les atténuent, les positives les éclaircissent.",
+        "Ändert die schwachen Halos um die Sterne: negative Werte dämpfen sie, positive hellen sie auf.",
     ),
     (
         "Channel sensitivity (%1, %2):",
@@ -2687,6 +2694,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Korrekturstärke [0..1]. Standard: 0.5.",
     ),
     (
+        "Corrects star shapes distorted by the optics without sharpening; the sharpening controls are ignored.",
+        "Corregge le stelle deformate dall’ottica senza aumentare la nitidezza; i controlli di nitidezza vengono ignorati.",
+        "Corrige las estrellas deformadas por la óptica sin aumentar la nitidez; los controles de nitidez se ignoran.",
+        "Corrige les étoiles déformées par l’optique sans accentuation ; les réglages d’accentuation sont ignorés.",
+        "Korrigiert von der Optik verformte Sterne ohne Schärfung; die Schärfungsregler werden ignoriert.",
+    ),
+    (
         "Cosmetic correction of an undebayered CFA image from a defect list (same-colour neighbours)",
         "Correzione cosmetica di un'immagine CFA non debayerizzata da un elenco di difetti (vicini dello stesso colore)",
         "Corrección cosmética de una imagen CFA sin debayer a partir de una lista de defectos (vecinos del mismo color)",
@@ -3123,6 +3137,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Erkennungsschwelle (σ):",
     ),
     (
+        "Device that runs the tool: auto uses the device chosen in Settings (or the best one available), gpu the graphics card, cpu the processor (slower, always available), gpu0 and gpu1 a specific graphics card.",
+        "Dispositivo che esegue lo strumento: auto usa quello scelto nelle Impostazioni (o il migliore disponibile), gpu la scheda grafica, cpu il processore (più lento, sempre disponibile), gpu0 e gpu1 una scheda grafica precisa.",
+        "Dispositivo que ejecuta la herramienta: auto usa el elegido en Ajustes (o el mejor disponible), gpu la tarjeta gráfica, cpu el procesador (más lento, siempre disponible), gpu0 y gpu1 una tarjeta gráfica concreta.",
+        "Périphérique qui exécute l’outil : auto utilise celui choisi dans les Paramètres (ou le meilleur disponible), gpu la carte graphique, cpu le processeur (plus lent, toujours disponible), gpu0 et gpu1 une carte graphique précise.",
+        "Gerät, das das Werkzeug ausführt: auto verwendet das in den Einstellungen gewählte (oder das beste verfügbare), gpu die Grafikkarte, cpu den Prozessor (langsamer, immer verfügbar), gpu0 und gpu1 eine bestimmte Grafikkarte.",
+    ),
+    (
         "DFT (planetary full-disk) registration via FFT cross-correlation of a squared selection )",
         "Registrazione DFT (disco planetario intero) tramite correlazione incrociata FFT di selezione quadrata )",
         "Alineación DFT (disco planetario completo) mediante correlación cruzada FFT de selección cuadrada )",
@@ -3142,6 +3163,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Dialog, los sizers y los controles crean ventanas propias; los manejadores (onClick, onValueChanged, ...) se ejecutan con la ventana abierta y sus cambios se ven al instante.",
         "Dialog, les sizers et les contrôles créent leurs propres fenêtres ; les gestionnaires (onClick, onValueChanged, ...) s'exécutent pendant que la fenêtre est ouverte et leurs changements s'affichent aussitôt.",
         "Dialog, die Sizer und die Steuerelemente bauen eigene Fenster; die Handler (onClick, onValueChanged, ...) laufen, solange das Fenster offen ist, und ihre Änderungen erscheinen sofort.",
+    ),
+    (
+        "Diameter in pixels of the blur corrected in nebulae and galaxies when the automatic PSF is off; use the FWHM of the stars.",
+        "Diametro in pixel della sfocatura corretta in nebulose e galassie quando la PSF automatica è disattivata; usa la FWHM delle stelle.",
+        "Diámetro en píxeles del desenfoque corregido en nebulosas y galaxias cuando la PSF automática está desactivada; usa la FWHM de las estrellas.",
+        "Diamètre en pixels du flou corrigé dans les nébuleuses et les galaxies lorsque la PSF automatique est désactivée ; utilisez la FWHM des étoiles.",
+        "Durchmesser in Pixeln der in Nebeln und Galaxien korrigierten Unschärfe bei ausgeschalteter automatischer PSF; die FWHM der Sterne verwenden.",
     ),
     ("Diffraction Spikes", "Raggi di diffrazione", "Picos de difracción", "Aigrettes de diffraction", "Beugungsstrahlen"),
     (
@@ -3278,6 +3306,20 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Descarga el paquete de la última versión, lo verifica con la suma de control publicada y opcionalmente inicia su instalador",
         "Télécharge le paquet de la dernière version, le vérifie par rapport au checksum publié et lance facultativement son installateur",
         "Lädt das Paket der neuesten Version herunter, prüft es gegen die veröffentlichte Prüfsumme und startet optional das Installationsprogramm",
+    ),
+    (
+        "Downloads and starts the installer of the latest RCAstro command line.",
+        "Scarica e avvia il programma di installazione della riga di comando RCAstro più recente.",
+        "Descarga e inicia el instalador de la línea de comandos de RCAstro más reciente.",
+        "Télécharge et lance le programme d’installation de la dernière ligne de commande RCAstro.",
+        "Lädt das Installationsprogramm der neuesten RCAstro-Befehlszeile herunter und startet es.",
+    ),
+    (
+        "Downloads now the AI models of the activated tools. Without it, RCAstro downloads each model the first time the tool runs.",
+        "Scarica subito i modelli IA degli strumenti attivati. Senza questo, RCAstro scarica ogni modello la prima volta che lo strumento viene usato.",
+        "Descarga ahora los modelos de IA de las herramientas activadas. Sin esto, RCAstro descarga cada modelo la primera vez que se usa la herramienta.",
+        "Télécharge maintenant les modèles IA des outils activés. Sinon, RCAstro télécharge chaque modèle à la première utilisation de l’outil.",
+        "Lädt jetzt die KI-Modelle der aktivierten Werkzeuge herunter. Ohne dies lädt RCAstro jedes Modell bei der ersten Verwendung des Werkzeugs.",
     ),
     (
         "Downsampling factor for calculation.",
@@ -3469,11 +3511,11 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Ende des Farbtonbereichs (0-360).",
     ),
     (
-        "Enter the %1 email and license key first, then Apply the settings (OK) so the engine can see them.",
-        "Inserisci prima e-mail e chiave di licenza di %1, poi applica le impostazioni (OK) perché il motore le veda.",
-        "Introduce primero el correo y la clave de licencia de %1, luego aplica los ajustes (OK) para que el motor los vea.",
-        "Saisissez d'abord l'e-mail et la clé de licence %1, puis appliquez les paramètres (OK) pour que le moteur les voie.",
-        "Zuerst E-Mail und Lizenzschlüssel von %1 eingeben, dann die Einstellungen anwenden (OK), damit die Engine sie sieht.",
+        "Enlargement factor of the super-resolution.",
+        "Fattore di ingrandimento della super-risoluzione.",
+        "Factor de ampliación de la superresolución.",
+        "Facteur d’agrandissement de la super-résolution.",
+        "Vergrößerungsfaktor der Superauflösung.",
     ),
     (
         "Equalizes the signal of the weak OIII to the strong Ha.",
@@ -3926,6 +3968,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "En imágenes en color, pondera el canal de luminancia según la sensibilidad del ojo humano.",
         "Pour les images couleur, pondère le canal de luminance selon la sensibilité de l'œil humain.",
         "Gewichtet bei Farbbildern den Luminanzkanal nach der Empfindlichkeit des menschlichen Auges.",
+    ),
+    (
+        "For the Moon and the planets: sharpens surface detail instead of stars. The star controls are ignored and a manual PSF is used (2 px when left at 0).",
+        "Per Luna e pianeti: aumenta la nitidezza dei dettagli di superficie invece delle stelle. I controlli delle stelle vengono ignorati e si usa una PSF manuale (2 px se lasciata a 0).",
+        "Para la Luna y los planetas: enfoca el detalle de superficie en lugar de las estrellas. Los controles de estrellas se ignoran y se usa una PSF manual (2 px si se deja en 0).",
+        "Pour la Lune et les planètes : accentue les détails de surface au lieu des étoiles. Les réglages des étoiles sont ignorés et une PSF manuelle est utilisée (2 px si laissée à 0).",
+        "Für Mond und Planeten: schärft Oberflächendetails statt Sterne. Die Sternregler werden ignoriert und eine manuelle PSF wird verwendet (2 px, wenn 0 bleibt).",
     ),
     (
         "Found %1 %2 profile stars in image, channel #%3 (FWHM %4)",
@@ -4467,6 +4516,20 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Cuánto deforma la distorsión la rejilla.",
         "À quel point la distorsion déforme la grille.",
         "Wie stark das Raster durch die Verzeichnung verformt wird.",
+    ),
+    (
+        "How much the stars are tightened and reduced in size. 0 leaves them unsharpened.",
+        "Quanto le stelle vengono rese più nitide e rimpicciolite. 0 le lascia invariate.",
+        "Cuánto se afinan y reducen las estrellas. 0 las deja sin enfocar.",
+        "Dans quelle mesure les étoiles sont resserrées et réduites. 0 les laisse sans accentuation.",
+        "Wie stark die Sterne gestrafft und verkleinert werden. 0 lässt sie ungeschärft.",
+    ),
+    (
+        "How strongly the detail of nebulae and galaxies is sharpened. 0 leaves it unsharpened.",
+        "Quanto viene aumentata la nitidezza dei dettagli di nebulose e galassie. 0 li lascia invariati.",
+        "Cuánto se enfoca el detalle de nebulosas y galaxias. 0 lo deja sin enfocar.",
+        "Intensité de l’accentuation des détails des nébuleuses et des galaxies. 0 les laisse sans accentuation.",
+        "Wie stark die Details von Nebeln und Galaxien geschärft werden. 0 lässt sie ungeschärft.",
     ),
     (
         "How the gradient meets the image",
@@ -5065,6 +5128,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Lengths of the steps", "Lunghezze dei passi", "Longitudes de los pasos", "Longueurs des pas", "Schrittlängen"),
     ("LF layer:", "Livello LF:", "Capa LF:", "Couche LF :", "LF-Ebene:"),
+    ("License status:", "Stato licenza:", "Estado de la licencia:", "État de la licence :", "Lizenzstatus:"),
     ("Light fine", "Fine leggero", "Fino ligero", "Fin léger", "Leicht fein"),
     (
         "Light-pollution filter of the colour camera; '(None)' for none.",
@@ -5142,6 +5206,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Vincula los canales RGB. Por defecto: true.",
         "Lie les canaux RVB. Par défaut : true.",
         "RGB-Kanäle verknüpfen. Standard: true.",
+    ),
+    (
+        "Lists the graphics cards and processors RCAstro can use.",
+        "Elenca le schede grafiche e i processori che RCAstro può usare.",
+        "Enumera las tarjetas gráficas y los procesadores que RCAstro puede usar.",
+        "Liste les cartes graphiques et les processeurs que RCAstro peut utiliser.",
+        "Listet die Grafikkarten und Prozessoren auf, die RCAstro verwenden kann.",
     ),
     ("live stack", "live stacking", "apilado en vivo", "empilement en direct", "Live-Stacking"),
     ("Live Stacking", "Stacking dal vivo", "Apilado en vivo", "Empilement en direct", "Live-Stacking"),
@@ -5628,6 +5699,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Measured", "Misure", "Medidas", "Mesures", "Messwerte"),
     (
+        "Measures the blur of the image from its stars. Turn it off for images without stars and set the PSF diameter manually.",
+        "Misura la sfocatura dell’immagine dalle sue stelle. Disattivalo per immagini senza stelle e imposta a mano il diametro della PSF.",
+        "Mide el desenfoque de la imagen a partir de sus estrellas. Desactívalo en imágenes sin estrellas y fija a mano el diámetro de la PSF.",
+        "Mesure le flou de l’image à partir de ses étoiles. Désactivez-le pour les images sans étoiles et réglez le diamètre de la PSF à la main.",
+        "Misst die Unschärfe des Bildes anhand seiner Sterne. Bei Bildern ohne Sterne ausschalten und den PSF-Durchmesser manuell setzen.",
+    ),
+    (
         "Measures the stars of the image and keeps their mean profile as the PSF of the session. Choose \"PSF of the session\" in the Deconvolution tab to use it.",
         "Misura le stelle dell'immagine e conserva il loro profilo medio come PSF della sessione. Scegli \"PSF della sessione\" nella scheda Deconvoluzione per utilizzarlo.",
         "Mide las estrellas de la imagen y guarda su perfil medio como la PSF de la sesión. Elija \"PSF de la sesión\" en la pestaña Deconvolución para utilizarlo.",
@@ -6086,6 +6164,7 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Neutralisiert den Hintergrund zu einem gleichmäßigen neutralen Grau.",
     ),
     ("New bundle name", "Nome del nuovo pacchetto", "Nombre del nuevo paquete", "Nom du nouveau lot", "Name des neuen Bündels"),
+    ("New image: %1", "Nuova immagine: %1", "Nueva imagen: %1", "Nouvelle image : %1", "Neues Bild: %1"),
     ("New View Bundle", "Nuovo bundle di viste", "Nuevo paquete de vistas", "Nouveau paquet de vues", "Neues Ansichten-Paket"),
     (
         "New workspace project created: %1",
@@ -6380,6 +6459,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Anzahl der durchzuführenden Rauschunterdrückungs-Iterationen",
     ),
     (
+        "Number of denoising passes: more passes remove more noise.",
+        "Numero di passaggi di riduzione del rumore: più passaggi rimuovono più rumore.",
+        "Número de pasadas de reducción de ruido: más pasadas eliminan más ruido.",
+        "Nombre de passes de réduction du bruit : plus de passes retirent plus de bruit.",
+        "Anzahl der Entrauschungsdurchgänge: mehr Durchgänge entfernen mehr Rauschen.",
+    ),
+    (
         "Number of layers (1-8).",
         "Numero di livelli (1-8).",
         "Número de capas (1-8).",
@@ -6422,20 +6508,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Número de capas wavelet (1-6).",
         "Nombre de couches d'ondelettes (1-6).",
         "Anzahl der Wavelet-Ebenen (1-6).",
-    ),
-    (
-        "NXT Frequency mode: --frequency-scale when it differs from 5.0",
-        "Modalità frequenza di NXT: --frequency-scale quando è diverso da 5.0",
-        "Modo de frecuencia de NXT: --frequency-scale cuando difiere de 5.0",
-        "Mode fréquence de NXT : --frequency-scale quand il diffère de 5.0",
-        "NXT-Frequenzmodus: --frequency-scale, wenn es von 5.0 abweicht",
-    ),
-    (
-        "NXT Intensity && Color mode: --denoise-intensity",
-        "Modalità intensità e colore di NXT: --denoise-intensity",
-        "Modo de intensidad y color de NXT: --denoise-intensity",
-        "Mode intensité et couleur de NXT : --denoise-intensity",
-        "NXT-Modus Intensität und Farbe: --denoise-intensity",
     ),
     ("OBJECT", "OGGETTO", "OBJETO", "OBJET", "OBJEKT"),
     (
@@ -6592,6 +6664,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Werkzeug %1 wird geöffnet...",
     ),
     (
+        "Opens the removed stars as a separate image, to recombine them after processing the starless one.",
+        "Apre le stelle rimosse come immagine separata, per ricombinarle dopo aver elaborato quella senza stelle.",
+        "Abre las estrellas eliminadas como imagen aparte, para recombinarlas tras procesar la imagen sin estrellas.",
+        "Ouvre les étoiles retirées comme image séparée, pour les recombiner après avoir traité l’image sans étoiles.",
+        "Öffnet die entfernten Sterne als eigenes Bild, um sie nach der Bearbeitung des sternlosen Bildes wieder einzufügen.",
+    ),
+    (
         "operation `%1` is not supported for this image: %2",
         "l'operazione `%1` non è supportata per questa immagine: %2",
         "la operación `%1` no es compatible con esta imagen: %2",
@@ -6670,6 +6749,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Factor de escala global.",
         "Facteur d'échelle global.",
         "Gesamtskalierungsfaktor.",
+    ),
+    (
+        "Overlap between the tiles the image is processed in. Higher values prevent visible seams but take longer.",
+        "Sovrapposizione tra i riquadri in cui viene elaborata l’immagine. Valori più alti evitano giunture visibili ma richiedono più tempo.",
+        "Solapamiento entre los mosaicos en que se procesa la imagen. Valores mayores evitan uniones visibles pero tardan más.",
+        "Chevauchement entre les tuiles dans lesquelles l’image est traitée. Des valeurs plus élevées évitent les raccords visibles mais prennent plus de temps.",
+        "Überlappung der Kacheln, in denen das Bild verarbeitet wird. Höhere Werte vermeiden sichtbare Nähte, dauern aber länger.",
     ),
     (
         "Overlap coefficients of the sensor used by the Quantum Unmixing.",
@@ -7745,6 +7831,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Lee los metadatos GPS QHY de cada fotograma de una secuencia y elimina las filas de metadatos",
         "Lit les métadonnées GPS QHY de chaque image d'une séquence et supprime les lignes de métadonnées",
         "Liest QHY-GPS-Metadaten jedes Bildes einer Sequenz aus und entfernt die Metadatenzeilen",
+    ),
+    (
+        "Reads the version of RCAstro and the options it supports.",
+        "Legge la versione di RCAstro e le opzioni che supporta.",
+        "Lee la versión de RCAstro y las opciones que admite.",
+        "Lit la version de RCAstro et les options qu’elle prend en charge.",
+        "Liest die Version von RCAstro und die unterstützten Optionen.",
     ),
     (
         "Ready-to-Use (Standard Polish)",
@@ -8871,6 +8964,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Zeigt die Strukturschutzmaske statt des Ergebnisses.",
     ),
     (
+        "Shows whether this tool is activated on this computer.",
+        "Mostra se questo strumento è attivato su questo computer.",
+        "Muestra si esta herramienta está activada en este equipo.",
+        "Indique si cet outil est activé sur cet ordinateur.",
+        "Zeigt, ob dieses Werkzeug auf diesem Computer aktiviert ist.",
+    ),
+    (
         "Side of the background box looked for when no region is given",
         "Lato del riquadro di fondo cercato se non si indica una regione",
         "Lado del recuadro de fondo buscado si no se indica una región",
@@ -8936,6 +9036,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Silentium : exécution de 'findstar -out=list'",
         "Silentium: 'findstar -out=list' wird ausgeführt",
     ),
+    (
+        "Simple: one strength for all the noise. Intensity & Color: separate strengths for brightness and color noise. Frequency: separate strengths for fine and coarse noise. Intensity & Color by Frequency: all four separately.",
+        "Semplice: una sola intensità per tutto il rumore. Intensità e colore: intensità separate per il rumore di luminosità e di colore. Frequenza: intensità separate per il rumore fine e grossolano. Intensità e colore per frequenza: tutte e quattro separate.",
+        "Simple: una sola intensidad para todo el ruido. Intensidad y color: intensidades separadas para el ruido de brillo y de color. Frecuencia: intensidades separadas para el ruido fino y grueso. Intensidad y color por frecuencia: las cuatro por separado.",
+        "Simple : une seule intensité pour tout le bruit. Intensité et couleur : intensités séparées pour le bruit de luminosité et de couleur. Fréquence : intensités séparées pour le bruit fin et grossier. Intensité et couleur par fréquence : les quatre séparément.",
+        "Einfach: eine Stärke für das gesamte Rauschen. Intensität und Farbe: getrennte Stärken für Helligkeits- und Farbrauschen. Frequenz: getrennte Stärken für feines und grobes Rauschen. Intensität und Farbe nach Frequenz: alle vier getrennt.",
+    ),
     ("Single expression", "Espressione singola", "Expresión única", "Expression unique", "Einzelner Ausdruck"),
     (
         "Single step increment. Default: 1.",
@@ -8943,6 +9050,20 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Incremento de un paso. Por defecto: 1.",
         "Incrément d'un pas. Par défaut : 1.",
         "Schrittweite. Standard: 1.",
+    ),
+    (
+        "Size in pixels at which fine noise ends and coarse noise begins.",
+        "Dimensione in pixel in cui finisce il rumore fine e inizia quello grossolano.",
+        "Tamaño en píxeles donde termina el ruido fino y empieza el grueso.",
+        "Taille en pixels où s’arrête le bruit fin et commence le bruit grossier.",
+        "Größe in Pixeln, bei der feines Rauschen endet und grobes beginnt.",
+    ),
+    (
+        "Size in pixels of the blur (PSF) corrected in nebulae and galaxies when Auto Detect PSF is off.",
+        "Dimensione in pixel della sfocatura (PSF) corretta in nebulose e galassie quando il rilevamento automatico della PSF è disattivato.",
+        "Tamaño en píxeles del desenfoque (PSF) corregido en nebulosas y galaxias cuando la detección automática de la PSF está desactivada.",
+        "Taille en pixels du flou (PSF) corrigé dans les nébuleuses et les galaxies lorsque la détection automatique de la PSF est désactivée.",
+        "Größe in Pixeln der in Nebeln und Galaxien korrigierten Unschärfe (PSF), wenn die automatische PSF-Erkennung aus ist.",
     ),
     (
         "Size of a pixel of the sensor in microns, zero for the header.",
@@ -9563,6 +9684,27 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Stärke des tiefen Bandes",
     ),
     (
+        "Strength of the noise reduction. 0 leaves the image unchanged.",
+        "Intensità della riduzione del rumore. 0 lascia l’immagine invariata.",
+        "Intensidad de la reducción de ruido. 0 deja la imagen sin cambios.",
+        "Intensité de la réduction du bruit. 0 laisse l’image inchangée.",
+        "Stärke der Rauschreduzierung. 0 lässt das Bild unverändert.",
+    ),
+    (
+        "Strength of the reduction of brightness (luminance) noise.",
+        "Intensità della riduzione del rumore di luminosità (luminanza).",
+        "Intensidad de la reducción del ruido de brillo (luminancia).",
+        "Intensité de la réduction du bruit de luminosité (luminance).",
+        "Stärke der Reduzierung des Helligkeitsrauschens (Luminanz).",
+    ),
+    (
+        "Strength of the reduction of color (chrominance) noise.",
+        "Intensità della riduzione del rumore di colore (crominanza).",
+        "Intensidad de la reducción del ruido de color (crominancia).",
+        "Intensité de la réduction du bruit de couleur (chrominance).",
+        "Stärke der Reduzierung des Farbrauschens (Chrominanz).",
+    ),
+    (
         "Strength of the wavelet thresholding (the window shows it divided by 50, Log S).",
         "Forza della sogliatura wavelet (la finestra la mostra divisa per 50, Log S).",
         "Fuerza del umbralizado wavelet (la ventana la muestra dividida por 50, Log S).",
@@ -9575,6 +9717,48 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Intensidad de la deconvolución de Wiener (0: desactivada)",
         "Intensité de la déconvolution de Wiener (0 : désactivée)",
         "Stärke der Wiener-Dekonvolution (0: aus)",
+    ),
+    (
+        "Strength on blotchy brightness noise.",
+        "Intensità sul rumore di luminosità a macchie.",
+        "Intensidad sobre el ruido de brillo en manchas.",
+        "Intensité sur le bruit de luminosité en taches.",
+        "Stärke für fleckiges Helligkeitsrauschen.",
+    ),
+    (
+        "Strength on blotchy color noise.",
+        "Intensità sul rumore di colore a macchie.",
+        "Intensidad sobre el ruido de color en manchas.",
+        "Intensité sur le bruit de couleur en taches.",
+        "Stärke für fleckiges Farbrauschen.",
+    ),
+    (
+        "Strength on blotchy noise (large scales).",
+        "Intensità sul rumore a macchie (grande scala).",
+        "Intensidad sobre el ruido en manchas (escala grande).",
+        "Intensité sur le bruit en taches (grandes échelles).",
+        "Stärke für fleckiges Rauschen (große Skalen).",
+    ),
+    (
+        "Strength on fine-grained brightness noise.",
+        "Intensità sul rumore di luminosità a grana fine.",
+        "Intensidad sobre el ruido de brillo de grano fino.",
+        "Intensité sur le bruit de luminosité à grain fin.",
+        "Stärke für feinkörniges Helligkeitsrauschen.",
+    ),
+    (
+        "Strength on fine-grained color noise.",
+        "Intensità sul rumore di colore a grana fine.",
+        "Intensidad sobre el ruido de color de grano fino.",
+        "Intensité sur le bruit de couleur à grain fin.",
+        "Stärke für feinkörniges Farbrauschen.",
+    ),
+    (
+        "Strength on fine-grained noise (small scales).",
+        "Intensità sul rumore a grana fine (piccola scala).",
+        "Intensidad sobre el ruido de grano fino (escala pequeña).",
+        "Intensité sur le bruit à grain fin (petites échelles).",
+        "Stärke für feinkörniges Rauschen (kleine Skalen).",
     ),
     (
         "stretch 1-99 percentile to full range",
@@ -9742,27 +9926,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "mosaico de superficie: reproyecta las imágenes con solución astrométrica mediante el motor de mosaicos WCS",
         "mosaïque de surface : reprojette les images résolues astrométriquement via le moteur de mosaïque WCS",
         "Flächenmosaik: projiziert die astrometrisch gelösten Bilder über die WCS-Mosaik-Engine neu",
-    ),
-    (
-        "SXT: --overlap; higher values protect tile seams at the cost of time",
-        "SXT: --overlap; valori più alti proteggono le giunture delle tessere a scapito del tempo",
-        "SXT: --overlap; valores más altos protegen las uniones de las teselas a costa de tiempo",
-        "SXT : --overlap ; des valeurs plus élevées protègent les raccords des tuiles au prix du temps",
-        "SXT: --overlap; höhere Werte schützen die Kachelnähte auf Kosten der Zeit",
-    ),
-    (
-        "SXT: stars = (original - starless) / (1 - starless), clipped to 0..1",
-        "SXT: stelle = (originale - senza stelle) / (1 - senza stelle), limitato a 0..1",
-        "SXT: estrellas = (original - sin estrellas) / (1 - sin estrellas), limitado a 0..1",
-        "SXT : étoiles = (original - sans étoiles) / (1 - sans étoiles), borné à 0..1",
-        "SXT: Sterne = (Original - sternlos) / (1 - sternlos), auf 0..1 begrenzt",
-    ),
-    (
-        "SXT: the stars-only image derived from (original, starless)",
-        "SXT: l'immagine di sole stelle ricavata da (originale, senza stelle)",
-        "SXT: la imagen de solo estrellas derivada de (original, sin estrellas)",
-        "SXT : l'image des étoiles seules déduite de (original, sans étoiles)",
-        "SXT: das Nur-Sterne-Bild, abgeleitet aus (Original, sternlos)",
     ),
     (
         "symlink entry is forbidden: %1",
@@ -10811,6 +10974,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("Unscreen", "Separa (Unscreen)", "Despantallar (Unscreen)", "Désécréner (Unscreen)", "Entrastern (Unscreen)"),
     (
+        "Unscreen stars",
+        "Stelle per fusione Screen",
+        "Estrellas para fusión Trama",
+        "Étoiles pour fusion Superposition",
+        "Sterne für Negativ-multiplizieren-Mischung",
+    ),
+    (
         "Unscreen the difference image; requires Output Difference",
         "Separa (unscreen) l'immagine differenza; richiede Emetti differenza",
         "Despantallar la imagen de diferencia; requiere Emitir diferencia",
@@ -11350,6 +11520,13 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "VeraLux Vectra : moteur d'étalonnage chirurgical des couleurs opérant dans l'espace vectoriel LCH avec verrouillage de luminance",
         "VeraLux Vectra: chirurgische Farbabstimmungsengine im LCH-Vektorraum mit Luminanzsperre",
     ),
+    (
+        "Version of the BlurXTerminator or NoiseXTerminator model. Leave it empty for the latest; an older version reproduces earlier results.",
+        "Versione del modello di BlurXTerminator o NoiseXTerminator. Lascia vuoto per il più recente; una versione precedente riproduce risultati passati.",
+        "Versión del modelo de BlurXTerminator o NoiseXTerminator. Déjalo vacío para el más reciente; una versión anterior reproduce resultados previos.",
+        "Version du modèle de BlurXTerminator ou NoiseXTerminator. Laissez vide pour le plus récent ; une version antérieure reproduit des résultats précédents.",
+        "Version des Modells von BlurXTerminator oder NoiseXTerminator. Leer lassen für das neueste; eine ältere Version reproduziert frühere Ergebnisse.",
+    ),
     ("Very strong", "Molto forte", "Muy fuerte", "Très fort", "Sehr stark"),
     ("View Duplicated: %1", "Vista duplicata: %1", "Vista duplicada: %1", "Vue dupliquée : %1", "Ansicht dupliziert: %1"),
     (
@@ -11711,4 +11888,4 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of rows, checked by the tests of `l10n` against the table itself.
 #[cfg(test)]
-pub(crate) const EXTRA_LEN: usize = 2252;
+pub(crate) const EXTRA_LEN: usize = 2279;

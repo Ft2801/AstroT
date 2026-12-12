@@ -248,10 +248,8 @@ pub fn linux_install_of(appimage: bool, exe: Option<&std::path::Path>) -> LinuxI
 /// `/usr` has no package of its own, so it falls back to the AppImage first.
 pub fn linux_suffixes(arch: &str, install: LinuxInstall) -> Vec<String> {
     let all = suffixes_for("linux", arch);
-    let first = if install == LinuxInstall::Deb { 1 } else { 0 };
-    let mut out = vec![all[first].clone()];
-    out.extend(all.iter().enumerate().filter(|(i, _)| *i != first).map(|(_, s)| s.clone()));
-    out
+    let (debs, images): (Vec<String>, Vec<String>) = all.into_iter().partition(|s| s.ends_with(".deb"));
+    if install == LinuxInstall::Deb { debs.into_iter().chain(images).collect() } else { images.into_iter().chain(debs).collect() }
 }
 
 /// What [`hand_over`] did with a verified package.
@@ -333,20 +331,23 @@ fn open_with_system(target: &Path) -> Result<(), String> {
 pub fn suffixes_for(os: &str, arch: &str) -> Vec<String> {
     let arch = if arch == "aarch64" || arch == "arm64" { "aarch64" } else { "x86_64" };
     if os == "windows" {
-        // The MSI of the architecture, else the x86-64 one, which Windows 11 on ARM runs; an
+        // The MSI of the architecture (`AstroT-<version>-windows-<arch>.msi`, the older
+        // `AstroT_Setup_` names after it), else the x86-64 one, which Windows 11 on ARM runs; an
         // x86-64 PC never takes an ARM64 package (`foreign_fragments`).
-        let x64 = ["AstroT_Setup_".to_string(), ".msi".into()];
-        if arch == "aarch64" { ["_arm64.msi".to_string()].into_iter().chain(x64).collect() } else { x64.into() }
+        let x64 = ["windows-x86_64.msi".to_string(), "AstroT_Setup_".into(), ".msi".into()];
+        if arch == "aarch64" { ["windows-arm64.msi".to_string(), "_arm64.msi".into()].into_iter().chain(x64).collect() } else { x64.into() }
     } else if os == "macos" {
         // One disk image per architecture (`macos-arm64.dmg`, `macos-x86_64.dmg`), then a
         // universal one; a disk image of the other architecture is never picked.
         let dmg_arch = if arch == "aarch64" { "arm64" } else { "x86_64" };
         vec![format!("macos-{dmg_arch}.dmg"), "macos-universal.dmg".into()]
     } else {
-        // Linux names the architecture in every package: `x86_64.AppImage` and `_amd64.deb`, so
-        // an ARM machine never receives an x86_64 build.
-        let deb = if arch == "aarch64" { "_arm64.deb" } else { "_amd64.deb" };
-        vec![format!("{arch}.AppImage"), deb.into()]
+        // Linux names the architecture in every package: `x86_64.AppImage`, the Debian package
+        // `linux-x86_64.deb` (`_amd64.deb` in the older name), so an ARM machine never receives an
+        // x86_64 build. The AppImage comes first: `linux_suffixes` moves the Debian ones ahead for
+        // a Debian installation.
+        let (label, deb) = if arch == "aarch64" { ("arm64", "_arm64.deb") } else { ("x86_64", "_amd64.deb") };
+        vec![format!("{arch}.AppImage"), format!("linux-{label}.deb"), deb.into()]
     }
 }
 
@@ -573,6 +574,39 @@ mod tests {
         assert!(!windows.iter().any(|s| s.contains(".zip")), "the release carries no portable archive: {windows:?}");
     }
 
+    /// The names the release really publishes (`build_release.py`): every system finds its own
+    /// package, of its own architecture.
+    #[test]
+    fn the_published_package_names_are_found() {
+        let asset = |name: &str| Asset { name: name.into(), size: 1, url: String::new() };
+        let names = [
+            "AstroT-1.0.2-linux-arm64.deb",
+            "AstroT-1.0.2-linux-x86_64.deb",
+            "AstroT-1.0.2-macos-arm64.dmg",
+            "AstroT-1.0.2-macos-x86_64.dmg",
+            "AstroT-1.0.2-windows-arm64.msi",
+            "AstroT-1.0.2-windows-x86_64.msi",
+            "SHA256SUMS.txt",
+        ];
+        let release = Release {
+            tag: "v1.0.2".into(),
+            version: "1.0.2".into(),
+            name: String::new(),
+            notes: String::new(),
+            page: String::new(),
+            assets: names.iter().map(|n| asset(n)).collect(),
+        };
+        let pick = |os: &str, arch: &str| asset_for(&release, &suffixes_for(os, arch), foreign_fragments(os, arch)).map(|a| a.name.clone());
+        assert_eq!(pick("windows", "x86_64").as_deref(), Some("AstroT-1.0.2-windows-x86_64.msi"));
+        assert_eq!(pick("windows", "aarch64").as_deref(), Some("AstroT-1.0.2-windows-arm64.msi"));
+        assert_eq!(pick("macos", "aarch64").as_deref(), Some("AstroT-1.0.2-macos-arm64.dmg"));
+        assert_eq!(pick("macos", "x86_64").as_deref(), Some("AstroT-1.0.2-macos-x86_64.dmg"));
+        assert_eq!(pick("linux", "x86_64").as_deref(), Some("AstroT-1.0.2-linux-x86_64.deb"));
+        assert_eq!(pick("linux", "aarch64").as_deref(), Some("AstroT-1.0.2-linux-arm64.deb"));
+        let deb = asset_for(&release, &linux_suffixes("x86_64", LinuxInstall::Deb), &[]).map(|a| a.name.clone());
+        assert_eq!(deb.as_deref(), Some("AstroT-1.0.2-linux-x86_64.deb"));
+    }
+
     #[test]
     fn windows_takes_the_msi_of_its_own_architecture() {
         let asset = |name: &str| Asset { name: name.into(), size: 1, url: String::new() };
@@ -604,11 +638,11 @@ mod tests {
         assert_eq!(linux_install_of(false, Some(Path::new("/usr/bin/astrot"))), LinuxInstall::Deb);
         assert_eq!(linux_install_of(false, Some(Path::new("/home/u/AstroT/bin/astrot"))), LinuxInstall::Portable);
         assert_eq!(linux_suffixes("x86_64", LinuxInstall::AppImage)[0], "x86_64.AppImage");
-        assert_eq!(linux_suffixes("x86_64", LinuxInstall::Deb)[0], "_amd64.deb");
-        assert_eq!(linux_suffixes("aarch64", LinuxInstall::Deb)[0], "_arm64.deb");
+        assert_eq!(linux_suffixes("x86_64", LinuxInstall::Deb)[0], "linux-x86_64.deb");
+        assert_eq!(linux_suffixes("aarch64", LinuxInstall::Deb)[0], "linux-arm64.deb");
         assert_eq!(linux_suffixes("x86_64", LinuxInstall::Portable)[0], "x86_64.AppImage", "no package of its own");
         for kind in [LinuxInstall::AppImage, LinuxInstall::Deb, LinuxInstall::Portable] {
-            assert_eq!(linux_suffixes("x86_64", kind).len(), 2, "every package stays as a fall back");
+            assert_eq!(linux_suffixes("x86_64", kind).len(), 3, "every package stays as a fall back");
         }
     }
 

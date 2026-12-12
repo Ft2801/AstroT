@@ -40,7 +40,7 @@ def check_prettier_version() -> None:
 
 
 def checks(report: Report) -> None:
-    prepare_data(report)
+    prepare_data(report, network_optional=True)
     xtask = ["cargo", "+stable", "run", "--locked", "-p", "xtask", "--"]
     report.run("Automation unit tests", [sys.executable, "-m", "unittest", "discover", "-s", "dev/automation/tests", "-v"])
     report.call("Prettier pinned version", check_prettier_version)
@@ -70,7 +70,7 @@ def compile_release(report: Report, target: str) -> None:
 def target_tests(report: Report, target: str) -> None:
     """The whole test suite on a target the full checks do not run on (ARM Linux and Windows,
     Intel macOS): with it every release target is tested in CI, and the release only builds."""
-    prepare_data(report)
+    prepare_data(report, network_optional=True)
     report.run("Target workspace tests", ["cargo", "+stable", "test", "--locked", "--workspace", "--no-fail-fast", "--target", target], ("Native target", "Rust compiler host", "Windows CRT configuration", "Verified data from data.lock"))
 
 

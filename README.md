@@ -166,9 +166,10 @@ with the commands shown.
 - **Aberration Remover**: ONNX residual-aberration removal run by AstroT's worker;
   `models get rar` installs the bundle.
 - **RCAstro**: BlurXTerminator, StarXTerminator and NoiseXTerminator through the external
-  `RCAstro` CLI, with licence activation, status, model download and CLI upgrade. Set
-  `rcastro.exe_path` or `ASTROT_RCASTRO_EXE`; check it with
-  `rcastro -status -product=bxt|sxt|nxt`.
+  `RCAstro` CLI, installed separately. The licenses are activated once with RCAstro itself
+  (`rc-astro license`); AstroT never asks for them and only checks their status with
+  `rcastro -status -product=bxt|sxt|nxt`. The executable is found in its default folder or set
+  in Settings (`rcastro.exe_path`, `ASTROT_RCASTRO_EXE`).
 - **Local astrometry.net**: optional blind/local solving with `solve-field`, configured through
   `core.asnet_dir` or `ASTROT_ASNET_DIR`.
 - **HiPS surveys**: reference imagery for colour and background work through `hips_fetch`.

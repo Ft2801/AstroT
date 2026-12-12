@@ -5,10 +5,19 @@ All notable changes to AstroT are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v1.0.2
+
+- Fixed the RCAstro tools: default strengths, console, clear errors, no stored licenses
+- AI tools always open their result as a new image, also from the console
+- Added Launch AstroT to the last page of the Windows installer
+- Sped up the Windows installer by grouping MSI components
+- Fixed the update check: releases publish SHA256SUMS.txt and the package names are recognized
+- Revised some tooltips
+
 ## v1.0.1
 
-- Fix the crash on Apple Silicon when a file dialog is open
-- Fix the Cosmic Clarity denoise of Continuum Subtraction
+- Fixed the crash on Apple Silicon when a file dialog is open
+- Fixed the Cosmic Clarity denoise of Continuum Subtraction
 
 ## v1.0.0
 

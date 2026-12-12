@@ -214,6 +214,9 @@ def main() -> int:
         version = workspace_version()
         print(f"Workspace version: {version}; release tag: v{version}", flush=True)
     report.call("Release version", read_version)
+    # The pictures of the installers carry the version: they are rendered again for every build, so a
+    # version change made without set_version.py cannot ship the pictures of the previous one.
+    report.run("Installer pictures", [sys.executable, "packaging/scripts/make_assets.py"], ("Release version",))
     names = expected_files(version, target) if report.ok("Release version") else []
     report.call("Clean previous target packages", lambda: clean_previous_outputs(ROOT / "dist", names, target), ("Release version",))
     prepare_data(report)
@@ -241,7 +244,7 @@ def main() -> int:
     fftw_env = os.environ.copy()
     fftw_env["ASTROT_FFTW_DIR"] = str(fftw_dir)
     report.run("FFTW runtime tests", ["cargo", "+stable", "test", "--locked", "-p", "astrot-fftw", "--target", target, "--lib", "--", "--include-ignored"], ("Rust compiler host", "Windows CRT configuration", "FFTW libraries"), fftw_env)
-    base = ("Release version", "Clean previous target packages", "Dist binaries", "Verified data from data.lock", "Bundled Python runtime", "FFTW libraries", "FFTW runtime tests")
+    base = ("Release version", "Installer pictures", "Clean previous target packages", "Dist binaries", "Verified data from data.lock", "Bundled Python runtime", "FFTW libraries", "FFTW runtime tests")
     if system == "macos":
         fftw_arch = "arm64" if arch == "aarch64" else "x86_64"
         report.run("FFTW binary compatibility", [sys.executable, "packaging/python/check_macos_runtime.py", f"deps/fftw/{target}/lib", "--arch", fftw_arch, "--max-minimum", "14.0"], ("FFTW libraries",))

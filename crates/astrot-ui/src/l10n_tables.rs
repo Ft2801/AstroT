@@ -9717,13 +9717,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Sterne entfernen (StarNet)",
     ),
     (
-        "Removes chromatic aberration and optical artifacts.",
-        "Rimuove aberrazioni cromatiche e artefatti ottici.",
-        "Elimina aberraciones cromáticas y artefactos ópticos.",
-        "Supprime les aberrations chromatiques et les artefacts optiques.",
-        "Entfernt chromatische Aberration und optische Artefakte.",
-    ),
-    (
         "Removes gradients and light pollution from your image:",
         "Rimuove gradienti e inquinamento luminoso dalla tua immagine:",
         "Elimina gradientes y contaminación lumínica de tu imagen:",
@@ -13508,4 +13501,4 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of translated labels (informational; asserted by a test).
 #[cfg(test)]
-pub(crate) const TABLE_LEN: usize = 3341;
+pub(crate) const TABLE_LEN: usize = 3340;

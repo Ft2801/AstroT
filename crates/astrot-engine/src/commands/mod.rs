@@ -201,6 +201,11 @@ pub(crate) const ALIAS_WORDS: &[(&str, &[&str])] = &[
 ];
 
 /// The canned words of an alias of a consolidated tool, empty for a canonical name.
+/// Whether RCAstro parameters only manage the CLI and need no image.
+pub(crate) fn rcastro_is_management(p: &Value) -> bool {
+    rcastro::is_management(p)
+}
+
 pub(crate) fn alias_words(name: &str) -> &'static [&'static str] {
     let l = name.to_ascii_lowercase();
     ALIAS_WORDS.iter().find(|(n, _)| *n == l).map(|(_, w)| *w).unwrap_or(&[])

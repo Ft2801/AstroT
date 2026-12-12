@@ -90,7 +90,8 @@ both final gates. See `dev/automation/README.md` in the source checkout for the 
 ## The update feed
 
 The application checks `https://github.com/Ft2801/AstroT/releases/latest` and downloads the asset whose name
-matches the platform and its architecture: `AstroT_Setup_*.msi` on Windows (`AstroT_Setup_*_arm64.msi` on Windows on ARM), `AstroT-*-macos-arm64.dmg` or
-`AstroT-*-macos-x86_64.dmg` on macOS, `AstroT-*-x86_64.AppImage` or `AstroT-*-aarch64.AppImage` on Linux. The checksums of the assets of a release are published in
+matches the platform and its architecture: `AstroT-*-windows-x86_64.msi` or `AstroT-*-windows-arm64.msi` on Windows,
+`AstroT-*-macos-arm64.dmg` or `AstroT-*-macos-x86_64.dmg` on macOS, `AstroT-*-linux-x86_64.deb` or `AstroT-*-linux-arm64.deb` on
+Linux. The checksums of the assets of a release are published in
 `SHA256SUMS.txt`, and the download is verified against that file before it can be started. The names of the
 assets of this directory are chosen to match.

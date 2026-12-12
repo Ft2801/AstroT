@@ -275,7 +275,8 @@ pub(crate) const SETTINGS: &[S] = &[
         range: None,
         desc: "directory containing the solve-field executable",
     },
-    // `rcastro.py` QSettings keys: executable,prob e CLI-generation caches, licenses.
+    // RCAstro: the executable, the device and what the probe learns of the CLI (no license: the
+    // CLI keeps its own activation).
     S {
         group: "rcastro",
         key: "exe_path",
@@ -314,7 +315,7 @@ pub(crate) const SETTINGS: &[S] = &[
         kind: Kind::Int,
         default: Some("0"),
         range: None,
-        desc: "cached RCAstro schemaVersion (--host gated on >= 6, probed by rcastro -probe)",
+        desc: "RCAstro schemaVersion read by the probe (--host from 6 on)",
     },
     S {
         group: "rcastro",
@@ -348,12 +349,6 @@ pub(crate) const SETTINGS: &[S] = &[
         range: None,
         desc: "RCAstro BXT supports --lp (CLI 2.6.6+)",
     },
-    S { group: "rcastro", key: "bxt_email", kind: Kind::Str, default: None, range: None, desc: "BlurXTerminator license email" },
-    S { group: "rcastro", key: "bxt_key", kind: Kind::Str, default: None, range: None, desc: "BlurXTerminator license key" },
-    S { group: "rcastro", key: "sxt_email", kind: Kind::Str, default: None, range: None, desc: "StarXTerminator license email" },
-    S { group: "rcastro", key: "sxt_key", kind: Kind::Str, default: None, range: None, desc: "StarXTerminator license key" },
-    S { group: "rcastro", key: "nxt_email", kind: Kind::Str, default: None, range: None, desc: "NoiseXTerminator license email" },
-    S { group: "rcastro", key: "nxt_key", kind: Kind::Str, default: None, range: None, desc: "NoiseXTerminator license key" },
     S { group: "core", key: "fftw_timelimit", kind: Kind::Double, default: Some("60"), range: None, desc: "FFTW planning timelimit" },
     S {
         group: "core",
