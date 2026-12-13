@@ -360,6 +360,11 @@ def author(version: str, triple: str, staged: Path) -> Path:
         ExeCommand=f'"[#{wix_id("Fil_", "bin/astrot.exe")}]"',
         Return="asyncNoWait",
     )
+    # The update of AstroT runs the package with a progress bar only (`/passive AUTOLAUNCH=1`): no
+    # wizard and no final dialog, and AstroT starts again once the files are in place. The action
+    # runs after `InstallFinalize`, in the process of the user, so AstroT does not start elevated.
+    sequence = sub(package, "InstallExecuteSequence")
+    sub(sequence, "Custom", Action="LaunchAstroT", After="InstallFinalize", Condition='AUTOLAUNCH = "1" AND NOT REMOVE')
     ui = sub(package, "UI")
     sub(
         ui,

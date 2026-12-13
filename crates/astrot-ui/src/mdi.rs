@@ -228,7 +228,7 @@ const GROW_PASSES: u8 = 12;
 
 /// The dialogs of a few rows and their buttons, which open as tall as their content.
 fn is_compact(kind: &WindowKind) -> bool {
-    matches!(kind, WindowKind::SaveOptions { .. } | WindowKind::Combine { .. } | WindowKind::About | WindowKind::Update)
+    matches!(kind, WindowKind::SaveOptions { .. } | WindowKind::Combine { .. } | WindowKind::About)
 }
 
 /// A dialog whose size is always the size of its rows: it has no resize handles, it follows its
@@ -545,6 +545,24 @@ impl AstroTApp {
                 self.draw_window(ui, mdi, id);
             });
             if settling {
+                // While it is still hidden the dialog is centred on the workspace at the size it
+                // takes, so it is seen in the middle of the window of the app, whatever its rows.
+                // A window placed elsewhere (restored from a project) keeps its place: only one
+                // that sat in the middle at its size of the frame before is centred again.
+                let [mdi_w, mdi_h] = self.state.mdi_size;
+                let before = ui.data(|d| d.get_temp::<WindowSettle>(settle_key)).filter(|s| s.frames > 0).map(|s| s.rect);
+                if let Some(w) = self.state.window_mut(id)
+                    && !w.maximized
+                    && mdi_w > 0.0
+                    && mdi_h > 0.0
+                    && {
+                        let [bw, bh] = before.map_or([w.rect[2], w.rect[3]], |r| [r[2], r[3]]);
+                        (w.rect[0] - ((mdi_w - bw) / 2.0).max(0.0)).abs() <= 2.0 && (w.rect[1] - ((mdi_h - bh) / 2.0).max(0.0)).abs() <= 2.0
+                    }
+                {
+                    w.rect[0] = ((mdi_w - w.rect[2]) / 2.0).max(0.0).floor();
+                    w.rect[1] = ((mdi_h - w.rect[3]) / 2.0).max(0.0).floor();
+                }
                 let rect = self.state.window(id).map_or([0.0; 4], |w| w.rect);
                 let mut s = ui.data(|d| d.get_temp::<WindowSettle>(settle_key)).unwrap_or_default();
                 s.still = if s.frames > 0 && s.rect.iter().zip(rect).all(|(a, b)| (a - b).abs() < 0.5) { s.still + 1 } else { 0 };
@@ -1004,6 +1022,7 @@ impl AstroTApp {
             if *passes < GROW_PASSES {
                 *passes += 1;
                 let (mdi_w, mdi_h) = (mdi.width(), mdi.height());
+                let before = self.state.window(id).map(|w| w.rect);
                 if let Some(w) = self.state.window_mut(id) {
                     let (old_w, old_h) = (w.rect[2], w.rect[3]);
                     w.rect[2] = (w.rect[2] + over[0].max(0.0).ceil()).min((mdi_w * 0.9).floor().max(old_w));
@@ -1011,6 +1030,9 @@ impl AstroTApp {
                     w.rect[0] = w.rect[0].min((mdi_w - 10.0 - w.rect[2]).max(0.0)).floor();
                     w.rect[1] = w.rect[1].min((mdi_h - 10.0 - w.rect[3]).max(0.0)).floor();
                     if w.rect[2] > old_w || w.rect[3] > old_h {
+                        if let Some(before) = before {
+                            self.state.keep_centred(id, before);
+                        }
                         self.content_need.remove(&id);
                         return true;
                     }
@@ -1080,11 +1102,27 @@ impl AstroTApp {
         if w.rect[1] + w.rect[3] > mdi_h - 10.0 {
             w.rect[1] = (mdi_h - 10.0 - w.rect[3]).max(0.0).floor();
         }
-        w.rect != before
+        let changed = w.rect != before;
+        if changed {
+            self.state.keep_centred(id, before);
+        }
+        changed
     }
 
     /// The content of a window that is not an image: the dialog of its kind.
     fn window_content(&mut self, ui: &mut egui::Ui, id: u64, kind: WindowKind) {
+        crate::qt::slider_scope(ui, id);
+        self.window_kind_content(ui, id, kind);
+        crate::qt::slider_scope_end(ui);
+        let lack = crate::qt::slider_deficit(ui.ctx(), id);
+        if lack > 2.0 {
+            self.slider_lack.insert(id, lack);
+        } else {
+            self.slider_lack.remove(&id);
+        }
+    }
+
+    fn window_kind_content(&mut self, ui: &mut egui::Ui, id: u64, kind: WindowKind) {
         match kind {
             WindowKind::Image { .. } => {}
             WindowKind::Tool { .. } => self.tool_ui(ui, id),

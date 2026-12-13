@@ -259,10 +259,8 @@ pub(crate) fn all() -> Vec<CommandSpec> {
     v.extend(seqmeta::specs());
     v.extend(stars::specs());
     v.extend(continuum::specs());
-    v.extend(atrous::specs());
     v.extend(rgbalign::specs());
     v.extend(hdr::specs());
-    v.extend(gps::specs());
     v.extend(streaks::specs());
     v.extend(lightcurve::specs());
     v.extend(measure::specs());

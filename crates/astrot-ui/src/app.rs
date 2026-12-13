@@ -383,6 +383,8 @@ pub struct AstroTApp {
     pub(crate) user_sized: std::collections::HashSet<u64>,
     /// The size the content of a window asked for beyond the window (see `fit_to_content`).
     pub(crate) content_need: std::collections::HashMap<u64, [f32; 2]>,
+    /// The width the sliders of each window lacked in its last frame (`qt::slider_deficit`).
+    pub(crate) slider_lack: std::collections::HashMap<u64, f32>,
     /// Content fitting passes done per window (see `fit_to_content`).
     pub(crate) fit_passes: HashMap<u64, u8>,
     /// During a resize by hand: the last size at which the content of the window fitted, and the
@@ -637,6 +639,7 @@ impl AstroTApp {
             header_doc: None,
             user_sized: std::collections::HashSet::new(),
             content_need: std::collections::HashMap::new(),
+            slider_lack: std::collections::HashMap::new(),
             fit_passes: HashMap::new(),
             fit_dims: HashMap::new(),
             min_dims: HashMap::new(),
@@ -1993,10 +1996,12 @@ impl AstroTApp {
         let input_rect = Rect::from_min_max(Pos2::new(body.min.x, body.max.y - input_h), Pos2::new(body.max.x, body.max.y - 2.0));
         body.max.y -= input_h + 2.0;
         self.console_input_row(ui, input_rect);
+        let mut console_menu: Option<egui::Response> = None;
         let resp = ui
             .scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
                 egui::ScrollArea::vertical().id_salt("console.lines").stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
+                    let font = FontId::monospace(12.0);
+                    let mut runs = Vec::with_capacity(2 * self.session.log.len());
                     for line in &self.session.log {
                         let c = match line.level {
                             LogLevel::Info => t.log_info,
@@ -2005,19 +2010,19 @@ impl AstroTApp {
                             LogLevel::Error => t.log_error,
                             LogLevel::Action => t.log_action,
                         };
-                        let font = FontId::monospace(12.0);
-                        let mut job = egui::text::LayoutJob::default();
-                        job.wrap.max_width = ui.available_width();
-                        job.append(&format!("[{}] ", line.stamp), 0.0, egui::TextFormat::simple(font.clone(), Color32::GRAY));
-                        job.append(&crate::l10n::t_dyn(&line.text), 0.0, egui::TextFormat::simple(font, c));
-                        ui.label(job);
+                        runs.push((format!("[{}] ", line.stamp), Color32::GRAY));
+                        runs.push((format!("{}\n", crate::l10n::t_dyn(&line.text)), c));
                     }
+                    // One selectable text: a drag, Ctrl+A and Ctrl+C copy any part of the log.
+                    let view = crate::qt::log_text(ui, egui::Id::unique("console.text"), &runs, font);
+                    console_menu = Some(view);
                     ui.add_space(150.0);
                 });
             })
             .response;
         // The QTextEdit context menu: copy the text, clear the console.
-        resp.interact(Sense::click()).context_menu(|ui| {
+        let resp = console_menu.unwrap_or_else(|| resp.interact(Sense::click()));
+        resp.context_menu(|ui| {
             if ui.button(self.tr("Copy")).clicked() {
                 let text: String = self.session.log.iter().map(|l| format!("[{}] {}\n", l.stamp, l.text)).collect();
                 ui.ctx().copy_text(text);
@@ -3868,7 +3873,7 @@ impl AstroTApp {
             UiAction::CheckForUpdates => {
                 self.start_update_check(true);
                 if !self.state.windows.iter().any(|w| matches!(w.kind, WindowKind::Update)) {
-                    self.state.add_window("Check for updates", WindowKind::Update, [520.0, 430.0]);
+                    self.state.add_window("Check for updates", WindowKind::Update, [660.0, 560.0]);
                 }
                 Ok(())
             }

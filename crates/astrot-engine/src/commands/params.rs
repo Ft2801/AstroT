@@ -4400,15 +4400,6 @@ Essential for linear images.",
         ],
     },
     ParamTable {
-        command: "catmag",
-        defaults: "",
-        params: &[
-            f("reftemp", "Reference temperature:", 1000.0, 40000.0, 5555.0, 50.0, 0, "Temperature of the reference star, in kelvin"),
-            f("dtemp", "Temperature spread:", 0.0, 5000.0, 500.0, 10.0, 0, "Half width of the temperature range, in kelvin"),
-            b("limit_temperature", "Limit by temperature", false, "Keep only the stars whose colour matches the range"),
-        ],
-    },
-    ParamTable {
         command: "catquery",
         defaults: "",
         params: &[
@@ -4492,14 +4483,6 @@ Essential for linear images.",
         command: "inspector",
         defaults: "",
         params: &[text("name", "Name:", "", false, "Prefix of the nine panel files (empty: the reference one)")],
-    },
-    ParamTable {
-        command: "seqgps",
-        defaults: "lights_",
-        params: &[
-            text("seq", "Sequence:", "lights_", false, "Sequence whose frames carry the GPS metadata"),
-            i("crop", "Crop:", 0, 6, 6, "Rows of GPS metadata removed from the bottom of every frame"),
-        ],
     },
     ParamTable {
         command: "pyscript",
@@ -4785,48 +4768,6 @@ Essential for linear images.",
         }],
     },
     ParamTable {
-        command: "gps",
-        defaults: "",
-        params: &[
-            // One window for `gps` and `seqgps` (2026-12-06): the frame on show, or every frame of
-            // a sequence through `seqgps`.
-            Param {
-                key: "on",
-                label: "Apply to:",
-                kind: ParamKind::Choice {
-                    options: &[("image", "The current image"), ("sequence", "Every frame of a sequence")],
-                    default: "image",
-                },
-                tooltip: "The image on show, or every frame of a sequence (the metadata rows are removed from each frame)",
-            },
-            text("seq", "Sequence:", "lights_", false, "Sequence whose frames carry the GPS metadata"),
-            Param {
-                key: "action",
-                label: "Action:",
-                kind: ParamKind::Choice {
-                    options: &[
-                        ("extract", "Extract the acquisition time"),
-                        ("read", "Read the GPS metadata"),
-                        ("header", "Read GPS headers"),
-                        ("row", "Timestamp of one row"),
-                    ],
-                    default: "extract",
-                },
-                tooltip: "What the command reads from the frame",
-            },
-            i("row", "Row:", 0, 1000000, 0, "Row whose timestamp is read"),
-            Param {
-                key: "moment",
-                label: "Moment:",
-                kind: ParamKind::Choice { options: &[("start", "Start"), ("middle", "Middle"), ("end", "End")], default: "middle" },
-                tooltip: "Moment of the exposure the timestamp of the row refers to",
-            },
-            i("crop", "Crop:", 0, 6, 1, "Rows dropped on every side before the timestamp is read"),
-            // `seqgps` crops 6 rows unless told otherwise.
-            i("seqcrop", "Crop:", 0, 6, 6, "Rows of GPS metadata removed from the bottom of every frame"),
-        ],
-    },
-    ParamTable {
         command: "parse",
         defaults: "$NAME$",
         params: &[
@@ -4934,23 +4875,6 @@ Essential for linear images.",
                 false,
                 "Number of a trixel of the local catalogue (0 to 511) to list instead of the field of the image",
             ),
-            text("out", "Output file:", "", false, "CSV file the list is written to (empty: none)"),
-        ],
-    },
-    ParamTable {
-        command: "findcompstars",
-        defaults: "1",
-        params: &[
-            text("star_name", "Star name:", "", false, "Name of the variable star, as SIMBAD knows it"),
-            Param {
-                key: "catalog",
-                label: "Catalog:",
-                kind: ParamKind::Choice { options: &[("nomad", "nomad"), ("apass", "apass")], default: "nomad" },
-                tooltip: "Catalogue the comparison stars are taken from",
-            },
-            text("dvmag", "Max magnitude difference:", "", false, "Largest V magnitude difference from the variable star (default 3)"),
-            text("dbv", "Max B-V difference:", "", false, "Largest B-V colour difference from the variable star (default 0.5)"),
-            text("emag", "Max magnitude error:", "", false, "Largest catalogue error of the magnitude of a comparison star (default 0.03)"),
             text("out", "Output file:", "", false, "CSV file the list is written to (empty: none)"),
         ],
     },
@@ -6086,35 +6010,6 @@ Essential for linear images.",
             i("from", "From:", 1, 100000, 2, "Position or keyword the command starts from"),
             text("seq", "Sequence:", "", false, "Sequence the command works on"),
             i("to", "To:", 1, 100000, 3, "Position or keyword the command ends at"),
-        ],
-    },
-    ParamTable {
-        command: "seqatrous",
-        defaults: "1 2 3",
-        params: &[
-            b("anscombe", "Anscombe transform", false, "Stabilise the photon noise with the Anscombe transform before denoising"),
-            text(
-                "coef",
-                "Layer coefficients:",
-                "",
-                false,
-                "Weight of each scale when the image is rebuilt, comma separated (1 keeps a scale unchanged)",
-            ),
-            b("denoise", "Denoise", false, "Remove the noise of the scales before the image is rebuilt"),
-            text("f", "Scale strengths:", "", false, "Denoising strength of each scale, comma separated"),
-            f("k", "K-sigma:", 0.0, 1000.0, 3.0, 0.01, 3, "Threshold of the denoising, in sigmas of the noise of each scale"),
-            i("kind", "Type (1 linear, 2 B3-spline):", 0, 255, 3, "Wavelet of the transform: 1 linear, 2 B3-spline (smoother)"),
-            i("layers", "Layers:", 1, 20, 2, "Number of wavelet scales the image is split into"),
-            i("method", "Method (0 threshold, 1 BiShrink):", 0, 255, 1, "Denoising of the scales: 0 threshold, 1 BiShrink"),
-            b("perband", "Sigma per scale", false, "Measure the noise separately on each scale"),
-            text("prefix", "Prefix:", "wv_", false, "Prefix of the processed frames (default wv_)"),
-            text("seq", "Sequence:", "", false, "Sequence whose selected frames are processed"),
-            b(
-                "soft",
-                "Soft thresholding",
-                true,
-                "Soft thresholding shrinks the coefficients instead of cutting them, with fewer artefacts",
-            ),
         ],
     },
     ParamTable {
@@ -7758,7 +7653,6 @@ const ROW_LINES: &[(&str, &str)] = &[
         "deconv",
         "-method={method} -psf_source={psf_source} -psf_radius={psf_radius} -psf_kurtosis={psf_kurtosis} -psf_aspect={psf_aspect} -psf_rotation={psf_rotation} -iters={iters} -sigma={sigma} -alpha={alpha} -reg={reg} -gdstep={gdstep} -sb_iters={sb_iters} -wiener_alpha={wiener_alpha} -vc_iters={vc_iters} -relax={relax} -ls_radial={ls_radial} -ls_angular={ls_angular} -ls_op={ls_op} -ls_blend={ls_blend} -strength={strength} [-{mul}]",
     ),
-    ("findcompstars", "{star_name} -catalog={catalog} -dvmag={dvmag} -dbv={dbv} -emag={emag} -out={out}"),
     ("histogram", "-out={out} -bins={bins}"),
     ("imgstats", ""),
     ("livestack", "{filename}"),
@@ -7883,7 +7777,6 @@ mod tests {
         // shows is what the line gets, and the line the user completes parses.
         let filled: &[(&str, &str)] = &[
             ("catsearch", "M31"),
-            ("findcompstars", "M31"),
             ("livestack", "image.fit"),
             ("resizecanvas", "-width=100 -height=100"),
             ("seqrl", "lights_"),

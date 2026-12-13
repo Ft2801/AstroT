@@ -50,7 +50,7 @@ mod probe {
     #[test]
     fn the_dialogs_keep_their_size_once_open() {
         let rgb = crate::session::synthetic_sky(400, 300, 3, 1).unwrap();
-        for case in ["save_fits", "save_webp", "gps", "gps_seq", "align", "align_ch", "softproof"] {
+        for case in ["save_fits", "save_webp", "align", "align_ch", "softproof"] {
             let mut app = AstroTApp::new().without_splash();
             let mut host = crate::snapshot::Headless::new(1280.0, 800.0, 1.0);
             let doc = app.session.add_image("t.fit", rgb.clone(), None);
@@ -64,17 +64,13 @@ mod probe {
                         [300.0, 150.0],
                     )
                 }
-                "gps" | "gps_seq" => app.open_tool("gps").unwrap(),
                 "align" | "align_ch" => app.open_tool("align_views").unwrap(),
                 _ => app.open_tool("soft_proof").unwrap(),
             };
-            if let Some(WindowKind::Tool { values, .. }) = app.state.window_mut(id).map(|w| &mut w.kind) {
-                if case == "gps_seq" {
-                    values["on"] = serde_json::json!("sequence");
-                }
-                if case == "align_ch" {
-                    values["align_mode"] = serde_json::json!("channels");
-                }
+            if case == "align_ch"
+                && let Some(WindowKind::Tool { values, .. }) = app.state.window_mut(id).map(|w| &mut w.kind)
+            {
+                values["align_mode"] = serde_json::json!("channels");
             }
             let (r, _) = visible_frames(&mut host, &mut app, id, 60);
             assert!(!r.is_empty(), "{case} never shows");

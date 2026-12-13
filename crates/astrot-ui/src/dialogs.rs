@@ -58,23 +58,9 @@ pub fn overlay_defaults(params: &[Param], mut base: Value) -> Value {
 /// [`astrot_engine::normalize_lists`]); the windows call it before showing a preview too.
 pub use astrot_engine::normalize_lists;
 
-/// The GPS window set to every frame of a sequence (`seqgps`): no image is needed.
-fn gps_on_sequence(command: &str, values: &Value) -> bool {
-    command == "gps" && values.get("on").and_then(Value::as_str) == Some("sequence")
-}
-
 /// The rows a window shows: the rows of the other mode of a window with two modes are left out
 /// (the window then fits its height to the rows it shows).
 pub(crate) fn param_visible(command: &str, key: &str, values: &Value) -> bool {
-    // One GPS window: the sequence of `seqgps`, or the reading of one frame by `gps`.
-    if command == "gps" {
-        let sequence = values.get("on").and_then(Value::as_str) == Some("sequence");
-        return match key {
-            "seq" | "seqcrop" => sequence,
-            "action" | "crop" | "row" | "moment" => !sequence,
-            _ => true,
-        };
-    }
     // RCAstro: the product is picked with the three tabs at the top, and each tab shows the rows
     // of its product only.
     if command == "rcastro" {
@@ -212,9 +198,6 @@ pub(crate) fn param_enabled(command: &str, key: &str, values: &Value) -> bool {
             };
         }
         return true;
-    }
-    if command == "gps" && key == "row" || command == "gps" && key == "moment" {
-        return values.get("action").and_then(Value::as_str) == Some("row");
     }
     if command == "freqsep" && key == "tolerance" {
         return values.get("method").and_then(Value::as_str).is_some_and(|method| method.eq_ignore_ascii_case("bilateral"));
@@ -944,7 +927,42 @@ impl AstroTApp {
         if w.rect[0] + w.rect[2] > mdi_w - 10.0 {
             w.rect[0] = (mdi_w - 10.0 - w.rect[2]).max(0.0).floor();
         }
-        w.rect != before
+        let changed = w.rect != before;
+        if changed {
+            self.state.keep_centred(id, before);
+        }
+        changed
+    }
+
+    /// Widens the tool window `id` by the `lack` its sliders reported (`qt::slider_deficit`),
+    /// within 90 % of the workspace. When the sliders did not get at least half of the last
+    /// widening (they sit in a column of fixed width), that column grows too
+    /// (`qt::add_column_extra`). True when it changed.
+    fn fit_tool_width(&mut self, ctx: &egui::Context, id: u64, lack: f32) -> bool {
+        let key = egui::Id::unique(("tool.widen", id));
+        let last: Option<f32> = ctx.data(|d| d.get_temp(key));
+        if lack <= 2.0 {
+            return false;
+        }
+        if last.is_some_and(|l| lack >= l * 0.5) && !crate::qt::add_column_extra(ctx, id, lack) {
+            return false;
+        }
+        let [mdi_w, _] = self.state.mdi_size;
+        let Some(w) = self.state.window_mut(id) else { return false };
+        if w.maximized {
+            return false;
+        }
+        let before = w.rect;
+        w.rect[2] = (w.rect[2] + lack.ceil()).min((mdi_w * 0.9).floor().max(before[2]));
+        if w.rect[0] + w.rect[2] > mdi_w - 10.0 {
+            w.rect[0] = (mdi_w - 10.0 - w.rect[2]).max(0.0).floor();
+        }
+        let changed = w.rect != before;
+        if changed {
+            ctx.data_mut(|d| d.insert_temp(key, lack));
+            self.state.keep_centred(id, before);
+        }
+        changed
     }
 
     pub(crate) fn tool_ui(&mut self, ui: &mut egui::Ui, id: u64) {
@@ -953,7 +971,7 @@ impl AstroTApp {
             return;
         };
         let Some(spec) = self.session.engine.find(&command) else { return };
-        let (params, needs_image) = (spec.params, spec.needs_image && !gps_on_sequence(&command, &values));
+        let (params, needs_image) = (spec.params, spec.needs_image);
         if let Some(layout) = crate::tstar_dialogs::layout_for(&command) {
             self.tstar_tool_ui(ui, id, layout, (command, target, values, preview), params, needs_image);
             return;
@@ -1209,6 +1227,10 @@ impl AstroTApp {
             ui.data_mut(|d| d.insert_temp(fit_key, frames.saturating_add(1)));
             let excess = room - 8.0 - hidden;
             if excess.abs() > 2.0 && self.fit_tool_height(id, excess) {
+                ui.ctx().request_repaint();
+            }
+            let lack = crate::qt::slider_deficit(ui.ctx(), id);
+            if self.fit_tool_width(ui.ctx(), id, lack) {
                 ui.ctx().request_repaint();
             }
         }
@@ -1656,12 +1678,19 @@ impl AstroTApp {
             // The windows of a fixed size (a preview fills them) only grow: for rows they hide,
             // or for a content that passes their bottom edge (the buttons would be cut off).
             let fixed = crate::tstar_dialogs::previews_inside(&command) || crate::tstar_dialogs::keeps_size(&command);
-            let room = match (fixed, hidden > 0.5) {
+            // Below 2 px a hidden part is the rounding of the layout, not a row: growing for it
+            // moves the rows by a fraction of a pixel and the window would never settle.
+            let hides = hidden > 2.0;
+            let room = match (fixed, hides) {
                 (_, true) => room.min(0.0).min(-hidden),
                 (true, false) => room.min(0.0),
                 (false, false) => room,
             };
-            if (room.abs() > 2.0 || hidden > 0.5) && self.fit_tool_height(id, room) {
+            if room.abs() > 2.0 && self.fit_tool_height(id, room) {
+                ui.ctx().request_repaint();
+            }
+            let lack = crate::qt::slider_deficit(ui.ctx(), id);
+            if self.fit_tool_width(ui.ctx(), id, lack) {
                 ui.ctx().request_repaint();
             }
         }
@@ -4468,26 +4497,6 @@ impl AstroTApp {
             (command, values)
         };
         let title = tool_title(&command);
-        // The GPS window on a sequence is the engine's `seqgps`: the frames of the sequence, not the image.
-        if gps_on_sequence(&command, &values) {
-            let seq = values.get("seq").and_then(Value::as_str).unwrap_or_default().trim().to_string();
-            let crop = values.get("seqcrop").and_then(Value::as_u64).unwrap_or(6);
-            return match self.session.engine.exec_json("seqgps", &json!({ "seq": seq, "crop": crop })) {
-                Ok(out) => {
-                    for m in out.messages {
-                        self.session.log(LogLevel::Info, m);
-                    }
-                    self.session.log(LogLevel::Success, format!("{title} completed"));
-                    self.show_console_temporarily(2.0);
-                    Ok(())
-                }
-                Err(e) => {
-                    let msg = e.to_string();
-                    self.session.log(LogLevel::Error, format!("{title}: {msg}"));
-                    Err(msg)
-                }
-            };
-        }
         // "Show Mask" only changes what the viewer of the dialog shows: Apply adjusts the colours.
         let mut values = values;
         if command == "selective_color"
@@ -5554,7 +5563,7 @@ impl AstroTApp {
             // the Settings dialog, which stays as it is until OK or Cancel.
             self.start_update_check(true);
             if !self.state.windows.iter().any(|w| matches!(w.kind, WindowKind::Update)) {
-                self.state.add_window("Check for updates", WindowKind::Update, [520.0, 430.0]);
+                self.state.add_window("Check for updates", WindowKind::Update, [660.0, 560.0]);
             }
         }
         if ok_clicked {

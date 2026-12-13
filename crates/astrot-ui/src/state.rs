@@ -403,6 +403,22 @@ impl UiState {
     }
 
     /// Add a window cascaded like QMdiArea, returning its id.
+    /// A window that sat in the middle of the workspace at its size `before` stays there at the
+    /// size it now has (a dialog fitting its rows); one placed elsewhere keeps its place.
+    pub fn keep_centred(&mut self, id: u64, before: [f32; 4]) {
+        let [mdi_w, mdi_h] = self.mdi_size;
+        let Some(w) = self.window_mut(id) else { return };
+        if w.maximized || mdi_w <= 0.0 || mdi_h <= 0.0 {
+            return;
+        }
+        let centred = (before[0] - ((mdi_w - before[2]) / 2.0).max(0.0)).abs() <= 2.0
+            && (before[1] - ((mdi_h - before[3]) / 2.0).max(0.0)).abs() <= 2.0;
+        if centred {
+            w.rect[0] = ((mdi_w - w.rect[2]) / 2.0).max(0.0).floor();
+            w.rect[1] = ((mdi_h - w.rect[3]) / 2.0).max(0.0).floor();
+        }
+    }
+
     pub fn add_window(&mut self, title: impl Into<String>, kind: WindowKind, size: [f32; 2]) -> u64 {
         let id = self.next_window_id;
         self.next_window_id += 1;
@@ -423,9 +439,10 @@ impl UiState {
             (win_w, win_h)
         };
         let (start_x, start_y) = (((self.mdi_size[0] - win_w) / 2.0).max(0.0), ((self.mdi_size[1] - win_h) / 2.0).max(0.0));
-        let step = 25.0f32;
+        // The image windows cascade; a tool or a dialog always opens in the middle.
+        let step = if matches!(kind, WindowKind::Image { .. }) { 25.0f32 } else { 0.0 };
         let available = self.mdi_size[1] - win_h - start_y;
-        let max_steps = (if available > 0.0 { (available / step) as i32 } else { 0 }).max(5);
+        let max_steps = (if available > 0.0 && step > 0.0 { (available / step) as i32 } else { 0 }).clamp(5, 10_000);
         let cascade = index % (max_steps + 1);
         let batch = index / (max_steps + 1);
         let mut x = start_x + (cascade + batch) as f32 * step;

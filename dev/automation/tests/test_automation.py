@@ -49,7 +49,7 @@ os.environ.pop("ASTROT_CI_REPORT_DIR", None)
 
 from build_release import clean_previous_outputs, expected_files
 from common import Report, TARGETS, check_windows_crt_environment, host_details, require_native_rust, require_native_target, rosetta_translated, workspace_version
-from publish import GitHub, publish, verify_local_assets, write_checksums
+from publish import GitHub, changelog_notes, publish, verify_local_assets, write_checksums
 
 
 class QuietTests(unittest.TestCase):
@@ -365,6 +365,7 @@ class FakeGitHub:
         self.upload_failure = upload_failure
         self.stale = stale
         self.tag = "a" * 40
+        self.old_deleted = False
 
     def request(self, method, path, data=None, missing_ok=False):
         self.events.append((method, path, data))
@@ -376,18 +377,22 @@ class FakeGitHub:
                 return {"draft": False, "prerelease": False}
             self.is_draft = True
             return {"id": 42, "draft": True, "upload_url": "https://uploads.github.com/repos/owner/repository/releases/42/assets{?name,label}"}
+        if method == "DELETE" and path == "/releases/41":
+            self.old_deleted = True
+            return None
         if method == "POST" and path == "/releases":
             self.is_draft = True
             return {"id": 42, "draft": True, "upload_url": "https://uploads.github.com/repos/owner/repository/releases/42/assets{?name,label}"}
         return {}
 
-    def assert_not_stale(self, commit):
-        self.events.append(("stale-check", commit))
+    def assert_not_stale(self, commit, tag):
+        self.events.append(("stale-check", commit, tag))
         if self.stale:
             raise ValueError("stale")
 
-    def release_for_tag(self, tag):
-        return {"id": 42, "immutable": self.immutable}
+    def release_for_tag(self, tag, notes=""):
+        # The release of the same version already published, until the run deletes it.
+        return None if self.old_deleted else {"id": 41, "immutable": self.immutable}
 
     def set_tag(self, tag, commit):
         if not self.is_draft:
@@ -436,7 +441,9 @@ class PublicationTests(QuietTests):
         api = FakeGitHub()
         publish(api, "1.0.0", self.commit, "123", self.assets)
         tag_index = next(i for i, event in enumerate(api.events) if event[0] == "tag")
-        draft_index = next(i for i, event in enumerate(api.events) if event[0] == "PATCH" and event[2].get("draft") is True)
+        delete_index = api.events.index(("DELETE", "/releases/41", None))
+        draft_index = next(i for i, event in enumerate(api.events) if event[0] == "POST" and event[2].get("draft") is True)
+        self.assertLess(delete_index, draft_index)
         publish_index = next(i for i, event in enumerate(api.events) if event[0] == "PATCH" and event[2].get("draft") is False)
         verify_index = next(i for i, event in enumerate(api.events) if event[0] == "verify")
         self.assertLess(draft_index, tag_index)
@@ -445,7 +452,7 @@ class PublicationTests(QuietTests):
 
     def test_new_release_uses_the_created_draft_id_for_upload(self):
         api = FakeGitHub()
-        api.release_for_tag = lambda _tag: None
+        api.release_for_tag = lambda *_: None
         publish(api, "1.0.0", self.commit, "123", self.assets)
         self.assertIn(("upload", 42), api.events)
         final = next(event[2] for event in api.events if event[0] == "PATCH" and event[2].get("draft") is False)
@@ -459,7 +466,8 @@ class PublicationTests(QuietTests):
         api.checked_upload_url = reject_url
         with self.assertRaisesRegex(ValueError, "unsafe upload URL"):
             publish(api, "1.0.0", self.commit, "123", self.assets)
-        self.assertFalse(any(event[0] in {"tag", "DELETE", "upload"} for event in api.events))
+        self.assertFalse(any(event[0] in {"tag", "upload"} for event in api.events))
+        self.assertFalse(any(event[0] == "DELETE" and event[1].startswith("/releases/assets/") for event in api.events))
 
     def test_upload_failure_leaves_a_draft_and_never_publishes(self):
         api = FakeGitHub(upload_failure=True)
@@ -479,13 +487,14 @@ class PublicationTests(QuietTests):
         original = api.request
         def request(method, path, data=None, missing_ok=False):
             result = original(method, path, data, missing_ok)
-            if method == "PATCH" and data.get("draft") is True:
+            if method == "POST" and data.get("draft") is True:
                 return {"draft": False}
             return result
         api.request = request
         with self.assertRaisesRegex(ValueError, "did not confirm"):
             publish(api, "1.0.0", self.commit, "123", self.assets)
-        self.assertFalse(any(event[0] in {"tag", "DELETE", "upload"} for event in api.events))
+        self.assertFalse(any(event[0] in {"tag", "upload"} for event in api.events))
+        self.assertFalse(any(event[0] == "DELETE" and event[1].startswith("/releases/assets/") for event in api.events))
 
     def test_every_upload_is_attempted_after_independent_failures(self):
         api = GitHub("owner/repository", "fixture-token", "https://api.github.com")
@@ -533,15 +542,30 @@ class PublicationTests(QuietTests):
         with self.assertRaises(ValueError):
             api.checked_upload_url(42, valid.replace("github.example.invalid", "evil.invalid"))
 
-    def test_untagged_draft_is_resumed_only_with_our_marker(self):
+    def test_untagged_draft_is_resumed_only_with_our_notes(self):
         api = GitHub("owner/repository", "fixture-token", "https://api.github.com")
-        draft = {"id": 42, "draft": True, "tag_name": "untagged-abc", "name": "v1.0.0", "body": "Official AstroT 1.0.0.\n\nCommit: `" + "a" * 40 + "`"}
+        notes = "- Fixed a thing"
+        draft = {"id": 42, "draft": True, "tag_name": "untagged-abc", "name": "v1.0.0", "body": notes}
         api.pages = lambda path: [draft]
-        self.assertIs(api.release_for_tag("v1.0.0"), draft)
+        self.assertIs(api.release_for_tag("v1.0.0", notes), draft)
         draft["body"] = "manually drafted release"
         with self.assertRaisesRegex(ValueError, "ambiguous"):
-            api.release_for_tag("v1.0.0")
-        self.assertIsNone(api.release_for_tag("v2.0.0"))
+            api.release_for_tag("v1.0.0", notes)
+        self.assertIsNone(api.release_for_tag("v2.0.0", notes))
+
+    def test_the_release_text_is_only_its_changelog_section(self):
+        text = "# Changelog\r\n\nIntro.\n\n## v1.0.3\n\n- First\n- Second\n\n## v1.0.2\n\n- Older\n"
+        self.assertEqual(changelog_notes("1.0.3", text), "- First\n- Second")
+        self.assertEqual(changelog_notes("1.0.2", text), "- Older")
+        with self.assertRaisesRegex(ValueError, "no ## v9.9.9 section"):
+            changelog_notes("9.9.9", text)
+        with self.assertRaisesRegex(ValueError, "is empty"):
+            changelog_notes("1.0.3", "## v1.0.3\n\n## v1.0.2\n- x\n")
+        api = FakeGitHub()
+        api.release_for_tag = lambda *_: None
+        publish(api, "1.0.0", self.commit, "123", self.assets, "- Only the notes")
+        bodies = [event[2]["body"] for event in api.events if event[0] in {"POST", "PATCH"} and isinstance(event[2], dict) and "body" in event[2]]
+        self.assertEqual(bodies, ["- Only the notes", "- Only the notes"])
 
     def test_remote_assets_require_matching_digests(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -563,15 +587,32 @@ class PublicationTests(QuietTests):
         answers = iter(["ahead", "ahead"])
         api.compare = lambda _base, _head: next(answers)
         with self.assertRaisesRegex(ValueError, "newer"):
-            api.assert_not_stale(self.commit)
+            api.assert_not_stale(self.commit, "v0.9.0")
         answers = iter(["diverged"])
         api.compare = lambda _base, _head: next(answers)
         with self.assertRaisesRegex(ValueError, "no longer"):
-            api.assert_not_stale(self.commit)
+            api.assert_not_stale(self.commit, "v0.9.0")
         answers = iter(["ahead", "behind"])
         api.compare = lambda _base, _head: next(answers)
-        api.assert_not_stale(self.commit)
+        api.assert_not_stale(self.commit, "v0.9.0")
+        # The release of the same version, left on a rewritten history, is replaced.
+        answers = iter(["ahead"])
+        api.compare = lambda _base, _head: next(answers)
+        api.assert_not_stale(self.commit, "v1.0.0")
 
+    def test_the_publication_is_tried_again_after_a_failure(self):
+        import publish as module
+        calls = []
+        def flaky(*_args):
+            calls.append(1)
+            if len(calls) < 3:
+                raise RuntimeError("GitHub 502")
+        with patch.object(module, "publish", flaky), patch.object(module.time, "sleep"), \
+                patch.object(module, "verify_local_assets", lambda *_a: []), patch.object(module, "write_checksums", lambda *_a: Path("SHA256SUMS.txt")), \
+                patch.object(module.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 0, stdout="b" * 40)), \
+                patch.dict(os.environ, {"ASTROT_RELEASE_SHA": "b" * 40, "GITHUB_REPOSITORY": "owner/repository", "GH_TOKEN": "fixture-token"}):
+            self.assertEqual(module.main(), 0)
+        self.assertEqual(len(calls), 3)
 
 class DataFetchTests(QuietTests):
     @classmethod

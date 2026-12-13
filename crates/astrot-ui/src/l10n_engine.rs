@@ -6376,13 +6376,6 @@ pub(crate) static ENGINE: &[(&str, &str, &str, &str, &str)] = &[
         "Vergleich %1: x=%2 y=%3 FWHM=%4 px mag=%5 gesättigt=%6",
     ),
     (
-        "compstars: %1 comparison candidate(s) found (%2 reported)",
-        "compstars: %1 candidate di confronto trovate (%2 riportate)",
-        "compstars: %1 candidatas de comparación encontradas (%2 indicadas)",
-        "compstars : %1 candidates de comparaison trouvées (%2 indiquées)",
-        "compstars: %1 Vergleichskandidaten gefunden (%2 gemeldet)",
-    ),
-    (
         "no compact source detected in the view",
         "nessuna sorgente compatta rilevata nella vista",
         "no se detectó ninguna fuente compacta en la vista",

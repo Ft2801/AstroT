@@ -572,17 +572,30 @@ fn main() -> ExitCode {
     // Ctrl+C stops a live stacking loop instead of killing the session outright.
     let _ = signals::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // The console of the reference: every line is printed while the commands run.
-    astrot_core::live::install(|kind, line| match kind {
-        astrot_core::live::Kind::Log => println!("log: {line}"),
-        astrot_core::live::Kind::Progress => println!("progress: {line}"),
-        astrot_core::live::Kind::Raw => println!("{line}"),
-        astrot_core::live::Kind::Rewrite => {
-            use std::io::Write as _;
-            print!("\r{line}");
-            let _ = std::io::stdout().flush();
+    // The console of the reference: every line is printed while the commands run, and every
+    // line but the progress reports (which replace each other) goes to the log file as well.
+    astrot_core::live::install(|kind, line| {
+        let file = |line: &str| astrot_core::logger::log(astrot_core::logger::Level::Info, "CLI", line);
+        match kind {
+            astrot_core::live::Kind::Log => {
+                println!("log: {line}");
+                file(line);
+            }
+            astrot_core::live::Kind::Progress => println!("progress: {line}"),
+            astrot_core::live::Kind::Raw => {
+                println!("{line}");
+                file(line);
+            }
+            astrot_core::live::Kind::Rewrite => {
+                use std::io::Write as _;
+                print!("\r{line}");
+                let _ = std::io::stdout().flush();
+            }
+            astrot_core::live::Kind::RewriteEnd => {
+                println!("\r{line}");
+                file(line);
+            }
         }
-        astrot_core::live::Kind::RewriteEnd => println!("\r{line}"),
     });
     let code = match run(&args) {
         Ok(()) => ExitCode::SUCCESS,

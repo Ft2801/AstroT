@@ -365,7 +365,33 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The services of GitHub fail now and then at this last step: the download is tried up to
+      # three times, a minute apart, before the run gives up.
       - name: Download all six build artifacts
+        id: download1
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: AstroT-release-*
+          path: dist
+          merge-multiple: true
+      - name: Wait before the second download
+        if: steps.download1.outcome == 'failure'
+        run: sleep 60
+      - name: Download all six build artifacts (second attempt)
+        id: download2
+        if: steps.download1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: AstroT-release-*
+          path: dist
+          merge-multiple: true
+      - name: Wait before the third download
+        if: steps.download2.outcome == 'failure'
+        run: sleep 60
+      - name: Download all six build artifacts (third attempt)
+        if: steps.download2.outcome == 'failure'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: AstroT-release-*

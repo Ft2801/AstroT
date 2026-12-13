@@ -28,6 +28,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -39,6 +40,9 @@ from common import ROOT, TARGETS, sha256, workspace_version
 
 # The file the update window of AstroT reads to verify a downloaded package (`<sha256>  <name>`).
 CHECKSUMS = "SHA256SUMS.txt"
+# How many times the publication is tried, and the wait between two attempts.
+ATTEMPTS = 3
+RETRY_WAIT = 60
 
 
 def write_checksums(folder: Path, packages: list[Path]) -> Path:
@@ -48,6 +52,23 @@ def write_checksums(folder: Path, packages: list[Path]) -> Path:
         for package in sorted(packages, key=lambda p: p.name):
             out.write(f"{sha256(package)}  {package.name}\n")
     return path
+
+
+def changelog_notes(version: str, text: str | None = None) -> str:
+    """The notes of a release: the lines of its `## vX.Y.Z` section of CHANGELOG.md, and nothing else."""
+    if text is None:
+        text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    lines = text.replace("\r\n", "\n").split("\n")
+    heading = f"## v{version}"
+    try:
+        start = next(i for i, line in enumerate(lines) if line.strip() == heading) + 1
+    except StopIteration:
+        raise ValueError(f"CHANGELOG.md has no {heading} section; write the notes of the release first") from None
+    end = next((i for i in range(start, len(lines)) if lines[i].startswith("## ")), len(lines))
+    notes = "\n".join(lines[start:end]).strip()
+    if not notes:
+        raise ValueError(f"the {heading} section of CHANGELOG.md is empty; write the notes of the release first")
+    return notes
 
 
 def verify_local_assets(folder: Path, version: str) -> list[Path]:
@@ -157,17 +178,19 @@ class GitHub:
     def compare(self, base: str, head: str) -> str:
         return self.request("GET", f"/compare/{base}...{head}")["status"]
 
-    def assert_not_stale(self, commit: str) -> None:
+    def assert_not_stale(self, commit: str, tag: str) -> None:
         # A force-push may remove the tested commit from main while the packages are building.
         if self.compare(commit, self.current_main()) not in {"ahead", "identical"}:
             raise ValueError("the tested commit is no longer in main; publication refused")
         latest = self.request("GET", "/releases/latest", missing_ok=True)
-        if latest:
+        # The release of the same version is the one being replaced: a rewritten history (an
+        # amended release commit) leaves it on a commit main no longer has, and that is expected.
+        if latest and latest.get("tag_name") != tag:
             latest_commit = self.tag_commit(latest["tag_name"])
             if self.compare(commit, latest_commit) not in {"behind", "identical"}:
                 raise ValueError("a newer or divergent release is already published; stale publication refused")
 
-    def release_for_tag(self, tag: str):
+    def release_for_tag(self, tag: str, notes: str = ""):
         matches = []
         for item in self.pages("/releases"):
             name = item.get("tag_name", "")
@@ -175,9 +198,9 @@ class GitHub:
                 matches.append(item)
             elif item.get("draft") is True and item.get("name") == tag and (not name or isinstance(name, str) and name.startswith("untagged-")):
                 # GitHub can expose a newly created draft as untagged-*. Resume only a draft
-                # that this automation clearly created; never take over an ambiguous draft.
-                marker = f"Official AstroT {tag[1:]}.\n\nCommit: `"
-                if not str(item.get("body") or "").startswith(marker):
+                # that this automation clearly created (its text is the notes of this version);
+                # never take over an ambiguous draft.
+                if not notes or str(item.get("body") or "").strip() != notes.strip():
                     raise ValueError(f"ambiguous untagged draft named {tag}; inspect it before publishing")
                 matches.append(item)
         if len(matches) > 1:
@@ -247,7 +270,7 @@ class GitHub:
                 raise ValueError(f"GitHub asset digest is missing or mismatched: {path.name}")
 
 
-def publish(api: GitHub, version: str, commit: str, ci_run: str, assets: list[Path]) -> None:
+def publish(api: GitHub, version: str, commit: str, ci_run: str, assets: list[Path], notes: str | None = None) -> None:
     packages = [a for a in assets if a.name != CHECKSUMS]
     if len(packages) != 6 or len(assets) != 7:
         raise ValueError(f"publication requires all 6 packages and {CHECKSUMS}")
@@ -256,20 +279,23 @@ def publish(api: GitHub, version: str, commit: str, ci_run: str, assets: list[Pa
     if not re.fullmatch(r"[0-9]+", ci_run):
         raise ValueError("CI workflow run ID is invalid")
     tag = "v" + version
+    # The text of the release is the section of the version in CHANGELOG.md and nothing else.
+    body = changelog_notes(version) if notes is None else notes
     api.request("GET", "")  # Distinguish an inaccessible private repository from a missing tag.
-    api.assert_not_stale(commit)
-    release = api.release_for_tag(tag)
+    api.assert_not_stale(commit, tag)
+    release = api.release_for_tag(tag, body)
     if release and release.get("immutable"):
         raise ValueError("this release is immutable; replacing its assets or moving its tag is not allowed")
-    body = f"Official AstroT {version}.\n\nCommit: `{commit}`\n\nCI run: {ci_run}\n\nThe assets were verified before publication."
     if release:
-        release_id = release["id"]
-        # Hide the old release before any asset is removed or the tag is moved.
-        staged = api.request("PATCH", f"/releases/{release_id}", {"draft": True, "prerelease": False, "name": tag, "body": body})
-    else:
-        staged = api.request("POST", "/releases", {"tag_name": tag, "target_commitish": commit, "draft": True, "prerelease": False, "name": tag, "body": body})
-        release_id = staged["id"]
-    if staged.get("draft") is not True or staged.get("id") != release_id:
+        # A release of the same version is replaced: the old one is deleted (the tag stays and is
+        # moved below), so no one has to remove it by hand before the run can publish.
+        print(f"Deleting the existing release {tag} to replace it.", flush=True)
+        api.request("DELETE", f"/releases/{release['id']}")
+        if api.release_for_tag(tag, body) is not None:
+            raise ValueError(f"the existing release {tag} could not be deleted")
+    staged = api.request("POST", "/releases", {"tag_name": tag, "target_commitish": commit, "draft": True, "prerelease": False, "name": tag, "body": body})
+    release_id = staged.get("id")
+    if staged.get("draft") is not True or not isinstance(release_id, int):
         raise ValueError("GitHub did not confirm the expected draft; refusing to move the tag or delete assets")
     upload_url = staged.get("upload_url", "")
     api.checked_upload_url(release_id, upload_url)
@@ -285,7 +311,7 @@ def publish(api: GitHub, version: str, commit: str, ci_run: str, assets: list[Pa
         raise RuntimeError("could not remove every old asset: " + "; ".join(errors))
     api.upload(release_id, upload_url, assets)
     api.verify_remote(release_id, assets)
-    api.assert_not_stale(commit)
+    api.assert_not_stale(commit, tag)
     if api.tag_commit(tag) != commit:
         raise ValueError("tag changed during upload; publication refused")
     result = api.request("PATCH", f"/releases/{release_id}", {"tag_name": tag, "target_commitish": commit, "draft": False, "prerelease": False, "make_latest": "true", "name": tag, "body": body})
@@ -308,8 +334,19 @@ def main() -> int:
         version = workspace_version()
         packages = verify_local_assets(ROOT / "dist", version)
         assets = packages + [write_checksums(ROOT / "dist", packages)]
+        notes = changelog_notes(version)
         api = GitHub(os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GH_TOKEN", ""), os.environ.get("GITHUB_API_URL", "https://api.github.com"))
-        publish(api, version, commit, os.environ.get("ASTROT_CI_RUN_ID", ""), assets)
+        # The services of GitHub fail now and then at this last step: the whole publication is
+        # tried again (it starts from a clean draft each time) before the run gives up.
+        for attempt in range(1, ATTEMPTS + 1):
+            try:
+                publish(api, version, commit, os.environ.get("ASTROT_CI_RUN_ID", ""), assets, notes)
+                break
+            except (OSError, RuntimeError) as exc:
+                if attempt == ATTEMPTS:
+                    raise
+                print(f"Publication attempt {attempt} failed: {exc}. Trying again in {RETRY_WAIT} s.", file=sys.stderr, flush=True)
+                time.sleep(RETRY_WAIT)
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a", encoding="utf-8") as out:

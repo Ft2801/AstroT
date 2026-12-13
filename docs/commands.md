@@ -6,7 +6,7 @@ Every command of the engine, as the console, the scripts (`.atsf`, `.ssf`) and `
 
 This file is generated from the command registry: run `ASTROT_BLESS=1 cargo test -p astrot-engine --lib command_reference` after changing a command.
 
-345 commands.
+340 commands.
 
 ## aavso_batch
 
@@ -297,16 +297,6 @@ catalogue_export -name=<object> [-format=png|jpg|tif|fit] -master=<dir> [-messie
 Astro Catalogue Viewer exporter: save the image in the folder of its catalogue (M, NGC, IC, Caldwell, master)
 
 Also: `acv_export`. Needs a loaded image.
-
-## catmag
-
-```text
-catmag [reftemp] [dtemp]
-```
-
-Pipeline catmag: the mean magnitude offset between the frame and the catalogue, filtered by the reference temperature
-
-Needs a loaded image.
 
 ## catquery
 
@@ -898,16 +888,6 @@ find_tools
 
 Looks for GraXpert, StarNet, ASTAP and RCAstro where they are usually installed, and the Cosmic Clarity models and runtime
 
-## findcompstars
-
-```text
-findcompstars star_name [-narrow|-wide] [-catalog={nomad|apass}] [-dvmag=3] [-dbv=0.5] [-emag=0.03] [-out=nina_file.csv]
-```
-
-Pipeline findcompstars: comparison stars
-
-Also: `compstars`. Needs a loaded image.
-
 ## findstar
 
 ```text
@@ -1053,16 +1033,6 @@ ght -D= [-B=] [-LP=] [-SP=] [-HP=] [-clipmode=] [-human | -even | -independent |
 Generalised hyperbolic stretch (Pipeline CLI: D is expm1-mapped)
 
 Also: `payne`. Needs a loaded image.
-
-## gps
-
-```text
-gps [{-ro|-header|-crop=N} | row_number [start|s|end|e|middle|m]]
-```
-
-Read the QHY GPS metadata of a frame, or the timestamp of one pixel row of a rolling-shutter frame
-
-Needs a loaded image.
 
 ## graxpert
 
@@ -2322,16 +2292,6 @@ seqapplyreg sequencename [-prefix=] [-scale=] [-layer=] [-framing=current|min|ma
 
 Apply the registration data stored in a sequence (framing modes and image filters)
 
-## seqatrous
-
-```text
-seqatrous sequencename nbr_layers type [c1 c2 c3 ...] [-anscombe] [-denoise] [-bishrink|-threshold] [-soft|-hard] [-perband] [-k=value] [-f1=value ... -f6=value] [-prefix=]
-```
-
-Pipeline seqatrous: the same transform and denoising on every selected frame of the sequence, written with the wv_ prefix
-
-Needs a loaded image.
-
 ## seqccm
 
 ```text
@@ -2435,14 +2395,6 @@ seqght sequence -D= [-B=] [-LP=] [-SP=] [-HP=] [-clipmode=] [-human | -even | -i
 ```
 
 ght on every selected image of a sequence (prefix stretch_)
-
-## seqgps
-
-```text
-seqgps sequencename [-crop=N]
-```
-
-Read the QHY GPS metadata of every frame of a sequence and remove the metadata rows
 
 ## seqheader
 

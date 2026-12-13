@@ -693,7 +693,7 @@ pub(crate) fn parse_wrecons(args: &[String]) -> Result<Value> {
             "wrecons c1 c2 c3 ... [-denoise] [-bishrink|-threshold] [-soft|-hard] [-perband] [-anscombe] [-k=value] [-f1=value ... -f6=value]",
         ));
     }
-    let p = super::atrous::parse_options(args, false)
+    let p = super::atrous::parse_options(args)
         .map_err(|err| Error::param("wrecons", err.to_string().rsplit(": ").next().unwrap_or("Wrong parameters.").to_string()))?;
     ser(&p)
 }

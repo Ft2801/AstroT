@@ -45,6 +45,20 @@ pub fn latest_release_api() -> String {
     format!("https://api.github.com/repos/{REPOSITORY_SLUG}/releases/latest")
 }
 
+/// The whole changelog of the project as it stands at a release tag: the update window shows
+/// every version, not only the notes of the latest one.
+pub fn changelog_url(tag: &str) -> String {
+    format!("https://raw.githubusercontent.com/{REPOSITORY_SLUG}/{tag}/CHANGELOG.md")
+}
+
+/// The versions of a changelog, from the first `## ` heading on: the title and the preamble of
+/// the file are left out.
+pub fn changelog_versions(text: &str) -> Option<String> {
+    let text = text.replace("\r\n", "\n");
+    let start = if text.starts_with("## ") { 0 } else { text.find("\n## ")? + 1 };
+    Some(text[start..].trim_end().to_string())
+}
+
 /// The page a user opens when the automatic installer is not the right way to update.
 pub fn releases_page() -> String {
     format!("{REPOSITORY}/releases")
@@ -273,8 +287,17 @@ pub fn hand_over(package: &Path) -> Result<HandOver, String> {
     let name = package.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_ascii_lowercase();
     if cfg!(target_os = "windows") {
         if name.ends_with(".msi") {
-            // A Windows Installer package is not an executable: the visible wizard is `msiexec /i`.
-            std::process::Command::new("msiexec.exe").arg("/i").arg(package).spawn().map_err(|e| e.to_string())?;
+            // A Windows Installer package is not an executable: `msiexec /i`, with a progress bar
+            // only (no wizard to walk through, no final dialog), and AstroT starts again at the end
+            // (`AUTOLAUNCH`, a property of the AstroT package). The verbose log of the
+            // installation is written next to the package, for a failed update.
+            std::process::Command::new("msiexec.exe")
+                .arg("/i")
+                .arg(package)
+                .args(["/passive", "AUTOLAUNCH=1", "/l*v"])
+                .arg(package.with_extension("install.log"))
+                .spawn()
+                .map_err(|e| e.to_string())?;
             return Ok(HandOver::Installer);
         }
         open_with_system(package.parent().unwrap_or(package))?;
@@ -731,6 +754,12 @@ mod tests {
 
     #[test]
     fn the_urls_point_at_the_project() {
+        assert_eq!(changelog_url("v1.0.2"), "https://raw.githubusercontent.com/Ft2801/AstroT/v1.0.2/CHANGELOG.md");
+        assert_eq!(
+            changelog_versions("# Changelog\r\n\nIntro\n\n## v2\n\n- b\n\n## v1\n- a\n").as_deref(),
+            Some("## v2\n\n- b\n\n## v1\n- a")
+        );
+        assert_eq!(changelog_versions("no versions"), None);
         assert_eq!(latest_release_url(), "https://github.com/Ft2801/AstroT/releases/latest");
         assert!(latest_release_api().ends_with("/repos/Ft2801/AstroT/releases/latest"));
         assert!(releases_page().ends_with("/releases"));

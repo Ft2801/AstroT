@@ -32,13 +32,10 @@ use serde_json::{Value, json};
 
 use super::cfa::{self, Samples};
 use super::misc::strtod_prefix;
-use super::seqproc::{self, SeqJob, take_prefix};
-use super::sequence::load_sequence;
 use super::{de, ser};
-use crate::registry::{CommandSpec, Origin};
-use crate::{Engine, Outcome, words};
+use crate::{Engine, Outcome};
 
-/// Canonical parameters of `atrous` and `seqatrous`.
+/// Canonical parameters of `atrous`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub(crate) struct AtrousParams {
     /// `nbr_plan`, the number of wavelet planes (2 or more).
@@ -101,8 +98,7 @@ impl Default for AtrousParams {
 }
 
 /// `parse_atrous_options`: the positional per-layer coefficients, then the option flags.
-/// `allow_prefix` is true inside `seqatrous`, the only caller with `-prefix=`.
-pub(super) fn parse_options(args: &[String], allow_prefix: bool) -> Result<AtrousParams> {
+pub(super) fn parse_options(args: &[String]) -> Result<AtrousParams> {
     let mut p = AtrousParams::default();
     let mut i = 0;
     // positional per-layer coefficients (numbers, possibly negative)
@@ -131,12 +127,6 @@ pub(super) fn parse_options(args: &[String], allow_prefix: bool) -> Result<Atrou
             "-hard" => p.soft = false,
             "-perband" => p.perband = true,
             "-anscombe" => p.anscombe = true,
-            "-prefix=" => return Err(Error::param("prefix", "Missing argument to -prefix=, aborting.")),
-            _ if a.starts_with("-prefix=") => {
-                if !allow_prefix {
-                    return Err(Error::param("atrous", format!("Unknown parameter {a}.")));
-                }
-            }
             _ if a.starts_with("-k=") => {
                 p.k = strtod_prefix(&a[3..]).ok_or_else(|| Error::param("atrous", "Wrong parameters."))?;
             }
@@ -161,40 +151,10 @@ pub(super) fn parse_options(args: &[String], allow_prefix: bool) -> Result<Atrou
 pub(crate) fn parse_atrous(args: &[String]) -> Result<Value> {
     let layers = args.first().and_then(|a| super::filters::c_int_of_strtoull(a));
     let kind = args.get(1).and_then(|a| super::filters::c_int_of_strtoull(a));
-    let mut p = parse_options(args.get(2..).unwrap_or_default(), false)?;
+    let mut p = parse_options(args.get(2..).unwrap_or_default())?;
     p.layers = layers;
     p.kind = kind;
     ser(&p)
-}
-
-/// The `-prefix=` of `seqatrous`, taken out of the option list before [`parse_options`].
-fn take_seq_prefix(args: &[String]) -> Result<(Option<String>, Vec<String>)> {
-    take_prefix(args)
-}
-
-fn parse_seqatrous(args: &[String]) -> Result<Value> {
-    if args.len() < 3 {
-        return Err(words::usage_err(
-            "seqatrous sequencename nbr_layers type [c1 c2 c3 ...] [-anscombe] [-denoise] [-bishrink|-threshold] \
-             [-soft|-hard] [-perband] [-k=value] [-f1=value ... -f6=value] [-prefix=]",
-        ));
-    }
-    let (prefix, mut rest) = take_seq_prefix(&args[2..])?;
-    let layers = super::filters::c_int_of_strtoull(&args[1]);
-    let kind = super::filters::c_int_of_strtoull(&rest[0]);
-    rest.remove(0);
-    let mut p = parse_options(&rest, false)?;
-    p.layers = layers;
-    p.kind = kind;
-    ser(&SeqAtrousParams { seq: args[0].clone(), prefix: prefix.unwrap_or_else(|| "wv_".to_string()), params: p })
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub(crate) struct SeqAtrousParams {
-    seq: String,
-    prefix: String,
-    #[serde(flatten)]
-    params: AtrousParams,
 }
 
 /// The validated `nbr_plan` and `type`, in the engine's check order: type first, then the layer
@@ -287,51 +247,6 @@ pub(crate) fn exec_atrous(e: &mut Engine, v: &Value) -> Result<Outcome> {
     Ok(Outcome { messages, data: Some(json!({ "layers": layers, "type": kind })) })
 }
 
-fn exec_seqatrous(e: &mut Engine, v: &Value) -> Result<Outcome> {
-    let p: SeqAtrousParams = de(v)?;
-    let seq = load_sequence(e, &p.seq)?;
-    let (layers, kind) = check_transform(&p.params, seq.rx, seq.ry)?;
-    let job = SeqJob {
-        description: "Wavelet transform",
-        prefixes: vec![p.prefix.clone()],
-        seq_for: Some(0),
-        stop_on_error: false,
-        format: seqproc::orig_bitpix_format,
-    };
-    let message = log_line(layers, &p.params);
-    let mut out = seqproc::run(e, &seq, &job, &mut |_, mut img| {
-        atrous_image(&mut img, layers, kind, &p.params)?;
-        Ok(vec![img])
-    })?;
-    out.messages.push(message);
-    Ok(out)
-}
-
-pub(super) fn specs() -> Vec<CommandSpec> {
-    let s = |name, usage, summary, records_history, parse, exec| CommandSpec {
-        name,
-        aliases: &[],
-        usage,
-        summary,
-        origins: &[Origin::Engine],
-        needs_image: true,
-        records_history,
-        parse,
-        exec,
-        params: &[],
-    };
-    vec![s(
-        "seqatrous",
-        "seqatrous sequencename nbr_layers type [c1 c2 c3 ...] [-anscombe] [-denoise] [-bishrink|-threshold] \
-             [-soft|-hard] [-perband] [-k=value] [-f1=value ... -f6=value] [-prefix=]",
-        "Pipeline seqatrous: the same transform and denoising on every selected frame of the sequence, written \
-             with the wv_ prefix",
-        false,
-        parse_seqatrous,
-        exec_seqatrous,
-    )]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,8 +269,8 @@ mod tests {
 
     #[test]
     fn the_options_follow_plan() {
-        let p = parse_options(&w(&["1", "-1.5", "-denoise", "-threshold", "-hard", "-k=4.5", "-f2=0.5", "-anscombe"]), false)
-            .expect("the options");
+        let p =
+            parse_options(&w(&["1", "-1.5", "-denoise", "-threshold", "-hard", "-k=4.5", "-f2=0.5", "-anscombe"])).expect("the options");
         assert_eq!(p.coef, vec![1.0, -1.5]);
         assert!(p.denoise);
         assert_eq!(p.method, i64::from(WD_THRESHOLD));
@@ -363,11 +278,10 @@ mod tests {
         assert!(p.anscombe);
         assert_eq!(p.k, 4.5);
         assert_eq!(p.f, vec![1.0, 0.5]);
-        assert!(parse_options(&w(&["1", "-bogus"]), false).is_err());
-        assert!(parse_options(&w(&["1", "-f7=2"]), false).is_err());
-        assert!(parse_options(&w(&["1", "-prefix=x"]), false).is_err());
-        assert_eq!(parse_options(&w(&["1", "-prefix=x"]), true).expect("prefix").coef, vec![1.0]);
-        assert!(parse_options(&w(&["1", "2", "3", "4", "5", "6", "7", "8"]), false).is_err());
+        assert!(parse_options(&w(&["1", "-bogus"])).is_err());
+        assert!(parse_options(&w(&["1", "-f7=2"])).is_err());
+        assert!(parse_options(&w(&["1", "-prefix=x"])).is_err());
+        assert!(parse_options(&w(&["1", "2", "3", "4", "5", "6", "7", "8"])).is_err());
     }
 
     #[test]
@@ -439,18 +353,5 @@ mod tests {
         assert!(out.messages.iter().any(|m| m.contains("denoise k=4.00")), "{:?}", out.messages);
         assert!(e.exec_line("atrous 1 1").is_err());
         assert!(e.exec_line("atrous 3 7").is_err());
-    }
-
-    /// `seqatrous` defaults its output prefix to `wv_` and keeps `-prefix=` when given.
-    #[test]
-    fn the_sequence_form_takes_its_prefix() {
-        let p: SeqAtrousParams =
-            de(&parse_seqatrous(&w(&["s", "3", "1", "1", "0.5", "-denoise", "-prefix=zz_"])).expect("parse")).expect("deserialize");
-        assert_eq!((p.seq.as_str(), p.prefix.as_str()), ("s", "zz_"));
-        assert_eq!(p.params.coef, vec![1.0, 0.5]);
-        assert!(p.params.denoise);
-        let p: SeqAtrousParams = de(&parse_seqatrous(&w(&["s", "3", "1"])).expect("parse")).expect("deserialize");
-        assert_eq!(p.prefix, "wv_");
-        assert!(parse_seqatrous(&w(&["s", "3"])).is_err());
     }
 }

@@ -95,3 +95,9 @@ matches the platform and its architecture: `AstroT-*-windows-x86_64.msi` or `Ast
 Linux. The checksums of the assets of a release are published in
 `SHA256SUMS.txt`, and the download is verified against that file before it can be started. The names of the
 assets of this directory are chosen to match.
+
+The update window shows the whole `CHANGELOG.md` of the release (the notes of the release when the file
+cannot be read). On Windows "Update Now" downloads the MSI, verifies it, closes AstroT and runs the package
+with a progress bar only (`msiexec /i <package> /passive AUTOLAUNCH=1`): the licence was accepted at the first
+installation, there is no wizard and no final page, and AstroT starts again once the files are in place. The
+verbose log of the installation is written next to the downloaded package (`<package>.install.log`).

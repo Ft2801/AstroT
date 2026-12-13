@@ -191,41 +191,6 @@ fn exec_catquery(e: &mut Engine, v: &Value) -> Result<Outcome> {
     Ok(Outcome { messages, data: Some(json!({ "rows": rows.len() })) })
 }
 
-// --------------------------------------------------------------------------- catmag
-
-/// Canonical parameters of `catmag`: the reference temperature and its tolerance.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct CatMagParams {
-    reftemp: f64,
-    dtemp: f64,
-    /// `TRUE` when the temperature was given on the line: the engine then filters the stars by
-    /// colour, and without it the whole catalogue is used.
-    limit_temperature: bool,
-}
-
-const CATMAG_USAGE: &str = "catmag [reftemp] [dtemp]";
-
-/// `process_catmag_mono`: the temperature and its tolerance, both read leniently as
-/// `g_ascii_strtod` reads them, then the range of the reference checked as one condition.
-fn parse_catmag(args: &[String]) -> Result<Value> {
-    let mut p = CatMagParams { reftemp: 5555.0, dtemp: 500.0, limit_temperature: false };
-    if let Some(a) = args.first() {
-        p.reftemp = a.trim().parse().unwrap_or(0.0);
-        p.limit_temperature = true;
-    }
-    if let Some(a) = args.get(1) {
-        p.dtemp = a.trim().parse().unwrap_or(0.0);
-    }
-    if p.limit_temperature && !(2000.0..=10000.0).contains(&p.reftemp) || p.limit_temperature && !(10.0..=3000.0).contains(&p.dtemp) {
-        return Err(Error::param("reftemp", "Reference temperature is out of usual range [2000, 10000]K"));
-    }
-    ser(&p)
-}
-
-/// How many measured stars `catmag_mono_worker` wants (`enough_stars`), and the faintest
-/// signal-to-noise it accepts (`star->phot->SNR < 3.0`).
-const CATMAG_STARS: usize = 20;
-
 /// `BRIGHTEST_STARS`, the star count the solver and the photometry aim for.
 pub(super) const BRIGHTEST_STARS: usize = 2000;
 
@@ -235,172 +200,27 @@ pub(super) const BRIGHTEST_STARS: usize = 2000;
 pub(super) fn proper_motion_years(meta: &astrot_core::Metadata, epoch_jd: f64) -> f64 {
     meta.get_str("DATE-OBS").and_then(super::aavso_batch::julian).map_or(0.0, |jd| (jd - epoch_jd) / 365.25)
 }
-const CATMAG_MIN_SNR: f64 = 3.0;
 
 /// `compute_mag_limit_from_position_and_fov`: the brightest magnitude the frame can hold, from the
 /// galactic extinction of its position and the area it covers.
-///
-/// The reference passed the right ascension twice from `catmag_mono_worker` up to 1.4; 1.5 gives
-/// the declination, as here.
 pub(super) fn compute_mag_limit_from_position_and_fov(ra: f64, dec: f64, fov_degrees: f64, nstars: usize) -> f64 {
     // one implementation: the one of the plate solver, `log10f` in single precision as the reference
     super::seq_platesolve::limit_magnitude(ra, dec, fov_degrees, nstars)
 }
 
-/// `catmag`: the mean magnitude offset between the stars of the frame and a catalogue, kept in
-/// the session for every magnitude printed afterwards (the engine `com.magOffset`).
-///
-/// The engine prefers a local Gaia, then a local NOMAD over B-V, then the remote Gaia. AstroT has no
-/// local catalogues, so the remote Gaia of [`astrot_net`] is the one it queries, filtered by the
-/// same reference temperature and with the limiting magnitude the field allows.
-fn exec_catmag(e: &mut Engine, v: &Value) -> Result<Outcome> {
-    let p: CatMagParams = de(v)?;
-    let mut messages = Vec::new();
-    let failed = |messages: &mut Vec<String>| -> Result<Outcome> {
-        messages.push("No valid star was found".to_string());
-        Ok(Outcome { messages: std::mem::take(messages), data: None })
-    };
-
-    // The precondition the user can fix without the network comes first: an unsolved frame has no
-    // coordinates to query, whatever the session says about the connection.
-    let img = e.image()?;
-    let Some(wcs) = astrot_core::wcs::Wcs::from_meta(&img.meta) else {
-        return Err(Error::param("catmag", "Image is not plate solved!"));
-    };
-    let (width, height) = (img.width(), img.height());
-    let Some(centre) = wcs.pixel_to_world([width as f64 * 0.5, height as f64 * 0.5]) else {
-        return Err(Error::param("catmag", "the centre of the image does not project through its WCS"));
-    };
-    let fov = wcs.field_of_view(width, height);
-    let fov_degrees = fov[0].max(fov[1]);
-    let layer = if img.channels() >= 3 { 1 } else { 0 };
-
-    // the width of the stars of the frame, six pixels when none is measured.
-    let (measured_fwhm, nb_stars_in_image) = super::stars::measure_image_fwhm_stars(e, img, layer)?;
-    let fwhm = if nb_stars_in_image < 1 || measured_fwhm == 0.0 { 6.0 } else { f64::from(measured_fwhm) };
-    let mut phot_set = super::stars::phot_set_for_image(e, img);
-    phot_set.force_radius = false;
-    phot_set.inner = 7.0f64.max(3.0 * fwhm);
-    phot_set.outer = phot_set.inner + 10.0;
-    messages.push(format!("Photometry radii set to {:.1} for inner and {:.1} for outer", phot_set.inner, phot_set.outer));
-
-    let limit_mag = compute_mag_limit_from_position_and_fov(centre[0], centre[1], fov_degrees, nb_stars_in_image.max(1)) + 1.0;
-    messages.push(format!("catalogue limit magnitude set to {limit_mag:.1}"));
-    let radius = (fov_degrees / 2.0).max(0.001);
-    // Prefer the offline local Gaia library when it already covers this field; otherwise query remote Gaia.
-    let mut rows = match super::gaia_library::local_cone(centre[0], centre[1], radius, Some(limit_mag), 5000) {
-        Ok(local_rows) if !local_rows.is_empty() => {
-            messages.push(format!("Using local Gaia catalogue ({} stars in cone)", local_rows.len()));
-            local_rows
-        }
-        _ => {
-            e.require_online("catmag")?;
-            let table = astrot_net::table("gaia").ok_or_else(|| Error::param("catmag", "Failed to initialize the catalogue query"))?;
-            astrot_net::cone_search(table, centre[0], centre[1], radius, Some(limit_mag), 5000)
-                .map_err(|err| Error::param("catmag", format!("Failed to get stars from catalog: {err}")))?
-        }
-    };
-    if rows.is_empty() {
-        return Err(Error::param("catmag", "Failed to get stars from catalog"));
-    }
-    crate::parx::sort_stable(&mut rows[..], |a, b| a.mag.unwrap_or(f64::MAX).total_cmp(&b.mag.unwrap_or(f64::MAX)));
-    let found = rows.len();
-    messages.push(format!("Found {found} stars in the catalog"));
-
-    let mut distances: Vec<f64> = Vec::new();
-    let mut differences: Vec<f64> = Vec::new();
-    for row in &rows {
-        if differences.len() >= CATMAG_STARS {
-            break;
-        }
-        if p.limit_temperature && !matches!(row.teff, Some(t) if (t - p.reftemp).abs() <= p.dtemp) {
-            continue;
-        }
-        let Some(mag) = row.mag else { continue };
-        let Some(pixel) = wcs.world_to_pixel(row.ra, row.dec) else { continue };
-        // `make_selection_around_a_star`: the box is `2 outer` wide around the position the
-        // catalogue predicts, and a star closer than that to the border is not measured.
-        let (fx, fy) = (pixel[0] - 1.0, pixel[1] - 1.0);
-        let dy_display = height as f64 - fy - 1.0;
-        let ax = (fx - phot_set.outer).round();
-        let ay = (dy_display - phot_set.outer).round();
-        let side = (phot_set.outer * 2.0).ceil();
-        if ax <= 0.0 || ax + side >= width as f64 - 1.0 || ay <= 0.0 || ay + side >= height as f64 - 1.0 {
-            continue;
-        }
-        let sel = crate::Selection { x: ax as usize, y: ay as usize, w: side as usize, h: side as usize };
-        let (fit, _) = super::stars::psf_minimisation(e, img, layer, sel, &phot_set, &mut messages)?;
-        let Some(fit) = fit else { continue };
-        let Some(phot) = fit.phot else { continue };
-        if !fit.phot_valid || !phot.valid || phot.snr < CATMAG_MIN_SNR {
-            continue;
-        }
-        // the measured position back in the engine coordinates, to compare it with the catalogue one.
-        let dxpos = ax + fit.star.x0;
-        let dypos = ay + side - fit.star.y0;
-        let sx = dxpos;
-        let sy = height as f64 - dypos - 1.0;
-        let Some(sky) = wcs.pixel_to_world([sx + 1.0, sy + 1.0]) else { continue };
-        if sky[0] == 0.0 && sky[1] == 0.0 {
-            continue;
-        }
-        let (ddx, ddy) = (fx - sx, fy - sy);
-        distances.push((ddx * ddx + ddy * ddy).sqrt());
-        differences.push(mag - phot.mag);
-    }
-
-    if differences.is_empty() {
-        return failed(&mut messages);
-    }
-    let Ok((mean, stdev)) = astrot_register::photometry::robustmean(&distances) else {
-        return failed(&mut messages);
-    };
-    let mut sum = 0.0;
-    let mut kept = 0;
-    for (diff, dist) in differences.iter().zip(&distances) {
-        // one sided: only the stars further than a sigma from the mean prediction are dropped.
-        if dist - mean > stdev {
-            continue;
-        }
-        sum += diff;
-        kept += 1;
-    }
-    if kept == 0 {
-        return failed(&mut messages);
-    }
-    let new_ref = sum / kept as f64;
-    messages.push(format!("Mean magnitude offset: {new_ref:.4} (using {kept} stars)"));
-    e.photometry.offset = new_ref;
-    Ok(Outcome { messages, data: Some(json!({ "offset": new_ref, "stars": kept })) })
-}
-
 pub(super) fn specs() -> Vec<CommandSpec> {
-    vec![
-        CommandSpec {
-            name: "catmag",
-            aliases: &[],
-            usage: CATMAG_USAGE,
-            summary: "Pipeline catmag: the mean magnitude offset between the frame and the catalogue, filtered by the reference temperature",
-            origins: &[Origin::Engine],
-            needs_image: true,
-            records_history: false,
-            parse: parse_catmag,
-            exec: exec_catmag,
-            params: &[],
-        },
-        CommandSpec {
-            name: "catquery",
-            aliases: &[],
-            usage: CATQUERY_USAGE,
-            summary: "Pipeline catquery: query a catalogue around a position and save the result to a CSV file",
-            origins: &[Origin::Engine],
-            needs_image: false,
-            records_history: false,
-            parse: parse_catquery,
-            exec: exec_catquery,
-            params: &[],
-        },
-    ]
+    vec![CommandSpec {
+        name: "catquery",
+        aliases: &[],
+        usage: CATQUERY_USAGE,
+        summary: "Pipeline catquery: query a catalogue around a position and save the result to a CSV file",
+        origins: &[Origin::Engine],
+        needs_image: false,
+        records_history: false,
+        parse: parse_catquery,
+        exec: exec_catquery,
+        params: &[],
+    }]
 }
 
 #[cfg(test)]
@@ -420,33 +240,6 @@ mod tests {
         let years = proper_motion_years(&meta, astrot_net::J2016);
         assert!((years - 3653.0 / 365.25).abs() < 1e-9, "{years}");
         assert!(proper_motion_years(&meta, astrot_net::J2000) > 25.9, "J2000 is 26 years before");
-    }
-
-    /// The reference temperature and its tolerance follow the ranges of the reference.
-    #[test]
-    fn catmag_follows_the_reference_ranges() {
-        let p: CatMagParams = de(&parse_catmag(&cat_args(&[])).expect("no argument")).expect("params");
-        assert_eq!((p.reftemp, p.dtemp, p.limit_temperature), (5555.0, 500.0, false));
-        let p: CatMagParams = de(&parse_catmag(&cat_args(&["6000", "800"])).expect("both")).expect("params");
-        assert_eq!((p.reftemp, p.dtemp, p.limit_temperature), (6000.0, 800.0, true));
-        // A temperature without its range keeps the default range of 500 K.
-        let p: CatMagParams = de(&parse_catmag(&cat_args(&["3000"])).expect("one")).expect("params");
-        assert_eq!((p.reftemp, p.dtemp), (3000.0, 500.0));
-        assert!(parse_catmag(&cat_args(&["1000"])).is_err(), "below the range");
-        assert!(parse_catmag(&cat_args(&["11000"])).is_err(), "above the range");
-        assert!(parse_catmag(&cat_args(&["6000", "5"])).is_err(), "too narrow");
-        // The reference reads the first two words and ignores the rest.
-        let p: CatMagParams = de(&parse_catmag(&cat_args(&["6000", "800", "3"])).expect("the extra word")).expect("params");
-        assert_eq!((p.reftemp, p.dtemp), (6000.0, 800.0));
-    }
-
-    /// A frame without a solution is refused before any catalogue is asked.
-    #[test]
-    fn catmag_needs_a_plate_solved_frame() {
-        let mut e = Engine::new();
-        e.image = Some(astrot_core::Image::filled(64, 64, 3, 0.1).expect("the frame"));
-        let err = e.exec_line("catmag").expect_err("no solution").to_string();
-        assert!(err.contains("Image is not plate solved!"), "{err}");
     }
 
     /// `catquery` reads the same catalogues as the dialog, and refuses the ones AstroT cannot

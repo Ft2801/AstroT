@@ -80,7 +80,16 @@ fn package_of(release: &Release) -> Option<(String, u64, String)> {
 /// Reads the feed once. Runs on the worker thread.
 fn fetch_release() -> Result<Release, String> {
     let body = astrot_net::fetch(&update::latest_release_api(), std::time::Duration::from_secs(20))?;
-    update::parse_release(&body)
+    let mut release = update::parse_release(&body)?;
+    // As the reference does: the whole changelog, every version, in place of the notes of the
+    // latest release alone (which stay when the file cannot be read).
+    if let Some(all) = astrot_net::fetch(&update::changelog_url(&release.tag), std::time::Duration::from_secs(20))
+        .ok()
+        .and_then(|text| update::changelog_versions(&text))
+    {
+        release.notes = all;
+    }
+    Ok(release)
 }
 
 impl AstroTApp {
@@ -163,7 +172,7 @@ impl AstroTApp {
                             self.session.log(LogLevel::Success, format!("New version found: {}", release.version));
                             self.update_state = UpdateState::Available(Box::new(release));
                             if !self.state.windows.iter().any(|w| matches!(w.kind, WindowKind::Update)) {
-                                self.state.add_window("Update Available", WindowKind::Update, [520.0, 430.0]);
+                                self.state.add_window("Update Available", WindowKind::Update, [660.0, 560.0]);
                             }
                         }
                     }
@@ -299,67 +308,53 @@ impl AstroTApp {
 
     /// The update window (`UpdateDialog`): version, notes, package, and one button.
     pub(crate) fn update_ui(&mut self, ui: &mut egui::Ui, id: u64) {
-        let mut close = false;
-        // Another state has other rows: the window fits its height once more.
-        let phase = std::mem::discriminant(&self.update_state);
-        let phase_key = egui::Id::unique(("update.phase", id));
-        if ui.data(|d| d.get_temp::<std::mem::Discriminant<UpdateState>>(phase_key)).is_some_and(|old| old != phase) {
-            self.fit_passes.remove(&id);
+        // The actions of the window, chosen in the content and carried out once it is drawn.
+        enum Act {
+            Check,
+            Download,
+            Page(String),
+            Install(String),
+            Folder(String),
+            Close,
         }
-        ui.data_mut(|d| d.insert_temp(phase_key, phase));
+        let mut act: Option<Act> = None;
+        let state = self.update_state.clone();
+        let current = env!("CARGO_PKG_VERSION");
+        let fill = egui::Id::unique(("update.fill", id));
+        let title = |ui: &mut egui::Ui, text: &str, color: Color32| {
+            ui.label(RichText::new(text).size(20.0).strong().color(color));
+        };
+        let body = |ui: &mut egui::Ui, text: &str| {
+            ui.label(RichText::new(text).color(PALETTE.help_body));
+        };
+        let running = format!("{} {current}", self.tr("Running version:"));
+        // The content: the notes of a release fill the height of the window, the other states
+        // leave the room empty, so the buttons below always sit on the bottom edge.
         egui::Frame::NONE.fill(PALETTE.help_bg).inner_margin(12.0).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            let state = self.update_state.clone();
-            let current = env!("CARGO_PKG_VERSION");
-            match state {
+            match &state {
                 UpdateState::Idle => {
-                    ui.label(RichText::new(self.tr("Check for updates")).size(20.0).strong().color(PALETTE.help_h1));
-                    ui.label(RichText::new(format!("{} {current}", self.tr("Running version:"))).color(PALETTE.help_body));
-                    if ui.button(self.tr("Check for updates now")).clicked() {
-                        self.start_update_check(true);
-                    }
+                    title(ui, self.tr("Check for updates"), PALETTE.help_h1);
+                    body(ui, &running);
                 }
                 UpdateState::Checking => {
-                    ui.label(RichText::new(self.tr("Checking for updates...")).size(18.0).color(PALETTE.help_h2));
+                    title(ui, self.tr("Checking for updates..."), PALETTE.help_h2);
                     ui.add(egui::Spinner::new());
                 }
                 UpdateState::UpToDate { latest } => {
-                    ui.label(RichText::new(self.tr("AstroT is up to date")).size(20.0).strong().color(PALETTE.help_h1));
-                    ui.label(RichText::new(format!("{} {current} ({latest})", self.tr("Running version:"))).color(PALETTE.help_body));
-                    if ui.button(self.tr("Check again")).clicked() {
-                        self.start_update_check(true);
-                    }
+                    title(ui, self.tr("AstroT is up to date"), PALETTE.help_h1);
+                    body(ui, &format!("{running} ({latest})"));
                 }
                 UpdateState::Failed(err) => {
-                    ui.label(RichText::new(self.tr("Update check failed")).size(20.0).strong().color(PALETTE.log_error));
-                    ui.label(RichText::new(err).color(PALETTE.help_body));
-                    if ui.button(self.tr("Check again")).clicked() {
-                        self.start_update_check(true);
-                    }
+                    title(ui, self.tr("Update check failed"), PALETTE.log_error);
+                    body(ui, err);
                 }
                 UpdateState::Available(release) => {
-                    ui.label(
-                        RichText::new(format!("{}: {}", self.tr("Update Available"), release.version))
-                            .size(20.0)
-                            .strong()
-                            .color(PALETTE.help_h1),
-                    );
-                    ui.label(RichText::new(format!("{} {current}", self.tr("Running version:"))).color(PALETTE.help_body));
-                    ui.label(RichText::new(self.tr("What's New:")).strong().color(PALETTE.help_h2));
-                    egui::ScrollArea::vertical().id_salt(("update.notes", id)).max_height(190.0).show(ui, |ui| {
-                        let notes = if release.notes.trim().is_empty() {
-                            self.tr("The release has no notes.").to_string()
-                        } else {
-                            release.notes.clone()
-                        };
-                        ui.label(RichText::new(notes).monospace().color(PALETTE.help_body));
-                    });
-                    match package_of(&release) {
+                    title(ui, &format!("{}: {}", self.tr("Update Available"), release.version), PALETTE.help_h1);
+                    body(ui, &running);
+                    match package_of(release) {
                         Some((name, size, _)) => {
-                            ui.label(
-                                RichText::new(format!("{} {} ({:.1} MB)", self.tr("Package:"), name, size as f64 / 1_048_576.0))
-                                    .color(PALETTE.help_body),
-                            );
+                            body(ui, &format!("{} {} ({:.1} MB)", self.tr("Package:"), name, size as f64 / 1_048_576.0))
                         }
                         None => {
                             ui.label(
@@ -369,79 +364,129 @@ impl AstroTApp {
                         }
                     }
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui.button(self.tr("Update Now")).clicked() {
-                            self.start_update_download();
-                        }
-                        if ui.button(self.tr("Release page")).clicked() {
-                            let url = release.page.clone();
-                            if self.system_open_enabled {
-                                let _ = open_in_browser(&url);
-                            }
-                        }
+                    ui.label(RichText::new(self.tr("What's New:")).strong().color(PALETTE.help_h2));
+                    let room = crate::qt::fill_height(ui, fill, 60.0, 120.0);
+                    egui::Frame::NONE.fill(PALETTE.panel_bg).inner_margin(8.0).corner_radius(3.0).show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt(("update.notes", id))
+                            .max_height(room - 16.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                if release.notes.trim().is_empty() {
+                                    body(ui, self.tr("The release has no notes."));
+                                } else {
+                                    crate::tooltips::render_markdown(ui, &release.notes);
+                                }
+                            });
                     });
                 }
                 UpdateState::Downloading { done, total, name } => {
-                    ui.label(RichText::new(self.tr("Downloading update...")).size(18.0).color(PALETTE.help_h2));
-                    let fraction = if total > 0 { done as f32 / total as f32 } else { 0.0 };
-                    ui.add(egui::ProgressBar::new(fraction).text(format!("{} / {} bytes", done, total)));
+                    title(ui, self.tr("Downloading update..."), PALETTE.help_h2);
+                    let fraction = if *total > 0 { *done as f32 / *total as f32 } else { 0.0 };
+                    ui.add(egui::ProgressBar::new(fraction).text(format!(
+                        "{:.1} / {:.1} MB",
+                        *done as f64 / 1_048_576.0,
+                        *total as f64 / 1_048_576.0
+                    )));
                     ui.label(RichText::new(name).monospace().color(PALETTE.help_body));
                 }
                 UpdateState::Ready { path } => {
-                    ui.label(RichText::new(self.tr("Ready to Install")).size(20.0).strong().color(PALETTE.help_h1));
-                    ui.label(RichText::new(path.clone()).monospace().color(PALETTE.help_body));
-                    ui.label(
-                        RichText::new(self.tr("The checksum of the package matches the one the release publishes."))
-                            .color(PALETTE.help_body),
-                    );
-                    ui.label(
-                        RichText::new(
-                            self.tr("Close AstroT, then start the installer. The downloaded file stays in the folder shown above."),
-                        )
-                        .color(PALETTE.help_body),
-                    );
-                    ui.horizontal(|ui| {
-                        // As in the reference: AstroT closes (asking about unsaved work as on any exit)
-                        // and the installer starts as it goes.
-                        if ui.button(self.tr("Run the installer")).clicked() {
-                            self.installer_on_exit = Some(path.clone());
-                            self.request_exit();
-                        }
-                        if ui.button(self.tr("Open the folder")).clicked() {
-                            let dir = std::path::Path::new(&path).parent().map(|p| p.to_path_buf());
-                            if let Some(dir) = dir
-                                && self.system_open_enabled
-                            {
-                                let _ = open_in_browser(&dir.to_string_lossy());
-                            }
-                        }
-                    });
+                    title(ui, self.tr("Ready to Install"), PALETTE.help_h1);
+                    ui.label(RichText::new(path).monospace().color(PALETTE.help_body));
+                    body(ui, self.tr("The checksum of the package matches the one the release publishes."));
+                    body(ui, self.tr("Close AstroT, then start the installer. The downloaded file stays in the folder shown above."));
                 }
                 UpdateState::DownloadFailed(err) => {
-                    ui.label(RichText::new(self.tr("Update download failed")).size(20.0).strong().color(PALETTE.log_error));
-                    ui.label(RichText::new(err).color(PALETTE.help_body));
-                    if ui.button(self.tr("Try again")).clicked() {
-                        self.start_update_check(true);
-                    }
+                    title(ui, self.tr("Update download failed"), PALETTE.log_error);
+                    body(ui, err);
                 }
+            }
+            if !matches!(state, UpdateState::Available(_)) {
+                let room = crate::qt::fill_height(ui, fill, 60.0, 0.0);
+                ui.add_space(room);
             }
         });
         ui.add_space(8.0);
-        // One row under the content: the window is as tall as what it shows (see `fit_to_content`).
-        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 26.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // The bottom bar: the main action on the right, as in the reference, and Close next to it.
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let main = |ui: &mut egui::Ui, text: &str| {
+                ui.add(
+                    egui::Button::new(RichText::new(text).strong().color(Color32::WHITE))
+                        .fill(Color32::from_rgb(0x00, 0x7a, 0xcc))
+                        .min_size(egui::vec2(120.0, 26.0)),
+                )
+                .clicked()
+            };
+            match &state {
+                UpdateState::Idle => {
+                    if main(ui, self.tr("Check for updates now")) {
+                        act = Some(Act::Check);
+                    }
+                }
+                UpdateState::UpToDate { .. } | UpdateState::Failed(_) => {
+                    if main(ui, self.tr("Check again")) {
+                        act = Some(Act::Check);
+                    }
+                }
+                UpdateState::DownloadFailed(_) => {
+                    if main(ui, self.tr("Try again")) {
+                        act = Some(Act::Check);
+                    }
+                }
+                UpdateState::Available(release) => {
+                    if package_of(release).is_some() && main(ui, self.tr("Update Now")) {
+                        act = Some(Act::Download);
+                    }
+                    if ui.add(egui::Button::new(self.tr("Release page")).min_size(egui::vec2(100.0, 26.0))).clicked() {
+                        act = Some(Act::Page(release.page.clone()));
+                    }
+                }
+                UpdateState::Ready { path } => {
+                    // As in the reference: AstroT closes (asking about unsaved work as on any exit)
+                    // and the installer starts as it goes.
+                    if main(ui, self.tr("Run the installer")) {
+                        act = Some(Act::Install(path.clone()));
+                    }
+                    if ui.add(egui::Button::new(self.tr("Open the folder")).min_size(egui::vec2(100.0, 26.0))).clicked() {
+                        act = Some(Act::Folder(path.clone()));
+                    }
+                }
+                UpdateState::Checking | UpdateState::Downloading { .. } => {}
+            }
+            let close = if matches!(state, UpdateState::Available(_)) { self.tr("Not Now") } else { self.tr("Close") };
             if ui
                 .add(
-                    egui::Button::new(RichText::new(self.tr("Close")).color(Color32::WHITE))
+                    egui::Button::new(RichText::new(close).color(Color32::WHITE))
                         .fill(PALETTE.help_close)
-                        .min_size(egui::vec2(100.0, 0.0)),
+                        .min_size(egui::vec2(100.0, 26.0)),
                 )
                 .clicked()
             {
-                close = true;
+                act = Some(Act::Close);
             }
         });
-        if close {
-            self.pending.push(Pending::CloseWindow(id));
+        crate::qt::fill_end(ui, fill);
+        match act {
+            Some(Act::Check) => self.start_update_check(true),
+            Some(Act::Download) => self.start_update_download(),
+            Some(Act::Page(url)) => {
+                if self.system_open_enabled {
+                    let _ = open_in_browser(&url);
+                }
+            }
+            Some(Act::Install(path)) => {
+                self.installer_on_exit = Some(path);
+                self.request_exit();
+            }
+            Some(Act::Folder(path)) => {
+                if let Some(dir) = std::path::Path::new(&path).parent()
+                    && self.system_open_enabled
+                {
+                    let _ = open_in_browser(&dir.to_string_lossy());
+                }
+            }
+            Some(Act::Close) => self.pending.push(Pending::CloseWindow(id)),
+            None => {}
         }
     }
 }

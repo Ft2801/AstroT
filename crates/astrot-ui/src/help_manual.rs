@@ -358,7 +358,7 @@ Assembles multiple plate-solved images into a single seamless mosaic:
 ### Astrometry and Sky Views
 Copy, add, or remove astrometric solutions; inspect or correct field distortion, remove SIP distortion, create sky-map projections, explore object positions, and calculate field rotation for alt-az mounts.
 ### Catalogues and Photometry
-Search, query, and export catalogues; manage local catalogue data; compare or offset magnitudes; measure stars, find comparison stars, estimate signal-to-noise, build light curves, screen for transient objects, and export observations.
+Search, query, and export catalogues; manage local catalogue data; compare magnitudes; measure stars, estimate signal-to-noise, screen for transient objects, and export observations.
 ## Planetary & Solar
 Planetary tools add solar, lunar, and planetary processing (SLaP), derotation, planetary wavelets, projections, and solar post-processing.
 ## Utilities
@@ -405,7 +405,7 @@ Overlay and compare two active views by alternating their display:
 - Adjust blink rate (ms) and use Play/Pause to toggle the animation
 - Use zoom controls (+, -, Fit) and AutoStretch for better inspection
 ### Sequences, Files and Geometry
-Sequence and file utilities apply wavelets to whole sequences, batch-edit headers or rename files, inspect GPS metadata, and organize bundles and workflows. Finishing tools add soft proofing and signatures; an additional exporter prepares images for online sharing or analysis.
+File utilities batch-edit headers or rename files, and organize bundles and workflows. Finishing tools add soft proofing and signatures; an additional exporter prepares images for online sharing or analysis.
 Image utilities resize the canvas, crop to an equatorial rectangle, and convert images, RAW captures, or entire folders into sequences. Live stacking incorporates incoming frames, while a combined registration-and-stacking workflow aligns and combines a sequence in one run.
 ### VeraLux
 The VeraLux submenu inside Utilities groups narrowband alchemy, curves, HyperMetric stretch, background and gradient correction (Nox), structure enhancement (Revela), denoising (Silentium), star-layer composition, and color grading (Vectra).
@@ -454,10 +454,11 @@ Scripts automate repeatable processing workflows:
 Browse and execute built-in processing scripts:
 - Pre-built workflows for common astrophotography tasks
 - Preview script content before executing
-- Double-click a script, or use Run Script or Edit Script, to open it in the Script Runner
+- Double-click a script, or use Run Script, to open it in the Script Runner
 ### Script Runner
 Write and run custom processing scripts (.atsf):
-- Define named variables to parameterize script execution
+- The text in the editor is what runs, edits included; ${NAME} stands for the name of the active image
+- The output and the Console panel can be selected and copied, Ctrl+A selects all
 - Automate complex multi-step image processing workflows
 ### Two Kinds of Scripts
 - **AstroT scripts (.atsf):** AstroT commands, one per line. Script Runner, the command line of the Console panel, the console window and astrot-cli run them in the same way; .ssf files open too.

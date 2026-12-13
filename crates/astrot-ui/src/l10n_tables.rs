@@ -2838,7 +2838,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Compare les couleurs mesurées (Image) vs attendues (Catalogue)",
         "Vergleicht gemessene Sternfarben (Bild) mit erwarteten Farben (Katalog)",
     ),
-    ("Comparison Stars", "Stelle di confronto", "Estrellas de comparación", "Étoiles de comparaison", "Vergleichssterne"),
     ("Compass", "Bussola", "Brújula", "Boussole", "Kompass"),
     (
         "Compatible with pure narrowband and mixed narrowband/OSC workflows",
@@ -3796,13 +3795,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Predeterminado: en cada carpeta de proyecto",
         "Par défaut : à l'intérieur de chaque dossier de projet",
         "Standard: in jedem Projektordner",
-    ),
-    (
-        "Define named variables to parameterize script execution",
-        "Definisci variabili con nome per parametrizzare l'esecuzione degli script",
-        "Definir variables con nombre para parametrizar la ejecución de scripts",
-        "Définir des variables nommées pour paramétrer l'exécution des scripts",
-        "Benannte Variablen zur Parametrisierung der Skriptausführung definieren",
     ),
     (
         "Define Selection (boxselect)",
@@ -5171,13 +5163,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Busque y ejecute cualquier herramienta rápidamente mediante el panel de búsqueda de herramientas integrado. Utilice las flechas para navegar y Intro para ejecutar.",
         "Trouvez et lancez rapidement n'importe quel outil grâce au panneau de recherche intégré. Utilisez les touches fléchées pour naviguer et Entrée pour lancer.",
         "Finden und starten Sie jedes Werkzeug schnell über das integrierte Tool-Suchpanel. Verwenden Sie die Pfeiltasten zum Navigieren und Enter zum Starten.",
-    ),
-    (
-        "Find Comparison Stars (findcompstars)",
-        "Find Comparison Stars (findcompstars)",
-        "Find Comparison Stars (findcompstars)",
-        "Find Comparison Stars (findcompstars)",
-        "Find Comparison Stars (findcompstars)",
     ),
     (
         "Find Cosmetic Defects (find_cosme)",
@@ -7662,7 +7647,6 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Nouveau Projet d'Espace de Travail...",
         "Neues Workspace-Projekt...",
     ),
-    ("NINA Light Curve", "Curva di luce NINA", "Curva de luz NINA", "Courbe de lumière NINA", "NINA-Lichtkurve"),
     ("No", "No", "No", "Non", "Nein"),
     ("No %1 loaded.", "Nessun %1 caricato.", "No se cargó ninguno %1.", "Aucun %1 chargé.", "Keine %1 geladen."),
     (
@@ -12334,6 +12318,13 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Modell bereits heruntergeladen:\\\\n%1",
     ),
     (
+        "The output and the Console panel can be selected and copied, Ctrl+A selects all",
+        "L'output e il pannello Console si possono selezionare e copiare, Ctrl+A seleziona tutto",
+        "La salida y el panel Consola se pueden seleccionar y copiar, Ctrl+A selecciona todo",
+        "La sortie et le panneau Console peuvent être sélectionnés et copiés, Ctrl+A sélectionne tout",
+        "Die Ausgabe und das Konsolenfeld lassen sich markieren und kopieren, Strg+A markiert alles",
+    ),
+    (
         "The project becomes active and sets its directory as the working location",
         "Il progetto diventa attivo e imposta la sua directory come posizione funzionante",
         "El proyecto se activa y establece su directorio como ubicación de trabajo",
@@ -12381,6 +12372,13 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "La imagen de destino debe ser una imagen a color (RGB).",
         "L'image cible doit être une image en couleur (RGB).",
         "Das Zielbild muss un Farbbild (RGB) sein.",
+    ),
+    (
+        "The text in the editor is what runs, edits included; ${NAME} stands for the name of the active image",
+        "Viene eseguito il testo nell'editor, modifiche comprese; ${NAME} sta per il nome dell'immagine attiva",
+        "Se ejecuta el texto del editor, cambios incluidos; ${NAME} representa el nombre de la imagen activa",
+        "C'est le texte de l'éditeur qui s'exécute, modifications comprises ; ${NAME} désigne le nom de l'image active",
+        "Ausgeführt wird der Text im Editor, samt Änderungen; ${NAME} steht für den Namen des aktiven Bildes",
     ),
     (
         "The tool will balance RGB channels",
@@ -13501,4 +13499,4 @@ pub(crate) static TABLE: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of translated labels (informational; asserted by a test).
 #[cfg(test)]
-pub(crate) const TABLE_LEN: usize = 3340;
+pub(crate) const TABLE_LEN: usize = 3338;

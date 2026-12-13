@@ -258,11 +258,8 @@ pub const MENU: &[MenuItem] = &[
     m("Process/Astrometry & Photometry/Field Rotation (Alt-Az)...", Tool("field_rotation")),
     sep("Process/Astrometry & Photometry/Catalogue Export...", Tool("catalogue_export")),
     m("Process/Astrometry & Photometry/Gaia Local Library...", Tool("gaia_library")),
-    m("Process/Astrometry & Photometry/Catalogue Magnitude Offset...", Tool("catmag")),
     m("Process/Astrometry & Photometry/Magnitude Tool...", Tool("magnitude_measure")),
-    m("Process/Astrometry & Photometry/Comparison Stars", Tool("findcompstars")),
     m("Process/Astrometry & Photometry/SNR Tool", Tool("snr_tool")),
-    m("Process/Astrometry & Photometry/NINA Light Curve", Tool("light_curve")),
     m("Process/Astrometry & Photometry/Supernova Hunter", Tool("supernova_scan")),
     // --- Process/Planetary & Solar ---
     m("Process/Planetary & Solar/Solar Lunar and Planetary (SLaP)...", Tool("slap")),
@@ -283,8 +280,6 @@ pub const MENU: &[MenuItem] = &[
     m("Process/Utilities/Batch Modify FITS Headers...", Tool("header_batch")),
     m("Process/Utilities/Batch Rename FITS Files...", Tool("batch_rename")),
     m("Process/Utilities/Blink Comparator", Tool("blink_comparator")),
-    m("Process/Utilities/Wavelet Transform of a Sequence...", Tool("seqatrous")),
-    m("Process/Utilities/GPS Metadata...", Tool("gps")),
     m("Process/Utilities/Bundles and Workflows...", Ui(UiAction::Bundles)),
     m("Process/Utilities/AstroBin Exporter...", Tool("astrobin_export")),
     // --- Process/Utilities/VeraLux: VeraLux Suite tools ---

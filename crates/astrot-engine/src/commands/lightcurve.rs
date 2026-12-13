@@ -552,7 +552,7 @@ fn area_is_unique(area: &PsfBox, areas: &[PsfBox]) -> bool {
     !areas.iter().any(|a| (area.x - a.x).abs() < half && (area.y - a.y).abs() < half)
 }
 
-/// `parse_nina_stars_file_using_WCS`: the comparison star file of `findcompstars`, with its
+/// `parse_nina_stars_file_using_WCS`: the comparison star file of NINA, with its
 /// `Type,Name,RA,Dec` columns and its `# Pipeline:` metadata line.
 #[allow(clippy::too_many_arguments)]
 /// `MAX_REF_STARS`: the stars of a light curve, the variable one included.

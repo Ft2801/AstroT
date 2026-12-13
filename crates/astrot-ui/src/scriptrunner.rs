@@ -35,9 +35,9 @@ use crate::theme::PALETTE;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ScriptRunnerForm {
     pub text: String,
-    /// `(name, value)` rows of the Variables table; `${NAME}` and `$NAME` in the script take them.
+    /// `(name, value)` pairs that `${NAME}` and `$NAME` in the script take: the name of the active
+    /// image, set when the window opens (the predefined scripts save under it).
     pub vars: Vec<(String, String)>,
-    pub selected_var: Option<usize>,
     pub log: Vec<(String, String)>,
     pub file: Option<String>,
 }
@@ -124,7 +124,8 @@ impl AstroTApp {
     }
 
     /// `ScriptBrowserDialog`: "Available Scripts" with Refresh, "Script Preview", and Close,
-    /// Edit Script and Run Script. Both of the last two open the Script Runner on the script.
+    /// Run Script, which opens the Script Runner on the script: it runs the text of the editor,
+    /// changes included.
     pub(crate) fn script_browser_window_ui(&mut self, ui: &mut egui::Ui, id: u64) {
         use crate::qt;
         let Some(WindowKind::ScriptBrowser(mut f)) = self.state.window(id).map(|w| w.kind.clone()) else { return };
@@ -188,9 +189,6 @@ impl AstroTApp {
             qt::right(ui, |ui| {
                 ui.add_enabled_ui(chosen.is_some(), |ui| {
                     if qt::button(ui, "Run Script", true).clicked() {
-                        open_script = true;
-                    }
-                    if qt::button(ui, "Edit Script", false).clicked() {
                         open_script = true;
                     }
                 });
@@ -257,74 +255,54 @@ impl AstroTApp {
                 save = true;
             }
         });
-        let bar_key = egui::Id::unique(("script.bar", id));
-        let bar_h: f32 = ui.data(|d| d.get_temp(bar_key)).unwrap_or(115.0);
-        let body_max = (ui.available_height() - bar_h).max(60.0);
-        egui::ScrollArea::vertical().id_salt(("script.body", id)).max_height(body_max).auto_shrink([false, true]).show(ui, |ui| {
-            let editor_h = (body_max * 0.55).clamp(80.0, 260.0);
-            ui.label(RichText::new(crate::l10n::t("Script")).color(t.title_text));
-            egui::ScrollArea::vertical().id_salt(("script_text", id)).max_height(editor_h).auto_shrink([false, false]).show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut f.text).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).desired_rows(10),
+        // The editor and the output share what the window has left once the other rows are in
+        // (measured in the frame before), so the buttons end on the bottom edge whatever the size
+        // of the window.
+        let fill = egui::Id::unique(("script.fill", id));
+        let room = crate::qt::fill_height(ui, fill, 230.0, 160.0);
+        let editor_h = (room * 0.55).round();
+        let log_h = room - editor_h;
+        ui.label(RichText::new(crate::l10n::t("Script")).color(t.title_text));
+        egui::ScrollArea::vertical()
+            .id_salt(("script_text", id))
+            .max_height(editor_h)
+            .min_scrolled_height(editor_h)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_sized(
+                    [ui.available_width(), editor_h],
+                    egui::TextEdit::multiline(&mut f.text).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY),
                 );
             });
-            ui.label(RichText::new(crate::l10n::t("Variables")).color(t.title_text));
-            let val_w = (ui.available_width() - 165.0).clamp(100.0, 380.0);
-            egui::Frame::NONE.fill(t.base).show(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt(("script_vars", id)).max_height(80.0).auto_shrink([false, false]).show(ui, |ui| {
-                    egui::Grid::new(("script_vars_grid", id)).num_columns(2).striped(true).show(ui, |ui| {
-                        ui.label(RichText::new(crate::l10n::t("Name")).strong());
-                        ui.label(RichText::new(crate::l10n::t("Value")).strong());
-                        ui.end_row();
-                        let ScriptRunnerForm { vars, selected_var, .. } = &mut *f;
-                        for (i, (name, value)) in vars.iter_mut().enumerate() {
-                            if ui.add(egui::TextEdit::singleline(name).desired_width(130.0)).gained_focus() {
-                                *selected_var = Some(i);
-                            }
-                            if ui.add(egui::TextEdit::singleline(value).desired_width(val_w)).gained_focus() {
-                                *selected_var = Some(i);
-                            }
-                            ui.end_row();
-                        }
-                    });
-                });
-            });
-            ui.horizontal(|ui| {
-                if ui.button(crate::l10n::t("Add")).clicked() {
-                    f.vars.push((String::new(), String::new()));
-                }
-                if ui.button(crate::l10n::t("Remove")).clicked()
-                    && let Some(i) = f.selected_var.take().filter(|i| *i < f.vars.len())
-                {
-                    f.vars.remove(i);
-                }
-            });
-        });
-        let room = ui.available_height() - bar_h;
-        if room > 0.0 {
-            ui.add_space(room);
-        }
-        let bar_top = ui.cursor().min.y;
         ui.label(RichText::new(crate::l10n::t("Output")).color(t.title_text));
         egui::Frame::NONE.fill(t.base).inner_margin(4.0).show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt(("script_log", id))
-                .max_height(64.0)
+                .max_height(log_h - 8.0)
+                .min_scrolled_height(log_h - 8.0)
                 .auto_shrink([false, false])
                 .stick_to_bottom(true)
                 .show(ui, |ui| {
-                    for (kind, line) in &f.log {
-                        let color = match kind.as_str() {
-                            "error" => Color32::from_rgb(0xff, 0x40, 0x40),
-                            "ok" => Color32::from_rgb(0x00, 0xff, 0x00),
-                            "warn" => Color32::from_rgb(0xff, 0xa5, 0x00),
-                            _ => t.console_text,
-                        };
-                        ui.label(RichText::new(crate::l10n::t(line)).monospace().size(11.0).color(color));
-                    }
+                    let runs: Vec<(String, Color32)> = f
+                        .log
+                        .iter()
+                        .map(|(kind, line)| {
+                            let color = match kind.as_str() {
+                                "error" => Color32::from_rgb(0xff, 0x40, 0x40),
+                                "ok" => Color32::from_rgb(0x00, 0xff, 0x00),
+                                "warn" => Color32::from_rgb(0xff, 0xa5, 0x00),
+                                _ => t.console_text,
+                            };
+                            (format!("{}\n", crate::l10n::t(line)), color)
+                        })
+                        .collect();
+                    // Selectable as a whole: a drag, Ctrl+A and Ctrl+C copy the output.
+                    crate::qt::log_text(ui, egui::Id::unique(("script_log.text", id)), &runs, egui::FontId::monospace(11.0));
                 });
         });
-        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+        // The bar of the buttons: one row of fixed height (a layout without a height would take
+        // all the room left and push the buttons to its middle).
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.0), Layout::right_to_left(egui::Align::Center), |ui| {
             let busy = self.engine_busy();
             let r = ui.add_enabled(
                 !busy,
@@ -345,11 +323,7 @@ impl AstroTApp {
                 );
             }
         });
-        let bar = (ui.cursor().min.y - bar_top).max(95.0);
-        if ui.data(|d| d.get_temp::<f32>(bar_key)).is_none_or(|old| (old - bar).abs() > 0.5) {
-            ui.data_mut(|d| d.insert_temp(bar_key, bar));
-            ui.ctx().request_repaint();
-        }
+        crate::qt::fill_end(ui, fill);
         if load {
             self.pending.push(Pending::PickToolFile { window: id, key: "script_runner_load".into() });
         }

@@ -1157,11 +1157,11 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Beugungsspitzen (Teleskoppupille)",
     ),
     (
-        "Double-click a script, or use Run Script or Edit Script, to open it in the Script Runner",
-        "Fai doppio clic su uno script, oppure usa Run Script o Edit Script, per aprirlo nello Script Runner",
-        "Haz doble clic en un script, o usa Run Script o Edit Script, para abrirlo en el Script Runner",
-        "Double-cliquez sur un script, ou utilisez Run Script ou Edit Script, pour l'ouvrir dans le Script Runner",
-        "Doppelklicken Sie auf ein Skript oder verwenden Sie Run Script oder Edit Script, um es im Script Runner zu öffnen",
+        "Double-click a script, or use Run Script, to open it in the Script Runner",
+        "Fai doppio clic su uno script, oppure usa Run Script, per aprirlo nello Script Runner",
+        "Haz doble clic en un script, o usa Run Script, para abrirlo en el Script Runner",
+        "Double-cliquez sur un script, ou utilisez Run Script, pour l'ouvrir dans le Script Runner",
+        "Doppelklicken Sie auf ein Skript oder verwenden Sie Run Script, um es im Script Runner zu öffnen",
     ),
     (
         "Draw exclusion areas on the image to keep the object out of the samples; Clear Selections removes them",
@@ -1190,6 +1190,13 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Exposición, brillo, contraste, altas luces, sombras, blancos y negros",
         "Exposition, luminosité, contraste, hautes lumières, ombres, blancs et noirs",
         "Belichtung, Helligkeit, Kontrast, Lichter, Schatten, Weiß und Schwarz",
+    ),
+    (
+        "File utilities batch-edit headers or rename files, and organize bundles and workflows. Finishing tools add soft proofing and signatures; an additional exporter prepares images for online sharing or analysis.",
+        "Gli strumenti per i file modificano intestazioni o rinominano file in batch e organizzano pacchetti e flussi di lavoro. Gli strumenti di finitura includono prova colore e firme; un ulteriore esportatore prepara le immagini per la condivisione online o l’analisi.",
+        "Las herramientas de archivos modifican encabezados o renombran archivos por lotes y organizan paquetes y flujos de trabajo. Las herramientas finales incluyen prueba de color y firmas; otro exportador prepara imágenes para compartir en línea o analizarlas.",
+        "Les outils de fichiers modifient des en-têtes ou renomment des fichiers par lots et organisent ensembles et flux de travail. Les outils de finition comprennent l’épreuvage et les signatures ; un autre exportateur prépare les images pour le partage en ligne ou l’analyse.",
+        "Die Dateiverwaltung bearbeitet Kopfzeilen oder benennt Dateien stapelweise um und verwaltet Sammlungen und Abläufe. Zur Fertigstellung gibt es Softproof und Signaturen; ein weiterer Export bereitet Bilder zum Teilen oder Analysieren vor.",
     ),
     ("FITS Bundle Export", "Esportazione pacchetto FITS", "Exportación de paquete FITS", "Export de paquet FITS", "FITS-Paket-Export"),
     (
@@ -1439,11 +1446,11 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Skripte automatisieren wiederholbare Verarbeitungsabläufe:",
     ),
     (
-        "Search, query, and export catalogues; manage local catalogue data; compare or offset magnitudes; measure stars, find comparison stars, estimate signal-to-noise, build light curves, screen for transient objects, and export observations.",
-        "Cerca, interroga ed esporta cataloghi; gestisci dati locali; confronta o correggi le magnitudini; misura le stelle, trova stelle di confronto, stima il rapporto segnale/rumore, crea curve di luce, cerca oggetti transitori ed esporta osservazioni.",
-        "Busca, consulta y exporta catálogos; gestiona datos locales; compara o ajusta magnitudes; mide estrellas, encuentra estrellas de comparación, estima la relación señal/ruido, genera curvas de luz, busca objetos transitorios y exporta observaciones.",
-        "Recherchez, interrogez et exportez des catalogues ; gérez des données locales ; comparez ou ajustez des magnitudes ; mesurez les étoiles, trouvez des étoiles de comparaison, estimez le rapport signal/bruit, créez des courbes de lumière, repérez des objets transitoires et exportez les observations.",
-        "Kataloge lassen sich durchsuchen, abfragen und exportieren; lokale Daten können verwaltet, Helligkeiten verglichen oder korrigiert, Sterne vermessen, Vergleichssterne gefunden, das Signal-Rausch-Verhältnis geschätzt, Lichtkurven erstellt, Transienten gesucht und Beobachtungen exportiert werden.",
+        "Search, query, and export catalogues; manage local catalogue data; compare magnitudes; measure stars, estimate signal-to-noise, screen for transient objects, and export observations.",
+        "Cerca, interroga ed esporta cataloghi; gestisci dati locali; confronta le magnitudini; misura le stelle, stima il rapporto segnale/rumore, cerca oggetti transitori ed esporta osservazioni.",
+        "Busca, consulta y exporta catálogos; gestiona datos locales; compara magnitudes; mide estrellas, estima la relación señal/ruido, busca objetos transitorios y exporta observaciones.",
+        "Recherchez, interrogez et exportez des catalogues ; gérez des données locales ; comparez des magnitudes ; mesurez les étoiles, estimez le rapport signal/bruit, repérez des objets transitoires et exportez les observations.",
+        "Kataloge lassen sich durchsuchen, abfragen und exportieren; lokale Daten können verwaltet, Helligkeiten verglichen, Sterne vermessen, das Signal-Rausch-Verhältnis geschätzt, Transienten gesucht und Beobachtungen exportiert werden.",
     ),
     (
         "Second mode: aligns the R, G and B channels of one colour image on a reference channel",
@@ -1458,13 +1465,6 @@ pub(crate) const MANUAL_TABLE: &[(&str, &str, &str, &str, &str)] = &[
         "Envía el resultado a una nueva imagen o aplícalo a la actual",
         "Envoyez le résultat vers une nouvelle image ou appliquez-le à l'image courante",
         "Senden Sie das Ergebnis an ein neues Bild oder wenden Sie es auf das aktuelle an",
-    ),
-    (
-        "Sequence and file utilities apply wavelets to whole sequences, batch-edit headers or rename files, inspect GPS metadata, and organize bundles and workflows. Finishing tools add soft proofing and signatures; an additional exporter prepares images for online sharing or analysis.",
-        "Gli strumenti per sequenze e file applicano wavelet a intere sequenze, modificano intestazioni o rinominano file in batch, esaminano metadati GPS e organizzano pacchetti e flussi di lavoro. Gli strumenti di finitura includono prova colore e firme; un ulteriore esportatore prepara le immagini per la condivisione online o l’analisi.",
-        "Las herramientas de secuencias y archivos aplican wavelets a secuencias completas, modifican encabezados o renombran archivos por lotes, consultan metadatos GPS y organizan paquetes y flujos de trabajo. Las herramientas finales incluyen prueba de color y firmas; otro exportador prepara imágenes para compartir en línea o analizarlas.",
-        "Les outils de séquences et de fichiers appliquent des ondelettes à des séquences entières, modifient des en-têtes ou renomment des fichiers par lots, consultent les métadonnées GPS et organisent ensembles et flux de travail. Les outils de finition comprennent l’épreuvage et les signatures ; un autre exportateur prépare les images pour le partage en ligne ou l’analyse.",
-        "Sequenz- und Dateiverwaltung verarbeitet ganze Sequenzen mit Wavelets, bearbeitet Kopfzeilen oder benennt Dateien stapelweise um, liest GPS-Metadaten aus und verwaltet Sammlungen und Abläufe. Zur Fertigstellung gibt es Softproof und Signaturen; ein weiterer Export bereitet Bilder zum Teilen oder Analysieren vor.",
     ),
     (
         "Sequence and file utilities apply wavelets to whole sequences, browse frames in a blink list, batch-edit headers or rename files, inspect GPS metadata, and organize tables, bundles, and workflows. Finishing tools add soft proofing, signatures, and export for publication or analysis.",

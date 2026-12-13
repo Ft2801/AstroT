@@ -696,13 +696,11 @@ pub fn layout_for(command: &str) -> Option<Layout> {
         "planet_wavelets" => ("Planetary Wavelets", [470.0, 680.0], false, planet_wavelets, RESET_CANCEL_APPLY),
         "wavelets" => ("Wavelets Processing", [470.0, 330.0], true, wavelets, &[PreviewCheck, Stretch, Reset, Cancel, Apply(false)]),
         "saturation" => ("Color Saturation", [546.0, 286.0], true, saturation, &[PreviewCheck, Stretch, Reset, Cancel, Apply(false)]),
-        "temperature_tint" => (
-            "Temperature & Tint",
-            [686.0, 156.0],
-            true,
-            temperature_tint,
-            &[PreviewCheck, Btn::Check("Protect Shadows/Highlights", "protect"), Stretch, Reset, Cancel, Apply(false)],
-        ),
+        // The protection of shadows and highlights is a row of the body, so the window is as
+        // narrow as the other color tools.
+        "temperature_tint" => {
+            ("Temperature & Tint", [480.0, 186.0], true, temperature_tint, &[PreviewCheck, Stretch, Reset, Cancel, Apply(false)])
+        }
         // CropRotateDialog: DialogBase "Rotate & Crop Tool" 350 x 150, Close | Batch Crop | Apply.
         "crop_rotate" => {
             ("Rotate & Crop Tool", [356.0, 190.0], false, crop_rotate, &[Close, Btn::Action("Batch Crop", "batch_crop"), Apply(false)])
@@ -1544,8 +1542,8 @@ impl Form<'_> {
 /// the checkable "Luminance-Only Mode" and "High-Range Rescaling (VeraLux)" groups; the Preview
 /// button, the credit and Cancel / Apply below.
 fn stat_stretch(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
-    let h = (ui.available_height() - qt::ROW_H - qt::SPACING - 2.0).max(80.0);
-    let scroll_out = egui::ScrollArea::vertical().id_salt(("stat_stretch", f.id)).max_height(h).auto_shrink([false, true]).show(ui, |ui| {
+    // The rows scroll in the body of the window, above its fixed bar of buttons.
+    ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 12.0;
         qt::group(ui, crate::l10n::t("Statistical Parameters"), |ui| {
             ui.spacing_mut().item_spacing.y = qt::SPACING;
@@ -1582,7 +1580,6 @@ fn stat_stretch(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
             f.form_spin(ui, w, "Softclip Start:", "hr_softclip_threshold");
         });
     });
-    qt::note_hidden(ui, f.id, scroll_out.content_size.y - scroll_out.inner_rect.height());
 }
 
 /// `SaturationDialog` ("Color Saturation", 500x250): the grid of "Amount:", "BG Factor:",
@@ -1766,6 +1763,7 @@ fn temperature_tint(f: &mut Form, ui: &mut Ui, _: &DialogCtx) {
             });
         });
     }
+    f.check(ui, "Protect Shadows/Highlights", "protect");
 }
 
 /// `BackgroundNeutralizationDialog` (350x100): the instruction, the state of the selection
@@ -3486,7 +3484,7 @@ fn preview_snapshot(f: &Form, ui: &Ui, refresh: bool) {
 fn wavescale_hdr(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let id = f.id;
     preview_snapshot(f, ui, false);
-    let right_w = 410.0;
+    let right_w = 410.0 + qt::column_extra(ui);
     let h = ui.available_height();
     ui.horizontal_top(|ui| {
         let left_w = (ui.available_width() - right_w - qt::SPACING).max(260.0);
@@ -3642,7 +3640,7 @@ fn solar_process_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     for (k, d) in [("norm_min", 3), ("norm_max", 3), ("lr_sigma", 2), ("gamma", 2)] {
         f.decimals.push((k, d));
     }
-    let right_w = 430.0;
+    let right_w = 430.0 + qt::column_extra(ui);
     let h = ui.available_height();
     ui.horizontal_top(|ui| {
         let left_w = (ui.available_width() - right_w - qt::SPACING).max(400.0);
@@ -4226,7 +4224,7 @@ fn freqsep_position(radius: f64) -> f64 {
 fn frequency_separation(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     f.decimals.extend([("radius", 2), ("sharpen", 2), ("boost", 2), ("strength", 2)]);
     let h = (ui.available_height() - qt::ROW_H - 2.0 * qt::SPACING - ctx.reserve).max(200.0);
-    let left_w = 330.0;
+    let left_w = 330.0 + qt::column_extra(ui);
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(left_w);
@@ -4446,7 +4444,7 @@ fn selective_color(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     f.ranges.push(("smoothness", 0.0, 60.0, 1.0));
     f.decimals.extend([("huestart", 0), ("hueend", 0), ("smoothness", 2)]);
     let h = ui.available_height();
-    let left_w = 430.0;
+    let left_w = 430.0 + qt::column_extra(ui);
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(left_w);
@@ -5176,7 +5174,7 @@ fn blink_comparator(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let v2 = blink_doc(f.values, "view2", views);
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
-            ui.set_width(260.0);
+            ui.set_width(260.0 + qt::column_extra(ui));
             ui.set_min_height(h);
             let bar = 2.0 * qt::ROW_H + 3.0 * qt::SPACING;
             egui::ScrollArea::vertical()
@@ -5184,7 +5182,7 @@ fn blink_comparator(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 .max_height((ui.available_height() - bar).max(60.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    ui.set_width(246.0);
+                    ui.set_width(246.0 + qt::column_extra(ui));
                     let options: Vec<(String, String)> =
                         crate::parx::map_collect(&views[..], |(d, t)| (d.to_string(), t.trim_end_matches('*').to_string()));
                     for (label, key, cur) in [("View 1:", "view1", v1), ("View 2:", "view2", v2)] {
@@ -5490,7 +5488,7 @@ fn raw_editor(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     let hist_key = egui::Id::unique(("tstar.raw.history", id));
     let (mut hist, mut at): (Vec<Value>, usize) = ui.data(|d| d.get_temp(hist_key)).unwrap_or_else(|| (vec![f.values.clone()], 0));
     let h = ui.available_height() - qt::ROW_H - 2.0 * qt::SPACING - ctx.reserve;
-    let right_w = 370.0;
+    let right_w = 370.0 + qt::column_extra(ui);
     let (mut undo, mut redo, mut reset) = (false, false, false);
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
@@ -5783,12 +5781,9 @@ fn spike_slider(f: &mut Form, ui: &mut Ui, (label, key, min, max, step, unit): S
 /// A value the toolbar sliders keep in the window values (`star_size`, `erase_radius`).
 fn spike_brush(f: &mut Form, ui: &mut Ui, key: &'static str, default: f64, (min, max): (f64, f64)) {
     let mut v = f.values.get(key).and_then(Value::as_f64).unwrap_or(default);
-    ui.scope(|ui| {
-        ui.set_width(80.0);
-        if qt::slider(ui, &mut v, min, max).changed() {
-            f.set(key, json!(v.round()));
-        }
-    });
+    if qt::toolbar_slider(ui, &mut v, min, max, 80.0).changed() {
+        f.set(key, json!(v.round()));
+    }
     let (r, _) = ui.allocate_exact_size(egui::vec2(25.0, qt::ROW_H), egui::Sense::hover());
     ui.painter().text(
         r.left_center(),
@@ -5877,15 +5872,28 @@ fn astrospike(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                 f.notes.push(("spike_reset", r.rect));
                 reset = r.clicked();
                 ui.add_space(10.0);
+                // As tall as the other buttons of the bar, so they share one line.
                 let small = |ui: &mut Ui, text: &str, w: f32| {
                     ui.add(
                         egui::Button::new(egui::RichText::new(crate::l10n::t(text)).color(egui::Color32::WHITE))
-                            .min_size(egui::vec2(w, 28.0)),
+                            .min_size(egui::vec2(w, qt::ROW_H)),
                     )
                 };
+                // "+" and "-" drawn as strokes in the middle of the button: the glyphs of the face
+                // sit off its centre.
+                let sign = |ui: &mut Ui, plus: bool| {
+                    let r = ui.add(egui::Button::new("").min_size(egui::vec2(28.0, qt::ROW_H)));
+                    let c = r.rect.center();
+                    let stroke = egui::Stroke::new(1.5, egui::Color32::WHITE);
+                    ui.painter().line_segment([c - egui::vec2(5.0, 0.0), c + egui::vec2(5.0, 0.0)], stroke);
+                    if plus {
+                        ui.painter().line_segment([c - egui::vec2(0.0, 5.0), c + egui::vec2(0.0, 5.0)], stroke);
+                    }
+                    r
+                };
                 let fit = small(ui, "Fit", 40.0);
-                let out = small(ui, "-", 28.0);
-                let inn = small(ui, "+", 28.0);
+                let out = sign(ui, false);
+                let inn = sign(ui, true);
                 f.notes.extend([("zoom_in", inn.rect), ("zoom_out", out.rect), ("zoom_fit", fit.rect)]);
                 if inn.clicked() {
                     ui.data_mut(|d| d.insert_temp(zoom_key, now * 1.2));
@@ -6063,7 +6071,7 @@ fn perfect_palette_picker(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     f.ranges.push(("target", 0.10, 0.50, 0.01));
     let h = ui.available_height();
     let total = ui.available_width();
-    let left_w = ((total - qt::SPACING) / 4.0).floor().max(230.0);
+    let left_w = ((total - qt::SPACING) / 4.0).floor().max(230.0) + qt::column_extra(ui);
     let palettes: Vec<(String, String)> = match f.spec("palette").map(|p| p.kind) {
         Some(ParamKind::Choice { options, .. }) => crate::parx::map_collect(options, |(v, t)| (v.to_string(), t.to_string())),
         _ => Vec::new(),
@@ -6404,7 +6412,7 @@ fn nb_normalization_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     egui::Frame::NONE.inner_margin(8).show(ui, |ui| {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            let left_w = 520.0;
+            let left_w = 520.0 + qt::column_extra(ui);
             let bar = 2.0 * 28.0 + 3.0 * qt::SPACING;
             ui.vertical(|ui| {
                 ui.set_width(left_w);
@@ -6568,7 +6576,7 @@ fn nb_rgb_stars_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     egui::Frame::NONE.inner_margin(9).show(ui, |ui| {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                ui.set_width(302.0);
+                ui.set_width(302.0 + qt::column_extra(ui));
                 ui.set_min_height(h);
                 let bar = 2.0 * qt::ROW_H + 2.0 * qt::SPACING;
                 egui::ScrollArea::vertical()
@@ -6576,7 +6584,7 @@ fn nb_rgb_stars_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
                     .max_height((ui.available_height() - bar).max(60.0))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        ui.set_width(288.0);
+                        ui.set_width(288.0 + qt::column_extra(ui));
                         qt::bold_label(ui, "NB -> RGB Stars", egui::Color32::WHITE);
                         qt::label(ui, "Load Ha / OIII / (optional SII) and/or OSC stars.");
                         qt::label(ui, "Tune ratio and preview; push to a new view.");
@@ -6657,7 +6665,7 @@ fn star_recomposition_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.view.zoomable", id)), true));
     let h = ui.available_height();
     let total = ui.available_width();
-    let left_w = ((total - qt::SPACING) / 4.0).floor().max(320.0);
+    let left_w = ((total - qt::SPACING) / 4.0).floor().max(320.0) + qt::column_extra(ui);
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(left_w);
@@ -6817,7 +6825,7 @@ fn image_blending_dialog(f: &mut Form, ui: &mut Ui, ctx: &DialogCtx) {
     ui.data_mut(|d| d.insert_temp(egui::Id::unique(("tstar.view.zoomable", id)), true));
     let h = ui.available_height();
     let total = ui.available_width();
-    let left_w = 300.0;
+    let left_w = 300.0 + qt::column_extra(ui);
     let flag = |f: &Form, k: &str| f.values.get(k).and_then(Value::as_bool).unwrap_or(true);
     // `MainWindow::openImageBlendingDialog` calls `setViewer(currentViewer())`: the base starts on
     // the active view, the top on the first view of the list.

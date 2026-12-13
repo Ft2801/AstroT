@@ -1651,139 +1651,7 @@ fn exec_seqwiener(e: &mut Engine, p: &Value) -> Result<Outcome> {
     Ok(outcome)
 }
 
-// ------------------------------------------------------------------ findcompstars / light_curve / seqplatesolve
-fn parse_findcompstars(args: &[String]) -> Result<Value> {
-    if args.is_empty() {
-        return Err(words::usage_err("findcompstars star_name [-narrow|-wide] [-catalog={nomad|apass}] ..."));
-    }
-    parse_any(args)
-}
-fn exec_findcompstars(e: &mut Engine, p: &Value) -> Result<Outcome> {
-    let args: RawParams = serde_json::from_value(p.clone()).map_err(|e| Error::Internal { op: "exec".into(), message: e.to_string() })?;
-    let star_name = &args.args[0];
-    // Use only a solved image centre; never substitute a plausible-looking sky coordinate.
-    let img = e.image.as_ref().ok_or(Error::NoImage)?;
-    let wcs = astrot_core::wcs::Wcs::from_meta(&img.meta)
-        .ok_or_else(|| Error::unsupported("findcompstars", "an astrometric WCS is required to locate comparison stars."))?;
-    let [ra, dec] = wcs
-        .pixel_to_world([img.width() as f64 / 2.0, img.height() as f64 / 2.0])
-        .ok_or_else(|| Error::unsupported("findcompstars", "the image centre cannot be transformed through its WCS."))?;
-    let centre = (ra, dec);
-    // The catalogue choice of the reference: gaia by default, nomad and apass by name, and the
-    // offline bundle of AstroT as a deliberate extension for air-gapped sessions.
-    let catalogue_arg: Option<String> = args.args.iter().find_map(|a| a.strip_prefix("-catalog=")).map(|v| v.to_ascii_lowercase());
-    // An unknown catalogue is a mistake of the call, not a consequence of the connection: it is
-    // refused by name before the session is asked whether it may use the network.
-    if let Some(name) = catalogue_arg.as_deref() {
-        if !matches!(name, "offline" | "gaia" | "gaiadr4" | "gaiadr3" | "nomad" | "apass") {
-            return Err(Error::param(
-                "findcompstars",
-                format!("no online catalogue named {name}; use gaia, gaiadr4, nomad, apass or offline"),
-            ));
-        }
-        if !e.online && name != "offline" {
-            return Err(Error::param("findcompstars", "the session is offline: run `online` or ask for -catalog=offline"));
-        }
-    }
-    let online_table: Option<&astrot_net::Table> = match catalogue_arg.as_deref() {
-        None | Some("gaia") | Some("gaiadr3") if e.online => astrot_net::table("gaia").or_else(|| astrot_net::table("gaiadr3")),
-        None | Some("gaia") | Some("gaiadr3") => None,
-        Some("offline") => None,
-        Some(name) => Some(astrot_net::table(name).ok_or_else(|| {
-            Error::param("findcompstars", format!("no online catalogue named {name}; use gaia, gaiadr4, nomad, apass or offline"))
-        })?),
-    };
-    let narrow = args.args.iter().any(|a| a == "-narrow");
-    let wide = args.args.iter().any(|a| a == "-wide");
-    if narrow && wide {
-        return Err(Error::param("findcompstars", "only one of -narrow or -wide may be given"));
-    }
-    let radius = if narrow {
-        0.1f64
-    } else if wide {
-        1.0
-    } else {
-        0.5
-    };
-    let num = |key: &str, def: f64| {
-        args.args.iter().find_map(|a| a.strip_prefix(key)).map(|v| v.parse::<f64>().ok()).unwrap_or(None).unwrap_or(def)
-    };
-    let dvmag = num("-dvmag=", 3.0);
-    let dbv = num("-dbv=", 0.5);
-    let emag = num("-emag=", 0.03);
-    let out_path: Option<String> = args.args.iter().find_map(|a| a.strip_prefix("-out=")).map(String::from);
-    let max_comps = 10usize;
-    let mut out = Outcome::default();
-    // Try the online table first when one was requested; fall back to the offline catalogue.
-    let mut catalog_name = String::from("offline");
-    let gaia_stars: Vec<(String, f64, f64, f64)> = if let Some(table) = online_table {
-        match astrot_net::cone_search(table, centre.0, centre.1, radius, None, 200) {
-            Ok(rows) => {
-                catalog_name = table.name.to_string();
-                rows.iter()
-                    .filter(|r| r.mag.is_some())
-                    .map(|r| {
-                        let name = if r.name.is_empty() { format!("G{}", (r.ra * 1000.0) as i64) } else { r.name.clone() };
-                        (name, r.ra, r.dec, r.mag.unwrap_or(0.0))
-                    })
-                    .collect()
-            }
-            Err(_) => vec![],
-        }
-    } else {
-        vec![]
-    };
-    out.messages
-        .push(format!("findcompstars: reference {} at RA {:.2} Dec {:.2} (catalog: {})", star_name, centre.0, centre.1, catalog_name));
-    let mut comps: Vec<(String, f64, f64, f64)> = if !gaia_stars.is_empty() {
-        // Sort by angular distance from centre and take the reference's cap of companions.
-        let mut sorted = gaia_stars;
-        crate::parx::sort_stable(&mut sorted[..], |a, b| {
-            let sa = angular_sep(centre.0, centre.1, a.1, a.2);
-            let sb = angular_sep(centre.0, centre.1, b.1, b.2);
-            sa.total_cmp(&sb)
-        });
-        sorted.into_iter().take(max_comps).collect()
-    } else {
-        // Fallback: offline catalogue.
-        let mut cands: Vec<&CatalogEntry> = CATALOG.iter().filter(|c| c.kind == "star").collect();
-        crate::parx::sort_stable(&mut cands[..], |a, b| {
-            angular_sep(centre.0, centre.1, a.ra, a.dec).total_cmp(&angular_sep(centre.0, centre.1, b.ra, b.dec))
-        });
-        cands.into_iter().take(5).map(|c| (c.name.to_string(), c.ra, c.dec, c.mag as f64)).collect()
-    };
-    for (i, (name, s_ra, s_dec, s_mag)) in comps.iter().enumerate() {
-        let sep = angular_sep(centre.0, centre.1, *s_ra, *s_dec);
-        out.messages.push(format!("  comp{}: {} RA {:.4} Dec {:.4} mag {:.2} sep {:.2} deg", i + 1, name, s_ra, s_dec, s_mag, sep));
-        e.annotations.push(crate::Annotation {
-            name: name.clone(),
-            ra: *s_ra,
-            dec: *s_dec,
-            mag: Some(*s_mag),
-            kind: Some("star".into()),
-            diameter_arcmin: None,
-            world_end: None,
-            end_position: None,
-            position: None,
-        });
-    }
-    if let Some(dest) = out_path {
-        // The NINA comparison-star file of the reference: the target row first (resolved by
-        // name in the offline bundle, the solved centre otherwise), then the companions, under
-        // the `# Pipeline:` metadata line that `light_curve` reads back.
-        let dest = e.resolve(&dest);
-        let (t_ra, t_dec) = CATALOG.iter().find(|c| c.name.eq_ignore_ascii_case(star_name)).map(|c| (c.ra, c.dec)).unwrap_or(centre);
-        let mut text =
-            format!("# Pipeline: {} stars, dVmag {:.1}, dBV {:.1}, max e_mag {:.2}\nType,Name,RA,Dec\n", comps.len(), dvmag, dbv, emag);
-        text += &format!("target,{star_name},{t_ra},{t_dec}\n");
-        for (name, s_ra, s_dec, _) in comps.drain(..) {
-            text += &format!("star,{name},{s_ra},{s_dec}\n");
-        }
-        std::fs::write(&dest, text).map_err(|err| Error::io(&dest, err))?;
-        out.messages.push(format!("Comparison star file written to {}", dest.display()));
-    }
-    Ok(out)
-}
+// ------------------------------------------------------------------ seqplatesolve
 /// `seqplatesolve sequencename [ra,dec] [-force] [-noreg] [-nocache] [-order=] [-focal=] [-pixelsize=]
 /// [-radius=] [-limitmag=]`.
 ///
@@ -2515,17 +2383,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             exec_seqwiener,
             false,
         ),
-        CommandSpec {
-            aliases: &["compstars"],
-            ..s(
-                "findcompstars",
-                "findcompstars star_name [-narrow|-wide] [-catalog={nomad|apass}] [-dvmag=3] [-dbv=0.5] [-emag=0.03] [-out=nina_file.csv]",
-                "Pipeline findcompstars: comparison stars",
-                parse_findcompstars,
-                exec_findcompstars,
-                true,
-            )
-        },
         s(
             "seqplatesolve",
             "seqplatesolve sequencename [ra,dec] [-force] [-noreg] [-focal=] [-pixelsize=] [-radius=] [-limitmag=]",
@@ -3270,37 +3127,6 @@ mod tests {
     }
 
     #[test]
-    fn findcompstars_offline_ranks_the_sky_bundle_and_writes_a_rereable_file() {
-        let dir = dir_scratch("findcomp");
-        let mut e = crate::Engine::new();
-        e.cwd = dir.clone();
-        // Centre on Vega: the nearest offline catalogue star must come first.
-        e.image = Some(solved_image(64, 64, 279.2347, 38.7837));
-        let out = e.exec_line("findcompstars Vega -catalog=offline -out=comp.csv").expect("the offline search runs");
-        assert!(out.messages.iter().any(|m| m.contains("(catalog: offline)")), "{:?}", out.messages);
-        let first = out.messages.iter().find(|m| m.trim_start().starts_with("comp1:")).cloned().expect("a first companion");
-        assert!(first.contains("Vega") && first.contains("sep 0.00 deg"), "{first}");
-        assert!(e.annotations.iter().any(|a| a.name == "Vega"), "Vega is annotated");
-        // The file carries the engine metadata line and a target row read back by light_curve.
-        let text = std::fs::read_to_string(dir.join("comp.csv")).expect("the nina file");
-        assert!(text.starts_with("# Pipeline: "), "{text}");
-        assert!(text.contains("stars, dVmag 3.0, dBV 0.5, max e_mag 0.03"), "{text}");
-        assert!(text.contains("Type,Name,RA,Dec"), "{text}");
-        assert!(text.contains("target,Vega,279.23"), "{text}");
-        assert!(text.contains("star,Vega,"), "{text}");
-        // Invalid options are refused explicitly.
-        let err = e.exec_line("findcompstars Vega -narrow -wide").expect_err("narrow and wide conflict");
-        assert!(err.to_string().contains("-narrow or -wide"), "{err}");
-        let err = e.exec_line("findcompstars Vega -catalog=hipparcos9").expect_err("an unknown catalogue is refused");
-        assert!(err.to_string().contains("hipparcos9"), "{err}");
-        // Without an astrometric solution the command refuses to guess coordinates.
-        e.image = Some(Image::new(8, 8, 1).expect("unsolved"));
-        let err = e.exec_line("findcompstars Vega -catalog=offline").expect_err("no WCS no companions");
-        assert!(err.to_string().contains("astrometric WCS"), "{err}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn catsearch_resolves_local_objects_inside_wcs_and_checks_sso_and_bounds() {
         let mut e = crate::Engine::new();
         e.online = false;
@@ -3699,11 +3525,7 @@ mod tests {
     fn wcs_dependent_helpers_refuse_invented_sky_coordinates() {
         let mut engine = Engine::new();
         engine.image = Some(Image::new(16, 16, 1).expect("the image allocation"));
-        for (line, expected) in [
-            ("trixel", "an astrometric WCS is required"),
-            ("conesearch", "an astrometric WCS is required"),
-            ("findcompstars Vega", "an astrometric WCS is required"),
-        ] {
+        for (line, expected) in [("trixel", "an astrometric WCS is required"), ("conesearch", "an astrometric WCS is required")] {
             let err = engine.exec_line(line).expect_err("a sky position cannot be fabricated");
             assert!(err.to_string().contains(expected), "{line}: {err}");
         }

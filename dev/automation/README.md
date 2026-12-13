@@ -220,18 +220,24 @@ summary), as well as in the step summary on GitHub.
 4. The six builds and their checks continue independently. Only after the CI final gate and the
    gate of all the platforms does the `publish` job of the CI download and verify the 6 packages
    and the checksums. A stable GitHub
-   release `vX.Y.Z` is published with the 6 packages and `SHA256SUMS.txt`.
-5. If the same version already exists, as agreed for the current phase, the release is
-   temporarily turned back to a draft, the tag is moved to the verified commit, the old assets
-   are replaced and the release is republished only after the assets are verified. The uploads
-   use the draft ID and its verified GitHub endpoint, without depending on the search by tag. The
-   operation is not atomic: during the replacement the release is unavailable. If an upload or
-   another step fails, the draft can remain incomplete; check the log and rerun the workflow. An
-   unrecognizable draft or more drafts for the same version block the publication and require a
+   release `vX.Y.Z` is published with the 6 packages and `SHA256SUMS.txt`. Its text is the
+   `## vX.Y.Z` section of `CHANGELOG.md` and nothing else; without that section, or with an empty
+   one, the publication stops before touching the release.
+5. If the same version already exists, as agreed for the current phase, the old release is
+   deleted, a new draft is created, the tag is moved to the verified commit, the assets are
+   uploaded and the release is published only after they are verified. A release of the same
+   version left on a rewritten history (an amended release commit) is replaced as well, so it never
+   has to be removed by hand. The uploads use the draft ID and its verified GitHub endpoint,
+   without depending on the search by tag. The operation is not atomic: during the replacement
+   the release is unavailable. The download of the packages is tried up to three times and the
+   whole publication up to three times, a minute apart, because the services of GitHub fail now
+   and then at this step; after the last failure the draft can remain incomplete: check the log and
+   rerun the workflow. An unrecognizable draft or more drafts for the same version block the
+   publication and require a
    manual check. The build artifacts are kept for 30 days according to the GitHub configuration.
 
 The publications are serialized. GitHub allows up to 100 queued jobs and does not guarantee the
-order of the executions; if a newer commit has already been published, an older build cannot
+order of the executions; if a newer version has already been published, an older build cannot
 overwrite it. A force-push that removes the verified commit from `main` also blocks the
 publication. In those cases the related publication job fails explicitly instead of publishing
 an outdated version.

@@ -291,6 +291,17 @@ impl AstroTApp {
                 let win = self.show_doc(doc);
                 done(json!({ "doc": doc, "window": win }))
             }
+            // The update window on a release given as the JSON of the releases API, without the
+            // network: its layout can be checked in every state.
+            "update.show" => {
+                let json = p.get("release").map(Value::to_string).ok_or("release required")?;
+                let release = astrot_net::update::parse_release(&json)?;
+                self.update_state = crate::updates_ui::UpdateState::Available(Box::new(release));
+                if !self.state.windows.iter().any(|w| matches!(w.kind, WindowKind::Update)) {
+                    self.state.add_window("Update Available", WindowKind::Update, [660.0, 560.0]);
+                }
+                done(json!({}))
+            }
             "ui.inspect" => done(self.inspect()),
             "ui.set" => {
                 let path = str_param(p, "path")?;
@@ -397,6 +408,8 @@ impl AstroTApp {
             "frame": self.frame,
             // The windows whose content passes their size, with the size it needs (they scroll).
             "overflow": self.content_need.iter().map(|(id, need)| (id.to_string(), json!(need))).collect::<serde_json::Map<_, _>>(),
+            // The windows whose sliders are shorter than `qt::SLIDER_MIN`, by how much.
+            "slider_lack": self.slider_lack.iter().map(|(id, lack)| (id.to_string(), json!(lack))).collect::<serde_json::Map<_, _>>(),
         })
     }
 }

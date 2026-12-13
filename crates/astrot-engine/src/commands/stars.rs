@@ -80,7 +80,7 @@ pub(super) fn measure_image_fwhm(e: &Engine, img: &Image, layer: usize) -> Resul
 }
 
 /// `measure_image_FWHM(fit, channel, &nb_stars)`: the same trimmed mean, with the number of stars
-/// it was computed from, which `catmag` needs for the limiting magnitude of the field.
+/// it was computed from.
 pub(super) fn measure_image_fwhm_stars(e: &Engine, img: &Image, layer: usize) -> Result<(f32, usize)> {
     let layer = layer.min(img.channels().saturating_sub(1));
     let (data, ushort) = layer_samples(img, layer);

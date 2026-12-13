@@ -159,9 +159,154 @@ pub fn spin_suffix(ui: &mut Ui, value: &mut f64, (min, max, decimals, step): (f6
     resp
 }
 
-/// A horizontal `QSlider`: a rounded track filled in orange up to a round handle.
+/// The shortest a slider gets: a window whose labels leave less room grows wider instead.
+pub const SLIDER_MIN: f32 = 200.0;
+
+/// The sliders of one window: where the sliders of each column start (the end of the longest
+/// label of the column, from the frame before) and the width the window lacks to keep every
+/// slider `SLIDER_MIN` wide.
+#[derive(Clone, Default)]
+struct SliderColumns {
+    /// The left edge of the window content, the origin of the columns.
+    left: f32,
+    pass: u64,
+    /// The width missing in this frame.
+    deficit: f32,
+    /// The width added to the columns of fixed width of the window (`column_extra`).
+    extra: f32,
+    /// Per column: the left edge of its rows, the start of its sliders in the frame before and
+    /// in this one (all from `left`).
+    columns: Vec<[f32; 3]>,
+}
+
+fn slider_columns_id(window: u64) -> egui::Id {
+    egui::Id::unique(("qt.sliders", window))
+}
+
+fn slider_scope_id() -> egui::Id {
+    egui::Id::unique("qt.slider_scope")
+}
+
+fn row_left_id() -> egui::Id {
+    egui::Id::unique("qt.row_left")
+}
+
+/// The sliders drawn next belong to the window `window`, whose content starts at the left edge
+/// of `ui`: they line up per column and report the width they lack (`slider_deficit`).
+pub fn slider_scope(ui: &Ui, window: u64) {
+    let left = ui.max_rect().min.x;
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(slider_scope_id(), window);
+        let cols = d.get_temp_mut_or_default::<SliderColumns>(slider_columns_id(window));
+        cols.left = left;
+        cols.deficit = 0.0;
+    });
+}
+
+/// The sliders drawn next belong to no window.
+pub fn slider_scope_end(ui: &Ui) {
+    ui.ctx().data_mut(|d| d.remove::<u64>(slider_scope_id()));
+}
+
+/// The width the sliders of `window` lacked in this frame to be `SLIDER_MIN` wide.
+pub fn slider_deficit(ctx: &egui::Context, window: u64) -> f32 {
+    ctx.data(|d| d.get_temp::<SliderColumns>(slider_columns_id(window)).map_or(0.0, |c| c.deficit))
+}
+
+/// The width the window drawn now adds to its columns of fixed width, so the sliders they hold
+/// reach `SLIDER_MIN` (`add_column_extra`).
+pub fn column_extra(ui: &Ui) -> f32 {
+    ui.ctx()
+        .data(|d| {
+            let window = d.get_temp::<u64>(slider_scope_id())?;
+            d.get_temp::<SliderColumns>(slider_columns_id(window)).map(|c| c.extra)
+        })
+        .unwrap_or(0.0)
+}
+
+/// Widens the columns of fixed width of `window` by `more`, up to 400 px in all. False once
+/// they reached that.
+pub fn add_column_extra(ctx: &egui::Context, window: u64, more: f32) -> bool {
+    ctx.data_mut(|d| {
+        let cols = d.get_temp_mut_or_default::<SliderColumns>(slider_columns_id(window));
+        if cols.extra >= 400.0 {
+            return false;
+        }
+        cols.extra = (cols.extra + more.ceil()).min(400.0);
+        true
+    })
+}
+
+/// Where a slider of a row starting at `row_left` starts: the furthest start of the sliders of
+/// the same column of the window, so they all begin at the same x whatever their labels.
+fn slider_start(ui: &Ui, row_left: f32, natural: f32) -> f32 {
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.ctx().data_mut(|d| {
+        let Some(window) = d.get_temp::<u64>(slider_scope_id()) else { return natural };
+        let cols = d.get_temp_mut_or_default::<SliderColumns>(slider_columns_id(window));
+        if cols.pass != pass {
+            cols.pass = pass;
+            for c in &mut cols.columns {
+                if c[2] > 0.0 {
+                    c[1] = c[2];
+                }
+                c[2] = 0.0;
+            }
+        }
+        let (row, own) = (row_left - cols.left, natural - cols.left);
+        // The rows of a group box sit a few pixels right of the rows outside it: one column.
+        let i = cols.columns.iter().position(|c| (c[0] - row).abs() <= 30.0).unwrap_or_else(|| {
+            cols.columns.push([row, own, 0.0]);
+            cols.columns.len() - 1
+        });
+        let col = &mut cols.columns[i];
+        col[2] = col[2].max(own);
+        cols.left + col[1].max(own)
+    })
+}
+
+fn note_slider_deficit(ui: &Ui, lack: f32) {
+    if lack <= 0.0 {
+        return;
+    }
+    ui.ctx().data_mut(|d| {
+        if let Some(window) = d.get_temp::<u64>(slider_scope_id()) {
+            let cols = d.get_temp_mut_or_default::<SliderColumns>(slider_columns_id(window));
+            cols.deficit = cols.deficit.max(lack);
+        }
+    });
+}
+
+/// A horizontal `QSlider`: a rounded track filled in orange up to a round handle. In a row it
+/// starts where the other sliders of its column start and is at least `SLIDER_MIN` wide.
 pub fn slider(ui: &mut Ui, value: &mut f64, min: f64, max: f64) -> Response {
-    let width = ui.available_width().max(40.0);
+    let avail = ui.available_rect_before_wrap();
+    let mut left = avail.min.x;
+    match ui.layout().main_dir() {
+        egui::Direction::RightToLeft => {
+            let row_left = ui.ctx().data(|d| d.get_temp::<f32>(row_left_id())).unwrap_or(left);
+            left = slider_start(ui, row_left, left).max(left);
+        }
+        egui::Direction::LeftToRight => {
+            let start = slider_start(ui, ui.max_rect().min.x, left);
+            if start > left {
+                ui.add_space(start - left);
+                left = start;
+            }
+        }
+        _ => {}
+    }
+    let width = avail.max.x - left;
+    note_slider_deficit(ui, SLIDER_MIN - width);
+    slider_of_width(ui, value, min, max, width.max(40.0))
+}
+
+/// A small slider of a toolbar, `width` px wide: it keeps its size and lines up with nothing.
+pub fn toolbar_slider(ui: &mut Ui, value: &mut f64, min: f64, max: f64, width: f32) -> Response {
+    slider_of_width(ui, value, min, max, width)
+}
+
+fn slider_of_width(ui: &mut Ui, value: &mut f64, min: f64, max: f64, width: f32) -> Response {
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::click_and_drag());
     let handle_r = 7.0;
     let track = Rect::from_min_max(
@@ -315,6 +460,22 @@ pub fn fill_end(ui: &Ui, key: egui::Id) {
     }
 }
 
+/// A read-only log that can be selected and copied whole, as a `QTextEdit` (a drag, Ctrl+A and
+/// Ctrl+C): one text, every run in its own colour, wrapped on the width.
+pub fn log_text(ui: &mut Ui, id: egui::Id, runs: &[(String, egui::Color32)], font: egui::FontId) -> egui::Response {
+    let text: String = runs.iter().map(|(s, _)| s.as_str()).collect();
+    let mut layouter = |ui: &Ui, _text: &dyn egui::TextBuffer, wrap: f32| {
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = wrap;
+        for (s, c) in runs {
+            job.append(s, 0.0, egui::TextFormat::simple(font.clone(), *c));
+        }
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let mut view = text.as_str();
+    ui.add(egui::TextEdit::multiline(&mut view).id(id).frame(egui::Frame::NONE).desired_width(f32::INFINITY).layouter(&mut layouter))
+}
+
 /// A `QGroupBox`: the title over the top line of a 1 px frame, the content inside with the
 /// layout margins.
 pub fn group<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -353,6 +514,9 @@ pub fn row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// The right part of a row after `addStretch()`.
 pub fn right<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    // The sliders of the right part line up with the column of the row (`slider`).
+    let row_left = ui.max_rect().min.x;
+    ui.ctx().data_mut(|d| d.insert_temp(row_left_id(), row_left));
     ui.with_layout(Layout::right_to_left(Align::Center), add).inner
 }
 

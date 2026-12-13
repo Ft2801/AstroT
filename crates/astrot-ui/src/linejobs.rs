@@ -184,9 +184,18 @@ impl AstroTApp {
         self.next_line();
     }
 
-    /// A line of the log, in the console and in the window of the job.
+    /// A line of the log of a job that runs in a window: in the window, and like every line of
+    /// AstroT in the main console and in the log file too.
     fn job_log(&mut self, window: Option<u64>, kind: &str, line: &str) {
-        let Some(w) = window.and_then(|id| self.state.window_mut(id)) else { return };
+        let Some(id) = window else { return };
+        let level = match kind {
+            "error" => LogLevel::Error,
+            "warn" => LogLevel::Warning,
+            "ok" => LogLevel::Success,
+            _ => LogLevel::Info,
+        };
+        self.session.log(level, line.to_string());
+        let Some(w) = self.state.window_mut(id) else { return };
         match &mut w.kind {
             WindowKind::ScriptRunner(f) => f.log.push((kind.to_string(), line.to_string())),
             WindowKind::Stacking(f) => f.log.push(line.to_string()),
@@ -297,7 +306,7 @@ impl AstroTApp {
                 } else {
                     self.session.log(LogLevel::Info, format!("Running command: {name}"));
                 }
-            } else if window.is_none() {
+            } else {
                 self.session.log(LogLevel::Action, format!("> {line}"));
             }
             let doc = if active_doc { self.state.active_doc() } else { None };

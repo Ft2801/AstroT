@@ -1933,13 +1933,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Katalog %1 von %2 heruntergeladen",
     ),
     ("Catalogue Export", "Esportazione cataloghi", "Exportación de catálogos", "Export de catalogues", "Katalogexport"),
-    (
-        "Catalogue Magnitude Offset",
-        "Offset di magnitudine del catalogo",
-        "Desplazamiento de magnitud del catálogo",
-        "Décalage de magnitude du catalogue",
-        "Katalog-Magnitudenversatz",
-    ),
     ("Catalogue Search", "Ricerca nei cataloghi", "Búsqueda en catálogos", "Recherche dans les catalogues", "Katalogsuche"),
     ("Catalogue:", "Catalogo:", "Catálogo:", "Catalogue :", "Katalog:"),
     (
@@ -4216,7 +4209,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Enregistrement stellaire global : traitement...",
         "Globale Sternregistrierung: Verarbeitung...",
     ),
-    ("GPS Metadata", "Metadati GPS", "Metadatos GPS", "Métadonnées GPS", "GPS-Metadaten"),
     (
         "Grain clump size (0 = fine, higher = coarser).",
         "Dimensione dei grumi della grana (0 = fine, più alto = più grosso).",
@@ -6991,13 +6983,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Pipeline Align PSF: Verschiebungsausrichtung der Ansicht per Schwerpunktabgleich an einem Referenzbild",
     ),
     (
-        "Pipeline catmag: the mean magnitude offset between the frame and the catalogue, filtered by the reference temperature",
-        "Pipeline catmag: offset di magnitudine medio tra frame e catalogo, filtrato per temperatura di riferimento",
-        "Pipeline catmag: desviación media de magnitud entre fotograma y catálogo, filtrada por temperatura de referencia",
-        "Pipeline catmag : décalage moyen de magnitude entre l'image et le catalogue, filtré par température de référence",
-        "Pipeline catmag: mittlerer Helligkeitsversatz zwischen Bild und Katalog, gefiltert nach Referenztemperatur",
-    ),
-    (
         "Pipeline catquery: query a catalogue around a position and save the result to a CSV file",
         "Pipeline catquery: interroga un catalogo attorno a una posizione e salva il risultato in un file CSV",
         "Pipeline catquery: consulta un catálogo alrededor de una posición y guarda el resultado en un archivo CSV",
@@ -7017,13 +7002,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Pipeline clearstar: borra la lista de estrellas de la imagen cargada",
         "Pipeline clearstar : efface la liste d'étoiles de l'image chargée",
         "Pipeline clearstar: verwirft die Sternliste des geladenen Bildes",
-    ),
-    (
-        "Pipeline Comparison Stars: ranked list of the brightest stable compact sources",
-        "Pipeline Comparison Stars: elenco ordinato delle sorgenti compatte stabili più luminose",
-        "Pipeline Comparison Stars: lista ordenada de las fuentes compactas estables más brillantes",
-        "Pipeline Comparison Stars: liste classée des sources compactes stables les plus brillantes",
-        "Pipeline Comparison Stars: Rangliste der hellsten stabilen kompakten Quellen",
     ),
     (
         "Pipeline conesearch: cone search",
@@ -7087,13 +7065,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Pipeline ffti: imagen reconstruida a partir del módulo y fase de una transformada",
         "Pipeline ffti : image reconstituée à partir du module et de la phase d'une transformée",
         "Pipeline ffti: Bild zurückgewonnen aus Betrag und Phase einer Transformation",
-    ),
-    (
-        "Pipeline findcompstars: comparison stars",
-        "Pipeline findcompstars: stelle di confronto",
-        "Pipeline findcompstars: estrellas de comparación",
-        "Pipeline findcompstars: étoiles de comparaison",
-        "Pipeline findcompstars: Vergleichssterne",
     ),
     (
         "Pipeline fix_xtrans: correct the auto-focus pixels of an X-Trans sensor",
@@ -7255,13 +7226,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Pipeline rgbalign: alinea los tres canales de la imagen a color mediante estrellas, PSF, correlación de fase o KOMBAT",
         "Pipeline rgbalign : aligne les trois canaux de l'image couleur par étoiles, PSF, corrélation de phase ou KOMBAT",
         "Pipeline rgbalign: richtet die drei Farbkanäle über Sternabgleich, PSF, Phasenkorrelation oder KOMBAT aus",
-    ),
-    (
-        "Pipeline seqatrous: the same transform and denoising on every selected frame of the sequence, written with the wv_ prefix",
-        "Pipeline seqatrous: la stessa trasformazione e riduzione del rumore su ogni frame selezionato della sequenza, scritti con il prefisso wv_",
-        "Pipeline seqatrous: la misma transformación y reducción de ruido en cada fotograma seleccionado de la secuencia, escritos con el prefijo wv_",
-        "Pipeline seqatrous: la même transformation et le même débruitage sur chaque image sélectionnée de la séquence, écrites avec le préfixe wv_",
-        "Pipeline seqatrous: dieselbe Transformation und Entrauschung auf jedem ausgewählten Bild der Sequenz, mit dem Präfix wv_ geschrieben",
     ),
     (
         "Pipeline seqplatesolve: solve every frame of a sequence with the ASTAP solver and write its WCS",
@@ -11599,13 +11563,6 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
         "Wavelet-Schärfung: Ebene %1, Verstärkung %2",
     ),
     (
-        "Wavelet Transform of a Sequence",
-        "Trasformata wavelet di una sequenza",
-        "Transformada wavelet de una secuencia",
-        "Transformée en ondelettes d'une séquence",
-        "Wavelet-Transformation einer Sequenz",
-    ),
-    (
         "Wavelet-based HDR compression for nebula detail.",
         "Compressione HDR basata su wavelet per i dettagli delle nebulose.",
         "Compresión HDR basada en wavelets para el detalle de las nebulosas.",
@@ -11888,4 +11845,4 @@ pub(crate) static EXTRA: &[(&str, &str, &str, &str, &str)] = &[
 
 /// Number of rows, checked by the tests of `l10n` against the table itself.
 #[cfg(test)]
-pub(crate) const EXTRA_LEN: usize = 2279;
+pub(crate) const EXTRA_LEN: usize = 2272;

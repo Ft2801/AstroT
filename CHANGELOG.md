@@ -5,6 +5,12 @@ All notable changes to AstroT are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v1.0.3
+
+- Updates install in place: a progress bar only, no wizard, AstroT starts again by itself, with a log of the installation
+- Every log line of scripts and of the command line also reaches the Console panel and the log file
+- Other minor fixes
+
 ## v1.0.2
 
 - Fixed the RCAstro tools: default strengths, console, clear errors, no stored licenses
